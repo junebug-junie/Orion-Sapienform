@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import fcntl
 import io
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -12,11 +13,14 @@ import pytest
 from scripts.backup.orion_backup_databases import (
     DEFAULT_SUBPROCESS_TIMEOUT_SEC,
     POSTGRES_DUMP_TIMEOUT_SEC,
+    RunOutcome,
     Target,
     _terminate_stale_pg_dump_backends,
+    capture_orion_files,
     capture_postgres,
     capture_stopped_container_tree,
     container_mount_source,
+    default_targets,
     run_backup,
     run_target_backup,
     send_backup_notification,
@@ -182,7 +186,9 @@ def test_capture_postgres_compresses_inside_the_container_not_as_one_shell_pipe(
     # Exact argv for both halves, not `"sh" not in cmd and "-c" not in cmd`:
     # the token check would pass on `bash -lc 'pg_dumpall | zstd'`, which is
     # exactly the exit-code-collapsing shell pipe this test exists to forbid.
-    assert popen_cmds[0] == ["docker", "exec", "orion-athena-sql-db", "pg_dumpall", "-U", "postgres"]
+    assert popen_cmds[0] == [
+        "docker", "exec", "-u", "postgres", "orion-athena-sql-db", "pg_dumpall", "-U", "postgres",
+    ]
     assert popen_cmds[1] == ["docker", "exec", "-i", "orion-athena-sql-db", "zstd", "-3", "-q", "-T0"]
 
 
@@ -268,7 +274,7 @@ def test_capture_postgres_clears_stale_backend_before_dumping(
     # check must come first so a missing compressor fails before pg_dumpall
     # opens a cluster-wide read.
     assert calls[0][:5] == ["docker", "exec", "orion-athena-sql-db", "zstd", "--version"]
-    assert calls[1][:4] == ["docker", "exec", "orion-athena-sql-db", "psql"]
+    assert calls[1][:6] == ["docker", "exec", "-u", "postgres", "orion-athena-sql-db", "psql"]
     cleanup_sql = " ".join(calls[1])
     assert "pg_terminate_backend" in cleanup_sql
     # Pinned deliberately: pg_dumpall's actual per-database lock-holding
@@ -277,7 +283,7 @@ def test_capture_postgres_clears_stale_backend_before_dumping(
     # would regress straight back to the incident this test guards against.
     assert "application_name IN ('pg_dump', 'pg_dumpall')" in cleanup_sql
     assert "pid <> pg_backend_pid()" in cleanup_sql
-    assert calls[2][:4] == ["docker", "exec", "orion-athena-sql-db", "pg_dumpall"]
+    assert calls[2][:6] == ["docker", "exec", "-u", "postgres", "orion-athena-sql-db", "pg_dumpall"]
 
 
 def test_capture_postgres_terminates_orphaned_backend_on_timeout(
@@ -847,3 +853,88 @@ def test_container_mount_source_raises_when_mount_missing(monkeypatch: pytest.Mo
     )
     with pytest.raises(RuntimeError, match="no mount"):
         container_mount_source("c", "/chroma/chroma", log=[])
+
+
+def test_orion_files_backup_restores_with_modes_and_skips_worktrees(tmp_path: Path) -> None:
+    root = tmp_path / "orion-fcc"
+    (root / "projects" / "p1").mkdir(parents=True)
+    script = root / "projects" / "p1" / "play.py"
+    script.write_text("print('hi')")
+    script.chmod(0o755)
+    (root / "state").mkdir()
+    (root / "state" / "portrait.jsonl").write_text("{}")
+    (root / "wt" / "clone").mkdir(parents=True)
+    log: list[str] = []
+
+    capture_orion_files(tmp_path / "snap", root=root, log=log)
+
+    out = tmp_path / "restored"
+    out.mkdir()
+    subprocess.run(["tar", "-C", str(out), "-xzpf", str(tmp_path / "snap" / "orion-files.tar.gz")], check=True)
+    assert (out / "projects" / "p1" / "play.py").read_text() == "print('hi')"
+    assert (out / "projects" / "p1" / "play.py").stat().st_mode & 0o777 == 0o755
+    assert (out / "state" / "portrait.jsonl").exists()
+    assert not (out / "wt").exists()
+    assert any("body" in line and "skipped" in line for line in log)
+
+
+def test_orion_files_backup_fails_when_projects_is_missing(tmp_path: Path) -> None:
+    # An unmounted disk leaves an empty mount point; that must not be a "good" backup.
+    with pytest.raises(RuntimeError, match="projects"):
+        capture_orion_files(tmp_path / "snap", root=tmp_path, log=[])
+    assert not (tmp_path / "snap").exists()
+
+
+@pytest.mark.parametrize(("rc", "fails"), [(1, False), (2, True)])
+def test_orion_files_backup_keeps_a_copy_taken_while_files_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rc: int, fails: bool
+) -> None:
+    (tmp_path / "projects").mkdir()
+    monkeypatch.setattr(
+        "scripts.backup.orion_backup_databases.subprocess.run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, rc, b"", b"file changed as we read it"),
+    )
+    log: list[str] = []
+    if fails:
+        with pytest.raises(RuntimeError, match="tar failed"):
+            capture_orion_files(tmp_path / "snap", root=tmp_path, log=log)
+    else:
+        capture_orion_files(tmp_path / "snap", root=tmp_path, log=log)
+        assert any("changed" in line for line in log)
+
+
+def test_orion_files_is_in_the_nightly_run() -> None:
+    assert [t.name for t in default_targets()] == ["postgres", "falkordb", "chroma", "orion-files"]
+
+
+def test_failure_alert_says_what_failed_and_the_newest_good_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[RunOutcome] = []
+    root = tmp_path / "backups" / "n" / "db" / "postgres"
+    good = root / "snapshots" / "2026-12-11T12-00-01Z-2406291"
+    good.mkdir(parents=True)
+    (root / "latest").symlink_to(good)
+    real_send = send_backup_notification
+    monkeypatch.setattr(
+        "scripts.backup.orion_backup_databases.send_backup_notification",
+        lambda outcome, **kw: sent.append(outcome) or {"ok": True},
+    )
+    run_backup(
+        storage_warm=tmp_path, node_name="n", require_mount=False,
+        targets=[Target("postgres", _failing_capture), Target("chroma", _ok_capture)],
+    )
+    captured: dict[str, bytes] = {}
+
+    def fake_urlopen(request, timeout):
+        captured["data"] = request.data
+        raise TimeoutError
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    real_send(sent[0], notify_url="http://example/attention/request", notify_token=None)
+    lines = json.loads(captured["data"])["message"].splitlines()
+
+    assert lines[0] == "Nightly backup on n: postgres FAILED."
+    assert lines[1] == "Backed up fine: chroma."
+    assert lines[2] == "Newest good postgres copy: 2026-12-11T12:00:01Z."
+    assert lines[3] == "Error from postgres: boom"

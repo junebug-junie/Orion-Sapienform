@@ -602,3 +602,34 @@ def test_retention_failure_on_a_successful_rsync_still_fails_the_run(
     assert outcome.status == "failure"
     assert "retention failed" in outcome.error_summary
     assert "read-only filesystem" in outcome.error_summary
+
+
+@pytest.mark.parametrize(
+    ("argv", "env", "expected"),
+    [
+        ([], None, mnt_scripts_module.DEFAULT_NOTIFY_URL),
+        ([], "", ""),
+        ([], "http://other/attention/request", "http://other/attention/request"),
+        # Fixture runs must never page Juniper.
+        (["--no-require-mounts"], None, None),
+    ],
+)
+def test_cli_alerts_by_default_only_for_a_real_run(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], env: str | None, expected: str | None
+) -> None:
+    # athena has no env file for this job, so without a default a failed
+    # /mnt/scripts backup told nobody.
+    seen: dict = {}
+
+    def _fake_run_backup(cfg, **kwargs):
+        seen["notify_url"] = cfg.notify_url
+        raise SystemExit(0)
+
+    monkeypatch.setattr(mnt_scripts_module, "run_backup", _fake_run_backup)
+    if env is None:
+        monkeypatch.delenv("ORION_BACKUP_NOTIFY_URL", raising=False)
+    else:
+        monkeypatch.setenv("ORION_BACKUP_NOTIFY_URL", env)
+    with pytest.raises(SystemExit):
+        mnt_scripts_main(argv)
+    assert seen["notify_url"] == expected

@@ -111,12 +111,12 @@ def test_no_dsn_exits_2_not_0(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert drift.main(["--root", str(tmp_path)]) == 2
 
 
-def test_the_real_registry_lists_the_16_retired_tables() -> None:
+def test_the_real_registry_lists_the_17_retired_tables() -> None:
     import yaml
 
     reg = yaml.safe_load((REPO / drift.REGISTRY).read_text(encoding="utf-8"))
     dropped = drift.dropped_tables(reg)
-    assert len(dropped) == 16
+    assert len(dropped) == 17
     assert all(by.startswith("services/orion-sql-db/manual_migration_") for by in dropped.values())
     unattributed = {e["table"] for e in reg["unattributed"]}
     assert set(dropped) <= unattributed

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Nightly backups for the live database backends (Postgres, FalkorDB, Chroma,
-Convex).
+"""Nightly backups for the live database backends (Postgres, FalkorDB, Chroma)
+and Orion's own files on /mnt/orion-fcc.
 
 Reuses the same shape as orion_backup_mnt_scripts.py (staged snapshot dir,
 atomic rename on success, retention, status/manifest JSON, failure notify)
@@ -34,6 +34,7 @@ from scripts.backup.orion_backup_mnt_scripts import (
     _write_json_atomic,
     acquire_lock,
     cleanup_incomplete_snapshots,
+    parse_snapshot_age_utc,
     prune_successful_snapshots,
     snapshot_timestamp,
 )
@@ -62,6 +63,16 @@ DEFAULT_SUBPROCESS_TIMEOUT_SEC = 300
 # to 4h in the same change -- same coupling as 2026-08-18.
 POSTGRES_DUMP_TIMEOUT_SEC = 7200
 
+ORION_FILES_ROOT = Path("/mnt/orion-fcc")
+# Folders on Orion's own disk that hold the only copy of something Orion made
+# (issue #4475). Repo clones, worktrees, scratch and tmp on the same disk are
+# left out: code work is pushed to GitHub, and the clones are large.
+ORION_FILES_REQUIRED = ("projects",)
+ORION_FILES_OPTIONAL = (
+    "attachments", "body", "dig", "docs", "look", "notes", "past",
+    "reference-library", "self", "state",
+)
+
 
 @dataclass(frozen=True)
 class TargetOutcome:
@@ -70,6 +81,9 @@ class TargetOutcome:
     snapshot_path: str | None
     error_summary: str | None
     retention_actions: list[str]
+    # When the newest good copy was taken. Set on failure only: it is what tells
+    # the reader of the alert how much would be lost today.
+    last_good_utc: str | None = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +140,17 @@ def _chmod_tree_owner_only(root: Path) -> None:
 
 # --- per-target capture -----------------------------------------------------
 
+def _postgres_exec(container: str, pg_user: str) -> list[str]:
+    """docker exec as the OS user that matches the database user.
+
+    Since 2026-12-12 the container's pg_hba.conf has `local all postgres peer`:
+    a local login as postgres is accepted only from the postgres OS user. Plain
+    `docker exec` runs as root and is refused ("Peer authentication failed"),
+    which failed this backup on 2026-12-12 through 2026-12-15.
+    """
+    return ["docker", "exec", "-u", pg_user, container]
+
+
 def _terminate_stale_pg_dump_backends(*, container: str, pg_user: str, log: list[str]) -> None:
     """Best-effort: terminate any pg_dump/pg_dumpall backend still alive inside
     the container, from this run or a prior one.
@@ -152,7 +177,7 @@ def _terminate_stale_pg_dump_backends(*, container: str, pg_user: str, log: list
     manual admin dump if one happened to be running.
     """
     cmd = [
-        "docker", "exec", container, "psql", "-U", pg_user, "-d", "postgres", "-tAc",
+        *_postgres_exec(container, pg_user), "psql", "-U", pg_user, "-d", "postgres", "-tAc",
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
         "WHERE application_name IN ('pg_dump', 'pg_dumpall') AND pid <> pg_backend_pid();",
     ]
@@ -212,7 +237,7 @@ def capture_postgres(dest_dir: Path, *, container: str, pg_user: str, log: list[
     _terminate_stale_pg_dump_backends(container=container, pg_user=pg_user, log=log)
     dest_dir.mkdir(parents=True)
     dest_file = dest_dir / "pg_dumpall.sql.zst"
-    cmd = ["docker", "exec", container, "pg_dumpall", "-U", pg_user]
+    cmd = [*_postgres_exec(container, pg_user), "pg_dumpall", "-U", pg_user]
     # -i is load-bearing, not decoration: without it Docker never forwards
     # stdin to the in-container zstd, which then reads an empty stream, writes
     # a 13-byte empty frame, and exits 0 while pg_dumpall's client dies of
@@ -398,6 +423,41 @@ class Target:
     min_keep: int = DEFAULT_MIN_KEEP
 
 
+def capture_orion_files(
+    dest_dir: Path,
+    *,
+    root: Path = ORION_FILES_ROOT,
+    required: tuple[str, ...] = ORION_FILES_REQUIRED,
+    optional: tuple[str, ...] = ORION_FILES_OPTIONAL,
+    log: list[str],
+) -> None:
+    """One tar.gz of Orion's own folders, owners and modes kept.
+
+    A live copy: Orion may write while tar reads. GNU tar exits 1 for "file
+    changed as we read it" and still writes a whole archive, so 1 is logged and
+    kept; 2 is a real error. A missing required folder fails the target, so an
+    unmounted disk can't be stored as a good empty backup.
+    """
+    missing = [name for name in required if not (root / name).is_dir()]
+    if missing:
+        raise RuntimeError(f"not found under {root}: {', '.join(missing)} (is the disk mounted?)")
+    present = [name for name in optional if (root / name).is_dir()]
+    absent = sorted(set(optional) - set(present))
+    if absent:
+        log.append(f"not present, skipped: {', '.join(absent)}")
+    dest_dir.mkdir(parents=True)
+    proc = _run(
+        ["tar", "-C", str(root), "-czf", str(dest_dir / "orion-files.tar.gz"), "--", *required, *present],
+        log=log,
+        timeout=1800,
+    )
+    stderr = proc.stderr.decode(errors="replace")[:500]
+    if proc.returncode == 1:
+        log.append(f"WARNING: files changed while being copied: {stderr}")
+    elif proc.returncode != 0:
+        raise RuntimeError(f"tar failed ({proc.returncode}): {stderr}")
+
+
 def default_targets() -> list[Target]:
     return [
         Target(
@@ -424,6 +484,7 @@ def default_targets() -> list[Target]:
                 log=log,
             ),
         ),
+        Target("orion-files", lambda dest, log: capture_orion_files(dest, log=log)),
         # "convex" (orion-ai-town-backend-1) removed 2026-07-29: ai-town moved
         # to atlas (docs/superpowers/specs/2026-07-29-aitown-atlas-migration-runbook.md).
         # This tool assumes every target's container lives on the same host
@@ -436,6 +497,14 @@ def default_targets() -> list[Target]:
         # target, not a re-point at atlas. See "Known gaps" in
         # scripts/backup/README.md.
     ]
+
+
+def _last_good_utc(latest: Path) -> str | None:
+    """Capture time of the snapshot `latest` points at, if it is still there."""
+    if not latest.is_symlink() or not latest.exists():
+        return None
+    captured_at = parse_snapshot_age_utc(latest.resolve().name)
+    return _utc_iso(captured_at) if captured_at else None
 
 
 def run_target_backup(
@@ -497,6 +566,7 @@ def run_target_backup(
             snapshot_path=snapshot_path,
             error_summary=error_summary,
             retention_actions=retention_actions,
+            last_good_utc=_last_good_utc(latest) if status == "failure" else None,
         ),
         log,
     )
@@ -512,15 +582,24 @@ def send_backup_notification(
         return {"attempted": False, "ok": False, "reason": "notify_url_not_configured"}
     target_names = ", ".join(t["name"] for t in outcome.targets)
     if outcome.status == "failure":
-        failed_summary = "; ".join(
-            f"{t['name']}: {t['error_summary']}" for t in outcome.targets if t["status"] == "failure"
-        )
-        message = f"Database backup failed on {outcome.node_name} (run_id={outcome.run_id}): {failed_summary}"
+        # What broke and how old the newest good copy is come first; the tool's own
+        # error text is quoted last and labelled, so a name inside it (a login, a
+        # path) doesn't read as something this message is reporting about.
+        failed = [t for t in outcome.targets if t["status"] == "failure"]
+        worked = [t["name"] for t in outcome.targets if t["status"] != "failure"]
+        lines = [f"Nightly backup on {outcome.node_name}: {', '.join(t['name'] for t in failed)} FAILED."]
+        lines.append(f"Backed up fine: {', '.join(worked) or 'nothing'}.")
+        for t in failed:
+            lines.append(f"Newest good {t['name']} copy: {t.get('last_good_utc') or 'none found'}.")
+        for t in failed:
+            lines.append(f"Error from {t['name']}: {(t['error_summary'] or 'none recorded').strip()}")
+        lines.append(f"Run: {outcome.run_id}")
+        message = "\n".join(lines)
         reason = "db_backup_failed"
         severity = "critical"
         require_ack = True
     else:
-        message = f"Database backup completed on {outcome.node_name} (run_id={outcome.run_id}): {target_names}"
+        message = f"Nightly backup completed on {outcome.node_name} (run_id={outcome.run_id}): {target_names}"
         reason = "db_backup_succeeded"
         severity = "info"
         require_ack = False

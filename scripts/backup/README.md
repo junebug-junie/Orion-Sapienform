@@ -124,7 +124,7 @@ PYTHONPATH=. ./venv/bin/python scripts/backup/orion_backup_mnt_scripts.py \
 | `--keep-successful` | Default `14` |
 | `--no-require-mounts` | Skip mount-point checks (fixtures / smoke) |
 | `--dry-run` | Plan only; no lock, no rsync |
-| `--notify-url` / `ORION_BACKUP_NOTIFY_URL` | Orion Notify attention endpoint |
+| `--notify-url` / `ORION_BACKUP_NOTIFY_URL` | Orion Notify attention endpoint. Default `http://localhost:7140/attention/request` for a real run; none with `--no-require-mounts`; an empty value turns it off |
 | `--notify-token` / `ORION_BACKUP_NOTIFY_TOKEN` | Optional token header |
 
 ### Install the nightly timer
@@ -166,7 +166,7 @@ destination node’s own disk IDs, then restore files.
 1. Evidence JSON is written under `status/` and `manifests/` **before** notify.
 2. `latest` is left pointing at the last successful snapshot.
 3. Leftover `.incomplete-*` dirs are removed at the **start** of the next run.
-4. If notify is configured and the run fails, the runner POSTs a critical
+4. If the run fails, the runner POSTs a critical
    attention request (`source_service=orion-backup`, `reason=backup_failed`).
 
 ## Tests
@@ -177,7 +177,7 @@ PYTHONPATH=. ./venv/bin/python -m pytest tests/test_orion_backup_mnt_scripts.py 
 
 ---
 
-## Nightly database backups (Postgres, FalkorDB, Chroma, Convex)
+## Nightly backups of the databases and Orion's own files (Postgres, FalkorDB, Chroma, orion-files)
 
 `orion_backup_databases.py` -- a separate tool from the `/mnt/scripts` backup
 above, because a live database data directory is not safe to `rsync`: files
@@ -188,10 +188,31 @@ file copy:
 
 | Target | Capture method | Why |
 |--------|-----------------|-----|
-| Postgres | `docker exec ... pg_dumpall`, piped through `docker exec -i ... zstd -3 -q -T0` to the destination file | Logical dump, always consistent regardless of concurrent writes; streamed rather than buffered in memory since a full cluster dump has been observed at 1.2GB+ live and only grows. zstd replaced `gzip` on 2026-11-05: with the cluster at 105GB the single-threaded host-side `gzip -6` (~105 MB/s measured) was the slowest stage in the pipeline and nightly runs started timing out against `POSTGRES_DUMP_TIMEOUT_SEC` (failed Nov 3/5, passed Nov 4 -- straddling the ceiling). zstd -3 measures ~695 MB/s on a raw stream and compresses *better* (101MB vs 200MB on a live sample); it runs inside the postgres container because the athena host has no zstd binary. Deliberately two separate `docker exec` processes piped at the OS level, not one `sh -c 'pg_dumpall | zstd'`: a shell pipe would collapse both exit codes into the pipeline's tail and hide a failed dump behind zstd's 0. The compressor's `docker exec` **must carry `-i`** -- without it Docker never forwards stdin, zstd reads an empty stream and exits 0 on a 13-byte frame while pg_dumpall's client dies of SIGPIPE (reproduced live 2026-11-05). Verification status: the full `capture_postgres` wiring ran end-to-end against a throwaway `postgres:15` container from the same image (dump -> `.zst` artifact -> `zstd -dc` restores to a valid cluster dump); the 695 MB/s figure is zstd's raw-stream rate, and docker attach copies ~620 MB/s per hop measured -- **end-to-end timing against the live 105GB cluster is UNVERIFIED until the next nightly run** |
+| Postgres | `docker exec -u postgres ... pg_dumpall`, piped through `docker exec -i ... zstd -3 -q -T0` to the destination file | Logical dump, always consistent regardless of concurrent writes; streamed rather than buffered in memory since a full cluster dump has been observed at 1.2GB+ live and only grows. zstd replaced `gzip` on 2026-11-05: with the cluster at 105GB the single-threaded host-side `gzip -6` (~105 MB/s measured) was the slowest stage in the pipeline and nightly runs started timing out against `POSTGRES_DUMP_TIMEOUT_SEC` (failed Nov 3/5, passed Nov 4 -- straddling the ceiling). zstd -3 measures ~695 MB/s on a raw stream and compresses *better* (101MB vs 200MB on a live sample); it runs inside the postgres container because the athena host has no zstd binary. Deliberately two separate `docker exec` processes piped at the OS level, not one `sh -c 'pg_dumpall | zstd'`: a shell pipe would collapse both exit codes into the pipeline's tail and hide a failed dump behind zstd's 0. The compressor's `docker exec` **must carry `-i`** -- without it Docker never forwards stdin, zstd reads an empty stream and exits 0 on a 13-byte frame while pg_dumpall's client dies of SIGPIPE (reproduced live 2026-11-05). Verification status: the full `capture_postgres` wiring ran end-to-end against a throwaway `postgres:15` container from the same image (dump -> `.zst` artifact -> `zstd -dc` restores to a valid cluster dump); the 695 MB/s figure is zstd's raw-stream rate, and docker attach copies ~620 MB/s per hop measured -- **end-to-end timing against the live 105GB cluster is UNVERIFIED until the next nightly run** |
 | FalkorDB | `redis-cli BGSAVE`, poll `INFO persistence` for `rdb_bgsave_in_progress`/`rdb_last_bgsave_status`, then copy the resulting `dump.rdb` | Atomic point-in-time RDB snapshot; polling the explicit status fields (not just watching `LASTSAVE` change) avoids both false-negatives from `LASTSAVE`'s 1-second resolution and false-failures on a save that legitimately takes longer than a short fixed timeout |
 | Chroma | `docker stop`, plain copy of the host bind-mount path, `docker start` | Chroma's per-collection index segments mutate on write with no CLI-accessible checkpoint API available here; an earlier version of this tool tried a live `sqlite3 .backup` for the metadata file only and left the segment files raw-copied, which doesn't actually solve the consistency problem for those files (and can leave a stale `-wal`/`-shm` sidecar next to a `.backup` output, corrupting restore) -- stopping for the copy window is simple and actually consistent |
 | Convex | Same stop/copy/start treatment, against the resolved Docker volume mountpoint (`docker volume inspect ... --format '{{.Mountpoint}}'`) | Same reason -- confirmed live that a raw copy of Convex's `db.sqlite3` tears mid-write ("file changed as we read it"), and its data directory also mixes in live RocksDB-style segment files that have no safe online-backup API exposed to this tool either |
+
+The `-u postgres` matters: since 2026-12-12 the database accepts a local login as
+`postgres` only from the `postgres` OS user. Plain `docker exec` runs as root and gets
+"Peer authentication failed". That failed the Postgres part of this backup on
+2026-12-12, 12-13, 12-14 and 12-15.
+
+### Orion's own files (`orion-files`)
+
+One `orion-files.tar.gz` per night from `/mnt/orion-fcc`, the disk Orion writes to.
+It holds `projects/` (required: the target fails if it is missing, so an unmounted
+disk is never stored as a good backup) plus `attachments/`, `body/`, `dig/`, `docs/`,
+`look/`, `notes/`, `past/`, `reference-library/`, `self/` and `state/` when present.
+Repo clones, worktrees, `scratch/` and `tmp/` are left out. It is a live copy: a file
+Orion is writing at that second can be caught half-written.
+
+Restore one project (as root, into an empty folder first):
+
+```bash
+mkdir -p /tmp/orion-restore
+sudo tar -C /tmp/orion-restore -xzpf /mnt/storage-warm/backups/<node>/db/orion-files/latest/orion-files.tar.gz projects/<project-id>
+```
 
 ### Restoring a Postgres dump
 
@@ -200,7 +221,7 @@ The cluster dump is zstd-compressed on the way to disk (`pg_dumpall.sql.zst`):
 ```bash
 docker exec -i orion-athena-sql-db zstd -dc \
   < /mnt/storage-warm/backups/<node>/db/postgres/latest/pg_dumpall.sql.zst \
-  | docker exec -i orion-athena-sql-db psql -U postgres
+  | docker exec -i -u postgres orion-athena-sql-db psql -U postgres
 ```
 
 (`zstd` is not installed on the athena host — it ships in the postgres image, hence the `docker exec` on the decompress side. If you have zstd locally, `zstd -dc < file.zst | docker exec -i ...` works too.)
@@ -312,7 +333,9 @@ success and a silent failure otherwise look identical from the outside.
 Failures are `severity: critical` with `require_ack: true`; successes are
 `severity: info` with `require_ack: false`, so a healthy run doesn't demand
 attention, but a real record still lands in Orion Notify's `/attention`
-history either way. Point it at Orion Notify's `/attention/request` endpoint
+history either way. A failure message says what failed, what was backed up fine
+and when the newest good copy was taken, then quotes the tool's own error last.
+Point it at Orion Notify's `/attention/request` endpoint
 (confirmed live on port 7140):
 
 ```bash

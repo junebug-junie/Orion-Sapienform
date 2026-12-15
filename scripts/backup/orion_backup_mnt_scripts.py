@@ -25,6 +25,9 @@ DEFAULT_KEEP_SUCCESSFUL = 14
 # streak from aging out every restore point. See prune_successful_snapshots.
 DEFAULT_MAX_AGE_DAYS = 14
 DEFAULT_MIN_KEEP = 7
+# Used only for a real run against real mounts. athena never had the optional
+# /etc/orion-backup-mnt-scripts.env, so a failed run told nobody (2026-12-15).
+DEFAULT_NOTIFY_URL = "http://localhost:7140/attention/request"
 
 
 @dataclass(frozen=True)
@@ -465,6 +468,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--min-keep must be at least 1")
     if args.max_age_days < 0:
         parser.error("--max-age-days must be 0 (disabled) or a positive number of days")
+    # An explicit empty value still means "don't notify".
+    if args.notify_url is None and not args.no_require_mounts:
+        args.notify_url = DEFAULT_NOTIFY_URL
     cfg = BackupConfig(
         source_path=args.source,
         storage_warm_path=args.storage_warm,

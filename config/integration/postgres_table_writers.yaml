@@ -84,6 +84,7 @@ meta:
     - {table: public.substrate_feedback_control_reductions, dropped_by: services/orion-sql-db/manual_migration_retire_feedback_consolidation_rungs_drop.sql}
     - {table: public.substrate_feedback_frames, dropped_by: services/orion-sql-db/manual_migration_retire_feedback_consolidation_rungs_drop.sql}
     - {table: public.substrate_policy_decision_frames, dropped_by: services/orion-sql-db/manual_migration_retire_proposal_policy_dispatch_rungs_drop.sql}
+    - {table: public.substrate_prediction_raw_reading, dropped_by: services/orion-sql-db/manual_migration_retire_prediction_raw_reading_drop.sql}
     - {table: public.substrate_proposal_frames, dropped_by: services/orion-sql-db/manual_migration_retire_proposal_policy_dispatch_rungs_drop.sql}
     - {table: public.substrate_schema_candidates, dropped_by: services/orion-sql-db/manual_migration_retire_feedback_consolidation_rungs_drop.sql}
     - {table: public.substrate_tensor_slices, dropped_by: services/orion-sql-db/manual_migration_retire_feedback_consolidation_rungs_drop.sql}

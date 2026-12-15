@@ -8,7 +8,7 @@ import pytest
 
 from orion.gpu_pool.discovery import Probe, resolve_roles
 from orion.gpu_pool.route_view import build_route_view
-from orion.gpu_pool.scheduler import CardLive, DeadLetter, RoleLive, Shed, SwapLoad, Unavailable, schedule
+from orion.gpu_pool.scheduler import CardLive, DeadLetter, Recall, RoleLive, Shed, SwapLoad, Unavailable, schedule
 from orion.gpu_pool.shed import REFLEX_REASONS, deferrable_queued, shed_held_queue, shed_reason_from_error
 from orion.gpu_pool.tests.test_scheduler import CFG, T0, cards, grants, lease, live, of
 from orion.gpu_pool.tests.test_scheduler_urgent import hold
@@ -54,6 +54,29 @@ def test_a_class_with_a_role_on_an_awake_host_is_still_served():
     assert of(Unavailable, run([lease("agent", lease_id="q")], CIRCE)) == [Unavailable("q", "shed:host_resting")]
     d = run([lease("agent-deep", lease_id="q"), lease("chat", lease_id="c")], HECATE)
     assert of(Unavailable, d) == [Unavailable("q", "shed:host_resting")] and grants(d) == {"c": "chat"}
+
+
+def test_an_awake_host_that_is_simply_off_does_not_keep_work_waiting():
+    """circe marked as resting, hecate off and not marked, its cards lent: nothing can serve agent work."""
+    roles = live(**{r: RoleLive(r, False, 0) for r in BOTH})
+    q = [lease("agent", lease_id="q"), lease("agent", "backlogged", lease_id="b", retryable=True, age=LONG_AGO)]
+    d = schedule(CFG, roles, LENT, q, T0, resting=CIRCE)
+    assert of(Unavailable, d) == [Unavailable("q", "shed:host_resting")] and of(DeadLetter, d) == []
+
+
+def test_what_the_awake_host_cannot_do_waits_on_the_rest():
+    d = run([lease("agent", lease_id="q", needs_vision=True)], CIRCE, LENT)
+    seen = CFG.classes["agent"].roles
+    assert "agent-deep" in seen and grants(d) == {} and of(Unavailable, d) == [Unavailable("q", "shed:host_resting")]
+
+
+def test_a_run_whose_host_went_to_rest_gives_its_seat_back_and_its_own_call_says_why():
+    h = hold("granted", "agent", lease_id="h")
+    child = lease("agent", lease_id="c", hold_lease_id="h", deadline_at=T0 + timedelta(seconds=600))
+    d = run([h, child], BOTH)
+    assert of(Unavailable, d) == [Unavailable("c", "shed:host_resting")]
+    assert [(r.lease_id, r.reason) for r in of(Recall, d)] == [("h", "host_resting")]
+    assert of(Recall, schedule(CFG, live(), cards(), [h], T0)) == []
 
 
 def test_no_seat_is_loaded_on_a_resting_host():

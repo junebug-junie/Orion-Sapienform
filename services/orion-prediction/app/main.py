@@ -41,6 +41,7 @@ from app.event_pair import MIN_A_EVENTS, EventPairRefused
 from app.heat_balance import HeatBalanceRefused
 from app import learning_progress as lp
 from app.experiment_runner import ExperimentRunner, RouterProbe, RunnerRefused, recover as recover_experiments
+from app.family_a import GROUPS
 from app.family_a_live import FamilyALive
 from app.family_c import EffectTable
 from app.series import load_registry
@@ -48,6 +49,7 @@ from app.town_hold import EmbodimentProbe, TownHoldConfig, TownHoldRefused, Town
 from app.settings import get_settings
 from app.store import PostgresStore
 from orion.energy.tariff import load_tariff
+from orion.rest_mode.state import RESTABLE_HOSTS
 from orion.schemas.prediction import ActionBetPlaceV1, ActionBetQuoteRequestV1, ActionBetQuoteV1, ActionBetSettleV1, ActionBetV1
 
 _settings = get_settings()
@@ -119,10 +121,13 @@ async def _publish_joint_surprise() -> int:
     a failed publish drops that event (the stored row is the record) and keeps going."""
     pending = family_a.take_pending_events()
     if _rest is not None and pending:
-        # circe's and hecate's watts and heat are among the readings: shutting one down on purpose misses every
-        # forecast at once. The scored row stays the record; only the surprise is not told.
-        kept = [r for r in pending
-                if not await asyncio.to_thread(_rest.any_rested, r["origin_ts"], r["target_ts"])]
+        # Shutting a machine down on purpose, or waking it, misses every forecast of its watts and heat at once. The
+        # scored row stays the record; only the surprise is not told. A group with no reading of such a machine (room)
+        # still tells, and so does a forecast made and met inside a settled rest.
+        untouched = {g for g in GROUPS if not any(
+            i.group == g and i.source.node in RESTABLE_HOSTS for i in family_a.cfg.inputs)}
+        kept = [r for r in pending if r["group"] in untouched
+                or not await asyncio.to_thread(_rest.rest_changed, r["origin_ts"], r["target_ts"])]
         family_a.state.counts["events_dropped_host_resting"] = (
             family_a.state.counts.get("events_dropped_host_resting", 0) + len(pending) - len(kept))
         pending = kept

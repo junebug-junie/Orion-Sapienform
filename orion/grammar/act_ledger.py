@@ -91,6 +91,7 @@ from orion.grammar.output_used import (
     DUE_OUTPUT_USED_SQL,
     OUTPUT_USED_SIGNAL,
     UNOBSERVABLE_NOTE,
+    UNUSED_NOTE,
     UseEvidence,
     act_output_kinds,
     output_used_grade,
@@ -156,22 +157,27 @@ EXPIRY_GRACE_SEC = 120.0
 
 RESTING_VOID_NOTE = "void:host_resting Orion's model host was resting in this window (censored, not graded)"
 
-# (start, end) -> was Orion's model host powered down on purpose in that span (orion/rest_mode)? Set once by the process
-# that owns the ledger (orion-sql-writer). Unset: rest is not consulted.
-_REST_LOOKUP: Callable[[datetime, datetime], bool] | None = None
+# (start, end) -> how much of that span Orion's model host was powered down on purpose, 0 to 1 (orion/rest_mode). Set
+# once by the process that owns the ledger (orion-sql-writer). Unset: rest is not consulted.
+_REST_LOOKUP: Callable[[datetime, datetime], float] | None = None
+# An act nobody closed in time is excused only when its host rested for this much of its window: a short rest inside a
+# day-long window is not why nothing came of it.
+REST_EXCUSES_SHARE = 0.5
 
 
-def set_rest_lookup(lookup: Callable[[datetime, datetime], bool] | None) -> None:
+def set_rest_lookup(lookup: Callable[[datetime, datetime], float] | None) -> None:
     global _REST_LOOKUP
     _REST_LOOKUP = lookup
 
 
-def _rested(start: datetime | None, end: datetime) -> bool:
-    """False when nobody can say: the act is then graded as it always was."""
+def _rest_excuses(start: datetime | None, end: datetime, *, said_then: bool = False) -> bool:
+    """Is rest why this act made nothing? ``said_then``: its producer said so at ``end``, so a rest at that moment is
+    reason enough. False when nobody can say: the act is then graded as it always was."""
     if _REST_LOOKUP is None:
         return False
     try:
-        return bool(_REST_LOOKUP(_aware(start) if start is not None else end, end))
+        return (said_then and _REST_LOOKUP(end, end) > 0.0) \
+            or (start is not None and _REST_LOOKUP(_aware(start), end) >= REST_EXCUSES_SHARE)
     except Exception:  # noqa: BLE001 - a rest read must never cost a close
         logger.warning("act_ledger_rest_lookup_failed", exc_info=True)
         return False
@@ -804,7 +810,7 @@ def close_act(
 
     value = float(outcome.value)
     observed_at = _aware(outcome.observed_at)
-    if value == 0.0 and outcome.source == "producer" and _rested(opened_at_row, observed_at):
+    if value == 0.0 and outcome.source == "producer" and _rest_excuses(opened_at_row, observed_at, said_then=True):
         # "Nothing made" while the body that makes it was powered down on purpose: censored, not a miss. This is the
         # one place every producer's close passes, so no organ has to know about rest to be graded fairly.
         outcome = outcome.model_copy(update={"note": f"{RESTING_VOID_NOTE}: {outcome.note or ''}"[:500]})
@@ -1405,7 +1411,7 @@ def _juniper_chat_in_window(conn: Any, *, opened_at: datetime | None, horizon_at
 
 def _resolve_output_used(conn: Any, *, now: datetime, limit: int, commit: Any) -> dict[str, int]:
     """Close open ``output_used`` acts that another organ used, or whose horizon (+ grace) passed."""
-    counts = {"examined": 0, "used": 0, "unused": 0, "unobservable": 0, "chat_quiet": 0,
+    counts = {"examined": 0, "used": 0, "unused": 0, "unobservable": 0, "chat_quiet": 0, "resting": 0,
               "no_output": 0, "registry_unread": 0}
     # Cheap gate on grammar_acts alone: no open output_used act (every sweep until a family switches in
     # Patch 1b) means the experience joins never run.
@@ -1449,6 +1455,9 @@ def _resolve_output_used(conn: Any, *, now: datetime, limit: int, commit: Any) -
                                     juniper_chat_in_window=chat_in)
         if outcome is None:
             continue
+        if outcome.note == UNUSED_NOTE and _rest_excuses(opened, due):
+            # The organs that would have used it were powered down with their host.
+            outcome = outcome.model_copy(update={"note": RESTING_VOID_NOTE})
         if _one_close(conn, commit, None, _act_from_row(row), outcome, f"resolver:{row['act_id']}"):
             if outcome.value >= 1.0:
                 counts["used"] += 1
@@ -1456,6 +1465,8 @@ def _resolve_output_used(conn: Any, *, now: datetime, limit: int, commit: Any) -
                 counts["unobservable"] += 1
             elif outcome.note == CHAT_QUIET_VOID_NOTE:
                 counts["chat_quiet"] += 1
+            elif outcome.note == RESTING_VOID_NOTE:
+                counts["resting"] += 1
             else:
                 counts["unused"] += 1
     return counts
@@ -1580,7 +1591,7 @@ def resolve_due_acts(
                     promises_expired += 1
                 _one_close(conn, commit, None, act, outcome, f"resolver:{act.act_id}")
                 continue
-            if _rested(opened_at, horizon_at):
+            if _rest_excuses(opened_at, horizon_at):
                 note = RESTING_VOID_NOTE
                 resting_void += 1
             else:
@@ -1603,7 +1614,7 @@ def resolve_due_acts(
                           closed_output_no_output=used_counts["no_output"],
                           output_used_registry_unread=used_counts["registry_unread"],
                           closed_body_graded=body_graded, closed_body_void=body_void,
-                          closed_resting_void=resting_void)
+                          closed_resting_void=resting_void + used_counts["resting"])
 
 
 # --- late cost fill (attention patch 3a, "reading's real cost") ------------------------------------

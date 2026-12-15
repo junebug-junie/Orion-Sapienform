@@ -134,22 +134,42 @@ def request_wake(state: RestModeStateV1, host: str, *, now: datetime, by: str, r
     return set_status(state, host, "waking", now=now, by=by, reason=reason, quiet_at=state.hosts[host].quiet_at)
 
 
-def rested_during(state: Optional[RestModeStateV1], host: str, start: datetime, end: datetime) -> bool:
-    """Was the host resting (or waking) at any time in [start, end]? From the kept transitions."""
-    if state is None:
-        return False
+def rest_windows(state: Optional[RestModeStateV1], host: str) -> list[tuple[datetime, Optional[datetime]]]:
+    """(start, end) of each kept rest, from asked-to-rest to awake. End None: still going."""
+    out: list[tuple[datetime, Optional[datetime]]] = []
     began: Optional[datetime] = None
-    for t in state.transitions:
+    for t in state.transitions if state is not None else ():
         if t.host != host:
             continue
         if t.to_status == "awake":
             # A dropped oldest transition leaves an end with no start: it began before anything kept.
-            if (began or datetime.min.replace(tzinfo=timezone.utc)) <= end and t.at >= start:
-                return True
+            out.append((began or datetime.min.replace(tzinfo=timezone.utc), t.at))
             began = None
         elif began is None:
             began = t.at
-    return began is not None and began <= end
+    if began is not None:
+        out.append((began, None))
+    return out
+
+
+def rested_during(state: Optional[RestModeStateV1], host: str, start: datetime, end: datetime) -> bool:
+    """Was the host resting (or waking) at any time in [start, end]?"""
+    return any(b <= end and (e is None or e >= start) for b, e in rest_windows(state, host))
+
+
+def rest_share(state: Optional[RestModeStateV1], host: str, start: datetime, end: datetime) -> float:
+    """How much of [start, end] the host rested, 0 to 1. A single moment is 1 inside a rest, else 0."""
+    if end <= start:
+        return float(rested_during(state, host, end, end))
+    rested = sum((max(min(e or end, end) - max(b, start), timedelta(0)) for b, e in rest_windows(state, host)),
+                 timedelta(0))
+    return rested / (end - start)
+
+
+def changed_during(state: Optional[RestModeStateV1], start: datetime, end: datetime) -> bool:
+    """Did any host go to rest or wake in [start, end]? Counted from NEVER_QUIET_AFTER before the start: a host marked
+    as resting may shut down that much later."""
+    return state is not None and any(start - NEVER_QUIET_AFTER <= t.at <= end for t in state.transitions)
 
 
 def newest_heartbeats(rows: Iterable[tuple[Optional[str], Optional[datetime]]]) -> dict[str, datetime]:

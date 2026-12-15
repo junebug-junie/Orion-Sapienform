@@ -761,4 +761,4 @@ python evals/export_cabinet_fixture.py --until <iso>                     # refre
 
 ## Rest mode
 
-A turn bet that overlaps circe's rest is voided. Joint surprise is not published for a forecast that spans a rest of circe or hecate (`events_dropped_host_resting`); the scored row is kept. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.
+A turn bet that overlaps circe's rest is voided. Joint surprise is not published for a forecast that spans circe or hecate going to rest or waking (`events_dropped_host_resting`); the scored row is kept. The `room` group, and forecasts inside a settled rest, are told as usual. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

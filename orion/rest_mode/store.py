@@ -7,11 +7,12 @@ Redis outage can never hide an alarm for longer than that.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
-from orion.rest_mode.state import LLM_HOST, RESTABLE_HOSTS, rested_during, resting_hosts
+from orion.rest_mode.state import LLM_HOST, changed_during, rest_share, rested_during, resting_hosts
 from orion.schemas.rest_mode import REST_MODE_REDIS_KEY, RestModeStateV1
 
 logger = logging.getLogger("orion.rest_mode")
@@ -61,6 +62,7 @@ class RestReader:
         self._read_at: Optional[float] = None
         self._tried_at: Optional[float] = None
         self._failing = False
+        self._lock = threading.Lock()
 
     @property
     def state(self) -> Optional[RestModeStateV1]:
@@ -103,20 +105,27 @@ class RestReader:
         self.refresh_sync()
         return rested_during(self.state, LLM_HOST, start, end)
 
-    def any_rested(self, start: datetime, end: datetime) -> bool:
-        """The same for any host that can rest: a machine's own readings (watts, heat, load) are not its usual day."""
+    def llm_rest_share(self, start: datetime, end: datetime) -> float:
+        """How much of this span the model host rested, 0 to 1 (blocking, like ``llm_rested``)."""
         self.refresh_sync()
-        return any(rested_during(self.state, host, start, end) for host in RESTABLE_HOSTS)
+        return rest_share(self.state, LLM_HOST, start, end)
+
+    def rest_changed(self, start: datetime, end: datetime) -> bool:
+        """Did any host go to rest or wake in this span (blocking)? A forecast across that change misses for a known
+        reason; once the host has settled into its rest, the forecasts have too."""
+        self.refresh_sync()
+        return changed_during(self.state, start, end)
 
     def refresh_sync(self) -> frozenset[str]:
-        if self._url and self._due():
-            try:
-                if self._client is None:
-                    import redis
+        with self._lock:   # a second thread waits for the read in flight, never answers from an empty cache
+            if self._url and self._due():
+                try:
+                    if self._client is None:
+                        import redis
 
-                    self._client = redis.Redis.from_url(self._url, socket_timeout=READ_TIMEOUT_SEC,
-                                                        socket_connect_timeout=READ_TIMEOUT_SEC)
-                self._store(self._client.get(REST_MODE_REDIS_KEY))
-            except Exception as exc:  # noqa: BLE001
-                self._failed(exc)
+                        self._client = redis.Redis.from_url(self._url, socket_timeout=READ_TIMEOUT_SEC,
+                                                            socket_connect_timeout=READ_TIMEOUT_SEC)
+                    self._store(self._client.get(REST_MODE_REDIS_KEY))
+                except Exception as exc:  # noqa: BLE001
+                    self._failed(exc)
         return self.resting()

@@ -39,7 +39,7 @@ from orion.gpu_pool.scheduler import (
     BACKGROUND_MAX_HOLD,
     Abort, Backlog, CardLive, DeadLetter, Expire, Grant, LeaseView, Recall, Requeue, RoleLive,
     Reordered, Serialized, Shed, SwapBlocked, SwapLoad, SwapUnload, Unavailable, hold_cap, queue_position, schedule,
-    waits_on_rest,
+    resting_classes,
 )
 from orion.gpu_pool.value_order import ValueOrderConfig, is_operator_class
 from orion.gpu_pool.short_system_cap import below_system_hold_floor, refuse_system_hold
@@ -424,6 +424,11 @@ class PoolRuntime:
         probe = self.probes.get(role)
         return bool(probe and probe.ok)
 
+    def _shut_down(self, host: str) -> bool:
+        """Resting and its heartbeats have stopped. Marked only: it may still be finishing a load."""
+        entry = self._rest.state.hosts.get(host) if self._rest.state is not None else None
+        return host in self.resting_hosts and entry is not None and entry.quiet_at is not None
+
     def _resting_roles(self) -> frozenset[str]:
         """Roles on a resting host that no longer answer. One that still does keeps serving until it is shut down."""
         return frozenset(r for r in self.cfg.roles
@@ -431,8 +436,7 @@ class PoolRuntime:
 
     def _resting_classes(self) -> list[str]:
         """Work classes nothing can serve until a host wakes (sql-writer and the Hub read this off the state)."""
-        resting = self._resting_roles()
-        return sorted(n for n in self.cfg.classes if waits_on_rest(self.cfg, n, resting, self.cards))
+        return resting_classes(self.cfg, self.roles, self.cards, self.now(), self._resting_roles())
 
     def _resolve(self) -> None:
         self._observe_swap_seats()
@@ -1475,7 +1479,7 @@ class PoolRuntime:
                 logger.warning("gpu_pool_reconcile_unanswered seat=%s action_id=%s why=%s -- keeping the "
                                "persisted card state", seat, rec["action_id"], rec["why"])
         for seat, act in self._pending_actions().items():
-            if self.cfg.role_host(seat) in self.resting_hosts and not self._answers(seat):
+            if self._shut_down(self.cfg.role_host(seat)) and not self._answers(seat):
                 await self._finish(seat, state="idle", loaded=None, outcome="host_resting", event=None,
                                    reason="host_resting")
                 continue

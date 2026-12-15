@@ -118,7 +118,7 @@ Marking a machine as resting turns nothing off. Patch 1 only makes the mesh read
 - **No `ORION_REST_MODE_ENABLED` flag.** Deleting the key, or the Wake button, is the off switch.
 - **The record cannot hide a live machine.** orion-equilibrium-service ends a rest when the machine's heartbeats keep coming. Unknown, unreadable or older than 60 s reads as awake.
 - **The GPU pool is the main gate.** Work only a resting machine could do is refused as `shed:host_resting`. The `shed:` prefix already means "on purpose, not a failure" to its readers. Retryable holds keep their place in the queue.
-- **The act ledger is the second gate.** An act that produced nothing during circe's rest closes `void`: no surprise, no miss, no hunger. So `self-signal` closes stayed as they were.
+- **The act ledger is the second gate.** An act closes `void` (no surprise, no miss, no hunger) when its producer said "nothing made" while circe rested, or when circe rested for at least half of the act's window. A short rest inside a day-long window excuses nothing. So `self-signal` closes stayed as they were.
 - **Biometrics and field-digester** learn it through `NodeCatalog`, where a resting node is "expected offline".
 
 ### Deploy order
@@ -138,8 +138,8 @@ The [impact inventory](2026-12-15-orion-rest-mode-impact-inventory.md) asks for 
 | orion-mesh-guardian | skips crash-loop, GPU-controller and refusal checks for a resting machine |
 | orion-biometrics, orion-substrate-runtime, orion-substrate-organs, orion-field-digester | node is expected offline: no staleness, no availability concern, no page |
 | orion-gpu-pool, orion-llm-gateway | role status `resting`, refusal `shed:host_resting`, no fault alert |
-| orion-cortex-orch | no metacog note about a resting lane; a workflow notice says "did not run: Orion is resting" |
-| orion-prediction | turn bets void; joint surprise not told for a forecast that spans a rest |
+| orion-cortex-orch | no metacog note about a resting lane; a workflow the pool refused says "did not run: Orion is resting"; any other failure stays a failure |
+| orion-prediction | turn bets void; joint surprise not told for a forecast that spans a shutdown or a wake (the `room` group still tells) |
 | orion-durable-runs | self monitor leaves rest out; rest transitions enter temporal self |
 | orion-sql-writer | act ledger void; pool state keeps the resting classes |
 | orion-actions | daily jobs wait, spend no attempt, never "gave up" |
@@ -147,7 +147,7 @@ The [impact inventory](2026-12-15-orion-rest-mode-impact-inventory.md) asks for 
 | orion-memory-consolidation | both retry loops wait |
 | orion-graph-compression | the queue waits, so no permanent stand-in summary is written |
 | orion-embodiment | a start is refused `host_resting` (held); an intent is `denied`, like a frozen town |
-| orion-hub | node cards, GPU pool panel, lane picker, chat text, curiosity tick, urgent report (no email), every outreach door |
+| orion-hub | node cards, GPU pool panel, lane picker, chat text, curiosity tick, every outreach door; an urgent report still alarms and emails, and gives the rest as the reason |
 
 **Covered by those gates, no edit needed:** orion-topic-foundry, orion-vision-council, orion-recall, orion-dream, orion-mind, orion-cortex-exec, orion-signal-gateway, orion-attention-runtime, orion-notify, the circe and hecate services themselves, Hub runtime activity.
 

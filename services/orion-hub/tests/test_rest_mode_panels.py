@@ -60,9 +60,8 @@ def test_curiosity_does_not_start_a_run_nothing_can_answer(resting, blocked):
     assert asyncio.run(loop.tick()) == blocked
 
 
-@pytest.mark.parametrize("resting,severity,channels", [
-    (["circe"], "info", ["in_app"]), ([], "critical", ["in_app", "email"])])
-def test_an_urgent_run_waiting_on_a_resting_host_emails_nobody(resting, severity, channels):
+@pytest.mark.parametrize("resting", [["circe"], []])
+def test_an_urgent_run_a_resting_host_cannot_start_still_alarms_and_says_why(resting):
     from test_urgent_report import _Notify, _incident, _progress, _reporter, _run_watch
 
     async def reader(run_id):
@@ -73,7 +72,7 @@ def test_an_urgent_run_waiting_on_a_resting_host_emails_nobody(resting, severity
     asyncio.run(reporter._rest.refresh(lambda: _redis(*resting)))
     _run_watch(reporter, _incident())
     [req] = [r for r in notify.sent if r.dedupe_key.endswith(":no_gpu")]
-    assert (req.severity, req.channels_requested) == (severity, channels)
+    assert (req.severity, req.channels_requested) == ("critical", ["in_app", "email"])
     assert ("resting" in req.body_text) is bool(resting)
 
 

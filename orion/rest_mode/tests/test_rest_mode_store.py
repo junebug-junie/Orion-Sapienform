@@ -95,3 +95,21 @@ def test_reader_never_raises():
     assert asyncio.run(S.RestReader().refresh(not_connected)) == frozenset()
     assert asyncio.run(S.RestReader().refresh(lambda: FakeRedis("{not json"))) == frozenset()
     assert S.RestReader().refresh_sync() == frozenset(), "no url: nothing to read"
+
+
+def test_a_second_thread_waits_for_the_read_in_flight():
+    """orion-sql-writer closes acts on several threads: none may read an empty cache as awake."""
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    raw = rest(RestModeStateV1()).model_dump_json()
+    reader = S.RestReader("redis://unused")
+    reader._client = SimpleNamespace(get=lambda key: time.sleep(0.2) or raw)
+    got = []
+    threads = [threading.Thread(target=lambda: got.append(reader.llm_rested(T, T))) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert got == [True] * 4

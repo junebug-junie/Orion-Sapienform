@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from orion.rest_mode.state import set_status
 from orion.schemas.gpu_pool import GpuPoolStateV1
 from orion.schemas.rest_mode import RestModeStateV1
@@ -20,10 +22,10 @@ class RestingBus(FakeBus):
         self.redis = SimpleNamespace(get=lambda key: asyncio.sleep(0, raw))
 
 
-def rested(clock_at, *hosts):
+def rested(clock_at, *hosts, quiet=False):
     state = RestModeStateV1()
     for h in hosts:
-        state = set_status(state, h, "resting", now=clock_at, by="juniper")
+        state = set_status(state, h, "resting", now=clock_at, by="juniper", quiet_at=clock_at if quiet else None)
     return state
 
 
@@ -69,7 +71,9 @@ def test_an_unmarked_dead_host_still_reads_as_down():
     run(go())
 
 
-def test_a_transition_cut_off_by_the_shutdown_ends_idle_with_no_fault_or_failure():
+@pytest.mark.parametrize("quiet", [True, False])
+def test_a_transition_cut_off_by_the_shutdown_ends_idle_with_no_fault_or_failure(quiet):
+    """Only once the host has stopped: one that is marked but still up may be finishing the load."""
     from tests.test_holds_and_actuation import SEAT, actuations, boot as hboot, demand_gpu2, make as hmake, step
 
     async def go():
@@ -78,9 +82,13 @@ def test_a_transition_cut_off_by_the_shutdown_ends_idle_with_no_fault_or_failure
         home, _ = await demand_gpu2(rt, clock)
         assert actuations(rt) and rt.cards["gpu2"].swap_state == "loading"
         rt._world.up.clear()
-        rt.bus.redis = RestingBus(rested(clock(), "circe")).redis
+        rt.bus.redis = RestingBus(rested(clock(), "circe", quiet=quiet)).redis
         rt._rest._tried_at = None
         sent = len(actuations(rt))
+        await step(rt, clock, 5, beat=[home.lease_id], every=5)
+        assert rt.cards["gpu2"].swap_state == ("idle" if quiet else "loading")
+        if not quiet:
+            return
         await step(rt, clock, 3600, beat=[home.lease_id], every=300)
         assert rt.cards["gpu2"].swap_state == "idle" and rt.bus.events("swap_failed") == []
         assert len(actuations(rt)) == sent and SEAT not in rt.cards["gpu2"].swapped_in

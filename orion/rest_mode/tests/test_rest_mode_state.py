@@ -109,3 +109,15 @@ def test_llm_hops():
 
 def test_registered():
     assert resolve("RestModeStateV1") is RestModeStateV1
+
+
+def test_rest_share_and_change():
+    s = R.set_status(rest(), "circe", "awake", now=T + 60 * MIN, by="heartbeat")
+    assert R.rest_share(s, "circe", T - 60 * MIN, T + 60 * MIN) == 0.5
+    assert R.rest_share(s, "circe", T - 60 * MIN, T + 1380 * MIN) < 0.05, "an hour inside a day"
+    assert (R.rest_share(s, "circe", T + MIN, T + MIN), R.rest_share(s, "circe", T - MIN, T - MIN)) == (1.0, 0.0)
+    assert R.rest_share(rest(), "circe", T, T + MIN) == 1.0 and R.rest_share(None, "circe", T, T + MIN) == 0.0
+    long = rest()
+    assert R.changed_during(long, T - MIN, T + MIN) and R.changed_during(long, T + 20 * MIN, T + 50 * MIN)
+    assert not R.changed_during(long, T + 600 * MIN, T + 660 * MIN), "a settled rest is the new usual"
+    assert not R.changed_during(None, T, T)

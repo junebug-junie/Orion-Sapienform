@@ -152,6 +152,14 @@ def test_an_act_nobody_closed_while_the_model_host_rested_is_void(session, resti
     assert (_outcome(session, act.act_id) is None) is resting
 
 
+def test_a_short_rest_inside_a_long_window_excuses_nothing(session, monkeypatch):
+    """Only a rest at the moment its producer said "nothing made", or over half the window, is the reason for it."""
+    monkeypatch.setattr(act_ledger, "_REST_LOOKUP", lambda start, end: 0.0 if start == end else 0.3)
+    act = _open_make(session, "short-rest", predicted=0.9)
+    _close(session, act, 0.0)
+    assert _outcome(session, act.act_id) is not None
+
+
 @pytest.mark.parametrize("value,resting,graded", [(0.0, True, False), (1.0, True, True), (0.0, False, True)])
 def test_a_producer_that_made_nothing_while_the_model_host_rested_is_not_graded(session, monkeypatch, value, resting,
                                                                              graded):

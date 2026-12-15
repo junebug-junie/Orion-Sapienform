@@ -78,11 +78,9 @@ def compose_urgent_report(
     kind: ReportKind,
     detail: Optional[dict] = None,
     reason: str = "",
-    resting: bool = False,
 ) -> NotificationRequest:
     """The notice for one outcome. Reads only the incident record and the finish
-    detail's `incident_report` / `report_flag` / `finding_text`. `resting`: the run could
-    not start because the model host is powered down on purpose, so nobody is emailed."""
+    detail's `incident_report` / `report_flag` / `finding_text`."""
     detail = detail or {}
     incident_id = str(incident.get("incident_id") or "")
     run_id = str(incident.get("run_id") or "")
@@ -161,12 +159,12 @@ def compose_urgent_report(
     return NotificationRequest(
         source_service="orion-hub",
         event_kind="curiosity.urgent.report",
-        severity="info" if resting else "critical",
+        severity="critical",
         title=title,
         body_text="\n\n".join(lines),
         context={k: v for k, v in context.items() if v is not None},
         tags=["curiosity", "urgent", kind],
-        channels_requested=["in_app"] if resting else ["in_app", "email"],
+        channels_requested=["in_app", "email"],
         dedupe_key=f"urgent:{incident_id}:{kind}",
         correlation_id=run_id or None,
     )
@@ -442,13 +440,12 @@ class UrgentReporter:
             return
         else:
             reason = f"still waiting for a GPU after {self.grant_wait_sec:.0f} s"
-        resting = LLM_HOST in await self._rest.refresh(lambda: self._redis)
-        if resting:
-            reason = f"Orion is resting ({LLM_HOST} is powered down on purpose); the run starts after the wake"
+        # Still critical and still emailed: the incident is real, and only a person can look at it now.
+        if LLM_HOST in await self._rest.refresh(lambda: self._redis):
+            reason = f"Orion is resting ({LLM_HOST} is powered down on purpose)"
         if run_id in self._terminal:
             return
-        request = compose_urgent_report(incident, kind="no_gpu", reason=reason, resting=resting)
-        await self.deliver(incident, request, kind="no_gpu")
+        await self.deliver(incident, compose_urgent_report(incident, kind="no_gpu", reason=reason), kind="no_gpu")
 
     async def _check_deadline(self, incident: dict) -> None:
         await self._sleep(self.timeout_sec)
@@ -493,8 +490,6 @@ class UrgentReporter:
             reason = f"{reason}; no run record found"
         if run_id in self._terminal:
             return
-        resting = LLM_HOST in await self._rest.refresh(lambda: self._redis)
-        if resting:
+        if LLM_HOST in await self._rest.refresh(lambda: self._redis):
             reason = f"{reason}; Orion is resting ({LLM_HOST} is powered down on purpose)"
-        request = compose_urgent_report(incident, kind="timeout", reason=reason, resting=resting)
-        await self.deliver(incident, request, kind="timeout")
+        await self.deliver(incident, compose_urgent_report(incident, kind="timeout", reason=reason), kind="timeout")

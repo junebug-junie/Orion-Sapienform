@@ -90,7 +90,10 @@ def test_recorded_tick_sequences_replay_identically():
     Re-recorded 2026-11-25 (choice-as-EFE Step 2a, the attention schema line): one scenario added, recorded last
     (``attention_schema_fresh_then_stale``: a fresh row shows YOUR ATTENTION SCHEMA's line, a row past 10 min shows
     absent). Every older scenario is byte-identical to the previous golden (checked by script: 0 parts changed). No
-    older scenario turns the line on (the flag is absent from the fake settings)."""
+    older scenario turns the line on (the flag is absent from the fake settings).
+    Re-recorded 2026-12-15 (#5155, one read of the now in ten comes in random order): with ", then one per organ before
+    any organ's second" removed from the now section's header, every part of every scenario equals the previous golden
+    (checked by script; 1 part changed, 0 after mapping: now_section_and_one_cite.llm_calls)."""
     proc = subprocess.run([sys.executable, "-W", "ignore", str(HERE / "prime_replay_scenarios.py")],
                           capture_output=True, text=True, timeout=120, check=False)
     assert proc.returncode == 0, proc.stderr[-2000:]

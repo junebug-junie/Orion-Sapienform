@@ -745,7 +745,7 @@ def build_frame(state: PrimeStateV1, inputs: FrameInputs) -> str:
         sections.append(head + "\n" + inputs.sitting_line)
     if shows_now(inputs):
         sections.append("WHAT YOUR ORGANS LIVED SINCE YOUR LAST THOUGHT (other organs; what is about your concerns "
-                        "first, then one per organ before any organ's second; cite the ones you use):\n"
+                        "first; cite the ones you use):\n"
                         + "\n".join(_now_lines(inputs, state)))
     if inputs.receptors is not None or inputs.receptors_error:
         sections.append("ORGANS YOU CAN SIGNAL (family: directions it handles):\n"

@@ -82,8 +82,9 @@ def test_time_frame_buttons_cost_chart_and_side_by_side_tooltips():
 
         tiles: dict[str, str] = {}
         # RMP is 42 h behind, so each time frame has one right period: wait for its name, not a timer.
-        period = {"hour": "Dec 13 1am", "day": "Sat Dec 12", "week": "Week of Dec 7", "month": "Dec 2026, so far",
-                  "quarter": "Q4 2026, so far", "year": "2026, so far"}
+        period = {"hour": "Dec 13 1am", "day": "Sat Dec 12", "week": "Week of Nov 30", "month": "Nov 2026, the last full month",
+                  "quarter": "Q4 2026, not a full quarter: both meters cover only Oct 1 to Dec 13",
+                  "year": "2026, not a full year: both meters cover only Sep 21 to Dec 13"}
 
         def click(grain: str) -> None:
             page.click(f'[data-grain="{grain}"]')
@@ -99,6 +100,7 @@ def test_time_frame_buttons_cost_chart_and_side_by_side_tooltips():
         assert len(set(tiles.values())) == 6, tiles  # the bug: Week..Year all said the same number
 
         click("month")
+        assert page.inner_text("#oeSoFar").startswith("Dec 2026 so far (Dec 1 to Dec 13): Orion $")
         assert page.locator("#oeKwhChart .hit").count() == 4  # Sep..Dec: empty months before are trimmed
         for chart in ("#oeKwhChart", "#oeUsdChart"):
             page.locator(f"{chart} .hit").nth(2).hover()  # Nov: every hour priced

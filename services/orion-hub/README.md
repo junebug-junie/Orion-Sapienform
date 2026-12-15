@@ -3638,8 +3638,10 @@ dashed points mark periods where both meters cover under 90% of the time. Hoveri
 lists kWh and $ side by side per source, for Orion and for the house, how much of the period each
 was measured, the share and the rest of the house. "≥" means RMP has not sent, or
 not priced, more than 0.5% of that period, so the real figure is higher. The tile dollars cover the
-share's hours (`orion_usd_overlap`, `house_usd_overlap`), like the tile kWh. The tiles show one period of the chosen time frame (the newest RMP has sent most
-of, named above them), not the whole window: every window reaches back past the first Orion
+share's hours (`orion_usd_overlap`, `house_usd_overlap`), like the tile kWh. The tiles show the last full period of the chosen time frame (finished, and both
+meters cover 90% of it), named above them; a line below gives the running period so far, and for
+Month a whole-month projection at the average priced hour. With no full period yet (Quarter, Year) they
+show the running one and name its days. Never the whole window: every window reaches back past the first Orion
 reading, so window totals read the same from Week to Year. Browser check:
 `tests/test_orion_energy_browser_smoke.py`.
 

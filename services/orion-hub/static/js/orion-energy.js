@@ -134,28 +134,53 @@
 
   // The time-frame buttons change the bucket size, and every window reaches back past the
   // first Orion reading, so whole-window totals read the same for Week through Year. The tiles
-  // show one period instead: the newest one both meters cover for at least half its time so far
-  // (RMP runs about a day late, so the newest day may hold 2 h), else the newest with any overlap.
+  // show one period instead: the newest FINISHED one both meters cover for 90% of its time, so
+  // "Month" is a whole month next to a monthly bill, never the first days of this one. With no
+  // such period (Quarter and Year, for now): the newest at least half covered so far, else any.
   function tileBucket(buckets) {
-    var last = buckets.length - 1, any = -1;
+    var last = buckets.length - 1, most = -1, any = -1;
     for (var i = last; i >= 0; i--) {
       var b = buckets[i];
       if (!b.overlap_hours) continue;
+      if (b.complete && b.overlap_hours >= 0.9 * b.hours_elapsed) return { bucket: b, newest: i === last, why: "full" };
       if (any < 0) any = i;
-      if (b.overlap_hours >= 0.5 * b.hours_elapsed) return { bucket: b, newest: i === last, why: "most" };
+      if (most < 0 && b.overlap_hours >= 0.5 * b.hours_elapsed) most = i;
     }
     if (last < 0) return null;
-    return any < 0 ? { bucket: buckets[last], newest: true, why: "none" } : { bucket: buckets[any], newest: any === last, why: "some" };
+    if (any < 0) return { bucket: buckets[last], newest: true, why: "none" };
+    return most >= 0 ? { bucket: buckets[most], newest: most === last, why: "most" }
+      : { bucket: buckets[any], newest: any === last, why: "some" };
+  }
+
+  // The days the share's hours fall in: "Oct 1 to Dec 13".
+  function coveredDays(b) {
+    if (!b.overlap_first_day) return "";
+    return b.overlap_first_day === b.overlap_last_day ? b.overlap_first_day : b.overlap_first_day + " to " + b.overlap_last_day;
   }
 
   function periodText(pick, grain) {
     if (!pick) return "";
     var b = pick.bucket;
-    var name = "Tiles show " + b.label + (b.complete ? "" : ", so far");
-    if (pick.why === "none") return name + ". RMP has sent no hour here that Orion's meters also cover, so the house, share and $ are unknown.";
-    var why = pick.why === "some" ? ": RMP has sent only " + b.overlap_hours + " h of it that Orion's meters also cover"
-      : pick.newest ? "" : ": the newest " + grain + " RMP has sent most of";
-    return name + why + ". Hover a bar for any other period.";
+    var name = "Tiles show " + b.label;
+    if (pick.why === "none") return name + (b.complete ? "" : ", so far") + ". RMP has sent no hour here that Orion's meters also cover, so the house, share and $ are unknown.";
+    if (pick.why === "full") return name + ", the last full " + grain + " RMP has sent. Hover a bar for any other period.";
+    var long = grain !== "hour" && grain !== "day";
+    return name + ", not a full " + grain + ": both meters cover only " +
+      (long && coveredDays(b) ? coveredDays(b) : b.overlap_hours + " h of it") + ". Hover a bar for any other period.";
+  }
+
+  // The period still running, when the tiles show an earlier one. Only Month gets a projection,
+  // and only after 3 priced days: the average priced hour so far, times the hours in the month.
+  function soFarText(buckets, pick, grain) {
+    var b = buckets[buckets.length - 1];
+    if (!pick || !b || b === pick.bucket || b.complete || !b.overlap_priced_hours || grain === "hour" || grain === "day") return "";
+    var text = b.label + " so far (" + coveredDays(b) + "): Orion " + fmtUsd(b.orion_usd_overlap) + " of the house's " + fmtUsd(b.house_usd_overlap) + ".";
+    if (grain === "month" && b.overlap_priced_hours >= 72) {
+      var scale = (Date.parse(b.end) - Date.parse(b.start)) / 3600000 / b.overlap_priced_hours;
+      text += " At this pace the whole month comes to about $" + Math.round(b.orion_usd_overlap * scale) +
+        " of $" + Math.round(b.house_usd_overlap * scale) + ", pre-tax.";
+    }
+    return text;
   }
 
   // Drop the empty periods before the first reading of either meter, so a long grain does not
@@ -364,9 +389,10 @@
     var b = pick ? pick.bucket : null;
     var get = function (key) { return b ? b[key] : null; };
     doc.getElementById("oePeriod").textContent = periodText(pick, grain);
+    doc.getElementById("oeSoFar").textContent = soFarText(buckets, pick, grain);
     doc.getElementById("oeOrionKwh").textContent = fmtKwh(get("orion_kwh_overlap"));
     doc.getElementById("oeOrionKwhNote").textContent = !b || b.orion_kwh === null || b.orion_kwh === b.orion_kwh_overlap ? ""
-      : fmtKwh(b.orion_kwh) + " incl. hours RMP hasn't sent";
+      : fmtKwh(b.orion_kwh) + " incl. hours only Orion's meters have or that were partly measured";
     doc.getElementById("oeHouseKwh").textContent = fmtKwh(get("house_kwh_overlap"));
     doc.getElementById("oeHouseKwhNote").textContent = b ? "same " + b.overlap_hours + " h as the share" : "";
     doc.getElementById("oeShare").textContent = fmtPct(get("orion_share"));
@@ -447,7 +473,7 @@
 
   // A failed load must not leave the previous grain's numbers looking current.
   function clearView(doc) {
-    ["oeKwhChart", "oeUsdChart", "oeDeltaChart", "oeDeltaLegend", "oeTable", "oeLegend", "oeUsdLegend", "oePeriod",
+    ["oeKwhChart", "oeUsdChart", "oeDeltaChart", "oeDeltaLegend", "oeTable", "oeLegend", "oeUsdLegend", "oePeriod", "oeSoFar",
      "oeOrionKwhNote", "oeHouseKwhNote", "oeOrionUsdNote", "oeHouseUsdNote"]
       .forEach(function (id) { doc.getElementById(id).innerHTML = ""; });
     ["oeOrionKwh", "oeHouseKwh", "oeShare", "oeOrionUsd", "oeHouseUsd"]
@@ -508,7 +534,7 @@
   var api = {
     GRAINS: GRAINS, colorFor: colorFor, sourceName: sourceName, fmtKwh: fmtKwh, fmtUsd: fmtUsd,
     fmtPct: fmtPct, niceMax: niceMax, labelEvery: labelEvery, housePartial: housePartial,
-    tooltipRows: tooltipRows, deltaPoint: deltaPoint, tileBucket: tileBucket, periodText: periodText,
+    tooltipRows: tooltipRows, deltaPoint: deltaPoint, tileBucket: tileBucket, periodText: periodText, soFarText: soFarText,
     trimLeadingEmpty: trimLeadingEmpty, clearView: clearView, init: init,
   };
   if (typeof window !== "undefined") {

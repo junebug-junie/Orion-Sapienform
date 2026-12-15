@@ -310,6 +310,7 @@ def aggregate_orion_energy(
         {"kwh": {}, "covered": {}, "usd": {}, "priced_kwh": {}, "orion_usd_overlap": 0.0,
          "house_usd_overlap": 0.0, "overlap_priced_hours": 0, "house_kwh": 0.0, "house_hours": 0, "overlap_hours": 0,
          "orion_overlap": 0.0, "house_overlap": 0.0, "partial_hours": 0, "orion_usd": 0.0,
+         "overlap_first": None, "overlap_last": None,
          "orion_priced_kwh": 0.0, "orion_priced_hours": 0, "house_usd": 0.0, "house_priced_hours": 0}
         for _ in starts
     ]
@@ -328,6 +329,8 @@ def aggregate_orion_energy(
             b["partial_hours"] += 1
         elif hour in house_by_hour:
             b["overlap_hours"] += 1
+            b["overlap_first"] = min(b["overlap_first"] or hour, hour)
+            b["overlap_last"] = max(b["overlap_last"] or hour, hour)
             b["orion_overlap"] += orion_kwh
             b["house_overlap"] += house_by_hour[hour]
             usd, rate = price_by_hour.get(hour, (None, None))
@@ -376,6 +379,9 @@ def aggregate_orion_energy(
             "house_hours": b["house_hours"],
             "overlap_hours": b["overlap_hours"],
             "partial_hours": b["partial_hours"],
+            # First and last local day the share covers, so a half-filled period can name its dates.
+            "overlap_first_day": b["overlap_first"].astimezone(tz).strftime("%b %-d") if b["overlap_first"] else None,
+            "overlap_last_day": b["overlap_last"].astimezone(tz).strftime("%b %-d") if b["overlap_last"] else None,
             "orion_kwh_overlap": _round(b["orion_overlap"]) if b["overlap_hours"] else None,
             "house_kwh_overlap": _round(b["house_overlap"]) if b["overlap_hours"] else None,
             # Dollars over the share's own hours, so the $ and kWh tiles compare like for like.

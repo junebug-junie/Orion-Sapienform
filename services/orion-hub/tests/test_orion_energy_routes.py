@@ -165,6 +165,7 @@ def test_overlap_dollars_cover_the_share_hours_only() -> None:
     assert b["house_usd"] == pytest.approx(1.8)
     assert b["house_usd_overlap"] == pytest.approx(0.9) and b["orion_usd_overlap"] == pytest.approx(0.15)
     assert b["overlap_priced_hours"] == 1
+    assert b["overlap_first_day"] and b["overlap_first_day"] == b["overlap_last_day"]
 
 
 def test_hour_grain_labels_and_window() -> None:

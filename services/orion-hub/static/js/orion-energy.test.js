@@ -59,20 +59,36 @@ test("tooltip names a missing source as no data and explains the share", () => {
   assert.ok(!tab.housePartial(bucket({ house_kwh: 60, house_hours: 24 })));
 });
 
-test("tiles show the newest period both meters have, so every time frame reads differently", () => {
-  const aug = bucket({ label: "Nov 2026", orion_kwh: 1600, house_kwh: 3000, overlap_hours: 720 });
-  const now = bucket({ label: "Dec 2026", complete: false, orion_kwh: 30 }); // RMP lag: no house hours yet
-  const pick = tab.tileBucket([aug, now]);
-  assert.equal(pick.bucket.label, "Nov 2026");
-  assert.equal(pick.newest, false);
-  assert.match(tab.periodText(pick, "month"), /^Tiles show Nov 2026: the newest month RMP has sent most of\./);
-  const current = bucket({ label: "Dec 2026", complete: false, overlap_hours: 290 });
-  assert.match(tab.periodText(tab.tileBucket([aug, current]), "month"), /^Tiles show Dec 2026, so far\./);
+test("tiles show the last full period, never the first days of this one", () => {
+  const nov = bucket({ label: "Nov 2026", hours_elapsed: 721, overlap_hours: 717 });
+  const dec = bucket({ label: "Dec 2026", complete: false, hours_elapsed: 333, overlap_hours: 290, overlap_priced_hours: 290,
+    overlap_first_day: "Dec 1", overlap_last_day: "Dec 13", orion_usd_overlap: 61.02, house_usd_overlap: 132.98,
+    start: "2026-12-01T07:00:00Z", end: "2027-01-01T07:00:00Z" });
+  const pick = tab.tileBucket([nov, dec]);
+  assert.equal(pick.bucket.label, "Nov 2026"); // Juniper's bug: half of December read as "a month"
+  assert.match(tab.periodText(pick, "month"), /^Tiles show Nov 2026, the last full month RMP has sent\./);
+  assert.equal(tab.soFarText([nov, dec], pick, "month"), "Dec 2026 so far (Dec 1 to Dec 13): Orion $61.02 of the house's $132.98. " +
+    "At this pace the whole month comes to about $157 of $341, pre-tax.");
+  const early = Object.assign({}, dec, { overlap_priced_hours: 40 });
+  assert.doesNotMatch(tab.soFarText([nov, early], pick, "month"), /pace/); // too few days to project
+  assert.equal(tab.soFarText([dec], tab.tileBucket([dec]), "month"), ""); // the tiles already show it
+  // a finished week RMP has sent 87% of waits for the rest
+  const full = bucket({ label: "Week of Nov 30", hours_elapsed: 168, overlap_hours: 168 });
+  const late = bucket({ label: "Week of Dec 7", hours_elapsed: 168, overlap_hours: 146 });
+  assert.equal(tab.tileBucket([full, late]).bucket.label, "Week of Nov 30");
+});
+
+test("with no full period the tiles name the days they cover", () => {
+  const q3 = bucket({ label: "Q3 2026", hours_elapsed: 2208, overlap_hours: 201 });
+  const q4 = bucket({ label: "Q4 2026", complete: false, hours_elapsed: 1798, overlap_hours: 1740,
+    overlap_first_day: "Oct 1", overlap_last_day: "Dec 13" });
+  assert.match(tab.periodText(tab.tileBucket([q3, q4]), "quarter"),
+    /^Tiles show Q4 2026, not a full quarter: both meters cover only Oct 1 to Dec 13\./);
   // RMP has sent 2 h of the newest day: the day before is the honest tile
   const sat = bucket({ label: "Sat Dec 12", overlap_hours: 24 }), sun = bucket({ label: "Sun Dec 13", overlap_hours: 2 });
+  const now = bucket({ label: "Dec 2026", complete: false, orion_kwh: 30 });
   assert.equal(tab.tileBucket([sat, sun]).bucket.label, "Sat Dec 12");
-  assert.equal(tab.tileBucket([sun]).bucket.label, "Sun Dec 13");
-  assert.match(tab.periodText(tab.tileBucket([sun, now]), "day"), /^Tiles show Sun Dec 13: RMP has sent only 2 h of it/);
+  assert.match(tab.periodText(tab.tileBucket([sun, now]), "day"), /^Tiles show Sun Dec 13, not a full day: both meters cover only 2 h of it/);
   assert.match(tab.periodText(tab.tileBucket([now]), "month"), /RMP has sent no hour here/);
   assert.equal(tab.tileBucket([]), null);
   assert.equal(tab.tileBucket([now]).bucket.label, "Dec 2026"); // nothing to compare: still name the period

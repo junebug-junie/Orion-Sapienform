@@ -44,6 +44,7 @@ _ENGINE_URL: str | None = None
 _QUERY_STATEMENT_TIMEOUT_MS = 1500
 _CONNECT_TIMEOUT_SEC = 3
 DEFAULT_NAMED_SCENE_MAX_AGE_SEC = 1800.0
+DEFAULT_ROOM_SCENE_FRESH_SEC = 900.0
 
 
 def _dsn() -> str:
@@ -152,7 +153,7 @@ def _named_scene_stmt():
     )
 
 
-def _room_percept_stmt():
+def _room_percept_stmt(*, described_only: bool = False):
     """Newest narrated row from a ROOM camera.
 
     `vision_events` is shared by every camera: the council narrates the
@@ -169,16 +170,27 @@ def _room_percept_stmt():
     its label and does so on the street line; and a `named_scene`, which only
     `_named_scene_stmt` may show, after checking its grounding and age.
 
+    `described_only` also skips `person_presence` ("A person was detected on
+    camera.") and rows older than `:fresh_after`. It says only that somebody was
+    there, so it must not hide a scene that is still fresh (Orion, PR #5160
+    round 2). Who is in view has its own source, `fetch_presence_resolved`.
+
     Expanding IN (not `= ANY`) so the same statement runs on SQLite in tests.
     """
     from sqlalchemy import DateTime, Text, bindparam
 
+    described = (
+        "AND COALESCE(event_type, '') <> 'person_presence' AND created_at >= :fresh_after "
+        if described_only
+        else ""
+    )
     return (
         text(
             "SELECT narrative, created_at FROM vision_events "
             "WHERE narrative IS NOT NULL AND narrative <> '' "
             f"AND {REDUCER_EVENT_TYPES_SQL} AND {NOT_CAMERA_CAPTION_SQL} "
             "AND COALESCE(event_type, '') <> 'named_scene' "
+            f"{described}"
             "AND (stream_id IN :stream_ids "
             "     OR (stream_id IS NULL AND created_at < :legacy_cutoff)) "
             "ORDER BY created_at DESC LIMIT 1"
@@ -189,7 +201,10 @@ def _room_percept_stmt():
 
 
 def fetch_latest_percept(
-    *, stream_ids: Sequence[str], legacy_cutoff: datetime | None = None
+    *,
+    stream_ids: Sequence[str],
+    legacy_cutoff: datetime | None = None,
+    fresh_sec: float = DEFAULT_ROOM_SCENE_FRESH_SEC,
 ) -> dict[str, Any] | None:
     """Return the newest vision percept, or None if there is none / on any error.
 
@@ -200,7 +215,8 @@ def fetch_latest_percept(
     Returns ``{"scene_summary": str, "observed_at": datetime}``. The caller owns
     the staleness decision -- this returns the newest row regardless of age, so
     the age gate lives in one place (`situation.py`) rather than being split
-    across the reader and the composer.
+    across the reader and the composer. `fresh_sec` is that same gate, passed in
+    only so a fresh scene is preferred over a newer bare person detection.
     """
     engine = _get_engine()
     if engine is None:
@@ -213,7 +229,9 @@ def fetch_latest_percept(
             ids = [str(s) for s in stream_ids if str(s).strip()] or ["__no_room_stream__"]
             cutoff = legacy_cutoff or vision_events_legacy_cutoff()
             max_age = named_scene_max_age_sec()
-            min_created = now - timedelta(seconds=max_age)
+            # Never older than the caller's own gate: the caller would refuse such a
+            # named scene, and it would have hidden a fresh room scene meanwhile.
+            min_created = now - timedelta(seconds=min(max_age, fresh_sec))
             try:
                 scene_row = conn.execute(
                     _named_scene_stmt(),
@@ -236,9 +254,13 @@ def fetch_latest_percept(
                     max_age_sec=max_age,
                 )
                 return {"scene_summary": summary, "observed_at": observed_at, "named_scene": True}
+            room = {"stream_ids": ids, "legacy_cutoff": cutoff}
             row = conn.execute(
-                _room_percept_stmt(), {"stream_ids": ids, "legacy_cutoff": cutoff}
+                _room_percept_stmt(described_only=True),
+                {**room, "fresh_after": now - timedelta(seconds=fresh_sec)},
             ).first()
+            if row is None:
+                row = conn.execute(_room_percept_stmt(), room).first()
     except Exception as exc:  # noqa: BLE001 -- fail-open by contract
         logger.warning("situation_perception_read_failed err=%s", exc)
         return None

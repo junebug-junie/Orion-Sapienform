@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -31,8 +32,9 @@ NOW = datetime.now(timezone.utc)
 def _live_shaped_ddl() -> str:
     """All 11 live columns: the repo's one copy of live source-table types (same as live on 2026-12-15)."""
     path = Path(__file__).resolve().parents[3] / "services/orion-durable-runs/evals/fixtures/temporal_self_source_tables.sql"
-    (line,) = [ln for ln in path.read_text().splitlines() if ln.startswith("CREATE TABLE IF NOT EXISTS vision_events ")]
-    return line
+    found = re.search(r"^CREATE TABLE IF NOT EXISTS vision_events\s*\(.*?\);", path.read_text(), re.M | re.S)
+    assert found, f"no vision_events table in {path}: these tests need its live column types"
+    return found.group(0)
 
 
 @pytest.fixture
@@ -91,8 +93,8 @@ def test_grounded_named_scene_wins_over_a_newer_room_percept(engine):
 
 @pytest.mark.parametrize(
     "grounded, minutes_ago, stream_id",
-    [(False, 5, "cam0"), (True, 45, "cam0"), (True, 5, "walkway")],
-    ids=["not_grounded", "too_old", "other_camera"],
+    [(False, 5, "cam0"), (True, 45, "cam0"), (True, 20, "cam0"), (True, 5, "walkway")],
+    ids=["not_grounded", "too_old", "older_than_the_callers_gate", "other_camera"],
 )
 def test_named_scene_that_does_not_count_is_passed_over(engine, grounded, minutes_ago, stream_id):
     _add(engine, "named_scene", "Nope.", _scene_entities(grounded=grounded), minutes_ago=minutes_ago, stream_id=stream_id)
@@ -128,10 +130,21 @@ def test_a_newer_row_that_is_not_a_room_percept_never_reaches_the_room_line(engi
     assert _read()["scene_summary"] == "A desk and a chair."
 
 
-def test_a_person_presence_row_is_a_room_percept(engine):
-    _add(engine, "visual_observation", "A desk and a chair.", ["desk"], minutes_ago=3)
+@pytest.mark.parametrize(
+    "scene_minutes_ago, expected",
+    [(3, "A desk and a chair."), (20, "A person was detected on camera."), (None, "A person was detected on camera.")],
+    ids=["fresh_scene_wins", "stale_scene_loses", "no_scene"],
+)
+def test_a_bare_person_detection_never_hides_a_fresh_scene(engine, scene_minutes_ago, expected):
+    if scene_minutes_ago is not None:
+        _add(engine, "visual_observation", "A desk and a chair.", ["desk"], minutes_ago=scene_minutes_ago)
     _add(engine, "person_presence", "A person was detected on camera.", ["person"], minutes_ago=1)
-    assert _read()["scene_summary"] == "A person was detected on camera."
+    assert _read()["scene_summary"] == expected
+
+
+def test_a_stale_scene_is_still_returned_for_the_caller_to_refuse(engine):
+    _add(engine, "visual_observation", "A desk and a chair.", ["desk"], minutes_ago=40)
+    assert _read()["scene_summary"] == "A desk and a chair."
 
 
 def test_a_connection_lost_in_the_named_scene_read_still_gives_the_room_percept(engine, monkeypatch):

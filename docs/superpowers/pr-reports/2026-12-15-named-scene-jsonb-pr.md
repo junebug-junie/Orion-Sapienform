@@ -31,6 +31,9 @@ Orion's Room line is true again, for example "Room (seen 2 min ago): Someone has
 - The named-scene query now reads the `entities` column as text. The column is `jsonb`, and Postgres has no `LIKE` for that type.
 - A failed named-scene query is now rolled back. Before, Postgres refused the room query that came next on the same connection.
 - The room query now skips three kinds of row that could have reached the Room line without a label: a named scene that failed its own check, a single-frame camera caption, and a walkway grade.
+- A bare "A person was detected on camera." row no longer hides a room scene that is still fresh. It is used only when there is no fresh scene. Who is in view comes from a different source.
+- A named scene 15 to 30 minutes old no longer hides a fresh room scene. The age check would have refused it, and the Room line would have been empty.
+- When the newest scene is too old to show, Hub now logs `situation_room_percept_stale age_sec=... max_age_sec=...`. Before, that looked the same as a failed read.
 - The placeholder used when no room camera is configured no longer contains a NUL byte, which Postgres refuses.
 - New tests run this read against a real Postgres, and CI fails if they do not all run.
 
@@ -49,6 +52,8 @@ One shared reader, `orion/situational/perception_reader.py`, and one CI workflow
 ## Files changed
 
 - `orion/situational/perception_reader.py`: the query fixes
+- `orion/situational/context.py`: passes the age limit to the reader, and logs a scene refused for its age
+- `orion/situational/tests/test_hub_situation_perception.py`: checks that log line
 - `orion/situational/tests/test_perception_reader_pg.py`: Postgres tests on the 11-column live table shape
 - `orion/situational/tests/test_room_percept_stream_filter.py`: the SQLite table gains `event_type`
 - `.github/workflows/session-scope-tests.yml`: runs the Postgres tests on a disposable Postgres
@@ -65,9 +70,9 @@ None. No `.env_example` change, so no env sync was needed.
 ## Tests run
 
 ```text
-test_perception_reader_pg.py on a disposable postgres:15: 12 passed
-Without the original fix: the first 6 of these failed. Without the room query's new filter: 3 of 12 failed.
-orion/situational/tests without a database: 308 passed, 13 skipped (they need a database)
+test_perception_reader_pg.py on a disposable postgres:15: 16 passed
+Without the original fix: the first 6 of these failed. Without the room query's filter: 3 failed. Without the preference for a fresh scene: 1 failed.
+orion/situational/tests without a database: 308 passed, 17 skipped (they need a database)
 orion-cortex-exec tests/test_situation_perception_context.py: 56 passed
 ```
 
@@ -91,6 +96,15 @@ The fixed reader (before the review round's row filter) was run against the live
   - Evidence: `test_a_newer_row_that_is_not_a_room_percept_never_reaches_the_room_line`
 - Finding (Orion, round 1): the test table had 6 columns, the live one has 11; the CI skip check could misread the output.
   - Fix: the table comes from the repo's copy of live column types; CI requires an all-passed summary.
+- Finding (Orion, round 2): a scene refused for its age left no log line.
+  - Fix: one warning with the age and the limit.
+  - Evidence: `test_stale_or_absent_camera_never_carries_scene_text`
+- Finding (Orion, round 2): a bare person detection hid the room description.
+  - Fix: a fresh scene wins.
+  - Evidence: `test_a_bare_person_detection_never_hides_a_fresh_scene`
+- Finding (subagent review, round 2): a named scene 15 to 30 minutes old hid a fresh room scene.
+  - Fix: the named-scene query uses the shorter of the two age limits.
+  - Evidence: `test_named_scene_that_does_not_count_is_passed_over[older_than_the_callers_gate]`
 
 ## Restart required
 
@@ -102,14 +116,25 @@ ORION_DEPLOY_ASK="rebuild orion-hub for the room scene fix; Hub is down about 3 
 
 The last Hub restart took 3 min 24 s from container start to ready (2026-12-15 16:56:51Z to 17:00:15Z). This fix can wait and share a restart with other Hub work.
 
-Done when the stored prompt of a new turn (`cockpit_turn_sighting`, stage `motor_boot`) has a "Room (seen N min ago)" line, and Hub's log has no `situation_named_scene_read_failed` since the rebuild.
+Done when all of these are true:
+
+1. The running `orion-athena-hub` container has a new image id. Before: `sha256:aec099c6d391`.
+2. Of the first 10 `motor_boot` prompts stored after the new container is ready, all 10 have the Room line with a time. A prompt without it passes only if Hub logged `situation_room_percept_stale` in the 5 minutes before it (a brief is reused for up to 5 minutes).
+3. Hub's log has no `situation_named_scene_read_failed` and no `situation_perception_read_failed` since the rebuild.
+
+This query counts the Room line itself and not text that quotes it. In the 24 hours to 2026-12-15 18:33Z it gave 253 prompts, 0 seen, 253 unseen:
+
+```sql
+SELECT count(*) AS prompts, count(*) FILTER (WHERE position('\n- Room (seen ' in raw::text) > 0) AS room_seen, count(*) FILTER (WHERE position('\n- Room: haven''t seen anything recently' in raw::text) > 0) AS room_unseen FROM cockpit_turn_sighting WHERE stage = 'motor_boot' AND created_at > now() - interval '24 hours'
+```
 
 ## Risks / concerns
 
 - Severity: low
 - Concern: the newest office scene will appear twice in a turn, on the Room line and on the office camera line. It costs about 60 to 100 characters.
 - Mitigation: both are true and recent, and the prompt has room (about 4,100 of 7,200 characters are used before the office caption).
-- Issues opened: none. Issues closed: issue #4901 on merge.
+- Concern: nothing checks that the test copy of the live table types stays equal to live. Filed as issue #5187.
+- Issues opened: issue #5187. Issues closed: issue #4901 on merge.
 
 ## PR link
 

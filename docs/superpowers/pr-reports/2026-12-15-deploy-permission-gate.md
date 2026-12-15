@@ -15,7 +15,11 @@ No broader arc found. Searched `docs/superpowers/specs/` and the issue list for 
 
 ## Related tickets
 
-None. No issue was filed for this; the request came directly from Juniper.
+The request came directly from Juniper, so no issue came first. These three follow it:
+
+- Orion cannot read the decision log, or how many merged commits are not running yet: issue #5143.
+- Claude sessions on circe are not covered yet: issue #5144.
+- Nobody has answered a real prompt yet, so yes and no are unproven: issue #5145.
 
 ## What this changes
 
@@ -32,6 +36,8 @@ When a Claude session tries to deploy, restart or stop a live service, Juniper g
 - New hook `scripts/hooks/deploy_permission_gate.py` finds deploy, restart, stop and live-checkout pull commands, including over ssh, in scripts, wrappers and heredocs.
 - A command needs `ORION_DEPLOY_ASK="<which services, what stops, how long>"` in front. That text is shown to Juniper. It approves nothing.
 - `safe_docker_build.sh` and `rebuild_services_from_git_diff.sh` refuse inside a Claude session that did not ask.
+- Every decision leaves one line in `~/.orion/deploy_permission.jsonl`: refused, asked, or ran. "Ran" after "asked" is Juniper's yes.
+- The prompt for one service names the running containers it can stop, read from docker.
 - `scripts/install_deploy_permission_gate.py` installs the hook in the user settings, so sessions in old worktrees are covered. A session-start check reports a missing or stale copy.
 
 ## Outcome moved
@@ -50,6 +56,7 @@ Claude Code user settings, two deploy scripts, the repo's session-start hooks.
 
 - `scripts/hooks/deploy_permission_gate.py`: the hook
 - `scripts/install_deploy_permission_gate.py`: install, check, remove
+- `scripts/replay_deploy_permission_gate.py`: replays past sessions and counts missed deploys
 - `scripts/safe_docker_build.sh`, `scripts/rebuild_services_from_git_diff.sh`: refuse an unasked Claude session
 - `.claude/settings.json`: session-start check that the installed hook is current
 - `.github/workflows/orion-static-gates.yml`, `tests/conftest.py`, `tests/scripts/test_deploy_permission_gate.py`: tests
@@ -66,16 +73,19 @@ No service env keys. `ORION_DEPLOY_ASK` is a per-command variable, not a setting
 ## Tests run
 
 ```text
-tests/scripts/test_deploy_permission_gate.py + test_check_rebuild_log.py: 145 passed
-deploy script, migration gate, contract docs and lane-door suites: 319 passed
+hook, deploy script, migration gate and contract docs suites: 447 passed
 ```
 
 ## Evals run
 
 ```text
-Replay of 11,821 real Bash commands from the last 5 days of sessions: 17 flagged, all 17 real
-deploys, restarts or pulls. Slowest single check 0.11 s. The replay script is not committed,
-because it reads private transcripts.
+python3 scripts/replay_deploy_permission_gate.py --days 5 --show   (2026-12-15 11:01Z)
+18,935 commands (11,276 different) in 60 sessions. 38 flagged (27 different).
+Deploys the wrapper announced on the agent board: caught 2, missed 0, no session id to check 142.
+The 2 are the durable-runs restarts of 2026-12-15 09:30Z and 09:32Z that Juniper had not approved.
+Two is a small sample. Raw docker and commands to other hosts are not in this count.
+Many flagged rows are the hook's own author and reviewer testing sample commands.
+Time: reading one command 0.11 s at most. A pull prompt adds about 1 s of git fetch and 1 to 3 s of planner.
 ```
 
 ## Docker/build/smoke checks
@@ -115,11 +125,17 @@ No restart required. The deploy-script refusals take effect when main is pulled 
 ## Risks / concerns
 
 - Severity: medium
-- Concern: the yes/no prompt itself is UNVERIFIED in a live auto-mode session at the time of writing. Claude Code's documentation says a hook's "ask" goes to the permission prompt in auto mode.
-- Mitigation: a harmless live test follows; the result goes in a comment.
+- Concern: no prompt has been answered yet. The prompt was seen on athena in auto mode at 10:15Z and was still waiting at 10:57Z; the command had not run. What a yes and a no do is UNVERIFIED (issue #5145).
+- Mitigation: an unanswered prompt does not run the command.
+- Severity: medium
+- Concern: the copy installed on athena is the first version, without the decision log and the container list. It must be refreshed after the merge. circe has no hook (issue #5144).
+- Mitigation: the session-start check on main reports a stale copy.
+- Severity: low
+- Concern: Claude's sentence only has to have four words. Nothing checks that it is true.
+- Mitigation: the prompt adds lines the hook computes itself.
 - Severity: low
 - Concern: `! git pull` typed inside a Claude session may update the files and then refuse the rebuild.
 - Mitigation: the refusal prints the command to finish. A normal terminal is not affected.
-- Issues opened: none. Issues closed: none.
+- Issues opened: issue #5143, issue #5144, issue #5145. Issues closed: none.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

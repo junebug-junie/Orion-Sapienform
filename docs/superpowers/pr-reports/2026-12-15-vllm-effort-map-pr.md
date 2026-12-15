@@ -58,6 +58,7 @@ The gateway forwarded a caller's effort word unchanged to whichever worker got t
 - `services/orion-llm-gateway/app/main.py`: bus path
 - `services/orion-llm-gateway/README.md`: how it works
 - `services/orion-llm-gateway/tests/test_vllm_dispatch.py`, `tests/test_vllm_effort_profiles.py`: tests
+- `services/orion-lane-door/tests/test_door.py`: unrelated fix. A test used fixed November dates that aged past the 30-day log cleanup, so CI failed on any branch that runs it
 
 ## Schema / bus / API changes
 

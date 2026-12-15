@@ -93,7 +93,8 @@ if [ -n "${CLAUDECODE:-}" ] && [ -z "${ORION_DEPLOY_ASK:-}" ] && [ ! -t 0 ] && [
         case "$arg" in
             up|restart|start|stop|down|kill|rm|create|pause|unpause|scale|watch)
                 echo "safe_docker_build.sh: REFUSING '$arg' for $SERVICE: this is a Claude session and Juniper was not asked." >&2
-                echo "Claude: tell Juniper what this interrupts, then run it directly with ORION_DEPLOY_ASK=\"<that>\" in front. Juniper gets a yes/no prompt." >&2
+                echo "Claude: tell Juniper what this interrupts, then run it directly with ORION_DEPLOY_ASK=\"<that>\" in front. Juniper gets a yes/no prompt. If nobody is at the keyboard, leave it undone and say so on the pull request or on an issue labelled needs-juniper." >&2
+                python3 "$(dirname "$0")/hooks/deploy_permission_gate.py" --record-refusal "safe_docker_build.sh $SERVICE $*" 2>/dev/null || true
                 exit 1 ;;
         esac
     done

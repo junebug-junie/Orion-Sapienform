@@ -12,6 +12,16 @@ A Claude session cannot deploy, restart or stop a live service unless Juniper sa
 2. With it, Juniper gets a yes/no prompt. The prompt shows that sentence, what the hook worked out itself (for a pull: the services the planner would rebuild), and the command. The variable approves nothing. A `claude -p` run has nobody to ask, so it is refused.
 3. `safe_docker_build.sh` and `rebuild_services_from_git_diff.sh` refuse when `CLAUDECODE` is set and `ORION_DEPLOY_ASK` is not. This catches a deploy started from a program the hook cannot read. A refused rebuild logs `REFUSED reason=claude_session_without_permission`; the next permitted run still includes those commits.
 
+The prompt for one service names the running containers that service's compose file made, read from docker. Claude's sentence must have at least four words. Nothing checks that the sentence is true, so trust the computed lines.
+
+Every decision is one line in `~/.orion/deploy_permission.jsonl` on that host: `refused`, `asked`, or `ran`. A `ran` line after an `asked` line is Juniper's yes. An `asked` line alone is a no or a prompt nobody answered; Claude Code reports neither, so the log cannot tell them apart. A prompt waits until someone answers, and the command does not run meanwhile. The command text is not logged, because it can hold a secret.
+
+An unattended session (`claude -p`, the review keep-up, Orion's own turns) does not deploy. It leaves the deploy undone and says so on the pull request, or on an issue labelled `needs-juniper`. Orion's turns run in a container without the hook; there only the refusal in the deploy scripts applies, and its log line stays in that container.
+
+`python3 scripts/replay_deploy_permission_gate.py` replays past sessions and reports deploys the hook would have missed.
+
+Over ssh only the hook applies: ssh does not pass `CLAUDECODE` on, so the remote deploy scripts cannot refuse. A script that exists only on the other host is judged by its name and arguments.
+
 Builds, dry runs, logs, and pulls or merges in a linked worktree are not affected. Juniper's own terminal, Hub and cortex are not affected, because they do not set `CLAUDECODE`. A command Juniper types with `!` inside a Claude session may carry `CLAUDECODE`, so a `! git pull` there can update the files and then refuse the rebuild; a normal terminal does not.
 
 The hook lives in the user settings (`~/.claude/settings.json`), not in this repo's, because a session in an old worktree reads that worktree's old settings. Install or refresh it once per host: `python3 scripts/install_deploy_permission_gate.py` (`--check` tells whether it is current, `--remove` takes it out). It reads command text, so it stops a session that deploys without thinking, not one that sets out to get around it.

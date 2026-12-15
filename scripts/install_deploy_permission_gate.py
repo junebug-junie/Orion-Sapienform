@@ -21,6 +21,8 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parent / "hooks" / "deploy_permission_gate.py"
 NAME = SOURCE.name
 MATCHER = "Bash|Monitor"
+# Before: decide. After: write down that a command Juniper was asked about ran, which is her yes.
+EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
 
 
 def main(argv: list[str]) -> int:
@@ -31,11 +33,12 @@ def main(argv: list[str]) -> int:
         "type": "command", "command": f'[ ! -f "{hook}" ] || python3 "{hook}"', "timeout": 90}]}
     settings = settings.resolve()          # a symlinked settings file stays a symlink
     data = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
-    groups = data.get("hooks", {}).get("PreToolUse", [])
-    ours = [g for g in groups if any(NAME in h.get("command", "") for h in g.get("hooks", []))]
+    before = {e: data.get("hooks", {}).get(e, []) for e in EVENTS}
+    ours = {e: [g for g in groups if any(NAME in h.get("command", "") for h in g.get("hooks", []))]
+            for e, groups in before.items()}
 
     if "--check" in argv or "--session-start" in argv:
-        ok = ours == [entry] and hook.exists() and hook.read_bytes() == SOURCE.read_bytes()
+        ok = all(ours[e] == [entry] for e in EVENTS) and hook.exists() and hook.read_bytes() == SOURCE.read_bytes()
         if "--session-start" in argv:
             # Only the primary checkout holds the version that should be installed (.git is a folder there).
             if not ok and (SOURCE.parents[2] / ".git").is_dir():
@@ -47,16 +50,23 @@ def main(argv: list[str]) -> int:
         return 0 if ok else 1
 
     remove = "--remove" in argv
-    kept = []
-    for g in groups:                       # take out only our own entry, not another hook in the same group
-        rest = [h for h in g.get("hooks", []) if NAME not in h.get("command", "")]
-        if rest or g not in ours:
-            kept.append({**g, "hooks": rest} if g in ours else g)
-    wanted = kept if remove else [entry, *kept]
-    if wanted != groups:
+    wanted = {}
+    for event, groups in before.items():
+        kept = []
+        for g in groups:                   # take out only our own entry, not another hook in the same group
+            rest = [h for h in g.get("hooks", []) if NAME not in h.get("command", "")]
+            if rest or g not in ours[event]:
+                kept.append({**g, "hooks": rest} if g in ours[event] else g)
+        wanted[event] = kept if remove else [entry, *kept]
+    if wanted != before:
         if settings.exists():
             shutil.copy2(settings, f"{settings}.bak-{time.strftime('%Y%m%dT%H%M%S')}")
-        data.setdefault("hooks", {})["PreToolUse"] = wanted
+        hooks = data.setdefault("hooks", {})
+        for event, groups in wanted.items():
+            if groups or event in hooks:
+                hooks[event] = groups
+            if not groups and not before[event] == [] and ours[event]:
+                hooks.pop(event)           # we added this event, so leave no empty list behind
         tmp = settings.with_suffix(".json.tmp")
         tmp.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

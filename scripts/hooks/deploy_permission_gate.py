@@ -16,6 +16,8 @@ Second layer: scripts/safe_docker_build.sh and scripts/rebuild_services_from_git
 inside a Claude session (CLAUDECODE set) when ORION_DEPLOY_ASK is missing. That catches a deploy
 hidden where this hook cannot read it, such as a Python program that calls them.
 
+Every decision is one line in ~/.orion/deploy_permission.jsonl (see record()).
+
 Install: python3 scripts/install_deploy_permission_gate.py (copies this file to ~/.claude/hooks and
 registers it in the USER settings, so sessions in old worktrees are covered too).
 
@@ -41,6 +43,8 @@ ASK_VAR = "ORION_DEPLOY_ASK"
 MIN_ASK_CHARS = 15
 MAX_DEPTH = 4
 MAX_SCRIPT_BYTES = 200_000
+MIN_ASK_WORDS = 4
+DECIDE_SECONDS = 60        # all git, docker and planner calls together; the hook is registered with 90
 SCAN_SECONDS = 25          # past this the answer is "ask": a hook that times out would let the command run
 
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
@@ -328,15 +332,27 @@ class Ctx:
         return c
 
 
+def _short_list(items: list[str]) -> str:
+    return ", ".join(items[:12]) + (f" and {len(items) - 12} more" if len(items) > 12 else "")
+
+
 class Finding:
     """kind: "pull", "rebuild" (the post-pull run) or "up" (one service); top: the local checkout it uses."""
 
-    def __init__(self, what: str, ctx: Ctx, kind: str = "", top: str | None = None) -> None:
+    def __init__(self, what: str, ctx: Ctx, kind: str = "", top: str | None = None,
+                 compose: list[str] | None = None) -> None:
+        self.compose = None if ctx.remote or ctx.other_docker else compose    # compose files it acts on, here
         self.what = what + (f" on {ctx.remote}" if ctx.remote else "")
         self.asked, self.ask_text, self.kind, self.top = ctx.asked, ctx.ask_text, kind, top
 
 
+_give_up_at = [float("inf")]       # every outside call shares one limit, below the registered hook timeout
+
+
 def _run(args: list[str], timeout: float, cwd: str | None = None) -> subprocess.CompletedProcess | None:
+    timeout = min(timeout, _give_up_at[0] - time.monotonic())
+    if timeout <= 0:
+        return None
     try:
         return subprocess.run(args, capture_output=True, text=True, timeout=timeout, cwd=cwd)
     except Exception:
@@ -484,18 +500,21 @@ def _compose(args: list[str], ctx: Ctx) -> list[Finding]:
         return []
     names = [w for w in rest[1:] if not w.startswith("-")]
     target = ", ".join(names or files or [ctx.cwd or "a compose file"])
-    return [Finding(f"runs docker compose {rest[0]} for {target}", ctx)]
+    here = [_resolve(f, ctx) for f in files or ["docker-compose.yml"]]
+    return [Finding(f"runs docker compose {rest[0]} for {target}", ctx, compose=[f for f in here if f])]
 
 
 def _script(path: str, args: list[str], ctx: Ctx, kind: str) -> list[Finding]:
     """A script run by path. The two deploy scripts are known by name; others are read."""
     name = os.path.basename(path)
     if name == "safe_docker_build.sh":
-        _, rest = _skip_flags(args[1:], COMPOSE_VALUE_FLAGS | {"--compose-file"})
+        flags, rest = _skip_flags(args[1:], COMPOSE_VALUE_FLAGS | {"--compose-file"})
         if not rest or rest[0] not in COMPOSE_VERBS or ctx.preflight:
             return []
         doing = {"up": "deploys (rebuilds or restarts)"}.get(rest[0], f"runs '{rest[0]}' on")
-        return [Finding(f"{doing} {args[0]}", ctx, "up" if rest[0] == "up" else "", _script_top(path, ctx))]
+        file = flags[flags.index("--compose-file") + 1] if "--compose-file" in flags[:-1] else "docker-compose.yml"
+        return [Finding(f"{doing} {args[0]}", ctx, "up" if rest[0] == "up" else "", _script_top(path, ctx),
+                        [f"services/{args[0]}/{file}"])]
     if name == "rebuild_services_from_git_diff.sh":
         if {"--dry-run", "--list-only", "-h", "--help"} & set(args):
             return []
@@ -510,7 +529,8 @@ def _script(path: str, args: list[str], ctx: Ctx, kind: str) -> list[Finding]:
     full = _resolve(path, ctx)
     text = _read(full, ctx)
     if text is None:
-        if ctx.remote and (COMPOSE_VERBS & set(args)):
+        parts = set(re.split(r"[-_.]", name))      # it exists only on that host: go by its name and arguments
+        if ctx.remote and (COMPOSE_VERBS & set(args) or (parts & MAKE_WORDS and not parts & MAKE_SAFE_WORDS)):
             return [Finding(f"runs {name} {' '.join(args)}", ctx)]
         return []
     if ctx.depth >= MAX_DEPTH:
@@ -795,12 +815,70 @@ def deploy_preview(top: str, kind: str) -> str:
             f"{', '.join(services) if services else 'none found'}.")
 
 
-def decide(command: str, cwd: str) -> tuple[str, str] | None:
+def running_containers(files: list[str]) -> str:
+    """The running containers these compose files made: what really stops, not what Claude says stops."""
+    proc = _run(["docker", "ps", "--format",
+                 '{{.Names}}\t{{.Status}}\t{{.Label "com.docker.compose.project.config_files"}}'], 6)
+    if proc is None or proc.returncode != 0:
+        return "Could not list the running containers this touches."
+    hit = []
+    for line in proc.stdout.splitlines():
+        name, status, made_by = (line.split("\t") + ["", ""])[:3]
+        # An absolute path is compared whole; "services/x/docker-compose.yml" by its end.
+        if any(m == f or m.endswith("/" + f) for m in made_by.split(",") for f in files):
+            hit.append(f"{name} ({status})")
+    return f"Running containers this can stop or replace: {_short_list(hit)}." if hit else "It has no running containers now."
+
+
+def log_path() -> str:
+    return os.environ.get("ORION_DEPLOY_PERMISSION_LOG") or os.path.expanduser("~/.orion/deploy_permission.jsonl")
+
+
+def record(event: str, payload: dict, **fields) -> None:
+    """One line per decision: refused, asked, ran. "ran" after "asked" is Juniper's yes. "asked" with no
+    "ran" is a no, or a prompt nobody answered: Claude Code reports neither, so this cannot tell which.
+    The command itself is left out, because it can hold a secret; tool_use_id finds it in the transcript.
+    Never breaks the decision."""
+    try:
+        row = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "event": event, "host": os.uname().nodename,
+               "session_id": payload.get("session_id"), "tool_use_id": payload.get("tool_use_id"),
+               "permission_mode": payload.get("permission_mode"), "cwd": payload.get("cwd"), **fields}
+        os.makedirs(os.path.dirname(log_path()), exist_ok=True)
+        fd = os.open(log_path(), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def record_ran(payload: dict, command: str) -> None:
+    """After a command ran: if it is one Juniper was asked about, write down that she said yes."""
+    try:
+        with open(log_path(), encoding="utf-8") as fh:
+            rows = [json.loads(line) for line in fh.readlines()[-500:]]
+    except Exception:
+        return
+    mine = [r for r in rows if r.get("session_id") == payload.get("session_id")]
+    done = {r.get("asked_at") for r in mine if r["event"] == "ran"}
+    for row in reversed(mine):
+        # Another hook may rewrite the command, so the stated reason also identifies it.
+        same = row.get("tool_use_id") == payload.get("tool_use_id") or any(a and a in command for a in row.get("claude_says", []))
+        if row["event"] == "asked" and same and row["at"] not in done:
+            record("ran", payload, asked_at=row["at"], what=row.get("what"),
+                   failed=payload.get("hook_event_name") == "PostToolUseFailure")
+            return
+
+
+def decide(command: str, cwd: str, facts: dict | None = None) -> tuple[str, str] | None:
+    """facts, when given, receives what the decision log keeps."""
+    facts = {} if facts is None else facts
+    _give_up_at[0] = time.monotonic() + DECIDE_SECONDS
     found = scan(command, Ctx(cwd))
     if not found:
         return None
     whats = list(dict.fromkeys(f.what for f in found))
-    missing = [f for f in found if not f.asked or len(f.ask_text) < MIN_ASK_CHARS]
+    facts.update(what=whats, claude_says=list(dict.fromkeys(f.ask_text for f in found if f.ask_text)))
+    missing = [f for f in found if not f.asked or len(f.ask_text) < MIN_ASK_CHARS or len(f.ask_text.split()) < MIN_ASK_WORDS]
     if missing:
         return "deny", (
             f"[deploy-permission] Not run. This command {'; and '.join(whats)}. Only Juniper can approve that.\n"
@@ -809,7 +887,8 @@ def decide(command: str, cwd: str) -> tuple[str, str] | None:
             f"(example: cd /repo && {ASK_VAR}=\"Restarts Hub. Chat is down about a minute.\" git pull). "
             "Juniper then gets a yes/no prompt. The variable approves nothing by itself. "
             "A setting change Juniper approved does not cover the restart it needs. Do not look for another way to run it. "
-            "Inside tmux, put it inside the typed command. If nobody is at the keyboard, leave it undone and say so."
+            "Inside tmux, put it inside the typed command. "
+            "If nobody is at the keyboard, leave it undone: say so on the pull request, or on an issue labelled needs-juniper."
         )
     tops = list(dict.fromkeys((f.top, f.kind) for f in found if f.top and f.kind))
     for top in dict.fromkeys(t for t, _ in tops):
@@ -822,7 +901,12 @@ def decide(command: str, cwd: str) -> tuple[str, str] | None:
     lines = ["DEPLOY: Claude needs your yes."]
     lines += [f"Claude says: {t}" for t in dict.fromkeys(f.ask_text for f in found)]
     lines += [f"This command {w}." for w in whats]
-    lines += [deploy_preview(top, kind) for top, kind in tops if kind in {"pull", "rebuild"}]
+    computed = [deploy_preview(top, kind) for top, kind in tops if kind in {"pull", "rebuild"}]
+    files = [c for f in found for c in f.compose or []]
+    if files:
+        computed.append(running_containers(files))
+    facts["computed"] = computed
+    lines += computed
     lines.append("Yes runs it once. No changes nothing.")
     return "ask", "\n".join(lines)
 
@@ -836,8 +920,13 @@ def main() -> None:
         return
     if not command.strip():
         return
+    if str(payload.get("hook_event_name") or "").startswith("PostToolUse"):
+        if ASK_VAR in command:
+            record_ran(payload, command)
+        return
+    facts: dict = {}
     try:
-        result = decide(command, cwd)
+        result = decide(command, cwd, facts)
     except Exception as exc:      # a bug here must not block ordinary work, nor wave a deploy through
         if not FALLBACK.search(command) and not isinstance(exc, OutOfTime):
             return
@@ -845,10 +934,15 @@ def main() -> None:
     if result is None:
         return
     decision, reason = result
+    record("asked" if decision == "ask" else "refused", payload, **facts)
     sys.stdout.write(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason,
     }}, ensure_ascii=False))
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["--record-refusal"]:      # called by the deploy scripts when they refuse
+        record("refused", {"session_id": os.environ.get("CLAUDE_CODE_SESSION_ID"), "cwd": os.getcwd()},
+               what=[" ".join(sys.argv[2:])], claude_says=[], by="deploy script")
+    else:
+        main()

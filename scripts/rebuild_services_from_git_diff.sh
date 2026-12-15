@@ -132,6 +132,8 @@ if [ -n "${CLAUDECODE:-}" ] && [ -z "${ORION_DEPLOY_ASK:-}" ] && [ ! -t 0 ] && [
     echo "Claude: tell Juniper what this restarts, then run it directly:" >&2
     echo "  ORION_DEPLOY_ASK=\"<which services, what stops, how long>\" $REPO_ROOT/scripts/rebuild_services_from_git_diff.sh" >&2
     echo "If origin/main has moved since, use git pull with the same prefix instead; it includes these commits." >&2
+    echo "If nobody is at the keyboard, leave it undone and say so on the pull request or on an issue labelled needs-juniper." >&2
+    python3 "$REPO_ROOT/scripts/hooks/deploy_permission_gate.py" --record-refusal "rebuild_services_from_git_diff.sh (post-pull rebuild)" 2>/dev/null || true
     exit 1
 fi
 

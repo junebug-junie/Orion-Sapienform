@@ -97,7 +97,7 @@ jobs:
         run: python -m pytest tests/scripts/test_pull_request_brief_gate.py -q -p no:cacheprovider
 
       # No Claude session deploys without Juniper's yes: hook, installer, deploy-script refusals.
-      - name: Deploy permission gate
+      - name: Deploy permission gate, its decision log and its replay
         run: python -m pytest tests/scripts/test_deploy_permission_gate.py -q -p no:cacheprovider
 
       - name: Env sync preserves overrides and reaches admission templates

@@ -322,6 +322,13 @@ function tenClouds(newest) {
   };
 }
 
+test("an emptied store reads empty, and clouds name the days they were grouped from", { skip: !JSDOM }, () => {
+  const bare = mounted({ windowsBody: { windows: [], message_groups: { clouds: [], concepts: [] } } });
+  try { assert.equal(bare.$("#mindAtlas").getAttribute("data-message-groups"), "empty"); } finally { bare.done(); }
+  const page = mounted({ windowsBody: tenClouds() });
+  try { assert.match(page.$("[data-foot]").textContent, /Groups, shares, names.*from the rows of Dec 12 to Dec 12\./); } finally { page.done(); }
+});
+
 test("a gap as the first window does not hide the message clouds", { skip: !JSDOM }, () => {
   const body = tenClouds();
   body.windows.unshift({ gap: true, window_start: "2026-12-11T18:00:00Z", window_end: "2026-12-12T00:00:00Z", label: "missing window" });

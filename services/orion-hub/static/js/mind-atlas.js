@@ -2167,7 +2167,7 @@
       } else if (!tracts.length) {
         var sent = (organBody.contacts || []).reduce(function (sum, c) { return sum + (c.rail === "bus_publish" ? Number(c.count) || 0 : 0); }, 0);
         html += sent > 0
-          ? '<p data-sent-no-path="1">It sent ' + esc(fmt(sent)) + " messages in this window. No path is stored for them, so this does not show who they reached.</p>"
+          ? '<p data-sent-no-path="1">It sent ' + esc(fmt(sent)) + " messages in this window. No path is stored for them, so this does not show who they reached. A link is only stored when another organ sends a message with the same correlation id.</p>"
           : "<p>No path in this window.</p>";
       }
       return html;
@@ -2273,7 +2273,7 @@
       container.querySelectorAll("[data-basis]").forEach(function (button) { button.setAttribute("aria-pressed", (button.getAttribute("data-basis") === "messages") === grouped() ? "true" : "false"); });
       container.querySelector("[data-basis='messages']").disabled = !!fallbackLine();
       container.setAttribute("data-clouds", grouped() ? "messages" : "tokens");
-      container.setAttribute("data-message-groups", windows().length ? model.messageState : "");
+      container.setAttribute("data-message-groups", phase === "loading" && !windows().length ? "loading" : phase === "error" && !windows().length ? "error" : model.messageState);
       container.querySelectorAll("[data-only]").forEach(function (el) { el.hidden = el.getAttribute("data-only") === "clouds" ? mode !== "clouds" : mode !== "mesh" && mode !== "block"; });
       container.querySelector("[data-play]").innerHTML = playing ? "&#10073;&#10073; Pause" : "&#9654; Play";
       if ((phase === "loading" || phase === "error") && !windows().length) {
@@ -2312,7 +2312,9 @@
       whenEl.textContent = spanText(epoch(row.window_start), epoch(row.window_end));
       container.querySelector("[data-sub]").textContent = fmt(model.messages) + " messages, " + model.N + " organs, " + model.F + " " + (shownGrain() === "1h" ? "one-hour" : "six-hour") + " windows, "
         + dayText(model.t0) + " to " + dayText(model.t1 == null ? null : model.t1 - 1) + " (UTC). Every dot and line comes from a stored row.";
-      var bits = [FEET[mode]];
+      var bits = [mode === "clouds" && grouped()
+        ? "Groups, shares, names, colours and places are worked out for this page load, from the rows of " + dayText(model.t0) + " to " + dayText(model.t1 == null ? null : model.t1 - 1) + ". They can change later. They are not anatomy."
+        : FEET[mode]];
       var gpuNote = gpuLensNote(timelineLens());
       if (gpuNote) bits.push(gpuNote);
       var stored = windows().filter(function (item) { return item && !item.gap && item.window_start; });

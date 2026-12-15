@@ -15,6 +15,9 @@ from .settings import settings
 logger = logging.getLogger("orion-llm-gateway.vllm_effort")
 
 _registry = settings.load_profile_registry()
+if not _registry.profiles:
+    logger.error("vllm_effort_no_profiles path=%s: effort words are forwarded untranslated, so a model "
+                 "that rejects one answers 400", settings.llm_profiles_config_path)
 
 
 def effort_aliases(profile_name: str | None) -> dict[str, str]:

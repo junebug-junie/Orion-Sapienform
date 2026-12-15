@@ -2572,8 +2572,8 @@ profiles:
     backend: vllm
     task_type: analysis
     model_id: /models/Qwen3.8-27B-QUASAR-NVFP4
-    # Thinking-effort words the gateway rewrites for this model. This template takes only low, medium
-    # and xhigh and answers 400 to the rest; Claude Code sends high. Changing model_id? Render the new
+    # Thinking-effort words the gateway rewrites for this model. This template takes low, medium and
+    # xhigh and answers 400 to high and max; Claude Code sends high. Changing model_id? Render the new
     # template with each level, then update both fields (a gateway test fails until you do).
     effort:
       checked_for: /models/Qwen3.8-27B-QUASAR-NVFP4

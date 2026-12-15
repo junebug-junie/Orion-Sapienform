@@ -77,6 +77,18 @@ test('click, confirm, post, render', {skip: !JSDOM && 'jsdom not installed'}, as
   assert.equal(list.children.length, 0, 'an unknown state never keeps the last known one');
   assert.equal(pill.hidden, true);
   assert.match(document.getElementById('restModeNotice').textContent, /bus_unavailable/);
+  // Two reads overlap (slow Redis): each still draws, unless something newer already has.
+  const waiting = [];
+  globalThis.fetch = () => new Promise((r) => waiting.push((status) => r({ok: true, json: async () => ({hosts: [host({status})]})})));
+  const [first, second, third] = [modal.refresh(), modal.refresh(), modal.refresh()];
+  waiting[0]('resting');
+  await first;
+  assert.equal(pill.textContent, '1 at rest', 'an older reply draws while the newer one is still out');
+  waiting[2]('awake');
+  await third;
+  waiting[1]('resting');
+  await second;
+  assert.equal(pill.hidden, true, 'a late older reply never replaces a newer one');
   modal.close();
   assert.ok(document.getElementById('restModeModalRoot').classList.contains('hidden'));
 });

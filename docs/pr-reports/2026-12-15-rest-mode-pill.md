@@ -22,6 +22,12 @@ None.
 - `node --test rest-mode.test.js` with jsdom: 4 passed
 - Headless Chromium with the real button, window and script: "Rest mode 1 at rest" when hecate rests, no pill when all are awake, no page errors
 
+## Review findings fixed
+
+- Finding: when the record was slow to read, almost every reply was thrown away, so an old "1 at rest" stayed up with no error.
+  - Fix: a reply is dropped only when something newer is already drawn.
+  - Evidence: the overlapping-reads part of `click, confirm, post, render`
+
 ## Evals run
 
 None. This is a display change.

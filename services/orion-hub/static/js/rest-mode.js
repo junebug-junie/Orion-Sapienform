@@ -70,7 +70,8 @@
     if (!openButton || !modal || !list || !notice) return null;
     let timer = null;
     let busy = false;
-    let readSeq = 0; // only the newest read may draw, so a slow one cannot undo a fresh mark
+    let readSeq = 0;
+    let drawnSeq = 0; // a read older than what is drawn is dropped, so a slow one cannot undo a fresh mark
 
     function setPill(hosts) {
       if (!pill) return;
@@ -121,11 +122,13 @@
       const seq = ++readSeq;
       try {
         const state = await call('/api/rest-mode/state', {cache: 'no-store'});
-        if (busy || seq !== readSeq) return;
+        if (busy || seq < drawnSeq) return;
+        drawnSeq = seq;
         render(state);
         notice.textContent = '';
       } catch (err) {
-        if (busy || seq !== readSeq) return;
+        if (busy || seq < drawnSeq) return;
+        drawnSeq = seq;
         // An unknown state must not keep showing the last known one.
         setPill([]);
         list.textContent = '';
@@ -136,7 +139,7 @@
     async function mark(host, action, powerControl) {
       if (busy || !root.confirm(confirmText(host, action, powerControl))) return;
       busy = true;
-      readSeq += 1; // a read already in flight is older than this mark
+      drawnSeq = ++readSeq; // a read already in flight is older than this mark
       try {
         render(await call('/api/rest-mode/mark', {
           method: 'POST',

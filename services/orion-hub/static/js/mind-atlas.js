@@ -301,7 +301,7 @@
     ".mind-atlas-stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}",
     ".mind-atlas-zoom{position:absolute;right:10px;top:10px;display:flex;flex-direction:column;gap:4px}",
     ".mind-atlas-zoom button{width:30px;height:30px;padding:0;font-size:16px}",
-    ".mind-atlas-hint{position:absolute;left:12px;bottom:8px;right:60px;color:#9c9c9c;font-size:12px;pointer-events:none}",
+    ".mind-atlas-hint{position:absolute;left:8px;bottom:6px;max-width:calc(100% - 16px);box-sizing:border-box;padding:2px 6px;border-radius:6px;background:rgba(26,26,26,0.88);color:#9c9c9c;font-size:12px;pointer-events:none}",
     ".mind-atlas-tip{position:absolute;display:none;max-width:260px;background:#0b0b0b;border:1px solid rgba(255,255,255,.25);border-radius:7px;padding:6px 9px;font-size:12px;pointer-events:none;z-index:2}",
     ".mind-atlas-tip span{color:#9c9c9c}",
     ".mind-atlas-panel{flex:0 0 330px;min-height:0;overflow:auto;background:#191919;border:1px solid rgba(255,255,255,.10);border-radius:10px;padding:12px 14px}",
@@ -2148,7 +2148,7 @@
       html += '<p data-order="1">' + esc(tractBody.order_note || ORDER_NOTE) + "</p>";
       (tractBody.segments || []).forEach(function (segment) {
         var line = attachedNothing(segment);
-        if (line) html += '<p data-model-work="1">' + esc(line) + "</p>";
+        if (line) html += '<p data-model-work="1">Model and GPU work on this path: ' + esc(line) + ".</p>";
         var missed = notLookedLine(segment);
         if (!line && missed) html += '<p data-not-looked="1">' + esc(missed) + "</p>";
         html += '<ol class="mind-atlas-steps">';

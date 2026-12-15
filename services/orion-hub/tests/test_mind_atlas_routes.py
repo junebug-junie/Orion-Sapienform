@@ -292,6 +292,23 @@ def test_the_family_tree_stays_on_the_picture():
     assert body["windows"][0]["concepts"][0]["event"] == "born"
 
 
+def test_windows_carry_one_message_grouping_for_the_whole_record():
+    def sent(start, src, channel):
+        return {"bucket_start": start, "rail": "bus_publish", "src_kind": "organ", "src": src, "dst_kind": "channel", "dst": channel, "count": 5}
+
+    later = datetime(2026, 12, 13, tzinfo=timezone.utc)
+    body = atlas.assemble_windows(
+        [_window(T0, partial=False), _window(later, partial=False)],
+        [],
+        [sent(T0, "orion-vision-host", "orion:vision:frames"), sent(later, "bus", "orion:grammar:event"), sent(T0, "http:openai", "orion:door:x")],
+        grain="6h",
+        lens="tokens",
+    )
+    groups = body["message_groups"]
+    assert {c["name"] for c in groups["clouds"]} == {"frames · vision", "event · grammar"}
+    assert {o for c in groups["concepts"] for o in c["organs"]} == {"vision-host", "bus"}
+
+
 def test_a_tract_says_order_of_arrival_not_cause():
     shaped = atlas.shape_tract(
         "cid-1",

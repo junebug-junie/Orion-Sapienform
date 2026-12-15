@@ -136,7 +136,8 @@
       name: "Orion share", kwh: fmtPct(b.orion_share), usd: "",
       note: (b.overlap_hours ? "of the kWh, over " + b.overlap_hours + " h both meters have"
         : b.orion_kwh === null ? "no Orion data" : b.house_kwh === null ? "needs RMP data" : "no hour both meters have") +
-        (b.orion_kwh !== null && leftOut > 0 ? "; " + hours(leftOut) + " h left out, not every machine was measured" : ""),
+        (b.orion_kwh !== null && leftOut > 0 ? "; " + hours(leftOut) + " h left out, not every machine was measured" : "") +
+        (b.readings_start_day ? "; Orion's readings start " + b.readings_start_day : ""),
     });
     var delta = deltaPoint(b);
     rows.push({
@@ -200,6 +201,7 @@
   // has not priced yet at its latest rate, like the body-economy money figure, so the two agree.
   // Only Month gets a projection, and only after 3 measured and priced days: each meter's average
   // fully measured hour so far, times the hours in the month, so a lost feed does not pull it down.
+  // While a machine's reading is missing there is no projection: nobody knows if it is still drawing.
   function soFarText(buckets, pick, grain, silent) {
     var b = buckets[buckets.length - 1];
     if (!pick || !b || b === pick.bucket || b.complete || grain === "hour" || grain === "day") return "";
@@ -207,21 +209,17 @@
     var lost = orionKwhPartial(b);
     var text = b.label + " so far: Orion " + atLeast(fmtUsd(b.orion_usd_carried), lost) + " over " + hours(orionHours(b)) + " h" +
       (b.carried_hours ? " (" + hours(b.carried_hours) + " h RMP has not priced yet are at its latest rate)" : "") +
-      (lost ? ", missing a machine's reading in " + hours(Math.floor(b.hours_elapsed) - (b.measured_hours || 0)) + " h" : "") + ". " +
+      (lost && b.left_out_hours ? ", missing a machine's reading in " + hours(b.left_out_hours) + " h" : "") + ". " +
       (b.house_priced_hours ? "House " + fmtUsd(b.house_usd) + " for the " + hours(b.house_priced_hours) + " h RMP has priced." : "RMP has priced no house hours yet.");
     if (grain === "month" && b.house_priced_hours >= 72 && b.measured_hours >= 72) {
+      if (silent && silent.length) return text + " No whole-month estimate while a machine's reading is missing.";
       var total = (Date.parse(b.end) - Date.parse(b.start)) / 3600000;
       text += " At this pace the whole month comes to about $" + Math.round(b.orion_usd_measured * total / b.measured_hours) +
         " for Orion and $" + Math.round(b.house_usd * total / b.house_priced_hours) +
-        " for the house. It can end lower: each RMP billing cycle starts with cheaper kWh.";
-      if (silent && silent.length) text += " It counts " + silentNames(silent) + " as still on, at the level from before the reading stopped.";
-    }
+        " for the house. It can end lower: each RMP billing cycle starts with cheaper kWh.";    }
     return text;
   }
 
-  function silentNames(silent) {
-    return silent.map(function (s) { return sourceName(s.source); }).join(" and ");
-  }
   // Names each machine whose power reading stopped, so a frozen share has a visible cause.
   function silentText(silent, totalsStopped) {
     if (!silent || !silent.length) return "";
@@ -544,7 +542,7 @@
     }
     status.textContent = data.sources.length ? silentText(data.silent_sources, data.totals_stopped) : "No Orion energy rows yet: sql-writer fills them every 10 minutes.";
     var view = Object.assign({}, data, { buckets: trimLeadingEmpty(data.buckets) });
-    renderTiles(doc, view.buckets, data.grain, data.totals_stopped ? [] : data.silent_sources);
+    renderTiles(doc, view.buckets, data.grain, data.silent_sources);
     doc.getElementById("oeHourNote").classList.toggle("hidden", data.grain !== "hour");
     renderLegend(doc.getElementById("oeLegend"), data.sources);
     renderLegend(doc.getElementById("oeUsdLegend"), data.sources, "house (RMP energy charges)", true);

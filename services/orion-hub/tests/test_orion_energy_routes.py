@@ -185,6 +185,17 @@ def test_left_out_hours_skip_the_running_hour_and_count_blackouts() -> None:
     assert agg(orion_rows=full, periods=1, now=utc(2026, 10, 22, 18, 5), source_spans=spans)["buckets"][0]["left_out_hours"] == 0
 
 
+def test_hours_before_the_first_reading_are_not_left_out() -> None:
+    first, now = utc(2026, 9, 22), utc(2026, 9, 24, 12, 30)
+    rows = [orion(first + timedelta(hours=n), "athena", 0.5) for n in range(60) if n not in (10, 11)]
+    year, month = (agg(orion_rows=rows, grain=g, periods=1, now=now, source_spans=[span("athena", first, now)])["buckets"][0]
+                   for g in ("year", "month"))
+    for b in (year, month):  # two lost hours, not the months before there was a meter
+        assert (b["left_out_hours"], b["readings_start_day"]) == (2, "Sep 21")
+    before, after = agg(orion_rows=rows, grain="day", periods=4, now=now, source_spans=[span("athena", first, now)])["buckets"][::3]
+    assert (before["left_out_hours"], after["readings_start_day"]) == (0, None)
+
+
 def test_silence_counts_from_the_end_of_the_last_hour_and_a_stopped_rollup_is_not_a_machine() -> None:
     started, last = utc(2026, 9, 22), utc(2026, 12, 13, 8)
     spans = [span("hecate", started, last), span("athena", started, utc(2026, 12, 13, 12))]
@@ -254,6 +265,21 @@ def test_carried_dollars_match_the_body_economy_rule() -> None:
     assert b["carried_hours"] == sum(how == "carried" for _, _, how in dig) == 3
     # hours[0] has no rate at or before it: unknown, not a smaller bill
     assert agg(orion_rows=rows, price_rows=price_rows, periods=1)["buckets"][0]["orion_usd_carried"] is None
+
+
+def test_money_check_script_tells_agreement_from_mismatch_and_from_no_answer() -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("check_energy_tab_money", REPO_ROOT / "scripts/check_energy_tab_money.py")
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    h = utc(2026, 10, 22, 14)
+    tab = agg(orion_rows=[orion(h, "athena", 10.0)], price_rows=[{"hour_start": h, "usd": 2.0, "marginal_usd_per_kwh": 0.1}],
+              grain="month", periods=1)
+    body = lambda level: {"limits": [{"constraint": "energy", "now": {"level": level}}]}  # noqa: E731
+    assert [check.compare(tab, body(v), 0.10)[0] for v in (1.05, 1.2, None)] == [0, 1, 2]
+    assert check.compare({"ok": False}, body(1.0), 0.10)[0] == 2
+    assert check.compare({"ok": True, "buckets": [{}]}, body(1.0), 0.10)[0] == 2  # a Hub older than this tab
 
 
 def test_hour_grain_labels_and_window() -> None:

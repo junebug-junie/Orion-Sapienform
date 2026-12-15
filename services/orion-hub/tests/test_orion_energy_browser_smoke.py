@@ -130,7 +130,8 @@ def test_time_frame_buttons_cost_chart_and_side_by_side_tooltips():
         circe_stops[0] = datetime(2026, 12, 13, 9, tzinfo=timezone.utc)
         click("month")
         page.wait_for_function("() => document.getElementById('oeStatus').textContent.includes('circe')", timeout=5000)
-        assert "It counts circe as still on" in page.inner_text("#oeSoFar")
+        assert "No whole-month estimate" in page.inner_text("#oeSoFar")
+        assert "At this pace" not in page.inner_text("#oeSoFar")
         if os.environ.get("ORION_ENERGY_SMOKE_SHOT"):
             page.screenshot(path=os.environ["ORION_ENERGY_SMOKE_SHOT"], full_page=True)
         assert errors == [], errors

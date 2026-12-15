@@ -100,14 +100,16 @@ test("with no full period the tiles name the days they cover", () => {
 
 test("a lost machine feed marks Orion's numbers as a floor and does not pull the projection down", () => {
   const nov = bucket({ label: "Nov 2026", hours_elapsed: 721, overlap_hours: 721 });
-  const dec = bucket({ label: "Dec 2026", complete: false, hours_elapsed: 333.5, overlap_hours: 213, measured_hours: 213, orion_hours: 333, orion_kwh: 432,
+  const dec = bucket({ label: "Dec 2026", complete: false, hours_elapsed: 333.5, overlap_hours: 213, measured_hours: 213, left_out_hours: 120, orion_hours: 333, orion_kwh: 432,
     orion_priced_kwh: 432, orion_usd: 54.24, orion_usd_carried: 54.24, orion_usd_measured: 44.4, carried_hours: 0, house_usd: 132.98,
     house_priced_hours: 290, kwh_by_source: { circe: 222 }, covered_hours_by_source: { circe: 213 },
     start: "2026-12-01T07:00:00Z", end: "2027-01-01T07:00:00Z" });
   assert.match(tab.soFarText([nov, dec], tab.tileBucket([nov, dec]), "month"),
     /^Dec 2026 so far: Orion ≥\$54\.24 over 333 h, missing a machine's reading in 120 h\..* about \$155 for Orion/);
   const silent = [{ source: "hecate", last_hour: "2026-12-10T04:00:00Z", last_label: "Dec 9 9pm" }];
-  assert.match(tab.soFarText([nov, dec], tab.tileBucket([nov, dec]), "month", silent), /It counts hecate as still on, at the level from before the reading stopped\.$/);
+  const held = tab.soFarText([nov, dec], tab.tileBucket([nov, dec]), "month", silent);
+  assert.match(held, /No whole-month estimate while a machine's reading is missing\.$/);
+  assert.doesNotMatch(held, /At this pace/);
   assert.equal(tab.silentText(silent), "No power reading now from hecate (last one in the hour of Dec 9 9pm). Hours without it are left out of the tiles and the share.");
   assert.equal(tab.silentText([]), "");
   assert.match(tab.silentText(silent, true), /^Orion's hourly power totals stopped updating/);
@@ -159,6 +161,8 @@ test("tooltip says how many hours the share left out, blackouts included", () =>
   // 24 h day: 20 fully measured, 1 partly, 3 with no Orion row at all
   const rows = tab.tooltipRows(bucket({ orion_kwh: 40, overlap_hours: 20, measured_hours: 20, partial_hours: 1, left_out_hours: 4, orion_share: 0.5 }), []);
   assert.equal(rows.find((r) => r.name === "Orion share").note, "of the kWh, over 20 h both meters have; 4 h left out, not every machine was measured");
+  const first = tab.tooltipRows(bucket({ orion_kwh: 40, overlap_hours: 20, left_out_hours: 0, readings_start_day: "Sep 21" }), []);
+  assert.equal(first.find((r) => r.name === "Orion share").note, "of the kWh, over 20 h both meters have; Orion's readings start Sep 21");
   // the hour still running is partly covered: not a missing machine, and not a whole hour
   const now = tab.tooltipRows(bucket({ complete: false, hours_elapsed: 20.4, orion_kwh: 40, overlap_hours: 5, measured_hours: 20, partial_hours: 1,
     left_out_hours: 0, orion_hours: 21, orion_priced_hours: 5, orion_priced_kwh: 10, orion_usd: 1 }), []);

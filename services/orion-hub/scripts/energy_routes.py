@@ -329,6 +329,8 @@ def aggregate_orion_energy(
 
     source_spans = list(source_spans)
     first_hour = {str(r["source"]): _utc(r["first_hour"]) for r in source_spans}
+    # Before the first reading of any source there was nothing to miss.
+    readings_start = min(first_hour.values(), default=None)
     silent, expected = [], 0
     settled = (_utc(now) - _ROLLUP_SLACK).replace(minute=0, second=0, microsecond=0)
     for r in sorted(source_spans, key=lambda r: _source_sort_key(str(r["source"]))):
@@ -423,7 +425,8 @@ def aggregate_orion_energy(
     out_buckets = []
     for start, end, b in zip(starts, ends, buckets):
         elapsed = (min(_utc(end), now_utc) - _utc(start)).total_seconds() / 3600.0
-        settled_hours = max(0, int((min(_utc(end), settled) - _utc(start)).total_seconds() // 3600))
+        counted_from = max(_utc(start), readings_start) if readings_start else _utc(start)
+        settled_hours = max(0, int((min(_utc(end), settled) - counted_from).total_seconds() // 3600))
         orion_kwh = sum(b["kwh"].values()) if b["kwh"] else None
         out_buckets.append({
             "start": _iso(start),
@@ -441,8 +444,12 @@ def aggregate_orion_energy(
             "house_hours": b["house_hours"],
             "overlap_hours": b["overlap_hours"],
             "partial_hours": b["partial_hours"],
-            # Finished hours some expected source was not measured in, hours with no row at all included.
+            # Finished hours since the first reading some expected source was not measured in, hours with no
+            # row at all included.
             "left_out_hours": max(0, settled_hours - b["settled_measured"]),
+            # Set only on the period the readings start in: its earlier hours were never metered.
+            "readings_start_day": (readings_start.astimezone(tz).strftime("%b %-d")
+                                   if readings_start and _utc(start) < readings_start < _utc(end) else None),
             # First and last local day the share covers, so a half-filled period can name its dates.
             "overlap_first_day": b["overlap_first"].astimezone(tz).strftime("%b %-d") if b["overlap_first"] else None,
             "overlap_last_day": b["overlap_last"].astimezone(tz).strftime("%b %-d") if b["overlap_last"] else None,

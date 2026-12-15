@@ -3640,8 +3640,9 @@ was measured, the share and the rest of the house. "≥" means more than 0.5% of
 period is missing (lost by a meter, or not sent or priced by RMP yet), so the real figure is higher. The tile dollars cover the
 share's hours (`orion_usd_overlap`, `house_usd_overlap`), like the tile kWh. The tiles show the last full period of the chosen time frame (finished, and both
 meters cover 90% of it), named above them; a line below gives the running period so far, and for
-Month a whole-month projection. Its Orion dollars (`orion_usd_carried`) price the hours RMP has not priced
-yet at the newest earlier rate, the rule `body-economy money` uses, so the two figures agree. With no full
+Month a whole-month projection (none while a machine's reading is missing). Its Orion dollars (`orion_usd_carried`) price the hours RMP has not priced
+yet at the newest earlier rate, the rule `body-economy money` uses, so the two figures agree: `python3 scripts/check_energy_tab_money.py` checks it live. A new RMP tariff version re-prices
+past hours, so a past period's dollars can change; both figures read the newest price. With no full
 period yet (Quarter, Year) the tiles show the one with the most hours both meters cover, and name its days. Never the whole window: every window reaches back past the first Orion
 reading, so window totals read the same from Week to Year. Browser check:
 `tests/test_orion_energy_browser_smoke.py`.
@@ -3655,7 +3656,9 @@ Monday). Rules:
   ~24 h lag never reads as Orion using the whole house -- and only hours where every expected
   source was measured for 90% of the hour (`partial_hours` counts the ones left out). A source is
   expected from its first reading on, so a machine with no row is unmeasured, not zero; for a
-  machine that leaves the mesh, add the first hour it is gone to `_RETIRED_FROM` in `scripts/energy_routes.py`.
+  machine that leaves the mesh, add the first hour it is gone to `_RETIRED_FROM` in `scripts/energy_routes.py`,
+  then rebuild and redeploy Hub (the code is baked into the image; a restart is not enough).
+  `left_out_hours` counts finished hours since the first reading that missed a source.
   An expected source silent for 3 hours is in `silent_sources`, and the page names it and its last hour; all of them at once means the rollup stopped (`totals_stopped`).
   A machine asleep is not silent: hecate's watts come from the power strip, about 96 W in standby. The two
   kWh tiles cover those same hours.

@@ -30,7 +30,8 @@ def _aggregate():
     tree = ast.parse((HUB / "scripts/energy_routes.py").read_text(encoding="utf-8"))
     keep = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and not n.decorator_list)
             or (isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
-                and n.targets[0].id in {"_DEFAULT_PERIODS", "_SOURCE_ORDER", "_COOLING", "_SHARE_MIN_COVERED_SEC"})]
+                and n.targets[0].id in {"_DEFAULT_PERIODS", "_SOURCE_ORDER", "_COOLING", "_SHARE_MIN_COVERED_SEC",
+                                       "_RETIRED_AFTER"})]
     future = ast.parse("from __future__ import annotations").body
     space = {"date": date, "datetime": datetime, "timedelta": timedelta, "timezone": timezone, "ZoneInfo": ZoneInfo,
              "Any": Any, "Iterable": Iterable, "Mapping": Mapping, "Optional": Optional}
@@ -50,7 +51,9 @@ def _payload(space, grain: str) -> dict:
         hour += timedelta(hours=1)
     return space["aggregate_orion_energy"](
         orion_rows=orion_rows, house_rows=house_rows, price_rows=price_rows, grain=grain,
-        periods=space["_DEFAULT_PERIODS"][grain], tz=ZoneInfo("America/Denver"), now=NOW)
+        periods=space["_DEFAULT_PERIODS"][grain], tz=ZoneInfo("America/Denver"), now=NOW,
+        source_spans=[{"source": s, "first_hour": ORION_START, "last_hour": NOW.replace(minute=0)}
+                      for s in ("athena", "circe", "cooling")])
 
 
 def test_time_frame_buttons_cost_chart_and_side_by_side_tooltips():
@@ -100,7 +103,7 @@ def test_time_frame_buttons_cost_chart_and_side_by_side_tooltips():
         assert len(set(tiles.values())) == 6, tiles  # the bug: Week..Year all said the same number
 
         click("month")
-        assert page.inner_text("#oeSoFar").startswith("Dec 2026 so far (Dec 1 to Dec 13): Orion $")
+        assert page.inner_text("#oeSoFar").startswith("Dec 2026 so far: Orion $")
         assert page.locator("#oeKwhChart .hit").count() == 4  # Sep..Dec: empty months before are trimmed
         for chart in ("#oeKwhChart", "#oeUsdChart"):
             page.locator(f"{chart} .hit").nth(2).hover()  # Nov: every hour priced

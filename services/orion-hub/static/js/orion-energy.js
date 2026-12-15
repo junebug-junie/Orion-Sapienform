@@ -136,20 +136,18 @@
   // first Orion reading, so whole-window totals read the same for Week through Year. The tiles
   // show one period instead: the newest FINISHED one both meters cover for 90% of its time, so
   // "Month" is a whole month next to a monthly bill, never the first days of this one. With no
-  // such period (Quarter and Year, for now): the newest at least half covered so far, else any.
+  // such period (Quarter and Year, for now): the one with the most hours both meters cover, so
+  // January never swaps a year's worth of readings for its own first days. Ties go to the newest.
   function tileBucket(buckets) {
-    var last = buckets.length - 1, most = -1, any = -1;
-    for (var i = last; i >= 0; i--) {
+    var best = -1;
+    for (var i = buckets.length - 1; i >= 0; i--) {
       var b = buckets[i];
       if (!b.overlap_hours) continue;
-      if (b.complete && b.overlap_hours >= 0.9 * b.hours_elapsed) return { bucket: b, newest: i === last, why: "full" };
-      if (any < 0) any = i;
-      if (most < 0 && b.overlap_hours >= 0.5 * b.hours_elapsed) most = i;
+      if (b.complete && b.overlap_hours >= 0.9 * b.hours_elapsed) return { bucket: b, why: "full" };
+      if (best < 0 || b.overlap_hours > buckets[best].overlap_hours) best = i;
     }
-    if (last < 0) return null;
-    if (any < 0) return { bucket: buckets[last], newest: true, why: "none" };
-    return most >= 0 ? { bucket: buckets[most], newest: most === last, why: "most" }
-      : { bucket: buckets[any], newest: any === last, why: "some" };
+    if (!buckets.length) return null;
+    return best < 0 ? { bucket: buckets[buckets.length - 1], why: "none" } : { bucket: buckets[best], why: "some" };
   }
 
   // The days the share's hours fall in: "Oct 1 to Dec 13".
@@ -158,27 +156,43 @@
     return b.overlap_first_day === b.overlap_last_day ? b.overlap_first_day : b.overlap_first_day + " to " + b.overlap_last_day;
   }
 
+  function hours(n) { return Math.round(n).toLocaleString("en-US"); }
+
+  // Hours both meters cover, short of the period's: the tiles' kWh and $ are then a floor.
+  function tilePartial(b) {
+    return short(b.overlap_hours, Math.floor(b.hours_elapsed));
+  }
+  function ofHours(b, n) {
+    return n < Math.floor(b.hours_elapsed) ? hours(n) + " of " + hours(b.hours_elapsed) + " h" : hours(n) + " h";
+  }
+
   function periodText(pick, grain) {
     if (!pick) return "";
     var b = pick.bucket;
     var name = "Tiles show " + b.label;
     if (pick.why === "none") return name + (b.complete ? "" : ", so far") + ". RMP has sent no hour here that Orion's meters also cover, so the house, share and $ are unknown.";
-    if (pick.why === "full") return name + ", the last full " + grain + " RMP has sent. Hover a bar for any other period.";
+    if (pick.why === "full") return name + ", the last full " + grain + " both meters cover. Hover a bar for any other period.";
     var long = grain !== "hour" && grain !== "day";
     return name + ", not a full " + grain + ": both meters cover only " +
-      (long && coveredDays(b) ? coveredDays(b) : b.overlap_hours + " h of it") + ". Hover a bar for any other period.";
+      (long && coveredDays(b) ? coveredDays(b) + " (" + hours(b.overlap_hours) + " h)" : hours(b.overlap_hours) + " h of it") + ". Hover a bar for any other period.";
   }
 
-  // The period still running, when the tiles show an earlier one. Only Month gets a projection,
-  // and only after 3 priced days: the average priced hour so far, times the hours in the month.
+  // The period still running, when the tiles show an earlier one. Orion's $ prices the hours RMP
+  // has not priced yet at its latest rate, like the body-economy money figure, so the two agree.
+  // Only Month gets a projection, and only after 3 priced days: each meter's average hour so far,
+  // times the hours in the month.
   function soFarText(buckets, pick, grain) {
     var b = buckets[buckets.length - 1];
-    if (!pick || !b || b === pick.bucket || b.complete || !b.overlap_priced_hours || grain === "hour" || grain === "day") return "";
-    var text = b.label + " so far (" + coveredDays(b) + "): Orion " + fmtUsd(b.orion_usd_overlap) + " of the house's " + fmtUsd(b.house_usd_overlap) + ".";
-    if (grain === "month" && b.overlap_priced_hours >= 72) {
-      var scale = (Date.parse(b.end) - Date.parse(b.start)) / 3600000 / b.overlap_priced_hours;
-      text += " At this pace the whole month comes to about $" + Math.round(b.orion_usd_overlap * scale) +
-        " of $" + Math.round(b.house_usd_overlap * scale) + ", pre-tax.";
+    if (!pick || !b || b === pick.bucket || b.complete || grain === "hour" || grain === "day") return "";
+    if (b.orion_usd_carried === null || b.orion_usd_carried === undefined) return "";
+    var text = b.label + " so far: Orion " + fmtUsd(b.orion_usd_carried) +
+      (b.carried_hours ? " (" + hours(b.carried_hours) + " h RMP has not priced yet are at its latest rate)" : "") + ". " +
+      (b.house_priced_hours ? "House " + fmtUsd(b.house_usd) + " for the " + hours(b.house_priced_hours) + " h RMP has priced." : "RMP has priced no house hours yet.");
+    if (grain === "month" && b.house_priced_hours >= 72 && b.hours_elapsed > 0) {
+      var total = (Date.parse(b.end) - Date.parse(b.start)) / 3600000;
+      text += " At this pace the whole month comes to about $" + Math.round(b.orion_usd_carried * total / b.hours_elapsed) +
+        " for Orion and $" + Math.round(b.house_usd * total / b.house_priced_hours) +
+        " for the house. It can end lower: each RMP billing cycle starts with cheaper kWh.";
     }
     return text;
   }
@@ -390,20 +404,20 @@
     var get = function (key) { return b ? b[key] : null; };
     doc.getElementById("oePeriod").textContent = periodText(pick, grain);
     doc.getElementById("oeSoFar").textContent = soFarText(buckets, pick, grain);
-    doc.getElementById("oeOrionKwh").textContent = fmtKwh(get("orion_kwh_overlap"));
+    var gap = !!b && tilePartial(b);
+    doc.getElementById("oeOrionKwh").textContent = atLeast(fmtKwh(get("orion_kwh_overlap")), gap);
     doc.getElementById("oeOrionKwhNote").textContent = !b || b.orion_kwh === null || b.orion_kwh === b.orion_kwh_overlap ? ""
       : fmtKwh(b.orion_kwh) + " incl. hours only Orion's meters have or that were partly measured";
-    doc.getElementById("oeHouseKwh").textContent = fmtKwh(get("house_kwh_overlap"));
-    doc.getElementById("oeHouseKwhNote").textContent = b ? "same " + b.overlap_hours + " h as the share" : "";
+    doc.getElementById("oeHouseKwh").textContent = atLeast(fmtKwh(get("house_kwh_overlap")), gap);
+    doc.getElementById("oeHouseKwhNote").textContent = b && b.overlap_hours ? ofHours(b, b.overlap_hours) + ", the hours both meters have" : "";
     doc.getElementById("oeShare").textContent = fmtPct(get("orion_share"));
     // The share's hours again, so $ and kWh tiles compare directly.
-    var part = b && b.overlap_priced_hours < b.overlap_hours;
-    var usdNote = !b || !b.overlap_priced_hours ? ""
-      : part ? "covers " + b.overlap_priced_hours + " of those " + b.overlap_hours + " h, pre-tax" : "same " + b.overlap_hours + " h, pre-tax";
+    var part = gap || (!!b && b.overlap_priced_hours < b.overlap_hours);
+    var usdNote = !b || !b.overlap_priced_hours ? "" : ofHours(b, b.overlap_priced_hours) + ", pre-tax";
     doc.getElementById("oeOrionUsd").textContent = atLeast(fmtUsd(get("orion_usd_overlap")), part);
     doc.getElementById("oeOrionUsdNote").textContent = usdNote;
     doc.getElementById("oeHouseUsd").textContent = atLeast(fmtUsd(get("house_usd_overlap")), part);
-    doc.getElementById("oeHouseUsdNote").textContent = usdNote;
+    doc.getElementById("oeHouseUsdNote").textContent = usdNote && usdNote + ", without fixed charges";
   }
 
   function renderTable(el, data) {
@@ -493,7 +507,7 @@
     renderTiles(doc, view.buckets, data.grain);
     doc.getElementById("oeHourNote").classList.toggle("hidden", data.grain !== "hour");
     renderLegend(doc.getElementById("oeLegend"), data.sources);
-    renderLegend(doc.getElementById("oeUsdLegend"), data.sources, "house (RMP bill, pre-tax)");
+    renderLegend(doc.getElementById("oeUsdLegend"), data.sources, "house (RMP energy charges)");
     var kwh = doc.getElementById("oeKwhChart"), usd = doc.getElementById("oeUsdChart"), delta = doc.getElementById("oeDeltaChart");
     renderKwhChart(kwh, view);
     renderUsdChart(usd, view);
@@ -534,7 +548,7 @@
   var api = {
     GRAINS: GRAINS, colorFor: colorFor, sourceName: sourceName, fmtKwh: fmtKwh, fmtUsd: fmtUsd,
     fmtPct: fmtPct, niceMax: niceMax, labelEvery: labelEvery, housePartial: housePartial,
-    tooltipRows: tooltipRows, deltaPoint: deltaPoint, tileBucket: tileBucket, periodText: periodText, soFarText: soFarText,
+    tooltipRows: tooltipRows, deltaPoint: deltaPoint, tileBucket: tileBucket, periodText: periodText, soFarText: soFarText, renderTiles: renderTiles,
     trimLeadingEmpty: trimLeadingEmpty, clearView: clearView, init: init,
   };
   if (typeof window !== "undefined") {

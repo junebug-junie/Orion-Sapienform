@@ -75,7 +75,7 @@
         <div id="oeOrionUsdNote" class="text-[10px] text-gray-500"></div>
       </div>
       <div class="rounded-lg border border-gray-800 bg-gray-900/60 px-3 py-2">
-        <div class="text-[10px] uppercase tracking-wide text-gray-500">House cost</div>
+        <div class="text-[10px] uppercase tracking-wide text-gray-500">House energy charges</div>
         <div id="oeHouseUsd" class="mt-1 font-mono text-lg text-white">unknown</div>
         <div id="oeHouseUsdNote" class="text-[10px] text-gray-500"></div>
       </div>
@@ -89,8 +89,8 @@
     </section>
 
     <section class="rounded-xl border border-gray-800 p-3" style="background:var(--surface)">
-      <h3 class="text-sm font-semibold text-gray-100">The same in RMP dollars: Orion's electricity cost by source, against the house's bill</h3>
-      <p class="text-[11px] text-gray-500 mt-0.5">Bars: each source's kWh at the Rocky Mountain Power next-kWh rate for that hour, which is what it adds to the bill. Line: what RMP charged the whole house. Hours RMP has not sent yet have no price, so recent bars can be short. Before tax. Hover for kWh and $ side by side.</p>
+      <h3 class="text-sm font-semibold text-gray-100">The same in RMP dollars: Orion's electricity cost by source, against the house's energy charges</h3>
+      <p class="text-[11px] text-gray-500 mt-0.5">Bars: each source's kWh at the Rocky Mountain Power next-kWh rate for that hour, which is what it adds to the bill. Line: RMP's charges for all the kWh the house used, without its fixed monthly charge (about $12). Hours RMP has not sent yet have no price, so recent bars can be short. Before tax. Hover for kWh and $ side by side.</p>
       <div id="oeUsdLegend" class="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[11px] text-gray-300"></div>
       <div id="oeUsdChart" class="mt-2 w-full"></div>
     </section>
@@ -117,9 +117,9 @@
         <li>Per-machine history starts 2026-09-22 and cooling 2026-09-26; nothing older was kept.</li>
         <li>RMP data arrives about a day late and has a hole from mid-August to mid-September. A dashed house line means that period's RMP data is incomplete.</li>
         <li>RMP reports each hour as a whole number of kWh. Rounding mostly cancels out over a day (about ±1.5%), but not within an hour.</li>
-        <li>The tiles show one period of the chosen time frame, named above them: the newest one RMP has sent most of.</li>
-        <li>"≥" before a number: RMP has not sent, or not priced, all of that period, so the real figure is higher.</li>
-        <li>Orion cost prices each Orion hour at the house's next-kWh rate that hour. Under block pricing, that is what Orion adds to the bill. Costs are before tax.</li>
+        <li>The tiles show one period of the chosen time frame, named above them: the last finished one that both Orion's meters and the RMP meter cover for at least 90% of its hours. When there is none yet, the one they cover for the most hours. The line below gives the period still running.</li>
+        <li>"≥" before a number: some hours of that period are missing (a meter lost them, or RMP has not sent or priced them), so the real figure is higher.</li>
+        <li>Orion cost prices each Orion hour at the house's next-kWh rate that hour. Under block pricing, that is what Orion adds to the bill. Costs are before tax and leave out RMP's fixed monthly charge (about $12), so the house figure is lower than the printed bill.</li>
       </ul>
     </details>
   </div>

@@ -3632,16 +3632,17 @@ shows that reason. Tests: `tests/test_body_economy_routes.py`, `static/js/body-e
 Orion itself draws -- athena, circe, hecate and the cabinet AC's Shelly plug -- stacked per
 hour / day / week / month / quarter / year, with the RMP house meter as a line on the same
 kWh axis. Below it, the same stack in RMP dollars (`usd_by_source`: each source's kWh at that
-hour's next-kWh rate) against what RMP charged the house. A third chart draws the whole house and Orion as two kWh lines over the same
+hour's next-kWh rate) against RMP's energy charges for the house (pre-tax, without the ~$12 fixed monthly charge, so below the printed bill). A third chart draws the whole house and Orion as two kWh lines over the same
 hours (the share's hours), with the gap between them shaded as the rest of the house; hollow,
 dashed points mark periods where both meters cover under 90% of the time. Hovering a period
 lists kWh and $ side by side per source, for Orion and for the house, how much of the period each
-was measured, the share and the rest of the house. "≥" means RMP has not sent, or
-not priced, more than 0.5% of that period, so the real figure is higher. The tile dollars cover the
+was measured, the share and the rest of the house. "≥" means more than 0.5% of that
+period is missing (lost by a meter, or not sent or priced by RMP yet), so the real figure is higher. The tile dollars cover the
 share's hours (`orion_usd_overlap`, `house_usd_overlap`), like the tile kWh. The tiles show the last full period of the chosen time frame (finished, and both
 meters cover 90% of it), named above them; a line below gives the running period so far, and for
-Month a whole-month projection at the average priced hour. With no full period yet (Quarter, Year) they
-show the running one and name its days. Never the whole window: every window reaches back past the first Orion
+Month a whole-month projection. Its Orion dollars (`orion_usd_carried`) price the hours RMP has not priced
+yet at the newest earlier rate, the rule `body-economy money` uses, so the two figures agree. With no full
+period yet (Quarter, Year) the tiles show the one with the most hours both meters cover, and name its days. Never the whole window: every window reaches back past the first Orion
 reading, so window totals read the same from Week to Year. Browser check:
 `tests/test_orion_energy_browser_smoke.py`.
 
@@ -3651,8 +3652,10 @@ per interval in `energy_cost_accrued`. Buckets follow `HUB_ENERGY_TIMEZONE` (wee
 Monday). Rules:
 
 - The share counts only hours where both Orion's meters and the RMP meter have data, so RMP's
-  ~24 h lag never reads as Orion using the whole house -- and only hours where every reporting
-  source was measured for 90% of the hour (`partial_hours` counts the ones left out). The two
+  ~24 h lag never reads as Orion using the whole house -- and only hours where every expected
+  source was measured for 90% of the hour (`partial_hours` counts the ones left out). A source is
+  expected from its first reading on, so a machine with no row is unmeasured, not zero; one silent
+  for over 7 days is retired as of its last reading. The two
   kWh tiles cover those same hours.
 - Orion cost prices each Orion hour at that hour's next-kWh rate -- what Orion adds to the
   bill under block pricing. Pre-tax. `orion_priced_kwh` says how much of Orion's kWh had a price.

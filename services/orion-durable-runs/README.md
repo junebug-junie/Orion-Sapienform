@@ -1228,7 +1228,7 @@ reference kind `arc` in `orion/refs.py`), and outside the chronicle `GET /acts/{
 `/temporal-self/cursors` (per-source last folded row, the read watermark and its lag, late rows in
 the last 24 h; a watermark more than `READ_LAG + 10 ticks` behind is named in `warnings`).
 
-Retention every 6 h: `temporal_self_event` 30 days (this includes the regulate node's
+Retention every 6 h: `temporal_self_event` 180 days (this includes the regulate node's
 `arousal_transition` rows), closed arcs 90 days, days 365 days
 (`TEMPORAL_SELF_{EVENT,ARC,DAY}_RETENTION_DAYS`).
 

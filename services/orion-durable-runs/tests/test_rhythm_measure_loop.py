@@ -629,11 +629,15 @@ def test_measure_interval_is_one_day_and_lifespan_starts_it():
     compose = (SERVICE_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     dockerfile = (SERVICE_ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "RHYTHM_MEASURE_ENABLED=true" in example  # live since 2026-12-06; the example matches live
-    assert "RHYTHM_MEASURE_RETENTION_DAYS=30" in example
+    assert "RHYTHM_MEASURE_RETENTION_DAYS=180" in example
     assert "RHYTHM_MEASURE_ENABLED=${RHYTHM_MEASURE_ENABLED:-false}" in compose
-    assert "RHYTHM_MEASURE_RETENTION_DAYS=${RHYTHM_MEASURE_RETENTION_DAYS:-30}" in compose
+    assert "RHYTHM_MEASURE_RETENTION_DAYS=${RHYTHM_MEASURE_RETENTION_DAYS:-180}" in compose
     retention = Settings.model_fields["rhythm_measure_retention_days"]
-    assert retention.default == 30
+    assert retention.default == 180
+    # A replay reads the clock measures beside the chronicle, so neither may be deleted first (issue #5129).
+    assert Settings.model_fields["temporal_self_event_retention_days"].default == 180
+    assert "TEMPORAL_SELF_EVENT_RETENTION_DAYS=180" in example
+    assert "TEMPORAL_SELF_EVENT_RETENTION_DAYS=${TEMPORAL_SELF_EVENT_RETENTION_DAYS:-180}" in compose
     assert retention.alias == "RHYTHM_MEASURE_RETENTION_DAYS"
     assert "COPY config/rhythm /app/config/rhythm" in dockerfile
     emit = Settings.model_fields["rhythm_census_emit_enabled"]

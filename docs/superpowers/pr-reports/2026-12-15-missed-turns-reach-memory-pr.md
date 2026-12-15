@@ -53,6 +53,7 @@ orion-memory-consolidation (episode tracker and retry loop), orion-durable-runs 
 - `services/orion-memory-consolidation/app/episode_shadow.py`: places them; the write steps are now shared with the live path
 - `services/orion-memory-consolidation/app/worker.py`, `retry_degraded_classifies.py`, `main.py`: wiring
 - `services/orion-durable-runs/app/episode_distill_graph.py`: no supersede check for late episodes
+- `orion/situational/conversation_clock.py`: the conversation clock, moved out of `context.py` so a small image can use it
 - `scripts/restore_missed_turns.py`: one-time restore
 - tests beside each, and the memory-consolidation README
 
@@ -87,7 +88,8 @@ services/orion-memory-consolidation/evals: included in the run above
 ## Docker/build/smoke checks
 
 ```text
-No image built. The query was run read-only on the live database: 22 ms.
+The whole service imported inside the running image (orion-memory-consolidation-memory-consolidation) with this
+branch's code mounted read-only: it loads. The query was run read-only on the live database: 22 ms.
 ```
 
 ## Review findings fixed
@@ -104,6 +106,9 @@ No image built. The query was run read-only on the live database: 22 ms.
 - Finding: the restore script and the service could both place the same turn.
   - Fix: `run` refuses a turn held by another episode.
   - Evidence: `test_run_refuses_a_turn_the_service_already_placed`
+- Finding (CI): the new code imported `orion.situational.context`, which needs sqlalchemy. The service's image does not have it, so the service would not have started.
+  - Fix: the clock function moved, unchanged, to `orion/situational/conversation_clock.py`.
+  - Evidence: the image check above
 - Smaller ones: a slow turn taken for a missed one (now two passes), one bad row blocking the rest, duplicate rows, blank replies, close times in the past.
 
 ## Restart required

@@ -22,7 +22,7 @@ from typing import Any
 
 from app.settings import settings
 from app.worker import publish_closed_episodes
-from orion.situational.context import classify_conversation_phase
+from orion.situational.conversation_clock import classify_conversation_phase
 from orion.schemas.memory_consolidation import MemoryTurnPersistedV1
 
 logger = logging.getLogger(__name__)

@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Optional
 
 from orion.schemas.temporal_self import (
+    CATCHUP_READER_KEY,
     TemporalSelfArcV1,
     TemporalSelfDayV1,
     TemporalSelfEventV1,
@@ -531,6 +532,53 @@ SHOWN_FOR_UPDATE_SQL = SHOWN_BY_ID_SQL + " FOR UPDATE"
 USED_FOR_SHOWN_SQL = "SELECT event_id FROM experience_use WHERE shown_id = %(s)s"
 # Closing a read (#3498): the first close stamps it; a later close of the same row keeps the first time.
 CLOSE_SHOWN_SQL = "UPDATE experience_shown SET closed_at = COALESCE(closed_at, %(at)s) WHERE shown_id = %(s)s"
+# --- Prime's catch-up (orion/temporal_self/catchup.py) -------------------------------------------------------------
+# Read is decided by event id: an episode is closed when a closed prime_catchup read listed it AND it has not been
+# rewritten since (ingested_at moves on a revision, INSERT_EVENT_SQL), so a revised drive is offered again. Never
+# LAST_SHOWN_SQL's max(shown_at): that would skip the 13th episode when 12 are closed.
+_CATCHUP_CLOSED = """closed AS (
+  SELECT u.id, max(s.shown_at) AS at
+  FROM experience_shown s CROSS JOIN LATERAL unnest(s.event_ids) AS u(id)
+  WHERE s.reader_organ = %(reader)s AND s.closed_at IS NOT NULL AND s.shown_at > %(lo)s
+  GROUP BY u.id)"""
+# The unread episodes, light (no label, no payload body). Closed review rounds come too: plan_stretch collapses the
+# rounds of one pull request over read and unread together. lived_shown: the latest lived time already shown.
+CATCHUP_ROWS_SQL = f"""
+WITH {_CATCHUP_CLOSED}
+SELECT event_id, source_kind, occurred_at, ingested_at, n_moved, n_formed, pr_number, round_index, closed, lived_shown
+FROM (
+  SELECT e.event_id, e.source_kind, e.occurred_at, e.ingested_at,
+    e.payload_json->'n_moved' AS n_moved, e.payload_json->'n_formed' AS n_formed,
+    e.payload_json->'pr_number' AS pr_number, e.payload_json->'round_index' AS round_index,
+    (c.at IS NOT NULL AND e.ingested_at <= c.at) AS closed,
+    max(e.occurred_at) FILTER (WHERE c.at IS NOT NULL) OVER () AS lived_shown
+  FROM temporal_self_event e LEFT JOIN closed c ON c.id = e.event_id
+  WHERE e.ingested_at > %(lo)s AND e.ingested_at <= %(as_of)s AND e.source_kind = ANY(%(kinds)s)
+) x WHERE NOT closed OR source_kind = 'body_change_review'
+"""
+# Inside each gap: sensing rows per kind (a curiosity run that neither moved nor formed anything is one), and the
+# episodes an earlier thought was already shown.
+CATCHUP_GAPS_SQL = f"""
+WITH {_CATCHUP_CLOSED}
+SELECT g.ord, e.source_kind, c.id IS NOT NULL AS already_read, count(*) AS n, max(e.occurred_at) AS last_at
+FROM unnest(%(from)s::timestamptz[], %(to)s::timestamptz[]) WITH ORDINALITY AS g(a, b, ord)
+JOIN temporal_self_event e ON e.occurred_at > g.a AND e.occurred_at < g.b AND e.ingested_at <= %(as_of)s
+  AND e.source_kind = ANY(%(kinds)s)
+LEFT JOIN closed c ON c.id = e.event_id
+WHERE e.source_kind = ANY(%(sensing)s) OR c.id IS NOT NULL
+  OR (e.source_kind = %(split)s AND COALESCE((e.payload_json->>'n_moved')::numeric, 0)
+                                    + COALESCE((e.payload_json->>'n_formed')::numeric, 0) <= 0)
+GROUP BY 1, 2, 3
+"""
+# The floor: where the catch-up began. One empty, closed row written by the first read; nothing stored before it is
+# ever offered. min(), so a later close never moves it forward.
+CATCHUP_FLOOR_ID = "prime_catchup_floor"
+CATCHUP_FLOOR_SQL = "SELECT min(shown_at) AS at FROM experience_shown WHERE reader_organ = %(reader)s"
+INSERT_CATCHUP_FLOOR_SQL = """
+INSERT INTO experience_shown (shown_id, reader_organ, event_ids, since, shown_at, advances_cursor, closed_at)
+VALUES (%(shown_id)s, %(reader)s, '{}', %(at)s, %(at)s, false, %(at)s)
+ON CONFLICT (shown_id) DO NOTHING
+"""
 # Integration patch 7d (POST /temporal-self/arcs/use): the arcs' evidence refs, and the experiences behind them
 # (exact match on source_table || ':' || source_ref; split at the first ':' so the pair compares column by column).
 ARC_EVIDENCE_SQL = """
@@ -648,6 +696,56 @@ class ExperienceStore:
                     row = await (await conn.execute(HUNGER_CHAT_EVENT_SQL, {"ref": str(msgs[-1]["id"])})).fetchone()
                     event_id = row["event_id"] if row else None
         return [dict(r) for r in surprises], skipped, [dict(r) for r in msgs], event_id
+
+    async def catchup_floor(self, as_of: datetime) -> datetime:
+        """Where the catch-up began (the first read writes it)."""
+        async with self._pool.connection() as conn:
+            row = await (await conn.execute(CATCHUP_FLOOR_SQL, {"reader": CATCHUP_READER_KEY})).fetchone()
+            if row and row["at"] is not None:
+                return row["at"]
+            await conn.execute(INSERT_CATCHUP_FLOOR_SQL, {"shown_id": CATCHUP_FLOOR_ID, "reader": CATCHUP_READER_KEY,
+                                                          "at": as_of})
+            row = await (await conn.execute(CATCHUP_FLOOR_SQL, {"reader": CATCHUP_READER_KEY})).fetchone()
+        return row["at"]
+
+    async def catchup_rows(self, *, lo: datetime, as_of: datetime,
+                           kinds: Iterable[str]) -> tuple[list[dict], Optional[datetime]]:
+        """(light episode rows in plan_stretch's shape, the latest lived time already shown). Read only."""
+        async with self._pool.connection() as conn:
+            async with conn.transaction():
+                await conn.execute("SET TRANSACTION READ ONLY")
+                await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
+                rows = await (await conn.execute(CATCHUP_ROWS_SQL, {
+                    "reader": CATCHUP_READER_KEY, "lo": lo, "as_of": as_of, "kinds": sorted(kinds)})).fetchall()
+        out = [{"event_id": r["event_id"], "source_kind": r["source_kind"], "occurred_at": r["occurred_at"],
+                "ingested_at": r["ingested_at"], "closed": bool(r["closed"]),
+                "payload": {k: r[k] for k in ("n_moved", "n_formed", "pr_number", "round_index")}} for r in rows]
+        return out, (rows[0]["lived_shown"] if rows else None)
+
+    async def catchup_gaps(self, spans: list[tuple[datetime, datetime]], *, lo: datetime, as_of: datetime,
+                           episode_kinds: Iterable[str], sensing_kinds: Iterable[str], split_kind: str
+                           ) -> dict[tuple[datetime, datetime], dict]:
+        """span -> {sensing, already_read, last_sensing} (build_catchup's ``counts``). Read only."""
+        if not spans:
+            return {}
+        sensing = sorted(sensing_kinds)
+        async with self._pool.connection() as conn:
+            async with conn.transaction():
+                await conn.execute("SET TRANSACTION READ ONLY")
+                await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
+                rows = await (await conn.execute(CATCHUP_GAPS_SQL, {
+                    "reader": CATCHUP_READER_KEY, "lo": lo, "as_of": as_of, "from": [a for a, _ in spans],
+                    "to": [b for _, b in spans], "kinds": sorted({*episode_kinds, *sensing}), "sensing": sensing,
+                    "split": split_kind})).fetchall()
+        out: dict[tuple[datetime, datetime], dict] = {}
+        for r in rows:
+            got = out.setdefault(spans[int(r["ord"]) - 1], {"sensing": {}, "already_read": 0, "last_sensing": None})
+            if r["already_read"]:
+                got["already_read"] += int(r["n"])
+                continue
+            got["sensing"][r["source_kind"]] = got["sensing"].get(r["source_kind"], 0) + int(r["n"])
+            got["last_sensing"] = max(got["last_sensing"] or r["last_at"], r["last_at"])
+        return out
 
     async def insert_shown(self, *, shown_id: str, reader_organ: str, reader_run_ref: Optional[str],
                            event_ids: list[str], since: datetime, shown_at: datetime,

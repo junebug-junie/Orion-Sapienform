@@ -1552,6 +1552,50 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     return now.model_dump(mode="json")
 
 
+@app.get("/temporal-self/catch-up")
+async def temporal_self_catch_up(run_ref: Optional[str] = None):
+    """Prime's catch-up (docs/superpowers/specs/2026-12-11-prime-wake-nod-design.md): the finished episodes Prime has
+    not been shown, oldest lived first, at most CATCHUP_FRAME_BEATS (12), with the gaps between them and what Orion's
+    senses recorded there (orion/temporal_self/catchup.py). Beside GET /temporal-self/now, which it does not change.
+
+    Without ``run_ref`` this only looks: nothing is stored, ``shown_id`` is null. With it (a thought is about to show
+    these) one ``experience_shown`` row holds the listed ids under reader key ``prime_catchup``; POST
+    /temporal-self/now/use with its ``shown_id`` closes it, and only a closed row marks its episodes read. It never
+    moves Prime's glance cursor. The first call ever writes the floor: nothing stored before it is offered."""
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+
+    from orion.schemas.temporal_self import CATCHUP_READER_KEY
+    from orion.temporal_self.catchup import (
+        EPISODE_KINDS,
+        SENSING_KINDS,
+        SPLIT_KIND,
+        build_catchup,
+        gap_spans,
+        plan_stretch,
+    )
+
+    store = _now_store()
+    as_of = datetime.now(timezone.utc) - timedelta(seconds=NOW_COMMIT_MARGIN_SEC)
+    floor = await _now_read(store.catchup_floor(as_of))
+    lo = max(floor.astimezone(timezone.utc), as_of - timedelta(days=NOW_MAX_LOOKBACK_DAYS))
+    rows, lived_shown = await _now_read(store.catchup_rows(lo=lo, as_of=as_of, kinds=EPISODE_KINDS))
+    plan = plan_stretch(rows, lived_shown=lived_shown)
+    ids = [str(r["event_id"]) for r in plan.frame]
+    full = {str(r["event_id"]): r for r in await _now_read(store.by_id(ids, own_kinds=()))} if ids else {}
+    counts = await _now_read(store.catchup_gaps(gap_spans(plan, as_of), lo=lo, as_of=as_of, episode_kinds=EPISODE_KINDS,
+                                                sensing_kinds=SENSING_KINDS, split_kind=SPLIT_KIND))
+    run = (run_ref or "").strip()[:300]
+    shown_id = uuid4().hex if run and ids else None
+    body = build_catchup(plan, full, counts, since=lo, as_of=as_of, shown_id=shown_id)
+    if shown_id is not None:
+        await _now_read(store.insert_shown(shown_id=shown_id, reader_organ=CATCHUP_READER_KEY, reader_run_ref=run,
+                                           event_ids=ids, since=lo, shown_at=as_of, advances_cursor=False))
+        logger.info("temporal_self_catchup run_ref=%s shown_id=%s episodes=%d remaining=%d", run, shown_id, len(ids),
+                    body.remaining)
+    return body.model_dump(mode="json")
+
+
 HUNGER_SURPRISE_LOOKBACK_HOURS = 24.0  # a surprise not used within a day is history (the now's use window)
 HUNGER_JUNIPER_LOOKBACK_DAYS = 30  # her usual gap between conversations: 30 days, like salience
 
@@ -1628,7 +1672,7 @@ async def temporal_self_now_use(body: dict):
 
     from pydantic import ValidationError
 
-    from orion.schemas.temporal_self import ExperienceCitesV1
+    from orion.schemas.temporal_self import ExperienceCitesV1, reader_key_organ
     from orion.temporal_self.now import record_use
 
     store = _now_store()
@@ -1638,7 +1682,8 @@ async def temporal_self_now_use(body: dict):
         raise HTTPException(422, exc.errors(include_url=False)) from exc
 
     def decide(shown: dict, already_used: list[str]):
-        return record_use(shown_id=req.shown_id, reader_organ=shown["reader_organ"],
+        # A catch-up read is stored under a reader key, not an organ: its cites are Prime's.
+        return record_use(shown_id=req.shown_id, reader_organ=reader_key_organ(shown["reader_organ"]),
                           shown_event_ids=list(shown["event_ids"] or []), cites=req.cites,
                           citing_ref=req.citing_ref, cited_at=datetime.now(timezone.utc), already_used=already_used)
 

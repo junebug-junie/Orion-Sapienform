@@ -1271,6 +1271,13 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   with the percentile and count), and Juniper's own messages to Orion in Hub (`chat_history_log` source
   `hub_orion`, 30 days) with the last one quoted and its `chat_turn` experience id. Read-only: writes no
   `experience_shown` row. 404 when `TEMPORAL_SELF_NOW_ENABLED=false`. Live 2026-11-16: 82 ms.
+- `GET /temporal-self/catch-up[?run_ref=<ref>]` -> `TemporalCatchupV1`: the finished episodes Prime has not been shown,
+  oldest lived first, at most 12, with the gaps between them (seconds, sensing rows per kind, episodes already read) and
+  how many more wait (`orion/temporal_self/catchup.py` sorts every source kind into episode, sensing or excluded; a test
+  fails on an unsorted kind). Without `run_ref` it only looks (`shown_id` null). With it, one `experience_shown` row under
+  reader key `prime_catchup` (not an organ; its cites are stored as `prime`) holds the listed ids, and closing it through
+  the route below marks exactly those ids read. It never moves the `prime` cursor. A row rewritten since it was read
+  is offered again. The first call ever writes `prime_catchup_floor`: nothing stored before it is offered.
 - `POST /temporal-self/now/use` (`ExperienceCitesV1`: `shown_id`, `citing_ref`, `cites`) ->
   `ExperienceUseResultV1`. Cites are checked against the shown row; at most 3 valid ones per shown row,
   across calls (the row is locked while deciding), are stored in `experience_use`; the rest are counted

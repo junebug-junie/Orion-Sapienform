@@ -45,11 +45,9 @@ with nothing put back -- not reinvented, not kept as always-zero fields.
 
 **Named, disclosed gap.** `habituation` was, as far as this investigation
 found, the only automatic repeat-suppression mechanism in this scoring
-path. `substrate_reverie_refractory` (the Resolve/Dismiss flow) only
-suppresses a loop *after* a human explicitly acts on it -- it does not run
-automatically. A loop that keeps generating strong evidence but that nobody
-has ever explicitly resolved/dismissed can now re-win coalition attention
-indefinitely, with nothing damping it. See
+path. Since 2026-12-15 a human Resolve/Dismiss does not damp a loop either
+(attention winner design, patch 2). Under world-first the gate decides who
+competes, against each source's own usual, not this score. See
 `orion/sentience_striving_program/README.md`'s 2026-07-31 entry.
 """
 

@@ -1,14 +1,11 @@
 from __future__ import annotations
 
-import logging
 import re
 from typing import Any
 
 from orion.schemas.attention_frame import AttentionSignalV1, OpenLoopV1, SalienceFeaturesV1
 from orion.substrate.attention.common import CURRENT_TURN_DETECTOR_ID, bounded, compact, stable_id
 from orion.substrate.attention.salience import borda_coalition_salience, compute_evidence_features
-
-logger = logging.getLogger("orion.substrate.attention.scoring")
 
 _PLAN_RE = re.compile(r"\b(plan|planning|going to|tomorrow|next|later|schedule|deadline|future)\b", re.I)
 _ANOMALY_RE = re.compile(r"\b(weird|unexpected|anomaly|regression|broken|failed|mismatch|surprise)\b", re.I)

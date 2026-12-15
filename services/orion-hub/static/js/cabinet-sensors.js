@@ -1098,6 +1098,22 @@
     return !!(pill && typeof pill.wantsPlayback === "function" && pill.wantsPlayback());
   }
 
+  // Fetch sensor history only when the charts or the instrument lack the selected
+  // window. Both are checked: a load that lands after deactivate() fills only the
+  // charts, and a failed reload clears only the instrument. Asking the charts alone
+  // left history playback waiting for a fetch that never came.
+  function ensureSensorHistory() {
+    var sound = window.OrionCabinetSonification;
+    if (
+      state.sensorHistory &&
+      state.sensorWindow === state.sensorHistory.window &&
+      (!sound || sound.history)
+    ) {
+      return;
+    }
+    fetchSensorHistory();
+  }
+
   function stopTimer() {
     if (state.timer !== null) {
       clearInterval(state.timer);
@@ -1137,7 +1153,13 @@
     pollCoolingLatest();
     fetchAmbientHistory();
     fetchCoolingHistory();
-    fetchSensorHistory();
+    // A refetch resets history playback to 0 s. If the pill is playing that window,
+    // opening this section must not restart it; the window plays for 60 s at most.
+    if (pillWantsPlayback() && window.OrionCabinetSonification && window.OrionCabinetSonification.mode === "history") {
+      ensureSensorHistory();
+    } else {
+      fetchSensorHistory();
+    }
     startTimer();
   }
 
@@ -1221,13 +1243,7 @@
     activate: activate,
     activateLatest: activateLatest,
     deactivate: deactivate,
-    // Fetch sensor history only when it has never loaded or the window select names a
-    // different window than the one on screen -- the case after activateLatest() armed
-    // the poller without any history. Cheap no-op from the Cabinet section.
-    ensureSensorHistory: function () {
-      if (state.sensorHistory && state.sensorWindow === state.sensorHistory.window) return;
-      fetchSensorHistory();
-    },
+    ensureSensorHistory: ensureSensorHistory,
     setHistoryWindow: function (nextWindow) {
       if (["24h", "3d", "7d"].indexOf(nextWindow) < 0 || nextWindow === state.sensorWindow) return;
       state.sensorWindow = nextWindow;

@@ -496,3 +496,80 @@ describe('a finished history window ends playback instead of looping', async () 
   assert.equal(t.api.isWanted(), false);
   assert.equal(t.playLabel(), 'Play');
 });
+
+describe('audio that fails slowly still runs out of attempts', async () => {
+  const t = fresh({payload: freshPayload});
+  t.instrument.listen = function () { t.calls.push(['listen']); this.starting = true; };
+  t.doc.getElementById('sonificationPlay').click();
+  for (let i = 0; i < 8; i++) {
+    t.clock.advance(500); // still starting at this tick
+    t.instrument.starting = false; // then the resume fails
+    t.clock.advance(500);
+  }
+  assert.equal(t.calls.filter((c) => c[0] === 'listen').length, 5);
+  assert.equal(t.api.isWanted(), false);
+});
+
+describe('a window already playing when the pill takes over still plays once', async () => {
+  const t = fresh({payload: freshPayload, mode: 'history', playing: true});
+  t.win.OrionCabinetHistory = {DURATION_SEC: 60};
+  t.instrument.history = {window: '24h'};
+  t.doc.getElementById('sonificationOpenModal').click();
+  t.doc.getElementById('cabinetSoundListen').click();
+  t.instrument.positionSec = 60;
+  t.instrument.stop('History complete — Replay to restart');
+  t.clock.advance(1000);
+  assert.equal(t.instrument.armed, false);
+  assert.equal(t.api.isWanted(), false);
+});
+
+describe('real poller: history is refetched whenever the instrument lacks it', async () => {
+  const dom = new JSDOM('<section id="cabinet" class="hidden"></section>', {url: 'http://localhost/'});
+  global.window = dom.window;
+  global.document = dom.window.document;
+  const realFetch = global.fetch;
+  let historyCalls = 0, fail = false;
+  global.fetch = async (url) => {
+    const history = String(url).includes('/sensors/history');
+    if (history) historyCalls++;
+    if (history && fail) return {ok: false, status: 503, json: async () => ({})};
+    return {ok: true, status: 200, json: async () => ({ok: true, window: '24h', series: {}, points: [], stats: {}})};
+  };
+  const sound = {mode: 'history', history: null, receive() {}, fail() {}, stop() {},
+    historyLoading() { this.history = null; }, historyFailed() { this.history = null; },
+    receiveHistory(p) { this.history = p; }};
+  dom.window.OrionCabinetSonification = sound;
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+  try {
+    delete require.cache[require.resolve('./cabinet-sensors.js')];
+    require('./cabinet-sensors.js');
+    const sensors = dom.window.OrionCabinetSensors;
+    // The load lands while the poller is stood down: charts have it, instrument does not.
+    sensors.ensureSensorHistory();
+    await settle();
+    assert.equal(sound.history, null);
+    sensors.activateLatest();
+    sensors.ensureSensorHistory();
+    await settle();
+    assert.equal(historyCalls, 2);
+    assert.ok(sound.history);
+    sensors.ensureSensorHistory(); // both have it: no fetch
+    assert.equal(historyCalls, 2);
+    // A failed reload clears the instrument; the next ask really retries.
+    fail = true;
+    sensors.refresh();
+    await settle();
+    assert.equal(sound.history, null);
+    fail = false;
+    sensors.ensureSensorHistory();
+    await settle();
+    assert.equal(historyCalls, 4);
+    assert.ok(sound.history);
+    // Opening the Cabinet section must not restart history the pill is playing.
+    dom.window.OrionCabinetSonificationPill = {wantsPlayback: () => true, holdsPanel: () => false};
+    sensors.activate();
+    assert.equal(historyCalls, 4);
+    dom.window.OrionCabinetSonificationPill = null;
+    sensors.deactivate();
+  } finally { global.fetch = realFetch; }
+});

@@ -78,7 +78,7 @@ def test_play_starts_live_without_the_modal_and_the_modal_never_touches_playback
     # while the modal holds the panel or the pill wants sound.
     assert "getLatest: function ()" in sensors
     assert "activateLatest: activateLatest," in sensors
-    assert "ensureSensorHistory: function ()" in sensors
+    assert "ensureSensorHistory: ensureSensorHistory," in sensors
     assert "modalHoldsPanel()" in sensors
     assert "pillWantsPlayback()" in sensors
 

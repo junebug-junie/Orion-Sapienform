@@ -216,7 +216,8 @@
             else setNotice(NOTICE_HISTORY_LOADING, 'history is still loading');
             return;
           }
-          if (instrument.armed || instrument.starting) { setNotice('', ''); armAttempts = 0; return; }
+          if (instrument.starting) return;
+          if (instrument.armed) { historyStarted = true; setNotice('', ''); armAttempts = 0; return; }
           // The 60 s window played out: that is the end, not a dropout to re-arm.
           const end = root.OrionCabinetHistory && root.OrionCabinetHistory.DURATION_SEC;
           if (historyStarted && end && instrument.positionSec >= end) { giveUp('', ''); return; }
@@ -235,7 +236,9 @@
         if (!payload || !playable(payload)) { setNotice(NOTICE_STALE, 'sensors are not reporting fresh data'); return; }
         // A confirmed arm clears the budget: it counts *consecutive* failures, so a
         // long session with several transient dropouts never runs out and blames audio.
-        if (instrument.armed || instrument.starting) { setNotice('', ''); armAttempts = 0; return; }
+        // `starting` is not a confirmed arm, so a slow failure still counts.
+        if (instrument.starting) return;
+        if (instrument.armed) { setNotice('', ''); armAttempts = 0; return; }
         if (armAttempts >= MAX_ARM_ATTEMPTS) {
           giveUp(NOTICE_AUDIO, 'audio would not start');
           return;

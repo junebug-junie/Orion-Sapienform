@@ -15,6 +15,9 @@ if str(_SCRIPTS_DIR) not in sys.path:
 import check_attention_loop_decay_liveness as liveness  # noqa: E402
 
 
+SUPPLY = {"loops_scanned": 453, "new_loops_7d": 5}
+
+
 class FakeConn:
     def __init__(self, *, trace_rows: list[dict], verdict_rows: list[dict]) -> None:
         self._trace_rows = trace_rows
@@ -43,10 +46,11 @@ def _rows(loop_id: str, times: list[datetime], *, theme_key: str | None = None) 
 async def test_no_traces_no_backlog():
     conn = FakeConn(trace_rows=[], verdict_rows=[])
     with patch("asyncpg.connect", new=AsyncMock(return_value=conn)):
-        backlog, overshoot, worst = await liveness._query_overshoot(
+        backlog, overshoot, worst, supply = await liveness._query_overshoot(
             "postgresql://fake/db", min_silence=timedelta(hours=24)
         )
     assert (backlog, overshoot, worst) == (0, 0.0, None)
+    assert supply == {"loops_scanned": 0, "new_loops_7d": 0}
     assert conn.closed
 
 
@@ -55,7 +59,7 @@ async def test_loop_silent_under_floor_is_not_eligible():
     now = datetime.now(timezone.utc)
     conn = FakeConn(trace_rows=_rows("loop-a", [now - timedelta(hours=2)]), verdict_rows=[])
     with patch("asyncpg.connect", new=AsyncMock(return_value=conn)):
-        backlog, overshoot, worst = await liveness._query_overshoot(
+        backlog, overshoot, worst, supply = await liveness._query_overshoot(
             "postgresql://fake/db", min_silence=timedelta(hours=24)
         )
     assert backlog == 0
@@ -67,7 +71,7 @@ async def test_loop_silent_past_floor_reports_overshoot():
     silent_since = now - timedelta(hours=30)  # 6h past the 24h floor
     conn = FakeConn(trace_rows=_rows("loop-a", [silent_since]), verdict_rows=[])
     with patch("asyncpg.connect", new=AsyncMock(return_value=conn)):
-        backlog, overshoot, worst = await liveness._query_overshoot(
+        backlog, overshoot, worst, supply = await liveness._query_overshoot(
             "postgresql://fake/db", min_silence=timedelta(hours=24)
         )
     assert backlog == 1
@@ -89,7 +93,7 @@ async def test_worst_theme_key_is_the_row_theme_key_not_the_loop_id():
         verdict_rows=[],
     )
     with patch("asyncpg.connect", new=AsyncMock(return_value=conn)):
-        backlog, overshoot, worst = await liveness._query_overshoot(
+        backlog, overshoot, worst, supply = await liveness._query_overshoot(
             "postgresql://fake/db", min_silence=timedelta(hours=24)
         )
     assert worst == "theme-different-from-loop-id"
@@ -104,7 +108,7 @@ async def test_loop_with_terminal_verdict_is_excluded():
         verdict_rows=[{"loop_id": "loop-a", "verdict": "resolved"}],
     )
     with patch("asyncpg.connect", new=AsyncMock(return_value=conn)):
-        backlog, overshoot, worst = await liveness._query_overshoot(
+        backlog, overshoot, worst, supply = await liveness._query_overshoot(
             "postgresql://fake/db", min_silence=timedelta(hours=24)
         )
     assert backlog == 0
@@ -125,24 +129,24 @@ async def test_loop_already_decayed_once_does_not_count_as_ongoing_backlog():
         verdict_rows=[{"loop_id": "loop-a", "verdict": "decayed_unattended"}],
     )
     with patch("asyncpg.connect", new=AsyncMock(return_value=conn)):
-        backlog, overshoot, worst = await liveness._query_overshoot(
+        backlog, overshoot, worst, supply = await liveness._query_overshoot(
             "postgresql://fake/db", min_silence=timedelta(hours=24)
         )
     assert backlog == 0
 
 
 def test_main_exits_zero_when_no_backlog():
-    with patch.object(liveness, "_query_overshoot", new=AsyncMock(return_value=(0, 0.0, None))):
+    with patch.object(liveness, "_query_overshoot", new=AsyncMock(return_value=(0, 0.0, None, SUPPLY))):
         assert liveness.main(["--postgres-uri", "postgresql://fake/db"]) == 0
 
 
 def test_main_exits_one_when_overshoot_exceeds_threshold():
-    with patch.object(liveness, "_query_overshoot", new=AsyncMock(return_value=(1, 10.0, "loop-a"))):
+    with patch.object(liveness, "_query_overshoot", new=AsyncMock(return_value=(1, 10.0, "loop-a", SUPPLY))):
         assert liveness.main(["--postgres-uri", "postgresql://fake/db", "--max-overshoot-hours", "3"]) == 1
 
 
 def test_main_exits_zero_when_overshoot_within_threshold():
-    with patch.object(liveness, "_query_overshoot", new=AsyncMock(return_value=(1, 1.0, "loop-a"))):
+    with patch.object(liveness, "_query_overshoot", new=AsyncMock(return_value=(1, 1.0, "loop-a", SUPPLY))):
         assert liveness.main(["--postgres-uri", "postgresql://fake/db", "--max-overshoot-hours", "3"]) == 0
 
 
@@ -159,3 +163,26 @@ def test_main_exits_two_on_query_failure():
     with patch.object(liveness, "_query_overshoot", new=AsyncMock(side_effect=RuntimeError("connection refused"))):
         exit_code = liveness.main(["--postgres-uri", "postgresql://fake/db"])
     assert exit_code == 2
+
+
+def test_supply_counts_new_loops_not_rows():
+    # 5,768 of the 5,784 chat traces in the first half of December 2026 were one loop, so a row
+    # count would look healthy while almost no new loop arrived.
+    now = datetime.now(timezone.utc)
+    rows = _rows("old-and-busy", [now - timedelta(days=30)] + [now - timedelta(minutes=m) for m in range(50)])
+    rows += _rows("new", [now - timedelta(days=2)])
+    assert liveness.trace_supply(rows, now=now) == {"loops_scanned": 2, "new_loops_7d": 1}
+
+
+def test_main_prints_supply_next_to_ok(capsys):
+    with patch.object(liveness, "_query_overshoot", new=AsyncMock(return_value=(0, 0.0, None, SUPPLY))):
+        assert liveness.main(["--postgres-uri", "postgresql://fake/db"]) == 0
+    assert "453 loop(s) scanned, 5 first seen in the last 7 days" in capsys.readouterr().out
+
+
+def test_main_fails_when_nothing_was_scanned(capsys):
+    empty = {"loops_scanned": 0, "new_loops_7d": 0}
+    with patch.object(liveness, "_query_overshoot", new=AsyncMock(return_value=(0, 0.0, None, empty))):
+        assert liveness.main(["--postgres-uri", "postgresql://fake/db"]) == 1
+    captured = capsys.readouterr()
+    assert "NO SUPPLY" in captured.err and "OK" not in captured.out

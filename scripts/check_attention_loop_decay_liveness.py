@@ -58,7 +58,28 @@ from scripts.attention_loop_decay_digest import (  # noqa: E402
 )
 
 
-async def _query_overshoot(postgres_uri: str, *, min_silence: timedelta) -> tuple[int, float, str | None]:
+SUPPLY_WINDOW = timedelta(days=7)
+
+
+def trace_supply(trace_rows: list[dict], *, now: datetime) -> dict:
+    """How much the digest had to look at. "Nothing is eligible" reads the same whether every loop
+    is handled or no new loop ever arrives, so the gate prints this next to its verdict.
+    ``new_loops_7d`` counts loops first traced in the window, not rows: one loop can be re-scored
+    thousands of times. There is no floor yet: the normal rate per chat turn is not known."""
+    first_seen: dict[str, datetime] = {}
+    for row in trace_rows:
+        seen = first_seen.get(row["loop_id"])
+        if seen is None or row["created_at"] < seen:
+            first_seen[row["loop_id"]] = row["created_at"]
+    return {
+        "loops_scanned": len(first_seen),
+        "new_loops_7d": sum(1 for t in first_seen.values() if t >= now - SUPPLY_WINDOW),
+    }
+
+
+async def _query_overshoot(
+    postgres_uri: str, *, min_silence: timedelta
+) -> tuple[int, float, str | None, dict]:
     import asyncpg
 
     conn = await asyncpg.connect(postgres_uri)
@@ -70,13 +91,14 @@ async def _query_overshoot(postgres_uri: str, *, min_silence: timedelta) -> tupl
 
     observations = build_observations(trace_rows, verdict_rows)
     now = datetime.now(timezone.utc)
+    supply = trace_supply(trace_rows, now=now)
     verdicts = eligible_verdicts(observations, now=now, min_silence=min_silence)
     if not verdicts:
-        return (0, 0.0, None)
+        return (0, 0.0, None, supply)
 
     worst = max(verdicts, key=lambda v: v.silence)
     overshoot_hours = (worst.silence - min_silence).total_seconds() / 3600.0
-    return (len(verdicts), max(0.0, overshoot_hours), worst.theme_key)
+    return (len(verdicts), max(0.0, overshoot_hours), worst.theme_key, supply)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -111,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        backlog, overshoot_hours, worst_theme = asyncio.run(
+        backlog, overshoot_hours, worst_theme, supply = asyncio.run(
             _query_overshoot(args.postgres_uri, min_silence=timedelta(hours=args.min_silence_hours))
         )
     except Exception as exc:
@@ -119,6 +141,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     stale = overshoot_hours > args.max_overshoot_hours
+    no_supply = supply["loops_scanned"] == 0
 
     if args.json:
         print(json.dumps({
@@ -127,9 +150,17 @@ def main(argv: list[str] | None = None) -> int:
             "worst_theme_key": worst_theme,
             "max_overshoot_hours": args.max_overshoot_hours,
             "stale": stale,
+            "no_supply": no_supply,
+            **supply,
         }))
     else:
-        if backlog == 0:
+        if no_supply:
+            print(
+                "NO SUPPLY: no chat-scope loop was scanned, so this says nothing about the digest. "
+                "Check who writes attention_salience_trace.",
+                file=sys.stderr,
+            )
+        elif backlog == 0:
             print("check_attention_loop_decay_liveness: OK -- no chat-scope loop is currently decay-eligible.")
         else:
             print(
@@ -137,6 +168,10 @@ def main(argv: list[str] | None = None) -> int:
                 f"worst overshoot {overshoot_hours:.2f}h past its own threshold (theme={worst_theme}, "
                 f"max allowed overshoot {args.max_overshoot_hours:.2f}h)"
             )
+        print(
+            f"  supply: {supply['loops_scanned']} loop(s) scanned, "
+            f"{supply['new_loops_7d']} first seen in the last 7 days"
+        )
         if stale:
             print(
                 "STALE: the attention-loop decay digest does not appear to be running on "
@@ -145,7 +180,7 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
 
-    return 1 if stale else 0
+    return 1 if stale or no_supply else 0
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ No ticket asks for this change; it comes from the design. Two gaps in how the te
 
 - The Cognitive Loops list, its buttons and its web addresses are gone from Hub. The other cards in the Pending Attention box stay.
 - A scheduled script, the decay digest, stops writing a "hide this from the panel" row. It still labels loops that went quiet, and the temporal self still reads that label.
+- The check that watches the digest now also prints how many loops were looked at and how many are new this week. It fails if it looked at none.
 
 ## What this does not do
 
@@ -52,6 +53,7 @@ The panel read `attention_salience_trace`, hid loops listed in `substrate_reveri
 - `services/orion-hub/scripts/bus_publish.py`: kept only the envelope builder that memory answers use
 - `orion/schemas/attention_salience.py`, `orion/schemas/registry.py`, `scripts/check_inner_state_registry.py`: card schema removed
 - `scripts/attention_loop_decay_digest.py`: label only
+- `scripts/check_attention_loop_decay_liveness.py`: prints the supply, fails when nothing was scanned
 - `config/integration/postgres_table_writers.yaml`: `substrate_reverie_refractory` now has no writer, with the reason
 - `services/orion-cortex-exec/tests/test_conftest_cross_service_isolation.py`: pointed at a surviving Hub test
 - READMEs, Makefile and the rest: comments and docs
@@ -79,6 +81,7 @@ The panel read `attention_salience_trace`, hid loops listed in `substrate_reveri
 orion-hub full test suite: 5949 passed, 295 skipped, 1 failed, 4 errors. The base branch has the same 1 and 4,
   plus 2 failures in a panel test this deletes.
 Digest, schema, table-writer, cross-service and measurement tests: 82 passed.
+Digest and liveness-check tests: 25 passed. Live, read only: OK, 453 loops scanned, 5 first seen in the last 7 days.
 node --check app.js: ok. Card-helper node tests: 14 passed.
 A new test checks that the page, app.js and the router no longer name the panel and that the notify list stays.
 ```
@@ -127,7 +130,11 @@ Order: merge PR #5168, restart `orion-substrate-runtime`, point this PR at `main
 - Mitigation: that lane was already idle. The last Resolve on an attention loop was on 2026-09-26 and the last Dismiss on 2026-10-24; newer rows by Juniper are memory answers. No stored concern was ever closed that way. Of 102 concern arcs in `temporal_self_arc` closed by a verdict since 2026-10-09, 100 were the decay label and 2 were Orion's own "acted" (issue #5181). Quiet concerns still close through the decay label, except the case in issue #5189.
 - Concern: nothing shows when a concern Orion let fade still mattered. This is older than this branch.
 - Mitigation: filed as issue #5198. 45 of 421 faded loops were traced again later.
-- Issues opened: issue #5189, issue #5198, and issue #5199 (memory answers stored as attention verdicts). Issues closed: none.
+- Concern: few chat concerns now reach the record at all. One body signal wins almost every chat turn. This is older than this branch.
+- Mitigation: filed as issue #5206.
+- Concern: the table list gives Hub a read permission on `substrate_reverie_refractory` that it does not need. No such permission exists live today.
+- Mitigation: filed as issue #5207.
+- Issues opened: issue #5189, issue #5198, issue #5199 (memory answers stored as attention verdicts), issue #5206 and issue #5207. Issues closed: none.
 
 ## PR link
 

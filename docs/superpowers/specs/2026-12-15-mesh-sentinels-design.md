@@ -13,6 +13,7 @@ What changed from version 1:
 - A sentinel may ask for a follow-up, such as "ask the organ explorer why". The parent's coordinator decides.
 - The graph sentinel is optional. The substrate graph changes 1 to 23 times a day, so most checks would find nothing. The value of the graph is in exploring it, which is the graph explorer's job.
 - Findings are stored as `exploration_finding` under the organ `exploration`.
+- A finding's content lives once, in the parent's `exploration_finding` table. The ledger row, the Temporal Self episode and the agenda hold its id.
 - Adding small findings together is the parent's thread, which counts independent supports. The "chorus" below stays as a measured check on organ rates, in shadow.
 
 ## Arsonist summary
@@ -127,7 +128,7 @@ The catch is order. The chronicle picks up a finding on its own schedule, so a m
 
 This is not only for scouts. It also serves the surprises that exist today: 18 `action_outcome` rows qualified in the last 7 days, and 5 thoughts woke for a surprise. So it can ship without any scout.
 
-It covers every surprise the need counts today, not only scout findings. What it changes is small. A surprise reaches the chronicle about 6 minutes after it happens (median 358 to 388 s by kind, last 7 days), and the event cannot shorten that. It removes only the wait for the next 300 s read, so at most 5 minutes. It does not make more rows qualify. It can split a wake: two surprises inside 5 minutes are one read today and could become two wakes. Over 28 days 49 rows qualified, 12 came within 5 minutes of the one before, and 9 of those 12 were saved within a second of it, so in the same commit. So the message is sent once per commit, not once per row, which leaves about 3 possible extra wakes in 28 days.
+It covers every surprise the need counts today, not only scout findings. What it changes is small. A surprise reaches the chronicle about 6 minutes after it happens (median 358 to 388 s by kind, last 7 days), and the event cannot shorten that. It removes only the wait for the next 300 s read, so at most 5 minutes. It does not make more rows qualify. It can split a wake: two surprises inside 5 minutes are one read today and could become two wakes. Over 28 days 49 rows qualified, 12 came within 5 minutes of the one before, and 9 of those 12 were saved within a second of it, so in the same commit. (Read again at 04:32 UTC on 2026-12-15: 51 rows, all of them `action_outcome`. No sensor surprise crossed the bar in that window.) So the message is sent once per commit, not once per row, which leaves about 3 possible extra wakes in 28 days.
 
 It does not skip the refractory, the budget, the act gate, or the body bid. The 300 s hunger read stays, so a lost message costs time and not the finding.
 
@@ -201,7 +202,7 @@ Both graph grants wait for Juniper's yes in their patch. Each is checked live as
 
 **Bus** `orion:temporal_self:surprise` in `orion/bus/channels.yaml`, producer orion-durable-runs, consumer orion-mind. Payload `TemporalSurpriseV1`: one commit's list of rows, each with event id, source kind, nats and occurred_at.
 
-**Chronicle** new `TemporalSourceKind` `exploration_finding`, one adapter in `orion/temporal_self/sources.py`, one `SourceQuery` in `services/orion-durable-runs/app/temporal_self_sources.py` over `scout_look` where `status = 'changed'`. In the catch-up's lists it is a beat. A new organ `exploration` in `config/integration/organs.yaml` owns it. The parent says which module reads the now and records uses for this organ. If the sentinels ship before the explorers, the organ needs a read exemption that names the step which ends it.
+**Chronicle** new `TemporalSourceKind` `exploration_finding`, one adapter in `orion/temporal_self/sources.py`, one `SourceQuery` in `services/orion-durable-runs/app/temporal_self_sources.py` over the parent's `exploration_finding` table. The episode carries the finding's id, plus `surprise_kind` and `surprise_nats`, because hunger reads those two fields there. It carries no evidence. In the catch-up's lists it is a beat. A new organ `exploration` in `config/integration/organs.yaml` owns it. The parent says which module reads the now and records uses for this organ. If the sentinels ship before the explorers, the organ needs a read exemption that names the step which ends it.
 
 **Hunger** (`orion/prime/hunger.py`): `surprise_kind = 'self_written'` is never an outcome surprisal. **Prime** (`prime_loop.py`): subscribe to `orion:temporal_self:surprise`, read hunger, call `wake()`. **Block** (`orion/prime/block.py`): the census line.
 

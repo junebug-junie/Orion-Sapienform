@@ -43,10 +43,11 @@
     };
   }
 
-  // The pill on the Rest mode button: "1 at rest", "1 waking", or nothing while every host is awake.
+  // The pill on the Rest mode button. It counts hosts whose alarms are held right now, so it shows exactly while
+  // they are: "1 at rest", "1 waking", "1 starting" (back, its services still coming up), or nothing.
   function pillText(hosts) {
-    const count = (status) => (hosts || []).filter((h) => h.status === status).length;
-    return [[count('resting'), 'at rest'], [count('waking'), 'waking']]
+    const count = (status) => (hosts || []).filter((h) => h.alarms_held && h.status === status).length;
+    return [[count('resting'), 'at rest'], [count('waking'), 'waking'], [count('awake'), 'starting']]
       .filter(([n]) => n).map(([n, word]) => `${n} ${word}`).join(' · ');
   }
 
@@ -73,15 +74,16 @@
     let readSeq = 0;
     let drawnSeq = 0; // a read older than what is drawn is dropped, so a slow one cannot undo a fresh mark
 
-    function setPill(hosts) {
+    function setPill(text, title) {
       if (!pill) return;
-      pill.textContent = pillText(hosts);
-      pill.hidden = !pill.textContent;
-      pill.title = (hosts || []).filter((h) => h.status !== 'awake').map((h) => `${h.host}: ${h.status}`).join(', ');
+      pill.textContent = text;
+      pill.hidden = !text;
+      pill.title = title;
     }
 
     function render(state) {
-      setPill(state.hosts);
+      setPill(pillText(state.hosts), (state.hosts || []).filter((h) => h.alarms_held)
+        .map((h) => `${h.host}: ${h.status === 'awake' ? 'starting' : h.status}`).join(', '));
       list.textContent = '';
       (state.hosts || []).forEach((h) => {
         const d = describeHost(h, Date.now());
@@ -129,10 +131,10 @@
       } catch (err) {
         if (busy || seq < drawnSeq) return;
         drawnSeq = seq;
-        // An unknown state must not keep showing the last known one.
-        setPill([]);
+        // An unknown state must not keep showing the last known one, nor look like "all awake".
         list.textContent = '';
         notice.textContent = `Cannot read the rest record (${err.message}). While it is unreadable every host counts as awake.`;
+        setPill('rest ?', notice.textContent);
       }
     }
 

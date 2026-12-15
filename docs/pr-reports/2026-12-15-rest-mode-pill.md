@@ -24,14 +24,15 @@ Juniper can see on the main Hub page that a machine is resting or waking, withou
 
 - It does not turn any machine on or off, and it does not change what resting means.
 - It does not tell Orion anything new.
-- It is not verified on the running Hub. It needs a Hub deploy after the merge.
+- It is not verified on the running Hub. It goes live when the primary checkout pulls the merge; see "Restart required".
 
 ## Summary
 
 - The Rest mode button on the Hub now has a pill, like the "1 lent" pill on GPU leases. It says "1 at rest" when one machine is resting.
-- While a machine is starting again it says "1 waking". When every machine is awake there is no pill.
+- While a machine is starting again it says "1 waking", then "1 starting" for the 10 minutes its services get to come up.
+- The pill counts machines whose alarms are held right now. When no alarms are held there is no pill.
 - It updates once a minute, and at once when you mark a machine or open the window. Hover shows which machine.
-- If the rest record cannot be read, the pill hides. The last known count is not kept, because an unreadable record means "awake" everywhere else too.
+- If the rest record cannot be read, the pill says "rest ?" and hover shows the error. The last known count is not kept.
 
 ## Files changed
 
@@ -47,7 +48,7 @@ None.
 
 - `node --test rest-mode.test.js` with jsdom: 4 passed
 - `pytest services/orion-hub/tests/test_rest_mode_routes.py`: 4 passed
-- Headless Chromium with the real button, window and script: "Rest mode 1 at rest" when hecate rests, no pill when all are awake, no page errors
+- Before Orion's review, headless Chromium with the real button, window and script: "Rest mode 1 at rest" when hecate rests, no pill when all are awake, no page errors
 
 ## Review findings fixed
 
@@ -55,13 +56,23 @@ None.
   - Fix: a reply is dropped only when something newer is already drawn.
   - Evidence: the overlapping-reads part of `click, confirm, post, render`
 
+- Finding (Orion): the pill counted the record's status, not the alarm hold. The alarms stay held for 10 minutes after a machine comes back, and the pill was already gone. An overdue wake still said "1 waking" with the alarms back on.
+  - Fix: the pill counts `alarms_held`, the same rule every alarm reads.
+  - Evidence: `the pill counts hosts at rest and says nothing while all are awake`
+- Finding (Orion): an unreadable record looked the same as "all awake".
+  - Fix: the pill says "rest ?".
+  - Evidence: the `bus_unavailable` part of `click, confirm, post, render`
+- Finding (Orion): no test proved the one-minute read goes on after the window was opened and closed.
+  - Fix: a test. The code was already right.
+  - Evidence: `the pill polls again after the window was opened and closed`
+
 ## Evals run
 
 None. This is a display change.
 
 ## Restart required
 
-orion-hub, from the clean primary `main` checkout. Ask Juniper first.
+None. The Hub serves `static` and `templates` straight from the primary checkout and reads the page template on every load, so pulling `main` there puts this live. Reload the page to see it. Ask Juniper before the pull.
 
 ## Risks / concerns
 

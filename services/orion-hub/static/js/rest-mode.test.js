@@ -17,11 +17,14 @@ test('each status has its own words and at most one button', () => {
 });
 
 test('the pill counts hosts at rest and says nothing while all are awake', () => {
-  const [awake, resting, waking] = ['awake', 'resting', 'waking'].map((status) => host({status}));
+  const awake = host();
+  const [resting, waking, starting] = ['resting', 'waking', 'awake'].map((status) => host({status, alarms_held: true}));
   assert.equal(pillText([awake, awake]), '');
   assert.equal(pillText([awake, resting]), '1 at rest');
   assert.equal(pillText([resting, resting]), '2 at rest');
   assert.equal(pillText([resting, waking]), '1 at rest · 1 waking');
+  assert.equal(pillText([awake, starting]), '1 starting', 'back, but its alarms are still held');
+  assert.equal(pillText([host({status: 'waking'})]), '', 'an overdue wake holds no alarms');
   assert.equal(pillText(undefined), '');
 });
 
@@ -53,7 +56,7 @@ test('click, confirm, post, render', {skip: !JSDOM && 'jsdom not installed'}, as
   const pill = document.getElementById('restModePill');
   await tick();
   assert.equal(pill.hidden, true, 'every host awake: no pill');
-  reply = {ok: true, body: {hosts: [host(), host({host: 'hecate', status: 'resting'})], power_control: false}};
+  reply = {ok: true, body: {hosts: [host(), host({host: 'hecate', status: 'resting', alarms_held: true})], power_control: false}};
   polls[0]();
   await tick();
   assert.deepEqual([pill.hidden, pill.textContent, pill.title], [false, '1 at rest', 'hecate: resting'],
@@ -61,9 +64,17 @@ test('click, confirm, post, render', {skip: !JSDOM && 'jsdom not installed'}, as
   reply = {ok: true, body: {hosts: [host()], power_control: false}};
   await modal.open();
   assert.equal(pill.hidden, true);
+  const reads = calls.length;
+  polls[0]();
+  assert.equal(calls.length, reads, 'the open window does the reading');
+  modal.close();
+  polls[0]();
+  await tick();
+  assert.equal(calls.length, reads + 1, 'the pill polls again after the window was opened and closed');
+  await modal.open();
   calls.length = 0;
   const list = document.getElementById('restModeHosts');
-  reply = {ok: true, body: {hosts: [host({status: 'resting', since: new Date().toISOString()})], power_control: false}};
+  reply = {ok: true, body: {hosts: [host({status: 'resting', alarms_held: true, since: new Date().toISOString()})], power_control: false}};
   list.querySelector('button').click();
   await tick();
   const [url, options] = calls[0];
@@ -75,11 +86,12 @@ test('click, confirm, post, render', {skip: !JSDOM && 'jsdom not installed'}, as
   reply = {ok: false, body: {detail: 'bus_unavailable'}};
   await modal.refresh();
   assert.equal(list.children.length, 0, 'an unknown state never keeps the last known one');
-  assert.equal(pill.hidden, true);
+  assert.deepEqual([pill.hidden, pill.textContent], [false, 'rest ?'], 'unreadable never looks like all awake');
+  assert.match(pill.title, /Cannot read the rest record \(bus_unavailable\)/);
   assert.match(document.getElementById('restModeNotice').textContent, /bus_unavailable/);
   // Two reads overlap (slow Redis): each still draws, unless something newer already has.
   const waiting = [];
-  globalThis.fetch = () => new Promise((r) => waiting.push((status) => r({ok: true, json: async () => ({hosts: [host({status})]})})));
+  globalThis.fetch = () => new Promise((r) => waiting.push((status) => r({ok: true, json: async () => ({hosts: [host({status, alarms_held: status === 'resting'})]})})));
   const [first, second, third] = [modal.refresh(), modal.refresh(), modal.refresh()];
   waiting[0]('resting');
   await first;

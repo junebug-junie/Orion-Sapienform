@@ -134,13 +134,15 @@ def _named_scene_stmt():
 
     # Portable across Postgres (live) and SQLite (unit tests): bind min_created_at
     # from Python instead of make_interval; grounded flag as JSON text 'true'.
+    # The CAST is required: entities is jsonb live, and Postgres has no LIKE for
+    # jsonb (issue #4901).
     # Hard cutoff matches ORION_NAMED_SCENE_MAX_AGE_SEC (Orion PR #4627 q3).
     return (
         text(
             "SELECT narrative, created_at FROM vision_events "
             "WHERE event_type = 'named_scene' AND narrative IS NOT NULL AND narrative <> '' "
             "AND stream_id IN :stream_ids "
-            "AND entities LIKE '%\"grounded\": true%' "
+            "AND CAST(entities AS TEXT) LIKE '%\"grounded\": true%' "
             "AND created_at > :min_created_at "
             "ORDER BY created_at DESC LIMIT 1"
         )
@@ -212,6 +214,9 @@ def fetch_latest_percept(
             except Exception as scene_exc:  # noqa: BLE001 -- fall through to room percept
                 logger.warning("situation_named_scene_read_failed err=%s", scene_exc)
                 scene_row = None
+                # Postgres refuses every later statement in a failed transaction,
+                # so without this the room read below fails too (issue #4901).
+                conn.rollback()
             if scene_row is not None:
                 observed_at = scene_row[1]
                 if observed_at is not None and observed_at.tzinfo is None:

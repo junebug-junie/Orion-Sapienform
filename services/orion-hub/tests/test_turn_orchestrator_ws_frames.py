@@ -317,6 +317,10 @@ async def test_turn_orchestrator_stance_req_llm_route_agent_when_agent_lane() ->
     ({"mode": "agent", "llm_route": "deep.thinker.v1"}, "deep.thinker.v1"),
     ({"mode": "agent", "llm_route": "agent"}, "agent"),
     ({"mode": "agent", "llm_route": "chat"}, None),
+    # `judge` is system-only: no Compute choice reaches it, so the turn keeps the default model.
+    ({"mode": "agent", "llm_route": "judge"}, None),
+    # A caller that names hecate's model runs the whole turn there, whatever the mode.
+    ({"mode": "orion", "fcc_model_label": "llamacpp/deep.thinker.v1"}, "deep.thinker.v1"),
     # Mode=Orion names its model, so a deep thinker Compute choice does not move its stance.
     ({"mode": "orion", "llm_route": "deep.thinker.v1", "fcc_model_label": "MODEL_SONNET"}, None),
 ])

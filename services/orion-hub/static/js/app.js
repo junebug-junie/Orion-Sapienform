@@ -10789,7 +10789,7 @@ let chatTurnTimer = null;
   // The pool refuses with shed:host_resting while the model's machine is powered down on purpose (Rest mode).
   function restingTurnText(reason) {
     return String(reason || '').includes('host_resting')
-      ? 'Orion is resting: the machine that runs the chat model is powered down on purpose. Wake it from Operator Tools > Rest mode.'
+      ? 'Orion is resting: a machine this turn needs is powered down on purpose. Wake it from Operator Tools > Rest mode.'
       : null;
   }
 

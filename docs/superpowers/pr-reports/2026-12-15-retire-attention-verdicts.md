@@ -92,6 +92,10 @@ Live, read only, loop ids starting open-loop- (the only ids the contest has): 0 
   48 hours; the newest is 2026-10-24 18:24Z. Without that filter there are 6, all answers to memory questions
   (memory-confirm-), which the contest never saw.
 Live, the removed query in pg_stat_statements: 3,855 calls at 18:08Z, 3,856 at 18:10Z. After the restart it must stop rising.
+  That is the sum over four entries, read as postgres. Orion's own role can watch seq_scan on attention_loop_outcome
+  instead: the removed query scans the whole table, about 9 times an hour. idx_scan comes from other readers.
+Live, the last restart of this service (2026-12-15 16:58Z): 227 s between contest rounds. Over 7 days the median is
+  147 s and 95% are under 255 s, so that restart cost no measurable attention.
 ```
 
 ## Docker/build/smoke checks

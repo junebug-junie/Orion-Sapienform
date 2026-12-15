@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Can the working context predict what Orion's organs cite? (issue #5155, A9). Read-only on the database.
 
-Default: COUNT. How many reads since 2026-12-01 could be graded, at what rate, and the date there would be enough. It prints no
+Default: COUNT. How many reads since the link writers went live could be graded, at what rate, and the date there would be enough. It prints no
 score of any newer read: the newer reads are graded once, together, and looking early would spend them.
 --older: scores the reads BEFORE 2026-12-01, where settings may be chosen.
 --grade: the one planned grading. Refused until there are 300 usable reads over 21 days, and refused again once a result
@@ -136,8 +136,15 @@ async def main(argv: list[str] | None = None) -> int:
             pool = [r for r in reads if r.organ not in APART]
             print(json.dumps({"older_reads": len(pool), "scores": scores(pool)}, indent=1))
             return 0
-        shaped, linked, _ = await collect(conn, GRADE_FROM, now, score=False)
-        counts = count_report(shaped, linked, now, GRADE_FROM)
+        # The design starts the count when the link writers are live. Links made later from old records can carry what was
+        # decided later (which thing a memory is about), so no read from before the first stored link counts.
+        live = (await _rows(conn, "SELECT min(written_at) AS at FROM experience_edge"))[0]["at"]
+        if live is None:
+            print("refused: no link is stored yet, so the count has not started. Nothing was scored.")
+            return 2
+        start = max(GRADE_FROM, live)
+        shaped, linked, _ = await collect(conn, start, now, score=False)
+        counts = {"from": start.isoformat(), **count_report(shaped, linked, now, start)}
         if not args.grade:
             print(json.dumps(counts, indent=1))
             return 0
@@ -145,8 +152,8 @@ async def main(argv: list[str] | None = None) -> int:
             print(f"refused: {counts['usable_reads']} usable reads over {counts['usable_days']} days; the test needs "
                   f"{MIN_READS} over {MIN_DAYS}. Nothing was scored.")
             return 2
-        _, _, reads = await collect(conn, GRADE_FROM, now, score=True)
-    result = {"graded_at": now.isoformat(), "from": GRADE_FROM.isoformat(), **grade(reads), "counts": counts}
+        _, _, reads = await collect(conn, start, now, score=True)
+    result = {"graded_at": now.isoformat(), "from": start.isoformat(), **grade(reads), "counts": counts}
     RESULT.parent.mkdir(parents=True, exist_ok=True)
     RESULT.write_text(json.dumps(result, indent=1) + "\n")
     print(json.dumps(result, indent=1))

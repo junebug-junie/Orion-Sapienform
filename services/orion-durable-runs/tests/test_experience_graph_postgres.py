@@ -309,10 +309,15 @@ def test_the_replay_counts_by_default_and_refuses_to_grade_early_or_twice(monkey
             schema = (await (await conn.execute("SELECT current_schema() AS s")).fetchone())["s"]
         sep = "&" if "?" in DSN else "?"
         monkeypatch.setenv("POSTGRES_URI", f"{DSN}{sep}options=-csearch_path%3D{schema}")
+        # Links first stored after these reads: the count has not reached them.
+        assert await replay.main([]) == 0 and json.loads(capsys.readouterr().out)["usable_reads"] == 0
+        await run_sql(pool, ("UPDATE experience_edge SET written_at = %s", (NOW - timedelta(hours=1),)))
         assert await replay.main([]) == 0
         counts = json.loads(capsys.readouterr().out)
         assert (counts["usable_reads"], counts["cited_one_and_left_one"]) == (1, 2) and "scores" not in counts
         assert await replay.main(["--grade"]) == 2 and "Nothing was scored" in capsys.readouterr().out
+        await run_sql(pool, "DELETE FROM experience_edge")
+        assert await replay.main([]) == 2 and "has not started" in capsys.readouterr().out
         monkeypatch.setattr(replay, "RESULT", tmp_path / "graded.json")
         replay.RESULT.write_text("{}")
         assert await replay.main(["--grade"]) == 2 and "already graded" in capsys.readouterr().out

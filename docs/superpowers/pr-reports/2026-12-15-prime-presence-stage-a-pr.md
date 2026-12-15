@@ -29,7 +29,7 @@ Each Prime thought now shows up to 12 finished episodes Prime has not read yet, 
 
 - The links and the score choose nothing. They are stored and measured only.
 - Prime will fall behind on busy days. Juniper accepted this. Replaying the last 14 real days, the queue kept emptying: at worst 70 episodes waited, and Prime read about 9 hours behind. An episode still unread after 30 days is not offered again.
-- It does not say whether the score is any good. That test needs 300 usable reads over 21 days. There are 121 over 15 days. At the last week's 7 a day, that is about January 9 to 13.
+- It does not say whether the score is any good. That test needs 300 usable reads over 21 days. The count starts when the link writers go live, as the design says. At about 7 a day, that is roughly six weeks after the deploy.
 - Reading links to other organs stay thin. A reading's concepts are kept inside the reading organ until name matches can be checked (issue #5113).
 
 ## Summary
@@ -114,7 +114,7 @@ run_prime_block_eval.py: PASS
 run_prime_frame_eval.py: PASS
 run_play_cue_eval.py: PASS
 run_arc_precision_eval.py: exit 0
-replay_working_context.py on copied live rows, counts only: 121 usable reads over 15 days, about 7 per day in the last week, enough about 2027-01-09 to 01-13
+replay_working_context.py on copied live rows, counts only: a rehearsal: 121 reads since 12-01 would have been usable, about 7 per day in the last week. None of them counts, because the count starts when the links go live
   painting 65, curiosity 33, dream 21, memory 2; apart: Prime 58, reverie 11
 ```
 
@@ -149,6 +149,8 @@ Not run. Nothing is deployed. UNVERIFIED on the live path.
   - Evidence: `test_a_failed_close_never_fails_the_thought_and_is_tried_once_more`.
 
 ## Restart required
+
+PR #5151 should merge first. Until it does, the post-pull migration step and the read-login check cannot log in to the database (issue #5102).
 
 Each step waits for Juniper's yes. In this order:
 

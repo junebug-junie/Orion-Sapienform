@@ -137,7 +137,7 @@ No restart required.
 - Severity: low
 - Concern: the list of shared files is kept by hand.
 - Mitigation: issue #5056 tracks the general fix.
-- Issues opened: issue #5152, issue #5205, issue #5213. Issues closed on merge: issue #5152.
+- Issues opened: issue #5152, issue #5205, issue #5213, issue #5215. Issues closed on merge: issue #5152.
 
 ## PR link
 

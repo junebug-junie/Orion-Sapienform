@@ -24,12 +24,9 @@ CHAT_ROUTE_PR_REVIEW_CLAIM = "pr_review_claim"
 def match_pr_review_claim(prompt: str) -> Optional[Dict[str, Any]]:
     """Return ``{pr_number, matched_alias}`` when the prompt is a review-claim ask, else None."""
     match = resolve_user_workflow_invocation(prompt or "", allow_workflow_ids=["pr_review_claim"])
-    if match is None or match.workflow_id != "pr_review_claim":
+    if match is None or match.workflow_id != "pr_review_claim" or match.pr_number is None:
         return None
-    pr_number = getattr(match, "pr_number", None) or parse_pr_review_claim_number(prompt or "")
-    if pr_number is None:
-        return None
-    return {"pr_number": int(pr_number), "matched_alias": match.matched_alias}
+    return {"pr_number": int(match.pr_number), "matched_alias": match.matched_alias}
 
 
 async def handle_pr_review_claim_chat(
@@ -41,6 +38,18 @@ async def handle_pr_review_claim_chat(
     """Run the claim when the prompt matches; None means "not this workflow, continue the turn"."""
     matched = match_pr_review_claim(prompt)
     if matched is None:
+        # A miss is silent in chat, so leave a line. Her words are in chat_history_log under the same correlation id:
+        # an unclaimed message is a normal turn. our_pr_link=False is often an issue number or another repo's PR.
+        mentioned = parse_pr_review_claim_number(prompt or "")
+        if mentioned is not None:
+            logger.info(
+                "pr_review_claim_chat_not_an_ask number=%s our_pr_link=%s says_review=%s chars=%d corr=%s",
+                mentioned,
+                "github.com/junebug-junie/orion-sapienform/pull/" in prompt.lower(),
+                "review" in prompt.lower(),
+                len(prompt),
+                correlation_id,
+            )
         return None
 
     from scripts import main as hub_main
@@ -64,14 +73,16 @@ async def handle_pr_review_claim_chat(
         pr_number=matched["pr_number"],
         requested_by=requested_by,
         correlation_id=str(correlation_id or "")[:128],
+        asked_words=prompt,
     )
     text = str(result.get("receipt") or result.get("error") or "Claim finished with no receipt.")
     logger.info(
-        "pr_review_claim_chat pr=%s outcome=%s ok=%s corr=%s",
+        "pr_review_claim_chat pr=%s outcome=%s ok=%s corr=%s words=%r",
         matched["pr_number"],
         result.get("outcome"),
         result.get("ok"),
         correlation_id,
+        " ".join(prompt.split()),  # the only record when Hub has no thread for the PR, or its write failed
     )
     return {
         "ok": bool(result.get("ok")),

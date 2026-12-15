@@ -55,7 +55,7 @@ from orion.schemas.pr_review_claim_request import (
     PR_REVIEW_CLAIM_REQUEST_KIND,
     PrReviewClaimRequestV1,
 )
-from orion.cognition.workflows.registry import parse_pr_review_claim_number
+from orion.cognition.workflows.registry import parse_pr_review_ask
 from orion.schemas.durable_run import DurableRunRequestV1
 from orion.schemas.resource_admission import ResourceRequirementV1
 from orion.cognition.github_compactor.window import resolve_github_compactor_window
@@ -1148,9 +1148,9 @@ async def _execute_pr_review_claim(
     """Chat phrase with a PR number -> Hub session-thread review claim."""
     workflow_id = "pr_review_claim"
     prompt = (req.context.raw_user_text or req.context.user_message or "").strip()
-    pr_number = parse_pr_review_claim_number(prompt)
+    pr_number = parse_pr_review_ask(prompt)  # the rule that routed the message here, so the number cannot differ
     if pr_number is None:
-        error_text = "no PR number found in the message"
+        error_text = "the message is not only an ask to review one PR"
         summary = f"Could not request a PR review claim: {error_text}."
         metadata = _workflow_metadata_base(request=_workflow_request(req), status="failed")
         metadata["workflow"] = {

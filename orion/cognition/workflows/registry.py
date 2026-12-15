@@ -179,13 +179,7 @@ _WORKFLOWS: tuple[WorkflowDefinition, ...] = (
         description=(
             "Asks Hub to start Orion's code review of that pull request now: its round-up, with no queue wait."
         ),
-        aliases=[
-            "review this pr",
-            "review pr",
-            "take this code review",
-            "claim this code review",
-            "orion review this pr",
-        ],
+        aliases=[],  # no fixed phrase: parse_pr_review_ask decides, and a phrase without a PR number never matched
         user_invocable=True,
         autonomous_invocable=False,
         execution_mode="sync",
@@ -301,9 +295,11 @@ def workflow_registry_payload(*, user_invocable_only: bool = False) -> List[Dict
 
 
 _PR_REVIEW_NUMBER_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"#\s*(\d+)\b", re.IGNORECASE),
-    re.compile(r"\bpr\s*[:#]?\s*(\d+)\b", re.IGNORECASE),
+    # A link's own number first: "#4201" or "pr:7" further along the link is not the PR.
     re.compile(r"\bpull\s*/\s*(\d+)\b", re.IGNORECASE),
+    re.compile(r"#\s*(\d+)\b", re.IGNORECASE),
+    # Bounded gaps: this runs on every chat message, and two open-ended \s* are quadratic on a long run of spaces.
+    re.compile(r"\b(?:pr|pull\s+request)\s{0,3}[:#]?\s{0,3}(\d+)\b", re.IGNORECASE),
 )
 
 
@@ -319,29 +315,41 @@ def parse_pr_review_claim_number(prompt: str) -> Optional[int]:
     return None
 
 
-def _pr_review_claim_alias_intent(normalized_prompt: str) -> Optional[str]:
-    """Return the longest matching pr_review_claim alias substring, if any."""
-    workflow = _WORKFLOW_INDEX.get("pr_review_claim")
-    if workflow is None:
+# A review ask is a command, so the WHOLE message must be the ask: take out the PR reference, and every word left
+# must belong to an ask. A PR link, or the word "review", inside a longer message is not an ask: "implement <PR
+# link>" is work for Orion's turn (Juniper, 2026-12-13 and 2026-12-15). An unknown word sends the message to Orion,
+# who can still answer it; a false hit swallows her message and starts a half-hour review.
+_REVIEW_ASK_MAX_CHARS = 400
+_REVIEW_ASK_REF = re.compile(
+    r"(?:https?://)?(?:www\.)?github\.com/junebug-junie/orion-sapienform/pull/\d+(?:[/?#][^\s<>()\[\]\x60]*)?"
+    r"|\bpull\s?/\s?\d+\b"
+    r"|(?:\b(?:pr|pull\s+request)\s?[:#]?\s?)?#\s?\d+\b"
+    r"|\b(?:pr|pull\s+request)\s?:?\s?\d+\b",
+    re.IGNORECASE,
+)
+_REVIEW_ASK_WORDS = frozenset(
+    "review rereview re code pr pull request this that the a an another your my it of on for at "
+    "do take claim start run force go just hey hi hello ok okay orion please pls plz can could would will you u "
+    "now right again asap today first next me".split()
+)
+_REVIEW_ASK_THANKS = frozenset("thanks thank thx ty".split())
+
+
+def parse_pr_review_ask(prompt: str) -> Optional[int]:
+    """The PR number when the whole message asks Orion to review one PR, else None."""
+    text = (prompt or "").strip()
+    if len(text) > _REVIEW_ASK_MAX_CHARS:
         return None
-    best: Optional[str] = None
-    padded = f" {normalized_prompt} "
-    for alias in workflow.aliases:
-        key = _normalize_text(alias)
-        if normalized_prompt == key or f" {key} " in padded:
-            if best is None or len(key) > len(best):
-                best = key
-    return best
-
-
-def _pr_review_claim_review_pr_intent(lowered: str) -> bool:
-    s = (lowered or "").strip()
-    if re.search(r"\bpull\s*/\s*\d+\b", s, re.IGNORECASE):
-        return True
-    if not re.search(r"\breview\b", s):
-        return False
-    # "review PR 1234" / "review this pr" / "review #1234" (number already parsed separately).
-    return bool(re.search(r"\bpr\b", s) or re.search(r"#\s*\d+\b", s))
+    numbers = {parse_pr_review_claim_number(ref) for ref in _REVIEW_ASK_REF.findall(text)}
+    words = re.findall(r"[^\W_]+", _REVIEW_ASK_REF.sub(" ", text).lower())
+    asks = [i for i, word in enumerate(words) if word in ("review", "rereview")]
+    if len(numbers) != 1 or len(asks) != 1:  # "review the review on PR #1" is about a review, not an ask for one
+        return None
+    for i, word in enumerate(words):
+        # "review PR #1, thanks" is an ask; "thanks for the review on PR #1" is not.
+        if word not in _REVIEW_ASK_WORDS and not (word in _REVIEW_ASK_THANKS and i > asks[0]):
+            return None
+    return numbers.pop()
 
 
 def _journal_discussion_window_command_intent(lowered: str) -> bool:
@@ -362,7 +370,7 @@ def resolve_user_workflow_invocation(prompt: str, *, allow_workflow_ids: Iterabl
     for alias, workflow in _ALIAS_INDEX.items():
         if workflow.workflow_id not in allowed:
             continue
-        # PR review claim only resolves when a PR number is present (see block below).
+        # PR review claim only resolves when the whole message is the ask (see block below).
         if workflow.workflow_id == "pr_review_claim":
             continue
         if normalized_prompt == alias or f" {alias} " in f" {normalized_prompt} ":
@@ -387,20 +395,14 @@ def resolve_user_workflow_invocation(prompt: str, *, allow_workflow_ids: Iterabl
             if best is None or len(candidate.matched_alias) > len(best.matched_alias):
                 best = candidate
 
-    # Chat-driven PR review claim: requires a parseable PR number plus alias or review+pr intent.
+    # Chat-driven PR review claim: the whole message must be the ask (parse_pr_review_ask), so nothing else competes.
     if "pr_review_claim" in allowed:
-        pr_number = parse_pr_review_claim_number(prompt)
+        pr_number = parse_pr_review_ask(prompt)
         if pr_number is not None:
-            lowered = (prompt or "").strip().lower()
-            matched_alias = _pr_review_claim_alias_intent(normalized_prompt)
-            if matched_alias is not None or _pr_review_claim_review_pr_intent(lowered):
-                synthetic = matched_alias or f"pr_review_claim_pr_{pr_number}"
-                candidate = WorkflowInvocationMatch(
-                    workflow_id="pr_review_claim",
-                    matched_alias=synthetic,
-                    normalized_prompt=normalized_prompt,
-                    pr_number=pr_number,
-                )
-                if best is None or len(candidate.matched_alias) > len(best.matched_alias):
-                    best = candidate
+            return WorkflowInvocationMatch(
+                workflow_id="pr_review_claim",
+                matched_alias=f"pr_review_claim_pr_{pr_number}",
+                normalized_prompt=normalized_prompt,
+                pr_number=pr_number,
+            )
     return best

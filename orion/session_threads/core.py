@@ -60,6 +60,7 @@ MAX_QUESTION_ROUNDS_PER_THREAD = 3
 # it is never an answer phase, so it asks questions and Hub posts them even past the 3 rounds. It still counts as one
 # round. On the turn, not in memory, so a Hub restart mid-round keeps it.
 REVIEW_REQUEST_META = "review_request"
+REVIEW_ASK_NOTED_META = "review_ask_noted"  # on a HUB line: an ask that put no ask turn on the thread; only a record
 # On an Orion answer turn: Hub chat opens it where Juniper asked (an asked-for round, or a round already in flight when
 # she asked).
 OPEN_IN_CHAT_META = "open_in_chat"

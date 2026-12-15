@@ -251,3 +251,43 @@ async def test_same_commit_publication_is_observed(fake_bus, source, stop_event,
     assert len(fake_bus.published) == 1
     assert calls[0].commit_sha == calls[1].commit_sha == "same-sha"
     assert calls[1].node_count - calls[0].node_count == 1
+
+
+@pytest.mark.asyncio
+async def test_same_graph_at_a_new_path_publishes_nothing(fake_bus, source, stop_event, tmp_path, caplog):
+    """PR #5105: moving the published link to an identical copy is not a churn
+    observation. An event would write a false 0.0 into the substrate baseline."""
+    import json
+    caplog.set_level("INFO", logger=graph_delta_module.logger.name)
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "graph.json").write_text(json.dumps(
+            {"built_at_commit": "same-sha", "nodes": [{"id": "a"}], "links": []}))
+        (tmp_path / name / "GRAPH_REPORT.md").write_text("# Graph Report\n## God Nodes\n")
+    published = tmp_path / "published"
+    published.symlink_to(tmp_path / "one")
+
+    def logged(event):
+        return [r.getMessage() for r in caplog.records if event in r.getMessage()]
+
+    async def wait_for(event):
+        while not logged(event):
+            await asyncio.sleep(0.001)
+
+    async def mover():
+        await wait_for("cold_start")
+        replacement = tmp_path / "next"
+        replacement.symlink_to(tmp_path / "two")
+        replacement.replace(published)
+        await wait_for("graph_delta_unchanged")
+        await asyncio.sleep(0.05)  # Several more ticks: the new path must be remembered.
+        stop_event.set()
+
+    await asyncio.wait_for(asyncio.gather(graph_delta_module.graph_delta_loop(
+        bus=fake_bus, channel="orion:substrate:codebase_delta", source=source,
+        repo_path=str(tmp_path / "absent"), graph_path=str(published),
+        poll_interval_sec=0.01, stop=stop_event), mover()), timeout=5.0)
+
+    assert fake_bus.published == []
+    assert logged("graph_delta_unchanged") == [
+        f"cocreation_graph_delta_unchanged path={(tmp_path / 'two' / 'graph.json').resolve()}"]

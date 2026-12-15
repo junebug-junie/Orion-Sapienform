@@ -135,7 +135,7 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 - Severity: low
 - Concern: cloud names and colours can shift as new windows arrive, because the grouping is worked out over the whole stored record each time.
 - Mitigation: within one page load every window shares one grouping, so playback is steady.
-- Issues opened: none. Issues closed: none.
+- Issues opened: issue #5117 (cloud colours can change between page loads). Issues closed: none.
 
 ## PR link
 

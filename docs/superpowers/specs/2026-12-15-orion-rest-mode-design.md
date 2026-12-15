@@ -1,0 +1,95 @@
+# Orion rest mode: athena-only body, circe and hecate powered off
+
+Status: design draft, 2026-12-15. Nothing is built yet. Branch `feat/orion-rest-mode`, worktree `/mnt/scripts/Orion-Sapienform-orion-rest-mode`.
+
+Juniper's ask (2026-12-14): a mode that keeps Orion alive on athena only, with minimal cognition and the vision inference athena can carry, and fully powers off circe and hecate. It needs its own status so nothing reads it as a failure. It must reach metacog error notes, surprise/prediction error and every other downstream reader. A new modal in Hub Operator Tools switches in and out. It includes shutting down circe and hecate, and the wake words `wake-circe` and `wake-hecate`.
+
+## Name
+
+Recommended: **rest mode** (code: `rest_mode`, status value `resting`).
+
+Why: it says what happens in plain words. The heavy body rests; the mind stays awake on a small budget; it comes back. It is not sickness or support. It does not collide with `dream` or sleep-pressure code. Alternatives considered: "hibernation" (accurate, but suggests no awareness), "hearth / banked fire" (a fire kept low on purpose to restart fast; nice, but needs explaining). Orion reviews this PR and is invited to rename it; the identifier is one constant, so a rename is cheap until the Redis key ships.
+
+## Arsonist summary
+
+Burn the idea that a planned power-down is an outage. Today every gate reads silence as bad: static `expected_online`, heartbeat age, "absence is not calm". So one switch has to write one live fact ("circe is resting since T, by Juniper") and every reader must check that fact before it raises an alarm. Without a live athena LLM lane there is no "minimal cognition" at all: athena has no LLM in the GPU pool today, so with circe off every gateway call waits 300 s and fails.
+
+## Current architecture (traced 2026-12-15)
+
+### Inference
+- Gateway takes every lane from orion-gpu-pool. Routes -> classes -> roles in `config/gpu_pool.yaml` (routes :208-290, classes :166-206). Pool is loaded once at startup (`services/orion-gpu-pool/app/main.py:286`); no runtime role disable, no Redis switch.
+- circe roles: chat (Strata gpu0 :8011), agent (gpu1 :8015), agent-gpu2 (:8016), fast (gpu3 :8013, also metacog), kev, world, diffusion. hecate: agent-deep (vLLM :8021). **athena: no role.**
+- Unserviceable lease: `wait` classes (chat, fast/quick, judge) queue to the caller deadline (LLM_GATEWAY_POOL_WAIT_SEC=300); `backlog` classes (agent, metacog, agent-deep, diffusion, memory_distill) retry up to 86400 s (`orion/gpu_pool/scheduler.py:1085-1094`). Gateway returns `gpu_pool_unavailable` / `upstream_*`; no route fallback (`services/orion-llm-gateway/app/lane_routes.py:25-27`).
+- athena GPUs live (nvidia-smi 2026-12-15 03:06Z): P4 3.1/7.7 GB used (vision-host BLIP + detectors), T10 12.4/16.4 GB used (whisper-tts STT/XTTS, vector-host reranker, Qwen2-VL-2B "circe-qwen" vision lane that actually runs on athena, `docker-compose.circe-qwen.yml`). Free: ~4.6 GB P4, ~4.0 GB T10. 96 threads, 377 GB RAM.
+- No small GGUF exists on athena or in circe's model dirs (find, 2026-12-15). One stale profile: `llama3-8b-instruct-q4km-athena-p4` in `config/llm_profiles.yaml:3-40`. Images on athena: `orion-llamacpp-host:bonsai-buildcheck`, `orion-ollama-host:latest`.
+- Verb -> route defaults: `services/orion-cortex-exec/app/executor.py:2455-2470`. Env-pinned routes in cortex-exec, orion-mind (MIND_STANCE/TURN, PRIME_*), vision-council (COUNCIL metacog_perception, FOVEAL chat), hub (agent). `DIGEST_LLM_ROUTE="agent"` hard-coded in `orion/cognition/compactor/constants.py:19`.
+
+### Readers that would call a planned rest a failure
+1. Biometrics pressure organ, `orion/substrate/biometrics_loop/pressure_organ.py`: `_expected_online()` :86-114 is static (catalog has circe :54 and hecate :101 `expected_online: true`). Rule B `node_availability_concern` :340, Rule F `node_capability_absent` :358-366.
+2. Field-digester `services/orion-field-digester/app/ingest/state_deltas.py:286-315`: staleness 0.5 unless `expected_online is False`.
+3. Equilibrium `services/orion-equilibrium-service/app/service.py:738-800`: stale heartbeat -> `down`, missing expected -> `down` 0 %; `DowntimeTransitionTracker` publishes ok->down transitions.
+4. Mesh-guardian: `container_watch_blind:circe` (`stability.py:121,177-192`, `service.py:440-464`), `equilibrium_watch.py:26-33`, `gpu_watch.py:56-218` (lane controller role probes, refusal watch).
+5. Metacog trigger gates ("error notes"): `chat_turn_metacog_gate.py:16-108,192-213` (exec_turn_timeout, stance_react_timeout, reflection_failed), `transport_baseline_gate.py:139-150`, `transport_metacog_gate.py:52`; cortex-exec `metacog_draft_error` (`executor.py:593`), fallback note (:3859).
+6. Gateway outcome class `services/orion-llm-gateway/app/grammar_emit.py:80-100` labels dead backend `upstream_*` (real failure). The degraded marker `orion/core/bus/rpc_degraded.py:1-40` already separates refusals.
+7. Self-signal episodes `orion/metacog/self_signal_episode.py:374-382`: closes as `went_silent`; add `close_reason="resting"` like `retired` (:26-28,:225).
+8. Durable runs `orion/schemas/durable_run.py:154-157`: `waiting_resource` / `paused` exist. UNVERIFIED whether admission ends in failed/abandoned during a long outage (`services/orion-durable-runs/app/admission_runtime.py` not traced).
+9. Surprise: Prime hunger B0 counts outcomes at <=10 % stated chance (`orion/prime/hunger.py:115-123`); act-ledger close surprisal unless `outcome_unreported` (`orion/grammar/act_ledger.py:148-149`). Turn surprise `services/orion-prediction/app/turn_surprise.py`, settle `turn_self_bets.py` (not traced).
+10. Temporal self `ClosedReason source_stale` (`orion/schemas/temporal_self.py:220`).
+Not yet traced: Hub health cards (`api_routes.py:1018`, `runtime_activity_routes.py:64`), attention PE (`orion/attention/self_signal_outcomes.py`, `tension/liveness.py`).
+
+No planned-downtime concept exists anywhere. Closest: static expected_online, retired nodes (too permanent), lendable cards, rpc degraded marker.
+
+### Power control (partial; Hub/BMC research agent did not finish before handoff)
+- Wake today = bash aliases on carbon-x1: `wake-circe` = `wakeonlan e0:d5:5e:aa:82:11`; `wake-hecate` = `ipmitool -I lanplus -H 192.168.1.25 -U admin -f ~/.ssh/hecate-bmc-pass chassis power on`.
+- athena is 192.168.1.43/24 on eno5, same L2 as circe and both BMCs, so athena can send WoL and reach the BMCs. circe BMC 192.168.1.150 (Gigabyte/AMI), hecate BMC 192.168.1.25 (Inspur). BMC logins live in athena `services/orion-biometrics/.env` ILO_PROXY_NODES. Redfish Chassis/1 PowerState works with hecate off. ipmitool not installed on athena.
+- circe has `orion-circe-power-guard` with a root shutdown SSH key (`/etc/orion/power-guard/ssh_key`); no bus command triggers it today. `scripts/outage_power.sh` documents why a host poweroff (not `docker stop`) is right: unless-stopped containers come back on boot.
+- hecate ssh timed out 2026-12-15 03:07Z (it is off now).
+
+## Proposed design
+
+### One live fact
+- `orion/rest_mode/state.py`: `RestModeStateV1` {state: awake|entering|resting|waking, hosts: {circe: HostRestV1{state, since, power_observed, last_action, last_error}}, since, by, reason, correlation_id}. Redis key `orion:mesh:rest_mode` (no TTL; written by Hub only), event channel `orion:mesh:rest_mode:events` (registered in `orion/bus/channels.yaml` + `orion/schemas/registry.py`).
+- Reader helper `host_is_resting(host)` / `resting_hosts()` with a 5 s cache, fail-open to "awake" (unknown never suppresses an alarm). Every consumer imports this one helper.
+- Integration gate: transitions emit a `temporal_self_event` through a new `TemporalSourceKind` (Orion experiences going to rest and waking); register in `config/integration/organs.yaml`.
+
+### Switch sequence (Hub, Operator Tools modal)
+Enter: write state=entering -> drain (pool pause_actuation, let in-flight turns end, bounded) -> start athena small lane -> wait for it to announce -> graceful shutdown circe (Redfish GracefulShutdown via BMC, fallback power-guard ssh) and hecate (Redfish via BMC) -> poll PowerState Off -> state=resting.
+Wake (`wake-circe`, `wake-hecate`, or "wake all"): state=waking for that host -> WoL / Redfish On -> wait for heartbeats + pool role up -> host awake; when all hosts awake, stop athena small lane, state=awake. A host that comes back by itself (old carbon alias) is detected by heartbeat and marked awake, so the state cannot lie.
+Wake words: buttons in the modal named `wake-circe` / `wake-hecate`, plus repo scripts `scripts/wake-circe` and `scripts/wake-hecate` that call the Hub endpoint (carbon aliases can be repointed to them).
+
+### Minimal cognition on athena
+- New pool host `athena` + role `athena-small` (llama.cpp, T10 or P4, Qwen3-4B-class Q4 ~2.5 GB + KV; fits the ~4 GB free). Appended LAST to spill lists of chat/fast/metacog/judge classes; its container runs only in rest mode, so in normal mode the role is down and never spilled to.
+- In rest mode, classes with no live role (agent, agent-deep, diffusion, world, kev, prime) resolve fast with refusal `host_resting` instead of waiting 300 s or backlogging a day. New gateway outcome `host_resting` in `REFUSAL_CLASSES`/`DEGRADED_OUTCOMES`.
+- Model file must be fetched (none on disk). Needs Juniper's pick and a download; see Missing questions.
+
+### New status everywhere
+`resting` (not failed, not down): equilibrium service status, downtime transition ok->resting, biometrics Rule A suppression, field-digester suppression, mesh-guardian skip, metacog gates skip with reason `lane_resting`, self-signal close_reason `resting`, act-ledger close as `outcome_unreported` (no surprisal), Prime hunger ignores, durable runs `waiting_resource` with reason `host_resting`, Hub turn disposition `resting` shown as a calm grey pill.
+
+## Proposal-mode block
+- Capability change: Orion can be put on a small body and woken; cognition quality drops in rest.
+- Data touched: one Redis key, one event channel, one temporal_self source; no table drops.
+- Privacy boundary: unchanged (no new data leaves the mesh).
+- Proving trace: rest_mode event with correlation id -> host PowerState Off read from BMC -> equilibrium shows `resting`, zero ok->down transitions, zero metacog chat_turn triggers with lane reasons during the window.
+- Dangerous failure: state says resting while a host is actually up and failing (alarms hidden). Guard: BMC power read + heartbeat auto-wake; helper fails open; rest state shows on every Hub health card.
+- Disable/rollback: delete the Redis key (= awake); flag `ORION_REST_MODE_ENABLED`; wake buttons work without the mode.
+
+## Missing questions (for Juniper)
+1. Name: "rest mode" OK?
+2. Small model for athena: Qwen3-4B Q4 on the T10 (fast, fits ~4 GB free) vs Qwen3-8B on CPU (smarter, slow: ~40-80 s per long prompt)? Download allowed from Hugging Face?
+3. Keep the Qwen2-VL-2B vision lane in rest mode (keeps VLM vision, uses 6.6 GB T10) or swap it out for a bigger text model?
+4. Shutdown path for circe: Redfish via BMC (needs the circe BMC login already in biometrics .env) or power-guard's root ssh key?
+5. Chat in rest mode: answer with the small model, or say "I'm resting; short answers only" in the Hub?
+
+## Files likely to touch
+`orion/rest_mode/` (new), `orion/bus/channels.yaml`, `orion/schemas/registry.py`, `config/gpu_pool.yaml`, `orion/gpu_pool/{config,scheduler,discovery}.py`, `services/orion-llm-gateway/app/{grammar_emit,pool_placement}.py`, `orion/substrate/biometrics_loop/pressure_organ.py`, `services/orion-field-digester/app/ingest/state_deltas.py`, `services/orion-equilibrium-service/app/{service,downtime_transition_tracker,chat_turn_metacog_gate,transport_baseline_gate,transport_metacog_gate}.py`, `services/orion-mesh-guardian/app/{service,stability,equilibrium_watch,gpu_watch}.py`, `orion/metacog/self_signal_episode.py`, `orion/grammar/act_ledger.py`, `orion/prime/hunger.py`, `services/orion-hub/scripts/rest_mode_routes.py` (new) + Operator Tools template/JS, `config/integration/organs.yaml`, `orion/temporal_self/sources.py`, `scripts/wake-circe`, `scripts/wake-hecate`, a new athena llamacpp compose.
+
+## Non-goals
+No automatic entry into rest mode (Juniper or Orion's explicit request only, later). No change to power-guard UPS logic. No athena power-down. No rewrite of gpu_pool classes beyond appending one role.
+
+## Acceptance checks
+- Unit: helper fails open; each consumer suppresses only while resting and only for resting hosts.
+- Replay eval: feed a recorded circe-off window through equilibrium + mesh-guardian + metacog gates; with rest state -> zero false alarms; without -> alarms (proves the eval can fail).
+- Live: enter rest from Hub; BMC shows Off for circe and hecate; one Hub chat turn answers from athena-small; equilibrium shows `resting`; then wake-circe and wake-hecate bring both back and the state returns to awake.
+
+## Recommended next patch
+Patch 1 (no power actions): the live fact + helper + new status in equilibrium, biometrics, field-digester, mesh-guardian, metacog gates, self-signal, act-ledger/hunger, plus the Hub modal in read-only + "mark resting" form. Patch 2: BMC/WoL power actions and wake words. Patch 3: athena-small lane once Juniper picks the model.

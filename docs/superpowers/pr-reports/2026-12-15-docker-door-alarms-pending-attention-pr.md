@@ -81,7 +81,7 @@ The door's tripwire process, its notify settings, and the host-reach registry. N
 ## Tests run
 
 ```text
-pytest services/orion-docker-door/tests tests/test_check_host_reach.py -q    234 passed
+pytest services/orion-docker-door/tests tests/test_check_host_reach.py -q    236 passed
 scripts/check_host_reach.py    ok (138 services, 34 reach the host, all registered)
 ```
 
@@ -125,6 +125,15 @@ The image was not built for this pull request.
 - Finding (the new CI job, first run): the door's "record write failed" alarm was skipped in the first minute after a host boots.
   - Fix: the once-a-minute limit no longer starts at zero.
   - Evidence: `test_fault_is_published_on_a_freshly_booted_host` failed before the fix and passes after.
+- Finding (Orion, round 2): after a stop that ran over midnight, the unread rows of the old day and the early rows of the new day never became cards.
+  - Fix: at start the checker finishes every day since it last ran, then reads today from the first line. Today's rows are skipped only on the first run ever.
+  - Evidence: `test_rows_written_while_down_across_midnight_are_read`
+- Finding (Orion, round 2): a path, a container name or a turn header is written by the caller, so it could carry a token into a card.
+  - Fix: runs of 20 or more letters and digits are hidden, and a turn id that is not a UUID is not shown.
+  - Evidence: `test_text_the_caller_writes_cannot_carry_a_token_into_a_card`
+- Finding (Orion, round 2): no test showed what happens when the same card is sent twice.
+  - Fix: a test on the database side. The second copy is skipped and the first stays.
+  - Evidence: `services/orion-sql-writer/tests/test_notify_attention_retry.py`
 
 ## Restart required
 

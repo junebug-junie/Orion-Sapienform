@@ -8,7 +8,6 @@ on:
       - 'services/orion-notify/.env_example'
       - 'orion/schemas/docker_door.py'
       - 'orion/schemas/notify.py'
-      - 'config/integration/host_reach.yaml'
       - '.github/workflows/docker-door-tests.yml'
 jobs:
   tests:

@@ -165,9 +165,9 @@ services:
     run:/run/user/1000/pulse:rw: {status: decided, why: PulseAudio socket folder for the microphone. A socket by another name., ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-cocreation-signals/docker-compose.yml:cocreation-signals:
     data:/mnt/storage-warm/orion-graphify: {status: decided, why: 'Read-only bind of the graphify store. A memory folder, so the registry names it.', ref: '#5173', decided_by: Juniper, decided_on: '2026-12-15'}
-    data:/home/athena/.claude/projects: {status: decided, why: Read-only bind of Claude session files. Those sessions hold prompts and tool output. Juniper was told passwords can end up in them and kept it., ref: '#5173', decided_by: Juniper, decided_on: '2026-12-15'}
+    data:/home/athena/.claude/projects: {status: decided, why: Read-only bind of the Claude session files of Juniper and her coding agents on athena. Those sessions hold prompts and tool output. Orion's own turn sessions are in the harness-governor volume, not here. Juniper was told passwords can end up in them and kept it., ref: '#5173', decided_by: Juniper, decided_on: '2026-12-15'}
   services/orion-curiosity-peer/docker-compose.yml:curiosity-peer:
-    data:/home/athena/.claude/projects: {status: decided, why: Read-only bind of Claude session files. Those sessions hold prompts and tool output. Juniper was told passwords can end up in them and kept it., ref: '#5173', decided_by: Juniper, decided_on: '2026-12-15'}
+    data:/home/athena/.claude/projects: {status: decided, why: Read-only bind of the Claude session files of Juniper and her coding agents on athena. Those sessions hold prompts and tool output. Orion's own turn sessions are in the harness-governor volume, not here. Juniper was told passwords can end up in them and kept it., ref: '#5173', decided_by: Juniper, decided_on: '2026-12-15'}
   services/orion-durable-runs/docker-compose.yml:durable-runs:
     # Read-only checkout bind (ORION_DIG_NOW_ROOT, :ro, PR #4495, 2026-12-06): kept.
     # .env files in that tree are readable. The door does not emit a reason for a

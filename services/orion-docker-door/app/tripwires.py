@@ -70,6 +70,7 @@ DANGEROUS_RE = re.compile(
     re.I,
 )
 ENV_RE = re.compile(r"(?:^|/)(?:env|printenv)(?:\s|$)|/proc/[^/\s]+/environ", re.I)
+UUID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 SHADOW_DAYS = 7
 # A claimed turn is "known" only when a step for it landed recently (not all of today).
 KNOWN_TURN_SEC = 30 * 60.0
@@ -259,6 +260,11 @@ def census_alarms(
     return out
 
 
+def _masked(text: str) -> str:
+    """Text a caller can write (a path, a container name) with token-shaped runs hidden."""
+    return re.sub(r"[A-Za-z0-9_]{20,}", "[long value hidden]", text)
+
+
 def hit_line(row: dict[str, Any]) -> str:
     """One line about a hit for a card. Never the command itself: the host record keeps it
     unredacted, and a card goes to the bus, Postgres and Hub. call_id finds it in the record."""
@@ -266,13 +272,17 @@ def hit_line(row: dict[str, Any]) -> str:
     if reason.startswith("bad_request"):
         reason = "bad_request"
     target = row.get("container") or str(row.get("path") or "").split("?", 1)[0][:120]
-    line = f"{row.get('decision')} {row.get('method')} {target}"
+    line = f"{row.get('decision')} {row.get('method')} {_masked(str(target))}"
     word = DANGEROUS_RE.search(_cmd_text(row))
     if word:
         line += f" matched={word.group(0)}"
     if reason:
-        line += f" reason={reason[:120]}"
-    return f"{line} turn={row.get('claimed_turn') or '-'} call={row.get('call_id') or '-'}"
+        line += f" reason={_masked(reason[:120])}"
+    # The caller writes this header too. Every real turn id is a UUID.
+    turn = str(row.get("claimed_turn") or "-")
+    if turn != "-" and not UUID_RE.fullmatch(turn):
+        turn = "[not a turn id]"
+    return f"{line} turn={turn} call={row.get('call_id') or '-'}"
 
 
 def send_notice(url: str, token: str, message: str, rule: str, attention_id: str = "") -> bool:
@@ -374,6 +384,33 @@ def resume_seen(record_dir: Path, day: date) -> Optional[set[str]]:
         return {f"docker-{day.isoformat()}.jsonl:{i}" for i in range(int(raw["lines"]))}
     except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def catch_up(folder: Path, today: date, started: date, notify_rules: set[str], url: str, token: str,
+             cards: Cards) -> tuple[set[str], int]:
+    """At start: ``(today's lines already classified, lines skipped)``.
+
+    Down since an earlier day: finish that day and every day up to today, then read today from its
+    first line. Only with no usable cursor (first run with this code) are today's lines skipped.
+    """
+    resumed = resume_seen(folder, today)
+    if resumed is not None:
+        return resumed, 0
+    try:
+        raw = json.loads((folder / CURSOR_FILE).read_text(encoding="utf-8"))
+        day = date.fromisoformat(raw["day"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return seed_seen_for_day(folder, today)
+    if day > today:
+        return seed_seen_for_day(folder, today)
+    while day < today:
+        if (folder / f"docker-{day.isoformat()}.jsonl").is_file():
+            counts = load_counts(folder / f"tripwire-counts-{day.isoformat()}.json")
+            _tick_day(folder, day, resume_seen(folder, day) or set(), counts, started, notify_rules,
+                      url, token, cards)
+        day += timedelta(days=1)
+        save_cursor(folder, day, set())
+    return set(), 0
 
 
 def scan(*, record_dir: Path, day: date, seen: set[str], known_turns: set[str],
@@ -647,9 +684,8 @@ def main() -> None:
     notify_url = os.environ.get("ORION_NOTIFY_URL", "").strip()
     notify_token = os.environ.get("ORION_NOTIFY_TOKEN", "").strip()
     today = _today_utc()
-    resumed = resume_seen(folder, today)
-    # No cursor for today: first run with this code, or down since before midnight.
-    seen, skipped = (resumed, 0) if resumed is not None else seed_seen_for_day(folder, today)
+    cards = Cards(folder / CARDS_FILE)
+    seen, skipped = catch_up(folder, today, started, notify_rules, notify_url, notify_token, cards)
     count_path = folder / f"tripwire-counts-{today.isoformat()}.json"
     counts = load_counts(count_path)
     active_dead: set[str] = set()
@@ -676,7 +712,6 @@ def main() -> None:
     def _stop(*_a: object) -> None:
         stop["flag"] = True
 
-    cards = Cards(folder / CARDS_FILE)
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
     logger.info("DOCKER_DOOR tripwires_start started_on=%s notify_rules=%s counts=%s",

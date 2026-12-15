@@ -118,13 +118,13 @@ Only after merge, and only after Juniper says yes to this restart. From the clea
 scripts/safe_docker_build.sh orion-hub up -d --build
 ```
 
-The decay digest runs from the `main` checkout on a timer, so its part takes effect when `main` is pulled, without a restart. If that happens before the Hub restart, the old panel may show quiet loops it would have hidden.
+Two parts go live as soon as the `main` checkout is pulled, without a restart: the page (Hub serves `templates` and `static` straight from that checkout, so the panel disappears on the next page load) and the decay digest (it runs from that checkout on a timer). The restart removes the three web addresses, which nothing calls by then.
 
 ## Risks / concerns
 
 - Severity: low
 - Concern: pressing Resolve or Dismiss was the one way a person could close a concern in the temporal self by hand.
-- Mitigation: the last such click was on 2026-10-24. Quiet concerns still close through the decay label, except the case in issue #5189.
+- Mitigation: no stored concern was ever closed that way. Of 102 closed by a verdict since 2026-10-09, 100 were the decay label and 2 were Orion's own "acted" (issue #5181). Quiet concerns still close through the decay label, except the case in issue #5189.
 - Issues opened: issue #5189. Issues closed: none.
 
 ## PR link

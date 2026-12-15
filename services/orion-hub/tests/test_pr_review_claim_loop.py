@@ -382,3 +382,7 @@ def test_match_pr_review_claim_requires_number():
     assert hit is not None and hit["pr_number"] == 4192
     hit2 = match_pr_review_claim("Orion, review #4192")
     assert hit2 is not None and hit2["pr_number"] == 4192
+    link = "https://github.com/junebug-junie/Orion-Sapienform/pull/4192"
+    assert match_pr_review_claim(f"review {link}")["pr_number"] == 4192
+    # A link to a PR that holds a spec is work for Orion's turn, not a review ask.
+    assert match_pr_review_claim(f"implement this {link}") is None

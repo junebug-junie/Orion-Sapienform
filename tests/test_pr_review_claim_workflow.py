@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
+import pytest
 import yaml
 
 from orion.cognition.workflows.registry import (
@@ -45,6 +47,59 @@ def test_resolve_pr_review_claim_with_pr_number() -> None:
         assert match is not None, phrase
         assert match.workflow_id == "pr_review_claim", phrase
         assert match.pr_number == 4200, phrase
+
+
+LINK = "https://github.com/junebug-junie/Orion-Sapienform/pull/4200"
+
+
+@pytest.mark.parametrize("phrase", [
+    f"review {LINK}",
+    f"Orion, please review this PR: {LINK}",
+    f"can you review {LINK}/files?",
+    f"review PR #4200 {LINK}",
+    f"{LINK} review this please",
+    f"review {LINK}#issuecomment-99",
+    "review PR 4200 again please",
+    "do a code review on PR #4200",
+    "re-review pull request 4200, thanks!",
+    "review\n#4200",
+])
+def test_a_message_that_is_only_a_review_ask_claims_the_pr(phrase: str) -> None:
+    match = resolve_user_workflow_invocation(phrase)
+    assert match is not None and match.workflow_id == "pr_review_claim"
+    assert match.pr_number == 4200
+
+
+@pytest.mark.parametrize("phrase", [
+    # The reported bug: work on a PR that holds a spec.
+    f"implement this {LINK}",
+    f"implement {LINK} please. the spec is in it, don't review it",
+    f"is this dated? {LINK}",
+    LINK,
+    # Juniper's real chat messages (2026-11-25 to 2026-12-14), shortened.
+    f"hey, looks like you missed a few reviews here: {LINK}",
+    f"#3763, implemented here: {LINK}! Thanks for your help!",
+    "That design is merged PR #5022. Build it as a pull request. Do not mark it ready until the review is answered.",
+    "ughhh, do the actual implementation of PR #4200 not a pr review",
+    "Thanks for submitting your PR review round 1 on #4200. Would you please address feedback?",
+    # A longer message that only starts or ends like an ask.
+    "review PR #4200 and then implement the spec in it",
+    "implement the spec, then review PR #4200",
+    "don't review PR #4200",
+    "review issue #4200",
+    "review PR #4200 and PR #4201",
+    "review PR #4200 PR #4201",
+])
+def test_a_message_that_mentions_a_pr_is_not_a_review_ask(phrase: str) -> None:
+    assert resolve_user_workflow_invocation(phrase) is None
+
+
+def test_a_long_message_is_rejected_fast() -> None:
+    start = time.monotonic()
+    for filler in ("please ", " ", "- ", "#1 ", "review ", "orion, "):
+        assert resolve_user_workflow_invocation("review PR #4200 " + filler * 4000 + "x") is None
+        assert resolve_user_workflow_invocation(filler * 4000 + "x") is None
+    assert time.monotonic() - start < 5
 
 
 def test_pr_review_claim_workflow_publishes_review_claim_request() -> None:

@@ -147,6 +147,53 @@ def test_step_for_an_unknown_turn_is_kept_on_the_unknown_lane():
     assert lanes["unknown"]["running"][0]["step_count"] == 4
 
 
+def _result_step(cid, index, **raw):
+    return {"correlation_id": cid, "step_index": index, "step": {"type": "step", "raw": {"type": "result", **raw}}}
+
+
+def test_orphan_turn_is_finished_by_its_result_step():
+    # Live 2026-12-15: Hub restarted mid-turn, so only steps were seen and turn_finished never came.
+    # Two dead turns then read "unknown lane - unknown running" for 5.7 hours.
+    act, clock = _activity()
+    act.harness_step({"correlation_id": "ghost", "step_index": 21, "step": {}})
+    act.harness_step(_result_step("ghost", 22, is_error=True, result="API Error: 503 GPU pool"))
+    snap = act.snapshot()
+    assert snap["busy"] is False
+    assert snap["lanes"]["unknown"]["running"] == []
+    recent = snap["lanes"]["unknown"]["recent"][0]
+    assert recent["ok"] is False and recent["error"] == "API Error: 503 GPU pool"
+    # A step after the result (turn-end review) means the turn went on.
+    clock.t += 1
+    act.harness_step({"correlation_id": "ghost", "step_index": 23, "step": {}})
+    assert act.snapshot()["lanes"]["unknown"]["running"][0]["error"] is None
+    act.harness_step(_result_step("ghost", 24, is_error=False, result="done"))
+    recent = act.snapshot()["lanes"]["unknown"]["recent"][0]
+    assert recent["ok"] is True and recent["error"] is None
+
+
+def test_result_step_does_not_finish_a_turn_hub_requested():
+    act, _ = _activity()
+    act.turn_requested(correlation_id="mine", mode="orion", model_label=None, source="chat")
+    act.harness_step(_result_step("mine", 0, is_error=False, result="done"))
+    # Hub's own handoff closes it, with the full run outcome.
+    assert len(act.snapshot()["lanes"]["chat"]["running"]) == 1
+
+
+def test_silent_orphan_turn_ages_out_but_a_requested_one_stays():
+    act, clock = _activity(orphan_stale_sec=100)
+    act.turn_requested(correlation_id="mine", mode="orion", model_label=None, source="chat")
+    act.harness_step({"correlation_id": "mine", "step_index": 0, "step": {}})
+    act.harness_step({"correlation_id": "ghost", "step_index": 0, "step": {}})
+    clock.t += 90
+    act.harness_step({"correlation_id": "ghost", "step_index": 1, "step": {}})
+    clock.t += 90
+    assert len(act.snapshot()["lanes"]["unknown"]["running"]) == 1  # 90 s since its last step
+    clock.t += 11
+    lanes = act.snapshot()["lanes"]
+    assert "unknown" not in lanes
+    assert len(lanes["chat"]["running"]) == 1
+
+
 def test_finished_turns_and_runs_expire():
     act, clock = _activity(finished_ttl_sec=60, max_finished=2)
     for i in range(4):

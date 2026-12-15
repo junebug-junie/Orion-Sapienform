@@ -156,6 +156,9 @@ class TurnRecord:
     # so a recalled, expired or moved hold does not leave a stale seat on the turn.
     pool_role: str | None = None
     pool_hold_id: str | None = None
+    # True: this Hub process never handed the turn over (it restarted mid-turn), it only
+    # saw steps. turn_finished never comes for it, so its own steps must end it.
+    orphan: bool = False
 
     @property
     def group(self) -> str:
@@ -181,6 +184,7 @@ class RuntimeActivity:
         max_turns: int = 500,
         max_runs: int = 200,
         dispatched_stale_sec: float = 1800.0,
+        orphan_stale_sec: float = 1800.0,
     ) -> None:
         self._now = now
         self._finished_ttl_sec = max(1.0, float(finished_ttl_sec))
@@ -196,6 +200,9 @@ class RuntimeActivity:
         # cap (default 200 runs, i.e. weeks at real curiosity cadence)
         # happens to evict it. Age it out on wall-clock time instead.
         self._dispatched_stale_sec = max(1.0, float(dispatched_stale_sec))
+        # An orphan turn with no step for this long is dropped (its result step was
+        # missed). A later step brings it back.
+        self._orphan_stale_sec = max(1.0, float(orphan_stale_sec))
         self._runs: "OrderedDict[str, RunRecord]" = OrderedDict()
         self._turns: "OrderedDict[str, TurnRecord]" = OrderedDict()
         self._gateway: dict[str, Any] | None = None
@@ -368,6 +375,7 @@ class RuntimeActivity:
                 model_label=None,
                 source="unknown",
                 requested_at=self._now(),
+                orphan=True,
             )
             self._turns[cid] = rec
         now = self._now()
@@ -384,6 +392,15 @@ class RuntimeActivity:
         rec.recent_steps.append(summarize_step(step, index=index))
         if len(rec.recent_steps) > _RECENT_STEP_SUMMARIES:
             del rec.recent_steps[: len(rec.recent_steps) - _RECENT_STEP_SUMMARIES]
+        if rec.orphan:
+            # The CLI's "result" event ends the turn. A step after it (turn-end review)
+            # means the turn went on, so any other step reopens it.
+            raw = step.get("raw") if isinstance(step.get("raw"), dict) else step
+            ended = raw.get("type") == "result"
+            failed = ended and bool(raw.get("is_error"))
+            rec.finished_at = now if ended else None
+            rec.ok = (not failed) if ended else None
+            rec.error = str(raw.get("result") or "error")[:300] if failed else None
         self._turns.move_to_end(cid)
         self._bump()
 
@@ -499,6 +516,9 @@ class RuntimeActivity:
 
     def _evict_turns(self) -> None:
         now = self._now()
+        for cid, t in list(self._turns.items()):
+            if t.orphan and t.finished_at is None and (now - (t.last_step_at or t.requested_at)) > self._orphan_stale_sec:
+                self._turns.pop(cid, None)
         finished = [t for t in self._turns.values() if t.finished_at is not None]
         finished.sort(key=lambda t: t.finished_at or 0.0)
         stale = [t for t in finished if (now - (t.finished_at or 0.0)) > self._finished_ttl_sec]

@@ -54,6 +54,7 @@ from orion.prime.attention_line import HEADER as ATTENTION_SCHEMA_HEADER
 from orion.prime.intention import can_take_on
 from orion.prime.slots import queue
 from orion.prime.sitting import UNREAD_PREFIX as SITTING_UNREAD_PREFIX
+from orion.prime.stretch import SECTION_HEADER as STRETCH_HEADER, STRETCH_PROMPT, stretch_lines
 from orion.prime.state import (
     CONCERN_TEXT_CAP,
     MAX_CONCERNS,
@@ -67,7 +68,7 @@ from orion.refs import RefV1, id_tokens_not_in
 from orion.refs import parse_refs as parse_openable_refs
 from orion.schemas.curiosity_replica import REPLICA_ACTOR, CuriosityReplicaRepliesViewV1
 from orion.schemas.introspect import FOCUS_TEXT_CAP
-from orion.schemas.temporal_self import NOW_MAX_CITES, NOW_MAX_ITEMS
+from orion.schemas.temporal_self import NOW_MAX_CITES, NOW_MAX_ITEMS, TemporalCatchupV1
 
 READING_CAP = 600
 # A move may cite the concern added in the same answer, whose id the runtime assigns afterwards.
@@ -300,21 +301,23 @@ yours to do; a waiting concern cannot be dropped, it leaves when its own life ru
 
 def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: bool = False,
                   organ_replies: bool = False, take_on: bool = False, experiences: bool = False,
-                  needs: bool = False, evidence_clock: bool = False, contest: bool = False) -> str:
+                  needs: bool = False, evidence_clock: bool = False, contest: bool = False,
+                  stretch: bool = False) -> str:
     """The base prompt, plus the regulate move only when regulation is on and some family receives it, plus
     the organ-replies paragraph when that section is in the frame, plus the take-on move when it is on
     (PRIME_INTENTION_TAKE_ON_ENABLED). ``events``: concerns come from funded event wants (event_id), not arcs.
     ``experiences``: the now was read (``shows_now``), so the frame lists experiences Prime may cite.
     ``needs``: hunger is on and the frame has the WHAT IS PULLING AT YOU section (orion/prime/hunger.py).
     ``evidence_clock``: a keep no longer renews a concern (PRIME_CONCERN_EVIDENCE_CLOCK_ENABLED); say what does.
-    ``contest``: the concern contest decides the slots (PRIME_CONCERN_CONTEST_ENABLED); say how."""
+    ``contest``: the concern contest decides the slots (PRIME_CONCERN_CONTEST_ENABLED); say how.
+    ``stretch``: the frame lists unread episodes in order (orion/prime/stretch.py), citable like the now's."""
     base = SYSTEM_PROMPT
     if evidence_clock:
         base = base.replace(_KEEP_RENEWS, _EVIDENCE_RENEWS)
     if events:
         base = (base.replace(_ARC_RULE, EVENT_CONCERN_RULE).replace(_ARC_JSON, _EVENT_JSON)
                 .replace(_ARC_REFS, _EVENT_REFS).replace(_ARC_REFS_JSON, _EVENT_REFS_JSON))
-    if experiences:
+    if experiences or stretch:
         # Before any paragraph is appended (REGULATE/TAKE_ON carry their own "move" snippets): only the template's
         # move line is swapped (#3425).
         base = base.replace(_REPLY_MOVE, _REPLY_CITES_THEN_MOVE, 1)
@@ -326,6 +329,8 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
         base += ORGAN_REPLIES_PROMPT
     if experiences:
         base += EXPERIENCE_PROMPT
+    if stretch:
+        base += STRETCH_PROMPT
     if needs:
         base += NEEDS_PROMPT
     if contest:
@@ -392,6 +397,11 @@ class FrameInputs:
     # Orion's now (integration patch 3): GET /temporal-self/now?organ=prime, a TemporalNowV1 as JSON. None: not
     # read (the now is off -- 404 -- or unreachable); the section is not shown and nothing can be cited.
     orion_now: Optional[dict[str, Any]] = None
+    # The catch-up (PRIME_CATCHUP_ENABLED, orion/prime/stretch.py): the unread episodes in order. ``stretch_on`` False:
+    # no section. On with ``stretch`` None: the read failed, and the section says it was not read.
+    stretch_on: bool = False
+    stretch: Optional[TemporalCatchupV1] = None
+    stretch_error: Optional[str] = None
     # Hunger (integration Part B, orion/prime/hunger.py ``frame_lines``): the needs' content lines, strongest first.
     # None: PRIME_HUNGER_NEEDS_ENABLED is off and the section is not shown.
     needs: Optional[list[str]] = None
@@ -697,6 +707,8 @@ def build_frame(state: PrimeStateV1, inputs: FrameInputs) -> str:
     """The user prompt: a few thousand characters, every section marked with its freshness."""
     sections = [
         "WHAT CHANGED SINCE YOUR LAST THOUGHT:\n" + ("\n".join(f"- {c}" for c in state.pending_changes) or "(nothing)"),
+        *([STRETCH_HEADER + "\n" + "\n".join(stretch_lines(inputs.stretch, inputs.stretch_error))]
+          if inputs.stretch_on else []),
         *(["WHAT IS PULLING AT YOU (your needs, strongest first):\n" + "\n".join(inputs.needs)]
           if inputs.needs is not None else []),
         "YOUR CONCERNS:\n" + ("\n".join(_concern_line(c, inputs.now, take_on=inputs.take_on,

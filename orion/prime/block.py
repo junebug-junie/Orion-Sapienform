@@ -13,6 +13,8 @@ What it shows, each line with its own ref:
   (``[thought:<id>]``; see ``_thought_ref`` for how the id is known);
 * open asks (questions to curiosity) and regulate signals, with their settle state;
 * Prime's last body read: the binding constraints it last saw (``[prime_tick:<time>]``);
+* how many episodes Prime has not read yet, and the latest (``[stretch:<event id>]``, orion/prime/stretch.py), from
+  Prime's own last read of them (``orion:prime:stretch``); no line when none is unread or that read is stale;
 * at most 2 personality tendencies, ``tending: <label> [disposition:<id>]`` (orion/prime/tending.py,
   PRIME_PERSONALITY_LINE_ENABLED): what Orion's past choices show Orion tends to pick over what.
 
@@ -21,7 +23,8 @@ Rules (all deterministic):
 * **Capped** at ``BLOCK_CAP`` characters. Free text (concern words, reading, questions) is cut to fit;
   refs are never cut. If even the refs do not fit, lower lines are dropped, in this order: tending,
   body, "asks:
-  none open", concerns after the first, open asks, the last thought. The first concern is dropped last.
+  none open", concerns after the first, open asks, the last thought, the first concern. The unread line is dropped
+  last. When any line was dropped the text ends with how many (``(2 lines did not fit)``), inside the cap.
 * **Stale means absent.** Prime's last tick time (``orion:prime:concerns`` ``as_of``: Prime writes it on
   every tick, after its state) older than ``stale_after`` renders only "Prime has not ticked since <time>".
 * **Missing or unreadable** state renders one labelled absent line. Never raises into a turn.
@@ -40,11 +43,17 @@ from __future__ import annotations
 import asyncio
 import inspect
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Literal, Optional
 
-from orion.prime.state import PRIME_CONCERNS_KEY, PrimeConcernsViewV1, PrimeStateV1
+from orion.prime.state import (
+    PRIME_CONCERNS_KEY,
+    PRIME_STRETCH_KEY,
+    PrimeConcernsViewV1,
+    PrimeStateV1,
+    PrimeStretchViewV1,
+)
 from orion.prime.tending import TendingV1
 
 PRIME_STATE_KEY = "orion:prime:state"  # same key as services/orion-mind/app/prime_loop.py STATE_KEY
@@ -57,10 +66,13 @@ HEADER = "PRIME (my slow loop between turns)"
 
 BlockStatus = Literal["ok", "stale", "absent"]
 # Ref kinds the block writes. The citation gate only judges these kinds.
-PRIME_REF_KINDS = ("prime_concern", "thought", "curiosity_focus", "prime_regulate", "prime_tick", "disposition")
+# ``stretch`` is the block's name for an unread episode; ``experience`` (the now's and the thought frame's) is not judged
+# here, so a reply citing an experience it was shown elsewhere is never counted as invented.
+PRIME_REF_KINDS = ("prime_concern", "thought", "curiosity_focus", "prime_regulate", "prime_tick", "disposition",
+                   "stretch")
 # The id ends on a letter, digit, '#' or 'Z' (prime_tick:04:22Z), so sentence punctuation after an
 # unbracketed ref ("thought:#5.") is not read as part of it.
-_PRIME_REF_RE = re.compile(r"\[?\b(" + "|".join(PRIME_REF_KINDS) + r"):([A-Za-z0-9#_.:\-]*[A-Za-z0-9#_])\]?")
+_PRIME_REF_RE = re.compile(r"\[?\b(" + "|".join(PRIME_REF_KINDS) + r"):([A-Za-z0-9#_.:+\-]*[A-Za-z0-9#_])\]?")
 _ELLIPSIS = "…"
 
 
@@ -181,6 +193,15 @@ TENDING_LABEL_SHOWN = 90
 MAX_TENDING_LINES = 2
 
 
+def _stretch_line(view: Optional[PrimeStretchViewV1], now: datetime, stale_after: timedelta) -> Optional[_Line]:
+    if view is None or not view.unread or not view.latest_id or _utc(now) - _utc(view.as_of) > stale_after:
+        return None
+    kind = (view.latest_kind or "episode").replace("_", " ")
+    when = f" {_ago(now, view.latest_at)}" if view.latest_at else ""
+    what = "thing that happened" if view.unread == 1 else "things that happened"
+    return _Line(f"- Not read yet: {view.unread} {what}; latest: {kind}{when}", "", [f"stretch:{view.latest_id}"], rank=0)
+
+
 def _lines(state: PrimeStateV1, now: datetime, ticked_at: datetime) -> list[_Line]:
     out: list[_Line] = []
     # Concerns: rank 1 for the first (never dropped before the reading), 4 for the rest.
@@ -276,6 +297,7 @@ def render_prime_block(
     cap: int = BLOCK_CAP,
     absent_reason: Optional[str] = None,
     tending: Iterable[TendingV1] = (),
+    stretch: Optional[PrimeStretchViewV1] = None,
 ) -> PrimeBlockV1:
     """Render Prime's present for a turn. Pure.
 
@@ -292,10 +314,29 @@ def render_prime_block(
         return stale_block(ticked_at, now)
     header = f"{HEADER}, ticked {_ago(now, ticked_at)}:"
     lines = _lines(state, now, ticked_at)
+    unread = _stretch_line(stretch, now, stale_after)
+    if unread is not None:
+        lines.append(unread)
+    shown = list(tending)[:MAX_TENDING_LINES]
+    block = _compose(header, lines, shown, ticked_at, cap)
+    if not block.dropped_lines:
+        return block
+    # Say it in the text, not only in the log: the reader must not take a full block for everything Prime holds.
+    tight = _compose(header, lines, shown, ticked_at, cap - _DROPPED_ROOM)
+    own_lost, own_lost_tight = (b.dropped_lines - (len(shown) - b.tending) for b in (block, tight))
+    if own_lost == 0 and own_lost_tight > 0:
+        return block  # only tending lines were dropped: saying so must not cost one of Prime's own lines
+    block, n = tight, tight.dropped_lines
+    return replace(block, text=f"{block.text}\n({n} line{'' if n == 1 else 's'} did not fit)")
+
+
+_DROPPED_ROOM = len("\n(99 lines did not fit)")
+
+
+def _compose(header: str, lines: list[_Line], shown: list[TendingV1], ticked_at: datetime, cap: int) -> PrimeBlockV1:
     text, refs, dropped = _render(header, lines, cap)
     # Tending lines are dropped first: k lines are shown only when the rest of the block, fitted into the
     # room they leave, still keeps every line it keeps without them (its free text may be cut shorter).
-    shown = list(tending)[:MAX_TENDING_LINES]
     for k in range(len(shown), 0, -1):
         extra = [_tending_line(t) for t in shown[:k]]
         t_text, t_refs, t_dropped = _render(header, lines, cap - sum(len(e) + 1 for e in extra))
@@ -342,6 +383,16 @@ def parse_prime_redis(raw_state: Any, raw_view: Any) -> tuple[Optional[PrimeStat
     return state, ticked_at, None
 
 
+def parse_stretch_redis(raw: Any) -> Optional[PrimeStretchViewV1]:
+    """The unread summary, or None (never written, or unreadable: the block then has no unread line)."""
+    if not raw:
+        return None
+    try:
+        return PrimeStretchViewV1.model_validate_json(raw)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 async def fetch_prime_block(
     redis: Any,
     *,
@@ -361,8 +412,9 @@ async def fetch_prime_block(
     else:
         tending_src = None
     try:
-        raw_state, raw_view = await asyncio.wait_for(
-            asyncio.gather(redis.get(PRIME_STATE_KEY), redis.get(PRIME_CONCERNS_KEY)), timeout=timeout_sec)
+        raw_state, raw_view, raw_stretch = await asyncio.wait_for(
+            asyncio.gather(redis.get(PRIME_STATE_KEY), redis.get(PRIME_CONCERNS_KEY), redis.get(PRIME_STRETCH_KEY)),
+            timeout=timeout_sec)
     except asyncio.TimeoutError:
         return absent_block(f"Prime's state did not load within {timeout_sec:g} s")
     except Exception as exc:  # noqa: BLE001
@@ -374,7 +426,8 @@ async def fetch_prime_block(
             tending = ()
     state, ticked_at, reason = parse_prime_redis(raw_state, raw_view)
     return render_prime_block(state, ticked_at=ticked_at, now=now or datetime.now(timezone.utc),
-                              stale_after=stale_after, cap=cap, absent_reason=reason, tending=tending)
+                              stale_after=stale_after, cap=cap, absent_reason=reason, tending=tending,
+                              stretch=parse_stretch_redis(raw_stretch))
 
 
 @dataclass(frozen=True)

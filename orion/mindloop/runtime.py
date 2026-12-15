@@ -96,6 +96,7 @@ class ModelReply:
 class MindLoopRuntime:
     identity: ClassVar[LoopIdentity]
     state_model: ClassVar[type]
+    note_cap: ClassVar[int] = 500  # characters of an act's close note that are stored
 
     def __init__(
         self,
@@ -238,7 +239,8 @@ class MindLoopRuntime:
     async def _close(self, act: ActV1, component: str, *, produced: bool, note: str,
                      at: Optional[datetime] = None) -> bool:
         return await self._publish(act_closed_event(act, produced=produced, source_service=self.identity.source_service,
-                                                    source_component=component, note=note, at=at))
+                                                    source_component=component, note=note, at=at,
+                                                    note_cap=self.note_cap))
 
     # --- self-monitor act gate (E1) ---------------------------------------------------------
     async def _gate_decide(self, verb: str, object_ref: str, *, job_key: Optional[str] = None,

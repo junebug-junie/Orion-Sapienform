@@ -164,6 +164,8 @@ def act_closed_event(
     source_service: str,
     source_component: str,
     note: str = "",
+    # How much of the note is kept. Prime's thought act lists up to 12 episode ids after its 500-character note.
+    note_cap: int = 500,
     # False when the act could not run (ActOutcomeV1.ran), from the producer's structured state; None = not said.
     ran: bool | None = None,
     # V1 only until every reader of orion:grammar:event runs ActCostV2-aware code (consumer-first,
@@ -175,7 +177,7 @@ def act_closed_event(
 ) -> GrammarEventV1:
     ts = at or _now()
     closed = act.model_copy(update={
-        "outcome": ActOutcomeV1(value=1.0 if produced else 0.0, observed_at=ts, source="producer", note=note[:500],
+        "outcome": ActOutcomeV1(value=1.0 if produced else 0.0, observed_at=ts, source="producer", note=note[:note_cap],
                                 **({"ran": False} if ran is False else {})),
         "cost": cost,
     })

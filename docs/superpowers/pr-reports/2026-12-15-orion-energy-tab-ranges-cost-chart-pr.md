@@ -57,11 +57,14 @@ Hub only: one read API, one page script, one page. No bus, schema or table chang
 - `services/orion-hub/static/js/orion-energy.js`, `static/orion-energy.html`: tiles, cost chart, tooltips, notes
 - `services/orion-hub/static/js/orion-energy.test.js`, `tests/test_orion_energy_*.py`: tests
 - `.github/workflows/schedule-browser-smoke.yml`: runs the new browser check
+- `.github/workflows/orion-hub-energy-pg.yml`, `tests/test_orion_energy_pg.py`: the real SQL on a real Postgres, in PR CI
+- `scripts/check_energy_tab_money.py`: compares the tab's month-so-far money with the body report's
+- `services/orion-biometrics/.env_example`: comment only, circe's current outlets
 - `services/orion-hub/README.md`: the tab's rules
 
 ## Schema / bus / API changes
 
-- Added (JSON fields on `/api/energy/orion` buckets): `usd_by_source`, `priced_kwh_by_source`, `orion_usd_overlap`, `house_usd_overlap`, `overlap_priced_hours`, `overlap_first_day`, `overlap_last_day`, `orion_usd_carried`, `orion_usd_measured`, `carried_hours`, `measured_hours`, `orion_hours`, `orion_priced_hours`, `left_out_hours`; on the response: `silent_sources`, `totals_stopped`
+- Added (JSON fields on `/api/energy/orion` buckets): `usd_by_source`, `priced_kwh_by_source`, `orion_usd_overlap`, `house_usd_overlap`, `overlap_priced_hours`, `overlap_first_day`, `overlap_last_day`, `orion_usd_carried`, `orion_usd_measured`, `carried_hours`, `measured_hours`, `orion_hours`, `orion_priced_hours`, `left_out_hours`, `readings_start_day`; on the response: `silent_sources`, `totals_stopped`
 - Removed: none
 - Renamed: none
 - Behavior changed: an hour with no row from an expected machine now counts in `partial_hours` and leaves the share
@@ -69,13 +72,14 @@ Hub only: one read API, one page script, one page. No bus, schema or table chang
 
 ## Env/config changes
 
-None. No `.env_example` change.
+No key or value change. One `.env_example` comment in orion-biometrics now shows circe's current outlets.
 
 ## Tests run
 
 ```text
 node --test services/orion-hub/static/js/orion-energy.test.js                       16 passed
-pytest test_orion_energy_routes.py test_orion_energy_hub_tab.py test_energy_routes.py   45 passed
+pytest test_orion_energy_routes.py test_orion_energy_hub_tab.py test_energy_routes.py   47 passed
+pytest test_orion_energy_pg.py (real SQL, throwaway Postgres 16)                      1 passed
 pytest test_orion_energy_browser_smoke.py (Chromium)                                 1 passed
 ```
 
@@ -114,6 +118,19 @@ Not run. Hub is deployed after merge.
 - Finding (third review): hour counts could exceed the hours passed, silence was counted from the start of the last hour, and a stopped rollup blamed every machine.
   - Fix: all three corrected.
   - Evidence: `test_silence_counts_from_the_end_of_the_last_hour_and_a_stopped_rollup_is_not_a_machine`
+
+- Finding (Orion's second review): Year and Quarter blamed a missing machine for hours before metering began.
+  - Fix: the count starts at the first reading, and the tooltip names that day.
+  - Evidence: `test_hours_before_the_first_reading_are_not_left_out`; Year on replayed rows reads 76 h left out
+- Finding (Orion): the month estimate kept running while a machine was silent.
+  - Fix: no estimate until the reading is back.
+  - Evidence: JS test "a lost machine feed" and the browser check
+- Finding (Orion): no test ran the real SQL, and the money check was only a sentence.
+  - Fix: a Postgres test in PR CI, and `scripts/check_energy_tab_money.py`.
+- Finding (Orion): the replay behind the pasted Quarter and Year figures was coarse.
+  - Fix: none in code. Hours before Nov 14 were averaged from days in the replay only; the deployed page reads real hourly rows.
+- Finding (fourth review): four small ones: wording when the rollup stops, a false mismatch just after the month starts, a wrong docstring, and a test that could drop real tables.
+  - Fix: all four corrected; the test refuses a database whose tables hold rows.
 
 ## Restart required
 

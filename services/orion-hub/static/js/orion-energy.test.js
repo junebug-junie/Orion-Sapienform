@@ -108,7 +108,7 @@ test("a lost machine feed marks Orion's numbers as a floor and does not pull the
     /^Dec 2026 so far: Orion ≥\$54\.24 over 333 h, missing a machine's reading in 120 h\..* about \$155 for Orion/);
   const silent = [{ source: "hecate", last_hour: "2026-12-10T04:00:00Z", last_label: "Dec 9 9pm" }];
   const held = tab.soFarText([nov, dec], tab.tileBucket([nov, dec]), "month", silent);
-  assert.match(held, /No whole-month estimate while a machine's reading is missing\.$/);
+  assert.match(held, /No whole-month estimate while power readings are missing\.$/);
   assert.doesNotMatch(held, /At this pace/);
   assert.equal(tab.silentText(silent), "No power reading now from hecate (last one in the hour of Dec 9 9pm). Hours without it are left out of the tiles and the share.");
   assert.equal(tab.silentText([]), "");

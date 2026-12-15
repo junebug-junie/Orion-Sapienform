@@ -276,8 +276,9 @@ def test_money_check_script_tells_agreement_from_mismatch_and_from_no_answer() -
     h = utc(2026, 10, 22, 14)
     tab = agg(orion_rows=[orion(h, "athena", 10.0)], price_rows=[{"hour_start": h, "usd": 2.0, "marginal_usd_per_kwh": 0.1}],
               grain="month", periods=1)
-    body = lambda level: {"limits": [{"constraint": "energy", "now": {"level": level}}]}  # noqa: E731
+    body = lambda level, at="2026-10-22T18:00:00Z": {"generated_at": at, "limits": [{"constraint": "energy", "now": {"level": level}}]}  # noqa: E731
     assert [check.compare(tab, body(v), 0.10)[0] for v in (1.05, 1.2, None)] == [0, 1, 2]
+    assert check.compare(tab, body(99.0, "2026-10-01T06:05:00Z"), 0.10)[0] == 2  # still last month's total
     assert check.compare({"ok": False}, body(1.0), 0.10)[0] == 2
     assert check.compare({"ok": True, "buckets": [{}]}, body(1.0), 0.10)[0] == 2  # a Hub older than this tab
 

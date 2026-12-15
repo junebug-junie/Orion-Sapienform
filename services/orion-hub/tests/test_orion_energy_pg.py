@@ -48,7 +48,7 @@ def _models(monkeypatch):
 
 @pytest.fixture
 def client(monkeypatch):
-    from sqlalchemy import create_engine
+    from sqlalchemy import create_engine, inspect, text
     from sqlalchemy.orm import Session
 
     for key in ("VOICE_TRANSCRIPT", "VOICE_LLM", "VOICE_TTS", "COLLAPSE_INTAKE", "COLLAPSE_TRIAGE"):
@@ -58,6 +58,9 @@ def client(monkeypatch):
     base, Hourly, Usage, Cost = _models(monkeypatch)
     engine = create_engine(PG.replace("postgresql://", "postgresql+psycopg2://", 1))
     tables = [m.__table__ for m in (Hourly, Usage, Cost)]
+    with engine.connect() as conn:  # never drop somebody's history
+        for table in set(inspect(engine).get_table_names()) & {t.name for t in tables}:
+            assert conn.execute(text(f"SELECT 1 FROM {table} LIMIT 1")).first() is None, f"{table} has rows: not a throwaway database"
     base.metadata.drop_all(engine, tables=tables)
     base.metadata.create_all(engine, tables=tables)
     rows, hour = [], START

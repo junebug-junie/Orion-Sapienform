@@ -212,7 +212,7 @@
       (lost && b.left_out_hours ? ", missing a machine's reading in " + hours(b.left_out_hours) + " h" : "") + ". " +
       (b.house_priced_hours ? "House " + fmtUsd(b.house_usd) + " for the " + hours(b.house_priced_hours) + " h RMP has priced." : "RMP has priced no house hours yet.");
     if (grain === "month" && b.house_priced_hours >= 72 && b.measured_hours >= 72) {
-      if (silent && silent.length) return text + " No whole-month estimate while a machine's reading is missing.";
+      if (silent && silent.length) return text + " No whole-month estimate while power readings are missing.";
       var total = (Date.parse(b.end) - Date.parse(b.start)) / 3600000;
       text += " At this pace the whole month comes to about $" + Math.round(b.orion_usd_measured * total / b.measured_hours) +
         " for Orion and $" + Math.round(b.house_usd * total / b.house_priced_hours) +

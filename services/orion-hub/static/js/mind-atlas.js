@@ -386,6 +386,7 @@
 
   function deltaText(now, before) {
     if (!before && !now) return "silent";
+    if (before === 0) return "silent in the last window";
     if (!before) return "new in this window";
     var d = (now - before) / before;
     if (Math.abs(d) < 0.03) return "steady since the last window";
@@ -525,9 +526,11 @@
     var groups = (body && body.message_groups) || {};
     var conceptById = {};
     (groups.concepts || []).forEach(function (c) { conceptById[c.id] = c; });
-    var publish = {};
-    var counts = rows.map(function (row) {
+    var publishers = [];
+    var counts = rows.map(function (row, fi) {
       var of = {};
+      var publish = {};
+      publishers[fi] = {};
       if (!row || row.gap) return of;
       (row.contacts || []).forEach(function (contact) {
         if (contact.rail !== "bus_publish" || !keepContact(contact)) return;
@@ -537,11 +540,10 @@
         var who = normalize(contact.src);
         by[who] = (by[who] || 0) + n;
       });
+      Object.keys(publish).forEach(function (channel) {
+        publishers[fi][channel] = Object.keys(publish[channel]).sort(function (a, b) { return publish[channel][b] - publish[channel][a]; });
+      });
       return of;
-    });
-    var publishers = {};
-    Object.keys(publish).forEach(function (channel) {
-      publishers[channel] = Object.keys(publish[channel]).sort(function (a, b) { return publish[channel][b] - publish[channel][a]; });
     });
     function messageView(id, name, concepts, parents, of) {
       var members = {};
@@ -705,7 +707,7 @@
     var CAMS = {
       clouds: { yaw: 0.6, pitch: 0.3, dist: 800 },
       mesh: { yaw: 0.6, pitch: 0.32, dist: 1080 },
-      block: { yaw: 0.5, pitch: 0.24, dist: 1250 },
+      block: { yaw: 0.5, pitch: 0.24, dist: 1400 },
       cites: { yaw: 0.4, pitch: 0.3, dist: 1080 },
     };
     var cam = { yaw: 0.6, pitch: 0.3, dist: 900, goal: 900, tx: 0, ty: 0, tz: 0, auto: true };
@@ -804,8 +806,9 @@
       var c = grouped() ? model.messageColors[id] : (model.colors[f] || {})[id];
       return c === undefined ? -1 : c;
     }
+    function sendersOf(channel) { return (model.publishers[frame] || {})[channel] || []; }
     /* what the same cloud is called in another window: its id, or the colour a token cloud keeps */
-    function keyOf(f, id) { return grouped() ? id : "color:" + colorOf(f, id); }
+    function keyOf(f, id) { return grouped() || colorOf(f, id) < 0 ? id : "color:" + colorOf(f, id); }
     function viewOf(id) {
       if (grouped()) {
         var cloud = (model.messageClouds[frame] || []).filter(function (c) { return c.concept_id === id; })[0];
@@ -818,6 +821,12 @@
 
     /* ---------- loading ---------- */
     function apply(next, keepPlace) {
+      /* ids, ring places and organ numbers belong to one read. None of them survives a new one. */
+      voyage = reduceVoyage(null, { type: "home" });
+      ringPick = -1;
+      hidden = {};
+      hoverHit = null;
+      paths = noPaths("");
       var kept = null;
       var currentRow = windows()[frame];
       if (keepPlace && currentRow && currentRow.window_start) kept = currentRow.window_start;
@@ -885,9 +894,12 @@
       });
     }
 
+    /* the grain of the rows on screen, which is not the one asked for while a read is open or after it fails */
+    function shownGrain() { return (body && body.grain) || grain; }
+
     function windowQuery() {
       var row = current();
-      var query = "?grain=" + encodeURIComponent(grain) + "&lens=messages";
+      var query = "?grain=" + encodeURIComponent(shownGrain()) + "&lens=messages";
       if (row && row.window_start) query += "&from=" + encodeURIComponent(row.window_start);
       if (row && row.window_end) query += "&to=" + encodeURIComponent(row.window_end);
       return query;
@@ -901,18 +913,20 @@
       });
     }
 
+    var organRead = 0;
     function loadOrgan(name) {
+      var mine = ++organRead;
       if (fixture && fixture.organs && fixture.organs[name]) {
         organBody = fixture.organs[name];
         paint();
         return Promise.resolve(organBody);
       }
       return getJson("/api/mind-atlas/organ/" + encodeURI(name) + windowQuery()).then(function (payload) {
-        if (voyage.organ !== name) return;
+        if (voyage.organ !== name || mine !== organRead) return;
         organBody = payload;
         paint();
       }).catch(function () {
-        if (voyage.organ !== name) return;
+        if (voyage.organ !== name || mine !== organRead) return;
         organBody = { error: "This organ did not open." };
         paint();
       });
@@ -953,24 +967,30 @@
     }
 
     /* ---------- real paths, played over the mesh ---------- */
-    var paths = { key: "", list: [], at: 0, u: 0, hold: 0, step: -1, organs: [], steps: [], loading: false, note: "" };
+    function noPaths(key) {
+      return { key: key, list: [], at: 0, u: 0, hold: 0, step: -1, organs: [], steps: [], loading: false, note: "", read: {}, failed: 0 };
+    }
+    var paths = noPaths("");
+    function pathKey() { return current() ? shownGrain() + "|" + current().window_start : ""; }
 
-    function loadPaths() {
+    /* called by every paint: the path on screen is always from the window on screen */
+    function followPaths() {
+      if (!show.paths || mode !== "mesh" || playing || paths.key === pathKey()) return;
       var row = current();
       var fr = model.frames[frame];
-      paths = { key: row ? row.window_start : "", list: [], at: 0, u: 0, hold: 0, step: -1, organs: [], steps: [], loading: true, note: "" };
-      if (!row || row.gap || !fr || !model.N) { paths.loading = false; paths.note = "No path in this window."; return; }
+      paths = noPaths(pathKey());
+      if (!row || row.gap || !fr || !model.N || !fr.tot) { paths.note = "No path in this window."; return; }
       var busiest = 0;
       for (var i = 1; i < model.N; i++) if (fr.act[i] > fr.act[busiest]) busiest = i;
       var mine = paths;
+      paths.loading = true;
       getJson("/api/mind-atlas/organ/" + encodeURI(model.names[busiest]) + windowQuery()).then(function (payload) {
         if (mine !== paths) return;
-        var list = (payload.tracts || []).slice().sort(function (a, b) { return (b.organ_count || 0) - (a.organ_count || 0); }).slice(0, 8);
-        paths.list = list;
-        paths.note = list.length ? "Paths through " + model.names[busiest] + ", the busiest organ in this window." : "No path in this window.";
-        if (list.length) return playPath(0);
+        paths.list = (payload.tracts || []).slice().sort(function (p, q) { return (q.organ_count || 0) - (p.organ_count || 0); }).slice(0, 8);
         paths.loading = false;
-        paint();
+        paths.note = paths.list.length ? "Paths through " + model.names[busiest] + ", the busiest organ in this window." : "No path in this window.";
+        if (paths.list.length) playPath(0);
+        else paint();
       }).catch(function () {
         if (mine !== paths) return;
         paths.loading = false;
@@ -981,38 +1001,45 @@
 
     function playPath(at) {
       var mine = paths;
+      var id = paths.list[at].correlation_id;
       paths.at = at;
+      paths.u = 0;
+      paths.hold = 0;
+      paths.step = -1;
+      function use(found) {
+        paths.organs = found.organs;
+        paths.steps = found.steps;
+        paths.loading = false;
+        paint();
+      }
+      if (paths.read[id]) { use(paths.read[id]); return; }
+      paths.organs = [];
+      paths.steps = [];
       paths.loading = true;
-      return getJson("/api/mind-atlas/tract/" + encodeURIComponent(paths.list[at].correlation_id)).then(function (payload) {
+      getJson("/api/mind-atlas/tract/" + encodeURIComponent(id)).then(function (payload) {
         if (mine !== paths) return;
-        var organs = [];
-        var steps = [];
+        var found = { organs: [], steps: [] };
         (payload.segments || []).forEach(function (segment) {
           (segment.steps || []).forEach(function (step) {
             if (!step || step.door || !step.node || !step.organ || isDoor(step.organ)) return;
             var i = model.index[normalize(step.organ)];
             if (i === undefined) return;
-            organs.push(i);
-            steps.push(stepCaption(step));
+            found.organs.push(i);
+            found.steps.push(stepCaption(step));
           });
         });
-        paths.organs = organs;
-        paths.steps = steps;
-        paths.u = 0;
-        paths.hold = 0;
-        paths.step = -1;
-        paths.loading = false;
-        paint();
+        paths.read[id] = found;
+        use(found);
       }).catch(function () {
         if (mine !== paths) return;
-        paths.loading = false;
-        paths.note = "A path did not load.";
-        paint();
+        paths.failed += 1;
+        paths.read[id] = { organs: [], steps: [], error: true };
+        use(paths.read[id]);
       });
     }
 
     function stepPath(dt) {
-      if (paths.loading || paths.list.length === 0) return;
+      if (paths.key !== pathKey() || paths.loading || !paths.list.length || paths.failed >= paths.list.length) return;
       if (paths.organs.length < 2 || paths.u >= paths.organs.length - 1) {
         paths.hold += dt;
         if (paths.hold > 1.4) playPath((paths.at + 1) % paths.list.length);
@@ -1118,7 +1145,7 @@
     function colorAt(i) { return i >= 0 && i < COL.length ? COL[i] : GRAY; }
 
     /* ---------- clouds: every dot is a share of stored tokens ---------- */
-    var place = { clouds: [], concepts: [], members: {}, flows: {}, total: 0 };
+    var place = { clouds: [], concepts: [], members: {}, flows: {}, total: 0, all: 0, off: 0 };
 
     function homeOf(name) {
       var h = hash(name);
@@ -1138,7 +1165,7 @@
 
     function placeClouds() {
       var row = current();
-      place = { clouds: [], concepts: [], members: {}, flows: {}, total: 0 };
+      place = { clouds: [], concepts: [], members: {}, flows: {}, total: 0, all: 0, off: 0 };
       if (!row || row.gap) return;
       var list = cloudsAt(frame);
       list.forEach(function (cloud) {
@@ -1154,7 +1181,9 @@
         var len = Math.sqrt(at.x * at.x + at.y * at.y + at.z * at.z) || 1;
         var entry = { id: cloud.concept_id, view: cloud, key: key, color: colorOf(frame, cloud.concept_id), hidden: off, mass: cloud.mass, x: at.x / len * 240, y: at.y / len * 170, z: at.z / len * 240 };
         place.clouds.push(entry);
-        if (!off) place.total += cloud.mass;
+        place.all += cloud.mass;
+        if (off) place.off += 1;
+        else place.total += cloud.mass;
       });
       place.clouds.forEach(function (cloud) {
         cloud.share = !cloud.hidden && place.total > 0 ? cloud.mass / place.total : null;
@@ -1228,7 +1257,7 @@
       fr.dir.forEach(function (d) {
         var a = at[model.names[d.a]];
         var b = at[model.names[d.b]];
-        if (!a || !b || a.concept.cloud.hidden) return;
+        if (!a || !b || a.concept.cloud.hidden || b.concept.cloud.hidden) return;
         place.flows["flow:" + d.a + ">" + d.b] = { from: a, to: b, cloud: a.concept.cloud, concept: a.concept, mass: d.count, lap: 0.9 + 0.9 * Math.log(1 + (d.gap || 0) * 1000) / 2.3026 };
       });
     }
@@ -1313,7 +1342,7 @@
         },
         step: function (t, jump) {
           if (!X) return;
-          var pace = reduceMotion ? 0.2 : 1;
+          var pace = reduceMotion ? 0 : 1;
           for (var p = 0; p < DOTS; p++) {
             var m = spot(key[p]);
             if (!m) continue;
@@ -1520,7 +1549,7 @@
       var i;
       for (i = 0; i < model.N; i++) P.push(project(sim.x[i], sim.y[i], sim.z[i]));
       var info = drawLinks(P, fr, 1);
-      if (show.paths) drawPath(P);
+      if (show.paths && paths.key === pathKey()) drawPath(P);
       var order = [];
       for (i = 0; i < model.N; i++) if (P[i] && model.firstNode[i] <= frame) order.push(i);
       order.sort(function (a, b) { return P[b].d - P[a].d; });
@@ -1868,7 +1897,7 @@
       if (value == null || value === "") return "unknown";
       return pct(Number(value));
     }
-    function hoursText() { return grain === "1h" ? "one hour" : "six hours"; }
+    function hoursText() { return shownGrain() === "1h" ? "one hour" : "six hours"; }
     function link(name) {
       return '<button type="button" class="mind-atlas-link" data-organ="' + esc(name) + '">' + esc(name) + "</button>";
     }
@@ -1913,19 +1942,22 @@
 
     function cloudsHtml(row) {
       var html = "<h2>What Orion is made of, this window</h2>";
-      var total = place.total;
+      var prior = windows()[frame - 1];
+      /* a partial window is an undercount, so growth into or out of one is not growth */
+      var compare = !!prior && !prior.gap && !prior.partial && !row.partial;
+      var total = place.all;
       var live = place.clouds.filter(function (c) { return !c.hidden; });
       var before = {};
-      var prior = windows()[frame - 1];
       if (prior && !prior.gap) cloudsAt(frame - 1).forEach(function (cloud) { before[keyOf(frame - 1, cloud.concept_id)] = cloud.mass; });
       if (!(total > 0)) html += "<p>" + (grouped() ? "No message in this window." : "No token mass in this window.") + "</p>";
       else {
         html += "<p><b>" + esc(fmt(total)) + "</b> " + unitWord() + " in " + hoursText() + ". One dot is about <b>" + esc(fmt(dots.unit())) + "</b> " + unitWord() + ". "
           + (grouped() ? "Each cloud is a group of channels that the traffic sorted itself into, from who publishes what and who talks to whom." : "Each cloud is a group of organs and models that share model work. The name is its heaviest members, not a topic.")
           + " Click one to go inside.</p>";
-        html += '<p class="mind-atlas-fact">Biggest cloud: <b>' + esc(displayName(live[0].view)) + "</b> at " + esc(pct(live[0].share)) + (grouped() ? "" : " of the token groups") + ".</p>";
+        if (place.off) html += "<p>Shares leave out " + place.off + (place.off === 1 ? " hidden cloud." : " hidden clouds.") + "</p>";
+        if (live.length && live[0].share != null) html += '<p class="mind-atlas-fact">Biggest cloud: <b>' + esc(displayName(live[0].view)) + "</b> at " + esc(pct(live[0].share)) + (grouped() ? "" : " of the token groups") + ".</p>";
         var fastest = null;
-        if (prior && !prior.gap) live.forEach(function (cloud) {
+        if (compare) live.forEach(function (cloud) {
           var was = before[cloud.key];
           if (!was) return;
           var up = (cloud.mass - was) / was;
@@ -1934,13 +1966,12 @@
         if (fastest) html += '<p class="mind-atlas-fact">Fastest grower: <b>' + esc(displayName(fastest.cloud.view)) + "</b>, " + esc(deltaText(fastest.cloud.mass, before[fastest.cloud.key]).replace(" since the last window", "")) + ".</p>";
       }
       if (!grouped() && Number(row.unattributed_share) > 0) html += "<p>The percents leave out " + esc(share(row.unattributed_share)) + " of the work, which had no owner.</p>";
-      if (row.partial) html += '<p class="mind-atlas-fact">' + esc(row.partial_label || PARTIAL) + "</p>";
       place.clouds.forEach(function (cloud) {
         var members = grouped()
           ? conceptsOf(cloud.view).filter(function (c) { return c.mass > 0; }).map(displayName)
           : memberShares(cloud.view.members).sort(function (a, b) { return (b.share || 0) - (a.share || 0); }).map(function (m) { return m.name; });
         var more = members.length > 6 ? " and " + (members.length - 6) + " more" : "";
-        var line = cloud.mass > 0 ? fmt(cloud.mass) + " " + unitWord() + (prior && !prior.gap ? ", " + deltaText(cloud.mass, before[cloud.key]) : "") + ". " : "";
+        var line = cloud.mass > 0 ? fmt(cloud.mass) + " " + unitWord() + (compare ? ", " + deltaText(cloud.mass, before[cloud.key]) : "") + ". " : "";
         html += '<div class="mind-atlas-crowd"><div class="mind-atlas-crow"><span class="mind-atlas-dot" style="background:' + colorAt(cloud.color) + '"></span>'
           + '<button type="button" class="mind-atlas-link" data-cloud="' + esc(cloud.id) + '">' + esc(displayName(cloud.view)) + "</button>"
           + "<span>" + (cloud.share == null ? "" : esc(pct(cloud.share))) + "</span>"
@@ -1987,7 +2018,7 @@
       else {
         html += '<table><tr><th>Channel</th><th>Sent by</th><th class="n">Messages</th></tr>';
         names.slice(0, 40).forEach(function (name) {
-          var by = model.publishers[name] || [];
+          var by = sendersOf(name);
           html += "<tr><td>" + esc(channelText(name)) + "</td><td>" + by.slice(0, 3).map(link).join(", ") + (by.length > 3 ? " and " + (by.length - 3) + " more" : "") + '</td><td class="n">' + esc(fmt(concept.members[name])) + "</td></tr>";
         });
         html += "</table>";
@@ -2018,6 +2049,18 @@
       return html + "</table>";
     }
 
+    function pathHtml() {
+      var html = "<h2>A real path</h2>";
+      if (paths.key !== pathKey()) return html + "<p>The paths load when the timeline stops.</p>";
+      html += "<p>" + esc(paths.note || "Loading the paths of this window.") + "</p>";
+      if (!paths.list.length) return html;
+      if (paths.failed >= paths.list.length) return html + "<p>None of these paths loaded.</p>";
+      html += "<p>Path " + (paths.at + 1) + " of " + paths.list.length + ". Read it as " + esc(ORDER_NOTE) + ".</p>";
+      if (paths.loading) return html + "<p>Loading this path.</p>";
+      if (!paths.steps.length) return html + "<p>" + (paths.read[paths.list[paths.at].correlation_id].error ? "This path did not load." : "This path has no organ on the map.") + "</p>";
+      return html + '<ol class="mind-atlas-steps" data-steps="1">' + paths.steps.map(function (s) { return "<li>" + esc(s) + "</li>"; }).join("") + "</ol>";
+    }
+
     function meshHtml() {
       var fr = model.frames[frame];
       var active = 0;
@@ -2027,14 +2070,8 @@
         if (fr.act[i] > 0 && fr.deg[i] <= 1) lonely.push(model.names[i]);
       }
       var html = "";
-      if (mode === "mesh" && show.paths) {
-        html += "<h2>A real path</h2>";
-        html += "<p>" + esc(paths.note || "Loading the paths of this window.") + "</p>";
-        if (paths.list.length) html += "<p>Path " + (paths.at + 1) + " of " + paths.list.length + ". " + esc(ORDER_NOTE) + ".</p>";
-        if (paths.steps.length) html += '<ol class="mind-atlas-steps" data-steps="1">' + paths.steps.map(function (s) { return "<li>" + esc(s) + "</li>"; }).join("") + "</ol>";
-        else if (paths.loading) html += "<p>Loading the next path.</p>";
-      }
-      html += "<h2>This window, " + (grain === "1h" ? "one hour" : "six hours") + "</h2>";
+      if (mode === "mesh" && show.paths) html += pathHtml();
+      html += "<h2>This window, " + hoursText() + "</h2>";
       html += tiles([[String(active), "organs active"], [String(fr.list.length), "links"], [fmt(fr.tot), "hops"]]);
       var fresh = newLinks(model, frame);
       html += "<h2>New links in the last 24 hours</h2>";
@@ -2096,7 +2133,7 @@
       var cites = (organBody.contacts || []).filter(function (c) { return c.rail === "cite"; });
       if (cites.length) {
         html += "<h2>Experiences it cited</h2>";
-        cites.forEach(function (c) { html += "<p>" + esc(kindText(c.dst)) + ", " + esc(fmt(c.count)) + " times, about " + esc(durText(c.latency_mean_sec)) + " old</p>"; });
+        cites.forEach(function (c) { html += "<p>" + esc(kindText(c.dst)) + ", " + esc(fmt(c.count)) + " times" + (c.latency_mean_sec == null ? "" : ", about " + esc(durText(c.latency_mean_sec)) + " old") + "</p>"; });
       }
       if (!tracts.length && !(organBody.cite_gaps || []).length && !(organBody.contacts || []).length) {
         html += '<p data-organ-empty="1">No path in this window, and no contact row for this name.</p>';
@@ -2224,6 +2261,7 @@
         whenEl.textContent = "";
         return;
       }
+      followPaths();
       placeClouds();
       dots.share();
       drawStage();
@@ -2237,7 +2275,7 @@
       panel.innerHTML = banner + panelHtml(row);
       panel.scrollTop = top;
       whenEl.textContent = spanText(epoch(row.window_start), epoch(row.window_end));
-      container.querySelector("[data-sub]").textContent = fmt(model.messages) + " messages, " + model.N + " organs, " + model.F + " " + (grain === "1h" ? "one-hour" : "six-hour") + " windows, "
+      container.querySelector("[data-sub]").textContent = fmt(model.messages) + " messages, " + model.N + " organs, " + model.F + " " + (shownGrain() === "1h" ? "one-hour" : "six-hour") + " windows, "
         + dayText(model.t0) + " to " + dayText(model.t1 == null ? null : model.t1 - 1) + " (UTC). Every dot and line comes from a stored row.";
       var bits = [FEET[mode]];
       var gpuNote = gpuLensNote(timelineLens());
@@ -2246,6 +2284,7 @@
       var newest = stored.length ? stored[stored.length - 1] : null;
       var ago = newest ? Date.now() / 1000 - epoch(newest.window_end) : null;
       if (ago != null && !isNaN(ago)) bits.push("The newest stored window ended " + durText(Math.max(0, ago)) + " ago.");
+      if (row.partial) bits.push(row.partial_label || PARTIAL);
       var gapLine = gapSentence(phase, row);
       if (gapLine) bits.push(gapLine);
       foot.textContent = bits.join(" ");
@@ -2275,7 +2314,7 @@
         return "<b>" + esc(kindText(model.ring[hit.id].name)) + "</b><br>" + (model.ring[hit.id].kind ? "cited " : "has cited ") + esc(fmt(count)) + " times so far";
       }
       if (hit.type === "channel") {
-        var by = model.publishers[hit.id] || [];
+        var by = sendersOf(hit.id);
         return "<b>" + esc(channelText(hit.id)) + "</b><br>" + esc(fmt(place.members[hit.id] ? place.members[hit.id].mass : 0)) + " messages<br><span>sent by " + esc(by.slice(0, 4).join(", ")) + (by.length > 4 ? " and " + (by.length - 4) + " more" : "") + ". Click to open " + esc(by[0] || "") + ".</span>";
       }
       var i = model.index[normalize(hit.id)];
@@ -2317,7 +2356,7 @@
     function goHit(hit) {
       if (!hit) { if (voyage.stage !== "clouds" || ringPick >= 0) backOut(); return; }
       if (hit.type === "ring") { ringPick = ringPick === hit.id ? -1 : hit.id; hideTip(); paint(); return; }
-      if (hit.type === "channel") { var by = model.publishers[hit.id] || []; if (by.length) openOrgan(by[0]); return; }
+      if (hit.type === "channel") { var by = sendersOf(hit.id); if (by.length) openOrgan(by[0]); return; }
       if (hit.type === "organ") { openOrgan(hit.id); return; }
       voyage = reduceVoyage(voyage, { type: hit.type, id: hit.id });
       hideTip();
@@ -2392,7 +2431,6 @@
           if (organ) voyage = reduceVoyage(voyage, { type: "organ", id: organ });
         }
       }
-      if (show.paths && mode === "mesh") loadPaths();
       paint();
       kickLoop();
     }
@@ -2450,7 +2488,6 @@
       else if (has("retry")) refresh(true);
       else if (has("show")) {
         show[get("show")] = !show[get("show")];
-        if (get("show") === "paths" && show.paths) loadPaths();
         paint();
       } else if (has("basis")) {
         basis = get("basis");

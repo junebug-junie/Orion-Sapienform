@@ -168,8 +168,10 @@ function fakeContext(extra) {
 }
 
 function mounted(fixture, extra) {
-  const dom = new JSDOM('<!doctype html><body><div id="mindAtlas"></div></body>');
+  const tabs = ["sky", "clouds", "mesh", "block", "cites"].map((name) => `<button data-ekg-tab="${name}"></button>`).join("");
+  const dom = new JSDOM(`<!doctype html><body><div id="ekgAtlasTabs">${tabs}</div><div id="mindAtlas"></div></body>`);
   const win = dom.window;
+  if (typeof fixture === "function") win.fetch = fixture;
   const ctx = fakeContext(extra);
   win.HTMLCanvasElement.prototype.getContext = () => ctx;
   win.requestAnimationFrame = () => 0;
@@ -179,7 +181,7 @@ function mounted(fixture, extra) {
   global.document = win.document;
   const resolved = require.resolve("./mind-atlas.js");
   delete require.cache[resolved];
-  require("./mind-atlas.js").mount(win.document.getElementById("mindAtlas"), { fixture });
+  require("./mind-atlas.js").mount(win.document.getElementById("mindAtlas"), typeof fixture === "function" ? {} : { fixture });
   return {
     win,
     $: (selector) => win.document.querySelector(selector),
@@ -319,6 +321,140 @@ test("full screen has its own tabs, and each view has its own panel", { skip: !J
     page.$("[data-full]").click();
     assert.equal(page.$("#mindAtlas").classList.contains("mind-atlas-full"), false);
   } finally { page.done(); }
+});
+
+/* A Hub whose answers are released by hand: calls[i].send(body) or calls[i].fail(). */
+function hub() {
+  const calls = [];
+  const fetch = (url) => new Promise((resolve, reject) => {
+    calls.push({ url, send: (body) => resolve({ ok: true, json: async () => body }), fail: () => reject(new Error("HTTP 503")) });
+  });
+  const settle = () => new Promise((done) => setImmediate(() => setImmediate(done)));
+  const last = (part) => calls.filter((call) => call.url.includes(part)).pop();
+  return { calls, fetch, settle, last };
+}
+
+const CITE = (src, dst, count) => ({ rail: "cite", src_kind: "organ", dst_kind: "experience_kind", src, dst, count, latency_mean_sec: 60 });
+
+test("a new grain forgets the ring pick and the hidden clouds of the old one", { skip: !JSDOM }, async () => {
+  const api = hub();
+  const rings = [];
+  const page = mounted(api.fetch, { arc(x, y, r) { if (r === 5.5) rings.push([x, y]); } });
+  try {
+    page.$("[data-ekg-tab='clouds']").click();
+    const six = JSON.parse(JSON.stringify(GROUPED));
+    six.windows[2].contacts.push(CITE("prime", "day_letter", 3), CITE("chat", "chat_turn", 2));
+    api.last("/windows").send(Object.assign({ grain: "6h" }, six));
+    await api.settle();
+    page.$("[data-hide='mc:0']").click();
+    assert.match(page.panel(), /1\.0k messages in six hours/);
+    assert.match(page.panel(), /Shares leave out 1 hidden cloud\./);
+    page.$("[data-ekg-tab='cites']").click();
+    const [x, y] = rings.pop();
+    page.$("[data-canvas]").dispatchEvent(new page.win.MouseEvent("click", { clientX: x, clientY: y, bubbles: true }));
+    assert.match(page.panel(), /^All cites \/ prime/);
+    page.$("[data-ekg-tab='clouds']").click();
+    page.$("[data-grain]").click();
+    const one = Object.assign({ grain: "1h" }, GROUPED);
+    api.last("/windows").send(one);
+    await api.settle();
+    assert.equal(page.panel().includes("hidden cloud"), false);
+    page.$("[data-ekg-tab='cites']").click();
+    assert.match(page.panel(), /No cite is stored up to this window/);
+  } finally { page.done(); }
+});
+
+test("a failed 1 hour read does not rename the six-hour rows on screen", { skip: !JSDOM }, async () => {
+  const api = hub();
+  const page = mounted(api.fetch);
+  try {
+    page.$("[data-ekg-tab='clouds']").click();
+    api.last("/windows").send(Object.assign({ grain: "6h" }, GROUPED));
+    await api.settle();
+    page.$("[data-grain]").click();
+    assert.match(page.panel(), /messages in six hours/);
+    api.last("/windows").fail();
+    await api.settle();
+    assert.ok(page.$("[data-load-error='1']"));
+    assert.match(page.panel(), /messages in six hours/);
+    assert.match(page.$("[data-sub]").textContent, /six-hour windows/);
+  } finally { page.done(); }
+});
+
+test("a late organ answer does not land on a newer window", { skip: !JSDOM }, async () => {
+  const api = hub();
+  const page = mounted(api.fetch);
+  const path = (id, steps) => ({ tracts: [{ correlation_id: id, step_count: steps, organ_count: 2, segment_started_at: "2026-12-12T00:00:00Z" }], contacts: [] });
+  try {
+    page.$("[data-ekg-tab='mesh']").click();
+    api.last("/windows").send(Object.assign({ grain: "6h" }, GROUPED));
+    await api.settle();
+    page.$("[data-panel] [data-organ='vision-host']").click();
+    const slow = api.last("/organ/vision-host");
+    const timers = [];
+    page.win.setTimeout = (fn) => { timers.push(fn); return timers.length; };
+    const slider = page.$("[data-slider]");
+    slider.value = "0";
+    slider.dispatchEvent(new page.win.Event("input"));
+    timers.forEach((fn) => fn());
+    const quick = api.last("/organ/vision-host");
+    assert.notEqual(quick, slow);
+    quick.send(path("right", 7));
+    await api.settle();
+    slow.send(path("stale", 99));
+    await api.settle();
+    assert.match(page.panel(), /7 steps/);
+    assert.equal(page.panel().includes("99 steps"), false);
+  } finally { page.done(); }
+});
+
+test("a real path always belongs to the window on screen, and failures stop", { skip: !JSDOM }, async () => {
+  const api = hub();
+  const page = mounted(api.fetch);
+  try {
+    page.$("[data-ekg-tab='mesh']").click();
+    const body = JSON.parse(JSON.stringify(GROUPED));
+    body.windows[0].contacts.push(HOP("vision-host", "bus", 2, 1));
+    api.last("/windows").send(Object.assign({ grain: "6h" }, body));
+    await api.settle();
+    page.$("[data-show='paths']").click();
+    assert.match(api.last("/organ/").url, /from=2026-12-12T12/);
+    api.last("/organ/").send({ tracts: [{ correlation_id: "c1", organ_count: 2 }] });
+    await api.settle();
+    api.last("/tract/c1").fail();
+    await api.settle();
+    assert.match(page.panel(), /None of these paths loaded/);
+    const before = api.calls.length;
+    page.$("[data-ekg-tab='block']").click();
+    const slider = page.$("[data-slider]");
+    slider.value = "0";
+    slider.dispatchEvent(new page.win.Event("input"));
+    assert.equal(api.calls.length, before);
+    page.$("[data-ekg-tab='mesh']").click();
+    assert.equal(api.calls.length, before + 1);
+    assert.match(api.last("/organ/").url, /from=2026-12-12T00/);
+    assert.equal(page.panel().includes("None of these paths"), false);
+  } finally { page.done(); }
+});
+
+test("a partial window says so under every view, and is not compared", { skip: !JSDOM }, () => {
+  const body = JSON.parse(JSON.stringify(GROUPED));
+  body.windows.splice(1, 1);
+  body.windows[0].partial = true;
+  body.windows[1].partial = true;
+  const page = mounted({ windowsBody: body });
+  try {
+    assert.equal(page.panel().includes("since the last window"), false);
+    ["clouds", "mesh", "block", "cites"].forEach((name) => {
+      page.$(`[data-ekg-tab='${name}']`).click();
+      assert.match(page.$("[data-foot]").textContent, /undercount/, name);
+    });
+  } finally { page.done(); }
+});
+
+test("sent by names only the organs that sent in this window", () => {
+  const model = atlas.buildModel({ windows: [day("2026-12-12T00:00:00Z", [SENT("a", "orion:x", 9)]), day("2026-12-12T06:00:00Z", [SENT("b", "orion:x", 1)])] });
+  assert.deepEqual(model.publishers[1]["orion:x"], ["b"]);
 });
 
 test("mount inserts the stylesheet and says the hours are loading", { skip: !JSDOM }, async () => {

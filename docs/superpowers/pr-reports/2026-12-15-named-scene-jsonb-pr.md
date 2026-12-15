@@ -2,7 +2,7 @@
 
 On every turn, Hub tells Orion "Room: haven't seen anything recently", even when the office camera stored a scene two minutes ago. The lookup behind that line has failed every time since at least 2026-12-09. On 2026-12-15 it failed 174 times by 17:06Z.
 
-The scene itself still reached Orion by another line ("On the office camera just now: ..."). So Orion has been reading two lines that contradict each other. What was missing is a true Room line: how long ago the room was seen, and who is in view.
+The scene itself still reached Orion by another line ("On the office camera just now: ..."). So Orion has been reading two lines that contradict each other. What was missing is a true Room line: how long ago the room was seen, and who is in view when the camera sees someone.
 
 ## The broader arc
 
@@ -19,11 +19,12 @@ Room-arrival attention: noticing someone come in, looking closer, and telling Or
 
 ## What this changes
 
-Orion's Room line is true again, for example "Room (seen 2 min ago): Someone has been in view for 10 minutes. A door, a chair, a table, and a desk are visible in the scene." If the named-scene lookup ever fails again, the Room line still arrives.
+Orion's Room line is true again, for example "Room (seen 2 min ago): A door, a chair, a table, and a desk are visible in the scene." When the camera sees a person, the line also says how long they have been in view. If the named-scene lookup ever fails again, the Room line still arrives.
 
 ## What this does not do
 
 - It does not make named scenes appear. None have ever been stored (issue #5119).
+- It does not say who is in view today. The office camera has recorded nobody since 2026-12-09 (issue #5197).
 - It is not live until Hub is rebuilt.
 
 ## Summary
@@ -106,6 +107,10 @@ The fixed reader (before the review round's row filter) was run against the live
   - Fix: the named-scene query uses the shorter of the two age limits.
   - Evidence: `test_named_scene_that_does_not_count_is_passed_over[older_than_the_callers_gate]`
 
+- Finding (Orion, round 3): the live check could pass with a dead camera.
+  - Fix: a 24 hour ratio, measured against the camera table.
+  - Evidence: the query under "Restart required"
+
 ## Restart required
 
 Only `orion-hub` builds this line for chat turns today. Three other services carry the file (`orion-cortex-exec`, `orion-durable-runs`, `orion-vision-council`) and can pick it up at their next rebuild. After merge, from the primary `main` checkout, with Juniper's yes first:
@@ -119,14 +124,27 @@ The last Hub restart took 3 min 24 s from container start to ready (2026-12-15 1
 Done when all of these are true:
 
 1. The running `orion-athena-hub` container has a new image id. Before: `sha256:aec099c6d391`.
-2. Of the first 10 `motor_boot` prompts stored after the new container is ready, all 10 have the Room line with a time. A prompt without it passes only if Hub logged `situation_room_percept_stale` in the 5 minutes before it (a brief is reused for up to 5 minutes).
-3. Hub's log has no `situation_named_scene_read_failed` and no `situation_perception_read_failed` since the rebuild.
+2. 24 hours after the new container is ready, the query below gives both: `had_scene` is at least 90% of `prompts`, and `room_seen` is at least 95% of `had_scene`.
+3. In those 24 hours Hub's log has no `situation_named_scene_read_failed` and no `situation_perception_read_failed`.
 
-This query counts the Room line itself and not text that quotes it. In the 24 hours to 2026-12-15 18:33Z it gave 253 prompts, 0 seen, 253 unseen:
+`had_scene` comes from the camera table and not from Hub. It counts prompts that had a described room scene stored 5 to 15 minutes before them. Hub reuses a brief for up to 5 minutes and shows scenes up to 15 minutes old, so each of those prompts should have the Room line. A dead camera makes `had_scene` fall, so it fails the check and cannot pass it.
+
+Before the rebuild, the 24 hours to 2026-12-15 19:17Z gave 254 prompts, 240 had_scene, 0 room_seen, 240 room_unseen:
 
 ```sql
-SELECT count(*) AS prompts, count(*) FILTER (WHERE position('\n- Room (seen ' in raw::text) > 0) AS room_seen, count(*) FILTER (WHERE position('\n- Room: haven''t seen anything recently' in raw::text) > 0) AS room_unseen FROM cockpit_turn_sighting WHERE stage = 'motor_boot' AND created_at > now() - interval '24 hours'
+WITH p AS (SELECT raw::text AS t, created_at AS at
+FROM cockpit_turn_sighting WHERE stage = 'motor_boot' AND created_at > now() - interval '24 hours'), m AS (SELECT t, EXISTS (SELECT 1 FROM vision_events v WHERE v.stream_id IN ('cam0', 'carbon') AND v.event_type = 'visual_observation' AND v.narrative <> '' AND v.created_at > p.at - interval '15 minutes' AND v.created_at <= p.at - interval '5 minutes') AS had_scene
+FROM p)
+SELECT count(*) AS prompts,
+count(*) FILTER (WHERE had_scene) AS had_scene,
+count(*) FILTER (WHERE had_scene AND t ~ '[^\\]\\n- Room \(seen ') AS room_seen,
+count(*) FILTER (WHERE had_scene AND t ~ '[^\\]\\n- Room: haven''t seen anything recently') AS room_unseen
+FROM m
 ```
+
+The pattern refuses a match after a backslash. Without that, a review prompt that quotes this query counts as a seen room. That happened once, at 18:54Z.
+
+This proves the room scene path only. The rule that a named scene comes first has test proof only, because no named scene has ever been stored. Its live proof belongs to issue #5119.
 
 ## Risks / concerns
 
@@ -134,7 +152,7 @@ SELECT count(*) AS prompts, count(*) FILTER (WHERE position('\n- Room (seen ' in
 - Concern: the newest office scene will appear twice in a turn, on the Room line and on the office camera line. It costs about 60 to 100 characters.
 - Mitigation: both are true and recent, and the prompt has room (about 4,100 of 7,200 characters are used before the office caption).
 - Concern: nothing checks that the test copy of the live table types stays equal to live. Filed as issue #5187.
-- Issues opened: issue #5187. Issues closed: issue #4901 on merge.
+- Issues opened: issue #5187, issue #5197. Issues closed: issue #4901 on merge.
 
 ## PR link
 

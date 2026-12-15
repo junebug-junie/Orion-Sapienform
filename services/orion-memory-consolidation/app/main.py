@@ -128,6 +128,7 @@ async def lifespan(app: FastAPI):
                 bus=bus_client,
                 window_store=window_store,
                 suggest_runner=suggest_runner,
+                episode_store=episode_store,
             )
         )
 

@@ -331,7 +331,15 @@ async def observe_shadow_episode(
     except Exception:
         logger.exception("memory_episode_shadow_observe_failed corr=%s", turn.correlation_id)
         return None
-    pending: list[MemoryEpisodeClosedV1] = [event] if event is not None else []
+    await publish_closed_episodes(bus, episode_store, [event] if event is not None else [])
+    return event
+
+
+async def publish_closed_episodes(
+    bus: OrionBusAsync, episode_store: Any, closed: list[MemoryEpisodeClosedV1]
+) -> None:
+    """Publish these closed episodes, plus a few whose event never went out."""
+    pending = list(closed)
     try:
         for backlog in await episode_store.unpublished_closed(limit=5):
             if not any(p.episode_id == backlog.episode_id for p in pending):
@@ -352,7 +360,6 @@ async def observe_shadow_episode(
             )
         except Exception:
             logger.exception("memory_episode_closed_publish_failed episode=%s", ev.episode_id)
-    return event
 
 
 async def handle_memory_turn_persisted(

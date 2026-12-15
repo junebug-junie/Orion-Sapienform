@@ -285,6 +285,15 @@ bash scripts/smoke_memory_consolidation_gate.sh
 
 Gate smoke runs deterministic unit tests (greeting skip + substantive propose). Pipeline smoke requires live stack (bus, sql-writer, postgres, llm-gateway, cortex).
 
+## Missed turns
+
+The bus does not resend. A chat turn published while this service is down or restarting never arrives. Every `MEMORY_CLASSIFY_RETRY_INTERVAL_SEC`, `app/missed_turns.py` finds saved turns that no episode holds, between 10 minutes and 72 hours old, and places them:
+
+- in the open episode, in time order, when they fall inside it or after it;
+- in their own closed episode (`close_reason = late:missed_turn`) when the episode beside them has already closed. It is published and distilled like any other. Its memories carry the date they were written, not the date of the chat.
+
+Orion's own messages are included. It uses no model, so it also runs while circe rests. Each find logs a `memory_turns_missed_live` warning with the turn ids. Switch: `MEMORY_EPISODE_SHADOW_ENABLED`. The legacy consolidation windows do not get these turns. Older turns: `scripts/restore_missed_turns.py`.
+
 ## Rest mode
 
 While circe rests, both retry loops wait and spend no attempt. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

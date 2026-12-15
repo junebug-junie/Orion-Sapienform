@@ -13,6 +13,9 @@ Two deliberate differences from the legacy window, both from the spec:
 - The turn that crosses a boundary OPENS the next episode; it is not also the
   last turn of the closed one (the legacy window carries it into both).
 - Rule 3 never needs a second LLM call and never closes on a timer.
+
+Turns that the live path missed (the bus does not resend) are placed later by
+``place_missed_turns``, fed by app/missed_turns.py (issue #5194).
 """
 
 from __future__ import annotations
@@ -32,6 +35,11 @@ logger = logging.getLogger(__name__)
 
 SKIP_COMMAND_ONLY = "command_only"
 SKIP_NO_JUNIPER_TURN = "no_juniper_turn"  # only Orion's own messages, no reply from Juniper
+CLOSE_MISSED_TURN = "late:missed_turn"  # found after the episode it belonged beside had closed
+
+# The bus handler and the missed-turn loop both write episodes. One transaction at a time, so
+# neither can open a second open episode or place one turn twice.
+_TRACKER_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('memory_episode_shadow'))"
 
 
 def is_workflow_command_turn(response: str | None) -> bool:
@@ -142,10 +150,14 @@ def build_closed_event(
     source_platform: Optional[str],
     turns: list[dict[str, Any]],
     started_at: datetime,
-    closing: ShadowTurn,
+    closing: Optional[ShadowTurn],
     close_reason: str,
+    closed_at: Optional[datetime] = None,
 ) -> MemoryEpisodeClosedV1:
-    """The close event for an episode, given its turns and the turn that crossed the boundary."""
+    """The close event for an episode, given its turns and the turn that crossed the boundary.
+
+    No turn closes an episode of missed turns: ``closing`` is None and ``closed_at`` is given."""
+    closed_at = closing.at if closing is not None else closed_at
     real_turns = [t for t in turns if isinstance(t, dict)]
     ended_at = max((_parse_ts(t.get("at")) for t in real_turns if _parse_ts(t.get("at"))), default=started_at)
     commands = sum(1 for t in real_turns if t.get("is_command"))
@@ -159,15 +171,15 @@ def build_closed_event(
         source_platform=source_platform,
         started_at=started_at,
         ended_at=ended_at,
-        closed_at=closing.at,
+        closed_at=closed_at,
         turn_ids=[str(t.get("correlation_id")) for t in real_turns],
         juniper_turn_count=juniper,
         command_turn_count=commands,
         close_reason=close_reason,
-        phase_at_close=closing.phase_change,
-        boundary_score_at_close=closing.boundary_score,
-        close_lag_sec=max(0.0, (closing.at - ended_at).total_seconds()),
-        closing_turn_id=closing.correlation_id,
+        phase_at_close=closing.phase_change if closing is not None else None,
+        boundary_score_at_close=closing.boundary_score if closing is not None else None,
+        close_lag_sec=max(0.0, (closed_at - ended_at).total_seconds()),
+        closing_turn_id=closing.correlation_id if closing is not None else None,
         episode_status=status,  # type: ignore[arg-type]
         skip_reason=skip_reason,
     )
@@ -197,17 +209,8 @@ class EpisodeShadowStore:
         )
         async with self._pool.acquire() as conn:
             async with conn.transaction():
-                row = await conn.fetchrow(
-                    """
-                    SELECT episode_id, turns, started_at, last_turn_at
-                    FROM memory_episode_shadow
-                    WHERE status = 'open' AND source_platform IS NOT DISTINCT FROM $1
-                    ORDER BY started_at ASC
-                    LIMIT 1
-                    FOR UPDATE
-                    """,
-                    turn.source_platform,
-                )
+                await conn.execute(_TRACKER_LOCK_SQL)
+                row = await self._open_row(conn, turn.source_platform)
                 if row is None:
                     await self._open(conn, shadow, turn.source_platform, reason="v2:first_turn")
                     return None
@@ -215,17 +218,9 @@ class EpisodeShadowStore:
                 turns = turns if isinstance(turns, list) else []
                 if any(isinstance(t, dict) and t.get("correlation_id") == shadow.correlation_id for t in turns):
                     return None  # duplicate publish of a turn already placed
-                if shadow.initiated_by == "orion" and await conn.fetchval(
-                    """
-                    SELECT 1 FROM memory_episode_shadow
-                    WHERE status = 'closed' AND closed_at > now() - interval '3 days'
-                      AND turns @> $1::jsonb
-                    LIMIT 1
-                    """,
-                    json.dumps([{"correlation_id": shadow.correlation_id}]),
-                ):
-                    # Orion turns skip the window dedup, so a late duplicate of one already
-                    # placed in an episode that has since closed must not land in a second one.
+                if await self._in_closed_episode(conn, shadow.correlation_id):
+                    # Orion turns skip the window dedup, and a turn placed by place_missed_turns is
+                    # in no window, so a late copy of either must not land in a second episode.
                     return None
                 gap = (shadow.at - _as_utc(row["last_turn_at"])).total_seconds()
                 is_boundary, reason = episode_boundary(turns, shadow, gap, self._settings)
@@ -273,6 +268,138 @@ class EpisodeShadowStore:
                 )
                 await self._open(conn, shadow, turn.source_platform, reason=reason, boundary=True)
                 return event
+
+    async def _open_row(self, conn, platform: Optional[str]):
+        return await conn.fetchrow(
+            """
+            SELECT episode_id, turns, started_at, last_turn_at
+            FROM memory_episode_shadow
+            WHERE status = 'open' AND source_platform IS NOT DISTINCT FROM $1
+            ORDER BY started_at ASC
+            LIMIT 1
+            FOR UPDATE
+            """,
+            platform,
+        )
+
+    async def _in_closed_episode(self, conn, correlation_id: str) -> bool:
+        return bool(
+            await conn.fetchval(
+                """
+                SELECT 1 FROM memory_episode_shadow
+                WHERE status = 'closed' AND closed_at > now() - interval '3 days'
+                  AND turns @> $1::jsonb
+                LIMIT 1
+                """,
+                json.dumps([{"correlation_id": correlation_id}]),
+            )
+        )
+
+    async def place_missed_turns(
+        self, missed: list[tuple[MemoryTurnPersistedV1, dict[str, Any]]]
+    ) -> list[MemoryEpisodeClosedV1]:
+        """Put turns the live path never saw into episodes. Returns the episodes this closed.
+
+        ``missed`` is [(turn, scores)], each turn with its own ``created_at``. Oldest first:
+
+        * newer than the open episode's last turn: ``observe_turn``, exactly as if it had arrived;
+        * inside the open episode's span: inserted there in time order;
+        * older than the open episode: the episode it belonged beside is closed and probably already
+          distilled, so these turns get their own closed episode(s), split by the same boundary rule.
+        """
+        closed: list[MemoryEpisodeClosedV1] = []
+        older: dict[Optional[str], list[ShadowTurn]] = {}
+        for turn, scores in sorted(missed, key=lambda m: _as_utc(m[0].created_at)):
+            shadow = ShadowTurn.from_turn(
+                turn, scores, arrived_at=_as_utc(turn.created_at), legacy_close_reason=None
+            )
+            spot = await self._insert_into_open(shadow, turn.source_platform)
+            if spot == "older":
+                older.setdefault(turn.source_platform, []).append(shadow)
+            elif spot == "newer":
+                event = await self.observe_turn(turn, scores, legacy_close_reason=None)
+                if event is not None:
+                    closed.append(event)
+        for platform, shadows in older.items():
+            closed.extend(await self._write_late_episodes(shadows, platform))
+        return closed
+
+    async def _insert_into_open(self, shadow: ShadowTurn, platform: Optional[str]) -> str:
+        """"placed" (inserted, or already there), "newer" or "older" than the open episode."""
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(_TRACKER_LOCK_SQL)
+                row = await self._open_row(conn, platform)
+                if row is None or shadow.at >= _as_utc(row["last_turn_at"]):
+                    return "newer"
+                if shadow.at < _as_utc(row["started_at"]):
+                    return "older"
+                turns = json.loads(row["turns"]) if row["turns"] else []
+                if any(t.get("correlation_id") == shadow.correlation_id for t in turns):
+                    return "placed"
+                turns.append(shadow.entry(v2_boundary=False, v2_reason="late:inside_open_episode"))
+                turns.sort(key=lambda t: _parse_ts(t.get("at")) or shadow.at)
+                await conn.execute(
+                    "UPDATE memory_episode_shadow SET turns = $2::jsonb WHERE episode_id = $1",
+                    row["episode_id"],
+                    json.dumps(turns),
+                )
+                return "placed"
+
+    async def _write_late_episodes(
+        self, shadows: list[ShadowTurn], platform: Optional[str]
+    ) -> list[MemoryEpisodeClosedV1]:
+        events: list[MemoryEpisodeClosedV1] = []
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(_TRACKER_LOCK_SQL)
+                groups: list[list[dict[str, Any]]] = []
+                last_at: Optional[datetime] = None
+                for shadow in shadows:
+                    if await self._in_closed_episode(conn, shadow.correlation_id):
+                        continue
+                    is_boundary, reason = True, "v2:first_turn"
+                    if last_at is not None:
+                        gap = (shadow.at - last_at).total_seconds()
+                        is_boundary, reason = episode_boundary(groups[-1], shadow, gap, self._settings)
+                    if is_boundary:
+                        groups.append([])
+                    groups[-1].append(shadow.entry(v2_boundary=is_boundary and last_at is not None, v2_reason=reason))
+                    last_at = shadow.at
+                now = datetime.now(timezone.utc)
+                for turns in groups:
+                    event = build_closed_event(
+                        episode_id=str(uuid4()),
+                        source_platform=platform,
+                        turns=turns,
+                        started_at=_parse_ts(turns[0]["at"]) or now,
+                        closing=None,
+                        closed_at=now,
+                        close_reason=CLOSE_MISSED_TURN,
+                    )
+                    await conn.execute(
+                        """
+                        INSERT INTO memory_episode_shadow
+                          (episode_id, source_platform, status, episode_status, skip_reason, boundary_rule,
+                           turns, started_at, last_turn_at, closed_at, close_reason, close_lag_sec,
+                           juniper_turn_count, command_turn_count)
+                        VALUES ($1, $2, 'closed', $3, $4, 'v2', $5::jsonb, $6, $7, $8, $9, $10, $11, $12)
+                        """,
+                        event.episode_id,
+                        platform,
+                        event.episode_status,
+                        event.skip_reason,
+                        json.dumps(turns),
+                        event.started_at,
+                        event.ended_at,
+                        event.closed_at,
+                        event.close_reason,
+                        event.close_lag_sec,
+                        event.juniper_turn_count,
+                        event.command_turn_count,
+                    )
+                    events.append(event)
+        return events
 
     async def _open(self, conn, shadow: ShadowTurn, platform: Optional[str], *, reason: str, boundary: bool = False) -> None:
         await conn.execute(

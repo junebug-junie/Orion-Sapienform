@@ -29,6 +29,7 @@ from typing import Any, Callable
 from scripts.backup.orion_backup_mnt_scripts import (
     DEFAULT_MAX_AGE_DAYS,
     DEFAULT_MIN_KEEP,
+    DEFAULT_NOTIFY_URL,
     _update_latest_symlink,
     _utc_iso,
     _write_json_atomic,
@@ -66,14 +67,16 @@ POSTGRES_DUMP_TIMEOUT_SEC = 7200
 
 ORION_FILES_ROOT = Path("/mnt/orion-fcc")
 # Folders on Orion's own disk that hold the only copy of something Orion made
-# (issue #4475). Repo clones, worktrees, scratch and tmp on the same disk are
+# (issue #4475). Every folder that exists today is required: if one vanished and
+# the night still passed, retention would age out the last copies that held it.
+# body/ is optional only because nothing has written it yet. Repo clones, worktrees, scratch and tmp on the same disk are
 # left out: code work is pushed to GitHub, and the clones are large. So is past/,
 # which holds repo exports that can be rebuilt and expire after a day.
-ORION_FILES_REQUIRED = ("projects",)
-ORION_FILES_OPTIONAL = (
-    "attachments", "body", "dig", "docs", "look", "notes",
+ORION_FILES_REQUIRED = (
+    "projects", "attachments", "dig", "docs", "look", "notes",
     "reference-library", "self", "state",
 )
+ORION_FILES_OPTIONAL = ("body",)
 
 
 @dataclass(frozen=True)
@@ -86,6 +89,8 @@ class TargetOutcome:
     # When the newest good copy was taken. Set on failure only: it is what tells
     # the reader of the alert how much would be lost today.
     last_good_utc: str | None = None
+    # A kept copy can still carry a problem, such as a file that changed mid-read.
+    warnings: list[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -425,6 +430,20 @@ class Target:
     min_keep: int = DEFAULT_MIN_KEEP
 
 
+def _tar_folders(dest_dir: Path, name: str, *, root: Path, folders: list[str], log: list[str]) -> None:
+    """GNU tar exits 1 for "file changed as we read it" and still writes a whole
+    archive, so 1 is logged as a warning and kept; 2 is a real error."""
+    dest_dir.mkdir(parents=True)
+    proc = _run(
+        ["tar", "-C", str(root), "-czf", str(dest_dir / name), "--", *folders], log=log, timeout=1800
+    )
+    stderr = proc.stderr.decode(errors="replace")[:500]
+    if proc.returncode == 1:
+        log.append(f"WARNING: files changed while being copied: {stderr}")
+    elif proc.returncode != 0:
+        raise RuntimeError(f"tar failed ({proc.returncode}): {stderr}")
+
+
 def capture_orion_files(
     dest_dir: Path,
     *,
@@ -436,9 +455,7 @@ def capture_orion_files(
 ) -> None:
     """One tar.gz of Orion's own folders, owners and modes kept.
 
-    A live copy: Orion may write while tar reads. GNU tar exits 1 for "file
-    changed as we read it" and still writes a whole archive, so 1 is logged and
-    kept; 2 is a real error. An unmounted disk or a missing required folder fails
+    A live copy: Orion may write while tar reads. An unmounted disk or a missing required folder fails
     the target, so neither can be stored as a good empty backup.
     """
     if require_mount and not root.is_mount():
@@ -450,17 +467,21 @@ def capture_orion_files(
     absent = sorted(set(optional) - set(present))
     if absent:
         log.append(f"not present, skipped: {', '.join(absent)}")
-    dest_dir.mkdir(parents=True)
-    proc = _run(
-        ["tar", "-C", str(root), "-czf", str(dest_dir / "orion-files.tar.gz"), "--", *required, *present],
-        log=log,
-        timeout=1800,
+    _tar_folders(dest_dir, "orion-files.tar.gz", root=root, folders=[*required, *present], log=log)
+
+
+def capture_orion_memory(dest_dir: Path, *, claude_home: Path, log: list[str]) -> None:
+    """Orion's own memory notes: projects/*/memory under the governor's .claude.
+
+    They live in a Docker volume that nothing else copies. Session transcripts
+    beside them (4.5 GB) and login files are left out.
+    """
+    folders = sorted(
+        str(p.relative_to(claude_home)) for p in claude_home.glob("projects/*/memory") if any(p.iterdir())
     )
-    stderr = proc.stderr.decode(errors="replace")[:500]
-    if proc.returncode == 1:
-        log.append(f"WARNING: files changed while being copied: {stderr}")
-    elif proc.returncode != 0:
-        raise RuntimeError(f"tar failed ({proc.returncode}): {stderr}")
+    if not folders:
+        raise RuntimeError(f"no memory notes found under {claude_home}/projects")
+    _tar_folders(dest_dir, "orion-memory.tar.gz", root=claude_home, folders=folders, log=log)
 
 
 def default_targets() -> list[Target]:
@@ -490,6 +511,14 @@ def default_targets() -> list[Target]:
             ),
         ),
         Target("orion-files", lambda dest, log: capture_orion_files(dest, log=log)),
+        Target(
+            "orion-memory",
+            lambda dest, log: capture_orion_memory(
+                dest,
+                claude_home=container_mount_source("orion-athena-harness-governor", "/root/.claude", log=log),
+                log=log,
+            ),
+        ),
         # "convex" (orion-ai-town-backend-1) removed 2026-07-29: ai-town moved
         # to atlas (docs/superpowers/specs/2026-07-29-aitown-atlas-migration-runbook.md).
         # This tool assumes every target's container lives on the same host
@@ -574,6 +603,7 @@ def run_target_backup(
             error_summary=error_summary,
             retention_actions=retention_actions,
             last_good_utc=_last_good_utc(snapshots_dir) if status == "failure" else None,
+            warnings=[line for line in log if line.startswith("WARNING")] or None,
         ),
         log,
     )
@@ -601,15 +631,17 @@ def send_backup_notification(
         for t in failed:
             lines.append(f"Error from {t['name']}: {(t['error_summary'] or 'none recorded').strip()}")
         lines.append(f"Run: {outcome.run_id}")
-        message = "\n".join(lines)
         reason = "db_backup_failed"
         severity = "critical"
         require_ack = True
     else:
-        message = f"Nightly backup completed on {outcome.node_name} (run_id={outcome.run_id}): {target_names}"
+        lines = [f"Nightly backup completed on {outcome.node_name} (run_id={outcome.run_id}): {target_names}"]
         reason = "db_backup_succeeded"
         severity = "info"
         require_ack = False
+    for t in outcome.targets:
+        lines.extend(f"{t['name']}: {w}" for w in t.get("warnings") or [])
+    message = "\n".join(lines)
     payload = {
         "source_service": "orion-backup",
         "reason": reason,
@@ -691,6 +723,9 @@ def main(argv: list[str] | None = None) -> int:
         "--only", nargs="*", default=None, help="Restrict to these target names (default: all)"
     )
     args = parser.parse_args(argv)
+    # An explicit empty value still means "don't notify".
+    if args.notify_url is None and not args.no_require_mount:
+        args.notify_url = DEFAULT_NOTIFY_URL
     targets = default_targets()
     if args.only:
         targets = [t for t in targets if t.name in args.only]

@@ -201,12 +201,19 @@ The `-u postgres` matters: since 2026-12-12 the database accepts a local login a
 ### Orion's own files (`orion-files`)
 
 One `orion-files.tar.gz` per night from `/mnt/orion-fcc`, the disk Orion writes to.
-It holds `projects/` (required: the target fails if it is missing, so an unmounted
-disk is never stored as a good backup) plus `attachments/`, `body/`, `dig/`, `docs/`,
-`look/`, `notes/`, `reference-library/`, `self/` and `state/` when present.
-Repo clones, worktrees, `past/` (repo exports that expire), `scratch/` and `tmp/` are
-left out. The target also fails if the disk is not mounted. It is a live copy: a file
-Orion is writing at that second can be caught half-written.
+It holds `projects/`, `attachments/`, `dig/`, `docs/`, `look/`, `notes/`,
+`reference-library/`, `self/` and `state/`, plus `body/` once it exists. The target
+fails if any of the first nine is missing or the disk is not mounted, so a lost
+folder is never stored as a good backup. It does not notice a folder that is still
+there but was emptied. Repo clones, worktrees, `past/` (repo exports that expire),
+`scratch/` and `tmp/` are left out. It is a live copy: if a file changes while it is
+read, the copy is kept and a warning goes in the status JSON and the message.
+
+### Orion's memory notes (`orion-memory`)
+
+One `orion-memory.tar.gz` per night with the `projects/*/memory` folders from the
+governor's `/root/.claude` volume. Session transcripts (4.5 GB) and login files are
+left out.
 
 Restore one project (as root, into an empty folder first):
 

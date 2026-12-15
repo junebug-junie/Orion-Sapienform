@@ -20,7 +20,8 @@ This is cleanup after the first step of giving each service its own database log
 ## What this changes
 
 - The nightly database dump can log in again.
-- Orion's own folders are in the nightly backup: projects, dig days, state, self, notes, looks, docs, attachments, the reference library, and `body` once it exists.
+- Orion's own folders are in the nightly backup: projects, dig days, state, self, notes, looks, docs, attachments, the reference library, and `body` once it exists. The night fails if any of the existing ones has vanished.
+- Orion's memory notes are in the nightly backup too (417 entries, about 0.8 MB packed). They lived in one Docker volume with no copy.
 - The failure email starts with what failed, what worked, and the date of the newest good copy. The raw error is quoted last. The "old admin user" in the recent emails was that raw error: `Peer authentication failed for user "postgres"`.
 - The separate nightly copy of `/mnt/scripts` now alerts when it fails. It had no alert address on athena, so a failure would have told nobody.
 - The live table check is clean. The prediction raw reading table is recorded as dropped on purpose.
@@ -29,13 +30,16 @@ This is cleanup after the first step of giving each service its own database log
 
 - It does not bring back the four missed nights.
 - It does not prove the full dump. The login is proven live. The full dump runs for about an hour and is UNVERIFIED until the next nightly run.
+- It does not back up Orion's session transcripts (4.5 GB), camera frames, or the Docker record.
+- It does not put any copy on a second machine or disk: every backup is on one disk in athena.
 - It does not back up repo clones, worktrees, `scratch/`, `tmp/` or `past/` on Orion's disk.
 - It does not fix the deploy checks or change any service's login.
 
 ## Summary
 
 - Run `psql` and `pg_dumpall` with `docker exec -u postgres`.
-- New `orion-files` target: one `tar.gz` a night. It fails if the disk is not mounted or `projects/` is missing.
+- New `orion-files` and `orion-memory` targets: one `tar.gz` each a night. They fail when the source is missing.
+- A file that changed mid-copy leaves a warning in the status file and the message.
 - Failure alert rewritten; outcome gains `last_good_utc`.
 - Runs that die early (disk not mounted, lock held) now alert in both jobs.
 - `substrate_prediction_raw_reading` added to `dropped_tables`.
@@ -80,7 +84,7 @@ The two host backup scripts and one registry entry. No service, bus channel or s
 ## Tests run
 
 ```text
-pytest tests/test_orion_backup_databases.py tests/test_orion_backup_mnt_scripts.py -q    83 passed
+pytest tests/test_orion_backup_databases.py tests/test_orion_backup_mnt_scripts.py -q    passed (101 with tests/test_organ_names_partition.py)
 pytest tests/test_check_postgres_live_drift.py tests/test_check_postgres_table_writers.py -q    passed (136 with the backup tests, before review fixes)
 check_postgres_table_writers: ok
 ```
@@ -116,6 +120,16 @@ make check-postgres-live-drift                                   ok (missing tab
   - Fix: read the dated folders.
   - Evidence: `test_failure_alert_says_what_failed_and_the_newest_good_copy` runs with no `latest` link
 
+- Finding (Orion, round 1): a vanished `dig/` or `self/` would have read as success.
+  - Fix: every folder that exists today is required.
+  - Evidence: `test_a_vanished_orion_folder_fails_the_backup`
+- Finding (Orion, round 1): Orion's memory notes had no backup.
+  - Fix: `orion-memory` target.
+  - Evidence: `test_orion_memory_takes_the_notes_and_leaves_transcripts_and_logins`
+- Finding (Orion, round 1): a torn file was visible only in the log, and the database job had no default alert address.
+  - Fix: warnings go in the status file and message; same default as the `/mnt/scripts` job.
+  - Evidence: `test_a_warning_reaches_the_status_and_the_message`
+
 ## Restart required
 
 ```text
@@ -130,7 +144,7 @@ No restart required. The timer runs the primary checkout, so this takes effect o
 - Severity: low
 - Concern: the installed systemd unit allows 3 hours; the repo copy allows 4. Recent runs took about 1 hour.
 - Mitigation: reinstall the unit when convenient (needs sudo).
-- Issues closed by this: #4475. Issues opened: none.
+- Issues closed by this: #4475. Issues opened: #5161 (one-disk backups).
 
 ## PR link
 

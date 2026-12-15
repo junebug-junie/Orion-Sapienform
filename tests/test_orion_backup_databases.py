@@ -16,7 +16,9 @@ from scripts.backup.orion_backup_databases import (
     RunOutcome,
     Target,
     _terminate_stale_pg_dump_backends,
+    ORION_FILES_REQUIRED,
     capture_orion_files,
+    capture_orion_memory,
     capture_postgres,
     capture_stopped_container_tree,
     container_mount_source,
@@ -867,7 +869,7 @@ def test_orion_files_backup_restores_with_modes_and_skips_worktrees(tmp_path: Pa
     (root / "wt" / "clone").mkdir(parents=True)
     log: list[str] = []
 
-    capture_orion_files(tmp_path / "snap", root=root, require_mount=False, log=log)
+    capture_orion_files(tmp_path / "snap", root=root, required=("projects", "state"), require_mount=False, log=log)
 
     out = tmp_path / "restored"
     out.mkdir()
@@ -905,14 +907,16 @@ def test_orion_files_backup_keeps_a_copy_taken_while_files_changed(
     log: list[str] = []
     if fails:
         with pytest.raises(RuntimeError, match="tar failed"):
-            capture_orion_files(tmp_path / "snap", root=tmp_path, require_mount=False, log=log)
+            capture_orion_files(tmp_path / "snap", root=tmp_path, required=("projects",), require_mount=False, log=log)
     else:
-        capture_orion_files(tmp_path / "snap", root=tmp_path, require_mount=False, log=log)
+        capture_orion_files(tmp_path / "snap", root=tmp_path, required=("projects",), require_mount=False, log=log)
         assert any("changed" in line for line in log)
 
 
 def test_orion_files_is_in_the_nightly_run() -> None:
-    assert [t.name for t in default_targets()] == ["postgres", "falkordb", "chroma", "orion-files"]
+    assert [t.name for t in default_targets()] == [
+        "postgres", "falkordb", "chroma", "orion-files", "orion-memory",
+    ]
 
 
 def test_failure_alert_says_what_failed_and_the_newest_good_copy(
@@ -959,3 +963,56 @@ def test_a_run_that_dies_before_any_target_still_alerts(tmp_path: Path, monkeypa
         databases_main(["--storage-warm", str(tmp_path), "--node-name", "n", "--notify-url", "http://example/x"])
     assert [p["severity"] for p in sent] == ["critical"]
     assert sent[0]["message"].startswith("Nightly database backup on n FAILED.")
+
+
+def test_a_vanished_orion_folder_fails_the_backup(tmp_path: Path) -> None:
+    # Orion's review of PR #5149: dig/ or self/ vanishing must not read as success.
+    for name in ORION_FILES_REQUIRED:
+        (tmp_path / name).mkdir()
+    (tmp_path / "dig").rmdir()
+    with pytest.raises(RuntimeError, match="dig"):
+        capture_orion_files(tmp_path / "snap", root=tmp_path, require_mount=False, log=[])
+
+
+def test_orion_memory_takes_the_notes_and_leaves_transcripts_and_logins(tmp_path: Path) -> None:
+    home = tmp_path / "claude"
+    notes = home / "projects" / "-mnt-orion-fcc-repo" / "memory"
+    notes.mkdir(parents=True)
+    (notes / "MEMORY.md").write_text("index")
+    (home / "projects" / "empty" / "memory").mkdir(parents=True)
+    (home / "projects" / "-mnt-orion-fcc-repo" / "session.jsonl").write_text("transcript")
+    (home / ".credentials.json").write_text("secret")
+
+    capture_orion_memory(tmp_path / "snap", claude_home=home, log=[])
+
+    names = subprocess.run(
+        ["tar", "-tzf", str(tmp_path / "snap" / "orion-memory.tar.gz")], capture_output=True, text=True, check=True
+    ).stdout.split()
+    assert "projects/-mnt-orion-fcc-repo/memory/MEMORY.md" in names
+    assert not [n for n in names if "jsonl" in n or "credentials" in n or "empty" in n]
+
+
+def test_orion_memory_fails_when_there_are_no_notes(tmp_path: Path) -> None:
+    with pytest.raises(RuntimeError, match="no memory notes"):
+        capture_orion_memory(tmp_path / "snap", claude_home=tmp_path, log=[])
+
+
+def test_a_warning_reaches_the_status_and_the_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def torn(dest: Path, log: list[str]) -> None:
+        dest.mkdir(parents=True)
+        log.append("WARNING: files changed while being copied: x")
+
+    sent: list[str] = []
+
+    def fake_urlopen(request, timeout):
+        sent.append(json.loads(request.data)["message"])
+        raise TimeoutError
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    outcome = run_backup(
+        storage_warm=tmp_path, node_name="n", targets=[Target("orion-files", torn)],
+        notify_url="http://example/x", require_mount=False,
+    )
+    assert outcome.status == "success"
+    assert outcome.targets[0]["warnings"] == ["WARNING: files changed while being copied: x"]
+    assert "files changed" in sent[0]

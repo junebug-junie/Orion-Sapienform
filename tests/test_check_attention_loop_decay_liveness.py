@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,7 +16,8 @@ if str(_SCRIPTS_DIR) not in sys.path:
 import check_attention_loop_decay_liveness as liveness  # noqa: E402
 
 
-SUPPLY = {"loops_scanned": 453, "new_loops_7d": 5}
+SUPPLY = {"loops_scanned": 453, "new_loops_7d": 5, "newest_trace_age_hours": 0.1}
+EMPTY = {"loops_scanned": 0, "new_loops_7d": 0, "newest_trace_age_hours": None}
 
 
 class FakeConn:
@@ -50,7 +52,7 @@ async def test_no_traces_no_backlog():
             "postgresql://fake/db", min_silence=timedelta(hours=24)
         )
     assert (backlog, overshoot, worst) == (0, 0.0, None)
-    assert supply == {"loops_scanned": 0, "new_loops_7d": 0}
+    assert supply == EMPTY
     assert conn.closed
 
 
@@ -166,12 +168,16 @@ def test_main_exits_two_on_query_failure():
 
 
 def test_supply_counts_new_loops_not_rows():
-    # 5,768 of the 5,784 chat traces in the first half of December 2026 were one loop, so a row
-    # count would look healthy while almost no new loop arrived.
+    # One loop can write almost every trace (5,731 of 5,747 chat traces from 2026-12-01 to
+    # 2026-12-15 20:34Z), so a row count would look healthy while almost no new loop arrived.
     now = datetime.now(timezone.utc)
     rows = _rows("old-and-busy", [now - timedelta(days=30)] + [now - timedelta(minutes=m) for m in range(50)])
     rows += _rows("new", [now - timedelta(days=2)])
-    assert liveness.trace_supply(rows, now=now) == {"loops_scanned": 2, "new_loops_7d": 1}
+    assert liveness.trace_supply(rows, now=now) == {
+        "loops_scanned": 2,
+        "new_loops_7d": 1,
+        "newest_trace_age_hours": 0.0,
+    }
 
 
 def test_main_prints_supply_next_to_ok(capsys):
@@ -181,8 +187,29 @@ def test_main_prints_supply_next_to_ok(capsys):
 
 
 def test_main_fails_when_nothing_was_scanned(capsys):
-    empty = {"loops_scanned": 0, "new_loops_7d": 0}
-    with patch.object(liveness, "_query_overshoot", new=AsyncMock(return_value=(0, 0.0, None, empty))):
+    with patch.object(liveness, "_query_overshoot", new=AsyncMock(return_value=(0, 0.0, None, EMPTY))):
         assert liveness.main(["--postgres-uri", "postgresql://fake/db"]) == 1
     captured = capsys.readouterr()
     assert "NO SUPPLY" in captured.err and "OK" not in captured.out
+
+
+def test_main_fails_when_the_trace_writer_stopped(capsys):
+    # Every loop is labelled and nothing new arrives: no backlog, but not healthy either.
+    now = datetime.now(timezone.utc)
+    conn = FakeConn(
+        trace_rows=_rows("loop-a", [now - timedelta(days=60)]),
+        verdict_rows=[{"loop_id": "loop-a", "verdict": "decayed_unattended"}],
+    )
+    with patch("asyncpg.connect", new=AsyncMock(return_value=conn)):
+        assert liveness.main(["--postgres-uri", "postgresql://fake/db"]) == 1
+    captured = capsys.readouterr()
+    assert "newest chat trace is 1440.0h old" in captured.err and "OK" not in captured.out
+
+
+@pytest.mark.parametrize(("supply", "code"), [(EMPTY, 1), (SUPPLY, 0)])
+def test_json_reports_no_supply(capsys, supply, code):
+    with patch.object(liveness, "_query_overshoot", new=AsyncMock(return_value=(0, 0.0, None, supply))):
+        assert liveness.main(["--postgres-uri", "postgresql://fake/db", "--json"]) == code
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["no_supply"] is bool(code)
+    assert payload["loops_scanned"] == supply["loops_scanned"]

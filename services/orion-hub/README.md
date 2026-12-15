@@ -3866,7 +3866,8 @@ re-confirmed 2026-08-22 for this one (an earlier version of this doc used
 
 # Fail-safe for the digest above -- fails if the most-overdue decay-eligible
 # chat-scope loop exceeds its own 24h silence threshold by more than 3h, which
-# only happens if the cron entry above died or the job is crashing. Offset
+# only happens if the cron entry above died or the job is crashing. Also fails
+# when nothing was traced for 48h: then check the trace writer, not cron. Offset
 # 7/37 (not 0/30) so it checks just after each digest run completes.
 7,37 * * * * PATH=/mnt/scripts/Orion-Sapienform/venv/bin:$PATH POSTGRES_URI=$(grep -m1 '^POSTGRES_URI=' /mnt/scripts/Orion-Sapienform/services/orion-hub/.env | cut -d= -f2-) make -C /mnt/scripts/Orion-Sapienform check-attention-loop-decay-liveness >> /mnt/scripts/Orion-Sapienform/logs/orion-attention-loop-decay-liveness.log 2>&1
 ```

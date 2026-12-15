@@ -17,6 +17,10 @@ about one cron interval before getting labelled. If it stops running, that
 overshoot grows without bound -- a real, unambiguous symptom, not a heartbeat
 file that can go stale independently of the thing it claims to represent.
 
+No overdue loop also has a second cause: nothing new was traced. So the gate also
+fails when no loop was scanned, or when the newest trace is older than
+`--max-trace-age-hours`. Then check the trace writer (cortex-exec), not cron.
+
 Usage:
     POSTGRES_URI=postgresql://user:pass@host:port/db python scripts/check_attention_loop_decay_liveness.py
     python scripts/check_attention_loop_decay_liveness.py --max-overshoot-hours 3 --json
@@ -65,7 +69,8 @@ def trace_supply(trace_rows: list[dict], *, now: datetime) -> dict:
     """How much the digest had to look at. "Nothing is eligible" reads the same whether every loop
     is handled or no new loop ever arrives, so the gate prints this next to its verdict.
     ``new_loops_7d`` counts loops first traced in the window, not rows: one loop can be re-scored
-    thousands of times. There is no floor yet: the normal rate per chat turn is not known."""
+    thousands of times. It has no floor: gaps of a week between new loops have happened.
+    ``newest_trace_age_hours`` is how long ago anything was traced at all; None when nothing was."""
     first_seen: dict[str, datetime] = {}
     for row in trace_rows:
         seen = first_seen.get(row["loop_id"])
@@ -74,6 +79,9 @@ def trace_supply(trace_rows: list[dict], *, now: datetime) -> dict:
     return {
         "loops_scanned": len(first_seen),
         "new_loops_7d": sum(1 for t in first_seen.values() if t >= now - SUPPLY_WINDOW),
+        "newest_trace_age_hours": (
+            (now - max(row["created_at"] for row in trace_rows)).total_seconds() / 3600.0 if trace_rows else None
+        ),
     }
 
 
@@ -121,6 +129,13 @@ def main(argv: list[str] | None = None) -> int:
         help="fail if the most-overdue eligible loop exceeds min_silence by more than this (default: 3.0, "
         "generous headroom over a 30-60 minute cron cadence).",
     )
+    parser.add_argument(
+        "--max-trace-age-hours",
+        type=float,
+        default=48.0,
+        help="fail if the newest chat trace is older than this (default: 48.0, twice the longest gap "
+        "recorded between chat traces, 24.0h as of 2026-12-15).",
+    )
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON instead of prose.")
     args = parser.parse_args(argv)
 
@@ -141,7 +156,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     stale = overshoot_hours > args.max_overshoot_hours
-    no_supply = supply["loops_scanned"] == 0
+    newest_age = supply["newest_trace_age_hours"]
+    no_supply = newest_age is None or newest_age > args.max_trace_age_hours
 
     if args.json:
         print(json.dumps({
@@ -155,8 +171,13 @@ def main(argv: list[str] | None = None) -> int:
         }))
     else:
         if no_supply:
+            cause = (
+                "no chat-scope loop was scanned"
+                if newest_age is None
+                else f"the newest chat trace is {newest_age:.1f}h old (max {args.max_trace_age_hours:.1f}h)"
+            )
             print(
-                "NO SUPPLY: no chat-scope loop was scanned, so this says nothing about the digest. "
+                f"NO SUPPLY: {cause}, so an empty backlog says nothing about the digest. "
                 "Check who writes attention_salience_trace.",
                 file=sys.stderr,
             )
@@ -170,7 +191,8 @@ def main(argv: list[str] | None = None) -> int:
             )
         print(
             f"  supply: {supply['loops_scanned']} loop(s) scanned, "
-            f"{supply['new_loops_7d']} first seen in the last 7 days"
+            f"{supply['new_loops_7d']} first seen in the last 7 days, "
+            + ("no trace at all" if newest_age is None else f"newest trace {newest_age:.1f}h ago")
         )
         if stale:
             print(

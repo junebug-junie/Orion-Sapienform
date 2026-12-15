@@ -19,7 +19,7 @@ No ticket asks for this change; it comes from the design. Two gaps in how the te
 
 - The Cognitive Loops list, its buttons and its web addresses are gone from Hub. The other cards in the Pending Attention box stay.
 - A scheduled script, the decay digest, stops writing a "hide this from the panel" row. It still labels loops that went quiet, and the temporal self still reads that label.
-- The check that watches the digest now also prints how many loops were looked at and how many are new this week. It fails if it looked at none.
+- The check that watches the digest now also prints how many loops were looked at and how many are new this week. It fails if it looked at none, or if nothing was recorded in the last 48 hours.
 
 ## What this does not do
 
@@ -32,7 +32,7 @@ No ticket asks for this change; it comes from the design. Two gaps in how the te
 - Deleted the panel's routes, store, card script, page block and the code in `app.js` that filled it.
 - Removed `PendingAttentionCardV1` and `ORION_ATTENTION_PENDING_CARDS_ENABLED`.
 - Removed the digest's write to `substrate_reverie_refractory`.
-- 39 files: 87 lines added, 1,393 removed. About a third only change a comment that named a deleted file.
+- 42 files, this report not counted: 223 lines added, 1,413 removed. About a third only change a comment that named a deleted file.
 
 ## Outcome moved
 
@@ -53,7 +53,7 @@ The panel read `attention_salience_trace`, hid loops listed in `substrate_reveri
 - `services/orion-hub/scripts/bus_publish.py`: kept only the envelope builder that memory answers use
 - `orion/schemas/attention_salience.py`, `orion/schemas/registry.py`, `scripts/check_inner_state_registry.py`: card schema removed
 - `scripts/attention_loop_decay_digest.py`: label only
-- `scripts/check_attention_loop_decay_liveness.py`: prints the supply, fails when nothing was scanned
+- `scripts/check_attention_loop_decay_liveness.py`: prints the supply, fails when nothing was scanned or the newest trace is over 48 h old
 - `config/integration/postgres_table_writers.yaml`: `substrate_reverie_refractory` now has no writer, with the reason
 - `services/orion-cortex-exec/tests/test_conftest_cross_service_isolation.py`: pointed at a surviving Hub test
 - READMEs, Makefile and the rest: comments and docs
@@ -81,7 +81,8 @@ The panel read `attention_salience_trace`, hid loops listed in `substrate_reveri
 orion-hub full test suite: 5949 passed, 295 skipped, 1 failed, 4 errors. The base branch has the same 1 and 4,
   plus 2 failures in a panel test this deletes.
 Digest, schema, table-writer, cross-service and measurement tests: 82 passed.
-Digest and liveness-check tests: 25 passed. Live, read only: OK, 453 loops scanned, 5 first seen in the last 7 days.
+Digest and liveness-check tests: 28 passed. Live, read only: OK, 453 loops scanned, 5 first seen in the last 7 days,
+  newest trace 0.1 h old.
 node --check app.js: ok. Card-helper node tests: 14 passed.
 A new test checks that the page, app.js and the router no longer name the panel and that the notify list stays.
 ```
@@ -112,6 +113,10 @@ No image built. The page was rendered by a test, not opened in a browser.
 - Finding: a concern that comes back is never labelled as faded again. This is older than this branch.
   - Fix: filed as issue #5189.
   - Evidence: 42 of 453 chat loops, live.
+- Finding: the watching check stayed green for ever if the trace writer stopped, because old loops were still counted.
+  - Fix: it also fails when the newest trace is over 48 h old. The longest gap on record is 24 h.
+  - Evidence: a new test with one old, labelled loop now exits 1. It exited 0 before.
+  - Limit: it does not catch issue #5206, where one body signal keeps the newest trace fresh.
 
 ## Restart required
 

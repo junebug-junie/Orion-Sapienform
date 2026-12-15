@@ -56,6 +56,11 @@ jobs:
           set -o pipefail
           pytest -q -rs services/orion-hub/tests/test_body_economy_browser_smoke.py | tee body_economy_smoke.out
           if grep -q "SKIPPED" body_economy_smoke.out; then echo "body economy smoke skipped -- playwright missing" >&2; exit 1; fi
+      - name: Run Orion Energy tab browser smoke (time-frame buttons, RMP cost chart, kWh and $ side by side)
+        run: |
+          set -o pipefail
+          pytest -q -rs services/orion-hub/tests/test_orion_energy_browser_smoke.py | tee orion_energy_smoke.out
+          if grep -q "SKIPPED" orion_energy_smoke.out; then echo "orion energy smoke skipped -- playwright missing" >&2; exit 1; fi
       - name: Run Orion messages tray browser smoke
         run: |
           set -o pipefail

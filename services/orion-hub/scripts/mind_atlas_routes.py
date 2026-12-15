@@ -1,7 +1,7 @@
 """Read-only Mind Atlas for the Inner Sky card.
 
-The picture is the stored token partition. Message counts and GPU seconds are
-other lenses. They are never added to the tokens. Doors are rails, not nodes.
+The picture is the stored token partition, plus message clouds grouped on read from the
+stored message contacts. Message counts and GPU seconds are other lenses. They are never added to the tokens. Doors are rails, not nodes.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from typing import Any, Mapping, Optional
 from fastapi import APIRouter, HTTPException, Query
 
 from orion.mind_atlas.contacts import GRAIN_SECONDS, floor_time
+from orion.mind_atlas.message_groups import message_groups
 from orion.mind_atlas.normalize import is_door, normalize_node
 
 logger = logging.getLogger("orion-hub.mind-atlas")
@@ -349,6 +350,7 @@ def assemble_windows(rows: list[Mapping[str, Any]], concepts: list[Mapping[str, 
         "default_grain": DEFAULT_GRAIN,
         "zoom_grain": "1h",
         "family_tree": FAMILY_TREE,
+        "message_groups": message_groups(contact for window in shaped for contact in window["contacts"]),
         "windows": fill_gaps(shaped, grain),
     }
 

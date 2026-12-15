@@ -26,34 +26,6 @@ test("a lens is one number, never the sum of the three", () => {
   assert.notEqual(atlas.lensWeight(call, "tokens"), 21);
 });
 
-test("a gap is not drawn as a quiet zero, and a partial window stays an undercount", () => {
-  const gap = atlas.sparkMark({ gap: true, label: "missing window (issue #5028). Not a quiet hour." }, "tokens");
-  assert.equal(gap.kind, "gap");
-  assert.equal(gap.weight, null);
-  assert.match(gap.label, /Not a quiet hour/);
-  const partial = atlas.sparkMark({
-    partial: true,
-    partial_label: "This window is partial. It is an undercount.",
-    concepts: [{ level: 1, mass: 12, event: "born" }],
-  }, "tokens");
-  assert.equal(partial.kind, "partial");
-  assert.equal(partial.weight, 12);
-  assert.match(partial.label, /undercount/);
-});
-
-test("token clouds use mass, and a message lens does not add tokens", () => {
-  const row = {
-    concepts: [{ level: 1, mass: 50, event: "born" }],
-    contacts: [
-      { src: "hub", dst: "mind", rail: "bus_hop", work_tokens: 50, work_gpu_sec: 9, count: 3 },
-      { src: "hub", dst: "lane", rail: "gpu_hold", work_tokens: 50, work_gpu_sec: 9, count: 3 },
-    ],
-  };
-  assert.equal(atlas.sparkMark(row, "tokens").weight, 50);
-  assert.equal(atlas.sparkMark(row, "messages").weight, 3);
-  assert.equal(atlas.sparkMark(row, "gpu").weight, 9);
-});
-
 test("a cloud born is not a family-tree birth, and there is no floor badge", () => {
   const cloud = atlas.conceptView({
     concept_id: "cloud:1", level: 1, name: "agent", mass: 4, event: "born",
@@ -126,14 +98,9 @@ test("a partial window names its skipped buckets, and the gpu lens says released
   assert.match(named, /Read failures: 2 \(shown, cites\)/);
   assert.equal(atlas.gpuLensNote("gpu"), "GPU seconds are released holds only.");
   assert.equal(atlas.gpuLensNote("tokens"), null);
-  const age = atlas.windowAge("2026-12-12T18:00:00Z", Date.parse("2026-12-13T03:00:00Z"));
-  assert.equal(age.hours, 9);
 });
 
-test("the live drawing uses the route weight, and an id is not a name", () => {
-  const contact = { rail: "model_call", work_tokens: 99, weight: 5 };
-  assert.equal(atlas.drawnWeight(contact, "tokens"), 5);
-  assert.equal(atlas.drawnWeight({ rail: "bus_hop", count: 3 }, "messages"), 3);
+test("an id is not a name, and an unlooked path says so", () => {
   assert.equal(atlas.displayName({ name: "cloud:6h:1", concept_id: "cloud:6h:1", name_is_id: true }), atlas.UNNAMED);
   assert.equal(atlas.displayName({ name: "agent · durable-runs", concept_id: "cloud:1" }), "agent · durable-runs");
   assert.equal(atlas.notLookedLine({ model_work: { looked: false } }), atlas.NOT_LOOKED);
@@ -192,6 +159,397 @@ test("a wait is not a missing window, and the stylesheet is inserted", () => {
 let JSDOM = null;
 try { ({ JSDOM } = require("jsdom")); } catch (_) { JSDOM = null; }
 
+function fakeContext(extra) {
+  const ctx = {};
+  ["setTransform", "clearRect", "fillRect", "strokeRect", "fillText", "strokeText", "beginPath", "closePath", "arc", "fill", "stroke", "moveTo", "lineTo", "setLineDash"]
+    .forEach((name) => { ctx[name] = () => {}; });
+  ctx.measureText = (text) => ({ width: String(text).length * 6 });
+  return Object.assign(ctx, extra || {});
+}
+
+function mounted(fixture, extra) {
+  const tabs = ["sky", "clouds", "mesh", "block", "cites"].map((name) => `<button data-ekg-tab="${name}"></button>`).join("");
+  const dom = new JSDOM(`<!doctype html><body><div id="ekgAtlasTabs">${tabs}</div><div id="mindAtlas"></div></body>`);
+  const win = dom.window;
+  if (typeof fixture === "function") win.fetch = fixture;
+  const ctx = fakeContext(extra);
+  win.HTMLCanvasElement.prototype.getContext = () => ctx;
+  win.requestAnimationFrame = () => 0;
+  win.matchMedia = () => ({ matches: true });
+  const previous = { window: global.window, document: global.document };
+  global.window = win;
+  global.document = win.document;
+  const resolved = require.resolve("./mind-atlas.js");
+  delete require.cache[resolved];
+  require("./mind-atlas.js").mount(win.document.getElementById("mindAtlas"), typeof fixture === "function" ? {} : { fixture });
+  return {
+    win,
+    $: (selector) => win.document.querySelector(selector),
+    panel: () => win.document.querySelector("[data-panel]").textContent,
+    done() {
+      delete require.cache[resolved];
+      ["window", "document"].forEach((key) => {
+        if (previous[key] === undefined) delete global[key];
+        else global[key] = previous[key];
+      });
+    },
+  };
+}
+
+const HOP = (src, dst, count, gap) => ({ rail: "bus_hop", src_kind: "organ", dst_kind: "organ", src, dst, count, latency_mean_sec: gap });
+const SENT = (src, dst, count) => ({ rail: "bus_publish", src_kind: "organ", dst_kind: "channel", src, dst, count });
+function day(start, contacts, more) {
+  const end = new Date(Date.parse(start) + 6 * 3600 * 1000).toISOString();
+  return Object.assign({ gap: false, window_start: start, window_end: end, concepts: [], contacts }, more || {});
+}
+
+test("a link is a hop between two organs, and the first stored day is not counted as new", () => {
+  const starts = ["2026-12-12T00:00:00Z", "2026-12-12T06:00:00Z", "2026-12-12T12:00:00Z", "2026-12-12T18:00:00Z", "2026-12-13T00:00:00Z"];
+  const model = atlas.buildModel({ windows: starts.map((start, i) => day(start, [
+    HOP("hub", "orion-mind", 3, 0.5), HOP("mind", "hub", 1, 2.5), HOP("http:anthropic", "hub", 9, 1),
+    SENT("hub", "orion:x", 70),
+  ].concat(i === 4 ? [HOP("hub", "recall", 2, 1)] : []))) });
+  assert.deepEqual(model.names, ["hub", "mind", "recall"]);
+  assert.equal(model.frames[0].tot, 4);
+  assert.equal(model.frames[0].list.length, 1);
+  assert.equal(model.frames[0].dir.length, 2);
+  assert.equal(model.frames[0].dir[0].gap, 0.5);
+  assert.equal(model.bornMin, 4);
+  assert.deepEqual(atlas.newLinks(model, 3), []);
+  assert.deepEqual(atlas.newLinks(model, 4), ["0|2"]);
+});
+
+test("a gap window has no links, and a cite is drawn back to the experience it used", () => {
+  const model = atlas.buildModel({ windows: [
+    day("2026-12-12T00:00:00Z", [{ rail: "cite", src: "prime", src_kind: "organ", dst: "day_letter", dst_kind: "experience_kind", count: 4, latency_mean_sec: 3600 }]),
+    { gap: true, window_start: "2026-12-12T06:00:00Z", window_end: "2026-12-12T12:00:00Z", contacts: [HOP("a", "b", 1, 1)] },
+  ] });
+  assert.equal(model.frames[1].gap, true);
+  assert.equal(model.N, 0);
+  assert.equal(model.cites.length, 1);
+  assert.equal(model.cites[0].at - model.cites[0].from, 3600);
+  assert.deepEqual(model.ring, [{ name: "prime", kind: false }, { name: "day_letter", kind: true }]);
+});
+
+test("a token cloud keeps its members' colour, and a cloud that died is not drawn", () => {
+  const cloud = (id, mass, members, event) => ({ concept_id: id, level: 1, name: id, mass, members, event: event || "born" });
+  const colors = atlas.cloudColors([
+    { concepts: [cloud("a1", 9, { hub: 1 }), cloud("b1", 5, { mind: 1 })] },
+    { gap: true },
+    { concepts: [cloud("b2", 50, { mind: 1 }), cloud("a2", 1, { hub: 1 }), cloud("gone", 99, { x: 1 }, "died")] },
+  ]);
+  assert.equal(colors[2].b2, colors[0].b1);
+  assert.equal(colors[2].a2, colors[0].a1);
+  assert.equal("gone" in colors[2], false);
+});
+
+test("a window is named by its hours", () => {
+  const at = (iso) => Date.parse(iso) / 1000;
+  assert.equal(atlas.spanText(at("2026-12-14T18:00:00Z"), at("2026-12-15T00:00:00Z")), "Dec 14, 18:00 to 24:00 UTC");
+});
+
+const GROUPED = {
+  message_groups: {
+    clouds: [{ id: "mc:0", name: "vision · frames", concepts: ["mg:0", "mg:1"] }, { id: "mc:1", name: "grammar · event", concepts: ["mg:2"] }],
+    concepts: [
+      { id: "mg:0", name: "frames", channels: ["orion:vision:frames"], organs: ["vision-host"] },
+      { id: "mg:1", name: "guard", channels: ["orion:vision:guard"], organs: [] },
+      { id: "mg:2", name: "grammar", channels: ["orion:grammar:event"], organs: ["bus"] },
+    ],
+  },
+  windows: [
+    day("2026-12-12T00:00:00Z", [SENT("vision-host", "orion:vision:frames", 50), SENT("bus", "orion:grammar:event", 100)]),
+    { gap: true, window_start: "2026-12-12T06:00:00Z", window_end: "2026-12-12T12:00:00Z", label: "missing window (issue #5028). Not a quiet hour." },
+    day("2026-12-12T12:00:00Z", [
+      SENT("vision-host", "orion:vision:frames", 600), SENT("vision-host", "orion:vision:guard", 150), SENT("bus", "orion:grammar:event", 250), HOP("vision-host", "bus", 12, 0.02),
+    ], { rail_share: { message_count: 1000 }, concepts: [{ concept_id: "t1", level: 1, name: "agent · hub", mass: 40, event: "born", members: { agent: 1, hub: 1 } }] }),
+  ],
+};
+
+test("clouds open on message traffic, and tokens are one click away with no second read", { skip: !JSDOM }, () => {
+  const page = mounted({ windowsBody: GROUPED });
+  try {
+    assert.match(page.panel(), /1\.0k messages in six hours/);
+    assert.match(page.panel(), /Biggest cloud: vision · frames at 75%/);
+    page.$("[data-cloud='mc:0']").click();
+    assert.match(page.panel(), /Groups inside/);
+    page.$("[data-concept='mg:0']").click();
+    assert.match(page.panel(), /vision:frames/);
+    assert.ok(page.$("[data-panel] [data-organ='vision-host']"));
+    page.$("[data-home]").click();
+    page.$("[data-basis='tokens']").click();
+    assert.match(page.panel(), /40 tokens/);
+    assert.match(page.panel(), /agent · hub/);
+    assert.equal(page.panel().includes("vision · frames"), false);
+  } finally { page.done(); }
+});
+
+test("missing, broken or empty message groups fall back to tokens and say so", { skip: !JSDOM }, () => {
+  const broken = { clouds: [{ id: "mc:0", name: "x", concepts: ["mg:9"] }], concepts: [] };
+  [[undefined, "missing", /does not send message clouds yet/], [broken, "broken", /could not be read/], [{ clouds: {}, concepts: [] }, "broken", /could not be read/], [{ clouds: [], concepts: [] }, "empty", /No published message is stored/]].forEach(([groups, state, words]) => {
+    const page = mounted({ windowsBody: { windows: GROUPED.windows, message_groups: groups } });
+    try {
+      assert.match(page.panel(), /agent · hub/);
+      assert.match(page.$("[data-fallback='1']").textContent, words);
+      assert.equal(page.$("#mindAtlas").getAttribute("data-clouds"), "tokens");
+      assert.equal(page.$("#mindAtlas").getAttribute("data-message-groups"), state);
+      assert.equal(page.$("[data-basis='messages']").disabled, true);
+    } finally { page.done(); }
+  });
+  const page = mounted({ windowsBody: GROUPED });
+  try {
+    assert.equal(page.$("#mindAtlas").getAttribute("data-clouds"), "messages");
+    assert.equal(page.$("[data-fallback]"), null);
+    page.$("[data-basis='tokens']").click();
+    assert.equal(page.$("#mindAtlas").getAttribute("data-clouds"), "tokens");
+    assert.equal(page.$("[data-fallback]"), null);
+    assert.equal(page.$("[data-basis='messages']").disabled, false);
+  } finally { page.done(); }
+});
+
+/* ten clouds, one channel each. Cloud 9 is silent in the newest window, cloud 8 was silent before it. */
+function tenClouds(newest) {
+  const ids = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+  const before = [200, 100, 100, 100, 100, 100, 100, 100, 0, 100];
+  const now = newest || [300, 100, 50, 101, 100, 100, 100, 100, 49, 0];
+  const sent = (counts) => ids.filter((i) => counts[i]).map((i) => SENT("organ-" + i, "orion:c" + i, counts[i]));
+  return {
+    message_groups: {
+      clouds: ids.map((i) => ({ id: "mc:" + i, name: "cloud " + i, concepts: ["mg:" + i] })),
+      concepts: ids.map((i) => ({ id: "mg:" + i, name: "group " + i, channels: ["orion:c" + i], organs: ["organ-" + i] })),
+    },
+    windows: [day("2026-12-12T00:00:00Z", sent(before)), day("2026-12-12T06:00:00Z", sent(now))],
+  };
+}
+
+test("an emptied store reads empty, and clouds name the days they were grouped from", { skip: !JSDOM }, () => {
+  const bare = mounted({ windowsBody: { windows: [], message_groups: { clouds: [], concepts: [] } } });
+  try { assert.equal(bare.$("#mindAtlas").getAttribute("data-message-groups"), "empty"); } finally { bare.done(); }
+  const page = mounted({ windowsBody: tenClouds() });
+  try { assert.match(page.$("[data-foot]").textContent, /Groups, shares, names.*from the rows of Dec 12 to Dec 12\./); } finally { page.done(); }
+});
+
+test("a gap as the first window does not hide the message clouds", { skip: !JSDOM }, () => {
+  const body = tenClouds();
+  body.windows.unshift({ gap: true, window_start: "2026-12-11T18:00:00Z", window_end: "2026-12-12T00:00:00Z", label: "missing window" });
+  const page = mounted({ windowsBody: body });
+  try {
+    assert.equal(page.$("#mindAtlas").getAttribute("data-clouds"), "messages");
+    assert.match(page.panel(), /1\.0k messages/);
+  } finally { page.done(); }
+});
+
+test("an organ that sent messages but has no stored path says both", { skip: !JSDOM }, async () => {
+  const api = hub();
+  const page = mounted(api.fetch);
+  try {
+    page.$("[data-ekg-tab='mesh']").click();
+    api.last("/windows").send(Object.assign({ grain: "6h" }, GROUPED));
+    await api.settle();
+    page.$("[data-panel] [data-organ='vision-host']").click();
+    api.last("/organ/vision-host").send({ tracts: [], contacts: [SENT("vision-host", "orion:vision:frames", 600)] });
+    await api.settle();
+    assert.match(page.panel(), /It sent 600 messages in this window\. No path is stored for them/);
+  } finally { page.done(); }
+});
+
+test("share is of this window, and growth is against the window before", { skip: !JSDOM }, () => {
+  const model = atlas.buildModel(tenClouds());
+  assert.deepEqual(model.messageClouds[1].map((c) => c.mass), [300, 100, 50, 101, 100, 100, 100, 100, 49, 0]);
+  const page = mounted({ windowsBody: tenClouds() });
+  const row = (i) => { const all = page.panel(); const at = all.lastIndexOf("cloud " + i); return all.slice(at, all.indexOf("group " + i, at)); };
+  try {
+    assert.match(page.panel(), /1\.0k messages in six hours\. One dot is less than one\./);
+    assert.match(row(0), /30%/);
+    assert.match(row(0), /300 messages, up 50% since the last window/);
+    assert.match(row(1), /100 messages, steady since the last window/);
+    assert.match(row(2), /50 messages, down 50% since the last window/);
+    assert.match(row(8), /49 messages, silent in the last window/);
+    assert.match(page.panel(), /Silent in this window, 100 messages in the last one\./);
+    assert.equal(/NaN|Infinity/.test(page.panel()), false);
+    assert.match(page.panel(), /Fastest grower: cloud 0, up 50%/);
+  } finally { page.done(); }
+});
+
+test("a cloud past the eighth colour is grey, has its own name, and opens; a silent one stays listed", { skip: !JSDOM }, () => {
+  const words = [];
+  const page = mounted({ windowsBody: tenClouds([300, 0, 0, 0, 0, 0, 0, 0, 200, 0]) }, { fillText(text, x, y) { words.push([text, x, y]); } });
+  try {
+    const at = words.filter(([text]) => /^cloud 8 /.test(text)).pop();
+    assert.ok(at, "the grey cloud is named on the picture");
+    assert.equal(words.some(([text]) => /^cloud 9/.test(text)), false);
+    assert.ok(page.$("[data-hide='mc:9']"));
+    page.$("[data-canvas]").dispatchEvent(new page.win.MouseEvent("click", { clientX: at[1], clientY: at[2], bubbles: true }));
+    assert.match(page.panel(), /^All clouds \/ cloud 8/);
+    assert.match(page.panel(), /c8/);
+  } finally { page.done(); }
+});
+
+test("a gap is an empty box on the timeline and says it is missing, never a zero bar", { skip: !JSDOM }, () => {
+  let boxes = 0;
+  const page = mounted({ windowsBody: GROUPED }, { strokeRect() { boxes++; } });
+  try {
+    assert.ok(boxes > 0);
+    const slider = page.$("[data-slider]");
+    slider.value = "1";
+    slider.dispatchEvent(new page.win.Event("input"));
+    assert.ok(page.$("[data-gap='1']"));
+    assert.match(page.panel(), /Not a quiet hour/);
+  } finally { page.done(); }
+});
+
+test("full screen has its own tabs, and each view has its own panel", { skip: !JSDOM }, () => {
+  const page = mounted({ windowsBody: GROUPED });
+  try {
+    page.$("[data-full]").click();
+    assert.ok(page.$("#mindAtlas").classList.contains("mind-atlas-full"));
+    page.$("[data-view='mesh']").click();
+    assert.match(page.panel(), /organs active/);
+    assert.match(page.panel(), /Busiest links in this window/);
+    assert.match(page.panel(), /20 ms/);
+    page.$("[data-view='block']").click();
+    assert.match(page.panel(), /The bright slice is this window/);
+    page.$("[data-view='cites']").click();
+    assert.match(page.panel(), /No cite is stored up to this window/);
+    page.$("[data-full]").click();
+    assert.equal(page.$("#mindAtlas").classList.contains("mind-atlas-full"), false);
+  } finally { page.done(); }
+});
+
+/* A Hub whose answers are released by hand: calls[i].send(body) or calls[i].fail(). */
+function hub() {
+  const calls = [];
+  const fetch = (url) => new Promise((resolve, reject) => {
+    calls.push({ url, send: (body) => resolve({ ok: true, json: async () => body }), fail: () => reject(new Error("HTTP 503")) });
+  });
+  const settle = () => new Promise((done) => setImmediate(() => setImmediate(done)));
+  const last = (part) => calls.filter((call) => call.url.includes(part)).pop();
+  return { calls, fetch, settle, last };
+}
+
+const CITE = (src, dst, count) => ({ rail: "cite", src_kind: "organ", dst_kind: "experience_kind", src, dst, count, latency_mean_sec: 60 });
+
+test("a new grain forgets the ring pick and the hidden clouds of the old one", { skip: !JSDOM }, async () => {
+  const api = hub();
+  const rings = [];
+  const page = mounted(api.fetch, { arc(x, y, r) { if (r === 5.5) rings.push([x, y]); } });
+  try {
+    page.$("[data-ekg-tab='clouds']").click();
+    const six = JSON.parse(JSON.stringify(GROUPED));
+    six.windows[2].contacts.push(CITE("prime", "day_letter", 3), CITE("chat", "chat_turn", 2));
+    api.last("/windows").send(Object.assign({ grain: "6h" }, six));
+    await api.settle();
+    page.$("[data-hide='mc:0']").click();
+    assert.match(page.panel(), /1\.0k messages in six hours/);
+    assert.match(page.panel(), /Shares leave out 1 hidden cloud\./);
+    page.$("[data-ekg-tab='cites']").click();
+    const [x, y] = rings.pop();
+    page.$("[data-canvas]").dispatchEvent(new page.win.MouseEvent("click", { clientX: x, clientY: y, bubbles: true }));
+    assert.match(page.panel(), /^All cites \/ prime/);
+    page.$("[data-ekg-tab='clouds']").click();
+    page.$("[data-grain]").click();
+    const one = Object.assign({ grain: "1h" }, GROUPED);
+    api.last("/windows").send(one);
+    await api.settle();
+    assert.equal(page.panel().includes("hidden cloud"), false);
+    page.$("[data-ekg-tab='cites']").click();
+    assert.match(page.panel(), /No cite is stored up to this window/);
+  } finally { page.done(); }
+});
+
+test("a failed 1 hour read does not rename the six-hour rows on screen", { skip: !JSDOM }, async () => {
+  const api = hub();
+  const page = mounted(api.fetch);
+  try {
+    page.$("[data-ekg-tab='clouds']").click();
+    api.last("/windows").send(Object.assign({ grain: "6h" }, GROUPED));
+    await api.settle();
+    page.$("[data-grain]").click();
+    assert.match(page.panel(), /messages in six hours/);
+    api.last("/windows").fail();
+    await api.settle();
+    assert.ok(page.$("[data-load-error='1']"));
+    assert.match(page.panel(), /messages in six hours/);
+    assert.match(page.$("[data-sub]").textContent, /six-hour windows/);
+  } finally { page.done(); }
+});
+
+test("a late organ answer does not land on a newer window", { skip: !JSDOM }, async () => {
+  const api = hub();
+  const page = mounted(api.fetch);
+  const path = (id, steps) => ({ tracts: [{ correlation_id: id, step_count: steps, organ_count: 2, segment_started_at: "2026-12-12T00:00:00Z" }], contacts: [] });
+  try {
+    page.$("[data-ekg-tab='mesh']").click();
+    api.last("/windows").send(Object.assign({ grain: "6h" }, GROUPED));
+    await api.settle();
+    page.$("[data-panel] [data-organ='vision-host']").click();
+    const slow = api.last("/organ/vision-host");
+    const timers = [];
+    page.win.setTimeout = (fn) => { timers.push(fn); return timers.length; };
+    const slider = page.$("[data-slider]");
+    slider.value = "0";
+    slider.dispatchEvent(new page.win.Event("input"));
+    timers.forEach((fn) => fn());
+    const quick = api.last("/organ/vision-host");
+    assert.notEqual(quick, slow);
+    quick.send(path("right", 7));
+    await api.settle();
+    slow.send(path("stale", 99));
+    await api.settle();
+    assert.match(page.panel(), /7 steps/);
+    assert.equal(page.panel().includes("99 steps"), false);
+  } finally { page.done(); }
+});
+
+test("a real path always belongs to the window on screen, and failures stop", { skip: !JSDOM }, async () => {
+  const api = hub();
+  const page = mounted(api.fetch);
+  try {
+    page.$("[data-ekg-tab='mesh']").click();
+    const body = JSON.parse(JSON.stringify(GROUPED));
+    body.windows[0].contacts.push(HOP("vision-host", "bus", 2, 1));
+    api.last("/windows").send(Object.assign({ grain: "6h" }, body));
+    await api.settle();
+    page.$("[data-show='paths']").click();
+    assert.match(api.last("/organ/").url, /from=2026-12-12T12/);
+    api.last("/organ/").send({ tracts: [{ correlation_id: "c1", organ_count: 2 }] });
+    await api.settle();
+    api.last("/tract/c1").fail();
+    await api.settle();
+    assert.match(page.panel(), /None of these paths loaded/);
+    const before = api.calls.length;
+    page.$("[data-ekg-tab='block']").click();
+    const slider = page.$("[data-slider]");
+    slider.value = "0";
+    slider.dispatchEvent(new page.win.Event("input"));
+    assert.equal(api.calls.length, before);
+    page.$("[data-ekg-tab='mesh']").click();
+    assert.equal(api.calls.length, before + 1);
+    assert.match(api.last("/organ/").url, /from=2026-12-12T00/);
+    assert.equal(page.panel().includes("None of these paths"), false);
+  } finally { page.done(); }
+});
+
+test("a partial window says so under every view, and is not compared", { skip: !JSDOM }, () => {
+  const body = JSON.parse(JSON.stringify(GROUPED));
+  body.windows.splice(1, 1);
+  body.windows[0].partial = true;
+  body.windows[1].partial = true;
+  const page = mounted({ windowsBody: body });
+  try {
+    assert.equal(page.panel().includes("since the last window"), false);
+    ["clouds", "mesh", "block", "cites"].forEach((name) => {
+      page.$(`[data-ekg-tab='${name}']`).click();
+      assert.match(page.$("[data-foot]").textContent, /undercount/, name);
+    });
+  } finally { page.done(); }
+});
+
+test("sent by names only the organs that sent in this window", () => {
+  const model = atlas.buildModel({ windows: [day("2026-12-12T00:00:00Z", [SENT("a", "orion:x", 9)]), day("2026-12-12T06:00:00Z", [SENT("b", "orion:x", 1)])] });
+  assert.deepEqual(model.publishers[1]["orion:x"], ["b"]);
+});
+
 test("mount inserts the stylesheet and says the hours are loading", { skip: !JSDOM }, async () => {
   const dom = new JSDOM(`<!doctype html><body>
     <div id="ekgAtlasTabs">
@@ -204,10 +562,7 @@ test("mount inserts the stylesheet and says the hours are loading", { skip: !JSD
     <div id="mindAtlas"></div>
   </body>`);
   const win = dom.window;
-  win.HTMLCanvasElement.prototype.getContext = () => ({
-    setTransform() {}, clearRect() {}, fillRect() {}, fillText() {},
-    beginPath() {}, arc() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {},
-  });
+  win.HTMLCanvasElement.prototype.getContext = () => fakeContext();
   win.requestAnimationFrame = () => 0;
   const timers = [];
   win.setTimeout = (fn) => { timers.push(fn); return timers.length; };
@@ -254,7 +609,7 @@ test("mount inserts the stylesheet and says the hours are loading", { skip: !JSD
     await new Promise((done) => setImmediate(done));
     const slider = win.document.querySelector("[data-slider]");
     assert.equal(slider.value, "1");
-    assert.match(win.document.querySelector("[data-foot]").textContent, /2026-12-12T18:00:00Z/);
+    assert.match(win.document.querySelector("[data-when]").textContent, /^Dec 12, 18:00/);
     assert.match(win.document.querySelector("[data-panel]").textContent, /agent/);
     assert.match(win.document.querySelector("[data-panel]").textContent, /tokens/);
     assert.ok(win.document.querySelector("[data-cloud='cloud:1']"));
@@ -266,20 +621,13 @@ test("mount inserts the stylesheet and says the hours are loading", { skip: !JSD
     assert.match(win.document.querySelector("[data-panel]").textContent, /not a family-tree birth/);
     slider.value = "0";
     slider.dispatchEvent(new win.Event("input"));
-    let releaseLens;
-    win.fetch = (url, opts) => new Promise((resolve, reject) => {
-      if (opts && opts.signal) {
-        opts.signal.addEventListener("abort", () => {
-          const err = new Error("aborted");
-          err.name = "AbortError";
-          reject(err);
-        });
-      }
-      releaseLens = resolve;
-    });
-    win.document.querySelector("[data-lens='gpu']").click();
-    assert.ok(win.document.querySelector("[data-loading='1']"));
-    releaseLens({
+    win.fetch = () => Promise.reject(new Error("HTTP 503"));
+    win.document.querySelector("[data-grain]").click();
+    await new Promise((done) => setImmediate(done));
+    assert.ok(win.document.querySelector("[data-load-error='1']"));
+    assert.match(win.document.querySelector("[data-panel]").textContent, /The hours did not load/);
+    assert.equal(win.document.querySelector("[data-panel]").textContent.includes("HTTP 503"), false);
+    win.fetch = () => Promise.resolve({
       ok: true,
       json: async () => ({ windows: [
         { gap: false, window_start: "2026-12-11T18:00:00Z", concepts: [], contacts: [] },
@@ -287,16 +635,10 @@ test("mount inserts the stylesheet and says the hours are loading", { skip: !JSD
         { gap: false, window_start: "2026-12-12T18:00:00Z", concepts: [], contacts: [], partial: true },
       ] }),
     });
+    win.document.querySelector("[data-retry]").click();
     await new Promise((done) => setImmediate(done));
     assert.equal(win.document.querySelector("[data-slider]").value, "1");
-    assert.match(win.document.querySelector("[data-foot]").textContent, /^2026-12-12T00:00:00Z/);
-    win.fetch = () => Promise.reject(new Error("HTTP 503"));
-    win.document.querySelector("[data-lens='messages']").click();
-    await new Promise((done) => setImmediate(done));
-    assert.ok(win.document.querySelector("[data-load-error='1']"));
-    assert.match(win.document.querySelector("[data-panel]").textContent, /The hours did not load/);
-    assert.equal(win.document.querySelector("[data-panel]").textContent.includes("HTTP 503"), false);
-    assert.match(win.document.querySelector("[data-foot]").textContent, /Newest stored window 2026-12-12T18:00:00Z/);
+    assert.match(win.document.querySelector("[data-when]").textContent, /^Dec 12, 00:00/);
     win.fetch = () => Promise.resolve({
       ok: true,
       json: async () => ({ windows: [] }),
@@ -306,7 +648,7 @@ test("mount inserts the stylesheet and says the hours are loading", { skip: !JSD
     assert.ok(win.document.querySelector("[data-empty='1']"));
     assert.equal(win.document.querySelector("[data-foot]").textContent, "No stored window.");
     win.fetch = hungFetch;
-    win.document.querySelector("[data-lens='tokens']").click();
+    win.document.querySelector("[data-grain]").click();
     timers[timers.length - 1]();
     await new Promise((done) => setImmediate(done));
     assert.ok(win.document.querySelector("[data-load-error='1']"));
@@ -329,28 +671,16 @@ test("a member's share follows its stored weight", () => {
   const quiet = atlas.memberShares({ a: 0, b: 0 });
   assert.equal(quiet[0].share, null);
   assert.equal(quiet[1].share, null);
-  const once = atlas.stepCam({ yaw: 1, clock: 2 }, 0.5, true);
-  assert.ok(Math.abs(once.yaw - (1 + 0.72 * 0.5)) < 1e-9);
-  assert.ok(Math.abs(once.clock - 2.5) < 1e-9);
-  const again = atlas.stepCam(once, 0.25, true);
-  assert.ok(Math.abs(again.yaw - once.yaw - 0.72 * 0.25) < 1e-9);
-  const held = atlas.stepCam({ yaw: 1, clock: 0 }, 0.5, false);
-  assert.equal(held.yaw, 1);
-  assert.ok(Math.abs(held.clock - 0.5) < 1e-9);
-  const back = atlas.stepCam({ yaw: 1, clock: 1 }, -1, true);
-  assert.equal(back.yaw, 1);
-  assert.equal(back.clock, 1);
 });
 
 test("the dots split by token mass", { skip: !JSDOM }, () => {
   const dom = new JSDOM("<!doctype html><body><div id=\"mindAtlas\"></div></body>");
   const win = dom.window;
   const counts = {};
-  win.HTMLCanvasElement.prototype.getContext = () => ({
+  win.HTMLCanvasElement.prototype.getContext = () => fakeContext({
     fillStyle: "",
-    setTransform() {}, clearRect() {},
-    fillRect() { counts[this.fillStyle] = (counts[this.fillStyle] || 0) + 1; },
-    fillText() {}, beginPath() {}, arc() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {},
+    globalCompositeOperation: "source-over",
+    fillRect() { if (this.globalCompositeOperation === "lighter") counts[this.fillStyle] = (counts[this.fillStyle] || 0) + 1; },
   });
   win.requestAnimationFrame = () => 0;
   win.matchMedia = () => ({ matches: true });
@@ -388,33 +718,20 @@ test("the dots split by token mass", { skip: !JSDOM }, () => {
   }
 });
 
-test("a zero mass is not a share", () => {
-  const none = atlas.massShares([{ mass: 0 }, { mass: 0 }]);
-  assert.deepEqual(none, [null, null]);
-  const split = atlas.massShares([{ mass: 9 }, { mass: 1 }]);
-  assert.ok(Math.abs(split[0] - 0.9) < 1e-9);
-  assert.ok(Math.abs(split[1] - 0.1) < 1e-9);
-  const one = atlas.massShares([{ mass: 0 }, { mass: 4 }]);
-  assert.equal(one[0], 0);
-  assert.ok(Math.abs(one[1] - 1) < 1e-9);
-});
-
 test("a zero mass paints no even split", { skip: !JSDOM }, () => {
   const dom = new JSDOM("<!doctype html><body><div id=\"mindAtlas\"></div></body>");
   const win = dom.window;
   const counts = {};
   const labels = [];
-  win.HTMLCanvasElement.prototype.getContext = () => ({
+  win.HTMLCanvasElement.prototype.getContext = () => fakeContext({
     fillStyle: "",
     globalCompositeOperation: "source-over",
-    setTransform() {}, clearRect() {},
     fillRect() {
       if (this.globalCompositeOperation === "lighter") {
         counts[this.fillStyle] = (counts[this.fillStyle] || 0) + 1;
       }
     },
     fillText(text) { labels.push(String(text)); },
-    beginPath() {}, arc() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {},
   });
   win.requestAnimationFrame = () => 0;
   win.matchMedia = () => ({ matches: true });

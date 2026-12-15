@@ -1,0 +1,132 @@
+## Why this exists
+
+The alarms on Orion's Docker calls have counted since December 4 and told nobody. Juniper asked for all of them in Hub's Pending Attention panel.
+
+## The broader arc
+
+This is part of the safe sandbox and least privilege design (`docs/superpowers/specs/2026-12-03-orion-safe-sandbox-and-mesh-least-privilege-design.md`, patch A4). The design gave the alarms seven days of counting, then Juniper picks which ones notify. It aims to let Orion work freely while every risky path is walled, recorded and noticed.
+
+## What came before
+
+- PR #4360 is the approved design. This carries out its last open alarm step.
+- PR #4436 recorded which services may reach the host machine. This records Juniper's answers on the entries that were still open.
+
+## Related tickets
+
+- The alarms notify nobody: issue #5162. This answers it; it closes after a real card is seen.
+- One alarm can never go off: issue #5165. Not fixed here.
+- The panel loads only the newest 50 cards and does not say more exist: issue #5166. Not fixed here.
+- The door's password filter misses common forms in the copy it sends to the bus: issue #5167. Not fixed here; cards avoid it by never carrying the command.
+- The analytics service can write inside the live code folder: issue #5173. Juniper deferred it on 2026-12-15.
+
+## What this changes
+
+Juniper sees a card when an alarm goes off: what happened, which container, which turn, and the call id to look up. The first one arrives within about a minute. Repeats share one card.
+
+## What this does not do
+
+- It blocks nothing. The alarms only report.
+- It does not email. Cards are `warning`, and only `error` and `critical` go to email.
+- It is not live until the Docker door is redeployed. No real card has been sent: UNVERIFIED.
+
+## Summary
+
+- Alarms go to `/attention/request` on the port notify listens on. Before, they went to `/notify` on port 8080, where nothing listens.
+- Every rule is on (`all`).
+- Repeats are grouped: 1 hour by default, 6 hours for refused calls and printed settings, 24 hours for the two turn-id rules.
+- The queue and the last line read are kept in files, so a restart, midnight or a notify outage delays an alarm and does not drop it.
+- A card never holds the command text.
+- 21 entries in `config/integration/host_reach.yaml` are now `decided`, by Juniper on 2026-12-15. One stays `unreviewed`.
+
+## Outcome moved
+
+Alarm kinds that can reach Juniper: 0 before, 10 of 11 after. Unreviewed host-reach entries: 22 to 1.
+
+## Current architecture
+
+`services/orion-docker-door/app/tripwires.py` reads the door's record once a minute and counts hits per rule in a daily file. Its notify list was empty.
+
+## Architecture touched
+
+The door's tripwire process, its notify settings, and the host-reach registry. Notify and Hub are unchanged.
+
+## Files changed
+
+- `services/orion-docker-door/app/tripwires.py`: cards, grouping, saved queue, saved position, finish the old day at midnight.
+- `services/orion-docker-door/docker-compose.yml`, `.env_example`, `README.md`: rules on, right address.
+- `services/orion-docker-door/tests/test_a2_a4.py`: tests for each of these.
+- `config/integration/host_reach.yaml`: Juniper's decisions; ceiling 22 to 1.
+
+## Schema / bus / API changes
+
+- Added: none. It uses the existing `ChatAttentionRequest`.
+- Removed: none.
+- Renamed: none.
+- Behavior changed: alarms use `/attention/request` instead of `/notify`.
+- Compatibility notes: none.
+
+## Env/config changes
+
+- Added keys: none.
+- Removed keys: none.
+- Renamed keys: none.
+- `.env_example` updated: `DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES` from empty to `all`; `ORION_NOTIFY_URL` to `http://orion-athena-notify:7140`.
+- local `.env` synced with `python scripts/sync_local_env_from_example.py`: yes, both with `--force-keys`; backup in `~/.orion/env-backups/`.
+- skipped keys requiring operator action: none.
+
+## Tests run
+
+```text
+pytest services/orion-docker-door/tests -q    199 passed, 1 failed
+  The failure, test_unknown_caller_is_refused_before_it_sends_anything, also fails on a checkout without this change.
+pytest tests/test_check_host_reach.py services/orion-docker-door/tests/test_d3_census.py -q    42 passed
+scripts/check_host_reach.py    ok (138 services, 34 reach the host, all registered)
+```
+
+## Evals run
+
+```text
+None. The door has no eval harness; these are fixed rules covered by tests.
+```
+
+## Docker/build/smoke checks
+
+```text
+From the running door container: http://orion-athena-notify:7140/health answers 200; http://notify:8080 is refused.
+The image was not built for this pull request.
+```
+
+## Review findings fixed
+
+- Finding: a card would have carried the raw command, which can hold a password.
+  - Fix: cards name the container, the matched word, the turn and the call id.
+  - Evidence: `test_a_card_never_carries_the_command`
+- Finding: athena's live `.env` would have overridden the new address.
+  - Fix: both values synced.
+  - Evidence: `sync_local_env_from_example.py --check` ok
+- Finding: rows written during a restart or around midnight were never checked.
+  - Fix: the position is saved, and the old day is finished first.
+  - Evidence: `test_rows_written_while_down_are_read_after_a_restart`, `test_the_last_rows_of_a_day_are_read_after_midnight`
+- Finding: queued cards were lost on a restart, and a retry could make a second card.
+  - Fix: the queue is saved, and each card keeps one id.
+  - Evidence: `test_a_failed_card_survives_a_restart_and_keeps_its_id`
+
+## Restart required
+
+Ask Juniper first. Orion's Docker calls fail while the door restarts.
+
+```bash
+scripts/safe_docker_build.sh orion-docker-door up -d --build
+```
+
+## Risks / concerns
+
+- Severity: low
+- Concern: cards could crowd the panel, which shows only the newest 50 (issue #5166).
+- Mitigation: the daily alarms are grouped for 6 or 24 hours, and one setting turns any rule off.
+- If the door is down across midnight, the rows of the old day since its last read are not checked.
+- Issues opened: #5165, #5166, #5167, #5173. Issues closed: none.
+
+## PR link
+
+PENDING

@@ -310,11 +310,12 @@ def concern_refs(raw: Any) -> Optional[list[str]]:
 # --- the shuffled reads ---------------------------------------------------------------------------------------------------
 
 # A read counts when a model was shown it, it cited one experience and left one. Reverie and Prime are not counted: their
-# reads are seeded or held. The window closes once, at the 100th.
+# reads are seeded or held. This count alone opens the marks, once, at the 100th. It is the replay's ``usable_shape``
+# without the link path: comparing shuffled with unshuffled reads asks about position, which needs no link.
 SHUFFLE_COUNT_SQL = """
 SELECT count(*) AS n FROM experience_shown_shuffle x JOIN experience_shown s USING (shown_id)
 WHERE x.shuffled AND s.closed_at IS NOT NULL AND s.reader_organ NOT IN ('reverie', 'prime')
-  AND (SELECT count(*) FROM experience_use u WHERE u.shown_id = s.shown_id) BETWEEN 1 AND cardinality(s.event_ids) - 1
+  AND (SELECT count(*) FROM experience_use u WHERE u.shown_id = s.shown_id AND position('|' in u.citing_ref) = 0) BETWEEN 1 AND cardinality(s.event_ids) - 1
 """
 CLOSE_WINDOW_SQL = """
 INSERT INTO experience_blind_window (window_id, closes_at) VALUES (%(id)s, %(at)s) ON CONFLICT DO NOTHING

@@ -27,8 +27,8 @@ Each Prime thought now shows up to 12 finished episodes Prime has not read yet, 
 ## What this does not do
 
 - The links and the score choose nothing. They are stored and measured only.
-- Prime will fall behind on busy days. About 120 to 225 episodes are stored per day, and Prime had 8 to 22 thoughts per day. Juniper accepted this. An episode still unread after 30 days is not offered again.
-- It does not say whether the score is any good. That test needs 300 usable reads over 21 days. There are 121 over 16 days, so about January 6.
+- Prime will fall behind on busy days. Juniper accepted this. Replaying the last 14 real days, the queue kept emptying: at worst 70 episodes waited, and Prime read about 9 hours behind. An episode still unread after 30 days is not offered again.
+- It does not say whether the score is any good. That test needs 300 usable reads over 21 days. There are 121 over 15 days. At the last week's 7 a day, that is about January 9 to 13.
 - Reading links to other organs stay thin. A reading's concepts are kept inside the reading organ until name matches can be checked (issue #5113).
 
 ## Summary
@@ -113,7 +113,7 @@ run_prime_block_eval.py: PASS
 run_prime_frame_eval.py: PASS
 run_play_cue_eval.py: PASS
 run_arc_precision_eval.py: exit 0
-replay_working_context.py on copied live rows, counts only: 121 usable reads over 16 days, 8.1 per day, enough on 2027-01-06
+replay_working_context.py on copied live rows, counts only: 121 usable reads over 15 days, about 7 per day in the last week, enough about 2027-01-09 to 01-13
   painting 65, curiosity 33, dream 21, memory 2; apart: Prime 58, reverie 11
 ```
 
@@ -157,9 +157,11 @@ Each step waits for Juniper's yes. In this order:
 ```bash
 scripts/safe_docker_build.sh orion-field-digester up -d --build
 scripts/safe_docker_build.sh orion-hub up -d --build
-scripts/safe_docker_build.sh orion-durable-runs up -d --build
 scripts/safe_docker_build.sh orion-mind up -d --build
+scripts/safe_docker_build.sh orion-durable-runs up -d --build
 ```
+
+orion-durable-runs goes last, because it starts the shuffle. Until it is up, Prime's section says the read is off (404). To stop the shuffle, set `NOW_SHUFFLE_SHARE=0` on orion-durable-runs. Do that first if any of the other three is rolled back.
 
 3. Later: `scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql`, so Orion can read their own links. Then `python3 scripts/check_orion_readonly_blind_live.py`.
 
@@ -169,7 +171,7 @@ The first pass writes about 7,800 links from old records, plus the reading links
 
 - Severity: medium
 - Concern: Prime reads oldest first, so after a busy stretch a thought shows old news.
-- Mitigation: each thought logs how many wait and the oldest one's time. The now is still shown beside it.
+- Mitigation: the 14-day replay above. Each thought logs how many wait and the oldest one's time. The now is still shown beside it.
 
 - Severity: low
 - Concern: the shuffle marks stay hidden for about three months, at roughly one usable shuffled read a day.

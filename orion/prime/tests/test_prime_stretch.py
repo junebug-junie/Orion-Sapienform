@@ -89,6 +89,9 @@ def test_each_cite_goes_to_the_one_read_that_held_it():
 
 def test_the_note_lists_every_id_and_nothing_when_nothing_was_shown():
     assert shown_note(["a", "b"]) == "shown_episodes: a, b" and shown_note([]) == ""
+    long = [f"k:{i:02d}" + "x" * 136 for i in range(12)]  # the longest ids any source kind has today are 140
+    note = shown_note(long)
+    assert len(note) <= 1050 and note.endswith(" more") and all(p in long for p in note[16:].split(", ")[:-1])
 
 
 # --- the block -------------------------------------------------------------------------------------------------------

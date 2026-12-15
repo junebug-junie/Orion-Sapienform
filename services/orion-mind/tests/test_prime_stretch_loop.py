@@ -122,6 +122,13 @@ def test_a_read_alone_never_wakes_prime_and_changes_no_state():
     assert view.unread == 43 and view.latest_id == IDS[-1]
 
 
+def test_the_look_runs_once_a_minute_not_every_tick():
+    rt = rt_with(catch_page())
+    for sec in (0, 15, 59, 60):
+        asyncio.run(rt._look_at_stretch(T0 + timedelta(seconds=sec)))
+    assert len(catch_urls(rt)) == 2
+
+
 def test_off_reads_nothing_closes_nothing_shows_nothing():
     posts = Posts()
     rt = rt_with(catch_page(), on=False, posts=posts)

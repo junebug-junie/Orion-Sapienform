@@ -91,9 +91,18 @@ def split_cites(cites: Sequence[str], now_ids: Optional[Sequence[str]],
     return ([c for c in cites if c in in_now], [c for c in cites if c not in in_now and c in in_stretch])
 
 
+SHOWN_NOTE_MAX = 1050  # with the note's own 500 characters, inside PrimeLoop.note_cap
+
+
 def shown_note(ids: Sequence[str]) -> str:
-    """What the thought was shown, on its act's close note: the proof of reading, not the model's own sentence."""
-    return "shown_episodes: " + ", ".join(ids) if ids else ""
+    """What the thought was shown, on its act's close note: the proof of reading, not the model's own sentence. Whole ids
+    only: ones that do not fit are counted, never cut. The read itself is closed by its shown_id, not from this note."""
+    for n in range(len(ids), 0, -1):
+        left = len(ids) - n
+        note = "shown_episodes: " + ", ".join(ids[:n]) + (f", and {left} more" if left else "")
+        if len(note) <= SHOWN_NOTE_MAX:
+            return note
+    return f"shown_episodes: {len(ids)}, ids too long to list" if ids else ""
 
 
 __all__ = ["SECTION_HEADER", "STRETCH_PROMPT", "episode_ids", "gap_line", "shown_note", "split_cites", "stretch_lines"]

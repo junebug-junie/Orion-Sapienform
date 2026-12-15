@@ -102,13 +102,13 @@ def count_report(shaped: list[dict], linked: list[dict], now: datetime, since: d
         return [r for r in rows if r["organ"] not in APART and not r["shuffled"]]
 
     n, days = len(pool(linked)), len({r["shown_at"].astimezone(DENVER).date() for r in pool(linked)})
-    # The rate is the last 14 days': links began part-way through, so the whole span would read too low.
-    lo = max(since, now - timedelta(days=14))
+    # The rate is the last 7 days': the whole span would hide a change in how often the organs read.
+    lo = max(since, now - timedelta(days=7))
     rate = sum(1 for r in pool(linked) if r["shown_at"] >= lo) / max(1e-9, (now - lo).total_seconds() / 86400)
     wait = max((MIN_READS - n) / rate if rate else math.inf, MIN_DAYS - days, 0)
     return {"usable_reads": n, "usable_days": days, "needed": {"reads": MIN_READS, "days": MIN_DAYS},
             "cited_one_and_left_one": len(pool(shaped)),
-            "left_out_no_link_path": len(pool(shaped)) - n, "usable_per_day_last_14d": round(rate, 2),
+            "left_out_no_link_path": len(pool(shaped)) - n, "usable_per_day_last_7d": round(rate, 2),
             "enough_on": None if math.isinf(wait) else (now + timedelta(days=wait)).date().isoformat(),
             "apart": dict(Counter(r["organ"] for r in linked if r["organ"] in APART)),
             "per_organ": dict(Counter(r["organ"] for r in pool(linked))),

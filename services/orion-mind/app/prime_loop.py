@@ -316,6 +316,7 @@ NOW_USE_TIMEOUT_SEC = 10.0
 CATCHUP_PATH = "/temporal-self/catch-up"  # the episodes Prime has not read yet, in order (orion/prime/stretch.py)
 HUNGER_PATH = "/temporal-self/hunger"
 LEARNING_PATH = "/learning-progress"  # orion-prediction (choice-as-EFE Step 1), read beside the hunger read
+STRETCH_LOOK_SEC = 60.0  # the look costs the database up to 0.3 s with a month unread; a tick is 15 s
 NOW_REUSE_MAX_SEC = 1800.0  # an unseen now older than this is read again rather than reused
 # A regulate act is graded this long after its signal ends: the market's last bid under it has landed.
 REGULATE_SETTLE_LAG_SEC = 120.0
@@ -506,6 +507,7 @@ class PrimeRuntime(MindLoopRuntime):
         self._stretch_unseen: Optional[tuple[datetime, TemporalCatchupV1]] = None
         self._stretch_shown: Optional[TemporalCatchupV1] = None
         self._stretch_note_ids: list[str] = []
+        self._stretch_looked_at: Optional[datetime] = None
         self._stretch_cites: list[str] = []  # what the thought cited, kept for the one retry of a failed close
         # Hunger (integration Part B, orion/prime/hunger.py). The durable-runs read (surprise, connection) is cached
         # for PRIME_HUNGER_READ_SEC; the needs are recomputed every tick. ``_thought_need``: the need that woke the
@@ -889,8 +891,11 @@ class PrimeRuntime(MindLoopRuntime):
         return page, None
 
     async def _look_at_stretch(self, now: datetime) -> None:
-        """Every tick: how much is unread, for the Prime block. Stores nothing, wakes nothing. A failed read keeps the
+        """Once a minute: how much is unread, for the Prime block. Stores nothing, wakes nothing. A failed read keeps the
         last summary (it goes stale in the block on its own clock)."""
+        if self._stretch_looked_at is not None and (now - self._stretch_looked_at).total_seconds() < STRETCH_LOOK_SEC:
+            return
+        self._stretch_looked_at = now
         page, _err = await self._get_stretch()
         if page is not None:
             self._stretch_view = stretch_view(page, now=now)

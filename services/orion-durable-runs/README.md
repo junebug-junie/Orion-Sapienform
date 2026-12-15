@@ -1340,6 +1340,8 @@ it was first" from "cited because it mattered". Same rows; pinned and held rows 
 each was shown in, is kept in `experience_shown_shuffle` and is not in the response or the logs. For those reads
 `experience_shown.event_ids` is sorted by id, because the order alone would give a shuffled read away. Orion can read it through `orion_scope.experience_shown_shuffle`, which opens by itself after 100
 usable shuffled reads.
+Deploy the services that write prompts (orion-hub, orion-mind) before this one, and set the share to `0` before rolling
+one of them back: an older prompt promises an order a shuffled read does not have.
 
 | Key | Ships as | Off means |
 |---|---|---|

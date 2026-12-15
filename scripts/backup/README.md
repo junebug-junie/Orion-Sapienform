@@ -203,8 +203,9 @@ The `-u postgres` matters: since 2026-12-12 the database accepts a local login a
 One `orion-files.tar.gz` per night from `/mnt/orion-fcc`, the disk Orion writes to.
 It holds `projects/` (required: the target fails if it is missing, so an unmounted
 disk is never stored as a good backup) plus `attachments/`, `body/`, `dig/`, `docs/`,
-`look/`, `notes/`, `past/`, `reference-library/`, `self/` and `state/` when present.
-Repo clones, worktrees, `scratch/` and `tmp/` are left out. It is a live copy: a file
+`look/`, `notes/`, `reference-library/`, `self/` and `state/` when present.
+Repo clones, worktrees, `past/` (repo exports that expire), `scratch/` and `tmp/` are
+left out. The target also fails if the disk is not mounted. It is a live copy: a file
 Orion is writing at that second can be caught half-written.
 
 Restore one project (as root, into an empty folder first):

@@ -21,6 +21,7 @@ from scripts.backup.orion_backup_databases import (
     capture_stopped_container_tree,
     container_mount_source,
     default_targets,
+    main as databases_main,
     run_backup,
     run_target_backup,
     send_backup_notification,
@@ -866,7 +867,7 @@ def test_orion_files_backup_restores_with_modes_and_skips_worktrees(tmp_path: Pa
     (root / "wt" / "clone").mkdir(parents=True)
     log: list[str] = []
 
-    capture_orion_files(tmp_path / "snap", root=root, log=log)
+    capture_orion_files(tmp_path / "snap", root=root, require_mount=False, log=log)
 
     out = tmp_path / "restored"
     out.mkdir()
@@ -881,8 +882,15 @@ def test_orion_files_backup_restores_with_modes_and_skips_worktrees(tmp_path: Pa
 def test_orion_files_backup_fails_when_projects_is_missing(tmp_path: Path) -> None:
     # An unmounted disk leaves an empty mount point; that must not be a "good" backup.
     with pytest.raises(RuntimeError, match="projects"):
-        capture_orion_files(tmp_path / "snap", root=tmp_path, log=[])
+        capture_orion_files(tmp_path / "snap", root=tmp_path, require_mount=False, log=[])
     assert not (tmp_path / "snap").exists()
+
+
+def test_orion_files_backup_fails_when_the_disk_is_not_mounted(tmp_path: Path) -> None:
+    # projects/ recreated on the root disk under an empty mount point must not count.
+    (tmp_path / "projects").mkdir()
+    with pytest.raises(RuntimeError, match="not mounted"):
+        capture_orion_files(tmp_path / "snap", root=tmp_path, log=[])
 
 
 @pytest.mark.parametrize(("rc", "fails"), [(1, False), (2, True)])
@@ -897,9 +905,9 @@ def test_orion_files_backup_keeps_a_copy_taken_while_files_changed(
     log: list[str] = []
     if fails:
         with pytest.raises(RuntimeError, match="tar failed"):
-            capture_orion_files(tmp_path / "snap", root=tmp_path, log=log)
+            capture_orion_files(tmp_path / "snap", root=tmp_path, require_mount=False, log=log)
     else:
-        capture_orion_files(tmp_path / "snap", root=tmp_path, log=log)
+        capture_orion_files(tmp_path / "snap", root=tmp_path, require_mount=False, log=log)
         assert any("changed" in line for line in log)
 
 
@@ -914,7 +922,6 @@ def test_failure_alert_says_what_failed_and_the_newest_good_copy(
     root = tmp_path / "backups" / "n" / "db" / "postgres"
     good = root / "snapshots" / "2026-12-11T12-00-01Z-2406291"
     good.mkdir(parents=True)
-    (root / "latest").symlink_to(good)
     real_send = send_backup_notification
     monkeypatch.setattr(
         "scripts.backup.orion_backup_databases.send_backup_notification",
@@ -938,3 +945,17 @@ def test_failure_alert_says_what_failed_and_the_newest_good_copy(
     assert lines[1] == "Backed up fine: chroma."
     assert lines[2] == "Newest good postgres copy: 2026-12-11T12:00:01Z."
     assert lines[3] == "Error from postgres: boom"
+
+
+def test_a_run_that_dies_before_any_target_still_alerts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[dict] = []
+
+    def fake_urlopen(request, timeout):
+        sent.append(json.loads(request.data))
+        raise TimeoutError
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    with pytest.raises(RuntimeError, match="mount point"):
+        databases_main(["--storage-warm", str(tmp_path), "--node-name", "n", "--notify-url", "http://example/x"])
+    assert [p["severity"] for p in sent] == ["critical"]
+    assert sent[0]["message"].startswith("Nightly database backup on n FAILED.")

@@ -633,3 +633,18 @@ def test_cli_alerts_by_default_only_for_a_real_run(
     with pytest.raises(SystemExit):
         mnt_scripts_main(argv)
     assert seen["notify_url"] == expected
+
+
+def test_a_run_that_dies_before_rsync_still_alerts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[bytes] = []
+
+    def fake_urlopen(request, timeout):
+        sent.append(request.data)
+        raise TimeoutError
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    with pytest.raises(RuntimeError, match="must be a mount point"):
+        mnt_scripts_main(
+            ["--source", str(tmp_path), "--storage-warm", str(tmp_path), "--node-name", "n", "--notify-url", "http://x/y"]
+        )
+    assert len(sent) == 1 and b"/mnt/scripts backup on n FAILED" in sent[0]

@@ -36,6 +36,7 @@ from scripts.backup.orion_backup_mnt_scripts import (
     cleanup_incomplete_snapshots,
     parse_snapshot_age_utc,
     prune_successful_snapshots,
+    send_crash_notification,
     snapshot_timestamp,
 )
 
@@ -66,10 +67,11 @@ POSTGRES_DUMP_TIMEOUT_SEC = 7200
 ORION_FILES_ROOT = Path("/mnt/orion-fcc")
 # Folders on Orion's own disk that hold the only copy of something Orion made
 # (issue #4475). Repo clones, worktrees, scratch and tmp on the same disk are
-# left out: code work is pushed to GitHub, and the clones are large.
+# left out: code work is pushed to GitHub, and the clones are large. So is past/,
+# which holds repo exports that can be rebuilt and expire after a day.
 ORION_FILES_REQUIRED = ("projects",)
 ORION_FILES_OPTIONAL = (
-    "attachments", "body", "dig", "docs", "look", "notes", "past",
+    "attachments", "body", "dig", "docs", "look", "notes",
     "reference-library", "self", "state",
 )
 
@@ -429,18 +431,21 @@ def capture_orion_files(
     root: Path = ORION_FILES_ROOT,
     required: tuple[str, ...] = ORION_FILES_REQUIRED,
     optional: tuple[str, ...] = ORION_FILES_OPTIONAL,
+    require_mount: bool = True,
     log: list[str],
 ) -> None:
     """One tar.gz of Orion's own folders, owners and modes kept.
 
     A live copy: Orion may write while tar reads. GNU tar exits 1 for "file
     changed as we read it" and still writes a whole archive, so 1 is logged and
-    kept; 2 is a real error. A missing required folder fails the target, so an
-    unmounted disk can't be stored as a good empty backup.
+    kept; 2 is a real error. An unmounted disk or a missing required folder fails
+    the target, so neither can be stored as a good empty backup.
     """
+    if require_mount and not root.is_mount():
+        raise RuntimeError(f"{root} is not mounted")
     missing = [name for name in required if not (root / name).is_dir()]
     if missing:
-        raise RuntimeError(f"not found under {root}: {', '.join(missing)} (is the disk mounted?)")
+        raise RuntimeError(f"not found under {root}: {', '.join(missing)}")
     present = [name for name in optional if (root / name).is_dir()]
     absent = sorted(set(optional) - set(present))
     if absent:
@@ -499,12 +504,14 @@ def default_targets() -> list[Target]:
     ]
 
 
-def _last_good_utc(latest: Path) -> str | None:
-    """Capture time of the snapshot `latest` points at, if it is still there."""
-    if not latest.is_symlink() or not latest.exists():
+def _last_good_utc(snapshots_dir: Path) -> str | None:
+    """Capture time of the newest completed snapshot. Reads the folders, not the
+    `latest` link, which can be stale or missing while good copies remain."""
+    if not snapshots_dir.is_dir():
         return None
-    captured_at = parse_snapshot_age_utc(latest.resolve().name)
-    return _utc_iso(captured_at) if captured_at else None
+    times = [parse_snapshot_age_utc(p.name) for p in snapshots_dir.iterdir() if p.is_dir()]
+    newest = max((t for t in times if t), default=None)
+    return _utc_iso(newest) if newest else None
 
 
 def run_target_backup(
@@ -566,7 +573,7 @@ def run_target_backup(
             snapshot_path=snapshot_path,
             error_summary=error_summary,
             retention_actions=retention_actions,
-            last_good_utc=_last_good_utc(latest) if status == "failure" else None,
+            last_good_utc=_last_good_utc(snapshots_dir) if status == "failure" else None,
         ),
         log,
     )
@@ -687,14 +694,20 @@ def main(argv: list[str] | None = None) -> int:
     targets = default_targets()
     if args.only:
         targets = [t for t in targets if t.name in args.only]
-    outcome = run_backup(
-        storage_warm=args.storage_warm,
-        node_name=args.node_name,
-        targets=targets,
-        notify_url=args.notify_url,
-        notify_token=args.notify_token,
-        require_mount=not args.no_require_mount,
-    )
+    try:
+        outcome = run_backup(
+            storage_warm=args.storage_warm,
+            node_name=args.node_name,
+            targets=targets,
+            notify_url=args.notify_url,
+            notify_token=args.notify_token,
+            require_mount=not args.no_require_mount,
+        )
+    except Exception as exc:  # noqa: BLE001 - alert, then fail exactly as before
+        send_crash_notification(
+            "database", exc, node_name=args.node_name, notify_url=args.notify_url, notify_token=args.notify_token
+        )
+        raise
     print(json.dumps(asdict(outcome), sort_keys=True))
     return 0 if outcome.status == "success" else 1
 

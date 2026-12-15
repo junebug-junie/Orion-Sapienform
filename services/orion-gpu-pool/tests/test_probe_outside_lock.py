@@ -144,6 +144,14 @@ def test_a_restored_fault_with_no_end_time_is_not_cleared_by_an_older_probe():
     run(go())
 
 
+def test_the_probe_deadline_leaves_room_for_three_slow_vllm_answers():
+    """A vLLM role is asked three times (main._probe), each allowed the HTTP timeout."""
+    from app.runtime import PROBE_DEADLINE_SEC
+    from app.settings import Settings
+
+    assert PROBE_DEADLINE_SEC > 3 * Settings.model_fields["probe_timeout_sec"].default
+
+
 def test_a_port_that_never_finishes_answering_cannot_stop_the_tick(monkeypatch):
     async def go():
         rt, _ = make()

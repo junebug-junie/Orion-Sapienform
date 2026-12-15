@@ -46,9 +46,11 @@ None. The `probe` entry is gone from the `phases` of the `gpu_pool_slow_lock op=
 
 ## Tests run
 
-- `pytest services/orion-gpu-pool/tests`: 254 passed, 15 skipped (no Postgres here)
+- `pytest services/orion-gpu-pool/tests`: 255 passed, 15 skipped (no Postgres here)
 - `pytest orion/gpu_pool/tests`: 830 passed
 - Run against the old code before the review, the lock test and the fault test failed, as they should. Each "ignore older answers" test also fails when its part of the check is taken out. One new test only protects behaviour that was already right.
+
+- `agent-deep` on hecate answered its three questions in 36 ms or less in all 40 tries, 32 of them while it was generating text
 
 ## Evals run
 
@@ -79,5 +81,6 @@ orion-gpu-pool, from the clean primary `main` checkout: `scripts/safe_docker_bui
 ## Risks / concerns
 
 - Severity: low. While a machine is off, the pool's own round still takes 3 seconds when it asks, so timeouts and swaps can act up to 3 seconds late. That was already so.
-- Live proof owed on issue #4267: over a day with hecate off, no `gpu_pool_slow_lock` line names a probe, and fewer than 10% of heartbeats wait 500 ms or more. Today it is 2,047 of 13,113 (15.6%) since 14:50 UTC. The second number may stay high until issue #5195 is fixed.
+- Live proof owed on issue #4267, with hecate off: how often the pool's round holds the lock for 2.9 s or more (`gpu_pool_slow_lock op=tick`, `held_ms`). Before this change it was 87 times in 28 minutes with hecate off, and 0 times in 1 h 45 min with it on. It must be near 0 with hecate off.
+- Waiting as a whole is judged on issue #5195. Since 14:50 UTC today, 2,047 of 13,113 heartbeats (15.6%) waited 500 ms or more, and this change alone may not bring that under 10%.
 - Issues opened: issue #5195. Issues closed: none.

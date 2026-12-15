@@ -130,7 +130,10 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 - Mitigation: only deep thinker turns use it. Reverting this PR and rebuilding Hub puts the step back.
 - Concern: personal messages on hecate's stance are UNVERIFIED (issue #5186).
 - Concern: the final check and repair still need circe's chat card. If the check gets no seat, the draft goes to repair. If repair also gets no seat, the turn ends in an error and Hub shows the unchecked draft, cut at 2,000 characters (issue #5196).
-- Limit of the records: `llm_call_usage` holds only calls that reached a model. A refused call is in `gpu_pool_events` (`event='unavailable'`, with the reason).
+  How often: rare. 16 runs in 7 days ended with a failed repair. All were Orion's own workflows, none an ordinary chat turn. In 14 the draft was only GPU error text; one real draft was over the limit. None is evidence of the wait in issue #5154: 12 read `hold_not_granted:released` (the turn's own GPU reservation had already ended) and 4 read `pool_unreachable`. A wait that ran out reads `deadline`. Query:
+  `SELECT correlation_id, workflow, length(run_artifact->>'draft_text'), run_artifact->>'grounding_status' FROM harness_turn_trace WHERE created_at > now() - interval '7 days' AND run_artifact->>'grounding_status' LIKE 'orion_response_repair exec failed%';`
+- Which model formed a stance: use `llm_call_usage.served_by` with `verb='stance_react'`. `route` is only what was asked for. `model` is blank when the call timed out with no reply.
+- Limit of the records: `llm_call_usage` holds only calls that reached a model. A refused call is in `gpu_pool_events`: `event='unavailable'`, the lane in `work_class`, the cause in `reason`. `role` is empty because no GPU was given.
 - Issues opened: issue #5196 (draft cut when repair fails), issue #5154, issue #5184 (stance ledger columns never filled), issue #5186 (side-by-side stance check). Issues closed: none.
 
 ## PR link

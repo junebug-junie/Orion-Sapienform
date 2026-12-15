@@ -37,6 +37,7 @@ on:
       - "orion/metrics/semantics.py"
       - "config/field/field_channel_glossary.v1.yaml"
       - "services/orion-substrate-runtime/**"
+      - "services/orion-sql-db/manual_migration_attention_broadcast_v1.sql"
       - ".github/workflows/prediction-surprise-node-tests.yml"
   push:
     branches: [main]
@@ -56,11 +57,32 @@ on:
       - "orion/substrate/calm_band.py"
       - "orion/substrate/prediction_error_magnitude.py"
       - "services/orion-substrate-runtime/**"
+      - "services/orion-sql-db/manual_migration_attention_broadcast_v1.sql"
       - ".github/workflows/prediction-surprise-node-tests.yml"
 
 jobs:
   unit:
     runs-on: ubuntu-latest
+    # packages: read lets GITHUB_TOKEN pull the private GHCR postgres copy.
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: ghcr.io/junebug-junie/postgres:15  # private GHCR copy of postgres:15; Docker Hub and ECR Public both rate-limit shared runner IPs
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: contest_upsert_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-orion-python
@@ -109,4 +131,13 @@ jobs:
             services/orion-substrate-runtime/tests/test_prediction_turn_surprise_listener.py \
             services/orion-substrate-runtime/tests/test_prediction_joint_surprise_listener.py \
             services/orion-substrate-runtime/tests/test_substrate_store_warm.py \
-            services/orion-substrate-runtime/tests/test_worker_loop_self_recovery.py
+            services/orion-substrate-runtime/tests/test_worker_loop_self_recovery.py \
+            services/orion-substrate-runtime/tests/test_health_listeners.py \
+            services/orion-substrate-runtime/tests/test_health_monitor.py
+      - name: Contest row upsert on real Postgres
+        env:
+          POSTGRES_URI: postgresql://unused/unused
+          SUBSTRATE_RUNTIME_TEST_POSTGRES_URI: postgresql://postgres:postgres@localhost:5432/contest_upsert_test
+        run: |
+          PYTHONPATH=.:services/orion-substrate-runtime python -m pytest -q -p no:cacheprovider \
+            services/orion-substrate-runtime/tests/test_attention_broadcast_upsert_postgres.py

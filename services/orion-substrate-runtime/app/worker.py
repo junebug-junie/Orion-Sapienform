@@ -566,12 +566,17 @@ class BiometricsSubstrateWorker:
     _substrate_graph_store_warm_lock = threading.Lock()
     _substrate_graph_store_warming = False
     _substrate_graph_store: Any = None
+    _contest_runner: TickRunner | None = None
+    _dynamics_runner: TickRunner | None = None
 
     def __init__(self) -> None:
         self._settings = get_settings()
         self._store = BiometricsSubstrateStore(self._settings.postgres_uri)
         self._catalog = NodeCatalog.load(self._settings.node_catalog_path)
-        self._health_monitor = HealthMonitor(self._store, self._settings)
+        self._health_monitor = HealthMonitor(
+            self._store, self._settings, graph_loop_status=self.graph_loop_status
+        )
+        self._graph_loop_runners()  # the stall clock starts with the process
         self._stop = asyncio.Event()
         self._bus = None
         # AttentionSchemaV1 projected by the most recent self-model tick,
@@ -955,6 +960,28 @@ class BiometricsSubstrateWorker:
         )
         maybe_run_emergency_prune(self._store._engine, self._settings)
         log_receipt_pressure(self._store._engine, self._settings)
+
+    def _graph_loop_runners(self) -> tuple[TickRunner, TickRunner]:
+        """(contest, dynamics). One each per process: ``keep_running`` restarts the
+        loop function, and a new runner there would forget the stuck threads."""
+        s = self._settings
+        if self._contest_runner is None:
+            self._contest_runner = TickRunner(
+                "substrate_attention_broadcast", s.attention_broadcast_tick_timeout_sec
+            )
+        if self._dynamics_runner is None:
+            self._dynamics_runner = TickRunner("substrate_dynamics", s.dynamics_tick_timeout_sec)
+        return self._contest_runner, self._dynamics_runner
+
+    def graph_loop_status(self) -> dict[str, dict[str, object]]:
+        """Is each switched-on graph loop still producing output? For /health and the monitor."""
+        contest, dynamics = self._graph_loop_runners()
+        out: dict[str, dict[str, object]] = {}
+        if self._settings.enable_attention_broadcast:
+            out["attention_contest"] = contest.status()
+        if self._settings.enable_dynamics_tick:
+            out["dynamics"] = dynamics.status()
+        return out
 
     async def _health_loop(self) -> None:
         while not self._stop.is_set():
@@ -3392,12 +3419,13 @@ class BiometricsSubstrateWorker:
                 len(result.dormancy_transitions),
                 result.activation_cas_skips,
             )
+            self._graph_loop_runners()[1].mark_progress()
         except Exception:
             logger.exception("substrate_dynamics_tick_failed")
 
     async def _dynamics_tick_loop(self) -> None:
         interval = float(self._settings.dynamics_tick_interval_sec)
-        runner = TickRunner("substrate_dynamics", self._settings.dynamics_tick_timeout_sec)
+        runner = self._graph_loop_runners()[1]
         while not self._stop.is_set():
             try:
                 await runner.run(self._dynamics_tick)
@@ -3918,9 +3946,13 @@ class BiometricsSubstrateWorker:
                     include_hold = False
             if tick_abandoned():
                 return
-            self._store.save_attention_broadcast(
+            stored = self._store.save_attention_broadcast(
                 projection, include_world_body_hold=include_hold
             )
+            if stored is not False:
+                # A skipped older write is not progress: after a clock jump the
+                # stored row can stay frozen while every round "works".
+                self._graph_loop_runners()[0].mark_progress()
             if tick_abandoned():
                 return
             try:
@@ -4339,6 +4371,9 @@ class BiometricsSubstrateWorker:
             # table only; every other node keeps its PE row.
             pe_rows, _ = split_history_samples(new_samples)
             landed: list[tuple[str, datetime, float]] = []
+            if tick_abandoned():
+                # Nothing here is marked as recorded, so the next tick takes these readings.
+                return None
             try:
                 if pe_rows:
                     self._store.save_prediction_error_history_samples(pe_rows)
@@ -4350,7 +4385,10 @@ class BiometricsSubstrateWorker:
                 landed += pe_rows
             # Alarm rows (this tick's and any retried pending ones) enter the window only once
             # they landed in their one table. A retry that lands late is inserted in order.
-            for row in self._write_signal_history(new_samples, sample_scales) or []:
+            signal_rows = (
+                None if tick_abandoned() else self._write_signal_history(new_samples, sample_scales)
+            )
+            for row in signal_rows or []:
                 node_id, observed_at, value = row[0], row[1], row[2]
                 if not is_moved_signal_node(node_id):
                     continue
@@ -4374,6 +4412,8 @@ class BiometricsSubstrateWorker:
                 if last_observed.get(node_id) is None or observed_at > last_observed[node_id]:
                     last_observed[node_id] = observed_at
 
+        if tick_abandoned():
+            return None
         horizon = now - WINDOW_7D
         for window in cache.values():
             while window and window[0][0] < horizon:
@@ -4717,9 +4757,7 @@ class BiometricsSubstrateWorker:
 
     async def _attention_broadcast_loop(self) -> None:
         interval = float(self._settings.attention_broadcast_interval_sec)
-        runner = TickRunner(
-            "substrate_attention_broadcast", self._settings.attention_broadcast_tick_timeout_sec
-        )
+        runner = self._graph_loop_runners()[0]
         while not self._stop.is_set():
             finished = False
             try:

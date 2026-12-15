@@ -80,7 +80,8 @@ class Settings(BaseSettings):
     enable_dynamics_tick: bool = Field(True, alias="SUBSTRATE_DYNAMICS_TICK_ENABLED")
     dynamics_tick_interval_sec: float = Field(30.0, alias="SUBSTRATE_DYNAMICS_TICK_INTERVAL_SEC")
     # The loop stops waiting for a tick after this long and starts the next one
-    # (issue #5004). Live ticks took up to ~710 s on 2026-12-15.
+    # (issue #5004). The longest gap between completed ticks was 746 s (2026-12-14),
+    # so that tick took at most ~716 s after the 30 s wait.
     dynamics_tick_timeout_sec: float = Field(
         1800.0, gt=0, alias="SUBSTRATE_DYNAMICS_TICK_TIMEOUT_SEC"
     )

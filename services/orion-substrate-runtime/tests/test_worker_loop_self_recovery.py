@@ -590,3 +590,192 @@ def test_both_postgres_engines_notice_a_vanished_server(monkeypatch):
         assert args["connect_timeout"] == 10
         assert args["keepalives_idle"] == 30
         assert args["tcp_user_timeout"] == 60000
+
+
+def test_a_timed_out_tick_logs_where_it_hangs_and_who_holds_the_lock(caplog):
+    """"It timed out" does not say which call hung (issue #5004, still unknown)."""
+    release, held = threading.Event(), threading.Event()
+    lock = threading.Lock()
+
+    def the_call_that_really_hung():
+        with lock:
+            held.set()
+            release.wait(30)
+
+    def tick_waiting_for_the_lock():
+        with lock:
+            pass
+
+    threading.Thread(target=the_call_that_really_hung, name="lock-holder", daemon=True).start()
+    assert held.wait(5)
+    try:
+        assert asyncio.run(TickRunner("t", 0.1).run(tick_waiting_for_the_lock)) is False
+    finally:
+        release.set()
+    message = next(r.getMessage() for r in caplog.records if "t_tick_timed_out" in r.getMessage())
+    hung, _, others = message.partition("[other]")
+    assert "[hung] t-tick" in hung and "tick_waiting_for_the_lock" in hung
+    assert "the_call_that_really_hung" in others
+
+
+def test_a_restarted_loop_keeps_its_stuck_threads(monkeypatch):
+    """A restart must not buy another three hung threads."""
+    worker = _make_worker(monkeypatch, ORION_ATTENTION_BROADCAST_TICK_TIMEOUT_SEC="0.05")
+    release = threading.Event()
+    started = []
+
+    def hang():
+        started.append(1)
+        release.wait(30)
+
+    worker._attention_broadcast_tick = hang
+
+    async def scenario():
+        first = asyncio.create_task(worker._attention_broadcast_loop())
+        await _until(lambda: len(started) >= 2)
+        first.cancel()  # counts too, also when it lands inside a tick
+        await asyncio.gather(first, return_exceptions=True)
+        second = asyncio.create_task(worker._attention_broadcast_loop())
+        await asyncio.sleep(0.6)
+        await _stop_loop(worker, second)
+
+    try:
+        asyncio.run(scenario())
+        assert len(started) == MAX_ABANDONED_THREADS
+    finally:
+        release.set()
+
+
+def test_a_cancelled_tick_counts_as_stuck():
+    release, started = threading.Event(), threading.Event()
+
+    def hang():
+        started.set()
+        release.wait(30)
+
+    async def scenario():
+        runner = TickRunner("t", 30)
+        task = asyncio.create_task(runner.run(hang))
+        await _until(started.is_set)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return runner.status()["stuck_threads"]
+
+    try:
+        assert asyncio.run(scenario()) == 1
+    finally:
+        release.set()
+
+
+def _age(runner, seconds: float) -> None:
+    runner._last_progress -= seconds
+
+
+def test_only_real_output_counts_as_contest_progress(monkeypatch):
+    """Each round "finishes" even when the save is rejected: the tick logs its own errors."""
+    worker = _make_worker(monkeypatch)
+    worker._substrate_graph_store = SimpleNamespace(snapshot=lambda: _state("a node"))
+    runner = worker._graph_loop_runners()[0]
+
+    def stalled() -> bool:
+        return worker.graph_loop_status()["attention_contest"]["stalled"]
+
+    assert stalled() is False
+    _age(runner, 10)
+    assert stalled() is True
+
+    worker._store.save_attention_broadcast.side_effect = RuntimeError("rejected")
+    worker._attention_broadcast_tick()
+    assert stalled() is True
+
+    worker._store.save_attention_broadcast.side_effect = None
+    worker._store.save_attention_broadcast.return_value = False  # a newer row was kept
+    worker._attention_broadcast_tick()
+    assert stalled() is True
+
+    worker._store.save_attention_broadcast.return_value = True
+    worker._attention_broadcast_tick()
+    assert stalled() is False
+
+
+def test_only_a_completed_dynamics_tick_counts_as_progress(monkeypatch):
+    worker = _make_worker(monkeypatch)
+    worker._substrate_graph_store = MagicMock()
+    _age(worker._graph_loop_runners()[1], 10)
+
+    def stalled() -> bool:
+        return worker.graph_loop_status()["dynamics"]["stalled"]
+
+    result = SimpleNamespace(
+        stopped_early=True, activation_updates=[], pressure_updates=[],
+        dormancy_transitions=[], activation_cas_skips=0,
+    )
+    with patch("orion.substrate.dynamics.SubstrateDynamicsEngine") as engine_cls:
+        engine_cls.return_value.tick.side_effect = RuntimeError("boom")
+        worker._dynamics_tick()
+        assert stalled() is True
+        engine_cls.return_value.tick.side_effect = None
+        engine_cls.return_value.tick.return_value = result
+        worker._dynamics_tick()
+        assert stalled() is True
+        result.stopped_early = False
+        worker._dynamics_tick()
+        assert stalled() is False
+
+
+def test_a_loop_that_is_switched_off_is_not_reported(monkeypatch):
+    worker = _make_worker(
+        monkeypatch,
+        ORION_ATTENTION_BROADCAST_ENABLED="false",
+        SUBSTRATE_DYNAMICS_TICK_ENABLED="false",
+    )
+    assert worker.graph_loop_status() == {}
+
+
+def test_a_tick_reports_how_long_it_took(caplog):
+    caplog.set_level("INFO", logger="orion.substrate.runtime")
+    runner = TickRunner("t", 5)
+    assert runner.status()["last_tick_sec"] is None
+    asyncio.run(runner.run(lambda: time.sleep(0.15)))
+    assert 0.1 <= runner.status()["last_tick_sec"] < 5
+    assert "t_tick_returned tick_sec=" in caplog.text
+
+
+@pytest.mark.parametrize("gives_up_in", ["seed read", "reading save", "signal save", None])
+def test_an_abandoned_round_writes_no_more_history(monkeypatch, gives_up_in):
+    from datetime import datetime, timedelta, timezone
+
+    worker = _make_worker(monkeypatch)
+    flag = _abandon_during(monkeypatch, worker)
+    now = datetime(2026, 12, 15, 6, 0, tzinfo=timezone.utc)
+    node_id = f"{worker._PE_HISTORY_NODE_PREFIX[0]}test_only"
+    node = SimpleNamespace(
+        node_id=node_id,
+        metadata={"prediction_error": 0.4},
+        temporal=SimpleNamespace(observed_at=now - timedelta(seconds=5)),
+    )
+
+    def gives_up(where, result):
+        def call(*args, **kwargs):
+            if where == gives_up_in:
+                flag.set()
+            return result
+        return call
+
+    worker._store.fetch_prediction_error_history.side_effect = gives_up("seed read", [])
+    worker._store.save_prediction_error_history_samples.side_effect = gives_up("reading save", 1)
+    worker._write_signal_history = MagicMock(side_effect=gives_up("signal save", []))
+    worker._store.prune_prediction_error_history.return_value = 0
+    worker._store.prune_signal_history.return_value = 0
+
+    out = worker._prediction_error_magnitudes(nodes=[node], now=now)
+
+    reached = ["seed read", "reading save", "signal save", None].index(gives_up_in)
+    assert worker._store.save_prediction_error_history_samples.call_count == (reached >= 1)
+    assert worker._write_signal_history.call_count == (reached >= 2)
+    assert worker._store.prune_prediction_error_history.call_count == (reached >= 3)
+    assert worker._store.prune_signal_history.call_count == (reached >= 3)
+    # A reading counts as recorded only when its save ran, so the next round takes the rest.
+    assert (node_id in worker._pe_history_last_observed) is (reached >= 1)
+    if gives_up_in is not None:
+        assert out is None

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal
@@ -69,7 +70,32 @@ def _check(key: str, *, healthy: bool, severity: Severity, message_if_unhealthy:
     )
 
 
-def run_checks(store: BiometricsSubstrateStore, settings: Settings) -> list[HealthCheck]:
+GraphLoopStatus = Callable[[], dict[str, dict]]
+
+
+def _graph_loop_checks(status: dict[str, dict]) -> list[HealthCheck]:
+    """The attention contest and the dynamics tick. Both once stopped for 41 hours
+    with nothing but a quiet table to show it (issue #5004)."""
+    return [
+        _check(
+            f"substrate_graph_loop_stalled:{name}",
+            healthy=not loop["stalled"],
+            severity="critical",
+            message_if_unhealthy=(
+                f"substrate-runtime loop '{name}' has produced nothing for "
+                f"{loop['last_progress_age_sec'] / 60:.0f} min "
+                f"({loop['stuck_threads']} hung threads). Look for *_tick_timed_out in its log."
+            ),
+        )
+        for name, loop in status.items()
+    ]
+
+
+def run_checks(
+    store: BiometricsSubstrateStore,
+    settings: Settings,
+    graph_loop_status: GraphLoopStatus | None = None,
+) -> list[HealthCheck]:
     checks: list[HealthCheck] = []
 
     truth = build_substrate_grammar_truth(store)
@@ -105,6 +131,8 @@ def run_checks(store: BiometricsSubstrateStore, settings: Settings) -> list[Heal
     )
 
     checks.extend(_node_availability_checks(store, settings))
+    if graph_loop_status is not None:
+        checks.extend(_graph_loop_checks(graph_loop_status()))
 
     return checks
 
@@ -191,9 +219,16 @@ class HealthMonitor:
     which will still be unhealthy on recheck.
     """
 
-    def __init__(self, store: BiometricsSubstrateStore, settings: Settings) -> None:
+    def __init__(
+        self,
+        store: BiometricsSubstrateStore,
+        settings: Settings,
+        *,
+        graph_loop_status: GraphLoopStatus | None = None,
+    ) -> None:
         self._store = store
         self._settings = settings
+        self._graph_loop_status = graph_loop_status
         self._client = NotifyClient(
             base_url=settings.notify_base_url,
             api_token=settings.notify_api_token,
@@ -207,7 +242,7 @@ class HealthMonitor:
         self._recheck_confirmed: set[str] = set()
 
     def run_tick(self) -> None:
-        for check in run_checks(self._store, self._settings):
+        for check in run_checks(self._store, self._settings, self._graph_loop_status):
             previous = self._last_healthy.get(check.key)
             if check.healthy:
                 self._recheck_confirmed.discard(check.key)
@@ -260,7 +295,7 @@ class HealthMonitor:
         if delay > 0:
             time.sleep(delay)
         try:
-            rechecked = {c.key: c for c in run_checks(self._store, self._settings)}
+            rechecked = {c.key: c for c in run_checks(self._store, self._settings, self._graph_loop_status)}
         except Exception:
             logger.exception("substrate_runtime_health_recheck_failed key=%s", key)
             # Fail toward alerting, mirroring `_has_open_alert`'s own fail-open

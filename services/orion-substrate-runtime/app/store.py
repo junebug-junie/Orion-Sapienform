@@ -731,8 +731,9 @@ class BiometricsSubstrateStore:
         *,
         projection_json: dict | None = None,
         keep_newest: bool = False,
-    ) -> None:
-        """``keep_newest``: leave the stored row alone when it is newer than this one."""
+    ) -> bool:
+        """``keep_newest``: leave the stored row alone when it is newer than this one.
+        False when that happened, so nothing was stored."""
         now = datetime.now(timezone.utc)
         guard = f"WHERE {table}.generated_at <= EXCLUDED.generated_at" if keep_newest else ""
         payload = projection.model_dump(mode="json") if projection_json is None else projection_json
@@ -763,6 +764,8 @@ class BiometricsSubstrateStore:
                 table,
                 projection.generated_at,
             )
+            return False
+        return True
 
     @staticmethod
     def _broadcast_json(projection: AttentionBroadcastProjectionV1, *, include_world_body_hold: bool) -> dict:
@@ -781,8 +784,9 @@ class BiometricsSubstrateStore:
 
     def save_attention_broadcast(
         self, projection: AttentionBroadcastProjectionV1, *, include_world_body_hold: bool = False
-    ) -> None:
-        self._save_projection(
+    ) -> bool:
+        """False when the stored row is newer and was kept."""
+        return self._save_projection(
             "substrate_attention_broadcast_projection",
             projection,
             projection_json=self._broadcast_json(

@@ -30,6 +30,12 @@ on:
       - "services/orion-equilibrium-service/.env_example"
       - "services/orion-equilibrium-service/docker-compose.yml"
       - "scripts/check_gpu_pool_config.py"
+      # priority ceiling (#4217): topic foundry's route must stay background
+      - "services/orion-topic-foundry/app/settings.py"
+      - "services/orion-topic-foundry/.env_example"
+      - "services/orion-topic-foundry/tests/test_llm_route_background.py"
+      - "services/orion-topic-foundry/app/services/llm_client.py"
+      - "services/orion-topic-foundry/tests/test_llm_lease_turn.py"
       # tests/test_stage5_3_cutover_e2e.py drives the real circe controller (stage 5.3)
       - "services/orion-gpu-lane-controller/app/**"
       - "scripts/gpu_pool_actuator_probe.py"
@@ -121,6 +127,13 @@ on:
       - "services/orion-hub/scripts/gpu_pool_routes.py"
       - "services/orion-hub/static/js/gpu_pool*.js"
       - "scripts/check_gpu_pool_config.py"
+      # priority ceiling (#4217): topic foundry's route must stay background
+      - "services/orion-topic-foundry/app/settings.py"
+      - "services/orion-topic-foundry/.env_example"
+      - "services/orion-topic-foundry/tests/test_llm_route_background.py"
+      # issue #4740: a training run's calls name the run act on the GPU lease
+      - "services/orion-topic-foundry/app/services/llm_client.py"
+      - "services/orion-topic-foundry/tests/test_llm_lease_turn.py"
       - "services/orion-sql-db/manual_migration_gpu_pool_*.sql"
       - "services/orion-world-model/**"
       - "services/orion-diffusion-host/docker-compose.yml"
@@ -193,9 +206,15 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-gpu-pool/requirements.txt
+            services/orion-vllm-host/requirements.txt
+            services/orion-llamacpp-host/requirements.txt
+            requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
@@ -217,6 +236,10 @@ jobs:
         env:
           GPU_POOL_TEST_POSTGRES_URI: postgresql://postgres:gpu-pool-test@127.0.0.1:5432/gpu_pool_test
         run: cd services/orion-gpu-pool && python -m pytest tests -q -p no:cacheprovider
+      - name: Priority ceiling, topic foundry's background route (#4217)
+        run: |
+          python -m pip install pydantic-settings
+          cd services/orion-topic-foundry && PYTHONPATH="$GITHUB_WORKSPACE:." python -m pytest tests/test_llm_route_background.py tests/test_llm_lease_turn.py -q -p no:cacheprovider
       - name: vLLM launch, discovery middleware and announcement (CPU only)
         run: |
           python -m pip install -r services/orion-vllm-host/requirements.txt
@@ -240,6 +263,15 @@ jobs:
           cd services/orion-hub && python -m pytest tests/test_gpu_pool_routes.py -q -p no:cacheprovider
       # Relies on the Hub pins installed by the previous step. Skips the pre-existing router-registration
       # test: it imports scripts.api_routes, which needs spacy (not installed in this job).
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-gpu-pool/requirements.txt
+            services/orion-vllm-host/requirements.txt
+            services/orion-llamacpp-host/requirements.txt
+            requirements-dev.txt
       - name: Hub biometrics GPU labels from pool state (stage 5.5)
         run: |
           cd services/orion-hub
@@ -281,15 +313,22 @@ jobs:
       GPU_POOL_TEST_POSTGRES_URI: postgresql://postgres:gpu-pool-test@127.0.0.1:5432/gpu_pool_test
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
           python -m pip install fastapi==0.111.0 httpx==0.27.2 pydantic==2.11.5 pydantic-settings==2.5.2 \
             SQLAlchemy==2.0.43 aiohttp==3.12.15 python-multipart requests python-dotenv loguru numpy==1.26.4 jsonschema
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: requirements-dev.txt
       - name: Pool client attach/status + harness/FCC ref transport
         run: python -m pytest orion/gpu_pool/tests/test_client_attach.py orion/harness/tests/test_gpu_lease_transport.py -q -p no:cacheprovider
       - name: field-digester durable_demand_pending from pool holds (real Postgres)
@@ -323,9 +362,10 @@ jobs:
       PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "off"
       - name: Install deps (CPU torch; the service's image uses the cu121 wheel)
         run: |
           python -m pip install --upgrade pip

@@ -29,9 +29,15 @@ class Settings(BaseSettings):
     channel_substrate_mutation_pressure: str = Field(
         "orion:substrate:mutation:pressure", alias="CHANNEL_SUBSTRATE_MUTATION_PRESSURE"
     )
-    llm_gateway_bus_channel: str = Field(
-        "orion:exec:request:LLMGatewayService", alias="LLM_GATEWAY_BUS_CHANNEL"
+    # Region summaries go through cortex (orion:cortex:request), not the gateway.
+    cortex_request_channel: str = Field(
+        "orion:cortex:request", alias="CORTEX_REQUEST_CHANNEL"
     )
+    cortex_result_prefix: str = Field(
+        "orion:cortex:result", alias="CORTEX_RESULT_PREFIX"
+    )
+    # Longer than the verb step (80s) so queue time plus the model step can finish.
+    compression_llm_timeout_sec: float = Field(120.0, alias="COMPRESSION_LLM_TIMEOUT_SEC")
     enable_llm_summaries: bool = Field(True, alias="ENABLE_LLM_SUMMARIES")
 
     # Postgres

@@ -1,14 +1,11 @@
 # orion/mood_arc — felt-state-trajectory autoencoder
 
-> **2026-11 status (PE suite rebuild step 5).** Kept, not retired: Juniper wants
-> to retrain it once the new prediction-error signals exist. Until then the
-> live scorer still runs and `field_channel_anomaly_score` keeps filling, but
-> equilibrium's metacog trigger is OFF
-> (`EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_TRIGGER_ENABLE=false`). v4 flags
-> ~25-28% of windows (drifted inputs) and its `prediction_error_bus_synaptic`
-> input now reads the 0.0 fill (node retired), so v4 scores are not trusted.
-> The corpus writer is back on (`FIELD_CHANNEL_CORPUS_PATH`, field-digester) so a
-> retrain has fresh rows without bus_synaptic or route.
+> **Live use retired 2026-12-02 (#4310).** The orion-field-digester anomaly
+> scorer, its bus channel, every reader and the corpus writer were deleted after
+> v4 flagged 100% of windows every day. This module stays as an offline CLI and
+> library (orion-prediction's family_a imports `block_purged_temporal_split`).
+> Text below that describes a live consumer is history. See
+> `docs/DESIGN.md`, "Retired 2026-12-02".
 
 Offline research pipeline testing whether Orion has recurring **trajectory**
 structure in its felt-state substrate — not just a single-tick `phi` value,

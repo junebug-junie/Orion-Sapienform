@@ -1,9 +1,9 @@
-"""Regression for a live gap (2026-07-21): telemetry-anomaly trigger keys
-were added to .env_example and app/settings.py (PR #1224) but never to
-docker-compose.yml's explicit `environment:` list. This service's compose
-file does not use a blanket `env_file:` include -- each var must be listed
-individually as `- KEY=${KEY:-default}` or it silently never reaches the
-container, even when present in the live .env.
+"""This service's compose file lists env vars one by one (no blanket
+`env_file:`), so a key in .env_example missing from compose silently never
+reaches the container (2026-07-21 live gap with the telemetry-anomaly keys).
+
+The telemetry-anomaly metacog trigger retired 2026-12-02 with its producer,
+the mood-arc anomaly scorer (#4310). Its keys must stay gone.
 """
 from __future__ import annotations
 
@@ -13,10 +13,9 @@ import yaml
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 
-_ANOMALY_ENV_KEYS = (
+_RETIRED_KEY_FRAGMENTS = (
     "CHANNEL_FIELD_CHANNEL_ANOMALY_SCORE",
-    "EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_TRIGGER_ENABLE",
-    "EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_THRESHOLD_MULTIPLIER",
+    "EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_",
 )
 
 # Keys present in .env_example that are intentionally NOT container env vars
@@ -31,15 +30,11 @@ def _compose_environment_list() -> list[str]:
     return compose["services"]["equilibrium-service"]["environment"]
 
 
-def test_anomaly_env_keys_are_all_passed_through_docker_compose() -> None:
-    env_list = _compose_environment_list()
-    for key in _ANOMALY_ENV_KEYS:
-        assert any(entry.startswith(f"{key}=") for entry in env_list), (
-            f"{key} is in .env_example/settings.py but missing from "
-            f"docker-compose.yml's environment: list -- it will never reach "
-            f"the container even if present in the live .env"
-        )
-
+def test_retired_telemetry_anomaly_keys_are_gone_everywhere() -> None:
+    for name in ("docker-compose.yml", ".env_example", "app/settings.py"):
+        text = (SERVICE_ROOT / name).read_text(encoding="utf-8")
+        for fragment in _RETIRED_KEY_FRAGMENTS:
+            assert fragment not in text, f"retired key {fragment} is back in {name}"
 
 def test_env_example_and_compose_do_not_drift_for_any_key() -> None:
     env_example_keys = set()

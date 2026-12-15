@@ -105,8 +105,9 @@ CREATE INDEX IF NOT EXISTS prediction_effect_action_idx ON prediction_effect_est
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'orion_readonly') THEN
-        GRANT SELECT ON prediction_model_run, prediction_forecast, prediction_experiment,
-                        prediction_intervention, prediction_effect_estimate TO orion_readonly;
+        -- prediction_experiment and prediction_intervention hold experiment arms (design.arms, arm) and stay
+        -- unreadable to Orion: scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql (#4190, #4278).
+        GRANT SELECT ON prediction_model_run, prediction_forecast, prediction_effect_estimate TO orion_readonly;
     END IF;
 END $$;
 

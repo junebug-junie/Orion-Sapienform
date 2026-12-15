@@ -170,22 +170,19 @@ def render_mcp_config(
         # Deliberate source readers need only built-in WebFetch/WebSearch.
         # An empty *explicit* config also works when normal MCP is disabled.
         return _write_mcp_config(correlation_id, {"mcpServers": {}}, tmp_dir)
-    github_pat = _require(fcc_env, "GITHUB_PAT", error_code="fcc_mcp_github_missing")
-    firecrawl_key = _require(fcc_env, "FIRECRAWL_API_KEY", error_code="fcc_mcp_firecrawl_missing")
-    _require_tool("docker", error_code="fcc_mcp_docker_missing")
+    # No GitHub MCP server (spec 2026-12-03, A1): it started a container per turn with
+    # `docker run`, which the Docker door refuses, and Juniper is retiring the harness MCP
+    # servers. Orion reaches GitHub with the gh CLI and GH_TOKEN. The key may live in the
+    # container env as well as ~/.fcc/.env (now mounted read-only, so nothing copies it there).
+    firecrawl_env = {**fcc_env}
+    if not str(firecrawl_env.get("FIRECRAWL_API_KEY") or "").strip():
+        firecrawl_env["FIRECRAWL_API_KEY"] = os.environ.get("FIRECRAWL_API_KEY", "")
+    firecrawl_key = _require(firecrawl_env, "FIRECRAWL_API_KEY", error_code="fcc_mcp_firecrawl_missing")
     _require_tool("npx", error_code="fcc_mcp_node_missing")
-
-    # github-mcp-server loads all toolsets by default (~80 tools) which blows the
-    # llamacpp system-prompt budget. Restrict toolsets + read-only to keep init small.
-    github_toolsets = str(fcc_env.get("GITHUB_TOOLSETS") or "repos,pull_requests").strip()
-    github_read_only = str(fcc_env.get("GITHUB_READ_ONLY") or "1").strip()
 
     template = json.loads(_TEMPLATE_PATH.read_text(encoding="utf-8"))
     replacements = {
-        "__GITHUB_PAT__": github_pat,
         "__FIRECRAWL_API_KEY__": firecrawl_key,
-        "__GITHUB_TOOLSETS__": github_toolsets,
-        "__GITHUB_READ_ONLY__": github_read_only,
     }
     rendered = _deep_replace(template, replacements)
 

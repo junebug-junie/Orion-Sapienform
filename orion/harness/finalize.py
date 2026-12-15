@@ -616,6 +616,12 @@ def _clip_situation_notes(notes: str | None) -> str:
     return text[:FINALIZE_SITUATION_NOTES_MAX_CHARS].rstrip() + " [notes cut]"
 
 
+def finalize_emergence_permitted(thought: ThoughtEventV1) -> bool:
+    """Epic 3: the stance flag the judge's EMERGENCE section renders on. False without a slice."""
+    sl = thought.stance_harness_slice
+    return bool(sl is not None and getattr(sl, "invites_emergence", False))
+
+
 def build_finalize_reflect_context(
     *,
     correlation_id: str,
@@ -652,6 +658,10 @@ def build_finalize_reflect_context(
         # actually said. 11-03: notes said "Rowan usually comes around 11:39", the
         # draft said "Rowan right on her usual 11:39", and 5b had nothing to check it with.
         "situation_notes": _clip_situation_notes(situation_notes),
+        # Epic 3: stance marked this turn as an invitation to speak a want or
+        # form. The judge then stops grading an uncited want as ungrounded, and
+        # keeps grading a claimed reading/check against tool_execution.
+        "emergence_permitted": finalize_emergence_permitted(thought),
         # Intention ledger: the promise section renders only with the flag on. Hub reads
         # pending_offers / open_promises for Juniper's turns (orion/hub/promise_ledger.py).
         "promise_ledger": promise_ledger,

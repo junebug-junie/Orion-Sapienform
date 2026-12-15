@@ -55,6 +55,7 @@ Provenance: `.env_example` → `docker-compose.yml` → `settings.py`
 | `LLM_GATEWAY_POOL_WAIT_SEC` | `300` | Max wait for a pool grant (interactive/system); capped by the caller's own `gateway_read_timeout_sec`. |
 | `LLM_GATEWAY_POOL_BACKGROUND_WAIT_SEC` | `900` | Same, for background-priority routes. |
 | (option) `gateway_pool_wait_sec` | none | Per call, in a bus request's `options` (2026-11-03): the caller's own pool seat wait, **on top of** its `gateway_read_timeout_sec`. The pool wait is this number (capped at 900 s) instead of the priority's, and each upstream call still gets at most `gateway_read_timeout_sec`. Absent: the old rule (one budget for wait + generation). Caller today: Orion Prime (orion-mind `PRIME_SEAT_WAIT_SEC`). |
+| (option) `gateway_lease_turn_id` | none | Per call, in a bus request's `options` (issue #4740): the caller's act id, stamped on the GPU lease as `turn_correlation_id` instead of the envelope's correlation id. The act ledger charges an act the leases that carry its correlation id, so a multi-call act names itself here while each call keeps a fresh envelope id. Ignored if empty, not a string, or over 128 characters. Trusted as sent (not checked against any act); each override logs `gateway_lease_turn_override env_corr=... lease_turn=...`. orion-cortex-exec forwards it. Callers today: topic-foundry runs, Hub's leisure Zelda planner. |
 | `LLM_GATEWAY_POOL_PASSTHROUGH_WAIT_SEC` | `60` | Max pool wait for the HTTP passthroughs (OpenAI/Anthropic); the queued acquire is withdrawn if the client disconnects. |
 | `LLM_GATEWAY_EXECUTOR_WORKERS_PER_ROLE` | `8` | Threads per granted role URL (one executor per GPU role). |
 | `LLM_ROUTE_DEFAULT` | `quick` | Default routing key when none provided. |
@@ -79,11 +80,40 @@ Provenance: `.env_example` → `docker-compose.yml` → `settings.py`
 | `GET /debug/lane-senders` | GPU pool stage 6.4 census, in-process since boot: every bus call that carries a lane (`options.llm_lane` / `options.execution_lane`) or that lane routing re-routes, by caller `source` + lane + `route_in` + `route_chosen` (today) + `route_without_lane_routing` (after `lane_routes.py` is deleted). `rerouted_total == 0` with `uptime_sec >= 86400` means deleting lane routing changes nothing; otherwise every `rerouted: true` row needs an answer first. Each recorded call also logs `llm_gateway_lane_sender` (survives a restart). |
 | `GET /v1/models` | Anthropic-compatible model list from configured route keys (FCC / Claude Code). |
 | `GET /v1/messages` | Anthropic Messages endpoint liveness (same as HEAD). |
-| `POST /v1/messages` | Anthropic Messages passthrough to the pool-granted llama.cpp role's `/v1/messages` (lease holder `http:anthropic`). |
-| `POST /v1/chat/completions` | OpenAI chat passthrough to the pool-granted role's `/v1/chat/completions` (lease holder `http:openai`; AI Town, OpenAI clients). |
+| `POST /v1/messages` | Anthropic Messages passthrough to the pool-granted llama.cpp role's `/v1/messages` (lease holder `http:anthropic`, or `http:anthropic/<caller>` when `X-Orion-Caller` is set). |
+| `POST /v1/chat/completions` | OpenAI chat passthrough to the pool-granted role's `/v1/chat/completions` (lease holder `http:openai`, or `http:openai/<caller>` when `X-Orion-Caller` is set; AI Town, OpenAI clients). |
 | `POST /v1/embeddings` | OpenAI embeddings passthrough to `orion-vector-host` `POST /embedding`. |
 | `HEAD /v1/messages` | Liveness probe for Anthropic Messages endpoint. |
 | `OPTIONS /v1/messages` | CORS/method discovery for Anthropic clients. |
+
+### Who sent an HTTP call (#4260)
+
+`llm_call_usage.holder` and the GPU-pool lease use the same string.
+
+Send this header on `POST /v1/chat/completions` and `POST /v1/messages`:
+
+```text
+X-Orion-Caller: ai-town
+```
+
+The name is 1 to 64 characters: a letter or digit, then letters, digits, `.`, `_`, or `-`. The stored holder is the door plus that name: `http:openai/ai-town` or `http:anthropic/my-script`. The gateway stores the name as the client sent it. It does not check the name against a service, and it does not fold case. No header, or a name that does not match, keeps the door label `http:openai` or `http:anthropic`. The gateway does not guess a caller, and it does not require a separate API key.
+
+This header is for a program that calls the door itself: curl, a service, or Claude Code. It is not for a page in a browser. The Anthropic door's OPTIONS response allows `content-type`, `x-api-key`, `anthropic-version`, and `anthropic-beta`. It does not allow `x-orion-caller` or `x-orion-operator-holder`. The OpenAI door has no OPTIONS handler. A browser preflight cannot attach the name. The curl below is the client this contract is for.
+
+The `http:` prefix stays. Cortex-exec's admission cue skips holders matching `http:%`, so a named HTTP caller is still not counted as Orion's own wait.
+
+A call with no header is unchanged: holder stays `http:openai` or `http:anthropic`. Reports that match those strings exactly (the heat report's AI Town label, the town-hold experiment) keep matching unnamed calls. A named caller is a different holder string. Those exact matches are not updated here, because no live client sends the header yet (issue #4616).
+
+Operator evals on an operator work class send `X-Orion-Operator-Holder: operator:<name>` instead. When that header is accepted, it wins over `X-Orion-Caller`.
+
+`POST /v1/embeddings` does not take this lease holder. It proxies to the vector host.
+
+```bash
+curl -s http://127.0.0.1:8210/v1/chat/completions \
+  -H 'content-type: application/json' \
+  -H 'X-Orion-Caller: my-script' \
+  -d '{"model":"quick","max_tokens":8,"messages":[{"role":"user","content":"Say OK."}]}'
+```
 
 ### Claude Code / free-claude-code (FCC) passthrough
 
@@ -190,8 +220,9 @@ Every LLM call -- bus RPC, `/v1/chat/completions`, `/v1/messages` -- goes throug
 1. **Route -> class.** `config/gpu_pool.yaml` `routes:` gives the pool class and priority. A route
    not listed is refused with `route_not_in_gpu_pool`; the gateway never guesses a GPU.
 2. **Lease.** `orion.gpu_pool.client.gpu_lease(work_class, priority, holder, min_ctx_tokens,
-   deadline_sec, turn_correlation_id)`. `holder` is the calling service's name on the bus path,
-   `http:openai` / `http:anthropic` on the passthroughs. `min_ctx_tokens` =
+   deadline_sec, turn_correlation_id)`. `holder` is the calling service's name on the bus path.
+   On the passthroughs it is `http:openai` / `http:anthropic`, or `<door>/<caller>` when the
+   client sends `X-Orion-Caller` (see below). `min_ctx_tokens` =
    ceil(prompt chars / 4) + `max_tokens`, so the pool never places a prompt on a role whose
    per-slot context is smaller. The wait is capped by `LLM_GATEWAY_POOL_[BACKGROUND_]WAIT_SEC`
    and by the caller's own budget; what is left after the grant bounds the whole upstream call

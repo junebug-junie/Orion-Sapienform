@@ -21,6 +21,7 @@ import json
 from typing import Any, Optional
 
 from orion.grammar.acts import build_act
+from orion.grammar.output_used_families import act_signal_for
 from orion.schemas.claude_tools import ORION_REASON_MAX, PrimeConsentRequestV1
 from orion.schemas.grammar import ActV1
 
@@ -65,8 +66,8 @@ def consent_object_ref(call_id: str) -> str:
 
 def consent_act(call_id: str, *, horizon_sec: float) -> ActV1:
     return build_act(
-        actor="prime", verb="infer", key=f"consent:{call_id}", signal_id="artifact_produced",
-        horizon_sec=float(horizon_sec) + CONSENT_MARGIN_SEC, basis=CONSENT_BASIS,
+        actor="prime", verb="infer", key=f"consent:{call_id}",
+        **act_signal_for("infer", "prime", horizon_sec=float(horizon_sec) + CONSENT_MARGIN_SEC, basis=CONSENT_BASIS),
         object_ref=consent_object_ref(call_id),
     )
 

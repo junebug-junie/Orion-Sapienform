@@ -170,3 +170,10 @@ test('citeText: a code-written seed cite is never shown as the organ\'s own use 
   assert.equal(core.citeText(seed), "code linked a memory experience to reverie's work (via seed): kept a memory");
   assert.ok(!core.citeText(seed).startsWith('reverie used'));
 });
+
+test('citeText: a code-written arc cite is never shown as the organ\'s own use (#4241)', () => {
+  const model = { by: 'reverie', from: 'memory', label: 'kept a memory' };
+  const arc = { ...model, via: 'arc', by: 'chat' };
+  assert.equal(core.citeText(arc), "code linked a memory experience to chat's work (via arc): kept a memory");
+  assert.ok(!core.citeText(arc).startsWith('chat used'));
+});

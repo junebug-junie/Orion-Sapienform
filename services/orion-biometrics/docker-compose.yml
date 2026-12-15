@@ -14,7 +14,12 @@ services:
     restart: unless-stopped
     networks:
       - app-net
-    privileged: true  # Required for raw hardware access (sensors, gpu)
+    # No privileged (safe-sandbox spec D4, 2026-12-03). What the code really opens, traced:
+    # nvidia-smi (GPU, via gpus: all below), `sensors -j` (hwmon in the container's own read-only /sys),
+    # and the read-only /host_proc + /host_sys binds below (host NIC counters through /host_proc/1/net/dev,
+    # NIC link speed, RAPL energy_uj, cgroup cpu.stat). energy_uj is mode 0400 root: this container runs
+    # as root with Docker's default capabilities, which read it. No /dev node is opened.
+    gpus: all
     ports:
       - "${PORT}:8100"
     environment:
@@ -97,7 +102,8 @@ services:
 
     volumes:
       - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/config/biometrics:/app/config/biometrics:ro
-      - /mnt/scripts/Orion-Sapienform/orion/sensors:/orion/sensors # access host gpus
+      # gpu_host_stats.sh runs from here; it writes its CSV under /mnt/telemetry inside the container, so read-only.
+      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/orion/sensors:/orion/sensors:ro
       - ${ORION_DATA_ROOT:-/mnt/graphdb}/logs/biometrics/logs:/app/logs
       # Read-only host disk-capacity telemetry mounts (piggybacked onto the
       # SystemHealthV1 heartbeat's `details.disk_usage_pct` -- see README.md).
@@ -122,13 +128,6 @@ services:
       - /run/orion-sensors:/run/orion-sensors:ro
       # Host ambient audio snapshot (systemd ALSA reader -> /run/orion-audio/latest.json).
       - /run/orion-audio:/run/orion-audio:ro
-
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              capabilities: [gpu]
 
 networks:
   app-net:

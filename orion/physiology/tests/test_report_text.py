@@ -259,7 +259,7 @@ def test_overhead_fixture_is_a_valid_contract_report_with_a_fit_per_host():
         for c in h.cards:
             if c.above_idle_w is not None:
                 assert c.watts_at_wall_est == pytest.approx(c.above_idle_w * h.overhead_factor, abs=0.2)
-    paint = next(u for u in rep.unit_costs if u.unit.startswith("one reverie_diffusion run (painting)"))
+    paint = next(u for u in rep.unit_costs if u.unit.startswith("one reverie_diffusion run"))
     assert paint.status == "derived" and paint.wh == pytest.approx(paint.wh_component * paint.overhead_factor, abs=1e-2)
 
 

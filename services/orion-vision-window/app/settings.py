@@ -140,6 +140,13 @@ class Settings(BaseSettings):
     WINDOW_CAPTION_EVENTS_ENABLED: bool = True
     CHANNEL_CAPTION_EVENTS_PUB: str = "orion:vision:events"
 
+    # Room arrival (docs/superpowers/specs/2026-11-03-room-arrival-attention-event-design.md).
+    VISION_ROOM_ARRIVAL_EVENTS_ENABLED: bool = True
+    VISION_ROOM_ARRIVAL_STREAMS: str = "cam0"
+    VISION_ROOM_ARRIVAL_MIN_ABSENT_SEC: float = 600.0
+    VISION_ROOM_ARRIVAL_MIN_SEEN_SEC: float = 60.0
+    CHANNEL_ROOM_ARRIVAL_EVENTS_PUB: str = "orion:vision:room:events"
+
     # HTTP
     HTTP_HOST: str = "0.0.0.0"
     HTTP_PORT: int = 8000

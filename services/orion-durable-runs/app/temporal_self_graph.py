@@ -158,6 +158,10 @@ class TemporalSelfDeps:
     # ORION_PHYSIOLOGY_PRICES_ENABLED off: the Body readings are published unpriced.
     price_body: Optional[Callable[[PhysiologyStateV1, BodyInputs, Optional[dict], datetime],
                                   tuple[PhysiologyStateV1, dict]]] = None
+    # needs-not-cost Patch 1 (SHADOW): (now, priced state) -> PhysiologyNeedsV1 (orion.physiology.needs). Its own
+    # reads fail one by one into "unread" needs; a raise here costs only the needs (warning needs_failed).
+    # None = ORION_PHYSIOLOGY_NEEDS_ENABLED off.
+    read_needs: Optional[Callable[[datetime, PhysiologyStateV1], Awaitable[Any]]] = None
     # Felt state: write one body_binding row (app.body_binding.binding_row) -> written ok. None =
     # TEMPORAL_SELF_BINDING_ARCS_ENABLED off (or physiology off): no rows, no binding arcs.
     record_binding: Optional[Callable[[dict], Awaitable[bool]]] = None
@@ -365,6 +369,12 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                 except Exception:  # noqa: BLE001 - a price bug must not cost the Body readings
                     logger.warning("physiology_prices_failed", exc_info=True)
                     model = model.model_copy(update={"warnings": list(model.warnings) + ["prices_failed"]})
+            if deps.read_needs is not None:
+                try:
+                    model = model.model_copy(update={"needs": await deps.read_needs(now, model)})
+                except Exception:  # noqa: BLE001 - a needs bug must not cost the Body readings
+                    logger.warning("physiology_needs_failed", exc_info=True)
+                    model = model.model_copy(update={"warnings": list(model.warnings) + ["needs_failed"]})
             await deps.project_physiology(model)
             return model
 
@@ -387,6 +397,7 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
         out = {"physiology_at": now.isoformat(),
                "physiology": {"tick_id": model.tick_id, "constraints": len(model.constraints),
                               "no_reading": missing, "error": None,
+                              "need_drive": None if model.needs is None else model.needs.drive,
                               "strain": None if model.strain is None else model.strain.value,
                               "strain_constraint": None if model.strain is None else model.strain.constraint}}
         if "carry" in prices_out:

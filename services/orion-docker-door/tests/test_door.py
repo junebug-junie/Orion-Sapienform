@@ -139,11 +139,29 @@ def test_host_reach_refuses(inspect: dict, reason: str) -> None:
     {"Mounts": [{"Source": "/mnt/scripts/Orion-Sapienform", "Destination": "/app", "RW": False}]},
     {"Mounts": [{"Source": "/mnt/postgres/postgres_data", "Destination": "/var/lib/postgresql/data", "RW": True}]},
     {"Mounts": [{"Source": "/mnt/storage-lukewarm/orion", "Destination": "/data", "RW": True}]},
+    # /mnt/orion-fcc not in HOST_WRITE_PREFIXES yet (issue #4441 waits on issue #4440).
+    {"Mounts": [{"Source": "/mnt/orion-fcc", "Destination": "/mnt/orion-fcc", "RW": True}]},
+    {"Mounts": [{"Source": "/mnt/orion-fcc", "Destination": "/mnt/orion-fcc", "RW": False}]},
     {"HostConfig": {"SecurityOpt": ["no-new-privileges:true", "label=disable"]}},
     {"HostConfig": {"NetworkMode": "container:abc"}},  # checked by target_reach, not here
 ])
 def test_host_reach_passes_ordinary_organs(inspect: dict) -> None:
     assert host_reach(inspect, "/mnt/docker") is None
+
+
+def test_host_reach_ignores_linux_immutable_alone() -> None:
+    """Append-only capability does not reach the host (safe-sandbox round 3 carve-out)."""
+    assert host_reach({"HostConfig": {"CapAdd": ["LINUX_IMMUTABLE"]}}, "/mnt/docker") is None
+    assert host_reach({"HostConfig": {"CapAdd": ["CAP_LINUX_IMMUTABLE"]}}, "/mnt/docker") is None
+
+
+def test_host_reach_still_flags_dangerous_caps_beside_immutable() -> None:
+    assert host_reach(
+        {"HostConfig": {"CapAdd": ["LINUX_IMMUTABLE", "SYS_ADMIN"]}}, "/mnt/docker"
+    ) == "cap_add:SYS_ADMIN"
+    assert host_reach(
+        {"HostConfig": {"CapAdd": ["CAP_LINUX_IMMUTABLE", "CAP_NET_ADMIN"]}}, "/mnt/docker"
+    ) == "cap_add:CAP_NET_ADMIN"
 
 
 def test_default_docker_root_keeps_named_volumes_ordinary() -> None:

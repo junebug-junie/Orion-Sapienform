@@ -31,8 +31,6 @@ CREATE TABLE IF NOT EXISTS substrate_world_action_episodes (
 );
 CREATE INDEX IF NOT EXISTS substrate_world_action_episodes_unscored_idx ON substrate_world_action_episodes (scoring_due_at) WHERE scored_at IS NULL;
 CREATE INDEX IF NOT EXISTS substrate_world_action_episodes_decided_idx ON substrate_world_action_episodes (decided_at DESC);
-DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'orion_readonly') THEN
-    GRANT SELECT ON substrate_world_action_episodes TO orion_readonly;
-  END IF;
-END $$;
+-- No grant to orion_readonly here: arm is an experiment arm, hidden from Orion. Orion reads this table through
+-- orion_scope.substrate_world_action_episodes (scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql,
+-- issue #4190). The grant that stood here reopened the arm.

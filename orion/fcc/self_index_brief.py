@@ -2,7 +2,7 @@
 
 Kept out of github_repo_context.py so the GitHub coordinate logic stays narrow.
 Lines are appended to the harness motor prefix only when the corresponding
-feature flag is on, mirroring append_github_mcp_harness_brief.
+feature flag is on.
 """
 
 from __future__ import annotations

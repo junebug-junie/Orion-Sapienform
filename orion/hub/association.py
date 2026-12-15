@@ -128,7 +128,7 @@ def build_hub_association_bundle(
     try:
         broadcast, trajectory, read_source = _read_association_data(reader_factory=reader_factory)
     except Exception:
-        logger.debug("hub association lane read failed", exc_info=True)
+        logger.warning("hub association lane read failed", exc_info=True)
         broadcast = None
         trajectory = None
 

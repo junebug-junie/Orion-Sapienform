@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import random
 from datetime import datetime, timedelta, timezone
 from typing import Any, NamedTuple
@@ -123,13 +124,22 @@ def _sanitize_url_stream_id(stream_id: str) -> str:
     return stream_id
 
 
-def _require_read_both(node_id: str) -> None:
-    """The read-both SQL carries no scale predicate, so it is for read_both nodes (the alarms)
-    only. A camera's history is read signal_only, current scale (PE retire Patch 3)."""
-    from orion.prediction.signal_history_sql import READ_BOTH, history_read_mode
+class AlarmReadMisuse(Exception):
+    """A caller passed a non-alarm node to the alarm-only read SQL. A code bug, never a DB outage:
+    a caller logs it apart from a transient read failure (#4187 Orion r1 Q4).
 
-    if history_read_mode(node_id) != READ_BOTH:
-        raise ValueError(f"read-both SQL is for read_both nodes only, not {node_id!r}")
+    A direct Exception subclass on purpose, not a ValueError: worker.py has many
+    ``except ValueError`` blocks for bad input, and one of them around a future alarm read
+    would swallow this bug as a routine parse failure."""
+
+
+def _require_alarm_signal_node(node_id: str) -> None:
+    """The alarm read SQL carries no scale predicate, so it is for the alarms only. A camera's
+    history is read current scale only (PE retire Patch 3)."""
+    from orion.substrate.signal_history import SIGNAL_KIND_ALARM, signal_kind_for
+
+    if signal_kind_for(node_id) != SIGNAL_KIND_ALARM:
+        raise AlarmReadMisuse(f"alarm signal-history SQL is for alarm nodes only, not {node_id!r}")
 
 
 def _retention_settings_from_app(settings: Settings) -> ReceiptRetentionSettings:
@@ -696,8 +706,11 @@ class BiometricsSubstrateStore:
             payload = json.loads(payload)
         return model.model_validate(payload)
 
-    def _save_projection(self, table: str, projection: Any) -> None:
+    def _save_projection(
+        self, table: str, projection: Any, *, projection_json: dict | None = None
+    ) -> None:
         now = datetime.now(timezone.utc)
+        payload = projection.model_dump(mode="json") if projection_json is None else projection_json
         with self._engine.begin() as conn:
             conn.execute(
                 text(
@@ -712,10 +725,16 @@ class BiometricsSubstrateStore:
                 {
                     "projection_id": projection.projection_id,
                     "generated_at": projection.generated_at,
-                    "projection_json": Json(projection.model_dump(mode="json")),
+                    "projection_json": Json(payload),
                     "created_at": now,
                 },
             )
+
+    @staticmethod
+    def _broadcast_json(projection: AttentionBroadcastProjectionV1, *, include_world_body_hold: bool) -> dict:
+        from orion.substrate.world_body_hold import broadcast_row
+
+        return broadcast_row(projection, include_hold=include_world_body_hold)
 
     def load_attention_broadcast(
         self, projection_id: str = "substrate.attention.broadcast.v1"
@@ -726,11 +745,23 @@ class BiometricsSubstrateStore:
             AttentionBroadcastProjectionV1,
         )
 
-    def save_attention_broadcast(self, projection: AttentionBroadcastProjectionV1) -> None:
-        self._save_projection("substrate_attention_broadcast_projection", projection)
+    def save_attention_broadcast(
+        self, projection: AttentionBroadcastProjectionV1, *, include_world_body_hold: bool = False
+    ) -> None:
+        self._save_projection(
+            "substrate_attention_broadcast_projection",
+            projection,
+            projection_json=self._broadcast_json(
+                projection, include_world_body_hold=include_world_body_hold
+            ),
+        )
 
     def save_attention_broadcast_history(
-        self, projection: AttentionBroadcastProjectionV1, *, retention_hours: float
+        self,
+        projection: AttentionBroadcastProjectionV1,
+        *,
+        retention_hours: float,
+        include_world_body_hold: bool = False,
     ) -> None:
         """Append one broadcast-history row per tick; prunes rows beyond retention.
 
@@ -768,7 +799,11 @@ class BiometricsSubstrateStore:
                 {
                     "log_id": f"broadcast-{digest}",
                     "generated_at": generated_at,
-                    "projection_json": Json(projection.model_dump(mode="json")),
+                    "projection_json": Json(
+                        self._broadcast_json(
+                            projection, include_world_body_hold=include_world_body_hold
+                        )
+                    ),
                     "created_at": now,
                 },
             )
@@ -832,9 +867,8 @@ class BiometricsSubstrateStore:
     ) -> list[tuple[str, datetime, float]]:
         """All readings with observed_at >= since, oldest first per node.
 
-        PE retire Patch 2: the moved alarms come from the read-both union (signal table, plus
-        their old PE rows until the 7-day prune), every other node from the PE table
-        (orion/substrate/signal_history.py HISTORY_WITH_MOVED_SOURCE_SQL)."""
+        The moved nodes (alarms, cameras) come from the signal table only, every other node from
+        the PE table (orion/prediction/signal_history_sql.py HISTORY_WITH_MOVED_SOURCE_SQL)."""
         from orion.prediction.signal_history_sql import HISTORY_WITH_MOVED_SOURCE_SQL
 
         with self._engine.connect() as conn:
@@ -886,6 +920,54 @@ class BiometricsSubstrateStore:
         if created_at.tzinfo is None:
             created_at = created_at.replace(tzinfo=timezone.utc)
         return (str(row[0]), created_at, str(row[2] or ""))
+
+    def fetch_hub_browse_inputs(self) -> tuple[datetime | None, str | None, str | None]:
+        """Hub browse freshness from substrate_hub_presence.presence_json.
+
+        Returns ``(last_browse_at, browse_path, absent_reason)``. ``last_browse_at`` is
+        reconstructed from ``last_browse_age_sec`` when the row is fresh; ``None`` browse with no
+        absent reason means simply not browsing recently.
+
+        Rows whose ``updated_at`` is older than ``HUB_PRESENCE_STALE_SEC`` (default 1 h)
+        read as absent, not calmly quiet (Orion PR #4627 r2 q6).
+        """
+        stale_sec = float(os.environ.get("HUB_PRESENCE_STALE_SEC", "3600") or 3600)
+        with self._engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    """
+                    SELECT presence_json, updated_at FROM substrate_hub_presence
+                    WHERE presence_id = 'hub' ORDER BY updated_at DESC LIMIT 1
+                    """
+                )
+            ).fetchone()
+        if not row:
+            return None, None, "hub presence row missing"
+        payload = row[0] if isinstance(row[0], dict) else {}
+        if not isinstance(payload, dict):
+            try:
+                import json
+
+                payload = json.loads(row[0] or "{}")
+            except Exception:  # noqa: BLE001
+                return None, None, "hub presence json unreadable"
+        updated_at = row[1]
+        if updated_at.tzinfo is None:
+            updated_at = updated_at.replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+        row_age = (now - updated_at).total_seconds()
+        path = str(payload.get("browse_path") or "").strip() or None
+        if row_age > stale_sec:
+            return None, path, f"hub presence stale ({int(row_age)}s)"
+        age = payload.get("last_browse_age_sec")
+        if age is None:
+            return None, path, None
+        try:
+            age_f = float(age)
+        except (TypeError, ValueError):
+            return None, path, None
+        last_browse_at = updated_at - timedelta(seconds=age_f)
+        return last_browse_at, path, None
 
     def fetch_play_inputs(self, *, now: datetime):
         """world:play (game company patch 4): (sittings or None, the open sitting's watch or None, absent
@@ -952,8 +1034,8 @@ class BiometricsSubstrateStore:
 
     # --- substrate_node_signal_history (manual_migration_node_signal_history_v1.sql) -----------
     # The five non-PE nodes (alarms, camera scene change; orion/substrate/signal_history.py).
-    # Patch 1 of PR #3781 added it beside the PE table. Patch 2: the alarms live only here, and
-    # the read_both helpers union both tables until their old PE rows age out.
+    # Patch 1 of PR #3781 added it beside the PE table. Patch 2: the alarms live only here
+    # (read signal-table-only since #3831).
 
     def save_signal_history_samples(
         self, samples: list[tuple]
@@ -987,49 +1069,28 @@ class BiometricsSubstrateStore:
             result = conn.execute(text(PRUNE_SIGNAL_HISTORY_SQL), {"older_than": older_than})
             return int(result.rowcount or 0)
 
-    def fetch_signal_history_read_both(
-        self, *, since: datetime, node_ids: list[str] | None = None
-    ) -> list[tuple[str, datetime, float]]:
-        """Signal nodes' readings since `since` from BOTH tables, one row per (node_id,
-        observed_at), signal table preferred. Oldest first per node."""
-        from orion.prediction.signal_history_sql import READ_BOTH, HISTORY_READ_MODE_BY_NODE_ID
-        from orion.substrate.signal_history import READ_BOTH_SINCE_SQL
+    def count_alarm_signal_history(self, *, node_id: str, since: datetime) -> int:
+        """How many readings one alarm has since `since`, signal table (strain warm-up count)."""
+        from orion.substrate.signal_history import ALARM_COUNT_SINCE_SQL
 
-        # Only nodes whose per-node read rule is read_both (the alarms). Never the cameras: their
-        # old- and new-scale rows must not share a window (design rev 3, PR #3827).
-        both = sorted(n for n, m in HISTORY_READ_MODE_BY_NODE_ID.items() if m == READ_BOTH)
-        ids = [n for n in (node_ids if node_ids is not None else both) if n in both]
-        with self._engine.connect() as conn:
-            rows = conn.execute(
-                text(READ_BOTH_SINCE_SQL), {"since": since, "node_ids": ids}
-            ).fetchall()
-        return [
-            (str(r[0]), r[1] if r[1].tzinfo is not None else r[1].replace(tzinfo=timezone.utc), float(r[2]))
-            for r in rows
-        ]
-
-    def count_signal_history_read_both(self, *, node_id: str, since: datetime) -> int:
-        """How many readings one node has since `since`, both tables (strain warm-up count)."""
-        from orion.substrate.signal_history import READ_BOTH_COUNT_SQL
-
-        _require_read_both(node_id)
+        _require_alarm_signal_node(node_id)
         with self._engine.connect() as conn:
             row = conn.execute(
-                text(READ_BOTH_COUNT_SQL), {"since": since, "node_ids": [node_id]}
+                text(ALARM_COUNT_SINCE_SQL), {"since": since, "node_id": node_id}
             ).fetchone()
         return int(row[0] or 0) if row else 0
 
-    def fetch_signal_event_times_read_both(
+    def fetch_alarm_event_times(
         self, *, node_id: str, since: datetime
     ) -> list[datetime]:
-        """observed_at of one node's non-zero readings since `since`, both tables, oldest first
+        """observed_at of one alarm's non-zero readings since `since`, signal table, oldest first
         (strain news rebuilds its budget from these after a restart)."""
-        from orion.substrate.signal_history import READ_BOTH_EVENT_TIMES_SQL
+        from orion.substrate.signal_history import ALARM_EVENT_TIMES_SQL
 
-        _require_read_both(node_id)
+        _require_alarm_signal_node(node_id)
         with self._engine.connect() as conn:
             rows = conn.execute(
-                text(READ_BOTH_EVENT_TIMES_SQL), {"since": since, "node_ids": [node_id]}
+                text(ALARM_EVENT_TIMES_SQL), {"since": since, "node_id": node_id}
             ).fetchall()
         return [r[0] if r[0].tzinfo is not None else r[0].replace(tzinfo=timezone.utc) for r in rows]
 

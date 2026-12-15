@@ -248,29 +248,133 @@ def _reading_of(run_id: str, db: SkyDb) -> tuple[list[SkyHopV1], list[SkyFactV1]
         facts, gaps
 
 
-def _holders_during(role: str, start: float, end: float, self_holder: str,
-                    db: SkyDb) -> list[tuple[str, str, float, int, list[tuple[float, float]]]]:
-    """(holder, priority, seconds held inside [start, end], leases, the clipped lease intervals) for every release
-    of this role's leases in the wait. These are other leases than the waiting one: the waiting lease's own rows
-    never name who held the card. The filter is the pool role (live, role "agent" has only ever had card gpu1)."""
+# No hard hold limit exists: most roles have no max_hold_sec, and one trial hold ran 25,126 s (config/gpu_pool.yaml).
+# A release claiming more than the background cap plus the recall grace (9000 + 600 s) is kept, but the card says it
+# may be counted from an old grant (#4239), so a long hold is never silently believed. Pinned to the config in
+# orion/sky_trail/tests/test_resolve.py.
+LONG_HOLD_S = 9600.0
+# How far after the wait a release can land and still be read: one day keeps the read on the generated_at index.
+_RELEASE_HORIZON_S = 86400
+
+# A release row overlaps the wait when the lease it ends was held at some time in [start, end]: it was released after
+# the wait began, and granted (release time minus held_ms) before the wait ended. The release can land long after the
+# wait; the upper bound on generated_at (end + the hold ceiling) keeps the read on the generated_at index.
+_OVERLAPS_WAIT = ("generated_at > to_timestamp(:start) "
+                  f"AND generated_at <= to_timestamp(:end) + interval '{_RELEASE_HORIZON_S} seconds' "
+                  "AND generated_at - coalesce(held_ms, 0) * interval '1 millisecond' < to_timestamp(:end)")
+
+
+def _holders_during(cards: list[str], start: float, end: float, self_lease: Optional[str], self_holder: str, db: SkyDb,
+                    gaps: list[str]) -> list[tuple[str, str, float, int, list[tuple[float, float]]]]:
+    """(holder, priority, seconds held inside [start, end], leases, the clipped lease intervals) for every lease on a
+    card the waiting lease wanted whose hold overlaps the wait (see _OVERLAPS_WAIT; its release may come later). These are other leases than the waiting one: the waiting lease's
+    own rows never name who held the card. The filter is each release's own cards column, so "held gpu1" is read,
+    never inferred from the role. A grant always names a card (every role has at least one, RoleSpec.cards
+    min_length=1), so there is no role fallback: a wait row with no card is not read at all."""
+    params: dict[str, object] = {"start": start, "end": end}
+    params.update({f"c{i}": json.dumps([c]) for i, c in enumerate(cards)})
+    on = "(" + " OR ".join(f"cards::jsonb @> CAST(:c{i} AS jsonb)" for i in range(len(cards))) + ")"
     rows = db.query(
-        f"SELECT holder, priority, extract(epoch FROM generated_at) AS t, held_ms FROM {rel('gpu_pool_events')} "
-        "WHERE event = 'released' AND role = :role "
-        "AND generated_at BETWEEN to_timestamp(:start) AND to_timestamp(:end)",
-        {"role": role, "start": start, "end": end},
+        f"SELECT lease_id, holder, priority, extract(epoch FROM generated_at) AS t, held_ms "
+        f"FROM {rel('gpu_pool_events')} WHERE event = 'released' AND {on} "
+        f"AND {_OVERLAPS_WAIT}",
+        params,
     )
     total: dict[tuple[str, str], float] = {}
     spans: dict[tuple[str, str], list[tuple[float, float]]] = {}
+    seen: set[str] = set()
+    repeats = 0
+    too_long = 0
     for r in rows:
-        if r.get("holder") == self_holder or r.get("held_ms") is None or r.get("t") is None:
+        # The waiting lease is left out by its lease_id: holder names a service, and another lease of the same service
+        # can be what it waited behind. Only a row with no lease_id falls back to the holder.
+        own = (str(r.get("lease_id")) == self_lease) if (self_lease and r.get("lease_id") is not None) \
+            else r.get("holder") == self_holder
+        if own or r.get("held_ms") is None or r.get("t") is None:
             continue
+        # `released` is the lease graph's only final state (orion/gpu_pool/lease_graph.py FINAL): no transition leaves
+        # it, so one lease is released once. A second row for the same lease_id is a duplicate write, not more
+        # contention; it is skipped (it would double the hold and fake an overlap) and said as a gap, not hidden.
+        if (lease := r.get("lease_id")) is not None:
+            if str(lease) in seen:
+                repeats += 1
+                continue
+            seen.add(str(lease))
         t, held = float(r["t"]), float(r["held_ms"]) / 1000.0
+        if held > LONG_HOLD_S:
+            too_long += 1
         overlap = min(t, end) - max(t - held, start)
         if overlap > 0:
             key = (str(r.get("holder")), str(r.get("priority") or "?"))
             total[key] = total.get(key, 0.0) + overlap
             spans.setdefault(key, []).append((max(t - held, start), min(t, end)))
+    if repeats:
+        gaps.append(f"{repeats} release row(s) in the wait repeat a lease_id already counted; a lease is released "
+                    "once, so these are duplicate writes and were skipped")
+    if too_long:
+        gaps.append(f"{too_long} release row(s) here claim a hold over {int(LONG_HOLD_S)} s; such a hold can be "
+                    "counted from an old grant (#4239), so their times may be too long")
     return sorted(((h, p, s, len(spans[(h, p)]), spans[(h, p)]) for (h, p), s in total.items()), key=lambda x: -x[2])
+
+
+def _grants_in_wait(cards: list[str], start: float, end: float, self_lease: Optional[str], self_holder: str,
+                    db: SkyDb, gaps: list[str]) -> Optional[int]:
+    """Other leases granted one of these cards inside the wait (None when the read failed). Each is evidence somebody
+    took the card even when no counted release row covers the wait."""
+    params: dict[str, object] = {"start": start, "end": end, "me": self_lease or self_holder}
+    who = "lease_id" if self_lease else "holder"
+    params.update({f"c{i}": json.dumps([c]) for i, c in enumerate(cards)})
+    on = "(" + " OR ".join(f"cards::jsonb @> CAST(:c{i} AS jsonb)" for i in range(len(cards))) + ")"
+    got = soft_query(
+        db,
+        f"SELECT count(*) AS n FROM {rel('gpu_pool_events')} WHERE event = 'granted' AND {on} "
+        f"AND {who} IS DISTINCT FROM :me AND generated_at >= to_timestamp(:start) AND generated_at < to_timestamp(:end)",
+        params,
+        gaps,
+    )
+    return int(got[0].get("n") or 0) if got else None
+
+
+# A release row the card filter can place names its cards as a JSON array holding at least one string. Anything else
+# (SQL NULL, JSON null, [], a bare string, an object, an array with no string in it) is counted as unplaced, so a new
+# shape from a producer shows up as a number on the card instead of vanishing from both the holders and the count.
+# An array with one string beside junk (["gpu1", null]) is placed by the holder read, so it is not counted twice.
+_UNPLACED_CARDS = ("(CASE WHEN cards IS NULL THEN true "
+                   "WHEN jsonb_typeof(cards::jsonb) <> 'array' THEN true "
+                   "WHEN jsonb_array_length(cards::jsonb) = 0 THEN true "
+                   "ELSE NOT EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(cards::jsonb) AS e "
+                   "WHERE jsonb_typeof(e) = 'string') END)")
+
+
+def _swaps_in_wait(cards: list[str], start: float, end: float, db: SkyDb, gaps: list[str]) -> Optional[int]:
+    """Model swaps on these cards inside the wait (swap_started / swapped rows; None when the read failed). A wait with
+    no holder is often the card loading another model, not a lease holding it."""
+    params: dict[str, object] = {"start": start, "end": end}
+    params.update({f"c{i}": json.dumps([c]) for i, c in enumerate(cards)})
+    on = "(" + " OR ".join(f"cards::jsonb @> CAST(:c{i} AS jsonb)" for i in range(len(cards))) + ")"
+    got = soft_query(
+        db,
+        f"SELECT count(*) AS n FROM {rel('gpu_pool_events')} WHERE event IN ('swap_started', 'swapped') AND {on} "
+        "AND generated_at >= to_timestamp(:start) AND generated_at < to_timestamp(:end)",
+        params,
+        gaps,
+    )
+    return int(got[0].get("n") or 0) if got else None
+
+
+def _unnamed_releases(start: float, end: float, self_lease: Optional[str], self_holder: str, db: SkyDb,
+                      gaps: list[str]) -> int:
+    """Release rows overlapping the wait that the holder read cannot place (#4239): every row whose cards is not a JSON array
+    holding at least one string. One of them may have held the card, so the card says how many instead of reading their
+    absence as nobody."""
+    got = soft_query(
+        db,
+        f"SELECT count(*) AS n FROM {rel('gpu_pool_events')} WHERE event = 'released' AND {_UNPLACED_CARDS} "
+        f"AND {'lease_id' if self_lease else 'holder'} IS DISTINCT FROM :me AND {_OVERLAPS_WAIT}",
+        {"me": self_lease or self_holder, "start": start, "end": end},
+        gaps,
+    )
+    return int(got[0].get("n") or 0) if got else 0
 
 
 def _first_overlap(shown: list[tuple[str, str, float, int, list[tuple[float, float]]]]) -> Optional[tuple[str, str]]:
@@ -329,27 +433,66 @@ def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
         out.title = f"{subject[:1].upper()}{subject[1:]} waited {wait_words} for a GPU"
         out.plain.append(f"{who} waited {wait_words} for the {role} GPU ({card_words}), then got it.")
         out.plain.append("\"Granted\" means it worked; nothing failed.")
-        try:
-            end = float(ev.get("at") or 0.0)
-            start = end - float(waited or 0.0) / 1000.0
-            held = _holders_during(role, start, end, holder, db) if waited and float(waited) >= 1000 else []
-        except SkyDbError as exc:
-            held = []
-            out.gaps.append(gap_of(exc))
+        # Every granted wait is read, whatever its length: the gpu_wait card exists from 500 ms, and a card that is
+        # silent about who held the GPU reads like nobody did. Each card names holders or says it cannot.
+        waited_any = bool(waited) and float(waited) > 0
+        card_list = [str(c) for c in cards] if isinstance(cards, list) else []
+        held, read_ok, unnamed, granted = [], False, 0, None
+        lease = str(f.get("lease_id")) if f.get("lease_id") else None
+        end = float(ev.get("at") or 0.0)
+        start = end - float(waited or 0.0) / 1000.0
+        if waited_any and ev.get("at") is None:
+            out.gaps.append("the wait has no time, so its window is unknown and no holder was read")
+        elif waited_any and not card_list:
+            # No grant writes this shape today (every role has a card); if one does, say so and do not guess a card.
+            out.plain.append("This wait row names no usable card, so this card cannot say who held the GPU.")
+        elif waited_any:
+            try:
+                held = _holders_during(card_list, start, end, lease, holder, db, out.gaps)
+                read_ok = True
+            except SkyDbError as exc:
+                out.gaps.append(gap_of(exc))
+            unnamed = _unnamed_releases(start, end, lease, holder, db, out.gaps)
+            if read_ok:
+                granted = _grants_in_wait(card_list, start, end, lease, holder, db, out.gaps)
+        if unnamed:
+            out.facts.append(SkyFactV1(name="release rows in the wait that name no usable card",
+                                       value=str(unnamed),
+                                       source="gpu_pool_events released rows with no usable cards (#4239)"))
+        if read_ok and not held:
+            # An empty holder list is missing data, not a claim that nobody held the card.
+            rows_words = "1 release row in the wait names" if unnamed == 1 else f"{unnamed} release rows in the wait name"
+            out.plain.append(f"No other holder's release row on {card_words} covers part of the wait, so this card "
+                             "cannot say who held it" + (f"; {rows_words} no usable card, and one of them may have."
+                                                         if unnamed else "."))
+            # Name which read came back empty: a grant inside the wait means somebody took the card even though
+            # no release covers the wait yet (that lease may still be held).
+            if granted:
+                leases = "1 other lease was" if granted == 1 else f"{granted} other leases were"
+                out.plain.append(f"{leases} granted {card_words} during the wait, so the card was taken; no release "
+                                 "row this card could count covers the wait (the lease may still be held).")
+            elif granted == 0:
+                out.plain.append(f"No other lease was granted {card_words} during the wait either.")
+            if granted == 0 and _swaps_in_wait(card_list, start, end, db, out.gaps):
+                out.plain.append(f"{card_words} was swapping models during the wait, so the wait was the model "
+                                 "loading, not another lease holding the card.")
         for h, p, s, n, _ in held[:TOP_HOLDERS]:
             over = f", in total over {n} leases" if n > 1 else ""
             out.trail.append(SkyHopV1(ref=None, relation="held the card",
                                       label=f"{h} ({p}) held it {duration_words(s * 1000)} of the wait{over}",
-                                      source="gpu_pool_events released rows inside the wait"))
+                                      source="gpu_pool_events released rows whose hold overlaps the wait"))
         shown = held[:TOP_HOLDERS]
-        if shown and sum(x[2] for x in shown) > end - start + 1 and (pair := _first_overlap(shown)):
-            # Only an overlap between two shown lines is claimed; each line is one holder's total over its leases.
-            out.plain.append(f"Each holder's time below is its total over all its leases. {pair[0]} and {pair[1]} "
-                             f"held {card_words} at the same time ({card_words} serves more than one lease at once), "
-                             "so the times add up to more than the wait.")
+        if shown and sum(x[2] for x in shown) > end - start + 1:
+            # Each line is one holder's total over its leases. A pair is named only when two shown lines overlapped by
+            # more than 1 s; otherwise the words name no cause (one holder's own leases, or many sub-second handoffs).
+            pair = _first_overlap(shown)
+            why = (f"{pair[0]} and {pair[1]} held {card_words} at the same time" if pair
+                   else "some leases ran at the same time")
+            out.plain.append(f"Each holder's time below is its total over all its leases. {why} ({card_words} serves "
+                             "more than one lease at once), so the times add up to more than the wait.")
         if len(held) > TOP_HOLDERS:
             out.facts.append(SkyFactV1(name="other holders in the wait", value=str(len(held) - TOP_HOLDERS),
-                                       source="gpu_pool_events released rows inside the wait"))
+                                       source="gpu_pool_events released rows whose hold overlaps the wait"))
         if priority == "background" and any(x[1] == "system" for x in held):
             out.plain.append("Background work waits behind system work by design.")
     else:
@@ -359,8 +502,91 @@ def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
     return out
 
 
+_REVIEW_BRIEF_ID = re.compile(r"^rb:\d+:[0-9a-f]{10}$")
+
+
+def _organ_phrase(organs: list[str], organ_map: str | None) -> str:
+    names = ", ".join(organs) if organs else "none named"
+    if organs and organ_map == "write":
+        return f"Organs (from changed files): {names}"
+    if organs and organ_map == "prompt":
+        return f"Organs (from the map I was shown): {names}"
+    return f"Organs: {names}"
+
+
+def _review_names(raw: Any) -> list[str]:
+    if isinstance(raw, Mapping):
+        return [str(k) for k, v in raw.items() if v]
+    if isinstance(raw, list):
+        return [str(x) for x in raw if str(x or "").strip()]
+    return []
+
+
+def body_change_review_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
+    """One written review brief. The experience payload always supplies the plain. The SQL mirror is optional.
+
+    The mirror's primary key is turn_id, and the experience points at the brief id, so the generic hop cannot
+    find the row. A code record says ``code record``. It does not say a body change was noticed.
+    """
+    out = HopResult()
+    payload = ev.get("payload_json") if isinstance(ev.get("payload_json"), Mapping) else {}
+    brief_id = str(payload.get("brief_id") or ev.get("source_ref") or "")
+    pr = payload.get("pr_number")
+    organs = _review_names(payload.get("organ_ids"))
+    flags = _review_names(payload.get("flags"))
+    organ_map = payload.get("organ_map") if payload.get("organ_map") in ("prompt", "write") else None
+    code = str(ev.get("verdict") or "") == "code_record" or not payload.get("has_impact")
+    words = "code record" if code else "impact recorded"
+    organ_phrase = _organ_phrase(organs, organ_map)
+    flag_words = ", ".join(flags) if flags else "none"
+    out.plain.append(f"PR #{pr}: {words}. {organ_phrase}. Flags: {flag_words}.")
+    if brief_id:
+        out.plain.append(f"dig review-brief {brief_id}.")
+    if pr is not None:
+        out.plain.append(f"dig field-note {pr}.")
+    if _REVIEW_BRIEF_ID.fullmatch(brief_id):
+        out.trail.append(SkyHopV1(ref=f"review_brief:{brief_id}", relation="review brief",
+                                  label=brief_id, source="temporal_self_event.payload_json.brief_id"))
+        gaps: list[str] = []
+        mirror = soft_query(
+            db,
+            "SELECT brief_id, pr_number, NULLIF(btrim(payload_json->>'impact'), '') AS impact, "
+            "NULLIF(btrim(payload_json->>'refusal_reason'), '') AS refusal_reason, "
+            "(fence_json IS NOT NULL) AS had_fence "
+            f"FROM {rel('body_change_review_event')} WHERE brief_id = :b LIMIT 1",
+            {"b": brief_id}, gaps)
+        out.gaps.extend(gaps)
+        if not gaps and not mirror:
+            out.gaps.append(f"review brief {brief_id} is not in the SQL mirror")
+        elif mirror and not code:
+            impact = " ".join(str(mirror[0].get("impact") or "").split())
+            if impact:
+                out.plain[0] = f"PR #{pr}: {impact}. {organ_phrase}. Flags: {flag_words}."
+        elif mirror and code:
+            reason = " ".join(str(mirror[0].get("refusal_reason") or "").split())
+            had_fence = mirror[0].get("had_fence")
+            if isinstance(had_fence, str):
+                had_fence = had_fence.strip().lower() in {"t", "true", "1"}
+            else:
+                had_fence = bool(had_fence)
+            if reason:
+                mark = f"a refused claim (reason: {reason})"
+            elif had_fence:
+                mark = "no impact line written"
+            else:
+                mark = "no review fence"
+            out.plain[0] = f"PR #{pr}: {mark}. {organ_phrase}. Flags: {flag_words}."
+    else:
+        out.gaps.append("no review brief id on this experience")
+    trail, cgaps = corr_hop(ev.get("correlation_id"), str(ev.get("event_id") or ""), db)
+    out.trail.extend(trail)
+    out.gaps.extend(cgaps)
+    return out
+
+
 HOPS: dict[str, Hop] = {
     "gpu_pool_events": gpu_pool_hop,
+    "body_change_review_event": body_change_review_hop,
 }
 
 _SNAPSHOT = "built from a live state snapshot (no stored source row); same-correlation and arc hops cover it"
@@ -386,6 +612,10 @@ GENERIC_OK: dict[str, str] = {
     "retro_play": _GENERIC,
     "retro_look": _GENERIC,
     "street_event": _GENERIC,
+    "room_arrival": _GENERIC,
+    "embodied_action": "source row is embodied_action by action_id (requested/applied/timeline/witness); same-correlation and arc hops cover it",
+    "embodied_body_event": "source row is embodied_body_event by event_id (kind, from/to, detail); same-correlation and arc hops cover it",
+    "hub_browse": "Hub browse ping (temporal_self_event); same-correlation and arc hops cover it",
     "body_binding": _SNAPSHOT,
     "faculty_status_changed": _SNAPSHOT,
     "office_session": _GENERIC,
@@ -399,6 +629,11 @@ GENERIC_OK: dict[str, str] = {
     "day_letter": _GENERIC,
     "personality_choice": _GENERIC,
     "goal_episode": _GENERIC,
+    "project_step": _GENERIC,
+    "rhythm_measure": _GENERIC,
+    "finding_bet": _GENERIC,
+    "orion_want": _GENERIC,  # issue #4693: one act on one of Orion's wants
+    "replica_thought": _GENERIC,
     "reverie_chain": "retired kind (history rows only); generic hop",
     "expectation_verdict": "retired kind (history rows only); generic hop",
 }

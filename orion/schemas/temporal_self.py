@@ -59,11 +59,14 @@ orion-durable-runs.
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Any, Literal, Mapping, Optional
 
 from pydantic import (AwareDatetime, BaseModel, ConfigDict, Field, GetJsonSchemaHandler, SerializerFunctionWrapHandler,
-                      field_validator, model_serializer, model_validator)
+                      ValidationError, field_validator, model_serializer, model_validator)
+
+_logger = logging.getLogger(__name__)
 
 TEMPORAL_SELF_REDUCER_VERSION = "temporal_self.reducer.v1"
 
@@ -106,6 +109,10 @@ TemporalSourceKind = Literal[
     "retro_look",
     # one notable outside (walkway / doorbell) event: story, ring, or gated handoff (PR #2763 item 1)
     "street_event",
+    # debounced room arrival (vision_events event_type=room_arrival, issue #4537)
+    "room_arrival",
+    # Juniper has a Hub tab open / is paging around (substrate_hub_presence browse ping)
+    "hub_browse",
     # the physiology node's binding-constraint rows (felt state: onset, change, keepalive, release)
     "body_binding",
     # the self-monitor's held faculty status changes and keepalives (self-monitor organ patch 2)
@@ -150,6 +157,45 @@ TemporalSourceKind = Literal[
     # ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind,
     # orion-prediction) before orion-durable-runs writes the first goal_episode event.
     "goal_episode",
+    # Swing B slice 2: one closed project step (orion_project_step). Verdict is produced when the
+    # step left a commit, not_produced when it did not. Experience only (no arc folds it).
+    "project_step",
+    # Layer A1 close (#4503): one daily clock census. The measure pass writes rhythm_clock_measure;
+    # the chronicle reads one row per window_end. Experience only (no arc folds it). The payload
+    # holds each clock's rate, spread, and phase so the now can perceive the census.
+    "rhythm_measure",
+    # Swing A (motive from the mesh, PR #4603): one settled curiosity finding bet (prediction_turn_self_bet,
+    # faculty curiosity.finding). surprise_nats = outcome_surprisal(stated_p, hit), payload surprise_kind
+    # 'surprisal', so Prime hunger reads it as an outcome surprisal. Experience only (no arc folds it).
+    "finding_bet",
+    # Issue #4257 (rhythm-topology design R35, PR #4204): one curiosity-replica thought, a CLOSED act of actor
+    # curiosity.replica (a plan for a replica-arm run, or a reply thought to Prime) or curiosity.replica.answer (its
+    # support / challenge / refuse to Prime). Label: the act's own outcome note. Experience only (no arc folds it).
+    # ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind,
+    # orion-prediction) before orion-durable-runs writes the first replica_thought event.
+    "replica_thought",
+    # Body car Phase 4 (docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md section 4.3), organ
+    # physical_body. Context kinds (arcs.CONTEXT_KINDS): bound to the arc open when they happened.
+    # embodied_action: one CONSEQUENTIAL terminal embodied_action row (failure, timeout, safety stop, takeover, a gate
+    # refusal of an Orion-source action, or a witnessed drive). A completed unwitnessed drive emits nothing.
+    # Phase 6 (2026-12-09 spec 6.5, D4): every terminal row of an ADMITTED Orion-source move is one too, unwitnessed
+    # included; a refusal with reason "admission:..." never is. session_ended body events are not emitted.
+    # embodied_body_event: link_lost, a faulted session_opened, control_changed to RC_CONTROL / E_STOP, fault.
+    # ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind,
+    # orion-prediction) before orion-durable-runs writes the first of these events (Phase 4 deploy step 1).
+    "embodied_action",
+    "embodied_body_event",
+    # Code-review body-change awareness Patch 3 (docs/superpowers/specs/2026-12-05-code-review-body-change-awareness-design.md
+    # section 3, issue #4463), organ memory: one written review brief, read from the SQL mirror body_change_review_event
+    # (status written). Label is Orion's checked impact words, or "code record" when the brief kept none. Experience only
+    # (no arc folds it). ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub,
+    # orion-mind, orion-prediction) before orion-durable-runs writes the first body_change_review event.
+    "body_change_review",
+    # Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md): one act on one want,
+    # in Orion's own words (orion_want_event: spoke | changed | dropped), with the turn it was said in. Experience
+    # only (no arc folds it). ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought,
+    # orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes the first orion_want event.
+    "orion_want",
 ]
 
 ArcKind = Literal[
@@ -568,7 +614,11 @@ class DayCitationCheckV1(_Forbid):
 # and served by orion-durable-runs ``GET /temporal-self/now``. No bus channel: HTTP and Postgres only.
 
 NOW_LABEL_MAX = 200
-NOW_MAX_ITEMS = 12
+# Seats in one now (#4752). At least one per organ that emits (config/integration/organs.yaml: 19 today, 20 with the
+# body car) plus the NOW_MAX_PINNED rows a reader may pin, so a rare new organ never takes a busy organ's only seat.
+# tests/test_now_seats_per_organ.py fails when an organ is added past this. Raising it: readers (every service that
+# parses TemporalNowV1, max_length below) deploy before orion-durable-runs; an older reader blanks a longer now.
+NOW_MAX_ITEMS = 24
 NOW_MAX_PER_ORGAN = 2
 NOW_MAX_CITES = 3
 NOW_RELATED_REFS_CAP = 8
@@ -581,6 +631,11 @@ NOW_MAX_HELD_REFS = 12  # refs a reader may pass as held= (Prime: 3 slots x even
 # (services/orion-thought/app/reverie.py) and every reader (output_used, Prime hunger, coverage, dig organs, the
 # sky trail, Inner Sky) use these, never the literal.
 SEED_CITE_MARK = "|seed:"
+# Stance arc-spread cites (integration patch 7d / PR #4097). Kept next to SEED so every reader shares one mark list.
+ARC_CITE_MARK = "|arc:"
+# Every mark of a code-expanded cite (one a reader's model did not name one by one). A new kind adds its mark HERE.
+# Per-consumer refuse sets (#4120): headline rate + Prime hunger refuse all; output_used refuses seed only (arc counts).
+CODE_CITE_MARKS: tuple[str, ...] = (SEED_CITE_MARK, ARC_CITE_MARK)
 
 
 def seed_citing_ref(run_ref: str, seed_ref: str) -> str:
@@ -588,21 +643,36 @@ def seed_citing_ref(run_ref: str, seed_ref: str) -> str:
     return f"{run_ref}{SEED_CITE_MARK}{seed_ref}"
 
 
-def split_citing_ref(citing_ref: str) -> tuple[str, str | None]:
-    """(the run ref, the seed ref when code wrote this cite via seed, else None)."""
-    run_ref, sep, seed = str(citing_ref or "").partition(SEED_CITE_MARK)
-    return (run_ref, seed or None) if sep else (run_ref, None)
+_CODE_CITE_KIND: dict[str, str] = {SEED_CITE_MARK: "seed", ARC_CITE_MARK: "arc"}
+
+
+def split_citing_ref(citing_ref: str) -> tuple[str, str | None, str | None]:
+    """(run_ref, mark_kind, via_ref). mark_kind is ``\"seed\"``, ``\"arc\"``, or None when the model named the cite.
+
+    Walks ``CODE_CITE_MARKS`` in order so a new mark added there is labeled as code-written too."""
+    raw = str(citing_ref or "")
+    for mark in CODE_CITE_MARKS:
+        run_ref, sep, via = raw.partition(mark)
+        if sep:
+            return run_ref, _CODE_CITE_KIND.get(mark, mark.strip("|").rstrip(":") or "code"), (via or None)
+    return raw, None, None
+
+
+def sql_refuse_code_marks(column: str, marks: tuple[str, ...] | list[str]) -> str:
+    """SQL condition: ``column`` (a citing_ref) carries none of the given code-expanded marks."""
+    if not marks:
+        raise ValueError("sql_refuse_code_marks needs at least one mark")
+    return " AND ".join(f"position('{m}' IN {column}) = 0" for m in marks)
 
 
 def sql_not_seed_cite(column: str) -> str:
     """SQL condition: the experience_use row in ``column`` (its citing_ref) is not a code-written seed cite."""
-    return f"position('{SEED_CITE_MARK}' IN {column}) = 0"
+    return sql_refuse_code_marks(column, (SEED_CITE_MARK,))
 
 
 def sql_model_cite(column: str) -> str:
-    """SQL condition: the citing_ref in ``column`` carries none of CODE_CITE_MARKS (no code-expanded cite: neither a
-    reverie seed cite nor a stance arc cite). CODE_CITE_MARKS is defined after ARC_CITE_MARK, below."""
-    return " AND ".join(f"position('{m}' IN {column}) = 0" for m in CODE_CITE_MARKS)
+    """SQL condition: the citing_ref in ``column`` carries none of CODE_CITE_MARKS (no code-expanded cite)."""
+    return sql_refuse_code_marks(column, CODE_CITE_MARKS)
 
 
 class TemporalNowItemV1(_Forbid):
@@ -655,6 +725,53 @@ class TemporalNowV1(_Forbid):
     unregistered_kinds: list[str] = Field(default_factory=list)  # kinds no organ claims (never shown)
 
 
+def coerce_temporal_now(raw: Any) -> Optional[TemporalNowV1]:
+    """Parse a now. Drop an item this build cannot parse. Keep the rest.
+
+    One unknown ``source_kind``, or one item that fails ``TemporalNowItemV1``,
+    used to make ``model_validate`` throw and blank the whole now. Those items
+    are dropped. A body that is still not a now returns None.
+
+    A now longer than this build's NOW_MAX_ITEMS (a server built with more seats, #4752) keeps its first
+    NOW_MAX_ITEMS items, the server's own order, instead of failing ``max_length`` and blanking the whole now.
+
+    Lives here (schemas), not in ``orion.temporal_self.now``, so HTTP readers
+    like orion-thought's held-now path stay clear of curiosity/physiology imports.
+    """
+    if isinstance(raw, TemporalNowV1):
+        return raw
+    if not isinstance(raw, Mapping):
+        return None
+    try:
+        return TemporalNowV1.model_validate(raw)
+    except ValidationError:
+        pass
+    body = {key: value for key, value in raw.items() if key in TemporalNowV1.model_fields}
+    items = body.get("items")
+    kept: list[TemporalNowItemV1] = []
+    dropped = 0
+    if isinstance(items, list):
+        for item in items:
+            try:
+                kept.append(TemporalNowItemV1.model_validate(item))
+            except ValidationError:
+                dropped += 1
+        if len(kept) > NOW_MAX_ITEMS:
+            _logger.info("temporal_now_items_over_cap n=%s cap=%s", len(kept), NOW_MAX_ITEMS)
+            # The cut items were recorded and not shown to this reader: count them, so "N more" lines stay true.
+            body["dropped_by_total_cap"] = int(body.get("dropped_by_total_cap") or 0) + len(kept) - NOW_MAX_ITEMS
+            kept = kept[:NOW_MAX_ITEMS]
+        body["items"] = kept
+    elif items is not None:
+        return None
+    if dropped:
+        _logger.info("temporal_now_item_dropped n=%s kept=%s", dropped, len(kept))
+    try:
+        return TemporalNowV1.model_validate(body)
+    except ValidationError:
+        return None
+
+
 class ExperienceCitesV1(_Forbid):
     """A reader's cites at its run's close (``POST /temporal-self/now/use``). At most 3 count. ``cites`` may be
     empty: every post closes the shown read, and only a closed read moves the organ's cursor (#3498). A reader
@@ -696,13 +813,9 @@ class ExperienceUseResultV1(_Forbid):
 ARC_USE_MAX_EVENTS = 12  # expansion cap per decision: lost nothing on the 2026-11-16 replay week (6 lost 6 acts)
 ARC_USE_MAX_ARCS = 16  # the cue shows at most 7 arcs (60-day max); 16 is a safety bound, not a cap that bites
 # The two markers readers branch on (pinned by orion/temporal_self/tests/test_arc_use.py against every SQL that uses
-# them): an arc read's run ref starts with ARC_RUN_REF_PREFIX, and an arc use's citing_ref holds ARC_CITE_MARK.
+# them): an arc read's run ref starts with ARC_RUN_REF_PREFIX, and an arc use's citing_ref holds ARC_CITE_MARK
+# (defined with SEED_CITE_MARK / CODE_CITE_MARKS above).
 ARC_RUN_REF_PREFIX = "thought_decision:"
-ARC_CITE_MARK = "|arc:"
-# Every mark of a code-expanded cite (one a reader's model did not name one by one): reverie's seed cites (#4090) and the
-# chat stance's arc-spread cites (#4097). A new kind adds its mark HERE; sql_model_cite (Prime hunger, output_used)
-# then excludes it too. The coverage rate keeps arc cites (#4097) and leaves out seed cites; one rule for both is #4186.
-CODE_CITE_MARKS: tuple[str, ...] = (SEED_CITE_MARK, ARC_CITE_MARK)
 
 
 def _bare_arc_id(value: Any) -> str:
@@ -752,8 +865,9 @@ class ArcUseResultV1(_Forbid):
 
     What an arc use means, and what it does not: the stance named an arc it was shown (the citation gate checked the
     id), and the experiences behind that arc are credited. It is NOT evidence that the reply depended on each of
-    those (up to 12) experiences. A reader that says "Orion used X" from an arc use overstates it: say "cited the
-    arc X sits in". Readers that need attention to one experience ignore arc uses (Prime hunger, output_used; #4120)."""
+    those (up to ARC_USE_MAX_EVENTS) experiences. A reader that says "Orion used X" from an arc use overstates it: say "cited the
+    arc X sits in". Per-consumer refuse sets (#4120): headline rate and Prime hunger ignore arc uses; output_used
+    path (a) accepts arc and refuses seed only (live join still needs experience correlation_id; issue #4317)."""
 
     schema_version: Literal["temporal_self.arc_use.v1"] = "temporal_self.arc_use.v1"
     shown_id: str

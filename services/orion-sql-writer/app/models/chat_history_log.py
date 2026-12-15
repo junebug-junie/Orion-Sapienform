@@ -28,6 +28,11 @@ class ChatHistoryLogSQL(Base):
     memory_reason = Column(String, nullable=True)
     thought_process = Column(Text, nullable=True)
     client_meta = Column(JSONB, nullable=True)
+    # Issue #5034 (explore-talk spec): on a car-session turn row, how the
+    # spoken line entered -- car_clock / car_voice / typed (see explore_talk.TURN_ORIGINS).
+    # NULL for lanes that do not stamp and for every row written before this
+    # column existed. Added by manual_migration_explore_talk_v1.sql.
+    turn_origin = Column(String, nullable=True)
     llm_uncertainty_source = Column(String, nullable=True)
     llm_mean_logprob = Column(Float, nullable=True)
     llm_min_logprob = Column(Float, nullable=True)

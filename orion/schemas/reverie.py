@@ -316,9 +316,16 @@ class ResonanceAlertV1(BaseModel):
 # ReverieChainV1, CompactionRequestV1, ResonanceAlertV1 above) is retired: those models stay only so the
 # history in substrate_reverie_* still parses.
 
-ReverieSeedKind = Literal["absence", "lost_bet", "far_memory"]
-# Patch 1 builds the three world seeds. Rehearse, body change and contradiction are Patch 2.
-REVERIE_SEED_KINDS: tuple[str, ...] = ("absence", "lost_bet", "far_memory")
+ReverieSeedKind = Literal[
+    "absence", "lost_bet", "far_memory", "rehearse", "body_change", "contradiction"
+]
+# Patch 1: absence / lost_bet / far_memory. Patch 2: rehearse / body_change / contradiction.
+REVERIE_SEED_KINDS: tuple[str, ...] = (
+    "absence", "lost_bet", "far_memory", "rehearse", "body_change", "contradiction"
+)
+# Where an accepted question is offered. Focus slot (investigate line) vs self-question pool (self-inquiry).
+FOCUS_SEED_KINDS: frozenset[str] = frozenset({"absence", "lost_bet", "far_memory", "rehearse"})
+SELF_QUESTION_SEED_KINDS: frozenset[str] = frozenset({"body_change", "contradiction"})
 
 MAX_REVERIE_QUESTION_CHARS = 300
 MAX_REVERIE_WHY_CHARS = 200
@@ -341,10 +348,12 @@ class ReverieSeedV1(BaseModel):
     """The one piece of real material a reverie starts from (code-picked, no LLM).
 
     ``thread_key`` names what the seed is about (a person's routine, a bet template and probability bin, a
-    memory pair). Two reveries on the same thread_key within ORION_REVERIE_THREAD_LAPSE_DAYS share a
-    ``thread_id``. Every ref resolves to a stored row: ``vision_percept_expectation:<expectation_id>``,
-    ``self_bet_bin:<faculty>:<lo>-<hi>`` (prediction_turn_self_bet, faculty x stated-p bin),
-    ``episode_memory:<id>`` / ``stance:<id>`` / ``person_fact:<id>`` (orion/memory/lived_memory.py doc ids).
+    memory pair, an open promise, a commit, a self-definition version). Two reveries on the same
+    thread_key within ORION_REVERIE_THREAD_LAPSE_DAYS share a ``thread_id``. Every ref resolves to a
+    stored row or an immutable git object: ``vision_percept_expectation:<expectation_id>``,
+    ``self_bet_bin:<faculty>:<lo>-<hi>``, ``episode_memory:<id>`` / ``stance:<id>`` / ``person_fact:<id>``,
+    ``promise:<act_id>``, ``chat_turn:<correlation_id>``, ``commit:<sha>`` / ``path:<repo-relative>``,
+    ``self_definition:<entry_id>``. Body-change refs are SHA + paths only; reverie never reads the body atlas.
     """
 
     model_config = ConfigDict(extra="forbid")

@@ -45,6 +45,10 @@ class AitownChatHistoryLogSQL(Base):
     memory_reason = Column(String, nullable=True)
     thought_process = Column(Text, nullable=True)
     client_meta = Column(JSONB, nullable=True)
+    # Column-for-column identical with ChatHistoryLogSQL (see that model):
+    # issue #5034's car-turn origin stamp, added by
+    # manual_migration_explore_talk_v1.sql to both tables.
+    turn_origin = Column(String, nullable=True)
     llm_uncertainty_source = Column(String, nullable=True)
     llm_mean_logprob = Column(Float, nullable=True)
     llm_min_logprob = Column(Float, nullable=True)

@@ -385,8 +385,8 @@ class MindLoopRuntime:
         except Exception as exc:  # noqa: BLE001 -- a crash is a failed thought (refractory holds: no hot loop)
             self.log.exception(f"{self.identity.name}_thought_crashed thought=%s", thought_id)
             await self._open_thought(act, now)
-            await self._close(act, component, produced=False,
-                              note=f"{woke} | failed: {type(exc).__name__}: {str(exc)[:160]}")
+            await self._close(act, component, produced=False, note=self._thought_close_note(
+                woke, f"failed: {type(exc).__name__}: {str(exc)[:160]}"))
             return
         if reply.kind != "model":
             self._note_no_model(reply, self.clock())   # the backoff counts from the end of the try
@@ -402,7 +402,7 @@ class MindLoopRuntime:
             # The instance holds the act open and closes it itself later (the curiosity replica grades a
             # plan on the run it ordered). Prime's _conclude never returns None.
             return
-        await self._close(act, component, produced=produced, note=f"{woke} | {note}")
+        await self._close(act, component, produced=produced, note=self._thought_close_note(woke, note))
 
     async def _settle_reply(self, act: ActV1, thought_id: str, inputs: Any, now: datetime,
                             reply: ModelReply) -> tuple[bool, str]:
@@ -502,6 +502,10 @@ class MindLoopRuntime:
 
     def _woke_note(self) -> str:
         raise NotImplementedError
+
+    def _thought_close_note(self, woke: str, note: str) -> str:
+        """The sentence stored on the thought act: why it woke, then what it concluded."""
+        return f"{woke} | {note}"
 
     async def _ask(self, inputs: Any, now: datetime) -> ModelReply:
         raise NotImplementedError

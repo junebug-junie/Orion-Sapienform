@@ -7,7 +7,6 @@ import base64
 import json
 import logging
 import os
-import sys
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -16,6 +15,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 
 from scripts.settings import settings
+from scripts.docker_caller_guard import is_docker_network_caller
 from scripts.cortex_request_builder import (
     HubRequestValidationError,
     build_chat_request,
@@ -31,7 +31,11 @@ from scripts.chat_history import (
     publish_chat_turn,
     select_reasoning_trace_for_history,
 )
-from scripts.chat_history_rehydrate import append_live_assistant_reply, trim_history_window
+from scripts.chat_history_rehydrate import (
+    append_live_assistant_reply,
+    blend_history_with_other_chats,
+    trim_history_window,
+)
 from scripts.social_room import (
     apply_social_memory_summary_to_payload,
     hub_direct_room_identity,
@@ -40,20 +44,10 @@ from scripts.social_room import (
 )
 from scripts import social_room_inspection_cache
 from scripts.cortex_chat_display import hub_effective_chat_text
-from scripts.agent_claude_input import prepare_agent_claude_input
 from scripts.outreach_provenance import reply_stamp_for_session
 from scripts.utils import split_sentences
-from scripts.fcc_claude_bridge import (
-    active_turns,
-    build_harness_reasoning_trace,
-    context_overflow_operator_hint,
-    is_context_overflow_text,
-    run_turn_from_settings,
-)
 from scripts.turn_cancel import cancel_in_flight_turn, run_awaitable_cancel_on_ws_disconnect
 from scripts.settings import settings
-from orion.fcc.sandbox_sync import record_sync_skip, sync_fcc_sandbox
-from scripts.fcc_model_mapping import DEFAULT_FCC_MODEL_LABEL
 from scripts.trace_payloads import extract_agent_trace_payload
 from scripts.voice_stt_errors import (
     build_audio_debug,
@@ -65,6 +59,7 @@ from scripts.workflow_payloads import extract_workflow_payload
 from scripts.mutation_cognition_context import build_mutation_cognition_context
 from scripts.presence_session import inject_session_presence
 from scripts import chat_turn_affect
+from scripts import explore_talk
 from scripts.substrate_effect_pipeline import run_substrate_effect_pipeline
 from scripts.repair_pressure_wiring import attach_repair_pressure_contract
 from scripts.warm_start import mini_personality_summary
@@ -90,6 +85,7 @@ logger = logging.getLogger("orion-hub.ws")
 # (as it already does) is automatically visible here with no separate
 # register/clear calls to keep in sync at every turn site.
 _ACTIVE_TURNS_BY_CONNECTION: Dict[str, Dict[str, Optional[str]]] = {}
+
 
 
 async def cancel_active_turn_for_connection(
@@ -491,7 +487,13 @@ async def _rehydrate_connection_history(
         return 0
 
 
-async def drain_queue(websocket: WebSocket, queue: asyncio.Queue, cache: Optional[BiometricsCache]):
+async def drain_queue(
+    websocket: WebSocket,
+    queue: asyncio.Queue,
+    cache: Optional[BiometricsCache],
+    *,
+    connection_id: Optional[str] = None,
+):
     try:
         while websocket.client_state.name == "CONNECTED":
             msg = await queue.get()
@@ -516,6 +518,9 @@ async def drain_queue(websocket: WebSocket, queue: asyncio.Queue, cache: Optiona
                     (perf_counter() - queued_at) * 1000.0,
                     queue.qsize(),
                 )
+                # Quiet does not start here. Hub finishing the send is not the
+                # speaker finishing. The Pi reports aplay's result as
+                # playback_done, and that is what arms the clock.
             queue.task_done()
             await asyncio.sleep(0.01)
     except asyncio.CancelledError:
@@ -712,6 +717,7 @@ async def synthesize_tts_reply(
         )
         return {
             "audio_response": result.audio_b64,
+            "correlation_id": correlation_id,
             # Not `text` — the UI treats d.text like llm_response and would duplicate the bubble.
             "tts_source_text": text,
             "tts_meta": {
@@ -847,6 +853,15 @@ async def run_tts_remote(
         if not result:
             return
         msg = {**result, "state": "speaking" if "audio_response" in result else "idle"}
+        # Chunk position rides the frame so a device report can say WHICH part
+        # of the reply it covers (review round 3: one spoken reply is several
+        # chunks, and per-chunk rows alone cannot answer "did she hear the
+        # whole line"). The browser ignores unknown keys; talk_client echoes
+        # both back in playback_done. An older client that does not echo them
+        # leaves Hub writing per-chunk rows with no position -- same as before,
+        # just without a line verdict.
+        msg["chunk_index"] = index
+        msg["chunk_total"] = total
         if "tts_error" in result:
             # Stop the stream rather than skipping ahead. Playing chunk 3
             # after chunk 2 failed would speak a reply with a hole in the
@@ -857,161 +872,6 @@ async def run_tts_remote(
             await queue.put(msg)
             return
         await queue.put(msg)
-
-
-def _agent_claude_enabled() -> bool:
-    return bool(getattr(settings, "HUB_AGENT_CLAUDE_ENABLED", False))
-
-
-async def _run_agent_claude_turn_ws(
-    *,
-    websocket: WebSocket,
-    data: Dict[str, Any],
-    transcript: str,
-    trace_id: str,
-    biometrics_cache: Any,
-) -> Optional[Dict[str, Any]]:
-    """Run FCC harness turn; stream claude_step frames. Returns final payload or None if error sent."""
-    if not _agent_claude_enabled():
-        await websocket.send_json(
-            await _with_biometrics(
-                {
-                    "error": "Agent Claude mode is disabled",
-                    "error_code": "agent_claude_disabled",
-                    "mode": "agent-claude",
-                    "correlation_id": trace_id,
-                },
-                cache=biometrics_cache,
-            )
-        )
-        return None
-
-    turn = prepare_agent_claude_input(transcript)
-    fcc_label = str(data.get("fcc_model_label") or DEFAULT_FCC_MODEL_LABEL).strip() or DEFAULT_FCC_MODEL_LABEL
-
-    final_text = ""
-    final_meta: Dict[str, Any] = {}
-    harness_steps: List[Dict[str, Any]] = []
-
-    async def _consume() -> Optional[Dict[str, Any]]:
-        nonlocal final_text, final_meta
-        async for event in run_turn_from_settings(
-            prompt=turn.prompt,
-            fcc_model_label=fcc_label,
-            correlation_id=trace_id,
-        ):
-            etype = str(event.get("type") or "")
-            if etype == "step":
-                step = event.get("step") if isinstance(event.get("step"), dict) else {}
-                harness_steps.append(step)
-                await websocket.send_json(
-                    await _with_biometrics(
-                        {
-                            "kind": "claude_step",
-                            "correlation_id": trace_id,
-                            "mode": "agent-claude",
-                            "step": step,
-                        },
-                        cache=biometrics_cache,
-                    )
-                )
-            elif etype == "error":
-                partial = str(event.get("llm_response") or "")
-                await websocket.send_json(
-                    await _with_biometrics(
-                        {
-                            "error": str(event.get("error") or "agent-claude failed"),
-                            "error_code": str(event.get("error_code") or "fcc_claude_nonzero_exit"),
-                            "mode": "agent-claude",
-                            "correlation_id": trace_id,
-                            "llm_response": partial or None,
-                            "metadata": event.get("metadata"),
-                        },
-                        cache=biometrics_cache,
-                    )
-                )
-                return None
-            elif etype == "final":
-                final_text = str(event.get("llm_response") or "")
-                final_meta = event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
-        return {
-            "llm_response": final_text,
-            "fcc_model_label": fcc_label,
-            "metadata": final_meta,
-            "harness_steps": harness_steps,
-        }
-
-    return await run_awaitable_cancel_on_ws_disconnect(
-        websocket,
-        _consume(),
-        bus=None,
-        correlation_id=trace_id,
-        kind="agent-claude",
-    )
-
-
-_fcc_sandbox_sync_lock = asyncio.Lock()
-
-
-async def _sync_fcc_sandbox_background(connection_id: str) -> None:
-    """Best-effort, serialized, turn-aware wrapper around ``sync_fcc_sandbox``.
-
-    Runs as a detached task from the WS connect handler (see its call site) so a
-    slow/unreachable origin can't delay connection readiness. Serialized via
-    ``_fcc_sandbox_sync_lock`` so two connects arriving close together can't race
-    each other's git invocations on the same shared sandbox path, and skipped
-    entirely while any FCC turn is in flight (``active_turns()``) so a reset/clean
-    never runs against a workspace a claude subprocess is still reading/writing.
-    """
-    # A test process must never mutate the live sandbox. Not hypothetical: the
-    # hub suite drives the real websocket_endpoint() (see
-    # test_workflow_schedule_runtime_paths.py), which reaches this hook with the
-    # real HUB_AGENT_CLAUDE_WORKSPACE from .env. That was harmless while the sync
-    # only *read* git status and bailed on dirt; the moment it gained a rescue +
-    # reset path it started stashing and moving Orion's actual checkout -- caught
-    # live on 2026-08-14, stash@{1} authored by the test runner. Mocking it in
-    # each test would work until the next test forgets; this cannot be forgotten.
-    # PYTEST_CURRENT_TEST alone is not enough: it is set per test *item*, so a task
-    # or thread that outlives the item -- which is exactly what this fire-and-forget
-    # task is -- can observe it as unset. `sys.modules` is stable for the whole
-    # process, and hub never imports pytest in production.
-    if os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules:
-        logger.info("fcc_sandbox_sync_skipped_test_process connection_id=%s", connection_id)
-        record_sync_skip(
-            getattr(settings, "HUB_AGENT_CLAUDE_WORKSPACE", None),
-            "skipped_test_process",
-        )
-        return
-
-    if active_turns():
-        logger.info(
-            "fcc_sandbox_sync_skipped_turn_in_flight connection_id=%s", connection_id
-        )
-        # Recorded, not just logged: an unrecorded skip would leave the status
-        # surface reporting whatever the previous connect saw, which is exactly
-        # the "looks fine, is stale" failure this whole patch exists to kill.
-        record_sync_skip(
-            getattr(settings, "HUB_AGENT_CLAUDE_WORKSPACE", None),
-            "skipped_turn_in_flight",
-        )
-        return
-    async with _fcc_sandbox_sync_lock:
-        # Re-check after acquiring the lock: a turn may have started while queued.
-        if active_turns():
-            logger.info(
-                "fcc_sandbox_sync_skipped_turn_in_flight connection_id=%s", connection_id
-            )
-            record_sync_skip(
-                getattr(settings, "HUB_AGENT_CLAUDE_WORKSPACE", None),
-                "skipped_turn_in_flight",
-            )
-            return
-        sync_result = await asyncio.to_thread(
-            sync_fcc_sandbox, getattr(settings, "HUB_AGENT_CLAUDE_WORKSPACE", None)
-        )
-        logger.info(
-            "fcc_sandbox_sync connection_id=%s result=%s", connection_id, sync_result
-        )
 
 
 async def websocket_endpoint(websocket: WebSocket):
@@ -1051,16 +911,8 @@ async def websocket_endpoint(websocket: WebSocket):
     connection_id = str(uuid.uuid4())
     await websocket.send_json({"type": "connection_ready", "connection_id": connection_id})
 
-    # Refresh Orion's disposable FCC sandbox checkout (HUB_AGENT_CLAUDE_WORKSPACE) to
-    # current origin/main once per browser session, not per turn -- see
-    # orion/fcc/sandbox_sync.py for why this lives here and what it guards against.
-    # Fire-and-forget: runs in the background so a slow/unreachable origin can't delay
-    # this connection's readiness handshake, and _fcc_sandbox_sync_lock plus the
-    # active-turn check keep it from racing a concurrent connection's sync or
-    # resetting the workspace out from under a claude subprocess that's still running
-    # with cwd=workspace. Best-effort: a sync failure just degrades to "this turn sees
-    # a stale checkout", never breaks the connection.
-    asyncio.create_task(_sync_fcc_sandbox_background(connection_id))
+    # No sandbox git sync here any more (issue #4358): Orion can write the sandbox's .git/config, so
+    # git in the Hub would run Orion's config next to the Hub's socket. The governor syncs it.
 
     client_meta = {
         "user_agent": websocket.headers.get("user-agent"),
@@ -1083,9 +935,17 @@ async def websocket_endpoint(websocket: WebSocket):
     ]
 
     tts_q: asyncio.Queue = asyncio.Queue()
-    if notification_cache is not None:
-        notification_cache.register_queue(tts_q)
-    drain_task = asyncio.create_task(drain_queue(websocket, tts_q, biometrics_cache))
+    # Explore-talk (spec 2026-12-11, issues #5034/#5035): the three outbound
+    # registries -- notifications, endogenous outreach, room relay -- are NOT
+    # registered at accept any more. A car socket must never be in them (mail,
+    # notifications, and room replies would play on the car speaker, including
+    # after the session ended), and Hub cannot know which kind of socket this
+    # is until its first frame. Browser tabs send their `session_hello`
+    # handshake immediately on connect, so _register_outbound_registries below
+    # runs within milliseconds of accept for every browser tab -- the
+    # open-but-idle-tab outreach case the old accept-time comment cared about
+    # is unchanged in practice. A car socket never calls it at all.
+    drain_task = asyncio.create_task(drain_queue(websocket, tts_q, biometrics_cache, connection_id=connection_id))
     # Active FCC / harness turn for this socket — cancelled on WS disconnect.
     active_turn: Dict[str, Optional[str]] = {"correlation_id": None, "kind": None}
     # Registered by reference: mutating active_turn above is automatically visible
@@ -1096,13 +956,43 @@ async def websocket_endpoint(websocket: WebSocket):
     # outbound queue (to push an unsolicited Orion bubble) and active_turn (so it
     # never speaks over a turn in flight). Best-effort: outreach is optional.
     endogenous_outreach = getattr(scripts.main, "endogenous_outreach", None)
-    if endogenous_outreach is not None:
-        endogenous_outreach.register_connection(connection_id, tts_q, active_turn)
     # Same queue, so a Claude reply reaches the browser by the identical path
     # an Orion outreach bubble does.
     room_relay = getattr(scripts.main, "room_claude_relay", None)
-    if room_relay is not None:
-        room_relay.register_connection(connection_id, tts_q)
+
+    # One join per socket. The hello path and the message-path backstop both
+    # call _register_outbound_registries; re-registering would reset the
+    # session_id outreach and the room relay already learned.
+    _outbound_registered = False
+
+    def _register_outbound_registries() -> None:
+        """Join the notification / outreach / room-relay fan-out. Called on
+        the browser's session_hello handshake AND, as a backstop, on the first
+        ordinary message from a non-car socket -- NOT at accept: a verified car
+        socket must stay out of all three (explore-talk spec; otherwise mail,
+        notifications, and room replies play on the car speaker even after the
+        session ended). note_busy/note_idle/note_session on an unregistered
+        connection are no-ops, so the loop below is safe before this runs.
+
+        The backstop matters because app.js only sends the connect-time hello
+        when it already has a stored session id (static/js/app.js:11809
+        `if (orionSessionId)`): a first-ever tab, a cleared-storage or private
+        window has none, so it never sends that hello. Without this it would
+        sit outside the fan-out for the whole life of the socket -- no outreach
+        bubble, no notifications, no room replies -- which is exactly the
+        unsolicited-mail path this move was supposed to leave intact.
+        Idempotent: outreach and room relay key their registry by connection_id
+        and re-registering would reset a session_id already learned."""
+        nonlocal _outbound_registered
+        if _outbound_registered:
+            return
+        _outbound_registered = True
+        if notification_cache is not None:
+            notification_cache.register_queue(tts_q)
+        if endogenous_outreach is not None:
+            endogenous_outreach.register_connection(connection_id, tts_q, active_turn)
+        if room_relay is not None:
+            room_relay.register_connection(connection_id, tts_q)
 
     try:
         while True:
@@ -1120,9 +1010,92 @@ async def websocket_endpoint(websocket: WebSocket):
                 data: Dict[str, Any] = json.loads(raw)
             except json.JSONDecodeError:
                 continue
+
+            # Explore-talk car claim (issue #5035). `audio_origin=car` is a
+            # client claim on a socket /ws accepts with no credential check;
+            # it is never authority by itself. The host check is the peer IP
+            # against HUB_EXPLORE_TALK_CAR_IPS (empty = refuse every claim).
+            # A refused claim keeps the socket as an ordinary socket -- it
+            # does not join the thread as the car, is not registered with
+            # outreach/notifications/room relay, and never reaches the quiet
+            # clock. The lease id is a separate field (car_lease_id), never
+            # the chat session_id.
+            if (str(data.get("audio_origin") or "").strip() == "car"
+                    or explore_talk.is_car_socket(connection_id)):
+                if str(data.get("type") or "").strip() == "playback_done":
+                    if explore_talk.is_car_socket(connection_id):
+                        def _chunk_int(key: str) -> Optional[int]:
+                            v = data.get(key)
+                            return v if isinstance(v, int) and not isinstance(v, bool) else None
+                        explore_talk.note_device_playback(
+                            connection_id,
+                            ok=bool(data.get("ok")),
+                            correlation_id=str(data.get("correlation_id") or "").strip() or None,
+                            chunk_index=_chunk_int("chunk_index"),
+                            chunk_total=_chunk_int("chunk_total"),
+                            device=str(data.get("device") or "").strip() or None,
+                        )
+                    continue
+                if not bool(getattr(settings, "HUB_EXPLORE_TALK_ENABLED", False)):
+                    explore_talk.refuse_car_claim(
+                        connection_id, reason="switch_off", peer=client_meta.get("client_host"),
+                    )
+                    await _safe_ws_send_json(websocket, {
+                        "error": "Car audio is off (HUB_EXPLORE_TALK_ENABLED=false).",
+                        "state": "idle",
+                    })
+                    logger.info("explore_talk_car_claim_refused reason=switch_off conn=%s", connection_id)
+                    continue
+                if not explore_talk.car_host_allowed(
+                    client_meta.get("client_host"),
+                    str(getattr(settings, "HUB_EXPLORE_TALK_CAR_IPS", "") or ""),
+                ):
+                    explore_talk.refuse_car_claim(
+                        connection_id, reason="host", peer=client_meta.get("client_host"),
+                    )
+                    await _safe_ws_send_json(websocket, {
+                        "error": "Car claim refused: this host is not the car.",
+                        "state": "idle",
+                    })
+                    logger.warning(
+                        "explore_talk_car_claim_refused reason=host conn=%s peer=%r",
+                        connection_id, client_meta.get("client_host"),
+                    )
+                    continue
+                if not explore_talk.is_car_socket(connection_id):
+                    _CAR_SOCKETS[connection_id] = {
+                        "websocket": websocket,
+                        "tts_q": tts_q,
+                        "lease_id": str(data.get("car_lease_id") or "").strip() or None,
+                    }
+                    explore_talk.register_car_socket(
+                        connection_id, lease_id=_CAR_SOCKETS[connection_id]["lease_id"],
+                    )
+                    logger.info(
+                        "explore_talk_car_socket_accepted conn=%s peer=%s lease=%s",
+                        connection_id, client_meta.get("client_host"),
+                        _CAR_SOCKETS[connection_id]["lease_id"],
+                    )
+                # A car socket speaks into her open browser thread, never its
+                # own id and never "unknown": resolve it here per message.
+                data["session_id"] = explore_talk.resolve_car_browser_session(connection_id)
+                if not data["session_id"]:
+                    await _safe_ws_send_json(websocket, {
+                        "error": "No open browser thread; the car cannot start a turn.",
+                        "state": "idle",
+                    })
+                    logger.info("explore_talk_car_turn_refused reason=no_browser_thread conn=%s", connection_id)
+                    continue
+                # Her held-talk turn during the quiet: her turn wins, the
+                # clock waits for this reply's playback (note_playback_done).
+                explore_talk.note_user_turn(connection_id)
+                if data.get("audio"):
+                    data["turn_origin"] = explore_talk.TURN_ORIGIN_CAR_VOICE
+                elif data.get("text_input") or data.get("text") or data.get("content"):
+                    data["turn_origin"] = explore_talk.TURN_ORIGIN_TYPED
             if endogenous_outreach is not None:
                 # Set for EVERY mode. active_turn["correlation_id"] is only
-                # populated by the unified-orion and agent-claude lanes, so the
+                # populated by the unified orion/agent lane, so the
                 # UI's Quick / Story / Agent modes would otherwise look idle to
                 # outreach for the whole duration of a real turn.
                 endogenous_outreach.note_busy(connection_id)
@@ -1133,6 +1106,18 @@ async def websocket_endpoint(websocket: WebSocket):
             # otherwise only arrives on an outbound message), so outreach posts
             # to its fallback session rather than the thread on screen.
             if str(data.get("type") or "").strip() == "session_hello":
+                # A refused car claim must not join the fan-out on a later
+                # handshake. Mail would play on the speaker.
+                if explore_talk.car_claim_barred(connection_id):
+                    logger.warning(
+                        "explore_talk_car_claim_barred_hello conn=%s", connection_id,
+                    )
+                    continue
+                # A session_hello handshake is a browser tab (a car socket
+                # never sends one): this is where the outbound registries are
+                # joined and where Hub learns her open thread for car turns.
+                _register_outbound_registries()
+                explore_talk.note_browser_session(connection_id, data.get("session_id"))
                 if endogenous_outreach is not None:
                     endogenous_outreach.note_session(connection_id, data.get("session_id"))
                 _rr = getattr(scripts.main, "room_claude_relay", None)
@@ -1164,6 +1149,17 @@ async def websocket_endpoint(websocket: WebSocket):
             )
             session_id = data.get("session_id")
             publish_session_id = session_id or "unknown"
+            if not explore_talk.is_car_socket(connection_id):
+                # Browser tabs keep their thread current on every message;
+                # car sockets resolve theirs at the claim gate instead. A
+                # non-car socket that never sent session_hello (first-ever tab,
+                # cleared storage -- app.js only sends the hello when it has a
+                # stored session id) joins the fan-out here, once. A REFUSED
+                # car claim stays barred from all three registries on this
+                # socket too (issue #5035): mail would play on the speaker.
+                if not explore_talk.car_claim_barred(connection_id):
+                    _register_outbound_registries()
+                explore_talk.note_browser_session(connection_id, session_id)
             if endogenous_outreach is not None:
                 # session_id is client-side (localStorage) and only reaches Hub
                 # here, so this is the one place outreach can learn which thread
@@ -1182,8 +1178,6 @@ async def websocket_endpoint(websocket: WebSocket):
 
             # 2. Map modes to verbs for the Visualizer
             if mode == "agent":
-                trace_verb = "task_execution"
-            elif mode == "agent-claude":
                 trace_verb = "task_execution"
             elif mode == "council":
                 trace_verb = "council_deliberation"
@@ -1212,6 +1206,18 @@ async def websocket_endpoint(websocket: WebSocket):
                 except Exception:
                     audio_byte_len = 0
                 client_audio_meta = sanitize_client_audio_meta(data.get("client_audio_meta"))
+                if (
+                    client_audio_meta
+                    and client_audio_meta.get("capture_device")
+                    and explore_talk.is_car_socket(connection_id)
+                ):
+                    # Review round 3 (Q4): which card captured this clip must
+                    # outlive whoever ran app.cli talk -- one durable row per
+                    # car clip, next to the playback rows that name speakers.
+                    explore_talk.note_capture_device(
+                        connection_id,
+                        device=str(client_audio_meta["capture_device"]),
+                    )
                 if client_audio_meta:
                     logger.info(
                         "voice.ws.audio_received session_id=%s audio_bytes=%d client_meta=%s",
@@ -1411,6 +1417,23 @@ async def websocket_endpoint(websocket: WebSocket):
 
             trace_id = str(uuid.uuid4())
 
+            # Cross-chat blend (2026-12-13 design): her message is on the tab's
+            # list now, so read her OTHER browser sessions and build a blended
+            # COPY for this turn only. `history` itself is never touched -- it
+            # is what trim/append mutate and what publish_chat_turn writes
+            # under this session id. Behind HUB_HISTORY_ALL_CHATS_ENABLED, on
+            # since 2026-12-13; a failed read leaves the tab's own lines. An open tab is exactly
+            # the case this exists for, so it runs on every turn, not only an
+            # empty-list restore.
+            turn_history = await blend_history_with_other_chats(
+                history,
+                session_id=session_id,
+                max_turns=turns,
+                max_age_hours=float(getattr(settings, "HUB_HISTORY_REHYDRATE_MAX_AGE_HOURS", 48.0)),
+                enabled=bool(getattr(settings, "HUB_HISTORY_ALL_CHATS_ENABLED", False)),
+                correlation_id=trace_id,
+            )
+
             # "agent" rides the exact same FCC/harness-governor path as
             # "orion" -- same claude -p spawn mechanism, same
             # run_unified_turn plumbing, just tagged differently below for
@@ -1438,6 +1461,34 @@ async def websocket_endpoint(websocket: WebSocket):
             reply_stamp: Dict[str, Any] = {}
             if bus and not no_write:
                 reply_stamp = await reply_stamp_for_session(session_id)
+            # Deterministic chat claim for a named PR: do not enter the unified FCC turn.
+            if client_mode in ("orion", "agent"):
+                from scripts.pr_review_claim_chat import handle_pr_review_claim_chat
+
+                claim_reply = await handle_pr_review_claim_chat(
+                    transcript, correlation_id=trace_id, requested_by=f"chat:ws:{client_mode}")
+                if claim_reply is not None:
+                    text = str(claim_reply.get("text") or "")
+                    await _safe_ws_send_json(
+                        websocket,
+                        await _with_biometrics(
+                            {
+                                "llm_response": text,
+                                "state": "idle",
+                                "chat_route": claim_reply.get("chat_route"),
+                                "pr_review_claim": {
+                                    "ok": claim_reply.get("ok"),
+                                    "outcome": claim_reply.get("outcome"),
+                                    "pr_number": claim_reply.get("pr_number"),
+                                },
+                            },
+                            cache=biometrics_cache,
+                        ),
+                    )
+                    if text:
+                        append_live_assistant_reply(history, text)
+                    trim_history_window(history, turns)
+                    continue
             if client_mode in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED:
                 if not settings.ORION_HARNESS_GOVERNOR_ENABLED:
                     # Pop the user turn just appended above -- no assistant
@@ -1520,12 +1571,9 @@ async def websocket_endpoint(websocket: WebSocket):
                         cache=biometrics_cache,
                     ),
                 )
-                # "orion" or "agent" -- both are FCC-via-governor turns now;
-                # turn_cancel.py's cancel_in_flight_turn() already treats
-                # any kind other than "agent-claude"/"agent_claude" as "the
-                # default: Orion unified harness motor (and any other
-                # FCC-via-governor path)", so this needs no matching change
-                # there.
+                # "orion" or "agent" -- both are FCC-via-governor turns;
+                # turn_cancel.py's cancel_in_flight_turn() sends every kind
+                # to the harness governor's cancel.
                 active_turn["kind"] = client_mode
                 # Affect bracket, leg 1 of 2. Fired here rather than earlier
                 # (right after voice.stt.done) on purpose: everything between
@@ -1554,7 +1602,11 @@ async def websocket_endpoint(websocket: WebSocket):
                 # then, so there is no transcript belonging to that window,
                 # and reusing this one would present her opening words as if
                 # they were her reaction to Orion's reply.
-                if retro_origin == "juniper":     # a guest's chat-box turn is not a read of Juniper
+                if retro_origin == "juniper" and not explore_talk.is_car_socket(connection_id):
+                    # A guest's chat-box turn is not a read of Juniper. A car
+                    # turn is hers, but she is AT THE CAR: the affect capture
+                    # is her laptop webcam and mic, so firing it would record
+                    # an empty room attributed to her car session.
                     chat_turn_affect.fire(
                         settings=settings,
                         trigger=chat_turn_affect.TRIGGER_PRE,
@@ -1574,7 +1626,9 @@ async def websocket_endpoint(websocket: WebSocket):
                             user_message=transcript,
                             payload=data,
                             continuity_messages=build_continuity_messages(
-                                history=history,
+                                # turn_history: this tab's lines plus the blend
+                                # copy (see blend_history_with_other_chats above).
+                                history=turn_history,
                                 latest_user_prompt=transcript,
                                 turns=turns,
                                 keep_timestamps=True,
@@ -1586,6 +1640,13 @@ async def websocket_endpoint(websocket: WebSocket):
                             client_meta=reply_stamp or None,
                             # A guest on the game page is never Juniper (scripts/retro_commentary.py).
                             utterance_origin="juniper" if retro_origin == "juniper" else None,
+                            # A socket opened from a Docker network (Orion's sandbox) is never her browser
+                            # (issue #4932: gates POST /api/body/move).
+                            caller_outside_docker=not is_docker_network_caller(
+                                getattr(websocket.client, "host", None)),
+                            # Issue #5034: car_voice / typed stamped at the car
+                            # claim gate; None for every browser turn.
+                            turn_origin=str(data.get("turn_origin") or "").strip() or None,
                         ),
                         bus=rpc_bus or bus,
                         correlation_id=trace_id,
@@ -1612,7 +1673,9 @@ async def websocket_endpoint(websocket: WebSocket):
                     # finding, 2026-08-26). A disconnect is the one case
                     # where the missing half of the pair is the correct
                     # outcome.
-                    if websocket.client_state == WebSocketState.CONNECTED and retro_origin == "juniper":
+                    if (websocket.client_state == WebSocketState.CONNECTED and retro_origin == "juniper"
+                            and not explore_talk.is_car_socket(connection_id)):
+                        # Car turn: no laptop webcam recording of an empty room.
                         chat_turn_affect.fire(
                             settings=settings,
                             trigger=chat_turn_affect.TRIGGER_POST,
@@ -1657,7 +1720,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     _retro_commentary.note_reply_frames(orion_turn_frames)
                 if websocket.client_state == WebSocketState.CONNECTED:
                     orion_final_text = extract_unified_turn_final_text(orion_turn_frames)
-                    dispatch_tts_reply(
+                    _orion_will_tts = dispatch_tts_reply(
                         text=orion_final_text,
                         disable_tts=disable_tts,
                         tts_client=tts_client,
@@ -1666,6 +1729,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         session_id=session_id,
                         lane=client_mode,
                     )
+                    explore_talk.note_car_turn_dispatch(connection_id, _orion_will_tts, correlation_id=trace_id)
                 # Orion's reply joins history (see append_live_assistant_reply).
                 append_live_assistant_reply(history, extract_unified_turn_final_text(orion_turn_frames))
                 trim_history_window(history, turns)
@@ -1678,7 +1742,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 continue
 
             continuity_messages = build_continuity_messages(
-                history=history,
+                history=turn_history,
                 latest_user_prompt=transcript,
                 turns=turns,
             )
@@ -1930,183 +1994,138 @@ async def websocket_endpoint(websocket: WebSocket):
             inline_think_content: Optional[str] = None
             thinking_source: str = "none"
             explicit_reasoning_trace: Optional[Dict[str, Any]] = None
-            used_agent_claude_lane = False
             workflow_metadata_only = False
             resp = None
             cortex_result_dump: Dict[str, Any] = {}
             try:
                 logger.info("voice.chat.start corr=%s session_id=%s", trace_id, session_id)
-                if client_mode == "agent-claude":
-                    used_agent_claude_lane = True
-                    active_turn["correlation_id"] = trace_id
-                    active_turn["kind"] = "agent-claude"
-                    try:
-                        agent_claude_out = await _run_agent_claude_turn_ws(
-                            websocket=websocket,
-                            data=data,
-                            transcript=transcript or "",
-                            trace_id=trace_id,
-                            biometrics_cache=biometrics_cache,
-                        )
-                    finally:
-                        active_turn["correlation_id"] = None
-                        active_turn["kind"] = None
-                    if agent_claude_out is None:
-                        continue
-                    orion_response_text = str(agent_claude_out.get("llm_response") or "")
-                    agent_trace = None
-                    cortex_result_dump = {}
-                    route_debug = route_debug if isinstance(route_debug, dict) else {}
-                    agent_meta: Dict[str, Any] = {
-                        "fcc_model_label": agent_claude_out.get("fcc_model_label"),
-                        **(agent_claude_out.get("metadata") or {}),
+                resp: CortexChatResult = await cortex_client.chat(chat_req, correlation_id=trace_id)
+                orion_response_text = hub_effective_chat_text(resp)
+                if resp.cortex_result and isinstance(resp.cortex_result.recall_debug, dict):
+                    recall_debug = resp.cortex_result.recall_debug
+                    memory_digest = recall_debug.get("memory_digest")
+                agent_trace = extract_agent_trace_payload(resp.cortex_result)
+                cortex_result_dump = (
+                    resp.cortex_result.model_dump(mode="json")
+                    if getattr(resp, "cortex_result", None) is not None and hasattr(resp.cortex_result, "model_dump")
+                    else {}
+                )
+                raw_traces = getattr(resp.cortex_result, "metacog_traces", None)
+                if isinstance(raw_traces, list):
+                    metacog_traces = [t for t in raw_traces if isinstance(t, dict)]
+                gateway_meta = resp.cortex_result.metadata if resp.cortex_result and isinstance(resp.cortex_result.metadata, dict) else {}
+                explicit_reasoning_trace = (
+                    cortex_result_dump.get("reasoning_trace")
+                    if isinstance(cortex_result_dump, dict) and isinstance(cortex_result_dump.get("reasoning_trace"), dict)
+                    else None
+                )
+                reasoning_content = (
+                    (gateway_meta or {}).get("reasoning_content")
+                    or (cortex_result_dump.get("reasoning_content") if isinstance(cortex_result_dump, dict) else None)
+                    or (((cortex_result_dump.get("raw") or {}).get("reasoning_content")) if isinstance(cortex_result_dump.get("raw"), dict) else None)
+                )
+                inline_think_content = (
+                    (gateway_meta or {}).get("inline_think_content")
+                    or (cortex_result_dump.get("inline_think_content") if isinstance(cortex_result_dump, dict) else None)
+                )
+                raw_thinking_source = (
+                    (gateway_meta or {}).get("thinking_source")
+                    or (cortex_result_dump.get("thinking_source") if isinstance(cortex_result_dump, dict) else None)
+                )
+                if isinstance(raw_thinking_source, str) and raw_thinking_source.strip():
+                    thinking_source = raw_thinking_source.strip()
+                elif isinstance(reasoning_content, str) and reasoning_content.strip():
+                    thinking_source = "provider_reasoning"
+                elif isinstance(inline_think_content, str) and inline_think_content.strip():
+                    thinking_source = "inline_think_full_block"
+                if reasoning_content and not (isinstance(explicit_reasoning_trace, dict) and str(explicit_reasoning_trace.get("content") or "").strip()):
+                    explicit_reasoning_trace = {
+                        "trace_role": "reasoning",
+                        "trace_stage": "post_answer",
+                        "content": str(reasoning_content).strip(),
+                        "metadata": {"source": "hub_reasoning_content_fallback"},
                     }
-                    if is_context_overflow_text(orion_response_text):
-                        n_ctx = int(getattr(settings, "HUB_AGENT_CLAUDE_MAX_CONTEXT_TOKENS", 65536))
-                        hint = context_overflow_operator_hint(n_ctx=n_ctx)
-                        if hint.strip() not in orion_response_text:
-                            orion_response_text = f"{orion_response_text.rstrip()}{hint}"
-                        agent_meta["context_overflow"] = True
-                    route_debug["agent_claude"] = agent_meta
-                    harness_steps = agent_claude_out.get("harness_steps") or []
-                    harness_trace = build_harness_reasoning_trace(
-                        steps=harness_steps if isinstance(harness_steps, list) else [],
-                        correlation_id=trace_id,
-                        session_id=publish_session_id,
-                        model_label=str(agent_claude_out.get("fcc_model_label") or ""),
-                    )
-                    if harness_trace:
-                        explicit_reasoning_trace = harness_trace
-                        thinking_source = "agent_claude_harness"
-                else:
-                    resp: CortexChatResult = await cortex_client.chat(chat_req, correlation_id=trace_id)
-                    orion_response_text = hub_effective_chat_text(resp)
-                    if resp.cortex_result and isinstance(resp.cortex_result.recall_debug, dict):
-                        recall_debug = resp.cortex_result.recall_debug
-                        memory_digest = recall_debug.get("memory_digest")
-                    agent_trace = extract_agent_trace_payload(resp.cortex_result)
-                    cortex_result_dump = (
-                        resp.cortex_result.model_dump(mode="json")
-                        if getattr(resp, "cortex_result", None) is not None and hasattr(resp.cortex_result, "model_dump")
-                        else {}
-                    )
-                if not used_agent_claude_lane:
-                    raw_traces = getattr(resp.cortex_result, "metacog_traces", None)
-                    if isinstance(raw_traces, list):
-                        metacog_traces = [t for t in raw_traces if isinstance(t, dict)]
-                    gateway_meta = resp.cortex_result.metadata if resp.cortex_result and isinstance(resp.cortex_result.metadata, dict) else {}
-                    explicit_reasoning_trace = (
-                        cortex_result_dump.get("reasoning_trace")
-                        if isinstance(cortex_result_dump, dict) and isinstance(cortex_result_dump.get("reasoning_trace"), dict)
-                        else None
-                    )
-                    reasoning_content = (
-                        (gateway_meta or {}).get("reasoning_content")
-                        or (cortex_result_dump.get("reasoning_content") if isinstance(cortex_result_dump, dict) else None)
-                        or (((cortex_result_dump.get("raw") or {}).get("reasoning_content")) if isinstance(cortex_result_dump.get("raw"), dict) else None)
-                    )
-                    inline_think_content = (
-                        (gateway_meta or {}).get("inline_think_content")
-                        or (cortex_result_dump.get("inline_think_content") if isinstance(cortex_result_dump, dict) else None)
-                    )
-                    raw_thinking_source = (
-                        (gateway_meta or {}).get("thinking_source")
-                        or (cortex_result_dump.get("thinking_source") if isinstance(cortex_result_dump, dict) else None)
-                    )
-                    if isinstance(raw_thinking_source, str) and raw_thinking_source.strip():
-                        thinking_source = raw_thinking_source.strip()
-                    elif isinstance(reasoning_content, str) and reasoning_content.strip():
-                        thinking_source = "provider_reasoning"
-                    elif isinstance(inline_think_content, str) and inline_think_content.strip():
-                        thinking_source = "inline_think_full_block"
-                    if reasoning_content and not (isinstance(explicit_reasoning_trace, dict) and str(explicit_reasoning_trace.get("content") or "").strip()):
-                        explicit_reasoning_trace = {
-                            "trace_role": "reasoning",
-                            "trace_stage": "post_answer",
-                            "content": str(reasoning_content).strip(),
-                            "metadata": {"source": "hub_reasoning_content_fallback"},
-                        }
-                    trace_content = explicit_reasoning_trace.get("content") if isinstance(explicit_reasoning_trace, dict) else None
-                    print(
-                        "===THINK_HOP=== hop=hub_in "
-                        f"corr={trace_id} "
-                        f"keys={sorted(cortex_result_dump.keys()) if isinstance(cortex_result_dump, dict) else []} "
-                        f"reasoning_len={len(reasoning_content) if isinstance(reasoning_content, str) else 0} "
-                        f"inline_think_len={len(inline_think_content) if isinstance(inline_think_content, str) else 0} "
-                        f"thinking_source={thinking_source} "
-                        f"trace_len={len(trace_content) if isinstance(trace_content, str) else 0} "
-                        f"provider_reasoning_available={(gateway_meta or {}).get('provider_reasoning_available') if isinstance(gateway_meta, dict) else None} "
-                        f"inline_think_extracted={(gateway_meta or {}).get('inline_think_extracted') if isinstance(gateway_meta, dict) else None} "
-                        f"metacog_count={len(metacog_traces) if metacog_traces else 0} "
-                        f"preview={_preview_text(reasoning_content or trace_content)}",
-                        flush=True,
-                    )
-                    selected_reasoning_trace, selected_reasoning_source = select_reasoning_trace_for_history(
-                        correlation_id=trace_id,
-                        reasoning_trace=explicit_reasoning_trace,
-                        metacog_traces=metacog_traces,
-                        reasoning_content=reasoning_content,
-                        session_id=publish_session_id,
-                        message_id=f"{trace_id}:assistant",
-                        model=((gateway_meta or {}).get("model") if isinstance(gateway_meta, dict) else None),
-                    )
-                    explicit_reasoning_trace = selected_reasoning_trace
-                    if _thought_debug_enabled():
-                        first_trace = metacog_traces[0] if metacog_traces else {}
-                        logger.info(
-                            "THOUGHT_DEBUG_HUB stage=ws_ingress_shape corr=%s keys=%s shape=%s",
-                            trace_id,
-                            sorted(list(cortex_result_dump.keys())) if isinstance(cortex_result_dump, dict) else [],
-                            {
-                                "reasoning_content_exists": bool(str(reasoning_content or "").strip()),
-                                "reasoning_content_len": _debug_len(reasoning_content),
-                                "inline_think_content_exists": bool(str(inline_think_content or "").strip()),
-                                "inline_think_content_len": _debug_len(inline_think_content),
-                                "thinking_source": thinking_source,
-                                "reasoning_trace_exists": bool(explicit_reasoning_trace),
-                                "reasoning_trace_content_len": _debug_len((explicit_reasoning_trace or {}).get("content") if isinstance(explicit_reasoning_trace, dict) else None),
-                                "metacog_traces_exists": bool(metacog_traces),
-                                "metacog_first_trace_role": first_trace.get("trace_role") if isinstance(first_trace, dict) else None,
-                                "metacog_first_trace_stage": first_trace.get("trace_stage") if isinstance(first_trace, dict) else None,
-                                "metacog_first_trace_content_len": _debug_len(first_trace.get("content") if isinstance(first_trace, dict) else None),
-                                "selected_reasoning_source": selected_reasoning_source,
-                            },
-                        )
+                trace_content = explicit_reasoning_trace.get("content") if isinstance(explicit_reasoning_trace, dict) else None
+                print(
+                    "===THINK_HOP=== hop=hub_in "
+                    f"corr={trace_id} "
+                    f"keys={sorted(cortex_result_dump.keys()) if isinstance(cortex_result_dump, dict) else []} "
+                    f"reasoning_len={len(reasoning_content) if isinstance(reasoning_content, str) else 0} "
+                    f"inline_think_len={len(inline_think_content) if isinstance(inline_think_content, str) else 0} "
+                    f"thinking_source={thinking_source} "
+                    f"trace_len={len(trace_content) if isinstance(trace_content, str) else 0} "
+                    f"provider_reasoning_available={(gateway_meta or {}).get('provider_reasoning_available') if isinstance(gateway_meta, dict) else None} "
+                    f"inline_think_extracted={(gateway_meta or {}).get('inline_think_extracted') if isinstance(gateway_meta, dict) else None} "
+                    f"metacog_count={len(metacog_traces) if metacog_traces else 0} "
+                    f"preview={_preview_text(reasoning_content or trace_content)}",
+                    flush=True,
+                )
+                selected_reasoning_trace, selected_reasoning_source = select_reasoning_trace_for_history(
+                    correlation_id=trace_id,
+                    reasoning_trace=explicit_reasoning_trace,
+                    metacog_traces=metacog_traces,
+                    reasoning_content=reasoning_content,
+                    session_id=publish_session_id,
+                    message_id=f"{trace_id}:assistant",
+                    model=((gateway_meta or {}).get("model") if isinstance(gateway_meta, dict) else None),
+                )
+                explicit_reasoning_trace = selected_reasoning_trace
+                if _thought_debug_enabled():
+                    first_trace = metacog_traces[0] if metacog_traces else {}
                     logger.info(
-                        "hub_metacog_received corr=%s source=ws traces=%s",
+                        "THOUGHT_DEBUG_HUB stage=ws_ingress_shape corr=%s keys=%s shape=%s",
                         trace_id,
-                        len(metacog_traces),
+                        sorted(list(cortex_result_dump.keys())) if isinstance(cortex_result_dump, dict) else [],
+                        {
+                            "reasoning_content_exists": bool(str(reasoning_content or "").strip()),
+                            "reasoning_content_len": _debug_len(reasoning_content),
+                            "inline_think_content_exists": bool(str(inline_think_content or "").strip()),
+                            "inline_think_content_len": _debug_len(inline_think_content),
+                            "thinking_source": thinking_source,
+                            "reasoning_trace_exists": bool(explicit_reasoning_trace),
+                            "reasoning_trace_content_len": _debug_len((explicit_reasoning_trace or {}).get("content") if isinstance(explicit_reasoning_trace, dict) else None),
+                            "metacog_traces_exists": bool(metacog_traces),
+                            "metacog_first_trace_role": first_trace.get("trace_role") if isinstance(first_trace, dict) else None,
+                            "metacog_first_trace_stage": first_trace.get("trace_stage") if isinstance(first_trace, dict) else None,
+                            "metacog_first_trace_content_len": _debug_len(first_trace.get("content") if isinstance(first_trace, dict) else None),
+                            "selected_reasoning_source": selected_reasoning_source,
+                        },
                     )
-                    workflow = extract_workflow_payload(resp.cortex_result)
-                    autonomy_payload = extract_autonomy_payload(resp.cortex_result)
-                    log_autonomy_payload_extraction(
-                        correlation_id=trace_id,
-                        cortex_result=resp.cortex_result,
-                        payload=autonomy_payload if isinstance(autonomy_payload, dict) else {},
-                        source="ws",
+                logger.info(
+                    "hub_metacog_received corr=%s source=ws traces=%s",
+                    trace_id,
+                    len(metacog_traces),
+                )
+                workflow = extract_workflow_payload(resp.cortex_result)
+                autonomy_payload = extract_autonomy_payload(resp.cortex_result)
+                log_autonomy_payload_extraction(
+                    correlation_id=trace_id,
+                    cortex_result=resp.cortex_result,
+                    payload=autonomy_payload if isinstance(autonomy_payload, dict) else {},
+                    source="ws",
+                )
+                workflow_metadata_only = bool(
+                    isinstance(workflow, dict)
+                    and str(
+                        workflow.get("id")
+                        or workflow.get("workflow_id")
+                        or workflow.get("raw_metadata", {}).get("workflow_id")
+                        or ""
+                    ).strip().lower() == "dream_cycle"
+                )
+                if workflow_metadata_only:
+                    # Dream workflow is rendered as card-only metadata in Hub.
+                    orion_response_text = ""
+                if isinstance(workflow, dict):
+                    logger.info(
+                        "hub_workflow_response corr=%s workflow_id=%s status=%s scheduled_count=%s persisted_count=%s rendered_path=%s source=ws",
+                        trace_id,
+                        workflow.get("workflow_id"),
+                        workflow.get("status"),
+                        len(workflow.get("scheduled") or []),
+                        len(workflow.get("persisted") or []),
+                        "scheduled_confirmation" if len(workflow.get("scheduled") or []) else "immediate_or_unscheduled",
                     )
-                    workflow_metadata_only = bool(
-                        isinstance(workflow, dict)
-                        and str(
-                            workflow.get("id")
-                            or workflow.get("workflow_id")
-                            or workflow.get("raw_metadata", {}).get("workflow_id")
-                            or ""
-                        ).strip().lower() == "dream_cycle"
-                    )
-                    if workflow_metadata_only:
-                        # Dream workflow is rendered as card-only metadata in Hub.
-                        orion_response_text = ""
-                    if isinstance(workflow, dict):
-                        logger.info(
-                            "hub_workflow_response corr=%s workflow_id=%s status=%s scheduled_count=%s persisted_count=%s rendered_path=%s source=ws",
-                            trace_id,
-                            workflow.get("workflow_id"),
-                            workflow.get("status"),
-                            len(workflow.get("scheduled") or []),
-                            len(workflow.get("persisted") or []),
-                            "scheduled_confirmation" if len(workflow.get("scheduled") or []) else "immediate_or_unscheduled",
-                        )
                 else:
                     workflow_metadata_only = False
                 # If the model echoes "Orion:" due to our prompt format, strip it.
@@ -2221,9 +2240,6 @@ async def websocket_endpoint(websocket: WebSocket):
             }
             if substrate_summary is not None:
                 ws_payload["substrate_effect_summary"] = substrate_summary
-            if used_agent_claude_lane:
-                agent_meta = route_debug.get("agent_claude") if isinstance(route_debug, dict) else {}
-                ws_payload["metadata"] = agent_meta if isinstance(agent_meta, dict) else {}
             if mode == "council" or settings.HUB_DEBUG_COUNCIL:
                 council_debug = _extract_council_debug_from_result(resp)
                 if council_debug:
@@ -2268,10 +2284,7 @@ async def websocket_endpoint(websocket: WebSocket):
 
                     # Extract rich metadata
                     gateway_meta = {}
-                    if used_agent_claude_lane:
-                        agent_meta = route_debug.get("agent_claude") if isinstance(route_debug, dict) else {}
-                        gateway_meta = agent_meta if isinstance(agent_meta, dict) else {}
-                    elif resp is not None and hasattr(resp, "cortex_result") and resp.cortex_result:
+                    if resp is not None and hasattr(resp, "cortex_result") and resp.cortex_result:
                         gateway_meta = resp.cortex_result.metadata or {}
 
                     # Include trace_verb in spark_meta for the Visualizer
@@ -2344,6 +2357,9 @@ async def websocket_endpoint(websocket: WebSocket):
                         inline_think_content=inline_think_content,
                         thinking_source=thinking_source,
                         reasoning_trace=selected_reasoning_trace,
+                        # Issue #5034: car_voice / typed stamped at the car
+                        # claim gate; None for browser turns.
+                        turn_origin=str(data.get("turn_origin") or "").strip() or None,
                     )
                     wrote_chat_history = bool(bus) and (not no_write)
                     if str(trace_verb or "").strip() == "chat_general":
@@ -2423,10 +2439,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 # Publish assistant reply into chat history
                 try:
                     gateway_meta = {}
-                    if used_agent_claude_lane:
-                        agent_meta = route_debug.get("agent_claude") if isinstance(route_debug, dict) else {}
-                        gateway_meta = agent_meta if isinstance(agent_meta, dict) else {}
-                    elif resp is not None and hasattr(resp, "cortex_result") and resp.cortex_result:
+                    if resp is not None and hasattr(resp, "cortex_result") and resp.cortex_result:
                         gateway_meta = resp.cortex_result.metadata or {}
                     history_correlation_id = trace_id
                     if resp is not None and hasattr(resp, "cortex_result") and resp.cortex_result:
@@ -2440,13 +2453,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         reasoning_content=reasoning_content,
                         session_id=publish_session_id,
                         message_id=f"{trace_id}:assistant",
-                        model=((gateway_meta or {}).get("model") if isinstance(gateway_meta, dict) else None)
-                        or (
-                            route_debug.get("agent_claude", {}).get("fcc_model_label")
-                            if isinstance(route_debug, dict)
-                            and isinstance(route_debug.get("agent_claude"), dict)
-                            else None
-                        ),
+                        model=((gateway_meta or {}).get("model") if isinstance(gateway_meta, dict) else None),
                     )
                     assistant_env = build_chat_history_envelope(
                         content=orion_response_text,
@@ -2456,7 +2463,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         speaker=gateway_meta.get("speaker") or settings.SERVICE_NAME,
                         model=gateway_meta.get("model") or gateway_meta.get("fcc_model_label"),
                         provider=gateway_meta.get("provider"),
-                        tags=[client_mode if used_agent_claude_lane else mode, trace_verb],
+                        tags=[mode, trace_verb],
                         message_id=f"{trace_id}:assistant",
                         memory_status="accepted",
                         memory_tier="ephemeral",
@@ -2478,6 +2485,9 @@ async def websocket_endpoint(websocket: WebSocket):
                 lane="classic",
                 extra_gate=not workflow_metadata_only,
                 log_extra={"workflow_metadata_only": workflow_metadata_only},
+            )
+            explore_talk.note_car_turn_dispatch(
+                connection_id, will_tts, correlation_id=trace_id
             )
             if not will_tts and not disable_tts and orion_response_text:
                 tts_debug_payload = await _with_biometrics(
@@ -2529,6 +2539,13 @@ async def websocket_endpoint(websocket: WebSocket):
             )
     finally:
         _ACTIVE_TURNS_BY_CONNECTION.pop(connection_id, None)
+        # Explore-talk: a dropped car socket clears the quiet clock (a wifi
+        # blip must not keep the old quiet running), and her open-thread
+        # bookkeeping drops this socket either way.
+        explore_talk.drop_car_socket(connection_id)
+        explore_talk.drop_car_claim(connection_id)
+        _CAR_SOCKETS.pop(connection_id, None)
+        explore_talk.drop_browser_session(connection_id)
         if endogenous_outreach is not None:
             endogenous_outreach.unregister_connection(connection_id)
         _room_relay = getattr(scripts.main, "room_claude_relay", None)
@@ -2539,3 +2556,123 @@ async def websocket_endpoint(websocket: WebSocket):
             notification_cache.unregister_queue(tts_q)
         if presence_state:
             presence_state.disconnected()
+
+# Verified car sockets (explore-talk, issue #5035): connection_id -> the pieces
+# the quiet clock needs to run one line on that socket. Populated only after
+# the host check passes; cleared on disconnect. A car socket is deliberately
+# absent from notification_cache, endogenous_outreach, and room_claude_relay.
+_CAR_SOCKETS: Dict[str, Dict[str, Any]] = {}
+
+# The clock line's prompt. Deliberately one short question with no look: no
+# path in this patch selects a body frame (issues #4768/#4744 stay open), so
+# the line must not pretend Orion noticed something, and it never calls
+# Retina POST /look or writes motion_observed. An empty reply is a failed
+# tick, recorded as one.
+_CAR_CLOCK_PROMPT = (
+    "Quiet at the car. Say one short thing to Juniper: a question about what "
+    "she wants next here. This turn took no fresh look from the car -- no "
+    "camera frame was captured for it -- so do not say you just saw or "
+    "noticed anything. One sentence, spoken aloud."
+)
+
+
+async def run_car_clock_line(
+    *,
+    connection_id: str,
+    session_id: str,
+    correlation_id: str,
+    lease_id: Optional[str],
+) -> str:
+    """The quiet clock's runner (issue #5034 storage; spec: one normal chat
+    turn in Juniper's open browser thread). Frames go to the car socket; the
+    spoken reply is queued to that socket's tts_q like any voice reply, and
+    drain_queue's note_playback_done re-arms the quiet. Returns the final
+    text ("" = failed tick)."""
+    import scripts.main
+
+    entry = _CAR_SOCKETS.get(connection_id)
+    if entry is None:
+        return ""
+    websocket = entry["websocket"]
+    bus = scripts.main.bus
+    cortex_client = scripts.main.cortex_client
+    tts_client = scripts.main.tts_client
+    biometrics_cache = scripts.main.biometrics_cache
+    harness_step_relay = scripts.main.harness_step_relay
+    rpc_bus = scripts.main.rpc_bus
+    # Fresh context for this thread, same restore a reconnecting tab gets --
+    # the car socket's own `history` is cold and must not leak into her line.
+    history: List[Dict[str, Any]] = [
+        {"role": "system", "content": mini_personality_summary()}
+    ]
+    await _rehydrate_connection_history(history, session_id=session_id)
+    # Same guarded import shape as the live loop (issue #4407-era outage guard):
+    # a broken import must not crash the clock task.
+    from orion.hub.turn_orchestrator import run_unified_turn
+    frames = await run_unified_turn(
+        websocket,
+        bus=bus,
+        correlation_id=correlation_id,
+        session_id=session_id,
+        user_message=_CAR_CLOCK_PROMPT,
+        payload={
+            "mode": "orion",
+            "audio_origin": "car",
+            "car_lease_id": lease_id,
+            "turn_origin": explore_talk.TURN_ORIGIN_CAR_CLOCK,
+        },
+        continuity_messages=build_continuity_messages(
+            history=history,
+            latest_user_prompt=_CAR_CLOCK_PROMPT,
+            turns=int(settings.HUB_CONTEXT_TURNS),
+            keep_timestamps=True,
+        ),
+        with_biometrics=_with_biometrics,
+        biometrics_cache=biometrics_cache,
+        harness_rpc_bus=rpc_bus or bus,
+        harness_step_relay=harness_step_relay,
+        client_meta={"audio_origin": "car", "car_lease_id": lease_id},
+        # Orion's own line, not a turn Juniper typed. None, NOT "orion" and
+        # NOT "juniper": the same marking endogenous outreach uses for an
+        # unsolicited Orion turn (see tests/test_mind_tier_by_caller.py). Only
+        # two things key on utterance_origin=="orion" -- the curiosity
+        # role-teach splice and the self-authored-subject stance note -- and
+        # neither belongs in a one-sentence spoken question at the car. The
+        # durable authorship record is turn_origin=car_clock on the chat row;
+        # sql-writer's _memory_turn_initiator credits the line to Orion from
+        # that column regardless of this field or the prompt text. Affect
+        # capture never fires here: it lives in websocket_endpoint's turn block,
+        # which this runner bypasses by calling run_unified_turn directly.
+        utterance_origin=None,
+        caller_outside_docker=False,
+        turn_origin=explore_talk.TURN_ORIGIN_CAR_CLOCK,
+    )
+    final_text = extract_unified_turn_final_text(frames) or ""
+    if final_text and websocket.client_state == WebSocketState.CONNECTED:
+        _clock_will_tts = dispatch_tts_reply(
+            text=final_text,
+            disable_tts=False,
+            tts_client=tts_client,
+            tts_q=entry["tts_q"],
+            correlation_id=correlation_id,
+            session_id=session_id,
+            lane="car_clock",
+        )
+        # Review round 3 (Q1): register the line the moment it is dispatched.
+        # If the car process dies before reporting even one chunk, the socket
+        # drop still resolves this correlation_id as playback_line_unresolved
+        # instead of the line vanishing from the denominator. Only when bytes
+        # were actually queued: no TTS client means nothing was sent, and a
+        # line nobody sent must not count in anyone's denominator.
+        if _clock_will_tts:
+            explore_talk.register_line_at_send(correlation_id, lease_id=lease_id)
+    return final_text
+
+
+def car_turn_running() -> bool:
+    """Any live turn on any socket -- the gate that keeps the next clock line
+    from starting while a turn is in flight."""
+    return any(
+        (entry or {}).get("correlation_id")
+        for entry in _ACTIVE_TURNS_BY_CONNECTION.values()
+    )

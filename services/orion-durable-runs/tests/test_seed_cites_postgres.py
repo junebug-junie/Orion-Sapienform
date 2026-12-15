@@ -125,18 +125,20 @@ def test_held_candidates_match_each_id_column_exactly_and_nothing_else():
 
 
 def test_coverage_counts_only_model_cites_and_shows_seed_cites_on_their_own_line():
-    """#4118: a code-written cite is not a reader's use; the coverage reads count it apart (VIA_SEED_SQL)."""
-    from orion.integration.coverage import NOW_READS_SQL, RATE_CITES_MADE_SQL, RATE_USES_SQL, VIA_SEED_SQL
-    from orion.schemas.temporal_self import seed_citing_ref
+    """#4118 / #4186: code-expanded cites (seed and arc) stay out of the rate; via lines carry them (#4242)."""
+    from orion.integration.coverage import NOW_READS_SQL, RATE_CITES_MADE_SQL, RATE_USES_SQL, VIA_ARC_SQL, VIA_SEED_SQL
+    from orion.schemas.temporal_self import ARC_CITE_MARK, seed_citing_ref
 
     async def run(pool):
         async with pool.connection() as conn:
             await add_event(conn, "memory_episode:m1", "memory_episode")
             await add_event(conn, "dream_day:d1", "dream_day")
-            for shown, closed in (("s_seed_only", True), ("s_model", True)):
+            await add_event(conn, "memory_episode:m2", "memory_episode")
+            for shown, closed in (("s_seed_only", True), ("s_model", True), ("s_arc_only", True)):
                 await conn.execute("INSERT INTO experience_shown (shown_id, reader_organ, event_ids, since, shown_at,"
                                    " closed_at) VALUES (%s, 'reverie', %s, %s, %s, %s)",
-                                   (shown, ["memory_episode:m1", "dream_day:d1"], AS_OF - timedelta(hours=1),
+                                   (shown, ["memory_episode:m1", "dream_day:d1", "memory_episode:m2"],
+                                    AS_OF - timedelta(hours=1),
                                     AS_OF - timedelta(minutes=20), AS_OF - timedelta(minutes=19) if closed else None))
             await conn.execute("INSERT INTO experience_use (use_id, event_id, citing_organ, citing_ref, shown_id,"
                                " cited_at) VALUES ('a', 'memory_episode:m1', 'reverie', %s, 's_seed_only', %s)",
@@ -144,15 +146,25 @@ def test_coverage_counts_only_model_cites_and_shows_seed_cites_on_their_own_line
             await conn.execute("INSERT INTO experience_use (use_id, event_id, citing_organ, citing_ref, shown_id,"
                                " cited_at) VALUES ('b', 'dream_day:d1', 'reverie', 'reverie_question:q2', 's_model', %s)",
                                (AS_OF - timedelta(minutes=19),))
+            # Two arc cites of the same experience: uses=2, experiences=1 on the via-arc line.
+            arc_ref = f"thought_decision:c1{ARC_CITE_MARK}aaaaaaaaaaaaaaaa"
+            await conn.execute("INSERT INTO experience_use (use_id, event_id, citing_organ, citing_ref, shown_id,"
+                               " cited_at) VALUES ('c', 'memory_episode:m2', 'chat', %s, 's_arc_only', %s),"
+                               " ('d', 'memory_episode:m2', 'chat', %s, 's_arc_only', %s)",
+                               (arc_ref, AS_OF - timedelta(minutes=19),
+                                f"thought_decision:c2{ARC_CITE_MARK}bbbbbbbbbbbbbbbb", AS_OF - timedelta(minutes=18)))
             p = {"lo": AS_OF - timedelta(hours=2), "hi": AS_OF}
             uses = await (await conn.execute(RATE_USES_SQL, p)).fetchall()
             made = await (await conn.execute(RATE_CITES_MADE_SQL, p)).fetchall()
             seeded = await (await conn.execute(VIA_SEED_SQL, p)).fetchall()
+            arced = await (await conn.execute(VIA_ARC_SQL, p)).fetchall()
             reads = await (await conn.execute(NOW_READS_SQL, p)).fetchall()
         assert [r["event_id"] for r in uses] == ["dream_day:d1"]
         assert [(r["citing_organ"], r["n"]) for r in made] == [("reverie", 1)]
-        assert [(r["citing_organ"], r["uses"], r["runs"]) for r in seeded] == [("reverie", 1, 1)]
-        # The read with only a code-written cite reads as "read the now and cited nothing" (the model cited nothing).
-        assert [(r["reads"], r["reads_no_cite"], r["reads_unclosed"]) for r in reads] == [(2, 1, 0)]
+        assert [(r["citing_organ"], r["uses"], r["runs"], r["experiences"]) for r in seeded] == [("reverie", 1, 1, 1)]
+        assert [(r["citing_organ"], r["uses"], r["decisions"], r["arcs"], r["experiences"]) for r in arced] == [
+            ("chat", 2, 2, 2, 1)]
+        # Seed-only and arc-only reads count as "cited nothing" (the model named none).
+        assert [(r["reads"], r["reads_no_cite"], r["reads_unclosed"]) for r in reads] == [(3, 2, 0)]
 
     with_db(run)

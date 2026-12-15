@@ -27,6 +27,12 @@ from, not a target.
   hit, hits per 100 words (pooled), and the dash share beside it for
   comparison. Only replies longer than ``--min-chars`` (default 40) count
   here, so one-word acks do not dilute the share. Re-run to see the trend.
+- With ``--voice-habits``: the voice mirror's weekly table
+  (docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md). Per ISO
+  week, ``voice_rates`` from ``orion/personality/voice_habits.py`` over Orion's
+  Hub replies only (``source='hub_orion'``), longer than 200 characters, one
+  row per ``correlation_id``, split by served model. This is the one
+  re-runnable script for the mirror's weekly numbers.
 
 ## What it writes
 
@@ -55,13 +61,20 @@ import os
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from orion.personality.tone_dials import DIAL_NAMES, measure_tone_dials  # noqa: E402
+from orion.personality.voice_habits import (  # noqa: E402
+    HABIT_NAMES,
+    MIN_REPLY_CHARS,
+    VOICE_SOURCE,
+    in_population,
+    voice_rates,
+)
 
 MIN_SEPARATION_N = 5
 WEEKLY_MIN_CHARS = 40
@@ -74,19 +87,21 @@ BAD_CATEGORIES = frozenset({"bad_tone", "incorrect_tone"})
 # served (cockpit_turn_sighting.raw.fcc_served_model, written by
 # orion/harness/fcc_motor.py). NULL when the turn has no finalize sighting.
 SQL_HISTORY = """
-SELECT h.correlation_id, h.prompt, h.response, h.created_at, m.served_model
+SELECT h.correlation_id, h.prompt, h.response, h.created_at, h.source, m.served_model
 FROM chat_history_log h
 LEFT JOIN LATERAL (
   SELECT s.raw->>'fcc_served_model' AS served_model
   FROM cockpit_turn_sighting s
   WHERE s.correlation_id = h.correlation_id
-    AND s.stage = 'finalize'
-    AND s.raw->>'fcc_served_model' IS NOT NULL
+    -- CASE makes Postgres check the stage before it reads raw: raw holds whole motor prompts,
+    -- and reading it for every stage row timed the query out at 60 s (2026-12-02; 1.2 s now).
+    AND CASE WHEN s.stage = 'finalize' THEN s.raw->>'fcc_served_model' IS NOT NULL ELSE false END
   ORDER BY s.seq DESC
   LIMIT 1
 ) m ON true
 WHERE h.created_at >= (now() AT TIME ZONE 'utc') - make_interval(days => %s)
   AND coalesce(btrim(h.response), '') <> ''
+ORDER BY h.created_at DESC
 """
 
 SQL_FEEDBACK = """
@@ -97,11 +112,14 @@ WHERE target_correlation_id IS NOT NULL
 
 
 def _dsn() -> str:
-    for key in ("POSTGRES_URI", "DATABASE_URL", "ORION_SQL_DSN"):
-        val = (os.environ.get(key) or "").strip()
-        if val:
-            return val
-    return "postgresql://postgres:postgres@localhost:55432/conjourney"
+    """The orion_readonly role only (ORION_READONLY_PG_DSN). No superuser fallback: a missing
+    DSN is a refusal, not a quiet postgres:postgres session (Orion, PR #4319 Q10)."""
+    from orion.db_readonly import READONLY_DSN_ENV, readonly_dsn
+
+    dsn = readonly_dsn()
+    if not dsn:
+        raise SystemExit(f"refused: set {READONLY_DSN_ENV} to an orion_readonly DSN (no superuser fallback)")
+    return dsn
 
 
 # ---------------------------------------------------------------- pure stats
@@ -256,7 +274,96 @@ def _pooled_per_100(count: int, words: int) -> float:
     return round(100.0 * count / words, 4) if words else 0.0
 
 
+SYNTHETIC_MODEL = "<synthetic>"
+
+
+def voice_habits_by_week(
+    history: Iterable[Dict[str, Any]],
+    *,
+    min_chars: int = MIN_REPLY_CHARS,
+    window_start: Optional[date] = None,
+    today: Optional[date] = None,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Per ISO week: ``voice_rates`` over Orion's Hub replies (``source='hub_orion'``) longer than
+    ``min_chars`` raw characters, one reply per ``correlation_id`` (the newest: ``SQL_HISTORY`` is
+    ordered newest first). One ``model:<served_model>`` group per model that served the reply.
+    Group ``all`` pools the real models only: ``<synthetic>`` (the CLI's own made-up message) and
+    replies with no finalize model are left out of it and reported in their own groups (spec rev 4).
+    Pure."""
+    seen: set = set()
+    texts: Dict[str, Dict[date, List[str]]] = {"all": {}}
+    for row in history:
+        response = row.get("response") or ""
+        if min_chars == MIN_REPLY_CHARS:
+            if not in_population(row.get("source"), response):
+                continue
+        elif (row.get("source") or "") != VOICE_SOURCE or len(response) <= min_chars:
+            continue
+        corr = row.get("correlation_id")
+        if corr:
+            if corr in seen:
+                continue
+            seen.add(corr)
+        week = _week_start(row.get("created_at"))
+        if week is None:
+            continue
+        model = (row.get("served_model") or "").strip() or UNKNOWN_MODEL
+        groups = ["model:" + model]
+        if model not in (UNKNOWN_MODEL, SYNTHETIC_MODEL):
+            groups.append("all")
+        for group in groups:
+            texts.setdefault(group, {}).setdefault(week, []).append(response)
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for group in ["all"] + sorted(g for g in texts if g != "all"):
+        rows: List[Dict[str, Any]] = []
+        for wk, replies in sorted(texts[group].items()):
+            rates = voice_rates(replies)
+            rows.append(
+                {
+                    "week": wk.isoformat(),
+                    "iso_week": "%d-W%02d" % wk.isocalendar()[:2],
+                    **rates.as_dict(),
+                    "partial": bool(
+                        (window_start is not None and window_start > wk)
+                        or (today is not None and today < wk + timedelta(days=6))
+                    ),
+                }
+            )
+        out[group] = rows
+    return out
+
+
+def _pct(share: Optional[float]) -> str:
+    return "n/a" if share is None else f"{100 * share:5.1f}%"
+
+
+def render_voice_habits(weekly: Dict[str, List[Dict[str, Any]]], min_chars: int = MIN_REPLY_CHARS) -> List[str]:
+    out: List[str] = []
+    for group, rows in weekly.items():
+        out.append("")
+        out.append(
+            f"[voice_habits_by_week:{group}]  source=hub_orion, replies > {min_chars} chars; "
+            "share of replies showing each habit | words per reply"
+        )
+        for r in rows:
+            shares = "  ".join(f"{name}={_pct(r['shares'][name])}" for name in HABIT_NAMES)
+            out.append(
+                f"  {r['iso_week']} ({r['week']})  n={r['n']:4d}  {shares}  words={r['words_per_reply']}"
+                + ("  (partial week)" if r.get("partial") else "")
+            )
+    return out
+
+
 # ------------------------------------------------------------ row assembly
+
+
+def _newest_first_key(row: Mapping[str, Any]) -> tuple:
+    """Sort key: newest created_at first; rows without a time last; ties by correlation_id."""
+    at = row.get("created_at")
+    if isinstance(at, datetime):
+        at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+        return (0, -at.timestamp(), str(row.get("correlation_id") or ""))
+    return (1, 0.0, str(row.get("correlation_id") or ""))
 
 
 def build_report(
@@ -265,10 +372,14 @@ def build_report(
     *,
     window_days: int,
     weekly_min_chars: int = WEEKLY_MIN_CHARS,
+    voice_habits: bool = False,
+    feedback_readable: bool = True,
 ) -> Dict[str, Any]:
     """history rows: correlation_id, prompt, response. feedback rows:
     target_correlation_id, feedback_value, categories. Pure."""
-    history = list(history)
+    # Newest first, explicitly (Orion, #4319 round 2, Q8): the fold below keeps the first copy of a
+    # repeated correlation_id, so the result must not depend on the order SQL happened to return.
+    history = sorted(history, key=_newest_first_key)
     now = datetime.now(timezone.utc)
     chat: List[Dict[str, float]] = []
     outreach: List[Dict[str, float]] = []
@@ -283,7 +394,9 @@ def build_report(
         if (row.get("prompt") or "").strip():
             chat.append(d)
             if row.get("correlation_id"):
-                by_corr[row["correlation_id"]] = d
+                # SQL_HISTORY is newest first: keep the first copy seen, so the newest copy of a
+                # repeated correlation_id wins here too, as in voice_habits_by_week (Orion, #4319 Q9).
+                by_corr.setdefault(row["correlation_id"], d)
         else:
             outreach.append(d)
 
@@ -318,7 +431,7 @@ def build_report(
         elif turn["values"] == {"down"}:
             thumbs_down.append(d)
 
-    return {
+    report: Dict[str, Any] = {
         "generated_at": now.isoformat(),
         "window_days": window_days,
         "counts": {
@@ -327,6 +440,9 @@ def build_report(
             "skipped_unmeasurable": skipped_unmeasurable,
             "feedback_rows": feedback_rows,
             "feedback_joined_in_window": joined,
+            # False when orion_readonly cannot SELECT chat_response_feedback: the separation
+            # sections are then empty because the table was unreadable, not because no one rated.
+            "feedback_readable": feedback_readable,
         },
         "groups": {"chat_replies": group_stats(chat), "outreach": group_stats(outreach)},
         "separation": {
@@ -341,6 +457,14 @@ def build_report(
             today=now.date(),
         ),
     }
+    if voice_habits:
+        report["voice_habits_min_chars"] = MIN_REPLY_CHARS
+        report["voice_habits_by_week"] = voice_habits_by_week(
+            history,
+            window_start=(now - timedelta(days=window_days)).date(),
+            today=now.date(),
+        )
+    return report
 
 
 def render_summary(report: Dict[str, Any]) -> str:
@@ -351,6 +475,9 @@ def render_summary(report: Dict[str, Any]) -> str:
         f"skipped_unmeasurable={c['skipped_unmeasurable']} "
         f"feedback_rows={c['feedback_rows']} feedback_joined_in_window={c['feedback_joined_in_window']}",
     ]
+    if c.get("feedback_readable") is False:
+        out.append("feedback: UNREADABLE as orion_readonly (no SELECT on chat_response_feedback); "
+                   "the thumbs/tone separation below is empty for that reason")
     for group, stats in report["groups"].items():
         out.append("")
         out.append(f"[{group}]  dial: median (p10..p90) frac_zero  flag")
@@ -381,6 +508,8 @@ def render_summary(report: Dict[str, Any]) -> str:
                 f"dash={100 * r['share_with_dash']:5.1f}%"
                 + ("  (partial week)" if r.get("partial") else "")
             )
+    if report.get("voice_habits_by_week"):
+        out.extend(render_voice_habits(report["voice_habits_by_week"], report["voice_habits_min_chars"]))
     return "\n".join(out) + "\n"
 
 
@@ -394,11 +523,32 @@ def _fetch(conn, sql: str, params: Sequence[Any] = ()) -> List[Dict[str, Any]]:
         return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
+INSUFFICIENT_PRIVILEGE = "42501"
+
+
+def _fetch_optional(conn, sql: str, params: Sequence[Any] = ()) -> tuple[List[Dict[str, Any]], bool]:
+    """Like _fetch, but a table the read role may not SELECT gives ([], False) instead of
+    killing the run (Orion, PR #4346 Q6: orion_readonly has no grant on chat_response_feedback).
+    Any other error still raises."""
+    try:
+        return _fetch(conn, sql, params), True
+    except Exception as exc:  # noqa: BLE001 - psycopg2 errors carry pgcode
+        if getattr(exc, "pgcode", None) != INSUFFICIENT_PRIVILEGE:
+            raise
+        conn.rollback()
+        return [], False
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--window-days", type=int, default=60)
     ap.add_argument("--weekly-min-chars", type=int, default=WEEKLY_MIN_CHARS)
     ap.add_argument("--out-dir", default="/tmp/tone-dial-baseline/")
+    ap.add_argument(
+        "--voice-habits",
+        action="store_true",
+        help="add the voice mirror's weekly table (source=hub_orion, > 200 chars, by served model)",
+    )
     args = ap.parse_args(argv)
 
     from orion.db_readonly import open_readonly_connection
@@ -409,12 +559,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
     try:
         history = _fetch(conn, SQL_HISTORY, (args.window_days,))
-        feedback = _fetch(conn, SQL_FEEDBACK)
+        feedback, feedback_readable = _fetch_optional(conn, SQL_FEEDBACK)
     finally:
         conn.close()
 
     report = build_report(
-        history, feedback, window_days=args.window_days, weekly_min_chars=args.weekly_min_chars
+        history,
+        feedback,
+        window_days=args.window_days,
+        weekly_min_chars=args.weekly_min_chars,
+        voice_habits=args.voice_habits,
+        feedback_readable=feedback_readable,
     )
     summary = render_summary(report)
     out = Path(args.out_dir)

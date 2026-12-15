@@ -48,6 +48,22 @@ class TopicFoundryClientError(Exception):
     """
 
 
+class TopicFoundryMillBusyError(TopicFoundryClientError):
+    """``POST /runs/train`` returned HTTP 409 ``reason=vector_host_busy``.
+
+    The shared vector-host mill is held by another run. ``detail`` is the
+    topic-foundry JSON body (``reason``, ``holding_run_id``, ``status``,
+    ``stage``). Callers must preserve ``reason=vector_host_busy`` so Hub's
+    AI Town catch-up path can fire (PR #4455 / Orion review).
+    """
+
+    def __init__(self, detail: Any):
+        self.detail = detail if isinstance(detail, dict) else {}
+        reason = str(self.detail.get("reason") or "vector_host_busy")
+        holding = self.detail.get("holding_run_id")
+        super().__init__(f"topic_foundry_mill_busy reason={reason} holding_run_id={holding}")
+
+
 def fetch_latest_completed_run(
     base_url: str, *, model_name: str | None = None, timeout: float = DEFAULT_TIMEOUT_SEC
 ) -> dict[str, Any]:
@@ -237,6 +253,113 @@ def create_model(
         raise TopicFoundryClientError(f"topic_foundry_create_model_invalid_json: {exc}") from exc
 
 
+# Census calls hit topic-foundry while the mill may already be loaded; the
+# default 5s list timeout is too tight then (Orion PR #4420 R3) and would
+# mis-label a busy host as ``active_runs_census_unavailable``.
+ACTIVE_RUNS_TIMEOUT_SEC = 15.0
+
+
+def list_runs(
+    base_url: str,
+    *,
+    status: str | None = None,
+    stage: str | None = None,
+    model_name: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+    timeout: float = DEFAULT_TIMEOUT_SEC,
+) -> tuple[list[dict[str, Any]], int]:
+    """``GET /runs?format=wrapped`` -- returns ``(items, total)``.
+
+    Always requests wrapped ``RunListPage`` and **requires** the ``items`` key.
+    Accepting an unwrapped ``runs`` body when wrapped was asked for is the same
+    "shape miss looks idle" failure Orion caught in PR #4420 R2/R3.
+
+    Raises ``TopicFoundryClientError`` on network/HTTP/parse failure, wrong
+    shape, or a truncated page (``total > len(items)`` for this request's
+    window -- caller must page or treat as incomplete census).
+    """
+    url = f"{base_url.rstrip('/')}/runs"
+    page_limit = max(1, min(int(limit), 200))
+    params: dict[str, Any] = {
+        "format": "wrapped",
+        "limit": page_limit,
+        "offset": max(0, int(offset)),
+    }
+    if status:
+        params["status"] = status
+    if stage:
+        params["stage"] = stage
+    if model_name:
+        params["model_name"] = model_name
+    try:
+        resp = requests.get(url, params=params, timeout=timeout)
+        resp.raise_for_status()
+        payload = resp.json()
+    except requests.RequestException as exc:
+        raise TopicFoundryClientError(f"topic_foundry_list_runs_failed: {exc}") from exc
+    except ValueError as exc:
+        raise TopicFoundryClientError(f"topic_foundry_list_runs_invalid_json: {exc}") from exc
+    if not isinstance(payload, dict) or "items" not in payload:
+        raise TopicFoundryClientError("topic_foundry_list_runs_unexpected_shape")
+    rows = payload["items"]
+    if not isinstance(rows, list):
+        raise TopicFoundryClientError("topic_foundry_list_runs_unexpected_shape")
+    items = [r for r in rows if isinstance(r, dict)]
+    raw_total = payload.get("total")
+    try:
+        total = int(raw_total) if raw_total is not None else len(items)
+    except (TypeError, ValueError) as exc:
+        raise TopicFoundryClientError("topic_foundry_list_runs_unexpected_shape") from exc
+    # This page window is incomplete relative to the request limit: more rows
+    # exist than we received. Fail closed so the census cannot look idle.
+    if total > (params["offset"] + len(items)) and len(items) < page_limit:
+        raise TopicFoundryClientError(
+            f"topic_foundry_list_runs_truncated total={total} got={len(items)} "
+            f"offset={params['offset']} limit={page_limit}"
+        )
+    return items, total
+
+
+def list_active_runs(
+    base_url: str, *, timeout: float = ACTIVE_RUNS_TIMEOUT_SEC
+) -> list[dict[str, Any]]:
+    """Queued + running runs across every model (the shared vector-host mill).
+
+    Pages each status until ``total`` is covered (cap 200 rows/status) so a
+    busy host with >50 active rows cannot hide the mill holder off-page.
+    """
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    page_limit = 50
+    max_rows_per_status = 200
+    for status in ("queued", "running"):
+        offset = 0
+        while offset < max_rows_per_status:
+            items, total = list_runs(
+                base_url,
+                status=status,
+                limit=page_limit,
+                offset=offset,
+                timeout=timeout,
+            )
+            for row in items:
+                run_id = str(row.get("run_id") or "")
+                if run_id and run_id in seen:
+                    continue
+                if run_id:
+                    seen.add(run_id)
+                out.append(row)
+            offset += len(items)
+            if offset >= total or not items:
+                break
+            if offset >= max_rows_per_status and total > max_rows_per_status:
+                raise TopicFoundryClientError(
+                    f"topic_foundry_list_active_runs_overflow status={status} total={total}"
+                )
+    return out
+
+
 def trigger_training_run(
     base_url: str,
     *,
@@ -265,8 +388,23 @@ def trigger_training_run(
     }
     try:
         resp = requests.post(url, json=payload, timeout=timeout)
+        if resp.status_code == 409:
+            try:
+                body = resp.json()
+            except ValueError as exc:
+                raise TopicFoundryClientError(
+                    f"topic_foundry_train_trigger_failed: 409 with non-JSON body: {exc}"
+                ) from exc
+            detail = body.get("detail", body) if isinstance(body, dict) else {}
+            if isinstance(detail, dict) and str(detail.get("reason") or "") == "vector_host_busy":
+                raise TopicFoundryMillBusyError(detail)
+            raise TopicFoundryClientError(
+                f"topic_foundry_train_trigger_failed: 409 detail={detail!r}"
+            )
         resp.raise_for_status()
         return resp.json()
+    except TopicFoundryMillBusyError:
+        raise
     except requests.RequestException as exc:
         raise TopicFoundryClientError(f"topic_foundry_train_trigger_failed: {exc}") from exc
     except ValueError as exc:

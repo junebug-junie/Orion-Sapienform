@@ -11,10 +11,11 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
 import yaml
 
 from orion.physiology.choice import ReservationBook, build_context, decide
-from orion.physiology.families import body_lanes, load_families
+from orion.physiology.families import body_lanes, load_families, parse_families
 from orion.schemas.physiology import PhysiologyConstraintReadingV1 as R
 from orion.schemas.physiology import PhysiologyStateV1
 from orion.schemas.physiology_want import WantV1
@@ -109,3 +110,14 @@ def test_a_metacog_only_dream_bid_is_the_bug():
     """What production did from 04:01Z on 2026-11-13: proves the regression tests above can fail."""
     d = _decide_dream(lanes=["metacog"])
     assert d.reason == "no_acceptable_lane" and d.lane is None
+
+
+def test_parse_families_refuses_unknown_keys():
+    """One-scale: an unread typo like prioirty: must not load silently (Orion r2 Q6a)."""
+    with pytest.raises(ValueError, match="prioirty"):
+        parse_families({
+            "version": 1,
+            "families": {
+                "hub.chat_reply": {"tier": 0, "priority": "interactive", "prioirty": "interactive"},
+            },
+        })

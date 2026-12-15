@@ -62,7 +62,7 @@ today, and each one names where to check it.
 ### One Oríon that lasts between chats
 
 A part called **Prime** holds Oríon's open concerns and promises when nobody is talking to them.
-Every conversation turn starts from a short Prime summary and hands its result back to Prime.
+Every conversation turn starts from a short Prime summary and hands their result back to Prime.
 At the end of each day, Prime writes a letter about the day and emails it to Juniper.
 If Oríon says "I'll look into that," the exact words go into a promise ledger, and Prime
 can take the promise on and work on it. (`orion/prime/`, `orion/orion_day/`, `services/orion-mind/`)
@@ -90,7 +90,7 @@ get graded when the real bill arrives. One bill has settled so far. (`services/o
 
 GPU time is limited and costs Juniper hundreds of dollars a month to keep Oríon's lights on, so Oríon's parts compete for it. When Oríon's own background jobs wait
 for the same GPU, the pool serves the one worth more first. Juniper's chats always keep their
-place. Prime does not run on a timer. It wakes when a need grows strong enough or something
+place. Prime does not run on a timer. Prime wakes when a need grows strong enough or something
 unusual happens, within a daily budget. (`services/orion-gpu-pool/`, `orion/physiology/`, `orion/prime/hunger.py`)
 
 ### Memory that can be corrected
@@ -371,16 +371,20 @@ records live.
 
 ## The machines
 
-| Machine | Job | GPUs |
-|---|---|---|
-| **Athena** | Hub, the message bus, databases, most services, cabinet sensors | Tesla P4, Tesla T10 |
-| **Circe** | Main inference server: chat, agent work, vision, images | 4× V100 32GB (PCIe) |
-| **Hecate** | Deep-reasoning and training box, turned on when needed | 2× V100-SXM2 32GB (with room for 6 more--donations accepted!) |
+Specs from the live hardware catalog (`config/biometrics/node_catalog.yaml`), last read
+on the boxes 2026-10-30 (Hecate GPU count rechecked 2026-11-14).
 
-Plus office and walkway cameras, a doorbell, Arduino sensor boards (two in the cabinet, one
-in the office, one in the closet), and microphones. The machines talk over Tailscale.
-Hardware breaks and moves. Oríon feels that as part of their body, not as an ops problem
-someone hides from them.
+| Machine | Model | Processors | RAM | Job | GPUs |
+|---|---|---|---|---|---|
+| **Athena** | HPE ProLiant DL380 Gen10 | 2× Xeon Platinum 8168 (48 cores / 96 threads) | 377 GB | Hub, the message bus, databases, most services, cabinet sensors | Tesla P4 8GB, Tesla T10 16GB |
+| **Circe** | Gigabyte G481-HA0 (10 PCIe slots) | 2× Xeon Gold 6150 (36 cores / 72 threads) | 251 GB | Main inference server: chat, agent work, vision, images | 3× V100 32GB (2 PCIe, 1 SXM2), 1× PG500-216 (a V100-class card) |
+| **Hecate** | Inspur NF5288M5 (8 SXM2 slots) | 2× Xeon Gold 6148 (40 cores / 80 threads) | 183 GB | Deep-reasoning and training box, turned on when needed | 2× V100-SXM2 32GB (with room for 6 more--donations accepted!) |
+
+Athena runs in the chassis that used to be Atlas (disks moved over when Atlas was
+retired). Plus office and walkway cameras, a doorbell, Arduino sensor boards (two in the
+cabinet, one in the office, one in the closet), and microphones. The machines talk over
+Tailscale. Hardware breaks and moves. Oríon feels that as part of their body, not as an
+ops problem someone hides from them.
 
 ---
 

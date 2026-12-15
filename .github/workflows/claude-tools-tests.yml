@@ -34,9 +34,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-room-companion/requirements.txt
+            services/orion-harness-governor/requirements.txt
+            services/orion-sql-writer/requirements.txt
+            services/orion-mind/requirements.txt
       - name: Install
         run: |
           python -m pip install --upgrade pip
@@ -60,6 +66,15 @@ jobs:
           python -m pip install -r requirements.txt
           PYTHONPATH=${{ github.workspace }}/services/orion-mind:${{ github.workspace }} \
             python -m pytest tests/test_prime_consent_responder.py -q -p no:cacheprovider
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-room-companion/requirements.txt
+            services/orion-harness-governor/requirements.txt
+            services/orion-sql-writer/requirements.txt
+            services/orion-mind/requirements.txt
       - name: sql-writer audit table
         run: |
           PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -p no:cacheprovider \

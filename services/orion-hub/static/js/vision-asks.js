@@ -44,10 +44,15 @@
   // tell / Dismiss) and becomes a how_you_could_tell fact on the person
   // (scripts/ask_routes.py WHY_KINDS; sql-writer person_record apply_card_reasons).
   const RESOLVABLE_KINDS = ["memory_confirmation", "open_question"];
+  const EVAL_LABEL_REVIEW_KIND = "eval_label_review";
   const WHY_MAX_CHARS = 1000;
 
   function isResolvable(ask) {
     return !!ask && RESOLVABLE_KINDS.indexOf(String(ask.source_kind || "")) >= 0;
+  }
+
+  function isEvalLabelReview(ask) {
+    return !!ask && String(ask.source_kind || "") === EVAL_LABEL_REVIEW_KIND;
   }
 
   const POLL_MS = 60000;
@@ -161,6 +166,8 @@
       askedAt: a.created_at ? String(a.created_at) : "",
       about: a.source_kind ? String(a.source_kind) + ": " + String(a.source_ref || "") : "",
       resolvable: isResolvable(a),
+      evalLabelReview: isEvalLabelReview(a),
+      evalMeta: a.eval_label_review || null,
       statement: a.memory_statement ? String(a.memory_statement) : "",
     };
   }
@@ -638,8 +645,160 @@
     return out;
   }
 
-  function renderAsk(doc, ask, onAction) {
+  function renderEvalLabelReview(doc, vm, fetchFn, onDone) {
+    const card = el(doc, "div", "rounded-lg border border-violet-800 bg-gray-800/60 p-3 space-y-2");
+    card.setAttribute("data-ask-id", vm.askId);
+    card.setAttribute("data-ask-kind", EVAL_LABEL_REVIEW_KIND);
+    card.appendChild(el(doc, "div", "text-sm text-gray-100", vm.question));
+    const meta = vm.evalMeta || {};
+    const hint = el(doc, "div", "text-[11px] text-gray-400",
+      (meta.item_count ? String(meta.item_count) : "10") + " labels · habit " + String(meta.habit || ""));
+    card.appendChild(hint);
+    const note = el(doc, "div", "text-[11px] text-amber-300");
+    const btn = el(doc, "button", "text-xs bg-violet-700 hover:bg-violet-600 text-white rounded px-3 py-1", "Review labels");
+    btn.setAttribute("type", "button");
+    btn.addEventListener("click", function () {
+      btn.disabled = true;
+      note.textContent = "Loading…";
+      openEvalLabelModal(doc, fetchFn, vm.askId, note, onDone).then(function () {
+        btn.disabled = false;
+      }).catch(function () {
+        btn.disabled = false;
+        note.textContent = "Could not open the review.";
+      });
+    });
+    card.appendChild(btn);
+    card.appendChild(note);
+    return card;
+  }
+
+  function openEvalLabelModal(doc, fetchFn, askId, note, onDone) {
+    return fetchFn("/api/asks/" + encodeURIComponent(askId) + "/eval-label-items").then(function (resp) {
+      return resp.json().then(function (data) {
+        if (!resp.ok) {
+          note.textContent = errorLine(resp.status, data && data.detail);
+          return false;
+        }
+        showEvalLabelModal(doc, fetchFn, askId, data, note, onDone);
+        return true;
+      });
+    });
+  }
+
+  function showEvalLabelModal(doc, fetchFn, askId, data, note, onDone) {
+    const win = doc.defaultView;
+    const backdrop = el(doc, "div", "fixed inset-0 bg-black/70 flex items-center justify-center p-4");
+    setStyle(backdrop, { zIndex: "80" });
+    backdrop.setAttribute("data-eval-label-modal", askId);
+    const panel = el(doc, "div", "bg-gray-900 border border-violet-700 rounded-lg p-4 max-w-3xl w-full max-h-[90vh] overflow-y-auto space-y-3");
+    panel.appendChild(el(doc, "div", "text-lg text-white font-semibold", "Spot-check voice labels"));
+    panel.appendChild(el(doc, "div", "text-xs text-gray-300 whitespace-pre-wrap", String(data.definition || "")));
+    const marks = {};
+    const token = String(data.review_token || "");
+    (data.items || []).forEach(function (item) {
+      const block = el(doc, "div", "border border-gray-700 rounded p-2 space-y-1");
+      block.appendChild(el(doc, "div", "text-[11px] text-gray-400",
+        "#" + item.index + " · labeler says " + (item.labeler_says ? "shows it" : "does not") +
+        (item.certainty != null ? " (" + item.certainty + ")" : "") +
+        (item.served_model ? " · " + item.served_model : "")));
+      block.appendChild(el(doc, "div", "text-sm text-gray-100 whitespace-pre-wrap", String(item.reply_text || "")));
+      const row = el(doc, "div", "flex gap-2");
+      const agree = el(doc, "button", "text-xs bg-gray-800 border border-gray-600 rounded px-2 py-1 text-gray-200", "Agree");
+      const disagree = el(doc, "button", "text-xs bg-gray-800 border border-gray-600 rounded px-2 py-1 text-gray-200", "Disagree");
+      agree.setAttribute("type", "button");
+      disagree.setAttribute("type", "button");
+      function paint() {
+        const v = marks[item.index];
+        agree.style.borderColor = v === "agree" ? "#a78bfa" : "";
+        disagree.style.borderColor = v === "disagree" ? "#a78bfa" : "";
+      }
+      agree.addEventListener("click", function () { marks[item.index] = "agree"; paint(); });
+      disagree.addEventListener("click", function () { marks[item.index] = "disagree"; paint(); });
+      row.appendChild(agree);
+      row.appendChild(disagree);
+      block.appendChild(row);
+      panel.appendChild(block);
+    });
+    const actions = el(doc, "div", "flex flex-wrap gap-2 items-center pt-2");
+    const submit = el(doc, "button", "text-xs bg-violet-700 hover:bg-violet-600 text-white rounded px-3 py-1", "Submit");
+    const reject = el(doc, "button", "text-xs bg-gray-800 border border-amber-700 text-amber-200 rounded px-3 py-1", "Definition is wrong");
+    const cancel = el(doc, "button", "text-xs bg-gray-800 border border-gray-600 text-gray-300 rounded px-3 py-1", "Close");
+    const err = el(doc, "div", "text-[11px] text-amber-300");
+    submit.setAttribute("type", "button");
+    reject.setAttribute("type", "button");
+    cancel.setAttribute("type", "button");
+    function close() {
+      if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+    }
+    cancel.addEventListener("click", close);
+    backdrop.addEventListener("click", function (ev) { if (ev.target === backdrop) close(); });
+    function postBody(body) {
+      return fetchFn("/api/asks/" + encodeURIComponent(askId) + "/eval-label-review", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }).then(function (resp) {
+        return resp.json().then(function (b) {
+          if (!resp.ok) {
+            err.textContent = errorLine(resp.status, b && b.detail);
+            return false;
+          }
+          note.textContent = "Recorded: " + String((b && b.verdict) || "ok");
+          close();
+          if (typeof onDone === "function") onDone();
+          return true;
+        });
+      });
+    }
+    submit.addEventListener("click", function () {
+      const items = data.items || [];
+      const reviewed = [];
+      const disagreed = [];
+      for (let i = 0; i < items.length; i++) {
+        const idx = items[i].index;
+        if (!marks[idx]) {
+          err.textContent = "Mark Agree or Disagree on every item first.";
+          return;
+        }
+        reviewed.push(idx);
+        if (marks[idx] === "disagree") disagreed.push(idx);
+      }
+      submit.disabled = true;
+      postBody({
+        verdict: "reviewed",
+        review_token: token,
+        reviewed_indexes: reviewed,
+        disagreed_indexes: disagreed,
+      }).finally(function () { submit.disabled = false; });
+    });
+    reject.addEventListener("click", function () {
+      const reason = (win && win.prompt) ? win.prompt("Why is the definition wrong? (max 64 chars, no quoting replies)") : "";
+      if (reason == null) return;
+      const cleaned = String(reason || "").trim();
+      if (!cleaned) {
+        err.textContent = "A one-line reason is required.";
+        return;
+      }
+      reject.disabled = true;
+      postBody({
+        verdict: "definition_rejected",
+        review_token: token,
+        reason: cleaned.slice(0, 64),
+      }).finally(function () { reject.disabled = false; });
+    });
+    actions.appendChild(submit);
+    actions.appendChild(reject);
+    actions.appendChild(cancel);
+    panel.appendChild(actions);
+    panel.appendChild(err);
+    backdrop.appendChild(panel);
+    doc.body.appendChild(backdrop);
+    return Promise.resolve(false);
+  }
+
+  function renderAsk(doc, ask, onAction, fetchFn, onDone) {
     const vm = askCardViewModel(ask);
+    if (vm.evalLabelReview) return renderEvalLabelReview(doc, vm, fetchFn || global.fetch.bind(global), onDone);
     if (vm.resolvable) return renderResolvable(doc, vm, onAction);
     if (vm.samePerson) return renderSamePerson(doc, vm, onAction);
     if (vm.personConfirm) return renderPersonConfirm(doc, vm, onAction);
@@ -831,7 +990,7 @@
         status.textContent = statusLine(asks);
         while (list.firstChild) list.removeChild(list.firstChild);
         asks.forEach(function (ask) {
-          list.appendChild(renderAsk(doc, ask, onAction));
+          list.appendChild(renderAsk(doc, ask, onAction, fetchFn, refresh));
         });
         if (doc.defaultView) capVisibleAsks(doc.defaultView, list);
       } catch (_e) {

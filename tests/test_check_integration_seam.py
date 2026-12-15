@@ -51,13 +51,15 @@ def test_a_new_family_with_no_organ_fails_and_names_the_fix(real):
 
 
 def test_a_new_workflow_value_fails(real):
-    errs = seam.check(planted(real, workflows=real.workflows + ["project.step"]))
-    assert len(errs) == 1 and "workflow 'project.step'" in errs[0] and "DurableWorkflowV1" in errs[0]
+    # Use a name that is not a real DurableWorkflowV1 value.
+    errs = seam.check(planted(real, workflows=real.workflows + ["unregistered.workflow"]))
+    assert len(errs) == 1 and "workflow 'unregistered.workflow'" in errs[0] and "DurableWorkflowV1" in errs[0]
 
 
 def test_a_new_intention_adapter_fails(real):
-    errs = seam.check(planted(real, intention_sources=real.intention_sources + ["project_step"]))
-    assert len(errs) == 1 and "intention source adapter 'project_step'" in errs[0]
+    # Use a name that is not a real adapter (Swing B registered project_step).
+    errs = seam.check(planted(real, intention_sources=real.intention_sources + ["unregistered_step"]))
+    assert len(errs) == 1 and "intention source adapter 'unregistered_step'" in errs[0]
 
 
 def test_a_new_channel_in_the_diff_fails_and_an_old_one_is_not_relitigated(real):
@@ -69,8 +71,9 @@ def test_a_new_channel_in_the_diff_fails_and_an_old_one_is_not_relitigated(real)
 
 
 def test_a_new_temporal_source_kind_with_no_organ_fails(real):
-    errs = seam.check(planted(real, temporal_kinds=real.temporal_kinds + ["project_step"]))
-    assert len(errs) == 1 and "TemporalSourceKind 'project_step'" in errs[0]
+    # project_step is a real kind owned by organ projects (Swing B slice 2). Plant a name that is not.
+    errs = seam.check(planted(real, temporal_kinds=real.temporal_kinds + ["unregistered_kind"]))
+    assert len(errs) == 1 and "TemporalSourceKind 'unregistered_kind'" in errs[0]
 
 
 def test_an_exemption_with_a_reason_passes_and_one_without_fails(real):

@@ -412,7 +412,7 @@ def test_the_market_prices_prime_at_its_ceiling_not_a_whole_window():
     assert err is None
     cfg = families.families["prime"]
     cost = estimate_cost(rt._cost_ceiling().model_dump(), cfg, SimpleNamespace(cost_q={}, lane_slot_s_q={},
-                                                                                total_slot_s_q=None))
+                                                                                total_slot_s_q=None, wh_q=None))
     assert cost.one_of_slot_s == 60.0 and "gpu_slot_s_by_lane" not in cost.unpriced
 
 
@@ -776,3 +776,82 @@ def test_every_thought_records_why_it_woke():
     asyncio.run(rt.tick())
     closed = [a for k, a in rt.bus.acts() if k == "act_closed" and a["verb"] == "infer"][0]
     assert closed["outcome"]["note"].startswith("woke: first wake")
+
+
+
+# --- issue #3777: the runtime's contest pass, with the hand-back's loop guard wired in --------------------------
+
+
+def _promise_concern(cid, *, who, evidence):
+    from orion.prime.state import PrimeConcernV1
+    return PrimeConcernV1(concern_id=cid, text=f"a promise ({who})", event_ref=f"turn:{cid}", opened_at=evidence,
+                          last_evidence_at=evidence, turn_who=who)
+
+
+def _contest_rt():
+    on = SimpleNamespace(**{**vars(SETTINGS), "PRIME_TURN_HANDBACK_ENABLED": True,
+                            "PRIME_CONCERN_CONTEST_ENABLED": True})
+    return PrimeRuntime(settings=on, bus=Bus(), llm=LLM(MOVE))
+
+
+def test_the_runtime_contest_seats_a_chat_promise_past_dead_promises():
+    rt = _contest_rt()
+    rt.state = PrimeStateV1(concerns=[_promise_concern("1111111111111111", who="curiosity", evidence=T0 - timedelta(hours=7)),
+                                      _promise_concern("2222222222222222", who="curiosity", evidence=T0 - timedelta(hours=6))],
+                            waiting=[_promise_concern("3333333333333333", who="chat_juniper",
+                                                      evidence=T0 - timedelta(hours=8))])
+    rep = rt._run_contest(T0)
+    assert rep.seated == ["3333333333333333"]
+    assert len(rt.turn_record.turn_concerns_opened_at) == 1
+
+
+def test_the_runtime_contest_moves_a_dead_promise_back_to_waiting_and_logs_it(caplog):
+    """Orion's review, PR #4770 round 3: all 3 slots full, so the move must run through the runtime and its log line."""
+    from orion.prime.state import PrimeConcernV1
+    caplog.set_level(logging.INFO)
+    rt = _contest_rt()
+    project = PrimeConcernV1(concern_id="4ae6ca29d94aff9c", text="a project I keep", event_ref="project:proj_cd9565849021",
+                             opened_at=T0 - timedelta(hours=20), last_evidence_at=T0 - timedelta(hours=2))
+    rt.state = PrimeStateV1(concerns=[_promise_concern("1111111111111111", who="curiosity", evidence=T0 - timedelta(hours=7)),
+                                      _promise_concern("2222222222222222", who="curiosity", evidence=T0 - timedelta(hours=6)),
+                                      project],
+                            waiting=[_promise_concern("3333333333333333", who="chat_juniper",
+                                                      evidence=T0 - timedelta(hours=1))])
+    rep = rt._run_contest(T0)
+    assert rep.seated == ["3333333333333333"]
+    assert rep.moved == [("1111111111111111", "3333333333333333")] and not rep.displaced
+    assert {c.concern_id for c in rt.state.concerns} == {"2222222222222222", "4ae6ca29d94aff9c", "3333333333333333"}
+    assert [w.concern_id for w in rt.state.waiting] == ["1111111111111111"]
+    assert not rt.state.concern_record
+    assert any("moved=1111111111111111>3333333333333333" in r.getMessage() for r in caplog.records)
+
+
+def test_the_runtime_logs_a_kept_project_once_while_the_contest_stays_blocked(caplog):
+    """Orion's review, PR #4904 round 2: a blocked contest repeats every tick; kept= is logged only when it changes."""
+    from orion.prime.state import PrimeConcernV1
+    caplog.set_level(logging.INFO)
+    rt = _contest_rt()
+
+    def c(cid, h, ref=None):
+        at = T0 - timedelta(hours=h)
+        return PrimeConcernV1(concern_id=cid, text=f"concern {cid}", event_ref=ref, opened_at=at, last_evidence_at=at)
+
+    rt.state = PrimeStateV1(concerns=[c("4ae6ca29d94aff9c", 16.2, "project:proj_cd9565849021"), c("aaaaaaaaaaaaaaaa", 2),
+                                      c("bbbbbbbbbbbbbbbb", 3)],
+                            waiting=[c("4ca6bdc59af63e66", 1, "orion_day_letter:2026-12-09#1")], last_thought_at=T0)
+    for i in range(3):
+        rep = rt._run_contest(T0 + timedelta(seconds=15 * i))
+        assert rep.kept == [("4ae6ca29d94aff9c", "4ca6bdc59af63e66")] and not rep.displaced
+    lines = [r.getMessage() for r in caplog.records if "prime_concern_contest" in r.getMessage()]
+    assert len(lines) == 1 and "kept=4ae6ca29d94aff9c<4ca6bdc59af63e66" in lines[0]
+
+
+def test_one_runtime_contest_pass_cannot_open_more_than_four_promises_a_day():
+    rt = _contest_rt()
+    rt.turn_record = rt.turn_record.model_copy(update={"turn_concerns_opened_at": [T0 - timedelta(hours=1)] * 3})
+    old = T0 - timedelta(hours=30)  # past the 24 h turn-slot hold: only the day cap can stop the second one
+    rt.state = PrimeStateV1(waiting=[_promise_concern("4444444444444444", who="chat_juniper", evidence=old),
+                                     _promise_concern("5555555555555555", who="chat_juniper", evidence=old)])
+    rep = rt._run_contest(T0)
+    assert rep.seated == ["4444444444444444"]
+    assert [w.concern_id for w in rt.state.waiting] == ["5555555555555555"]

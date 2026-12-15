@@ -27,14 +27,13 @@ gateway README's route-table docs before assuming this buys latency isolation.
 ## Topology
 
 ```text
-claude CLI (Hub / harness)  →  orion-fcc :8082  →  orion-llm-gateway :8210/v1  →  Atlas llama.cpp
+claude CLI (harness)  →  orion-fcc :8082  →  orion-llm-gateway :8210/v1  →  Atlas llama.cpp
 ```
 
 Consumers:
 
 | Consumer | URL |
 |----------|-----|
-| Hub (host network) | `HUB_FCC_SERVER_URL=http://127.0.0.1:8082` |
 | Harness governor | `HARNESS_FCC_SERVER_URL=http://host.docker.internal:8082` |
 
 ## Run

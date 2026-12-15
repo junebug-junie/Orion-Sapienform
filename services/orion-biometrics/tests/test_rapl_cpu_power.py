@@ -214,10 +214,12 @@ def test_collect_power_carries_the_reading_and_the_breakdown(collector, tmp_path
     out = collector._collect_power({"gpus": []}, {}, 1.0)
     assert out["cpu_package_watts"] == pytest.approx(210.35, abs=0.01)
     assert out["cpu_package_watts_by_domain"]["package-0"] == pytest.approx(103.62, abs=0.01)
+    assert out["cpu_power_scope"] == "host_rapl"
 
 
 def test_collect_power_omits_the_key_entirely_when_unavailable(collector, monkeypatch):
     monkeypatch.setattr("app.metrics.settings.HOST_SYS_PATH", "/nonexistent-host-sys")
     out = collector._collect_power({"gpus": []}, {}, 1.0)
     assert "cpu_package_watts" not in out
+    assert out["cpu_power_scope"] == "absent"
     assert "gpu_power_watts" in out  # the pre-existing payload is untouched

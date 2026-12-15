@@ -35,7 +35,10 @@ _EXACT: dict[str, str] = {
     "act.aitown.session.play": "AI Town sessions",
     "forecast.energy.bill_kwh": "power-bill kWh forecast ranges",
     "forecast.energy.bill_usd": "power-bill dollar forecast ranges",
-    "juniper.reachable": "guesses that Juniper writes to me within the hour",
+    # The settle is any chat_message with role 'user' outside an orion_* session (orion-prediction reachable.py
+    # JUNIPER_MESSAGE_SQL); nothing in the row says who wrote it. Live 7 days (2026-12-02) every such row was one
+    # session, but the name says only what the record shows until #4130 adds a real author field.
+    "juniper.reachable": "guesses that a non-Orion chat message arrives within the hour",
 }
 # Act verbs -> the plural noun for one try of that act.
 _VERB_NOUNS: dict[str, str] = {

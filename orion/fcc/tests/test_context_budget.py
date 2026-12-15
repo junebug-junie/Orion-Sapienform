@@ -99,42 +99,26 @@ def test_orion_fcc_claude_config_dir_returns_none_when_unconfigured(monkeypatch)
     (e.g. orion-harness-governor's harness-claude-config volume at
     /root/.claude) rather than forcing an override."""
     monkeypatch.delenv("HARNESS_FCC_CLAUDE_CONFIG_DIR", raising=False)
-    monkeypatch.delenv("HUB_AGENT_CLAUDE_CONFIG_DIR", raising=False)
     assert orion_fcc_claude_config_dir() is None
 
 
 def test_orion_fcc_claude_config_dir_harness_set_but_empty_means_inherit(monkeypatch) -> None:
     """orion-harness-governor's .env_example ships this key present but
-    empty by default -- an explicit "don't override" signal, distinct from
-    the key being absent entirely."""
+    empty by default -- an explicit "don't override" signal."""
     monkeypatch.setenv("HARNESS_FCC_CLAUDE_CONFIG_DIR", "")
-    monkeypatch.setenv("HUB_AGENT_CLAUDE_CONFIG_DIR", "/tmp/hub-claude-config")
     assert orion_fcc_claude_config_dir() is None
 
 
-def test_orion_fcc_claude_config_dir_prefers_harness_env(monkeypatch) -> None:
+def test_orion_fcc_claude_config_dir_uses_harness_env(monkeypatch) -> None:
     monkeypatch.setenv("HARNESS_FCC_CLAUDE_CONFIG_DIR", "/tmp/harness-claude-config")
-    monkeypatch.setenv("HUB_AGENT_CLAUDE_CONFIG_DIR", "/tmp/hub-claude-config")
     assert orion_fcc_claude_config_dir() == "/tmp/harness-claude-config"
 
 
-def test_orion_fcc_claude_config_dir_falls_back_to_hub_env(monkeypatch) -> None:
+def test_orion_fcc_claude_config_dir_ignores_the_removed_hub_key(monkeypatch) -> None:
+    """Hub agent-claude mode was removed 2026-12-03; its key is no fallback any more."""
     monkeypatch.delenv("HARNESS_FCC_CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("HUB_AGENT_CLAUDE_CONFIG_DIR", "/tmp/hub-claude-config")
-    assert orion_fcc_claude_config_dir() == "/tmp/hub-claude-config"
-
-
-def test_orion_fcc_claude_config_dir_hub_default_is_not_nested_under_dot_fcc(monkeypatch) -> None:
-    """Regression guard for orion-hub's real .env_example default value:
-    both orion-hub and orion-harness-governor bind-mount
-    ${HOME}/.fcc:/root/.fcc:ro (operator secrets). A value nested under
-    ~/.fcc would be unwritable by `claude` from inside either container --
-    confirmed live (mkdir/touch both fail with "Read-only file system")."""
-    monkeypatch.delenv("HARNESS_FCC_CLAUDE_CONFIG_DIR", raising=False)
-    monkeypatch.setenv("HUB_AGENT_CLAUDE_CONFIG_DIR", "~/.claude-fcc")
-    resolved = orion_fcc_claude_config_dir()
-    assert resolved is not None
-    assert "/.fcc/" not in resolved
+    assert orion_fcc_claude_config_dir() is None
 
 
 def test_extend_fcc_subprocess_env_leaves_claude_config_dir_untouched_when_unconfigured(
@@ -144,7 +128,6 @@ def test_extend_fcc_subprocess_env_leaves_claude_config_dir_untouched_when_uncon
     don't set CLAUDE_CONFIG_DIR at all, so claude falls through to its own
     default (the harness-claude-config volume at /root/.claude)."""
     monkeypatch.delenv("HARNESS_FCC_CLAUDE_CONFIG_DIR", raising=False)
-    monkeypatch.delenv("HUB_AGENT_CLAUDE_CONFIG_DIR", raising=False)
     env: dict[str, str] = {}
     extend_fcc_subprocess_env(env)
     assert "CLAUDE_CONFIG_DIR" not in env
@@ -198,10 +181,10 @@ _PREAMBLE = (
 
 def _clear_lane_env(monkeypatch) -> None:
     for key in (
-        "HARNESS_FCC_MAX_CONTEXT_TOKENS", "HUB_AGENT_CLAUDE_MAX_CONTEXT_TOKENS",
-        "HARNESS_FCC_MAX_OUTPUT_TOKENS", "HUB_AGENT_CLAUDE_MAX_OUTPUT_TOKENS",
-        "HARNESS_FCC_AUTOCOMPACT_PCT_OVERRIDE", "HUB_AGENT_CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
-        "HARNESS_FCC_CONTEXT_PRESSURE_PCT", "HUB_AGENT_CLAUDE_CONTEXT_PRESSURE_PCT",
+        "HARNESS_FCC_MAX_CONTEXT_TOKENS",
+        "HARNESS_FCC_MAX_OUTPUT_TOKENS",
+        "HARNESS_FCC_AUTOCOMPACT_PCT_OVERRIDE",
+        "HARNESS_FCC_CONTEXT_PRESSURE_PCT",
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("ORION_FCC_CHARS_PER_TOKEN", "4")

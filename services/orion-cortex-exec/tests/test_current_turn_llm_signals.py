@@ -472,12 +472,15 @@ def test_probe_request_pins_temperature_and_token_budget():
 
         async def rpc_request(self, channel, env, *, reply_channel, timeout_sec, health_label=None):
             seen["options"] = env.payload["options"]
+            seen["route"] = env.payload["route"]
             reply = BaseEnvelope(kind="llm.chat.result", source=ServiceRef(name="llm-gateway"), payload={"content": "[]"})
             return {"data": codec.encode(reply)}
 
     asyncio.run(signals_module._llm_call(_Bus(), prompt="hi"))
     assert seen["options"]["temperature"] == settings.current_turn_signal_probe_temperature
     assert seen["options"]["max_tokens"] == settings.current_turn_signal_probe_max_tokens
+    assert seen["options"]["verb"] == "current_turn_signal_probe"
+    assert seen["route"] == settings.current_turn_signal_probe_route == "chat"
     assert settings.current_turn_signal_probe_max_tokens >= 200
 
 

@@ -57,7 +57,13 @@ from orion.world_pulse_read.documents import (
 from orion.world_pulse_read.events import publish_lifecycle
 from orion.world_pulse_read.retry import is_refused_before_work
 from orion.world_pulse_read.reader_contract import fence_reader_contract
-from orion.world_pulse_read.fetch_text import WEBFETCH_LIMIT_NOTE, retain_fetch_texts
+from orion.reference_library.route import file_retained_fetch
+from orion.world_pulse_read.fetch_text import (
+    WEBFETCH_LIMIT_NOTE,
+    fetch_representation,
+    retain_fetch_texts,
+    text_sha256,
+)
 from orion.world_pulse_read.timestamps import stamp_server_created_at
 from orion.world_pulse_read.read_evidence import (
     NO_READ_EVIDENCE,
@@ -233,6 +239,11 @@ def _stage1_json_contract(trace_id: str) -> str:
         "priors and note gaps in open_threads. producer_hint, read_evidence and created_at are "
         "set server-side."
     )
+
+
+def _same_shelf_url(left: str, right: str) -> bool:
+    """The seed page and a fetch of that same page. A trailing slash does not make a second page."""
+    return (left or "").strip().rstrip("/") == (right or "").strip().rstrip("/")
 
 
 class WorldPulseReadPipeline:
@@ -828,6 +839,8 @@ class WorldPulseReadPipeline:
                 seed.url, content_sha256=sha256, content_chars=len(text),
             )]
         evidence = source_read_evidence(seed.url, fetches or [])
+        # File outside text before retain drops the page. A shelf miss does not fail the read.
+        self._file_reading_on_shelf(seed, evidence, document)
         # Retain the fetched text by hash and drop it from the evidence (fetch_text.py),
         # so the stored handoff links to it without carrying a page.
         evidence = await self._retain_fetch_texts(evidence)
@@ -847,6 +860,29 @@ class WorldPulseReadPipeline:
         if fetches is None or not handoff.read_evidence:
             raise NoReadEvidenceError(no_evidence_reason(seed.url, fetches))
         return handoff
+
+    def _file_reading_on_shelf(self, seed: WorldPulseReadSeedV1, evidence: list[SourceFetchEvidenceV1], document) -> None:
+        """Copy outside text onto the shelf. Repo paths and a failed write stay off it.
+
+        The seed title belongs to the seed URL. A sibling page on the same site
+        keeps the heading taken from its own URL.
+        """
+        seed_title = (seed.title or "").strip() or None
+        for item in evidence:
+            if not item.content_text:
+                continue
+            file_retained_fetch(
+                item.content_text,
+                item.url,
+                text_sha256(item.content_text),
+                title=seed_title if _same_shelf_url(item.url, seed.url) else None,
+                form=fetch_representation(item),
+            )
+        if document is None:
+            return
+        file_retained_fetch(
+            document[1], seed.url, document[0], title=seed_title, form="source_text",
+        )
 
     async def _retain_fetch_texts(self, evidence: list[SourceFetchEvidenceV1]) -> list[SourceFetchEvidenceV1]:
         if not any(e.content_text for e in evidence):

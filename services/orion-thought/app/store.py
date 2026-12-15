@@ -1447,7 +1447,8 @@ def _rows(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]
 
 def load_quiet_gate_rows(stretch_start: datetime | None) -> dict[str, Any]:
     """The broadcast's last winner and newest tick, and how many reverie_question rows exist since the
-    stretch began and in the last 24 h. ``stretch_start`` None = read the winner first (two reads)."""
+    stretch began and in the last 24 h. ``stretch_start`` None = read the winner first (two reads).
+    Also counts accepted questions still ``offer_status=waiting`` (backlog pause)."""
     from .reverie_seeds import LAST_WINNER_SQL, LATEST_TICK_SQL, OLDEST_TICK_SQL, stretch_start_for
 
     last_winner = (_rows(LAST_WINNER_SQL) or [{}])[0].get("last_winner_at")
@@ -1461,12 +1462,24 @@ def load_quiet_gate_rows(stretch_start: datetime | None) -> dict[str, Any]:
         "FROM reverie_question WHERE created_at > now() - interval '25 hours' OR created_at >= :start",
         {"start": start},
     )[0]
+    # Only focus-bound kinds ever reach offer_status=waiting; count them explicitly so a future
+    # mis-route cannot inflate the pause, and so the number matches the focus-scoped gate.
+    from orion.schemas.reverie import FOCUS_SEED_KINDS
+
+    waiting = _rows(
+        "SELECT count(*) AS n FROM reverie_question "
+        "WHERE offer_status = 'waiting' AND question IS NOT NULL "
+        "AND refused_reason IS NULL AND none_reason IS NULL "
+        "AND seed_kind = ANY(:kinds)",
+        {"kinds": sorted(FOCUS_SEED_KINDS)},
+    )
     return {
         "last_winner_at": last_winner,
         "latest_tick_at": latest_tick,
         "oldest_tick_at": oldest_tick,
         "rows_since_stretch": int(counts.get("since_stretch") or 0),
         "rows_last_24h": int(counts.get("last_24h") or 0),
+        "waiting_count": int((waiting or [{}])[0].get("n") or 0),
     }
 
 
@@ -1529,6 +1542,91 @@ def load_lost_bet_rows() -> list[dict[str, Any]]:
     from .reverie_seeds import LOST_BET_SQL
 
     return _rows(LOST_BET_SQL)
+
+
+def load_rehearse_last_turn() -> dict[str, Any] | None:
+    """Juniper's newest own turn (prompt + correlation_id), or None."""
+    from .reverie_seeds import REHEARSE_LAST_TURN_SQL
+
+    rows = _rows(REHEARSE_LAST_TURN_SQL)
+    return rows[0] if rows else None
+
+
+def load_contradiction_definition() -> dict[str, Any] | None:
+    """Latest self:definition row from self_concept_history, or None."""
+    from .reverie_seeds import CONTRADICTION_DEFINITION_SQL
+
+    rows = _rows(CONTRADICTION_DEFINITION_SQL)
+    return rows[0] if rows else None
+
+
+def load_body_change_commits(repo: str, *, days: int = 3, tz_name: str | None = None) -> list[Any]:
+    """Sandbox commits touching orion/ or services/ in the last ``days`` by **author** date.
+
+    Never reads the body atlas. Does **not** use ``git --since``: sandbox reset rewrites committer
+    dates, so ``--since`` would pull the whole rewritten history (Patch 0). Author dates stay real;
+    we take a capped log (``-n``) and drop rows whose ``DATE`` (``%ad``) is older than the lookback.
+    ``tz_name`` defaults to ``ORION_REVERIE_TIMEZONE`` so the cutoff matches Denver author dates.
+    """
+    import subprocess
+
+    from .reverie_seeds import (
+        filter_body_commits_by_author_lookback,
+        parse_body_change_git_log,
+        today_iso_in_tz,
+    )
+    from .settings import settings as _settings
+
+    zone = tz_name or str(_settings.reverie_timezone or "America/Denver")
+    try:
+        # Cap scales with the lookback: live sandbox can exceed 100 non-merge orion/services
+        # commits per day, so a fixed -n 200 covers barely more than one busy day.
+        log_n = max(200, int(days) * 120)
+        out = subprocess.run(
+            [
+                "git", "-C", repo, "log", "--no-merges", "-n", str(log_n),
+                "--format=COMMIT %H%nDATE %ad%nSUBJ %s", "--date=short", "--name-only",
+                "--", "orion", "services",
+            ],
+            check=True, capture_output=True, text=True, timeout=15,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("reverie_body_change_git_failed repo=%s err=%s", repo, type(exc).__name__)
+        return []
+    parsed = parse_body_change_git_log(out)
+    if len(parsed) >= log_n:
+        logger.warning(
+            "reverie_body_change_log_truncated repo=%s log_n=%s days=%s "
+            "(sandbox may exceed ~%s non-merge orion/services commits/day)",
+            repo, log_n, days, max(int(days), 1) and (log_n // max(int(days), 1)),
+        )
+    return filter_body_commits_by_author_lookback(
+        parsed, days=days, today=today_iso_in_tz(zone),
+    )
+
+
+def mint_reverie_self_question(question_id: str, text: str, family: str) -> str:
+    """Insert an Orion-held self-question (same door path as the self-monitor).
+
+    Returns ``minted`` when a row was written, ``already`` when ON CONFLICT wrote zero rows, or
+    ``failed`` on error. Never raises.
+    """
+    try:
+        from sqlalchemy import text
+
+        from orion.curiosity.self_question_pool import INSERT_HELD_SQL_NAMED
+
+        with _get_engine().begin() as conn:
+            result = conn.execute(
+                text(INSERT_HELD_SQL_NAMED),
+                {"qid": question_id, "text": text, "family": family},
+            )
+            if int(result.rowcount or 0) == 1:
+                return "minted"
+            return "already"
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("reverie_self_question_mint_failed id=%s err=%s", question_id, exc)
+        return "failed"
 
 
 async def load_live_lived_memory() -> list[Any]:
@@ -1598,7 +1696,8 @@ def update_reverie_question_route(question_id: str, routed_to: str, route_note: 
         with _get_engine().begin() as conn:
             conn.execute(
                 text("UPDATE reverie_question SET routed_to = :r, route_note = :n, offer_status = :s, "
-                     "routed_at = CASE WHEN :r LIKE 'focus:%' THEN now() ELSE routed_at END, "
+                     "routed_at = CASE WHEN :r LIKE 'focus:%' OR :r LIKE 'self_question:%' "
+                     "THEN now() ELSE routed_at END, "
                      "question_json = question_json || jsonb_build_object('routed_to', CAST(:r AS text), "
                      "'route_note', CAST(:n AS text)) WHERE question_id = :id"),
                 {"r": routed_to, "n": route_note, "s": offer_status, "id": question_id},

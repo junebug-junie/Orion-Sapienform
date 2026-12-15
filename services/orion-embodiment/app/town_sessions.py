@@ -141,12 +141,15 @@ class ConvexTown:
 
 def _act(cfg: TownConfig, act_id: str, session_id: str):
     from orion.grammar.acts import build_act
+    from orion.grammar.output_used_families import act_signal_for
 
     return build_act(
-        actor=AITOWN_SESSION_FAMILY, verb=ACT_VERB, key=str(act_id), signal_id="artifact_produced",
-        horizon_sec=cfg.session_max_sec + ACT_HORIZON_SLACK_SEC,
-        basis=(f"artifact_produced (Orion spoke at least one line in AI Town) by {cfg.session_max_sec:.0f}s "
-               f"session cap + {ACT_HORIZON_SLACK_SEC:.0f}s for the close; not yet measured (no session has run)"),
+        actor=AITOWN_SESSION_FAMILY, verb=ACT_VERB, key=str(act_id),
+        **act_signal_for(
+            ACT_VERB, AITOWN_SESSION_FAMILY, horizon_sec=cfg.session_max_sec + ACT_HORIZON_SLACK_SEC,
+            basis=(f"artifact_produced (Orion spoke at least one line in AI Town) by {cfg.session_max_sec:.0f}s "
+                   f"session cap + {ACT_HORIZON_SLACK_SEC:.0f}s for the close; not yet measured (no session has run)"),
+        ),
         object_ref=f"aitown_session:{session_id}", test_before=aitown_session_object_ref(act_id),
     )
 

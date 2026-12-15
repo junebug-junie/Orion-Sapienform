@@ -1,0 +1,220 @@
+name: orion-body-runtime-tests
+
+on:
+  pull_request:
+    paths:
+      - "services/orion-body-runtime/**"
+      - "firmware/orion-body-uno/**"
+      - "orion/schemas/physical_body.py"
+      - "orion/embodiment/**"
+      - "orion/body_atlas/physical_body_declared.py"
+      - "orion/grammar/body_act_build.py"
+      - "orion/grammar/body_acts.py"
+      - "orion/grammar/tests/test_body_acts.py"
+      - "orion/cognition/skill_markers.py"
+      - "orion/cognition/skills_manifest.py"
+      - "orion/cognition/verbs/skills.body.*.yaml"
+      - "orion/cognition/tests/test_body_skill_classification.py"
+      - "orion/schemas/tests/test_physical_body_contract.py"
+      - "orion/dig/body_car.py"
+      - "orion/dig/tests/test_body_car_cmd.py"
+      - "orion/bus/channels.yaml"
+      - "config/integration/organs.yaml"
+      - "services/orion-cortex-exec/app/verb_adapters.py"
+      - "services/orion-cortex-exec/app/executor.py"
+      - "services/orion-cortex-exec/app/supervisor.py"
+      - "orion/grammar/tests/test_body_act_build_pure.py"
+      - "tests/test_body_move_verb_has_one_caller.py"
+      - "tests/test_body_explore_talk_spec.py"
+      - "docs/superpowers/specs/2026-12-11-body-car-explore-talk-spec.md"
+      - "orion/dig/**"            # a caller of the move verb would most likely land in one of these four
+      - "orion/harness/**"
+      - "orion/hub/**"
+      - "services/orion-hub/scripts/**"
+      - "services/orion-cortex-exec/app/actions_skill_registry.py"
+      - "services/orion-cortex-exec/tests/test_skill_verbs.py"
+      - "services/orion-cortex-exec/tests/test_executor_direct_dispatch_skill_args.py"
+      - "services/orion-vision-retina/app/motion_witness.py"
+      - "services/orion-sql-db/manual_migration_embodied_body_v*.sql"
+      - "scripts/body_witness_calibrate.py"
+      - "scripts/orion_sql_read.py"
+      - "scripts/sql/*embodied*.sql"
+      - "tests/test_body_witness_calibrate.py"
+      - "tests/test_physical_body_*.py"
+      - "tests/test_orion_readonly_embodied_witness_reason_counts_grant_sql.py"
+      - "docs/hardware/**"
+      - "mesh-utilities/common/exclude_services.txt"
+      - "mesh-utilities/common/include_services_circe.txt"
+      - "tests/scripts/test_rebuild_affected_services.py"
+      - "config/integration/host_reach.yaml"
+      - ".github/workflows/orion-body-runtime-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "services/orion-body-runtime/**"
+      - "firmware/orion-body-uno/**"
+      - "orion/schemas/physical_body.py"
+      - "orion/embodiment/**"
+      - "orion/body_atlas/physical_body_declared.py"
+      - "orion/grammar/body_act_build.py"
+      - "orion/grammar/body_acts.py"
+      - "orion/grammar/tests/test_body_acts.py"
+      - "orion/cognition/skill_markers.py"
+      - "orion/cognition/skills_manifest.py"
+      - "orion/cognition/verbs/skills.body.*.yaml"
+      - "orion/cognition/tests/test_body_skill_classification.py"
+      - "orion/schemas/tests/test_physical_body_contract.py"
+      - "orion/dig/body_car.py"
+      - "orion/dig/tests/test_body_car_cmd.py"
+      - "orion/bus/channels.yaml"
+      - "config/integration/organs.yaml"
+      - "services/orion-cortex-exec/app/verb_adapters.py"
+      - "services/orion-cortex-exec/app/executor.py"
+      - "services/orion-cortex-exec/app/supervisor.py"
+      - "orion/grammar/tests/test_body_act_build_pure.py"
+      - "tests/test_body_move_verb_has_one_caller.py"
+      - "tests/test_body_explore_talk_spec.py"
+      - "docs/superpowers/specs/2026-12-11-body-car-explore-talk-spec.md"
+      - "orion/dig/**"            # a caller of the move verb would most likely land in one of these four
+      - "orion/harness/**"
+      - "orion/hub/**"
+      - "services/orion-hub/scripts/**"
+      - "services/orion-cortex-exec/app/actions_skill_registry.py"
+      - "services/orion-cortex-exec/tests/test_skill_verbs.py"
+      - "services/orion-cortex-exec/tests/test_executor_direct_dispatch_skill_args.py"
+      - "services/orion-vision-retina/app/motion_witness.py"
+      - "services/orion-sql-db/manual_migration_embodied_body_v*.sql"
+      - "scripts/body_witness_calibrate.py"
+      - "scripts/orion_sql_read.py"
+      - "scripts/sql/*embodied*.sql"
+      - "tests/test_body_witness_calibrate.py"
+      - "tests/test_physical_body_*.py"
+      - "tests/test_orion_readonly_embodied_witness_reason_counts_grant_sql.py"
+      - "docs/hardware/**"
+      - "mesh-utilities/common/exclude_services.txt"
+      - "mesh-utilities/common/include_services_circe.txt"
+      - "tests/scripts/test_rebuild_affected_services.py"
+      - "config/integration/host_reach.yaml"
+      - ".github/workflows/orion-body-runtime-tests.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-body-runtime/requirements.txt
+      - name: Install runtime deps
+        run: pip install -r services/orion-body-runtime/requirements.txt
+      - name: Firmware core host test build (same header the Uno compiles)
+        run: g++ -std=c++17 -Wall -Wextra -Werror -o /tmp/obp_sim firmware/orion-body-uno/tests/obp_sim.cpp
+      - name: Runtime + safety proofs against the real firmware core
+        working-directory: services/orion-body-runtime
+        env:
+          PYTHONPATH: .
+        run: pytest tests -q
+      - name: Athena/Circe never auto-rebuild body-runtime
+        run: |
+          pip install PyYAML
+          python -m pytest -q \
+            tests/scripts/test_rebuild_affected_services.py::test_athena_pull_never_rebuilds_body_runtime \
+            tests/scripts/test_rebuild_affected_services.py::test_circe_pull_never_rebuilds_body_runtime
+      - name: Compose config (devices + run daemon; Dockerfile idle)
+        working-directory: services/orion-body-runtime
+        run: |
+          docker compose -f docker-compose.yml config >/tmp/body-compose.yml
+          grep -E '^[[:space:]]*devices:' /tmp/body-compose.yml
+          grep -F '/dev/ttyUSB0' /tmp/body-compose.yml
+          grep -F 'app.cli' /tmp/body-compose.yml
+          grep -E '^[[:space:]]*- run$' /tmp/body-compose.yml
+      - name: Firmware tree present + host_reach decided
+        run: |
+          test -f firmware/orion-body-uno/orion_body_uno_v2/orion_body_uno_v2.ino
+          test -f docs/hardware/orion-body-wiring.md
+          ! grep -E 'listen --seconds' services/orion-body-runtime/Dockerfile
+          grep -F 'orion-body-runtime idle' services/orion-body-runtime/Dockerfile
+          pip install -q PyYAML
+          python3 -c "import yaml; from pathlib import Path; e=yaml.safe_load(Path('config/integration/host_reach.yaml').read_text())['services']['services/orion-body-runtime/docker-compose.yml:orion-body-runtime']['devices:/dev/snd,/dev/ttyUSB0']; assert e['status']=='decided' and e['ref']=='#5092', e; print('host_reach body-runtime decided ok')"
+
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-body-runtime/requirements.txt
+
+  # Body car Phase 6 (2026-12-09). Before this job no workflow ran the shared body contract tests, the
+  # body skill tests in cortex-exec (dig-kit runs test_skill_verbs.py with -k physiology only), the
+  # traverse act grading tests (orion/grammar/tests/test_body_acts.py, since Phase 4), the calibration
+  # script or the witness-count grant file.
+  contracts:
+    name: Body contracts, move verb logic, skill classes, calibration script, grant file (no hardware)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-body-runtime/requirements.txt
+      - name: Install (the Pi's own deps plus what the Athena-side readers need)
+        run: pip install -r services/orion-body-runtime/requirements.txt PyYAML numpy sqlalchemy
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-body-runtime/requirements.txt
+      - name: Contracts, verb logic, classification, act grading, dig body car, calibration, grant file
+        env:
+          PYTHONPATH: .
+        run: |
+          python -m pytest -q -p no:cacheprovider \
+            orion/embodiment/tests/test_body_traverse.py \
+            orion/embodiment/tests/test_body_inspect.py \
+            orion/embodiment/tests/test_body_motion_table.py \
+            orion/cognition/tests/test_body_skill_classification.py \
+            orion/schemas/tests/test_physical_body_contract.py \
+            orion/grammar/tests/test_body_acts.py \
+            orion/grammar/tests/test_body_act_build_pure.py \
+            orion/dig/tests/test_body_car_cmd.py \
+            tests/test_physical_body_action_request_catalog.py \
+            tests/test_physical_body_bus_catalog.py \
+            tests/test_body_witness_calibrate.py \
+            tests/test_orion_readonly_embodied_witness_reason_counts_grant_sql.py \
+            tests/test_body_move_verb_has_one_caller.py \
+            tests/test_body_explore_talk_spec.py
+
+  cortex-verb:
+    name: skills.body.* adapters and the chat-only origin gate (orion-cortex-exec)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "off"
+      - name: Install cortex-exec deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+          python -m pip install -r services/orion-cortex-exec/requirements.txt
+      - name: Body skill adapters (inspect and traverse)
+        working-directory: services/orion-cortex-exec
+        run: PYTHONPATH=../.. python -m pytest -q -p no:cacheprovider tests/test_skill_verbs.py -k body
+      - name: Turn origin reaches a skill verb
+        working-directory: services/orion-cortex-exec
+        run: PYTHONPATH=../.. python -m pytest -q -p no:cacheprovider tests/test_executor_direct_dispatch_skill_args.py
+
+  firmware-compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install AVR core
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install arduino:avr
+      - name: Compile orion_body_uno_v2 for the Uno
+        run: arduino-cli compile --fqbn arduino:avr:uno firmware/orion-body-uno/orion_body_uno_v2

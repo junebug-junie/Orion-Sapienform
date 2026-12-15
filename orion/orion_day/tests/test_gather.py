@@ -162,9 +162,11 @@ def test_hypothesis_model_rejects_an_arm_field():
 
 
 def test_every_statement_is_a_select():
+    # A WITH ... SELECT is one read. The letter's review query is that shape.
     statements = [v for k, v in vars(gather).items() if k.endswith("_SQL")]
     for sql in statements:
-        assert sql.lstrip().upper().startswith("SELECT"), sql[:60]
+        head = sql.lstrip().upper()
+        assert head.startswith(("SELECT", "WITH")), sql[:60]
         assert not re.search(r"\b(INSERT|UPDATE|DELETE|DROP|TRUNCATE|ALTER)\b", sql.upper())
 
 

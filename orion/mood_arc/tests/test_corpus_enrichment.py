@@ -18,7 +18,6 @@ from orion.mood_arc.corpus_enrichment import (
     enrich_corpus,
     fetch_all_series,
     fetch_attention_self_model,
-    resolve_live_enrichment,
 )
 from orion.schemas.telemetry.field_channel_corpus import FieldChannelCorpusRowV1
 
@@ -198,99 +197,6 @@ def test_enrich_corpus_empty_rows_is_a_no_op() -> None:
             raise AssertionError("enrich_corpus must not query Postgres for an empty row list")
 
     assert enrich_corpus([], _NeverCalledConn(), lookback_hours=48.0) == {}
-
-
-class _SequencedFakeCursor:
-    """Like _FakeCursor, but fetchall() returns the NEXT entry of a queued
-    rows-per-call sequence rather than one fixed rows list -- needed for
-    resolve_live_enrichment(). Since 2026-11-07 it runs one query
-    (fetch_attention_self_model; action_warrant left with the proposal rung),
-    but the queue shape keeps each test's per-call fixture explicit."""
-
-    def __init__(self, conn: "_SequencedFakeConn") -> None:
-        self._conn = conn
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def execute(self, query, params):
-        self._conn.queries.append(query)
-
-    def fetchall(self):
-        rows = self._conn.rows_sequence[self._conn.call_index]
-        self._conn.call_index += 1
-        return rows
-
-
-class _SequencedFakeConn:
-    def __init__(self, rows_sequence: list[list[tuple]]) -> None:
-        self.rows_sequence = rows_sequence
-        self.call_index = 0
-        self.queries: list[str] = []
-
-    def cursor(self):
-        return _SequencedFakeCursor(self)
-
-
-def test_resolve_live_enrichment_returns_latest_value_per_channel() -> None:
-    """Multiple readings per channel inside the lookback window -- only the
-    LAST (most recent) one is returned, not a series and not merged/averaged."""
-    now = datetime(2026, 9, 3, 12, 0, 0, tzinfo=timezone.utc)
-    attention_rows = [
-        (now - timedelta(minutes=5), "0.90", {"execution": 0.2, "chat": 0.3, "biometrics": 0.4, "bus_synaptic": 0.5}),
-        (now - timedelta(minutes=1), "0.97", {"execution": 0.6, "chat": 0.7, "biometrics": 0.8, "bus_synaptic": 0.9}),
-    ]
-    conn = _SequencedFakeConn([attention_rows])
-
-    result = resolve_live_enrichment(conn, now=now, lookback_hours=1.0)
-
-    # No live prediction-error channel since execution was retired (2026-11-24, #3576): a
-    # lingering domain in the source row is ignored, never forwarded.
-    assert result == {"heartbeat_mean_ratio": 0.97}
-
-
-def test_resolve_live_enrichment_omits_channels_with_no_reading_in_window() -> None:
-    """Only heartbeat_mean_ratio has a reading this call -- the prediction_error
-    channels must be ABSENT from the result, never fabricated as 0.0."""
-    now = datetime(2026, 9, 3, 12, 0, 0, tzinfo=timezone.utc)
-    conn = _SequencedFakeConn([[(now - timedelta(minutes=1), "0.95", None)]])
-
-    result = resolve_live_enrichment(conn, now=now, lookback_hours=1.0)
-
-    assert result == {"heartbeat_mean_ratio": 0.95}
-
-
-def test_resolve_live_enrichment_never_reads_the_retired_proposal_table() -> None:
-    """action_warrant came from substrate_proposal_frames until the proposal rung
-    retired (2026-11-07). The digester computes it in-process now; a query against
-    the retired table (dropped after PR 7) would fail every tick."""
-    now = datetime(2026, 9, 3, 12, 0, 0, tzinfo=timezone.utc)
-    conn = _SequencedFakeConn([[]])
-
-    resolve_live_enrichment(conn, now=now, lookback_hours=0.25)
-
-    assert len(conn.queries) == 1  # attention_self_model only
-    assert "substrate_proposal_frames" not in " ".join(conn.queries)
-
-
-def test_resolve_live_enrichment_covers_every_live_channel() -> None:
-    """Mirrors test_fetch_all_series_only_wires_dense_enough_signals()'s
-    channel-set assertion: the live prediction_error_* domains (none since execution was retired
-    2026-11-24, #3576; biometrics, bus_synaptic and chat retired 2026-11) + heartbeat_mean_ratio round-trip when the
-    source has a reading in-window. A retired domain in the source row is ignored."""
-    now = datetime(2026, 9, 3, 12, 0, 0, tzinfo=timezone.utc)
-    conn = _SequencedFakeConn(
-        [
-            [(now - timedelta(seconds=30), "0.9", {"execution": 0.1, "chat": 0.2, "biometrics": 0.3, "bus_synaptic": 0.4})],
-        ]
-    )
-
-    result = resolve_live_enrichment(conn, now=now)
-
-    assert set(result.keys()) == {"heartbeat_mean_ratio"}
 
 
 def test_fetch_all_series_only_wires_dense_enough_signals() -> None:

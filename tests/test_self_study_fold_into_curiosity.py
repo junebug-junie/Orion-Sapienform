@@ -20,7 +20,12 @@ import yaml
 
 from orion.cognition.verb_physiology import parse_verb_physiology
 from orion.cognition.workflows.registry import get_workflow_definition, resolve_user_workflow_invocation
-from orion.curiosity.self_inquiry import LEDGER_RETIREMENTS, LedgerRow, format_ledger
+from orion.curiosity.self_inquiry import (
+    LEDGER_RETIREMENTS,
+    SELF_INQUIRY_PG_TABLES,
+    LedgerRow,
+    format_ledger,
+)
 from orion.schemas.curiosity_self_inquiry_request import (
     SELF_INQUIRY_REQUEST_CHANNEL,
     SELF_INQUIRY_REQUEST_KIND,
@@ -171,3 +176,23 @@ def test_ledger_names_the_retirement_under_the_frozen_tables() -> None:
     from orion.curiosity.self_inquiry import LEDGER_TS_COLUMNS
 
     assert set(LEDGER_RETIREMENTS) <= set(LEDGER_TS_COLUMNS)
+
+
+def test_classification_note_names_every_stance_react_not_only_a_hub_turn() -> None:
+    """The count jump is one row per successful stance_react. A hub-only caption
+    would make a self-inquiry run treat reading and curiosity rows as hub chat."""
+    notes = " ".join(LEDGER_RETIREMENTS["chat_stance_belief_log"])
+    blurb = dict(SELF_INQUIRY_PG_TABLES)["chat_stance_belief_log"]
+    for text in (notes, blurb):
+        assert "every successful stance_react" in text
+        assert "only row" in text
+        assert "on a hub turn" not in text
+        assert "hub turn also writes" not in text
+    assert "grounding stance step" in notes
+    assert "append-only" in notes and "no retention bound" in notes
+    assert "issue #4435" in notes
+    rendered = "\n".join(
+        format_ledger([LedgerRow("chat_stance_belief_log", 600, "2026-12-04T20:00:00+00:00")])
+    )
+    assert "every successful stance_react" in rendered
+    assert "on a hub turn" not in rendered

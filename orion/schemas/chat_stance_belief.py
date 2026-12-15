@@ -58,3 +58,17 @@ class ChatStanceBeliefLogV1(BaseModel):
     # module's other fields are written, it isn't known yet.
     interaction_regime: str | None = None
     task_mode: str | None = None
+    # Effective values above are what the harness reads after enforce.
+    # raw_* is the classifier output before that mutation. Leave both null
+    # when the writer did not run enforce. classification_mutated is true
+    # only when a passed raw value differs from the effective one, false
+    # when enforce ran and nothing changed, and null when raw was not
+    # passed (and on belief rows, which leave all three unset).
+    raw_interaction_regime: str | None = None
+    raw_task_mode: str | None = None
+    classification_mutated: bool | None = None
+    # Epic 1: effective needs_self_model_check from the stance slice / brief.
+    # Null on belief rows (the classifier has not run). False on a
+    # classification row that did not ask for a self-model check. No raw
+    # twin in v1: enforce does not mutate this flag.
+    needs_self_model_check: bool | None = None

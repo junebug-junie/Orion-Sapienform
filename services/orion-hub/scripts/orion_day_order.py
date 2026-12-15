@@ -71,6 +71,12 @@ class DurableUnavailable(RuntimeError):
     pass
 
 
+# The shared client waits 15s. A body-map preview measured 52s on 2026-12-09 (issue #4832),
+# so every round-up gave up. This call alone waits long enough for one atlas read.
+# The preview process keeps that atlas for ten minutes, so the next pull request is faster.
+BODY_MAP_PREVIEW_TIMEOUT_SEC = 90.0
+
+
 class DurableRunsClient:
     """The two calls Hub needs from orion-durable-runs' HTTP API (services/orion-durable-runs/app/main.py).
     Also used by the consult loop (scripts/consult_loop.py)."""
@@ -91,6 +97,19 @@ class DurableRunsClient:
             raise DurableUnavailable(f"http_{resp.status_code}")
         return resp.json()
 
+    async def boot(self) -> dict[str, Any] | None:
+        """durable-runs' process boot from /health (``boot``: boot_id, started_at), or None when it has none
+        (an older build). Raises DurableUnavailable when durable-runs cannot be reached."""
+        try:
+            async with httpx.AsyncClient(base_url=self.base_url, timeout=min(self.timeout_sec, 5.0)) as client:
+                resp = await client.get("/health")
+        except httpx.HTTPError as exc:
+            raise DurableUnavailable(f"{type(exc).__name__}: {exc}") from exc
+        if resp.status_code >= 400:
+            raise DurableUnavailable(f"http_{resp.status_code}")
+        boot = (resp.json() or {}).get("boot")
+        return boot if isinstance(boot, dict) else None
+
     async def submit(self, request_json: dict[str, Any]) -> tuple[int, str]:
         try:
             async with httpx.AsyncClient(base_url=self.base_url, timeout=self.timeout_sec) as client:
@@ -98,6 +117,22 @@ class DurableRunsClient:
         except httpx.HTTPError as exc:
             raise DurableUnavailable(f"{type(exc).__name__}: {exc}") from exc
         return resp.status_code, resp.text[:DETAIL_MAX_CHARS]
+
+    async def body_map_preview(self, pr_number: int) -> dict[str, Any]:
+        """Sync preview Hub asks for while it builds a round-up prompt (GET /body-map-preview/<pr>).
+
+        The body is ``{files, mapped_head_sha, body_map, organ_ids, error}``. ``error`` set means the
+        map was not built. Raises ``DurableUnavailable`` when durable-runs cannot be reached.
+        """
+        try:
+            async with httpx.AsyncClient(base_url=self.base_url, timeout=BODY_MAP_PREVIEW_TIMEOUT_SEC) as client:
+                resp = await client.get(f"/body-map-preview/{int(pr_number)}")
+        except httpx.HTTPError as exc:
+            raise DurableUnavailable(f"{type(exc).__name__}: {exc}") from exc
+        if resp.status_code >= 400:
+            raise DurableUnavailable(f"http_{resp.status_code}")
+        data = resp.json()
+        return data if isinstance(data, dict) else {}
 
     async def cancel(self, run_id: str) -> bool:
         """Ask durable-runs to cancel a run (POST /runs/<id>/cancel). True: accepted. False: no such run.
@@ -140,6 +175,7 @@ class OrionDayOrderDesk:
         durable: Any,
         temporal_day_enabled: bool = True,
         organ_roundup_enabled: bool = True,
+        body_change_reviews_enabled: bool = True,
         prior_reader_provider: Callable[[], Any] | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
@@ -150,6 +186,8 @@ class OrionDayOrderDesk:
         self.temporal_day_enabled = bool(temporal_day_enabled)
         # Integration patch 4 (ORION_DAY_ORGAN_ROUNDUP_ENABLED): read the daily organ roundup.
         self.organ_roundup_enabled = bool(organ_roundup_enabled)
+        # Code-review body-change Patch 4 (ORION_DAY_BODY_CHANGE_REVIEWS): cite body-touching review briefs.
+        self.body_change_reviews_enabled = bool(body_change_reviews_enabled)
         # Orion's graph, read-only: credits a belief a read moved ("What I read").
         self._prior_lookup = prior_lookup_from_reader(prior_reader_provider) if prior_reader_provider else None
         self._clock = clock or (lambda: datetime.now(timezone.utc))
@@ -223,6 +261,7 @@ class OrionDayOrderDesk:
                     temporal_day=self.temporal_day_enabled, prior_lookup=self._prior_lookup,
                     prime_act_id=order.prime_act_id, missed_letters=missed,
                     organ_roundup=self.organ_roundup_enabled,
+                    body_change_reviews=self.body_change_reviews_enabled,
                 )
         except OrionDayEmptyError:
             return self._result(order, "empty_day", run_id=None, detail="the day holds nothing to write about")

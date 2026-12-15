@@ -1626,6 +1626,28 @@ def _route_error(error: str, route: Optional[str], details: Dict[str, Any]) -> D
     }
 
 
+def _log_if_lane_raised(chosen: str, caller_route: Optional[str], pool_routes: Dict[str, Any],
+                        *, corr: Optional[str] = None) -> None:
+    """Say so when lane routing moves a call to a route that outranks the one its caller named (#4217).
+
+    The background lane can no longer do it (its route is metacog_background). The agent and spark lanes
+    still can -- e.g. `quick_background` sent on llm_lane=agent goes to `agent` (system) -- but that also
+    moves the call to a bigger model, so it is logged, not changed (code review 2026-12-02). No live caller
+    did it in the gateway's log on 12-02. The line is the evidence if one starts."""
+    caller = str(caller_route or "").strip()
+    if not caller or caller == chosen or caller not in pool_routes or chosen not in pool_routes:
+        return
+    try:
+        priorities = list(pool_placement.pool_config().priorities)
+    except Exception:  # noqa: BLE001 -- the pool file is what pool_routes() read; this is its default order
+        from orion.gpu_pool.config import PRIORITIES
+        priorities = list(PRIORITIES)
+    want, got = pool_routes[caller].priority, pool_routes[chosen].priority
+    if want in priorities and got in priorities and priorities.index(got) < priorities.index(want):
+        logger.warning("llm_gateway_lane_route_raised_priority corr=%s caller_route=%s caller_priority=%s "
+                       "lane_route=%s lane_priority=%s", corr, caller, want, chosen, got)
+
+
 def plan_llm_chat(body: ChatBody) -> ChatDispatchPlan:
     """Lane routing (when enabled) to a route name, then the route's pool class. Cheap, no I/O."""
     pool_routes = pool_placement.pool_routes()
@@ -1678,6 +1700,7 @@ def plan_llm_chat(body: ChatBody) -> ChatDispatchPlan:
                     "client_route": body.route,
                 },
             ))
+        _log_if_lane_raised(decision.route_table_key, body.route, pool_routes, corr=corr)
         body = body.model_copy(update={"route": decision.route_table_key})
     else:
         lane_senders.record(**census, route_chosen=without if without in pool_routes else None,

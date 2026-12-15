@@ -32,6 +32,7 @@ from fastapi.responses import HTMLResponse
 from .settings import settings
 from .topic_foundry_client import (
     TopicFoundryClientError,
+    TopicFoundryMillBusyError,
     create_dataset,
     create_model,
     fetch_latest_completed_run,
@@ -538,6 +539,26 @@ def trigger_topic_foundry_training_run(
             "triggered": True,
             "run_id": run.get("run_id"),
             "status": run.get("status"),
+            "dataset_id": dataset_id,
+            "model_id": model_id,
+            "window_days": window_days,
+        }
+    except TopicFoundryMillBusyError as exc:
+        # Keep reason=vector_host_busy so AI Town catch-up arms (PR #4455).
+        detail = getattr(exc, "detail", {}) or {}
+        logger.info(
+            "%s_train_mill_busy holding_run_id=%s status=%s stage=%s",
+            log_prefix,
+            detail.get("holding_run_id"),
+            detail.get("status"),
+            detail.get("stage"),
+        )
+        return {
+            "triggered": False,
+            "reason": "vector_host_busy",
+            "holding_run_id": detail.get("holding_run_id"),
+            "holding_status": detail.get("status"),
+            "holding_stage": detail.get("stage"),
             "dataset_id": dataset_id,
             "model_id": model_id,
             "window_days": window_days,

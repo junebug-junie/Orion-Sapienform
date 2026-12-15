@@ -1,0 +1,181 @@
+{
+ "characters": {
+  "cam_lin": {
+   "lying_rate": 0.2,
+   "name": "Cam Lin",
+   "needs": {
+    "money": 0.15,
+    "purpose": 0,
+    "rest": 0,
+    "social": 0.67
+   },
+   "purpose_weights": {
+    "ask_favor": 2,
+    "deceive": 0.8,
+    "trade_news": 0.8
+   },
+   "schedule": {
+    "sleep": 23,
+    "wake": 10,
+    "work_end": 18,
+    "work_start": 12
+   },
+   "visitor": false,
+   "wage": 4,
+   "work": "workshop"
+  },
+  "juniper_feld": {
+   "lying_rate": 0,
+   "name": "Juniper Feld",
+   "needs": null,
+   "purpose_weights": null,
+   "schedule": null,
+   "visitor": true,
+   "wage": 0,
+   "work": null
+  },
+  "mara_vale": {
+   "lying_rate": 0.02,
+   "name": "Mara Vale",
+   "needs": {
+    "money": 0.25,
+    "purpose": 0,
+    "rest": 0,
+    "social": 0.177
+   },
+   "purpose_weights": {
+    "ask_favor": 0.5,
+    "deceive": 0.1,
+    "trade_news": 2
+   },
+   "schedule": {
+    "sleep": 23,
+    "wake": 7,
+    "work_end": 17,
+    "work_start": 9
+   },
+   "visitor": false,
+   "wage": 10,
+   "work": "studio"
+  },
+  "nico_sable": {
+   "lying_rate": 0.35,
+   "name": "Nico Sable",
+   "needs": {
+    "money": 0,
+    "purpose": 0,
+    "rest": 0,
+    "social": 0.105
+   },
+   "purpose_weights": {
+    "ask_favor": 1.5,
+    "deceive": 2,
+    "trade_news": 1.5
+   },
+   "schedule": {
+    "sleep": 23,
+    "wake": 9,
+    "work_end": 19,
+    "work_start": 11
+   },
+   "visitor": false,
+   "wage": 8,
+   "work": "square"
+  },
+  "orion": {
+   "lying_rate": 0,
+   "name": "Orion",
+   "needs": null,
+   "purpose_weights": null,
+   "schedule": null,
+   "visitor": true,
+   "wage": 0,
+   "work": null
+  },
+  "sofia_bell": {
+   "lying_rate": 0.05,
+   "name": "Sofia Bell",
+   "needs": {
+    "money": 0,
+    "purpose": 0,
+    "rest": 0,
+    "social": 0.154
+   },
+   "purpose_weights": {
+    "ask_favor": 0.3,
+    "deceive": 0.1,
+    "trade_news": 1.5
+   },
+   "schedule": {
+    "sleep": 22,
+    "wake": 5,
+    "work_end": 15,
+    "work_start": 6
+   },
+   "visitor": false,
+   "wage": 0,
+   "work": "diner"
+  }
+ },
+ "facts": {},
+ "minute": 7405,
+ "next_event": 184,
+ "places": {
+  "diner": {
+   "flags": {},
+   "name": "Diner"
+  },
+  "homes": {
+   "flags": {},
+   "name": "Homes"
+  },
+  "square": {
+   "flags": {},
+   "name": "Square"
+  },
+  "studio": {
+   "flags": {},
+   "name": "Studio"
+  },
+  "workshop": {
+   "flags": {
+    "broken": false
+   },
+   "name": "Workshop"
+  }
+ },
+ "quests": {},
+ "rng": 1120896027,
+ "seed": 1029,
+ "stock": {
+  "cam_lin.cash": 34,
+  "diner.coffee": 30,
+  "mara_vale.cash": 30,
+  "nico_sable.cash": 56,
+  "sofia_bell.cash": 84,
+  "workshop.parts": 31
+ },
+ "trust": {
+  "cam_lin|juniper_feld": 0,
+  "cam_lin|mara_vale": 0.48,
+  "cam_lin|nico_sable": 0.17,
+  "cam_lin|orion": 0,
+  "cam_lin|sofia_bell": 0.63,
+  "mara_vale|cam_lin": 0.09,
+  "mara_vale|juniper_feld": 0,
+  "mara_vale|nico_sable": 0.07,
+  "mara_vale|orion": 0,
+  "mara_vale|sofia_bell": 0.12,
+  "nico_sable|cam_lin": 0.08,
+  "nico_sable|juniper_feld": 0,
+  "nico_sable|mara_vale": 0.48,
+  "nico_sable|orion": 0,
+  "nico_sable|sofia_bell": 0.42,
+  "sofia_bell|cam_lin": 0,
+  "sofia_bell|juniper_feld": 0,
+  "sofia_bell|mara_vale": 0.09,
+  "sofia_bell|nico_sable": 0.19,
+  "sofia_bell|orion": 0
+ },
+ "version": 1280
+}

@@ -7,6 +7,9 @@ turned out to be invalid, an overfitting incident, a genuine passing result,
 and one real unresolved design question — and none of that was readable
 anywhere in the repo before this patch.
 
+> **Live use retired 2026-12-02.** See "Retired 2026-12-02" at the end of this
+> file. The offline CLI and library stay; nothing live scores against the encoder.
+
 Original spec: `docs/superpowers/specs/2026-07-13-felt-state-arc-roadmap-spec.md`
 ("felt-state arc roadmap", items 1-8). Everything below descends from that
 spec, but several parts of what actually happened deviate from what it
@@ -304,3 +307,46 @@ dual-source) and #1177 (fix: `reasoning_load` now attributes to the node
 that actually served the LLM call — relevant because a structurally-dead
 channel silently changes what `select_fields()`/`prune_correlated_fields()`
 see on the next training run).
+
+## Retired 2026-12-02
+
+The live mood-arc anomaly scorer is gone (issue #4310). Kill means kill: no
+flag left defaulting to off.
+
+**Evidence.**
+
+- The v4 scorer marked **100% of windows anomalous on every day** from at least
+  2026-11-18 to 2026-12-02 (about 1,440 rows a day in
+  `field_channel_anomaly_score`, `avg(anomalous::int) = 1.000`). Its design
+  rate is a few percent. On 11-08 it was already 4-66% a day.
+- **Dead inputs.** In the live corpus `availability`, `prediction_error`,
+  `failure_pressure` and `execution_friction` read exactly 0.0 on 100% of
+  rows. `staleness` and `turn_incompletion` sat at ~3e-323 on ~100% of rows:
+  decayed to zero, not calm. A score built on these inputs measures the
+  drift of its own inputs, not Orion.
+- **No theory of what it measures.** Reconstruction error of a 37-channel
+  window says "this minute looks unlike early September". Nobody could name
+  what state of Orion that should track, so a retrain would not fix it.
+- **The job has a successor.** Family A's joint surprise
+  (`services/orion-prediction`) holds the field-wide "something is off" job
+  (PE suite rebuild, `docs/superpowers/specs/2026-11-08-prediction-error-suite-rebuild-design.md`,
+  retire step 5).
+
+**What was removed.** orion-field-digester's scorer, bus publisher, worker loop,
+`/health` block and every `FIELD_CHANNEL_ANOMALY_*` key; the
+field_channel_corpus.v1 JSONL writer (`FIELD_CHANNEL_CORPUS_PATH`,
+`CORPUS_SINK_*`), whose only reader was this module's training CLI; the bus
+channel `orion:field_channel:anomaly_score` and `FieldChannelAnomalyScoreV1`;
+orion-equilibrium-service's telemetry_anomaly trigger and
+`orion/metacog/anomaly_episode.py`; orion-substrate-runtime's listener and the
+brain frame's `field_anomaly` region (and that value of
+`BrainRegionV1.dimension`); orion-sql-writer's subscription and model; the Hub
+Mood Arc Status tab and field-digester client; `resolve_live_enrichment()`.
+
+**What stays.** The `field_channel_anomaly_score` table and its rows (the
+baseline any successor must beat; no DROP). Historical corpus files under
+`/mnt/telemetry/field_channels/corpus/` and model artifacts under
+`/mnt/telemetry/models/mood_arc/`. This module as an offline CLI and library:
+orion-prediction's family_a imports `block_purged_temporal_split`. Stored
+`metacog_trigger` rows with `trigger_kind=telemetry_anomaly` still parse
+(`orion/metacog/evidence_map.py` keeps the mapper).

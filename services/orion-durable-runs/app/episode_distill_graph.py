@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, TypedDict
 
@@ -66,6 +67,11 @@ EPISODE_DISTILL_MIN_ATTEMPTS = 4
 from orion.memory.episode.supersede import CHECK_MAX_TOKENS as SUPERSEDE_CHECK_MAX_TOKENS  # noqa: E402
 SUPERSEDE_CHECK_TIMEOUT_SEC = 120.0
 SUPERSEDE_NODE_BUDGET_SEC = 300.0
+# Cooperative deadline fires this far before the hard net so an in-flight vote can finish and
+# plan_for_new_rows can return a partial (Orion PR #4553 r3).
+SUPERSEDE_COOPERATIVE_MARGIN_SEC = SUPERSEDE_CHECK_TIMEOUT_SEC + 5.0
+# Admission sits above the inner hard net so TimeoutError lands inside plan_for_new_rows.
+SUPERSEDE_ADMISSION_GRACE_SEC = 15.0
 SUPERSEDE_CHECK_PURPOSE = "memory_supersede_check"
 
 
@@ -198,9 +204,12 @@ def build_episode_distill_graph(load: LoadFn, call_llm: CallLlmFn, persist: Pers
                                     purpose=SUPERSEDE_CHECK_PURPOSE, temperature=float(temperature))
             return str(answer.get("text") or "")
 
-        # Its own bound too (execute's node_timeout_sec is the pool-side one).
+        # Three clocks (Orion PR #4553 r3): cooperative < hard net < admission.
+        coop = max(0.0, SUPERSEDE_NODE_BUDGET_SEC - SUPERSEDE_COOPERATIVE_MARGIN_SEC)
+        deadline = time.monotonic() + coop
         async with asyncio.timeout(SUPERSEDE_NODE_BUDGET_SEC):
-            return {"supersede": await link(validated(state), ask, episode_id=brief.episode_id)}
+            return {"supersede": await link(validated(state), ask, episode_id=brief.episode_id,
+                                            deadline_mono=deadline)}
 
     async def distill_node(state: EpisodeDistillState) -> dict:
         try:
@@ -241,15 +250,19 @@ def build_episode_distill_graph(load: LoadFn, call_llm: CallLlmFn, persist: Pers
         attempt or a re-distill. An operator control still stops the run as usual."""
         if link is None or state.get("supersede") is not None:
             return {}
+        from orion.memory.episode.supersede import skipped_supersede_plan
+
         try:
-            return await admission.execute({**dict(state), "node_timeout_sec": SUPERSEDE_NODE_BUDGET_SEC},
-                                           check_operation)
+            return await admission.execute(
+                {**dict(state),
+                 "node_timeout_sec": SUPERSEDE_NODE_BUDGET_SEC + SUPERSEDE_ADMISSION_GRACE_SEC},
+                check_operation)
         except RunControlPending:
             raise
         except Exception as exc:  # noqa: BLE001 -- timeout, lost/recalled hold, model or index fault
             logger.warning("episode_supersede_check_skipped episode_id=%s error=%s",
                            (state.get("brief") or {}).get("episode_id"), type(exc).__name__)
-            return {"supersede": {"links": [], "error": type(exc).__name__}}
+            return {"supersede": skipped_supersede_plan(type(exc).__name__)}
 
     async def retry_wait(state: EpisodeDistillState) -> dict:
         from langgraph.types import interrupt
@@ -259,7 +272,8 @@ def build_episode_distill_graph(load: LoadFn, call_llm: CallLlmFn, persist: Pers
         return {"status": "retrying"}
 
     async def persist_node(state: EpisodeDistillState) -> dict:
-        released = await admission.release(dict(state), "completed")
+        # Neutral reason: GPU work is done; persist outcome is not known yet (Orion PR #4553 r2).
+        released = await admission.release(dict(state), "persist")
         brief = EpisodeDistillBriefV1.model_validate(state["brief"])
         turns = turns_from_state(state["turns"])
         prompt_version = rendered_prompt_version(dict(state))
@@ -281,12 +295,16 @@ def build_episode_distill_graph(load: LoadFn, call_llm: CallLlmFn, persist: Pers
         return {**released, "persisted": dict(counts), "status": "running"}
 
     async def finish(state: EpisodeDistillState) -> dict:
-        released = await admission.release(dict(state), "completed")
-        return {**released, "status": "completed"}
+        if state.get("lease") is not None or state.get("hold") is not None:
+            released = await admission.release(dict(state), "completed")
+            return {**released, "status": "completed"}
+        return {"status": "completed"}
 
     async def failed(state: EpisodeDistillState) -> dict:
-        released = await admission.release(dict(state), "failed")
-        return {**released, "status": "failed"}
+        if state.get("lease") is not None or state.get("hold") is not None:
+            released = await admission.release(dict(state), "failed")
+            return {**released, "status": "failed"}
+        return {"status": "failed"}
 
     g = StateGraph(EpisodeDistillState)
     for name, node in {"load_episode": load_episode, "resource_request": resource_request,

@@ -22,10 +22,8 @@ OUTSIDE_MODEL_MODULES = (
     "orion/consult/beliefs.py",
     "orion/consult/core.py",
     "services/orion-hub/scripts/consult_loop.py",
-    "services/orion-hub/scripts/fcc_claude_bridge.py",
     "services/orion-hub/scripts/room_claude_context.py",
     "services/orion-hub/scripts/room_claude_relay.py",
-    "services/orion-hub/scripts/agent_claude_input.py",
 )
 
 # Every way the now reaches a prompt today: the endpoint, the reducer, the hunger read, and the three readers'

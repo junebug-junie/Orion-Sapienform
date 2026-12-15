@@ -87,3 +87,16 @@ services:
       intake_channels: []
       ready_url: null
       service_name: orion-equilibrium-service
+
+  # Docker door wall (safe-sandbox A2). Probe only — never auto-remediate the wall.
+  - id: docker-door
+    heartbeat_name: orion-docker-door
+    compose_dir: orion-docker-door
+    compose_service: docker-door
+    include_bus_env: false
+    auto_remediate: false
+    probe:
+      mode: http
+      intake_channels: []
+      ready_url: "http://${PROJECT}-docker-door:2375/_door/health"
+      service_name: orion-docker-door

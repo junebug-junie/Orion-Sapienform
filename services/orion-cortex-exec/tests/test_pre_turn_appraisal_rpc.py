@@ -73,6 +73,29 @@ async def test_handler_marks_unknown_paradigm_failed(monkeypatch) -> None:
     assert bundle["failure_reasons"] == {"not_a_real_paradigm": "unknown_paradigm"}
 
 
+def test_appraisal_request_accepts_a_marked_other_chat_line() -> None:
+    """Flag-on turns put other_chat:true on the appraisal request. This handler
+    validates that model with extra=forbid. An unmarked line still omits the
+    key, so a flag-off payload stays the shape an older consumer accepts.
+    A cortex-exec image from before the field exists rejects the marked key
+    and Hub catches that as a lost appraisal, which is why the flag stays off
+    until this image is what is running."""
+    req = PreTurnAppraisalRequestV1(
+        correlation_id="00000000-0000-4000-8000-0000000000aa",
+        session_id="sess",
+        turn_window=[
+            TurnWindowMessageV1(role="user", content="hia"),
+            TurnWindowMessageV1(role="user", content="the new router is up", other_chat=True),
+        ],
+    )
+    payload = req.model_dump(mode="json")
+    assert "other_chat" not in payload["turn_window"][0]
+    assert payload["turn_window"][1]["other_chat"] is True
+    again = PreTurnAppraisalRequestV1.model_validate(payload)
+    assert again.turn_window[0].other_chat is None
+    assert again.turn_window[1].other_chat is True
+
+
 def test_normalize_llm_gateway_probe_payload_maps_content_and_meta_uncertainty() -> None:
     normalized = normalize_llm_gateway_probe_payload(
         {
@@ -335,6 +358,9 @@ async def test_probe_call_puts_the_hold_on_gateway_options() -> None:
     await _llm_probe_call(_Bus(), prompt="p", route="agent", timeout_sec=1.0, gpu_lease=hold)
     payload = captured["payload"] if isinstance(captured["payload"], dict) else json.loads(captured["payload"])
     assert payload["route"] == "agent" and payload["options"]["gpu_lease"] == hold
+    assert payload["options"]["verb"] == "repair_pressure_probe"
     await _llm_probe_call(_Bus(), prompt="p", route="quick_turn", timeout_sec=1.0)
     payload = captured["payload"] if isinstance(captured["payload"], dict) else json.loads(captured["payload"])
     assert "gpu_lease" not in payload["options"]
+    assert payload["route"] == "quick_turn"
+    assert payload["options"]["verb"] == "repair_pressure_probe"

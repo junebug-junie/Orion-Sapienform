@@ -244,11 +244,13 @@ def look_act_events(record: dict[str, Any], *, opened_at: datetime, closed_at: d
     """act_opened when the look began, act_closed when its frame was saved: live (1) or not (0).
     The two real times are what the ledger fills ``seconds`` from (the look's own wall time)."""
     from orion.grammar.acts import act_closed_event, act_opened_event, build_act
+    from orion.grammar.output_used_families import act_signal_for
 
     camera = record["camera"]
     act = build_act(
-        actor=ACTOR, verb="look", key=f"{camera}:{record['looked_at']}", signal_id="artifact_produced",
-        horizon_sec=ACT_HORIZON_SEC, basis=ACT_BASIS, object_ref=f"camera:{camera_word(camera)}",
+        actor=ACTOR, verb="look", key=f"{camera}:{record['looked_at']}",
+        **act_signal_for("look", ACTOR, horizon_sec=ACT_HORIZON_SEC, basis=ACT_BASIS),
+        object_ref=f"camera:{camera_word(camera)}",
         test_before=f"newest_frame:{camera}",
     )
     common = dict(source_service=ACT_SOURCE_SERVICE, source_component=ACT_SOURCE_COMPONENT, session_id=session_id)
@@ -510,6 +512,7 @@ def check(act_id: str, verdict: str, seen: str, record_id: str, *, home: Path,
           clock: Callable[[], datetime] | None = None) -> tuple[list[str], dict]:
     """File one verdict on one record a look showed. matches/differs: an act (1/0); cannot-tell: logged."""
     from orion.grammar.acts import act_closed_event, act_opened_event, build_act
+    from orion.grammar.output_used_families import act_signal_for
 
     publish = publish or _publish_bus
     now = now or datetime.now(timezone.utc)
@@ -554,8 +557,8 @@ def check(act_id: str, verdict: str, seen: str, record_id: str, *, home: Path,
     else:
         def build() -> tuple[str, list[Any]]:
             act = build_act(
-                actor=CHECK_ACTOR, verb="infer", key=f"{act_id}:{rec['id']}", signal_id="artifact_produced",
-                horizon_sec=ACT_HORIZON_SEC, basis=CHECK_BASIS,
+                actor=CHECK_ACTOR, verb="infer", key=f"{act_id}:{rec['id']}",
+                **act_signal_for("infer", CHECK_ACTOR, horizon_sec=ACT_HORIZON_SEC, basis=CHECK_BASIS),
                 # The middle part names the self-monitor faculty: one per camera and record type.
                 object_ref=f"vision_record:{camera_word(str(row.get('camera')))}_{rec.get('type')}:{rec['id']}",
                 test_before=f"record:{rec.get('type')}", parent_act_id=act_id,

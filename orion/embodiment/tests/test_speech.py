@@ -3,6 +3,7 @@ from __future__ import annotations
 from orion.embodiment.speech import (
     build_speech_prompt,
     is_injectable,
+    is_partner_echo,
     is_self_repeat,
     latest_partner_line,
     should_speak,
@@ -105,6 +106,32 @@ def test_is_injectable_rejects_empty_and_whitespace():
     assert is_injectable("") is False
     assert is_injectable("   \n  ") is False
     assert is_injectable(None) is False  # type: ignore[arg-type]
+
+
+def test_partner_echo_catches_a_copied_line_and_spares_a_real_answer():
+    # Live 2026-12-10: Orion posted Sofia's line back to her word for word.
+    p = _perception_in_convo()
+    sofia = (
+        "The mesh hum is fine, Orion. You don't have to watch the walkway "
+        "to keep it steady; that's just how the world works."
+    )
+    p.active_conversation["messages"] = [{"author": "Sofia", "text": sofia}]
+    assert is_partner_echo(sofia, p, "orion") is True
+    assert is_partner_echo(
+        "The mesh hum is fine. Come sit and tell me something real about your morning.",
+        p,
+        "orion",
+    ) is False
+    assert is_self_repeat(sofia, p, "orion") is False
+
+
+def test_partner_echo_after_a_question_is_exact_only():
+    p = _perception_in_convo()
+    p.active_conversation["messages"] = [
+        {"author": "Juniper", "text": "Is the bakery door locked tonight?"},
+    ]
+    assert is_partner_echo("Is the bakery door locked tonight?", p, "orion") is True
+    assert is_partner_echo("Yes, the bakery door is locked tonight.", p, "orion") is False
 
 
 def test_is_self_repeat_detects_exact_orion_line():

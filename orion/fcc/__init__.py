@@ -1,1 +1,1 @@
-"""FCC shared helpers for Hub agent-claude and harness governor."""
+"""FCC shared helpers for the harness governor (and the Hub's read-only sandbox views)."""

@@ -1,0 +1,20 @@
+// Orion GPU hosts: do not auto-upgrade NVIDIA driver / kernel packages without a planned reboot.
+// Installed by scripts/ops/gpu_driver_apt_hold.py (runbook docs/runbooks/2026-12-05-gpu-driver-apt-hold.md).
+// Python regular expressions, matching packages to exclude from unattended-upgrades.
+// Same style as /etc/apt/apt.conf.d/50unattended-upgrades Package-Blacklist comments.
+Unattended-Upgrade::Package-Blacklist {
+    // NVIDIA userspace + DKMS/meta packages (nvidia-*, nvidia-firmware-*, nvidia-dkms-*, …)
+    "nvidia-";
+    // Shared libs that move with the driver stack (libnvidia-*, libnvidia-gl-*, …)
+    "libnvidia-";
+    // Signed NVIDIA kernel module packages shipped with Ubuntu
+    "linux-modules-nvidia-";
+    "linux-objects-nvidia-";
+    "linux-signatures-nvidia-";
+    // Kernel image / headers / modules: a new kernel without reboot leaves the old
+    // nvidia.ko loaded against new userspace (or vice versa).
+    "linux-image-";
+    "linux-headers-";
+    // Also covers linux-modules-<ver> and linux-modules-extra-<ver>
+    "linux-modules-";
+};

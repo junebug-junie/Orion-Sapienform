@@ -1,0 +1,170 @@
+// Orion body Uno firmware v2.0 — FlySky RC + Pi protocol v2.
+// ELEGOO Smart Robot Car V4.0 / TB6612. Hermes /dev/ttyUSB0, 115200 8N1.
+//
+// All protocol and arbitration rules live in orion_body_proto.h (shared with
+// the host test harness). This file only does pins, timing, and I/O.
+//
+// E_STOP sense: set ESTOP_SENSE_FITTED to 1 only after the NC latch from
+// issue #4449 is wired: NC contact from ESTOP_SENSE_PIN to GND, so the pin
+// reads LOW when the button is out (normal) and HIGH when pressed OR when the
+// wire breaks (fail-safe). Until then telemetry reports estop=nf.
+
+#include <avr/wdt.h>
+#include "orion_body_proto.h"
+
+#define ESTOP_SENSE_FITTED 0
+
+const int RC_STEER_PIN = 11;
+const int RC_THROTTLE_PIN = 10;
+const int ESTOP_SENSE_PIN = A0;
+
+const int PIN_Motor_PWMA = 5;   // Right motor speed
+const int PIN_Motor_PWMB = 6;   // Left motor speed
+const int PIN_Motor_AIN_1 = 7;  // Right motor direction
+const int PIN_Motor_BIN_1 = 8;  // Left motor direction
+const int PIN_Motor_STBY = 3;
+
+const bool THROTTLE_REVERSE = false;
+const bool STEERING_REVERSE = false;
+const bool RIGHT_MOTOR_REVERSE = false;
+const bool LEFT_MOTOR_REVERSE = false;
+const int DEADZONE = 35;
+
+obp::State st;
+obp::LineBuf lb;
+char outLine[obp::OUT_MAX];
+
+// Reset cause. Optiboot clears MCUSR and passes its old value in r2, so
+// read both. Runs in .init3, before main(), and disables the watchdog so a
+// WDT reset cannot loop (the WDT stays armed across a reset on AVR).
+uint8_t resetFlags __attribute__((section(".noinit")));
+void captureResetFlags() __attribute__((naked, used, section(".init3")));
+void captureResetFlags() {
+  uint8_t fromBootloader;
+  __asm__ __volatile__("mov %0, r2" : "=r"(fromBootloader));
+  resetFlags = MCUSR ? MCUSR : fromBootloader;
+  MCUSR = 0;
+  wdt_disable();
+}
+
+int readRcChannel(int pin) {
+  unsigned long pulse = pulseIn(pin, HIGH, 25000);
+  if (pulse < 900 || pulse > 2100) return 9999;
+  int value = map((int)pulse, 1000, 2000, -255, 255);
+  value = constrain(value, -255, 255);
+  if (abs(value) < DEADZONE) value = 0;
+  return value;
+}
+
+void setOneMotor(int pwmPin, int dirPin, int speedValue, bool reverseMotor) {
+  speedValue = constrain(speedValue, -255, 255);
+  if (reverseMotor) speedValue = -speedValue;
+  if (speedValue > 0) {
+    digitalWrite(dirPin, HIGH);
+    analogWrite(pwmPin, speedValue);
+  } else if (speedValue < 0) {
+    digitalWrite(dirPin, LOW);
+    analogWrite(pwmPin, -speedValue);
+  } else {
+    analogWrite(pwmPin, 0);
+  }
+}
+
+void applyOutputs() {
+  digitalWrite(PIN_Motor_STBY, st.stby ? HIGH : LOW);
+  int l = constrain(st.left, -obp::MAX_SPEED, obp::MAX_SPEED);
+  int r = constrain(st.right, -obp::MAX_SPEED, obp::MAX_SPEED);
+  setOneMotor(PIN_Motor_PWMA, PIN_Motor_AIN_1, r, RIGHT_MOTOR_REVERSE);
+  setOneMotor(PIN_Motor_PWMB, PIN_Motor_BIN_1, l, LEFT_MOTOR_REVERSE);
+}
+
+uint32_t newSession() {
+  uint32_t v = 0;
+  for (int i = 0; i < 8; i++) {
+    v = (v << 4) ^ (uint32_t)analogRead(A1 + (i % 5)) ^ (uint32_t)micros();
+  }
+  v ^= (uint32_t)random(0x7fffffffL);
+  return v ? v : 1u;
+}
+
+const char *resetWord(uint8_t f) {
+  if (f & _BV(WDRF)) return "wdt";
+  if (f & _BV(BORF)) return "bod";
+  if (f & _BV(EXTRF)) return "ext";
+  if (f & _BV(PORF)) return "por";
+  return "other";
+}
+
+void pollSerial() {
+  while (Serial.available() > 0) {
+    int r = obp::linebuf_feed(lb, (char)Serial.read());
+    if (r == 1) {
+      obp::handle_line(st, lb.buf, millis(), outLine, sizeof(outLine));
+      if (outLine[0]) Serial.println(outLine);
+    } else if (r == -1) {
+      st.faults |= obp::FAULT_OVERFLOW;
+      Serial.println("err overflow");
+    }
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(RC_STEER_PIN, INPUT);
+  pinMode(RC_THROTTLE_PIN, INPUT);
+  pinMode(PIN_Motor_PWMA, OUTPUT);
+  pinMode(PIN_Motor_PWMB, OUTPUT);
+  pinMode(PIN_Motor_AIN_1, OUTPUT);
+  pinMode(PIN_Motor_BIN_1, OUTPUT);
+  pinMode(PIN_Motor_STBY, OUTPUT);
+#if ESTOP_SENSE_FITTED
+  pinMode(ESTOP_SENSE_PIN, INPUT_PULLUP);
+#endif
+  randomSeed(analogRead(A1) ^ (analogRead(A2) << 4) ^ micros());
+
+  uint8_t bootFaults = 0;
+  if (resetFlags & _BV(WDRF)) bootFaults |= obp::FAULT_WDT_RESET;
+  if (resetFlags & _BV(BORF)) bootFaults |= obp::FAULT_BROWNOUT;
+  obp::init(st, newSession(), ESTOP_SENSE_FITTED != 0, bootFaults);
+  obp::linebuf_init(lb);
+  applyOutputs();
+
+  Serial.print("boot orion-body-uno ");
+  Serial.print(obp::FW_VERSION);
+  Serial.print(" proto=2 session=");
+  char hex[9];
+  snprintf(hex, sizeof(hex), "%08lx", (unsigned long)st.session);
+  Serial.print(hex);
+  Serial.print(" reset=");
+  Serial.println(resetWord(resetFlags));
+
+  // Hardware watchdog: a hung loop resets the Uno, and a reset always comes
+  // up with motors stopped and a new session.
+  wdt_enable(WDTO_500MS);
+}
+
+void loop() {
+  wdt_reset();
+  pollSerial();
+#if ESTOP_SENSE_FITTED
+  obp::on_estop_sense(st, digitalRead(ESTOP_SENSE_PIN) == HIGH, newSession());
+#endif
+
+  int steering = readRcChannel(RC_STEER_PIN);
+  int throttle = readRcChannel(RC_THROTTLE_PIN);
+  bool rcLost = (steering == 9999 || throttle == 9999);
+  if (!rcLost) {
+    if (THROTTLE_REVERSE) throttle = -throttle;
+    if (STEERING_REVERSE) steering = -steering;
+    throttle = map(throttle, -255, 255, -obp::MAX_SPEED, obp::MAX_SPEED);
+    steering = map(steering, -255, 255, -obp::MAX_SPEED, obp::MAX_SPEED);
+  }
+  wdt_reset();
+  pollSerial();
+  obp::step(st, steering, throttle, rcLost, millis());
+  applyOutputs();
+
+  obp::telemetry(st, millis(), outLine, sizeof(outLine));
+  Serial.println(outLine);
+  delay(20);
+}

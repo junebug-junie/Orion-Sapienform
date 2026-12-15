@@ -7,8 +7,15 @@ from orion.llm.routes import AGENT_LANE_ROUTES
 
 VALID_LLM_LANES = frozenset({"chat", "spark", "background", "agent"})
 
-# Prefer explicit lane-named keys; metacog remains a backward-compatible background-class worker.
-_BACKGROUND_ROUTE_KEYS = ("background", "metacog")
+# The background lane's route. It must be a BACKGROUND-priority route (#4217, 2026-12-02): it used to be
+# `metacog` (system), so every cortex-exec call on llm_lane=background -- the background exec lane's
+# metacognition log drafts, asking for `metacog_background` or `quick_background` -- was rerouted UP to
+# system (live gateway log 12-02: route_in=metacog_background route_chosen=metacog rerouted=True).
+# Pinned by tests/test_lane_priority_ceiling.py.
+_BACKGROUND_ROUTE_KEYS = ("background", "metacog_background")
+# Fallback when the spark or agent lane has no route of its own. Unchanged (system `metacog`): those
+# lanes are not background by name, and changing them could demote a live turn.
+_FALLBACK_ROUTE_KEYS = ("background", "metacog")
 _SPARK_ROUTE_KEYS = ("spark",)
 _AGENT_ROUTE_KEYS = ("agent",)
 
@@ -105,7 +112,7 @@ def resolve_llm_lane_route(
         rk = _first_route_key(route_table_keys, _SPARK_ROUTE_KEYS)
         if rk:
             return _ok(rk, "spark", "spark_route")
-        rk = _first_route_key(route_table_keys, _BACKGROUND_ROUTE_KEYS)
+        rk = _first_route_key(route_table_keys, _FALLBACK_ROUTE_KEYS)
         if rk:
             return _ok(rk, "background", "spark_missing_used_background_lane", fallback_used=True)
         return _missing("spark_route_missing_background_missing")
@@ -126,7 +133,7 @@ def resolve_llm_lane_route(
         rk = _first_route_key(route_table_keys, _AGENT_ROUTE_KEYS)
         if rk:
             return _ok(rk, "agent", "agent_route")
-        rk = _first_route_key(route_table_keys, _BACKGROUND_ROUTE_KEYS)
+        rk = _first_route_key(route_table_keys, _FALLBACK_ROUTE_KEYS)
         if rk:
             return _ok(rk, "background", "agent_missing_used_background_lane", fallback_used=True)
         return _missing("agent_route_missing_background_missing")

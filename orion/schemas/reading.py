@@ -215,8 +215,11 @@ class ReadingRecommendationOutcomeV1(BaseModel):
         return self
 
 
+SourceFetchKind = Literal["web_fetch", "dig", "self_model"]
+
+
 class SourceFetchEvidenceV1(BaseModel):
-    """One fetch tool call in an FCC turn that returned usable source content.
+    """One tool-trace read in an FCC turn that returned usable content.
 
     Derived by the harness from raw tool_use/tool_result pairs
     (orion/harness/reading_receipts.py), never from model prose: a model can
@@ -226,6 +229,30 @@ class SourceFetchEvidenceV1(BaseModel):
     model actually received (for WebFetch that is the fetch tool's own digest
     of the page, not raw HTML bytes).
 
+    ``kind`` separates outside web reads from internal dig / self-model reads
+    (cognition-walls Epic 0b). World-pulse Stage 1 still filters by host on
+    ``url``; ``turn.self.fetches_outside`` settles only ``web_fetch``. For dig
+    rows, ``url`` holds the normalized ``python -m orion.dig ...`` command. For
+    self-model rows it holds a query identity: a ``psql`` argv that itself
+    carries ``$ORION_CURIOSITY_PG_DSN``, or an allowlisted self-facing
+    ``mcp__orion-introspect__*`` tool (not ``reading_results``, which is
+    world-facing). Emission is gated by
+    ``HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED`` (default off).
+
+    Internal rows are one per static command site (issue #4506), read from the
+    command text, not counted at run time: a Bash call that runs two digs, or
+    a dig and a self-model psql, gives two rows. They share ``tool_use_id``
+    and differ by ``invocation_index`` (0-based, line order), so
+    (``tool_use_id``, ``invocation_index``) is the row identity even when two
+    sites have the same text. Known asymmetries of the command-site unit: a
+    loop body counts once however many times it runs; one ``psql`` with several
+    ``-c`` queries counts once; a dig inside ``bash -c`` counts, a psql inside
+    ``bash -c`` does not. A row means the site ran inside a Bash call whose
+    tool_result was non-empty and not ``is_error``; it does not prove that
+    command succeeded (a failed psql piped through ``head`` exits 0).
+    Internal rows carry ``content_chars=0``: one Bash output cannot be split
+    by command. Web-fetch rows leave both identity fields unset.
+
     Nested inside HarnessRunV1, which Hub parses on every unified turn, so this
     stays default ``extra`` (ignore) on purpose: a later producer-side field
     must never make an older Hub reject the whole run.
@@ -234,6 +261,7 @@ class SourceFetchEvidenceV1(BaseModel):
     url: str = Field(min_length=1)
     tool_name: str = Field(min_length=1)
     content_chars: int = Field(ge=0)
+    kind: SourceFetchKind = "web_fetch"
     # sha256 of the exact text Hub retained for this read, a key into
     # ``reading_document_snapshot``. A Hub-captured document snapshot (source
     # text) since documents shipped; a web fetch's tool_result text (the fetch
@@ -246,15 +274,45 @@ class SourceFetchEvidenceV1(BaseModel):
     # (orion/world_pulse_read/fetch_text.py); it never rides in a stored
     # handoff or a Stage 2 prompt's handoff JSON.
     content_text: str | None = None
+    # Internal (dig / self_model) rows only, issue #4506: the Claude tool_use
+    # this invocation ran in, and its 0-based position on that command line.
+    tool_use_id: str | None = None
+    invocation_index: int | None = Field(default=None, ge=0)
+    # Internal rows only (PR #4665 Orion r3): how many lines of the whole Bash
+    # call's output read as an error by the repo's one error-text check
+    # (looks_like_error_text). Shared by every row of that call, like
+    # content_chars. A coarse signal until issue #4686: 0 does not prove each
+    # site succeeded (argparse "usage: ... error:" lines are not matched), and
+    # a positive count does not say which site failed.
+    result_error_lines: int | None = Field(default=None, ge=0)
 
     @model_serializer(mode="wrap")
     def _omit_unset_sha(self, handler):
-        # Web-fetch evidence stays byte-identical to what it was before documents.
+        # Web-fetch evidence stays byte-identical to what it was before documents
+        # and before Epic 0b's ``kind`` field (default omitted).
         data = handler(self)
-        for key in ("content_sha256", "content_text"):
+        for key in (
+            "content_sha256", "content_text", "tool_use_id", "invocation_index",
+            "result_error_lines",
+        ):
             if data.get(key) is None:
                 data.pop(key, None)
+        if data.get("kind") == "web_fetch":
+            data.pop("kind", None)
         return data
+
+
+def is_outside_source_fetch(item: SourceFetchEvidenceV1 | dict[str, Any] | Any) -> bool:
+    """True when this evidence row is an outside web fetch (not dig/self-model).
+
+    Missing ``kind`` (pre-Epic-0b rows) counts as outside. Used by
+    ``turn.self.fetches_outside`` settle so digs do not fake an outside lookup.
+    """
+    if isinstance(item, dict):
+        kind = item.get("kind")
+    else:
+        kind = getattr(item, "kind", None)
+    return kind in (None, "", "web_fetch")
 
 
 class ReadingLifecycleV1(BaseModel):

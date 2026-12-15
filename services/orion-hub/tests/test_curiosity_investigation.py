@@ -2932,3 +2932,44 @@ def test_outreach_composition_with_no_finding_sends_no_query() -> None:
         loop._maybe_reach_out(outcome=_reach_out_outcome("run-e"), finding_text="  ", run_id="run-e", hop_notes=[])
     )
     assert "retrieval_query" not in seen[0]
+
+
+def test_turn_result_forwards_project_workdir_and_generate_puts_it_on_workspace() -> None:
+    """intention.carry's folder reaches _generate, and _generate names it workspace for the harness."""
+    from orion.schemas.durable_run import CuriosityTurnRequestV1
+
+    folder = "/mnt/orion-fcc/projects/proj_abc"
+    loop = _loop(object())
+    req = CuriosityTurnRequestV1(
+        run_id="run-proj", correlation_id="corr-proj", prompt="take the step",
+        timeout_sec=30.0, source_tag="intention_carry:abcd", workdir=folder,
+    )
+    result = asyncio.run(loop._turn_result_for(req, hold_lock=False))
+    assert result.ok and result.text == "found it"
+    assert loop.seen_generate_kwargs["workdir"] == folder
+
+    real = CuriosityInvestigation._generate
+    seen: dict = {}
+
+    async def _fake_turn(**kwargs):
+        seen.update(kwargs)
+        return [{"type": "final", "llm_response": "step done", "harness_step_count": 4}]
+
+    loop2 = CuriosityInvestigation(
+        enabled=True, tick_interval_sec=60.0, min_cooldown_sec=14400.0, daily_cap=3,
+        timeout_sec=60.0, session_id="orion_curiosity", pool_provider=lambda: None, source_ref=SOURCE,
+    )
+    loop2._bus = object()
+
+    async def _go():
+        import orion.hub.turn_orchestrator as orch
+        previous = orch.execute_unified_turn
+        orch.execute_unified_turn = _fake_turn
+        try:
+            return await real(loop2, "take the step", "corr-proj", require_lookup=False, workdir=folder)
+        finally:
+            orch.execute_unified_turn = previous
+
+    text, _debug = asyncio.run(_go())
+    assert text == "step done"
+    assert seen["workspace"] == folder

@@ -41,6 +41,7 @@ SELF_ROUTING_PANELS = {
     "reading",             # reading_tab.js
     "temporal-self",       # temporal_self_tab.js
     "personality",         # personality_tab.js
+    "host-reach",          # host_reach_tab.js (D3 census iframe)
 }
 
 PANELS_WITHOUT_APP_JS_TAB = PANELS_WITHOUT_NAV | SELF_ROUTING_PANELS

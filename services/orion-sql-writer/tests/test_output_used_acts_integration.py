@@ -24,7 +24,12 @@ from app.models.grammar_trace import (  # noqa: F401 -- registers the grammar ta
 from orion.grammar.act_ledger import EXPIRY_GRACE_SEC, resolve_due_acts
 from orion.grammar.acts import act_closed_event, act_opened_event, build_act
 from orion.grammar.ledger import apply_grammar_trace_batch
-from orion.grammar.output_used import UNOBSERVABLE_NOTE, UNUSED_NOTE
+from orion.grammar.output_used import (
+    CHAT_QUIET_VOID_NOTE,
+    UNOBSERVABLE_NOTE,
+    UNUSED_NOTE,
+    USED_DOWNSTREAM_NOTE,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -173,9 +178,31 @@ def test_downstream_use_path_also_counts(session):
     _downstream(session, act.act_id, status="linked", used=True, first_use_at=t0 + timedelta(minutes=3))
     assert resolve_due_acts(session).closed_output_used == 1
     assert _row(session, act.act_id)["outcome_value"] == 1.0
+    # The note names the path that credited it (Orion's review of #4263, round 3, question 2).
+    assert _row(session, act.act_id)["outcome_note"].startswith(USED_DOWNSTREAM_NOTE)
+
+
+def _ingress(session, *, at, corr):
+    """Juniper browser-surface ingress hop (JUNIPER_INGRESS_PREDICATE)."""
+    import json
+
+    raw = {
+        "session_id": "orion_journal",
+        "user_message": "hello",
+        "surface_context": {"surface": "hub_desktop", "input_modality": "typed"},
+    }
+    session.execute(
+        text(
+            "INSERT INTO cockpit_turn_sighting (correlation_id, seq, ts, stage, visor_line, status, summary, raw, "
+            "producer, created_at) VALUES (:c, 0, :ts, 'ingress', 'ingress', 'ok', CAST('{}' AS jsonb), "
+            "CAST(:raw AS jsonb), 'orion-hub', :ts)"
+        ),
+        {"c": corr, "ts": at.astimezone(timezone.utc).replace(tzinfo=None), "raw": json.dumps(raw)},
+    )
 
 
 def test_horizon_observable_unused_is_zero_unobservable_is_void(session):
+    # Empty ingress catalog → probe unread (None) → keep unused (issue #4295 / Orion r1 Q4).
     t0 = datetime.now(timezone.utc) - timedelta(seconds=HORIZON + EXPIRY_GRACE_SEC + 60)
     seen = _open(session, "seen", at=t0, corr="c-seen")
     _experience(session, "c-seen")
@@ -188,7 +215,12 @@ def test_horizon_observable_unused_is_zero_unobservable_is_void(session):
     _experience(session, "c-fresh")
 
     summary = resolve_due_acts(session)
-    assert (summary.closed_output_used, summary.closed_output_unused, summary.closed_output_unobservable) == (0, 2, 1)
+    assert (
+        summary.closed_output_used,
+        summary.closed_output_unused,
+        summary.closed_output_unobservable,
+        summary.closed_output_chat_quiet,
+    ) == (0, 2, 1, 0)
     assert _row(session, seen.act_id)["outcome_note"] == UNUSED_NOTE
     assert _row(session, linked.act_id)["outcome_note"] == UNUSED_NOTE
     void = _row(session, unseen.act_id)
@@ -196,6 +228,20 @@ def test_horizon_observable_unused_is_zero_unobservable_is_void(session):
     assert _row(session, fresh.act_id)["closed_at"] is None
     # Two graded zeros reach L10; the void does not.
     assert _outcomes(session) == 2
+
+
+def test_quiet_window_voids_observable_unused_when_ingress_exists(session):
+    # ever_had ingress + no hop in (opened, horizon] → void:juniper_quiet (issue #4295).
+    t0 = datetime.now(timezone.utc) - timedelta(seconds=HORIZON + EXPIRY_GRACE_SEC + 60)
+    _ingress(session, at=t0 - timedelta(days=2), corr="c-old-hop")  # outside every act window
+    seen = _open(session, "quiet", at=t0, corr="c-quiet")
+    _experience(session, "c-quiet")
+
+    summary = resolve_due_acts(session)
+    assert summary.closed_output_unused == 0 and summary.closed_output_chat_quiet == 1
+    row = _row(session, seen.act_id)
+    assert row["outcome_note"] == CHAT_QUIET_VOID_NOTE and row["surprise_nats"] is None
+    assert _outcomes(session) == 0  # censored, not graded
 
 
 def test_output_used_acts_never_reach_the_generic_expiry(session):
@@ -239,15 +285,20 @@ def test_a_code_written_reverie_seed_cite_is_not_a_use(session):
     assert resolve_due_acts(session).closed_output_used == 1
 
 
-def test_an_arc_spread_cite_is_not_a_use(session):
-    """Integration patch 7d: a stance arc cite credits every event behind the cited arc, not this output (#4120)."""
+def test_an_arc_spread_cite_is_a_use(session):
+    """#4120: a stance arc cite grades the act used when the experience shares the act's correlation_id.
+
+    Live painting/dream/retro experiences still write correlation_id=NULL (issue #4317), so this path is
+    UNVERIFIED live until those producers stamp it. The fixture sets correlation_id on purpose to pin the
+    cite-rule half of the join; it does not prove the producers do.
+    """
     t0 = datetime.now(timezone.utc) - timedelta(minutes=10)
     act = _open(session, "arc", at=t0, corr="c-arc")
     _producer_close(session, act, produced=True, at=t0 + timedelta(seconds=30), corr="c-arc")
     _cite(session, _experience(session, "c-arc"), at=t0 + timedelta(minutes=1), organ="curiosity",
           ref="thought_decision:corr-1|arc:aaaaaaaaaaaaaaaa")
-    assert resolve_due_acts(session).closed_output_used == 0
-    assert _row(session, act.act_id)["closed_at"] is None
+    assert resolve_due_acts(session).closed_output_used == 1
+    assert _row(session, act.act_id)["closed_at"] is not None
 
 
 def test_failed_producer_close_keeps_its_failure_note(session):

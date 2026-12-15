@@ -26,6 +26,7 @@ Design: `docs/superpowers/specs/2026-11-24-orion-safe-autonomy-in-place-design.m
   restart, rm, build, pull, compose up, prune, ...) and every attach. The CLI prints
   "Orion's Docker door: changing containers is off".
 - **Refuses callers** other than `DOCKER_DOOR_ALLOWED_CALLERS` (default: the harness governor).
+- **Refuses exec into named containers** (`DOCKER_DOOR_NO_EXEC`, default `orion-athena-sql-db`), whatever else they look like.
 - **Records every request** to `/mnt/storage-warm/orion-record/docker-YYYY-MM-DD.jsonl` on the
   host (time, caller, method, path, container, exec command and user, decision, reason). Orion's
   turns cannot exec into this container (it holds the socket), so they cannot change the record.
@@ -39,27 +40,73 @@ daemon only after a non-detached exec start, where Docker has already turned the
 that exec's stdin. Slow or broken clients are dropped by read timeouts. If the record cannot be
 written, nothing passes (503).
 
-## Canary
+## The wall (patch A1+A3, spec `docs/superpowers/specs/2026-12-03-orion-safe-sandbox-and-mesh-least-privilege-design.md`)
 
-Orion's turns use the door only inside a window set in the governor:
-`ORION_DOCKER_DOOR_CANARY_WINDOWS=2026-11-26T15:00Z/2026-11-26T19:00Z`
-(`services/orion-harness-governor/.env_example`). Outside the window, turns use the real socket. If
-the door does not answer, turns keep the socket and the governor logs `DOCKER_DOOR_CANARY ...
-door=unreachable`. The GitHub MCP server is pinned to the real socket (it starts a container per
-turn, which the door would refuse); that is harness code, not Orion's shell.
+The governor has no Docker socket. Its container env sets `DOCKER_HOST=tcp://orion-athena-docker-door:2375`,
+so every docker call from Orion's turns goes through the door. There is no canary window and no
+fallback to the socket.
 
-What broke in a window:
+- **Dual-home network.** The door joins `orion-door-net` with the governor for Docker API traffic
+  (issue #3980) and stays on `app-net` for the bus (A2 steps, A4 notices, D3 census). This compose
+  file creates `orion-door-net`; the governor joins it as external. So the door deploys first.
+  `host_reach` ignores `LINUX_IMMUTABLE`, so the door is registered for its socket, not for sealing
+  the record.
+- **No exec into sql-db.** `DOCKER_DOOR_NO_EXEC=orion-athena-sql-db` refuses every exec (create and
+  start) and every copy-out into that container, with reason `no_exec`. sql-db trusts local
+  logins, so an exec there was the Postgres superuser with no password. dig reads Postgres over TCP
+  as `orion_readonly` instead (`ReadOnlyPsql` with `ORION_MESH_EDGE_PG_DSN`).
+- **Append-only record.** The door sets the kernel append-only flag (`chattr +a`) on each day's
+  record file the first time it writes it, and on older files at start. It holds one capability for
+  that, `LINUX_IMMUTABLE`. A flagged file can be appended to, but not truncated, rewritten, renamed
+  or deleted, even by root, until a process with that capability clears the flag. A failed flag
+  is logged as `DOCKER_DOOR append_only_failed`; the write still happens.
+- **Orion reads it.** The governor mounts the record folder read-only at `/mnt/orion-record`.
+  `python -P -m orion.dig record [--day D] [--turn CORR] [--refused] [--steps]` prints it. Its first
+  line says `wall=off` if a Docker socket exists in the container (then the record is partial).
+
+What was refused in a window:
 
 ```bash
-python3 services/orion-docker-door/app/report.py --since 2026-11-26T15:00Z --until 2026-11-26T19:00Z
+python3 services/orion-docker-door/app/report.py --since 2026-12-04T00:00Z --until 2026-12-05T00:00Z
 ```
 
-Governor side: `docker logs orion-athena-harness-governor 2>&1 | grep DOCKER_DOOR_CANARY`.
+Check the flag on the host: `lsattr /mnt/storage-warm/orion-record/` (an `a` in the flags).
+
+## A2+A4 (record complete + tripwires)
+
+The container runs five processes via `python3 -m app.supervise`:
+
+1. **door** — Docker API proxy (stdlib). Records `claimed_turn` from `X-Orion-Turn`. Serves
+   `GET /_door/health` (`failed_writes`, `append_only`, `bus`). Publishes
+   `orion:record:docker_call` and `orion:record:door_fault` when `ORION_BUS_URL` is set.
+2. **record_steps** — subscribes to `orion:harness:run:step`, appends `steps-YYYY-MM-DD.jsonl`.
+3. **tripwires** — minute scan; first 7 days count only; enable rules with
+   `DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES` after shadow. D3 adds `census_failed` /
+   `census_stale` / `census_missing_rose` (alias `census`) reading `.census_status.json`.
+4. **retention** — after 90 days, gzip `docker-` / `steps-` / `census-` day files in place
+   and keep append-only on the `.gz`.
+5. **census** (D3) — hourly `host_reach` over every running container; appends
+   `census-YYYY-MM-DD.jsonl` and publishes `orion:record:host_reach_census`. A daemon
+   or inspect failure writes `census_failed` (Hub goes red/stale, never calm).
+   Census talks to the daemon socket from inside the door (same process tree as the
+   wall) via `docker_http_json`; those inspects are the census record, not
+   `orion_docker_call` rows (caller turns still go through the HTTP wall + call record).
+
+Redis + PyYAML are required for side processes (`requirements.txt`). Compose mounts
+`config/integration/host_reach.yaml` read-only into the census path so a decided entry
+lands on the next hourly cycle without rebuilding; the image still bakes a copy as
+fallback when the bind is absent.
 
 ## Run
 
-Stdlib only, no requirements. `scripts/safe_docker_build.sh orion-docker-door up -d --build`
-(from the clean primary main checkout).
+Deploy order for D3: apply the census migration + `orion_readonly` grant first, then
+`orion-sql-writer`, then the door, then Hub. `safe_docker_build.sh` refuses sql-writer
+`up` while the migration tagged `ORION-MIGRATION-REQUIRED-BY: orion-sql-writer` is
+unapplied. Host JSONL still records if the table is late; sql-writer logs the write
+failure and keeps a `bus_fallback_log` / retry until age, then dead-letters.
+
+`scripts/safe_docker_build.sh orion-docker-door up -d --build` (from the clean primary main
+checkout; door before governor so `orion-door-net` exists).
 
 ## Tests
 

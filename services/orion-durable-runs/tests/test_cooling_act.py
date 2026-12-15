@@ -320,3 +320,24 @@ def test_no_bus_writes_no_row_and_sends_nothing(monkeypatch):
     act, store, _, _ = _act(bus=False)
     assert _run(act.tick(NOW)) == "acted:no_bus"
     assert store.episodes == {} and "insert" not in store.calls
+
+
+def test_background_occupancy_counts_runs_and_one_shots_not_a_holds_own_calls():
+    """Orion's review of #4265 (round 2, Q1): since #4217 a background run's calls read 'background'.
+    The occupancy read that decides whether a self-shed is worth it counts runs and one-shots only."""
+    seen = {}
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, sql):
+            seen["sql"] = str(sql)
+            return SimpleNamespace(fetchall=lambda: [("granted", 2), ("queued", 1)])
+
+    store = ca.CoolingActStore(SimpleNamespace(connect=lambda: _Conn()))
+    assert store.load_background_occupancy() == (2, 1)
+    assert "priority = 'background'" in seen["sql"] and "hold_lease_id IS NULL" in seen["sql"]

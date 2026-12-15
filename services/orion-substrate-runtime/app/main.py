@@ -186,6 +186,14 @@ def _street_attention_status() -> dict | None:
         return None
 
 
+def _room_attention_status() -> dict | None:
+    try:
+        return worker.room_attention_status()
+    except Exception:  # noqa: BLE001 -- counters must never cost /health
+        logger.warning("room_attention_status_failed", exc_info=True)
+        return None
+
+
 def _prediction_surprise_status() -> dict | None:
     try:
         return worker.prediction_surprise_status()
@@ -236,6 +244,7 @@ async def health() -> dict:
         "listeners": listeners["listeners"],
         # node:substrate.street gate counters (orion/substrate/street_attention.py).
         "street_attention": _street_attention_status(),
+        "room_attention": _room_attention_status(),
         # node:prediction.room / .body windows (orion/substrate/prediction_surprise.py).
         "prediction_surprise": _prediction_surprise_status(),
         # node:prediction.chat_turn window (orion/substrate/prediction_turn_surprise.py).

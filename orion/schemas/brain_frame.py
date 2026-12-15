@@ -17,9 +17,12 @@ class BrainRegionV1(BaseModel):
     # (substrate_self_state) has had 0 rows since the 2026-07-22 SelfStateV1
     # burn, so no frame has carried a self_state region since (0 of 4,743
     # frames in substrate_brain_frame_log, checked live 2026-10-07).
-    dimension: Literal[
-        "node_kind", "lane", "lattice_layer", "honesty_metrics", "field_anomaly"
-    ]
+    # "field_anomaly" removed 2026-12-02 (#4310): its producer, the mood-arc
+    # anomaly scorer in orion-field-digester, retired after flagging 100% of
+    # windows every day. Stored frames that still carry it are read back as
+    # plain dicts (substrate-runtime store, Hub self_brain_routes), never
+    # re-validated against this model, so old rows stay readable.
+    dimension: Literal["node_kind", "lane", "lattice_layer", "honesty_metrics"]
     region_id: str
     label: str
     intensity: float = Field(ge=0.0, le=1.0)

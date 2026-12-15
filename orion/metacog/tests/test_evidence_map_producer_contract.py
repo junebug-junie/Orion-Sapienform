@@ -78,21 +78,23 @@ def test_transport_grammar_gate():
     _assert_mapped(t, severity="degraded")
 
 
-def test_telemetry_anomaly_gate():
-    g = _gate("telemetry_anomaly_metacog_gate")
-    t = g.build_telemetry_anomaly_metacog_trigger(
-        correlation_id="c",
-        score={
-            "recon_loss": 0.03,
-            "recon_error_p95": 0.004,
-            "top_channels": ["failure_pressure=0.35"],
-            "deviation_direction": "elevated",
-            "encoder_id": "mood-arc-encoder:v4",
-        },
-        threshold_multiplier=3.0,
-        **COMMON,
-    )
-    _assert_mapped(t, severity="critical")  # 0.03 / 0.012 = 2.5x
+def test_telemetry_anomaly_history_rows_still_map():
+    """The telemetry_anomaly producer retired 2026-12-02 (#4310); stored
+    metacog_trigger rows keep its upstream shape and must still map (capture
+    replay reads them). Shape copied from a real 2026-09-22 row."""
+    upstream = {
+        "deviation_direction": "elevated",
+        "encoder_id": "mood-arc-encoder:v4",
+        "recon_error_p95": 0.004,
+        "recon_loss": 0.03,
+        "threshold": 0.012,
+        "threshold_multiplier": 3.0,
+        "top_channels": ["failure_pressure=0.35"],
+    }
+    m = map_trigger("telemetry_anomaly", "telemetry_anomaly:elevated:recon_loss=0.03000:threshold=0.01200", upstream)
+    assert not m.density_rationale.startswith("no_evidence"), m
+    assert m.evidence and m.touches
+    assert m.severity == "critical"  # 0.03 / 0.012 = 2.5x
 
 
 def test_chat_turn_gate():

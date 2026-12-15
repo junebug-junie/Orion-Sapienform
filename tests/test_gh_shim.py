@@ -1,6 +1,6 @@
 """gh shim: bot token only inside Claude Code sessions with no token already set, never for user-only subcommands
 (even after global flags); hooks still match. Also the token script's repo lookup, expiry math and errors."""
-import os, stat, subprocess, sys
+import os, re, stat, subprocess, sys
 
 import pytest
 from pathlib import Path
@@ -277,8 +277,9 @@ def test_installer_writes_in_place_and_check_reports_drift(tmp_path):
     inst = str(ROOT / "scripts" / "install_gh_shim.sh")
     chk = subprocess.run(["sh", inst, "--check"], env=env, capture_output=True, text=True)
     assert chk.returncode == 1 and "DRIFT" in chk.stderr
-    r = subprocess.run(["sh", inst], env=env, capture_output=True, text=True)
-    assert r.returncode == 1 and "refused" in r.stderr   # a worktree, not the primary checkout on main
+    # Where the plain install is refused or allowed is tested in a git repo the test builds itself
+    # (test_plain_install_runs_only_from_the_primary_checkout_on_main): this checkout may be a PR branch,
+    # a worktree, or CI's primary checkout on main after a push (issue #4363).
     r = subprocess.run(["sh", inst, "--force-from-here"], env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     # Same inode: a single-file bind mount (Hub, harness-governor: /usr/local/bin/gh) sees the new text.
@@ -286,6 +287,121 @@ def test_installer_writes_in_place_and_check_reports_drift(tmp_path):
     assert (binp / "gh").read_bytes() == (ROOT / "scripts" / "gh_shim.sh").read_bytes()
     chk = subprocess.run(["sh", inst, "--check"], env=env, capture_output=True, text=True)
     assert chk.returncode == 0 and "installed:   # orion-gh-shim:" in chk.stdout
+    assert "note:" not in chk.stderr   # the container note never shows on a host that has gh.real
+    # Every install leaves a line a later reader can find (Orion's review of PR #4366, round 2, Q4).
+    log = (tmp_path / ".orion" / "gh_shim_installs.log").read_text().splitlines()
+    assert len(log) == 1 and " mode=force-from-here " in log[0] and f" bin={binp} " in log[0] and "orion-gh-shim: " in log[0]
+
+
+def _path_without_a_gh_shim():
+    # This host's own ~/.local/bin holds a real shim (gh + gh.real): keep it out, so --check sees a bare container.
+    return os.pathsep.join(p for p in os.environ["PATH"].split(os.pathsep) if p and not os.path.exists(os.path.join(p, "gh.real")))
+
+
+def _container_check(tmp_path, shim_bytes=None, **extra):
+    """--check as inside Hub/harness-governor: HOME has nothing installed; when shim_bytes is given, a gh with
+    gh.real beside it sits on PATH (the host's copy, bind-mounted at /usr/local/bin/gh)."""
+    path = _path_without_a_gh_shim()
+    if shim_bytes is not None:
+        ulb = tmp_path / "usr_local_bin"; ulb.mkdir()
+        (ulb / "gh").write_bytes(shim_bytes); (ulb / "gh").chmod(0o755)
+        (ulb / "gh.real").write_text("#!/bin/sh\n"); (ulb / "gh.real").chmod(0o755)
+        path = f"{ulb}{os.pathsep}{path}"
+    home = tmp_path / "root"; home.mkdir()
+    env = {"PATH": path, "HOME": str(home), **extra}
+    return subprocess.run(["sh", str(ROOT / "scripts" / "install_gh_shim.sh"), "--check"], env=env, capture_output=True,
+                          text=True)
+
+
+def test_check_with_nothing_installed_says_so_and_reports_no_drift(tmp_path):
+    # Orion's review of PR #4366, round 2, Q1: the note fired, then two false DRIFT lines and exit 1 followed.
+    r = _container_check(tmp_path, ORION_GH_SHIM_EXPECT_WORKTREE="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "DRIFT" not in r.stderr and "Nothing to check" in r.stderr and "run --check on the host" in r.stderr.lower()
+
+
+def test_check_inside_a_container_checks_the_gh_that_runs_there(tmp_path):
+    # Only the gh on PATH (with gh.real beside it) is checked; the token script is not mounted there, so not checked.
+    shim = (ROOT / "scripts" / "gh_shim.sh").read_bytes()
+    r = _container_check(tmp_path, shim, ORION_GH_SHIM_EXPECT_WORKTREE="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "usr_local_bin/gh" in r.stdout and "github_app_bot" not in r.stdout + r.stderr and "DRIFT" not in r.stderr
+    (tmp_path / "x").mkdir()
+    r = _container_check(tmp_path / "x", b"#!/bin/sh\nold shim\n", ORION_GH_SHIM_EXPECT_WORKTREE="1")
+    assert r.returncode == 1 and "DRIFT" in r.stderr and "usr_local_bin/gh differs" in r.stderr
+    assert r.stderr.count("DRIFT") == 1
+
+
+def test_check_handles_install_paths_with_spaces(tmp_path):
+    binp = tmp_path / "my bin"; binp.mkdir(); app = tmp_path / "my app"; app.mkdir()
+    (binp / "gh.real").write_text("real"); (binp / "gh").write_bytes((ROOT / "scripts" / "gh_shim.sh").read_bytes())
+    (app / "github_app_bot.py").write_bytes((ROOT / "scripts" / "github_app_bot.py").read_bytes())
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_GH_SHIM_BIN": str(binp), "ORION_GITHUB_APP_DIR": str(app),
+           "ORION_GH_SHIM_EXPECT_WORKTREE": "1"}
+    r = subprocess.run(["sh", str(ROOT / "scripts" / "install_gh_shim.sh"), "--check"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.count("ok ") == 2, r.stdout + r.stderr
+
+
+def _origin_main_file(name):
+    out = subprocess.run(["git", "-C", str(ROOT), "show", f"origin/main:scripts/{name}"], capture_output=True).stdout
+    if not out:
+        # Issue #4363 / PR #4366: a skip here went unnoticed on every PR run. CI fetches origin/main for these
+        # tests (session-threads-tests.yml), so a missing ref in CI is a broken job, not a reason to skip.
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            pytest.fail("origin/main missing in CI: the job running this test must fetch origin/main")
+        pytest.skip("no origin/main here")
+    return out
+
+
+def test_container_check_through_the_real_origin_main_comparison(tmp_path):
+    # Orion's review of PR #4366, round 2, Q5: the container case through expected()'s production path
+    # (git show origin/main:...), no ORION_GH_SHIM_EXPECT_WORKTREE.
+    main_shim = _origin_main_file("gh_shim.sh")
+    r = _container_check(tmp_path, main_shim)
+    assert r.returncode == 0 and "ok " in r.stdout, r.stdout + r.stderr
+    (tmp_path / "drift").mkdir()
+    r = _container_check(tmp_path / "drift", main_shim + b"# local edit\n")
+    assert r.returncode == 1 and "differs from origin/main:scripts/gh_shim.sh" in r.stderr, r.stdout + r.stderr
+
+
+def _git(cwd, *args, home):
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                   cwd=cwd, env=env, check=True, capture_output=True, text=True)
+
+
+def test_plain_install_runs_only_from_the_primary_checkout_on_main(tmp_path):
+    # Issue #4363: this test controls the branch and worktree itself, so it gives the same answer whether
+    # CI checked out a PR branch or main.
+    repo = tmp_path / "repo"; (repo / "scripts").mkdir(parents=True)
+    for name in ("install_gh_shim.sh", "gh_shim.sh", "github_app_bot.py"):
+        (repo / "scripts" / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+    _git(repo, "init", "-q", "-b", "main", home=tmp_path); _git(repo, "add", "-A", home=tmp_path); _git(repo, "commit", "-q", "-m", "init", home=tmp_path)
+    binp = tmp_path / "bin"; binp.mkdir(); app = tmp_path / "app"
+    (binp / "gh.real").write_text("real"); (binp / "gh").write_text("#!/bin/sh\nold shim\n")
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_GH_SHIM_BIN": str(binp), "ORION_GITHUB_APP_DIR": str(app),
+           "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def install(checkout):
+        return subprocess.run(["sh", str(checkout / "scripts" / "install_gh_shim.sh")], env=env, capture_output=True, text=True)
+
+    # The primary checkout on another branch: refused, and nothing is written.
+    _git(repo, "switch", "-q", "-c", "feature", home=tmp_path)
+    r = install(repo)
+    assert r.returncode == 1 and "refused" in r.stderr and "on feature" in r.stderr, r.stderr
+    assert (binp / "gh").read_text() == "#!/bin/sh\nold shim\n" and not app.exists()
+    # A linked worktree on main: refused (an old worktree must never downgrade the live shim).
+    wt = tmp_path / "wt"; _git(repo, "worktree", "add", "-q", str(wt), "main", home=tmp_path)
+    r = install(wt)
+    assert r.returncode == 1 and "refused" in r.stderr and "on main" in r.stderr, r.stderr   # the worktree check, not the branch check
+    assert (binp / "gh").read_text() == "#!/bin/sh\nold shim\n" and not app.exists()
+    # The primary checkout on main: installed.
+    _git(repo, "worktree", "remove", str(wt), home=tmp_path); _git(repo, "switch", "-q", "main", home=tmp_path)
+    r = install(repo)
+    assert r.returncode == 0 and "installed" in r.stdout, r.stderr
+    assert (binp / "gh").read_bytes() == (ROOT / "scripts" / "gh_shim.sh").read_bytes()
+    assert (app / "github_app_bot.py").read_bytes() == (ROOT / "scripts" / "github_app_bot.py").read_bytes()
 
 
 def test_token_cache_is_per_repo(tmp_path, monkeypatch):
@@ -361,9 +477,7 @@ def test_check_compares_with_origin_main_not_this_checkout(tmp_path):
     # Orion's round 3: an old worktree must neither downgrade the shim nor cry drift wrongly.
     binp = tmp_path / "bin"; binp.mkdir(); app = tmp_path / "app"; app.mkdir()
     show = lambda f: subprocess.run(["git", "-C", str(ROOT), "show", f"origin/main:scripts/{f}"], capture_output=True).stdout
-    main_shim = show("gh_shim.sh")
-    if not main_shim:
-        pytest.skip("no origin/main here")
+    main_shim = _origin_main_file("gh_shim.sh")
     (binp / "gh.real").write_text("real"); (binp / "gh").write_bytes(main_shim)
     (app / "github_app_bot.py").write_bytes(show("github_app_bot.py"))
     env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_GH_SHIM_BIN": str(binp), "ORION_GITHUB_APP_DIR": str(app)}
@@ -382,14 +496,8 @@ def _shim_top_level_commands():
     return set(re.findall(r"[a-z][a-z-]*", block.split("\n", 1)[1])) | {"co"}
 
 
-def test_every_top_level_gh_command_is_classified():
-    # A gh upgrade that adds a command must fail here, not drift silently (Orion's round 3 on #4065).
-    import re, shutil
-    real = os.path.expanduser("~/.local/bin/gh.real")
-    gh = real if os.path.exists(real) else None
-    if gh is None:
-        pytest.skip("gh.real is absent on this host")
-    out = subprocess.run([gh, "help"], capture_output=True, text=True).stdout
+def _gh_help_commands(out):
+    import re
     commands, section = set(), ""
     for line in out.splitlines():
         if line and not line.startswith(" "):
@@ -398,9 +506,45 @@ def test_every_top_level_gh_command_is_classified():
             m = re.match(r"\s+([a-z][a-z-]*):", line)
             if m:
                 commands.add(m.group(1))
+    return commands
+
+
+# `gh help` of the gh that Hub, harness-governor and athena's sessions run (~/.local/bin/gh.real), saved so the
+# check below runs in CI too, where that gh is absent (Orion's review of PR #4366, round 2, Q2).
+GH_HELP_FIXTURE = ROOT / "tests" / "fixtures" / "gh_help_2.63.2.txt"
+
+
+def test_every_top_level_gh_command_is_classified():
+    # A gh upgrade that adds a command must fail here, not drift silently (Orion's round 3 on #4065).
+    commands = _gh_help_commands(GH_HELP_FIXTURE.read_text())
     assert len(commands) > 20
     missing = commands - _shim_top_level_commands()
     assert not missing, f"add these gh commands to the shim's command list: {sorted(missing)}"
+
+
+def test_the_pinned_gh_help_is_the_gh_this_host_runs():
+    # On a host with the shim, a gh upgrade changes `gh help`: refresh the fixture, and the test above re-checks it.
+    real = os.path.expanduser("~/.local/bin/gh.real")
+    if not os.path.isfile(real):
+        pytest.skip("gh.real is absent on this host (CI): the fixture test above still runs")
+    version = subprocess.run([real, "--version"], capture_output=True, text=True).stdout.split()[2]
+    live = subprocess.run([real, "help"], capture_output=True, text=True).stdout
+    assert GH_HELP_FIXTURE.name == f"gh_help_{version}.txt" and _gh_help_commands(live) == _gh_help_commands(
+        GH_HELP_FIXTURE.read_text()), f"gh is now {version}: save `gh.real help` as tests/fixtures/gh_help_{version}.txt"
+
+
+def test_the_read_only_hook_knows_the_same_gh_commands_as_the_shim():
+    # Orion's review of PR #4366, round 2, Q3: PR #4364 gives orion/fcc/mesh_edge_hook.py its own table of gh's
+    # top-level commands (_GH_KNOWN_GROUPS). Both tables must name the same commands (the shim also maps the alias
+    # co). Until PR #4364 merges, the hook has no table and this skips; whichever PR lands second runs it.
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from orion.fcc import mesh_edge_hook
+    known = getattr(mesh_edge_hook, "_GH_KNOWN_GROUPS", None)
+    if known is None:
+        pytest.skip("orion/fcc/mesh_edge_hook.py has no gh command table yet (PR #4364 adds one)")
+    shim = _shim_top_level_commands() - {"co"}
+    assert set(known) == shim, f"only the hook: {sorted(set(known) - shim)}; only the shim: {sorted(shim - set(known))}"
 
 
 # --- #4113: in Orion's containers the real gh sits beside the shim, not in ~/.local/bin -----------------
@@ -431,6 +575,10 @@ def test_orions_containers_mount_the_real_gh_beside_the_shim():
     for compose in ("services/orion-hub/docker-compose.yml", "services/orion-harness-governor/docker-compose.yml"):
         text = (ROOT / compose).read_text()
         assert "/.local/bin/gh.real:/usr/local/bin/gh.real:ro" in text, compose
+        # The shim too, read-only (Orion, PR #4364 r1 Q1): a turn runs as root in these containers, and a writable
+        # single-file bind mount would let `cat x > /usr/local/bin/gh` rewrite the HOST's shim. The installer writes
+        # on the host side, so :ro does not stop it.
+        assert re.search(r"_GH_BIN_HOST:-\$\{HOME\}/\.local/bin/gh\}:/usr/local/bin/gh:ro\n", text), compose
 
 
 def test_a_directory_named_gh_real_is_not_a_gh(tmp_path):
@@ -449,3 +597,64 @@ def test_installer_refuses_when_gh_real_is_a_directory(tmp_path):
                        env={"PATH": os.environ["PATH"], "HOME": str(home)}, capture_output=True, text=True)
     assert r.returncode == 1 and "not a file" in r.stderr
     assert real.read_bytes() == b"\x7fELF fake real gh", "the real gh was overwritten"
+
+
+# --- Read-only turns (Orion, #4141 r2 Q4): ORION_GH_READ_ONLY=1 refuses every non-read, whatever token is set ---
+
+
+def _run_ro(tmp_path, args, **env):
+    real = tmp_path / "real_gh"
+    real.write_text('#!/bin/sh\necho "ran args=$*"\n'); real.chmod(real.stat().st_mode | stat.S_IEXEC)
+    base = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_REAL_GH": str(real),
+            "ORION_GH_BOT_SCRIPT": str(tmp_path / "missing.py"), "GH_TOKEN": "ORIONPAT", "ORION_GH_READ_ONLY": "1"}
+    base.update(env)
+    return subprocess.run(["sh", str(ROOT / "scripts" / "gh_shim.sh"), *args], env=base, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("args", [["pr", "comment", "1", "--body", "x"], ["workflow", "run", "deploy.yml"],
+                                  ["run", "rerun", "5"], ["auth", "token"], ["issue", "create", "-t", "x"],
+                                  ["api", "-X", "POST", "repos/o/r/issues"], ["api", "repos/o/r/issues", "-f", "t=x"],
+                                  ["-R", "o/r", "pr", "merge", "1"], ["extension", "install", "x/y"]])
+def test_read_only_refuses_writes_even_with_a_token(tmp_path, args):
+    out = _run_ro(tmp_path, args)
+    assert out.returncode == 3 and "read-only on GitHub" in out.stderr and "ran" not in out.stdout
+
+
+@pytest.mark.parametrize("args", [["pr", "view", "1"], ["pr", "diff", "1"], ["api", "repos/o/r/pulls/1"],
+                                  ["pr", "list"], ["search", "prs", "x"], ["--help"], ["run", "view", "5"]])
+def test_read_only_lets_reads_through(tmp_path, args):
+    out = _run_ro(tmp_path, args)
+    assert out.returncode == 0 and "ran args=" in out.stdout
+
+
+def test_without_read_only_a_token_holder_writes_as_before(tmp_path):
+    out = _run_ro(tmp_path, ["pr", "comment", "1", "--body", "x"], ORION_GH_READ_ONLY="")
+    assert out.returncode == 0 and "ran args=pr comment" in out.stdout
+
+
+def test_read_only_refuses_an_extension_or_alias(tmp_path):
+    # Code review: an unknown first word (an installed extension, a user alias) is not known to be a read.
+    out = _run_ro(tmp_path, ["myext", "comment", "1"])
+    assert out.returncode == 3 and "ran" not in out.stdout
+    assert _run_ro(tmp_path, ["myext", "comment", "1"], ORION_GH_READ_ONLY="").returncode == 0
+
+
+def test_read_only_catches_a_gh_call_inside_a_written_script(tmp_path):
+    # Orion, #4141 thread ccd0398781bc: a script written with the Write tool and run as `bash notes.sh` never shows
+    # "gh" to the Bash hook. The shim sits on PATH as `gh` (as in harness-governor: /usr/local/bin/gh) and the turn's
+    # ORION_GH_READ_ONLY=1 reaches the script's own children, so the write is refused there.
+    binp = tmp_path / "bin"; binp.mkdir()
+    shim = binp / "gh"; shim.write_text((ROOT / "scripts" / "gh_shim.sh").read_text())
+    shim.chmod(shim.stat().st_mode | stat.S_IEXEC)
+    real = binp / "gh.real"
+    real.write_text('#!/bin/sh\necho "ran args=$*"\n'); real.chmod(real.stat().st_mode | stat.S_IEXEC)
+    script = tmp_path / "notes.sh"
+    script.write_text('#!/bin/bash\ngh pr view 1\nG=gh\n$G pr comment 1 --body "from a script"\necho after=$?\n')
+    env = {"PATH": f"{binp}:{os.environ['PATH']}", "HOME": str(tmp_path), "GH_TOKEN": "ORIONPAT",
+           "ORION_GH_BOT_SCRIPT": str(tmp_path / "missing.py")}
+    on = subprocess.run(["bash", str(script)], env={**env, "ORION_GH_READ_ONLY": "1"}, capture_output=True, text=True)
+    assert "ran args=pr view 1" in on.stdout          # the read still runs
+    assert "ran args=pr comment" not in on.stdout     # the write never reached the real gh
+    assert "after=3" in on.stdout and "read-only on GitHub" in on.stderr
+    off = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+    assert "ran args=pr comment 1 --body from a script" in off.stdout   # without the switch: unchanged

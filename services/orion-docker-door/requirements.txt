@@ -1,0 +1,4 @@
+# A2 ends the door's stdlib-only property on purpose: record_steps / bus publish need redis.
+redis>=5.0.0,<6
+# D3: load config/integration/host_reach.yaml inside the census process (same registry CI uses).
+PyYAML>=6.0.1,<7

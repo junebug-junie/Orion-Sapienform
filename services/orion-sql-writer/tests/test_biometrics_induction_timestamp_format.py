@@ -179,4 +179,5 @@ def test_writer_does_not_serialise_the_timestamp_as_iso_json() -> None:
     assert "BiometricsInduction" not in chain, chain
     assert 'mode="json"' not in chain, chain
     # And the row actually goes to Postgres from there.
-    assert "_write_row" in src[idx : idx + 800], src[idx : idx + 200]
+    # Window is wide: OrionTurnStepSQL marker-skip sits between the dump arm and _write_row.
+    assert "_write_row" in src[idx : idx + 1200], src[idx : idx + 200]

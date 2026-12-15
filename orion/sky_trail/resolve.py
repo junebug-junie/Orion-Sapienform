@@ -7,6 +7,7 @@ shown as if nothing were there.
 
 from __future__ import annotations
 
+import json
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Optional, get_args
@@ -170,9 +171,8 @@ def _resolve_cite(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     u = rows[0]
     at = _epoch(u.get("at"))
     event_id, organ, raw_citing = str(u["event_id"]), str(u["citing_organ"]), str(u.get("citing_ref") or "")
-    # A cite code wrote (citing_ref "<run ref>|seed:<seed ref>", reverie #4090) is not the organ's own cite: the run
-    # ref is the work, the seed ref is what code matched, and the dossier says who wrote it.
-    citing, seed_ref = split_citing_ref(raw_citing)
+    # A cite code wrote (|seed: reverie #4090, |arc: stance #4097) is not the organ's own model cite (#4241).
+    citing, mark, via_ref = split_citing_ref(raw_citing)
     trail = [SkyHopV1(ref=f"experience:{event_id}", relation="cited experience", label=event_id,
                       source="experience_use.event_id")]
     gaps: list[str] = []
@@ -189,13 +189,34 @@ def _resolve_cite(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
              SkyFactV1(name="cited at", value=clock(at), source=f"{src}.cited_at"),
              SkyFactV1(name="citing ref", value=raw_citing, source=f"{src}.citing_ref"),
              SkyFactV1(name="shown id", value=u.get("shown_id"), source=f"{src}.shown_id")]
-    if seed_ref is not None:
-        facts.append(SkyFactV1(name="cite written by", value=f"code, via seed {seed_ref} (not {organ}'s model)",
+    if mark == "seed":
+        facts.append(SkyFactV1(name="cite written by", value=f"code, via seed {via_ref} (not {organ}'s model)",
                                source=f"{src}.citing_ref"))
         return _dossier(ref, ctx, title=f"Code linked an experience to {organ}'s work (via seed)", at=at,
                         plain=f"Code, not {organ}'s model, linked the experience {event_id} to {citing} at {clock(at)}: "
-                              f"that work grew from {seed_ref}, and this experience is about {seed_ref} (exact id "
+                              f"that work grew from {via_ref}, and this experience is about {via_ref} (exact id "
                               f"match). {organ.capitalize()} did not cite it itself.",
+                        status=SkyStatusV1(severity="normal", rule="a citation has no verdict"), facts=facts,
+                        trail=trail, row=SkyRowV1(table=src, key=f"use_id={ref.id}",
+                                                  fields={k: clip_value(v) for k, v in u.items()}), gaps=gaps)
+    if mark == "arc":
+        facts.append(SkyFactV1(name="cite written by", value=f"code, via arc {via_ref} (not {organ}'s model)",
+                               source=f"{src}.citing_ref"))
+        return _dossier(ref, ctx, title=f"Code linked an experience to {organ}'s work (via arc)", at=at,
+                        plain=f"Code, not {organ}'s model, linked the experience {event_id} to {citing} at {clock(at)}: "
+                              f"the stance named arc {via_ref}, and this experience sits behind that arc. "
+                              f"{organ.capitalize()} did not cite this experience one by one.",
+                        status=SkyStatusV1(severity="normal", rule="a citation has no verdict"), facts=facts,
+                        trail=trail, row=SkyRowV1(table=src, key=f"use_id={ref.id}",
+                                                  fields={k: clip_value(v) for k, v in u.items()}), gaps=gaps)
+    if mark is not None:
+        # Future CODE_CITE_MARKS kinds: still code-written, never the organ's model (Orion PR #4456 Q8).
+        facts.append(SkyFactV1(name="cite written by",
+                               value=f"code, via {mark} {via_ref or ''} (not {organ}'s model)".strip(),
+                               source=f"{src}.citing_ref"))
+        return _dossier(ref, ctx, title=f"Code linked an experience to {organ}'s work (via {mark})", at=at,
+                        plain=f"Code, not {organ}'s model, linked the experience {event_id} to {citing} at {clock(at)} "
+                              f"via {mark} {via_ref or '(unnamed)'}.".strip(),
                         status=SkyStatusV1(severity="normal", rule="a citation has no verdict"), facts=facts,
                         trail=trail, row=SkyRowV1(table=src, key=f"use_id={ref.id}",
                                                   fields={k: clip_value(v) for k, v in u.items()}), gaps=gaps)
@@ -326,7 +347,7 @@ def _resolve_service(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
             plain = f"{ref.id} is not on the bus graph."
         else:
             at = svc.get("last")
-            facts += [SkyFactV1(name="messages published (lifetime)", value=svc.get("n"), source="orion_bus_synapse PUBLISHES.count"),
+            facts += [SkyFactV1(name="messages published (since the bus graph began counting)", value=svc.get("n"), source="orion_bus_synapse PUBLISHES.count"),
                       SkyFactV1(name="last published", value=clock(at), source="orion_bus_synapse PUBLISHES.last_seen_epoch")]
             for link in body.get("links") or []:
                 if ref.id in (link.get("a"), link.get("b")):
@@ -334,7 +355,10 @@ def _resolve_service(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
                                           label=f"{link['a']} -> {link['b']}: {link.get('n')} hops"
                                                 + (" (slow now)" if link.get("slow") else ""),
                                           source="orion_bus_synapse CAUSALLY_FOLLOWED_BY"))
-            plain = f"{ref.id} has published {svc.get('n')} messages in total; the last at {clock(at)}."
+            plain = (f"{ref.id} has published {svc.get('n')} messages on the channels the bus graph still holds, since the graph "
+                     "began counting (not all time: the graph stores no start date, and a channel deleted by the hand-run "
+                     "stale_channel_node_cleanup.py script takes its count with it; nothing runs that script on a schedule). "
+                     f"The last at {clock(at)}.")
     return _dossier(ref, ctx, title=f"Service {ref.id}", plain=plain, at=at,
                     status=SkyStatusV1(severity="normal", rule="a service has no verdict"), facts=facts,
                     trail=trail[:12], gaps=gaps)
@@ -361,13 +385,14 @@ def _resolve_link(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
         else:
             at = link.get("last")
             src = "orion_bus_synapse CAUSALLY_FOLLOWED_BY"
-            facts += [SkyFactV1(name="hops (lifetime)", value=link.get("n"), source=f"{src}.count"),
+            facts += [SkyFactV1(name="hops (since the bus graph began counting)", value=link.get("n"), source=f"{src}.count"),
                       SkyFactV1(name="last hop", value=clock(at), source=f"{src}.last_seen_epoch"),
                       SkyFactV1(name="latest hop z-score", value=link.get("z"), source=f"{src}.latency_zscore")]
             if link.get("slow"):
                 severity, rule = "amber", "latest hop slower than z 3 (slow link)"
             plain = (f"A message from {a} was followed by one from {b} {link.get('n')} times since the count began "
-                     "(a lifetime total, never reset; not today's traffic). "
+                     "(a running total since the bus graph began counting, which it stores no date for; not all time, and not "
+                     "today's traffic). "
                      f"The last hop was at {clock(at)}" + (", and it was slow for this link." if link.get("slow") else "."))
     return _dossier(ref, ctx, title=f"Link {a} -> {b}", plain=plain, at=at,
                     status=SkyStatusV1(severity=severity, rule=rule), facts=facts, trail=trail, gaps=gaps)
@@ -423,6 +448,117 @@ def _resolve_arc(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
                     row=SkyRowV1(table=src, key=f"arc_id={ref.id}", fields={k: clip_value(v) for k, v in a.items()}))
 
 
+# Named keys only. The prompt-time body_map wins when it has entries; otherwise the write-time map.
+# Organ ids are taken in Python, off the two map columns.
+REVIEW_BRIEF_SQL = f"""
+SELECT brief_id, pr_number, status, round_index,
+  NULLIF(btrim(payload_json->>'impact'), '') AS impact,
+  NULLIF(btrim(payload_json->>'refusal_reason'), '') AS refusal_reason,
+  (fence_json IS NOT NULL) AS had_fence,
+  payload_json->'flags' AS flags,
+  payload_json->'body_map' AS body_map,
+  payload_json->'write_body_map' AS write_body_map
+FROM {rel('body_change_review_event')}
+WHERE brief_id = :b AND status = 'written'
+LIMIT 1
+"""
+
+
+def _json_list(raw: Any) -> list:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return []
+    return list(raw) if isinstance(raw, list) else []
+
+
+def _organ_phrase(organs: list[str], organ_map: str | None) -> str:
+    """Name where the organ ids came from. A write-time id was not on the map Orion was shown."""
+    names = ", ".join(organs) if organs else "none named"
+    if organs and organ_map == "write":
+        return f"Organs (from changed files): {names}"
+    if organs and organ_map == "prompt":
+        return f"Organs (from the map I was shown): {names}"
+    return f"Organs: {names}"
+
+
+def _flag_names(raw: Any) -> list[str]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return []
+    if isinstance(raw, Mapping):
+        return [str(k) for k, v in raw.items() if v]
+    return [str(x) for x in raw if x] if isinstance(raw, list) else []
+
+
+def _resolve_review_brief(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
+    """One review brief from the SQL mirror. Plain is a template. No model writes it.
+
+    ``dig field-note <pr>`` is a pointer. This does not claim the note exists.
+    ``rb:<pr>:<hex>`` is the letter's cite of the same brief.
+    """
+    brief_id = ref.id if ref.kind == "review_brief" else f"rb:{ref.id}"
+    try:
+        rows = ctx.db.query(REVIEW_BRIEF_SQL, {"b": brief_id})
+    except NoGrant as exc:
+        return _no_grant(ref, ctx, exc.table)
+    if not rows:
+        return _not_found(ref, ctx, "review brief")
+    row = rows[0]
+    impact = " ".join(str(row.get("impact") or "").split())
+    reason = " ".join(str(row.get("refusal_reason") or "").split())
+    had_fence = row.get("had_fence")
+    if isinstance(had_fence, str):
+        had_fence = had_fence.strip().lower() in {"t", "true", "1"}
+    else:
+        had_fence = bool(had_fence)
+    if impact:
+        words = impact
+    elif reason:
+        words = f"a refused claim (reason: {reason})"
+    elif had_fence:
+        words = "no impact line written"
+    else:
+        words = "no review fence"
+    body_map = _json_list(row.get("body_map"))
+    write_map = _json_list(row.get("write_body_map"))
+    organs = []
+    for entry in body_map or write_map:
+        if isinstance(entry, Mapping):
+            organ = str(entry.get("organ_id") or "").strip()
+            if organ:
+                organs.append(organ)
+    organ_map = "prompt" if body_map else ("write" if write_map else None)
+    flags = _flag_names(row.get("flags"))
+    pr = row.get("pr_number")
+    plain = " ".join((
+        f"PR #{pr}: {words}.",
+        f"{_organ_phrase(organs, organ_map)}.",
+        f"Flags: {', '.join(flags) if flags else 'none'}.",
+        f"dig review-brief {brief_id}.",
+        f"dig field-note {pr}.",
+    ))
+    event_id = f"body_change_review:{brief_id}"
+    read_gaps: list[str] = []
+    found = soft_query(ctx.db, f"SELECT event_id FROM {rel('temporal_self_event')} WHERE event_id = :e",
+                       {"e": event_id}, read_gaps)
+    trail: list[SkyHopV1] = []
+    gaps = list(read_gaps)
+    if not read_gaps and found:
+        trail.append(SkyHopV1(ref=f"experience:{event_id}", relation="experience", label=event_id,
+                              source="temporal_self_event.event_id"))
+    elif not read_gaps:
+        gaps.append("no experience row for this brief yet")
+    return _dossier(ref, ctx, title=f"Review brief {brief_id}"[:160], plain=plain,
+                    status=SkyStatusV1(severity="normal", rule="code record" if not impact else "impact"),
+                    facts=[SkyFactV1(name="pull request", value=pr, source="body_change_review_event.pr_number"),
+                           SkyFactV1(name="brief", value=brief_id, source="body_change_review_event.brief_id")],
+                    trail=trail, gaps=gaps)
+
+
 RESOLVERS: dict[str, Callable[[SkyRef, _Ctx], SkyDossierV1]] = {
     "experience": _resolve_experience,
     "cite": _resolve_cite,
@@ -431,6 +567,9 @@ RESOLVERS: dict[str, Callable[[SkyRef, _Ctx], SkyDossierV1]] = {
     "service": _resolve_service,
     "link": _resolve_link,
     "arc": _resolve_arc,
+    "review_brief": _resolve_review_brief,
+    # The letter cites [rb:<pr>:<hex>]. Same dossier as review_brief:rb:<pr>:<hex>.
+    "rb": _resolve_review_brief,
 }
 
 

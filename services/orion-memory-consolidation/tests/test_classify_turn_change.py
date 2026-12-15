@@ -48,8 +48,9 @@ def _llm_raw(content: str, *, novel_lp=-0.2, shift_token="NONE") -> dict:
         shift_tops.insert(2, {"token": "TOPIC", "logprob": -2.5})
     yes_lp = novel_lp if novel_token == "YES" else -2.0
     no_lp = -0.2 if novel_token == "NO" else -2.0
-    return {
+    gateway = {
         "content": content,
+        "text": content,
         "raw": {
             "choices": [
                 {
@@ -94,6 +95,40 @@ def _llm_raw(content: str, *, novel_lp=-0.2, shift_token="NONE") -> dict:
             ]
         },
     }
+    return {
+        "ok": True,
+        "verb": "memory_turn_classify",
+        "status": "success",
+        "final_text": content,
+        "steps": [
+            {
+                "status": "success",
+                "verb_name": "memory_turn_classify",
+                "step_name": "llm_memory_turn_classify",
+                "order": 0,
+                "result": {"LLMGatewayService": gateway},
+            }
+        ],
+    }
+
+
+def _assert_classify_request(env, route, *, timeout=None):
+    assert env.kind == "cortex.orch.request"
+    payload = env.payload
+    assert payload["verb"] == "memory_turn_classify"
+    assert payload["options"]["llm_route"] == route
+    assert payload["options"]["execution_lane"] == "background"
+    assert payload["options"]["caller_messages_verbatim"] is True
+    assert payload["options"]["return_logprobs"] is True
+    assert payload["options"]["logprobs_top_k"] == 8
+    assert payload["options"]["logprob_summary_only"] is False
+    assert payload["options"]["skip_spark_candidate_publish"] is True
+    assert payload["options"]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert payload["recall"]["enabled"] is False
+    messages = payload["context"]["messages"]
+    assert messages and messages[0]["role"] == "user" and messages[0]["content"]
+    if timeout is not None:
+        assert payload["options"]["gateway_read_timeout_sec"] == timeout
 
 
 def test_settings_default_classify_route_is_metacog_background():
@@ -166,12 +201,16 @@ async def test_classify_turn_rpc_uses_metacog_background_route_and_disables_thin
     from app.settings import settings as app_settings
 
     patch = await classify_mod.classify_turn(bus, turn=turn, prior_turns=prior, settings=app_settings)
-    payload = captured["env"].payload
-    assert payload["route"] == "metacog_background"
-    assert payload["options"]["llm_route"] == "metacog_background"
-    assert payload["options"]["chat_template_kwargs"] == {"enable_thinking": False}
-    assert payload["options"]["return_logprobs"] is True
-    assert payload["options"]["gateway_read_timeout_sec"] == float(app_settings.MEMORY_CLASSIFY_TIMEOUT_SEC)
+    assert captured["channel"] == app_settings.CHANNEL_CORTEX_REQUEST
+    # Gateway stops at the classify timeout; the caller waits two bus hops longer.
+    assert captured["kwargs"]["timeout_sec"] == pytest.approx(
+        float(app_settings.MEMORY_CLASSIFY_TIMEOUT_SEC) + classify_mod.CORTEX_HOP_MARGIN_SEC
+    )
+    _assert_classify_request(
+        captured["env"],
+        "metacog_background",
+        timeout=float(app_settings.MEMORY_CLASSIFY_TIMEOUT_SEC),
+    )
     assert patch["turn_change_classify_route"] == "metacog_background"
 
 
@@ -203,9 +242,7 @@ async def test_classify_turn_invalid_route_falls_back_to_metacog_background(monk
 
     bad_settings = Settings(TURN_CHANGE_CLASSIFY_ROUTE="chat-thinking")
     patch = await classify_mod.classify_turn(bus, turn=turn, prior_turns=prior, settings=bad_settings)
-    payload = captured["env"].payload
-    assert payload["route"] == "metacog_background"
-    assert payload["options"]["chat_template_kwargs"] == {"enable_thinking": False}
+    _assert_classify_request(captured["env"], "metacog_background")
     assert patch["turn_change_classify_route"] == "metacog_background"
 
 
@@ -237,10 +274,7 @@ async def test_classify_turn_quick_route_override():
 
     quick_settings = Settings(TURN_CHANGE_CLASSIFY_ROUTE="quick")
     patch = await classify_mod.classify_turn(bus, turn=turn, prior_turns=prior, settings=quick_settings)
-    payload = captured["env"].payload
-    assert payload["route"] == "quick"
-    assert payload["options"]["llm_route"] == "quick"
-    assert payload["options"]["chat_template_kwargs"] == {"enable_thinking": False}
+    _assert_classify_request(captured["env"], "quick")
     assert patch["turn_change_classify_route"] == "quick"
 
 
@@ -323,7 +357,28 @@ async def test_classify_turn_text_fallback_marks_ok():
     def _decode_side_effect(_):
         class _R:
             ok = True
-            envelope = type("E", (), {"payload": {"content": content, "raw": {"choices": [{"logprobs": {"content": []}}]}}})()
+            envelope = type(
+                "E",
+                (),
+                {
+                    "payload": {
+                        "ok": True,
+                        "verb": "memory_turn_classify",
+                        "status": "success",
+                        "final_text": content,
+                        "steps": [
+                            {
+                                "result": {
+                                    "LLMGatewayService": {
+                                        "content": content,
+                                        "raw": {"choices": [{"logprobs": {"content": []}}]},
+                                    }
+                                }
+                            }
+                        ],
+                    }
+                },
+            )()
 
         return _R()
 
@@ -387,8 +442,7 @@ async def test_classify_turn_low_margin_triggers_session_window_reappraisal():
     appr = patch["turn_change_appraisal"]
     assert len(captured_envs) == 2
     for env in captured_envs:
-        assert env.payload["route"] == "metacog_background"
-        assert env.payload["options"]["chat_template_kwargs"] == {"enable_thinking": False}
+        _assert_classify_request(env, "metacog_background")
     assert appr["baseline_mode"] == "session_window"
     assert appr["novelty_score"] < 0.5
 
@@ -706,3 +760,41 @@ async def test_worker_append_turn_when_substrate_publish_fails(monkeypatch):
     )
 
     window_store.append_turn.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_pool_refusal_is_named_not_read_as_a_model_miss():
+    """Orion round 2, Q6: a shed or deadline refusal reads pool_refused:<reason>."""
+    bus = AsyncMock()
+
+    async def _rpc_request(channel, env, **kwargs):
+        return {"data": b"x"}
+
+    bus.rpc_request = _rpc_request
+    refusal = {
+        "ok": False,
+        "status": "fail",
+        "steps": [
+            {
+                "status": "fail",
+                "result": {
+                    "LLMGatewayService": {
+                        "content": "",
+                        "raw": {"error": "gpu_pool_unavailable", "details": {"reason": "shed:cabinet_hot"}},
+                    },
+                    "error": {"message": "gpu_pool_unavailable:shed:cabinet_hot"},
+                },
+            }
+        ],
+        "error": {"message": "gpu_pool_unavailable:shed:cabinet_hot"},
+    }
+
+    class _R:
+        ok = True
+        envelope = type("E", (), {"payload": refusal})()
+
+    bus.codec.decode = Mock(return_value=_R())
+    from app.settings import settings as app_settings
+
+    with pytest.raises(RuntimeError, match="pool_refused:shed:cabinet_hot"):
+        await classify_mod._llm_classify(bus, prompt="p", settings=app_settings, llm_route="metacog_background")

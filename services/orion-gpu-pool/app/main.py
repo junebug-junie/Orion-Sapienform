@@ -293,13 +293,27 @@ async def lifespan(app: FastAPI):
     _chassis.append(heartbeat)
 
     # One pool for the checkpointer and the projection (see feedback: the saver needs a pool).
-    await ensure_checkpoint_schema(_settings.postgres_uri)
-    _pool = AsyncConnectionPool(conninfo=_settings.postgres_uri, min_size=2, max_size=10, open=False,
+    from orion.postgres.checkpoint_setup import refuse_unless_current
+    from orion.postgres.dsn import require_nonempty, with_application_name
+
+    dsn = with_application_name(
+        require_nonempty(_settings.postgres_uri, "GPU_POOL_PG_DSN", "orion_gpu_pool"),
+        "orion-gpu-pool",
+    )
+    await ensure_checkpoint_schema(dsn)
+    _pool = AsyncConnectionPool(conninfo=dsn, min_size=2, max_size=10, open=False,
                                 kwargs=pool_kwargs())
     await _pool.open()
+    from orion.postgres.dsn import require_role
+
+    async with _pool.connection() as conn:
+        row = await (await conn.execute("SELECT current_user")).fetchone()
+        require_role(row["current_user"], "orion_gpu_pool")
     saver = AsyncPostgresSaver(_pool)
-    await saver.setup()
-    _store = PostgresStore(_pool, conninfo=_settings.postgres_uri)
+    # No CREATE on gpu_pool. setup() fails on CREATE TABLE IF NOT EXISTS even when
+    # the tables exist. Skip it when checkpoint_migrations is already current.
+    await refuse_unless_current(_pool, "gpu_pool")
+    _store = PostgresStore(_pool, conninfo=dsn)
     logger.info("gpu_pool_waiting_for_leader_lock")
     await _store.leader()
     logger.info("gpu_pool_leader_acquired")
@@ -374,9 +388,25 @@ async def lifespan(app: FastAPI):
                           if _settings.perception_alert_enabled else None),
         perception_alert_held_sec_per_hour=_settings.perception_alert_held_sec_per_hour,
         perception_realert_sec=_settings.perception_realert_sec,
-        event_stream=event_sink)
+        event_stream=event_sink,
+        short_system_cap_armed=_settings.short_system_cap_armed)
     # Stage 5.7: every swap seat with a launch block is actuated; pause_actuation is the only stop.
     logger.info("gpu_pool_actuation mode=%s seats=%s", _settings.mode, sorted(runtime.actuated) or "none")
+    from orion.gpu_pool.short_system_cap import below_system_hold_floor, SYSTEM_MAX_HOLD_FLOOR_SEC
+    if below_system_hold_floor(cfg.defaults.system_max_hold_sec):
+        if _settings.short_system_cap_armed:
+            logger.warning(
+                "gpu_pool_short_system_cap_armed system_max_hold_sec=%s floor=%s "
+                "(new system holds limited to verify-live: smoke holders)",
+                cfg.defaults.system_max_hold_sec, SYSTEM_MAX_HOLD_FLOOR_SEC,
+            )
+        else:
+            logger.error(
+                "gpu_pool_short_system_cap_unarmed_alarm system_max_hold_sec=%s floor=%s "
+                "armed=false — refusing ALL new system holds until restored or "
+                "GPU_POOL_SHORT_SYSTEM_CAP_ARMED=true",
+                cfg.defaults.system_max_hold_sec, SYSTEM_MAX_HOLD_FLOOR_SEC,
+            )
     # The actuator's replies are subscribed BEFORE start(): start() asks about a swap the previous
     # process left in flight, and the answer must not arrive to nobody. Lease RPCs start after it.
     results = Hunter(_cfg(), handler=_on_actuate_result, patterns=[GPU_POOL_ACTUATE_RESULT_CHANNEL])
@@ -447,8 +477,24 @@ app = FastAPI(title="orion-gpu-pool", lifespan=lifespan)
 
 @app.get("/health")
 async def health() -> dict[str, Any]:
+    # hold_caps: H6 clocks (#3391 / #4305) plus short-cap arm/floor (PR #4454 r2). Exposed so a
+    # short-cap smoke can capture the effective caps and so a forgotten below-floor edit alarms
+    # without reading image files. ok stays True while the pool serves; the unarmed_alarm flag is
+    # the checkable signal (docker healthcheck only probes HTTP reachability).
+    hold_caps = None
+    if runtime is not None:
+        from orion.gpu_pool.short_system_cap import hold_caps_view
+
+        d = runtime.cfg.defaults
+        hold_caps = hold_caps_view(
+            background_max_hold_sec=d.background_max_hold_sec,
+            system_max_hold_sec=d.system_max_hold_sec,
+            armed=runtime.short_system_cap_armed,
+            floor_sec=float(d.hold_clawback_grace_sec),
+        )
     return {"ok": runtime is not None, "service": _settings.service_name, "mode": _settings.mode,
             "config_digest": runtime.cfg.digest if runtime else None,
+            "hold_caps": hold_caps,
             # state=degraded: serving, but the listed columns are held in memory only (lost on a
             # restart) -- apply the named operator migration or let the background retry heal it.
             "schema": _store.schema_status() if _store is not None else None,

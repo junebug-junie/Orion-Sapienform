@@ -13,7 +13,7 @@ import os
 import statistics
 import sys
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -61,11 +61,12 @@ def _busy_replay(tmp_path, monkeypatch):
     return importlib.import_module(name).busy_replay, marker
 
 
-def _heavy_acts(n=1200, family="durable.self_inquiry"):
+def _heavy_acts(n=1200, family="durable.self_inquiry", at=None):
     """Enough history that one bid costs real CPU (its appetite build), as live bids do (~0.2 s)."""
+    at = at or NOW
     out = []
     for i in range(n):
-        closed = NOW - timedelta(minutes=30 + 30 * i)
+        closed = at - timedelta(minutes=30 + 30 * i)
         out.append({"act_id": f"h{i}", "actor": family, "opened_at": closed - timedelta(minutes=10),
                     "closed_at": closed, "outcome_value": 1.0, "outcome_source": "producer", "signal_id": None,
                     "cost_json": json.dumps({"seconds": 600.0, "gpu_slot_s_by_lane": {"agent": 300.0},
@@ -323,6 +324,18 @@ def test_boot_does_not_wait_on_a_slow_personality_read():
 def test_a_stuck_worker_is_killed_and_the_next_replay_gets_a_new_one(monkeypatch):
     import concurrent.futures
 
+    # Freeze the module clock so weights key and history snapshot cannot drift by a wall
+    # second during reconcile (issue #4158: CI saw _weights[0][0] and _cache.at 1 s apart).
+    # Always return tick — never fall through to a real clock for an unexpected tz.
+    tick = datetime(2026, 4, 1, 10, 0, 0, tzinfo=timezone.utc)
+
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return tick if tz is None else tick.astimezone(tz)
+
+    monkeypatch.setattr(pm, "datetime", _FixedDatetime)
+
     class _Stuck(concurrent.futures.Executor):
         killed = False
 
@@ -334,8 +347,8 @@ def test_a_stuck_worker_is_killed_and_the_next_replay_gets_a_new_one(monkeypatch
 
     async def go():
         monkeypatch.setattr(pm, "REFRESH_TIMEOUT_SEC", 0.2)
-        m = _market(_state().model_dump_json(), _Pool(acts=_heavy_acts(20)), [])
-        await m.bid(_want(0), NOW)                         # boot weights, in a thread (no factory yet)
+        m = _market(_state(tick).model_dump_json(), _Pool(acts=_heavy_acts(20, at=tick)), [])
+        await m.bid(_want(0), tick)                        # boot weights, in a thread (no factory yet)
         made = []
 
         def factory():
@@ -343,11 +356,15 @@ def test_a_stuck_worker_is_killed_and_the_next_replay_gets_a_new_one(monkeypatch
             return _Stuck() if len(made) == 1 else concurrent.futures.ThreadPoolExecutor(1)
 
         m._executor_factory = factory
-        m._weights = ((NOW - timedelta(seconds=1), NOW.date(), None), *m._weights[1:])   # the key moved
-        await m.reconcile_weights(NOW)                     # times out: kept the last weights
+        m._weights = ((tick - timedelta(seconds=1), tick.date(), None), *m._weights[1:])   # the key moved
+        await m.reconcile_weights(tick)                    # times out: kept the last weights
         assert _Stuck.killed and m._executor is None and m.counts["weights_refresh_failed"] == 1
-        await m.reconcile_weights(NOW)                     # a new worker
-        assert len(made) == 2 and m._weights[0][0] == m._cache.at
+        await m.reconcile_weights(tick)                    # a new worker
+        # Property under test: weights key matches history snapshot after recreate.
+        # Equality to the frozen tick is implied by the patch; warm_cache covers stamp==snapshot
+        # under a moving clock (LATE -> next_day). Do not three-way-equal tick here (Orion PR #4541 r2).
+        snapshot_at = m._cache.at
+        assert len(made) == 2 and m._weights[0][0] == snapshot_at
         await m.aclose()
 
     asyncio.run(go())

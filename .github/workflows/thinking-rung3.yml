@@ -23,9 +23,16 @@ jobs:
       ORION_BUS_URL: redis://100.92.216.81:6379/0
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-thought/requirements.txt
       - run: pip install -r services/orion-thought/requirements.txt pytest pytest-asyncio psycopg2-binary asyncpg sqlalchemy
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-thought/requirements.txt
       - name: Binding fix (an eligible world-first winner is never dropped to "none")
         run: python -m pytest -q tests/test_rung3_world_first_action_floor.py

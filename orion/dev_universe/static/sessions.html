@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sessions · Claude universe</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#04060d; --panel:rgba(12,16,30,.92); --line:rgba(140,160,255,.18); --text:#dfe6ff; --dim:#8a93b8; --accent:#ffd27a; --live:#6fd6a8; --cursor:#5ee0d0; --claude:#9fb4ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13px/1.4 system-ui, sans-serif; }
+  header { position:sticky; top:0; background:var(--bg); padding:10px 14px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; border-bottom:1px solid var(--line); z-index:2; }
+  header h1 { font-size:15px; margin:0 10px 0 0; }
+  input, select, button, a.btn { background:var(--panel); border:1px solid var(--line); color:var(--text); border-radius:7px; padding:5px 9px; font-size:12px; text-decoration:none; }
+  input { width:320px; }
+  button { cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  #status { color:var(--dim); font-size:11px; margin-left:auto; }
+  table { border-collapse:collapse; width:100%; }
+  th, td { text-align:left; vertical-align:top; padding:6px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--dim); font-weight:600; font-size:11px; position:sticky; top:49px; background:var(--bg); }
+  td.title { min-width:240px; max-width:380px; }
+  td.title b { display:block; }
+  td.prompt { max-width:320px; color:var(--dim); }
+  .dim, .k { color:var(--dim); font-size:11px; }
+  .live { color:var(--live); }
+  .badge { display:inline-block; border-radius:9px; padding:0 7px; font-size:11px; border:1px solid; }
+  .badge.claude { color:var(--claude); border-color:var(--claude); }
+  .badge.cursor { color:var(--cursor); border-color:var(--cursor); }
+  .badge.headless { color:#e0a84a; border-color:#e0a84a; margin-top:3px; }
+  tr.focus { outline:2px solid var(--accent); }
+  code { background:rgba(255,255,255,.06); padding:1px 4px; border-radius:4px; font-size:11px; word-break:break-all; }
+  .err { color:#ff8f70; }
+  a { color:#9fc1ff; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Sessions</h1>
+  <input id="q" placeholder="Filter: words from the title, prompt, worktree, branch, PR…" autocomplete="off">
+  <select id="source"><option value="">Claude + Cursor</option><option value="claude">Claude only</option><option value="cursor">Cursor only</option></select>
+  <select id="live"><option value="">running + ended</option><option value="running">running now</option><option value="ended">ended</option></select>
+  <select id="headless" title="Headless runs: claude -p scripts such as Orion's PR keep-up. Hidden by default."><option value="">hide headless runs</option><option value="show">show headless runs</option><option value="only">only headless runs</option></select>
+  <select id="limit"><option value="100">newest 100</option><option value="300">newest 300</option><option value="1000">all in window</option></select>
+  <a class="btn" href="/">3D map</a>
+  <span id="status">loading…</span>
+</header>
+<p id="note" class="k" style="margin:8px 14px"></p>
+<table>
+  <thead><tr>
+    <th>Title</th><th>Source</th><th>State</th><th>Last active</th><th>Started</th><th>Worktree · branch</th>
+    <th>Model</th><th>Prompts</th><th>PRs · issues</th><th title="Claude Code's own list-price estimate. Not a bill. Never add these up.">Est. cost (not a bill)</th><th>Last prompt</th><th>Get back in</th>
+  </tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+<script src="/static/sessions-core.js"></script>
+<script src="/static/sessions.js"></script>
+</body>
+</html>

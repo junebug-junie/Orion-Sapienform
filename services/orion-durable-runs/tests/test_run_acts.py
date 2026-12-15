@@ -63,6 +63,7 @@ def test_want_families_map_to_their_fixed_verb(workflow, line, actor, verb):
     _state("reading.turn", None), _state("reverie.visual", None), _state("dream.carry", None),
     _state("memory.episode_distill", None), _state("curiosity.compaction", None),
     _state("compactor.digest", None), _state("orion_day.letter", None),
+    _state("pr.review_brief", None),
     _state("curiosity.investigate", "some_new_line"),
 ])
 def test_non_want_runs_have_no_family(state):
@@ -408,3 +409,15 @@ def test_flag_off_emits_nothing():
         assert acts(off) == []
         await off.close()
     asyncio.run(with_database(scenario))
+
+
+def test_dream_day_runs_bet_output_used_and_session_roundup_never_does():
+    # act consequence bets, Patch 1b: dream.day runs open as actor dream.cycle, which is listed in
+    # config/grammar/output_used_families.yaml; durable.session_roundup is never listed (#4008).
+    state = _state()
+    day = run_acts.build_run_act(FAMILIES["dream_day"], state, opened_at=T0, grant_entry_id="g:1")
+    assert day.actor == "dream.cycle" and day.expect.signal_id == "output_used" and day.expect.horizon_sec == 86400.0
+    roundup = run_acts.build_run_act(FAMILIES["session_roundup"], state, opened_at=T0, grant_entry_id="g:1")
+    assert roundup.actor == "durable.session_roundup" and roundup.expect.signal_id == "artifact_produced"
+    inv = run_acts.build_run_act(FAMILIES["curiosity_investigate"], state, opened_at=T0, grant_entry_id="g:1")
+    assert inv.expect.signal_id == "artifact_produced" and inv.expect.horizon_sec == 86400.0

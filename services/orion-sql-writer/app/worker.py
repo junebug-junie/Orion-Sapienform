@@ -1,6 +1,9 @@
 # services/orion-sql-writer/app/worker.py
 from __future__ import annotations
 
+from orion.schemas.town_sim import TownSimPredictionScoreV1, TownSimSceneResolvedV1, TownSimStoredV1
+from orion.schemas.physical_body import PhysicalBodyOutcomeV1, PhysicalBodyStateV1
+
 import asyncio
 import concurrent.futures
 import json
@@ -22,6 +25,10 @@ from pydantic import BaseModel
 from app.settings import settings
 from app.db import get_session, remove_session, session_factory
 from app.models import (
+    TownSimSceneSQL,
+    TownSimPredictionSQL,
+    EmbodiedActionSQL,
+    EmbodiedBodyEventSQL,
     BiometricsTelemetry,
     BiometricsClusterSQL,
     PowerIntentSettledSQL,
@@ -41,6 +48,9 @@ from app.models import (
     BiometricsInductionSQL,
     CausalGeometrySnapshotSQL,
     BusTrafficRollupSQL,
+    BusTractSQL,
+    MindAtlasWindowSQL,
+    WholeBodyStructureSQL,
     HeartbeatSeatRollupSQL,
     FieldGoalEpisodeSQL,
     ChatHistoryLogSQL,
@@ -78,12 +88,16 @@ from app.models import (
     GpuPoolStateSQL,
     PhysiologyStateSQL,
     WantLedgerSQL,
+    OrionDockerCallSQL,
+    OrionHostReachCensusSQL,
+    OrionProjectSQL,
+    OrionWantEventSQL,
+    OrionTurnStepSQL,
     ClaudeToolCallLogSQL,
     LlmCallUsageSQL,
     TransportBaselineHourlySQL,
     SelfSignalHourSQL,
     SelfSignalOutcomeAssociationSQL,
-    FieldChannelAnomalyScoreSQL,
     ChatStanceBeliefLogSQL,
     SelfConceptHistorySQL,
     DispositionNamingSQL,
@@ -126,6 +140,7 @@ from app.models import (
     CockpitTurnSightingSQL,
 )
 from app.harness_turn_trace_persist import upsert_harness_turn_trace
+from app import physical_body_persist
 from app.cockpit_turn_sighting_persist import append_cockpit_hop
 from orion.autonomy.models import ActionOutcomeEmitV1
 from orion.evidence_index import build_evidence_units
@@ -138,11 +153,21 @@ from app.models.gpu_pool_state import state_history_row
 from app.models.physiology_state import physiology_state_row
 from orion.schemas.physiology import PhysiologyStateV1
 from app.models.want_ledger import want_ledger_row
+from app.models.orion_record import (
+    orion_docker_call_row,
+    orion_host_reach_census_row,
+    orion_turn_step_row,
+)
+from app.models.orion_project import orion_project_row, prepare_project_write
+from app.models.orion_want import orion_want_event_row
+from orion.schemas.docker_door import DockerDoorCallV1, HostReachCensusV1
+from orion.schemas.orion_project import OrionProjectV1
+from orion.schemas.orion_want import OrionWantEventV1
+from orion.schemas.harness_finalize import HarnessRunStepV1
 from orion.schemas.physiology_want import WantDecisionV1
 from orion.schemas.llm_call_usage import LlmCallUsageV1
 from orion.schemas.telemetry.transport_baseline_hourly import TransportBaselineHourlyV1
 from orion.schemas.self_signal_outcome import SelfSignalHourV1, SelfSignalOutcomeAssociationV1
-from orion.schemas.telemetry.field_channel_anomaly_score import FieldChannelAnomalyScoreV1
 from orion.schemas.chat_stance_belief import ChatStanceBeliefLogV1
 from orion.schemas.self_concept_history import SelfConceptHistoryV1
 from orion.schemas.claude_tools import ClaudeToolCallV1
@@ -166,7 +191,7 @@ from orion.schemas.doc_semantic_drift import DocSemanticDriftV1
 from orion.schemas.affective_state import JuniperAffectiveStateV1
 from orion.schemas.affectgpt import JuniperMultimodalAffectV1
 
-from app.route_coverage import log_route_coverage
+from app.route_coverage import log_route_coverage, log_unknown_route_targets
 
 # Shared schemas
 from orion.schemas.collapse_mirror import CollapseMirrorEntry, CollapseMirrorStoredV1
@@ -195,8 +220,15 @@ from orion.schemas.telemetry.biometrics import (
     BiometricsInductionV1,
     BiometricsClusterV1,
 )
-from orion.schemas.causal_geometry import CausalGeometrySnapshotV1
-from orion.schemas.bus_traffic import BusTrafficRollupV1
+from orion.schemas.causal_geometry import (
+    CausalGeometrySnapshotV1,
+    CausalGeometrySnapshotV2,
+    WholeBodyStructureV1,
+)
+from orion.schemas.bus_traffic import BUS_TRACT_BATCH_KIND, BusTractBatchV1, BusTrafficRollupV1
+from orion.schemas.mind_atlas import MIND_ATLAS_BATCH_KIND, MindAtlasBatchV1
+from app.tract_persist import write_tract_batch
+from app.mind_atlas_persist import write_mind_atlas_batch
 from orion.schemas.heartbeat_seat_rollup import HeartbeatSeatRollupV1
 from orion.schemas.field_goal import FieldGoalProvenanceV1
 from orion.schemas.telemetry.dream import DreamRequest, DreamResultV1
@@ -281,15 +313,18 @@ VISION_CROP_OBSERVATION_KIND = "vision.crop.observation.v1"
 SOCIAL_TURN_STORED_KIND = "social.turn.stored.v1"
 INSERT_ONLY_MODELS = {
     JournalEntrySQL,
+    OrionWantEventSQL,  # issue #4693: a change or drop is a new row, never an update
     GpuPoolEventSQL,
     GpuPoolStateSQL,
     PhysiologyStateSQL,
     WantLedgerSQL,
+    OrionDockerCallSQL,
+    OrionHostReachCensusSQL,
+    OrionTurnStepSQL,
     ClaudeToolCallLogSQL,
     LlmCallUsageSQL,
     TransportBaselineHourlySQL,
     SelfSignalOutcomeAssociationSQL,
-    FieldChannelAnomalyScoreSQL,
     DurableRunStateSQL,
     AttentionSchemaSQL,
     CuriosityPeerBriefSQL,
@@ -303,6 +338,7 @@ INSERT_ONLY_MODELS = {
     MindRunSQL,
     CausalGeometrySnapshotSQL,
     BusTrafficRollupSQL,
+    WholeBodyStructureSQL,
     HeartbeatSeatRollupSQL,
     EquilibriumServiceTransitionSQL,
     VisionUnresolvedSQL,
@@ -517,6 +553,12 @@ def _legacy_action(kind: str, mode: str, legacy_kinds: set[str]) -> str:
 
 # Map: route_key -> (SQLAlchemy model, Pydantic schema model)
 MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
+    "TownSimSceneSQL": (TownSimSceneSQL, TownSimSceneResolvedV1),
+    "TownSimPredictionSQL": (TownSimPredictionSQL, TownSimPredictionScoreV1),
+    # Body car Phase 4: written by app/physical_body_persist.py (inline branch in
+    # _handle_envelope_body), listed here so route coverage and write-family see them.
+    "EmbodiedActionSQL": (EmbodiedActionSQL, PhysicalBodyOutcomeV1),
+    "EmbodiedBodyEventSQL": (EmbodiedBodyEventSQL, PhysicalBodyStateV1),
     "CollapseMirror": (CollapseMirror, CollapseMirrorEntry),
     "MetacogEntry": (MetacogEntry, MetacogEntryV1),
     "RepairPressureAppraisalLog": (RepairPressureAppraisalLog, RepairPressureAppraisalV1),
@@ -548,7 +590,14 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "EnergyImporterStatusSQL": (EnergyImporterStatusSQL, EnergyImporterStatusV1),
     "BiometricsInductionSQL": (BiometricsInductionSQL, BiometricsInductionV1),
     "CausalGeometrySnapshotSQL": (CausalGeometrySnapshotSQL, CausalGeometrySnapshotV1),
+    "CausalGeometrySnapshotV2SQL": (CausalGeometrySnapshotSQL, CausalGeometrySnapshotV2),
     "BusTrafficRollupSQL": (BusTrafficRollupSQL, BusTrafficRollupV1),
+    # The batch is not one row. handle_envelope fans it out and returns
+    # before this map is used. The map entry keeps the kind routable.
+    "BusTractSQL": (BusTractSQL, BusTractBatchV1),
+    # One message, three shapes. handle_envelope fans it out before this map.
+    "MindAtlasWindowSQL": (MindAtlasWindowSQL, MindAtlasBatchV1),
+    "WholeBodyStructureSQL": (WholeBodyStructureSQL, WholeBodyStructureV1),
     "HeartbeatSeatRollupSQL": (HeartbeatSeatRollupSQL, HeartbeatSeatRollupV1),
     # Not a generic _write_row model: folded into episodes by app/field_goal_episode.py.
     "FieldGoalEpisodeSQL": (FieldGoalEpisodeSQL, FieldGoalProvenanceV1),
@@ -580,12 +629,16 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "GpuPoolStateSQL": (GpuPoolStateSQL, GpuPoolStateV1),
     "PhysiologyStateSQL": (PhysiologyStateSQL, PhysiologyStateV1),
     "WantLedgerSQL": (WantLedgerSQL, WantDecisionV1),
+    "OrionDockerCallSQL": (OrionDockerCallSQL, DockerDoorCallV1),
+    "OrionTurnStepSQL": (OrionTurnStepSQL, HarnessRunStepV1),
+    "OrionHostReachCensusSQL": (OrionHostReachCensusSQL, HostReachCensusV1),
+    "OrionProjectSQL": (OrionProjectSQL, OrionProjectV1),
+    "OrionWantEventSQL": (OrionWantEventSQL, OrionWantEventV1),
     "ClaudeToolCallLogSQL": (ClaudeToolCallLogSQL, ClaudeToolCallV1),
     "LlmCallUsageSQL": (LlmCallUsageSQL, LlmCallUsageV1),
     "TransportBaselineHourlySQL": (TransportBaselineHourlySQL, TransportBaselineHourlyV1),
     "SelfSignalHourSQL": (SelfSignalHourSQL, SelfSignalHourV1),
     "SelfSignalOutcomeAssociationSQL": (SelfSignalOutcomeAssociationSQL, SelfSignalOutcomeAssociationV1),
-    "FieldChannelAnomalyScoreSQL": (FieldChannelAnomalyScoreSQL, FieldChannelAnomalyScoreV1),
     "ChatStanceBeliefLogSQL": (ChatStanceBeliefLogSQL, ChatStanceBeliefLogV1),
     "SelfConceptHistorySQL": (SelfConceptHistorySQL, SelfConceptHistoryV1),
     "DispositionNamingSQL": (DispositionNamingSQL, DispositionNamingV1),
@@ -1840,11 +1893,50 @@ def set_vision_events_stream_id_ready(ready: bool) -> None:
     _VISION_EVENTS_STREAM_ID_READY = bool(ready)
 
 
+# Set at boot after information_schema. Until chat_history_log.turn_origin
+# exists, the key is stripped from that table's writes. The turn still lands.
+# The stamp is the only thing omitted. Same for the AI Town mirror. Default
+# false: a missed boot check drops the stamp rather than losing the turn.
+_CHAT_HISTORY_TURN_ORIGIN_READY = False
+_AITOWN_CHAT_TURN_ORIGIN_READY = False
+
+
+def set_chat_turn_origin_ready(*, chat: bool, town: bool) -> None:
+    global _CHAT_HISTORY_TURN_ORIGIN_READY, _AITOWN_CHAT_TURN_ORIGIN_READY
+    _CHAT_HISTORY_TURN_ORIGIN_READY = bool(chat)
+    _AITOWN_CHAT_TURN_ORIGIN_READY = bool(town)
+
+
+def omit_unready_turn_origin(sql_model_cls: type, data: dict) -> dict:
+    """Copy data and drop turn_origin when that table's column is not there yet."""
+    out = dict(data)
+    if sql_model_cls is ChatHistoryLogSQL and not _CHAT_HISTORY_TURN_ORIGIN_READY:
+        out.pop("turn_origin", None)
+    elif sql_model_cls is AitownChatHistoryLogSQL and not _AITOWN_CHAT_TURN_ORIGIN_READY:
+        out.pop("turn_origin", None)
+    return out
+
+
+def _replace_degraded_structure(sess, data: dict) -> bool:
+    """One clean row may replace a degraded Layer 2 hour. Any failure leaves the stored row."""
+    try:
+        from app.models.whole_body_structure import replace_degraded_structure_row
+
+        replaced = replace_degraded_structure_row(sess, data)
+    except Exception:
+        sess.rollback()
+        logger.warning("whole_body_structure_replace_failed", exc_info=True)
+        return False
+    if replaced:
+        logger.info("whole_body_structure_degraded_replaced structure_id=%s", data.get("structure_id"))
+    return replaced
+
+
 def _write_row(sql_model_cls, data: dict) -> bool:
     sess = get_session()
     try:
         mapper = inspect(sql_model_cls)
-        write_data = dict(data)
+        write_data = omit_unready_turn_origin(sql_model_cls, data)
         if sql_model_cls is VisionEventSQL and not _VISION_EVENTS_STREAM_ID_READY:
             write_data.pop("stream_id", None)
         if sql_model_cls is NotificationRequestDB:
@@ -2035,16 +2127,66 @@ def _write_row(sql_model_cls, data: dict) -> bool:
             try:
                 sess.add(sql_model_cls(**filtered_data))
                 sess.commit()
+                if sql_model_cls is CausalGeometrySnapshotSQL:
+                    try:
+                        from app.models.causal_geometry_snapshot import (
+                            SNAPSHOT_RETENTION_KEEP,
+                            prune_old_snapshots,
+                        )
+
+                        deleted = prune_old_snapshots(sess)
+                        if deleted:
+                            sess.commit()
+                            logger.info(
+                                "causal_geometry_snapshots_pruned deleted=%s keep=%s",
+                                deleted,
+                                SNAPSHOT_RETENTION_KEEP,
+                            )
+                    except Exception:
+                        sess.rollback()
+                        logger.warning(
+                            "causal_geometry_snapshots_prune_failed",
+                            exc_info=True,
+                        )
+                elif sql_model_cls is WholeBodyStructureSQL:
+                    try:
+                        from app.models.whole_body_structure import (
+                            STRUCTURE_RETENTION_DAYS,
+                            prune_old_structure_rows,
+                        )
+
+                        deleted = prune_old_structure_rows(sess)
+                        if deleted:
+                            sess.commit()
+                            logger.info(
+                                "whole_body_structure_pruned deleted=%s keep_days=%s",
+                                deleted,
+                                STRUCTURE_RETENTION_DAYS,
+                            )
+                    except Exception:
+                        sess.rollback()
+                        logger.warning("whole_body_structure_prune_failed", exc_info=True)
                 return True
             except IntegrityError as e:
                 sess.rollback()
-                if hasattr(e.orig, 'pgcode') and e.orig.pgcode == '23505':
-                    logger.info(f"Duplicate entry for {sql_model_cls.__tablename__}, skipping (append-only idempotent write).")
-                    return False
-                if "unique constraint" in str(e).lower() or "duplicate key" in str(e).lower():
-                    logger.info(f"Duplicate entry for {sql_model_cls.__tablename__}, skipping (append-only idempotent write).")
+                duplicate = (
+                    (hasattr(e.orig, "pgcode") and e.orig.pgcode == "23505")
+                    or "unique constraint" in str(e).lower()
+                    or "duplicate key" in str(e).lower()
+                )
+                if duplicate:
+                    if sql_model_cls is WholeBodyStructureSQL and _replace_degraded_structure(sess, filtered_data):
+                        return True
+                    logger.info(
+                        f"Duplicate entry for {sql_model_cls.__tablename__}, skipping (append-only idempotent write)."
+                    )
                     return False
                 raise
+
+        if sql_model_cls is OrionProjectSQL:
+            # Live open is the bus event, not PsqlStore.insert. Assign the slot here,
+            # under the same advisory lock, before the merge writes the row.
+            filtered_data = prepare_project_write(sess, filtered_data)
 
         try:
             if sql_model_cls is ChatHistoryLogSQL:
@@ -2298,7 +2440,15 @@ async def _write(
         data = (state_history_row(obj) if sql_model_cls is GpuPoolStateSQL else
                 physiology_state_row(obj) if sql_model_cls is PhysiologyStateSQL else
                 want_ledger_row(obj) if sql_model_cls is WantLedgerSQL else
+                orion_docker_call_row(obj) if sql_model_cls is OrionDockerCallSQL else
+                orion_turn_step_row(obj) if sql_model_cls is OrionTurnStepSQL else
+                orion_host_reach_census_row(obj) if sql_model_cls is OrionHostReachCensusSQL else
+                orion_project_row(obj) if sql_model_cls is OrionProjectSQL else
+                orion_want_event_row(obj) if sql_model_cls is OrionWantEventSQL else
                 obj.model_dump() if hasattr(obj, "model_dump") else obj.dict())
+        # Cockpit markers (step_index < 0) are not durable audit rows.
+        if sql_model_cls is OrionTurnStepSQL and data is None:
+            return False
         if sql_model_cls is DispositionNamingSQL:
             # jsonb columns hold the nested packet (datetimes inside); the engine's serializer is
             # plain json.dumps. Top-level written_at stays a datetime for its timestamptz column.
@@ -2500,11 +2650,13 @@ def _chat_source_platform(client_meta: Any) -> str | None:
     return str(platform) if platform else None
 
 
-def _memory_turn_initiator(prompt: str, client_meta: Any) -> str | None:
+def _memory_turn_initiator(prompt: str, client_meta: Any, turn_origin: str | None = None) -> str | None:
     """Who opened a turn, or None when the turn is not memory: "juniper" when she wrote a
-    prompt; "orion" only for Orion's own outreach (client_meta.unsolicited, the flag the
-    outreach path writes). Other prompt-less rows -- e.g. Claude speaking in the room
-    (client_meta.room_claude, 18 live rows) -- stay out of memory, as before 2026-10-09.
+    prompt; "orion" for a car clock line (turn_origin car_clock) and for Orion's own
+    outreach (client_meta.unsolicited). Other prompt-less rows -- e.g. Claude speaking
+    in the room (client_meta.room_claude, 18 live rows) -- stay out of memory, as before
+    2026-10-09. A clock line is checked before the prompt, so its instruction is never
+    counted as something Juniper wrote.
 
     A room_claude row is never memory, even with a prompt (2026-11-12): Hub now keeps
     Juniper's @claude prompt in client_meta.room_claude.prompt, and a side exchange with
@@ -2517,6 +2669,8 @@ def _memory_turn_initiator(prompt: str, client_meta: Any) -> str | None:
             meta = None
     if isinstance(meta, dict) and meta.get("room_claude"):
         return None
+    if str(turn_origin or "").strip() == "car_clock":
+        return "orion"
     if prompt:
         return "juniper"
     if isinstance(client_meta, dict) and client_meta.get("unsolicited") is True:
@@ -2556,7 +2710,9 @@ def _fetch_chat_turn_for_memory_emit(corr_id: str) -> dict | None:
             return None
         prompt = str(getattr(row, "prompt", "") or "").strip()
         response = str(getattr(row, "response", "") or "").strip()
-        initiated_by = _memory_turn_initiator(prompt, getattr(row, "client_meta", None))
+        initiated_by = _memory_turn_initiator(
+            prompt, getattr(row, "client_meta", None), getattr(row, "turn_origin", None)
+        )
         if not response or initiated_by is None:
             return None
         spark_meta = getattr(row, "spark_meta", None)
@@ -2745,6 +2901,80 @@ def _write_family_for_kind(kind: str) -> str:
 async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) -> None:
     route_key = settings.route_map.get(env.kind)
     payload = env.payload if isinstance(env.payload, dict) else {}
+
+    # Thought-path batch: many segments, one message. The generic row path
+    # would try to store the batch as one bus_tract row and fail.
+    if env.kind == BUS_TRACT_BATCH_KIND:
+        try:
+            await asyncio.to_thread(write_tract_batch, payload)
+        except Exception as exc:
+            logger.exception("bus tract batch write failed")
+            await asyncio.to_thread(
+                _write_fallback,
+                env.kind,
+                str(env.correlation_id or ""),
+                payload,
+                str(exc),
+            )
+        return
+
+    if env.kind == MIND_ATLAS_BATCH_KIND:
+        try:
+            await asyncio.to_thread(write_mind_atlas_batch, payload)
+        except Exception as exc:
+            logger.exception("mind atlas batch write failed")
+            await asyncio.to_thread(
+                _write_fallback,
+                env.kind,
+                str(env.correlation_id or ""),
+                payload,
+                str(exc),
+            )
+        return
+
+    # Body car Phase 4: store, then ack the Pi on orion:physical_body:stored (also on conflict).
+    # Every physical_body.* kind lands here, so an unknown one is dead-lettered and acked as
+    # rejected instead of falling to the silent "Unknown kind" path.
+    if physical_body_persist.is_physical_body_kind(env.kind):
+        await physical_body_persist.handle_physical_body_envelope(
+            env,
+            bus=bus,
+            service=ServiceRef(name=settings.service_name, version=settings.service_version, node=settings.node_name),
+            dead_letter=_write_fallback,
+            mark_written=write_health.mark_written,
+            mark_failed=write_health.mark_failed,
+        )
+        return
+
+    if env.kind in {"town.sim.scene.resolved.v1", "town.sim.prediction.scored.v1"}:
+        if not route_key or route_key not in MODEL_MAP:
+            raise RuntimeError(f"town sim kind {env.kind} missing from MODEL_MAP/route_map")
+        sql_model, schema_cls = MODEL_MAP[route_key]
+        row = schema_cls.model_validate(payload).model_dump(mode="json")
+        await _write(sql_model, schema_cls, row, {}, kind=env.kind)
+        if bus is not None:
+            # Outbox keys on bare scene_id/target_id (not worldId:id).
+            # Acking with payload.id would never match and residual rows
+            # would crowd pendingOutbox forever (Orion PR #4560 r1).
+            event_id = (
+                str(row.get("scene_id") or "")
+                if env.kind == "town.sim.scene.resolved.v1"
+                else str(row.get("target_id") or "")
+            )
+            await bus.publish(
+                "orion:town:sim:stored",
+                BaseEnvelope(
+                    kind="town.sim.stored.v1",
+                    source=ServiceRef(name="orion-sql-writer"),
+                    payload=TownSimStoredV1(
+                        world_id=str(row.get("world_id") or ""),
+                        event_id=event_id,
+                        record_kind=env.kind,  # type: ignore[arg-type]
+                    ).model_dump(mode="json"),
+                ),
+            )
+        return
+
 
     if env.kind == "chat.history.spark_meta.patch.v1":
         await asyncio.to_thread(_apply_spark_meta_patch, payload)
@@ -3337,7 +3567,9 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
                     corr = str(env.correlation_id or extra_sql_fields.get("correlation_id") or "")
                     prompt = str(data_to_process.get("prompt") or "").strip()
                     response = str(data_to_process.get("response") or "").strip()
-                    initiated_by = _memory_turn_initiator(prompt, payload.get("client_meta"))
+                    initiated_by = _memory_turn_initiator(
+                        prompt, payload.get("client_meta"), data_to_process.get("turn_origin")
+                    )
                     if corr and response and initiated_by is not None:
                         await _emit_memory_turn_from_envelope_once(
                             bus,
@@ -3413,7 +3645,18 @@ def build_hunter() -> Hunter:
     # event to bus_fallback_log while the service looks perfectly healthy.
     # Happened twice on 2026-08-13/14 -- see app/route_coverage.py for why
     # this is a log line and not a hard failure.
-    log_route_coverage(patterns, settings.route_map)
+    if settings.route_map_degraded:
+        # A mangled env map falls back to DEFAULT_ROUTE_MAP. Coverage against
+        # that fallback would look fine while every live override is gone.
+        logger.error(
+            "sql_writer_route_map_degraded skipping route coverage and unknown-target "
+            "checks; fix SQL_WRITER_ROUTE_MAP_JSON (compose ${} often strips JSON quotes)"
+        )
+    else:
+        log_route_coverage(patterns, settings.route_map)
+        # A route whose class is not in this image (a live map ahead of the code)
+        # takes the same fallback path as a missing route. Log it at startup.
+        log_unknown_route_targets(settings.route_map, set(MODEL_MAP))
     holder: dict[str, Any] = {}
 
     async def _handler(env: BaseEnvelope) -> None:

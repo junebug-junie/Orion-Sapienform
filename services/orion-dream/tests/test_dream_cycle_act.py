@@ -103,7 +103,8 @@ def test_completed_sleep_opens_once_and_closes_once_produced():
     assert opened.correlation_id == closed.correlation_id == corr
     # Every recombination call carried the act's correlation id (the GPU lease join) ...
     assert f.call_corrs and set(f.call_corrs) == {corr}
-    assert opened.act.expect.signal_id == "artifact_produced"
+    # dream.cycle is listed in config/grammar/output_used_families.yaml (act consequence bets, Patch 1b).
+    assert opened.act.expect.signal_id == "output_used" and opened.act.expect.horizon_sec == 86400.0
     assert closed.act.expect == opened.act.expect
 
 

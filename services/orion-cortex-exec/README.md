@@ -17,6 +17,55 @@ Four containers run in production, distinguished by `EXEC_LANE`: `legacy` (base,
 
 `legacy` previously also matched that set, meaning both `legacy` and `chat` independently ran every chat-lane verb request in full -- confirmed live, real duplicate LLM gateway calls, fixed 2026-07-13. `legacy` still serves its own real, distinct direct-RPC traffic (e.g. `orion-thought`'s `stance_react`) on its bare `CHANNEL_EXEC_REQUEST` channel -- that's unrelated and unaffected by this fix. See `docs/superpowers/pr-reports/2026-07-13-chat-lane-duplicate-exec-fix-pr.md`.
 
+### LLM gateway usage verbs (`llm_call_usage.verb`)
+
+`orion-llm-gateway` records every bus RPC in `llm_call_usage` (`services/orion-llm-gateway/app/call_usage_emit.py`). For cortex-exec rows, `holder=cortex-exec` and `verb` comes from `ChatRequestPayload.options.verb`. The gateway clips that string to 128 characters. The column itself is `text` with no length check.
+
+These strings are ledger labels for one hop. They are not keys in the verb registry. `VerbRuntime.handle_request` rejects an unregistered name on the verb-request channel (`verb_not_registered`). The gateway does not ask that registry. Nothing joins `llm_call_usage.verb` to an act or a grammar record. The physiology report reads `verb` from `want_ledger`, not from this table. The reader of this column is the check below. No service groups by it yet.
+
+- Verb-step hops (`LLMGatewayService`, `MetacogDraftService`): `gateway_call_verb()` in `app/executor.py`. It sends the plan verb, or nothing. There is no step-name fallback: step names repeat across verbs (`recall_context`, `collect_metacog_context`), and the gateway also reads this field as a control key (`introspect_spark` turns spark publishing off). A hop with no verb stays null, so a new anonymous hop stays visible. Live plans copy the plan verb onto every step, so the metacog draft is `log_orion_metacognition`.
+- Repair-pressure probes: `repair_pressure_probe` (`app/pre_turn_appraisal.py`). Not a verb yaml. An open turn uses route `quick_turn`. A held turn uses route `agent`.
+- Current-turn signal read: `current_turn_signal_probe` (`app/current_turn_llm_signals.py`). Not a verb yaml. Route `chat`.
+- Journal page-index LLM select: `journal_pageindex` (`_journal_pageindex_select_with_llm`). Not a verb yaml. That call sets no route, so the gateway's default route applies. In the week to 2026-12-08 it wrote no row (zero cortex-exec rows with a null route).
+
+Naming a hop writes the ledger column. It does not decide whether a spark candidate is published. The publish gate only skips `introspect_spark`, a skip flag, or a few purpose markers (`services/orion-llm-gateway/app/llm_backend.py`, `_should_publish_spark_candidate`). `test_fixed_side_hop_names_are_not_gateway_control_verbs` reads the gateway's own constants (`_INTROSPECT_SPARK_VERB`, `_SKIP_SPARK_CANDIDATE_PURPOSES`) from its source and checks every constant `"verb"` and `"purpose"` literal in this service against them. Both probes already send `skip_spark_candidate_publish`. The draft and the journal pick do not. By the code, both build a non-empty `spark_meta`: the gateway's `_spark_ingest_for_body` falls back to the last message's content, and both hops send a user message and `raw_user_text`. So they pass the publish gate today, with `trace_verb` `unknown`; after this change the same publish carries the hop's name. No live publish is counted: the channel is pub/sub with no store (UNVERIFIED live). That candidate channel (`orion:spark:introspect:candidate`) has had no consumer since spark-introspector was retired on 2026-07-28 (`orion/bus/channels.yaml`, `consumer_services: []`), and no table stores it, so the label change reaches no corpus. The thought-capture special case matches `chat_general` only, so these hops do not enter it.
+
+`holder` is the caller service name. All four cortex-exec containers write `cortex-exec`. `node` on these rows is null (the gateway's own node name is empty). The route is what tells the hops apart.
+
+Post-deploy check (issue #4163). A rolling week cannot prove the fix: old unnamed rows stay in that window.
+
+Pin the window with all four containers. Before the deploy, record each container's image digest. After the deploy, read them again:
+
+```bash
+docker inspect -f '{{.Name}} {{.State.StartedAt}} {{.Image}}' \
+  orion-athena-cortex-exec \
+  orion-athena-cortex-exec-chat \
+  orion-athena-cortex-exec-spark \
+  orion-athena-cortex-exec-background
+```
+
+The window is valid only when every one of the four digests changed. The window starts at the latest of the four `StartedAt` times. After that time every container runs the new image, so an unnamed row cannot come from a container that was not rebuilt. A container that restarts later for another reason moves its `StartedAt` but keeps its digest, so the window stays valid. Live on 2026-12-08 the four containers carried four different digests (Orion, PR #4620 round 3), so compare each one with its own earlier value.
+
+```sql
+select route,
+       count(*) as n,
+       count(*) filter (where coalesce(verb, '') = '') as unnamed
+from llm_call_usage
+where recorded_at > timestamptz '<latest StartedAt>'
+  and holder = 'cortex-exec'
+group by 1
+order by unnamed desc, n desc;
+```
+
+A zero counts only when the route has at least 20 rows in the window (`n >= 20`). An idle route also reads zero. Expected time to 20 rows, from the week to 2026-12-08 (`python3 scripts/orion_sql_read.py "select route, count(*) from llm_call_usage where recorded_at > now() - interval '7 days' and holder = 'cortex-exec' group by 1"`):
+
+- `metacog_background` (the draft): about 250 rows a day, so 20 rows in about 2 hours. This is the fast signal. Its unnamed count must be 0.
+- `agent`: about 830 rows a day, so 20 rows in under an hour. Its unnamed count must be 0. All five gateway call sites in this service now send a name (the four hops above and the verb step), and the held-turn repair probe is 1,996 of the 2,044 unnamed `agent` rows in that week (completion 45, or 128 at its `max_tokens` cap). Any unnamed `agent` row in the window is an alarm: a verb step with a blank verb name, or a model call outside these five sites (issue #4666).
+- `chat` (the current-turn probe): about 30 rows a day, so 20 rows in about 16 hours. Unnamed must be 0.
+- `quick_turn` (every row is the open-turn probe): 16 rows in the last 24 hours on 2026-12-08, so 20 rows can take 1 to 2 days. Unnamed must be 0.
+- `metacog` was the draft route until 2026-12-03 and should stay quiet.
+- These routes are already clean and must stay at zero unnamed: `quick`, `quick_embodied`, `judge`, `quick_background`.
+
 ### Pre-turn appraisal RPC (repair pressure v2)
 
 Second Rabbit listener (`app/pre_turn_appraisal.py`) serves Hub pre-turn appraisal requests. Paradigms are resolved from `orion/substrate/appraisal/paradigms/registry.py` (`PARADIGM_REGISTRY`); today `repair_pressure` runs logprob YES/NO probes via LLM Gateway and returns a `TurnAppraisalBundleV1`.
@@ -38,6 +87,8 @@ Second Rabbit listener (`app/pre_turn_appraisal.py`) serves Hub pre-turn apprais
 | `REPAIR_PRESSURE_PROBE_ROUTE` | `quick_turn` | LLM Gateway route for logprob probes. `quick_turn` is the fast class at interactive pool priority, so the heat reflex never sheds it (on `quick` it was shed on 19/19 turns 2026-10-20..21). The probe's envelope carries the turn's correlation id, so its pool lease joins to the turn. |
 | `CHANNEL_PRE_TURN_APPRAISAL_REQUEST` | `orion:cortex:pre_turn_appraisal:request` | Request channel. |
 | `CHANNEL_PRE_TURN_APPRAISAL_RESULT_PREFIX` | `orion:cortex:pre_turn_appraisal:result` | Reply channel prefix. |
+
+Every repair-pressure probe also sets `options.verb=repair_pressure_probe` so `llm_call_usage` can attribute the hop (issue #4163).
 
 **Fail-closed notes**
 
@@ -355,6 +406,72 @@ If `self_state` is absent, stale, or fails to parse, metacog-lane scoring falls 
 
 **Tests:** `tests/test_situation_provider.py` (mocks `urlopen`; covers live-model-reported, gateway-unreachable degrade, route-missing-from-response degrade, disabled-by-default, and TTL caching).
 
+### Pinned lived answers: Orion's gists in WHO YOU ARE
+
+Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md` (#4136).
+
+1. Identity inject runs `apply_lived_self_to_ctx` (`app/chat_stance.py`). It hydrates
+   `orion_lived_answers` (the felt-state reader pairs each answer with its newest gist row,
+   `self:lived_gist:<qid>`) and sets `ctx["orion_lived_gists"]` (current gists, seed order) and
+   `ctx["orion_lived_trace"]`. No lived text goes on `orion_identity_summary` any more.
+2. `build_chat_stance_inputs` adds `lived_gists` (rendered lines); `stance_react.j2` shows them as
+   their own block. The stance step never sees a full answer.
+3. `build_grounding_capsule` (`app/grounding_capsule.py`) fills `lived_gists`, `lived_full` (from
+   `ctx["orion_lived_full"]`, set by the relevance pick in build patch 3) and
+   `provenance["lived"]`. The harness prefix renders the block after the self-definition and
+   page:origin (`lived_gist_lines`, `orion/substrate/relational/adapters/self_definition_ctx.py`).
+4. One log line per turn: `lived_answers_turn corr= hydrated= gists= gist_missing= ... full=
+   score= threshold= reason=`. Hub writes the same trace into the motor_boot cockpit hop
+   (`summary["lived"]`), which is what cortex-exec SENT. What the model RECEIVED is the governor's
+   own record: `harness_turn_trace.run_artifact.lived_block` (`lived_block_report`: block and full
+   answer present in the compiled prompt, `skew` when gists were sent but the block is missing;
+   log `lived_block_turn ... skew=`, WARNING on skew). Post-deploy check:
+   `scripts/check_lived_lines_in_motor_prompt.sql`; counts with a pass/fail exit:
+   `scripts/check_lived_block_health.py` (fails below 5 of 7 current gists, on any skew, or when
+   the governor does not report). A reader failure says `reason=read_failed` with `read_error=<type>`;
+   `gist_written_by` names who wrote each current gist. A full answer cut to fit renders under
+   "Cut at a sentence to fit", never "In full".
+5. Deploy order: orion-thought (re-validates the capsule), orion-harness-governor (renders the motor
+   prompt the model receives) and orion-hub first, then the cortex-exec lanes. An old image of any of
+   the first three drops `lived_gists` without an error, and WHO YOU ARE would lose all lived text.
+6. Relevance pick (`app/lived_relevance.py`, spec section 6). On a turn Juniper typed
+   (`human_chat_turn_reason`), at most one full answer joins the gists. It runs beside PCR phase 3.
+   - Eligible answers: gist `current`; `missing` or `stale` (question text alone until the next
+     gist catch-up); never `retired` (Orion withdrew it). The voice question never does either: its
+     note already renders whole on every turn.
+   - Candidate per answer: question text plus Orion's gist. Candidate vectors are embedded only in a
+     background task, cached by content hash. A turn whose candidates are not all cached picks
+     nothing and makes no embed call (`candidates_warming`). A turn makes one embed call: Juniper's message
+     (first 3,000 characters, 1.0 s timeout) on vector-host `/embedding` (`LIVED_RELEVANCE_EMBED_URL`).
+   - Score: centered cosine. The center is the mean bge vector of Juniper's newest 600 Hub messages,
+     rebuilt every 7 days. Only the mean, a count and the band result go to Redis, one key per
+     candidate signature (`orion:lived_relevance:center:v2:<signature>`), so two processes holding
+     different candidate snapshots never overwrite each other. The message vectors stay in the
+     process. A center more than 8 days old is not used (`center_stale`).
+   - A failed background step (candidate embeds or the center build) waits 600 s before the next
+     try; the turn trace says which step failed (`warm_failed`).
+   - Threshold `LIVED_RELEVANCE_MIN_SCORE = 0.22` (re-fit 2026-12-03 after the first four gists
+     landed; the pre-gist 0.30 failed pick). Band check: when the share of the 600 build
+     messages that would fire is outside 1 to 15 percent, the pick turns off and every turn says
+     `center_out_of_band` (WARNING `lived_relevance_out_of_band fire_rate=`).
+   - Trace fields on `provenance["lived"]`: `full`, `full_cut`, `score`, `best`, `runner_up`,
+     `margin`, `threshold`, `message_embed_ms`, `candidates_cached`, `band_ok`, `fire_rate`,
+     `center_age_h`, `warm_failed`, `reason` (`chosen`, `below_threshold`, `not_human_turn`,
+     `embed_unavailable`, `candidates_warming`, `center_warming`, `center_out_of_band`,
+     `center_stale`, `disabled`). `LIVED_RELEVANCE_ENABLED=false` keeps the gists only.
+   - Checks: `scripts/check_lived_block_health.py` fails on any `center_out_of_band` /
+     `center_stale` turn, a `warm_failed` turn, a missing lived reason, or when
+     `embed_unavailable` is more than 15% of scored Juniper reasons; `scripts/check_lived_relevance_turns.sql`
+     is the post-deploy proof (Juniper turn scored, workflow turn `not_human_turn`, at least one
+     `chosen`, and `embed_unavailable` / pick-off as FAIL).
+   - Evals, run by hand (nothing schedules them, ticket #4300): `evals/run_lived_relevance_eval.py`
+     (pick accuracy, live fire rate in-sample and out-of-sample; the check-hop hit rate is Hub's `evals/run_lived_gist_check_eval.py`),
+     `evals/run_lived_block_replay_eval.py` (check 14: dry-run setup, or generation with
+     `--transport motor` default — stored motor prompt as system message under a leased chat
+     seat; optional `--transport chat_quick` is the old cortex proxy only. Window `--days 180`.
+     See issue #4341) and
+     `evals/run_lived_budget_check.py` (block size and per-model window headroom).
+
 ### LLM lane selection, and who yields (ROADMAP A3)
 
 Two orthogonal things decide where a step's LLM call goes, and they are easy to confuse:
@@ -451,6 +568,19 @@ gone as well. There is presently nothing for Orion to contend with, which makes
 `"waited":{"n":0,...}` the correct reading rather than a broken one — the path lights up when
 the load returns.
 
+## Voice note in WHO YOU ARE (voice mirror)
+
+`VOICE_NOTE_RENDER_ENABLED` (default true). The felt-state lane `orion_voice_note` reads Orion's newest
+`self:lived:lived.voice` row (written by a Hub self-inquiry run, at most 30 days old).
+`core_pages_for_ctx` puts it on the grounding capsule as a `CorePageV1`, and `orion/harness/prefix.py`
+renders it in WHO YOU ARE right after page:origin:
+"How I choose to sound, in my own words (voice note v<N>, written <date>):", cut at 500 characters by
+`fit_to_budget` (a sentence end when one falls in the second half, else a word boundary plus "…").
+The shared lived lane never carries `lived.voice`
+(`orion.curiosity.self_question_pool.rendered_lived_question_ids`), so the note renders once.
+`scripts/analysis/measure_voice_mirror.py` (Patch 4) reads that header from `motor_boot` prompts to tell which
+replies carried which note version. Spec: `docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md`.
+
 ## Running & Testing
 
 ### Run via Docker
@@ -539,3 +669,33 @@ which runs on the harness, not through this executor.
 ### Stance build: no full-graph hydrate (2026-10-06)
 
 The unification layer behind every chat stance build reads Falkor through `FalkorAnchorStanceStore` (`orion/substrate/falkor_anchor_store.py`, chosen by `build_unification_store_from_env()` when `SUBSTRATE_STORE_BACKEND=falkor`). It fetches only the non-`world` anchor nodes (216 of 5,051 live) and the concept region, in about 80 ms each. Before this, each Hub turn's build re-hydrated the whole graph (38k edges, ~14 s, 17-28 s live) because the store's 30 s refresh ceiling had always lapsed by the next human turn. Each build logs `stance_build_phase_timing corr=... queue_wait_ms=... felt_state_ms=... beliefs_ms=... snapshot_calls=... snapshot_ms=...`.
+
+## Disk health snapshot (host timer)
+
+`skills.storage.disk_health_snapshot.v1` no longer runs `smartctl`/`nvme` in this container. That needed
+`privileged: true`, and a privileged container leads back to the host (safe-sandbox spec D4, 2026-12-03).
+Now the host runs the probes every 30 minutes and writes `/mnt/telemetry/disk_health/<node>.json`. This
+container reads it through a read-only bind at `/hostfs/disk_health` (`ORION_HOST_DISK_HEALTH_DIR`).
+
+What the skill answers:
+
+- no file for this executor's own node: `available=false`, reason `disk_health_snapshot_missing`,
+  plus `other_snapshots` (other `*.json` names in the folder, so a wrong file name is visible);
+- a file whose `schema` is not `orion.disk_health_raw.v1`: reason `disk_health_snapshot_bad_schema`;
+- another node's file, and this host has none: reason `disk_health_not_collected_on_this_node`
+  (the mesh round lists that; it does not call the disk missing);
+- a file older than `DISK_HEALTH_SNAPSHOT_MAX_AGE_SEC` (default 2 h): every device carries `snapshot_stale`;
+- a device asked for but not in the file: that device with `device_not_in_snapshot`.
+
+Install on every node that runs a cortex-exec lane (athena today), **before** redeploying cortex-exec.
+The timer runs a root-owned copy of the script, not the file in the checkout (a root timer must not run
+a file the operator user or an agent can edit). One line:
+
+```bash
+sudo install -d -m 0755 /mnt/telemetry/disk_health /usr/local/libexec/orion && sudo install -o root -g root -m 0755 /mnt/scripts/Orion-Sapienform/scripts/ops/orion_disk_health_snapshot.py /usr/local/libexec/orion/ && sudo install -m 0644 /mnt/scripts/Orion-Sapienform/deploy/systemd/orion-disk-health-snapshot.service /mnt/scripts/Orion-Sapienform/deploy/systemd/orion-disk-health-snapshot.timer /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now orion-disk-health-snapshot.timer && sudo systemctl start orion-disk-health-snapshot.service
+```
+
+Check: `ls -l /mnt/telemetry/disk_health/` shows `<node>.json` with a fresh time. The unit sets
+`NODE_NAME=athena`. On another host, change that line so the file name equals that host's
+cortex-exec `NODE_NAME`. A cortex-exec on athena only reads files in its own folder; other nodes
+answer `disk_health_not_collected_on_this_node` until their own timer is installed.

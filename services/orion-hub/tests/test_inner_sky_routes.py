@@ -58,9 +58,18 @@ def test_a_code_written_seed_cite_is_marked_via_seed():
            "citing_ref": "reverie_question:q1|seed:episode_memory:m1", "label": None, "verdict": None,
            "payload_json": {}}
     out = isr.shape_cite(row, ORGAN_OF)
-    assert out["via"] == "seed" and out["seed_ref"] == "episode_memory:m1"
+    assert out["via"] == "seed" and out["seed_ref"] == "episode_memory:m1" and out["arc_ref"] is None
     plain = isr.shape_cite({**row, "citing_ref": "reverie_question:q1"}, ORGAN_OF)
-    assert plain["via"] == "model" and plain["seed_ref"] is None
+    assert plain["via"] == "model" and plain["seed_ref"] is None and plain["arc_ref"] is None
+
+
+def test_a_code_written_arc_cite_is_marked_via_arc():
+    """#4241: citing_ref "<run>|arc:<id>" is a cite code wrote, not the citing organ's own."""
+    row = {"event_id": "memory_episode:m2", "citing_organ": "chat", "cited_at": T, "source_kind": "memory_episode",
+           "citing_ref": "thought_decision:c1|arc:aaaaaaaaaaaaaaaa", "label": None, "verdict": None,
+           "payload_json": {}}
+    out = isr.shape_cite(row, ORGAN_OF)
+    assert out["via"] == "arc" and out["arc_ref"] == "aaaaaaaaaaaaaaaa" and out["seed_ref"] is None
 
 
 def _client(monkeypatch, rows, cites) -> TestClient:

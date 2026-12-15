@@ -28,7 +28,7 @@ from app.settings import Settings
 from orion.durable_runs.registry_store import DurableRunRegistryStore
 from orion.schemas.durable_run import DurableRunRequestV1, CuriosityTurnResultV1
 from orion.schemas.gpu_pool import GpuLeaseRequestV1, GpuPoolControlV1
-from pool_fixture import CFG, InProcessPool, PoolBus
+from pool_fixture import PRE_H7, CFG, InProcessPool, PoolBus
 
 DSN = os.getenv("ORION_ADMISSION_TEST_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_DSN required")
@@ -319,7 +319,7 @@ def test_recall_inside_grace_releases_at_the_next_node_boundary():
     """A hold borrowing lent gpu0 is recalled when chat wants its card back: the run finishes its
     current node, then lets go at the boundary -- well inside hold_clawback_grace_sec, never aborted."""
     async def scenario(pool, saver, store):
-        gpu = await InProcessPool().boot()
+        gpu = await InProcessPool(cfg=PRE_H7).boot()
         await occupy_agent(gpu)
         await gpu.rt.control(GpuPoolControlV1(verb="lend", card="gpu0"))
         block = asyncio.Event()
@@ -342,6 +342,35 @@ def test_recall_inside_grace_releases_at_the_next_node_boundary():
         assert not [e for e in gpu.events("aborted") if e.get("lease_id") == hold["lease_id"]]
         released = [e for e in await store.history(req.run_id) if e["event"] == "resource.lease_released"]
         assert released[0]["detail"]["reason"] == "recalled"
+        await rt.close()
+    asyncio.run(with_database(scenario))
+
+
+def test_owner_call_shares_the_gap_of_a_borrowing_run_instead_of_recalling_it():
+    """H7 on (live default): the owner's one-off call is granted in the borrowing run's gap; the run keeps
+    its hold and finishes under it -- no recall, no lost attempt (Juniper 2026-12-08)."""
+    async def scenario(pool, saver, store):
+        gpu = await InProcessPool().boot()
+        await occupy_agent(gpu)
+        await gpu.rt.control(GpuPoolControlV1(verb="lend", card="gpu0"))
+        block = asyncio.Event()
+        rt = runtime(pool, saver, store, block, gpu=gpu)
+        req = request("share-001")
+        await rt.submit(req)
+        driver = asyncio.create_task(rt._drive(await store.get_run(req.run_id)))
+        await until(lambda: rt.runner.calls)
+        [hold] = gpu.leases(holder="durable-runs:share-001")
+        assert hold["role"] == "chat"
+        owner = await gpu.dispatch(GpuLeaseRequestV1(verb="acquire", work_class="chat", holder="hub-chat",
+                                                     priority="interactive", request_id="owner-1"))
+        assert owner.status == "granted"                  # Juniper's chat is not kept waiting
+        await gpu.rt.heartbeat(hold["lease_id"])
+        assert gpu.rt.store.leases[hold["lease_id"]]["status"] == "granted"   # the run keeps its card
+        block.set()
+        await asyncio.wait_for(driver, 5)
+        assert (await store.get_run(req.run_id))["terminal"] == "completed"
+        released = [e for e in await store.history(req.run_id) if e["event"] == "resource.lease_released"]
+        assert not [e for e in released if e["detail"].get("reason") == "recalled"]
         await rt.close()
     asyncio.run(with_database(scenario))
 

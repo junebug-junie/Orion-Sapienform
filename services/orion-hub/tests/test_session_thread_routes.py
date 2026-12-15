@@ -36,7 +36,10 @@ class Sink:
 def world(monkeypatch):
     clock = Clock(NOW)
     store = FakeStore(clock)
-    store.install(monkeypatch)
+    # Patch ``routes.store`` explicitly: after other tests purge ``scripts.*``, this
+    # module's import-time ``routes`` can hold a different session_roundup_loop than
+    # FakeStore's default ``srl`` (PR #4729 CI: intake_precheck → pool.fetchrow).
+    store.install(monkeypatch, routes.store)
     sink = Sink()
     durable = FakeDurable()
     loop = srl.SessionRoundupLoop(enabled=True, pool_provider=lambda: object(), durable_client=durable,

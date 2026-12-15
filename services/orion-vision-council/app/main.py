@@ -21,6 +21,7 @@ from orion.schemas.vision import (
     VisionCouncilRequestPayload,
     VisionCouncilResultPayload,
     VisionSceneInterpretationV1,
+    RoomArrivalLookRequestV1,
 )
 
 # Check if CortexChatRequest is available, otherwise assume dict for now to avoid cross-service import issues if not in schemas yet
@@ -106,6 +107,13 @@ class CouncilService:
         self._evidence_transition = EvidenceTransitionTracker()
         self._evidence_transition_lock = asyncio.Lock()
         self._unresolved_limiter = UnresolvedRateLimiter(settings.COUNCIL_UNRESOLVED_MIN_INTERVAL_SEC)
+        self._look_task: Optional[asyncio.Task] = None
+        from orion.vision.room_arrival_look import LookRateLimiter
+
+        self._look_rate_limiter = LookRateLimiter(
+            max_per_day=int(settings.look_cam0_max_per_day),
+            cooldown_sec=float(settings.look_cam0_cooldown_sec),
+        )
         # While the GPU pool sheds this route (shed:cabinet_hot), skip the LLM call per window
         # instead of asking again every ~6 s; one log line per episode (orion/gpu_pool/shed_backoff.py).
         self._shed_backoff = ShedBackoff(name="vision-council", log=logger.warning)
@@ -133,12 +141,13 @@ class CouncilService:
         self._rpc_bus = await fork_rpc_client(self.bus)
         self._consumer_task = asyncio.create_task(self._consume())
         self._rpc_task = asyncio.create_task(self._consume_rpc())
+        self._look_task = asyncio.create_task(self._consume_room_look())
         logger.info(f"[COUNCIL] Started. Listening on {settings.CHANNEL_COUNCIL_INTAKE} and {settings.CHANNEL_COUNCIL_REQUEST}")
         logger.info(f"[COUNCIL] caption_streams={','.join(sorted(CAPTION_STREAMS)) or '(none)'}")
 
     async def stop(self):
         self._shutdown_event.set()
-        for t in [self._consumer_task, self._rpc_task]:
+        for t in [self._consumer_task, self._rpc_task, self._look_task]:
             if t:
                 try:
                     t.cancel()
@@ -174,6 +183,43 @@ class CouncilService:
             stop_event=self._shutdown_event,
             name="vision-council.consume_rpc",
         )
+
+    async def _consume_room_look(self):
+        await run_subscription(
+            self.bus,
+            settings.room_look_request_channel,
+            self._on_room_look,
+            stop_event=self._shutdown_event,
+            name="vision-council.consume_room_look",
+        )
+
+    def _on_room_look(self, msg):
+        decoded = self.bus.codec.decode(msg.get("data"))
+        if not decoded.ok:
+            return
+        asyncio.create_task(self._handle_room_look(decoded.envelope))
+
+    async def _handle_room_look(self, env: BaseEnvelope) -> None:
+        from .look_executor import run_room_arrival_look
+
+        try:
+            req = RoomArrivalLookRequestV1.model_validate(env.payload or {})
+        except Exception as exc:  # noqa: BLE001
+            logger.error("[COUNCIL] room look invalid payload: %s", exc)
+            return
+        if self._rpc_bus is None:
+            logger.warning("[COUNCIL] room look skipped: rpc bus not ready")
+            return
+        try:
+            outcome = await run_room_arrival_look(
+                self._rpc_bus,
+                settings,
+                req,
+                rate_limiter=self._look_rate_limiter,
+            )
+            logger.info("[COUNCIL] room_arrival_look outcome=%s", outcome)
+        except Exception:
+            logger.exception("[COUNCIL] room_arrival_look_failed")
 
     def _on_rpc(self, msg):
         decoded = self.bus.codec.decode(msg.get("data"))

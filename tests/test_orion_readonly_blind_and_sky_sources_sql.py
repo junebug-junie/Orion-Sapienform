@@ -1,0 +1,216 @@
+"""Shape pins for scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql and its live gate
+(issues #4190, #4085, #4123)."""
+from __future__ import annotations
+
+import importlib.util
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SQL = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql").read_text()
+BODY = "\n".join(line for line in SQL.splitlines() if not line.lstrip().startswith("--"))
+EXPERIMENT_TABLES = ("dream_hypothesis", "dream_cycle", "prediction_intervention", "substrate_world_action_episodes",
+                     "curiosity_offer_decisions", "substrate_signal_control_cells")
+
+
+def _view(name: str) -> str:
+    m = re.search(rf"CREATE OR REPLACE VIEW orion_scope\.{name} AS\s+SELECT (.+?)\s+FROM public\.{name};", BODY, re.S)
+    assert m, name
+    return m.group(1)
+
+
+def _gate():
+    spec = importlib.util.spec_from_file_location("gate", ROOT / "scripts/check_orion_readonly_blind_live.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_one_transaction_and_the_default_privilege_is_removed():
+    assert BODY.strip().startswith("BEGIN;") and BODY.strip().endswith("COMMIT;")
+    assert "ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE SELECT ON TABLES FROM orion_readonly;" in BODY
+
+
+def test_experiment_tables_are_revoked_and_never_granted_whole():
+    for t in EXPERIMENT_TABLES:
+        assert f"REVOKE ALL ON public.{t} FROM orion_readonly;" in BODY
+        assert not re.search(rf"GRANT\s+SELECT\s+ON\s+public\.{t}\b", BODY)
+    assert "temporal_self_event" not in BODY
+
+
+def test_views_leave_the_arm_out():
+    for name in ("personality_evidence", "attention_loop_outcome", "dream_day"):
+        cols = [c.strip() for c in _view(name).split(",")]
+        assert "arm" not in cols and "*" not in cols, name
+        assert f"GRANT SELECT ON orion_scope.{name} TO orion_readonly;" in BODY
+        assert f"REVOKE ALL ON public.{name} FROM orion_readonly;" in BODY
+    assert "material" not in _view("dream_day")
+    # A view without arm still leaked it (settlement_state); these two get no view at all.
+    for name in ("prediction_intervention", "substrate_world_action_episodes"):
+        assert f"DROP VIEW IF EXISTS orion_scope.{name};" in BODY
+        assert f"VIEW orion_scope.{name} AS" not in BODY
+
+
+def test_the_town_hold_plan_and_the_nested_curiosity_arm_are_closed():
+    """#4278, #4302."""
+    assert "REVOKE ALL ON public.prediction_experiment FROM orion_readonly;" in BODY
+    assert "orion_scope.strip_arm_keys(meta) AS meta" in _view("personality_evidence")
+    assert "orion_scope.strip_arm_keys(features_at_close) AS features_at_close" in _view("attention_loop_outcome")
+    assert "WHERE k !~ '^([A-Za-z0-9]+_)*arms?$'" in BODY  # the same name rule as the gate's KEY_RE
+    mig = (ROOT / "services/orion-sql-db/manual_migration_prediction_v1.sql").read_text()
+    grants = " ".join(_gate().granted_relations(mig))
+    assert "prediction_experiment" not in grants and "prediction_intervention" not in grants
+
+
+def test_no_grant_anywhere_opens_an_experiment_table():
+    named = _gate().named_anywhere()
+    for t in (*EXPERIMENT_TABLES, "prediction_experiment"):
+        assert f"public.{t}" not in named, t
+
+
+def test_gate_reads_every_grant_in_the_file():
+    rels = _gate().granted_relations(SQL)
+    assert "public.orion_metacog" in rels and "orion_scope.dream_day" in rels
+    ws = _gate().granted_relations((ROOT / "scripts/sql/2026-12-02_grant_orion_readonly_working_set.sql").read_text())
+    assert "public.journal_entries" in ws and "public.cockpit_turn_sighting" not in ws and len(ws) == 16
+
+
+def test_the_sweep_finds_a_nested_or_renamed_arm_key_and_keeps_the_allowed_ones():
+    g = _gate()
+    t = ("public.t", "doc", "created_at", "table")
+    sql = g.section_sql(t)
+    assert "'#rows'" in sql and "now() - interval '1 day'" in sql
+    assert "TABLESAMPLE SYSTEM (1) ORDER BY random() LIMIT 2000" in sql and "'\"self_inquiry\"'" in sql
+    assert "FROM orion_scope.u LIMIT 2000" in g.section_sql(("orion_scope.u", "j", "", "view"))
+    assert "interval" not in g.section_sql(t, full=True)
+    # The SQL regex is POSIX ARE; Python's re reads these patterns the same way.
+    rx = re.compile(g.KEY_RE)
+    doc = ('{"choice_situation": {"curiosity_arm": "value_order"}, "design": {"arms": ["on"]}, "alarm": 1, '
+           '"warm": 2, "payload": "{\\"arm\\": \\"control\\"}"}')
+    assert sorted(m.group(1) for m in rx.finditer(doc)) == ["arm", "arms", "curiosity_arm"]
+    # In Orion's own turn records only a structural key counts; quoted source code is text Orion already read.
+    assert "public.cockpit_turn_sighting.raw" in g.TRANSCRIPT_COLUMNS
+    assert g.KEY_RE_STRUCTURAL in g.section_sql(("public.cockpit_turn_sighting", "raw", "ts", "table"))
+    assert g.KEY_RE_STRUCTURAL not in sql
+    # A table over 1 GB gets 300 sampled rows and no time filter (a time filter there is a full scan).
+    heavy = g.section_sql(("public.cockpit_turn_sighting", "raw", "ts", "table", "heavy"))
+    assert "ORDER BY random() LIMIT 300" in heavy and "ORDER BY ts DESC LIMIT 300" in heavy and "interval" not in heavy and f"'{g.HEAVY_TIMEOUT_S - 5}s'" in heavy
+    structural = re.compile(g.KEY_RE_STRUCTURAL)
+    assert [m.group(1) for m in structural.finditer(doc)] == ["curiosity_arm", "arms"]
+
+
+def test_one_slow_column_costs_only_itself():
+    g = _gate()
+    cols = [("public.a", "j", "", "table"), ("public.b", "j", "", "table"),
+            ("public.prediction_reachable_forecast", "fit", "", "table")]
+    answers = {"public.a": (True, ["#rows|10", "curiosity_arm|3"]), "public.b": (False, []),
+               "public.prediction_reachable_forecast": (True, ["#rows|5", "arm|17"])}
+
+    def run(sql, full=False):
+        return answers[next(r for r in answers if f"FROM {r} " in sql)]
+
+    found, unswept, rows = g.sweep(cols, run)
+    assert found == ["public.a.j key curiosity_arm (3 matches)"] and unswept == ["public.b.j"] and rows == 15
+
+
+def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
+    g = _gate()
+    sql = ("GRANT SELECT ON a, b TO writer;\nGRANT SELECT ON c TO orion_readonly;\n"
+           "/* GRANT SELECT ON d TO orion_readonly; */\n-- GRANT SELECT ON e TO orion_readonly;\n"
+           "GRANT SELECT ON TABLE orion_scope.f, g TO orion_readonly, other;")
+    assert g.granted_relations(sql) == ["public.c", "orion_scope.f", "public.g"]
+
+
+def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), fallback="0", viewdef="ok",
+          view_strip=()):
+    def read(q: str) -> list[str]:
+        # The turn-record strip check and the bus-fallback view check both call pg_get_viewdef.
+        if "strip_arm_keys" in q:
+            return list(view_strip)
+        if "pg_get_viewdef" in q:
+            return [viewdef]
+        if "bus_fallback_log_meta" in q:
+            return [fallback]
+        if "has_column_privilege('orion_readonly', format" in q:
+            return list(arm_cols)
+        if "'json'::regtype" in q:
+            return ["public.t|doc|created_at|table"]
+        if "pg_default_acl" in q:
+            return [default]
+        return list(readable)
+    return read, (lambda _s, full=False: sweep)
+
+
+def _all_granted():
+    g = _gate()
+    return {r for f in g.GRANT_FILES for r in g.granted_relations(f.read_text())}
+
+
+def test_gate_passes_when_all_clear(capsys):
+    g = _gate()
+    rel = _all_granted()
+    read, run = _fake([], readable=sorted(rel))
+    assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
+    assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
+    assert capsys.readouterr().out.strip().splitlines()[-1] == "ok columns=1 rows_read=1"
+
+
+def test_gate_skips_only_where_no_sql_db_should_run(capsys):
+    g = _gate()
+    assert g.main(["--line"], *_fake([]), named=set(), host_runs_sql_db=lambda: False) == 0
+    assert capsys.readouterr().out.strip() == "skipped reason=no_sql_db_on_this_host"
+
+
+def test_a_body_left_in_the_fallback_view_fails_the_gate(capsys):
+    """The view's error is text, so the JSON arm sweep never sees a pasted body (issue #4954)."""
+    g = _gate()
+    rel = _all_granted()
+    assert any(p.name == "2026-12-11_grant_orion_readonly_bus_fallback_meta.sql" for p in g.GRANT_FILES)
+    for needle in ("{\"", "\"prompt\"", "prompt='", "reasoning_trace='", "\"arm\"",
+                    "created_at_ts IS NULL", "length(error) > 300", "in kind", "in correlation_id"):
+        assert needle in g.FALLBACK_TEXT_SQL, needle
+    assert "kind,error,created_at_ts,correlation_id" in g.FALLBACK_VIEW_SQL
+    assert "pg_get_viewdef" in g.FALLBACK_VIEW_SQL and "payload" in g.FALLBACK_VIEW_SQL
+    read, run = _fake([], readable=sorted(rel), fallback="2")
+    assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+    assert "failed reason=fallback_text" in capsys.readouterr().out
+
+
+def test_gate_fails_on_each_kind_of_problem(capsys):
+    g = _gate()
+    rel = _all_granted()
+    cases = {
+        "arm_column": _fake(["public.dream_hypothesis.arm"], readable=sorted(rel)),
+        "arm_key": _fake([], readable=sorted(rel), sweep=(True, ["#rows|1", "arms|1"])),
+        "default_grant": _fake([], default="1", readable=sorted(rel)),
+        "grant_missing": _fake([], readable=sorted(rel - {"public.orion_metacog"})),
+        "unnamed_grant": _fake([], readable=sorted(rel | {"public.secret_table"})),
+        "unswept": _fake([], readable=sorted(rel), sweep=(False, [])),
+        "fallback_view": _fake([], readable=sorted(rel), viewdef="no-left"),
+    }
+    for kind, (read, run) in cases.items():
+        assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1, kind
+        assert f"failed reason={kind}" in capsys.readouterr().out, kind
+
+
+def test_the_layer2_grant_is_checked_forward():
+    """An unapplied read grant on the hourly table fails the live gate instead of staying quiet."""
+    g = _gate()
+    path = ROOT / "scripts/sql/2026-12-11_grant_orion_readonly_whole_body_structure.sql"
+    assert path in g.GRANT_FILES
+    granted = g.granted_relations(path.read_text())
+    assert granted == ["public.whole_body_structure_hourly"]
+    rel = _all_granted()
+    read, run = _fake([], readable=sorted(rel - {"public.whole_body_structure_hourly"}))
+    assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+
+
+def test_the_graph_table_grant_is_checked_forward():
+    """Orion's review of PR #4859, round 2, question 6: losing one of the three graph tables fails the live gate."""
+    g = _gate()
+    graph = g.granted_relations((ROOT / "scripts/sql/2026-12-09_grant_orion_readonly_graph_tables.sql").read_text())
+    assert set(graph) == {"public.grammar_edges", "public.memory_crystallization_sources", "public.memory_card_edges"}
+    rel = _all_granted()
+    assert set(graph) <= rel
+    read, run = _fake([], readable=sorted(rel - {"public.grammar_edges"}))
+    assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 1

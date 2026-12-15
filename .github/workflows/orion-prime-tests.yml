@@ -9,8 +9,14 @@ name: orion-prime-tests
 on:
   pull_request:
     paths:
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "config/grammar/**"
       - "orion/prediction/**"
       - "orion/prime/**"
+      # A missed finding bet wakes Prime (orion/prime/tests/test_finding_bet_wakes_prime.py): its source, its grade, its organ.
+      - "orion/temporal_self/sources.py"
+      - "orion/curiosity/finding_bet.py"
+      - "config/integration/organs.yaml"
       # The concern contest's rules (design 2026-11-17 patch 2): Prime's slots are decided by them.
       - "orion/attention/concern_contest.py"
       - "orion/attention/world_first.py"
@@ -55,8 +61,14 @@ on:
   push:
     branches: [main]
     paths:
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "config/grammar/**"
       - "orion/prediction/**"
       - "orion/prime/**"
+      # A missed finding bet wakes Prime (orion/prime/tests/test_finding_bet_wakes_prime.py): its source, its grade, its organ.
+      - "orion/temporal_self/sources.py"
+      - "orion/curiosity/finding_bet.py"
+      - "config/integration/organs.yaml"
       # The concern contest's rules (design 2026-11-17 patch 2): Prime's slots are decided by them.
       - "orion/attention/concern_contest.py"
       - "orion/attention/world_first.py"
@@ -108,9 +120,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-mind/requirements.txt
+            requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
@@ -118,6 +134,13 @@ jobs:
           python -m pip install -r requirements-dev.txt
           # starlette's TestClient (orion-mind's HTTP contract tests) needs httpx.
           python -m pip install httpx
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-mind/requirements.txt
+            requirements-dev.txt
       - name: Prime pure logic + readout arithmetic
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/prime
       - name: Loop library (orion/mindloop; a second instance runs on it with its own key, family and actor)

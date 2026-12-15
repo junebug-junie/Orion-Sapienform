@@ -88,6 +88,8 @@ ARC_SOURCE_TABLES = (
     "vision_office_session",
     # Game company patch 3: a settled checked_holds look (source retro_look) opens/refreshes a play arc.
     "retro_watch_look",
+    # Body car Phase 4: consequential drives and now-worthy body events bind to arcs as context.
+    "embodied_action", "embodied_body_event",
 )
 
 # Families with an explicit (non-direct) join path. Any other actor links only through a

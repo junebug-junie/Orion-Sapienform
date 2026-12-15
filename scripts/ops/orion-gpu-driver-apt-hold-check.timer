@@ -1,0 +1,12 @@
+# GPU hosts. See orion-gpu-driver-apt-hold-check.service.
+[Unit]
+Description=Orion: re-check GPU host for pending NVIDIA/kernel reboot every 20 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=20min
+Unit=orion-gpu-driver-apt-hold-check.service
+Persistent=true
+
+[Install]
+WantedBy=timers.target

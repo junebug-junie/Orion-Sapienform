@@ -298,6 +298,14 @@ def build_continuity_messages(
             ts = item.get("ts")
             if keep_timestamps and isinstance(ts, str) and ts.strip():
                 entry["ts"] = ts.strip()
+            # Cross-chat blend mark (2026-12-13-hub-cross-chat-blend design):
+            # copied ONLY on the unified harness path (keep_timestamps=True).
+            # The legacy chat path feeds CortexChatRequest.messages, which is
+            # list[LLMMessage] -- extra=forbid with only role+content -- so an
+            # other_chat key there rejects the whole request. Not added to
+            # LLMMessage; it survives on the harness copy only.
+            if keep_timestamps and item.get("other_chat"):
+                entry["other_chat"] = True
             normalized.append(entry)
 
     if max_msgs > 0 and len(normalized) > max_msgs:

@@ -1,0 +1,82 @@
+"""The handoff eval: kind, prompts, context share, and the successor's prompts before its first edit."""
+
+from __future__ import annotations
+
+import io
+import json
+from importlib import util
+from pathlib import Path
+
+from orion.dev_universe.control.log import EventLog
+
+REPO = Path(__file__).resolve().parents[3]
+EVAL = REPO / "orion" / "dev_universe" / "evals" / "run_handoff_eval.py"
+WT = "/mnt/scripts/Orion-Sapienform-foo"
+
+
+def _eval():
+    spec = util.spec_from_file_location("du_handoff_eval", EVAL)
+    mod = util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _transcript(folder: Path, sid: str, records: list[dict]) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / f"{sid}.jsonl").open("w") as fh:
+        for r in records:
+            fh.write(json.dumps(r) + "\n")
+
+
+def _user(text, **extra):
+    return {"type": "user", "promptSource": "typed", "message": {"role": "user", "content": text}, **extra}
+
+
+def _edit(path, **extra):
+    return {"type": "assistant", **extra, "message": {"content": [{"type": "tool_use", "name": "Edit", "id": "x",
+                                                                    "input": {"file_path": path}}]}}
+
+
+def _handoff(log, frm, spawn, kind, prompts, share, to=None):
+    log.append("handoff", actor=f"session:{frm}", authority_class="coordinate", from_session=frm, lineage="lin",
+               spawn_id=spawn, budget_kind=kind, prompts=prompts, context_share=share, facts_source="hook_state")
+    if to:
+        log.append("session_bound", actor="hook", authority_class="observe", session_id=to, spawn_id=spawn)
+
+
+def test_handoff_eval_reports_rework_per_kind(tmp_path):
+    state, projects = tmp_path / "state", tmp_path / "projects"
+    log = EventLog(state)
+    _handoff(log, "a", "sp-1", "build", 7, 0.31, to="s1")
+    _handoff(log, "b", "sp-2", "build", 6, 0.62, to="s2")
+    _handoff(log, "c", "sp-3", "design", 4, 0.2, to="s3")
+    _handoff(log, "d", "sp-4", "design", 4, 0.1)  # never bound: not counted
+    _handoff(log, "e", "sp-5", "design", 3, 0.1, to="s5-gone")  # bound, transcript missing
+    folder = projects / "-mnt-scripts-Orion-Sapienform-foo"
+    # s1 edits after its handoff prompt; the handoff prompt (typed by the control plane), a
+    # sidechain edit and a tool-result echo do not count.
+    _transcript(folder, "s1", [_user("You are continuing lineage lin"), _edit(f"{WT}/x.py", isSidechain=True),
+                               {"type": "user", "message": {"content": [{"type": "tool_result", "content": "x"}]}},
+                               _user("go on"), _user("and this"), _edit(f"{WT}/x.py")])
+    _transcript(folder, "s2", [_user("You are continuing lineage lin"), _edit(f"{WT}/y.py")])
+    _transcript(folder, "s3", [_user("You are continuing"), _user("hm")])  # never edited
+    out = io.StringIO()
+    assert _eval().main(["--state", str(state), "--projects", str(projects)], out=out) == 0
+    text = out.getvalue()
+    lines = text.splitlines()
+    assert sum(1 for line in lines if " prompts=" in line) == 4
+    assert "build prompts=7 context=0.31 successor=s1 before_first_edit=2" in text
+    assert "design prompts=4 context=0.2 successor=s3 before_first_edit=none" in text
+    assert "successor=s5-gone before_first_edit=no transcript" in text
+    summary = json.loads(text[text.index("{"):])
+    assert summary["build"] == {"handoffs": 2, "with_transcript": 2, "mean_prompts": 6.5, "mean_context_share": 0.465,
+                                "mean_before_first_edit": 1.0, "median_before_first_edit": 1.0, "never_edited": 0}
+    assert summary["design"]["handoffs"] == 2 and summary["design"]["never_edited"] == 1
+    assert summary["design"]["mean_before_first_edit"] is None
+
+
+def test_handoff_eval_is_read_only_and_handles_an_empty_log(tmp_path):
+    out = io.StringIO()
+    assert _eval().main(["--state", str(tmp_path / "none"), "--projects", str(tmp_path)], out=out) == 0
+    assert "no handoff with a bound successor" in out.getvalue() and json.loads(out.getvalue().split("\n", 1)[1]) == {}
+    assert not (tmp_path / "none").exists()

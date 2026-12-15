@@ -88,6 +88,9 @@ class CoolingActStore:
         with self._engine.connect() as conn:
             rows = conn.execute(text(
                 "SELECT status, count(*) FROM gpu_pool_leases WHERE priority = 'background' "
+                # Runs and one-shots only: since #4217 a background run's own calls read 'background'
+                # too, and they live only while their hold does (counted already). Orion's review of #4265.
+                "AND hold_lease_id IS NULL "
                 "AND status IN ('granted', 'recalling', 'queued', 'backlogged', 'retry_wait') GROUP BY status"
             )).fetchall()
         counts = {str(r[0]): int(r[1]) for r in rows}

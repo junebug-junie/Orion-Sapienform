@@ -19,6 +19,7 @@ from orion.hub.cockpit_emit import (
     emit_mind_enrichment_hop,
     emit_motor_boot_hop,
     emit_motor_hop_from_claude_step,
+    motor_boot_lived_summary,
     emit_progress_hop,
     emit_situation_hop,
     emit_slice_a_finalize_hops,
@@ -32,7 +33,7 @@ from orion.gpu_pool.placement import discovered_role, placement_from_lease
 from orion.situational.context import build_situation_for_ctx, hub_settings_to_runtime_namespace
 from orion.harness.attachment_staging import prune_staging, stage_attachments
 from orion.harness.repair import map_repair_pressure_contract
-from orion.harness.runner import build_harness_prompt
+from orion.harness.prompt_build import build_harness_prompt
 from orion.harness.prefix import format_recent_turns
 from orion.schemas.harness_finalize import (
     HARNESS_RECENT_TURNS_MAX,
@@ -65,6 +66,24 @@ logger = logging.getLogger("orion.hub.turn_orchestrator")
 STANCE_RECENT_TURN_MAX_CHARS = 400
 
 DEFAULT_UNIFIED_TURN_FCC_MODEL_LABEL = "MODEL_SONNET"
+
+
+def _voice_note_status(thought: Any) -> str | None:
+    """The capsule's voice-note status (orion.personality.voice_mirror.voice_note_status), or None."""
+    capsule = getattr(thought, "grounding_capsule", None)
+    provenance = getattr(capsule, "provenance", None)
+    if isinstance(provenance, dict) and provenance.get("voice_note"):
+        return str(provenance["voice_note"])
+    return None
+
+
+def _motor_boot_voice_note(thought: Any, prompt: str) -> str | None:
+    """The voice_note recorded on the motor_boot sighting. ``prompt_failed`` when the sighting has no
+    prompt, so a turn is never credited with a note version over an empty prompt."""
+    status = _voice_note_status(thought)
+    if status is not None and not (prompt or "").strip():
+        return "prompt_failed"
+    return status
 
 
 def _resolve_fcc_model_label(payload: dict[str, Any], mode_tag: str) -> str:
@@ -1172,8 +1191,10 @@ async def _execute_unified_turn_body(
     client_meta: dict[str, Any] | None = None,
     urgent: bool = False,
     retrieval_query: str | None = None,
+    workspace: str | None = None,
     draft_preview: bool = False,
     stance_view_message: str | None = None,
+    turn_origin: str | None = None,
 ) -> list[dict[str, Any]]:
     """Orion capability: unified Hub chat turn.
 
@@ -1399,6 +1420,15 @@ async def _execute_unified_turn_body(
     stance_inputs: dict[str, Any] = {"user_message": stance_user_message}
     if utterance_origin in ("juniper", "orion"):
         stance_inputs["utterance_origin"] = utterance_origin
+    if turn_origin:
+        # car_clock / car_voice / typed. Every stance_inputs key is rendered
+        # into the stance LLM prompt (services/orion-thought/app/bus_listener.py
+        # "stance_react.j2 renders every stance_inputs key"), so a clock line
+        # reaches stance as Orion's own speaking, not as her request. No lane
+        # branches on it durably -- the durable record is the chat row column
+        # (sql-writer _memory_turn_initiator reads THAT, not stance). Browser
+        # turns omit it.
+        stance_inputs["turn_origin"] = turn_origin
     if appraisal:
         # The task the motor gets, as the stance may read it (the stance view when one
         # was given). stance_inputs["user_message"] must match
@@ -1819,6 +1849,8 @@ async def _execute_unified_turn_body(
         draft_preview=bool(draft_preview),
         open_promises=list(promise_view.open_promises) if promise_view is not None else [],
         pending_offers=promise_view.offer_quotes if promise_view is not None else [],
+        # Only the curiosity path sets this (a project-step workdir). A chat payload cannot.
+        workspace=workspace,
     )
     harness_bus = harness_rpc_bus or bus
     if harness_step_relay is not None and harness_step_queue is not None:
@@ -1851,6 +1883,9 @@ async def _execute_unified_turn_body(
             exc_info=True,
         )
         motor_boot_prompt = ""
+    # A sighting with no prompt says so in voice_note too, so a turn is never recorded as carrying a
+    # note version over an empty prompt (Orion's review of PR #4346, Q2).
+    motor_boot_voice_note = _motor_boot_voice_note(thought, motor_boot_prompt)
     await _deliver_cockpit_frames(
         [
             emit_progress_hop(
@@ -1866,6 +1901,8 @@ async def _execute_unified_turn_body(
                 prompt=motor_boot_prompt,
                 producer="orion-hub",
                 assembled_by="hub_pre_dispatch",
+                voice_note=motor_boot_voice_note,
+                lived=motor_boot_lived_summary(thought),
             ),
         ],
         bus=bus,
@@ -1974,6 +2011,7 @@ async def _execute_unified_turn_body(
             client_meta=client_meta,
             conversation_phase=situation_bundle.get("conversation_phase"),
             promise_view=promise_view,
+            turn_origin=turn_origin,
         )
         degraded_frame = {
             "type": "turn_degraded",
@@ -2011,6 +2049,7 @@ async def _execute_unified_turn_body(
         client_meta=client_meta,
         conversation_phase=situation_bundle.get("conversation_phase"),
         promise_view=promise_view,
+        turn_origin=turn_origin,
     )
     await _finish_cockpit(run, success=True)
     return _with_staged_count(_success_frames(
@@ -2036,6 +2075,7 @@ async def _publish_unified_turn_chat_history(
     client_meta: dict[str, Any] | None = None,
     conversation_phase: dict[str, Any] | None = None,
     promise_view: Any = None,
+    turn_origin: str | None = None,
 ) -> None:
     """Orion capability: unified-turn persistence after successful handoff.
 
@@ -2126,19 +2166,28 @@ async def _publish_unified_turn_chat_history(
                 "session_id": session,
             }
 
-    envelopes = [
-        build_chat_history_envelope(
-            content=user_message,
-            role="user",
-            session_id=session,
-            correlation_id=correlation_id,
-            speaker=str(user_id or "user"),
-            tags=[mode_tag],
-            message_id=f"{correlation_id}:user",
-            memory_status="accepted",
-            memory_tier="ephemeral",
-            client_meta=dict(client_meta) if client_meta else None,
-        ),
+    # A clock line's instruction is not something Juniper said. Do not store
+    # it as the user half. The spoken reply is the assistant half. The model
+    # still received the instruction as this turn's user_message.
+    clock_line = turn_origin == "car_clock"
+    stored_prompt = "" if clock_line else user_message
+    envelopes = []
+    if not clock_line:
+        envelopes.append(
+            build_chat_history_envelope(
+                content=user_message,
+                role="user",
+                session_id=session,
+                correlation_id=correlation_id,
+                speaker=str(user_id or "user"),
+                tags=[mode_tag],
+                message_id=f"{correlation_id}:user",
+                memory_status="accepted",
+                memory_tier="ephemeral",
+                client_meta=dict(client_meta) if client_meta else None,
+            )
+        )
+    envelopes.append(
         build_chat_history_envelope(
             content=response_text,
             role="assistant",
@@ -2150,12 +2199,12 @@ async def _publish_unified_turn_chat_history(
             message_id=f"{correlation_id}:assistant",
             reasoning_trace=reasoning_trace,
             client_meta=dict(client_meta) if client_meta else None,
-        ),
-    ]
+        )
+    )
     await publish_chat_history(bus, envelopes)
 
     env_turn = build_chat_turn_envelope(
-        prompt=user_message,
+        prompt=stored_prompt,
         response=response_text,
         session_id=session,
         correlation_id=correlation_id,
@@ -2168,6 +2217,7 @@ async def _publish_unified_turn_chat_history(
         memory_tier="ephemeral",
         reasoning_trace=reasoning_trace,
         thinking_source="orion_unified_turn",
+        turn_origin=turn_origin,
     )
     await publish_chat_turn(bus, env_turn)
 
@@ -2314,10 +2364,26 @@ async def execute_unified_turn(**kwargs: Any) -> list[dict[str, Any]]:
     turn that read the promise view and ends by a raise or a cancel anywhere before its ledger line (the
     browser left, Hub shut down, a request that fails validation) logs ``outcome=skipped
     reason=interrupted``, so no viewed turn ends silent (Orion's PR #3598 third-round question 1)."""
+    from orion.hub import live_turns
+    from orion.regulation.juniper_turns import is_browser_surface_turn
+
     state: dict[str, Any] = {"viewed": False, "logged": False, "corr": None}
     token = _PROMISE_TURN.set(state)
+    # Listed while it runs, so POST /api/body/move can ask "is this id a live turn Juniper typed?" (issue #4932).
+    # surface_context is written by the client, so it is not enough alone: Orion's sandbox (harness governor,
+    # a Docker network) can post /api/chat with one. The ingress decides caller_outside_docker from the
+    # caller's address (scripts/docker_caller_guard.py); any caller that does not pass it is not Juniper's.
+    caller_outside_docker = bool(kwargs.pop("caller_outside_docker", False))
+    payload = kwargs.get("payload")
+    surface = (payload or {}).get("surface_context") if isinstance(payload, Mapping) else None
+    # The retro game panel's chat box is a game sitting, not a chat about the car (Orion's review, PR #4960).
+    retro = isinstance(surface, Mapping) and surface.get("surface") == "retro"
+    browser_turn_outside_docker = (caller_outside_docker and kwargs.get("utterance_origin") == "juniper"
+                                   and is_browser_surface_turn(payload) and not retro)
     try:
-        return await _execute_unified_turn_body(**kwargs)
+        with live_turns.opened(kwargs.get("correlation_id"), browser_turn_outside_docker=browser_turn_outside_docker,
+                               origin=kwargs.get("utterance_origin")):
+            return await _execute_unified_turn_body(**kwargs)
     except BaseException:
         if state["viewed"] and not state["logged"]:
             logger.info("promise_ledger corr=%s outcome=skipped reason=interrupted", state["corr"])
@@ -2455,12 +2521,17 @@ async def run_unified_turn(
     harness_step_relay: Any | None = None,
     client_meta: dict[str, Any] | None = None,
     utterance_origin: str | None = "juniper",
+    caller_outside_docker: bool = False,
+    turn_origin: str | None = None,
 ) -> list[dict[str, Any]]:
     """Execute unified turn and emit WS frames.
 
     ``utterance_origin``: "juniper" for her own turn (the default). None for a speaker who is not known to be
     her: a guest typing in the game page's chat box (game company patch 3), like a relayed third-party room
     turn on the HTTP path (scripts/api_routes.py).
+
+    ``turn_origin`` (issue #5034): car_clock / car_voice / typed on a car-session
+    turn, persisted on the chat_history_log row. Leave None for browser turns.
 
     With HUB_UNIFIED_DRAFT_FIRST_ENABLED (spec L8) the governor's pre-judge
     draft is forwarded as a `draft_preview` frame the moment it arrives, and
@@ -2588,6 +2659,8 @@ async def run_unified_turn(
             utterance_origin="juniper" if utterance_origin == "juniper" else None,
             client_meta=client_meta,
             draft_preview=draft_first,
+            caller_outside_docker=caller_outside_docker,
+            turn_origin=turn_origin,
         )
     except Exception as exc:  # noqa: BLE001 -- re-raised below, after the drain flush
         # Held until the step drain has flushed, so a draft still queued is

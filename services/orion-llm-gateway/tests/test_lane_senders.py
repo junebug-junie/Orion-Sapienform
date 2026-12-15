@@ -12,12 +12,14 @@ from app.models import ChatBody, ChatMessage
 
 
 # Pinned, so a config/gpu_pool.yaml edit cannot break these for unrelated reasons. Like the live
-# table: no `spark` or `background` key, so both lanes land on metacog.
+# table: no `spark` or `background` key, so spark lands on metacog and the background lane on
+# metacog_background (#4217: a background-priority route, never system metacog).
 _ROUTES = {
     "chat": RouteSpec(**{"class": "chat", "priority": "interactive"}),
     "quick": RouteSpec(**{"class": "fast"}),
     "agent": RouteSpec(**{"class": "agent"}),
     "metacog": RouteSpec(**{"class": "metacog"}),
+    "metacog_background": RouteSpec(**{"class": "metacog", "priority": "background"}),
 }
 
 
@@ -41,10 +43,11 @@ def _rows():
     return lane_senders.snapshot()["by_sender"]
 
 
-def test_background_lane_is_counted_as_rerouted_to_metacog():
-    # orion-thought reverie / orion-dream: route=quick (or none) + llm_lane=background.
+def test_background_lane_is_counted_as_rerouted_to_metacog_background():
+    # orion-thought reverie / orion-dream: route=quick (or none) + llm_lane=background. The lane's route is
+    # metacog_background since #4217 (was metacog, system).
     plan = plan_llm_chat(_body(route="quick", source="orion-thought", options={"llm_lane": "background"}))
-    assert plan.route == "metacog"
+    assert plan.route == "metacog_background" and plan.priority == "background"
     snap = lane_senders.snapshot()
     assert snap["requests_total"] == 1
     assert snap["lane_requests_total"] == 1
@@ -52,7 +55,7 @@ def test_background_lane_is_counted_as_rerouted_to_metacog():
     assert snap["rerouted_without_lane_total"] == 0
     [row] = _rows()
     assert row == {**row, "source": "orion-thought", "lane": "llm_lane=background", "route_in": "quick",
-                   "route_chosen": "metacog", "route_without_lane_routing": "quick",
+                   "route_chosen": "metacog_background", "route_without_lane_routing": "quick",
                    "lane_routing": "applied", "rerouted": True, "requests": 1}
 
 
@@ -201,6 +204,6 @@ def test_a_failing_counter_never_fails_the_call(monkeypatch):
 
     monkeypatch.setattr(lane_senders, "_record", boom)
     plan = plan_llm_chat(_body(route="quick", source="s", options={"llm_lane": "background"}))
-    assert plan.route == "metacog" and plan.error is None
+    assert plan.route == "metacog_background" and plan.error is None
     monkeypatch.setattr(lane_senders, "_clean", boom)
     assert lane_senders.lane_field({"llm_lane": "agent"}) is None

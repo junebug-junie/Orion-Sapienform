@@ -24,6 +24,7 @@ PATCHES=(
   "orion-qwen35-user-turn.patch"
   "orion-walkover-meet.patch"
   "orion-sim-core-hooks.patch"
+  "orion-sim-scene-hooks.patch"
   "orion-town-correlation-id.patch"
 )
 

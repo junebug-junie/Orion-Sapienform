@@ -393,12 +393,21 @@ async def _dispatch_chat(body: ChatBody, *, correlation_id: str, holder: str = "
         logger.warning("resource_lease_rejected correlation_id=%s reason=%s", correlation_id, exc)
         return {"text": "", "content": "", "route": plan.route,
                 "raw": {"error": "resource_lease_rejected", "details": {"reason": str(exc)}}}
-    return await _dispatch_on_pool(plan, correlation_id=correlation_id, holder=holder, hold=hold, timing=timing)
+    # The lease names the caller's act when it says so (issue #4740). The value is trusted as sent (any
+    # bus caller could name any act), so every override is logged with both ids: the lease's own log
+    # lines (pool_placement) then print the act id, and this line joins them back to the envelope.
+    lease_turn_id = pool_placement.caller_lease_turn_id(body.options) or correlation_id
+    if lease_turn_id != correlation_id:
+        logger.info("gateway_lease_turn_override env_corr=%s lease_turn=%s holder=%s route=%s",
+                    correlation_id, lease_turn_id, holder, plan.route)
+    return await _dispatch_on_pool(plan, correlation_id=correlation_id, holder=holder, hold=hold, timing=timing,
+                                   lease_turn_id=lease_turn_id)
 
 
 async def _dispatch_on_pool(plan: ChatDispatchPlan, *, correlation_id: str, holder: str,
                             hold: Optional[GpuLeaseRefV1] = None,
-                            timing: Optional[grammar_emit.CallClock] = None) -> Dict[str, Any]:
+                            timing: Optional[grammar_emit.CallClock] = None,
+                            lease_turn_id: Optional[str] = None) -> Dict[str, Any]:
     """Lease -> run on the granted URL -> release. At most three acquires, never a loop:
 
     * the pool refuses a prompt bigger than every role of its class (``min_ctx_exceeds_class:<max>``)
@@ -440,7 +449,7 @@ async def _dispatch_on_pool(plan: ChatDispatchPlan, *, correlation_id: str, hold
         timing.waiting()
         try:
             async with pool_placement.lease_for_route(
-                plan.route, holder=holder, turn_correlation_id=correlation_id,
+                plan.route, holder=holder, turn_correlation_id=lease_turn_id or correlation_id,
                 min_ctx_tokens=min_ctx, deadline_sec=wait_s, hold=hold,
             ) as lease:
                 timing.granted(getattr(lease.grant, "role", None), busy=pool_placement.busy_at_grant(lease))

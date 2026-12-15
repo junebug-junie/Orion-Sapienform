@@ -27,6 +27,8 @@ OUTSIDE_CANCEL_REASONS = frozenset(
         "client_disconnect",        # Hub websocket closed mid-turn
         "ws_error",                 # Hub websocket handler crashed mid-turn
         "durable_attempt_stopped",  # durable-runs stopped the attempt (hold lost/recalled, run control)
+        # Mid-node H6 (#4491 / PR #4509): durable-runs cancelled the turn to release inside clawback.
+        "durable_hold_recalled_max_hold",
         "worker_recovery",          # durable-runs recovering a dead worker's turn
     }
 )

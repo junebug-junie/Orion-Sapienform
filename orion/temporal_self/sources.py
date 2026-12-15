@@ -21,12 +21,15 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import datetime
+import re
+from datetime import date, datetime
 from typing import Any, Callable, Iterable, Mapping
 
+from orion.dream.correlation import cycle_correlation_id
+from orion.embodiment.body_motion_table import words_for_speeds
 from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
-from orion.schemas.temporal_self import LABEL_MAX, TemporalSelfEventV1
+from orion.schemas.temporal_self import LABEL_MAX, NOW_LABEL_MAX, TemporalSelfEventV1
 from orion.temporal_self.day import DEFAULT_TZ, as_utc, day_id_for
 from orion.vision.motion_story_gate import gate_passed, tally_from_counts
 
@@ -148,12 +151,15 @@ def curiosity_run(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
 def visual_run(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """reverie_visual_chain (created_at is stamped at the END of the run) joined to the
     attempt whose result_json.chain_id matches (``row['attempt_started_at']``,
-    ``row['thermal_state']``). Time: attempt start, else a point at created_at."""
+    ``row['thermal_state']``, ``row['act_correlation_id']`` from stage_json). Time: attempt
+    start, else a point at created_at. ``act_correlation_id`` is the painting act's id
+    (issue #4317) so output_used path (a) can join."""
     end = row.get("created_at")
     return _event(
         kind="visual_run", table="reverie_visual_chain", ref=row.get("chain_id"),
         at=row.get("attempt_started_at") or end, ended=end, tz_name=tz_name,
         subject_ref=str(row.get("chain_id")), label=clip(row.get("theme_key")),
+        correlation_id=row.get("act_correlation_id") or None,
         payload={"terminal_reason": row.get("terminal_reason"),
                  "thermal_state": row.get("thermal_state")},
     )
@@ -191,14 +197,19 @@ def gpu_wait(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
 
 
 def dream_cycle(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
-    """dream_cycle, completed only. Time: started_at .. ended_at. Subject: cycle_id."""
+    """dream_cycle, completed only. Time: started_at .. ended_at. Subject: cycle_id.
+
+    ``correlation_id`` matches the dream.cycle act (orion.dream.correlation.cycle_correlation_id;
+    issue #4317)."""
     if row.get("status") != "completed" or row.get("ended_at") is None:
         return None
     pressure = (_json(row.get("cycle_json")) or {}).get("pressure") or {}
+    cycle_id = row.get("cycle_id")
     return _event(
-        kind="dream_cycle", table="dream_cycle", ref=row.get("cycle_id"), at=row.get("started_at"),
-        ended=row.get("ended_at"), tz_name=tz_name, subject_ref=str(row.get("cycle_id")),
+        kind="dream_cycle", table="dream_cycle", ref=cycle_id, at=row.get("started_at"),
+        ended=row.get("ended_at"), tz_name=tz_name, subject_ref=str(cycle_id),
         label=clip(row.get("trigger")),
+        correlation_id=cycle_correlation_id(str(cycle_id)) if cycle_id else None,
         payload={"pressure": row.get("pressure"), "replay_count": row.get("replay_count"),
                  "hypothesis_count": row.get("hypothesis_count"),
                  "covered_since": pressure.get("since") if isinstance(pressure, dict) else None},
@@ -207,10 +218,15 @@ def dream_cycle(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | No
 
 def dream_hypothesis(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """dream_hypothesis. Time: created_at. Attaches to its sleep arc by cycle_id, never by
-    time. ``claim``/``why`` are model prose and are not copied."""
+    time. ``claim``/``why`` are model prose and are not copied.
+
+    ``correlation_id`` is the parent sleep's act id (issue #4317) so a cite of the hypothesis
+    can grade the dream.cycle act on output_used path (a)."""
+    cycle_id = row.get("cycle_id")
     return _event(
         kind="dream_hypothesis", table="dream_hypothesis", ref=row.get("hypothesis_id"),
-        at=row.get("created_at"), tz_name=tz_name, related_refs=[str(row.get("cycle_id"))],
+        at=row.get("created_at"), tz_name=tz_name, related_refs=[str(cycle_id)] if cycle_id else [],
+        correlation_id=cycle_correlation_id(str(cycle_id)) if cycle_id else None,
         payload={"arm": row.get("arm"),
                  "expires_at": _iso(row.get("expires_at")), "offered_at": _iso(row.get("offered_at")),
                  "offered_run_id": row.get("offered_run_id")},
@@ -291,10 +307,13 @@ def consolidation_window_close(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalS
     if row.get("closed_at") is None:
         return None
     turns = _json(row.get("turn_correlation_ids")) or []
+    # Live rows hold one object per turn (correlation_id, prompt, response, ...), not bare ids: str() of one put a
+    # whole chat turn into a ref (7.5k chars in Prime's frame, #4752 measurement). Keep the id only.
+    ids = (t.get("correlation_id") if isinstance(t, dict) else t for t in turns)
     return _event(
         kind="consolidation_window_close", table="memory_consolidation_windows",
         ref=row.get("memory_window_id"), at=row.get("closed_at"), tz_name=tz_name,
-        related_refs=sorted({str(t) for t in turns if t}),
+        related_refs=sorted({str(t) for t in ids if t and not isinstance(t, (dict, list))}),
         payload={"close_reason": row.get("close_reason"), "source_platform": row.get("source_platform")},
     )
 
@@ -370,10 +389,14 @@ def vision_percept(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
 def memory_episode(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """episode_memory. Time: occurred_at, the moment the memory is about. Available at created_at
     (``payload.available_at``): the row is distilled hours later, and the reducer folds it then (#3400).
-    episode_id and purpose only; statement is prose."""
+    episode_id and purpose only; statement is prose.
+
+    ``correlation_id`` is the parent ``dream.cycle`` act when ``channel='dream'`` and SourceQuery joined
+    ``grammar_acts`` on ``durable_run:<run_id>`` (issue #4514). Chat distill has no act — stays NULL."""
     return _event(
         kind="memory_episode", table="episode_memory", ref=row.get("memory_id"),
         at=row.get("occurred_at"), tz_name=tz_name, related_refs=[str(row.get("episode_id"))],
+        correlation_id=row.get("act_correlation_id") or None,
         payload={"purpose": row.get("purpose"), **_available_payload(row.get("created_at"))},
     )
 
@@ -574,18 +597,23 @@ def retro_look(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | Non
     unjudged note in. Time: settled_at (when the turn judged it), not looked_at. Subject: the sitting
     (``retro_sitting:<sitting_id>``), so looks open and refresh the sitting's play arc. Label: "Saw on the
     game screen: <note>", so every reader that copies the label into a prompt says it is a look. No
-    salience magnitude: the sitting is this organ's scored experience; a look only fills a free place."""
+    salience magnitude: the sitting is this organ's scored experience; a look only fills a free place.
+
+    ``look_id`` is the hub.retro_watch look act's ``correlation_id`` (live 61/61 on 2026-12-06;
+    issue #4317)."""
     if row.get("verdict") != RETRO_LOOK_HOLDS or row.get("outcome") != "stored":
         return None
     note = " ".join(str(row.get("note") or "").split())
     sitting = str(row.get("sitting_id") or "")
+    look_id = row.get("look_id")
     if not note or not sitting or row.get("settled_at") is None:
         return None
     return _event(
-        kind="retro_look", table="retro_watch_look", ref=row.get("look_id"), at=row.get("settled_at"),
+        kind="retro_look", table="retro_watch_look", ref=look_id, at=row.get("settled_at"),
         tz_name=tz_name, subject_ref=SITTING_SUBJECT_PREFIX + sitting,
         label=clip(RETRO_LOOK_LABEL_PREFIX + note),
-        payload={"look_id": row.get("look_id"), "looked_at": _iso(row.get("looked_at")),
+        correlation_id=str(look_id) if look_id else None,
+        payload={"look_id": look_id, "looked_at": _iso(row.get("looked_at")),
                  "settled_by_line": row.get("settled_by_line"), "game_id": row.get("game_id")},
     )
 
@@ -870,6 +898,44 @@ def _street_handoff(row: Row, tz_name: str) -> TemporalSelfEventV1 | None:
 _STREET_ORIGINS = {"motion_story": _street_story, "doorbell_ring": _street_ring, "street_event": _street_handoff}
 
 
+def room_arrival(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """vision_events row with event_type=room_arrival (issue #4537). Experience only; no arc fold in this slice."""
+    if str(row.get("event_type") or "") != "room_arrival":
+        return None
+    stream = str(row.get("stream_id") or "cam0")
+    label = clip(row.get("narrative")) or "someone came into the room"
+    return _event(
+        kind="room_arrival",
+        table="vision_events",
+        ref=row.get("event_id"),
+        at=row.get("created_at"),
+        tz_name=tz_name,
+        subject_ref=stream,
+        label=label,
+        payload={"stream_id": stream},
+    )
+
+
+def hub_browse(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """temporal_self_event rows the Hub wrote when Juniper's tab pinged browse (experience only)."""
+    event_id = str(row.get("event_id") or "")
+    if not event_id.startswith("hub_browse:"):
+        return None
+    payload = _json(row.get("payload_json")) or {}
+    path = clip(payload.get("path")) if isinstance(payload, dict) else ""
+    label = f"browsing {path}" if path else "browsing the Hub"
+    return _event(
+        kind="hub_browse",
+        table="hub",
+        ref=event_id[len("hub_browse:") :],
+        at=row.get("occurred_at"),
+        tz_name=tz_name,
+        subject_ref="orion:hub",
+        label=label,
+        payload={"path": path} if path else {},
+    )
+
+
 def street_event(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One notable outside event, from one of three driver reads (``row['origin']``):
 
@@ -1041,6 +1107,92 @@ def prime_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
     )
 
 
+REPLICA_ACTORS = ("curiosity.replica", "curiosity.replica.answer")
+REPLICA_STANCES = ("support", "challenge", "refuse")
+# Reply notes written before issue #4882 name the arm: "... : <stance> (<arm>[, delivered])".
+# New notes do not. The strip stays so an old row still loses the arm. test_before holdback:control
+# drops a held-back reply even when the note is clean. A note that still names an arm after the strip
+# is dropped: losing one thought is cheap; one leaked arm unblinds the test.
+# A reply with a null stamp is shown only when the note is that old treated shape. A clean note and a
+# null stamp is the window where a new mind restarted before the writer that stores the arm. Drop it,
+# so restart order cannot show a held-back reply. No deploy timestamp. The arm words stay inside
+# parentheses here: an answer reason is free text and may say "control".
+_REPLY_ARM = re.compile(r" \((?:treated|control)(?:, delivered)?\)")
+_REPLY_CONTROL = re.compile(r" \(control(?:, delivered)?\)")
+_REPLY_LEGACY_TREATED = re.compile(r" \(treated(?:, delivered)?\)")
+# A finished reply names a stance. With no stored arm, that shape is the restart window: treated and
+# control cannot be told apart. A failure, a preemption, and "no answer made" do not name a stance.
+_REPLY_STANCE_ANSWER = re.compile(r"answered Prime's .*: (?:support|challenge|refuse)\b", re.IGNORECASE)
+# Drift guard: if the replica's note wording changes and an arm marker survives the strip, the note is dropped,
+# never shown. Losing one thought is cheap; one leaked arm unblinds the holdback test.
+_ARM_LEFT = re.compile(r"\((?:treated|control)\b|\bholdback\b|\breplica_order\b|\barm\s*[=:]", re.IGNORECASE)
+
+
+def _reply_stamp_shown(row: Row, raw: str) -> bool:
+    """A finished reply is shown only with a stored treated arm, or an old treated sentence.
+
+    Answers are not replies, so they pass. ``holdback:treated`` is the new close. A null stamp plus
+    `` (treated)`` or `` (treated, delivered)`` is a row written before the arm was stored. A null stamp
+    plus a finished stance (``answered Prime's …: support|challenge|refuse``) is the restart window, and
+    is not shown. A failure, a preemption, or "no answer made" drew no arm, so a null stamp still shows."""
+    if not str(row.get("object_ref") or "").startswith("curiosity_replica_reply:"):
+        return True
+    arm = str(row.get("test_before") or "")
+    if arm == "holdback:treated":
+        return True
+    if arm:
+        return False
+    if _REPLY_LEGACY_TREATED.search(raw):
+        return True
+    if _REPLY_CONTROL.search(raw) or _REPLY_STANCE_ANSWER.search(raw):
+        return False
+    return True
+
+
+def replica_note_names_arm(row: Row) -> bool:
+    """True when the drift guard drops this row: its note still names an arm after the known strip. The chronicle
+    reader logs each such act once (``temporal_self_replica_arm_guard_drop``), so a count of eaten thoughts exists."""
+    raw = str(row.get("outcome_note") or "")
+    return bool(_ARM_LEFT.search(clip(_REPLY_ARM.sub("", raw))))
+
+
+def replica_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One curiosity-replica thought (issue #4257): a CLOSED act of the replica (grammar_acts). Actor
+    ``curiosity.replica``: a plan for a replica-arm run (object_ref ``curiosity_replica_plan:<id>``, closed when the
+    run's outcome is known) or a reply thought to Prime (``curiosity_replica_reply:<id>``). Actor
+    ``curiosity.replica.answer``: its support / challenge / refuse to Prime's focus (``curiosity_focus:<id>``).
+    Time: opened_at .. closed_at. Label: the act's own outcome note, which the replica wrote. The plan's pick
+    reasons (curiosity_offer_plans) are never read here: the replica design keeps them out of Orion's prompt.
+    Verdict: the stance word of an answer; none for a plan. subject_ref: the act's object_ref."""
+    if row.get("closed_at") is None or row.get("actor") not in REPLICA_ACTORS:
+        return None
+    obj_ref = str(row.get("object_ref") or "")
+    if obj_ref.startswith("curiosity_replica_plan:") or str(row.get("test_before") or "") == "holdback:control":
+        return None  # a plan names the replica arm (#3183); a held-back answer or reply must not reach Prime
+    raw = str(row.get("outcome_note") or "")
+    if not _reply_stamp_shown(row, raw):
+        return None  # a reply with no stored treated arm, and no old treated sentence, stays out of the now
+    if _REPLY_CONTROL.search(raw):
+        return None  # a reply thought about a held-back answer: its existence and stance would name the control arm
+    note = clip(_REPLY_ARM.sub("", raw))
+    if _ARM_LEFT.search(note):
+        return None  # an arm marker the strip did not know: drop the thought rather than unblind the test
+    if not note.strip():
+        return None  # a closed act with no note carries no thought: no empty-shell experience
+    head = note.split(":", 1)[0].strip().lower() if ":" in note else ""
+    verdict = head if row.get("actor") == "curiosity.replica.answer" and head in REPLICA_STANCES else None
+    obj = str(row["object_ref"])[:300] if row.get("object_ref") else None
+    return _event(
+        kind="replica_thought", table="grammar_acts", ref=row.get("act_id"), at=row.get("opened_at"),
+        ended=row.get("closed_at"), tz_name=tz_name, correlation_id=row.get("correlation_id") or None,
+        subject_ref=obj, related_refs=[f"act:{row.get('act_id')}"] + ([obj] if obj else []),
+        label=note, verdict=verdict,
+        payload={"actor": row.get("actor"), "verb": row.get("verb"),
+                 "outcome_value": _finite(row.get("outcome_value")), "surprise_nats": _finite(row.get("surprise_nats")),
+                 **_surprise_kind(row)},
+    )
+
+
 def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One finished randomised experiment run: orion-prediction's pooled result row
     (``prediction_effect_estimate``, ``details.estimator = family_c_pooled_run``). Time: created_at, when the run
@@ -1076,7 +1228,11 @@ def dream_day(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
     """One night's day dream: a ``dream_day`` row (orion-durable-runs ``dream.day``, day-dream spec Patch 2). Time:
     created_at, when the dream was written. Label: the paragraph of what the day was (Orion's own words, every ref
     in it resolved by code before the row was written), else the count line. related_refs: the memories it kept
-    (``episode_memory:<id>``) and the sleep that dreamt it (``durable_run:<run_id>``)."""
+    (``episode_memory:<id>``) and the sleep that dreamt it (``durable_run:<run_id>``).
+
+    ``correlation_id`` is the dream.cycle run act's id (SourceQuery joins grammar_acts on
+    ``object_ref = 'durable_run:' || run_id``). The row's ``turn_correlation_id`` is the inner LLM
+    turn and does NOT match the act (issue #4317)."""
     if row.get("created_at") is None or not row.get("day"):
         return None
     day = row["day"] if isinstance(row["day"], str) else row["day"].isoformat()
@@ -1087,6 +1243,7 @@ def dream_day(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
         + [f"episode_memory:{i}" for i in ids][:7],
         label=clip(row.get("day_text") or row.get("note") or f"day dream of {day}"),
         verdict="produced" if row.get("produced") else "no_lasting_trace",
+        correlation_id=row.get("act_correlation_id") or None,
         payload={"day": day, "memories_written": row.get("memories_written"), "memory_ids": ids,
                  "kept": row.get("kept"), "dropped": row.get("dropped"), "new": row.get("new"),
                  "items_dropped": row.get("items_dropped"), "refs_dropped": row.get("refs_dropped")},
@@ -1278,6 +1435,686 @@ def goal_episode(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
     )
 
 
+def _project_step_label(title: Any, why: Any, core: str) -> str:
+    """Title and a short why in front of the step's own words, so the label is not only a commit hash."""
+    title_s = " ".join(str(title or "").split())
+    why_s = " ".join(str(why or "").split())
+    if len(why_s) > 80:
+        why_s = why_s[:77] + "..."
+    if title_s and why_s:
+        prefix = f"{title_s} ({why_s})"
+    else:
+        prefix = title_s or why_s
+    if prefix and core:
+        return clip(f"{prefix}: {core}")
+    return clip(prefix or core)
+
+
+def project_step(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One closed project step (Swing B slice 2): an ``orion_project_step`` row. Time: closed_at, when the
+    step was written. Verdict: produced (the ``produced`` column is 1, a commit hash in ``artifact``) |
+    not_produced. Label: the project title and a short why, then the row's own note, else the commit,
+    else plain words. related_refs: the project, the carry correlation, and the commit. No magnitude:
+    salience NULL."""
+    if row.get("closed_at") is None or not row.get("step_id"):
+        return None
+    produced = row.get("produced") in (1, True)
+    note = clip(row.get("note") or "")
+    artifact = " ".join(str(row.get("artifact") or "").split())
+    project_id = " ".join(str(row.get("project_id") or "").split())
+    correlation_id = " ".join(str(row.get("correlation_id") or "").split())
+    if note:
+        core = note
+    elif produced and artifact:
+        core = f"commit {artifact}"
+    elif produced:
+        core = "step produced"
+    else:
+        core = "no lasting trace"
+    title = row.get("project_title")
+    if title is None:
+        title = row.get("title")
+    why = row.get("project_why")
+    if why is None:
+        why = row.get("why")
+    label = _project_step_label(title, why, core)
+    refs: list[str] = []
+    if project_id:
+        refs.append(f"project:{project_id}")
+    if correlation_id:
+        refs.append(f"correlation:{correlation_id}")
+    if produced and artifact:
+        refs.append(f"commit:{artifact}")
+    workdir = " ".join(str(row.get("workdir") or "").split())
+    payload: dict[str, Any] = {
+        "project_id": project_id or None, "correlation_id": correlation_id or None,
+        "produced": 1 if produced else 0,
+        "artifact": (artifact or None) if produced else None,
+    }
+    if workdir:
+        payload["workdir"] = workdir
+    return _event(
+        kind="project_step", table="orion_project_step", ref=row.get("step_id"),
+        at=row.get("closed_at"), tz_name=tz_name, subject_ref=None,
+        correlation_id=correlation_id or None, related_refs=refs[:8],
+        label=label, verdict="produced" if produced else "not_produced",
+        payload=payload,
+    )
+
+
+_CENSUS_CLOCK_KEYS = (
+    "id",
+    "rate_period_sec",
+    "median_tick_gap_sec",
+    "spread",
+    "last_event_phase",
+    "burst",
+    "skip_reason",
+)
+# Present only when the measure row has them. A null is left off so an old
+# row does not look like a measured empty span.
+_CENSUS_WHEN_PRESENT = (
+    "band_verdict",
+    "source_first_tick_at",
+    "source_coverage_sec",
+    "phase_carried_from",
+)
+
+
+def _carry_age_days(origin: object, window_end: object) -> int | None:
+    start = as_utc(origin if isinstance(origin, (datetime, str)) else None)
+    end = as_utc(window_end if isinstance(window_end, (datetime, str)) else None)
+    if start is None or end is None:
+        return None
+    return (date.fromisoformat(day_id_for(end)) - date.fromisoformat(day_id_for(start))).days
+
+
+def _census_clock(item: Mapping[str, Any], window_end: object = None) -> dict[str, Any]:
+    """One clock in the experience payload. Hourly shares stay on the measure row.
+
+    Span columns and a carried phase are included when the row has them.
+    A carried phase is marked so the census does not read it as a fresh one.
+    """
+    src = dict(item)
+    if "id" not in src and src.get("clock_id"):
+        src["id"] = src["clock_id"]
+    out = {key: src.get(key) for key in _CENSUS_CLOCK_KEYS}
+    for key in _CENSUS_WHEN_PRESENT:
+        if src.get(key) is not None:
+            out[key] = src.get(key)
+    if out.get("phase_carried_from") is not None:
+        out["phase_carried"] = True
+        age = _carry_age_days(out["phase_carried_from"], window_end)
+        if age is not None:
+            out["phase_carry_age_days"] = age
+    return out
+
+
+def _census_count(value: object) -> int | None:
+    if value is None or value == "":
+        return 0
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One daily clock census (Layer A1, #4503).
+
+    The chronicle groups ``rhythm_clock_measure`` by ``window_end``. One window
+    end is one event. Time is that instant. The label is the census counts.
+    Each clock in the payload is id, rate, median gap, spread, phase, burst,
+    and skip reason. ``source_first_tick_at``, ``source_coverage_sec``, and
+    ``phase_carried_from`` are added when the row has them. A carried phase
+    is counted in the label so it is not read as a fresh phase. Hourly shares
+    stay on the measure row. No magnitude: salience NULL. No arc folds it.
+
+    A window with nothing measured (``measured_count`` 0, or only skip rows, or
+    a count that will not parse) writes no event. A label that says "0 measured"
+    would look like a healthy census.
+    """
+
+    at = row.get("window_end")
+    occurred = as_utc(at)
+    if occurred is None:
+        return None
+    ref = occurred.strftime("%Y%m%dT%H%M%SZ")
+    clocks = _json(row.get("clocks")) or []
+    if not isinstance(clocks, list):
+        clocks = []
+    measured = _census_count(row.get("measured_count"))
+    burst = _census_count(row.get("burst_count"))
+    skipped = _census_count(row.get("skipped_count"))
+    clock_count = _census_count(row.get("clock_count"))
+    if None in (measured, burst, skipped, clock_count) or measured <= 0:
+        return None
+    assert measured is not None and burst is not None and skipped is not None
+    assert clock_count is not None
+    trimmed = [
+        _census_clock(item, occurred) for item in clocks if isinstance(item, Mapping)
+    ]
+    regular = sum(1 for item in trimmed if item.get("last_event_phase") is not None)
+    carried = sum(1 for item in trimmed if item.get("phase_carried"))
+    phase_words = f"{regular} with a phase"
+    if carried:
+        phase_words = f"{regular} with a phase, {carried} carried"
+    # A skip with no verified source is a clock the registry has not wired to a table yet, not a dark clock.
+    unwired = sum(1 for item in trimmed if item.get("skip_reason") == "unverified_source")
+    skip_words = f"{skipped} skipped"
+    if unwired:
+        skip_words = f"{skipped} skipped ({unwired} with no verified source yet)"
+    # The band check the measure pass logs (orion.rhythm.bands.band_verdict), added per clock by the chronicle reader.
+    off_band = sum(1 for item in trimmed if item.get("band_verdict") in ("below_band", "above_band"))
+    mismatch = sum(1 for item in trimmed if item.get("band_verdict") == "source_mismatch")
+    band_words = ""
+    if off_band or mismatch:
+        band_words = f", {off_band} out of band, {mismatch} source mismatch"
+    label = clip(
+        f"Clock census: {measured} measured, {phase_words}, {burst} burst{band_words}, {skip_words}"
+    )
+    load = row.get("load_holds_ge_10m")
+    payload: dict[str, Any] = {
+        "clock_count": clock_count,
+        "measured_count": measured,
+        "burst_count": burst,
+        "skipped_count": skipped,
+        "regular_count": regular,
+        "out_of_band_count": off_band,
+        "source_mismatch_count": mismatch,
+        "load_holds_ge_10m": int(load) if isinstance(load, (int, float)) and not isinstance(load, bool) else None,
+        "clocks": trimmed,
+    }
+    return _event(
+        kind="rhythm_measure", table="rhythm_clock_measure", ref=ref,
+        at=occurred, tz_name=tz_name, subject_ref=None,
+        label=label, payload=payload,
+    )
+
+
+def finding_bet(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One settled curiosity finding bet (swing A, orion/curiosity/finding_bet.py): a prediction_turn_self_bet row
+    of faculty curiosity.finding, joined to Hub's clause (curiosity_finding_bet). Time: settled_at, when the world
+    answered. A graded bet carries surprise_nats = outcome_surprisal(stated_p, hit) and surprise_kind 'surprisal'
+    (orion.prime.hunger.is_outcome_surprisal reads that flag; hunger.py is not changed). A void bet is not
+    experience: the world did not answer the question, and nothing downstream reads a void event (Orion review pt 11),
+    so it returns None; void rates live in orion-prediction's /health (turn_self_bets.finding_bets). correlation_id
+    is the bet's own 'finding:<run_id>', so the event joins back to its row and its run. Label: the clause's own fields and its one
+    line of why (the run's words, clipped), so the surprise need can name the finding."""
+    from orion.curiosity.finding_bet import FACULTY, bet_surprisal
+
+    if row.get("faculty") not in (None, FACULTY) or row.get("settled_at") is None:
+        return None
+    status = str(row.get("status") or "")
+    run_id = str(row.get("run_id") or str(row.get("correlation_id") or "").removeprefix("finding:"))
+    p = _finite(row.get("stated_p"))
+    if status not in ("happened", "not_happened") or p is None or not run_id:
+        return None
+    # A p read from the real (4-byte) column is 0.9 -> 0.89999998; the clause states at most a few digits, so round
+    # back to them before scoring (a 90% miss must reach hunger's ln 10 bar).
+    p = round(p, 6)
+    hit = status == "happened"
+    payload: dict[str, Any] = {"run_id": run_id, "stated_p": p, "observed": _finite(row.get("observed")),
+                               "expected": row.get("expected_text"), "deadline": _iso(row.get("deadline")),
+                               "hit": hit, "surprise_nats": bet_surprisal(p, hit), "surprise_kind": "surprisal"}
+    word = "held" if hit else "missed"
+    expected = f" {row['expected_text']}" if row.get("expected_text") else ""
+    # now_label already prefixes the kind's words ("finding bet: "), so the label does not repeat them.
+    # A stated chance outside [P_MIN, P_MAX] is stored at the bound and scored there; the label says so, so the wake
+    # line never puts a number in Orion's mouth that Orion did not write (Orion's review of PR #4819, round 2, q3).
+    clamped = "stated_p" in (row.get("clamped") or ())
+    if clamped:
+        payload["stated_p_clamped"] = True
+    at = f"{p:.0%} (the {'most' if p >= 0.5 else 'least'} a bet can state; you wrote {'more' if p >= 0.5 else 'less'})" \
+        if clamped else f"{p:.0%}"
+    label = f"stated{expected} at {at}, {word}: {row.get('why') or 'no why'}"
+    return _event(
+        kind="finding_bet", table="prediction_turn_self_bet", ref=row.get("bet_id"), at=row.get("settled_at"),
+        tz_name=tz_name, subject_ref=None, correlation_id=row.get("correlation_id") or f"finding:{run_id}",
+        related_refs=[f"curiosity_run:{run_id}"], label=clip(label), verdict=word, payload=payload,
+    )
+
+# --------------------------------------------------------------------------- code-review body-change briefs
+#
+# docs/superpowers/specs/2026-12-05-code-review-body-change-awareness-design.md section 3 (Patch 3, issue #4463).
+# The dig ledger holds Orion's words; the SQL mirror body_change_review_event is the index this reads (this module
+# never opens the ledger). The read selects the checked impact field and the flags only, never the whole payload:
+# words a claim check refused are never an impact (the body atlas's review-brief tests guard that).
+
+BODY_CHANGE_REVIEW_IMPACT_CHARS = 120
+# Flags a reader needs to tell a doubt from a settled fact, or a tooling change from a body change.
+BODY_CHANGE_REVIEW_FLAGS = ("unverifiable", "empty_shell_risk", "atlas_gap", "atlas_unavailable", "tooling_only",
+                            "docs_only", "design_only", "no_body_impact", "fence_organs_rejected", "claims_refused")
+
+
+def body_change_review_label(pr_number: Any, impact: Any, *, refusal_reason: Any = None,
+                             had_fence: bool = False) -> str:
+    """``Reviewed body change on PR #N: <impact, first 120 chars>``.
+
+    A blank impact is one of three marks (issue #4884): a refused claim when a reason was stored,
+    ``no impact line written`` when a fence was present, ``no review fence`` when it was not.
+    None of those read as a noticed body change (acceptance check 8)."""
+    words = " ".join(str(impact or "").split())
+    if not words:
+        reason = " ".join(str(refusal_reason or "").split())
+        if reason:
+            words = f"a refused claim (reason: {reason})"
+        elif had_fence:
+            words = "no impact line written"
+        else:
+            words = "no review fence"
+    if len(words) > BODY_CHANGE_REVIEW_IMPACT_CHARS:
+        words = words[: BODY_CHANGE_REVIEW_IMPACT_CHARS - 1].rstrip() + "…"
+    return f"Reviewed body change on PR #{pr_number}: {words}"
+
+
+def body_change_review(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One written review brief: a ``body_change_review_event`` row with status written and a brief id. Time: occurred_at
+    (the round-up answer), ended at written_at (the brief landed in the dig ledger). Available at the row's
+    ``available_at`` (when the mirror turned written; AVAILABLE_AT_KINDS), never before written_at.
+    Ref: the brief id (``rb:<pr>:<hex>``). related_refs: ``pr:<n>``, ``session_thread:<thread_id>``, ``<brief_id>``.
+    Verdict: ``impact`` when Orion's checked words were kept, ``code_record`` when not. Rows that are pending or
+    failed, or have no brief id, are not experience."""
+    brief_id = str(row.get("brief_id") or "")
+    pr_number = row.get("pr_number")
+    if row.get("status") in ("pending", "failed") or not brief_id.startswith("rb:") or pr_number is None:
+        return None
+    written = row.get("written_at")
+    if written is None:
+        return None
+    impact = " ".join(str(row.get("impact") or "").split()) or None
+    reason = " ".join(str(row.get("refusal_reason") or "").split()) or None
+    had_fence = row.get("had_fence")
+    if isinstance(had_fence, str):
+        had_fence = had_fence.strip().lower() in {"t", "true", "1"}
+    else:
+        had_fence = bool(had_fence)
+    flags = _json(row.get("flags")) or {}
+    if not isinstance(flags, Mapping):
+        flags = {}
+    organs = [str(o) for o in (_json(row.get("organ_ids")) or []) if o]
+    thread = row.get("thread_id")
+    refs = [f"pr:{pr_number}"] + ([f"session_thread:{thread}"] if thread else []) + [brief_id]
+    return _event(
+        kind="body_change_review", table="body_change_review_event", ref=brief_id,
+        at=row.get("occurred_at") or written, ended=written, tz_name=tz_name, subject_ref=None,
+        related_refs=refs, label=clip(body_change_review_label(
+            pr_number, impact, refusal_reason=reason, had_fence=had_fence)),
+        verdict="impact" if impact else "code_record", correlation_id=row.get("correlation_id") or None,
+        payload={"available_at": _iso(row.get("available_at")),
+                 "pr_number": pr_number, "brief_id": brief_id, "thread_id": thread, "turn_id": row.get("turn_id"),
+                 "round_index": row.get("round_index"), "has_impact": impact is not None, "organ_ids": organs,
+                 "refusal_reason": reason, "had_fence": had_fence,
+                 # Which body map the organ ids came from: "prompt" (shown to Orion), "write" (mapped at write
+                 # time), or None (neither map held an entry).
+                 "organ_map": row.get("organ_map") if row.get("organ_map") in ("prompt", "write") else None,
+                 "live_checks_n": row.get("live_checks_n"),
+                 "flags": {k: bool(flags.get(k)) for k in BODY_CHANGE_REVIEW_FLAGS}},
+    )
+
+
+# --------------------------------------------------------------------------- the body car (Phase 4)
+#
+# docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md section 4.3. Rows come from the two tables
+# orion-sql-writer keeps (embodied_action, embodied_body_event). Only CONSEQUENTIAL rows become experience: a
+# completed drive with no witness is the Uno echoing a command, not something that happened to Orion, and a
+# clean power-on is not news. Those rows stay readable by SQL and `dig body car`. link_restored IS now-worthy (Orion
+# round 3 on PR #4763): a felt link_lost needs its recovery entry, or the now says the link is down for good.
+#
+# Phase 6 (docs/superpowers/specs/2026-12-09-body-car-phase6-command-mode-spec.md section 6.5, decision D4):
+# * source 'orion': every terminal row of an ADMITTED move is consequential, witnessed or not. It is Orion's own act.
+# * a refusal made before the motion gate (reason "admission:...": lease, RC freshness, gap, effort) never reaches
+#   the now, whatever the source. The Pi never tried, so nothing happened to the body.
+# * a "gate:" refusal of an Orion request stays consequential, as in Phase 4: the body itself said no.
+# * an RC demonstration (source 'rc') is Juniper's act and keeps the Phase 4 rule.
+# * a session_ended body event is not now-worthy (the lease is bookkeeping; the trouble that ended it is its own row).
+
+EMBODIED_TERMINAL_STATUSES = frozenset({"completed", "rejected", "failed", "timeout", "stopped_by_safety",
+                                        "interrupted_manual_takeover", "unknown"})
+# Terminal statuses that are always consequential, whatever the source.
+EMBODIED_CONSEQUENTIAL_STATUSES = frozenset({"failed", "timeout", "stopped_by_safety", "interrupted_manual_takeover"})
+# The runtime's gate refusal reason prefix (services/orion-body-runtime/app/runtime.py: f"gate:{adm.reason}").
+EMBODIED_GATE_REASON_PREFIX = "gate:"
+# A refusal made before the motion gate. Same literal as orion.schemas.physical_body.ADMISSION_REASON_PREFIX
+# (test_embodied_sources.py pins them equal); written here so this module keeps importing no bus schema.
+EMBODIED_ADMISSION_REASON_PREFIX = "admission:"
+EMBODIED_ORION_SOURCE = "orion"
+# Orion's reason is shown as given, at most this long (the request schema's own cap).
+EMBODIED_WHY_MAX = 280
+# Body events that reach the now. session_opened only with a fault; control_changed only to these modes.
+EMBODIED_NOW_CONTROL_MODES = frozenset({"RC_CONTROL", "E_STOP"})
+
+
+def embodied_witnessed(row: Row) -> bool:
+    """A witness independent of the motor path gave a verdict (Phase 3 spec section 3.3). NULL is never false."""
+    return row.get("motion_observed") is not None and str(row.get("witness_reason") or "") == "witnessed"
+
+
+def embodied_gate_refusal(row: Row) -> bool:
+    return (str(row.get("status") or "") == "rejected"
+            and str(row.get("reason") or "").startswith(EMBODIED_GATE_REASON_PREFIX))
+
+
+def embodied_admission_refusal(row: Row) -> bool:
+    """Refused before the motion gate (Phase 6 spec 6.3 steps 1-3). Spends nothing, opens no act, never felt."""
+    return (str(row.get("status") or "") == "rejected"
+            and str(row.get("reason") or "").startswith(EMBODIED_ADMISSION_REASON_PREFIX))
+
+
+def embodied_earlier_outcomes(row: Row) -> list[str]:
+    """Consequential terminal statuses in the row's timeline that are not its final status, oldest first.
+
+    sql-writer (physical_body_persist.merge_action_row) keeps every terminal outcome in the timeline column and
+    sets status to the newest. A late ack can turn a stored timeout into completed (Orion's review of PR #4797,
+    question 2): the timeout still happened, and the experience must be updated, not left saying timeout."""
+    tl = _json(row.get("timeline")) or []
+    final = str(row.get("status") or "")
+    out: list[str] = []
+    for e in tl if isinstance(tl, list) else []:
+        s = str(e.get("status") or "") if isinstance(e, dict) else ""
+        if s in EMBODIED_CONSEQUENTIAL_STATUSES and s != final and s not in out:
+            out.append(s)
+    return out
+
+
+def embodied_action_consequential(row: Row) -> bool:
+    """Spec section 4.3: failed, timeout, stopped_by_safety, interrupted_manual_takeover, a gate refusal that
+    blocked an Orion-source action, or any terminal drive a witness judged (motion_observed true or false).
+    Also a drive whose final status is ordinary but that earlier reached one of those (a late ack after a
+    timeout): it was already an experience, so its update must reach the store.
+
+    Phase 6 (decision D4): an admission refusal is never consequential; every other terminal row of an
+    Orion-source action is, with motion_observed NULL too (the move was admitted, so it is Orion's own act; a
+    gate refusal of it is the body saying no)."""
+    status = str(row.get("status") or "")
+    if status not in EMBODIED_TERMINAL_STATUSES:
+        return False
+    if embodied_admission_refusal(row):
+        return False
+    if str(row.get("source") or "") == EMBODIED_ORION_SOURCE:
+        return True
+    return bool(status in EMBODIED_CONSEQUENTIAL_STATUSES or embodied_witnessed(row)
+                or embodied_earlier_outcomes(row))
+
+
+def _speed(v: Any) -> str:
+    n = _finite(v)
+    return "?" if n is None else f"{n:.0f}"
+
+
+def _embodied_who(row: Row) -> str:
+    source = str(row.get("source") or "")
+    who = str(row.get("who") or "").strip()
+    if source == "attended_operator":
+        # who is the operator name the nudge script sent: ORION_BODY_OPERATOR, else the Unix user
+        # (services/orion-body-runtime/app/cli.py). Nothing checks it (issue #4511), so it is a claim, not a person.
+        return (f"attended nudge; operator claimed: {who}, not verified, issue #4511" if who
+                else "attended nudge; operator not stated")
+    if source == "orion":
+        return "Orion's own"
+    if source == "rc":
+        # An RC demonstration inside an armed session (Phase 6 spec 6.4). who is the lease's self-declared name.
+        return f"RC; operator claimed: {who}, not verified, issue #4511" if who else "RC"
+    return source or "unknown source"
+
+
+def _embodied_witness_words(row: Row) -> str:
+    """Never says the car moved unless a witness said so."""
+    if embodied_witnessed(row):
+        return "motion witnessed" if row.get("motion_observed") else "witness saw no motion"
+    why = str(row.get("witness_reason") or "")
+    return f"motion not observed ({why})" if why else "motion not observed"
+
+
+def _whole(v: Any) -> int | None:
+    n = _finite(v)
+    return int(n) if n is not None and float(n).is_integer() else None
+
+
+def embodied_orion_move_words(req: Mapping[str, Any]) -> str:
+    """'move forward, low, 0.5 s' for a request Orion made, read back through the ONE motion table
+    (orion.embodiment.body_motion_table, the same table the Pi translated the request with). Speeds that are not
+    a table cell are printed as numbers; a word is never guessed."""
+    ttl = _finite(req.get("ttl_ms"))
+    secs = f"{ttl / 1000.0:.1f} s" if ttl is not None else "? s"
+    words = words_for_speeds(_whole(req.get("left")), _whole(req.get("right")))
+    if words is None:
+        return f"move at {_speed(req.get('left'))}/{_speed(req.get('right'))}, {secs}"
+    motion, effort = words
+    phrase = motion.replace("_", " ")
+    return f"{phrase if phrase.startswith('spin') else 'move ' + phrase}, {effort}, {secs}"
+
+
+def embodied_orion_action_label(row: Row) -> str:
+    """Orion's own move, in Orion's first person (Phase 6 spec 6.5):
+    'I asked to move forward, low, 0.5 s: Uno applied it; motion not observed (uncalibrated) (why: ...)'.
+
+    Order is a rule, not style: the witness words come before the why-clause, because the now cuts a label at
+    NOW_LABEL_MAX after adding the kind word and a "revised: " marker (PR #4797 review, question 7), and why may be
+    280 characters. A cut must take Orion's reason, never the witness words. why is Orion's text as given (capped at
+    EMBODIED_WHY_MAX); the stored label is cut at LABEL_MAX and the full why stays in the event payload.
+    "Uno applied it" is the command path echoing itself, never motion."""
+    req = _json(row.get("requested")) or {}
+    req = req if isinstance(req, dict) else {}
+    status = str(row.get("status") or "")
+    earlier = embodied_earlier_outcomes(row)
+    after = (" after " + ", ".join(s.replace("_", " ") for s in earlier)) if earlier else ""
+    if status == "completed":
+        what = "Uno applied it"
+    else:
+        reason = str(row.get("reason") or "").strip()
+        what = status.replace("_", " ") + (f" ({reason})" if reason else "")
+    why = clip(row.get("why"), EMBODIED_WHY_MAX)
+    return clip(f"I asked to {embodied_orion_move_words(req)}: {what}{after}; {_embodied_witness_words(row)}"
+                + (f" (why: {why})" if why else ""))
+
+
+def _embodied_rc_shape(row: Row) -> str:
+    """'3.0 s under the RC sticks' for an RC demonstration (Phase 6 spec 6.4). Nobody requested it, so there is no
+    requested speed or ttl to print: a '?' here would read as lost data. The length runs from the first mode=rc
+    telemetry line (applied.applied_at) to the last (ended_at); it is left out when either is missing."""
+    applied = _json(row.get("applied")) or {}
+    start = applied.get("applied_at") if isinstance(applied, dict) else None
+    end = row.get("ended_at")
+    secs = None
+    if start not in (None, "") and end not in (None, ""):
+        try:
+            secs = (as_utc(end) - as_utc(start)).total_seconds()
+        except (TypeError, ValueError):
+            secs = None
+    return (f"{secs:.1f} s " if secs is not None and secs >= 0 else "") + "under the RC sticks"
+
+
+def embodied_action_label(row: Row) -> str:
+    """'drive 0.2 s at 40/40 — applied, motion not observed (attended nudge; operator claimed: hermes, not verified,
+    issue #4511)'. Code-written, no model prose. An Orion-source row reads in Orion's first person
+    (embodied_orion_action_label). An RC demonstration reads 'drove 3.0 s under the RC sticks — ...'.
+
+    Says "drove" only when the camera witness saw motion (motion_observed True); the Uno ack is not motion."""
+    source = str(row.get("source") or "")
+    if source == EMBODIED_ORION_SOURCE:
+        return embodied_orion_action_label(row)
+    req = _json(row.get("requested")) or {}
+    req = req if isinstance(req, dict) else {}
+    ttl = _finite(req.get("ttl_ms"))
+    secs = f"{ttl / 1000.0:.1f} s" if ttl is not None else "? s"
+    speeds = f"{_speed(req.get('left'))}/{_speed(req.get('right'))}"
+    shape = _embodied_rc_shape(row) if source == "rc" else f"{secs} at {speeds}"
+    status = str(row.get("status") or "")
+    who = _embodied_who(row)
+    witness = _embodied_witness_words(row)
+    earlier = embodied_earlier_outcomes(row)
+    after = (" after " + ", ".join(s.replace("_", " ") for s in earlier)) if earlier else ""
+    if status == "completed":
+        verb = "drove" if (embodied_witnessed(row) and row.get("motion_observed") is True) else "drive"
+        return clip(f"{verb} {shape} — applied{after}, {witness} ({who})")
+    reason = str(row.get("reason") or "").strip()
+    what = status.replace("_", " ") + (f" ({reason})" if reason else "") + after
+    # The who-clause goes last (PR #4797 review, question 7): the now cuts a label at NOW_LABEL_MAX after adding the
+    # kind word and a "revised: " marker, and a cut must take the unverified operator claim, not the witness words.
+    return clip(f"drive {shape} — {what}, {witness} ({who})")
+
+
+def _not_after_stored(t: Any, stored_at: Any) -> datetime | None:
+    """A Pi timestamp, clamped to at most stored_at (Athena's clock). A Pi clock ahead of Athena would
+    otherwise put the event in the future and outside the window it was read in."""
+    when = as_utc(t) if t not in (None, "") else None
+    stored = as_utc(stored_at) if stored_at not in (None, "") else None
+    if when is not None and stored is not None and when > stored:
+        return stored
+    return when
+
+
+def embodied_action(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One consequential terminal embodied_action row (body car Phase 4). Ordered by stored_at (AVAILABLE_AT_KINDS).
+    Phase 6: every terminal row of an admitted Orion move is one, in Orion's first person; an "admission:" refusal
+    never is (embodied_action_consequential).
+
+    The row is re-read whenever sql-writer changes it (stored_at moves), so a camera witness that lands after an
+    unwitnessed completed row makes the row consequential then, and it is emitted in that later window. A drive that
+    was already consequential (failed, timeout, ...) re-emits the same event id with the witness words or a new
+    status (a late ack); the store updates that one row's label/verdict/payload and ingested_at and keeps the old
+    words in payload.supersedes (temporal_self_store.INSERT_EVENT_SQL, issue #4788, PR #4797 review)."""
+    if not embodied_action_consequential(row):
+        return None
+    status = str(row.get("status") or "")
+    req = _json(row.get("requested")) or {}
+    applied = _json(row.get("applied")) or {}
+    body = str(row.get("body_id") or "orion-body")
+    payload: dict[str, Any] = {
+        "action_id": row.get("action_id"), "body_id": body, "node": row.get("node"),
+        "source": row.get("source"), "who": row.get("who"), "status": status, "reason": row.get("reason"),
+        "requested": req if isinstance(req, dict) else {}, "applied": applied if isinstance(applied, dict) else {},
+        "motion_observed": row.get("motion_observed"), "witness_reason": row.get("witness_reason"),
+        **({"earlier_outcomes": embodied_earlier_outcomes(row)} if embodied_earlier_outcomes(row) else {}),
+        # Orion's reason, whole (the label may cut it). Only on Orion's own moves.
+        **({"why": clip(row.get("why"), EMBODIED_WHY_MAX)}
+           if str(row.get("source") or "") == EMBODIED_ORION_SOURCE and str(row.get("why") or "").strip() else {}),
+        **_available_payload(row.get("stored_at")),
+    }
+    return _event(
+        kind="embodied_action", table="embodied_action", ref=row.get("action_id"),
+        at=_not_after_stored(row.get("started_at") or row.get("ended_at"), row.get("stored_at")),
+        ended=_not_after_stored(row.get("ended_at"), row.get("stored_at")), tz_name=tz_name,
+        related_refs=[f"body:{body}"], correlation_id=row.get("correlation_id") or None,
+        label=embodied_action_label(row), verdict=status, payload=payload,
+    )
+
+
+def _fault_code(v: Any) -> int | None:
+    """session_open_fault as an int (int, '3' or '0x03'); None when absent or unreadable."""
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return int(v)
+    try:
+        return int(str(v).strip(), 0)
+    except ValueError:
+        return None
+
+
+def embodied_body_event_now_worthy(row: Row) -> bool:
+    kind = str(row.get("kind") or "")
+    if kind in ("link_lost", "link_restored", "fault"):
+        return True
+    if kind == "control_changed":
+        return str(row.get("to_value") or "") in EMBODIED_NOW_CONTROL_MODES
+    if kind == "session_opened":
+        detail = _json(row.get("detail")) or {}
+        code = _fault_code(detail.get("session_open_fault")) if isinstance(detail, dict) else None
+        return bool(code)
+    return False  # a clean session_opened, session_ended (Phase 6: lease bookkeeping), anything unknown
+
+
+def embodied_body_event_label(row: Row) -> str:
+    kind = str(row.get("kind") or "")
+    frm, to = str(row.get("from_value") or ""), str(row.get("to_value") or "")
+    detail = _json(row.get("detail")) or {}
+    detail = detail if isinstance(detail, dict) else {}
+    if kind == "link_lost":
+        return "car lost its link to the motor board"
+    if kind == "link_restored":
+        # down_s runs from the last moment the link was seen open, so the true outage is at most this long
+        # (body_state.change_events; Orion's review of PR #4797, question 6).
+        down = _finite(detail.get("down_s"))
+        return clip(f"car link to the motor board restored, down up to {down:.1f} s (serial back)" if down is not None
+                    else "car link to the motor board restored (serial back)")
+    if kind == "fault":
+        return clip(f"car fault {to or 'set'}" + (f" (was {frm})" if frm else ""))
+    if kind == "control_changed":
+        if to == "E_STOP":
+            return clip(f"car emergency stop (from {frm or 'unknown'})")
+        return clip(f"RC took over the car (from {frm or 'unknown'})")
+    if kind == "session_opened":
+        fw = detail.get("fw")
+        return clip(f"car motor board started with fault {detail.get('session_open_fault')}"
+                    + (f" (fw {fw})" if fw else ""))
+    return clip(f"car {kind.replace('_', ' ')}")
+
+
+def embodied_body_event(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One now-worthy embodied_body_event row (body car Phase 4). Ordered by stored_at (AVAILABLE_AT_KINDS)."""
+    if not embodied_body_event_now_worthy(row):
+        return None
+    kind = str(row.get("kind") or "")
+    detail = _json(row.get("detail")) or {}
+    body = str(row.get("body_id") or "orion-body")
+    return _event(
+        kind="embodied_body_event", table="embodied_body_event", ref=row.get("event_id"),
+        at=_not_after_stored(row.get("observed_at"), row.get("stored_at")), tz_name=tz_name,
+        related_refs=[f"body:{body}"], label=embodied_body_event_label(row), verdict=kind,
+        payload={"body_id": body, "node": row.get("node"), "kind": kind, "from_value": row.get("from_value"),
+                 "to_value": row.get("to_value"), "detail": detail if isinstance(detail, dict) else {},
+                 **_available_payload(row.get("stored_at"))},
+    )
+
+
+def clip_at_word_end(text: Any, limit: int) -> str:
+    """At most `limit` characters, cut at a sentence end in the last 40%, else at a word end, then "…"
+    (orion.dig.wants.clip_words has the same rule). Only a single word longer than half the limit is cut inside."""
+    s = " ".join(str(text or "").split())
+    if len(s) <= limit:
+        return s
+    cut = s[: max(1, limit - 1)]
+    end = max(cut.rfind(p) for p in (". ", "! ", "? "))
+    if end >= int(limit * 0.6):
+        return cut[: end + 1] + "…"
+    space = cut.rfind(" ")
+    if space >= limit // 2:
+        return cut[:space].rstrip(" ,;:-—") + "…"
+    return cut + "…"
+
+
+WANT_ACTION_WORDS = {"spoke": "I want", "changed": "I changed a want to", "dropped": "I let go of wanting"}
+
+
+def orion_want(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One act on one of Orion's wants (issue #4693): an ``orion_want_event`` row Orion wrote with
+    ``dig want``. Time: ``at``, when the command ran. Verdict: the act (spoke | changed | dropped). Label:
+    Orion's own words after a code-written prefix, never extracted from chat. related_refs: the want and the turn
+    it was said in (correlation:<turn>, which is chat_history_log.correlation_id for a chat turn). No magnitude:
+    salience NULL."""
+    action = str(row.get("action") or "")
+    want_id = " ".join(str(row.get("want_id") or "").split())
+    words = " ".join(str(row.get("words") or "").split())
+    if action not in WANT_ACTION_WORDS or not want_id or not words:
+        return None
+    # The now prints "orion want: <label> [<act>]" in at most NOW_LABEL_MAX characters. Clip Orion's words here, at a
+    # sentence or word end, so the now never has to cut one mid-word.
+    prefix = f"{WANT_ACTION_WORDS[action]}: "
+    room = NOW_LABEL_MAX - len("orion want: ") - len(prefix) - len(f" [{action}]")
+    shown = clip_at_word_end(words, room)
+    turn = " ".join(str(row.get("turn_corr") or "").split())
+    refs = [f"want:{want_id}"] + ([f"correlation:{turn}"] if turn else [])
+    payload: dict[str, Any] = {"want_id": want_id, "action": action, "words": shown, "status": row.get("status"),
+                               "turn_corr": turn or None, "supersedes_event_id": row.get("supersedes_event_id")}
+    return _event(
+        kind="orion_want", table="orion_want_event", ref=row.get("event_id"), at=row.get("at"), tz_name=tz_name,
+        subject_ref=None, correlation_id=turn or None, related_refs=refs,
+        label=prefix + shown, verdict=action, payload=payload,
+    )
+
+
 ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "chat_turn": chat_turn,
     "curiosity_run": curiosity_run,
@@ -1300,6 +2137,8 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "retro_play": retro_play,
     "retro_look": retro_look,
     "street_event": street_event,
+    "room_arrival": room_arrival,
+    "hub_browse": hub_browse,
     "body_binding": body_binding,
     "faculty_status_changed": faculty_status_changed,
     "office_session": office_session,
@@ -1313,6 +2152,14 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "day_letter": day_letter,
     "personality_choice": personality_choice,
     "goal_episode": goal_episode,
+    "project_step": project_step,
+    "rhythm_measure": rhythm_measure,
+    "finding_bet": finding_bet,
+    "replica_thought": replica_thought,
+    "embodied_action": embodied_action,
+    "embodied_body_event": embodied_body_event,
+    "body_change_review": body_change_review,
+    "orion_want": orion_want,
 }
 
 
@@ -1325,10 +2172,14 @@ RETIRED_KINDS = frozenset({"reverie_chain", "expectation_verdict"})
 # A row of these tables is never arc evidence (orion-sql-writer act_downstream_use ARC_SOURCE_TABLES).
 EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
                                    "dream_day", "reverie_question", "intention_close", "day_letter",
-                                   "personality_choice", "goal_episode"})
+                                   "personality_choice", "goal_episode", "project_step", "rhythm_measure",
+                                   "hub_browse", "room_arrival", "finding_bet", "orion_want",
+                                   "replica_thought", "body_change_review"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
-                                    "field_goal_episode"})
+                                    "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
+                                    "hub", "prediction_turn_self_bet", "orion_want_event",
+                                    "body_change_review_event"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

@@ -1,0 +1,176 @@
+"""Render a hand-applied CREATE ROLE file from postgres_table_writers.yaml.
+
+The file grants what the registry lists for that service: its own tables, shared
+tables it also writes, and SELECT on reads. Serial columns checked live on
+2026-12-11 are granted too, but only to a role that INSERTs into the owning table.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+# pg_depend, 2026-12-11, read-only on conjourney. A serial default needs USAGE
+# on the sequence or INSERT fails even when the table grant is present.
+SERIAL_BY_TABLE = {
+    "public.prediction_exceedance": "public.prediction_exceedance_exceedance_id_seq",
+    "public.prediction_forecast": "public.prediction_forecast_forecast_id_seq",
+    "public.prediction_joint_surprise": "public.prediction_joint_surprise_joint_id_seq",
+    "public.prediction_shadow_forecast": "public.prediction_shadow_forecast_shadow_id_seq",
+    "public.substrate_action_outcomes": "public.substrate_action_outcomes_id_seq",
+}
+
+# NOINHERIT on the role: membership does nothing until the session runs SET ROLE.
+# orion-prediction's finding-bet grader does SET LOCAL ROLE orion_readonly so the
+# observable runs as Orion's read role, not as the writer. That is the only member.
+ROLE_MEMBERSHIP = {
+    "orion-prediction": ("orion_readonly",),
+}
+
+PRIV_ORDER = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
+
+SQL_DATE = "2026-12-11"
+
+
+def pg_dsn_env_key(service: str) -> str:
+    short = service.removeprefix("orion-").replace("-", "_").upper()
+    return f"{short}_PG_DSN"
+
+
+def role_dsn_example(role: str) -> str:
+    return f"postgresql://{role}:@orion-athena-sql-db:5432/conjourney"
+
+
+def grants_for(reg: dict[str, Any], service: str) -> dict[str, set[str]]:
+    """Table -> privilege names. Writes from the registry, plus SELECT on reads."""
+    services = reg["services"]
+    entry = services[service]
+    grants: dict[str, set[str]] = {}
+    for table in entry.get("tables") or []:
+        grants[table["name"]] = set(table["privileges"])
+    for other, other_entry in services.items():
+        if other == service:
+            continue
+        for table in (other_entry or {}).get("tables") or []:
+            for shared in table.get("shared_writers") or []:
+                if shared.get("service") == service:
+                    grants[table["name"]] = set(shared.get("privileges") or [])
+    for name in entry.get("reads") or []:
+        grants.setdefault(name, set()).add("SELECT")
+    return grants
+
+
+def sequences_for(grants: dict[str, set[str]]) -> list[str]:
+    out = []
+    for table, seq in SERIAL_BY_TABLE.items():
+        if "INSERT" in grants.get(table, ()):
+            out.append(seq)
+    return out
+
+
+def _ordered(privs: set[str]) -> list[str]:
+    known = [p for p in PRIV_ORDER if p in privs]
+    extra = sorted(p for p in privs if p not in PRIV_ORDER)
+    return known + extra
+
+
+def _schemas(grants: dict[str, set[str]]) -> list[str]:
+    found = sorted({name.split(".", 1)[0] for name in grants})
+    return found or ["public"]
+
+
+def render_role_sql(reg: dict[str, Any], service: str) -> str:
+    entry = reg["services"][service]
+    role = entry["role"]
+    env_key = pg_dsn_env_key(service)
+    grants = grants_for(reg, service)
+    sequences = sequences_for(grants)
+    schemas = _schemas(grants)
+    members = ROLE_MEMBERSHIP.get(service, ())
+    grant_lines = [
+        f"GRANT {', '.join(_ordered(privs))} ON {table} TO {role};"
+        for table, privs in sorted(grants.items())
+    ]
+    seq_lines = [f"GRANT USAGE, SELECT ON SEQUENCE {seq} TO {role};" for seq in sequences]
+    schema_lines = [f"GRANT USAGE ON SCHEMA {schema} TO {role};" for schema in schemas]
+    member_lines = [f"GRANT {member} TO {role};" for member in members]
+    member_note = ""
+    if members:
+        member_note = (
+            "--\n"
+            "-- Membership: NOINHERIT, so this does nothing until the session runs SET ROLE.\n"
+            "-- orion-prediction's finding-bet grader sets the role to orion_readonly for that\n"
+            "-- one observable. Other connections stay on this role's own grants.\n"
+        )
+    undo_tables = ", ".join(sorted(grants))
+    undo_seqs = ""
+    if sequences:
+        undo_seqs = "\n--   REVOKE ALL ON SEQUENCE " + ", ".join(sequences) + f" FROM {role};"
+    body = f"""-- D1 swing 1: {service} logs in as {role}.
+-- Spec: docs/superpowers/specs/2026-12-06-orion-per-service-postgres-roles-d1-design.md
+--
+-- The service's compose file used to copy the root superuser URL into POSTGRES_URI.
+-- This role gets the privileges in config/integration/postgres_table_writers.yaml
+-- (its tables, shared tables it writes, and SELECT on reads). No CREATE on any schema.
+-- tests/test_d1_swing1_role_sql.py keeps this file equal to the registry.
+{member_note}--
+-- Idempotent: creates the role, or resets its password if it exists. GRANT repeats are no-ops.
+-- Hand-applied. CREATE ROLE is not a post-pull migration. Not applied yet: wait for Juniper.
+-- The psql variable pw is a SCRAM-SHA-256 verifier from scripts/pg_scram_verifier.py, never
+-- the plain password. Apply from the primary checkout root. The password is read from the
+-- gitignored services/{service}/.env and piped on stdin, never on a command line:
+--   {{ printf '\\\\set pw %s\\n' "$(sed -nE 's|^{env_key}=postgresql://{role}:([^@]+)@.*|\\1|p' services/{service}/.env | python3 scripts/pg_scram_verifier.py)"; cat scripts/sql/{SQL_DATE}_create_role_{role}.sql; }} | docker exec -u postgres -i orion-athena-sql-db psql -d conjourney -v ON_ERROR_STOP=1
+--
+-- Hex password only, at least 24 characters:
+--   python3 -c 'import secrets; print(secrets.token_hex(24))'
+-- Write it into {env_key} in that .env first. Do not commit it. Do not print it.
+--
+-- Lost password: no data is lost. Write a new DSN into the .env, re-run the command
+-- (the ALTER ROLE path), then redeploy.
+--
+-- A failed CREATE/ALTER ROLE re-raises with the SQLSTATE only.
+
+\\set ON_ERROR_STOP on
+\\if :{{?pw}}
+\\else
+  DO $$ BEGIN RAISE EXCEPTION 'refused: pass the SCRAM verifier with \\set pw (see the header)'; END $$;
+\\endif
+
+BEGIN;
+
+-- "IS NOT NULL" so psql prints t, not the verifier.
+SELECT set_config('orion_d1.pw', :'pw', true) IS NOT NULL AS pw_received;
+
+DO $$
+DECLARE
+  pw text := current_setting('orion_d1.pw');
+BEGIN
+  IF pw IS NULL OR pw !~ '^SCRAM-SHA-256\\$[0-9]+:[A-Za-z0-9+/=]+\\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$' THEN
+    RAISE EXCEPTION 'refused: pw is not a SCRAM-SHA-256 verifier (pipe the password through scripts/pg_scram_verifier.py)';
+  END IF;
+  BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN
+      EXECUTE format('ALTER ROLE {role} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', pw);
+    ELSE
+      EXECUTE format('CREATE ROLE {role} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', pw);
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE EXCEPTION 'create/alter role {role} failed (SQLSTATE %)', SQLSTATE;
+  END;
+END
+$$;
+
+SELECT set_config('orion_d1.pw', '', true) = '' AS pw_cleared;
+
+GRANT CONNECT ON DATABASE conjourney TO {role};
+{chr(10).join(schema_lines)}
+{chr(10).join(member_lines)}
+{chr(10).join(grant_lines)}
+{chr(10).join(seq_lines)}
+COMMIT;
+
+-- Undo (after the service is back on another DSN):
+--   REVOKE ALL ON {undo_tables} FROM {role};{undo_seqs}
+--   REVOKE USAGE ON SCHEMA {", ".join(schemas)} FROM {role};
+--   REVOKE CONNECT ON DATABASE conjourney FROM {role};
+--   DROP ROLE {role};
+"""
+    return body

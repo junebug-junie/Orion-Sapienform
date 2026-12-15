@@ -148,6 +148,56 @@ def find_unrouted_channels(
     return unrouted
 
 
+# Dispatched in handle_envelope before the MODEL_MAP lookup. A value here is
+# a real route, not a missing class. JournalEntryIndexSQL is a model written
+# on its own branch; the two __ names are internal sentinels.
+ROUTE_TARGETS_OUTSIDE_MODEL_MAP = frozenset({
+    "__patch_chat_history__",
+    "__vision_crop_observation__",
+    "JournalEntryIndexSQL",
+})
+
+
+def find_unknown_route_targets(
+    route_map: dict[str, str],
+    known_targets: set[str],
+) -> list[tuple[str, str]]:
+    """[(kind, target)] whose SQL class is not in the writer model registry.
+
+    ``known_targets`` is ``set(MODEL_MAP)``. Callers pass it in so this module
+    does not import the worker (that import is circular: the worker imports
+    this module).
+    """
+    unknown: list[tuple[str, str]] = []
+    for kind, target in route_map.items():
+        if target in known_targets or target in ROUTE_TARGETS_OUTSIDE_MODEL_MAP:
+            continue
+        unknown.append((str(kind), str(target)))
+    return unknown
+
+
+def log_unknown_route_targets(
+    route_map: dict[str, str],
+    known_targets: set[str],
+) -> list[tuple[str, str]]:
+    """ERROR when a live route names a class the running writer does not have.
+
+    That kind is written to bus_fallback_log as ``Unknown kind``. Same rule as
+    ``log_route_coverage``: log, do not refuse to boot.
+    """
+    unknown = find_unknown_route_targets(route_map, known_targets)
+    for kind, target in unknown:
+        logger.error(
+            "route_target_missing kind=%s target=%s -- this class is not in MODEL_MAP, "
+            "so the kind is written to bus_fallback_log as Unknown kind.",
+            kind,
+            target,
+        )
+    if unknown:
+        logger.error("route_target_summary missing=%d", len(unknown))
+    return unknown
+
+
 def log_route_coverage(
     subscribed: list[str],
     route_map: dict[str, str],

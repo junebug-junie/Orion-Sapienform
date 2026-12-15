@@ -18,20 +18,21 @@ same hard constraint as `field_topology_plasticity.py` itself.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
 
 from orion.schemas.field_state import FieldEdgeV1
 from orion.substrate.causal_geometry_bus_publish import publish_snapshot
+from orion.substrate.causal_geometry_channels import fetch_surprise_channels
 from orion.substrate.causal_geometry_engine import (
-    DEFAULT_ALPHA,
     DEFAULT_BIOMETRICS_NODE,
     DEFAULT_MIN_SAMPLES,
     DEFAULT_N_SURROGATES,
     DEFAULT_SEED,
+    DEFAULT_TOP_EDGES,
     DEFAULT_WINDOW_HOURS,
-    build_snapshot,
-    fetch_channels,
+    build_snapshot_v2,
     load_field_topology,
 )
 from orion.substrate.field_topology_learned_store import FieldTopologyLearnedWeightsStore
@@ -65,6 +66,25 @@ _TRIAL_RUNNER = SubstrateTrialRunner(
 # limit of 50.
 DEDUP_SCAN_LIMIT = 1000
 
+# Wall-clock cap for one measurement pass. The digester interval is 24h, so a
+# multi-minute N^2 surrogate sweep is fine; a hang is not. Inner pairwise loop
+# checks this deadline; loader queries set statement_timeout; the worker also
+# wait_for's the thread slightly above it. `asyncio.to_thread` cannot cancel the
+# orphan — `invalidate_in_flight_measurement()` makes a late cycle skip publish.
+MEASUREMENT_TIMEOUT_SECONDS = 30 * 60
+
+_MEASUREMENT_GENERATION = 0
+
+
+def invalidate_in_flight_measurement() -> None:
+    """Bump the generation so an abandoned to_thread cycle skips publish."""
+    global _MEASUREMENT_GENERATION
+    _MEASUREMENT_GENERATION += 1
+
+
+def current_measurement_generation() -> int:
+    return _MEASUREMENT_GENERATION
+
 
 def run_causal_geometry_production_cycle(
     *,
@@ -80,9 +100,9 @@ def run_causal_geometry_production_cycle(
     window_hours: float = DEFAULT_WINDOW_HOURS,
     min_samples: int = DEFAULT_MIN_SAMPLES,
     n_surrogates: int = DEFAULT_N_SURROGATES,
-    alpha: float = DEFAULT_ALPHA,
     biometrics_node: str = DEFAULT_BIOMETRICS_NODE,
     seed: int = DEFAULT_SEED,
+    top_n: int = DEFAULT_TOP_EDGES,
     min_meaningful_delta: float = MIN_MEANINGFUL_DELTA,
     now: datetime | None = None,
 ) -> Dict[str, Any]:
@@ -104,22 +124,26 @@ def run_causal_geometry_production_cycle(
     """
     moment = now or datetime.now(timezone.utc)
     window_start = moment - timedelta(hours=window_hours)
+    started = time.monotonic()
+    deadline = started + float(MEASUREMENT_TIMEOUT_SECONDS)
+    generation = current_measurement_generation()
 
     try:
-        channels, table_row_counts = fetch_channels(
-            postgres_uri, window_start, biometrics_node=biometrics_node
+        channels, table_row_counts = fetch_surprise_channels(
+            postgres_uri, window_start, moment, biometrics_node=biometrics_node
         )
         topology = load_field_topology(topology_path)
-        snapshot, _pair_results = build_snapshot(
+        snapshot, _pair_results = build_snapshot_v2(
             channels,
             topology,
             window_start=window_start,
             window_end=moment,
             min_samples=min_samples,
             n_surrogates=n_surrogates,
-            alpha=alpha,
             seed=seed,
             table_row_counts=table_row_counts,
+            top_n=top_n,
+            deadline_monotonic=deadline,
         )
     except Exception as exc:
         logger.warning("causal_geometry_production_cycle_measurement_failed: %s", exc, exc_info=True)
@@ -133,6 +157,25 @@ def run_causal_geometry_production_cycle(
             "proposals_created": 0,
             "proposals_skipped_pending_duplicate": 0,
             "snapshot_published": False,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+        }
+
+    if generation != current_measurement_generation():
+        logger.warning(
+            "causal_geometry_production_cycle_abandoned_after_timeout snapshot_id=%s",
+            snapshot.snapshot_id,
+        )
+        return {
+            "ok": False,
+            "stage": "timeout_abandoned",
+            "error": "measurement generation invalidated; orphan to_thread skipped publish",
+            "snapshot_id": snapshot.snapshot_id,
+            "insufficient_data": snapshot.insufficient_data,
+            "candidates_found": 0,
+            "proposals_created": 0,
+            "proposals_skipped_pending_duplicate": 0,
+            "snapshot_published": False,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
         }
 
     # Publishing is best-effort and must never fail the measurement/proposal
@@ -196,6 +239,7 @@ def run_causal_geometry_production_cycle(
             "proposals_created": 0,
             "proposals_skipped_pending_duplicate": 0,
             "snapshot_published": snapshot_published,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
         }
 
     return {
@@ -208,4 +252,5 @@ def run_causal_geometry_production_cycle(
         "candidates_found": len(proposals),
         "proposals_created": created,
         "proposals_skipped_pending_duplicate": skipped,
+        "elapsed_seconds": round(time.monotonic() - started, 3),
     }

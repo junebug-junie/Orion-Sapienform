@@ -229,6 +229,15 @@ def test_the_order_reads_the_organ_roundup_unless_its_flag_is_off():
     assert off.submitted[0]["brief"]["material"]["organ_roundup"] is None
 
 
+def test_hub_wires_the_body_change_reviews_flag_into_the_desk():
+    src = (Path(__file__).resolve().parents[1] / "scripts" / "main.py").read_text()
+    assert "body_change_reviews_enabled=settings.ORION_DAY_BODY_CHANGE_REVIEWS" in src
+    env = (Path(__file__).resolve().parents[1] / ".env_example").read_text()
+    assert "\nORION_DAY_BODY_CHANGE_REVIEWS=true\n" in env
+    field = __import__("app.settings", fromlist=["Settings"]).Settings.model_fields["ORION_DAY_BODY_CHANGE_REVIEWS"]
+    assert field.default is True and field.alias == "ORION_DAY_BODY_CHANGE_REVIEWS"
+
+
 def test_hub_wires_the_roundup_flag_into_the_desk():
     src = (Path(__file__).resolve().parents[1] / "scripts" / "main.py").read_text()
     assert "organ_roundup_enabled=settings.ORION_DAY_ORGAN_ROUNDUP_ENABLED" in src

@@ -1,6 +1,6 @@
 """scripts/sync_fcc_sandbox_after_deploy.sh: refresh Orion's FCC sandbox after a deploy.
 
-A fake `docker` on PATH stands in for the Hub container, so no test ever reaches
+A fake `docker` on PATH stands in for the harness governor container (never the Hub: issue #4358), so no test ever reaches
 the real sandbox. The helper must print one verdict line and always exit 0.
 """
 
@@ -18,7 +18,8 @@ HELPER = ROOT / "scripts" / "sync_fcc_sandbox_after_deploy.sh"
 # answers with $FAKE_EXEC_OUT / $FAKE_EXEC_RC.
 _FAKE_DOCKER = """#!/bin/sh
 case "$1" in
-  ps) [ -n "$FAKE_HUB" ] && printf '%s\\n' "$FAKE_HUB"; exit 0 ;;
+  ps) case "$*" in *com.docker.compose.project=orion-harness-governor*) ;; *) exit 0 ;; esac
+      [ -n "$FAKE_HUB" ] && printf '%s\\n' "$FAKE_HUB"; exit 0 ;;
   exec) shift; printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
         [ -n "$FAKE_EXEC_OUT" ] && printf '%s\\n' "$FAKE_EXEC_OUT"
         exit "${FAKE_EXEC_RC:-0}" ;;
@@ -46,7 +47,7 @@ def _repo(tmp_path: Path) -> Path:
     return repo
 
 
-def _run(tmp_path: Path, repo: Path, *, hub: str = "orion-athena-hub", out: str = "",
+def _run(tmp_path: Path, repo: Path, *, hub: str = "orion-athena-harness-governor", out: str = "",
          rc: int = 0, args: tuple[str, ...] = ()) -> tuple[subprocess.CompletedProcess, list[str]]:
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
@@ -67,7 +68,7 @@ def _run(tmp_path: Path, repo: Path, *, hub: str = "orion-athena-hub", out: str 
     return completed, (log.read_text().splitlines() if log.exists() else [])
 
 
-def test_ok_runs_the_sync_inside_the_hub_container(tmp_path: Path) -> None:
+def test_ok_runs_the_sync_inside_the_governor_container(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     completed, execs = _run(tmp_path, repo, out="result=synced workspace=/mnt/orion-fcc/repo head=abc commits_advanced=3")
     assert completed.returncode == 0
@@ -77,7 +78,7 @@ def test_ok_runs_the_sync_inside_the_hub_container(tmp_path: Path) -> None:
         "ok result=synced workspace=/mnt/orion-fcc/repo head=abc commits_advanced=3 "
         f"deploy_head={head[:12]}"
     )
-    assert execs == ["orion-athena-hub python3 -m orion.fcc.sandbox_sync --wait-s 0"]
+    assert execs == ["orion-athena-harness-governor python3 -m orion.fcc.sandbox_sync --wait-s 0"]
 
 
 def test_declined_sync_is_reported_failed_with_exit_zero(tmp_path: Path) -> None:
@@ -98,7 +99,7 @@ def test_turn_in_flight_reads_as_deferred_not_failed(tmp_path: Path) -> None:
 def test_docker_client_timeout_is_named(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     completed, _ = _run(tmp_path, repo, out="", rc=124)
-    assert completed.stdout.strip() == "failed reason=timeout rc=124 container=orion-athena-hub"
+    assert completed.stdout.strip() == "failed reason=timeout rc=124 container=orion-athena-harness-governor"
 
 
 def test_second_pending_retry_is_skipped(tmp_path: Path) -> None:
@@ -124,13 +125,13 @@ def test_image_without_the_cli_reads_as_no_verdict(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     completed, _ = _run(tmp_path, repo, out="", rc=0)
     assert completed.returncode == 0
-    assert completed.stdout.strip() == "failed reason=no_verdict rc=0 container=orion-athena-hub"
+    assert completed.stdout.strip() == "failed reason=no_verdict rc=0 container=orion-athena-harness-governor"
 
 
-def test_no_hub_container_skips(tmp_path: Path) -> None:
+def test_no_governor_container_skips(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     completed, execs = _run(tmp_path, repo, hub="")
-    assert completed.stdout.strip() == "skipped reason=hub_not_running"
+    assert completed.stdout.strip() == "skipped reason=governor_not_running"
     assert execs == []
 
 

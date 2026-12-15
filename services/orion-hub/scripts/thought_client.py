@@ -15,12 +15,28 @@ logger = logging.getLogger("hub.bus.thought")
 
 _THOUGHT_SUBSCRIBER_WAIT_ATTEMPTS = 3
 _THOUGHT_SUBSCRIBER_WAIT_SEC = 1.0
+# The car-session hold is stored on the broadcast row for the act bind.
+# Thought validates that nested model with extra=forbid. An image from before
+# this commit rejects the three keys and fails the chat turn. Dropping them
+# on this message leaves the stored row unchanged.
+_WORLD_BODY_HOLD_KEYS = ("held_open_loop_id", "held_node_ids", "held_since")
 
 
 @dataclass(frozen=True, slots=True)
 class ThoughtReactResult:
     thought: ThoughtEventV1 | None = None
     failure_reason: str | None = None
+
+
+def _drop_world_body_hold(payload: dict) -> None:
+    association = payload.get("association")
+    if not isinstance(association, dict):
+        return
+    broadcast = association.get("broadcast")
+    if not isinstance(broadcast, dict):
+        return
+    for key in _WORLD_BODY_HOLD_KEYS:
+        broadcast.pop(key, None)
 
 
 async def _thought_request_subscribers(bus: OrionBusAsync, channel: str) -> int:
@@ -88,6 +104,7 @@ class ThoughtClient:
             # Absent stage-4 hold ref: keep the old wire shape. (An un-upgraded orion-thought would
             # silently DROP a present ref -- no extra="forbid" -- so it must deploy first.)
             payload.pop("gpu_lease", None)
+        _drop_world_body_hold(payload)
         envelope = BaseEnvelope(
             kind="stance.react.request.v1",
             source=self._source,

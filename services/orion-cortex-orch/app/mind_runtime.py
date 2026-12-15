@@ -550,6 +550,10 @@ def build_mind_run_request(
     # tier (engine.carries_live_turn); anything else stays sheddable.
     raw_origin = meta.get("utterance_origin")
     utterance_origin = raw_origin if raw_origin in ("juniper", "orion") else None
+    # False = Mind must not spawn its unheld background metacog trigger (route metacog -> circe gpu3). A producer
+    # that sets it (a session round-up, issue #4131) is kept off gpu3 on this path too, not only on the stance path
+    # (orion-thought's mind_enrichment). Only an explicit False turns it off (Orion, #4141 r2 Q6).
+    background_metacog = meta.get("background_metacog", True) is not False
     user_text = (
         (client_request.context.user_message or client_request.context.raw_user_text or "") or ""
     ).strip()
@@ -635,6 +639,7 @@ def build_mind_run_request(
         snapshot_inputs=snapshot,
         policy=policy,
         utterance_origin=utterance_origin,
+        background_metacog=background_metacog,
     )
 
 

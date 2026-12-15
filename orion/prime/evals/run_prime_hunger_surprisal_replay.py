@@ -45,7 +45,14 @@ from typing import Any, Iterable
 
 from orion.grammar.evals.act_replay_ran import RAN_JSON_SQL, replay_ran
 from orion.prediction.surprisal import OUTCOME_Q_FLOOR, outcome_surprisal
-from orion.prime.hunger import DAILY_BUDGET, SURPRISE_BAR_NATS, is_own_thought_act, pick_surprises
+from orion.prime.hunger import (
+    DAILY_BUDGET,
+    SURPRISE_BAR_FLOOR,
+    SURPRISE_BAR_NATS,
+    is_held_output_used_act,
+    is_own_thought_act,
+    pick_surprises,
+)
 from orion.schemas.temporal_self import HUNGER_SURPRISES_CAP
 
 Q_FLOOR = OUTCOME_Q_FLOOR  # Patch B: q floored at 0.01, so one miss is at most 4.6 nats
@@ -111,6 +118,8 @@ def rows_from(acts: Iterable[dict], forecasts: Iterable[dict]) -> list[dict]:
             if kind in OWN_KINDS or is_own_thought_act(kind, {"dispatch_kind": f"act:{a['verb']}",
                                                                "target_id": a["actor"]}):
                 continue
+            if is_held_output_used_act(kind, {"signal_id": a.get("signal")}):
+                continue  # held out until Patch 3's citing-organ gate (temporal_self_store _HUNGER_HELD_OUTPUT_USED)
             out.append({"event_id": f"{kind}:{a['act_id']}", "source_kind": kind, "occurred_at": _t(a["at"]),
                         "surprise_nats": s, "family": f"{a['actor']}.{a['verb']}"})
     for f in forecasts:
@@ -122,7 +131,7 @@ def rows_from(acts: Iterable[dict], forecasts: Iterable[dict]) -> list[dict]:
 def simulate(rows: list[dict], start: datetime, end: datetime, *, cap: int = HUNGER_SURPRISES_CAP,
              every: timedelta = READ_EVERY) -> dict[str, Any]:
     """Hunger reads in [start, end]: per read, rows over the bar in (read - 24 h, read], picked by pick_surprises."""
-    over = [r for r in rows if r["surprise_nats"] >= SURPRISE_BAR_NATS]
+    over = [r for r in rows if r["surprise_nats"] >= SURPRISE_BAR_FLOOR]
     times = [r["occurred_at"] for r in over]
     first_pick: dict[str, datetime] = {}
     seen_full_only: dict[str, bool] = {}
@@ -164,7 +173,7 @@ def simulate_wakes(rows: list[dict], start: datetime, end: datetime, *, cap: int
     sight; guard 5 lets each row wake once), while fewer than ``budget`` thoughts started in the last 24 h. One wake
     per read (the read interval equals PRIME_REFRACTORY_SEC, 300 s live). Upper bound: no other need competes for
     the budget, no cite removes a row, and guard 1's halving after a thought that changed nothing is not modelled."""
-    over = [r for r in rows if r["surprise_nats"] >= SURPRISE_BAR_NATS]
+    over = [r for r in rows if r["surprise_nats"] >= SURPRISE_BAR_FLOOR]
     times = [r["occurred_at"] for r in over]
     woke: set[str] = set()
     wakes: list[tuple[datetime, dict]] = []

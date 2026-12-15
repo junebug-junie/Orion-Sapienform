@@ -79,8 +79,10 @@ async def test_open_has_an_honest_expectation_and_close_shares_its_act_id(monkey
     assert [e.event_kind for e in opened] == ["act_opened"]
     act = opened[0].act
     assert act.verb == "make" and act.actor == "thought.painting" and act.level == "deliberate"
-    assert act.expect.signal_id == "artifact_produced"
-    assert act.expect.horizon_sec == visual_steps.PAINTING_HORIZON_SEC and "deadline" in act.expect.basis
+    # thought.painting is listed in config/grammar/output_used_families.yaml (act consequence bets, Patch 1b): it bets
+    # another organ uses the painting, 24 h horizon; the run's own deadline stays in the basis.
+    assert act.expect.signal_id == "output_used" and act.expect.horizon_sec == 86400.0
+    assert f"deadline {visual_steps.PAINTING_HORIZON_SEC:.0f}s" in act.expect.basis and "deadline" in act.expect.basis
     assert opened[0].provenance.source_service == "orion-thought"
     closed = await _drive(monkeypatch, "caption", _res("caption", "done", outcome="produced", reason="ok"))
     assert [e.event_kind for e in closed] == ["act_closed"]

@@ -1806,9 +1806,9 @@ class EndogenousOutreach:
         """This socket is processing an inbound message.
 
         ``active_turn["correlation_id"]`` is NOT sufficient on its own: the ws
-        handler only sets it for the unified-``orion`` and ``agent-claude``
-        lanes, while the UI's Quick, Story, and Agent modes all fall through to
-        the general cortex path and never touch it. This flag is set for every
+        handler only sets it for the unified ``orion``/``agent`` lane, while the
+        UI's Quick and Story modes fall through to the general cortex path and
+        never touch it. This flag is set for every
         inbound message regardless of mode, and cleared when the handler returns
         to ``receive_text()`` -- which is the one point every ``continue`` path
         in that loop passes through.

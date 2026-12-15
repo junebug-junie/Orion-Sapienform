@@ -74,11 +74,11 @@ def _run(
         def _boom_fetch(*args, **kwargs):
             raise RuntimeError("postgres unreachable")
 
-        monkeypatch.setattr(producer_module, "fetch_channels", _boom_fetch)
+        monkeypatch.setattr(producer_module, "fetch_surprise_channels", _boom_fetch)
     else:
         monkeypatch.setattr(
             producer_module,
-            "fetch_channels",
+            "fetch_surprise_channels",
             lambda *a, **k: (channels if channels is not None else _divergent_channels(), {}),
         )
     monkeypatch.setattr(
@@ -116,6 +116,7 @@ def test_successful_cycle_creates_a_new_pending_proposal(monkeypatch) -> None:
     assert result["ok"] is True
     assert result["stage"] == "completed"
     assert result["proposals_created"] == 1
+    assert result["elapsed_seconds"] >= 0
     assert result["proposals_skipped_pending_duplicate"] == 0
     pending = store.list_pending()
     assert len(pending) == 1
@@ -155,17 +156,18 @@ def test_proposal_stage_failure_degrades_without_raising(monkeypatch) -> None:
     assert result["snapshot_id"] is not None
 
 
-def test_insufficient_data_snapshot_yields_zero_candidates_not_an_error(monkeypatch) -> None:
-    # Independent random series -> no significant edges -> insufficient_data.
+def test_unrelated_channels_yield_zero_candidates_not_an_error(monkeypatch) -> None:
+    # Independent series that do not alias the designed cap->cap channel_map.
+    # V2 publishes them as observed_leads (no BH gate) but they are not proposal
+    # candidates.
     rng = np.random.default_rng(99)
     channels = {
-        "cap:transport": _points_for(rng.normal(size=200)),
-        "cap:orchestration": _points_for(rng.normal(size=200)),
+        "body:cpu": _points_for(rng.normal(size=200)),
+        "mind:turns": _points_for(rng.normal(size=200)),
     }
     result, _store, _mock = _run(monkeypatch, channels=channels)
 
     assert result["ok"] is True
-    assert result["insufficient_data"] is True
     assert result["candidates_found"] == 0
     assert result["proposals_created"] == 0
 
@@ -208,6 +210,38 @@ def test_intra_cycle_duplicate_candidates_for_the_same_edge_enqueue_only_one_pro
     assert pending[0].patch.target_ref == "cap:transport->cap:orchestration"
 
 
+def test_published_snapshot_notes_carry_false_lead_count(monkeypatch) -> None:
+    mock_publish = MagicMock(return_value={"ok": True, "error": None})
+    _run(monkeypatch, publish_snapshot_mock=mock_publish)
+    notes = mock_publish.call_args.kwargs["snapshot"].notes
+    assert any("expected false leads" in note for note in notes)
+    assert any("BH q" in note for note in notes)
+
+
+def test_invalidated_generation_skips_publish(monkeypatch) -> None:
+    mock_publish = MagicMock(return_value={"ok": True, "error": None})
+
+    def _fetch(*args, **kwargs):
+        producer_module.invalidate_in_flight_measurement()
+        return _divergent_channels(), {}
+
+    monkeypatch.setattr(producer_module, "fetch_surprise_channels", _fetch)
+    monkeypatch.setattr(producer_module, "load_field_topology", lambda *a, **k: _fixture_topology())
+    monkeypatch.setattr(producer_module, "publish_snapshot", mock_publish)
+    result = producer_module.run_causal_geometry_production_cycle(
+        postgres_uri="postgresql://unused/unused",
+        topology_path="/unused/path.yaml",
+        field_edges=_field_edges(),
+        store=FieldTopologyLearnedWeightsStore(),
+        bus_url="redis://unused/0",
+        now=BASE_TS + timedelta(seconds=250 * BUCKET_SECONDS),
+    )
+    assert result["ok"] is False
+    assert result["stage"] == "timeout_abandoned"
+    assert result["snapshot_published"] is False
+    mock_publish.assert_not_called()
+
+
 def test_successful_cycle_publishes_the_built_snapshot(monkeypatch) -> None:
     mock_publish = MagicMock(return_value={"ok": True, "error": None})
     result, _store, mock_publish = _run(monkeypatch, publish_snapshot_mock=mock_publish)
@@ -217,6 +251,7 @@ def test_successful_cycle_publishes_the_built_snapshot(monkeypatch) -> None:
     call_kwargs = mock_publish.call_args.kwargs
     assert call_kwargs["bus_url"] == "redis://unused/0"
     assert call_kwargs["snapshot"].snapshot_id == result["snapshot_id"]
+    assert call_kwargs["snapshot"].schema_version == "causal.geometry.snapshot.v2"
 
 
 def test_summary_dict_reports_snapshot_published_true_on_success(monkeypatch) -> None:

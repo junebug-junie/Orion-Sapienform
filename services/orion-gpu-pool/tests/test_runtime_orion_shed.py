@@ -96,6 +96,32 @@ def test_drained_at_is_the_first_tick_with_no_background_granted():
     run(go())
 
 
+def test_a_holds_own_call_never_blocks_the_drain_proof_or_counts_as_live_background():
+    """Orion's review of #4265 (round 2, Q1): since #4217 a background run's calls read 'background'.
+    They run only while their hold does, and the hold is counted, so the shed's drain proof and its
+    background_live_at_start count runs and one-shots only (live 14 sheds 10-15..11-15: no hold call
+    was in flight at any drain or end moment, so no past result moves)."""
+    async def go():
+        rt, clock = pool()
+        await boot(rt)
+        rows = [{"lease_id": "h1", "kind": "hold", "priority": "background", "status": "granted"},
+                {"lease_id": "c1", "kind": "request", "priority": "background", "status": "granted",
+                 "hold_lease_id": "h1"}]
+
+        async def live():
+            return rows
+
+        rt.store.live_leases = live
+        res = await rt.orion_shed_request(req())
+        assert res.state == "active" and rt.orion_shed.active.background_live_at_start == 1
+        await rt.orion_shed.on_tick(live_rows=rows, withheld_lease_ids=set())
+        assert rt.orion_shed.active.drained_at is None          # the run itself is still on the card
+        clock.advance(5)
+        await rt.orion_shed.on_tick(live_rows=rows[1:], withheld_lease_ids=set())
+        assert rt.orion_shed.active.drained_at == rt.now()      # only a hold's call left: drained
+    run(go())
+
+
 def test_caps_are_enforced_in_the_pool_gap_daily_and_one_at_a_time():
     async def go():
         caps = OrionShedCaps(max_ttl_sec=900, max_sec_per_day=1800, min_gap_sec=900)

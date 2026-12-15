@@ -106,7 +106,7 @@ def shape_event(row: Mapping[str, Any], organ_of: Mapping[str, str]) -> dict[str
 def shape_cite(row: Mapping[str, Any], organ_of: Mapping[str, str]) -> dict[str, Any]:
     """One ``experience_use`` row: organ ``by`` used an experience that belongs to organ ``from``."""
     event_id = str(row["event_id"])
-    _run_ref, seed_ref = split_citing_ref(str(row.get("citing_ref") or ""))
+    _run_ref, mark, via_ref = split_citing_ref(str(row.get("citing_ref") or ""))
     kind = str(row.get("source_kind") or event_id.split(":", 1)[0])
     label = (
         now_label(kind, row.get("label"), row.get("verdict"), _payload(row.get("payload_json")))
@@ -122,9 +122,10 @@ def shape_cite(row: Mapping[str, Any], organ_of: Mapping[str, str]) -> dict[str,
         "from": organ_of.get(kind, UNREGISTERED),
         "kind": kind,
         "label": label,
-        # "seed": code wrote this cite (reverie #4090, citing_ref "...|seed:<ref>"), not the citing organ's model.
-        "via": "seed" if seed_ref is not None else "model",
-        "seed_ref": seed_ref,
+        # "seed" / "arc": code wrote this cite (#4090 / #4097), not the citing organ's model (#4241).
+        "via": mark or "model",
+        "seed_ref": via_ref if mark == "seed" else None,
+        "arc_ref": via_ref if mark == "arc" else None,
     }
 
 

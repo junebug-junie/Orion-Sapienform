@@ -308,10 +308,9 @@ def fetch_all_series(conn, since: datetime, until: datetime) -> dict[str, TimeSe
 
 
 def _fetch_live_enrichment_series(conn, since: datetime, until: datetime) -> dict[str, TimeSeries]:
-    """Shared channel-set composition behind both fetch_all_series() (offline
-    batch) and resolve_live_enrichment() (live per-tick) -- extracted (review
-    finding, 2026-09-03) so the two can't silently drift onto different channel
-    sets if this list is ever revisited.
+    """Channel-set composition behind fetch_all_series() (offline batch). Its live
+    per-tick twin, resolve_live_enrichment(), retired 2026-12-02 with the
+    orion-field-digester anomaly scorer that called it (#4310).
 
     `action_warrant` left this set on 2026-11-07: it was read from
     substrate_proposal_frames, and the proposal rung retired (ladder retirement
@@ -370,48 +369,3 @@ def enrich_corpus(
     until = max(r.generated_at for r in rows)
     series_by_name = fetch_all_series(conn, since, until)
     return {name: asof_forward_fill(rows, series) for name, series in series_by_name.items()}
-
-
-def resolve_live_enrichment(
-    conn, *, now: datetime, lookback_hours: float = 0.25
-) -> dict[str, float]:
-    """Live counterpart to `enrich_corpus()`, added 2026-09-03 for
-    `services/orion-field-digester/app/anomaly_scorer.py`'s per-tick scoring loop.
-    Resolves the SINGLE latest known value (not a forward-filled per-row series) for
-    each of the live-enrichment channels (`heartbeat_mean_ratio`,
-    no prediction-error channel any more: bus_synaptic, chat, biometrics and execution were all
-    retired 2026-11, so the v4 scorer 0.0-fills those four channels) as of `now`, over a
-    narrow trailing window -- these are the only phi-v2-audit channels the live
-    scorer's in-process row-building path does not already produce (`action_warrant`
-    was a sixth until 2026-11-07; the digester now computes it in-process); every other v4 channel (including all 5 cabinet channels)
-    reaches it the same way it reaches `field_channel_corpus.v1`, with no gap.
-
-    `lookback_hours` defaults to 15 minutes -- `attention_self_model`'s real cadence
-    is ~30.6s (live-confirmed in this module's other docstrings), so 15 minutes is
-    ~29x margin over it while keeping the query itself
-    cheap and index-bound. Widen only if a live producer gap longer than that is
-    actually observed -- this is a reversible keyword default, not a schema/contract
-    decision.
-
-    A channel with no reading anywhere in [now - lookback_hours, now] is left
-    ENTIRELY ABSENT from the returned dict -- never fabricated as 0.0, same
-    convention as `asof_forward_fill()`. The caller is responsible for treating a
-    fully-empty return (all 5 channels absent) as worth logging loudly -- it can mean
-    the join found nothing at all (wrong table/column, DB unreachable, a real
-    producer outage longer than the lookback), not that this tick is calm.
-
-    Uses `_fetch_live_enrichment_series()` -- the shared composition behind this
-    and `fetch_all_series()`. `attention_self_model` genuinely needs the real
-    lookback window: its two field-groups can land on different rows (see that
-    function's own docstring); its cadence (~30.6s) keeps the window small (~29
-    rows at the default lookback).
-    """
-    since = now - timedelta(hours=lookback_hours)
-    series_by_name = _fetch_live_enrichment_series(conn, since, now)
-    latest: dict[str, float] = {}
-    for series in series_by_name.values():
-        if not series:
-            continue
-        _ts, values = series[-1]  # fetch_* queries already ORDER BY ... ASC
-        latest.update(values)
-    return latest

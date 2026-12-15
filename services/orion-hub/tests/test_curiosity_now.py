@@ -54,6 +54,17 @@ def test_section_lists_each_item_with_its_cite_tag_and_salience():
     assert "At most 3 count" in text
 
 
+def test_parse_now_drops_an_unknown_kind_and_keeps_the_rest():
+    body = _now_body()
+    body["items"] = [
+        {**body["items"][0], "event_id": "nope:1", "source_kind": "not_a_real_kind"},
+        *body["items"],
+    ]
+    now = parse_now(body)
+    assert now is not None
+    assert [item.event_id for item in now.items] == ["visual_run:p1", "prediction_surprise:x:7"]
+
+
 def test_no_now_or_an_empty_now_renders_no_section():
     assert format_now_section(None) == []
     assert format_now_section(parse_now(_now_body(n=0))) == []

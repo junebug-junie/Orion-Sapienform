@@ -224,6 +224,31 @@ async def test_non_budget_errors_keep_the_old_partial_path() -> None:
     assert result.cut_short_reason is None
 
 
+@pytest.mark.asyncio
+async def test_review_ceiling_keeps_the_earlier_answer_even_when_the_review_used_tools() -> None:
+    """A long review is not a cut-short findings dump. The answer from before it is the draft."""
+    from orion.fcc.turn_end_review_hook import REVIEW_CEILING_ERROR_CODE
+    from orion.harness.cut_short import is_cut_short_code
+
+    earlier = "Here is the answer Juniper already had, in full."
+
+    async def _runner(**_: Any) -> AsyncIterator[dict[str, Any]]:
+        for line in _tool_round("t1", "review agent notes that must not replace the answer"):
+            yield _step(json.loads(line))
+        yield {
+            "type": "error",
+            "error": "review ceiling",
+            "error_code": REVIEW_CEILING_ERROR_CODE,
+            "llm_response": earlier,
+        }
+
+    assert not is_cut_short_code(REVIEW_CEILING_ERROR_CODE)
+    result = await HarnessRunner(AsyncMock(), fcc_runner=_runner).run(_request("c-review-ceiling"))
+    assert result.draft_text == earlier
+    assert result.cut_short_reason is None
+    assert CUT_SHORT_MARKER not in result.draft_text
+
+
 def test_findings_ignore_string_user_messages_and_cap_length() -> None:
     findings = TurnFindings()
     findings.observe({"type": "user", "raw": {"type": "user", "message": {

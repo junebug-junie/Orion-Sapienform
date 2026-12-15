@@ -417,11 +417,14 @@ sim_world:
     square: Square
     homes: Homes
   # Only stock a template or routine moves: coffee (meals, deliveries) and
-  # parts (deliveries, repairs). Residents hold cash.
+  # parts (deliveries, repairs). Residents hold cash and parts (scenes).
   place_stock:
     diner: {coffee: 24}
     workshop: {parts: 4}
-  facts: {}
+  # Ground truth the scene writer / belief path can talk about.
+  facts:
+    shipment.cancelled: false
+    generator.fixed: false
 
 # Sprite assignments for AI Town (data/characters.ts + joinWorld).
 # Presentation locked against 32x32folk.png: girl names get girl sheets,

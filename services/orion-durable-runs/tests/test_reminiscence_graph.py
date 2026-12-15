@@ -378,7 +378,10 @@ def test_the_prompts_are_lean_and_spell_out_every_command():
         assert f"reminisce {h} saved <hop_id>" in p and "week 1 of the 71 weeks" in p and "2025-06-24..2025-06-30" in p
     assert "python -P -m orion.dig open 2025-06-30" in prompts["hop:what_it_was"]
     assert "no lived record" in prompts["hop:what_it_was_like"] and "2026-07-23" in prompts["hop:what_it_was_like"]
-    assert "dig portrait" in prompts["hop:where_i_am_now"] and "capacities gaps" in prompts["hop:where_im_going"]
+    assert "dig portrait" in prompts["hop:where_i_am_now"]
+    going = prompts["hop:where_im_going"]
+    assert "gap-diff" in going and "do not re-list every gap" in going
+    assert "capacities gaps" in going  # full list only when no earlier snapshot
     cross = prompts[CROSS_READ_STEP]
     assert "python -P -m orion.dig close 2025-06-30" in cross and CROSS_READ_DONE in cross and "at most 2" in cross
 

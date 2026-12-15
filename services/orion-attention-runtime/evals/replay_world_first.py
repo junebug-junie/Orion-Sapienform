@@ -219,11 +219,13 @@ def _load(dsn: str, since: datetime):
     from sqlalchemy import create_engine, text
 
     from orion.attention.world_first import CHAT_TURN_TIMES_SQL
+    from orion.prediction.signal_history_sql import HISTORY_WITH_MOVED_SOURCE_SQL
 
     e = create_engine(dsn)
     with e.connect() as c:
+        # The shared history source: alarms and cameras from the signal table (#3831).
         pe = c.execute(text(
-            "SELECT node_id, observed_at, value FROM substrate_node_prediction_error_history "
+            f"SELECT node_id, observed_at, value FROM {HISTORY_WITH_MOVED_SOURCE_SQL} "
             "WHERE observed_at >= :s"), {"s": since}).fetchall()
         turns = [r[0] for r in c.execute(text(CHAT_TURN_TIMES_SQL), {"since": since.replace(tzinfo=None)})]
         st = c.execute(text(

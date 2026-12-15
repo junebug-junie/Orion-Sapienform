@@ -9,8 +9,12 @@ hid something lists it in ``gaps``, so the omission is visible.
 * dream_hypothesis / dream_cycle: the dream experiment's own list, ``orion.dream.introspect_sql.BLIND_FORBIDDEN_COLUMNS``
   (``arm``, ``ref_a``, ``ref_b``, ``cycle_json``; cycle_json holds the arm of every replay pair). A hypothesis not yet
   offered to Orion is hidden whole (``row_hidden``): curiosity shows each one once, arm hidden, and only then.
-  orion_readonly can still read these tables directly today (#4085).
+  orion_readonly cannot read these tables (2026-12-02, #4085).
 * temporal_self_event: ``payload_json.arm``, except on self-inquiry curiosity runs (mirrors the view).
+* personality_evidence ``meta.arm``, attention_loop_outcome ``features_at_close.arm``, dream_day ``material``
+  (each replay pair with its arm): mirror their orion_scope views (#4123).
+* prediction_intervention, substrate_world_action_episodes: ``arm``, and the episodes' ``settlement_state``, which
+  recovers it (NULL on every control row, 'expired' on every treated row, 2026-12-02). Orion cannot read either (#4190).
 """
 
 from __future__ import annotations
@@ -24,6 +28,11 @@ BLIND_COLUMNS: dict[str, frozenset[str]] = {
     "dream_hypothesis": frozenset(DREAM_BLIND),
     "dream_cycle": frozenset(DREAM_BLIND),
     "temporal_self_event": frozenset({"payload_json.arm"}),
+    "personality_evidence": frozenset({"meta.arm"}),
+    "attention_loop_outcome": frozenset({"features_at_close.arm"}),
+    "dream_day": frozenset({"material"}),
+    "prediction_intervention": frozenset({"arm"}),
+    "substrate_world_action_episodes": frozenset({"arm", "settlement_state"}),
 }
 HIDDEN_GAP = "hidden: experiment blind ({cols} on {table})"
 

@@ -32,7 +32,8 @@ def build_heartbeat_chassis() -> HeartbeatOnly:
             bus_url=s.orion_bus_url,
             bus_enabled=s.orion_bus_enabled,
             heartbeat_interval_sec=s.heartbeat_interval_sec,
-        )
+        ),
+        heartbeat_details=worker.causal_geometry_heartbeat_details,
     )
 
 
@@ -69,8 +70,4 @@ app = FastAPI(title="orion-field-digester", lifespan=lifespan)
 @app.get("/health")
 async def health() -> dict[str, object]:
     payload: dict[str, object] = {"status": "ok", "service": get_settings().service_name}
-    if worker._anomaly_scorer is not None:
-        payload["field_channel_anomaly"] = worker._anomaly_scorer.status()
-    else:
-        payload["field_channel_anomaly"] = {"enabled": False}
     return payload

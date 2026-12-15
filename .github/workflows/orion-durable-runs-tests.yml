@@ -3,6 +3,9 @@ name: orion-durable-runs tests
 on:
   pull_request:
     paths:
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "orion/prime/hunger.py"   # hunger's surprise bar and filter (tests/test_prime_hunger_sql_postgres.py)
+      - "config/grammar/**"
       - "services/orion-gpu-pool/app/**"
       - "orion/gpu_pool/**"
       - "orion/durable_runs/**"   # turn_identity.py: the turn id rule app/graph.py stamps
@@ -136,6 +139,9 @@ on:
   push:
     branches: [main]
     paths:
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "orion/prime/hunger.py"   # hunger's surprise bar and filter (tests/test_prime_hunger_sql_postgres.py)
+      - "config/grammar/**"
       - "services/orion-gpu-pool/app/**"
       - "orion/gpu_pool/**"
       - "orion/durable_runs/**"   # turn_identity.py: the turn id rule app/graph.py stamps
@@ -278,15 +284,28 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-durable-runs/requirements.txt
+            services/orion-durable-runs/tests/requirements-acceptance.txt
+            requirements-dev.txt
       - name: Install deps (services/orion-durable-runs/requirements.txt)
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r services/orion-durable-runs/requirements.txt
           python -m pip install -r requirements-dev.txt
           python -m pip install -r services/orion-durable-runs/tests/requirements-acceptance.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-durable-runs/requirements.txt
+            services/orion-durable-runs/tests/requirements-acceptance.txt
+            requirements-dev.txt
       - name: Pytest services/orion-durable-runs/tests
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -305,6 +324,7 @@ jobs:
           python -m pytest -q -p no:cacheprovider \
             services/orion-dream/tests/test_dream_carry.py \
             services/orion-dream/tests/test_dream_carry_now.py \
+            services/orion-dream/tests/test_dream_cycle_act.py \
             services/orion-dream/evals/test_dream_carry_eval.py \
             services/orion-dream/evals/test_dream_carry_now_eval.py
       - name: Curiosity compaction — sleep scheduling, real Postgres recovery, chronology replay
@@ -428,13 +448,24 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-llm-gateway/requirements.txt
+            requirements-dev.txt
       - name: Install Gateway and test dependencies
         run: |
           python -m pip install -r services/orion-llm-gateway/requirements.txt
           python -m pip install -r requirements-dev.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-llm-gateway/requirements.txt
+            requirements-dev.txt
       - name: Gateway transport regressions
         env:
           PYTHONPATH: ${{ github.workspace }}

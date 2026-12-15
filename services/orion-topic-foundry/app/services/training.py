@@ -27,7 +27,7 @@ from app.services.embedding_client import VectorHostEmbeddingProvider
 from app.services import act_emit
 from app.services.bus_events import get_bus_publisher
 from app.services.enrichment import run_enrichment_sync
-from app.services.llm_client import get_llm_client
+from app.services.llm_client import RUN_LEASE_TURN, get_llm_client
 from app.services.types import BoundaryContext, RowBlock
 from app.services.windowing import build_segments_with_stats
 from app.settings import settings
@@ -333,6 +333,9 @@ def _run_training(
         model_ref=f"topic_foundry_model:{model_row.get('name', 'unknown')}:{model_row.get('version', 'unknown')}",
     )
     _shadow_bid_run_start(run_id)
+    # Every LLM call below leases the GPU under the act's correlation id (issue #4740), so the act's
+    # close fill can charge it watt-hours. Reset in the finally: the worker thread is reused.
+    lease_turn = RUN_LEASE_TURN.set(act_emit.run_correlation_id(run_id))
 
     try:
         start = time.monotonic()
@@ -451,6 +454,7 @@ def _run_training(
         # Anything that escaped both paths above (a BaseException) still closes, at 0. A no-op
         # after a close above: the trace closes once.
         act.close(False, "exited_without_outcome")
+        RUN_LEASE_TURN.reset(lease_turn)
 
 
 def _publish_run_complete(run: RunRecord, model_row: Dict[str, Any]) -> None:

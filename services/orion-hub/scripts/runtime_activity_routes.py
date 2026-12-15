@@ -183,6 +183,8 @@ class RuntimeActivityFeeds:
             return
         import time
 
+        # Which seat each turn really holds, before the bump below publishes it.
+        self._activity.pool_leases(state.get("leases") if isinstance(state, dict) else None)
         self._activity.gateway_admission(pool_lanes(state, list(getattr(feed, "events", []) or []), now_ts=time.time()))
 
     async def _poll_loop(self) -> None:

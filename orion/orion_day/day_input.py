@@ -57,6 +57,7 @@ from orion.orion_day.budget import (
     extract_refs,
     juniper_chat_ref,
     reading_change_lines,
+    review_section_lines,
 )
 from orion.orion_day.gather import DEFAULT_GITHUB_REPO, gather_orion_day
 from orion.schemas.orion_day import (
@@ -84,7 +85,7 @@ VISUAL_TAIL_ITEMS = 6
 
 # Source names in source_chars / source_shares, in digest order. "frame" = header, headings, joins.
 SOURCES = ("frame", "chronology", "temporal_core", "juniper", "dream_day", "roundup", "curiosity", "self_sense", "reveries",
-           "walkway", "world_pulse", "github", "dreams", "visual_reveries", "readings")
+           "reviews", "walkway", "world_pulse", "github", "dreams", "visual_reveries", "readings")
 
 
 # Tail sections the roundup replaces (spec Part A.7, "Where it goes"), each by the organ that carries it. A
@@ -289,6 +290,9 @@ def _tail_sections(material: OrionDayMaterialV1, tz: ZoneInfo) -> list[tuple[str
     """(source name, lines) in tail order: the short fixed items first, readings last (they are the
     longest list and fill what is left). Every line already trimmed."""
     out: list[tuple[str, list[str]]] = []
+    reviews = review_section_lines(material)
+    if len(reviews) > 1:
+        out.append(("reviews", reviews))
     replaced = roundup_replaced(material)
     if material.walkway_day is not None and "walkway" not in replaced:
         w = material.walkway_day

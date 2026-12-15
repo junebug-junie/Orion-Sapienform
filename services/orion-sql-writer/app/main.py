@@ -904,6 +904,36 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error("vision_events.stream_id check failed: %s", e)
 
+    # Explore-talk turn_origin. Hand-applied (manual_migration_explore_talk_v1.sql).
+    # Until the column is there, chat turns still write and the stamp is omitted.
+    # A missing column must not fail the whole insert.
+    try:
+        from app import worker as _worker
+
+        with engine.connect() as conn:
+            chat_ready = conn.exec_driver_sql(
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_name = 'chat_history_log' AND column_name = 'turn_origin'"
+            ).first() is not None
+            town_ready = conn.exec_driver_sql(
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_name = 'aitown_chat_history_log' AND column_name = 'turn_origin'"
+            ).first() is not None
+        _worker.set_chat_turn_origin_ready(chat=chat_ready, town=town_ready)
+        if not chat_ready:
+            logger.error(
+                "chat_history_log.turn_origin MISSING -- turns still write, the stamp is omitted; "
+                "apply services/orion-sql-db/manual_migration_explore_talk_v1.sql"
+            )
+    except Exception as e:
+        logger.error("chat turn_origin check failed: %s", e)
+        try:
+            from app import worker as _worker
+
+            _worker.set_chat_turn_origin_ready(chat=False, town=False)
+        except Exception:
+            logger.error("chat turn_origin fail-closed set failed", exc_info=True)
+
     # Deliberately NOT inside the long bootstrap transaction above, and
     # verified rather than assumed. Backs
     # orion/substrate/metacog_trend_signals.py::latest_biometrics_induction_by_node,
@@ -943,6 +973,35 @@ async def lifespan(app: FastAPI):
             )
     except Exception as e:
         logger.error("biometrics induction index migration failed: %s", e)
+
+    # Own transaction + verify (same hazard as biometrics induction index above).
+    # Backs orion/grammar/act_ledger.py::_juniper_chat_in_window (issue #4295 quiet void):
+    # EXISTS over ingress hops in (opened_at, horizon_at]. Live 2026-12-07: seq scan of
+    # ~198k rows took 227s (Orion PR #4532 r2); SQL_WRITER_DB_STATEMENT_TIMEOUT_MS=30000
+    # cancels the probe, _isolated returns unread, quiet void never fires. Partial index
+    # on ingress seq-0 by ts makes the window probe an index range.
+    try:
+        with engine.begin() as conn:
+            ddl = GuardedDDL(conn.exec_driver_sql, lambda q: conn.exec_driver_sql(q).fetchall())
+            ddl(
+                "CREATE INDEX IF NOT EXISTS cockpit_turn_sighting_ingress_ts_idx "
+                "ON cockpit_turn_sighting (ts) "
+                "WHERE stage = 'ingress' AND seq = 0;"
+            )
+        with engine.connect() as conn:
+            present = conn.exec_driver_sql(
+                "SELECT 1 FROM pg_indexes "
+                "WHERE indexname = 'cockpit_turn_sighting_ingress_ts_idx';"
+            ).first()
+        if present:
+            logger.info("🔎 cockpit_turn_sighting_ingress_ts_idx present")
+        else:
+            logger.error(
+                "cockpit_turn_sighting_ingress_ts_idx MISSING after CREATE INDEX -- "
+                "output_used quiet-void probe will hit statement_timeout and never void"
+            )
+    except Exception as e:
+        logger.error("cockpit_turn_sighting ingress ts index migration failed: %s", e)
 
     # Deliberately NOT inside the long bootstrap transaction above (review
     # finding). That block runs ~700 statements under one engine.begin() with a
@@ -1012,6 +1071,55 @@ async def lifespan(app: FastAPI):
             )
     except Exception as e:
         logger.warning("chat_stance_belief_log interaction_regime/task_mode migration warning: %s", e)
+
+    # Epic 0a: raw classifier vs effective regime/mode. Same UndefinedColumn
+    # hazard as the block above — a missing column fails every insert, not
+    # just the classification rows. Literals here (not a loop over an import)
+    # so test_boot_ddl_guarded can see every guarded statement.
+    try:
+        with engine.begin() as conn:
+            ddl = GuardedDDL(conn.exec_driver_sql, lambda q: conn.exec_driver_sql(q).fetchall())
+            ddl(
+                "ALTER TABLE IF EXISTS chat_stance_belief_log "
+                "ADD COLUMN IF NOT EXISTS raw_interaction_regime TEXT;"
+            )
+            ddl(
+                "ALTER TABLE IF EXISTS chat_stance_belief_log "
+                "ADD COLUMN IF NOT EXISTS raw_task_mode TEXT;"
+            )
+            ddl(
+                "ALTER TABLE IF EXISTS chat_stance_belief_log "
+                "ADD COLUMN IF NOT EXISTS classification_mutated BOOLEAN;"
+            )
+    except Exception as e:
+        logger.warning("chat_stance_belief_log classification mutation migration warning: %s", e)
+
+    # Epic 1: needs_self_model_check. Same UndefinedColumn hazard — a missing
+    # column fails every belief insert. Literal here so the boot guard can
+    # see the statement. Matches NEEDS_SELF_MODEL_CHECK_COLUMN_DDL.
+    # Fail boot loud (Orion PR #4533 r3): warn-and-continue left every stance
+    # belief insert dark if the ALTER never landed.
+    try:
+        with engine.begin() as conn:
+            ddl = GuardedDDL(conn.exec_driver_sql, lambda q: conn.exec_driver_sql(q).fetchall())
+            ddl(
+                "ALTER TABLE IF EXISTS chat_stance_belief_log "
+                "ADD COLUMN IF NOT EXISTS needs_self_model_check BOOLEAN;"
+            )
+            present = conn.exec_driver_sql(
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_name = 'chat_stance_belief_log' "
+                "AND column_name = 'needs_self_model_check'"
+            ).fetchone()
+            if present is None:
+                raise RuntimeError(
+                    "chat_stance_belief_log.needs_self_model_check missing after ALTER"
+                )
+    except Exception as e:
+        logger.error(
+            "chat_stance_belief_log needs_self_model_check migration failed: %s", e
+        )
+        raise
 
     # drive_audits retention startup job removed 2026-08-13 (same patch that
     # fully untangled DriveAuditSQL's write path) -- the table and its boot
@@ -1149,6 +1257,14 @@ async def lifespan(app: FastAPI):
     configure_act_ledger(bool(getattr(settings, "sql_writer_act_ledger_enabled", True)))
     configure_act_workspace_binding(bool(getattr(settings, "sql_writer_act_workspace_binding_enabled", True)))
     configure_act_energy_cost(bool(getattr(settings, "sql_writer_act_energy_cost_enabled", True)))
+    from orion.grammar.act_ledger import configure_body_traverse_posterior
+
+    configure_body_traverse_posterior(bool(getattr(settings, "orion_body_traverse_posterior", False)))
+    from orion.grammar.act_ledger import configure_world_body_stamp_max_age
+
+    configure_world_body_stamp_max_age(
+        float(getattr(settings, "attention_world_body_stamp_max_age_sec", 360.0))
+    )
     from orion.grammar.reply_base_rate import configure_reply_base_rate
 
     configure_reply_base_rate(bool(getattr(settings, "sql_writer_act_reply_base_rate_enabled", True)))
@@ -1344,9 +1460,11 @@ def health():
     from app.grammar_truth import build_grammar_operational_snapshot
 
     snap = build_grammar_operational_snapshot()
+    route_map_degraded = settings.route_map_degraded
     return {
-        "ok": snap["ok"],
-        "degraded": snap["degraded"],
+        "ok": snap["ok"] and not route_map_degraded,
+        "degraded": bool(snap["degraded"] or route_map_degraded),
+        "route_map_degraded": route_map_degraded,
         "service": settings.service_name,
         "version": settings.service_version,
     }

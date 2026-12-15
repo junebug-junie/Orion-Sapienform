@@ -222,6 +222,19 @@ class FrameDispatchPolicy:
                 reason="camera_disabled",
             )
 
+        # Selected-frames-only streams (body car Phase 3 spec §3.2, orion-body):
+        # a frame is analyzed only when its pointer says why it was sent
+        # (drive_window / inspect_look). An idle frame never costs the GPU.
+        required = merged_policy.get("require_selection")
+        if required is not None and frame.selection not in set(required or []):
+            cam_state.last_skip_reason = "not_selected"
+            return FrameDispatchDecision(
+                should_dispatch=False,
+                policy_name=policy_name,
+                dispatch_tier=dispatch_tier,
+                reason="not_selected",
+            )
+
         image_path = (frame.image_path or "").strip()
         sha256 = (frame.sha256 or "").strip()
         require_exists = self.require_image_path_exists(camera_id)

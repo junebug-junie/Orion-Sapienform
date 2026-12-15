@@ -1456,6 +1456,7 @@ async def _run_visual_chain_body(
         return chain
 
     try:
+        # This run-once route opens no act (acts open in visual_steps.py), so the chain id is the lease's turn.
         png_bytes = await generate_visual_bytes(plan.prompt, correlation_id=chain_id, bus=bus)
     except DiffusionResourceDeferred as exc:
         chain = build_resource_deferred_chain(

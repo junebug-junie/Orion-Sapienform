@@ -30,11 +30,13 @@ Rows that change after insert (stated, so a live/replay difference is never a su
 from __future__ import annotations
 
 import logging
+import functools
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
+from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql
 from orion.schemas.temporal_self import TemporalSelfEventV1
 from orion.temporal_self.arcs import event_available_at
 from orion.temporal_self.broadcast import BroadcastTickView, tick_from_log_row
@@ -75,9 +77,84 @@ class SourceQuery:
     # that column is missing the query reads it as NULL (a KL row to every reader), so a database without the
     # migration costs only the field, never the whole chronicle window (Orion's review of #4086, question 8).
     surprise_kind_from: str | None = None
+    # (table, column) that may be absent. While missing, the SELECT reads it as NULL so one
+    # late column cannot fail the chronicle window. Same idea as surprise_kind_from.
+    optional_column: tuple[str, str] | None = None
+    # More columns that may be absent. Each missing name is read as NULL. A quoted
+    # copy of the name (a json key) is left alone.
+    optional_columns: tuple[tuple[str, str], ...] = ()
 
 
 # %(lo)s / %(hi)s are the superset bounds (already widened by ``slack``); timestamptz params.
+
+@functools.lru_cache(maxsize=1)
+def rhythm_clock_count() -> int:
+    """How many clocks the registry holds: a census is read only once the measure pass wrote a row for each."""
+    from orion.rhythm.registry import load_clock_registry
+    return len(load_clock_registry().clocks)
+
+
+@functools.lru_cache(maxsize=1)
+def _clock_bands() -> dict[str, tuple[int, Optional[float]]]:
+    from orion.rhythm.registry import load_clock_registry
+    return {cid: (e.band, e.configured_sec) for cid, e in load_clock_registry().clocks.items()}
+
+
+def census_band_verdicts(rows: list[dict], bands: Optional[dict] = None) -> list[dict]:
+    """Each measured clock in a census row gains ``band_verdict`` (orion.rhythm.bands.band_verdict, the same check the
+    measure pass logs as rhythm_band_alarm / rhythm_source_mismatch). The measure row stores no band, so the reader
+    adds it from the registry of this build. A clock in band, unchecked, or skipped gets no key."""
+    import json
+
+    from orion.rhythm.bands import band_verdict
+
+    bands = _clock_bands() if bands is None else bands
+    out: list[dict] = []
+    for row in rows:
+        clocks = row.get("clocks")
+        if isinstance(clocks, str):
+            try:
+                clocks = json.loads(clocks)
+            except ValueError:
+                clocks = None
+        if not isinstance(clocks, list):
+            out.append(row)
+            continue
+        marked = []
+        for c in clocks:
+            if isinstance(c, dict) and not c.get("skip_reason") and c.get("id") in bands:
+                band, configured = bands[c["id"]]
+                v = band_verdict(band, configured, c.get("median_tick_gap_sec"), bool(c.get("burst")))
+                if v is not None:
+                    c = dict(c, band_verdict=v)
+            marked.append(c)
+        out.append(dict(row, clocks=marked))
+    return out
+
+
+def complete_census_rows(rows: list[dict], need: int, warned: set) -> list[dict]:
+    """The census windows that have a row for every registry clock. The measure pass writes one row per clock, one
+    at a time (autocommit, about 43 s live for 46 clocks). A census read in the middle would be stored with some
+    clocks and, once stored, never re-read, so a short window waits. Each short window is logged once per process
+    (``temporal_self_census_incomplete``): a census that never fills (an interrupted pass, a failed skip write)
+    is visible in the log, not silent. The 26 h late probe (LATE_PROBE_OVERRIDES) reads it again once it is full."""
+    keep: list[dict] = []
+    for row in rows:
+        try:
+            have = int(row.get("clock_count") or 0)
+        except (TypeError, ValueError):
+            have = 0
+        if have >= need:
+            keep.append(row)
+            continue
+        key = str(row.get("window_end"))
+        if key not in warned:
+            warned.add(key)
+            logger.warning("temporal_self_census_incomplete window_end=%s rows=%s registry_clocks=%s: "
+                           "not read until every clock has a row", key, have, need)
+    return keep
+
+
 QUERIES: tuple[SourceQuery, ...] = (
     SourceQuery("chat_turn", """
 SELECT id, correlation_id, session_id, source, created_at,
@@ -94,9 +171,10 @@ WHERE o.completed_at >= %(lo)s AND o.completed_at < %(hi)s
 """, slack=timedelta(days=1)),
     SourceQuery("visual_run", """
 SELECT c.chain_id, c.created_at, c.theme_key, c.terminal_reason, a.started_at AS attempt_started_at,
-  a.result_json->'detail'->>'state' AS thermal_state
+  a.result_json->'detail'->>'state' AS thermal_state,
+  a.stage_json->>'act_correlation_id' AS act_correlation_id
 FROM reverie_visual_chain c LEFT JOIN LATERAL (
-  SELECT started_at, result_json FROM reverie_visual_attempt a
+  SELECT started_at, result_json, stage_json FROM reverie_visual_attempt a
   WHERE a.result_json->>'chain_id' = c.chain_id ORDER BY started_at DESC LIMIT 1) a ON true
 WHERE c.created_at >= %(lo)s AND c.created_at < %(hi)s
 """, slack=timedelta(days=1)),
@@ -108,12 +186,17 @@ FROM reverie_visual_attempt
 WHERE started_at >= %(lo)s AND started_at < %(hi)s
   AND outcome IS NOT NULL AND outcome <> 'produced' AND outcome <> ALL(%(in_flight)s)
 """),
+    # A call made inside a hold is not a gpu_wait: it waits only for its own run's previous call, and
+    # since #4217 it reads 'background' like its run (Orion's review of #4265, round 2: without this,
+    # 7 days to 12-02 would have added 731 waits to 1,307, all the run waiting for itself). The
+    # predicate reads the call's own admitted event (orion/gpu_pool/priority_ceiling.py).
     SourceQuery("gpu_wait", """
 SELECT event_id, generated_at, event, holder, priority, work_class, waited_ms, turn_correlation_id
 FROM gpu_pool_events
 WHERE generated_at >= %(lo)s AND generated_at < %(hi)s
   AND priority = 'background' AND holder NOT LIKE 'http:%%'
   AND (event = 'unavailable' OR (event = 'granted' AND waited_ms >= 500))
+  AND """ + not_a_hold_child_sql() + """
 """),
     SourceQuery("dream_cycle", """
 SELECT cycle_id, trigger, status, started_at, ended_at, pressure, replay_count, hypothesis_count,
@@ -181,9 +264,20 @@ WHERE created_at >= %(lo)s AND created_at < %(hi)s
   AND jsonb_typeof(entities::jsonb) = 'array' AND jsonb_array_length(entities::jsonb) > 0
 """),
     # Read by write time (idx_episode_memory_created): available at created_at, so no slack.
+    # Dream-channel rows share the dream.cycle run act (object_ref durable_run:<run_id>), same join as
+    # dream_day (issue #4514). Chat distill is upkeep with no grammar act — act_correlation_id stays NULL.
     SourceQuery("memory_episode", """
-SELECT memory_id::text AS memory_id, episode_id, purpose, occurred_at, created_at
-FROM episode_memory WHERE created_at >= %(lo)s AND created_at < %(hi)s AND occurred_at IS NOT NULL
+SELECT m.memory_id::text AS memory_id, m.episode_id, m.purpose, m.occurred_at, m.created_at,
+  a.act_correlation_id
+FROM episode_memory m
+LEFT JOIN LATERAL (
+  SELECT correlation_id AS act_correlation_id FROM grammar_acts
+  WHERE m.channel = 'dream' AND m.run_id IS NOT NULL
+    AND actor = 'dream.cycle' AND object_ref = 'durable_run:' || m.run_id
+  ORDER BY created_at ASC NULLS LAST, act_id ASC
+  LIMIT 1
+) a ON true
+WHERE m.created_at >= %(lo)s AND m.created_at < %(hi)s AND m.occurred_at IS NOT NULL
 """),
     # Seam S1. The label column is selected only where identity was confirmed; the adapter
     # enforces the same rule again.
@@ -191,6 +285,44 @@ FROM episode_memory WHERE created_at >= %(lo)s AND created_at < %(hi)s AND occur
 SELECT transition_id, presence_id, from_state, to_state, occurred_at, identity_confirmed,
   CASE WHEN identity_confirmed THEN label END AS label
 FROM vision_presence_transition WHERE occurred_at >= %(lo)s AND occurred_at < %(hi)s
+"""),
+    SourceQuery("room_arrival", """
+SELECT event_id, stream_id, narrative, created_at, event_type
+FROM vision_events
+WHERE event_type = 'room_arrival' AND created_at >= %(lo)s AND created_at < %(hi)s
+"""),
+    # Body car Phase 4 (spec 2026-12-08 section 4.3). Windowed on stored_at only: sql-writer's write time, on
+    # Athena's clock. A row reaches Athena through the Pi's outbox, possibly hours after the Pi saw it, and the Pi
+    # clock can be ahead or behind. The adapter clamps the Pi times to at most stored_at, so the order time
+    # (arcs.AVAILABLE_AT_KINDS: the later of the Pi time and stored_at) is stored_at, inside the window it was read
+    # in. A row sql-writer changes later (a camera witness folded in) gets a new stored_at and is read again.
+    # The SQL pre-filters to terminal/now-worthy rows; the adapter applies the full rule.
+    # Optional tables: until manual_migration_embodied_body_v1.sql is applied these kinds are skipped.
+    # Phase 6 (2026-12-09 spec 6.5): why is Orion's reason for an Orion move, shown in the label; the column
+    # comes from manual_migration_embodied_body_v2.sql (REQUIRED-BY this service, so a deploy applies it).
+    # optional_column still reads why as NULL while the column is missing, so a database with v1 and without
+    # v2 does not fail the whole chronicle window (the label then has no why-clause). An "admission:" refusal
+    # never reaches the now, so it is not read at all; the adapter refuses it again. session_ended is not
+    # now-worthy and stays out of the kind list below.
+    SourceQuery("embodied_action", """
+SELECT action_id, body_id, node, source, who, correlation_id, requested, applied, status, reason,
+  motion_observed, witness_reason, timeline, started_at, ended_at, stored_at, why
+FROM embodied_action
+WHERE stored_at >= %(lo)s AND stored_at < %(hi)s
+  AND status IN ('failed', 'timeout', 'stopped_by_safety', 'interrupted_manual_takeover', 'rejected', 'completed',
+                 'unknown')
+  AND NOT (status = 'rejected' AND COALESCE(reason, '') LIKE 'admission:%%')
+""", optional_table="embodied_action", optional_column=("embodied_action", "why")),
+    SourceQuery("embodied_body_event", """
+SELECT event_id, body_id, node, kind, from_value, to_value, detail, observed_at, stored_at
+FROM embodied_body_event
+WHERE stored_at >= %(lo)s AND stored_at < %(hi)s
+  AND kind IN ('link_lost', 'link_restored', 'fault', 'control_changed', 'session_opened')
+""", optional_table="embodied_body_event"),
+    SourceQuery("hub_browse", """
+SELECT event_id, occurred_at, payload_json FROM temporal_self_event
+WHERE source_kind = 'hub_browse' AND source_table = 'hub'
+  AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
 """),
     # Strain loop part 1: the regulation step's own rows in the event table (the chronicle's
     # copies of other kinds share the table; only regulation writes this kind).
@@ -331,9 +463,18 @@ WHERE claim_kind = 'experimental_effect' AND details->>'estimator' = 'family_c_p
 """, optional_table="prediction_effect_estimate"),
     # One night's day dream (day-dream spec Patch 2): one dream_day row a Denver day, available at created_at.
     SourceQuery("dream_day", """
-SELECT day, run_id, produced, note, memories_written, memory_ids, kept, dropped, new, items_dropped, refs_dropped,
-  day_text, created_at
-FROM dream_day WHERE created_at >= %(lo)s AND created_at < %(hi)s
+SELECT d.day, d.run_id, d.produced, d.note, d.memories_written, d.memory_ids, d.kept, d.dropped, d.new,
+  d.items_dropped, d.refs_dropped, d.day_text, d.created_at,
+  a.act_correlation_id
+FROM dream_day d
+LEFT JOIN LATERAL (
+  -- One act per run_id: retries/backfills can share object_ref; first open wins (deterministic).
+  SELECT correlation_id AS act_correlation_id FROM grammar_acts
+  WHERE actor = 'dream.cycle' AND object_ref = 'durable_run:' || d.run_id
+  ORDER BY created_at ASC NULLS LAST, act_id ASC
+  LIMIT 1
+) a ON true
+WHERE d.created_at >= %(lo)s AND d.created_at < %(hi)s
 """, optional_table="dream_day"),
     # A Prime thought: a closed prime/infer act, available at closed_at. Most close in seconds; one
     # closed 2.3 days late (live, to 11-15), so opened_at is widened by three days.
@@ -344,6 +485,49 @@ FROM grammar_acts
 WHERE verb = 'infer' AND actor = 'prime' AND opened_at >= %(lo)s
   AND closed_at >= %(lo)s::timestamptz + interval '3 days' AND closed_at < %(hi)s
 """, slack=timedelta(days=3), optional_table="grammar_acts", surprise_kind_from="grammar_acts"),
+    # One curiosity-replica thought (issue #4257): a closed reply thought, or a closed answer to Prime, available at
+    # closed_at. Two blind experiments shape what is read (code review of the branch):
+    #   * plans (curiosity_replica_plan:*) are never read: the replica plans only replica_order runs, so a plan in the
+    #     now would tell Orion which runs drew that arm of the three-arm curiosity test (issue #3183);
+    #   * a held-back answer or reply (test_before 'holdback:control') is never read: it must not reach Prime.
+    #   * a reply (curiosity_replica_reply:*) with a finished stance and an empty stamp is not read: that shape is
+    #     the restart window, where a held-back reply cannot be told from a treated one. An old treated sentence
+    #     (null stamp and ' (treated)' or ' (treated, delivered)') is still read. A failure, a preemption, and
+    #     "no answer made" drew no arm, so an empty stamp still reads.
+    # This query reads the raw table. The postgres role's search_path is "$user", public, so grammar_acts
+    # is public.grammar_acts. The read-role view (orion_scope.grammar_acts, issue #4858) nulls holdback:
+    # on replica rows. coalesce(null, '') would pass the control filter and a held-back row would enter
+    # the now. Do not point this query at that view.
+    # Answer horizons are 24 h, so opened_at (the indexed column) is widened by two days.
+    SourceQuery("replica_thought", """
+SELECT act_id, actor, verb, object_ref, correlation_id, opened_at, closed_at, outcome_value, outcome_note,
+  surprise_nats, surprise_kind, test_before
+FROM grammar_acts
+WHERE actor IN ('curiosity.replica', 'curiosity.replica.answer') AND opened_at >= %(lo)s
+  AND closed_at >= %(lo)s::timestamptz + interval '2 days' AND closed_at < %(hi)s
+  AND object_ref NOT LIKE 'curiosity_replica_plan:%%'
+  AND coalesce(test_before, '') <> 'holdback:control'
+  AND (
+    object_ref NOT LIKE 'curiosity_replica_reply:%%'
+    OR coalesce(test_before, '') = 'holdback:treated'
+    OR (
+      coalesce(test_before, '') = ''
+      AND (
+        outcome_note LIKE '%% (treated)%%'
+        OR outcome_note LIKE '%% (treated, delivered)%%'
+      )
+    )
+    OR (
+      coalesce(test_before, '') = ''
+      AND coalesce(outcome_note, '') NOT LIKE '%% (control%%'
+      AND coalesce(outcome_note, '') NOT LIKE '%%answered Prime''s %%: support%%'
+      AND coalesce(outcome_note, '') NOT LIKE '%%answered Prime''s %%: challenge%%'
+      AND coalesce(outcome_note, '') NOT LIKE '%%answered Prime''s %%: refuse%%'
+    )
+  )
+""", slack=timedelta(days=2), optional_table="grammar_acts", surprise_kind_from="grammar_acts",
+        # test_before is live on grammar_acts (holdback answers write it); a test fixture without it reads NULL.
+        optional_columns=(("grammar_acts", "test_before"),)),
     # One reverie (reveries that ask, Patch 1): one reverie_question row, available at created_at. The question
     # text is the label (orion-thought checked it before writing); seed_material is never read here.
     SourceQuery("reverie_question", """
@@ -393,6 +577,114 @@ SELECT episode_id, field_target_id, first_artifact_id, first_ts, last_ts, verdic
   failure_discount_after, verdict_detail_json, verdict_rule
 FROM field_goal_episode WHERE verdict_at >= %(lo)s AND verdict_at < %(hi)s
 """, optional_table="field_goal_episode"),
+    # Swing B slice 2: one closed project step, available at closed_at (written once, never moved, so the
+    # window is exact). optional_table: manual_migration_orion_project_v2.sql may not be applied yet; a missing
+    # table skips this kind and must not fail the chronicle window.
+    # workdir: manual_migration_orion_project_v3.sql (REQUIRED-BY includes orion-durable-runs, so a
+    # deploy of this service applies v3). optional_column still reads workdir as NULL when the
+    # column is missing, so a database with the step table and without v3 does not fail the window.
+    # v4 is the correlation unique index (REQUIRED-BY orion-hub). This SELECT does not use it.
+    # project_title / project_why: the experience label names the project, not only the commit hash.
+    # orion_project is the v1 table. If it is missing, skip this kind rather than fail the window.
+    SourceQuery("project_step", """
+SELECT s.step_id, s.project_id, s.correlation_id, s.produced, s.artifact, s.note, s.closed_at, s.workdir,
+  p.title AS project_title, p.why AS project_why
+FROM orion_project_step s
+LEFT JOIN orion_project p ON p.project_id = s.project_id
+WHERE s.closed_at >= %(lo)s AND s.closed_at < %(hi)s
+""", optional_table="orion_project_step", also_requires=("orion_project",),
+                optional_column=("orion_project_step", "workdir")),
+    # Layer A1 close (#4503): one experience per daily measure window. Available at window_end
+    # (written once per Denver day, replaced on a same-day recompute, so the id is stable).
+    # optional_table: the measure table is created by manual_migration_rhythm_clock_measure_v1.sql.
+    # A database without it skips this kind and must not fail the chronicle window.
+    SourceQuery("rhythm_measure", """
+SELECT window_end,
+  count(*)::int AS clock_count,
+  count(*) FILTER (WHERE skip_reason IS NULL)::int AS measured_count,
+  count(*) FILTER (WHERE burst AND skip_reason IS NULL)::int AS burst_count,
+  count(*) FILTER (WHERE skip_reason IS NOT NULL)::int AS skipped_count,
+  max(load_holds_ge_10m) AS load_holds_ge_10m,
+  json_agg(json_build_object(
+    'id', clock_id,
+    'rate_period_sec', rate_period_sec,
+    'median_tick_gap_sec', median_tick_gap_sec,
+    'spread', spread,
+    'last_event_phase', last_event_phase,
+    'burst', burst,
+    'skip_reason', skip_reason,
+    'source_first_tick_at', source_first_tick_at,
+    'source_coverage_sec', source_coverage_sec,
+    'phase_carried_from', phase_carried_from
+  ) ORDER BY clock_id) AS clocks
+FROM rhythm_clock_measure
+WHERE window_end >= %(lo)s AND window_end < %(hi)s
+GROUP BY window_end
+HAVING count(*) FILTER (WHERE skip_reason IS NULL) > 0
+  -- Completeness (a row for every registry clock) is checked in Python, in complete_census_rows, so a census held
+  -- back is logged, not dropped in silence.
+""", optional_table="rhythm_clock_measure", optional_columns=(
+        ("rhythm_clock_measure", "source_first_tick_at"),
+        ("rhythm_clock_measure", "source_coverage_sec"),
+        ("rhythm_clock_measure", "phase_carried_from"),
+    )),
+    # Swing A (PR #4603): one settled curiosity finding bet, available at settled_at (orion-prediction writes the
+    # graded row once, insert-only, so the window is exact). The clause (why, expected) is Hub's
+    # curiosity_finding_bet row. optional_table: a database without manual_migration_curiosity_finding_bet_v1.sql
+    # skips this kind and never fails the chronicle window.
+    SourceQuery("finding_bet", """
+SELECT s.bet_id, s.correlation_id, s.faculty, s.status, s.void_reason,
+  COALESCE(b.stated_p, s.stated_p) AS stated_p,   -- the clause's float8 first: the graded row's real holds 0.89999998
+  s.observed, s.hit, s.settled_at,
+  b.run_id, b.why, b.deadline, b.clamped,
+  CASE WHEN b.expected_op = 'between' THEN 'between ' || b.expected_a || ' and ' || b.expected_b
+       WHEN b.expected_op IS NOT NULL THEN b.expected_op || ' ' || b.expected_a END AS expected_text
+FROM prediction_turn_self_bet s
+LEFT JOIN curiosity_finding_bet b ON b.run_id = substr(s.correlation_id, 9)   -- 'finding:<run_id>', key lookup
+WHERE s.faculty = 'curiosity.finding' AND s.status IN ('happened', 'not_happened')   -- void is not experience
+  AND s.settled_at >= %(lo)s AND s.settled_at < %(hi)s
+""", optional_table="curiosity_finding_bet", also_requires=("prediction_turn_self_bet",)),
+    # Code-review body-change Patch 3 (#4463): one written review brief, available when the mirror row turned written
+    # (updated_at; nothing updates a written row again). written_at is the ledger's own time, which a retry passes back
+    # unchanged, so a mirror write that lands late would sit behind the window (review finding). Live 2026-12-09:
+    # updated_at - written_at p50 0.8 s, max 3.6 min. Only the checked impact
+    # field, the flags, the organ ids of one body map and the live-check count are read from payload_json:
+    # never the whole payload. optional_table: manual_migration_body_change_review_event_v1.sql (Patch 1).
+    # Organ ids (Orion's review, PR #4812): the prompt-time map (body_map, what Orion was shown) when it holds entries,
+    # else the write-time map (write_body_map, the same files mapped when the brief was written). Live 2026-12-09:
+    # body_map was [] on all 134 written rows (Hub's preview times out), write_body_map held entries on 114.
+    # organ_map names which map the ids came from: prompt, write, or NULL (neither held an entry).
+    SourceQuery("body_change_review", """
+SELECT turn_id, brief_id, pr_number, thread_id, round_index, status, correlation_id, occurred_at, written_at,
+  GREATEST(updated_at, written_at) AS available_at,
+  payload_json->>'impact' AS impact,
+  NULLIF(btrim(payload_json->>'refusal_reason'), '') AS refusal_reason,
+  (fence_json IS NOT NULL) AS had_fence,
+  payload_json->'flags' AS flags,
+  m.organ_map,
+  (SELECT COALESCE(json_agg(DISTINCT e->>'organ_id') FILTER (WHERE COALESCE(e->>'organ_id', '') <> ''), '[]'::json)
+     FROM jsonb_array_elements(CASE m.organ_map WHEN 'prompt' THEN payload_json->'body_map'
+                                               WHEN 'write' THEN payload_json->'write_body_map'
+                                               ELSE '[]'::jsonb END) e) AS organ_ids,
+  CASE WHEN jsonb_typeof(payload_json->'live_checks') = 'array'
+       THEN jsonb_array_length(payload_json->'live_checks') END AS live_checks_n
+FROM body_change_review_event
+CROSS JOIN LATERAL (SELECT CASE
+    WHEN jsonb_typeof(payload_json->'body_map') = 'array' AND jsonb_array_length(payload_json->'body_map') > 0
+      THEN 'prompt'
+    WHEN jsonb_typeof(payload_json->'write_body_map') = 'array' AND jsonb_array_length(payload_json->'write_body_map') > 0
+      THEN 'write' END AS organ_map) m
+WHERE status = 'written' AND brief_id IS NOT NULL
+  AND GREATEST(updated_at, written_at) >= %(lo)s AND GREATEST(updated_at, written_at) < %(hi)s
+""", optional_table="body_change_review_event"),
+    # Orion's wants (issue #4693): one experience per act on a want (spoke / changed / dropped), available at
+    # `at`. Insert-only (sql-writer from orion:dig:want), so the window is exact. optional_table: a database
+    # without manual_migration_orion_want_v1.sql skips this kind and never fails the chronicle window.
+    SourceQuery("orion_want", """
+SELECT event_id, want_id, action, words, status, at, turn_corr, supersedes_event_id
+FROM orion_want_event
+WHERE at >= %(lo)s AND at < %(hi)s
+""", optional_table="orion_want_event"),
 )
 
 TABLE_EXISTS_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS present"
@@ -406,6 +698,18 @@ _SURPRISE_KIND_COL = re.compile(r"(?<![\w.])(?:a\.)?surprise_kind\b")
 def without_surprise_kind(sql: str) -> str:
     """The query with its surprise_kind column read as NULL (the table has no such column yet)."""
     return _SURPRISE_KIND_COL.sub("NULL::text AS surprise_kind", sql)
+
+
+def without_optional_column(sql: str, column: str) -> str:
+    """Read ``column`` (or ``alias.column``) as NULL. The table does not have it yet."""
+    pat = re.compile(rf"(?<![\w])(?:[A-Za-z_][\w]*\.)?{re.escape(column)}\b")
+    return pat.sub(f"NULL::text AS {column}", sql)
+
+
+def blank_unquoted_column(sql: str, column: str) -> str:
+    """Replace an unquoted ``column`` token with NULL. A quoted json key stays."""
+    pat = re.compile(rf"(?<!['\w.])(?:[A-Za-z_][\w]*\.)?{re.escape(column)}\b")
+    return pat.sub("NULL", sql)
 
 # One visit (sources.py "one visit", rule 1): the handoff loop's own same-passage links for these
 # stories (the statuses the Hub story card shows as "came from the door camera ..."). ``ambiguous``
@@ -484,6 +788,20 @@ class SourceReader:
         self._exclude = frozenset(exclude_kinds)
         self._has_surprise_kind: set[str] = set()  # tables seen WITH the column (a present column stays present)
         self._warned_surprise_kind: set[str] = set()
+        self._has_optional_column: set[tuple[str, str]] = set()
+        self._warned_optional_column: set[tuple[str, str]] = set()
+        self._warned_census: set[str] = set()
+        self._warned_arm_guard: set[str] = set()
+
+    def _log_arm_guard_drops(self, rows: list[dict]) -> None:
+        """One log line per replica act the drift guard drops (orion/temporal_self/sources.py replica_note_names_arm),
+        so how many replica thoughts the guard eats can be counted from the log. The note itself is never logged."""
+        from orion.temporal_self.sources import replica_note_names_arm
+        for r in rows:
+            act = str(r.get("act_id"))
+            if act not in self._warned_arm_guard and replica_note_names_arm(r):
+                self._warned_arm_guard.add(act)
+                logger.warning("temporal_self_replica_arm_guard_drop act_id=%s actor=%s", act, r.get("actor"))
 
     async def _surprise_kind_sql(self, conn: Any, q: SourceQuery) -> str:
         table = q.surprise_kind_from
@@ -499,6 +817,36 @@ class SourceReader:
                            "(apply services/orion-sql-db/manual_migration_act_surprise_kind_v1.sql)",
                            table, q.kind)
         return without_surprise_kind(q.sql)
+
+    async def _column_present(self, conn: Any, spec: tuple[str, str]) -> bool:
+        if spec in self._has_optional_column:
+            return True
+        table, column = spec
+        present = await _fetch(conn, COLUMN_EXISTS_SQL, {"t": table, "c": column})
+        if present and present[0]["present"]:
+            self._has_optional_column.add(spec)
+            return True
+        return False
+
+    async def _optional_column_sql(self, conn: Any, q: SourceQuery, sql: str) -> str:
+        specs: list[tuple[str, str]] = []
+        if q.optional_column is not None:
+            specs.append(q.optional_column)
+        specs.extend(q.optional_columns)
+        for spec in specs:
+            if await self._column_present(conn, spec):
+                continue
+            table, column = spec
+            if spec not in self._warned_optional_column:
+                self._warned_optional_column.add(spec)
+                logger.warning(
+                    "temporal_self_source_column_missing table=%s column=%s kind=%s: read as NULL",
+                    table, column, q.kind)
+            if spec == q.optional_column:
+                sql = without_optional_column(sql, column)
+            else:
+                sql = blank_unquoted_column(sql, column)
+        return sql
 
     async def read(
         self, lo: datetime, hi: datetime, *, ticks: bool = True, kinds: Optional[Iterable[str]] = None,
@@ -521,10 +869,16 @@ class SourceReader:
                     if needed and not await _tables_present(conn, needed):
                         continue
                     qlo = lo - q.slack
-                    rows = await _fetch(conn, await self._surprise_kind_sql(conn, q), {"lo": qlo, "hi": hi, "in_flight": list(VISUAL_IN_FLIGHT),
+                    sql = await self._surprise_kind_sql(conn, q)
+                    sql = await self._optional_column_sql(conn, q, sql)
+                    rows = await _fetch(conn, sql, {"lo": qlo, "hi": hi, "in_flight": list(VISUAL_IN_FLIGHT),
                                                       "lo_key": _text_key(qlo - timedelta(days=1)),
                                                       "room_streams": sorted(ROOM_STREAMS),
                                                       "story_kinds": sorted(STREET_STORY_KINDS)})
+                    if q.kind == "rhythm_measure":
+                        rows = census_band_verdicts(complete_census_rows(rows, rhythm_clock_count(), self._warned_census))
+                    if q.kind == "replica_thought":
+                        self._log_arm_guard_drops(rows)
                     if q.kind == "street_event" and q.optional_table == "vision_motion_story":
                         rows = await self._street_story_extras(conn, rows)
                     events.extend(ADAPTERS[q.kind](r, self._tz) for r in rows)

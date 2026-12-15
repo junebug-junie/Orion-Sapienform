@@ -1,7 +1,6 @@
 """Refresh Orion's FCC sandbox checkout to current ``origin/main`` on session start.
 
-The FCC sandbox (default ``/mnt/orion-fcc/repo``, see ``HUB_AGENT_CLAUDE_WORKSPACE`` /
-``HARNESS_FCC_WORKSPACE``) is a standalone git clone -- not a worktree, so it shares no
+The FCC sandbox (default ``/mnt/orion-fcc/repo``, see ``HARNESS_FCC_WORKSPACE``) is a standalone git clone -- not a worktree, so it shares no
 ``.git`` object store with the primary checkout. Nothing Orion does there can touch the
 real repo directly; the only path back is an explicit ``git push`` to a non-``main``
 branch, gated by GitHub branch protection (PR + review required, force-push disabled).
@@ -40,6 +39,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,30 +54,6 @@ _GIT_TIMEOUT_S = 30
 _SUCCESS_RESULTS = frozenset({"synced", "synced_after_rescue"})
 
 
-def _load_fcc_env_value(key: str) -> str:
-    """Minimal dotenv read for ``key``, mirroring fcc_motor.load_fcc_env's parsing.
-
-    Not importing that function directly: it lives in orion.harness (governor-only
-    territory) and this module is shared with orion-hub, which has its own
-    near-identical loader in a hub-scoped script. Duplicating a ~10-line KEY=VALUE
-    parser here is cheaper than adding a cross-service import for one field.
-    """
-    raw_path = os.environ.get("HARNESS_FCC_ENV_PATH") or os.environ.get(
-        "HUB_FCC_ENV_PATH", "~/.fcc/.env"
-    )
-    path = Path(os.path.expanduser(str(raw_path or "~/.fcc/.env").strip() or "~/.fcc/.env"))
-    if not path.is_file():
-        return ""
-    for line in path.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "=" not in stripped:
-            continue
-        k, _, v = stripped.partition("=")
-        if k.strip() == key:
-            return v.strip().strip('"').strip("'")
-    return ""
-
-
 def _configure_push_auth(workspace: Path) -> None:
     """Rewrite the sandbox's SSH-style remote to token-authenticated HTTPS.
 
@@ -86,14 +62,14 @@ def _configure_push_auth(workspace: Path) -> None:
     (see the safe.directory/identity fix: a global .gitconfig bind mount already
     caused one outage here, nothing should write secrets into that file) and
     scopes it to this one disposable clone. ``git push``/``gh`` in the sandbox
-    otherwise have no credentials at all: GITHUB_PAT is injected into the GitHub
-    MCP server's own subprocess env (orion/fcc/mcp_config.py) but never reaches
-    the outer claude subprocess's shell or git's credential store -- confirmed
-    live (env | grep -i GITHUB found nothing, git push failed with no SSH agent
-    and no HTTPS credential available).
+    otherwise have no credentials at all -- confirmed live (git push failed with no
+    SSH agent and no HTTPS credential available). The token is ORION_GITHUB_TOKEN
+    from the governor's env. ``~/.fcc/.env`` is not read: that file is the
+    operator's, it is mounted read-only, and a GITHUB_PAT left in it must not
+    become Orion's push credential.
     """
     _scrub_stale_push_credentials(workspace)
-    token = _load_fcc_env_value("GITHUB_PAT")
+    token = (os.environ.get("ORION_GITHUB_TOKEN") or "").strip()
     if not token:
         logger.warning("fcc_sandbox_push_auth_skipped_no_token (fetch works anonymously; push will fail)")
         return
@@ -143,8 +119,11 @@ class _SyncAbort(Exception):
 
 
 def _run_git(workspace: Path, *args: str) -> subprocess.CompletedProcess:
+    # The sandbox .git/config is writable by Orion. A planted core.fsmonitor or core.hooksPath
+    # would run on the next fetch. These -c flags override the repo config for this process.
+    # A clean/smudge filter in that config is not overridden here.
     return subprocess.run(
-        ["git", *args],
+        ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", *args],
         cwd=str(workspace),
         capture_output=True,
         text=True,
@@ -170,12 +149,13 @@ def _stamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
-def _rescue_dirty_worktree(workspace: Path, branch: str) -> str | None:
+def _rescue_dirty_worktree(workspace: Path, branch: str) -> tuple[str, str] | None:
     """Stash everything dirty (including untracked) under a findable label.
 
-    Returns how the work was rescued (``"stash"`` or ``"branch"``) when the worktree
-    is clean afterwards and the caller may reset, or ``None`` if it could not be
-    rescued at all. The caller needs the *method*, not just success: the branch
+    Returns ``(method, label)`` when the worktree is clean afterwards and the caller
+    may reset, or ``None`` if it could not be rescued at all. ``method`` is ``"stash"``
+    or ``"branch"``. ``label`` is the stash message, or the rescue branch name.
+    The caller needs the method, not just success: the branch
     fallback moves HEAD, which changes what the detached-HEAD check below should do.
 
     ``stash push -u`` is the first choice because it leaves the branch's own history
@@ -197,7 +177,7 @@ def _rescue_dirty_worktree(workspace: Path, branch: str) -> str | None:
         logger.info(
             "fcc_sandbox_sync_rescued_dirty_work branch=%s stash=%s", branch or "main", label
         )
-        return "stash"
+        return "stash", label
 
     # git writes the stash refusal to stdout, not stderr. Reading only stderr here
     # produced a live log line of literally `err=` on the one verdict that means
@@ -208,7 +188,7 @@ def _rescue_dirty_worktree(workspace: Path, branch: str) -> str | None:
     )
 
     if _rescue_to_branch(workspace, label):
-        return "branch"
+        return "branch", label
 
     logger.warning("fcc_sandbox_sync_rescue_failed branch=%s reason=%s", branch or "main", reason)
     return None
@@ -295,7 +275,50 @@ def _record(workspace: str | None, result: str, **extra: object) -> str:
     _LAST_ATTEMPT = record
     if result in _SUCCESS_RESULTS:
         _LAST_SUCCESS = record
+    _persist(workspace)
     return result
+
+
+STATE_FILE_NAME = ".fcc-sandbox-sync.json"
+
+
+def state_file(workspace: str | None) -> Path | None:
+    """Beside the checkout (``/mnt/orion-fcc/.fcc-sandbox-sync.json``), next to the turn lock."""
+    return Path(workspace).parent / STATE_FILE_NAME if workspace else None
+
+
+def _persist(workspace: str | None) -> None:
+    """Write the verdict to a file, so every process that runs a sync (the governor's loop, the
+    deploy's ``docker exec``) reports through one place, and the Hub can read it without git.
+    Best-effort: a write failure never fails the sync. Orion can write this folder, so the file is
+    a status display, not evidence."""
+    import json
+
+    path = state_file(workspace)
+    if path is None:
+        return
+    if "pytest" in sys.modules and str(path).startswith("/mnt/"):
+        return  # a test process never writes the live sandbox's state (2026-08-14 incident)
+    try:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(last_sync_state(), default=str), encoding="utf-8")
+        tmp.replace(path)
+    except OSError as exc:
+        logger.info("fcc_sandbox_sync_state_write_failed path=%s err=%s", path, exc)
+
+
+def read_sync_state_file(workspace: str | None) -> dict[str, object] | None:
+    """The last verdict any process wrote (see ``_persist``), or None. A plain file read, no git."""
+    import json
+
+    path = state_file(workspace)
+    if path is None or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def record_sync_skip(workspace: str | None, result: str) -> str:
@@ -407,9 +430,10 @@ def _sync_locked(workspace: str, path: Path) -> str:
             path, "status", "--porcelain", error_status="error_status_check"
         )
         rescue_method = None
+        rescue_label = None
         if status.stdout.strip():
-            rescue_method = _rescue_dirty_worktree(path, current_branch)
-            if rescue_method is None:
+            rescued = _rescue_dirty_worktree(path, current_branch)
+            if rescued is None:
                 # Rescue failed, so a reset would genuinely destroy work. Decline,
                 # under a status distinct from the ordinary skips so a wedge here
                 # reads as "needs a human" rather than "working as designed".
@@ -419,6 +443,7 @@ def _sync_locked(workspace: str, path: Path) -> str:
                     branch=current_branch or "main",
                     behind_main=_behind_main(path),
                 )
+            rescue_method, rescue_label = rescued
 
         detached_ref = None
         # Only when nothing has already given this HEAD a ref: the branch fallback
@@ -482,7 +507,8 @@ def _sync_locked(workspace: str, path: Path) -> str:
             else None,
             rescued_from=(current_branch or "main") if rescued else None,
             rescue_method=rescue_method,
-            rescued_detached_ref=detached_ref,
+            rescue_label=rescue_label,
+            rescued_detached_ref=detached_ref
         )
     except _SyncAbort as exc:
         return _record(workspace, exc.status)
@@ -502,7 +528,7 @@ def main(argv: list[str] | None = None) -> int:
     """Run one sync from the command line and print a one-line verdict.
 
     Used by ``scripts/sync_fcc_sandbox_after_deploy.sh`` after a post-pull rebuild
-    (``docker exec <hub> python3 -m orion.fcc.sandbox_sync``). Before that, only a
+    (``docker exec <governor> python3 -m orion.fcc.sandbox_sync``; never the Hub, issue #4358). Before that, only a
     Hub browser connect refreshed the sandbox, so an open tab kept Orion's turns
     on stale code after a deploy (2026-11-04: sandbox at #3107 while #3109 and
     #3112 were deployed). Orion's turns import the sandbox's ``orion/`` first.
@@ -516,9 +542,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m orion.fcc.sandbox_sync")
     parser.add_argument(
         "--workspace",
-        default=os.environ.get("HUB_AGENT_CLAUDE_WORKSPACE")
-        or os.environ.get("HARNESS_FCC_WORKSPACE")
-        or "",
+        default=os.environ.get("HARNESS_FCC_WORKSPACE") or "",
     )
     parser.add_argument("--wait-s", type=float, default=0.0)
     parser.add_argument("--poll-s", type=float, default=10.0)

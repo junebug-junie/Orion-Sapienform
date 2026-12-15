@@ -20,20 +20,28 @@ disambiguation suffix -- see `orion/substrate/field_topology_plasticity.py`'s
 """
 from __future__ import annotations
 
+import logging
 import math
+import re
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import yaml
 
 from orion.schemas.causal_geometry import (
+    CAUSAL_GEOMETRY_CLAIM_OBSERVED_LEAD,
     CausalGeometryDivergenceEntryV1,
     CausalGeometryEdgeV1,
+    CausalGeometryEdgeV2,
     CausalGeometrySnapshotV1,
+    CausalGeometrySnapshotV2,
 )
+
+logger = logging.getLogger(__name__)
 
 _REPO_ROOT = str(Path(__file__).resolve().parents[2])
 
@@ -53,6 +61,15 @@ DEFAULT_N_SURROGATES = 2000
 DEFAULT_ALPHA = 0.05
 DEFAULT_BIOMETRICS_NODE = "athena"
 DEFAULT_SEED = 1337
+# Layer 1 V2 published list: no BH alpha gate; keep the top N by P(real).
+DEFAULT_TOP_EDGES = 50
+FORECAST_MISS_UNVERIFIED_NOTE = (
+    "UNVERIFIED forecast-miss path: Layer 1 uses 14-day time-of-day surprise residuals "
+    "only; scored prediction_forecast misses are not wired (no thin series_id hook)."
+)
+# Copy-merge names a survivor `name(+N copies)` (whole_body_structure.merge_named_copies).
+COPY_MERGE_SUFFIX_RE = re.compile(r"\(\+\d+ copies\)\s*$")
+MAX_UNTESTED_CHANNELS_NAMED = 24
 
 DEFAULT_POSTGRES_URI = "postgresql://postgres:postgres@127.0.0.1:55432/conjourney"
 
@@ -519,7 +536,7 @@ def time_shift_pvalue(
 
 
 class PairResult:
-    __slots__ = ("channel_a", "channel_b", "n_lag0", "winner", "significant", "p_value")
+    __slots__ = ("channel_a", "channel_b", "n_lag0", "winner", "significant", "p_value", "bh_q")
 
     def __init__(self, channel_a: str, channel_b: str, n_lag0: int):
         self.channel_a = channel_a
@@ -528,6 +545,7 @@ class PairResult:
         self.winner: Optional[DirectionResult] = None
         self.significant = False
         self.p_value: Optional[float] = None
+        self.bh_q: Optional[float] = None
 
 
 def compute_pairwise_results(
@@ -539,6 +557,8 @@ def compute_pairwise_results(
     lag_grid_seconds: Tuple[int, ...] = LAG_GRID_SECONDS,
     bucket_seconds: int = BUCKET_SECONDS,
     seed: int = DEFAULT_SEED,
+    apply_fdr: bool = True,
+    deadline_monotonic: Optional[float] = None,
 ) -> List[PairResult]:
     """Compute lagged cross-correlation + surrogate significance for every
     unordered pair of channels.
@@ -553,9 +573,14 @@ def compute_pairwise_results(
     channel_ids = sorted(channel_buckets.keys())
     results: List[PairResult] = []
     rng = np.random.default_rng(seed)
+    planned_pairs = len(channel_ids) * (len(channel_ids) - 1) // 2
+    truncated = False
 
     for i, a in enumerate(channel_ids):
         for b in channel_ids[i + 1 :]:
+            if deadline_monotonic is not None and time.monotonic() > deadline_monotonic:
+                truncated = True
+                break
             bucket_a = channel_buckets[a]
             bucket_b = channel_buckets[b]
             n_lag0 = len(set(bucket_a.keys()) & set(bucket_b.keys()))
@@ -593,8 +618,19 @@ def compute_pairwise_results(
             result.winner = winner
             result.p_value = p_value
             results.append(result)
+        if truncated:
+            break
 
-    _apply_fdr_correction(results, alpha=alpha)
+    if truncated:
+        logger.warning(
+            "causal_geometry_pairwise_deadline_exceeded scored=%s planned=%s",
+            len(results),
+            planned_pairs,
+        )
+
+    if apply_fdr:
+        _apply_fdr_correction(results, alpha=alpha)
+    _assign_bh_qvalues(results)
     return results
 
 
@@ -628,6 +664,27 @@ def _apply_fdr_correction(results: List["PairResult"], *, alpha: float) -> None:
         result.significant = i <= largest_k
 
 
+def _assign_bh_qvalues(results: List["PairResult"]) -> None:
+    """Benjamini-Hochberg q-values for every tested pair, even when FDR is not a gate.
+
+    q_i = min_{k>=i} (p_(k) * m / k), clipped to 1. Unscored pairs stay bh_q=None.
+    """
+    tested = [r for r in results if r.p_value is not None]
+    m = len(tested)
+    if m == 0:
+        return
+    order = sorted(range(m), key=lambda i: tested[i].p_value)  # type: ignore[arg-type,return-value]
+    q_running = 1.0
+    q_by_index = [1.0] * m
+    for rank in range(m, 0, -1):
+        idx = order[rank - 1]
+        p_val = float(tested[idx].p_value)  # type: ignore[arg-type]
+        q_running = min(q_running, p_val * m / rank)
+        q_by_index[idx] = min(1.0, q_running)
+    for result, q_val in zip(tested, q_by_index):
+        result.bh_q = float(q_val)
+
+
 def _bucket_idx_to_datetime(idx: int, bucket_seconds: int = BUCKET_SECONDS) -> datetime:
     return datetime.fromtimestamp(idx * bucket_seconds, tz=timezone.utc)
 
@@ -654,6 +711,46 @@ def build_edges(
                 n_samples=w.n,
                 window_start=window_start,
                 window_end=window_end,
+            )
+        )
+    return edges
+
+
+def p_real_from_pvalue(p_value: float) -> float:
+    """P(real) = 1 - time-shift p, clipped to [0, 1]."""
+    return max(0.0, min(1.0, 1.0 - float(p_value)))
+
+
+def build_edges_v2(
+    pair_results: List[PairResult],
+    *,
+    window_start: datetime,
+    window_end: datetime,
+    top_n: int = DEFAULT_TOP_EDGES,
+) -> List[CausalGeometryEdgeV2]:
+    """Publish the top `top_n` scored pairs by P(real). No BH alpha gate.
+
+    Pairs without a winner or p-value are skipped. Sort is P(real) descending,
+    then |r| descending. Every published row is `observed_lead`.
+    """
+    _assign_bh_qvalues(pair_results)
+    scored = [r for r in pair_results if r.winner is not None and r.p_value is not None]
+    scored.sort(key=lambda r: (-p_real_from_pvalue(r.p_value), -abs(r.winner.r)))
+    edges: List[CausalGeometryEdgeV2] = []
+    for result in scored[:top_n]:
+        w = result.winner
+        edges.append(
+            CausalGeometryEdgeV2(
+                source_id=w.source_id,
+                target_id=w.target_id,
+                lag_sec=w.lag_sec,
+                strength=max(-1.0, min(1.0, w.r)),
+                significance=p_real_from_pvalue(result.p_value),
+                n_samples=w.n,
+                window_start=window_start,
+                window_end=window_end,
+                claim_kind=CAUSAL_GEOMETRY_CLAIM_OBSERVED_LEAD,
+                bh_q=result.bh_q,
             )
         )
     return edges
@@ -686,7 +783,78 @@ def build_capability_channel_index(topology: Dict[str, Any]) -> Dict[str, List[D
     return index
 
 
-def _best_strength_for_channel(channel_id: str, edges: List[CausalGeometryEdgeV1]) -> Optional[float]:
+def observed_channel_join_key(channel_id: str) -> str:
+    """Suffix after the first ':' used to join an observed channel to a lattice capability.
+
+    Strips copy-merge decoration (`name(+N copies)`) first. Live Layer 1 names are
+    `body:cpu`, `bus:orion:...`, `mind:turns`, `world:...` — none of those suffixes
+    equal a capability name in `config/field/orion_field_topology.v1.yaml`
+    (`pressure`, `reliability_pressure`, ...). There is no alias map in this repo,
+    so a live V2 snapshot is expected to produce `plasticity_join_matches=0`.
+    """
+    stripped = COPY_MERGE_SUFFIX_RE.sub("", channel_id).rstrip()
+    return stripped.split(":", 1)[1] if ":" in stripped else stripped
+
+
+def untested_channels_for_truncated_matrix(
+    channel_ids: Sequence[str],
+    pair_results: Sequence["PairResult"],
+) -> List[str]:
+    """Channels that still have at least one pair the deadline never reached."""
+    ids = list(channel_ids)
+    planned = len(ids) * (len(ids) - 1) // 2
+    if planned <= len(pair_results):
+        return []
+    seen = {
+        (min(result.channel_a, result.channel_b), max(result.channel_a, result.channel_b))
+        for result in pair_results
+    }
+    leftover: set[str] = set()
+    for i, a in enumerate(ids):
+        for b in ids[i + 1 :]:
+            if (a, b) not in seen:
+                leftover.add(a)
+                leftover.add(b)
+    return sorted(leftover)
+
+
+def plasticity_join_note(divergence: Sequence[CausalGeometryDivergenceEntryV1]) -> str:
+    n_both = sum(1 for entry in divergence if entry.status == "both")
+    n_designed = sum(1 for entry in divergence if entry.status == "designed_only")
+    return (
+        f"plasticity_join_matches={n_both} (status=both). designed_only={n_designed}. "
+        "Layer 1 live names are body:/bus:/mind:/world: (copy-merge may add `(+N copies)`); "
+        "lattice capability names are pressure, reliability_pressure, execution_pressure, "
+        "reasoning_pressure, catalog_drift_pressure. No body/attention→capability alias map "
+        "exists, so a live V2 snapshot is expected to stay at plasticity_join_matches=0 and "
+        "the weight-patch queue stays empty until that map is designed."
+    )
+
+
+def drop_notes_from_counts(table_row_counts: Dict[str, int]) -> List[str]:
+    missing_parts: List[str] = []
+    constant_parts: List[str] = []
+    for key, val in sorted(table_row_counts.items()):
+        if key.startswith("meta:dropped_missing:"):
+            missing_parts.append(f"{key.rsplit(':', 1)[-1]}={val}")
+        elif key.startswith("meta:dropped_constant:"):
+            constant_parts.append(f"{key.rsplit(':', 1)[-1]}={val}")
+    notes: List[str] = []
+    if missing_parts:
+        notes.append(
+            "channels dropped for missingness/presence (<90% finite buckets): "
+            + ", ".join(missing_parts)
+        )
+    if constant_parts:
+        notes.append(
+            "channels dropped as constant after residualizing: " + ", ".join(constant_parts)
+        )
+    return notes
+
+
+def _best_strength_for_channel(
+    channel_id: str, edges: Sequence[Union[CausalGeometryEdgeV1, CausalGeometryEdgeV2]]
+) -> Optional[float]:
     best: Optional[float] = None
     for edge in edges:
         if edge.source_id == channel_id or edge.target_id == channel_id:
@@ -696,7 +864,7 @@ def _best_strength_for_channel(channel_id: str, edges: List[CausalGeometryEdgeV1
 
 
 def build_divergence(
-    edges: List[CausalGeometryEdgeV1],
+    edges: Sequence[Union[CausalGeometryEdgeV1, CausalGeometryEdgeV2]],
     pair_results: List[PairResult],
     topology: Dict[str, Any],
     *,
@@ -706,14 +874,21 @@ def build_divergence(
 
     See `scripts/causal_geometry_report.py`'s module docstring's "Designed-vs-
     observed divergence" section for the full matching rule. Summary: an
-    observed channel's suffix (after the first ':') is checked against every
-    capability channel name used in the YAML's edge channel_maps; an exact
-    string match is treated as a plausible alias. Divergence entries for YAML
-    edges get `#<capability_channel>` appended to target_id to disambiguate the
-    case where two different capability channels point at the same
-    (source_id, target_id) YAML edge -- callers matching against the physical
-    lattice edge (e.g. `orion/substrate/field_topology_plasticity.py`) must
-    strip that suffix before joining.
+    observed channel's join key (`observed_channel_join_key`: suffix after the
+    first ':', with `(+N copies)` stripped) is checked against every capability
+    channel name used in the YAML's edge channel_maps; an exact string match is
+    treated as a plausible alias.
+
+    Live Layer 1 V2 names (`body:cpu`, `bus:orion:...`, `mind:turns`, ...) do
+    not equal those capability names, and this repo has no alias map, so a live
+    snapshot lands every designed edge as `designed_only` and
+    `plasticity_join_matches=0`. Fixture topologies that name observed channels
+    after capability channels still join. Divergence entries for YAML edges get
+    `#<capability_channel>` appended to target_id to disambiguate the case where
+    two different capability channels point at the same (source_id, target_id)
+    YAML edge -- callers matching against the physical lattice edge (e.g.
+    `orion/substrate/field_topology_plasticity.py`) must strip that suffix
+    before joining.
     """
     cap_index = build_capability_channel_index(topology)
     entries: List[CausalGeometryDivergenceEntryV1] = []
@@ -721,7 +896,7 @@ def build_divergence(
 
     observed_channel_ids = {edge.source_id for edge in edges} | {edge.target_id for edge in edges}
     for channel_id in sorted(observed_channel_ids):
-        suffix = channel_id.split(":", 1)[1] if ":" in channel_id else channel_id
+        suffix = observed_channel_join_key(channel_id)
         if suffix not in cap_index:
             continue
         observed_strength = _best_strength_for_channel(channel_id, edges)
@@ -763,9 +938,7 @@ def build_divergence(
     # Significant observed edges whose endpoints don't alias to any capability
     # channel at all.
     aliased_channel_ids = {
-        cid
-        for cid in observed_channel_ids
-        if (cid.split(":", 1)[1] if ":" in cid else cid) in cap_index
+        cid for cid in observed_channel_ids if observed_channel_join_key(cid) in cap_index
     }
     for edge in edges:
         if edge.source_id in aliased_channel_ids or edge.target_id in aliased_channel_ids:
@@ -867,6 +1040,128 @@ def build_snapshot(
             )
 
     snapshot = CausalGeometrySnapshotV1(
+        snapshot_id=str(uuid.uuid4()),
+        generated_at=datetime.now(timezone.utc),
+        window_start=window_start,
+        window_end=window_end,
+        edges=edges,
+        designed_topology_version=topology.get("schema_version"),
+        divergence=divergence,
+        insufficient_data=insufficient_data,
+        notes=notes,
+    )
+    return snapshot, pair_results
+
+
+def build_snapshot_v2(
+    channels: ChannelSeries,
+    topology: Dict[str, Any],
+    *,
+    window_start: datetime,
+    window_end: datetime,
+    bucket_seconds: int = BUCKET_SECONDS,
+    lag_grid_seconds: Tuple[int, ...] = LAG_GRID_SECONDS,
+    min_samples: int = DEFAULT_MIN_SAMPLES,
+    n_surrogates: int = DEFAULT_N_SURROGATES,
+    seed: int = DEFAULT_SEED,
+    table_row_counts: Optional[Dict[str, int]] = None,
+    top_n: int = DEFAULT_TOP_EDGES,
+    alpha: float = DEFAULT_ALPHA,
+    deadline_monotonic: Optional[float] = None,
+) -> Tuple[CausalGeometrySnapshotV2, List[PairResult]]:
+    """Layer 1 V2: correlate surprises, no BH gate, top `top_n` by P(real)."""
+    channel_buckets = {
+        channel_id: bucketize(points, bucket_seconds) for channel_id, points in channels.items()
+    }
+
+    pair_results = compute_pairwise_results(
+        channel_buckets,
+        min_samples=min_samples,
+        n_surrogates=n_surrogates,
+        alpha=alpha,
+        lag_grid_seconds=lag_grid_seconds,
+        bucket_seconds=bucket_seconds,
+        seed=seed,
+        apply_fdr=False,
+        deadline_monotonic=deadline_monotonic,
+    )
+    edges = build_edges_v2(
+        pair_results, window_start=window_start, window_end=window_end, top_n=top_n
+    )
+    divergence = build_divergence(edges, pair_results, topology, min_samples=min_samples)
+
+    notes: List[str] = [FORECAST_MISS_UNVERIFIED_NOTE]
+    if table_row_counts:
+        before = table_row_counts.get("meta:channels_before_copy_merge")
+        after = table_row_counts.get("meta:channels_after_copy_merge")
+        copy_groups = table_row_counts.get("meta:copy_groups_merged")
+        if before is not None and after is not None:
+            notes.append(
+                f"copy-merge (|r|>=0.95): {before} channels -> {after} after merging "
+                f"{copy_groups if copy_groups is not None else 0} near-exact copy groups."
+            )
+        notes.extend(drop_notes_from_counts(table_row_counts))
+        for table_name, row_count in table_row_counts.items():
+            if table_name.startswith("meta:"):
+                continue
+            if row_count == 0:
+                notes.append(
+                    f"source table {table_name!r} returned 0 rows in the requested window -- "
+                    "every channel it would have contributed is absent from this snapshot, "
+                    "not silently zero-valued."
+                )
+    n_pairs_tested = len(pair_results)
+    n_insufficient = sum(1 for r in pair_results if r.n_lag0 < min_samples)
+    n_pairs_with_data = n_pairs_tested - n_insufficient
+    n_scored = sum(1 for r in pair_results if r.winner is not None and r.p_value is not None)
+    planned_pairs = len(channels) * (len(channels) - 1) // 2
+    notes.append(
+        f"{len(channels)} channels, {n_pairs_tested} channel pairs considered, "
+        f"{n_insufficient} below --min-samples={min_samples}, "
+        f"{n_scored} scored, {len(edges)} published (top {top_n} by P(real); no BH alpha gate)."
+    )
+    notes.append(plasticity_join_note(divergence))
+    expected_false = n_scored * alpha
+    published_bh_pass = sum(1 for edge in edges if edge.bh_q is not None and edge.bh_q <= alpha)
+    published_q = [edge.bh_q for edge in edges if edge.bh_q is not None]
+    weakest_q = max(published_q) if published_q else None
+    strongest_q = min(published_q) if published_q else None
+    weakest_txt = f"{weakest_q:.4g}" if weakest_q is not None else "n/a"
+    strongest_txt = f"{strongest_q:.4g}" if strongest_q is not None else "n/a"
+    notes.append(
+        f"uncorrected expected false leads among {n_scored} scored pairs at alpha={alpha}: "
+        f"{expected_false:.2f}. Of {len(edges)} published, {published_bh_pass} have BH q <= {alpha}; "
+        f"strongest published BH q={strongest_txt}, weakest published BH q={weakest_txt}."
+    )
+    if planned_pairs > n_pairs_tested:
+        untested = untested_channels_for_truncated_matrix(list(channels.keys()), pair_results)
+        named = untested[:MAX_UNTESTED_CHANNELS_NAMED]
+        extra = len(untested) - len(named)
+        extra_txt = f" (+{extra} more)" if extra else ""
+        named_txt = ", ".join(named) if named else "(none)"
+        notes.append(
+            f"pairwise scoring stopped at deadline after {n_pairs_tested}/{planned_pairs} pairs; "
+            f"untested_channels={len(untested)}{extra_txt}: {named_txt}"
+        )
+        notes.append(
+            "bh_q_partial=true (Benjamini-Hochberg q uses the truncated scored family, "
+            "not the full planned matrix). Treat published bh_q as partial."
+        )
+    insufficient_data = n_scored == 0
+    if insufficient_data:
+        if n_pairs_with_data == 0:
+            notes.append(
+                "No channel pair had enough co-sampled data to test at all -- widen "
+                "the window, lower min_samples, or check that the source tables "
+                "actually have rows in the requested window."
+            )
+        else:
+            notes.append(
+                f"{n_pairs_with_data} pair(s) had enough overlap but none produced a "
+                "scored lead (constant series or no eligible direction)."
+            )
+
+    snapshot = CausalGeometrySnapshotV2(
         snapshot_id=str(uuid.uuid4()),
         generated_at=datetime.now(timezone.utc),
         window_start=window_start,

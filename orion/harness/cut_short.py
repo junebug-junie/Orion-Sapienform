@@ -34,6 +34,9 @@ LEGACY_FCC_CONTEXT_CEILING_ERROR_CODE = "fcc_draft_length_ceiling_exceeded"
 # Motor error codes that mean "the motor stopped a turn that was still working".
 # Pre-spawn refusals, MCP preflight failures, provider errors and non-zero exits
 # are not cut-short turns -- nothing (or nothing trustworthy) ran.
+# fcc_turn_end_review_ceiling is absent on purpose. That cut keeps the answer
+# written before the review. Adding it here would replace that answer with a
+# findings dump (issue #4968).
 CUT_SHORT_CODES = frozenset(
     {
         FCC_CONTEXT_CEILING_ERROR_CODE,

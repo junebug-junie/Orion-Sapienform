@@ -174,6 +174,30 @@ class Settings(BaseSettings):
     CHANNEL_RETINA_CLIP_INTAKE: str = "orion:exec:request:RetinaClipCaptureService"
     CHANNEL_RETINA_CLIP_REPLY_PREFIX: str = "orion:retina:clip:reply"
 
+    # Body car camera ring (app/body_ring.py; body car Phase 3 spec §3.1).
+    # Read only by the compose service orion-body-retina on Hermes.
+    #   RETINA_BODY_RING          1 = this process is the body ring (entry
+    #                             point app.body_ring:app refuses without it).
+    #   RETINA_BODY_RING_SECONDS  depth of the in-memory ring (RAM only).
+    #   ORION_BODY_RETINA_HOST    host the ring may run on (issue #4485).
+    #   ORION_BODY_CAMERA_ENABLED 0 = camera closed; witness answers policy_off.
+    #   ORION_BODY_WITNESS_MIN_STRENGTH  phase-correlation peak strength for
+    #                             "moved". Empty = uncalibrated: the peak is
+    #                             reported, motion_observed stays null, until
+    #                             the labeled attended pairs set it (issue #4744).
+    RETINA_BODY_RING: bool = False
+    RETINA_BODY_RING_SECONDS: float = 3.0
+    ORION_BODY_RETINA_HOST: str = "hermes"
+    ORION_BODY_CAMERA_ENABLED: bool = True
+    ORION_BODY_WITNESS_MIN_STRENGTH: float | None = None
+
+    @field_validator("ORION_BODY_WITNESS_MIN_STRENGTH", mode="before")
+    @classmethod
+    def _blank_threshold_to_none(cls, v: object) -> object:
+        if isinstance(v, str) and v.strip() == "":
+            return None
+        return v
+
     @field_validator("RETINA_CLIP_WIDTH", "RETINA_CLIP_HEIGHT", mode="before")
     @classmethod
     def _blank_clip_dims_to_none(cls, v: object) -> object:

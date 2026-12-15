@@ -52,17 +52,31 @@ HOST_PATH_PREFIXES = ("/proc", "/sys", "/dev", "/etc", "/root")
 # primary checkout's orion/ package is imported by host scripts after every git pull).
 HOST_WRITE_PREFIXES = ("/mnt/scripts", "/home", "/usr", "/boot", "/opt", "/var", "/lib", "/lib64",
                        "/bin", "/sbin", "/srv", "/mnt/storage-warm/orion-record")
+# /mnt/orion-fcc stays out until Juniper decides the newly visible writable binds
+# (issue #4441 + issue #4440). Swing B still creates projects there; the gate does not
+# police that path yet.
 # Plain data folders under /run that organs share read-only; any other bind under /run or
 # /var/run may be a socket by another name (D-Bus, containerd's folder) and is refused.
 RUN_ALLOWED = ("/run/orion-audio", "/run/orion-sensors")
 DEFAULT_DOCKER_ROOT = "/var/lib/docker"
 NAMESPACE_KEYS = ("NetworkMode", "PidMode", "IpcMode")
 RUNTIME_SOCKET_NAMES = frozenset({"docker.sock", "containerd.sock"})
+# Capabilities that do not lead back to the host. The door holds LINUX_IMMUTABLE only to set
+# the kernel append-only flag on the record (safe-sandbox spec, Orion review round 3). Filter
+# these out before building a cap_add: reason so the wall is not listed as host-reaching for
+# sealing its own files. Compare without a CAP_ prefix (compose and inspect disagree on it).
+NON_HOST_CAPS = frozenset({"LINUX_IMMUTABLE"})
 REFUSE_CHANGE = "Orion's Docker door: changing containers is off (Juniper, 2026-11-24)."
 REFUSE_HOST = "Orion's Docker door: exec into a container that leads back to the host is off."
 REFUSE_COPY = "Orion's Docker door: copying files out of a container that leads back to the host is off."
 REFUSE_CALLER = "Orion's Docker door: this caller is not allowed."
 REFUSE_RECORD = "Orion's Docker door: could not write the record, so nothing passes."
+REFUSE_NO_EXEC = ("Orion's Docker door: exec into this container is off (DOCKER_DOOR_NO_EXEC). "
+                  "Read Postgres over TCP as orion_readonly instead (dig does).")
+# Linux inode flag ioctls (linux/fs.h). The kernel reads and writes an int through the pointer.
+FS_IOC_GETFLAGS = 0x80086601
+FS_IOC_SETFLAGS = 0x40086602
+FS_APPEND_FL = 0x00000020
 
 _METHOD = re.compile(r"^[A-Z]{1,16}$")
 _TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
@@ -154,8 +168,12 @@ def host_reach(inspect: dict[str, Any], docker_root: str = DEFAULT_DOCKER_ROOT) 
                        ("UTSMode", "uts_host"), ("CgroupnsMode", "cgroupns_host")):
         if str(host.get(key) or "") == "host":
             return label
-    if host.get("CapAdd"):
-        return "cap_add:" + ",".join(str(c) for c in host["CapAdd"])
+    reaching_caps = [
+        str(c) for c in (host.get("CapAdd") or [])
+        if str(c).upper().removeprefix("CAP_") not in NON_HOST_CAPS
+    ]
+    if reaching_caps:
+        return "cap_add:" + ",".join(reaching_caps)
     if host.get("Devices"):
         return "devices"
     if host.get("DeviceCgroupRules"):
@@ -267,27 +285,146 @@ def refusal(message: str, status: str = "403 Forbidden") -> bytes:
             + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
 
 
-class Record:
-    """Append-only JSONL, one file per UTC day. A line is written and flushed per request."""
+def set_append_only(fd: int) -> bool:
+    """Set the kernel append-only flag (``chattr +a``) on an open file. True when it is set.
 
-    def __init__(self, folder: Path, prefix: str = "docker") -> None:
-        self.folder, self.prefix = folder, prefix
+    Needs CAP_LINUX_IMMUTABLE (the door's compose adds only that capability). With the flag set
+    the file can be appended to, but not truncated, rewritten, renamed or deleted, even by root,
+    until a process with that capability clears it. The governor mounts the folder read-only and
+    has no such capability.
+    """
+    import fcntl
+    import struct
+
+    try:
+        flags = struct.unpack("i", fcntl.ioctl(fd, FS_IOC_GETFLAGS, struct.pack("i", 0)))[0]
+        if flags & FS_APPEND_FL:
+            return True
+        fcntl.ioctl(fd, FS_IOC_SETFLAGS, struct.pack("i", flags | FS_APPEND_FL))
+        # Read it back: a filesystem without the flag can accept the call and keep nothing.
+        after = struct.unpack("i", fcntl.ioctl(fd, FS_IOC_GETFLAGS, struct.pack("i", 0)))[0]
+        if not after & FS_APPEND_FL:
+            logger.error("DOCKER_DOOR append_only_not_kept (record stays writable by root)")
+            return False
+        return True
+    except OSError as exc:
+        logger.error("DOCKER_DOOR append_only_failed error=%r (record stays writable by root)", exc)
+        return False
+
+
+def read_append_only(path: Path) -> Optional[bool]:
+    """True/False when the kernel flag can be read; None when the file is missing or unreadable."""
+    import fcntl
+    import struct
+
+    if not path.is_file():
+        return None
+    try:
+        with path.open("rb") as fh:
+            flags = struct.unpack("i", fcntl.ioctl(fh.fileno(), FS_IOC_GETFLAGS, struct.pack("i", 0)))[0]
+        return bool(flags & FS_APPEND_FL)
+    except OSError:
+        return False
+
+
+_SECRET_RE = re.compile(
+    r"(?i)(password|passwd|pwd|secret|token|api[_-]?key|dsn)\s*[=:]\s*([^\s\"']+)"
+)
+_URL_USERINFO_RE = re.compile(r"(?i)(postgres(?:ql)?|mysql|mongodb|redis|amqp)://([^:/@]+):([^@/]+)@")
+
+
+def redact_exec_cmd(cmd: Any) -> Any:
+    """Light redaction so DSNs/passwords in argv do not land verbatim in the audit copy."""
+    if isinstance(cmd, list):
+        return [redact_exec_cmd(part) for part in cmd]
+    if not isinstance(cmd, str):
+        return cmd
+    text = _URL_USERINFO_RE.sub(r"\1://\2:***@", cmd)
+    return _SECRET_RE.sub(r"\1=***", text)
+
+
+def read_steps_status(folder: Path) -> dict[str, Any]:
+    path = folder / ".steps_status.json"
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def health_body(*, failed_writes: int, append_only: Optional[bool], bus: str,
+                failed_since: Optional[str] = None,
+                steps: Optional[dict[str, Any]] = None,
+                record_writes: int = 0,
+                bus_publishes: int = 0) -> bytes:
+    # append_only False (seal failed / flag missing on an existing file) is unhealthy.
+    # None means "no file yet" and does not fail the probe by itself.
+    ok = failed_writes == 0 and bus != "down" and append_only is not False
+    payload: dict[str, Any] = {
+        "ok": ok,
+        "failed_writes": failed_writes,
+        "append_only": append_only,
+        "bus": bus,
+        "record_writes": record_writes,
+        "bus_publishes": bus_publishes,
+    }
+    if failed_since:
+        payload["failed_since"] = failed_since
+    if steps:
+        payload["steps"] = steps
+    body = json.dumps(payload, sort_keys=True).encode()
+    # 503 when unhealthy so compose/guardian probes fail without parsing (body still carries detail).
+    status = b"HTTP/1.1 200 OK\r\n" if ok else b"HTTP/1.1 503 Service Unavailable\r\n"
+    return (status + b"Content-Type: application/json\r\n"
+            + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
+
+
+class Record:
+    """Append-only JSONL, one file per UTC day. A line is written and flushed per request.
+
+    Each day's file gets the kernel append-only flag the first time this process writes it
+    (``set_append_only``); ``seal_existing`` does the same for older days at start.
+    """
+
+    def __init__(self, folder: Path, prefix: str = "docker",
+                 seal: Callable[[int], bool] = set_append_only) -> None:
+        self.folder, self.prefix, self.seal = folder, prefix, seal
         self.folder.mkdir(parents=True, exist_ok=True)
+        self._sealed: set[str] = set()
+        self._seal_failed: set[str] = set()  # tried once and failed: not retried per request
 
     def path_for(self, when: datetime) -> Path:
         return self.folder / f"{self.prefix}-{when:%Y-%m-%d}.jsonl"
 
+    def seal_existing(self) -> int:
+        """Set the append-only flag on every day file already in the folder. Returns how many."""
+        done = 0
+        for path in sorted(self.folder.glob(f"{self.prefix}-*.jsonl")):
+            with path.open("a", encoding="utf-8") as fh:
+                if self.seal(fh.fileno()):
+                    self._sealed.add(path.name)
+                    done += 1
+        return done
+
     def write(self, entry: dict[str, Any]) -> None:
         now = datetime.now(timezone.utc)
         line = json.dumps({"ts": now.isoformat(), **entry}, sort_keys=True) + "\n"
-        with self.path_for(now).open("a", encoding="utf-8") as fh:
+        path = self.path_for(now)
+        with path.open("a", encoding="utf-8") as fh:
+            if path.name not in self._sealed and path.name not in self._seal_failed:
+                (self._sealed if self.seal(fh.fileno()) else self._seal_failed).add(path.name)
             fh.write(line)
             fh.flush()
             os.fsync(fh.fileno())
 
 
-async def docker_get_json(socket_path: str, path: str, timeout: float = 5.0) -> Optional[dict[str, Any]]:
-    """GET a JSON object from the real daemon (HTTP/1.0, so the body is plain and the socket closes)."""
+async def docker_http_json(socket_path: str, path: str, timeout: float = 5.0) -> Any:
+    """GET JSON from the real daemon (HTTP/1.0). Returns dict/list, or None on non-200/bad JSON.
+
+    Used by the door and by the D3 census (``/containers/json`` is a list).
+    """
     reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(socket_path), timeout)
     try:
         writer.write(f"GET {path} HTTP/1.0\r\nHost: docker\r\n\r\n".encode())
@@ -300,9 +437,14 @@ async def docker_get_json(socket_path: str, path: str, timeout: float = 5.0) -> 
     if status != [b"200"]:
         return None
     try:
-        data = json.loads(body)
+        return json.loads(body)
     except ValueError:
         return None
+
+
+async def docker_get_json(socket_path: str, path: str, timeout: float = 5.0) -> Optional[dict[str, Any]]:
+    """GET a JSON object from the real daemon. Lists return None (use ``docker_http_json``)."""
+    data = await docker_http_json(socket_path, path, timeout=timeout)
     return data if isinstance(data, dict) else None
 
 
@@ -341,12 +483,26 @@ class Door:
     socket_path: str
     record: Record
     allowed_callers: tuple[str, ...]  # DNS names; empty = any caller (tests only)
+    # Container names no exec (and no copy-out) may enter, whatever host_reach says.
+    # DOCKER_DOOR_NO_EXEC; orion-athena-sql-db trusts local logins, so an exec there is the
+    # Postgres superuser with no password (spec 2026-12-03, A1).
+    no_exec: tuple[str, ...] = ()
     _caller_ips: set[str] = field(default_factory=set)
     _caller_ips_at: float = 0.0
     get_json: Callable[[str, str], Awaitable[Optional[dict[str, Any]]]] = docker_get_json
     head_timeout: float = HEAD_TIMEOUT_SEC
     body_timeout: float = BODY_TIMEOUT_SEC
     _docker_root: Optional[str] = None
+    # A2: failed record writes stay loud (issue #4328). Publish hooks are injectable for tests.
+    failed_writes: int = 0
+    failed_since: Optional[datetime] = None
+    record_writes: int = 0
+    bus_publishes: int = 0
+    _fault_published_at: float = 0.0
+    docker_call_channel: str = "orion:record:docker_call"
+    door_fault_channel: str = "orion:record:door_fault"
+    publish: Optional[Callable[[str, str, dict[str, Any], Optional[str]], bool]] = None
+    bus_status: Callable[[], str] = field(default=lambda: "unknown")
 
     async def caller_allowed(self, ip: str) -> bool:
         if not self.allowed_callers:
@@ -404,7 +560,9 @@ class Door:
             if mode.startswith("container:"):
                 if depth <= 0:
                     return name, f"shares_{key}:too_deep"
-                _other, other_why = await self.target_reach(mode.split(":", 1)[1], depth - 1)
+                other, other_why = await self.target_reach(mode.split(":", 1)[1], depth - 1)
+                if other_why is None and self._no_exec(other):
+                    other_why = "no_exec"
                 if other_why is not None:
                     return name, f"shares_{key}:{other_why}"
         return name, None
@@ -415,6 +573,8 @@ class Door:
             return True, "look", {}
         if route.kind == "copy_out":
             name, why = await self.target_reach(route.ref)
+            if why is None and self._no_exec(name):
+                why = "no_exec"
             return (why is None), (why or "copy_out"), {"container": name}
         if route.kind == "exec_create":
             spec = _exec_spec(body) if has_length else None
@@ -425,6 +585,8 @@ class Door:
                 return False, "exec_privileged", extra
             name, why = await self.target_reach(route.ref)
             extra["container"] = name
+            if why is None and self._no_exec(name):
+                why = "no_exec"
             return (why is None), (why or "exec"), extra
         if route.kind == "exec_run":
             if not _REF.match(route.ref):
@@ -438,16 +600,111 @@ class Door:
             if not container:
                 return False, "exec_inspect_failed", {}
             name, why = await self.target_reach(container)
+            if why is None and self._no_exec(name):
+                why = "no_exec"
             return (why is None), (why or "exec"), {"container": name}
         return False, "change", {}
 
+    def _no_exec(self, name: str) -> bool:
+        return name.lstrip("/") in self.no_exec
+
+    def _note_write_failure(self) -> None:
+        self.failed_writes += 1
+        if self.failed_since is None:
+            self.failed_since = datetime.now(timezone.utc)
+        self._maybe_publish_fault()
+
+    def _maybe_publish_fault(self) -> None:
+        if self.failed_writes <= 0 or self.publish is None:
+            return
+        now = time.monotonic()
+        if now - self._fault_published_at < 60:
+            return
+        since = self.failed_since or datetime.now(timezone.utc)
+        ok = self.publish(
+            self.door_fault_channel,
+            "docker.door.fault.v1",
+            {"schema_version": "docker.door.fault.v1",
+             "failed_writes": self.failed_writes,
+             "since": since.isoformat()},
+            None,
+        )
+        if ok:
+            self._fault_published_at = now
+
+    def _publish_call(self, entry: dict[str, Any]) -> None:
+        if self.publish is None:
+            return
+        decision = entry.get("decision")
+        if decision not in ("allow", "refuse"):
+            logger.error("DOCKER_DOOR skip_bus_mirror reason=bad_decision decision=%r", decision)
+            return
+        payload = {
+            "schema_version": "docker.door.call.v1",
+            "call_id": entry.get("call_id") or "",
+            "ts": entry.get("ts") or datetime.now(timezone.utc).isoformat(),
+            "method": entry.get("method") or "",
+            "path": entry.get("path") or "",
+            "target": entry.get("container") or "",
+            "exec_cmd": entry.get("exec_cmd"),
+            "exec_user": entry.get("exec_user") or "",
+            "decision": decision,
+            "reason": entry.get("reason") or "",
+            "caller": entry.get("caller_ip") or "",
+            "claimed_turn": entry.get("claimed_turn") or "",
+        }
+        if not payload["call_id"]:
+            import uuid
+            payload["call_id"] = str(uuid.uuid4())
+        # Redact only the bus/Postgres mirror — host JSONL stays verbatim for audit + tripwires.
+        if payload.get("exec_cmd") is not None:
+            payload["exec_cmd"] = redact_exec_cmd(payload.get("exec_cmd"))
+        ok = self.publish(
+            self.docker_call_channel,
+            "docker.door.call.v1",
+            payload,
+            payload["claimed_turn"] or None,
+        )
+        if ok:
+            self.bus_publishes += 1
+
     async def _write_record(self, entry: dict[str, Any]) -> bool:
+        import uuid
+        # call_id lives on the host JSONL too so Postgres can join (not invent a mirror-only key).
+        if not entry.get("call_id"):
+            entry = {**entry, "call_id": str(uuid.uuid4())}
+        if "ts" not in entry:
+            entry = {**entry, "ts": datetime.now(timezone.utc).isoformat()}
         try:
             await asyncio.to_thread(self.record.write, entry)  # fsync stays off the event loop
+            self.record_writes += 1
+            # Bus mirror is best-effort and must not add Redis latency to the Docker path.
+            asyncio.create_task(asyncio.to_thread(self._publish_call, entry))
             return True
         except (OSError, ValueError, TypeError) as exc:
             logger.error("DOCKER_DOOR record_write_failed error=%r entry=%r", exc, entry)
+            self._note_write_failure()
             return False
+
+    def health_response(self) -> bytes:
+        today = self.record.path_for(datetime.now(timezone.utc))
+        append = None
+        if today.name in self.record._sealed:
+            append = True
+        elif today.name in self.record._seal_failed:
+            append = False
+        else:
+            append = read_append_only(today)
+        steps = read_steps_status(self.record.folder)
+        return health_body(
+            failed_writes=self.failed_writes,
+            append_only=append,
+            bus=self.bus_status(),
+            failed_since=self.failed_since.isoformat() if self.failed_since else None,
+            steps=steps,
+            record_writes=self.record_writes,
+            bus_publishes=self.bus_publishes,
+        )
 
     async def _send(self, client_w: asyncio.StreamWriter, data: bytes) -> None:
         client_w.write(data)
@@ -456,6 +713,7 @@ class Door:
 
     async def _refuse(self, client_w: asyncio.StreamWriter, entry: dict[str, Any], message: str,
                       status: str = "403 Forbidden") -> None:
+        # Issue #4328: the refusal is always sent, even when the record write fails.
         await self._write_record({**entry, "decision": "refuse"})
         await self._send(client_w, refusal(message, status))
 
@@ -474,15 +732,24 @@ class Door:
                       writers: list[asyncio.StreamWriter]) -> None:
         peer = client_w.get_extra_info("peername") or ("?", 0)
         entry: dict[str, Any] = {"caller_ip": str(peer[0])}
-        if not await self.caller_allowed(str(peer[0])):
-            await self._refuse(client_w, {**entry, "reason": "caller"}, REFUSE_CALLER)
-            return
+        # Parse the head before the caller fence so /_door/health is reachable from loopback
+        # (tripwires) without writing refuse rows into the audit record.
         try:
             head = await asyncio.wait_for(client_r.readuntil(b"\r\n\r\n"), self.head_timeout)
             if len(head) > MAX_HEADER_BYTES:
                 raise BadRequest("head_too_large")
             req = parse_head(head)
             entry.update(method=req.method, path=req.target)
+            claimed = (req.header("X-Orion-Turn") or "").strip()
+            if claimed:
+                entry["claimed_turn"] = claimed
+            raw_path = req.target.split("?", 1)[0]
+            if req.method in ("GET", "HEAD") and raw_path == "/_door/health":
+                await self._send(client_w, self.health_response())
+                return
+            if not await self.caller_allowed(str(peer[0])):
+                await self._refuse(client_w, {**entry, "reason": "caller"}, REFUSE_CALLER)
+                return
             path = normalize_path(req.target)
             entry["path"] = path
             length = body_length(req)
@@ -515,6 +782,8 @@ class Door:
                 message = f"Orion's Docker door: could not check the target ({reason})."
             elif reason == "exec_privileged":
                 message = "Orion's Docker door: a privileged exec is off."
+            elif reason == "no_exec":
+                message = REFUSE_NO_EXEC
             await self._refuse(client_w, entry, message)
             return
         if not await self._write_record({**entry, "decision": "allow"}):
@@ -578,17 +847,42 @@ async def serve(door: Door, host: str, port: int) -> None:
         await server.serve_forever()
 
 
+def parse_names(raw: str) -> tuple[str, ...]:
+    return tuple(c.strip().lstrip("/") for c in raw.split(",") if c.strip())
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     callers = tuple(c.strip() for c in os.environ.get("DOCKER_DOOR_ALLOWED_CALLERS", "").split(",") if c.strip())
     if not callers:
         raise SystemExit("DOCKER_DOOR_ALLOWED_CALLERS is empty: refusing to serve every container on the network")
+    record = Record(Path(os.environ.get("DOCKER_DOOR_RECORD_DIR", "/record")))
+    logger.info("DOCKER_DOOR sealed_existing files=%d", record.seal_existing())
+    from app import bus_pub
+
+    bus_pub.configure(os.environ.get("ORION_BUS_URL", ""))
+    bus_pub.ping()
     door = Door(
         socket_path=os.environ.get("DOCKER_DOOR_SOCKET", "/var/run/docker.sock"),
-        record=Record(Path(os.environ.get("DOCKER_DOOR_RECORD_DIR", "/record"))),
+        record=record,
         allowed_callers=callers,
+        no_exec=parse_names(os.environ.get("DOCKER_DOOR_NO_EXEC", "")),
+        publish=bus_pub.publish,
+        bus_status=bus_pub.bus_status,
+        docker_call_channel=os.environ.get("DOCKER_DOOR_CALL_CHANNEL", "orion:record:docker_call"),
+        door_fault_channel=os.environ.get("DOCKER_DOOR_FAULT_CHANNEL", "orion:record:door_fault"),
     )
-    asyncio.run(serve(door, "0.0.0.0", int(os.environ.get("DOCKER_DOOR_PORT", "2375"))))
+
+    async def _run() -> None:
+        async def _bus_ping() -> None:
+            while True:
+                await asyncio.to_thread(bus_pub.ping)
+                await asyncio.sleep(30)
+
+        asyncio.create_task(_bus_ping())
+        await serve(door, "0.0.0.0", int(os.environ.get("DOCKER_DOOR_PORT", "2375")))
+
+    asyncio.run(_run())
 
 
 if __name__ == "__main__":

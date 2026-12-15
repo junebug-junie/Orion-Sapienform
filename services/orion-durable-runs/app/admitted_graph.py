@@ -180,9 +180,22 @@ LISTENER_WAIT_HOLD_KEY = "listener_wait"
 # Which kind of missing listener a ``listener_wait`` was for (``run.listener_wait`` detail ``case``).
 PUBLISHED_TO_NOBODY = "published_to_nobody"   # the request reached no worker: a replay duplicates nothing
 LOST_IN_FLIGHT = "lost_in_flight"             # a worker got it, then its listener vanished mid-reply
+# A step waited 30 s for a Postgres connection and got none (psycopg_pool.PoolTimeout). Transient: the
+# pool frees up. Where in the step it fired is unknown (a model turn may already have run), so it is
+# replayed only by a workflow that declared its step duplicate-safe, under the LOST_IN_FLIGHT cap.
+# Live 2026-12-08: 129 reading and round-up runs failed on their first PoolTimeout.
+POOL_TIMEOUT = "pool_timeout"
 
 
-def listener_absence(exc: BaseException | None) -> tuple[str, RpcNoListener] | None:
+def _is_pool_timeout(exc: BaseException) -> bool:
+    try:
+        from psycopg_pool import PoolTimeout
+    except ImportError:  # pragma: no cover -- psycopg_pool is a service requirement
+        return False
+    return isinstance(exc, PoolTimeout)
+
+
+def listener_absence(exc: BaseException | None) -> tuple[str, BaseException] | None:
     """``(case, error)`` for the ``RpcNoListener`` behind ``exc``, or None. Follows
     ``__cause__``/``__context__`` because some steps wrap their transport error (self-sense:
     ``SelfSenseAskFailed from exc``). Classified by type, never by message. The first
@@ -194,6 +207,8 @@ def listener_absence(exc: BaseException | None) -> tuple[str, RpcNoListener] | N
             return PUBLISHED_TO_NOBODY, exc
         if isinstance(exc, RpcNoListener):
             return LOST_IN_FLIGHT, exc
+        if _is_pool_timeout(exc):
+            return POOL_TIMEOUT, exc
         seen.add(id(exc))
         exc = exc.__cause__ if exc.__cause__ is not None else (None if exc.__suppress_context__ else exc.__context__)
     return None
@@ -242,7 +257,8 @@ async def listener_wait(admission: AdmissionDeps, state: dict, exc: BaseExceptio
     max_tries, base, cap = (admission.listener_wait_max_tries, admission.listener_wait_base_seconds,
                             admission.listener_wait_max_seconds)
     counter = "listener_waits"
-    if case == LOST_IN_FLIGHT:
+    if case in (LOST_IN_FLIGHT, POOL_TIMEOUT):
+        # POOL_TIMEOUT shares the in-flight cap and counter: both may replay work already done.
         max_tries, counter = min(max_tries, max(int(in_flight_resends), 0)), "listener_in_flight_resends"
     if is_urgent(state):
         # Urgent runs end in a report within minutes: the urgent retry budget bounds the wait too.
@@ -259,7 +275,7 @@ async def listener_wait(admission: AdmissionDeps, state: dict, exc: BaseExceptio
         return None
     released = await admission.release(state, "listener_absent")
     at = retry_at.isoformat()
-    label = "listener_wait" if case == PUBLISHED_TO_NOBODY else "listener_wait_in_flight"
+    label = {PUBLISHED_TO_NOBODY: "listener_wait", POOL_TIMEOUT: "pool_wait"}.get(case, "listener_wait_in_flight")
     error = f"{label}:{count}/{max_tries}: {err}"[:500]
     logger.warning("durable_listener_wait run=%s case=%s waits=%s retry_in=%.0fs err=%s", state.get("run_id"),
                    case, count, delay, err)
@@ -418,10 +434,17 @@ def build_admitted_graph(deps: Deps, admission: AdmissionDeps, checkpointer: Any
             return {**released, "status": "failed", "last_error": "workflow_deadline", **failed_meta}
         except RunControlPending:
             raise
-        except HoldRecalled:
-            # Released by the runtime before the turn started: straight back to resource_request.
+        except HoldRecalled as exc:
+            # Released by the runtime (before start, or mid-node on H6 ``background_max_hold``):
+            # straight back to resource_request for a fresh acquire. Does not spend an attempt
+            # (same as HoldLost). Mid-node max-hold gets retry_base backoff so an armed short-cap
+            # window cannot burn a partial turn every heartbeat (Orion r1 on PR #4509).
+            delay = 0.0
+            if "max_hold" in str(exc):
+                _, retry_base = retry_budget(admission, state)
+                delay = float(retry_base)
             return {"status": "retrying", "lease": None, "hold": None, "retry_node": None,
-                    "retry_at": admission.now().isoformat()}
+                    "retry_at": (admission.now() + timedelta(seconds=delay)).isoformat()}
         except HoldLost as exc:
             # The pool took the hold back (urgent pause, recall past its grace, lost heartbeat): wait
             # for the same hold again now (or ask afresh if the pool ended it), attempt untouched.

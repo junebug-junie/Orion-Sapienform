@@ -25,6 +25,7 @@ BEGIN;
 GRANT SELECT ON public.temporal_self_event TO orion_readonly;
 GRANT SELECT ON public.experience_shown TO orion_readonly;
 GRANT SELECT ON public.experience_use TO orion_readonly;
+-- grammar_acts: scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql (issue #4858) revokes this. Re-running this line reopens the table.
 GRANT SELECT ON public.grammar_acts TO orion_readonly;
 GRANT SELECT ON public.notify_requests TO orion_readonly;
 -- act_downstream_use: the integration metric's "before" baseline (Orion's question 7 on #3528: it could not

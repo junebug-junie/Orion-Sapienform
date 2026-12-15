@@ -1084,3 +1084,143 @@ def test_physiology_state_skill_unreachable_says_so(monkeypatch):
     bad, _ = asyncio.run(verb_adapters.PhysiologyStateVerb().execute(
         VerbContext(meta={}), _plan_request("skills.physiology.state.v1", skill_args={"sections": "mood"})))
     assert not bad.ok and "unknown section" in bad.final_text
+
+
+# --- skills.body.inspect.v1 (body car Phase 3 spec §3.4) ----------------------------------------
+
+
+def _body_proj(status="unreachable", age=85.0):
+    return {
+        "status": status, "age_s": age, "observed_age_s": age + 1.0, "received_age_s": age,
+        "live_max_age_s": 12.0, "unreachable_age_s": 60.0,
+        "state": {
+            "control_mode": "SAFE_IDLE", "command_owner": "none",
+            "uno": {"availability": status, "source": "t", "observed_at": "2026-12-08T20:00:00Z"},
+            "battery": {"availability": "not_fitted", "source": "t"},
+            "e_stop": {"availability": "not_fitted", "source": "t"},
+        },
+        "outcomes": [{"action_id": "a1", "status": "completed", "reason": "ttl"}],
+    }
+
+
+def test_body_inspect_skill_is_discovered_read_only_in_its_own_family():
+    registry = actions_skill_registry.ActionsSkillRegistry(verbs_dir=verb_adapters.VERBS_DIR)
+    entry = next((e for e in registry.list() if e.skill_id == "skills.body.inspect.v1"), None)
+    assert entry is not None and entry.observational and entry.risk_class == "read_only"
+    assert entry.family == "physical_body"
+    # Not in system_inspection, so assess_runtime_state can never pick it by sort order.
+    assert all(e.skill_id != "skills.body.inspect.v1" for e in registry.by_family("system_inspection"))
+
+
+def test_body_inspect_is_one_name_like_physiology_state():
+    """Orion review 10 on PR #4763: skills.physiology.state.v1 is one skills.* manifest with no semantic
+    capability verb. body.inspect follows the same pattern, so Orion is offered one name, not two."""
+    from orion.cognition.verb_activation import is_active, list_all_verbs, refresh_verb_activation_cache
+
+    refresh_verb_activation_cache()
+    names = set(list_all_verbs())
+    assert {"skills.body.inspect.v1", "skills.physiology.state.v1"} <= names
+    assert "inspect_body" not in names
+    assert is_active("skills.body.inspect.v1", node_name="athena")
+    assert "inspect_body" not in capability_bridge._SEMANTIC_VERB_TO_SKILL
+    assert not any(skill in ("skills.body.inspect.v1", "skills.physiology.state.v1")
+                   for skill in capability_bridge._SEMANTIC_VERB_TO_SKILL.values())
+
+
+def test_body_inspect_passes_hub_projection_through(monkeypatch):
+    from orion.embodiment import body_inspect as bi
+
+    seen = []
+
+    def fake_get(url, timeout):
+        seen.append(url)
+        return _body_proj()
+
+    monkeypatch.setattr(bi, "http_json_get", fake_get)
+    monkeypatch.setattr(bi.inspect, "__kwdefaults__", {**bi.inspect.__kwdefaults__, "get": fake_get})
+    out, effects = asyncio.run(verb_adapters.BodyInspectVerb().execute(
+        VerbContext(meta={}), _plan_request("skills.body.inspect.v1")))
+    assert out.ok and effects == []
+    result = out.metadata["skill_result"]
+    assert result["status"] == "unreachable" and result["age_s"] == 85.0 and result["observed_age_s"] == 86.0
+    assert result["leaves"]["battery"] == _body_proj()["state"]["battery"]
+    assert out.final_text == result["summary"]
+    assert out.final_text.startswith("body unreachable, last seen 85 s ago")
+    assert seen == [str(verb_adapters.settings.body_inspect_hub_url).rstrip("/") + "/api/physical-body/state"]
+
+
+def test_body_inspect_hub_down_is_hub_unreachable(monkeypatch):
+    from orion.embodiment import body_inspect as bi
+
+    def boom(url, timeout):
+        raise OSError("refused")
+
+    monkeypatch.setattr(bi.inspect, "__kwdefaults__", {**bi.inspect.__kwdefaults__, "get": boom})
+    out, _ = asyncio.run(verb_adapters.BodyInspectVerb().execute(
+        VerbContext(meta={}), _plan_request("skills.body.inspect.v1", skill_args={"look": True})))
+    assert not out.ok and out.status == "unavailable"
+    assert out.metadata["skill_result"]["status"] == "hub_unreachable"
+    assert out.final_text == "hub unreachable, body state unknown"
+
+
+# --- skills.body.traverse.v1 (body car Phase 6 spec 6.2) ----------------------------------------
+
+_CHAT_ORIGIN = {"utterance_origin": "juniper", "policy_dispatch_only": False, "options_source": None,
+                "capability_bridge": False, "workflow_subverb": False, "trigger_source": "cortex-orch"}
+_MOVE_ARGS = {"motion": "forward", "effort": "low", "duration_ms": 400, "why": "to look at the door"}
+
+
+def _traverse_request(*, origin=_CHAT_ORIGIN, skill_args=None) -> PlanExecutionRequest:
+    req = _plan_request("skills.body.traverse.v1", skill_args=_MOVE_ARGS if skill_args is None else skill_args)
+    if origin is not None:
+        req.context["turn_origin"] = origin
+    return req
+
+
+def test_body_traverse_is_registered_active_and_never_resolved_by_a_semantic_verb():
+    from orion.cognition.verb_activation import is_active, refresh_verb_activation_cache
+    from orion.core.verbs.registry import registry
+
+    assert registry.get("skills.body.traverse.v1") is verb_adapters.BodyTraverseVerb
+    refresh_verb_activation_cache()
+    assert is_active("skills.body.traverse.v1", node_name="athena")
+    assert "skills.body.traverse.v1" not in capability_bridge._SEMANTIC_VERB_TO_SKILL.values()
+
+
+def test_body_traverse_refuses_a_request_with_no_chat_origin(monkeypatch):
+    from orion.embodiment import body_traverse as bt
+
+    def no_read(url, timeout):
+        raise AssertionError("a refused origin must not read the Hub")
+
+    monkeypatch.setattr(bt.traverse, "__kwdefaults__", {**bt.traverse.__kwdefaults__, "get": no_read})
+    for origin in (None, {**_CHAT_ORIGIN, "utterance_origin": "orion"}, {**_CHAT_ORIGIN, "policy_dispatch_only": True}):
+        out, effects = asyncio.run(verb_adapters.BodyTraverseVerb().execute(
+            VerbContext(meta={}), _traverse_request(origin=origin)))
+        assert not out.ok and out.status == "refused" and effects == []
+        assert out.metadata["skill_result"]["reason"] == "origin_not_allowed"
+        assert out.error == {"message": "refused:origin_not_allowed"}
+        assert out.final_text == out.metadata["skill_result"]["summary"]
+
+
+def test_body_traverse_no_session_is_refused_and_reads_only_the_hub_body_state(monkeypatch):
+    from orion.embodiment import body_traverse as bt
+
+    seen = []
+
+    def fake_get(url, timeout):
+        seen.append(url)
+        return {"status": "live", "state": {"orion_session": None, "camera": {"value": {}}}}
+
+    monkeypatch.setattr(bt.traverse, "__kwdefaults__", {**bt.traverse.__kwdefaults__, "get": fake_get})
+    out, _ = asyncio.run(verb_adapters.BodyTraverseVerb().execute(VerbContext(meta={}), _traverse_request()))
+    assert not out.ok and out.status == "refused"
+    assert out.metadata["skill_result"]["reason"] == "no_session"
+    assert seen == [str(verb_adapters.settings.body_inspect_hub_url).rstrip("/") + "/api/physical-body/state"]
+
+
+def test_body_traverse_step_failure_reason_is_never_a_false_green():
+    """executor._local_skill_payload_failure_reason marks the step failed from ok False + error.message."""
+    out = verb_adapters.SkillVerbOutput(ok=False, status="unknown", final_text="x",
+                                        error={"message": "outcome_unknown:no terminal outcome within 5.4 s"})
+    assert out.model_dump()["ok"] is False and out.model_dump()["error"]["message"].startswith("outcome_unknown")

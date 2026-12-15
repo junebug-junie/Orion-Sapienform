@@ -11,10 +11,12 @@ SPAWN = re.compile(r'\[\s*(?:claude_bin|claude_path|self\.claude_bin|"claude"|\'
 # file -> None when it blanks the signature, or the reason it does not need to.
 SITES: dict[str, str | None] = {
     "orion/harness/fcc_motor.py": None,
-    "services/orion-hub/scripts/fcc_claude_bridge.py": None,
     "services/orion-room-companion/app/claude_session.py": (
         "companion runs with --tools '' and consult with Read,Grep,Glob: no Bash, so it cannot commit or open a PR; "
         "it already passes its own --settings (deny list), and a second flag broke its tests"
+    ),
+    "scripts/check_cortex_routing.py": (
+        "a CI gate, not a spawn: only a comment there quotes the argv shape it looks for, so it runs no claude"
     ),
 }
 

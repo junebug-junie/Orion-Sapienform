@@ -2,7 +2,7 @@
 
 _write_signal_node writes signal_value / signal_kind and no prediction_error key (so the first
 write clears the old key on the graph); _write_prediction_error_node refuses an alarm id; the store
-never puts an alarm row in the PE table; the history fetch reads the alarms read-both."""
+never puts an alarm row in the PE table; the history fetch reads the alarms from the signal table."""
 from __future__ import annotations
 
 import sys
@@ -92,9 +92,11 @@ def test_store_never_writes_an_alarm_row_to_the_pe_table(caplog):
     assert eng2.executed == []
 
 
-def test_history_seed_reads_the_alarms_read_both():
+def test_history_seed_reads_the_alarms_from_the_signal_table_only():
     eng = _Engine(rows=[("node:substrate.strain", TS, 1.0)])
     rows = _store(eng).fetch_prediction_error_history(since=TS)
     sql, params = eng.executed[0]
-    assert "substrate_node_signal_history" in sql and "DISTINCT ON (node_id, observed_at)" in sql
+    assert "substrate_node_signal_history" in sql and "DISTINCT ON" not in sql
+    # #3831: the PE table is read once, for every node except the moved ids.
+    assert sql.count("substrate_node_prediction_error_history") == 1
     assert params == {"since": TS} and rows == [("node:substrate.strain", TS, 1.0)]

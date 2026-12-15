@@ -4,9 +4,33 @@ Moved verbatim out of `CLAUDE.md` (which loads every turn). Read on demand.
 
 Every implementation ends with a Markdown PR report.
 
-Use this exact shape:
+Write the plain-language brief first. Follow `docs/agent-contract/pull-request-brief.md`, then use this shape:
 
 ```markdown
+## Why this exists
+
+One short paragraph. The first sentence is the problem a person would recognize.
+
+## The broader arc
+
+The epic or design this belongs to. If there is none, write "No broader arc found" and name what you searched.
+
+## What came before
+
+Earlier pull requests this continues, one sentence each. If this is the first, say so.
+
+## Related tickets
+
+Each issue in one plain sentence, then the issue number. A link or a title alone does not count.
+
+## What this changes
+
+What a person, or Orion, can do or see afterward that they could not before.
+
+## What this does not do
+
+The limits, in plain words.
+
 ## Summary
 
 What changed in 3-6 bullets.

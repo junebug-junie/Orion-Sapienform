@@ -83,7 +83,9 @@ const juniper = (rest: object) => ({ source: 'juniper', kind: 'note', title: 'Ju
     fractional_stock: err(() => applyEvent(s0, juniper({ effects: [{ op: 'stock_delta', target: 'diner.coffee', value: 0.5 }] }))),
     object_value: err(() => applyEvent(s0, juniper({ effects: [{ op: 'fact_set', target: 'x.y', value: { a: 1 } }] }))),
     new_key_wrong_kind: err(() => applyEvent(s0, juniper({ effects: [{ op: 'stock_delta', target: 'diner.cash', value: 1 }] }))),
-    resident_place_item: err(() => applyEvent(s0, juniper({ effects: [{ op: 'stock_delta', target: 'cam_lin.parts', value: 1 }] }))),
+    // Residents start with parts:0, so cam_lin.parts is a legal stock key now.
+    resident_parts_ok: applyEvent(s0, juniper({ effects: [{ op: 'stock_delta', target: 'cam_lin.parts', value: 1 }] })).state.stock['cam_lin.parts'],
+    resident_unknown_item: err(() => applyEvent(s0, juniper({ effects: [{ op: 'stock_delta', target: 'cam_lin.unicorns', value: 1 }] }))),
     place_item_ok: applyEvent(s0, juniper({ effects: [{ op: 'stock_delta', target: 'workshop.coffee', value: 2 }] })).state.stock['workshop.coffee'],
     reserved_fact: err(() => applyEvent(s0, juniper({ effects: [{ op: 'fact_set', target: 'quest.e1', value: 'succeeded' }] }))),
     proto_trust: err(() => applyEvent(s0, juniper({ effects: [{ op: 'trust_delta', target: 'constructor', value: 1 }] }))),
@@ -109,15 +111,19 @@ const juniper = (rest: object) => ({ source: 'juniper', kind: 'note', title: 'Ju
   };
 }
 
-// Sources: sim and juniper only in PR 2.
+// Sources: sim + juniper + orion + mirror (PR 4); only inject forbids sim.
 {
   const ok = applyEvent(s0, juniper({ effects: [{ op: 'fact_set', target: 'diner.open_late', value: true }] }));
+  const orionOk = applyEvent(s0, { source: 'orion', kind: 'note', title: 'orion note', effects: [{ op: 'fact_set', target: 'orion.note', value: true }] });
+  const mirrorOk = applyEvent(s0, { source: 'mirror', kind: 'note', title: 'mirror note', effects: [{ op: 'fact_set', target: 'mirror.note', value: true }] });
   out.sources = {
     juniper_status: ok.event.status,
     juniper_source: ok.event.source,
     juniper_fact: ok.state.facts['diner.open_late'],
-    orion: err(() => applyEvent(s0, { source: 'orion', kind: 'note', title: 'x' })),
-    mirror: err(() => applyEvent(s0, { source: 'mirror', kind: 'note', title: 'x' })),
+    orion_status: orionOk.event.status,
+    orion_source: orionOk.event.source,
+    mirror_status: mirrorOk.event.status,
+    mirror_source: mirrorOk.event.source,
     missing: err(() => applyEvent(s0, { kind: 'note', title: 'x' } as any)),
   };
 }
@@ -275,9 +281,13 @@ const juniper = (rest: object) => ({ source: 'juniper', kind: 'note', title: 'Ju
   };
 }
 
-// Only Juniper's events can be injected; the tick alone makes sim events.
-out.inject = { juniper: err(() => checkInjectSource('juniper')), sim: err(() => checkInjectSource('sim')),
-  orion: err(() => checkInjectSource('orion')) };
+// Inject allows juniper/orion/mirror; only the tick makes sim events. Caps live in embodiment.
+out.inject = {
+  juniper: err(() => checkInjectSource('juniper')),
+  orion: err(() => checkInjectSource('orion')),
+  mirror: err(() => checkInjectSource('mirror')),
+  sim: err(() => checkInjectSource('sim')),
+};
 
 // Schedules are hours 0..23, so work_end is always reached and the wage pays.
 {
@@ -317,4 +327,26 @@ out.tick_too_long = err(() => tick(s0, 1445));
     },
   };
 }
+
+// Prediction join: quest open event id is the same id tick reports for scoring.
+{
+  const opened = applyEvent(s0, {
+    source: 'juniper', kind: 'quest', title: 'Parts for the generator',
+    quest: {
+      goal: [{ kind: 'stock', target: 'diner.coffee', cmp: '>=', value: 999 }],
+      participants: ['sofia_bell'],
+      deadline_in_minutes: 10,
+      reward: [], penalty: [],
+    },
+  });
+  const qid = opened.event.id;
+  const late = tick(opened.state, 10); // past deadline -> failed
+  out.predict_join = {
+    event_id: qid,
+    resolution_ids: late.questResolutions.map((r) => r.id),
+    outcomes: late.questResolutions.map((r) => r.outcome),
+    joined: late.questResolutions.some((r) => r.id === qid && r.outcome === 'failed'),
+  };
+}
+
 console.log(JSON.stringify(out));

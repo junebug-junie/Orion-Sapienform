@@ -66,6 +66,18 @@
     return base + Math.max(0, (nowMs - snapshotAtMs) / 1000);
   }
 
+  /* Where a turn really runs. pool_role is the GPU pool seat its granted lease is on;
+   * lane is the lane it asked for (its model label). They differ when the pool grants
+   * another seat, e.g. a round-up that asked for agent running on the lent chat seat.
+   * Returns { lane, asked }: asked is set only when it differs from the seat. */
+  function turnSeat(turn) {
+    if (!turn) return { lane: null, asked: null };
+    const asked = turn.lane && turn.lane !== 'unknown' ? turn.lane : null;
+    const role = turn.pool_role || null;
+    if (!role) return { lane: asked, asked: null };
+    return { lane: role, asked: asked && asked !== role ? asked : null };
+  }
+
   function liveTurnElapsed(turn, snapshotAtMs, nowMs) {
     const base = Number(turn.elapsed_sec) || 0;
     if (turn.phase === 'finished') return base;
@@ -81,8 +93,8 @@
     const at = snapshotAtMs == null ? nowMs : snapshotAtMs;
     (snapshot.curiosity_runs || []).forEach(function (run) {
       if (!run.active) return;
-      const turn = run.turn;
-      const lane = turn && turn.lane && turn.lane !== 'unknown' ? turn.lane + ' lane' : null;
+      const seat = turnSeat(run.turn);
+      const lane = seat.lane ? seat.lane + ' lane' + (seat.asked ? ' (asked ' + seat.asked + ')' : '') : null;
       items.push({
         kind: 'run',
         key: 'run:' + run.run_id,
@@ -101,7 +113,8 @@
       if (!running.length && !queued.length) return;
       const parts = [];
       running.forEach(function (t) {
-        parts.push((t.source || 'chat') + ' running ' + formatDuration(liveTurnElapsed(t, at, nowMs)));
+        const asked = turnSeat(t).asked;
+        parts.push((t.label || t.source || 'chat') + ' running ' + formatDuration(liveTurnElapsed(t, at, nowMs)) + (asked ? ' (asked ' + asked + ')' : ''));
       });
       if (queued.length) parts.push(queued.length + ' queued');
       items.push({ kind: 'lane', key: 'lane:' + lane, tone: queued.length ? 'warn' : 'live', text: lane + ' lane · ' + parts.join(' · ') });
@@ -137,6 +150,7 @@
     const showLane = opts && opts.showLane;
     if (!turns || !turns.length) return '<div class="ra-empty">none</div>';
     return turns.map(function (t) {
+      const seat = turnSeat(t);
       const elapsed = formatDuration(liveTurnElapsed(t, snapshotAtMs, nowMs));
       const steps = t.recent_steps && t.recent_steps.length ? t.recent_steps.slice(-3).join(' → ') : '';
       // Plain text here; escaped exactly once where it is printed below.
@@ -144,8 +158,9 @@
         ? (t.ok ? (t.compliance_verdict || 'ok') + (t.fcc_elapsed_sec != null ? ' · fcc ' + formatDuration(t.fcc_elapsed_sec) : '') : 'failed: ' + (t.error || 'unknown'))
         : (t.phase === 'queued' ? 'waiting for the governor · ' + formatDuration(t.queued_sec) : 'step ' + (t.step_count || 0));
       return '<div class="ra-row ra-row--' + escapeHtml(t.phase) + '">' +
-        '<div class="ra-row-main"><span class="ra-tag">' + escapeHtml(t.source || 'chat') + '</span>' +
-        (showLane ? '<span class="ra-tag ra-tag--lane">' + escapeHtml(t.lane) + '</span>' : '') +
+        '<div class="ra-row-main"><span class="ra-tag">' + escapeHtml(t.label || t.source || 'chat') + '</span>' +
+        (showLane ? '<span class="ra-tag ra-tag--lane">' + escapeHtml(seat.lane || t.lane) + '</span>' : '') +
+        (seat.asked ? '<span class="ra-dim">asked ' + escapeHtml(seat.asked) + '</span>' : '') +
         '<span class="ra-tag">' + escapeHtml(t.mode || 'orion') + '</span>' +
         (t.model_label ? '<span class="ra-dim">' + escapeHtml(t.model_label) + '</span>' : '') +
         (t.served_model ? '<span class="ra-dim">served by ' + escapeHtml(t.served_model) + '</span>' : '') +
@@ -211,7 +226,7 @@
     const lanes = snapshot.lanes || {};
     const laneHtml = Object.keys(lanes).map(function (lane) {
       const l = lanes[lane];
-      return '<div class="ra-lane"><div class="ra-lane-head">' + escapeHtml(lane) + ' lane <span class="ra-dim">(governor runs one turn at a time here)</span></div>' +
+      return '<div class="ra-lane"><div class="ra-lane-head">' + escapeHtml(lane) + ' lane <span class="ra-dim">(each turn is listed by the GPU seat it holds; a turn with no seat yet, by the lane it asked for)</span></div>' +
         '<div class="ra-label">running</div>' + turnRows(l.running, at, nowMs) +
         '<div class="ra-label">queued</div>' + turnRows(l.queued, at, nowMs) +
         (l.recent && l.recent.length ? '<div class="ra-label">recent</div>' + turnRows(l.recent, at, nowMs) : '') +
@@ -305,7 +320,7 @@
     return state;
   }
 
-  const api = { marqueeItems, formatDuration, elapsedSince, laneSummary, renderModalBody, runCard, turnRows, gatewayRows, escapeHtml, init };
+  const api = { marqueeItems, formatDuration, elapsedSince, laneSummary, turnSeat, renderModalBody, runCard, turnRows, gatewayRows, escapeHtml, init };
   global.OrionRuntimeActivity = api;
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;

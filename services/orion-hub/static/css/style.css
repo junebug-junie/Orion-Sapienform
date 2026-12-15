@@ -159,6 +159,21 @@ input[type=range]::-moz-range-thumb {
   flex-direction: column;
 }
 
+/* The top line of an open consult (consult.js) stays pinned while its own chain
+   scrolls past. Sticky stays inside its parent, so each chain's line leaves with
+   that chain and two chains never stack. The background is opaque so text that
+   scrolls under the line is hidden. Its colour is what #conversation shows:
+   gray-950 at 60% (index.html) over the gray-900 chat card = rgb(9, 14, 26).
+   top is minus the thread's p-3 padding (12px): with top 0 the line stuck 12px
+   down and text showed in the strip above it (headless Chromium, PR #4917). */
+.consult-chain-pin {
+  position: sticky;
+  top: -12px;
+  z-index: 1;
+  padding: 4px 0;
+  background: rgb(9, 14, 26);
+}
+
 /* Live harness (claude_step) reasoning steps streamed into the Oríon + Juniper chat column (agent-claude-trace.js) */
 .agent-live-trace {
   display: flex;

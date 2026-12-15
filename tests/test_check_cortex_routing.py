@@ -48,6 +48,9 @@ def test_http_model_paths_and_clients():
     assert "http_model" in gate.scan_source("x.py", "c = AsyncOpenAI(base_url=u)\n").rails
     # a longer path that merely starts with an inference path is not one
     assert gate.scan_source("x.py", "u = '/v1/messages/count_tokens'\n").rails == {}
+    # Kev's decision-model path (services/orion-kev)
+    assert "http_model" in gate.scan_source("x.py", "u = endpoint + '/v1/systemone'\n").rails
+    assert gate.scan_source("x.py", "u = '/v1/systemone/schema'\n").rails == {}
 
 
 @pytest.mark.parametrize("src", [

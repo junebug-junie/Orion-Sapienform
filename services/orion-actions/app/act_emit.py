@@ -93,10 +93,11 @@ def _journal_basis(h: float) -> str:
 
 def daily_metacog_act(dedupe_key: str, correlation_id: str, *, horizon: float) -> ActV1:
     from orion.grammar.acts import build_act
+    from orion.grammar.output_used_families import act_signal_for
 
     return build_act(
         actor=DAILY_METACOG_ACTOR, verb="infer", key=f"{dedupe_key}|{correlation_id}",
-        signal_id="artifact_produced", horizon_sec=horizon, basis=_daily_basis(horizon),
+        **act_signal_for("infer", DAILY_METACOG_ACTOR, horizon_sec=horizon, basis=_daily_basis(horizon)),
         object_ref=dedupe_key, test_before=f"daily_metacog:{dedupe_key}",
     )
 
@@ -110,10 +111,11 @@ def journal_job_key(dedupe_key: str) -> str:
 
 def journal_act(dedupe_key: str, correlation_id: str, *, trigger_kind: str, horizon: float) -> ActV1:
     from orion.grammar.acts import build_act
+    from orion.grammar.output_used_families import act_signal_for
 
     return build_act(
         actor=JOURNAL_ACTOR, verb="make", key=f"{dedupe_key}|{correlation_id}",
-        signal_id="artifact_produced", horizon_sec=horizon, basis=_journal_basis(horizon),
+        **act_signal_for("make", JOURNAL_ACTOR, horizon_sec=horizon, basis=_journal_basis(horizon)),
         object_ref=f"journal_trigger:{trigger_kind}", test_before=journal_job_key(dedupe_key),
     )
 

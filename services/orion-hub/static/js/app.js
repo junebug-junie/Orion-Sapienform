@@ -288,6 +288,7 @@ let chatTurnTimer = null;
   const recallModeModalBody = document.getElementById('recallModeModalBody');
   const cabinetAudioButton = document.getElementById('cabinetAudioButton');
   const cabinetAudioStatus = document.getElementById('cabinetAudioStatus');
+  const sonificationModalRoot = document.getElementById('sonificationModalRoot');
   const debugPanelOpenModal = document.getElementById('debugPanelOpenModal');
   const debugPanelModalRoot = document.getElementById('debugPanelModalRoot');
   const debugPanelModalBackdrop = document.getElementById('debugPanelModalBackdrop');
@@ -813,12 +814,11 @@ let chatTurnTimer = null;
   const fieldChannelGlossaryTabButton = document.getElementById("fieldChannelGlossaryTabButton");
   const fieldChannelGlossaryPanelEl = document.getElementById("field-channel-glossary");
   const fieldChannelGlossaryFrame = document.getElementById("fieldChannelGlossaryFrame");
-  const moodArcStatusTabButton = document.getElementById("moodArcStatusTabButton");
-  const moodArcStatusPanelEl = document.getElementById("mood-arc-status");
-  const moodArcStatusFrame = document.getElementById("moodArcStatusFrame");
   const orionEnergyTabButton = document.getElementById("orionEnergyTabButton");
   const orionEnergyPanelEl = document.getElementById("orion-energy");
   const orionEnergyFrame = document.getElementById("orionEnergyFrame");
+  const devSessionsTabButton = document.getElementById("devSessionsTabButton");
+  const devSessionsPanelEl = document.getElementById("dev-sessions");
   const bodyEconomyTabButton = document.getElementById("bodyEconomyTabButton");
   const bodyEconomyPanelEl = document.getElementById("body-economy");
   const bodyEconomyFrame = document.getElementById("bodyEconomyFrame");
@@ -1112,10 +1112,10 @@ let chatTurnTimer = null;
     if (tabKey === "field-channel-glossary" && !fieldChannelGlossaryPanelEl) {
       effectiveTab = "hub";
     }
-    if (tabKey === "mood-arc-status" && !moodArcStatusPanelEl) {
+    if (tabKey === "orion-energy" && !orionEnergyPanelEl) {
       effectiveTab = "hub";
     }
-    if (tabKey === "orion-energy" && !orionEnergyPanelEl) {
+    if (tabKey === "dev-sessions" && !devSessionsPanelEl) {
       effectiveTab = "hub";
     }
     if (tabKey === "body-economy" && !bodyEconomyPanelEl) {
@@ -1156,8 +1156,8 @@ let chatTurnTimer = null;
     const isPressure = effectiveTab === "pressure";
     const isSubstrateLattice = effectiveTab === "substrate-lattice";
     const isFieldChannelGlossary = effectiveTab === "field-channel-glossary";
-    const isMoodArcStatus = effectiveTab === "mood-arc-status";
     const isOrionEnergy = effectiveTab === "orion-energy";
+    const isDevSessions = effectiveTab === "dev-sessions";
     const isBodyEconomy = effectiveTab === "body-economy";
     const isMind = effectiveTab === "mind";
     const isSignals = effectiveTab === "signals";
@@ -1318,15 +1318,12 @@ let chatTurnTimer = null;
       const currentSrc = fieldChannelGlossaryFrame.getAttribute("src");
       fieldChannelGlossaryFrame.setAttribute("src", currentSrc);
     }
-    if (moodArcStatusPanelEl) {
-      moodArcStatusPanelEl.classList.toggle("hidden", !isMoodArcStatus);
-    }
-    if (moodArcStatusFrame && isMoodArcStatus) {
-      const currentSrc = moodArcStatusFrame.getAttribute("src");
-      moodArcStatusFrame.setAttribute("src", currentSrc);
-    }
     if (orionEnergyPanelEl) {
       orionEnergyPanelEl.classList.toggle("hidden", !isOrionEnergy);
+    }
+    if (devSessionsPanelEl) {
+      devSessionsPanelEl.classList.toggle("hidden", !isDevSessions);
+      window.dispatchEvent(new CustomEvent("hub:dev-sessions-visible", { detail: { visible: isDevSessions } }));
     }
     if (orionEnergyFrame && isOrionEnergy) {
       const currentSrc = orionEnergyFrame.getAttribute("src");
@@ -1460,11 +1457,11 @@ let chatTurnTimer = null;
     if (fieldChannelGlossaryTabButton) {
       styleTabButton(fieldChannelGlossaryTabButton, isFieldChannelGlossary);
     }
-    if (moodArcStatusTabButton) {
-      styleTabButton(moodArcStatusTabButton, isMoodArcStatus);
-    }
     if (orionEnergyTabButton) {
       styleTabButton(orionEnergyTabButton, isOrionEnergy);
+    }
+    if (devSessionsTabButton) {
+      styleTabButton(devSessionsTabButton, isDevSessions);
     }
     if (bodyEconomyTabButton) {
       styleTabButton(bodyEconomyTabButton, isBodyEconomy);
@@ -2068,10 +2065,10 @@ let chatTurnTimer = null;
       setActiveTab("substrate-lattice");
     } else if (h === "#field-channel-glossary" && fieldChannelGlossaryPanelEl && fieldChannelGlossaryTabButton) {
       setActiveTab("field-channel-glossary");
-    } else if (h === "#mood-arc-status" && moodArcStatusPanelEl && moodArcStatusTabButton) {
-      setActiveTab("mood-arc-status");
     } else if (h === "#orion-energy" && orionEnergyPanelEl && orionEnergyTabButton) {
       setActiveTab("orion-energy");
+    } else if (h === "#dev-sessions" && devSessionsPanelEl && devSessionsTabButton) {
+      setActiveTab("dev-sessions");
     } else if (h === "#body-economy" && bodyEconomyPanelEl && bodyEconomyTabButton) {
       setActiveTab("body-economy");
     } else if (h === "#memory" && memoryPanel && memoryTabButton) {
@@ -2102,8 +2099,8 @@ let chatTurnTimer = null;
         || h === "#graph-workbench"
         || h === "#substrate-lattice"
         || h === "#field-channel-glossary"
-        || h === "#mood-arc-status"
         || h === "#orion-energy"
+        || h === "#dev-sessions"
         || h === "#body-economy"
         || h === "#memory"
         || h === "#mind"
@@ -3592,6 +3589,7 @@ let chatTurnTimer = null;
       || isModalVisible(autonomyReadinessModalRoot)
       || isModalVisible(debugPanelModalRoot)
       || isModalVisible(recallModeModalRoot)
+      || isModalVisible(sonificationModalRoot)
       || isModalVisible(biometricsModalRoot)
       || isModalVisible(agentTraceModal)
       || isModalVisible(cockpitHudRoot);
@@ -10669,14 +10667,6 @@ let chatTurnTimer = null;
     return HUB_MODE_SPECS[key] || HUB_MODE_SPECS.orion;
   }
 
-  function applyAgentClaudePayloadFields(payload) {
-    const spec = hubModeSpec();
-    if (spec.mode !== 'agent-claude') return;
-    payload.fcc_model_label = spec.fccModelLabel || 'MODEL_SONNET';
-    payload.use_recall = false;
-    payload.llm_route = null;
-  }
-
   function applyOrionUnifiedPayloadFields(payload) {
     const spec = hubModeSpec();
     if (spec.mode !== 'orion') return;
@@ -12362,7 +12352,6 @@ let chatTurnTimer = null;
     if (outboundAttachments.length) {
       payload.attachments = outboundAttachments;
     }
-    applyAgentClaudePayloadFields(payload);
     applyOrionUnifiedPayloadFields(payload);
     const optFromOpts = opts && opts.options && typeof opts.options === 'object' ? { ...opts.options } : {};
     if (isChatQuickSend) {
@@ -12748,7 +12737,6 @@ let chatTurnTimer = null;
             ? socialRedactionPostureSelect.value
             : null,
         };
-        applyAgentClaudePayloadFields(audioPayload);
         applyOrionUnifiedPayloadFields(audioPayload);
         const audioLaneVerbs = modeVerbOverride ? [modeVerbOverride] : selectedVerbs;
         const audioIsChatQuick =
@@ -13881,18 +13869,18 @@ let chatTurnTimer = null;
         history.replaceState(null, "", "#field-channel-glossary");
       });
     }
-    if (moodArcStatusTabButton && moodArcStatusPanelEl) {
-      moodArcStatusTabButton.addEventListener("click", (event) => {
-        event.preventDefault();
-        setActiveTab("mood-arc-status");
-        history.replaceState(null, "", "#mood-arc-status");
-      });
-    }
     if (orionEnergyTabButton && orionEnergyPanelEl) {
       orionEnergyTabButton.addEventListener("click", (event) => {
         event.preventDefault();
         setActiveTab("orion-energy");
         history.replaceState(null, "", "#orion-energy");
+      });
+    }
+    if (devSessionsTabButton && devSessionsPanelEl) {
+      devSessionsTabButton.addEventListener("click", (event) => {
+        event.preventDefault();
+        setActiveTab("dev-sessions");
+        history.replaceState(null, "", "#dev-sessions");
       });
     }
     if (bodyEconomyTabButton && bodyEconomyPanelEl) {

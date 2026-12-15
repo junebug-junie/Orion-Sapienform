@@ -24,6 +24,14 @@ GONE = "d" * 64
 PIXEL = bytes.fromhex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b")
 
 
+def _fulfill_hub_attention(route, path: str) -> bool:
+    """Background hub-attention heartbeat is not a walkway POST. Issue #3943."""
+    if path != "/api/hub-attention/heartbeat":
+        return False
+    route.fulfill(body="{}", content_type="application/json")
+    return True
+
+
 def _story(i: int, **kw) -> dict:
     base = {
         "story_id": f"{i:032x}", "stream_id": "walkway", "kind": "person", "started_at": "2026-10-16T22:09:44+00:00",
@@ -70,6 +78,8 @@ def test_walkway_stories_card_browser_smoke():
     def handle(route):
         url = route.request.url
         path = url.split("http://hub.test", 1)[1].split("?", 1)[0]
+        if _fulfill_hub_attention(route, path):
+            return
         if path == "/":
             return route.fulfill(body=html, content_type="text/html")
         if path.startswith("/static/"):
@@ -293,6 +303,8 @@ def test_walkway_story_one_person_at_a_time_browser_smoke():
     def handle(route):
         url = route.request.url
         path = url.split("http://hub.test", 1)[1].split("?", 1)[0]
+        if _fulfill_hub_attention(route, path):
+            return
         if path == "/":
             return route.fulfill(body=html, content_type="text/html")
         if path.startswith("/static/"):
@@ -434,6 +446,8 @@ def test_walkway_story_each_person_shows_their_own_pictures_and_yes_confirms_bro
     def handle(route):
         url = route.request.url
         path = url.split("http://hub.test", 1)[1].split("?", 1)[0]
+        if _fulfill_hub_attention(route, path):
+            return
         if path == "/":
             return route.fulfill(body=html, content_type="text/html")
         if path.startswith("/static/"):
@@ -530,6 +544,8 @@ def test_walkway_story_linked_groups_are_one_person_asked_once_browser_smoke():
     def handle(route):
         url = route.request.url
         path = url.split("http://hub.test", 1)[1].split("?", 1)[0]
+        if _fulfill_hub_attention(route, path):
+            return
         if path == "/":
             return route.fulfill(body=html, content_type="text/html")
         if path.startswith("/static/"):
@@ -602,6 +618,8 @@ def test_walkway_story_held_pick_is_never_lost_nor_doubled_browser_smoke():
     def handle(route):
         url = route.request.url
         path = url.split("http://hub.test", 1)[1].split("?", 1)[0]
+        if _fulfill_hub_attention(route, path):
+            return
         if path == "/":
             return route.fulfill(body=html, content_type="text/html")
         if path.startswith("/static/"):
@@ -676,6 +694,8 @@ def test_walkway_story_sentence_graded_in_parts_browser_smoke():
     def handle(route):
         url = route.request.url
         path = url.split("http://hub.test", 1)[1].split("?", 1)[0]
+        if _fulfill_hub_attention(route, path):
+            return
         if path == "/":
             return route.fulfill(body=html, content_type="text/html")
         if path.startswith("/static/"):
@@ -737,6 +757,8 @@ def test_walkway_story_same_name_question_and_link_undo_browser_smoke():
     def handle(route):
         url = route.request.url
         path = url.split("http://hub.test", 1)[1].split("?", 1)[0]
+        if _fulfill_hub_attention(route, path):
+            return
         if path == "/":
             return route.fulfill(body=html, content_type="text/html")
         if path.startswith("/static/"):
@@ -793,6 +815,8 @@ def test_walkway_story_moves_never_jump_the_page_browser_smoke():
     def handle(route):
         url = route.request.url
         path = url.split("http://hub.test", 1)[1].split("?", 1)[0]
+        if _fulfill_hub_attention(route, path):
+            return
         if path == "/":
             return route.fulfill(body=html, content_type="text/html")
         if path.startswith("/static/"):

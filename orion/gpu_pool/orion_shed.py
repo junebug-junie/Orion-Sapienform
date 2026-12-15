@@ -30,6 +30,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Iterable, Protocol
 from uuid import uuid4
 
+from orion.gpu_pool.priority_ceiling import is_hold_child
 from orion.gpu_pool.shed import ShedBoard, ShedSignal
 from orion.schemas.gpu_pool import (
     ORION_SELF_SHED_REASON,
@@ -365,8 +366,10 @@ class OrionShedController:
             await self._end(rec, "cancelled", "kill_switch")
             return
         changed = False
+        # Runs and one-shots only: since #4217 a hold's calls carry the hold's priority, and they run
+        # only while the hold does (the hold itself is counted). Orion's review of #4265, round 2.
         granted_bg = sum(1 for r in live_rows if r.get("priority") == "background"
-                         and r.get("status") in ("granted", "recalling"))
+                         and not is_hold_child(r) and r.get("status") in ("granted", "recalling"))
         if rec.drained_at is None and granted_bg == 0:
             rec.drained_at, changed = now, True
         if withheld_lease_ids:

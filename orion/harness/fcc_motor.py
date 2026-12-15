@@ -1,4 +1,4 @@
-"""FCC subprocess motor — patterns adapted from services/orion-hub/scripts/fcc_claude_bridge.py."""
+"""FCC subprocess motor (first adapted from the Hub's agent-claude bridge, removed 2026-12-03)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -40,12 +41,17 @@ from orion.fcc.context_budget import (
     measure_step_payload_chars,
     observed_context_chars,
     post_compaction_context_chars,
-    summarize_context_risk_suffix,
 )
 
 from orion.harness.cut_short import FCC_CONTEXT_CEILING_ERROR_CODE, LEGACY_FCC_CONTEXT_CEILING_ERROR_CODE
 from orion.harness.structured_output import is_structured_output
-from orion.harness.docker_door_canary import door_docker_host
+from orion.harness.step_summary import (  # noqa: F401  (re-exported: callers import these from fcc_motor)
+    TOOL_RESULT_CUT_MARK,
+    _extract_tool_name,
+    _summarize_content_blocks,
+    _tool_result_body_text,
+    summarize_harness_step,
+)
 
 logger = logging.getLogger("orion.harness.fcc_motor")
 
@@ -217,6 +223,27 @@ def _served_model_from_assistant(event: Dict[str, Any]) -> Optional[str]:
     return _weights_file_basename(model)
 
 
+async def _resolve_cut_answer(
+    correlation_id: Optional[str], accumulated: str, pre_block_answer: Optional[str], saw_result: bool,
+    rule: Optional[str] = None,
+) -> Optional[str]:
+    """The reply on a cut path (timeout, stall, line limit, context ceiling, review ceiling).
+
+    After a turn-end review push it also writes the answer line, so the cut is countable
+    on the artifact. rule is the stored answer_rule. The review ceiling passes "ceiling".
+    Other cuts leave it unset, and the line says "cut".
+    """
+    from orion.fcc.turn_end_review_hook import keep_answer, record_answer
+
+    resolved = keep_answer(accumulated, pre_block_answer, completed=saw_result)
+    if pre_block_answer is not None:
+        await asyncio.to_thread(
+            record_answer, correlation_id, earlier=pre_block_answer, after_push=accumulated,
+            resolved=resolved, completed=saw_result, rule=rule,
+        )
+    return resolved
+
+
 def extract_final_from_stream_event(
     event: Dict[str, Any],
     *,
@@ -244,95 +271,6 @@ def extract_final_from_stream_event(
     return accumulated, sid, dur
 
 
-def _tool_result_body_text(body: Any) -> str:
-    if isinstance(body, str):
-        return body
-    if isinstance(body, list):
-        parts = [
-            str(b.get("text"))
-            for b in body
-            if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
-        ]
-        return "\n".join(parts)
-    return ""
-
-
-#: Appended to a tool_result receipt cut at its cap. The finalize judge and the repair read
-#: receipts, not the full result the motor read: what a cut receipt does not show is unknown to
-#: them, never evidence that the draft invented it (harness_finalize_reflect.j2, orion_response_repair.j2).
-TOOL_RESULT_CUT_MARK = "[receipt cut: first {shown} of {total} chars shown; the motor read the full result]"
-
-
-def _summarize_content_blocks(
-    content: Any,
-    *,
-    text_cap: int = 500,
-    tool_result_cap: int = 600,
-) -> str:
-    """Compact one-line summary of a claude message's content blocks.
-
-    Covers text, tool_use, and tool_result so downstream finalize/reflect
-    passes can see that (and what) tools returned — not just an empty role tag.
-    """
-    if not isinstance(content, list):
-        return ""
-    parts: List[str] = []
-    for block in content:
-        if not isinstance(block, dict):
-            continue
-        btype = str(block.get("type") or "")
-        if btype == "text" and isinstance(block.get("text"), str) and block["text"].strip():
-            parts.append(block["text"].strip()[:text_cap])
-        elif btype == "tool_use":
-            name = str(block.get("name") or "tool")
-            args = block.get("input")
-            arg_str = ""
-            if isinstance(args, dict) and args:
-                bits = [f"{k}={str(v)[:60]}" for k, v in list(args.items())[:4]]
-                arg_str = "(" + ", ".join(bits) + ")"
-            parts.append(f"tool_use {name}{arg_str}")
-        elif btype == "tool_result":
-            text = _tool_result_body_text(block.get("content"))
-            err = " [error]" if block.get("is_error") else ""
-            size = f" ({len(text)} chars)" if text else ""
-            body = text.strip()
-            snippet = f": {body[:tool_result_cap]}" if body else ""
-            if len(body) > tool_result_cap:
-                # Live 2026-11-25 (corr 8297d0c3): a memory lookup returned 1,822 chars, the judge saw
-                # the first 600 with no sign of a cut, called the draft's facts from the rest
-                # "unsupported", and the repair turned a right answer into "not in my records".
-                snippet += f" {TOOL_RESULT_CUT_MARK.format(shown=tool_result_cap, total=len(body))}"
-            parts.append(f"tool_result{err}{size}{snippet}")
-    return " | ".join(p for p in parts if p)
-
-
-def summarize_harness_step(step: Dict[str, Any], *, index: int) -> str:
-    if not isinstance(step, dict):
-        return f"[{index}] step"
-    stype = str(step.get("type") or "event")
-    raw = step.get("raw") if isinstance(step.get("raw"), dict) else step
-    if not isinstance(raw, dict):
-        return f"[{index}] {stype}"
-    rtype = str(raw.get("type") or stype)
-
-    if rtype in ("assistant", "user"):
-        message = raw.get("message") if isinstance(raw.get("message"), dict) else raw
-        summary = _summarize_content_blocks(message.get("content"))
-        if summary:
-            return f"[{index}] {rtype}: {summary}" + summarize_context_risk_suffix(step)
-        return f"[{index}] {rtype}" + summarize_context_risk_suffix(step)
-    if rtype == "result":
-        result = raw.get("result")
-        if isinstance(result, str) and result.strip():
-            return f"[{index}] result: {result.strip()[:500]}"
-    if rtype == "system":
-        subtype = raw.get("subtype") or raw.get("system_subtype")
-        base = f"[{index}] system {subtype}" if subtype else f"[{index}] system"
-        return base + summarize_context_risk_suffix(step)
-    base = f"[{index}] {rtype}"
-    return base + summarize_context_risk_suffix(step)
-
-
 def is_progress_frame(step: Dict[str, Any]) -> bool:
     """True for the CLI's `tool_progress` heartbeat frames ("still running", no content).
 
@@ -344,24 +282,6 @@ def is_progress_frame(step: Dict[str, Any]) -> bool:
         return False
     raw = step.get("raw") if isinstance(step.get("raw"), dict) else step
     return str(raw.get("type") or step.get("type") or "") == "tool_progress"
-
-
-def _extract_tool_name(step: Dict[str, Any]) -> str | None:
-    raw = step.get("raw") if isinstance(step.get("raw"), dict) else step
-    if not isinstance(raw, dict):
-        return None
-    message = raw.get("message")
-    if not isinstance(message, dict):
-        return None
-    content = message.get("content")
-    if not isinstance(content, list):
-        return None
-    for block in content:
-        if not isinstance(block, dict):
-            continue
-        if block.get("type") == "tool_use" and isinstance(block.get("name"), str):
-            return block["name"]
-    return None
 
 
 def _extract_tool_result_errors(step: Dict[str, Any]) -> List[str]:
@@ -744,12 +664,11 @@ def _maybe_render_mcp_config(
     reading_binding=None,
     reading_only=False,
     warm_binding_files: Optional[Tuple[Path, Path]] = None,
-    github_read_only: bool = False,
 ) -> Optional[Path]:
     """``warm_binding_files`` = (reading, introspect) files a warm slot rewrites per
     turn; the reading/introspect servers then follow whichever turn is bound.
-    ``github_read_only`` (session round-up turns): the GitHub MCP server runs read-only whatever
-    ~/.fcc/.env says, so no GitHub write goes around the Bash hook."""
+    No GitHub MCP server any more (spec 2026-12-03, A1); read-only gh is ``gh_read_only`` in the
+    subprocess env."""
     from orion.fcc.mcp_config import render_mcp_config
     from orion.introspect.binding import introspect_binding_for_turn, introspect_enabled, outward_tools_attached
 
@@ -758,8 +677,6 @@ def _maybe_render_mcp_config(
     if not _env_truthy("HARNESS_FCC_MCP_ENABLED"):
         return None
     env = load_fcc_env(expand_env_path(os.environ.get("HARNESS_FCC_ENV_PATH", "~/.fcc/.env")))
-    if github_read_only:
-        env = {**env, "GITHUB_READ_ONLY": "1"}
     include_aitown = _env_truthy("HARNESS_AITOWN_ENABLED")
     include_context_mode = _env_truthy("HARNESS_FCC_CONTEXT_MODE_ENABLED")
     if _env_truthy("HARNESS_FCC_CONTEXT_MODE_HOOKS_ENABLED"):
@@ -810,7 +727,7 @@ def _skills_disabled() -> bool:
 
 
 def _fcc_context_env(env: dict[str, str], *, n_ctx: Optional[int] = None) -> None:
-    """Align llamacpp context ceiling + auto-compact with hub agent-claude.
+    """Align llamacpp context ceiling + auto-compact with the served window.
 
     `n_ctx`, when known, is the window the route's worker is actually serving
     and overrides the container-wide env default -- see
@@ -839,6 +756,10 @@ def _fcc_context_env(env: dict[str, str], *, n_ctx: Optional[int] = None) -> Non
     )
 
 
+# The gh shim's read-only switch (scripts/gh_shim.sh).
+GH_READ_ONLY_ENV = "ORION_GH_READ_ONLY"
+
+
 def _build_subprocess_env(
     *,
     fcc_server_url: str,
@@ -851,7 +772,8 @@ def _build_subprocess_env(
     gpu_lease: dict | None = None,
     chat_reply: bool = False,
     correlation_id: Optional[str] = None,
-    docker_host: Optional[str] = None,
+    gh_read_only: bool = False,
+    self_report_tool_scope: bool = False,
 ) -> Dict[str, str]:
     env = os.environ.copy()
     from orion.harness.fcc_warm_relay import CORRELATION_HEADER
@@ -901,6 +823,19 @@ def _build_subprocess_env(
     # shared checkout. See scripts/hooks/session_start_agent_board.py and
     # session_stop_agent_board.py, which no-op when this is set.
     env["ORION_FCC_SUBPROCESS"] = "1"
+    if gh_read_only:
+        # Session round-up turns: Orion's gh shim (scripts/gh_shim.sh, mounted as the container's gh) refuses
+        # every gh call that is not a known read. Second layer under the Bash hook, which reads only the command
+        # text and so misses a gh call made from a script or through a variable (Orion, #4141 r2 Q4).
+        env[GH_READ_ONLY_ENV] = "1"
+    else:
+        env.pop(GH_READ_ONLY_ENV, None)
+    from orion.fcc.self_report_tool_hook import SELF_REPORT_SCOPE_ENV
+
+    if self_report_tool_scope:
+        env[SELF_REPORT_SCOPE_ENV] = "1"
+    else:
+        env.pop(SELF_REPORT_SCOPE_ENV, None)
     if _skills_disabled():
         # Warm pool (chat replies) cannot take --disable-slash-commands (it breaks /clear), so it
         # drops the CLI's built-in coding skills here instead: 26 -> 11 listed, /clear still
@@ -986,11 +921,16 @@ def _build_subprocess_env(
         env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
     else:
         env.pop("CLAUDE_CODE_DISABLE_AUTO_MEMORY", None)
-    # Docker-door canary (orion/harness/docker_door_canary.py): inside a scheduled window the
-    # caller passes the door URL (probed off the event loop), and this turn's docker CLI talks to
-    # the door instead of the socket. Warm slots get it per turn through their env file instead.
-    if docker_host:
-        env["DOCKER_HOST"] = docker_host
+    # DOCKER_HOST is not set per turn: the governor container's own env points every docker
+    # call at Orion's Docker door, and the container has no socket (spec 2026-12-03, A1).
+    # A2: cold/spawn path stamps X-Orion-Turn via DOCKER_CONFIG (warm path does this in
+    # fcc_warm_pool via CLAUDE_ENV_FILE).
+    if corr:
+        from orion.harness.turn_docker_config import docker_config_env
+
+        env.update(docker_config_env(corr, Path(tempfile.gettempdir()) / "orion-fcc-docker-config"))
+    else:
+        env.pop("DOCKER_CONFIG", None)
     return env
 
 
@@ -1065,7 +1005,11 @@ def reading_tool_window_fraction() -> float:
 
 
 def repeat_failure_breaker_argv(
-    *, correlation_id: str, reading_only: bool = False, gh_read_only: bool = False
+    *,
+    correlation_id: str,
+    reading_only: bool = False,
+    gh_read_only: bool = False,
+    self_report_tool_scope: bool = False,
 ) -> List[str]:
     """``--settings`` installing the repeat-failing-call PreToolUse hook (all tools).
 
@@ -1097,8 +1041,58 @@ def repeat_failure_breaker_argv(
     # Mesh-edge check (issue #3409): every Bash GitHub write is checked for verbatim core-page /
     # lived-memory sentences. Always on: GitHub is public and Orion's gh is authenticated.
     pre_tool_use.append(mesh_edge_hook_entry(sys.executable, gh_read_only=gh_read_only))
+    if self_report_tool_scope:
+        # Self-report turns only. The hook refuses Bash that is not self-model
+        # psql, and refuses firecrawl / repo tools the allowlist omitted.
+        # A warm slot cannot grow this hook after spawn, so those turns spawn.
+        from orion.fcc.self_report_tool_hook import hook_entry as self_report_hook_entry
+
+        pre_tool_use.append(self_report_hook_entry(sys.executable))
+    hooks: Dict[str, Any] = {"PreToolUse": pre_tool_use}
+    # Turn-end review (issue #4769): one push back when a Juniper chat turn tries to end. The hook skips
+    # every other kind itself (from the governor's per-turn record), so it is the same on every turn and
+    # a warm slot can carry it from spawn. ORION_TURN_END_REVIEW=off removes it.
+    from orion.fcc.turn_end_review_hook import hook_entry as turn_end_review_entry, review_mode
+
+    if review_mode() != "off":
+        hooks["Stop"] = [turn_end_review_entry(sys.executable)]
     # One --settings flag only: also blanks Claude Code's "Generated with Claude Code" signature.
-    return ["--settings", json.dumps({"hooks": {"PreToolUse": pre_tool_use}, **ATTRIBUTION_BLANK})]
+    return ["--settings", json.dumps({"hooks": hooks, **ATTRIBUTION_BLANK})]
+
+
+_MESH_EDGE_RULE = re.compile(r"Rule: (.+?)(?::|\.\s*$|\. |$)")
+
+
+def _log_mesh_edge_refusals(parsed: Dict[str, Any], *, correlation_id: str) -> None:
+    """Trace: one log line per tool_result the mesh-edge Bash hook refused, with the rule that matched (Orion, PR
+    #4364 r2 Q5: the hook writes its refusal only to stderr, which Claude Code hands back to the model as the
+    tool_result; nothing on the harness side recorded it). Query: docker logs orion-athena-harness-governor |
+    grep fcc_mesh_edge_refused."""
+    from orion.fcc.mesh_edge_hook import BLOCK_MARKER as MESH_EDGE_MARKER
+
+    for err in _extract_tool_result_errors(parsed):
+        if MESH_EDGE_MARKER not in err:
+            continue
+        flat = " ".join(err.split())
+        found = _MESH_EDGE_RULE.search(flat)
+        rule = found.group(1).strip() if found else ("read-only" if "read-only on GitHub" in flat else "mesh-edge")
+        logger.warning("fcc_mesh_edge_refused corr=%s rule=%s detail=%s", correlation_id, rule, flat[:400])
+
+
+def _log_self_report_refusals(parsed: Dict[str, Any], *, correlation_id: str) -> None:
+    """Trace: one log line per tool_result the self-report hook refused.
+
+    Sibling of ``_log_mesh_edge_refusals``. The hook writes its refusal only
+    to stderr, which Claude Code hands back as the tool_result. Query:
+    docker logs orion-athena-harness-governor | grep fcc_self_report_refused.
+    """
+    from orion.fcc.self_report_tool_hook import BLOCK_MARKER as SELF_REPORT_MARKER
+
+    for err in _extract_tool_result_errors(parsed):
+        if SELF_REPORT_MARKER not in err:
+            continue
+        flat = " ".join(err.split())
+        logger.warning("fcc_self_report_refused corr=%s detail=%s", correlation_id, flat[:400])
 
 
 def _log_repeat_failure_blocks(parsed: Dict[str, Any], *, correlation_id: str) -> None:
@@ -1164,6 +1158,7 @@ async def run_fcc_turn(
     resume_key: str | None = None,
     task_anchor: str | None = None,
     gh_read_only: bool = False,
+    self_report_tool_scope: bool = False,
 ) -> AsyncIterator[Dict[str, object]]:
     """Orion capability: the actual FCC-Claude process.
 
@@ -1273,11 +1268,18 @@ async def run_fcc_turn(
     elif gh_read_only:
         # A warm slot's hooks are fixed when it spawns, without the read-only flag.
         warm_decision = "spawn:gh_read_only"
+    elif self_report_tool_scope:
+        # Same reason: the slot's --allowedTools and PreToolUse hooks were fixed
+        # at pool spawn, without the self-report allowlist.
+        warm_decision = "spawn:self_report_tool_scope"
     elif get_warm_pool() is None:
         warm_decision = "spawn:no_pool_running"
     else:
         warm_decision = "try_warm"
     warm_eligible = warm_decision == "try_warm"
+    # Reading-only turns already name their tools. The self-report hook would
+    # refuse WebFetch, so it stays off there.
+    tool_scope = bool(self_report_tool_scope) and not bool(reading_only)
     # One line per turn saying why it did or did not try the warm path; a
     # failed warm attempt adds fcc_warm_pool_fallback with the pool's reason.
     logger.info(
@@ -1326,7 +1328,8 @@ async def run_fcc_turn(
                             n_ctx=lane_n_ctx, fcc_server_url=fcc_server_url, auth_token=auth_token,
                             fcc_env=None if reading_only else env, turn_budget_sec=float(timeout_sec),
                             turn_deadline_epoch=deadline_epoch, turn_step_stall_sec=stall_timeout_sec,
-                            docker_host=await door_docker_host(correlation_id=correlation_id),
+                            gh_read_only=gh_read_only,
+                            self_report_tool_scope=tool_scope,
                         )
                     except Exception:  # noqa: BLE001 -- never lose the held final
                         logger.warning("fcc_warm_resume_env_failed corr=%s", correlation_id, exc_info=True)
@@ -1338,6 +1341,7 @@ async def run_fcc_turn(
                         reading_binding=reading_binding, deadline=deadline, started=started,
                         stall_timeout_sec=stall_timeout_sec, claude_bin=claude_bin, model_id=model_id,
                         gh_read_only=gh_read_only,
+                        self_report_tool_scope=tool_scope,
                         # The warm process never carried the anchor; the resume adds nothing new.
                         task_anchor=None, workspace=workspace, stream_read_limit=stream_read_limit,
                         drive_kwargs=drive_kwargs, spawn_env=resume_env,
@@ -1356,7 +1360,6 @@ async def run_fcc_turn(
             correlation_id=correlation_id,
             **({"reading_binding": reading_binding, "reading_only": reading_only}
                if reading_binding is not None or reading_only else {}),
-            **({"github_read_only": True} if gh_read_only else {}),
         )
     except McpPreflightError as exc:
         yield {"type": "error", "error": str(exc), "error_code": exc.error_code}
@@ -1369,10 +1372,13 @@ async def run_fcc_turn(
         from orion.harness import session_resume
 
         try:
-            session_plan = session_resume.plan_attempt(
+            # Off the event loop: a compaction reads the whole transcript (MBs) under the run's lock.
+            session_plan = await asyncio.to_thread(
+                session_resume.plan_attempt,
                 str(resume_key),
                 # Headroom: the resumed turn still has to do its remaining work.
                 window_chars=int(max_context_chars(lane_n_ctx) * 0.6) if lane_n_ctx else None,
+                prompt_chars=len(prompt or ""),
             )
         except Exception:  # noqa: BLE001 -- fall back to a plain turn
             logger.warning("fcc_session_resume_plan_failed corr=%s", correlation_id, exc_info=True)
@@ -1382,10 +1388,15 @@ async def run_fcc_turn(
                 # continuation prompt, or the ceiling guard would start at ~0.
                 found = session_resume.find_transcript(session_resume.claude_home(), session_plan.session_id)
                 drive_kwargs["context_seed_chars"] = session_resume.transcript_chars_estimate(found) if found else 0
+            elif session_plan.carry:
+                # Too big to reload: a fresh session gets the task plus a digest of what the killed one did.
+                prompt = session_resume.compacted_prompt(prompt, session_plan)
+                drive_kwargs["prompt"] = prompt
             logger.info(
-                "fcc_session_resume_decision corr=%s key=%s resumed=%s resumes=%s reason=%s seed_chars=%s",
+                "fcc_session_resume_decision corr=%s key=%s resumed=%s resumes=%s reason=%s seed_chars=%s "
+                "carry_chars=%s",
                 correlation_id, resume_key, session_plan.resume, session_plan.resumes, session_plan.reason,
-                drive_kwargs.get("context_seed_chars", 0),
+                drive_kwargs.get("context_seed_chars", 0), len(session_plan.carry),
             )
     argv = build_claude_argv(
         claude_bin=claude_bin,
@@ -1397,6 +1408,7 @@ async def run_fcc_turn(
         session_plan=session_plan,
         task_anchor=task_anchor,
         gh_read_only=gh_read_only,
+        self_report_tool_scope=tool_scope,
     )
     if task_anchor:
         logger.info("fcc_task_anchor corr=%s chars=%s", correlation_id, len(task_anchor))
@@ -1414,7 +1426,8 @@ async def run_fcc_turn(
         turn_budget_sec=float(timeout_sec),
         turn_deadline_epoch=deadline_epoch,
         turn_step_stall_sec=stall_timeout_sec,
-        docker_host=await door_docker_host(correlation_id=correlation_id),
+        gh_read_only=gh_read_only,
+        self_report_tool_scope=tool_scope,
     )
     io = _SpawnTurnIO(argv, cwd=workspace, env=spawn_env, limit=stream_read_limit, claude_bin=claude_bin)
     held_final: Optional[Dict[str, object]] = None
@@ -1437,6 +1450,7 @@ async def run_fcc_turn(
         deadline=deadline, started=started, stall_timeout_sec=stall_timeout_sec, claude_bin=claude_bin,
         model_id=model_id, task_anchor=task_anchor, workspace=workspace, stream_read_limit=stream_read_limit,
         drive_kwargs=drive_kwargs, spawn_env=spawn_env, gh_read_only=gh_read_only,
+        self_report_tool_scope=tool_scope,
     ):
         if session_plan is not None and frame.get("type") in ("final", "error"):
             frame = _record_session_end(frame, resume_key=str(resume_key), plan=session_plan)
@@ -1482,6 +1496,7 @@ async def _resume_held_final(
     drive_kwargs: Dict[str, Any],
     spawn_env: Dict[str, str],
     gh_read_only: bool = False,
+    self_report_tool_scope: bool = False,
 ) -> AsyncIterator[Dict[str, object]]:
     """Resume, once, the CLI session behind a held final; yield the frames that replace it.
 
@@ -1542,7 +1557,6 @@ async def _resume_held_final(
             resume_mcp = _maybe_render_mcp_config(
                 correlation_id=correlation_id,
                 **({"reading_binding": reading_binding} if reading_binding is not None else {}),
-                **({"github_read_only": True} if gh_read_only else {}),
             )
     except Exception:  # noqa: BLE001 -- McpPreflightError included: keep the original answer
         logger.warning("fcc_resume_mcp_failed corr=%s reason=%s", correlation_id, reason, exc_info=True)
@@ -1552,6 +1566,7 @@ async def _resume_held_final(
         claude_bin=claude_bin, model_id=model_id, prompt=note, correlation_id=correlation_id,
         reading_only=reading_only, mcp_config_path=resume_mcp, task_anchor=task_anchor,
         resume_session_id=session_id, gh_read_only=gh_read_only,
+        self_report_tool_scope=self_report_tool_scope,
     )
     # Own start time, so the resumed final's spawn/first-event timings are its own process's.
     resume_kwargs = {**drive_kwargs, "prompt": note, "context_seed_chars": seed_chars,
@@ -1738,6 +1753,7 @@ def build_claude_argv(
     task_anchor: Optional[str] = None,
     resume_session_id: Optional[str] = None,
     gh_read_only: bool = False,
+    self_report_tool_scope: bool = False,
 ) -> List[str]:
     """The ``claude`` argv for one FCC turn.
 
@@ -1780,17 +1796,27 @@ def build_claude_argv(
     else:
         argv.extend(setting_sources_argv("HARNESS_FCC_SETTING_SOURCES"))
         # Orion's repo sub-agent (#3650): project scope stays off, so pass the agent itself.
-        argv.extend(fcc_agents_argv("HARNESS_FCC_REPO_AGENT_ENABLED"))
+        # Self-report turns omit Agent: the allowlist is Bash + introspect + ToolSearch.
+        if not self_report_tool_scope:
+            argv.extend(fcc_agents_argv("HARNESS_FCC_REPO_AGENT_ENABLED"))
+    scoped = bool(self_report_tool_scope) and not reading_only
     argv.extend(repeat_failure_breaker_argv(
-        correlation_id=correlation_id, reading_only=reading_only, gh_read_only=gh_read_only))
+        correlation_id=correlation_id, reading_only=reading_only, gh_read_only=gh_read_only,
+        self_report_tool_scope=scoped,
+    ))
     if mcp_config_path is not None:
-        extra_allowed_tools: Optional[List[str]] = None
-        if not reading_only and _env_truthy("HARNESS_FCC_CONTEXT_MODE_HOOKS_ENABLED"):
-            # Claude Code 2.1 pre-approval pattern is the bare server name,
-            # mirroring mcp_allowed_tool_patterns; the plugin-owned server is
-            # not in the rendered config, so pre-approve it explicitly.
-            extra_allowed_tools = [f"mcp__{mcp_names.CONTEXT_MODE_PLUGIN}"]
-        extend_mcp_argv(argv, mcp_config_path, extra_allowed_tools=extra_allowed_tools)
+        if scoped:
+            from orion.fcc.self_report_tool_hook import apply_self_report_tool_scope
+
+            apply_self_report_tool_scope(argv, mcp_config_path)
+        else:
+            extra_allowed_tools: Optional[List[str]] = None
+            if not reading_only and _env_truthy("HARNESS_FCC_CONTEXT_MODE_HOOKS_ENABLED"):
+                # Claude Code 2.1 pre-approval pattern is the bare server name,
+                # mirroring mcp_allowed_tool_patterns; the plugin-owned server is
+                # not in the rendered config, so pre-approve it explicitly.
+                extra_allowed_tools = [f"mcp__{mcp_names.CONTEXT_MODE_PLUGIN}"]
+            extend_mcp_argv(argv, mcp_config_path, extra_allowed_tools=extra_allowed_tools)
     if _should_skip_claude_permissions():
         perm = claude_permission_argv(auto_approve=True)
         if perm:
@@ -2052,6 +2078,15 @@ async def _drive_fcc_turn(
     # process hanging on exit (e.g. MCP teardown), not a turn cut short: the
     # runner must keep `accumulated` as the finished answer.
     saw_result = False
+    # Turn-end review (orion/fcc/turn_end_review_hook.py): the answer written before the hook's push.
+    # The CLI's result holds only the last assistant message, so without this the push's reply
+    # ("KEEP_ANSWER", a review summary) would replace Orion's answer to Juniper.
+    from orion.fcc import turn_end_review_hook as turn_end_review
+
+    pre_block_answer: Optional[str] = None
+    # Set when the review push is seen. The next loop cuts the turn if the review
+    # is still running at this clock. The hook sentence alone does not stop it.
+    review_deadline: Optional[float] = None
     ceiling_chars = max_context_chars(lane_n_ctx)
     pressure_chars = context_pressure_threshold_chars(lane_n_ctx)
     compact_at_chars = autocompact_trigger_chars(lane_n_ctx)
@@ -2072,7 +2107,7 @@ async def _drive_fcc_turn(
 
     # Hold the shared sandbox lock for the whole turn. Hub refreshes the sandbox to
     # origin/main on every browser refresh (hard reset + clean), and its only prior
-    # interlock was fcc_claude_bridge.active_turns() -- a dict local to the *hub*
+    # interlock was the Hub bridge's active_turns() -- a dict local to the *hub*
     # process, blind to this one. Since live chat turns dispatch here via the
     # governor's bus RPC path, that dict is empty during essentially every real turn,
     # so a refresh mid-turn could reset the tree out from under this subprocess.
@@ -2083,12 +2118,48 @@ async def _drive_fcc_turn(
         killable = await io.start()
         _register_process(correlation_id, killable)
 
+        async def _cut_review_at_ceiling() -> Dict[str, object]:
+            # Same reply as a Stop during the review: the answer from before the push,
+            # not a findings reconstruction. See REVIEW_CEILING_ERROR_CODE.
+            io.kill()
+            logger.info(
+                "turn_end_review_ceiling corr=%s ceiling_sec=%s grace_sec=%s",
+                correlation_id,
+                turn_end_review.REVIEW_CEILING_SEC,
+                turn_end_review.REVIEW_CEILING_GRACE_SEC,
+            )
+            return {
+                "type": "error",
+                "error": (
+                    f"turn-end review ran past {turn_end_review.REVIEW_CEILING_SEC:.0f}s "
+                    f"plus {turn_end_review.REVIEW_CEILING_GRACE_SEC:.0f}s grace; "
+                    "the answer from before the review is kept"
+                ),
+                "error_code": turn_end_review.REVIEW_CEILING_ERROR_CODE,
+                "steps_seen": steps_seen,
+                "llm_response": (
+                    await _resolve_cut_answer(
+                        correlation_id, accumulated, pre_block_answer, False, rule="ceiling",
+                    )
+                ) or None,
+                "metadata": {"fcc_served_model": served_model, "fcc_result_seen": False},
+            }
+
         while True:
+            if review_deadline is not None and not saw_result and time.monotonic() >= review_deadline:
+                yield await _cut_review_at_ceiling()
+                return
             remaining = deadline - time.monotonic()
             read_wait = max(0.0, min(stall_timeout_sec, remaining))
+            if review_deadline is not None and not saw_result:
+                read_wait = min(read_wait, max(0.0, review_deadline - time.monotonic()))
             try:
                 line_bytes = await asyncio.wait_for(io.readline(), timeout=read_wait)
             except asyncio.TimeoutError:
+                now = time.monotonic()
+                if review_deadline is not None and not saw_result and now + 0.05 >= review_deadline:
+                    yield await _cut_review_at_ceiling()
+                    return
                 io.kill()
                 stalled = stall_timeout_sec < remaining
                 if stalled:
@@ -2106,7 +2177,7 @@ async def _drive_fcc_turn(
                     "error": error_msg,
                     "error_code": error_code,
                     "steps_seen": steps_seen,
-                    "llm_response": accumulated or None,
+                    "llm_response": (await _resolve_cut_answer(correlation_id, accumulated, pre_block_answer, saw_result)) or None,
                     # Carry forward any served_model already discovered from an
                     # earlier assistant event this turn -- a stall/timeout after
                     # partial progress shouldn't lose identity that was already
@@ -2122,7 +2193,7 @@ async def _drive_fcc_turn(
                     "type": "error",
                     "error": f"fcc stream line exceeded read limit: {exc}",
                     "error_code": "fcc_stream_line_limit",
-                    "llm_response": accumulated or None,
+                    "llm_response": (await _resolve_cut_answer(correlation_id, accumulated, pre_block_answer, saw_result)) or None,
                     "metadata": {"fcc_served_model": served_model, "fcc_result_seen": saw_result},
                 }
                 return
@@ -2156,6 +2227,8 @@ async def _drive_fcc_turn(
                     await _run_write_stamp(stamper, correlation_id=correlation_id, phase="tool_result")
 
             _log_repeat_failure_blocks(parsed, correlation_id=correlation_id)
+            _log_mesh_edge_refusals(parsed, correlation_id=correlation_id)
+            _log_self_report_refusals(parsed, correlation_id=correlation_id)
             step = build_step_frame(parsed)
             if is_compact_boundary_event(parsed):
                 # The CLI just dropped the old transcript for a summary; what the
@@ -2234,7 +2307,7 @@ async def _drive_fcc_turn(
                     ),
                     "error_code": FCC_CONTEXT_CEILING_ERROR_CODE,
                     "steps_seen": steps_seen,
-                    "llm_response": accumulated or None,
+                    "llm_response": (await _resolve_cut_answer(correlation_id, accumulated, pre_block_answer, saw_result)) or None,
                     "metadata": {
                         "fcc_served_model": served_model,
                         "fcc_compactions": compactions,
@@ -2243,8 +2316,25 @@ async def _drive_fcc_turn(
                 }
                 return
 
+            if ptype == "user" and turn_end_review.is_review_feedback(parsed):
+                pre_block_answer = accumulated
+                if review_deadline is None:
+                    review_deadline = (
+                        time.monotonic()
+                        + turn_end_review.REVIEW_CEILING_SEC
+                        + turn_end_review.REVIEW_CEILING_GRACE_SEC
+                    )
+                logger.info(
+                    "turn_end_review_push_seen corr=%s answer_chars=%s ceiling_sec=%s grace_sec=%s",
+                    correlation_id, len(accumulated),
+                    turn_end_review.REVIEW_CEILING_SEC, turn_end_review.REVIEW_CEILING_GRACE_SEC,
+                )
             output_cap.observe(parsed)
             text, sid, _dur = extract_final_from_stream_event(parsed, accumulated=accumulated)
+            if pre_block_answer is not None and ptype == "assistant" and parsed.get("parent_tool_use_id"):
+                # After a turn-end review push only: the review agent's report is never Orion's answer.
+                # Other turns keep today's draft behaviour.
+                text = ""
             # The CLI's compaction summary is context, never Orion's answer: stored
             # drafts began "This session is being continued..." (harness_turn_trace,
             # 2026-09-15..10-11) when a turn died after compacting.
@@ -2335,6 +2425,23 @@ async def _drive_fcc_turn(
         "fcc_spawn_or_acquire_ms": init_ms,
         "fcc_first_event_ms": first_event_ms,
     }
+
+    if pre_block_answer is not None:
+        resolved = turn_end_review.keep_answer(
+            accumulated, pre_block_answer, completed=(exit_code == 0 or saw_result)
+        )
+        logger.info(
+            "turn_end_review_answer corr=%s kept_earlier=%s earlier_chars=%s after_push_chars=%s",
+            correlation_id, resolved == pre_block_answer and accumulated != pre_block_answer,
+            len(pre_block_answer), len(accumulated),
+        )
+        from orion.fcc.turn_end_review_hook import record_answer
+
+        await asyncio.to_thread(
+            record_answer, correlation_id, earlier=pre_block_answer, after_push=accumulated,
+            resolved=resolved, completed=(exit_code == 0 or saw_result),
+        )
+        accumulated = resolved or ""
 
     if exit_code != 0:
         err_msg = f"claude exited with code {exit_code}"

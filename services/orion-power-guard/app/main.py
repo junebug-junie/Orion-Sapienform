@@ -274,8 +274,32 @@ def build_heartbeat_chassis(settings=None) -> HeartbeatOnly:
     )
 
 
+SHUTDOWN_KEY_PATH = "/etc/powerguard/ssh_key"
+
+
+def shutdown_key_problem(settings, key_path: str = SHUTDOWN_KEY_PATH) -> Optional[str]:
+    """Why an armed shutdown cannot work, or None. Checked at boot so a bad key mount is loud.
+
+    If the host file named by POWER_GUARD_SSH_KEY_HOST_PATH is missing when the container starts,
+    Docker creates an empty directory in its place, and ssh -i fails only when the UPS is on battery.
+    """
+    import os
+
+    # The mount is the check, not the command text. A rewritten POWER_GUARD_SHUTDOWN_CMD that no
+    # longer mentions the path used to hide a missing key until the UPS was already on battery.
+    if not settings.POWER_GUARD_ENABLE_SHUTDOWN:
+        return None
+    if not os.path.isfile(key_path):
+        return (f"shutdown is armed but {key_path} is not a file (is POWER_GUARD_SSH_KEY_HOST_PATH on the host "
+                f"a real key file?); the host will NOT be shut down on power loss")
+    return None
+
+
 async def _main_async() -> None:
     settings = get_settings()
+    problem = shutdown_key_problem(settings)
+    if problem:
+        logger.error("power_guard_shutdown_key_missing %s", problem)
     heartbeat_chassis: Optional[HeartbeatOnly] = None
     try:
         heartbeat_chassis = build_heartbeat_chassis(settings)

@@ -79,6 +79,7 @@ from orion.curiosity.run_story import (
     OUTCOME_SENT,
 )
 from orion.grammar.acts import build_act
+from orion.grammar.output_used_families import act_signal_for
 from orion.physiology import prime_charge as pc
 from orion.prime.state import Arm, PrimeRegulationOpenV1, PrimeStateV1, close_concern, note_change
 from orion.schemas.curiosity_replica import REPLICA_ACTOR, CuriosityReplicaRepliesViewV1, CuriosityReplicaReplyV1
@@ -137,8 +138,8 @@ INVESTIGATE_LINE = "investigate"
 
 def thought_act(thought_id: str, *, llm_timeout_sec: float) -> ActV1:
     return build_act(
-        actor=ACTOR, verb="infer", key=thought_id, signal_id="artifact_produced",
-        horizon_sec=float(llm_timeout_sec) + THOUGHT_MARGIN_SEC, basis=THOUGHT_BASIS,
+        actor=ACTOR, verb="infer", key=thought_id,
+        **act_signal_for("infer", ACTOR, horizon_sec=float(llm_timeout_sec) + THOUGHT_MARGIN_SEC, basis=THOUGHT_BASIS),
         object_ref=f"prime_thought:{thought_id}",
     )
 
@@ -164,8 +165,8 @@ def nomination_act(
     *, focus_id: str, arm: Arm, thought_act_id: str, concern_id: Optional[str],
 ) -> ActV1:
     return build_act(
-        actor=ACTOR, verb="ask", key=f"{focus_id}", signal_id="artifact_produced",
-        horizon_sec=NOMINATION_HORIZON_SEC, basis=NOMINATION_BASIS,
+        actor=ACTOR, verb="ask", key=f"{focus_id}",
+        **act_signal_for("ask", ACTOR, horizon_sec=NOMINATION_HORIZON_SEC, basis=NOMINATION_BASIS),
         object_ref=f"curiosity_focus:{focus_id}", test_before=f"holdback:{arm}",
         parent_act_id=thought_act_id, goal_ref=f"prime_concern:{concern_id}" if concern_id else None,
     )
@@ -174,8 +175,8 @@ def nomination_act(
 def regulate_act(signal_id: str, *, family: str, arm: Arm, hours: float, thought_act_id: Optional[str]) -> ActV1:
     """Stable per signal (keyed on signal_id), so a restart closes the same act."""
     return build_act(
-        actor=ACTOR, verb="regulate", key=signal_id, signal_id="artifact_produced",
-        horizon_sec=float(hours) * 3600.0 + pc.GRACE_SEC, basis=REGULATE_BASIS,
+        actor=ACTOR, verb="regulate", key=signal_id,
+        **act_signal_for("regulate", ACTOR, horizon_sec=float(hours) * 3600.0 + pc.GRACE_SEC, basis=REGULATE_BASIS),
         object_ref=f"physiology_family:{family}", test_before=f"holdback:{arm}", parent_act_id=thought_act_id,
     )
 
@@ -234,8 +235,9 @@ def settle_regulation(reg: PrimeRegulationOpenV1, effects: list[pc.PrimeChargeEf
 def concern_act(concern_id: str) -> ActV1:
     """Stable per concern (stable_act_id keyed on concern_id): a restart re-opens or re-closes the same act."""
     return build_act(
-        actor=ACTOR, verb="predict", key=concern_id, signal_id="artifact_produced",
-        horizon_sec=CONCERN_HORIZON_SEC, basis=CONCERN_BASIS, object_ref=f"prime_concern:{concern_id}",
+        actor=ACTOR, verb="predict", key=concern_id,
+        **act_signal_for("predict", ACTOR, horizon_sec=CONCERN_HORIZON_SEC, basis=CONCERN_BASIS),
+        object_ref=f"prime_concern:{concern_id}",
     )
 
 

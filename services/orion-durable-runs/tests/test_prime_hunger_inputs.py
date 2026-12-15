@@ -100,13 +100,27 @@ def test_every_act_source_reads_surprise_kind_as_null_without_the_column():
 
     tagged = {q.kind: q.surprise_kind_from for q in QUERIES if q.surprise_kind_from}
     assert tagged == {"action_outcome": "substrate_action_outcomes", "reading_turn": "grammar_acts",
-                      "prime_thought": "grammar_acts", "intention_close": "grammar_acts"}
+                      "prime_thought": "grammar_acts", "intention_close": "grammar_acts",
+                      "replica_thought": "grammar_acts"}
     for q in QUERIES:
         assert ("surprise_kind" in q.sql) == (q.surprise_kind_from is not None), q.kind
         if q.surprise_kind_from:
             sql = without_surprise_kind(q.sql)
             assert sql.count("NULL::text AS surprise_kind") == q.sql.count("surprise_kind")
             assert "a.surprise_kind" not in sql
+
+
+def test_project_step_reads_workdir_as_null_when_the_column_is_missing():
+    """v3 adds workdir. A step table without that column must not fail the chronicle window."""
+    from app.temporal_self_sources import QUERIES, without_optional_column
+
+    q = next(item for item in QUERIES if item.kind == "project_step")
+    assert q.optional_column == ("orion_project_step", "workdir")
+    assert "s.workdir" in q.sql
+    sql = without_optional_column(q.sql, "workdir")
+    assert "s.workdir" not in sql
+    assert "NULL::text AS workdir" in sql
+    assert "s.closed_at" in sql and "s.project_id" in sql
 
 
 def test_hunger_refuses_an_unknown_organ_and_obeys_the_now_flag(routes, monkeypatch):

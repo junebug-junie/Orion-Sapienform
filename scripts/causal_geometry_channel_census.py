@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Post-deploy census: fetch Layer 1 surprise channels and print counts per source.
+
+Not in CI (needs live Postgres). After deploying field-digester + sql-writer:
+
+  make causal-geometry-channel-census
+  POSTGRES_URI=... python3 scripts/causal_geometry_channel_census.py
+
+Prints source row counts, kept channels by prefix (body/bus/mind/world), and
+channels dropped for missingness or constancy. Does not run pairwise scoring.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from orion.substrate.causal_geometry_channels import fetch_surprise_channels  # noqa: E402
+from orion.substrate.causal_geometry_engine import DEFAULT_WINDOW_HOURS  # noqa: E402
+
+
+def _postgres_uri() -> str:
+    env = (os.environ.get("POSTGRES_URI") or "").strip()
+    if env:
+        return env
+    env_path = REPO_ROOT / "services" / "orion-field-digester" / ".env"
+    if env_path.is_file():
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            if line.startswith("POSTGRES_URI="):
+                return line.split("=", 1)[1].strip().strip("'\"")
+    raise SystemExit("POSTGRES_URI is not set (env or services/orion-field-digester/.env)")
+
+
+def main() -> int:
+    uri = _postgres_uri()
+    window_end = datetime.now(timezone.utc)
+    window_start = window_end - timedelta(hours=DEFAULT_WINDOW_HOURS)
+    channels, counts = fetch_surprise_channels(uri, window_start, window_end)
+    print(f"window_start={window_start.isoformat()} window_end={window_end.isoformat()}")
+    print("source_rows:")
+    for key in sorted(k for k in counts if not str(k).startswith("meta:")):
+        print(f"  {key}: {counts[key]}")
+    by_src: dict[str, int] = {}
+    for name in channels:
+        src = name.split(":", 1)[0] if ":" in name else "other"
+        by_src[src] = by_src.get(src, 0) + 1
+    print(f"channels_kept: {len(channels)}")
+    for src in ("body", "bus", "mind", "world"):
+        print(f"  {src}: {by_src.get(src, 0)}")
+    extra = sorted(s for s in by_src if s not in {"body", "bus", "mind", "world"})
+    for src in extra:
+        print(f"  {src}: {by_src[src]}")
+    print("dropped_missing:")
+    missing = {k: v for k, v in counts.items() if str(k).startswith("meta:dropped_missing:")}
+    if missing:
+        for key, val in sorted(missing.items()):
+            print(f"  {key.rsplit(':', 1)[-1]}: {val}")
+    else:
+        print("  (none)")
+    print("dropped_constant:")
+    constant = {k: v for k, v in counts.items() if str(k).startswith("meta:dropped_constant:")}
+    if constant:
+        for key, val in sorted(constant.items()):
+            print(f"  {key.rsplit(':', 1)[-1]}: {val}")
+    else:
+        print("  (none)")
+    print(
+        "copy_merge: before="
+        f"{counts.get('meta:channels_before_copy_merge', 0)} after="
+        f"{counts.get('meta:channels_after_copy_merge', 0)} groups="
+        f"{counts.get('meta:copy_groups_merged', 0)}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

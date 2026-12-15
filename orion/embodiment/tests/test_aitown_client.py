@@ -21,7 +21,14 @@ def test_join_player_sends_join_input(monkeypatch):
     with patch.object(aitown_client, "send_input", return_value=None) as s:
         aitown_client.join_player(name="Orion", character="f1", description="d")
     s.assert_called_once_with(
-        name="join", args={"name": "Orion", "character": "f1", "description": "d"}, world_id=None
+        name="join",
+        args={
+            "name": "Orion",
+            "character": "f1",
+            "description": "d",
+            "tokenIdentifier": "Orion",
+        },
+        world_id=None,
     )
 
 

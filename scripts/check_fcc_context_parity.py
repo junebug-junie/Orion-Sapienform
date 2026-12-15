@@ -55,9 +55,7 @@ def _active_profile_ctx_size(profile_name: str) -> int | None:
 
 
 def main() -> int:
-    motor_ctx = _read_env_int("HARNESS_FCC_MAX_CONTEXT_TOKENS") or _read_env_int(
-        "HUB_AGENT_CLAUDE_MAX_CONTEXT_TOKENS", 65536
-    )
+    motor_ctx = _read_env_int("HARNESS_FCC_MAX_CONTEXT_TOKENS", 65536)
     profile_max = _max_profile_ctx_size()
     errors: list[str] = []
 

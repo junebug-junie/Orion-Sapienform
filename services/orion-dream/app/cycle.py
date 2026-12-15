@@ -546,6 +546,8 @@ async def run_cycle_once(deps: CycleDeps, *, trigger: str = "pressure", force: b
             ttl_hours=settings.DREAM_HYPOTHESIS_TTL_HOURS,
         )
 
+        # Dream pairs, then the control pair. Stored position names the arm. The dream-day prompt
+        # reorders before it prints (prompt_pair_order, issue #4929). Do not print this list in order.
         pairs = d_pairs + c_pairs
         # Every LLM call failed: nothing was recombined, so this sleep must not
         # close the window (the backlog stays for the next attempt, which the

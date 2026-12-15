@@ -31,7 +31,9 @@ from orion.embodiment.salience import SalienceState, evaluate_salience
 from orion.embodiment.speech import (
     build_speech_prompt,
     is_injectable,
+    is_partner_echo,
     is_self_repeat,
+    partner_echo_overlap,
     should_speak,
 )
 from orion.embodiment.dead_chat import should_abandon_dead_chat
@@ -101,6 +103,7 @@ class EmbodimentWorker:
     def __init__(self) -> None:
         self._settings = get_settings()
         self._stop = asyncio.Event()
+        self._town_sim_bridge = None
         self._bus = OrionBusAsync(
             self._settings.bus_url, enabled=self._settings.bus_enabled, codec=OrionCodec()
         )
@@ -365,6 +368,11 @@ class EmbodimentWorker:
 
     # --- async plumbing -----------------------------------------------------
     async def start(self) -> None:
+
+        if self._settings.town_sim_enabled:
+            from orion.embodiment.town_sim_bridge import TownSimBridge
+            self._town_sim_bridge = TownSimBridge(self)
+            self._town_sim_bridge.start()
         if not self._settings.enabled:
             logger.info("embodiment_worker_disabled ORION_EMBODIMENT_ENABLED=false")
             return
@@ -377,6 +385,10 @@ class EmbodimentWorker:
             asyncio.create_task(self._perception_loop(), name="embodiment-perception")
 
     async def stop(self) -> None:
+
+        if self._town_sim_bridge is not None:
+            await self._town_sim_bridge.stop()
+            self._town_sim_bridge = None
         self._stop.set()
         await self._town_self_start.stop()
         await self._rpc_health_publisher.stop()
@@ -627,11 +639,23 @@ class EmbodimentWorker:
         query is the town_cast slug for ``participant_name``; unknown names skip
         HTTP (fail-open).
         """
+        def _absent(reason: str) -> None:
+            # Reason and length only. The summary text is partner continuity, not a log line.
+            logger.info(
+                "embodiment_participant_continuity_absent convo=%s reason=%s",
+                convo_id, reason,
+            )
+
         if not getattr(self._settings, "conversation_memory_enabled", False):
+            _absent("disabled")
             return None
         base = str(getattr(self._settings, "social_memory_url", "") or "").rstrip("/")
         slug = slug_for_name(participant_name)
-        if not base or slug is None:
+        if not base:
+            _absent("no_base")
+            return None
+        if slug is None:
+            _absent("no_slug")
             return None
         timeout = float(getattr(self._settings, "social_memory_timeout_sec", 3.0))
         params = urllib.parse.urlencode({
@@ -642,17 +666,25 @@ class EmbodimentWorker:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError):
+            _absent("fetch_failed")
             logger.debug("embodiment_social_memory_fetch_failed convo=%s", convo_id, exc_info=True)
             return None
         except Exception:
+            _absent("fetch_failed")
             logger.exception("embodiment_social_memory_fetch_failed convo=%s", convo_id)
             return None
         participant = data.get("participant") if isinstance(data, dict) else None
         if not isinstance(participant, dict):
+            _absent("no_participant")
             return None
         summary = str(participant.get("safe_continuity_summary") or "").strip()
         if not summary:
+            _absent("empty_summary")
             return None
+        logger.info(
+            "embodiment_participant_continuity_present convo=%s chars=%d",
+            convo_id, len(summary),
+        )
         return summary
 
     @staticmethod
@@ -1150,6 +1182,10 @@ class EmbodimentWorker:
                     self._fetch_participant_continuity, partner_name, convo_id
                 )
             except Exception:
+                logger.info(
+                    "embodiment_participant_continuity_absent convo=%s reason=%s",
+                    convo_id, "fetch_failed",
+                )
                 logger.debug("embodiment_participant_continuity_fetch_failed convo=%s", convo_id, exc_info=True)
         # Hold the conversation as in-flight through both the utterance request AND
         # the injection so a later perception tick cannot double-inject.
@@ -1168,13 +1204,14 @@ class EmbodimentWorker:
                 logger.info("embodiment_speech_empty_reply_skipped convo=%s", convo_id)
                 return None
 
-            if is_self_repeat(reply, perception, own):
+            if is_self_repeat(reply, perception, own) or is_partner_echo(reply, perception, own):
                 # Live 2026-09-15: Orion reposted the same line three times with Juniper.
+                # Live 2026-12-10: Orion posted Sofia's line back to her word for word.
                 # One retry with an explicit no-repeat nudge; then skip inject.
                 retry_prompt = (
                     prompt
-                    + "\n\nYou already said that earlier in this chat. "
-                    "Do not repeat it. Answer their latest line with something new, "
+                    + "\n\nThat repeats a line already in this chat, or it copies their latest line. "
+                    "Do not repeat it and do not copy them. Answer their latest line with something new, "
                     "or acknowledge and close if they are leaving."
                 )
                 try:
@@ -1187,8 +1224,22 @@ class EmbodimentWorker:
                 except Exception:
                     logger.exception("embodiment_speech_self_repeat_retry_failed convo=%s", convo_id)
                     reply = ""
-                if not is_injectable(reply) or is_self_repeat(reply, perception, own):
-                    logger.info("embodiment_speech_self_repeat_skipped convo=%s", convo_id)
+                repeated = is_self_repeat(reply, perception, own)
+                echoed = is_partner_echo(reply, perception, own)
+                if not is_injectable(reply) or repeated or echoed:
+                    # A line can be both. Each token is one failure, so a count of
+                    # one is not a count of the other.
+                    if repeated:
+                        logger.info("embodiment_speech_self_repeat_skipped convo=%s", convo_id)
+                    if echoed:
+                        score = partner_echo_overlap(reply, perception, own)
+                        logger.info(
+                            "embodiment_speech_partner_echo_skipped convo=%s overlap=%.2f",
+                            convo_id,
+                            -1.0 if score is None else score,
+                        )
+                    if not repeated and not echoed:
+                        logger.info("embodiment_speech_empty_reply_skipped convo=%s", convo_id)
                     self._speech_exhausted_partner_lines.add(exhausted_key)
                     return None
 

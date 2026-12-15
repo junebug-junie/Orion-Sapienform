@@ -50,6 +50,7 @@ try:
     from .sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments
     from .sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch
     from .chat_source_tagging import chat_source_tags, render_quoted_chat_text
+    from .continuity_authorship import author_tags, no_thread_stamp, reply_author_tags, reply_tags, row_line_author, stamp_block_holds
     from .cards_adapter import fetch_card_fragments_guarded
     try:
         from .storage.graph_compression_adapter import fetch_graph_compression_fragments
@@ -83,6 +84,7 @@ except ImportError as _e:  # pragma: no cover - fallback for runtime pathing
         from app.sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments  # type: ignore
         from app.sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch  # type: ignore
         from app.chat_source_tagging import chat_source_tags, render_quoted_chat_text  # type: ignore
+        from app.continuity_authorship import author_tags, no_thread_stamp, reply_author_tags, reply_tags, row_line_author, stamp_block_holds  # type: ignore
         from app.cards_adapter import fetch_card_fragments_guarded  # type: ignore
         try:
             from app.storage.graph_compression_adapter import fetch_graph_compression_fragments  # type: ignore
@@ -100,6 +102,60 @@ except Exception:  # pragma: no cover
     asyncpg = None
 
 _recall_pg_pool: Any = None
+
+
+def _recall_selected_ids(bundle: Any) -> Tuple[List[str], str]:
+    """(selected_ids, source). Fusion's picks, in fusion's order, then any item added after
+    fusion (lived memory).
+
+    selected_ids keeps its pre-bound meaning (Orion r2 q4, r3 q4 on PR #4679). The continuity
+    bound runs only inside fusion._bound_continuity_self_echo, which always stamps
+    fusion_selected_ids (captured before the bound). So:
+    - stamp with the list -> "fusion_pre_bound";
+    - stamp with an empty list -> fusion selected no chat line (a no-thread stamp, issue #4792;
+      the block is lived memories or nothing) -> "fusion_empty";
+    - no stamp -> no bound ran, bundle.items are fusion's picks -> "fusion_unbounded";
+    - stamp without the list (should not happen) -> "post_bound_fallback", visible in
+      recall_debug.selected_ids_source so the series boundary stays readable."""
+    items = [i.id for i in (getattr(bundle, "items", None) or [])]
+    stats = getattr(bundle, "stats", None)
+    stamp = ((getattr(stats, "diagnostic", None) or {}) if stats is not None else {}).get("continuity_authorship")
+    if not isinstance(stamp, dict):
+        return items, "fusion_unbounded"
+    fused = stamp.get("fusion_selected_ids")
+    if not isinstance(fused, list):
+        logger.warning("continuity stamp without fusion_selected_ids; selected_ids are post-bound")
+        return items, "post_bound_fallback"
+    seen = set(fused)
+    return list(fused) + [i for i in items if i not in seen], ("fusion_pre_bound" if fused else "fusion_empty")
+
+
+def _stamp_continuity_block(
+    bundle: Any, *, lived_rendered: bool, lived_lines: int, thread_text: str = "", lived_chars: int = 0
+) -> Dict[str, Any] | None:
+    """Make sure the continuity render carries the continuity_authorship stamp and name what the
+    block holds (issue #4792). Fusion's bound stamps the chat thread; with no chat line selected
+    it stamps nothing, so this adds the no-thread stamp (chat counts 0, orion_share None).
+    thread_text is the block before the lived memories: when it holds text and fusion left no
+    stamp, the block says not_measured instead of "held nothing" (Orion r1 q2 on PR #4810)."""
+    stats = getattr(bundle, "stats", None)
+    if stats is None:
+        return None
+    diag = dict(stats.diagnostic or {})
+    stamp = diag.get("continuity_authorship")
+    not_measured = False
+    if not isinstance(stamp, dict):
+        not_measured = bool(str(thread_text or "").strip())
+        stamp = no_thread_stamp(
+            max_share=settings.RECALL_CONTINUITY_MAX_ORION_SHARE,
+            floor_chars=settings.RECALL_CONTINUITY_ORION_FLOOR_CHARS,
+            bound_enabled=settings.RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED,
+        )
+    stamp_block_holds(stamp, lived_rendered=lived_rendered, lived_lines=lived_lines, not_measured=not_measured,
+                      lived_chars=lived_chars)
+    diag["continuity_authorship"] = stamp
+    stats.diagnostic = diag
+    return stamp
 
 
 def set_recall_pg_pool(pool: Any) -> None:
@@ -200,6 +256,9 @@ async def _add_lived_memories(
     debug = dict(lived.debug)
     if outer:
         debug["outer"] = outer  # the full recall failed; what follows is its fallback
+    # Chars of the lived lines recall put in the block (each line incl. its "(kind · id · date)"
+    # prefix; counts only, never text). The continuity stamp's lived_chars (issue #4792).
+    debug["line_chars"] = sum(len(str(line)) for line in (lived.lines or []))
     debug["injected"] = [
         {"id": c.rec.doc_id, "fit": round(c.fit, 4), "score": round(c.score, 4), "link": c.link}
         for c in lived.chosen
@@ -1092,9 +1151,13 @@ async def _compute_entity_relatedness_boost_map(
                         "ts": _to_epoch(ts_by_turn.get(turn_id)),
                         "tags": chat_source_tags(
                             client_meta, ["falkor", "chat", "chatturn", "entity_relatedness_injected"]
-                        ),
+                        )
+                        + author_tags(*row_line_author(prompt, response, client_meta))
+                        # Who wrote the reply half (belief lane renders both, issue #4743).
+                        + reply_author_tags(client_meta),
                         "score": 0.50,
-                        "meta": {},
+                        # Prompt/reply boundary for the word window (issue #4743).
+                        "meta": {"pair_user_chars": len(f'ExactUserText: "{prompt}"')},
                     }
                 )
 
@@ -1800,7 +1863,10 @@ def _backend_units(
                             "source_ref": item.source_ref,
                             "text": item.text,
                             "ts": item.ts,
-                            "tags": ["sql", "chat", "pairs"],
+                            "tags": ["sql", "chat", "pairs"]
+                            + (author_tags(item.author, item.author_name) if item.author else [])
+                            # Who wrote the reply half (belief lane renders both, issue #4743).
+                            + (reply_tags(item.reply_author, item.reply_author_name) if item.reply_author else []),
                             "score": 0.75,
                         }
                     )
@@ -1820,7 +1886,8 @@ def _backend_units(
                             "source_ref": item.source_ref,
                             "text": item.text,
                             "ts": item.ts,
-                            "tags": ["sql", "chat", "messages"],
+                            "tags": ["sql", "chat", "messages"]
+                            + (author_tags(item.author, item.author_name) if item.author else []),
                             "score": 0.75,
                         }
                     )
@@ -1978,6 +2045,9 @@ _TELEMETRY_BOUNDED_RETRIEVAL_COLUMNS = (
     # services/orion-sql-db/manual_migration_recall_telemetry_lived_status_v1.sql.
     "lived_status text",
     "lived_trace jsonb",
+    # Belief-lane authorship stamp (issue #4743). Also in
+    # services/orion-sql-db/manual_migration_recall_telemetry_belief_authorship_v1.sql.
+    "belief_authorship jsonb",
 )
 
 
@@ -2055,6 +2125,13 @@ def _lived_columns(decision: RecallDecisionV1, json_wrap: Any) -> Dict[str, Any]
     return {"lived_status": status, "lived_trace": json_wrap(trace_of(lived))}
 
 
+def _belief_authorship_column(decision: RecallDecisionV1, json_wrap: Any) -> Any:
+    """recall_telemetry.belief_authorship (issue #4743): the belief stamp, NULL when the call was not
+    a purposeful (belief) recall or its digest held no chat line."""
+    stamp = ((decision.recall_debug or {}).get("pcr") or {}).get("belief_authorship")
+    return json_wrap(stamp) if isinstance(stamp, dict) else None
+
+
 def _persist_decision(decision: RecallDecisionV1) -> None:
     """
     Durable log to Postgres if available. Best-effort, blocking (psycopg2):
@@ -2095,6 +2172,7 @@ def _persist_decision(decision: RecallDecisionV1) -> None:
                 "deadline_hit": decision.deadline_hit,
                 "timings_ms": Json(dict(decision.timings_ms or {})),
                 **_lived_columns(decision, Json),
+                "belief_authorship": _belief_authorship_column(decision, Json),
             }
             base_cols = [
                 "id", "corr_id", "session_id", "node_id", "verb", "profile", "query",
@@ -2502,6 +2580,14 @@ async def process_recall(
             diagnostic=diagnostic,
             browse_mode=True,
         )
+        # Off live (RECALL_BROWSE_SHORTCUT_ENABLED=false). When switched on in the continuity phase,
+        # this block has text no bound measured: stamp it not_measured, so the governor still warns
+        # and the measure script counts it as unstamped (Orion r2 q3 on PR #4810).
+        browse_stamp = (
+            _stamp_continuity_block(bundle, lived_rendered=False, lived_lines=0, thread_text=bundle.rendered or "")
+            if settings.RECALL_PCR_ENABLED and recall_phase == "continuity"
+            else None
+        )
         _log_debug_dump(
             corr_id=corr_id,
             profile=profile,
@@ -2557,6 +2643,10 @@ async def process_recall(
         if pressure_events:
             merged_debug = dict(decision.recall_debug or {})
             merged_debug["pressure_events"] = pressure_events
+            decision = decision.model_copy(update={"recall_debug": merged_debug})
+        if isinstance(browse_stamp, dict):
+            merged_debug = dict(decision.recall_debug or {})
+            merged_debug["pcr"] = {**dict(merged_debug.get("pcr") or {}), "continuity_authorship": browse_stamp}
             decision = decision.model_copy(update={"recall_debug": merged_debug})
         _log_debug_dump(
             corr_id=decision.corr_id,
@@ -2812,6 +2902,9 @@ async def process_recall(
     if settings.RECALL_PCR_ENABLED and recall_phase == "continuity":
         profile["sql_since_minutes"] = settings.RECALL_CONTINUITY_SQL_MINUTES
         profile["render_budget_tokens"] = settings.RECALL_CONTINUITY_RENDER_BUDGET
+        profile["continuity_self_echo_bound_enabled"] = settings.RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED
+        profile["continuity_max_orion_share"] = settings.RECALL_CONTINUITY_MAX_ORION_SHARE
+        profile["continuity_orion_floor_chars"] = settings.RECALL_CONTINUITY_ORION_FLOOR_CHARS
         bundle, ranking_debug = render_continuity_bundle(
             candidates=candidates,
             profile=profile,
@@ -2819,6 +2912,8 @@ async def process_recall(
             latency_ms=latency_ms,
             session_id=effective_session_id,
         )
+        rendered_before_lived = bundle.rendered or ""
+        lived_count = 0
         if lived_task is not None:
             # Started at intake (overlaps the fetch); once per chat turn: the continuity phase
             # runs on every turn the skip gate lets through, and phase 3 merges this digest.
@@ -2846,9 +2941,23 @@ async def process_recall(
             from .lived_memory import status_of
 
             lived_debug["status"] = status_of(lived_debug, lived_count)
+        # Issue #4792: every continuity render carries the stamp. Fusion stamps only a chat
+        # thread; a block of lived memories alone (consult turns, PR round-ups: no chat rows in
+        # the window) got none, and the harness-governor logged continuity_authorship_missing.
+        _stamp_continuity_block(
+            bundle,
+            lived_rendered=(bundle.rendered or "") != rendered_before_lived,
+            lived_lines=lived_count,
+            thread_text=rendered_before_lived,
+            lived_chars=int(lived_debug.get("line_chars") or 0) if lived_task is not None else 0,
+        )
     elif settings.RECALL_PCR_ENABLED and recall_phase == "purposeful":
         belief_budget = q.belief_digest_max_tokens or settings.RECALL_BELIEF_RENDER_BUDGET
         profile["render_budget_tokens"] = belief_budget
+        # Belief self-echo bound (issue #4743), wired from settings like the continuity bound.
+        profile["belief_self_echo_bound_enabled"] = settings.RECALL_BELIEF_SELF_ECHO_BOUND_ENABLED
+        profile["belief_max_orion_share"] = settings.RECALL_BELIEF_MAX_ORION_SHARE
+        profile["belief_orion_floor_chars"] = settings.RECALL_BELIEF_ORION_FLOOR_CHARS
         # 2026-10-14 (corr 21c8a610): "Tell Pip and I a story..." got only
         # unrelated active_packet lines because this branch never ran the
         # entity injection the default branch below runs -- falkor_chat's
@@ -2958,6 +3067,19 @@ async def process_recall(
             "skip_reasons": list((q.task_hints or {}).get("skip_reasons") or []) if isinstance(q.task_hints, dict) else [],
             "backend_plan": list(pcr_backend_plan.keys()) if pcr_backend_plan else [],
             "continuity_item_count": continuity_count if recall_phase == "continuity" else 0,
+            # Epic 4: who wrote the continuity thread and whether the self-echo bound fired.
+            **(
+                {"continuity_authorship": (bundle.stats.diagnostic or {}).get("continuity_authorship")}
+                if recall_phase == "continuity" and (bundle.stats.diagnostic or {}).get("continuity_authorship")
+                else {}
+            ),
+            # Issue #4743: who wrote the belief digest's chat lines and whether the bound fired.
+            # Persisted as recall_telemetry.belief_authorship.
+            **(
+                {"belief_authorship": (bundle.stats.diagnostic or {}).get("belief_authorship")}
+                if recall_phase == "purposeful" and bundle.stats and (bundle.stats.diagnostic or {}).get("belief_authorship")
+                else {}
+            ),
             "belief_item_count": belief_count if recall_phase == "purposeful" else len(bundle.items),
             "render_budget": {
                 "continuity": settings.RECALL_CONTINUITY_RENDER_BUDGET if recall_phase == "continuity" else 0,
@@ -2969,6 +3091,7 @@ async def process_recall(
                 ),
             },
         }
+    selected_ids, selected_ids_source = _recall_selected_ids(bundle)
     decision = RecallDecisionV1(
         corr_id=corr_id or str(uuid4()),
         session_id=ignored_session_id,
@@ -2976,7 +3099,7 @@ async def process_recall(
         verb=q.verb,
         profile=str(profile.get("profile") or q.profile),
         query=query_fragment,
-        selected_ids=[i.id for i in bundle.items],
+        selected_ids=selected_ids,
         backend_counts=backend_counts_total or bundle.stats.backend_counts,
         latency_ms=latency_ms,
         query_chars=len(query_fragment),
@@ -2991,6 +3114,7 @@ async def process_recall(
         recall_debug=(
             {
                 "latency_breakdown_ms": timing_breakdown_ms,
+                "selected_ids_source": selected_ids_source,
                 "profile_selected": str(profile.get("profile") or q.profile),
                 "profile_requested": q.profile,
                 **({"recall_intent": intent_payload} if intent_payload else {}),
@@ -3017,6 +3141,9 @@ async def process_recall(
             else (
                 {
                     "latency_breakdown_ms": timing_breakdown_ms,
+                    "selected_ids_source": selected_ids_source,
+                    # Small; rides the stamp-only bus reply so live turns show which backends ran.
+                    "source_gating": source_gating,
                     **({"lived_memory": lived_debug} if lived_debug else {}),
                     **({"eligible_belief_count": eligible_belief_count} if settings.RECALL_PCR_ENABLED and recall_phase in {"continuity", "purposeful"} else {}),
                     **({"pcr": pcr_debug} if pcr_debug else {}),
@@ -3216,4 +3343,23 @@ async def handle_recall(env: BaseEnvelope, *, bus) -> BaseEnvelope:
                 "recall_debug": decision.recall_debug,
             }
         }
+    else:
+        # Epic 4: the continuity stamp rides on every reply, diagnostic or not. Without it the
+        # live chat path (which never asks for diagnostics) carried no stamp: 0 of ~103 Hub turns
+        # after the PR #4679 deploy. Same path the full payload uses, so cortex-exec's hoist
+        # (executor.py, recall_dbg["pcr"]["continuity_authorship"]) reads it unchanged. Only
+        # the stamp: the full decision stays diagnostic-only.
+        stamp = ((decision.recall_debug or {}).get("pcr") or {}).get("continuity_authorship")
+        if isinstance(stamp, dict):
+            stamp_debug: Dict[str, Any] = {"pcr": {"continuity_authorship": stamp}}
+            gating = (decision.recall_debug or {}).get("source_gating")
+            if isinstance(gating, dict):
+                stamp_debug["source_gating"] = gating
+            debug_payload = {
+                "decision": {
+                    "corr_id": decision.corr_id,
+                    "profile": decision.profile,
+                    "recall_debug": stamp_debug,
+                }
+            }
     return build_reply_envelope(bundle, env, debug=debug_payload)

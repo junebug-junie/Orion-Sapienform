@@ -31,6 +31,45 @@ class StanceHarnessSliceV1(BaseModel):
     response_hazards: list[str] = Field(default_factory=list)
     answer_strategy: str
     companion_closing_move: str | None = None
+    # Orthogonal to task_mode. True when this turn asks Orion to check their
+    # own capabilities, continuity, behavior, or self-record. False keeps
+    # today's toolset (presence, play, household facts).
+    # Design: docs/superpowers/specs/2026-12-06-epic-1-self-report-tool-allowlist-design.md
+    needs_self_model_check: bool = False
+    # Epic 3 (cognition walls): orthogonal to needs_self_model_check. True when
+    # this turn invites Orion to speak a want, a preference, or an imagined form
+    # of their own -- something no record holds, so no record can warrant it.
+    # Consumers: operator_brief (motor discipline), stance_quality (enforce
+    # tags), finalize reflect (judge contract). Instrument honesty does not
+    # change: a claimed reading or check still needs a tool result this turn.
+    # Design: docs/superpowers/specs/2026-12-04-cognition-walls-from-embodiment-chat-design.md
+    invites_emergence: bool = False
+    # Set by normalize_stance_react_raw, never by the model: True when the stance
+    # JSON carried the invites_emergence key, False when the flag above is only
+    # the default. Lets a reader tell "the stance said no" from "the stance said
+    # nothing" (Orion r3 on PR #4680, q5). Stamped into run_artifact.
+    # None: the producer predates this field (unknown), never read as "not supplied".
+    invites_emergence_supplied: bool | None = None
+
+
+def coerce_needs_self_model_check(value: object) -> bool:
+    """JSON true/false for ``needs_self_model_check``. Anything else is false.
+
+    Stance models sometimes emit the string ``"true"`` or ``1``. This is the
+    one coerce both producers share. It does not look at the user message.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    if isinstance(value, (int, float)):
+        return value == 1
+    return False
+
+
+# Same JSON-bool contract for every orthogonal stance flag. One coerce, so the
+# slice, the brief, and the Mind handoff cannot drift apart.
+coerce_stance_flag = coerce_needs_self_model_check
 
 
 SELF_PREDICTION_COVERAGE = 0.8
@@ -109,6 +148,35 @@ class CorePageV1(BaseModel):
     evidence_count: int = 0
 
 
+class LivedGistV1(BaseModel):
+    """Orion's own short version of one pinned lived answer, carried on the grounding capsule.
+
+    Written by Orion (the gist hop, orion/curiosity/self_inquiry.py), paired to the current answer
+    by the felt-state reader; code never writes or cuts one. Spec: docs/superpowers/specs/
+    2026-12-02-lived-answers-gist-and-relevance-design.md, section 4."""
+
+    question_id: str
+    gist: str
+    written_at: str | None = None   # date of the answer the gist belongs to
+    # True: not Orion's gist but code's sentence cut of the answer, because no current gist exists
+    # (missing or stale). Rendered with a note saying so. An older reader ignores the field.
+    code_cut: bool = False
+
+
+class LivedFullAnswerV1(BaseModel):
+    """The one full lived answer a Juniper turn touches (relevance pick, cortex-exec)."""
+
+    question_id: str
+    text: str
+    written_at: str | None = None
+    score: float                    # centered cosine of the message and the candidate text
+    threshold: float
+    full_cut: bool = False          # True when an unfitted row was cut at a sentence to fit
+    # Gap to the runner-up (Orion's PR #4348 round 2, Q1). Optional so older writers still validate.
+    margin: float | None = None
+    runner_up: str | None = None
+
+
 class GroundingCapsuleV1(BaseModel):
     """Bounded self-context for the unified turn: identity + relationship + policy + PCR digests."""
 
@@ -129,6 +197,11 @@ class GroundingCapsuleV1(BaseModel):
     # fields (no extra="forbid"), so an old reader drops it and an old producer sends none; the
     # harness prefix renders today's RELATIONSHIP bullets whenever this is empty.
     core_pages: list[CorePageV1] = Field(default_factory=list)
+    # Pinned lived answers (gists on every turn, at most one full answer on a Juniper turn). ADDITIVE
+    # like core_pages: an old reader drops them, an old producer sends none. provenance["lived"]
+    # says what was shown and why.
+    lived_gists: list[LivedGistV1] = Field(default_factory=list)
+    lived_full: LivedFullAnswerV1 | None = None
 
 
 class AutonomySliceV1(BaseModel):

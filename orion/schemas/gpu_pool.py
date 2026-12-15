@@ -52,6 +52,10 @@ LeaseKind = Literal["request", "hold"]
 # Recall/abort/queued reason for a hold paused for urgent work: aborted after
 # urgent_preempt_grace_sec and re-queued in place (orion/gpu_pool/scheduler.py U1/U2).
 URGENT_PREEMPT = "urgent_preempt"
+# H6 (#3391 / #4305): recall reason when a hold exceeds background_max_hold_sec (priority=background)
+# or system_max_hold_sec (otherwise). One string for both clocks — join on ``priority`` to tell
+# which cap fired (scheduler keeps the historical name).
+BACKGROUND_MAX_HOLD = "background_max_hold"
 LeaseStatus = Literal[
     "queued", "backlogged", "granted", "recalling", "retry_wait",
     "released", "unavailable", "aborted", "expired", "dead_letter",
@@ -110,6 +114,11 @@ class GpuLeaseRequestV1(BaseModel):
     want_id: str | None = Field(None, min_length=1, max_length=200)
     want_net: float | None = Field(None, allow_inf_nan=False)
     want_family: str | None = Field(None, min_length=1, max_length=120)
+    # The gateway route this call was resolved to (#4217, Orion's review of #4265, round 3, Q1). The pool
+    # reads it for one decision only: the turn-cap exemption of the finalize judge holds only when this
+    # route is in the pool's own `routes` table and maps to the exempt class. Optional and left off the
+    # wire when unset (orion/gpu_pool/client.py OPTIONAL_WIRE_FIELDS), so old callers are unchanged.
+    route: str | None = Field(None, min_length=1, max_length=128)
 
     @model_validator(mode="after")
     def _stage4_verb_shapes(self):

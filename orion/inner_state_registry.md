@@ -106,7 +106,9 @@ of four composition statuses:
   `MoodArcEncoderManifestV1` artifact triad (`manifest.json`/`weights.npz`/
   `probes.json`); no bus publish of its own, `REHEARSAL` for the
   SelfStateV1-composition question this file's four statuses actually track
-  (see above). **Corrected 2026-09-02: "no cognition consumer" as written
+  (see above). **Live consumer retired 2026-12-02 (#4310)**: the field-digester
+  anomaly scorer and every reader of its score were deleted; the history
+  below is kept as written. **Corrected 2026-09-02: "no cognition consumer" as written
   here as of 2026-07-13 is no longer accurate** -- `orion.mood_arc.fit_encoder`
   is now imported directly by `services/orion-field-digester/app/anomaly_scorer.py`
   and feeds the Hub's main-page Cognitive EKG viz, gated behind

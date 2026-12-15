@@ -49,6 +49,12 @@ from orion.schemas.curiosity_self_inquiry_request import (
     SELF_INQUIRY_REQUEST_KIND,
     CuriositySelfInquiryRequestV1,
 )
+from orion.schemas.pr_review_claim_request import (
+    PR_REVIEW_CLAIM_REQUEST_CHANNEL,
+    PR_REVIEW_CLAIM_REQUEST_KIND,
+    PrReviewClaimRequestV1,
+)
+from orion.cognition.workflows.registry import parse_pr_review_claim_number
 from orion.schemas.durable_run import DurableRunRequestV1
 from orion.schemas.resource_admission import ResourceRequirementV1
 from orion.cognition.github_compactor.window import resolve_github_compactor_window
@@ -1120,6 +1126,126 @@ async def _execute_self_review(
         recall_debug={},
         steps=[],
         error=None if published else {"message": error_text or "self_inquiry_request_publish_failed"},
+        correlation_id=correlation_id,
+        metadata=metadata,
+    )
+
+
+async def _execute_pr_review_claim(
+    *,
+    bus: OrionBusAsync,
+    source: ServiceRef,
+    correlation_id: str,
+    req: CortexClientRequest,
+) -> CortexClientResult:
+    """Chat phrase with a PR number -> Hub session-thread review claim."""
+    workflow_id = "pr_review_claim"
+    prompt = (req.context.raw_user_text or req.context.user_message or "").strip()
+    pr_number = parse_pr_review_claim_number(prompt)
+    if pr_number is None:
+        error_text = "no PR number found in the message"
+        summary = f"Could not request a PR review claim: {error_text}."
+        metadata = _workflow_metadata_base(request=_workflow_request(req), status="failed")
+        metadata["workflow"] = {
+            "workflow_id": workflow_id,
+            "display_name": "PR Review Claim",
+            "status": "failed",
+            "executed": False,
+            "routed_to": PR_REVIEW_CLAIM_REQUEST_CHANNEL,
+            "listeners": None,
+            "persisted": [],
+            "scheduled": [],
+            "main_result": summary,
+        }
+        return CortexClientResult(
+            ok=False,
+            mode="brain",
+            verb=workflow_id,
+            status="fail",
+            final_text=_workflow_summary_text(
+                title="PR Review Claim",
+                status="failed",
+                main_result=summary,
+                persisted=[],
+            ),
+            memory_used=False,
+            recall_debug={},
+            steps=[],
+            error={"message": error_text},
+            correlation_id=correlation_id,
+            metadata=metadata,
+        )
+
+    request = PrReviewClaimRequestV1(
+        pr_number=pr_number,
+        requested_by=f"workflow:{workflow_id}",
+        correlation_id=str(correlation_id or "")[:128],
+    )
+    published = True
+    error_text = ""
+    listeners: int | None = None
+    try:
+        numsub = await bus.redis.pubsub_numsub(PR_REVIEW_CLAIM_REQUEST_CHANNEL)
+        listeners = int(numsub[0][1]) if numsub else 0
+    except Exception as exc:  # noqa: BLE001 -- unknown, not zero
+        logger.info("pr_review_claim_listener_count_unavailable corr=%s error=%s", correlation_id, str(exc)[:200])
+    if listeners == 0:
+        published = False
+        error_text = (
+            "Hub is not listening for PR review claim requests (Hub down, or its review-claim listener is off)"
+        )
+    try:
+        if not published:
+            raise RuntimeError(error_text)
+        await bus.publish(
+            PR_REVIEW_CLAIM_REQUEST_CHANNEL,
+            BaseEnvelope(
+                kind=PR_REVIEW_CLAIM_REQUEST_KIND,
+                source=source,
+                correlation_id=correlation_id,
+                payload=request.model_dump(mode="json"),
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001
+        published = False
+        error_text = str(exc)[:300]
+        logger.warning("pr_review_claim_publish_failed corr=%s error=%s", correlation_id, error_text)
+    if published:
+        summary = (
+            f"Asked Hub to claim PR #{pr_number} for Orion's code review. Hub decides whether it starts now: "
+            "session-thread capacity, an in-flight round, or durable-runs health can still hold it."
+        )
+    else:
+        summary = f"Could not request a PR review claim: {error_text or 'bus publish failed'}."
+    status = "completed" if published else "failed"
+    metadata = _workflow_metadata_base(request=_workflow_request(req), status=status)
+    metadata["workflow"] = {
+        "workflow_id": workflow_id,
+        "display_name": "PR Review Claim",
+        "status": status,
+        "executed": published,
+        "routed_to": PR_REVIEW_CLAIM_REQUEST_CHANNEL,
+        "listeners": listeners,
+        "persisted": [],
+        "scheduled": [],
+        "main_result": summary,
+        "pr_number": pr_number,
+    }
+    return CortexClientResult(
+        ok=published,
+        mode="brain",
+        verb=workflow_id,
+        status="success" if published else "fail",
+        final_text=_workflow_summary_text(
+            title="PR Review Claim",
+            status=status,
+            main_result=summary,
+            persisted=[],
+        ),
+        memory_used=False,
+        recall_debug={},
+        steps=[],
+        error=None if published else {"message": error_text or "pr_review_claim_publish_failed"},
         correlation_id=correlation_id,
         metadata=metadata,
     )
@@ -2992,6 +3118,13 @@ async def execute_chat_workflow(
             )
         elif workflow_id == "self_review":
             result = await _execute_self_review(
+                bus=bus,
+                source=source,
+                correlation_id=correlation_id,
+                req=req,
+            )
+        elif workflow_id == "pr_review_claim":
+            result = await _execute_pr_review_claim(
                 bus=bus,
                 source=source,
                 correlation_id=correlation_id,

@@ -152,8 +152,8 @@ now read (`include=`), so it can be cited. When a need wakes Prime the bid carri
 change-woken one starts `woke: <changes>` as before. Off: no needs, Prime wakes on changes only (the floor is not
 restored). Replay on live data: `orion/prime/evals/run_prime_hunger_replay.py`.
 **Orion's now (integration patch 3).** Each thought reads durable-runs `GET /temporal-self/now?organ=prime&since=<last
-thought - 120 s>` into the frame section WHAT YOUR ORGANS LIVED SINCE YOUR LAST THOUGHT (at most 12 experiences of other
-organs, each with `[experience:<id>]`, salience, refs). Prime cites what it used with `refs: [{"kind": "experience",
+thought - 120 s>` into the frame section WHAT YOUR ORGANS LIVED SINCE YOUR LAST THOUGHT (at most 24 experiences of other
+organs, a seat for every organ since #4752, each with `[experience:<id>]`, salience, refs). Prime cites what it used with `refs: [{"kind": "experience",
 "id": ...}]`; at the thought's close the shown cites (at most 3) go to `POST /temporal-self/now/use` with the read's
 `shown_id`. The now off (404, `TEMPORAL_SELF_NOW_ENABLED=false` on durable-runs) or unreachable: no section, and the
 thought goes on. A failed use POST is logged (`prime_now_use_failed`), never a failed thought. Logs: `prime_now_read`,

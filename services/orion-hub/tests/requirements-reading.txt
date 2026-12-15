@@ -4,6 +4,10 @@ pytest-asyncio>=0.23,<1
 fakeredis[lua]>=2.23,<3
 mcp>=1,<2
 fastapi>=0.115,<1
+# FastAPI 0.165 calls opentelemetry._logs.get_logger with three positionals.
+# opentelemetry-api 1.46 (2026-12-04) made those keyword-only, so every
+# TestClient request raises TypeError. Hold the API below that release.
+opentelemetry-api>=1.44,<1.46
 redis>=5,<6
 PyYAML>=6
 jinja2>=3

@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Live-queried 2026-08-19 against this deployment's pinned hdbscan==0.8.41 /
@@ -134,19 +134,6 @@ class Settings(BaseSettings):
         default=10.0,
         alias="WORLD_PULSE_PROXY_TIMEOUT_SEC",
     )
-    # --- Field digester (mood-arc/field-anomaly operator status) ---
-    # Same-host service, same pattern as TOPIC_FOUNDRY_BASE_URL/
-    # WORLD_PULSE_BASE_URL above -- the container-DNS default here is a
-    # best-effort fallback, not the live value; .env_example sets the real
-    # 127.0.0.1 + published-port form for the host-network dev deployment.
-    FIELD_DIGESTER_BASE_URL: str = Field(
-        default="http://orion-field-digester:8116",
-        alias="FIELD_DIGESTER_BASE_URL",
-    )
-    FIELD_DIGESTER_CLIENT_TIMEOUT_SEC: float = Field(
-        default=5.0,
-        alias="FIELD_DIGESTER_CLIENT_TIMEOUT_SEC",
-    )
     # --- Exo Exploration (KSL classifieds tech/compute finds) tab ---
     HUB_EXO_EXPLORATION_BASE_URL: str = Field(
         default="http://orion-exo-exploration:8622",
@@ -217,7 +204,6 @@ class Settings(BaseSettings):
         alias="HUB_CHAT_ATTACHMENT_MAX_PER_TURN",
     )
 
-    # --- Hub Agent Claude (FCC harness in chat) ---
     # ── Room companion (Claude as a third social-room participant) ────
     # Hub publishes an invite and relays the reply; it never spawns `claude`
     # and never holds the Claude credential -- that lives in
@@ -277,8 +263,8 @@ class Settings(BaseSettings):
     # (HUB_CURIOSITY_INVESTIGATION_ENABLED + HUB_CURIOSITY_KICKOFF_VIA_CORTEX), like consults.
     # Design: docs/superpowers/specs/2026-11-15-session-threads-design.md.
     HUB_SESSION_ROUNDUP_ENABLED: bool = Field(default=True)
-    # One round-up per bucket of this many seconds (900: every 15 minutes, aligned to UTC).
-    HUB_SESSION_ROUNDUP_INTERVAL_SEC: float = Field(default=900.0)
+    # One round-up per bucket of this many seconds (300: every 5 minutes, aligned to UTC; was 900 until 2026-12-08).
+    HUB_SESSION_ROUNDUP_INTERVAL_SEC: float = Field(default=300.0)
     HUB_SESSION_ROUNDUP_TICK_SEC: float = Field(default=120.0)
     # The most round-ups in flight at once. Each holds one agent-class GPU lease (seats: circe gpu1 agent,
     # gpu2 agent-gpu2, hecate agent-deep when lent, circe gpu0 chat when lent; never gpu3). 3 = one per agent seat;
@@ -300,6 +286,11 @@ class Settings(BaseSettings):
     HUB_SESSION_ROUNDUP_DURABLE_URL: str = Field(default="http://127.0.0.1:8124")
     # The receipt names the next round-up in UTC and in this zone.
     HUB_SESSION_ROUNDUP_TZ: str = Field(default="America/Denver")
+    # After a parsed review of a code diff, Hub peels the body_change fence, stores a pending
+    # body_change_review_event row, and submits pr.review_brief. false: reviews continue, no brief.
+    # Default false until the migration is applied and one live round shows the preview log,
+    # one written brief, and one dig line. On would write that table before it exists.
+    BODY_CHANGE_REVIEW_BRIEF_ENABLED: bool = Field(default=True)
     # Backfill (scripts/session_pr_backfill.py, issue #4062): a pull request whose hook never reached Hub
     # still gets a thread. Each round-up tick, at most once per INTERVAL, Hub lists the repo's open PRs
     # (opened within OPEN_MAX_AGE_DAYS) and PRs merged within MERGED_HOURS on GitHub (ORION_GITHUB_TOKEN)
@@ -313,63 +304,6 @@ class Settings(BaseSettings):
     # The Claude usage meter (orion-cocreation-signals). The budget gate reads it.
     CHANNEL_CLAUDE_LIMIT: str = Field(default="orion:substrate:claude_limit")
 
-    HUB_AGENT_CLAUDE_ENABLED: bool = Field(
-        default=True,
-        alias="HUB_AGENT_CLAUDE_ENABLED",
-    )
-    HUB_FCC_ENV_PATH: str = Field(
-        default="~/.fcc/.env",
-        alias="HUB_FCC_ENV_PATH",
-    )
-    HUB_FCC_SERVER_URL: str = Field(
-        default="http://127.0.0.1:8082",
-        alias="HUB_FCC_SERVER_URL",
-    )
-    HUB_FCC_AUTH_TOKEN: str = Field(
-        default="",
-        alias="HUB_FCC_AUTH_TOKEN",
-    )
-    HUB_AGENT_CLAUDE_BIN: str = Field(
-        default="claude",
-        alias="HUB_AGENT_CLAUDE_BIN",
-    )
-    HUB_AGENT_CLAUDE_WORKSPACE: str = Field(
-        default="/mnt/orion-fcc/repo",
-        alias="HUB_AGENT_CLAUDE_WORKSPACE",
-    )
-    HUB_AGENT_CLAUDE_CONFIG_DIR: str = Field(
-        default="~/.claude-fcc",
-        alias="HUB_AGENT_CLAUDE_CONFIG_DIR",
-        description=(
-            "CLAUDE_CONFIG_DIR for the FCC claude subprocess, read directly from "
-            "the environment by orion.fcc.context_budget.orion_fcc_claude_config_dir; "
-            "mirrored here so operators see the effective value."
-        ),
-    )
-    HUB_AGENT_CLAUDE_SETTING_SOURCES: str = Field(
-        default="user,local",
-        alias="HUB_AGENT_CLAUDE_SETTING_SOURCES",
-        description=(
-            "--setting-sources for the FCC claude subprocess, read directly from "
-            "the environment by orion.fcc.claude_spawn.setting_sources_argv; "
-            "mirrored here so operators see the effective value. Default skips "
-            "the repo's own project-level CLAUDE.md/hooks (not needed for a "
-            "headless cognition turn, not a safety regression since the repo "
-            "mount here is read-only)."
-        ),
-    )
-    HUB_AGENT_CLAUDE_TIMEOUT_SEC: float = Field(
-        default=900.0,
-        alias="HUB_AGENT_CLAUDE_TIMEOUT_SEC",
-    )
-    HUB_AGENT_CLAUDE_MAX_CONCURRENT: int = Field(
-        default=1,
-        alias="HUB_AGENT_CLAUDE_MAX_CONCURRENT",
-    )
-    HUB_AGENT_CLAUDE_MCP_ENABLED: bool = Field(
-        default=True,
-        alias="HUB_AGENT_CLAUDE_MCP_ENABLED",
-    )
     HUB_AITOWN_ENABLED: bool = Field(
         default=True,
         alias="HUB_AITOWN_ENABLED",
@@ -393,35 +327,12 @@ class Settings(BaseSettings):
         alias="HUB_AITOWN_WORLD_ID",
         description="Optional AI Town world id (status display only; not a secret).",
     )
-    HUB_AGENT_CLAUDE_STREAM_READ_LIMIT: int = Field(
-        default=8 * 1024 * 1024,
-        alias="HUB_AGENT_CLAUDE_STREAM_READ_LIMIT",
-        description="asyncio StreamReader limit for one claude stream-json line (bytes). Default 8MB.",
-    )
-    HUB_AGENT_CLAUDE_MAX_CONTEXT_TOKENS: int = Field(
-        default=65536,
-        alias="HUB_AGENT_CLAUDE_MAX_CONTEXT_TOKENS",
-        description="Passed to claude as CLAUDE_CODE_MAX_CONTEXT_TOKENS for llamacpp parity.",
-    )
-    HUB_AGENT_CLAUDE_FILE_READ_MAX_TOKENS: int = Field(
-        default=8192,
-        alias="HUB_AGENT_CLAUDE_FILE_READ_MAX_TOKENS",
-        description="Passed to claude as CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS to cap single Read payloads.",
-    )
-    HUB_AGENT_CLAUDE_MAX_OUTPUT_TOKENS: int = Field(
-        default=16384,
-        alias="HUB_AGENT_CLAUDE_MAX_OUTPUT_TOKENS",
+    HUB_DEV_UNIVERSE_URL: str = Field(
+        default="http://100.92.216.81:8790",
+        alias="HUB_DEV_UNIVERSE_URL",
         description=(
-            "Passed to claude as CLAUDE_CODE_MAX_OUTPUT_TOKENS. The CLI reserves "
-            "min(this, 20000) + 13000 tokens before auto-compacting."
-        ),
-    )
-    HUB_AGENT_CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: float = Field(
-        default=90.0,
-        alias="HUB_AGENT_CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
-        description=(
-            "Passed to claude as CLAUDE_AUTOCOMPACT_PCT_OVERRIDE. "
-            "CLI compacts at min((window - output cap) * pct, window - output cap - 13000). Set 0 to omit."
+            "Claude universe map server (orion/dev_universe/serve.py on athena). The Sessions tab "
+            "reads its /sessions.json server-side and opens its pages in a new tab. Empty hides the data."
         ),
     )
 
@@ -527,7 +438,8 @@ class Settings(BaseSettings):
     # more traffic than this panel has any use for.
     VISION_FRAME_CACHE_ENABLED: bool = Field(default=True, alias="VISION_FRAME_CACHE_ENABLED")
     VISION_FRAME_CACHE_STREAM_IDS: str = Field(
-        default="carbon,walkway,doorbell,cam0",
+        # orion-body: the Hermes car C920 (body car Phase 3 spec §3.1).
+        default="carbon,walkway,doorbell,cam0,orion-body",
         alias="VISION_FRAME_CACHE_STREAM_IDS",
         description="Comma-separated stream_ids to cache the latest frame pointer for.",
     )
@@ -1353,6 +1265,9 @@ class Settings(BaseSettings):
     # Integration patch 4: the letter reads the daily organ roundup (orion/dig/organs.py) and the email shows
     # it as "What each organ did". Kill switch: false = not read; the letter input keeps its old tail.
     ORION_DAY_ORGAN_ROUNDUP_ENABLED: bool = Field(default=True, alias="ORION_DAY_ORGAN_ROUNDUP_ENABLED")
+    # Code-review body-change Patch 4: the letter cites body-touching review briefs from that Denver day.
+    # Kill switch: false = not read. Briefs already written stay in the ledger and the SQL mirror.
+    ORION_DAY_BODY_CHANGE_REVIEWS: bool = Field(default=True, alias="ORION_DAY_BODY_CHANGE_REVIEWS")
     # Soft Mind work-shape lines into the curiosity / self-inquiry role teach
     # (advisory only; Orion still authors :InvestigationRole / HelpRequest).
     # Default on; set false to leave motor kickoff prompts unchanged.
@@ -1457,6 +1372,12 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_SELF_PINNED_FLOOR_DAYS: float = Field(
         default=7.0, alias="HUB_CURIOSITY_SELF_PINNED_FLOOR_DAYS"
     )
+    # Voice mirror (docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md): a self-inquiry
+    # run on the pinned lived.voice question first shows Orion counts of their own reply habits.
+    # Off parks lived.voice (never picked) and builds no readout.
+    HUB_CURIOSITY_VOICE_MIRROR_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_VOICE_MIRROR_ENABLED"
+    )
     # Naming branch of the self-inquiry line: Orion is shown one personality disposition
     # (GET HUB_CURIOSITY_DURABLE_RUNS_URL/personality/naming/next) and names, rejects or merges
     # it. Uses an existing self-inquiry slot; never displaces an overdue pinned lived question.
@@ -1465,6 +1386,12 @@ class Settings(BaseSettings):
     )
     HUB_CURIOSITY_SELF_NAMING_DAILY_CAP: int = Field(
         default=1, alias="HUB_CURIOSITY_SELF_NAMING_DAILY_CAP"
+    )
+    # Lived gists (docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md):
+    # after a pinned lived answer, Orion writes a short version and checks it. Off stops every gist
+    # writer (own hop, catch-up, retire replacement, backfill script); a retire still hides a gist.
+    HUB_CURIOSITY_SELF_GIST_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_SELF_GIST_ENABLED"
     )
     # Where Orion's own repository is mounted INSIDE the FCC sandbox (the
     # harness governor's compose mounts it read-only at /repo). Rendered into
@@ -1978,8 +1905,77 @@ class Settings(BaseSettings):
     HUB_HISTORY_REHYDRATE_MAX_AGE_HOURS: float = Field(
         default=48.0, alias="HUB_HISTORY_REHYDRATE_MAX_AGE_HOURS"
     )
+    # Cross-chat blend: when she sends a Hub message from a browser-uuid
+    # session, that turn also reads her OTHER browser-uuid sessions' recent
+    # rows and marks them other chat, so a laptop turn can see the phone
+    # conversation. Off means today's one-browser window exactly. ON since
+    # 2026-12-13 (Juniper turned it on; the code default is aligned to
+    # .env_example by scripts/check_settings_defaults.py --example-drift).
+    # Requires the running cortex-exec image to accept
+    # TurnWindowMessageV1.other_chat: with the flag on, marked lines serialize
+    # other_chat:true into the pre-turn appraisal request, and an older
+    # cortex-exec rejects that key (extra=forbid) and the turn loses the
+    # appraisal. See scripts/chat_history_rehydrate.py and
+    # docs/superpowers/specs/2026-12-13-hub-cross-chat-blend-design.md.
+    HUB_HISTORY_ALL_CHATS_ENABLED: bool = Field(
+        default=True, alias="HUB_HISTORY_ALL_CHATS_ENABLED"
+    )
     # Hard cap to avoid runaway prompts when users paste long text
     HUB_CONTEXT_MAX_CHARS: int = Field(default=12000, alias="HUB_CONTEXT_MAX_CHARS")
+
+    # --- Body car explore-talk bridge (spec docs/superpowers/specs/
+    # 2026-12-11-body-car-explore-talk-spec.md; PR #5022 design) ---
+    # One switch, default OFF. Off: the car socket is refused for audio and
+    # the quiet clock never runs, so the car records nothing and the speaker
+    # stays quiet even with a speaker plugged in (acceptance check 1). It is
+    # in .env_example now, still off -- the spec's "not added until the later
+    # patch" condition is satisfied by this patch being that later patch.
+    HUB_EXPLORE_TALK_ENABLED: bool = Field(
+        default=False, alias="HUB_EXPLORE_TALK_ENABLED"
+    )
+    # The quiet gap between hearing a reply and the next clock line. She
+    # locked 300 (2026-12-11) and rejected 180: a slow turn can take five
+    # minutes, so a shorter gap fires before the line exists. 0 means he
+    # only answers her (no clock). Values between 0 and 300 exclusive are
+    # rejected at startup, not clamped -- the spec names no clamp to
+    # IDLE_S_CAP; the lease check is the guard instead.
+    HUB_EXPLORE_TALK_QUIET_SEC: float = Field(
+        default=300.0, alias="HUB_EXPLORE_TALK_QUIET_SEC"
+    )
+    # Issue #5035: `audio_origin=car` is a client claim on a socket /ws
+    # accepts with no credential check. This is the host check that claim
+    # was missing: comma-separated client IPs allowed to speak as the car.
+    # Empty (the default) refuses every car-claiming socket -- fail closed.
+    # Production sets this to the Hermes Pi's address.
+    HUB_EXPLORE_TALK_CAR_IPS: str = Field(
+        default="", alias="HUB_EXPLORE_TALK_CAR_IPS"
+    )
+
+    @model_validator(mode="after")
+    def _validate_explore_talk_quiet(self) -> "Settings":
+        """Range-check the quiet gap only while the lane is enabled.
+
+        Hub is one uvicorn process holding chat, outreach, notifications and
+        the room relay (services/orion-hub/Dockerfile, no --workers). A
+        field_validator here made one bad number for a *disabled* lane abort
+        settings construction, so a typo in an env file for a switch that is
+        off could stop all of Hub. While the lane is off the value is inert:
+        the clock checks the switch before it ever reads the gap
+        (ExploreTalkClock.note_playback_done / _tick both bail on
+        ``not self._enabled()``). The moment HUB_EXPLORE_TALK_ENABLED is
+        true the same number must fail loudly -- a 180s gap firing before the
+        previous line exists is exactly what Juniper rejected on 2026-12-11.
+        """
+        value = float(self.HUB_EXPLORE_TALK_QUIET_SEC)
+        if self.HUB_EXPLORE_TALK_ENABLED and (value < 0.0 or 0.0 < value < 300.0):
+            raise ValueError(
+                "HUB_EXPLORE_TALK_QUIET_SEC must be 0 (answer-only) or at "
+                f"least 300 seconds -- got {value}. Juniper rejected a 180s "
+                "gap on 2026-12-11: a slow turn can take five minutes, so a "
+                "shorter gap fires the next line before the previous one "
+                "exists."
+            )
+        return self
 
     # --- Recall eval → mutation telemetry (manual operator ingest; default off) ---
     HUB_RECALL_EVAL_RECORDING_ENABLED: bool = Field(default=False, alias="HUB_RECALL_EVAL_RECORDING_ENABLED")
@@ -2384,8 +2380,11 @@ class Settings(BaseSettings):
     # Run one scheduler tick shortly after startup instead of waiting a full
     # interval. Default on: at the 86400s interval the loop's old sleep-first
     # shape required 24 unbroken hours of Hub uptime to fire even once, and it
-    # had never fired in production. Turn off only to deliberately suppress
-    # the startup tick without disabling the scheduler entirely.
+    # had never fired in production. Leave on -- turning this off to cut
+    # restart watts recreates that trap. Parallel Orion+AI Town trains are
+    # gated by active Orion status instead (see
+    # topic_foundry_scheduler_policy.should_trigger_aitown_train); do not
+    # blanket-skip AI Town on the startup tick for the same trap reason.
     SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_RUN_AT_STARTUP: bool = Field(
         default=True, alias="SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_RUN_AT_STARTUP"
     )

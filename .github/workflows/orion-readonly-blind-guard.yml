@@ -13,8 +13,13 @@ on:
       - 'orion/schemas/dream_cycle.py'
       - 'tests/test_blind_experiment_arms_sql.py'
       - 'tests/test_orion_readonly_sky_trail_grants_sql.py'
+      - 'tests/test_orion_readonly_blind_and_sky_sources_sql.py'
+      - 'scripts/check_orion_readonly_blind_live.py'
       - 'scripts/check_orion_readonly_view_live.py'
       - 'tests/test_orion_readonly_view_deploy_pg.py'
+      - 'tests/test_cortex_routing_census_view_pg.py'
+      - 'scripts/sql/2026-12-07_cortex_routing_census_7d.sql'
+      - 'scripts/check_cortex_census_view_live.py'
       - '.github/workflows/orion-readonly-blind-guard.yml'
   workflow_dispatch:
 permissions:
@@ -44,10 +49,17 @@ jobs:
       BLIND_ARM_GUARD_TEST_POSTGRES_URI: postgresql://postgres:test-only@localhost:5432/blind_arm_guard_test
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: .github/workflows/orion-readonly-blind-guard.yml
       - run: pip install pytest psycopg2-binary pydantic
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/orion-readonly-blind-guard.yml
       - name: psql client
         run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
       - name: Guard against real Postgres
@@ -56,6 +68,13 @@ jobs:
       # substrate_action_outcomes fails until orion_scope.substrate_action_outcomes decides about it (#4102).
       - name: Sky-trail grant shape
         run: python -m pytest -q -p no:cacheprovider tests/test_orion_readonly_sky_trail_grants_sql.py
+      # 2026-12-02 blind re-pin and sky-source grants (#4190, #4085, #4123) and its live gate's logic.
+      - name: Blind arms and sky-source grant shape
+        run: python -m pytest -q -p no:cacheprovider tests/test_orion_readonly_blind_and_sky_sources_sql.py
       # The post-pull view step's real psql path (apply on stdin, column read, SELECT as orion_readonly), #4236.
       - name: Read-only view deploy step against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_view_deploy_pg.py
+      # Cortex-routing traffic census (issue #4261). The view is hand-applied; this checks the
+      # share against a hand count on a throwaway database, as orion_readonly.
+      - name: Cortex routing census view against real Postgres
+        run: python -m pytest -q -rsP -p no:cacheprovider tests/test_cortex_routing_census_view_pg.py

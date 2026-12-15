@@ -11,9 +11,12 @@ day, no model call. The organ registry (``config/integration/organs.yaml``) name
 * who cited it, and closed (another organ used one of its experiences) or write-only;
 * breaks: 0 of a kind where the 14 days before had a median of at least 1 a day.
 
-Then the day's experience use rate and closed organs -- the same SQL (``orion/integration/coverage.py``) and the
-same arithmetic (``orion.temporal_self.now.use_rate``) as ``scripts/report_integration_coverage.py`` -- and the
-notification counts that used to be the "Orion Daily Digest" email (retired with this roundup).
+Then the day's experience use rate. The last lines name every organ that wrote at least 1 in 10 of
+this window's registered rows, and the rate for the other rows, so one blended percent is not the
+whole story. Same SQL
+(``orion/integration/coverage.py``) and the same arithmetic (``orion.temporal_self.now.use_rate``) as
+``scripts/report_integration_coverage.py``. Then the notification counts that used to be the
+"Orion Daily Digest" email (retired with this roundup).
 
 The rule: every line is a count, a quote or a ref (``check_lines``; the renderer runs it on its own output, so a
 summary line cannot ship). A quote is the row's own label (``now_label``: the label the now shows) or the
@@ -34,7 +37,14 @@ from datetime import date, datetime, time as dtime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping, Optional
 from zoneinfo import ZoneInfo
 
-from orion.integration.coverage import NOW_READS_SQL, RATE_CITES_MADE_SQL, RATE_KINDS_SQL, RATE_USES_SQL
+from orion.integration.coverage import (
+    NOW_READS_SQL,
+    RATE_CITES_MADE_SQL,
+    RATE_KINDS_SQL,
+    RATE_USES_SQL,
+    integration_rate_footnote,
+    use_rate_summary,
+)
 from orion.schemas.temporal_self import split_citing_ref
 from orion.temporal_self.now import OrganRegistry, now_label, use_rate
 
@@ -253,7 +263,8 @@ def _counts(pairs: Iterable[tuple[str, int]]) -> str:
 
 
 def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: OrganRegistry,
-          unread: Optional[Mapping[str, str]] = None) -> Roundup:
+          unread: Optional[Mapping[str, str]] = None, *,
+          read_at: datetime | None = None) -> Roundup:
     """Pure: the roundup from the query rows (missing names read as no rows; ``unread`` names why)."""
     unread = dict(unread or {})
     a, b = day_bounds(day)
@@ -293,14 +304,23 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
 
     cited_by_organ: dict[str, list[Mapping[str, Any]]] = {}  # citing organ -> its valid cites today
     seeded_by_organ: dict[str, list[tuple[Mapping[str, Any], str]]] = {}  # citing organ -> code-written seed cites
+    arced_by_organ: dict[str, list[tuple[Mapping[str, Any], str]]] = {}  # citing organ -> code-written arc cites
     cited_of: dict[str, dict[str, int]] = {}  # cited organ -> citing organ -> cites today
     for r in rows.get("cited", []):
         citing = str(r["citing_organ"])
-        _run_ref, seed_ref = split_citing_ref(str(r.get("citing_ref") or ""))
-        if seed_ref is not None:
+        _run_ref, mark, via_ref = split_citing_ref(str(r.get("citing_ref") or ""))
+        if mark == "seed":
             # Code wrote this cite (reverie #4090: an exact id match to the question's seed), not the organ's model:
             # listed on its own line, never as the organ's cite and never as a use of the cited organ.
-            seeded_by_organ.setdefault(citing, []).append((r, seed_ref))
+            seeded_by_organ.setdefault(citing, []).append((r, via_ref or ""))
+            continue
+        if mark == "arc":
+            # Stance arc-spread cite (#4097 / #4241): listed on its own via-arc line, not as a model cite.
+            arced_by_organ.setdefault(citing, []).append((r, via_ref or ""))
+            continue
+        if mark is not None:
+            # Any other CODE_CITE_MARKS kind: never count as the organ's model cite (Orion PR #4456 Q8).
+            arced_by_organ.setdefault(citing, []).append((r, f"{mark}:{via_ref or ''}"))
             continue
         cited_by_organ.setdefault(citing, []).append(r)
         owner = registry.organ_of.get(str(r["source_kind"]))
@@ -326,7 +346,9 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
         organ_acts = acts.get(organ, [])
         r_n, r_none, r_open, r_empty = (tuple(reads.get(organ, ())) + (0, 0, 0, 0))[:4]
         mine = cited_by_organ.get(organ, [])
-        if not (o.experiences or organ_acts or r_n or mine or o.used_by_other):
+        seeded_here = seeded_by_organ.get(organ, [])
+        arced_here = arced_by_organ.get(organ, [])
+        if not (o.experiences or organ_acts or r_n or mine or o.used_by_other or seeded_here or arced_here):
             quiet.append(organ)
             continue
         head = f"{organ}: {o.experiences} experiences"
@@ -361,18 +383,26 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
             L.append(f"  did not read the now (registry: {_q(spec.get('exempt_read') or 'no reason given')})")
         for r in mine[:CITED_SHOWN]:
             owner = registry.organ_of.get(str(r["source_kind"]), "?")
-            via = str(r.get("citing_ref") or "").partition("|arc:")[2]
-            # An arc cite (integration patch 7d) names the arc; it does not say the turn used this experience itself.
-            L.append(f"  cited from {owner}: {_q(_label(r))} {_ref(r)}"
-                     + (f" (via arc:{via}: the arc was cited, not this experience on its own)" if via else ""))
+            L.append(f"  cited from {owner}: {_q(_label(r))} {_ref(r)}")
         if len(mine) > CITED_SHOWN:
             L.append(f"  {len(mine) - CITED_SHOWN} more cites today")
         seeded = seeded_by_organ.get(organ, [])
         if seeded:
-            L.append(f"  via seed (code-written, not {organ}'s own cite): {len(seeded)} today")
+            # Distinct experiences (#4242): one experience cited twice is still one experience.
+            n_exp = len({str(r.get("event_id")) for r, _ in seeded})
+            L.append(f"  via seed (code-written, not {organ}'s own cite): {len(seeded)} uses of "
+                     f"{n_exp} experience{'s' if n_exp != 1 else ''} today")
             for r, seed_ref in seeded[:CITED_SHOWN]:
                 owner = registry.organ_of.get(str(r["source_kind"]), "?")
                 L.append(f"    via seed from {owner}: {_q(_label(r))} {_ref(r)} (code matched {seed_ref})")
+        arced = arced_by_organ.get(organ, [])
+        if arced:
+            n_exp = len({str(r.get("event_id")) for r, _ in arced})
+            L.append(f"  via arc (code-written, not {organ}'s own cite): {len(arced)} uses of "
+                     f"{n_exp} experience{'s' if n_exp != 1 else ''} today")
+            for r, arc_ref in arced[:CITED_SHOWN]:
+                owner = registry.organ_of.get(str(r["source_kind"]), "?")
+                L.append(f"    via arc from {owner}: {_q(_label(r))} {_ref(r)} (arc {arc_ref})")
         by = cited_of.get(organ, {})
         if o.used_by_other:
             L.append(f"  closed: {o.used_by_other} of its {o.experiences} experiences cited by another organ"
@@ -384,10 +414,12 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
                 L.append(f"  break: 0 {k} today; usual {usual[k]:g} a day (median of the {HISTORY_DAYS} days before)")
     if quiet:
         L.append(f"quiet organs (0 experiences, 0 acts, 0 reads, 0 cites): {len(quiet)} ({', '.join(quiet)})")
-    rate_txt = "n/a" if rate.rate is None else f"{rate.rate:.2%}"
-    L.append(f"experience use rate: {rate.used_by_other} / {rate.experiences} = {rate_txt} (cited by another organ "
-             f"within 24 h); closed organs: {len(rate.closed_organs)} of {rate.registered_organs}"
-             + (f" ({', '.join(rate.closed_organs)})" if rate.closed_organs else ""))
+    L.extend(use_rate_summary(
+        used=rate.used_by_other, experiences=rate.experiences, closed=list(rate.closed_organs),
+        registered=rate.registered_organs, organs=rate.organs, read_at=read_at))
+    note = integration_rate_footnote(as_of=day)
+    if note:
+        L.append(f"  {note}")
     if rate.unregistered_kinds:
         L.append(f"unregistered kinds (no organ claims them): {_counts(rate.unregistered_kinds.items())}")
     if unclaimed:
@@ -419,7 +451,8 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
 # --------------------------------------------------------------------------- readers
 
 
-def read_sync(day: date, fetch: Callable[[str], list[Mapping[str, Any]]], registry: OrganRegistry) -> Roundup:
+def read_sync(day: date, fetch: Callable[[str], list[Mapping[str, Any]]], registry: OrganRegistry, *,
+              read_at: datetime | None = None) -> Roundup:
     """The dig CLI's reader: ``fetch(sql)`` returns rows or raises (ReadOnlyPsql through psql_rows)."""
     rows: dict[str, list[Mapping[str, Any]]] = {}
     unread: dict[str, str] = {}
@@ -428,10 +461,11 @@ def read_sync(day: date, fetch: Callable[[str], list[Mapping[str, Any]]], regist
             rows[name] = fetch(sql)
         except Exception as exc:  # noqa: BLE001 -- named in an UNREAD line, never shown as empty
             unread[name] = f"{type(exc).__name__}: {exc}"[:300]
-    return build(day, rows, registry, unread)
+    return build(day, rows, registry, unread, read_at=read_at)
 
 
-async def read_async(conn: Any, day: date, registry: OrganRegistry) -> Roundup:
+async def read_async(conn: Any, day: date, registry: OrganRegistry, *,
+                     read_at: datetime | None = None) -> Roundup:
     """The day letter's reader: an asyncpg-style connection (``fetch``)."""
     rows: dict[str, list[Mapping[str, Any]]] = {}
     unread: dict[str, str] = {}
@@ -440,7 +474,7 @@ async def read_async(conn: Any, day: date, registry: OrganRegistry) -> Roundup:
             rows[name] = [dict(r) for r in await conn.fetch(sql)]
         except Exception as exc:  # noqa: BLE001
             unread[name] = f"{type(exc).__name__}: {exc}"[:300]
-    return build(day, rows, registry, unread)
+    return build(day, rows, registry, unread, read_at=read_at)
 
 
 def check_window(start: date, end: date) -> None:

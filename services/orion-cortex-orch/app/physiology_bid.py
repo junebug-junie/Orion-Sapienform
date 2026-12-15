@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from orion.physiology.scale import TURN_PRIORITIES as INTERACTIVE_PRIORITIES
 from orion.schemas.cortex.contracts import CortexClientRequest
 from orion.schemas.physiology_want import WantDecisionV1, WantV1, WantWindowV1
 
@@ -44,7 +45,6 @@ PRODUCER = "orion-cortex-orch.dispatch"
 TURN_INGRESS_SOURCES = frozenset({"cortex-gateway"})
 DURABLE_RUNS_SOURCES = frozenset({"orion-durable-runs"})
 NESTED_EXEC_SOURCES = frozenset({"cortex-exec"})
-INTERACTIVE_PRIORITIES = frozenset({"interactive", "urgent"})
 INTERACTIVE_LANE_REASONS = frozenset({"verb_chat"})
 
 

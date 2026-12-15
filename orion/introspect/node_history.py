@@ -2,9 +2,9 @@
 
 Source: ``substrate_node_prediction_error_history`` (one row per real ``observed_at`` advance,
 written by orion-substrate-runtime, pruned at SUBSTRATE_PE_HISTORY_RETENTION_HOURS); the three
-alarms (cabinet, strain, street) come from ``substrate_node_signal_history`` (PE retire Patch 2),
-read together with their old PE rows until those age out, and the two cameras (room, walkway) from
-that table only, new scale only (Patch 3). Every
+alarms (cabinet, strain, street) come from ``substrate_node_signal_history`` only (PE retire Patch 2,
+signal-only since #3831), and the two cameras (room, walkway) from that table too, new scale only
+(Patch 3). Every
 query is parameterized, bounded to one window and one node, and aggregated in Postgres, so a
 7-day window of a busy node (~14k rows) still returns a few kilobytes.
 
@@ -18,10 +18,9 @@ from typing import Any
 
 from orion.schemas.introspect import NODE_HISTORY_MAX_POINTS, NODE_HISTORY_TOP_CHANGES, IntrospectItemV1
 
-# PE retire Patch 2: the three alarms (cabinet, strain, street) live in substrate_node_signal_history;
-# their old PE rows stay readable until the 7-day prune, so the source is the shared read-both
-# derived table (orion/substrate/signal_history.py): PE rows for every other node, both tables
-# deduped on (node_id, observed_at) for the alarms. It has no bind parameters, so $1.. stay as is.
+# PE retire Patch 2/3: the three alarms and the two cameras live in substrate_node_signal_history,
+# so the source is the shared derived table (orion/prediction/signal_history_sql.py): PE rows for
+# every other node, the signal table for the moved ones. It has no bind parameters, so $1.. stay as is.
 # Stdlib-only module: no orion.substrate package init here.
 from orion.prediction.signal_history_sql import HISTORY_WITH_MOVED_SOURCE_SQL as TABLE  # noqa: E402
 

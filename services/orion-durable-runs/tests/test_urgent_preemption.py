@@ -520,6 +520,88 @@ def test_an_other_recall_keeps_the_normal_heartbeat(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_mid_node_background_max_hold_cancels_and_releases_inside_clawback(monkeypatch):
+    """Issue #4491: H6 mid-node must not burn hold_clawback_grace until recall_grace_exceeded."""
+    import app.admission_runtime as runtime_module
+    from orion.schemas.gpu_pool import BACKGROUND_MAX_HOLD
+    monkeypatch.setattr(runtime_module, "PREEMPT_POLL_SEC", 0.01)
+
+    async def scenario():
+        holds = Holds([_reply("granted"), _reply("recall", reason=BACKGROUND_MAX_HOLD)])
+        rt = bare_runtime(holds)
+        rt.settings.lease_heartbeat_sec = 0.05
+        cancelled = []
+
+        async def node(state):
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
+
+        with pytest.raises(HoldRecalled, match="gpu_hold_recalled_max_hold"):
+            await asyncio.wait_for(rt.execute(_held_state("curiosity.investigate"), node), 5)
+        assert cancelled == [True]
+        assert holds.released == ["recalled"]
+        assert rt.runner._publish.await_args.args[2].reason == "durable_hold_recalled_max_hold"
+    asyncio.run(scenario())
+
+
+def test_mid_node_h6_keeps_result_when_turn_finishes_during_recall_beat(monkeypatch):
+    """Orion r2 on PR #4509: deterministic keep-path — node completes during the recall beat."""
+    import app.admission_runtime as runtime_module
+    from orion.schemas.gpu_pool import BACKGROUND_MAX_HOLD
+    monkeypatch.setattr(runtime_module, "PREEMPT_POLL_SEC", 0.01)
+
+    async def scenario():
+        holds = Holds([_reply("granted"), _reply("recall", reason=BACKGROUND_MAX_HOLD)])
+        rt = bare_runtime(holds)
+        rt.settings.lease_heartbeat_sec = 0.05
+        recall_seen = asyncio.Event()
+        real_beat = rt._beat
+
+        async def beat(lease, admission=None):
+            reply = await real_beat(lease, admission)
+            if reply is not None and reply.status == "recall" and reply.reason == BACKGROUND_MAX_HOLD:
+                recall_seen.set()
+                # Let the node finish before execute breaks into finally.
+                await asyncio.sleep(0.02)
+            return reply
+
+        rt._beat = beat
+
+        async def node(state):
+            await recall_seen.wait()
+            return "kept"
+
+        assert await asyncio.wait_for(
+            rt.execute(_held_state("curiosity.investigate"), node), 5
+        ) == "kept"
+        assert holds.released == ["recalled"]
+        # No HoldRecalled: result kept after _end_hold.
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("reason", ["draining_background", "owner_waiting"])
+def test_common_recalls_still_finish_the_turn_mid_node(reason, monkeypatch):
+    """Orion r1: H6 branch must not swallow the common mid-node recall reasons."""
+    import app.admission_runtime as runtime_module
+    monkeypatch.setattr(runtime_module, "PREEMPT_POLL_SEC", 0.001)
+
+    async def scenario():
+        holds = Holds([_reply("granted"), _reply("recall", reason=reason)])
+        rt = bare_runtime(holds)
+        rt.settings.lease_heartbeat_sec = 0.05
+
+        async def node(state):
+            await asyncio.sleep(0.12)
+            return "done"
+
+        assert await asyncio.wait_for(rt.execute(_held_state("curiosity.investigate"), node), 5) == "done"
+        assert holds.released == []
+    asyncio.run(scenario())
+
+
 def test_release_keeps_a_preempted_hold_and_records_the_preemption_not_an_expiry():
     async def scenario():
         holds = Holds(status=_reply("queued", reason=URGENT_PREEMPT))
@@ -884,21 +966,26 @@ def test_the_take_back_limit_fails_the_run_instead_of_replaying_forever():
 
 
 def test_a_system_run_is_driven_ahead_of_background_even_when_every_background_slot_is_busy():
-    """memory.episode_distill (2026-10-02) runs at "system" priority: it must reach the pool
-    while four background turns are already driving, and rank behind urgent."""
+    """System priority (distill 2026-10-02; session round-ups since 2026-11-30) must reach the pool
+    while four background turns are already driving, rank behind urgent, and allow several system
+    drivers at once (cap matches Hub's parallel round-ups; live 2026-12-06 jam when cap was 1)."""
     from app.admission_runtime import MAX_CONCURRENT_SYSTEM_DRIVERS
 
     async def scenario():
-        rows = [_row(f"bg-{i}") for i in range(6)] + [_row("s-1", "system"), _row("s-2", "system"),
-                                                     _row("u-1", "urgent")]
+        # One more system row than the cap so the excess stays pending.
+        system_ids = [f"s-{i}" for i in range(1, MAX_CONCURRENT_SYSTEM_DRIVERS + 2)]
+        rows = ([_row(f"bg-{i}") for i in range(6)]
+                + [_row(sid, "system") for sid in system_ids]
+                + [_row("u-1", "urgent")])
         rt = bare_runtime(Holds(), Store(rows))
         order, gate = _driving(rt)
         await rt.reconcile()
         await _settle()
         assert order[0] == "u-1"
-        assert order[1:1 + MAX_CONCURRENT_SYSTEM_DRIVERS] == ["s-1"]          # capped at one system driver
+        driven_system = system_ids[:MAX_CONCURRENT_SYSTEM_DRIVERS]
+        assert order[1:1 + MAX_CONCURRENT_SYSTEM_DRIVERS] == driven_system
         assert order[1 + MAX_CONCURRENT_SYSTEM_DRIVERS:] == [f"bg-{i}" for i in range(MAX_CONCURRENT_DRIVERS)]
-        assert "s-2" not in rt.active
+        assert system_ids[MAX_CONCURRENT_SYSTEM_DRIVERS] not in rt.active
         gate.set()
         await asyncio.gather(*rt.active.values())
         assert rt.active == {} and rt._system_drivers == set()

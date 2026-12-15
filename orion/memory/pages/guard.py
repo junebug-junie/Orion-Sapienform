@@ -58,7 +58,7 @@ import difflib
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Collection, Iterable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Collection, Iterable, Mapping, Protocol, Sequence
 
 from orion.memory.pages.fold import (
     _STORED_CITE, _clean, _norm, quoted_spans, render_text, split_sentences,
@@ -444,6 +444,14 @@ def drop_vetoed(content: str, vetoes: Sequence[Veto]) -> tuple[str, int]:
     claim or hold a vetoed quote, by the same rule as the gate (``veto_check``). Every other sentence
     stays word for word with its cites. Deterministic, no model. Returns (new content, sentences dropped).
     A cite written after a dropped sentence's period ("... . [ref] Next") goes with it."""
+    return drop_sentences(content, lambda piece: not veto_check(piece, vetoes).ok)
+
+
+def drop_sentences(content: str, refuse: Callable[[str], bool]) -> tuple[str, int]:
+    """``content`` (a stored page) without the sentences ``refuse`` says yes to. ``refuse`` sees one
+    sentence with its stored cites. Every other sentence stays word for word with its cites.
+    Returns (new content, sentences dropped). Shared by the veto fallback and the name-alias drop
+    (issue #4428: a stored sentence that names one referent as two is not handed back to the fold)."""
     out_lines: list[str] = []
     dropped = 0
     for line in (content or "").splitlines():
@@ -464,7 +472,7 @@ def drop_vetoed(content: str, vetoes: Sequence[Veto]) -> tuple[str, int]:
                 if piece and kept and not last_dropped:   # a bare trailing cite: it belongs to the sentence before
                     kept[-1] = kept[-1] + " " + piece
                 continue
-            if not veto_check(piece, vetoes).ok:
+            if refuse(piece):
                 dropped += 1
                 last_dropped = True
                 continue

@@ -37,8 +37,9 @@ import contextvars
 import logging
 from datetime import datetime, timezone
 from typing import Any, Optional
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import uuid4
 
+from orion.dream.correlation import cycle_correlation_id
 from orion.schemas.grammar import ActCostV1, ActOutcomeV1, ActV1, GrammarEventV1, GrammarProvenanceV1
 
 logger = logging.getLogger("orion-dream.act_emit")
@@ -73,11 +74,6 @@ def reset_lease_correlation(token: contextvars.Token) -> None:
     _LEASE_CORRELATION.reset(token)
 
 
-def cycle_correlation_id(cycle_id: str) -> str:
-    """A UUID (bus envelopes need one) derived only from the cycle id."""
-    return str(uuid5(NAMESPACE_URL, f"orion:dream.cycle:{cycle_id}"))
-
-
 def horizon_sec(*, hypotheses_per_cycle: int, control_per_cycle: int, llm_timeout_sec: float) -> float:
     """Recombination is sequential, one LLM call per pair, each bounded by DREAM_LLM_TIMEOUT_SEC."""
     pairs = max(1, int(hypotheses_per_cycle) + int(control_per_cycle))
@@ -96,14 +92,13 @@ def _basis(horizon: float) -> str:
 
 def cycle_act(cycle_id: str, *, horizon: float) -> ActV1:
     from orion.grammar.acts import build_act
+    from orion.grammar.output_used_families import act_signal_for
 
     return build_act(
         actor=ACTOR,
         verb=VERB,
         key=str(cycle_id),
-        signal_id="artifact_produced",
-        horizon_sec=horizon,
-        basis=_basis(horizon),
+        **act_signal_for(VERB, ACTOR, horizon_sec=horizon, basis=_basis(horizon)),
         object_ref=f"dream_cycle:{cycle_id}",
         test_before=f"dream_cycle:{cycle_id}",
     )

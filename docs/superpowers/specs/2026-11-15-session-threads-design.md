@@ -123,8 +123,9 @@ Rules that carry weight:
 - A run that has not ended 30 minutes after its deadline fails the round, so one stuck run cannot block
   later rounds.
 - Code posts the PR comment. Only on the configured repo, and only on an open pull request whose head
-  branch is the thread's branch. `@name` and `#123` are broken. `NO QUESTIONS` and unparsed replies are
-  never posted.
+  branch is the thread's branch. `@name` and `#123` are broken. A parsed `NO QUESTIONS` answer is
+  posted once per thread, as its own comment, and the comment says this read only. Unparsed replies
+  are never posted. A closing note is never posted.
 - **One round of questions per thread** (`MAX_QUESTION_ROUNDS_PER_THREAD = 1` in
   `orion/session_threads/core.py`, a constant, no env key). A thread whose Orion turns include one with
   questions (not `NO QUESTIONS`, not a closing note, not a re-queued `unparsed` reply) is in its ANSWER
@@ -280,3 +281,5 @@ of round-up GPU time was thrown away, mostly because a turn ran out of time and 
   is an alert.
 - **Hub restarts** mid-turn are re-sent by durable-runs without spending an attempt (#4127).
 - **No gpu3.** A round-up turn's metacog side trigger (orion-mind surface instability) is skipped (#4131).
+- **No GitHub write in a round-up turn.** The rule and its four layers (workflow marking, the Bash hook's `--gh-read-only`, the gh shim's `ORION_GH_READ_ONLY=1`, read-only GitHub MCP) live in one place: `tests/test_roundup_github_read_only_contract.py`. Each layer has a test there; a refactor that drops one fails it.
+- **Carried notes say what they read.** Hub writes one line above a carried note's fence: each thread it covered, its PR and the head commit that round's diff was cut at (`core.carry_covers_line`, from `carry_heads` on the cut-short Hub line). Each Orion answer's turn meta records `head_sha`, `head_recorded`, `round_threads`, `run_correlation_id` (`gpu_pool_events.turn_correlation_id` of the round's own hold only; no model call carries it) and `turn_correlation_id` (the answering turn's id: it joins `harness_turn_trace.correlation_id` and the turn's model-call rows in `gpu_pool_events`). `python3 scripts/session_roundup_recon.py rounds` reads the record back and counts `head_recorded` false.

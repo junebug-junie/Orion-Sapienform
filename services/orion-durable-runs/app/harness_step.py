@@ -106,6 +106,7 @@ async def run_harness_step(
     session_id: str,
     retrieval_query: str | None = None,
     require_lookup: bool | None = None,
+    workdir: str | None = None,
 ) -> dict[str, Any]:
     """Run one harness turn under the run's hold; the step's result record.
 
@@ -122,6 +123,7 @@ async def run_harness_step(
         session_id=session_id,
         retrieval_query=retrieval_query,
         require_lookup=require_lookup,
+        workdir=workdir,
     )
     result, meta = await timed_turn(run_turn, request)
     if result.run_id != request.run_id or result.correlation_id != request.correlation_id:

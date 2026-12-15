@@ -81,7 +81,9 @@ PROCESS_KINDS = {
     # Episodes from the street (PR #2763 item 1): one notable outside event, capped per day.
     "street_event": "street",
 }
-CONTEXT_KINDS = {"metacog_observation", "memory_episode", "vision_percept", "attention_row"}
+# embodied_action / embodied_body_event: body car Phase 4 (spec 2026-12-08 section 4.3, parent section 15.1).
+CONTEXT_KINDS = {"metacog_observation", "memory_episode", "vision_percept", "attention_row",
+                 "embodied_action", "embodied_body_event"}
 CONSTRAINT_KINDS = {"visual_deferral", "gpu_wait"}
 SELF_CHANGE_KINDS = {"action_outcome", "expectation_verdict"}
 
@@ -256,7 +258,12 @@ def _add_context(arc: TemporalSelfArcV1, event_id: str) -> None:
 # ordered by when it was written and still binds by ``occurred_at``, the moment it is about.
 # A play row of a person's sitting ends at the last button press and is written when the 5-minute
 # gap is noticed (orion-hub scripts/retro_sitting.py), or later by its recovery.
-AVAILABLE_AT_KINDS = frozenset({"street_event", "office_session", "memory_episode", "retro_play"})
+# Body car rows (Phase 4) reach Athena through the Pi's outbox: a row can be stored minutes to hours after the
+# Pi observed it (a Redis gap, ack backoff up to 1 h), so they are ordered by sql-writer's stored_at.
+# A review brief (code-review body-change Patch 3) is ordered by when its SQL mirror row turned written: a retried
+# run passes the ledger's first written_at back, so the mirror can land after it.
+AVAILABLE_AT_KINDS = frozenset({"street_event", "office_session", "memory_episode", "retro_play",
+                                "embodied_action", "embodied_body_event", "body_change_review"})
 
 
 def event_available_at(e: TemporalSelfEventV1) -> datetime:
@@ -502,7 +509,7 @@ def _retro_bind(state: TemporalSelfStateV1, arc: TemporalSelfArcV1, began: datet
             _bind_item(arc, item)
 
 
-_DAY_CONTEXT_KINDS = {"metacog_observation", "memory_episode", "chat_turn"}
+_DAY_CONTEXT_KINDS = {"metacog_observation", "memory_episode", "chat_turn", "embodied_body_event"}
 
 
 def _flush_buffer(state: TemporalSelfStateV1, before: datetime | None, cfg: "ReducerConfig") -> None:

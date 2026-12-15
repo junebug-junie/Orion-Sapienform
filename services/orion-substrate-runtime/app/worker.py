@@ -8,6 +8,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as _dataclass_field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Sequence
@@ -122,6 +123,7 @@ from orion.substrate.vision_organ_loop.reducer import (
 )
 
 from .health_monitor import HealthMonitor
+from .loop_guard import TickRunner, keep_running, tick_abandoned
 from .publish import publish_accepted_events
 from .reducer_health import (
     health_snapshots,
@@ -132,7 +134,7 @@ from .reducer_health import (
     record_tick,
 )
 from .settings import Settings, get_settings
-from .store import AlarmReadMisuse, BiometricsSubstrateStore
+from .store import AlarmReadMisuse, BiometricsSubstrateStore, dead_peer_connect_args
 from .world_model_features import (
     WorldModelFeatureDims,
     assemble_world_model_trajectory_step,
@@ -140,9 +142,35 @@ from .world_model_features import (
 
 logger = logging.getLogger("orion.substrate.runtime")
 
+
+def _graph_read_ok(store: Any, receipt: Any) -> bool:
+    """False when the graph read failed and the tick ran on the last good copy.
+
+    Only FalkorDB's store makes scan receipts. From it, no receipt means no scan
+    happened. The other stores cannot answer, see ``_warn_if_graph_age_unknown``.
+    """
+    if receipt is None:
+        return not hasattr(store, "last_scan_receipt")
+    return bool(receipt.complete)
+
+
+def _warn_if_graph_age_unknown(store: Any) -> None:
+    """Say once, at start, that a failed graph read will not raise the stall card."""
+    from orion.substrate.store import InMemorySubstrateGraphStore
+
+    if hasattr(store, "last_scan_receipt") or isinstance(store, InMemorySubstrateGraphStore):
+        return  # an in-memory graph has no copy that can go old
+    logger.warning(
+        "substrate_graph_copy_age_unknown store=%s: a tick on an old graph copy counts as progress",
+        type(store).__name__,
+    )
+
 _PREDICTION_ERROR_NODE_FLAG = "SUBSTRATE_WRITE_PREDICTION_ERROR_NODES"
 
 _TRUTHY = {"1", "true", "yes", "on"}
+# Limit on the bus publishes inside the attention and dynamics loops. Each is
+# one or a few small messages; a publish that hangs must not stop the loop (#5004).
+_LOOP_PUBLISH_TIMEOUT_SEC = 30.0
 # How often an idle vision organ poll re-reads its projection to check for router
 # silence. Far below VISION_ORGAN_SILENCE_SEC (180 s), so the alarm is late by
 # at most this much.
@@ -563,6 +591,8 @@ class BiometricsSubstrateWorker:
     _substrate_graph_store_warm_lock = threading.Lock()
     _substrate_graph_store_warming = False
     _substrate_graph_store: Any = None
+    _contest_runner: TickRunner | None = None
+    _dynamics_runner: TickRunner | None = None
     _rest: RestReader | None = None
 
     def __init__(self) -> None:
@@ -570,7 +600,10 @@ class BiometricsSubstrateWorker:
         self._store = BiometricsSubstrateStore(self._settings.postgres_uri)
         self._catalog = NodeCatalog.load(self._settings.node_catalog_path)
         self._rest = RestReader(self._settings.orion_bus_url)
-        self._health_monitor = HealthMonitor(self._store, self._settings)
+        self._health_monitor = HealthMonitor(
+            self._store, self._settings, graph_loop_status=self.graph_loop_status
+        )
+        self._graph_loop_runners()  # the stall clock starts with the process
         self._stop = asyncio.Event()
         self._bus = None
         # AttentionSchemaV1 projected by the most recent self-model tick,
@@ -726,14 +759,20 @@ class BiometricsSubstrateWorker:
             ),
             asyncio.create_task(self._prune_loop(), name="substrate-receipt-pruner"),
             asyncio.create_task(self._health_loop(), name="substrate-health-monitor"),
-            asyncio.create_task(self._dynamics_tick_loop(), name="substrate-dynamics-tick"),
+            asyncio.create_task(
+                keep_running("substrate_dynamics", self._dynamics_tick_loop, self._stop),
+                name="substrate-dynamics-tick",
+            ),
             asyncio.create_task(self._episodic_tick_loop(), name="substrate-episodic-tick"),
             asyncio.create_task(
                 self._perception_prediction_error_tick_loop(),
                 name="substrate-perception-prediction-error-tick",
             ),
             asyncio.create_task(
-                self._attention_broadcast_loop(), name="substrate-attention-broadcast"
+                keep_running(
+                    "substrate_attention_broadcast", self._attention_broadcast_loop, self._stop
+                ),
+                name="substrate-attention-broadcast",
             ),
         ]
         if (
@@ -949,10 +988,42 @@ class BiometricsSubstrateWorker:
         maybe_run_emergency_prune(self._store._engine, self._settings)
         log_receipt_pressure(self._store._engine, self._settings)
 
+    def _graph_loop_runners(self) -> tuple[TickRunner, TickRunner]:
+        """(contest, dynamics). One each per process: ``keep_running`` restarts the
+        loop function, and a new runner there would forget the stuck threads."""
+        s = self._settings
+        if self._contest_runner is None:
+            self._contest_runner = TickRunner(
+                "substrate_attention_broadcast",
+                s.attention_broadcast_tick_timeout_sec,
+                interval_sec=s.attention_broadcast_interval_sec,
+            )
+        if self._dynamics_runner is None:
+            self._dynamics_runner = TickRunner(
+                "substrate_dynamics",
+                s.dynamics_tick_timeout_sec,
+                interval_sec=s.dynamics_tick_interval_sec,
+            )
+        return self._contest_runner, self._dynamics_runner
+
+    def graph_loop_status(self) -> dict[str, dict[str, object]]:
+        """Is each switched-on graph loop still producing output? For /health and the monitor."""
+        contest, dynamics = self._graph_loop_runners()
+        out: dict[str, dict[str, object]] = {}
+        if self._settings.enable_attention_broadcast:
+            out["attention_contest"] = contest.status()
+        if self._settings.enable_dynamics_tick:
+            out["dynamics"] = dynamics.status()
+        return out
+
     async def _health_loop(self) -> None:
+        # Its own thread: hung calls can fill the shared pool, and then the alert
+        # about them would never run.
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="substrate-health")
+        loop = asyncio.get_running_loop()
         while not self._stop.is_set():
             try:
-                await asyncio.to_thread(self._health_monitor.run_tick)
+                await loop.run_in_executor(pool, self._health_monitor.run_tick)
             except Exception:
                 logger.exception("substrate_runtime_health_check_failed")
             try:
@@ -1461,7 +1532,16 @@ class BiometricsSubstrateWorker:
                 try:
                     from orion.substrate.graphdb_store import build_substrate_store_from_env
 
-                    self._substrate_graph_store = build_substrate_store_from_env()
+                    # Without a read limit, a FalkorDB that stops answering holds
+                    # snapshot()'s lock forever and every tick that needs the graph
+                    # stops with no log line (issue #5004).
+                    self._substrate_graph_store = build_substrate_store_from_env(
+                        falkor_socket_timeout_s=float(self._settings.falkor_socket_timeout_sec),
+                        falkor_socket_connect_timeout_s=float(
+                            self._settings.falkor_connect_timeout_sec
+                        ),
+                    )
+                    _warn_if_graph_age_unknown(self._substrate_graph_store)
                 except Exception:
                     logger.exception(log_label)
                     return None
@@ -3012,7 +3092,11 @@ class BiometricsSubstrateWorker:
             if engine is None:
                 from sqlalchemy import create_engine
 
-                engine = create_engine(self._settings.postgres_uri, pool_pre_ping=True)
+                engine = create_engine(
+                    self._settings.postgres_uri,
+                    pool_pre_ping=True,
+                    connect_args=dead_peer_connect_args(self._settings.postgres_uri),
+                )
                 self._sql_engine = engine
             return engine
         except Exception:
@@ -3365,7 +3449,13 @@ class BiometricsSubstrateWorker:
                 decay_mode=self._settings.dynamics_decay_mode,
                 propagation_decay_mode=self._settings.dynamics_propagation_decay_mode,
             )
-            result = engine.tick(now=datetime.now(timezone.utc))
+            result = engine.tick(now=datetime.now(timezone.utc), should_stop=tick_abandoned)
+            if result.stopped_early is True:
+                logger.warning(
+                    "substrate_dynamics_tick_stopped_early activation_updates=%d",
+                    len(result.activation_updates),
+                )
+                return
             logger.info(
                 "substrate_dynamics_tick_completed activation_updates=%d "
                 "pressure_updates=%d dormancy_transitions=%d activation_cas_skips=%d",
@@ -3374,20 +3464,23 @@ class BiometricsSubstrateWorker:
                 len(result.dormancy_transitions),
                 result.activation_cas_skips,
             )
+            if _graph_read_ok(store, getattr(store, "last_scan_receipt", None)):
+                self._graph_loop_runners()[1].mark_progress()
         except Exception:
             logger.exception("substrate_dynamics_tick_failed")
 
     async def _dynamics_tick_loop(self) -> None:
         interval = float(self._settings.dynamics_tick_interval_sec)
+        runner = self._graph_loop_runners()[1]
         while not self._stop.is_set():
             try:
-                await asyncio.to_thread(self._dynamics_tick)
+                await runner.run(self._dynamics_tick)
             except Exception:
                 logger.exception("substrate_dynamics_tick_loop_failed")
             # Orion embodiment C producer reuses the dynamics cadence (no new
             # timer, real drive source). Gated + fail-open inside _emit_c_intent.
             try:
-                await self._emit_c_intent()
+                await asyncio.wait_for(self._emit_c_intent(), timeout=_LOOP_PUBLISH_TIMEOUT_SEC)
             except Exception:
                 logger.exception("substrate_embodiment_c_tick_loop_failed")
             try:
@@ -3816,6 +3909,8 @@ class BiometricsSubstrateWorker:
             )
 
             state = store.snapshot()
+            if tick_abandoned():
+                return
             tick_now = datetime.now(timezone.utc)
             magnitudes = None
             if s.pe_history_enabled:
@@ -3850,6 +3945,10 @@ class BiometricsSubstrateWorker:
                 sustain=bool(getattr(s, "attention_sustained_body_enabled", True)),
             )
             projection = broadcast_projection_from_frame(frame)
+            if tick_abandoned():
+                # The loop gave up on this tick and a newer one may have run. An
+                # old win must not reset hunger or count as a win either.
+                return
             if world_first:
                 # Hunger resets only when attention actually went to play: the SELECTED loop carries
                 # world:play (the ranking's top can still lose to a goal loop, a terminal verdict or "none").
@@ -3891,21 +3990,37 @@ class BiometricsSubstrateWorker:
                     projection.held_node_ids = []
                     projection.held_since = None
                     include_hold = False
-            self._store.save_attention_broadcast(
+            if tick_abandoned():
+                return
+            stored = self._store.save_attention_broadcast(
                 projection, include_world_body_hold=include_hold
             )
+            graph_ok = _graph_read_ok(store, getattr(state, "scan_receipt", None))
+            if stored is not False and graph_ok:
+                # Neither a skipped older write nor a round on an old graph copy
+                # is progress: the contest would look alive while it is frozen.
+                self._graph_loop_runners()[0].mark_progress()
+            if tick_abandoned():
+                return
             try:
                 self._store.save_coalition_dwell(projection)
             except Exception:
                 logger.exception("substrate_coalition_dwell_persist_failed")
-            try:
-                self._store.save_attention_broadcast_history(
-                    projection,
-                    retention_hours=s.attention_broadcast_log_retention_hours,
-                    include_world_body_hold=include_hold,
-                )
-            except Exception:
-                logger.exception("substrate_attention_broadcast_history_persist_failed")
+            if tick_abandoned():
+                return
+            if graph_ok:
+                try:
+                    self._store.save_attention_broadcast_history(
+                        projection,
+                        retention_hours=s.attention_broadcast_log_retention_hours,
+                        include_world_body_hold=include_hold,
+                    )
+                except Exception:
+                    logger.exception("substrate_attention_broadcast_history_persist_failed")
+            else:
+                # The row cannot say it came from an old copy (issue #5128), and Orion
+                # reads this table as their own attention. A gap is the honest record.
+                logger.warning("substrate_attention_broadcast_history_skipped reason=old_graph_copy")
             logger.info(
                 "substrate_attention_broadcast_completed selected=%s loop=%s "
                 "open_loops=%d",
@@ -3913,11 +4028,15 @@ class BiometricsSubstrateWorker:
                 projection.selected_open_loop_id,
                 len(frame.open_loops),
             )
+            if tick_abandoned():
+                return
             if s.enable_attention_self_model_tick:
                 try:
                     self._attention_self_model_tick(state=state, broadcast=projection)
                 except Exception:
                     logger.exception("substrate_attention_self_model_tick_failed")
+            if tick_abandoned():
+                return
             if s.enable_system_one_appraisal:
                 try:
                     self._system_one_appraisal_tick(broadcast=projection)
@@ -4159,7 +4278,12 @@ class BiometricsSubstrateWorker:
             if not rows:
                 return []
             self._store.save_signal_history_samples(rows)
-            self._signal_history_pending = []
+            # Only what this call wrote: a late write must not drop rows a newer round queued.
+            written = {(r[0], r[1]) for r in rows}
+            self._signal_history_pending = [
+                r for r in getattr(self, "_signal_history_pending", None) or []
+                if (r[0], r[1]) not in written
+            ]
             return rows
         except Exception as exc:
             self._signal_history_pending = rows[-self._SIGNAL_HISTORY_PENDING_MAX:]
@@ -4233,7 +4357,11 @@ class BiometricsSubstrateWorker:
                     logger.exception("substrate_pe_history_seed_failed")
                 else:
                     logger.warning("substrate_pe_history_seed_failed err=%s", exc)
-                self._pe_history_seed_failed_at = now
+                if not tick_abandoned():
+                    self._pe_history_seed_failed_at = now
+                return None
+            if tick_abandoned():
+                # A newer round may have loaded and extended the window already.
                 return None
             self._pe_history_seed_failed_at = None
             cache = {}
@@ -4315,7 +4443,10 @@ class BiometricsSubstrateWorker:
                 landed += pe_rows
             # Alarm rows (this tick's and any retried pending ones) enter the window only once
             # they landed in their one table. A retry that lands late is inserted in order.
-            for row in self._write_signal_history(new_samples, sample_scales) or []:
+            signal_rows = (
+                None if tick_abandoned() else self._write_signal_history(new_samples, sample_scales)
+            )
+            for row in signal_rows or []:
                 node_id, observed_at, value = row[0], row[1], row[2]
                 if not is_moved_signal_node(node_id):
                     continue
@@ -4339,6 +4470,8 @@ class BiometricsSubstrateWorker:
                 if last_observed.get(node_id) is None or observed_at > last_observed[node_id]:
                     last_observed[node_id] = observed_at
 
+        if tick_abandoned():
+            return None
         horizon = now - WINDOW_7D
         for window in cache.values():
             while window and window[0][0] < horizon:
@@ -4501,10 +4634,16 @@ class BiometricsSubstrateWorker:
             prediction_error_omitted_by_domain=pe_omitted or None,
             heartbeat_h1=heartbeat_h1,
         )
+        if tick_abandoned():
+            # This row is stamped now but describes an old contest: readers take
+            # the newest row, so it would show an old winner as the current one.
+            return
         self._store.save_attention_self_model(
             self_model,
             retention_hours=self._settings.attention_self_model_log_retention_hours,
         )
+        if tick_abandoned():
+            return
         # Projected here, published by _attention_broadcast_loop() once this
         # thread returns -- the shared attention surface (orion/schemas/
         # attention_schema.py) rides the bus, not a second direct table write.
@@ -4559,10 +4698,14 @@ class BiometricsSubstrateWorker:
             max_targets=s.system_one_max_targets,
             now=now,
         )
+        if tick_abandoned():
+            return
         self._store.save_system_one_appraisal(
             frame,
             retention_hours=s.system_one_retention_hours,
         )
+        if tick_abandoned():
+            return
         self._pending_system_one_grammar_events = build_system_one_grammar_events(frame)
         self._pending_system_one_appraisal_frame = frame
 
@@ -4672,14 +4815,24 @@ class BiometricsSubstrateWorker:
 
     async def _attention_broadcast_loop(self) -> None:
         interval = float(self._settings.attention_broadcast_interval_sec)
+        runner = self._graph_loop_runners()[0]
         while not self._stop.is_set():
+            finished = False
             try:
-                await asyncio.to_thread(self._attention_broadcast_tick)
-                await self._publish_pending_attention_schema()
-                await self._publish_pending_system_one_grammar()
-                await self._publish_pending_system_one_appraisal()
+                finished = await runner.run(self._attention_broadcast_tick)
             except Exception:
                 logger.exception("substrate_attention_broadcast_loop_failed")
+            if finished:
+                for name, publish in (
+                    ("attention_schema", self._publish_pending_attention_schema),
+                    ("system_one_grammar", self._publish_pending_system_one_grammar),
+                    ("system_one_appraisal", self._publish_pending_system_one_appraisal),
+                ):
+                    # Each on its own: one that hangs must not cost the others.
+                    try:
+                        await asyncio.wait_for(publish(), timeout=_LOOP_PUBLISH_TIMEOUT_SEC)
+                    except Exception:
+                        logger.exception("substrate_attention_broadcast_publish_failed which=%s", name)
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=interval)
             except asyncio.TimeoutError:

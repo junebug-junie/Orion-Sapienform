@@ -114,6 +114,15 @@ Every bus listener runs through `orion.core.bus.resilience.run_subscription`, wh
 
 `subscribed` means the subscription is open, not that messages are being processed: a hung handler still reads subscribed. A listener stopped on purpose at runtime stays listed as down.
 
+## Graph loop liveness on `/health`
+
+The attention contest and the dynamics tick once stopped for 41 hours while `/health` said ok (issue #5004). `GET /health` now reports both:
+
+- `graph_loops_ok`: false if either loop is stalled. It counts toward `ok`/`status`.
+- `graph_loops.attention_contest` / `graph_loops.dynamics` (only loops that are switched on): `stalled`, `last_progress_age_sec`, `stalled_after_sec`, `last_tick_sec` (how long the last tick took) and `stuck_threads`.
+
+Progress means real output: a stored contest row, or a dynamics tick that completed. A tick that returned but failed, whose row was refused, or that ran on an old graph copy because the FalkorDB read failed, is not progress. Stalled means no progress for twice the tick limit plus the loop interval: about 30 min for the contest, 60 min for dynamics. `HealthMonitor` then raises a critical `substrate_graph_loop_stalled:<loop>` attention card at its next check (every 15 min) and a recovery note later. The card's stored `context` (`notify_requests`) carries `loop`, `last_progress_age_sec`, `stalled_after_sec`, `last_tick_sec` and `stuck_threads`. A contest round whose graph read failed writes no row to `substrate_attention_broadcast_log` (it logs `substrate_attention_broadcast_history_skipped`), so a FalkorDB outage shows there as a gap. The single current row is still updated.
+
 ## Health monitoring -> hub pending-attention box
 
 `GET /grammar/truth`'s `degraded`/`degraded_reasons` used to be manual-curl-only. `app/health_monitor.py::HealthMonitor` (mirrors `orion-self-state-runtime`'s pattern) polls it every `SUBSTRATE_RUNTIME_HEALTH_CHECK_INTERVAL_SEC` (default `900.0`) and fires an `orion-notify` attention request -- which surfaces as a card in orion-hub's pending-attention UI -- on a healthy->unhealthy transition only (not every tick), plus a recovery note on the way back. Requires `NOTIFY_BASE_URL` (default `http://orion-athena-notify:7140`) to actually reach `orion-notify`; fails open (logs and retries next tick) if unreachable.
@@ -224,6 +233,22 @@ seeds and propagates activation pressure from those `prediction_error` values.
 - `SUBSTRATE_DYNAMICS_TICK_INTERVAL_SEC` (default `30.0`): tick cadence. Deliberately slower
   than `GRAMMAR_POLL_INTERVAL_SEC` because each tick issues a bounded but real query
   (`snapshot()`, `limit_nodes=500`) against the configured store backend, not an in-memory read.
+- **When a call hangs** (issue #5004: one hung graph read stopped this tick and the attention
+  contest for 41 hours). Three limits, outermost last. One FalkorDB read gives up after
+  `SUBSTRATE_FALKOR_SOCKET_TIMEOUT_SEC` (30 s), one connect after
+  `SUBSTRATE_FALKOR_CONNECT_TIMEOUT_SEC` (5 s); the tick then runs on the last good graph copy and
+  `falkor_substrate_hydrate_failed` is logged. A whole tick is abandoned after
+  `SUBSTRATE_DYNAMICS_TICK_TIMEOUT_SEC` (1800 s) or, for the contest,
+  `ORION_ATTENTION_BROADCAST_TICK_TIMEOUT_SEC` (900 s): the log says `*_tick_timed_out` and the next
+  tick runs. An abandoned tick that wakes up later starts no new write
+  (`substrate_dynamics_tick_stopped_early` for dynamics); a write already under way can still finish.
+  The stored contest row never goes back to an older one (`substrate_projection_older_write_skipped`;
+  many of these in a row mean the stored row is dated in the future, after a clock jump). After
+  three abandoned ticks of one loop are still hung, new ones wait (`*_tick_skipped`); a restart of
+  the loop does not reset that count. A loop that exits while the service is up is started again
+  after 5 s (`*_loop_exited`). The `*_tick_timed_out` line carries the stack of the hung thread and
+  of every other busy thread, because the hung one may only be waiting for a lock. A loop that
+  stops producing output pages: see "Graph loop liveness" below. Code: `app/loop_guard.py`.
 - `SUBSTRATE_DYNAMICS_DECAY_MODE` (default `since_last`): how the tick decays a node's stored
   activation. `since_last` decays it only by the time since its last decay, recorded on the
   node as `activation_decayed_at` (durable Falkor property, decoded into `metadata`), falling

@@ -213,3 +213,23 @@ def test_dormancy_uses_fresh_recency_not_stale_stored_value() -> None:
     assert store.upsert_node_calls == [node.node_id]
     assert len(result2.dormancy_transitions) == 1
     assert result2.dormancy_transitions[0].to_state == "dormant"
+
+
+def test_a_tick_its_caller_gave_up_on_stops_writing() -> None:
+    """Issue #5004: a slow old tick must not keep writing beside a newer one."""
+    store = _CountingStore()
+    ids = ["n1", "n2", "n3"]
+    for node_id in ids:
+        store.upsert_node(identity_key=node_id, node=_steady_node(node_id))
+    store.upsert_node_calls.clear()
+    engine = _engine_with(
+        store, activations={}, pressures={node_id: 0.7 for node_id in ids}
+    )
+
+    result = engine.tick(now=_NOW, should_stop=lambda: len(store.upsert_node_calls) >= 1)
+    assert len(store.upsert_node_calls) == 1
+    assert result.stopped_early is True
+
+    result = engine.tick(now=_NOW, should_stop=lambda: False)
+    assert sorted(store.upsert_node_calls) == ids
+    assert result.stopped_early is False

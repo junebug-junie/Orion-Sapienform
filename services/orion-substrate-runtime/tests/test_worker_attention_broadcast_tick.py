@@ -106,7 +106,8 @@ def test_broadcast_tick_writes_dwell_log_row(monkeypatch):
     worker = _make_worker(monkeypatch, broadcast_enabled=True)
     fake_store = MagicMock()
     fake_store.snapshot.return_value = SimpleNamespace(
-        nodes={"node:hot": _graph_node("node:hot", "unresolved contradiction", 0.9)}
+        nodes={"node:hot": _graph_node("node:hot", "unresolved contradiction", 0.9)},
+        scan_receipt=SimpleNamespace(complete=True),
     )
     with patch(
         "orion.substrate.graphdb_store.build_substrate_store_from_env",
@@ -124,7 +125,8 @@ def test_broadcast_tick_dwell_failure_does_not_break_tick(monkeypatch):
     worker = _make_worker(monkeypatch, broadcast_enabled=True)
     fake_store = MagicMock()
     fake_store.snapshot.return_value = SimpleNamespace(
-        nodes={"node:hot": _graph_node("node:hot", "unresolved contradiction", 0.9)}
+        nodes={"node:hot": _graph_node("node:hot", "unresolved contradiction", 0.9)},
+        scan_receipt=SimpleNamespace(complete=True),
     )
     worker._store.save_coalition_dwell.side_effect = RuntimeError("db down")
     with patch(
@@ -143,7 +145,8 @@ def test_broadcast_tick_writes_history_log_row(monkeypatch):
     worker = _make_worker(monkeypatch, broadcast_enabled=True)
     fake_store = MagicMock()
     fake_store.snapshot.return_value = SimpleNamespace(
-        nodes={"node:hot": _graph_node("node:hot", "unresolved contradiction", 0.9)}
+        nodes={"node:hot": _graph_node("node:hot", "unresolved contradiction", 0.9)},
+        scan_receipt=SimpleNamespace(complete=True),
     )
     with patch(
         "orion.substrate.graphdb_store.build_substrate_store_from_env",
@@ -163,7 +166,8 @@ def test_broadcast_tick_history_failure_does_not_break_tick(monkeypatch):
     worker = _make_worker(monkeypatch, broadcast_enabled=True)
     fake_store = MagicMock()
     fake_store.snapshot.return_value = SimpleNamespace(
-        nodes={"node:hot": _graph_node("node:hot", "unresolved contradiction", 0.9)}
+        nodes={"node:hot": _graph_node("node:hot", "unresolved contradiction", 0.9)},
+        scan_receipt=SimpleNamespace(complete=True),
     )
     worker._store.save_attention_broadcast_history.side_effect = RuntimeError("db down")
     with patch(

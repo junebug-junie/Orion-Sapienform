@@ -208,6 +208,23 @@ def _cursor_lag_seconds(last_created_at: datetime | None) -> float:
     return max(0.0, (datetime.now(timezone.utc) - ts).total_seconds())
 
 
+# A Postgres that vanished mid-query is noticed in about a minute, not the two
+# hours the kernel waits by default. A query that is only slow is left alone.
+_DEAD_PEER_ARGS = {
+    "connect_timeout": 10,
+    "keepalives_idle": 30,
+    "keepalives_interval": 10,
+    "keepalives_count": 3,
+    # Milliseconds. Keepalives are not sent while our own data is still
+    # unacknowledged, so a peer that vanished as we sent needs this one.
+    "tcp_user_timeout": 60000,
+}
+
+
+def dead_peer_connect_args(postgres_uri: str) -> dict[str, int]:
+    return dict(_DEAD_PEER_ARGS) if postgres_uri.startswith("postgres") else {}
+
+
 class BiometricsSubstrateStore:
     def load_cabinet_points(self, *, since: datetime, until: datetime) -> list:
         """athena's cabinet_temp_c readings (orion/autonomy/cabinet_heat.py's shared read)."""
@@ -222,6 +239,7 @@ class BiometricsSubstrateStore:
             pool_pre_ping=True,
             json_serializer=json.dumps,
             json_deserializer=json.loads,
+            connect_args=dead_peer_connect_args(postgres_uri),
         )
 
     def _seed_grammar_cursor_at_tail(
@@ -707,12 +725,20 @@ class BiometricsSubstrateStore:
         return model.model_validate(payload)
 
     def _save_projection(
-        self, table: str, projection: Any, *, projection_json: dict | None = None
-    ) -> None:
+        self,
+        table: str,
+        projection: Any,
+        *,
+        projection_json: dict | None = None,
+        keep_newest: bool = False,
+    ) -> bool:
+        """``keep_newest``: leave the stored row alone when it is newer than this one.
+        False when that happened, so nothing was stored."""
         now = datetime.now(timezone.utc)
+        guard = f"WHERE {table}.generated_at <= EXCLUDED.generated_at" if keep_newest else ""
         payload = projection.model_dump(mode="json") if projection_json is None else projection_json
         with self._engine.begin() as conn:
-            conn.execute(
+            result = conn.execute(
                 text(
                     f"""
                     INSERT INTO {table} (projection_id, generated_at, projection_json, created_at)
@@ -720,6 +746,7 @@ class BiometricsSubstrateStore:
                     ON CONFLICT (projection_id) DO UPDATE SET
                         generated_at = EXCLUDED.generated_at,
                         projection_json = EXCLUDED.projection_json
+                    {guard}
                     """
                 ),
                 {
@@ -729,6 +756,16 @@ class BiometricsSubstrateStore:
                     "created_at": now,
                 },
             )
+        if keep_newest and result.rowcount == 0:
+            # One of these is a late write. Many in a row mean the stored row is
+            # dated in the future (a clock jump) and the projection is frozen.
+            logger.warning(
+                "substrate_projection_older_write_skipped table=%s generated_at=%s",
+                table,
+                projection.generated_at,
+            )
+            return False
+        return True
 
     @staticmethod
     def _broadcast_json(projection: AttentionBroadcastProjectionV1, *, include_world_body_hold: bool) -> dict:
@@ -747,13 +784,16 @@ class BiometricsSubstrateStore:
 
     def save_attention_broadcast(
         self, projection: AttentionBroadcastProjectionV1, *, include_world_body_hold: bool = False
-    ) -> None:
-        self._save_projection(
+    ) -> bool:
+        """False when the stored row is newer and was kept."""
+        return self._save_projection(
             "substrate_attention_broadcast_projection",
             projection,
             projection_json=self._broadcast_json(
                 projection, include_world_body_hold=include_world_body_hold
             ),
+            # A contest whose save hung can land after a newer one (issue #5004).
+            keep_newest=True,
         )
 
     def save_attention_broadcast_history(

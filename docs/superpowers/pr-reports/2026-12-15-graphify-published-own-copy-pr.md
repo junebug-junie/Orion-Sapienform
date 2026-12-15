@@ -22,7 +22,7 @@ Publishing the graph now makes its own full copy. Deleting any worktree's storag
 
 ## What this does not do
 
-- It does not refresh the graph. The published graph is still the one from 2026-11-24.
+- It does not refresh the graph by itself. The graph was refreshed and published by hand on 2026-12-15 (181,543 nodes).
 - It does not repair worktrees that have no graph today. Running `python3 scripts/graphify_storage.py init` in one does that.
 - It does not clean up old published copies. Each is about 200 MB.
 - It does not find out what deleted the folder.
@@ -84,6 +84,7 @@ scripts/evals/graphify_local_storage_smoke.py was not run; it does not exercise 
 ```text
 No image change. The live graph was republished on 2026-12-15 with the existing code, from the main checkout.
 orion-cocreation-signals can see the 213,595,268-byte graph.json again.
+orion-cocreation-signals logged a graph event for each of that day's two publishes (04:20:06Z and 05:00:13Z), so it follows a moved link without a restart.
 The new publish code is UNVERIFIED on the live storage until it is run after merge.
 ```
 
@@ -116,12 +117,22 @@ After merge, run once from the primary checkout:
 python3 scripts/graphify_storage.py publish
 ```
 
+Then, within about 5 minutes (the service's poll interval), check all three:
+
+```bash
+readlink /mnt/storage-warm/orion-graphify/published/graphify-out   # snapshots/<id>
+docker exec orion-athena-cocreation-signals readlink -f /graphify/published/graphify-out   # /graphify/published/snapshots/<same id>
+docker logs --since 10m orion-athena-cocreation-signals 2>&1 | grep cocreation_graph_delta   # one cocreation_graph_delta_published line, no graph_json_missing or tick_failed
+```
+
+If the graph itself has not changed since the last publish, that line reads `node_delta=+0 edge_delta=+0`.
+
 ## Risks / concerns
 
 - Severity: low
 - Concern: published copies accumulate at about 200 MB each. The first publish after merge also sends one no-change graph event.
 - Mitigation: publishing is manual and rare, and the disk has 456 GB free.
-- Issues opened: none. Issues closed: issue #5101 on merge.
+- Issues opened: issue #5115 (the live check after merge). Issues closed: issue #5101 on merge.
 
 ## PR link
 

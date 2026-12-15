@@ -169,8 +169,18 @@ def test_overlap_dollars_cover_the_share_hours_only() -> None:
     assert b["overlap_first_day"] and b["overlap_first_day"] == b["overlap_last_day"]
 
 
-def span(source, first):
-    return {"source": source, "first_hour": first}
+def span(source, first, last=None):
+    return {"source": source, "first_hour": first, "last_hour": last}
+
+
+def test_a_machine_whose_rows_stopped_is_named_with_its_last_hour(monkeypatch) -> None:
+    now, started = utc(2026, 12, 15, 5, 30), utc(2026, 9, 22)
+    spans = [span("cooling", started, utc(2026, 12, 15, 5)), span("hecate", started, utc(2026, 12, 13, 8)),
+             span("athena", started, utc(2026, 12, 15, 3))]  # athena: the rollup is only a little late
+    assert agg(now=now, source_spans=spans)["silent_sources"] == [
+        {"source": "hecate", "last_hour": "2026-12-13T08:00:00Z", "last_label": "Dec 13 1am"}]
+    monkeypatch.setattr(energy_routes, "_RETIRED_FROM", {"hecate": utc(2026, 12, 13, 9)})
+    assert agg(now=now, source_spans=spans)["silent_sources"] == []
 
 
 def test_machine_with_no_row_is_unmeasured_not_zero() -> None:

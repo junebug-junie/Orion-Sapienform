@@ -175,6 +175,8 @@ _SHARE_MIN_COVERED_SEC = 0.9 * 3600
 # cannot tell a removed machine from a lost feed. When a machine leaves the mesh, add it here with
 # the first UTC hour it is gone, e.g. {"atlas": datetime(2027, 1, 5, tzinfo=timezone.utc)}.
 _RETIRED_FROM = {}
+# An expected source with no row for this long is named on the page. The rollup runs every 10 minutes.
+_SILENT_AFTER_HOURS = 3
 
 _ORION_HOURLY_SQL = """
 SELECT hour_start, source, kwh, covered_sec FROM orion_energy_hourly
@@ -182,7 +184,7 @@ WHERE hour_start >= $1 AND hour_start < $2
 """
 # Whole table, not the window: a source already running before the window is expected in all of it.
 _SOURCE_SPAN_SQL = """
-SELECT source, MIN(hour_start) AS first_hour
+SELECT source, MIN(hour_start) AS first_hour, MAX(hour_start) AS last_hour
 FROM orion_energy_hourly GROUP BY source
 """
 _HOUSE_HOURLY_SQL = """
@@ -287,8 +289,9 @@ def aggregate_orion_energy(
     Unknown stays null: a bucket with no Orion rows has orion_kwh null (not 0), a bucket with
     no RMP hours has house_kwh null, and orion_share needs at least one hour with both where
     every expected source was measured for 90% of the hour (partial_hours counts the rest).
-    source_spans (source, first_hour over all history) says which sources are expected,
+    source_spans (source, first_hour, last_hour over all history) says which sources are expected,
     so a machine with no row at all for an hour counts as unmeasured, not as using nothing.
+    silent_sources names the expected ones whose rows stopped, with their last hour.
     orion_usd prices each Orion hour at that hour's next-kWh rate (what Orion adds to the
     bill under block pricing); orion_priced_kwh says how much of orion_kwh had a price.
     usd_by_source splits orion_usd the same way, source by source. orion_usd_carried also prices
@@ -322,7 +325,17 @@ def aggregate_orion_energy(
             None if marginal is None else float(marginal),
         )
 
+    source_spans = list(source_spans)
     first_hour = {str(r["source"]): _utc(r["first_hour"]) for r in source_spans}
+    silent = []
+    for r in sorted(source_spans, key=lambda r: _source_sort_key(str(r["source"]))):
+        source, last = str(r["source"]), r.get("last_hour")
+        gone = _RETIRED_FROM.get(source)
+        if last is None or (gone is not None and gone <= _utc(now)):
+            continue
+        if _utc(now) - _utc(last) > timedelta(hours=_SILENT_AFTER_HOURS):
+            silent.append({"source": source, "last_hour": _iso(last),
+                           "last_label": _bucket_label(_utc(last).astimezone(tz), "hour")})
 
     def fully_measured(hour: datetime, per: Mapping[str, tuple[float, float]]) -> bool:
         for source, first in first_hour.items():
@@ -434,6 +447,8 @@ def aggregate_orion_energy(
                             if b["overlap_hours"] and b["house_overlap"] > 0 else None),
             "orion_usd": _round(b["orion_usd"], 2) if b["orion_priced_hours"] else None,
             "orion_priced_kwh": _round(b["orion_priced_kwh"]),
+            "orion_hours": b["orion_hours"],
+            "orion_priced_hours": b["orion_priced_hours"],
             # Every Orion hour, the not-yet-priced ones at the newest earlier rate. Null when an
             # hour has no earlier rate: part of a cost must not read as all of it.
             "orion_usd_carried": (_round(b["orion_usd_carried"], 2)
@@ -451,6 +466,7 @@ def aggregate_orion_energy(
         "periods": periods,
         "timezone": str(tz),
         "sources": sources,
+        "silent_sources": silent,
         "window_start": _iso(window_start),
         "window_end": _iso(window_end),
         "buckets": out_buckets,

@@ -37,7 +37,7 @@ test("niceMax and label spacing", () => {
 test("tooltip names a missing source as no data and explains the share", () => {
   const b = bucket({
     kwh_by_source: { athena: 7.2 }, covered_hours_by_source: { athena: 23.9 }, orion_kwh: 7.2,
-    house_kwh: 60, house_hours: 20, overlap_hours: 20, orion_share: 0.12, orion_usd: 1.1, orion_priced_kwh: 6,
+    house_kwh: 60, house_hours: 20, overlap_hours: 20, orion_share: 0.12, orion_usd: 1.1, orion_priced_kwh: 6, orion_hours: 24, orion_priced_hours: 20,
     usd_by_source: { athena: 0.9 }, priced_kwh_by_source: { athena: 6 }, house_usd: 7.5, house_priced_hours: 20,
   });
   const rows = tab.tooltipRows(b, ["athena", "cooling"]);
@@ -48,9 +48,11 @@ test("tooltip names a missing source as no data and explains the share", () => {
   assert.equal(rows[1].note, "no data");
   const total = rows.find((r) => r.name === "Orion total");
   assert.deepEqual([total.kwh, total.usd], ["7.20 kWh", "≥$1.10"]); // 6 of 7.2 kWh priced: never shown as the whole cost
-  assert.equal(total.note, "≥: $ covers 6.00 kWh; the rest has no RMP price");
+  assert.equal(total.note, "≥: $ covers 20 of 24 h; the rest has no RMP price");
   const full = tab.tooltipRows(Object.assign({}, b, { orion_priced_kwh: 7.2, priced_kwh_by_source: { athena: 7.2 } }), ["athena"]);
   assert.equal(full[0].usd, "$0.90");
+  assert.match(tab.tooltipRows(Object.assign({}, b, { orion_priced_kwh: 7.2, orion_priced_hours: 24 }), ["athena"])
+    .find((r) => r.name === "Orion total").note, /^\$ over 24 h /);
   const house = rows.find((r) => r.name === "House (RMP meter)");
   assert.deepEqual([house.kwh, house.usd], ["≥60.0 kWh", "≥$7.50"]);
   assert.equal(house.note, "20 of 24 h delivered; $ pre-tax");
@@ -62,12 +64,12 @@ test("tooltip names a missing source as no data and explains the share", () => {
 test("tiles show the last full period, never the first days of this one", () => {
   const nov = bucket({ label: "Nov 2026", hours_elapsed: 721, overlap_hours: 717 });
   const dec = bucket({ label: "Dec 2026", complete: false, hours_elapsed: 333.5, overlap_hours: 290,
-    orion_usd_carried: 69.44, orion_usd_measured: 69.35, measured_hours: 333, carried_hours: 43, house_usd: 132.98, house_priced_hours: 290,
+    orion_usd_carried: 69.44, orion_usd_measured: 69.35, measured_hours: 333, orion_hours: 333, carried_hours: 43, house_usd: 132.98, house_priced_hours: 290,
     start: "2026-12-01T07:00:00Z", end: "2027-01-01T07:00:00Z" });
   const pick = tab.tileBucket([nov, dec]);
   assert.equal(pick.bucket.label, "Nov 2026"); // Juniper's bug: half of December read as "a month"
   assert.match(tab.periodText(pick, "month"), /^Tiles show Nov 2026, the last full month both meters cover\./);
-  assert.equal(tab.soFarText([nov, dec], pick, "month"), "Dec 2026 so far: Orion $69.44 (43 h RMP has not priced yet are at its latest rate). " +
+  assert.equal(tab.soFarText([nov, dec], pick, "month"), "Dec 2026 so far: Orion $69.44 over 333 h (43 h RMP has not priced yet are at its latest rate). " +
     "House $132.98 for the 290 h RMP has priced. At this pace the whole month comes to about $155 for Orion and $341 for the house. " +
     "It can end lower: each RMP billing cycle starts with cheaper kWh.");
   const early = Object.assign({}, dec, { house_priced_hours: 40 });
@@ -98,12 +100,16 @@ test("with no full period the tiles name the days they cover", () => {
 
 test("a lost machine feed marks Orion's numbers as a floor and does not pull the projection down", () => {
   const nov = bucket({ label: "Nov 2026", hours_elapsed: 721, overlap_hours: 721 });
-  const dec = bucket({ label: "Dec 2026", complete: false, hours_elapsed: 333.5, overlap_hours: 213, measured_hours: 213, orion_kwh: 432,
+  const dec = bucket({ label: "Dec 2026", complete: false, hours_elapsed: 333.5, overlap_hours: 213, measured_hours: 213, orion_hours: 333, orion_kwh: 432,
     orion_priced_kwh: 432, orion_usd: 54.24, orion_usd_carried: 54.24, orion_usd_measured: 44.4, carried_hours: 0, house_usd: 132.98,
     house_priced_hours: 290, kwh_by_source: { circe: 222 }, covered_hours_by_source: { circe: 213 },
     start: "2026-12-01T07:00:00Z", end: "2027-01-01T07:00:00Z" });
   assert.match(tab.soFarText([nov, dec], tab.tileBucket([nov, dec]), "month"),
-    /^Dec 2026 so far: Orion ≥\$54\.24, missing a machine's reading in 120 h\..* about \$155 for Orion/);
+    /^Dec 2026 so far: Orion ≥\$54\.24 over 333 h, missing a machine's reading in 120 h\..* about \$155 for Orion/);
+  const silent = [{ source: "hecate", last_hour: "2026-12-10T04:00:00Z", last_label: "Dec 9 9pm" }];
+  assert.match(tab.soFarText([nov, dec], tab.tileBucket([nov, dec]), "month", silent), /It counts hecate as still on, at the level from before the reading stopped\.$/);
+  assert.equal(tab.silentText(silent), "No power reading now from hecate (last one Dec 9 9pm). Hours without it are left out of the tiles and the share.");
+  assert.equal(tab.silentText([]), "");
   const rows = tab.tooltipRows(dec, ["circe"]);
   assert.equal(rows[0].kwh, "≥222 kWh");
   const total = rows.find((r) => r.name === "Orion total");
@@ -115,12 +121,12 @@ test("a lost machine feed marks Orion's numbers as a floor and does not pull the
 
 test("new year: the Year tiles keep last year's readings, the first days of January go on the line below", () => {
   const y26 = bucket({ label: "2026", hours_elapsed: 8760, overlap_hours: 2380, overlap_first_day: "Sep 22", overlap_last_day: "Dec 31" });
-  const y27 = bucket({ label: "2027", complete: false, hours_elapsed: 120, overlap_hours: 96, orion_usd_carried: 25,
+  const y27 = bucket({ label: "2027", complete: false, hours_elapsed: 120, overlap_hours: 96, orion_hours: 119, orion_usd_carried: 25,
     carried_hours: 0, house_usd: 41.5, house_priced_hours: 96 });
   const pick = tab.tileBucket([y26, y27]);
   assert.equal(pick.bucket.label, "2026");
   assert.match(tab.periodText(pick, "year"), /only Sep 22 to Dec 31 \(2,380 h\)/);
-  assert.equal(tab.soFarText([y26, y27], pick, "year"), "2027 so far: Orion $25.00. House $41.50 for the 96 h RMP has priced.");
+  assert.equal(tab.soFarText([y26, y27], pick, "year"), "2027 so far: Orion $25.00 over 119 h. House $41.50 for the 96 h RMP has priced.");
   // once this year has more readings than last year, it takes the tiles
   assert.equal(tab.tileBucket([y26, Object.assign({}, y27, { hours_elapsed: 2600, overlap_hours: 2500 })]).bucket.label, "2027");
 });
@@ -148,9 +154,10 @@ test("leading periods nobody measured are dropped; gaps and the last period neve
   assert.deepEqual(tab.trimLeadingEmpty([empty, empty]).map((b) => b.label), ["2024"]);
 });
 
-test("tooltip says how many partly measured hours the share left out", () => {
-  const rows = tab.tooltipRows(bucket({ overlap_hours: 20, partial_hours: 2, orion_share: 0.5 }), []);
-  assert.equal(rows.find((r) => r.name === "Orion share").note, "of the kWh, over 20 h both meters have; 2 partly measured h left out");
+test("tooltip says how many hours the share left out, blackouts included", () => {
+  // 24 h day: 20 fully measured, 1 partly, 3 with no Orion row at all
+  const rows = tab.tooltipRows(bucket({ orion_kwh: 40, overlap_hours: 20, measured_hours: 20, partial_hours: 1, orion_share: 0.5 }), []);
+  assert.equal(rows.find((r) => r.name === "Orion share").note, "of the kWh, over 20 h both meters have; 4 h left out, not every machine was measured");
 });
 
 test("a failed load blanks the previous numbers instead of leaving them up", () => {

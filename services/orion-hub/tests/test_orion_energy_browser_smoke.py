@@ -31,7 +31,7 @@ def _aggregate():
     keep = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and not n.decorator_list)
             or (isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
                 and n.targets[0].id in {"_DEFAULT_PERIODS", "_SOURCE_ORDER", "_COOLING", "_SHARE_MIN_COVERED_SEC",
-                                       "_RETIRED_FROM"})]
+                                       "_RETIRED_FROM", "_SILENT_AFTER_HOURS"})]
     future = ast.parse("from __future__ import annotations").body
     space = {"date": date, "datetime": datetime, "timedelta": timedelta, "timezone": timezone, "ZoneInfo": ZoneInfo,
              "Any": Any, "Iterable": Iterable, "Mapping": Mapping, "Optional": Optional}
@@ -39,11 +39,13 @@ def _aggregate():
     return space
 
 
-def _payload(space, grain: str) -> dict:
+def _payload(space, grain: str, circe_stops: datetime = NOW) -> dict:
     orion_rows, house_rows, price_rows = [], [], []
     hour = ORION_START
     while hour < NOW:
         for source, kwh in (("athena", 0.5), ("circe", 0.9), ("cooling", 0.1)):
+            if source == "circe" and hour >= circe_stops:
+                continue
             orion_rows.append({"hour_start": hour, "source": source, "kwh": kwh, "covered_sec": 3600.0})
         if hour < RMP_END:
             house_rows.append({"hour_start": hour, "kwh": 3.0})
@@ -52,7 +54,8 @@ def _payload(space, grain: str) -> dict:
     return space["aggregate_orion_energy"](
         orion_rows=orion_rows, house_rows=house_rows, price_rows=price_rows, grain=grain,
         periods=space["_DEFAULT_PERIODS"][grain], tz=ZoneInfo("America/Denver"), now=NOW,
-        source_spans=[{"source": s, "first_hour": ORION_START}
+        source_spans=[{"source": s, "first_hour": ORION_START,
+                       "last_hour": (circe_stops if s == "circe" else NOW) - timedelta(hours=1)}
                       for s in ("athena", "circe", "cooling")])
 
 
@@ -62,13 +65,14 @@ def test_time_frame_buttons_cost_chart_and_side_by_side_tooltips():
 
     space = _aggregate()
     asked: list[str] = []
+    circe_stops = [NOW]
 
     def handle(route):
         url = urlparse(route.request.url)
         if url.path == "/api/energy/orion":
             grain = parse_qs(url.query)["grain"][0]
             asked.append(grain)
-            return route.fulfill(body=json.dumps(_payload(space, grain)), content_type="application/json")
+            return route.fulfill(body=json.dumps(_payload(space, grain, circe_stops[0])), content_type="application/json")
         files = {"/static/orion-energy.html": "text/html", "/static/js/orion-energy.js": "application/javascript"}
         if url.path in files:
             return route.fulfill(body=(HUB / url.path.lstrip("/")).read_text(encoding="utf-8"), content_type=files[url.path])
@@ -116,6 +120,17 @@ def test_time_frame_buttons_cost_chart_and_side_by_side_tooltips():
         page.locator("#oeUsdChart .hit").nth(3).hover()  # Dec: RMP has not priced the newest hours
         tip = page.inner_text("#oeTooltip").split("\n")
         assert tip[tip.index("Orion total") + 2].startswith("≥$"), tip
+        assert page.inner_text("#oeStatus") == ""
+
+        click("day")  # the newest days have no RMP price: marked, not an empty "$0"
+        assert page.locator("#oeUsdChart .unpriced").count() > 0
+        assert page.locator("#oeKwhChart .unpriced").count() == 0
+        assert "not $0" in page.inner_text("#oeUsdLegend")
+
+        circe_stops[0] = datetime(2026, 12, 13, 9, tzinfo=timezone.utc)
+        click("month")
+        page.wait_for_function("() => document.getElementById('oeStatus').textContent.includes('circe')", timeout=5000)
+        assert "It counts circe as still on" in page.inner_text("#oeSoFar")
         if os.environ.get("ORION_ENERGY_SMOKE_SHOT"):
             page.screenshot(path=os.environ["ORION_ENERGY_SMOKE_SHOT"], full_page=True)
         assert errors == [], errors

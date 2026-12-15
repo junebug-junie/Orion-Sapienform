@@ -1,7 +1,9 @@
-"""Shadow tripwires over the door record (safe-sandbox A4).
+"""Tripwires over the door record (safe-sandbox A4).
 
-Minute loop outside Orion's reach. First 7 days: count only (no per-hit notices).
-Juniper then enables rules via DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES.
+Minute loop outside Orion's reach. The first 7 days only counted. Since 2026-12-15
+(Juniper: "put all the alarms into the pending attention panel") every rule is on and
+each alarm is a card in Hub's Pending Attention panel. DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES
+picks the rules. Nothing here blocks a call.
 """
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ import signal
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -38,6 +41,28 @@ RULES = (
 DEAD_MAN_RULES = frozenset({"dead_man_quiet", "dead_man_failed_writes", "dead_man_bus_down"})
 CENSUS_RULES = frozenset({"census_failed", "census_stale", "census_missing_rose"})
 CENSUS_STALE_SEC = 2 * 3600.0
+# What each alarm means, for the card. Plain words: Juniper reads these.
+PLAIN = {
+    "refused": "The Docker door refused a call from Orion's shell",
+    "dangerous_exec": "Orion's shell ran a risky command in a container (delete, drop, or database admin login)",
+    "env_leak_exec": "Orion's shell printed a container's settings, which can include passwords",
+    "unknown_turn": "A Docker call named a turn that has no recorded steps",
+    "no_header_while_turn": "A Docker call carried no turn id while a turn was running",
+    "dead_man_quiet": "Orion's turn is using Docker but its steps stopped being recorded",
+    "dead_man_failed_writes": "The Docker door could not write part of its record",
+    "dead_man_bus_down": "The Docker door lost the message bus, so steps are not being recorded",
+    "census_failed": "The hourly check of risky container settings failed",
+    "census_stale": "The hourly check of risky container settings has not run for over 2 hours",
+    "census_missing_rose": "More running containers reach the host without an approved entry",
+}
+# After a card for a rule, further hits for that rule wait this long and share one card.
+# Hub's panel loads the newest 50 cards, so the rules that fire every day wait longer.
+GROUP_SEC = 3600.0
+GROUP_SEC_BY_RULE = {"refused": 6 * 3600.0, "env_leak_exec": 6 * 3600.0,
+                     "unknown_turn": 24 * 3600.0, "no_header_while_turn": 24 * 3600.0}
+CARDS_FILE = ".tripwire_cards.json"
+CURSOR_FILE = ".tripwire_cursor.json"
+EXAMPLES_PER_CARD = 5
 # Claimed docker traffic within this window means "a turn is still talking to Docker".
 DOCKER_LIVE_SEC = 300.0
 DANGEROUS_RE = re.compile(
@@ -180,6 +205,9 @@ def notify_rules_from_env(raw: str) -> set[str]:
         name = part.strip()
         if not name:
             continue
+        if name == "all":
+            out |= set(RULES)
+            continue
         if name == "dead_man":
             out |= set(DEAD_MAN_RULES)
             continue
@@ -231,19 +259,37 @@ def census_alarms(
     return out
 
 
-def send_notice(url: str, token: str, message: str, rule: str) -> bool:
+def hit_line(row: dict[str, Any]) -> str:
+    """One line about a hit for a card. Never the command itself: the host record keeps it
+    unredacted, and a card goes to the bus, Postgres and Hub. call_id finds it in the record."""
+    reason = str(row.get("reason") or "")
+    if reason.startswith("bad_request"):
+        reason = "bad_request"
+    target = row.get("container") or str(row.get("path") or "").split("?", 1)[0][:120]
+    line = f"{row.get('decision')} {row.get('method')} {target}"
+    word = DANGEROUS_RE.search(_cmd_text(row))
+    if word:
+        line += f" matched={word.group(0)}"
+    if reason:
+        line += f" reason={reason[:120]}"
+    return f"{line} turn={row.get('claimed_turn') or '-'} call={row.get('call_id') or '-'}"
+
+
+def send_notice(url: str, token: str, message: str, rule: str, attention_id: str = "") -> bool:
     if not url:
         return False
+    # /attention/request makes a Pending Attention card. "warning" keeps it out of email.
     body = json.dumps({
-        "channel": "in_app",
-        "severity": "warning",
-        "title": f"Docker door tripwire: {rule}",
-        "message": message,
         "source_service": "orion-docker-door",
+        "reason": f"docker_door_{rule}",
+        "severity": "warning",
+        "message": message,
+        "require_ack": True,
         "context": {"rule": rule},
+        **({"attention_id": attention_id} if attention_id else {}),
     }).encode()
     req = urllib.request.Request(
-        url.rstrip("/") + "/notify",
+        url.rstrip("/") + "/attention/request",
         data=body,
         headers={"Content-Type": "application/json",
                  **({"X-Orion-Notify-Token": token} if token else {})},
@@ -257,8 +303,81 @@ def send_notice(url: str, token: str, message: str, rule: str) -> bool:
         return False
 
 
+class Cards:
+    """Queues alarms and sends them as cards: the first at once, repeats grouped.
+
+    Called like send_notice, so tick() can hand it every hit. The queue is kept in a file,
+    so a restart or a notify outage delays alarms and does not lose them. A retry reuses
+    the card's id, so a send that timed out after it landed does not make a second card.
+    """
+
+    def __init__(self, path: Optional[Path] = None, *,
+                 send: Callable[..., bool] = send_notice) -> None:
+        self.path = path
+        self.send = send
+        self.queue: dict[str, dict[str, Any]] = {}
+        self.sent_at: dict[str, float] = {}
+        if path is not None and path.is_file():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                self.queue, self.sent_at = dict(raw["queue"]), dict(raw["sent_at"])
+            except (OSError, ValueError, KeyError, TypeError):
+                logger.exception("DOCKER_DOOR tripwire_cards_unreadable path=%s", path)
+
+    def _save(self) -> None:
+        if self.path is not None:
+            _write_json(self.path, {"queue": self.queue, "sent_at": self.sent_at})
+
+    def __call__(self, _url: str, _token: str, message: str, rule: str) -> bool:
+        card = self.queue.setdefault(rule, {"id": str(uuid.uuid4()), "count": 0, "examples": []})
+        card["count"] += 1
+        if len(card["examples"]) < EXAMPLES_PER_CARD and message not in card["examples"]:
+            card["examples"].append(message)
+        self._save()
+        return True
+
+    def flush(self, url: str, token: str, *, now: Optional[float] = None) -> list[str]:
+        now = time.time() if now is None else now
+        sent: list[str] = []
+        for rule in sorted(self.queue):
+            last = self.sent_at.get(rule)
+            if last is not None and now - last < GROUP_SEC_BY_RULE.get(rule, GROUP_SEC):
+                continue
+            card = self.queue[rule]
+            text = "\n".join([f"{PLAIN.get(rule, rule)}: {card['count']} time{'' if card['count'] == 1 else 's'}.",
+                              *card["examples"]])
+            if self.send(url, token, text, rule, card["id"]):
+                self.sent_at[rule] = now
+                del self.queue[rule]
+                sent.append(rule)
+                self._save()
+        return sent
+
+
+def _write_json(path: Path, data: Any) -> None:
+    """Whole file or old file: a crash mid-write must not leave half a queue."""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def save_cursor(record_dir: Path, day: date, seen: set[str]) -> None:
+    _write_json(record_dir / CURSOR_FILE, {"day": day.isoformat(), "lines": len(seen)})
+
+
+def resume_seen(record_dir: Path, day: date) -> Optional[set[str]]:
+    """Lines of ``day`` already classified before a restart, or None with no cursor for it."""
+    try:
+        raw = json.loads((record_dir / CURSOR_FILE).read_text(encoding="utf-8"))
+        if raw["day"] != day.isoformat():
+            return None
+        return {f"docker-{day.isoformat()}.jsonl:{i}" for i in range(int(raw["lines"]))}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def scan(*, record_dir: Path, day: date, seen: set[str], known_turns: set[str],
-         turn_running: bool) -> list[tuple[str, dict[str, Any]]]:
+         turn_running: bool, now: Optional[datetime] = None) -> list[tuple[str, dict[str, Any]]]:
     """New hits since ``seen`` (keys are f\"{path}:{line_no}\")."""
     docker_path = record_dir / f"docker-{day.isoformat()}.jsonl"
     hits: list[tuple[str, dict[str, Any]]] = []
@@ -279,7 +398,12 @@ def scan(*, record_dir: Path, day: date, seen: set[str], known_turns: set[str],
                 continue
             if not isinstance(row, dict):
                 continue
-            for rule in classify_docker_row(row, known_turns=known_turns, turn_running=turn_running):
+            rules = classify_docker_row(row, known_turns=known_turns, turn_running=turn_running)
+            # A row read late (after a restart) cannot be judged by which turns run now.
+            ts = _parse_ts(row.get("ts") or row.get("at"))
+            if ts is not None and ((now or datetime.now(timezone.utc)) - ts).total_seconds() > TURN_RUNNING_SEC:
+                rules = [r for r in rules if r not in ("unknown_turn", "no_header_while_turn")]
+            for rule in rules:
                 hits.append((rule, row))
     return hits
 
@@ -404,12 +528,11 @@ def tick(
     in_shadow = shadow_active(started_on, today=day)
 
     for rule, row in scan(record_dir=record_dir, day=day, seen=seen, known_turns=known_turns,
-                          turn_running=turn_running):
+                          turn_running=turn_running, now=now):
         counts[rule] = int(counts.get(rule) or 0) + 1
         if in_shadow or rule not in notify_rules:
             continue
-        msg = (f"{row.get('decision')} {row.get('method')} {row.get('path')} "
-               f"turn={row.get('claimed_turn') or '-'} reason={row.get('reason')}")
+        msg = hit_line(row)
         if notice_fn(notify_url, notify_token, msg, rule):
             notified.append(rule)
 
@@ -488,6 +611,22 @@ def tick(
     return notified
 
 
+def _tick_day(folder: Path, day: date, seen: set[str], counts: dict[str, int], started: date,
+              notify_rules: set[str], url: str, token: str, cards: Cards) -> None:
+    """Classify the rows of a finished day that no tick has read, and update that day's counts."""
+    for rule, row in scan(record_dir=folder, day=day, seen=seen, known_turns=set(), turn_running=False,
+                          now=datetime.now(timezone.utc) + timedelta(seconds=TURN_RUNNING_SEC + 1)):
+        counts[rule] = int(counts.get(rule) or 0) + 1
+        if rule in notify_rules and not shadow_active(started, today=day):
+            cards(url, token, hit_line(row), rule)
+    path = folder / f"tripwire-counts-{day.isoformat()}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {"day": day.isoformat()}
+    path.write_text(json.dumps({**data, "counts": dict(counts)}, sort_keys=True) + "\n", encoding="utf-8")
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     folder = Path(os.environ.get("DOCKER_DOOR_RECORD_DIR", "/record"))
@@ -505,7 +644,9 @@ def main() -> None:
     notify_url = os.environ.get("ORION_NOTIFY_URL", "").strip()
     notify_token = os.environ.get("ORION_NOTIFY_TOKEN", "").strip()
     today = _today_utc()
-    seen, skipped = seed_seen_for_day(folder, today)
+    resumed = resume_seen(folder, today)
+    # No cursor for today: first run with this code, or down since before midnight.
+    seen, skipped = (resumed, 0) if resumed is not None else seed_seen_for_day(folder, today)
     count_path = folder / f"tripwire-counts-{today.isoformat()}.json"
     counts = load_counts(count_path)
     active_dead: set[str] = set()
@@ -532,6 +673,7 @@ def main() -> None:
     def _stop(*_a: object) -> None:
         stop["flag"] = True
 
+    cards = Cards(folder / CARDS_FILE)
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
     logger.info("DOCKER_DOOR tripwires_start started_on=%s notify_rules=%s counts=%s",
@@ -541,21 +683,25 @@ def main() -> None:
             # Roll seen/counts at UTC day boundary.
             day = _today_utc()
             if day != today:
+                # Finish the old day first: its last minute has rows no tick has read.
+                _tick_day(folder, today, seen, counts, started, notify_rules, notify_url, notify_token, cards)
                 today = day
-                seen, skipped = seed_seen_for_day(folder, today)
+                seen = set()
                 counts = load_counts(folder / f"tripwire-counts-{today.isoformat()}.json")
                 active_dead = set()
                 active_census = set()
-                if skipped:
-                    counts["skipped_while_down"] = int(counts.get("skipped_while_down") or 0) + skipped
             notified = tick(
                 record_dir=folder, seen=seen, counts=counts, started_on=started,
                 notify_rules=notify_rules, notify_url=notify_url, notify_token=notify_token,
                 active_dead=active_dead, active_census=active_census,
-                last_census_missing=last_census_missing,
+                last_census_missing=last_census_missing, notice_fn=cards,
             )
             if notified:
-                logger.info("DOCKER_DOOR tripwire_notices rules=%s", notified)
+                logger.info("DOCKER_DOOR tripwire_hits rules=%s", notified)
+            save_cursor(folder, today, seen)
+            sent = cards.flush(notify_url, notify_token)
+            if sent:
+                logger.info("DOCKER_DOOR tripwire_cards_sent rules=%s", sent)
         except Exception:  # noqa: BLE001
             logger.exception("DOCKER_DOOR tripwire_tick_failed")
         for _ in range(60):

@@ -24,6 +24,8 @@ scripts/new_worktree.sh <type> <short-task-name>
 cd ../Orion-Sapienform-<short-task-name>
 ```
 
+For work that sits on another open branch, name it as the base: `scripts/new_worktree.sh <type> <name> <base-branch>`.
+
 Do not run `git pull` in the primary checkout to get up to date. That is a deploy. See [deployments.md](deployments.md).
 
 Hooks enforce this: the `pre-commit` hook refuses commits in the shared checkout, and destructive-git guards cover `clean`/`reset --hard`/force checkout there. Escape hatch, per command and conscious only: `ORION_ALLOW_SHARED_CHECKOUT_WRITE=1`. New clone or silent hook: `scripts/install_git_safety_hooks.sh .`. `git stash` is shared across all worktrees: use it only to move uncommitted work from the shared checkout into a new worktree, never to park work.

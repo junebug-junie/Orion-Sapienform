@@ -37,7 +37,7 @@ Do not claim eval coverage if only tests ran.
 
 ## Local gates
 
-There is no single `make agent-check` command. Run these, then read `.github/workflows/` for the rest. Take the list from CI, not from memory.
+There is no single `make agent-check` command. Run these, then read `.github/workflows/` for the rest. Take the list from CI, not from memory: `.github/workflows/orion-static-gates.yml` runs on every pull request, and the `check-*` targets in the `Makefile` run single gates.
 
 ```bash
 git diff --check

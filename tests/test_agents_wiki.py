@@ -12,7 +12,8 @@ WIKI = ROOT / ".agents" / "wiki"
 MAX_RULES_BYTES = 7000
 # Pages that hold a rule an agent must not miss. rules.md is the only way it learns they exist.
 MUST_POINT_AT = {
-    "access.md", "backfills.md", "completion-status.md", "config.md", "contracts.md", "debugging.md",
+    "access.md", "backfills.md", "completion-status.md", "config.md", "confusion-protocol.md", "contracts.md",
+    "debugging.md", "pull-request-brief.md",
     "deployments.md", "design-mode.md", "digs.md", "git.md", "graphify.md", "juniper.md", "metrics.md",
     "orion.md", "pull-requests.md", "standards.md", "subagent-preamble.md", "testing.md", "tickets.md",
     "workflow.md",
@@ -28,6 +29,8 @@ def test_root_files_are_the_rules() -> None:
     for name in ("CLAUDE.md", "AGENTS.md"):
         assert (ROOT / name).is_symlink(), f"{name} must stay a link, or the two copies drift"
         assert (ROOT / name).resolve() == RULES.resolve()
+        # A checkout without symlinks holds one line of path text here, not the rules.
+        assert (ROOT / name).read_text(encoding="utf-8").startswith("# Orion rules\n")
 
 
 def test_rules_stay_short() -> None:
@@ -45,6 +48,12 @@ def test_pages_named_in_rules_exist() -> None:
     named = set(re.findall(r"`([a-z\-]+\.md)`", RULES.read_text(encoding="utf-8")))
     assert MUST_POINT_AT <= named, f"rules.md no longer points at {sorted(MUST_POINT_AT - named)}"
     assert named <= _pages(), sorted(named - _pages())
+
+
+def test_every_page_is_reached_from_the_work_not_only_the_index() -> None:
+    for page in _pages():
+        others = [RULES, *(p for p in WIKI.glob("*.md") if p.name not in {page, "README.md"})]
+        assert any(page in p.read_text(encoding="utf-8") for p in others), f"only the index names {page}"
 
 
 def test_wiki_links_resolve() -> None:

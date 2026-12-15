@@ -44,6 +44,8 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # Public repo: anyone can comment, and the agent reads the whole thread. So no general shell:
           # file tools plus read-only git. It cannot run env/printenv or curl, so it cannot echo the token.
+          # The prompt line repeats four safety rules on purpose: a backstop if the run does not load
+          # .agents/rules.md. Change both together.
           claude_args: |
             --allowedTools "Edit,Read,Write,Glob,Grep,Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*)"
             --append-system-prompt "Repo rules (CLAUDE.md): open PRs as drafts, never merge, never force-push, never commit secrets or .env files. Answer in short plain words; lead with the answer."

@@ -60,6 +60,7 @@ production writes, destructive migrations, DROP TABLE, TRUNCATE, docker volume r
 rm -rf, git reset --hard, git clean -fd, git push --force
 ```
 
+- For any other production write, state the exact action and wait for her yes.
 - For a deploy, name the services, what stops, and for how long. Then put `ORION_DEPLOY_ASK="<that>"` in front of the command. A yes covers that one deploy.
 - Silence is not a yes. A guard that did not fire is not a yes.
 - Never merge a pull request. Juniper merges.

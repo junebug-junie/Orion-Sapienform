@@ -6,10 +6,11 @@
 # tooling this script doesn't touch or replace).
 #
 # Usage:
-#   scripts/new_worktree.sh <type> <name>
+#   scripts/new_worktree.sh <type> <name> [<base>]   (base default: fresh origin/main)
 #
 # Example:
 #   scripts/new_worktree.sh feat my-thing
+#   scripts/new_worktree.sh feat my-thing feat/open-branch   # stacked: start from another branch
 #   -> creates ../Orion-Sapienform-my-thing on branch feat/my-thing
 #
 # type must be one of: feat fix chore docs test (matches AGENTS.md section 2's
@@ -19,9 +20,10 @@ set -e
 
 TYPE="$1"
 NAME="$2"
+BASE="$3"
 
 if [ -z "$TYPE" ] || [ -z "$NAME" ]; then
-    echo "Usage: scripts/new_worktree.sh <type> <name>" >&2
+    echo "Usage: scripts/new_worktree.sh <type> <name> [<base>]" >&2
     echo "  type: feat | fix | chore | docs | test" >&2
     exit 1
 fi
@@ -68,11 +70,19 @@ fi
 
 # Branch from fresh origin/main, not from the caller's HEAD: the primary checkout's main is often
 # behind, because pulling there is a deploy. No origin/main (a bare clone, a test repo): use HEAD.
-git -C "$REPO_ROOT" fetch --quiet origin main 2>/dev/null ||
-    echo "warning: could not fetch origin main; using the last fetched copy" >&2
-START=HEAD
-if git -C "$REPO_ROOT" rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
-    START=refs/remotes/origin/main
+# --no-write-fetch-head: other sessions share the primary checkout and may be reading FETCH_HEAD.
+if [ -n "$BASE" ]; then
+    START=$(git rev-parse --verify --quiet "$BASE^{commit}") || {
+        echo "error: base $BASE is not a commit or branch here" >&2
+        exit 1
+    }
+else
+    git -C "$REPO_ROOT" fetch --quiet --no-write-fetch-head origin main 2>/dev/null ||
+        echo "warning: could not fetch origin main; using the last fetched copy" >&2
+    START=HEAD
+    if git -C "$REPO_ROOT" rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+        START=refs/remotes/origin/main
+    fi
 fi
 
 _STDERR_TMP=$(mktemp)

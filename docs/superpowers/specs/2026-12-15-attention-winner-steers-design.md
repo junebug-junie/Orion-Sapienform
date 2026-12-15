@@ -135,13 +135,14 @@ grant, and the blind-list check covers it.
 
 ## Missing questions
 
-1. **Should "Juniper is browsing the Hub" be offered?** It is the most frequent winner (124 of 449). Recommended:
-   yes. Taking it out by hand would be Juniper's view deciding Orion's attention again. If it bores Orion, the halving
-   rule quiets it.
-2. **Retire the Cognitive Loops panel and its Resolve/Dismiss buttons?** 23 of its 50 cards come from a writer retired
-   on 2026-11-24. Recommended: yes, in patch 2. Keep the chat rows, which Orion's temporal self reads.
-3. **Is it all right that Orion sometimes does not get told what won?** The coin flip hides about 3 wins a day for 28
-   days. Recommended: yes, and tell Orion the test exists without saying which wins were hidden.
+All three answered by Juniper, 2026-12-15:
+
+1. **Offer "Juniper is browsing the Hub"?** Yes. It is the most frequent winner (124 of 449). If it bores Orion, the
+   halving rule quiets it.
+2. **Retire the Cognitive Loops panel and its Resolve/Dismiss buttons?** Yes, in patch 2. Keep the chat rows, which
+   Orion's temporal self reads.
+3. **Hide about 3 wins a day from Orion for 28 days?** No preference, so the default stands: run the coin flip, and
+   tell Orion the test exists without saying which wins were hidden.
 
 Not known yet, to settle in patch 1: whether every winning source has a row that says what happened (UNVERIFIED for
 the two joint-forecast sources and "Strain news").
@@ -186,7 +187,7 @@ the two joint-forecast sources and "Strain news").
 
 - **Patch 1: make the contest dependable.** Self-recovery for issue #5004. Nothing else is testable while it can
   freeze for 40 hours.
-- **Patch 2: take Juniper's verdicts out.** Remove the lookup, and the panel if question 2 is yes.
+- **Patch 2: take Juniper's verdicts out.** Remove the lookup, and the Cognitive Loops panel with its Resolve/Dismiss routes.
 - **Patch 3: the offer and the coin flip,** as above. The 28 days start at its first live offer.
 
 Issue #3817 (the 90-second window) is not needed here: an offer carries its win's id. It stays its own ticket.

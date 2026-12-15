@@ -28,18 +28,30 @@ def main(argv: list[str]) -> int:
     hook, settings = home / "hooks" / NAME, home / "settings.json"
     # A missing file must not block every command (python3 exits 2 on a missing script, and 2 means block).
     entry = {"matcher": MATCHER, "hooks": [{
-        "type": "command", "command": f'[ ! -f "{hook}" ] || python3 "{hook}"', "timeout": 60}]}
+        "type": "command", "command": f'[ ! -f "{hook}" ] || python3 "{hook}"', "timeout": 90}]}
+    settings = settings.resolve()          # a symlinked settings file stays a symlink
     data = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
     groups = data.get("hooks", {}).get("PreToolUse", [])
     ours = [g for g in groups if any(NAME in h.get("command", "") for h in g.get("hooks", []))]
 
-    if "--check" in argv:
+    if "--check" in argv or "--session-start" in argv:
         ok = ours == [entry] and hook.exists() and hook.read_bytes() == SOURCE.read_bytes()
+        if "--session-start" in argv:
+            # Only the primary checkout holds the version that should be installed (.git is a folder there).
+            if not ok and (SOURCE.parents[2] / ".git").is_dir():
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext":
+                    "The hook that asks Juniper before any deploy is missing or out of date on this host. Tell Juniper; "
+                    "the fix is: python3 scripts/install_deploy_permission_gate.py"}}))
+            return 0
         print("deploy permission hook: " + ("installed and current" if ok else "MISSING or out of date; run this script"))
         return 0 if ok else 1
 
     remove = "--remove" in argv
-    kept = [g for g in groups if g not in ours]
+    kept = []
+    for g in groups:                       # take out only our own entry, not another hook in the same group
+        rest = [h for h in g.get("hooks", []) if NAME not in h.get("command", "")]
+        if rest or g not in ours:
+            kept.append({**g, "hooks": rest} if g in ours else g)
     wanted = kept if remove else [entry, *kept]
     if wanted != groups:
         if settings.exists():
@@ -48,6 +60,10 @@ def main(argv: list[str]) -> int:
         tmp = settings.with_suffix(".json.tmp")
         tmp.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        if settings.exists():
+            shutil.copymode(settings, tmp)
+        else:
+            tmp.chmod(0o600)
         os.replace(tmp, settings)
     if remove:
         hook.unlink(missing_ok=True)

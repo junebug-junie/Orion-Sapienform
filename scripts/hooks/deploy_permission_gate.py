@@ -32,13 +32,16 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
+import time
 
 ASK_VAR = "ORION_DEPLOY_ASK"
 MIN_ASK_CHARS = 15
 MAX_DEPTH = 4
 MAX_SCRIPT_BYTES = 200_000
+SCAN_SECONDS = 25          # past this the answer is "ask": a hook that times out would let the command run
 
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time"}
@@ -62,12 +65,12 @@ MAKE_WORDS = {"up", "deploy", "redeploy", "restart", "recreate", "rebuild", "dow
 MAKE_SAFE_WORDS = {"check", "test", "status", "eval", "dry", "list"}
 BRINGUP_RE = re.compile(r"container-bringup|compose_service_bringup")
 PROGRAM_CALLS = re.compile(r"subprocess|os\.system|Popen|execSync|execFile|spawn|child_process")
-PROGRAM_DEPLOY = re.compile(
-    r"safe_docker_build[^\n]{0,160}\b(?:up|restart|stop|down)\b|rebuild_services_from_git_diff"
-    r"|\bdocker(?:-compose)?\b[^\n;]{0,160}?['\"\s](?:up|restart|stop|start|kill|down|rm)['\"\s,\])]"
-    r"|\bgit\b[^\n;]{0,120}?['\"\s]pull\b"
-)
-FALLBACK = re.compile(r"\bgit\b[^\n]*\bpull\b|\bdocker\b[^\n]*\b(?:up|restart|stop|down|kill)\b"
+# A command inside a Python or Node program: a string handed to a run-like call, or a list of words.
+PROGRAM_STRING = re.compile(r"(?:system|run|Popen|call|check_output|getoutput|exec\w*|spawn\w*)\(\s*[rbf]{0,2}(['\"`])(.+?)\1")
+PROGRAM_LIST = re.compile(r"\[([^\[\]]{3,600})\]")
+PROGRAM_WORD = re.compile(r"[rbf]{0,2}'([^'\n]*)'|[rbf]{0,2}\"([^\"\n]*)\"|([A-Za-z_]\w*)")
+THROWAWAY = re.compile(r"pgtest|throwaway|scratch|(?:^|[-_=])test(?:[-_]|\b)")
+FALLBACK = re.compile(r"\bgit\b[^\n]*\bpull\b|\bdocker\b[^\n]*\b(?:up|restart|start|stop|down|kill|rm)\b"
                       r"|safe_docker_build|rebuild_services_from_git_diff")
 
 
@@ -81,13 +84,53 @@ class Stmt:
         self.op = ""
         self.bodies: list[str] = []
         self.subs: list[str] = []
+        self.infile = ""       # < file
+        self.outfile = ""      # > file
+
+
+class Unclosed(Exception):
+    """A quote or bracket never closes, so the rest of the text cannot be read as commands."""
+
+
+class OutOfTime(Exception):
+    pass
+
+
+_HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)([\w.]+)\2")
 
 
 def _close_paren(text: str, i: int) -> int:
-    """Index of the ")" that closes an already-open "(", quotes respected; len(text) if none."""
-    depth, quote = 1, ""
+    """Index of the ")" that closes an already-open "(". Quotes, comments and heredoc bodies are
+    skipped: an apostrophe in a commit message written with <<'EOF' opens no quote."""
+    depth, quote, tags = 1, "", []
     while i < len(text):
         c = text[i]
+        if not quote:
+            m = None if text.startswith("<<<", i) else _HEREDOC.match(text, i)
+            if m:
+                tags.append((m.group(3), bool(m.group(1))))
+                i = m.end()
+                continue
+            if text.startswith("<<<", i):
+                i += 3
+                continue
+            if c == "#" and text[i - 1] in " \t\n(;":
+                i = text.find("\n", i)
+                if i < 0:
+                    break
+                continue
+            if c == "\n" and tags:
+                i += 1
+                for tag, strip in tags:
+                    while i < len(text):
+                        j = text.find("\n", i)
+                        j = len(text) if j < 0 else j
+                        line = text[i:j]
+                        i = j + 1
+                        if (line.lstrip("\t") if strip else line) == tag:
+                            break
+                tags = []
+                continue
         if c == "\\" and quote != "'":
             i += 2
             continue
@@ -103,14 +146,14 @@ def _close_paren(text: str, i: int) -> int:
             if depth == 0:
                 return i
         i += 1
-    return len(text)
+    raise Unclosed
 
 
 def parse(text: str) -> list[Stmt]:
     out: list[Stmt] = []
     stmt = Stmt()
     cur: str | None = None
-    skip_word = False          # the next word is a redirect target
+    skip_word = ""             # "<" or ">": the next word is a redirect target
     pending: list[tuple[str, bool, Stmt]] = []
     want_heredoc: bool | None = None
     i, n = 0, len(text)
@@ -123,7 +166,11 @@ def parse(text: str) -> list[Stmt]:
             pending.append((cur, want_heredoc, stmt))
             want_heredoc = None
         elif skip_word:
-            skip_word = False
+            if skip_word == "<":
+                stmt.infile = cur
+            elif skip_word == ">":
+                stmt.outfile = cur
+            skip_word = ""
         else:
             stmt.words.append(cur)
         cur = None
@@ -141,9 +188,18 @@ def parse(text: str) -> list[Stmt]:
             if text[i + 1:i + 2] != "\n":
                 cur = (cur or "") + text[i + 1:i + 2]
             i += 2
+        elif text.startswith("$'", i):       # $'it\'s'
+            j = i + 2
+            while j < n and text[j] != "'":
+                j += 2 if text[j] == "\\" else 1
+            if j >= n:
+                raise Unclosed
+            cur = (cur or "") + text[i + 2:j].replace("\\'", "'").replace("\\n", "\n")
+            i = j + 1
         elif c == "'":
             j = text.find("'", i + 1)
-            j = n if j < 0 else j
+            if j < 0:
+                raise Unclosed
             cur = (cur or "") + text[i + 1:j]
             i = j + 1
         elif c == '"':
@@ -167,6 +223,8 @@ def parse(text: str) -> list[Stmt]:
                 else:
                     cur += text[i]
                     i += 1
+            if i >= n:
+                raise Unclosed
             i += 1
         elif text.startswith("$(", i) or text.startswith("<(", i) or text.startswith(">(", i):
             j = _close_paren(text, i + 2)
@@ -192,7 +250,7 @@ def parse(text: str) -> list[Stmt]:
             i += 2 if c == "&" else 1
             while i < n and text[i] in ">&|":
                 i += 1
-            skip_word = True
+            skip_word = ">"
         elif c == "<":
             if cur is not None and cur.isdigit():
                 cur = None
@@ -203,7 +261,7 @@ def parse(text: str) -> list[Stmt]:
                     i += 1
                 line_end = text.find("\n", i)
                 stmt.bodies.append(text[i:n if line_end < 0 else line_end].strip("'\" "))
-                skip_word = True
+                skip_word = "<<<"
             elif text.startswith("<<", i):
                 strip = text.startswith("<<-", i)
                 want_heredoc = strip
@@ -212,7 +270,7 @@ def parse(text: str) -> list[Stmt]:
                 i += 1
                 if text[i:i + 1] == "&":
                     i += 1
-                skip_word = True
+                skip_word = "<"
         elif c == "\n":
             end_stmt("\n")
             i += 1
@@ -253,20 +311,29 @@ class Ctx:
         self.asked = False             # ORION_DEPLOY_ASK reaches this command
         self.ask_text = ""
         self.preflight = False         # safe_docker_build.sh only runs its checks
+        self.other_docker = False      # DOCKER_HOST or DOCKER_CONTEXT points elsewhere
+        self.args: list[str] = []      # "$@" inside a script
+        self.files: dict[str, str] = {}    # files this command wrote: path -> text (shared)
+        self.created: set[str] = set()     # containers this command made itself (shared)
+        self.seen: dict[tuple, list] = {}  # scripts already read (shared)
+        self.deadline = time.monotonic() + SCAN_SECONDS
         self.depth = 0
 
     def child(self) -> "Ctx":
         c = Ctx(self.cwd or "")
         c.cwd, c.vars, c.remote = self.cwd, dict(self.vars), self.remote
         c.asked, c.ask_text, c.depth = self.asked, self.ask_text, self.depth + 1
-        c.preflight = self.preflight
+        c.preflight, c.other_docker, c.args = self.preflight, self.other_docker, self.args
+        c.files, c.created, c.seen, c.deadline = self.files, self.created, self.seen, self.deadline
         return c
 
 
 class Finding:
-    def __init__(self, what: str, ctx: Ctx, pull_dir: str | None = None) -> None:
+    """kind: "pull", "rebuild" (the post-pull run) or "up" (one service); top: the local checkout it uses."""
+
+    def __init__(self, what: str, ctx: Ctx, kind: str = "", top: str | None = None) -> None:
         self.what = what + (f" on {ctx.remote}" if ctx.remote else "")
-        self.asked, self.ask_text, self.pull_dir = ctx.asked, ctx.ask_text, pull_dir
+        self.asked, self.ask_text, self.kind, self.top = ctx.asked, ctx.ask_text, kind, top
 
 
 def _run(args: list[str], timeout: float, cwd: str | None = None) -> subprocess.CompletedProcess | None:
@@ -276,20 +343,22 @@ def _run(args: list[str], timeout: float, cwd: str | None = None) -> subprocess.
         return None
 
 
-_VAR = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+_VAR = re.compile(r"\$(?:\{(\w+)(?::?-([^}]*))?\}|([A-Za-z_]\w*|\d))")
+_WHICH = re.compile(r"\$\((?:which|command -v|type -P) +([\w.-]+)\)")
 
 
 def _expand(word: str, ctx: Ctx) -> str:
     def value(m: re.Match) -> str:
-        name = m.group(1) or m.group(2)
+        name = m.group(1) or m.group(3)
+        default = m.group(0) if m.group(2) is None else m.group(2)
         if name in ctx.vars:
             return ctx.vars[name]
-        return m.group(0) if ctx.remote else os.environ.get(name, m.group(0))
-    return _VAR.sub(value, word)
+        return default if ctx.remote else os.environ.get(name, default)
+    return _VAR.sub(value, _WHICH.sub(lambda m: m.group(1), word))
 
 
 def _unknown(word: str) -> bool:
-    return "$" in word
+    return "$" in word or word == "{}"       # {} is xargs' stand-in for a name
 
 
 def _resolve(path: str, ctx: Ctx) -> str | None:
@@ -329,8 +398,11 @@ def _git(args: list[str], ctx: Ctx) -> list[Finding]:
     directory: str | None = ctx.cwd
     i = 0
     while i < len(args) and args[i].startswith("-"):
-        if args[i] == "-C" and i + 1 < len(args):
-            directory = _resolve(args[i + 1], ctx)
+        flag, _, value = args[i].partition("=")
+        if flag in {"-C", "--work-tree", "--git-dir"} and (value or i + 1 < len(args)):
+            directory = _resolve(value or args[i + 1], ctx)
+            if flag == "--git-dir" and directory and os.path.basename(directory) == ".git":
+                directory = os.path.dirname(directory)
         i += 2 if args[i] in {"-C", "-c", "--git-dir", "--work-tree", "--namespace"} else 1
     if i >= len(args) or args[i] not in {"pull", "merge"}:
         return []
@@ -346,18 +418,19 @@ def _git(args: list[str], ctx: Ctx) -> list[Finding]:
     top = deploying_checkout(directory)
     if not top:
         return []
-    return [Finding(f"runs git {sub} in the live checkout ({top}), which rebuilds and restarts services", ctx, top)]
+    return [Finding(f"runs git {sub} in the live checkout ({top}), which rebuilds and restarts services", ctx, "pull", top)]
 
 
-def _is_service_container(name: str) -> bool:
-    """True when docker compose made this container. Claude's own throwaway test containers were
-    not, and a name that does not exist restarts nothing. No answer from docker counts as yes."""
-    proc = _run(["docker", "inspect", "-f", '{{index .Config.Labels "com.docker.compose.project"}}', name], 5)
-    if proc is None:
-        return True
-    if proc.returncode != 0:
-        return "no such" not in (proc.stdout + proc.stderr).lower()
-    return bool(proc.stdout.strip().replace("<no value>", ""))
+def service_containers(names: list[str]) -> list[str]:
+    """The names that docker compose made. Claude's own throwaway test containers were not, and a
+    name that does not exist restarts nothing. No answer from docker counts as yes for all."""
+    if not names:
+        return []
+    proc = _run(["docker", "inspect", "-f", '{{.Name}} {{index .Config.Labels "com.docker.compose.project"}}', *names], 6)
+    if proc is None or (proc.returncode != 0 and "no such" not in (proc.stdout + proc.stderr).lower()):
+        return names
+    rows = [line.lstrip("/").split(None, 1) for line in proc.stdout.splitlines() if line.strip()]
+    return [row[0] for row in rows if len(row) == 2 and row[1] != "<no value>"]
 
 
 def _docker(args: list[str], ctx: Ctx, via_xargs: bool) -> list[Finding]:
@@ -372,8 +445,16 @@ def _docker(args: list[str], ctx: Ctx, via_xargs: bool) -> list[Finding]:
     if not rest:
         return []
     verb, tail = rest[0], rest[1:]
+    if verb == "exec":
+        _, inner = _skip_flags(tail, {"-u", "--user", "-w", "--workdir", "-e", "--env", "--env-file"})
+        if len(inner) > 1 and os.path.basename(inner[1]) in {"kill", "pkill", "killall", "supervisorctl", "reboot"}:
+            return [Finding(f"stops a process inside {inner[0]}", ctx)]
+        return []
     if verb == "run":
         joined = " ".join(tail)
+        named = re.search(r"--name[= ](\S+)", joined)
+        if named and not named.group(1).startswith("orion-athena"):
+            ctx.created.add(named.group(1))
         if "--rm" in tail:             # a throwaway, such as a test database
             return []
         if re.search(r"--name[= ]orion-", joined) or re.search(r"--restart[= ](?!no\b)", joined):
@@ -381,11 +462,12 @@ def _docker(args: list[str], ctx: Ctx, via_xargs: bool) -> list[Finding]:
         return []
     if verb not in CONTAINER_VERBS:
         return []
-    names = [w for w in tail if not w.startswith("-")]
-    if ctx.remote or other_host or via_xargs or any(_unknown(w) for w in names):
+    names = [w for w in tail if not w.startswith("-") and w not in ctx.created]
+    names = [w for w in names if not (_unknown(w) and THROWAWAY.search(w))]
+    if ctx.remote or other_host or ctx.other_docker or via_xargs or any(_unknown(w) for w in names):
         hit = names
     else:
-        hit = [w for w in names if _is_service_container(w)]
+        hit = service_containers(names)
     if not hit and not via_xargs:
         return []
     return [Finding(f"runs docker {verb} on {', '.join(hit) or 'a list of containers'}", ctx)]
@@ -393,9 +475,13 @@ def _docker(args: list[str], ctx: Ctx, via_xargs: bool) -> list[Finding]:
 
 def _compose(args: list[str], ctx: Ctx) -> list[Finding]:
     flags, rest = _skip_flags(args, COMPOSE_VALUE_FLAGS)
-    if not rest or rest[0] not in COMPOSE_VERBS or "--dry-run" in flags + rest or "--help" in rest:
+    if not rest or "--dry-run" in flags + rest or "--help" in rest:
+        return []
+    if rest[0] not in COMPOSE_VERBS and not (rest[0] == "run" and {"-d", "--detach"} & set(rest)):
         return []
     files = [flags[i + 1] for i, f in enumerate(flags[:-1]) if f in {"-f", "--file"}]
+    if files and not ctx.remote and all(f.startswith("/tmp/") for f in files):     # a throwaway stack
+        return []
     names = [w for w in rest[1:] if not w.startswith("-")]
     target = ", ".join(names or files or [ctx.cwd or "a compose file"])
     return [Finding(f"runs docker compose {rest[0]} for {target}", ctx)]
@@ -405,26 +491,29 @@ def _script(path: str, args: list[str], ctx: Ctx, kind: str) -> list[Finding]:
     """A script run by path. The two deploy scripts are known by name; others are read."""
     name = os.path.basename(path)
     if name == "safe_docker_build.sh":
-        verb = next((a for a in args[1:] if a in COMPOSE_VERBS), None)
-        if verb is None or ctx.preflight:
+        _, rest = _skip_flags(args[1:], COMPOSE_VALUE_FLAGS | {"--compose-file"})
+        if not rest or rest[0] not in COMPOSE_VERBS or ctx.preflight:
             return []
-        doing = {"up": "deploys (rebuilds or restarts)"}.get(verb, f"runs '{verb}' on")
-        return [Finding(f"{doing} {args[0]}", ctx)]
+        doing = {"up": "deploys (rebuilds or restarts)"}.get(rest[0], f"runs '{rest[0]}' on")
+        return [Finding(f"{doing} {args[0]}", ctx, "up" if rest[0] == "up" else "", _script_top(path, ctx))]
     if name == "rebuild_services_from_git_diff.sh":
         if {"--dry-run", "--list-only", "-h", "--help"} & set(args):
             return []
-        return [Finding("rebuilds and restarts services (the post-pull deploy run)", ctx)]
+        named = " ".join(args) if "--services" in args else ""
+        return [Finding(f"rebuilds and restarts services (the post-pull deploy run{' ' + named if named else ''})",
+                        ctx, "up" if named else "rebuild", _script_top(path, ctx))]
     if name == "install_deploy_permission_gate.py" and "--remove" in args:
         return [Finding("turns off the check that asks you before a deploy", ctx)]
-    full = None if ctx.remote else _resolve(path, ctx)
-    if not full or ctx.depth >= MAX_DEPTH or not os.path.isfile(full):
+    if {"--check", "--dry-run", "--help"} & set(args):
         return []
-    try:
-        if os.path.getsize(full) > MAX_SCRIPT_BYTES:
-            return []
-        with open(full, encoding="utf-8", errors="replace") as fh:
-            text = fh.read()
-    except OSError:
+    # Over ssh the same path in this host's checkout stands in for the remote file.
+    full = _resolve(path, ctx)
+    text = _read(full, ctx)
+    if text is None:
+        if ctx.remote and (COMPOSE_VERBS & set(args)):
+            return [Finding(f"runs {name} {' '.join(args)}", ctx)]
+        return []
+    if ctx.depth >= MAX_DEPTH:
         return []
     if kind == "program":
         # Repo programs mention docker in comments and messages; only read throwaway ones.
@@ -434,15 +523,48 @@ def _script(path: str, args: list[str], ctx: Ctx, kind: str) -> list[Finding]:
         if re.match(r"#!.*\b(?:python|node)", first) and full.startswith(("/tmp/", "/var/tmp/")):
             return _program(text, ctx)
         return []
-    inner = ctx.child()
-    inner.vars.update({str(i + 1): a for i, a in enumerate(args)})
-    return [Finding(f"{f.what} (inside {name})", inner, f.pull_dir) for f in scan(text, inner)]
+    key = (full, tuple(args), ctx.remote, ctx.asked, ctx.cwd)
+    if key not in ctx.seen:
+        ctx.seen[key] = []         # a script that calls itself is read once
+        inner = ctx.child()
+        inner.args = args
+        inner.vars.update({str(i + 1): a for i, a in enumerate(args)})
+        inner.vars["0"] = full or path
+        hits = scan(text, inner)
+        for f in hits:
+            f.what += f" (inside {name})"
+        ctx.seen[key] = hits
+    return ctx.seen[key]
+
+
+def _read(full: str | None, ctx: Ctx) -> str | None:
+    if not full:
+        return None
+    if full in ctx.files:          # written earlier in this same command, so not on disk yet
+        return ctx.files[full]
+    try:
+        if not os.path.isfile(full) or os.path.getsize(full) > MAX_SCRIPT_BYTES:
+            return None
+        with open(full, encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def _script_top(path: str, ctx: Ctx) -> str | None:
+    full = None if ctx.remote else _resolve(path, ctx)
+    return deploying_checkout(os.path.dirname(full)) if full and os.path.isfile(full) else None
 
 
 def _program(text: str, ctx: Ctx) -> list[Finding]:
-    if PROGRAM_CALLS.search(text) and PROGRAM_DEPLOY.search(text):
-        return [Finding("runs a program that calls a deploy, restart or pull command", ctx)]
-    return []
+    """Commands a Python or Node program would run: run-like calls with a string, and word lists."""
+    if not PROGRAM_CALLS.search(text):
+        return []
+    commands = [m.group(2) for m in PROGRAM_STRING.finditer(text)]
+    for m in PROGRAM_LIST.finditer(text):
+        words = [a or b or (f"${name}_" if name else "''") for a, b, name in PROGRAM_WORD.findall(m.group(1))]
+        commands.append(" ".join(w if re.fullmatch(r"[\w./:@=${}-]+", w) else shlex.quote(w) for w in words))
+    return [f for c in commands for f in scan(c, ctx.child())]
 
 
 def _command(words: list[str], stmt: Stmt, piped: list[str], ctx: Ctx) -> list[Finding]:
@@ -455,10 +577,16 @@ def _command(words: list[str], stmt: Stmt, piped: list[str], ctx: Ctx) -> list[F
         elif re.match(r"[A-Za-z_]\w*=", words[0]):     # after env / sudo
             _assign(words[0], ctx, exported=True)
             words = words[1:]
+        elif head == "function":                        # function name { body
+            words = words[2:]
         elif head in WRAPPERS:
             value_flags, positional = WRAPPERS[head]
             via_xargs = via_xargs or head == "xargs"
-            _, words = _skip_flags(words[1:], value_flags)
+            flags, words = _skip_flags(words[1:], value_flags)
+            for i, flag in enumerate(flags):
+                if head == "env" and flag in {"-C", "--chdir"} and i + 1 < len(flags):
+                    ctx = ctx.child()
+                    ctx.cwd = _resolve(flags[i + 1], ctx)
             words = words[positional:]
             if len(words) >= 2 and words[0] == "-c":    # flock FILE -c 'command'
                 words = ["sh"] + words
@@ -468,8 +596,22 @@ def _command(words: list[str], stmt: Stmt, piped: list[str], ctx: Ctx) -> list[F
         return []
     head, args = os.path.basename(words[0]), words[1:]
     inputs = stmt.bodies + piped
+    if stmt.infile and (head in SHELLS or head == "ssh"):
+        text = _read(_resolve(_expand(stmt.infile, ctx), ctx), ctx)
+        inputs = inputs + ([text] if text else [])
 
-    if head == "cd":
+    if head in {"cat", "echo", "printf", "tee"}:       # remember a script this command writes
+        target = stmt.outfile or (next((a for a in args if not a.startswith("-")), "") if head == "tee" else "")
+        full = _resolve(_expand(target, ctx), ctx) if target else None
+        if full:
+            text = "\n".join(inputs if head in {"cat", "tee"} else [" ".join(args)])
+            ctx.files[full] = ctx.files.get(full, "") + "\n" + text
+        return []
+    if head == "trap" and args:
+        return scan(args[0], ctx.child())
+    if head in {"reboot", "poweroff", "halt", "shutdown"}:
+        return [Finding(f"runs {head}, which stops every service", ctx)]
+    if head in {"cd", "pushd"}:
         target = [a for a in args if not a.startswith("-")]
         ctx.cwd = _resolve(target[0], ctx) if target else os.path.expanduser("~")
         return []
@@ -507,6 +649,7 @@ def _command(words: list[str], stmt: Stmt, piped: list[str], ctx: Ctx) -> list[F
     if head == "tmux":
         inner = ctx.child()
         inner.cwd = None
+        inner.asked, inner.ask_text = False, ""     # tmux does not pass the variable on; it must be in the typed command
         found = [f for a in args if " " in a for f in scan(a, inner)]
         typed = next((i for i, a in enumerate(args) if a in {"send-keys", "send"}), None)
         if not found and typed is not None:
@@ -531,11 +674,13 @@ def _command(words: list[str], stmt: Stmt, piped: list[str], ctx: Ctx) -> list[F
         return []
     if head == "systemctl":
         rest = [a for a in args if not a.startswith("-")]
-        if rest and rest[0] in SYSTEMCTL_VERBS:
+        if rest and (rest[0] in SYSTEMCTL_VERBS or (rest[0] in {"enable", "disable"} and "--now" in args)
+                     or rest[0] in {"reboot", "poweroff"}):
             return [Finding(f"runs systemctl {' '.join(rest)}", ctx)]
         return []
     if head in {"curl", "wget", "http"}:
-        if any(BRINGUP_RE.search(a) for a in args):
+        sends = any(a in {"POST", "-XPOST"} or a.startswith(("-d", "--data", "--json", "--post")) for a in args)
+        if sends and any(BRINGUP_RE.search(a) for a in args):
             return [Finding("asks Hub to rebuild and start a service", ctx)]
         return []
     if "/" in words[0]:
@@ -548,6 +693,9 @@ def _assign(word: str, ctx: Ctx, exported: bool) -> None:
     if name == ASK_VAR:
         if exported:
             ctx.asked, ctx.ask_text = bool(value.strip()), value.strip()
+    elif name in {"DOCKER_HOST", "DOCKER_CONTEXT"}:
+        if exported:
+            ctx.other_docker = bool(value)
     elif name == "ORION_SAFE_BUILD_PREFLIGHT_ONLY":
         if exported:
             ctx.preflight = value == "1"
@@ -561,16 +709,25 @@ def scan(text: str, ctx: Ctx) -> list[Finding]:
     found: list[Finding] = []
     saved: list[str | None] = []
     piped: list[str] = []
-    for stmt in parse(text):
+    try:
+        stmts = parse(text)
+    except (Unclosed, RecursionError):
+        if FALLBACK.search(text):
+            return [Finding("has a quote or bracket that never closes, so this check cannot read it, and it names a deploy command", ctx)]
+        return []
+    for stmt in stmts:
+        if time.monotonic() > ctx.deadline:
+            raise OutOfTime
         for sub in stmt.subs:
             found += scan(sub, ctx.child())
-        words = [_expand(w, ctx) for w in stmt.words]
+        raw = [w for word in stmt.words for w in (ctx.args if word in {"$@", "$*", "${@}", "${*}"} else [word])]
+        words = [_expand(w, ctx) for w in raw]
         prefix = 0
         while prefix < len(words) and (words[prefix] in KEYWORDS or re.match(r"[A-Za-z_]\w*=", words[prefix])):
             prefix += 1
         assigns = [w for w in words[:prefix] if "=" in w]
         rest = words[prefix:]
-        if rest and " " in rest[0] and stmt.words[prefix].startswith("$"):   # CMD="docker compose"; $CMD up
+        if rest and " " in rest[0] and raw[prefix].startswith("$") and not rest[0].startswith("$("):   # CMD="docker compose"; $CMD up
             rest = rest[0].split() + rest[1:]
         if rest and rest[0] == "export":
             for w in rest[1:]:
@@ -580,12 +737,12 @@ def scan(text: str, ctx: Ctx) -> list[Finding]:
             for w in assigns:
                 _assign(w, ctx, exported=False)
         else:
-            before = ctx.asked, ctx.ask_text, ctx.preflight
+            before = ctx.asked, ctx.ask_text, ctx.preflight, ctx.other_docker
             for w in assigns:
-                if w.startswith((ASK_VAR + "=", "ORION_SAFE_BUILD_PREFLIGHT_ONLY=")):
+                if w.split("=", 1)[0] in {ASK_VAR, "ORION_SAFE_BUILD_PREFLIGHT_ONLY", "DOCKER_HOST", "DOCKER_CONTEXT"}:
                     _assign(w, ctx, exported=True)
             found += _command(rest, stmt, piped, ctx)
-            ctx.asked, ctx.ask_text, ctx.preflight = before
+            ctx.asked, ctx.ask_text, ctx.preflight, ctx.other_docker = before
         piped = [" ".join(rest[1:])] + stmt.bodies if stmt.op == "|" and rest else []
         if stmt.op == "(":
             saved.append(ctx.cwd)
@@ -596,29 +753,45 @@ def scan(text: str, ctx: Ctx) -> list[Finding]:
 
 # --- what Juniper and Claude are told -------------------------------------------------------------------
 
-def pull_preview(top: str) -> str:
-    """Which services a pull of main would rebuild, worked out here and not taken from Claude."""
-    _run(["git", "-C", top, "fetch", "--quiet", "origin", "main"], 10)
-    count = _run(["git", "-C", top, "rev-list", "--count", "HEAD..origin/main"], 5)
-    diff = _run(["git", "-C", top, "diff", "--name-only", "HEAD...origin/main"], 5)
-    if not count or not diff or count.returncode or diff.returncode:
-        return "Could not work out which services this would rebuild."
-    paths = diff.stdout.split()
-    services: list[str] = []
-    if paths:
-        plan = _run([sys.executable, os.path.join(top, "scripts", "rebuild_affected_services.py"),
-                     "--list-only", "--paths", *paths[:3000]], 20, cwd=top)
-        if not plan or plan.returncode:
-            return f"{count.stdout.strip()} new commits. Could not work out which services this would rebuild."
-        services = plan.stdout.split()
+def _git_out(top: str, *args: str, timeout: float = 5) -> str | None:
+    proc = _run(["git", "-C", top, *args], timeout)
+    return proc.stdout.strip() if proc is not None and proc.returncode == 0 else None
+
+
+def deploy_preview(top: str, kind: str) -> str:
+    """Which services this would rebuild, worked out here and not taken from Claude. Picks the same
+    starting commit as rebuild_services_from_git_diff.sh: commits whose rebuild never ran are included."""
+    unknown = "Could not work out which services this would rebuild."
+    state_head, pending = "", []
     try:
         with open(os.path.expanduser("~/.orion/post_pull_deployed_head"), encoding="utf-8") as fh:
-            for line in fh:
-                if line.startswith("pending="):
-                    services += [s for s in line[len("pending="):].split() if s not in services]
+            for i, line in enumerate(fh):
+                if i == 0:
+                    state_head = line.strip()
+                elif line.startswith("pending="):
+                    pending = line[len("pending="):].split()
     except OSError:
         pass
-    return (f"{count.stdout.strip()} new commits. Services it would rebuild: "
+    # A pull makes today's HEAD the default base; a direct run uses the previous pull's.
+    base = _git_out(top, "rev-parse", "-q", "--verify", ("HEAD" if kind == "pull" else "ORIG_HEAD") + "^{commit}")
+    target = "origin/main" if kind == "pull" else "HEAD"
+    if base is None:
+        return unknown
+    if state_head and _git_out(top, "merge-base", "--is-ancestor", state_head, base) is not None:
+        base = state_head
+    count = _git_out(top, "rev-list", "--count", f"{base}..{target}")
+    diff = _git_out(top, "diff", "--name-only", base, target)
+    if count is None or diff is None:
+        return unknown
+    services: list[str] = []
+    if diff:
+        plan = _run([sys.executable, os.path.join(top, "scripts", "rebuild_affected_services.py"),
+                     "--list-only", "--paths", *diff.splitlines()[:3000]], 15, cwd=top)
+        if plan is None or plan.returncode:
+            return f"{count} commits not deployed yet. {unknown}"
+        services = plan.stdout.split()
+    services += [s for s in pending if s not in services]
+    return (f"{count} commits not deployed yet. Services it would rebuild: "
             f"{', '.join(services) if services else 'none found'}.")
 
 
@@ -636,12 +809,20 @@ def decide(command: str, cwd: str) -> tuple[str, str] | None:
             f"(example: cd /repo && {ASK_VAR}=\"Restarts Hub. Chat is down about a minute.\" git pull). "
             "Juniper then gets a yes/no prompt. The variable approves nothing by itself. "
             "A setting change Juniper approved does not cover the restart it needs. Do not look for another way to run it. "
-            "If nobody is at the keyboard, leave it undone and say so."
+            "Inside tmux, put it inside the typed command. If nobody is at the keyboard, leave it undone and say so."
         )
+    tops = list(dict.fromkeys((f.top, f.kind) for f in found if f.top and f.kind))
+    for top in dict.fromkeys(t for t, _ in tops):
+        _git_out(top, "fetch", "--quiet", "origin", "main", timeout=10)
+    if not any(kind == "pull" for _, kind in tops):      # do not ask for a yes the script would then refuse
+        for top, _ in tops:
+            if _git_out(top, "rev-list", "--count", "HEAD..origin/main") not in {None, "0"}:
+                return "deny", ("[deploy-permission] Not run, and Juniper was not asked: main is behind origin/main, so the "
+                                "deploy script would refuse. Ask for a git pull instead; it deploys these commits too.")
     lines = ["DEPLOY: Claude needs your yes."]
     lines += [f"Claude says: {t}" for t in dict.fromkeys(f.ask_text for f in found)]
     lines += [f"This command {w}." for w in whats]
-    lines += [pull_preview(top) for top in dict.fromkeys(f.pull_dir for f in found if f.pull_dir)]
+    lines += [deploy_preview(top, kind) for top, kind in tops if kind in {"pull", "rebuild"}]
     lines.append("Yes runs it once. No changes nothing.")
     return "ask", "\n".join(lines)
 
@@ -658,7 +839,7 @@ def main() -> None:
     try:
         result = decide(command, cwd)
     except Exception as exc:      # a bug here must not block ordinary work, nor wave a deploy through
-        if not FALLBACK.search(command):
+        if not FALLBACK.search(command) and not isinstance(exc, OutOfTime):
             return
         result = "ask", f"DEPLOY: the deploy check broke ({type(exc).__name__}) and this command may deploy. Run it?"
     if result is None:

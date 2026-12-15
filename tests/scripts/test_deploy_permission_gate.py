@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import json
 import os
+import pty
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -16,12 +18,17 @@ ASK = 'ORION_DEPLOY_ASK="Restarts Hub, chat is down about a minute."'
 
 # docker inspect: orion-* containers are compose services, scratch-* exist but are not, others do not exist.
 FAKE_DOCKER = """#!/bin/sh
-for last; do :; done
-case "$last" in
-  orion-*) echo orion-project ;;
-  scratch-*) echo "<no value>" ;;
-  *) echo "Error: No such object: $last" >&2; exit 1 ;;
-esac
+[ -n "$FAKE_DOCKER_HANGS" ] && sleep 60
+shift 3
+rc=0
+for name; do
+  case "$name" in
+    orion-*) echo "/$name orion-project" ;;
+    scratch-*) echo "/$name <no value>" ;;
+    *) echo "Error: No such object: $name" >&2; rc=1 ;;
+  esac
+done
+exit $rc
 """
 
 
@@ -42,11 +49,31 @@ def live(tmp_path: Path) -> dict[str, Path]:
     git("worktree", "add", "-q", str(worktree), "-b", "feat/x")
     (primary / ".orion").mkdir()
     (primary / ".orion" / "post-merge-rebuild-enabled").touch()
+    (tmp_path / "remote.sh").write_text("docker restart orion-athena-hub\n")
+    (tmp_path / "wrapper.sh").write_text('exec scripts/safe_docker_build.sh orion-hub "$@"\n')
+    (tmp_path / "installer.sh").write_text("#!/bin/sh\nsystemctl restart orion-x\n")
+    (tmp_path / "installer.sh").chmod(0o755)
     return {"primary": primary, "wt": worktree, "bin": bin_dir, "tmp": tmp_path}
 
 
-def _hook(live: dict[str, Path], command: str, cwd: str = "primary") -> tuple[str | None, str]:
-    env = {**os.environ, "PATH": f"{live['bin']}:{os.environ['PATH']}", "HOME": str(live["tmp"])}
+def test_a_hung_docker_still_gets_an_answer_before_the_hook_times_out(live):
+    """A hook that times out lets the command run, so many names must not mean many waits."""
+    start = time.monotonic()
+    names = " ".join(f"orion-{i}" for i in range(20))
+    assert _hook(live, f"docker restart {names}", FAKE_DOCKER_HANGS="1")[0] == "deny"
+    assert time.monotonic() - start < 20
+
+
+def test_a_script_that_calls_itself_is_read_once(live):
+    script = live["tmp"] / "loop.sh"
+    script.write_text(f"bash {script} a\nbash {script} b\n" * 25 + "docker restart orion-athena-hub\n")
+    start = time.monotonic()
+    assert _hook(live, f"bash {script}")[0] == "deny"
+    assert time.monotonic() - start < 10
+
+
+def _hook(live: dict[str, Path], command: str, cwd: str = "primary", **extra: str) -> tuple[str | None, str]:
+    env = {**os.environ, **extra, "PATH": f"{live['bin']}:{os.environ['PATH']}", "HOME": str(live["tmp"])}
     env.pop("ORION_POST_MERGE_REBUILD", None)
     proc = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(
         {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(live[cwd])}),
@@ -101,9 +128,35 @@ DEPLOYS = [
     "curl -X POST localhost:8080/api/debug/container-bringup -d '{{}}'",
     "tmux send-keys -t main 'git pull' Enter",
     "tmux send-keys -t main git pull Enter",
-    "python3 -c \"import subprocess; subprocess.run(['docker', 'restart', 'x'])\"",
+    "python3 -c \"import subprocess; subprocess.run(['docker', 'restart', 'orion-athena-hub'])\"",
     "python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['git', 'pull'])\nEOF",
     "python3 scripts/install_deploy_permission_gate.py --remove",
+    # Found by the review of this change, each one a form sessions really write:
+    "ssh hecate 'cd /mnt/scripts/Orion-Sapienform && services/orion-vllm-host/scripts/not-here.sh up -d'",
+    "ssh circe bash -s < {tmp}/remote.sh",
+    "bash < {tmp}/remote.sh",
+    "git commit -m \"$(cat <<'EOF'\nfix: don't wait\nEOF\n)\" && docker restart orion-athena-hub",
+    "gh pr comment 1 --body \"$(cat <<'EOF'\nOrion's point holds\nEOF\n)\"\ndocker restart orion-athena-hub",
+    "echo $'it\\'s'; docker restart orion-athena-hub",
+    "echo \"oops; docker restart orion-athena-hub",
+    "cat > {tmp}/new.sh <<'EOF'\ndocker restart orion-athena-hub\nEOF\nbash {tmp}/new.sh",
+    "bash {tmp}/wrapper.sh up -d",
+    "docker ps -q | xargs -I{} sh -c 'docker restart {}'",
+    "DOCKER_HOST=ssh://circe docker restart only-there",
+    "export DOCKER_HOST=ssh://circe; docker restart only-there",
+    "function r { docker restart orion-athena-hub; }; r",
+    "r() { docker restart orion-athena-hub; }; r",
+    "trap 'docker restart orion-athena-hub' EXIT",
+    "${DOCKER:-docker} restart orion-athena-hub",
+    "$(which docker) restart orion-athena-hub",
+    "docker compose -f a.yml run -d hub",
+    "docker exec orion-athena-hub kill 1",
+    "systemctl --user enable --now orion-x",
+    "ssh circe sudo reboot",
+    "cd {wt}; pushd {primary} && git pull",
+    "git --git-dir={primary}/.git --work-tree={primary} pull",
+    "cd {wt}; env -C {primary} git pull",
+    "ORION_DEPLOY_ASK=\"Restarts Hub, one minute.\" tmux new-session -d 'git pull'",
 ]
 
 HARMLESS = [
@@ -136,11 +189,22 @@ HARMLESS = [
     "python3 -m pytest tests -q",
     "python3 - <<'EOF'\nprint('docker restart x; git pull')\nEOF",
     "echo 'unterminated",
+    "{tmp}/installer.sh --check",
+    "docker run -d --name d1-pg-$$ postgres:15; docker stop d1-pg-$$",
+    "docker rm -f $(docker ps -aq --filter name=pgtest)",
+    "N=pgtest-$(date +%s); docker rm -f $N",
+    "docker compose -p testproj -f /tmp/t.yml down",
+    "scripts/safe_docker_build.sh orion-hub logs --tail 50 up",
+    "curl -s localhost:8080/api/debug/container-bringup/status",
+    "python3 - <<'EOF'\nimport subprocess\nprint(subprocess.run(['docker', 'ps'])); print('then git pull')\nEOF",
+    "python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['git', 'log', '--grep', 'pull'])\nEOF",
+    "python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['docker', 'rm', '-f', 'pgtest-1'])\nEOF",
 ]
 
 
 def _fill(command: str, live: dict[str, Path]) -> str:
-    return command.replace("{primary}", str(live["primary"])).replace("{wt}", str(live["wt"])).replace("{{}}", "{}")
+    return command.replace("{primary}", str(live["primary"])).replace("{wt}", str(live["wt"])) \
+        .replace("{tmp}", str(live["tmp"])).replace("{{}}", "{}")
 
 
 @pytest.mark.parametrize("command", DEPLOYS)
@@ -208,11 +272,28 @@ def test_the_pull_prompt_names_the_services_from_the_real_diff(live):
     git("commit", "-qm", "change", cwd=tmp / "other")
     git("push", "-q", "origin", "main", cwd=tmp / "other")
     (tmp / ".orion").mkdir()
-    (tmp / ".orion" / "post_pull_deployed_head").write_text("abc\npending=orion-mind\n")
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=primary, capture_output=True, text=True).stdout.strip()
+    (tmp / ".orion" / "post_pull_deployed_head").write_text(f"{head}\npending=orion-mind\n")
+    # A commit already pulled whose rebuild was refused: the next run includes it, so the prompt must too.
+    git("pull", "-q", "origin", "main")
+    (tmp / "other" / "services" / "orion-hub").mkdir(parents=True)
+    (tmp / "other" / "services" / "orion-hub" / "a.py").write_text("x = 1\n")
+    git("add", "-A", cwd=tmp / "other")
+    git("commit", "-qm", "hub", cwd=tmp / "other")
+    git("push", "-q", "origin", "main", cwd=tmp / "other")
 
     decision, reason = _hook(live, f"{ASK} git pull")
     assert decision == "ask"
-    assert "1 new commits. Services it would rebuild: orion-durable-runs, orion-mind." in reason
+    assert "2 commits not deployed yet. Services it would rebuild: orion-durable-runs, orion-hub, orion-mind." in reason
+
+    # Main is behind: the script would refuse after a yes, so Juniper is not asked.
+    (primary / "scripts" / "rebuild_services_from_git_diff.sh").write_text("")
+    rebuild = f"{ASK} scripts/rebuild_services_from_git_diff.sh"
+    decision, reason = _hook(live, rebuild)
+    assert decision == "deny" and "Ask for a git pull instead" in reason
+    git("pull", "-q", "origin", "main")
+    decision, reason = _hook(live, rebuild)
+    assert decision == "ask" and "orion-durable-runs, orion-hub, orion-mind" in reason
 
 
 # --- second layer: the deploy scripts --------------------------------------------------------------
@@ -226,6 +307,7 @@ def _script(tmp_path: Path, name: str, args: list[str], **env: str) -> subproces
     target.write_bytes((ROOT / "scripts" / name).read_bytes())
     (repo / "scripts" / "rebuild_affected_services.py").write_text("")
     return subprocess.run(["bash", str(target), *args], cwd=repo, capture_output=True, text=True, timeout=60,
+                          stdin=subprocess.DEVNULL,
                           env={**os.environ, "HOME": str(tmp_path), "ORION_REBUILD_LOG": str(tmp_path / "log"), **env})
 
 
@@ -239,6 +321,19 @@ def test_deploy_scripts_refuse_an_unasked_claude_session_only(tmp_path, name, ar
     assert refused.returncode == 1 and "Juniper was not asked" in refused.stderr
     for env in ({}, {"CLAUDECODE": "1", "ORION_DEPLOY_ASK": "Restarts Hub."}):
         assert "Juniper was not asked" not in _script(tmp_path, name, args, **env).stderr
+
+
+def test_a_person_at_a_terminal_is_not_refused(tmp_path):
+    """A tmux that a Claude session started passes CLAUDECODE on to Juniper's own shell."""
+    main, side = pty.openpty()
+    repo_run = _script(tmp_path, "rebuild_services_from_git_diff.sh", ["--dry-run"])   # builds the repo copy
+    assert repo_run is not None
+    proc = subprocess.run(["bash", str(tmp_path / "repo" / "scripts" / "rebuild_services_from_git_diff.sh")],
+                          cwd=tmp_path / "repo", stdin=side, capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "HOME": str(tmp_path), "ORION_REBUILD_LOG": str(tmp_path / "log"), "CLAUDECODE": "1"})
+    os.close(main)
+    os.close(side)
+    assert "Juniper was not asked" not in proc.stderr
 
 
 def test_claude_may_still_build_and_dry_run(tmp_path):
@@ -256,9 +351,11 @@ def _install(home: Path, *args: str) -> subprocess.CompletedProcess:
 
 def test_installer_keeps_other_settings_repeats_safely_and_reverses(tmp_path):
     other = {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash rtk.sh"}]}
+    mine = {"type": "command", "command": "bash mine.sh"}
     original = {"model": "opus", "hooks": {"PreToolUse": [other], "SessionStart": []}}
     settings = tmp_path / "settings.json"
     settings.write_text(json.dumps(original))
+    settings.chmod(0o600)
     assert _install(tmp_path, "--check").returncode == 1
     for _ in range(2):
         assert _install(tmp_path).returncode == 0
@@ -266,6 +363,8 @@ def test_installer_keeps_other_settings_repeats_safely_and_reverses(tmp_path):
     assert data["model"] == "opus" and data["hooks"]["PreToolUse"][1:] == [other]
     assert len(list(tmp_path.glob("settings.json.bak-*"))) == 1
     assert _install(tmp_path, "--check").returncode == 0
+
+    assert settings.stat().st_mode & 0o777 == 0o600
 
     # The registered command works, and a missing hook file does not block every command.
     command = data["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
@@ -275,5 +374,8 @@ def test_installer_keeps_other_settings_repeats_safely_and_reverses(tmp_path):
     (tmp_path / "hooks" / "deploy_permission_gate.py").unlink()
     assert (run().returncode, run().stdout) == (0, "")
 
+    data["hooks"]["PreToolUse"][0]["hooks"].append(mine)      # someone adds a hook to our group
+    settings.write_text(json.dumps(data))
     assert _install(tmp_path, "--remove").returncode == 0
-    assert json.loads(settings.read_text()) == original
+    left = json.loads(settings.read_text())["hooks"]["PreToolUse"]
+    assert left == [{"matcher": "Bash|Monitor", "hooks": [mine]}, other]

@@ -124,12 +124,14 @@ rebuild_log() {
 
 # A Claude session needs Juniper's yes (scripts/hooks/deploy_permission_gate.py shows the prompt and
 # requires ORION_DEPLOY_ASK). Missing here = nobody asked. Nothing is lost: the deploy state file
-# still holds the last deployed head, so the next permitted run includes these commits.
-if [ -n "${CLAUDECODE:-}" ] && [ -z "${ORION_DEPLOY_ASK:-}" ] && [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
+# still holds the last deployed head, so the next permitted run includes these commits. A terminal means
+# a person typed it (a tmux started by a Claude session passes CLAUDECODE on to Juniper's own shell).
+if [ -n "${CLAUDECODE:-}" ] && [ -z "${ORION_DEPLOY_ASK:-}" ] && [ ! -t 0 ] && [ ! -t 1 ] && [ ! -t 2 ] && [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
     rebuild_log "REFUSED reason=claude_session_without_permission session=${CLAUDE_CODE_SESSION_ID:-unknown}"
     echo "rebuild_services_from_git_diff.sh: REFUSING to rebuild: this is a Claude session and Juniper was not asked. No service was touched." >&2
     echo "Claude: tell Juniper what this restarts, then run it directly:" >&2
     echo "  ORION_DEPLOY_ASK=\"<which services, what stops, how long>\" $REPO_ROOT/scripts/rebuild_services_from_git_diff.sh" >&2
+    echo "If origin/main has moved since, use git pull with the same prefix instead; it includes these commits." >&2
     exit 1
 fi
 

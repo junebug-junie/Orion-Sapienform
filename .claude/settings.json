@@ -37,6 +37,11 @@
           },
           {
             "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/install_deploy_permission_gate.py\" --session-start",
+            "timeout": 10
+          },
+          {
+            "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/session_start_open_tickets.py\"",
             "timeout": 12
           },

@@ -86,8 +86,9 @@ done
 # scripts/hooks/deploy_permission_gate.py shows Juniper the yes/no prompt; it
 # requires ORION_DEPLOY_ASK in front of the command. If that is missing here,
 # the deploy was started from somewhere the hook could not read, so nobody asked.
-# Juniper's own terminal, Hub and cortex do not set CLAUDECODE and are not affected.
-if [ -n "${CLAUDECODE:-}" ] && [ -z "${ORION_DEPLOY_ASK:-}" ] && [ "${ORION_SAFE_BUILD_PREFLIGHT_ONLY:-}" != "1" ]; then
+# Hub and cortex do not set CLAUDECODE. A terminal means a person typed it: a tmux
+# started by a Claude session passes CLAUDECODE on to Juniper's own shell.
+if [ -n "${CLAUDECODE:-}" ] && [ -z "${ORION_DEPLOY_ASK:-}" ] && [ ! -t 0 ] && [ ! -t 1 ] && [ ! -t 2 ] && [ "${ORION_SAFE_BUILD_PREFLIGHT_ONLY:-}" != "1" ]; then
     for arg in "$@"; do
         case "$arg" in
             up|restart|start|stop|down|kill|rm|create|pause|unpause|scale|watch)

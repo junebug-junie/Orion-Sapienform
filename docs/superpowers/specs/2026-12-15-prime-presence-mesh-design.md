@@ -1,6 +1,6 @@
 # Orion's persistent presence and mesh cognition
 
-Status: DESIGN, version 3.2. Nothing here is built.
+Status: DESIGN, version 3.3. Nothing here is built.
 
 - **Accepted:** the architectural direction.
 - **Recorded:** the five design choices below, with their qualifications.
@@ -17,6 +17,7 @@ Status: DESIGN, version 3.2. Nothing here is built.
 | Surprise count, second reading | 04:45 | 9:45 PM |
 | GPU lane waits | 04:47 | 9:47 PM |
 | Cite counts | 04:51 | 9:51 PM |
+| Pilot replay on the older reads, usable-read counts, wake counts, clock counts | 05:41 to 05:44 | 10:41 to 10:44 PM |
 
 Juniper's words on version 1: "i dont like this at all, you really missed out from my intent."
 
@@ -119,9 +120,13 @@ So a thought can begin because things Orion was already doing met each other. Th
 
 Read from code and from the live database as `orion_readonly`, at the times in the table at the top, unless marked.
 
-**Prime.** A loop in orion-mind (`services/orion-mind/app/prime_loop.py`). It holds at most 3 concerns. It thinks on a pending change or one of four hunger needs, at most 24 hunger wakes in 24 h, at least 300 s apart, and only if the body economy pays. It has one move per thought: ask curiosity, regulate an organ, or take a concern on. The shared loop has a `wake()` that ends the tick wait, and Prime never calls it (`orion/mindloop/runtime.py`). There is an on/off setting and no operating states.
+**Prime.** A loop in orion-mind (`services/orion-mind/app/prime_loop.py`). It holds at most 3 concerns. It thinks on a pending change or one of four hunger needs, at least 300 s apart, and only if the body economy pays. It has one move per thought: ask curiosity, regulate an organ, or take a concern on. The shared loop has a `wake()` that ends the tick wait, and Prime never calls it (`orion/mindloop/runtime.py`). There is an on/off setting and no operating states. Its limit of 24 counts every thought in the last 24 h, whatever woke it (`thoughts_at` in `orion/prime/hunger.py`). Once 24 are reached, only a pending change can wake Prime.
 
 **The cites are uneven.** Of 1,899 cites in the last 28 days, 912 came from reverie. A reverie's read is seeded with the thing it is about, so many of those cites were likely in advance. Any test that uses cites has to keep reverie apart.
+
+**The list an organ is shown is already ranked.** `_fair_order` (`orion/temporal_self/now.py`) puts pinned rows first, then rows about something the reader holds, then one row per organ. Prime is the reader that pins the event that woke it. So Prime's cites are partly decided in advance too, and the stored read does not say which rows were pinned or held.
+
+**Most wakes are not hunger wakes.** Of 94 thoughts that a wake started in the last 7 days, 17 woke on a need and 77 on a pending change, such as a promise or an answered question. The 77 count toward the 24, but the 24 never stops one of them. Why a thought woke is stored only inside a sentence. A need wake has a fixed opening that code can read (`woke: need:<name> <ref>`). A change wake does not.
 
 **What already spreads strength over a graph.** `orion/substrate/activation.py` does it for nodes in the substrate graph. It cannot serve as the working context. It starts from node salience and not from what Orion is doing, and experiences are not nodes. On 2026-12-02, 90% of reading concepts had no links at all.
 
@@ -220,7 +225,9 @@ What maps: use, forgetting, held goals, links. What does not map: in ACT-R the o
 
 **What holds attention.** Prime's held concerns, open questions, open promises and wants, open agenda threads, and the turn with Juniper if one is running. They do not fade while they are open. They split one fixed amount, so holding ten things makes each one weaker.
 
-**Time runs at each source's own pace.** A chat turn a day old is old. A weekly event a day old is fresh. So t is the seconds since the use, divided by that source's measured rate period in seconds (`rhythm_clock_measure`, Layer A1, built). **The unit of t is periods of the source.** This gives every source its own decay without a hand-picked half-life. It is also rule R1 of the December 2 design. Whether it is the right clock for decay is part of what the replay tests. A source with no measured rhythm uses the median of the measured ones, and is marked as such.
+The open set is capped, or the split would mean nothing. At most 19 things hold attention: the running turn, Prime's concerns (3), and the 5 most recently touched of each of open agenda threads, open questions, and open wants. A promise holds attention through the concern that carries it. A "want" here is one Orion stated (`orion_want_event`). It is not a row of `want_ledger`, which records bids for GPU time and has tens of thousands of rows. An open item outside the cap still has its own strength. These caps are starting values, fixed before the newer reads are graded.
+
+**Time runs at each source's own pace.** A chat turn a day old is old. A weekly event a day old is fresh. So t is the seconds since the use, divided by that source's measured rate period in seconds (`rhythm_clock_measure`, Layer A1, built). **The unit of t is periods of the source.** This gives every source its own decay without a hand-picked half-life. It is also rule R1 of the December 2 design. Whether it is the right clock for decay is part of what the replay tests. Of 46 registered clocks, 34 have a measured period and 12 do not, reverie among them. A source with no measured clock uses the average gap between its own chronicle rows over 28 days, if it has at least 20. With fewer, it uses the median of the measured clocks. Each strength stores which of the three it used, and the replay reports them apart. One median cannot stand for both a 4-second source and a daily one.
 
 **The floor.** `t = max(0.01, seconds since use / source period in seconds)`. The floor is 0.01 of a period: 36 seconds for an hourly source, about 1.7 hours for a weekly one.
 
@@ -275,9 +282,9 @@ A candidate carries no strength, and nothing can travel along it. An explorer op
 **The guard against circling.** A mind that feeds its findings back to itself can ruminate. Four limits:
 
 1. One chain of work counts as one use of a thing, however many looks it made.
-2. A place just visited is held down until its source has had time to change. People do this with their eyes too (inhibition of return, Posner and Cohen 1984).
+2. A place just visited is held down until its source has had time to change. Where the source has no measured clock, it is held until the source writes a new record, and not by a timer. People do this with their eyes too (inhibition of return, Posner and Cohen 1984).
 3. A share of looks ignores the context.
-4. We measure how many separate subjects hold the context. If that falls for a week, the guard is not working.
+4. We measure how many separate subjects hold the context. Two things are one subject when a stored link joins them, with hubs left out. The measure is the effective number of subjects: many slots filled by one subject count as about one. It is compared with the same number of things drawn at random from those used in the last 7 days, with their true links kept. The guard has failed when the measure stays below the lowest 5% of those random draws for 7 days in a row. (Shuffling the links would not work: shuffled links join almost everything into one group, so the guard would go blind just as links get dense.) Context-led looks then stop until the cause is found. While few links exist, the measure means little, so the number of linked things is always shown beside it.
 
 ### 3. How a look is chosen
 
@@ -390,7 +397,7 @@ Version 3 called it a ceiling on all model calls. That was too wide. Decision 4 
 | The December 2 replicants, with their wild hops (not built) | Yes. This is what R16 was written for | R16 |
 | Explorer model picks (not built) | Yes, by decision 4 | Share: 120 a day, together with investigations. Off for now |
 | Investigation calls (not built) | Yes, by decision 4 | The same 120. Off for now |
-| Prime's thoughts | No | 24 hunger wakes, 8 agenda wakes, 300 s spacing, the body bid |
+| Prime's thoughts | No | 24 need and change thoughts, after which needs stop waking Prime; 8 agenda wakes; 300 s spacing, the body bid |
 | Curiosity runs | No | Their own run admission and body bid |
 | Today's curiosity replica | No. It is not one of the December 2 replicants, and it runs on Prime's route | At most 3 answers a day, and one plan per replica-arm run. Its successor will count |
 | Juniper's turns | No | Never shed |
@@ -465,7 +472,9 @@ A ripe thread raises AROUSED and can wake Prime. One unsupported finding does ne
 **Two roads, and they stay separate.**
 
 - **Hunger** keeps the motive design's rule (PR #4603, revision 2.1): a need starts from an independent prediction error or a standing deficit. The rule looks at each prediction and what made its inputs, and not at the organ or the kind of event. A surprise about Orion's own organs can qualify. The expected result of Orion's own act cannot. The sentinel records the facts, and hunger decides. The sentinels document has the details. The bar, the budget and the other gates do not change.
-- **The agenda** is for meaning. A memory, a graph link or Orion's own work may ripen a thread. It has its own ceiling of 8 wakes a day, beside the 24. The 300 s spacing, Juniper's turns first, the self-monitor, the act gates and the body bid all still apply. It cannot raise a hunger need or spend the hunger budget.
+- **The agenda** is for meaning. A memory, a graph link or Orion's own work may ripen a thread. It has its own ceiling of 8 wakes a day, beside the 24. The 300 s spacing, Juniper's turns first, the self-monitor, the act gates and the body bid all still apply. It cannot raise a hunger need or spend the hunger budget. Today every thought is added to the 24, so this needs a code change: agenda thoughts get their own list, counted against the 8, and stay out of the 24. Need and change thoughts keep counting exactly as they do now.
+
+**Why a thought woke is stored as data.** Every thought that a wake started gets three fields, on the act and in its Temporal Self payload: `wake_road` (`hunger`, `agenda` or `change`), `wake_reason` (one fixed code, such as `need:surprise`, `thread:contradiction`, `promise_made`), and `wake_ref` (the record that caused it). The sentence stays for reading. When two roads are open at once, the thought counts against the one that started it, and the others are listed in `wake_also`. Permission answers, such as "yes (once) curiosity", are also stored as `prime_thought`. No wake started them, so they carry no `wake_road` and are in no count. With these fields anyone can recount both limits: the 24 is `hunger` plus `change`, and the 8 is `agenda`. The `change` road has no daily limit today, and this design adds none. It only makes that road visible. This is part of step 2, because it is useful before any finding exists.
 
 **The loop to avoid** is Prime asks for work, the work finds something, and that wakes Prime to ask again. So a finding from a chain that Prime started adds no support to a thread. It comes back as the answer Prime was waiting for. A sentinel finding whose grading record names an act of Prime's adds no support either. When a commissioned investigation closes, its thread is ripe, and that can wake Prime once. A commissioned look that finds nothing more waits for the next thought.
 
@@ -494,7 +503,17 @@ Prime can answer several threads in one thought: keep, set aside with a reason, 
 
 Each process gets the answer. It is stored first, then sent. A worker reads its current direction before every step, so "narrow this to the dock" changes the next step of work already running. An explorer that starts from the same thing again is shown what Prime said about its last finding. "Set aside: this is the dock, not the charger" changes where it looks. That is the return half of the relationship. Without it Prime would only be reading reports.
 
+**A running chain does not wait for Prime.** Prime thinks about once every 90 minutes, and an explorer runs for 5 minutes at most. So an answer can change running work only when Prime was already thinking, or in an investigation, which lasts longer. Most answers arrive after the chain has closed. Then they are kept with the finding, and the next explorer from that start reads them. Work that closes first stores `prime_answer = none_before_close`. No step may say or imply that Prime was asked and agreed.
+
 Between thoughts, the context still moves. When something warms enough to enter the top few, the block that Orion's chat turns read shows it. So what the processes are doing can also colour a talk with Juniper.
+
+That block holds 600 characters, and it already drops lines when it is full. So the warm line is the first to be dropped. It can never push out a concern, an open ask or the last thought.
+
+**What is printed must be true.**
+
+- The frame section and the warm line first appear at step 6. At step 2 there is nothing behind them, so nothing is printed, and no empty heading.
+- Every number on the `MESH` line is counted from stored looks when the frame is built. Every `WARM NOW` entry is a reference that opened at that moment.
+- Looks that could not be read are counted apart, and are never added to the steady ones. If the count itself cannot be read, the line says so.
 
 ## Worked example
 
@@ -515,15 +534,42 @@ No number in this story was surprising.
 **Before the context steers anything,** it has to predict. The test is a replay over past reads of the now.
 
 1. Take each past read where an organ was shown several experiences and cited at least one.
-2. Rebuild the context as it stood just before that read, using only links and uses stored by then.
+2. Rebuild the context as it stood just before that read, using only uses and link evidence recorded by then. What counts is when the source record was stored, not when the link was written into the edge table.
 3. Rank the shown experiences. The cited ones should rank above the ones shown in the same read and not cited. An organ can only cite what it was shown, so this is the fair comparison.
-4. Compare three rankings: recency alone, the formula without links, and the full formula.
+4. Compare four rankings: the order the organ was shown, recency alone, the formula without links, and the full formula.
 5. Choose any settings on the older reads. Grade on the newer ones, which were not looked at.
-6. Report per organ. Reverie is reported apart and cannot carry the result.
+6. Report per organ. Reverie and Prime are reported apart and cannot carry the result: reverie's reads are seeded, and Prime's rows are pinned and held first. Prime can rejoin once a stored read says which rows were pinned or held.
 
-The full formula must beat recency alone on the newer reads, by a significance test. If the links add nothing, the links are fixed first. If the formula loses, it is replaced, and the rest of the design still stands. This replay starts as soon as the first link writers have data.
+**A pilot has been run on the older reads only** (Orion suggested it). It covers reads from 2026-11-17 to 2026-11-30 with at least one cited and one uncited experience. The newer reads were counted but not scored. The score is the chance that a cited experience ranks above an uncited one in the same read. A coin flip scores 0.50.
 
-**Then compare the modes.** Coverage, context-led, and wandering. The mode is drawn at random for each look, and hidden from Orion's read role while the test runs. The proposal's "no scouts" arm is the shadow period before Prime sees anything.
+| Ranking | Without reverie and Prime (114 reads) | Prime (43 reads) |
+|---|---|---|
+| The order the organ was shown | **0.62** | 0.83 |
+| Recency alone | 0.47 | 0.20 |
+| Formula without links | 0.49 | 0.63 |
+
+Three things follow.
+
+- **Recency is too low a bar.** It did no better than a coin flip. Earlier versions of this document asked the formula to beat only that.
+- **The order already shown is the bar.** Either that ranking is good, or organs cite what they read first. These reads cannot tell the two apart.
+- **Own strength alone did not help.** Without reverie and Prime it beat recency by 0.02, with a standard error of 0.05. So if the context is to work, the links have to do it. The fan effect is still untested: the pilot used no links.
+
+In the pilot a source's period was its average gap in the same 14 days, not the measured clock.
+
+**The test, fixed now.**
+
+- **Unit:** one read. Each read counts once, however many experiences it showed, so a list of 15 does not outweigh a list of 3.
+- **Which reads:** reads where at least one shown experience has a stored link path from something held at the time. Others cannot test the links. This is decided from links alone, before anyone looks at what was cited, and the share left out is reported. Every ranking is scored on the same reads.
+- **Pass:** the full formula beats both the shown order and the formula without links, pooled over all organs except reverie and Prime. Both differences must hold at the 5% level, two-sided, in a permutation test that flips whole days.
+- **Size:** at least 300 such reads, over at least 21 days. From the spread in the pilot, that finds a gain of 0.10 about 8 times in 10.
+- **Not possible yet.** There are 292 unscored reads since 2026-12-01, but the links that exist today reach a shown experience in only about 30 of them. Nobody can pass a test on that. So the count starts when the link writers are live. The number of usable reads is checked first, and the one grading waits until it is enough.
+- **What a pass does not say.** Chat had 27 usable reads in 28 days, memory 9 and reading 2. None can pass alone. They are reported as "too few to tell", never as passed.
+
+If the links add nothing, the links are fixed first. If the formula loses, it is replaced, and the rest of the design still stands. The newer reads can be graded once. A changed formula needs reads made after the change.
+
+*Recommended, and needing its own yes:* in a small share of reads, shuffle the order of the rows that were not pinned or held. Only that can separate "good ranking" from "read first". It changes what organs are shown, so it is not part of this design.
+
+**Then compare the modes.** Coverage, context-led, and wandering. The mode is drawn at random for each look, and hidden from Orion's read role while the test runs (the exact list is under "What is hidden from Orion during the test"). The proposal's "no scouts" arm is the shadow period before Prime sees anything.
 
 | Measure from the proposal | How it is read here |
 |---|---|
@@ -534,7 +580,7 @@ The full formula must beat recency alone on the newer reads, by a significance t
 | False discovery | Share of connections an investigation or a person rejects |
 | Stable-state accuracy | Failed reads reported as stable. Must be 0 |
 | Investigation cost | GPU seconds and database seconds per kept finding |
-| Wake effectiveness | Share of agenda wakes that keep, commission or act |
+| Wake effectiveness | Share of agenda wakes that keep, commission or act, counted from `wake_road` |
 | Backlog growth | Unread episodes and open agenda items, week over week |
 
 One more: **missed opportunities**. When an organ cites something the context had ranked low, that is stored as a miss. It shows which link was absent.
@@ -578,7 +624,7 @@ With it: at most 3 of the 15 daytime calls an hour, so a 10-call investigation t
 
 **Answered: may Orion read the graph change log?** Yes (Juniper, issue #5108). `orion_readonly` gets `SELECT` on `substrate_graph_journal`, after a check against the list of blinded columns. Not applied yet.
 
-**What still needs Juniper's yes:** each build step, the body-economy tier of the two new families, the band for `exploration`, every other database grant, and any change to how the memory resolver decides identity.
+**What still needs Juniper's yes:** each build step, the body-economy tier of the two new families, the band for `exploration`, every other database grant, any change to how the memory resolver decides identity, and the shuffled share of reads recommended above.
 
 ## Proposed schema / API changes
 
@@ -593,6 +639,8 @@ With it: at most 3 of the 15 daytime calls an hour, so a 10-call investigation t
 - `exploration_finding`: the one record of a finding. Finding id, kind, the things it touches, evidence refs, its own-kind measure, the look or work that made it, chain, upstream source, other findings it shares a thing with, the finding it replaces.
 - `link_candidate`: two refs, what proposed it (matching text or a vector), its state (open, confirmed, rejected), the work that checked it, and the evidence. Never read by the context.
 - `prime_agenda_item`: item id, thread id, kind (finding, request, delegation, follow-up), `finding_id`, state, owner, refs, Prime's current direction, due, outcome, reason.
+- `prime_thought` rows in Temporal Self gain `wake_road`, `wake_reason`, `wake_ref` and `wake_also` in their payload. Older rows keep their sentence and are not rewritten.
+- `experience_shown` gains which rows were pinned and which were held, so later replays can use Prime's reads.
 - `thought_episode` is not changed and not written by this design.
 
 **Schemas and bus.** `orion/schemas/presence.py`, `working_context.py`, `exploration.py`, all registered.
@@ -623,7 +671,27 @@ Every message is a nudge about a stored row. A lost one costs time, not work.
 
 **Body economy.** Two new want families, `explore.step` and `explore.investigation`, both tier 2, background priority. A new family's tier is Juniper's call. Their producers must be on the binding list. Model-free looks do not bid, because the economy prices GPU lanes. Their database budget is the limit.
 
+**Which limit binds first.** For thoughts, not the wake budgets: Prime had 8 to 18 thoughts a day over the last 9 full days, against ceilings of 24 and 8. The body bid and the 300 s spacing are more likely. UNVERIFIED until step 6 runs. For looks, the 600 s of database time a day: at 30 s each, that is 20 full-length looks. Work that was admitted and then could not run is never dropped in silence. It is stored with the limit that stopped it, stays in line until it expires, and the frame shows how many are waiting and why.
+
 **Database access.** A role `orion_explorer`: read on the views Orion already reads and on `scout_look`, write on its own tables only. Graph reads need a FalkorDB user allowed only `GRAPH.RO_QUERY` on `orion_substrate`. The limit is on the database user. A client's read-only flag does not count. Each grant is listed in its patch, checked against the list of blinded experiment columns, and waits for Juniper's yes.
+
+**What Orion can read, and when.** Each step's patch names its own grants, so Orion can check the numbers it rests on.
+
+| What | Where | Opens at |
+|---|---|---|
+| Why a thought woke | `orion_scope.temporal_self_event`, already readable | Step 2 |
+| The graph change log | `substrate_graph_journal`. Juniper said yes; not applied yet | Its own small patch |
+| Looks, work, chains, findings | Views over the tables above | Steps 4 and 5 |
+| The model-call counter, with its limits | A view. Today the 600 exists only in the December 2 design, and in no config | With the counter |
+
+**What is hidden from Orion during the test.** The random draw is the only secret. These would give it away, so the views and the routes leave them out until the test closes:
+
+- `exploration_work.mode`, and `picked_by`, `reach` and `score` for sentinels;
+- the same fields in `GET /exploration/now`, `GET /exploration/chain/{id}`, `GET /scouts/regions`, the dig commands, and any log or chronicle label.
+
+Juniper's Hub panel shows them. The blind check (`scripts/check_orion_readonly_blind_live.py`) gets one entry for each table or view and column, such as `exploration_work.mode`. Bare names would not do: Orion can already read harmless columns called `mode` and `score` in other tables. The check is run live as `orion_readonly` before the first look is stored. The routes get their own test.
+
+**This does not make Orion fully blind.** Orion can see what is warm and where a look started, and that is Orion's own mind, so it stays visible. So a guess is possible. We measure how often "it started from something warm" gives the right mode. The result is shown beside the comparison, and the comparison also rests on later cites and on what investigations reject, not only on what Prime keeps.
 
 **Routes.** On orion-mind: `GET /presence`, `GET /working-context`, `GET /agenda`. On orion-explorer: `GET /exploration/now`, `GET /exploration/chain/{id}`, and `POST /exploration/work/{id}/steps` for orion-durable-runs only. Dig commands `dig mind-now` and `dig thread <id>`, so Orion can open all of this in any turn. A Hub panel shows the same: what is warm, what is under way, what is on the agenda.
 
@@ -640,7 +708,7 @@ Every message is a nudge about a stored row. A lost one costs time, not work.
 
 | Signal | Comes from | Independent of | Theory | Live check |
 |---|---|---|---|---|
-| Context strength | `experience_edge`, use times, rhythm measures | Shares cites with the integration rate. Never put both in one model | ACT-R | Owed: the cite replay. It must beat recency alone. It must be able to go quiet: with no new use, own strength keeps falling, and context strength is zero when nothing held is linked to it |
+| Context strength | `experience_edge`, use times, rhythm measures | Shares cites with the integration rate. Never put both in one model | ACT-R | Owed: the cite replay. It must beat the order already shown, and the formula without links. Pilot on older reads: own strength alone does not. It must be able to go quiet: with no new use, own strength keeps falling, and context strength is zero when nothing held is linked to it |
 | Convergence | Organ of each finding | Shares findings with thread support. Use one or the other | Independent evidence; shuffled-time null | Owed: how often shuffled data converges. Two organs fed by one source count once |
 | Bridge | `experience_edge` | Same table as context strength | Swanson 1986 | Owed: bridge count at today's link density. If almost every pair has a bridge, it means nothing |
 | Surprise | Sentinels | See that document | Forecast against outcome | See that document |
@@ -665,15 +733,16 @@ Each step needs Juniper's yes.
 | Step | Build | Needs first | Done when |
 |---|---|---|---|
 | 1 | December 11 catch-up, patch 1 only | Nothing | Prime reads episodes and gaps in order, and what was read stays marked as read across a restart |
-| 2 | Presence, activation, events that end the tick wait | Nothing. Merge after step 1, because both edit `prime_loop.py` | Other processes obey the stored state. The 15 s tick still finds what a lost event missed. Until step 6, only events raise AROUSED, because there are no threads yet |
-| 3 | Edge table, link writers, working context | December 2 layer A2 is this step's first half | Stored links connect experiences, and the context beats recency alone on held-out reads |
+| 2 | Presence, activation, events that end the tick wait, and why each thought woke stored as data | Nothing. Merge after step 1, because both edit `prime_loop.py` | Other processes obey the stored state. The 15 s tick still finds what a lost event missed. Until step 6, only events raise AROUSED, because there are no threads yet |
+| 3a | Edge table, link writers, and the working context, computed and stored but steering nothing | December 2 layer A2 is its first half | Stored links connect experiences, and the context can be rebuilt for any past moment |
+| 3b | The replay | Step 3a, and enough usable reads | The context passes the test in "How we will know". Only context-led mode waits for this |
 | 4 | Sentinels: organ first, in shadow | Its own table and read access | Regions are forecast, read and graded. Stable and unavailable are distinct |
-| 5 | Coordinator and explorers: memory, graph, body, organ, intention. In shadow, no model | Step 2. The organ explorer also needs step 4, because it starts from a sentinel's change. Context-led mode also needs step 3 to pass; until then explorers cover and wander | Explorers do bounded multi-step work across domains |
-| 6 | Agenda, threads, Prime's frame section, the answers back. Findings first reach Prime here, by the agenda or by hunger | Steps 1, 3 and 5. Sentinel findings also need step 4 to pass its shadow checks | **The loop closes** (below) |
+| 5 | Coordinator and explorers: memory, graph, body, organ, intention. In shadow, no model | Step 2. The organ explorer also needs step 4, because it starts from a sentinel's change. Context-led mode also needs step 3b; until then explorers cover and wander | Explorers do bounded multi-step work across domains |
+| 6 | Agenda, threads, Prime's frame section, the answers back. Findings first reach Prime here, by the agenda or by hunger | Steps 1, 3a and 5. A failed replay does not block this step. Sentinel findings also need step 4 to pass its shadow checks | **The loop closes** (below) |
 | 7 | Investigators, then replicant review | Step 6. Investigators: the two conditions in "Model calls". Review: issue #5099 | Investigations test claims against counterevidence. A replicant has shown it can disagree |
 | 8 | Longer work across several processes and organs | Step 7 | Prime sustains it, and presence holds throughout |
 
-**Side by side:** step 4 does not wait for steps 2 and 3, and must not delay step 3. The replay in step 3 starts when the first links exist.
+**Side by side:** step 4 does not wait for steps 2 and 3, and must not delay step 3. Reads for the replay start to count when the link writers are live. The counter in "Model calls" is built in step 7, before any model call. Steps 4 to 6 start no explorer or investigator model call. Step 6 can start Prime's own thoughts, which are outside the 600 and have their own limits.
 
 **Kept out of step 1:** the reminiscence writer, the car and review wakes, and the stretch need. Each is its own change with its own checks.
 
@@ -689,7 +758,7 @@ Each step needs Juniper's yes.
 - No second graph of experience and no second replicant system beside December 2's.
 - No change to what `thought_episode` or the wild hop mean.
 - No second resource market, no second budget of model calls, and no change to the 600, the band limits or the hourly limit.
-- No change to hunger's rule, its bar, its budget of 24, or the 300 s spacing. The one code change is a check that a sentinel finding is independent before it counts.
+- No change to hunger's rule, its bar, its budget of 24, or the 300 s spacing. Two code changes keep it that way: a sentinel finding must be independent before it counts, and agenda thoughts are kept out of the 24.
 - No second sensor forecast for the body.
 
 ## Acceptance checks
@@ -699,6 +768,7 @@ Each step needs Juniper's yes.
 - A thought opening and closing leaves presence at PRESENT.
 - No model call starts for an explorer in RESTING or during WAKE.
 - Each of the three ripening rules raises AROUSED by itself. One support does not.
+- Both limits can be recounted as `orion_readonly`: the 24 from `hunger` plus `change` rows, the 8 from `agenda` rows.
 - With the 8 agenda wakes spent, a ripe thread holds AROUSED and starts no thought.
 
 **Context**
@@ -708,7 +778,9 @@ Each step needs Juniper's yes.
 - A use at the current instant, or stamped in the future, gives a finite strength. The test uses t = 0 for every source.
 - Two records that share only a display name are not joined by anything this design adds. A test makes a pair and checks that only a candidate is written.
 - A rejected candidate is not checked again until a record outside the first check names both.
-- The replay beats recency alone on reads it has not seen, with reverie left out.
+- The replay beats the order already shown, and the formula without links, on at least 300 usable reads it has not seen, with reverie and Prime left out.
+- With thousands of open bids in `want_ledger`, at most 19 things hold attention.
+- One subject that fills 40 of 50 places makes the circling guard fire, with 39 links among them and with 200.
 - While the replay has not passed, context-led mode is refused. A test checks it.
 - A link candidate carries no strength until an explorer has stored its evidence.
 - A thing with no links is still visited, by coverage.
@@ -727,7 +799,7 @@ Each step needs Juniper's yes.
 - An explorer chain writes no `thought_episode`, and a wandering look writes no wild-hop record.
 - Exploration stops at its share even while replicant calls remain. Replicant, explorer and investigation calls together stop at 600, at each band limit, and at 15 an hour by day. Prime, curiosity runs and Juniper's turns are not in that count.
 - Ten calls inside one GPU hold count as ten. A reserved call that never reaches a model is given back.
-- The ninth agenda wake in 24 h is refused, and hunger wakes are unaffected.
+- The ninth agenda wake in 24 h is refused, and agenda thoughts never use up the 24.
 - Work unfinished when presence goes OFF resumes when it returns, with nothing expired in between.
 - A request at depth 4, a third child, or a repeat is refused, and the reason is stored.
 - A finding from a chain Prime started adds no support to a thread.
@@ -742,10 +814,16 @@ Each step needs Juniper's yes.
 - When Prime narrows running work, its next step follows the new direction.
 - When Prime splits a thread, the same two findings are not joined again without new evidence.
 
+- Work that closes before Prime answers stores `none_before_close`, and nothing in it says Prime agreed.
+- A full block drops the warm line before any concern or open ask.
+- Before step 6, no turn and no thought shows the process section.
+- Every number on the `MESH` line matches a count of stored looks at that moment, and an unreadable look is never in the steady count.
+- While the mode test runs, `orion_readonly`, each route and each dig command return none of the hidden fields.
+
 **The whole thing, live.** The closed loop described under "Build order". Until that chain exists and every record in it opens, this is UNVERIFIED.
 
 ## Recommended next patch
 
 Step 1, the December 11 catch-up, patch 1. It is designed and merged, and every later step leans on it.
 
-Step 3 is where this design can fail. So its first half, the edge table and the memory and chat writers, can start beside step 1, and the replay runs as soon as those links exist.
+Step 3 is where this design can fail. So its first half, the edge table and the memory and chat writers, can start beside step 1, and reads for the replay start to count once they are live.

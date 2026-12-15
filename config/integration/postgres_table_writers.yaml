@@ -172,6 +172,9 @@ services:
       ref: orion/core/storage/memory_cards.py
       primary_basis: most write paths (tie broken by name)
       shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT]
+        ref: orion/core/storage/memory_cards.py
       - service: orion-hub
         privileges: [INSERT, SELECT]
         ref: orion/core/storage/memory_cards.py
@@ -180,6 +183,9 @@ services:
       ref: orion/core/storage/memory_cards.py
       primary_basis: most write paths (tie broken by name)
       shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT, SELECT]
+        ref: orion/core/storage/memory_cards.py
       - service: orion-hub
         privileges: [INSERT, UPDATE, SELECT]
         ref: orion/core/storage/memory_cards.py
@@ -699,6 +705,9 @@ services:
       ref: orion/memory/crystallization/repository.py
       primary_basis: most write paths (tie broken by name)
       shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/crystallization/repository.py
       - service: orion-memory-crystallizer
         privileges: [INSERT, SELECT]
         ref: orion/memory/crystallization/repository.py
@@ -707,6 +716,9 @@ services:
       ref: orion/memory/crystallization/repository.py
       primary_basis: most write paths (tie broken by name)
       shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/crystallization/repository.py
       - service: orion-memory-crystallizer
         privileges: [INSERT, SELECT]
         ref: orion/memory/crystallization/repository.py
@@ -715,6 +727,9 @@ services:
       ref: orion/memory/crystallization/repository.py
       primary_basis: most write paths (tie broken by name)
       shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT]
+        ref: orion/memory/crystallization/repository.py
       - service: orion-memory-crystallizer
         privileges: [INSERT, SELECT]
         ref: orion/memory/crystallization/repository.py
@@ -723,6 +738,9 @@ services:
       ref: orion/memory/crystallization/links.py
       primary_basis: most write paths (tie broken by name)
       shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/crystallization/repository.py
       - service: orion-memory-crystallizer
         privileges: [INSERT, SELECT]
         ref: orion/memory/crystallization/repository.py
@@ -739,6 +757,9 @@ services:
       ref: orion/memory/crystallization/repository.py
       primary_basis: direct code write
       shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/crystallization/repository.py
       - service: orion-memory-crystallizer
         privileges: [INSERT, SELECT]
         ref: orion/memory/crystallization/repository.py
@@ -747,6 +768,9 @@ services:
       ref: orion/memory/crystallization/repository.py
       primary_basis: most write paths (tie broken by name)
       shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: orion/memory/crystallization/repository.py
       - service: orion-memory-crystallizer
         privileges: [INSERT, UPDATE, SELECT]
         ref: orion/memory/crystallization/repository.py
@@ -1015,7 +1039,8 @@ services:
     superuser_dsn: false
     dsn_from_root_env: false
     # confirmation_loop reads Hub's attention_loop_outcome. SELECT only.
-    reads: [public.attention_loop_outcome, public.chat_history_log, public.episode_memory_referent, public.referent_alias]
+    # grammar_events: orion/memory/consolidation_grammar.py. episode_distill_run: orion/memory/episode/report.py (issue #5152).
+    reads: [public.attention_loop_outcome, public.chat_history_log, public.episode_distill_run, public.episode_memory_referent, public.grammar_events, public.referent_alias]
     tables:
     - name: public.memory_consolidation_windows
       privileges: [INSERT, UPDATE, SELECT]

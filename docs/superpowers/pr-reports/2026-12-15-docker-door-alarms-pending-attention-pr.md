@@ -57,7 +57,8 @@ The door's tripwire process, its notify settings, and the host-reach registry. N
 - `services/orion-docker-door/tests/test_a2_a4.py`: tests for each of these.
 - `config/integration/host_reach.yaml`: Juniper's decisions; ceiling 22 to 1.
 
-- `services/orion-docker-door/tests/test_door.py`: the stale caller test.
+- `services/orion-docker-door/app/door.py`: two bugs the new CI job found (see review findings).
+- `services/orion-docker-door/tests/test_door.py`: the stale caller test, and the piped exec test.
 - `.github/workflows/docker-door-tests.yml`: runs the door's tests in CI.
 
 ## Schema / bus / API changes
@@ -80,7 +81,7 @@ The door's tripwire process, its notify settings, and the host-reach registry. N
 ## Tests run
 
 ```text
-pytest services/orion-docker-door/tests tests/test_check_host_reach.py -q    232 passed
+pytest services/orion-docker-door/tests tests/test_check_host_reach.py -q    234 passed
 scripts/check_host_reach.py    ok (138 services, 34 reach the host, all registered)
 ```
 
@@ -118,6 +119,12 @@ The image was not built for this pull request.
 - Finding (Orion, round 1): rows read late could not be judged by the turn-id rule, and nothing counted them.
   - Fix: they are counted as `late_no_turn_id` in the daily file. No card.
   - Evidence: `test_rows_written_while_down_are_read_after_a_restart`
+- Finding (the new CI job, first run): a piped `docker exec -i` through the door could be dropped while the command was still running. After the caller closed its input, nothing in the door kept the connection alive, and Python's memory cleanup could destroy it.
+  - Fix: the door keeps a reference to each open connection until it ends.
+  - Evidence: `test_a_piped_exec_survives_garbage_collection` failed before the fix and passes after.
+- Finding (the new CI job, first run): the door's "record write failed" alarm was skipped in the first minute after a host boots.
+  - Fix: the once-a-minute limit no longer starts at zero.
+  - Evidence: `test_fault_is_published_on_a_freshly_booted_host` failed before the fix and passes after.
 
 ## Restart required
 

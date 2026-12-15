@@ -132,6 +132,17 @@ async def test_refuse_still_sent_when_writer_fails(tmp_path: Path) -> None:
     assert any(p[1] == "docker.door.fault.v1" for p in published)
 
 
+def test_fault_is_published_on_a_freshly_booted_host(tmp_path: Path, monkeypatch) -> None:
+    # time.monotonic() counts from boot. Starting the limit at 0 hid every fault in the first minute.
+    monkeypatch.setattr("app.door.time.monotonic", lambda: 5.0)
+    published: list[tuple] = []
+    door = Door(socket_path="/dev/null", record=Record(tmp_path, seal=lambda _fd: True),
+                allowed_callers=(), publish=lambda *a: published.append(a) or True)
+    door._note_write_failure()
+    door._note_write_failure()
+    assert [p[1] for p in published] == ["docker.door.fault.v1"]
+
+
 def test_record_steps_flattens_harness_step(tmp_path: Path) -> None:
     record = Record(tmp_path, prefix="steps", seal=lambda _fd: True)
     ok = handle_message(record, {

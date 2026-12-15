@@ -77,6 +77,8 @@
   function unmeasured(b, hoursMeasured) {
     return short(hoursMeasured, Math.floor(b.hours_elapsed) - (b.complete ? 0 : 1));
   }
+  // orion_hours counts the hour still running as a whole one: never say more hours than have passed.
+  function orionHours(b) { return Math.min(b.orion_hours, b.hours_elapsed); }
   function orionKwhPartial(b) {
     return b.orion_kwh !== null && unmeasured(b, b.measured_hours);
   }
@@ -119,7 +121,7 @@
     rows.push({
       name: "Orion total", kwh: atLeast(fmtKwh(b.orion_kwh), mPart), usd: atLeast(fmtUsd(b.orion_usd), mPart || oPart), strong: true,
       note: b.orion_kwh === null ? "no Orion data" : b.orion_usd === null ? "no RMP price for these hours yet"
-        : oPart ? "≥: $ covers " + hours(b.orion_priced_hours) + " of " + hours(b.orion_hours) + " h; the rest has no RMP price"
+        : oPart ? "≥: $ covers " + hours(b.orion_priced_hours) + " of " + hours(orionHours(b)) + " h; the rest has no RMP price"
         : mPart ? "≥: every machine was measured in " + hours(b.measured_hours) + " of " + hours(b.hours_elapsed) + " h"
         : "$ over " + hours(b.orion_priced_hours) + " h at the next-kWh rate, pre-tax",
     });
@@ -129,8 +131,7 @@
         : b.house_hours + " of " + Math.round(b.hours_elapsed) + " h delivered; " + (b.house_usd === null ? "no RMP price yet" : "$ pre-tax" +
           (b.house_priced_hours !== b.house_hours ? ", covers " + b.house_priced_hours + " h" : "")),
     });
-    // Hours with no Orion row at all count too, not only the partly measured ones.
-    var leftOut = Math.max(b.partial_hours || 0, Math.floor(b.hours_elapsed) - (b.complete ? 0 : 1) - (b.measured_hours || 0));
+    var leftOut = b.left_out_hours || 0;
     rows.push({
       name: "Orion share", kwh: fmtPct(b.orion_share), usd: "",
       note: (b.overlap_hours ? "of the kWh, over " + b.overlap_hours + " h both meters have"
@@ -204,7 +205,7 @@
     if (!pick || !b || b === pick.bucket || b.complete || grain === "hour" || grain === "day") return "";
     if (b.orion_usd_carried === null || b.orion_usd_carried === undefined) return "";
     var lost = orionKwhPartial(b);
-    var text = b.label + " so far: Orion " + atLeast(fmtUsd(b.orion_usd_carried), lost) + " over " + hours(b.orion_hours) + " h" +
+    var text = b.label + " so far: Orion " + atLeast(fmtUsd(b.orion_usd_carried), lost) + " over " + hours(orionHours(b)) + " h" +
       (b.carried_hours ? " (" + hours(b.carried_hours) + " h RMP has not priced yet are at its latest rate)" : "") +
       (lost ? ", missing a machine's reading in " + hours(Math.floor(b.hours_elapsed) - (b.measured_hours || 0)) + " h" : "") + ". " +
       (b.house_priced_hours ? "House " + fmtUsd(b.house_usd) + " for the " + hours(b.house_priced_hours) + " h RMP has priced." : "RMP has priced no house hours yet.");
@@ -222,10 +223,11 @@
     return silent.map(function (s) { return sourceName(s.source); }).join(" and ");
   }
   // Names each machine whose power reading stopped, so a frozen share has a visible cause.
-  function silentText(silent) {
+  function silentText(silent, totalsStopped) {
     if (!silent || !silent.length) return "";
+    if (totalsStopped) return "Orion's hourly power totals stopped updating (last one " + silent[0].last_label + "). Newer hours are missing here.";
     return "No power reading now from " + silent.map(function (s) {
-      return sourceName(s.source) + " (last one " + s.last_label + ")";
+      return sourceName(s.source) + " (last one in the hour of " + s.last_label + ")";
     }).join(" and ") + ". Hours without it are left out of the tiles and the share.";
   }
 
@@ -540,9 +542,9 @@
       status.textContent = "Orion energy is unavailable right now (database not reachable).";
       return;
     }
-    status.textContent = data.sources.length ? silentText(data.silent_sources) : "No Orion energy rows yet: sql-writer fills them every 10 minutes.";
+    status.textContent = data.sources.length ? silentText(data.silent_sources, data.totals_stopped) : "No Orion energy rows yet: sql-writer fills them every 10 minutes.";
     var view = Object.assign({}, data, { buckets: trimLeadingEmpty(data.buckets) });
-    renderTiles(doc, view.buckets, data.grain, data.silent_sources);
+    renderTiles(doc, view.buckets, data.grain, data.totals_stopped ? [] : data.silent_sources);
     doc.getElementById("oeHourNote").classList.toggle("hidden", data.grain !== "hour");
     renderLegend(doc.getElementById("oeLegend"), data.sources);
     renderLegend(doc.getElementById("oeUsdLegend"), data.sources, "house (RMP energy charges)", true);

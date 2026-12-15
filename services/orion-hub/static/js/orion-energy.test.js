@@ -108,8 +108,9 @@ test("a lost machine feed marks Orion's numbers as a floor and does not pull the
     /^Dec 2026 so far: Orion ≥\$54\.24 over 333 h, missing a machine's reading in 120 h\..* about \$155 for Orion/);
   const silent = [{ source: "hecate", last_hour: "2026-12-10T04:00:00Z", last_label: "Dec 9 9pm" }];
   assert.match(tab.soFarText([nov, dec], tab.tileBucket([nov, dec]), "month", silent), /It counts hecate as still on, at the level from before the reading stopped\.$/);
-  assert.equal(tab.silentText(silent), "No power reading now from hecate (last one Dec 9 9pm). Hours without it are left out of the tiles and the share.");
+  assert.equal(tab.silentText(silent), "No power reading now from hecate (last one in the hour of Dec 9 9pm). Hours without it are left out of the tiles and the share.");
   assert.equal(tab.silentText([]), "");
+  assert.match(tab.silentText(silent, true), /^Orion's hourly power totals stopped updating/);
   const rows = tab.tooltipRows(dec, ["circe"]);
   assert.equal(rows[0].kwh, "≥222 kWh");
   const total = rows.find((r) => r.name === "Orion total");
@@ -156,8 +157,13 @@ test("leading periods nobody measured are dropped; gaps and the last period neve
 
 test("tooltip says how many hours the share left out, blackouts included", () => {
   // 24 h day: 20 fully measured, 1 partly, 3 with no Orion row at all
-  const rows = tab.tooltipRows(bucket({ orion_kwh: 40, overlap_hours: 20, measured_hours: 20, partial_hours: 1, orion_share: 0.5 }), []);
+  const rows = tab.tooltipRows(bucket({ orion_kwh: 40, overlap_hours: 20, measured_hours: 20, partial_hours: 1, left_out_hours: 4, orion_share: 0.5 }), []);
   assert.equal(rows.find((r) => r.name === "Orion share").note, "of the kWh, over 20 h both meters have; 4 h left out, not every machine was measured");
+  // the hour still running is partly covered: not a missing machine, and not a whole hour
+  const now = tab.tooltipRows(bucket({ complete: false, hours_elapsed: 20.4, orion_kwh: 40, overlap_hours: 5, measured_hours: 20, partial_hours: 1,
+    left_out_hours: 0, orion_hours: 21, orion_priced_hours: 5, orion_priced_kwh: 10, orion_usd: 1 }), []);
+  assert.equal(now.find((r) => r.name === "Orion share").note, "of the kWh, over 5 h both meters have");
+  assert.equal(now.find((r) => r.name === "Orion total").note, "≥: $ covers 5 of 20 h; the rest has no RMP price");
 });
 
 test("a failed load blanks the previous numbers instead of leaving them up", () => {

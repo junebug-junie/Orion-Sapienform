@@ -31,7 +31,7 @@ def _aggregate():
     keep = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and not n.decorator_list)
             or (isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
                 and n.targets[0].id in {"_DEFAULT_PERIODS", "_SOURCE_ORDER", "_COOLING", "_SHARE_MIN_COVERED_SEC",
-                                       "_RETIRED_FROM", "_SILENT_AFTER_HOURS"})]
+                                       "_RETIRED_FROM", "_SILENT_AFTER_HOURS", "_ROLLUP_SLACK"})]
     future = ast.parse("from __future__ import annotations").body
     space = {"date": date, "datetime": datetime, "timedelta": timedelta, "timezone": timezone, "ZoneInfo": ZoneInfo,
              "Any": Any, "Iterable": Iterable, "Mapping": Mapping, "Optional": Optional}

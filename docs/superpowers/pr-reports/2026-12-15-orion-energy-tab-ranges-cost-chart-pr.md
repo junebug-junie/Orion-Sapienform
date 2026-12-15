@@ -61,7 +61,7 @@ Hub only: one read API, one page script, one page. No bus, schema or table chang
 
 ## Schema / bus / API changes
 
-- Added (JSON fields on `/api/energy/orion` buckets): `usd_by_source`, `priced_kwh_by_source`, `orion_usd_overlap`, `house_usd_overlap`, `overlap_priced_hours`, `overlap_first_day`, `overlap_last_day`, `orion_usd_carried`, `orion_usd_measured`, `carried_hours`, `measured_hours`, `orion_hours`, `orion_priced_hours`; on the response: `silent_sources`
+- Added (JSON fields on `/api/energy/orion` buckets): `usd_by_source`, `priced_kwh_by_source`, `orion_usd_overlap`, `house_usd_overlap`, `overlap_priced_hours`, `overlap_first_day`, `overlap_last_day`, `orion_usd_carried`, `orion_usd_measured`, `carried_hours`, `measured_hours`, `orion_hours`, `orion_priced_hours`, `left_out_hours`; on the response: `silent_sources`, `totals_stopped`
 - Removed: none
 - Renamed: none
 - Behavior changed: an hour with no row from an expected machine now counts in `partial_hours` and leaves the share
@@ -75,7 +75,7 @@ None. No `.env_example` change.
 
 ```text
 node --test services/orion-hub/static/js/orion-energy.test.js                       16 passed
-pytest test_orion_energy_routes.py test_orion_energy_hub_tab.py test_energy_routes.py   43 passed
+pytest test_orion_energy_routes.py test_orion_energy_hub_tab.py test_energy_routes.py   45 passed
 pytest test_orion_energy_browser_smoke.py (Chromium)                                 1 passed
 ```
 
@@ -108,6 +108,12 @@ Not run. Hub is deployed after merge.
 - Finding (Orion): a bar RMP has not priced looked like $0; dollars did not say how many hours they cover; hours with no Orion row were not counted as left out.
   - Fix: a hollow marker with a legend entry, hour counts in the tooltip and the so-far line, and blackout hours counted.
   - Evidence: JS tests and the browser check
+- Finding (third review): every running period would have said one hour was left out because of a missing machine.
+  - Fix: the API counts finished hours only (`left_out_hours`), and gives the rollup 15 minutes to finish an hour.
+  - Evidence: `test_left_out_hours_skip_the_running_hour_and_count_blackouts`; live running periods now read 0
+- Finding (third review): hour counts could exceed the hours passed, silence was counted from the start of the last hour, and a stopped rollup blamed every machine.
+  - Fix: all three corrected.
+  - Evidence: `test_silence_counts_from_the_end_of_the_last_hour_and_a_stopped_rollup_is_not_a_machine`
 
 ## Restart required
 

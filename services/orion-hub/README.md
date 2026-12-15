@@ -3656,7 +3656,7 @@ Monday). Rules:
   source was measured for 90% of the hour (`partial_hours` counts the ones left out). A source is
   expected from its first reading on, so a machine with no row is unmeasured, not zero; for a
   machine that leaves the mesh, add the first hour it is gone to `_RETIRED_FROM` in `scripts/energy_routes.py`.
-  An expected source with no row for 3 hours is in `silent_sources`, and the page names it and its last hour.
+  An expected source silent for 3 hours is in `silent_sources`, and the page names it and its last hour; all of them at once means the rollup stopped (`totals_stopped`).
   A machine asleep is not silent: hecate's watts come from the power strip, about 96 W in standby. The two
   kWh tiles cover those same hours.
 - Orion cost prices each Orion hour at that hour's next-kWh rate -- what Orion adds to the

@@ -173,6 +173,27 @@ def span(source, first, last=None):
     return {"source": source, "first_hour": first, "last_hour": last}
 
 
+def test_left_out_hours_skip_the_running_hour_and_count_blackouts() -> None:
+    start = utc(2026, 10, 22, 6)  # local midnight
+    rows = [orion(start + timedelta(hours=n), "athena", 0.5) for n in range(12) if n not in (3, 4)]
+    rows.append(orion(start + timedelta(hours=12), "athena", 0.2, covered=1500.0))
+    spans = [span("athena", utc(2026, 9, 22), utc(2026, 10, 22, 18))]
+    b = agg(orion_rows=rows, periods=1, now=utc(2026, 10, 22, 18, 25), source_spans=spans)["buckets"][0]
+    assert (b["left_out_hours"], b["partial_hours"]) == (2, 1)  # two blackout hours; the running hour is no gap
+    full = [orion(start + timedelta(hours=n), "athena", 0.5) for n in range(11)] + [
+        orion(start + timedelta(hours=11), "athena", 0.4, covered=3000.0)]  # the rollup is still finishing it
+    assert agg(orion_rows=full, periods=1, now=utc(2026, 10, 22, 18, 5), source_spans=spans)["buckets"][0]["left_out_hours"] == 0
+
+
+def test_silence_counts_from_the_end_of_the_last_hour_and_a_stopped_rollup_is_not_a_machine() -> None:
+    started, last = utc(2026, 9, 22), utc(2026, 12, 13, 8)
+    spans = [span("hecate", started, last), span("athena", started, utc(2026, 12, 13, 12))]
+    assert agg(now=utc(2026, 12, 13, 12), source_spans=spans)["silent_sources"] == []
+    late = agg(now=utc(2026, 12, 13, 12, 1), source_spans=spans)
+    assert [s["source"] for s in late["silent_sources"]] == ["hecate"] and late["totals_stopped"] is False
+    assert agg(now=utc(2026, 12, 14), source_spans=spans)["totals_stopped"] is True
+
+
 def test_a_machine_whose_rows_stopped_is_named_with_its_last_hour(monkeypatch) -> None:
     now, started = utc(2026, 12, 15, 5, 30), utc(2026, 9, 22)
     spans = [span("cooling", started, utc(2026, 12, 15, 5)), span("hecate", started, utc(2026, 12, 13, 8)),

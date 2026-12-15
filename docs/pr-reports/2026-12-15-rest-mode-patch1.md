@@ -115,6 +115,9 @@ Not run. No image, port or dependency changed.
 - Finding (Orion's review): a rest whose start had dropped off the 200-change record could excuse any older act. Fix: an unknown start excuses nothing. Evidence: `test_a_rest_whose_start_was_dropped_excuses_nothing`
 - Finding (Orion's review): nothing failed if the act-closing process forgot to look up rests. Fix: `test_the_process_that_closes_acts_knows_about_rest`
 - Finding (Orion's review): five services' rest tests ran in no CI workflow. Fix: the Rest mode workflow runs them
+- Finding (Orion's second review): nothing counted the acts a rest set aside. Fix: `GET /act/ledger` on orion-sql-writer now shows `resting_void` per kind of act. Evidence: `test_a_producer_that_made_nothing_while_the_model_host_rested_is_not_graded`
+- Finding (Orion's second review): the rest wiring test only read the source. Fix: it boots the real app, and fails when the wiring line is removed
+- Finding (Orion's second review): a change to only `organs.yaml` or `clocks.yaml` ran no rest timeline tests. Fix: both now start the Temporal Self workflow
 - Not fixed: a llama.cpp worker on hecate would end circe's rest, because it sends a hard-coded name. It fails in the safe direction (alarms return). Tracked in issue #5112.
 
 ## Restart required

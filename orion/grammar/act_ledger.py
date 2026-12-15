@@ -1840,6 +1840,8 @@ _SUMMARY_SQL = text(
            -- Surprisal rows only (Patch B): older KL rows are another unit and are not averaged in.
            avg(surprise_nats) FILTER (WHERE surprise_kind = 'surprisal') AS mean_surprise_nats,
            count(*) FILTER (WHERE outcome_source = 'expired')    AS expired,
+           -- Acts set aside because the model host was powered down on purpose: closed, never graded.
+           count(*) FILTER (WHERE outcome_note LIKE 'void:host_resting%') AS resting_void,
            max(coalesce(closed_at, opened_at))                   AS latest
       FROM grammar_acts
      WHERE coalesce(opened_at, closed_at) >= :since
@@ -1865,7 +1867,8 @@ def ledger_summary(conn: Any, *, days: float = 7.0, now: datetime | None = None)
                 "verb": r["verb"], "actor": r["actor"], "level": r["level"], "signal_id": r["signal_id"],
                 "opened": int(r["opened"]), "closed": int(r["closed"]), "open": int(r["open"]),
                 "closed_in_horizon": int(r["closed_in_horizon"]), "with_expect": int(r["with_expect"]),
-                "expired": int(r["expired"]), "resolved_absent": int(r["resolved_absent"]),
+                "expired": int(r["expired"]), "resting_void": int(r["resting_void"]),
+                "resolved_absent": int(r["resolved_absent"]),
                 "outcome_rate": _f(r["outcome_rate"]), "mean_predicted": _f(r["mean_predicted"]),
                 "mean_abs_error": _f(r["mean_abs_error"]), "mean_surprise_nats": _f(r["mean_surprise_nats"]),
                 "latest": r["latest"].isoformat() if r["latest"] else None,

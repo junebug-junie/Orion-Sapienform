@@ -170,6 +170,8 @@ def test_a_producer_that_made_nothing_while_the_model_host_rested_is_not_graded(
     assert (_outcome(session, act.act_id) is not None) is graded
     row = _row(session, act.act_id)
     assert row["closed_at"] is not None and ("void:host_resting" in (row["outcome_note"] or "")) is not graded
+    (counted,) = act_ledger.ledger_summary(session)["by_act"]
+    assert counted["resting_void"] == int(not graded)
 
 
 def test_a_rest_lookup_that_fails_grades_as_before(session, monkeypatch):

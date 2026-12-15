@@ -61,7 +61,7 @@ The panel read `attention_salience_trace`, hid loops listed in `substrate_reveri
 - Added: none
 - Removed: `PendingAttentionCardV1`; `GET /api/attention/loops`, `POST /api/attention/loops/{id}/resolve`, `POST /api/attention/loops/{id}/dismiss`
 - Renamed: none
-- Behavior changed: `orion:attention:loop_outcome` now carries only memory answers from Hub
+- Behavior changed: `orion:attention:loop_outcome` now carries only memory answers from Hub; `orion/bus/channels.yaml` says so
 - Compatibility notes: no other caller of the routes or the schema was found. The channel's consumer only acts on memory answers.
 
 ## Env/config changes
@@ -118,14 +118,16 @@ Only after merge, and only after Juniper says yes to this restart. From the clea
 scripts/safe_docker_build.sh orion-hub up -d --build
 ```
 
-Two parts go live as soon as the `main` checkout is pulled, without a restart: the page (Hub serves `templates` and `static` straight from that checkout, so the panel disappears on the next page load) and the decay digest (it runs from that checkout on a timer). The restart removes the three web addresses, which nothing calls by then.
+Order: merge PR #5168, restart `orion-substrate-runtime`, point this PR at `main` and get CI green, merge it, pull `main`, restart `orion-hub`. The pull is itself a deploy and needs Juniper's yes. Two parts go live with it on athena, without a restart: the page (Hub serves `templates` and `static` straight from that checkout, so the panel disappears on the next page load) and the decay digest (it runs from that checkout on a timer). The restart removes the three web addresses, which nothing calls by then.
 
 ## Risks / concerns
 
 - Severity: low
 - Concern: pressing Resolve or Dismiss was the one way a person could close a concern in the temporal self by hand.
-- Mitigation: no stored concern was ever closed that way. Of 102 closed by a verdict since 2026-10-09, 100 were the decay label and 2 were Orion's own "acted" (issue #5181). Quiet concerns still close through the decay label, except the case in issue #5189.
-- Issues opened: issue #5189. Issues closed: none.
+- Mitigation: that lane was already idle. The last Resolve on an attention loop was on 2026-09-26 and the last Dismiss on 2026-10-24; newer rows by Juniper are memory answers. No stored concern was ever closed that way. Of 102 concern arcs in `temporal_self_arc` closed by a verdict since 2026-10-09, 100 were the decay label and 2 were Orion's own "acted" (issue #5181). Quiet concerns still close through the decay label, except the case in issue #5189.
+- Concern: nothing shows when a concern Orion let fade still mattered. This is older than this branch.
+- Mitigation: filed as issue #5198. 45 of 421 faded loops were traced again later.
+- Issues opened: issue #5189, issue #5198, and issue #5199 (memory answers stored as attention verdicts). Issues closed: none.
 
 ## PR link
 

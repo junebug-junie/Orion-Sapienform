@@ -398,3 +398,40 @@ def test_a_pr_mention_that_is_not_an_ask_is_logged(caplog):
         assert asyncio.run(handle_pr_review_claim_chat("how are you")) is None
     lines = [r.getMessage() for r in caplog.records]
     assert lines == ["pr_review_claim_chat_not_an_ask number=4192 says_review=True chars=28 corr=c1"]
+
+
+@pytest.mark.parametrize("prompt, claimed", [
+    ("review PR #4192", True),
+    ("implement this https://github.com/junebug-junie/Orion-Sapienform/pull/4192", False),
+])
+def test_an_ask_ends_the_turn_and_a_mention_reaches_orion(monkeypatch, prompt, claimed):
+    import asyncio
+
+    import scripts.api_routes as api_routes
+    import scripts.main as hub_main
+    from orion.hub import turn_orchestrator
+
+    class _Bus:
+        enabled = True
+
+    class _Loop:
+        async def claim_pr_review(self, **kwargs):
+            return {"ok": True, "outcome": "started", "receipt": f"reviewing {kwargs['pr_number']}"}
+
+    turns = []
+
+    async def _turn(**kwargs):
+        turns.append(kwargs)
+        return [{"type": "final", "correlation_id": "c", "llm_response": "ok", "finalize_ran": True}]
+
+    monkeypatch.setattr(api_routes.settings, "ORION_UNIFIED_TURN_ENABLED", True, raising=False)
+    monkeypatch.setattr(api_routes.settings, "ORION_HARNESS_GOVERNOR_ENABLED", True, raising=False)
+    monkeypatch.setattr(hub_main, "bus", _Bus(), raising=False)
+    monkeypatch.setattr(hub_main, "harness_step_relay", None, raising=False)
+    monkeypatch.setattr(hub_main, "rpc_bus", None, raising=False)
+    monkeypatch.setattr(hub_main, "session_roundup_loop", _Loop(), raising=False)
+    monkeypatch.setattr(turn_orchestrator, "execute_unified_turn", _turn)
+    out = asyncio.run(api_routes.handle_chat_request(
+        object(), {"mode": "orion", "messages": [{"role": "user", "content": prompt}]}, "sid-claim", no_write=True))
+    assert (out.get("chat_route") == "pr_review_claim") is claimed
+    assert bool(turns) is not claimed

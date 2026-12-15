@@ -179,13 +179,7 @@ _WORKFLOWS: tuple[WorkflowDefinition, ...] = (
         description=(
             "Asks Hub to start Orion's code review of that pull request now: its round-up, with no queue wait."
         ),
-        aliases=[
-            "review this pr",
-            "review pr",
-            "take this code review",
-            "claim this code review",
-            "orion review this pr",
-        ],
+        aliases=[],  # no fixed phrase: parse_pr_review_ask decides, and a phrase without a PR number never matched
         user_invocable=True,
         autonomous_invocable=False,
         execution_mode="sync",

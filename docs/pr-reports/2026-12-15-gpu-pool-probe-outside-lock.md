@@ -4,7 +4,7 @@
 
 The GPU pool is the service that hands out turns on the graphics cards. Every 15 seconds it asks each model server "are you up?". It asked them one after another, and nobody could get or keep a turn while it waited. When hecate was off, that question took 3 seconds to fail, so every call waited up to 3 seconds each time.
 
-On 2026-12-15 hecate was off from 17:27 to 17:55 UTC. In that time all 87 logged slow rounds spent 3 seconds waiting on it, and 352 log lines show a caller waiting more than 1 second. With hecate on, no round spent 3 seconds asking. Calls still waited then, for another reason: see "What this does not do".
+On 2026-12-15 hecate was off until about 16:54 UTC, and again from about 17:26 to 17:54. In those times 489 rounds blocked everyone for 3 seconds, about 197 an hour. With hecate on, no round did. Calls still waited then, for another reason: see "What this does not do".
 
 ## The broader arc
 
@@ -52,6 +52,21 @@ None. The `probe` entry is gone from the `phases` of the `gpu_pool_slow_lock op=
 
 - `agent-deep` on hecate answered its three questions in 36 ms or less in all 40 tries, 32 of them while it was generating text
 
+## Before the change
+
+| UTC, 2026-12-15 | hecate | rounds that held the lock 2.9 s or more |
+|---|---|---|
+| 14:50 to 15:00 | off, not marked | 32 |
+| 15:00 to 16:00 | off, not marked | 196 |
+| 16:00 to 16:52 | off, not marked | 171 |
+| 16:53 to 17:25 | on | 0 |
+| 17:26 to 17:54 | off, marked as resting | 90 |
+| 17:54 to 19:38 | on | 0 |
+
+Total 489, about 197 an hour while hecate was off. Each one shows a `probe` time above 3,000 ms. The log does not name a machine, but two other records say when hecate came back: its first hardware reading that afternoon was at 16:54:08, and the pool confirmed `agent-deep` at 16:56:57 (`orion_biometrics_summary`, `gpu_pool_events`).
+
+To count after the deploy: `docker logs -t orion-athena-gpu-pool 2>&1 | grep "gpu_pool_slow_lock op=tick"`, then the lines with `held_ms` of 2900 or more.
+
 ## Evals run
 
 - `python services/orion-gpu-pool/evals/run_pool_day_eval.py`: PASS
@@ -71,7 +86,7 @@ None. The `probe` entry is gone from the `phases` of the `gpu_pool_slow_lock op=
   - Fix: fall back to the alert clock, which a restart sets to the boot time.
   - Evidence: `test_a_restored_fault_with_no_end_time_is_not_cleared_by_an_older_probe`
 - Finding (Orion): nothing limited one whole question. A server that answers very slowly, a little at a time, could stop the pool's round for ever.
-  - Fix: 10 seconds for one server, then it counts as down.
+  - Fix: a limit for one server, then it counts as down. It follows `GPU_POOL_PROBE_TIMEOUT_SEC`: three requests plus 1 second, so 10 seconds today.
   - Evidence: `test_a_port_that_never_finishes_answering_cannot_stop_the_tick`
 
 ## Restart required
@@ -81,6 +96,6 @@ orion-gpu-pool, from the clean primary `main` checkout: `scripts/safe_docker_bui
 ## Risks / concerns
 
 - Severity: low. While a machine is off, the pool's own round still takes 3 seconds when it asks, so timeouts and swaps can act up to 3 seconds late. That was already so.
-- Live proof owed on issue #4267, with hecate off: how often the pool's round holds the lock for 2.9 s or more (`gpu_pool_slow_lock op=tick`, `held_ms`). Before this change it was 87 times in 28 minutes with hecate off, and 0 times in 1 h 45 min with it on. It must be near 0 with hecate off.
+- Live proof owed on issue #4267, with hecate off: how often the pool's round holds the lock for 2.9 s or more (`gpu_pool_slow_lock op=tick`, `held_ms`). It must be near 0. The numbers before the change are in "Before the change" below.
 - Waiting as a whole is judged on issue #5195. Since 14:50 UTC today, 2,047 of 13,113 heartbeats (15.6%) waited 500 ms or more, and this change alone may not bring that under 10%.
 - Issues opened: issue #5195. Issues closed: none.

@@ -118,9 +118,14 @@ RECENT_ACTIONS = 8
 MAX_STATUS_EXTENSIONS = 4
 
 
-# One role's whole probe. The HTTP timeout (GPU_POOL_PROBE_TIMEOUT_SEC) starts again on every read and every
-# request, so a port that trickles bytes could keep the tick waiting for ever.
-PROBE_DEADLINE_SEC = 10.0
+PROBE_REQUESTS = 3   # the most one role is asked (main._probe, vLLM)
+
+
+def probe_deadline(http_timeout_sec: float) -> float:
+    """The longest one role's whole probe may take. The HTTP timeout starts again on every read and every request,
+    so a port that trickles bytes could keep the tick waiting for ever."""
+    return PROBE_REQUESTS * http_timeout_sec + 1.0
+
 
 POOL_MODES = ("enforce", "observe")
 
@@ -170,7 +175,7 @@ class PoolRuntime:
     def __init__(self, *, cfg: PoolConfig, profiles: dict[str, Any], store: Any, graph: Any,
                  bus: Any = None, prober: Prober | None = None, now: Callable[[], datetime] = _utcnow,
                  mode: str = "enforce", service_name: str = "orion-gpu-pool",
-                 announce_stale_sec: float = 120.0, probe_interval_sec: float = 15.0,
+                 announce_stale_sec: float = 120.0, probe_interval_sec: float = 15.0, probe_timeout_sec: float = 3.0,
                  state_publish_sec: float = 5.0, replay_payload_max_bytes: int = 262144,
                  shed_enabled: bool = False, orion_shed_enabled: bool = False,
                  orion_shed_caps: OrionShedCaps | None = None, orion_shed_ledger: OrionShedLedger | None = None,
@@ -207,6 +212,7 @@ class PoolRuntime:
         self.operator_last = operator_last
         self.service_name = service_name
         self.announce_stale_sec, self.probe_interval_sec = announce_stale_sec, probe_interval_sec
+        self.probe_deadline_sec = probe_deadline(probe_timeout_sec)
         self.state_publish_sec, self.replay_payload_max_bytes = state_publish_sec, replay_payload_max_bytes
         self.lock = asyncio.Lock()
         self._lock_holder: str | None = None
@@ -381,7 +387,7 @@ class PoolRuntime:
             asked = self.now()
             try:
                 return await asyncio.wait_for(
-                    self.prober(role, self.cfg.url(role), spec.kind, spec.discovery_path), PROBE_DEADLINE_SEC)
+                    self.prober(role, self.cfg.url(role), spec.kind, spec.discovery_path), self.probe_deadline_sec)
             except Exception as exc:  # noqa: BLE001
                 return Probe(False, error=f"{type(exc).__name__}: {exc}", checked_at=asked)
 

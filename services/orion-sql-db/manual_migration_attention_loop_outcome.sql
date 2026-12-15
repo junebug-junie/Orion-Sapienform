@@ -1,6 +1,6 @@
 -- Human close-the-loop labels (Resolve/Dismiss) + implicit decayed_unattended.
 -- The sparse-but-clean label table for the salience refit. Written directly by
--- orion-hub when Juniper acts. Apply before ORION_ATTENTION_PENDING_CARDS_ENABLED.
+-- orion-hub when Juniper acted in the Cognitive Loops panel (removed 2026-12-15).
 -- Apply: psql "$POSTGRES_URI" -f services/orion-sql-db/manual_migration_attention_loop_outcome.sql
 
 create table if not exists attention_loop_outcome (

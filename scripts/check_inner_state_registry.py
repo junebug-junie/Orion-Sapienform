@@ -97,7 +97,6 @@ _EXTRA_COVERED_SCHEMA_NAMES: dict[str, str] = {
     "AttentionSignalV1": "distinct conversational-attention/curiosity subsystem (orion/schemas/attention_frame.py), not audited by this registry pass",
     "AttentionSalienceTraceV1": "distinct conversational-attention/curiosity subsystem (orion/schemas/attention_salience.py), not audited by this registry pass",
     "AttentionLoopOutcomeV1": "distinct conversational-attention/curiosity subsystem (orion/schemas/attention_salience.py), not audited by this registry pass",
-    "PendingAttentionCardV1": "distinct conversational-attention/curiosity subsystem (orion/schemas/attention_salience.py), not audited by this registry pass",
     "ChatAttentionRequest": "distinct chat-notification-attention subsystem (orion/schemas/notify.py), not audited by this registry pass",
     "ChatAttentionAck": "distinct chat-notification-attention subsystem (orion/schemas/notify.py), not audited by this registry pass",
     "ChatAttentionState": "distinct chat-notification-attention subsystem (orion/schemas/notify.py), not audited by this registry pass",

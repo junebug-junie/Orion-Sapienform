@@ -747,7 +747,6 @@ from orion.schemas.gpu_pool import (
 from orion.schemas.attention_salience import (
     AttentionLoopOutcomeV1,
     AttentionSalienceTraceV1,
-    PendingAttentionCardV1,
 )
 from orion.schemas.chat_stance import ChatStanceBrief
 from orion.schemas.situation import (
@@ -1223,7 +1222,6 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "HopReadingV1": HopReadingV1,
     "AttentionSalienceTraceV1": AttentionSalienceTraceV1,
     "AttentionLoopOutcomeV1": AttentionLoopOutcomeV1,
-    "PendingAttentionCardV1": PendingAttentionCardV1,
     "ChatStanceBrief": ChatStanceBrief,
     "RequestorContextV1": RequestorContextV1,
     "PresenceCompanionV1": PresenceCompanionV1,
@@ -2244,10 +2242,6 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "AttentionLoopOutcomeV1": SchemaRegistration(
         model=AttentionLoopOutcomeV1,
         kind="attention.loop.outcome.v1",
-    ),
-    "PendingAttentionCardV1": SchemaRegistration(
-        model=PendingAttentionCardV1,
-        kind="attention.pending.card.v1",
     ),
     "SubstrateBrainFrameV1": SchemaRegistration(
         model=SubstrateBrainFrameV1,

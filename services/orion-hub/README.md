@@ -3824,68 +3824,19 @@ Requires `FALKORDB_URI` set (shared with the Graphiti/substrate-concept FalkorDB
 `FALKORDB_BUS_GRAPH` (default `orion_bus_synapse`, matching orion-bus-mirror's own setting name).
 Returns `503 falkordb_uri_not_configured` if unset, not a silent empty response.
 
-## Pending Attention — cognitive loops
+## Attention loops — decay labels
 
-Flag: `ORION_ATTENTION_PENDING_CARDS_ENABLED` (default-off). API:
-`GET /api/attention/loops`, `POST /api/attention/loops/{id}/resolve`,
-`POST /api/attention/loops/{id}/dismiss`. Resolve/Dismiss emit
-`AttentionLoopOutcomeV1` on `orion:attention:loop_outcome`, persist to
-`attention_loop_outcome`, and suppress the loop via `substrate_reverie_refractory`.
+The Cognitive Loops panel, its Resolve/Dismiss buttons and `/api/attention/loops` were removed on
+2026-12-15: a human verdict no longer bears on what Orion attends to
+(`docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md`, patch 2). The notify cards in the
+Pending Attention box are a different feature and stay.
 
-Migration: `psql "$POSTGRES_URI" -f services/orion-sql-db/manual_migration_attention_loop_outcome.sql`
+`attention_loop_outcome` stays. Hub still writes it when Juniper answers a memory question
+(`POST /api/asks/{id}/resolve`), and Orion's own acts write `acted` rows.
 
-**`card_kind` (2026-08-21):** every card is `"resolvable"` (chat-derived, a discrete
-turn-scoped candidate a human can actually close) or `"chronic_pressure"`
-(reverie/substrate-broadcast, re-selected every tick by design — the same 7
-substrate nodes recurring indefinitely is expected, not stuck). The split is
-architectural, keyed off the underlying trace row's `scope`, not a heuristic —
-see `orion/schemas/attention_salience.py`'s `PendingCardKindV1` docstring and
-`attention_loops_store.py::card_kind_for_scope`. The Hub UI renders
-`chronic_pressure` cards without Resolve/Dismiss buttons; the API also rejects
-those verbs on one with `409` (defense in depth against a stale client). The
-badge/button-suppression branching itself is pure logic in
-`static/js/cognitive-loop-card.js` (`cognitiveLoopCardViewModel`), unit-tested
-without a DOM harness: `node --test static/js/cognitive-loop-card.test.js`.
-
-**Why every card used to show the same sentence:** `why_it_matters`/`target_type`
-were computed on every loop (`orion/substrate/attention/scoring.py`) but never
-survived into `attention_salience_trace` — both producers dropped them before
-storage, so the Hub's fallback text (`build_pending_card`'s
-`f"This {target_type} has stayed active without resolution."`, `target_type`
-always defaulting to `"other"`) was the *only* text any card ever showed. Fixed
-2026-08-21: both columns are now persisted (see
-`manual_migration_attention_salience_trace.sql`) and both producers
-(`chat_attention_salience_trace.py`, `orion-thought`'s `reverie.py`) carry them
-through. The old sentence is now a true last-resort fallback.
-
-**Deploy order matters:** apply `manual_migration_attention_salience_trace.sql`
-*before* deploying orion-cortex-exec/orion-thought with these changes, not
-after. Both producers now INSERT `why_it_matters`/`target_type` unconditionally;
-without the migration every insert fails with "column ... does not exist" and
-the fail-open contract on both write paths swallows it as a WARNING log --
-silently dropping ALL `attention_salience_trace` persistence (both scopes, not
-just the two new columns) until someone reads the logs and runs the migration.
-
-**Implicit decay (2026-08-21):** the panel previously had no expiry at all — a
-loop left it only via a human's Resolve/Dismiss click, forever, even for a
-one-off chat candidate nobody was ever going to act on again.
-`scripts/attention_loop_decay_digest.py` (cron, same pattern as
-`concept_relation_digest.py`) now labels a loop `decayed_unattended` once it's
-gone silent for 24h+ with no human verdict, and suppresses it out of this panel
-the same way a Dismiss does.
-
-**Chat-scope only, deliberately.** The digest never touches `chronic_pressure`
-(`scope='reverie'`) loops — a second review pass caught that its own
-suppression write lands in `substrate_reverie_refractory`, which
-`services/orion-thought/app/chain.py` ALSO reads (by deliberate pre-existing
-design) to gate real reverie-chain reignition. A human's explicit Resolve/
-Dismiss is meant to carry that consequence; this digest's implicit,
-machine-driven decay is not the same kind of act, and letting it auto-suppress
-a still-possibly-live reverie signal would be the exact false-closure failure
-`card_kind` exists to prevent, one layer removed from the Hub's 409 guard. A
-`chronic_pressure` card that's gone quiet just... stays on the panel, framed as
-sustained pressure, until a real trace row arrives again or the underlying
-mechanism changes — that's intended, not a gap.
+**Implicit decay.** `scripts/attention_loop_decay_digest.py` (cron) labels a chat-scope loop
+`decayed_unattended` once it has been silent for 24 h with no verdict. The temporal self reads the label
+and closes the concern. It is a label only: it does not keep a loop out of the attention contest.
 Liveness fail-safe: `make check-attention-loop-decay-liveness` (see
 `scripts/check_attention_loop_decay_liveness.py`).
 
@@ -3909,9 +3860,7 @@ re-confirmed 2026-08-22 for this one (an earlier version of this doc used
 
 ```cron
 # Attention-loop implicit-decay digest -- labels chat-scope loops silent 24h+
-# with no human verdict as decayed_unattended and suppresses them out of the
-# Hub's pending-attention panel (never touches reverie-scope/chronic_pressure
-# loops -- see the script's own docstring for why). Idempotent (outcome_id is
+# with no verdict as decayed_unattended. Idempotent (outcome_id is
 # episode-scoped), safe to run frequently.
 */30 * * * * PATH=/mnt/scripts/Orion-Sapienform/venv/bin:$PATH POSTGRES_URI=$(grep -m1 '^POSTGRES_URI=' /mnt/scripts/Orion-Sapienform/services/orion-hub/.env | cut -d= -f2-) make -C /mnt/scripts/Orion-Sapienform attention-loop-decay-digest >> /mnt/scripts/Orion-Sapienform/logs/orion-attention-loop-decay-digest.log 2>&1
 

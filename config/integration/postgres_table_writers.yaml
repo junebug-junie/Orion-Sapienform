@@ -984,8 +984,12 @@ services:
       ref: orion/substrate/policy_profiles.py
       boot_ddl: true
     - name: public.substrate_reverie_refractory
-      privileges: [INSERT, SELECT]
-      ref: services/orion-hub/scripts/attention_loops_store.py
+      privileges: [SELECT]
+      select_only:
+        why: Nothing writes it since 2026-12-15, when Hub's Cognitive Loops panel and the decay digest's
+          suppression write were removed. Nothing reads it either. Old rows are kept as history; dropping the
+          table is Juniper's call.
+      ref: services/orion-sql-db/manual_migration_substrate_reverie_refractory.sql
     - name: public.substrate_review_queue_item
       privileges: [INSERT, DELETE, SELECT]
       ref: orion/substrate/review_queue.py

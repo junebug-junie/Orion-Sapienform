@@ -116,9 +116,7 @@ def test_median_gap_refuses_a_sample_of_one():
     assert median_gap(_times(10, 20, 30)) == timedelta(hours=10)
 
 
-def test_default_floor_matches_the_existing_suppress_cooldown():
-    """Reuse, not a second divergent constant: attention_loops_store.py's
-    suppress_loop cooldown is 86400s."""
+def test_default_floor_is_one_day():
     assert DEFAULT_MIN_SILENCE.total_seconds() == 86400.0
 
 

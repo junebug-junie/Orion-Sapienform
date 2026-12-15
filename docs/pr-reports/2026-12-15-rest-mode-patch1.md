@@ -131,6 +131,6 @@ From the clean primary `main` checkout, with `scripts/safe_docker_build.sh <serv
 
 ## PR link
 
-Not opened yet.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5116
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

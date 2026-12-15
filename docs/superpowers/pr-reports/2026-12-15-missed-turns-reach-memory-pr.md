@@ -128,4 +128,4 @@ scripts/safe_docker_build.sh orion-memory-consolidation up -d --build
 - Severity: low
 - Concern: a memory from a missed turn has a late `created_at` (the write time), up to three days after the chat. Its `occurred_at` is the time of the chat, when the distiller dates it (1,801 of 1,935 live memories have one).
 - Mitigation: the supersede check is off for them, so the late date cannot retire anything.
-- Issues: closes none yet. issue #5194 closes after the live check (a turn sent while the service is stopped lands in an episode) and the restore of the four turns.
+- Issues: opened issue #5203 (no alert for turns too old to place) and issue #5204 (Orion cannot read the episode table). Closes none yet. issue #5194 closes after the live check (a turn sent while the service is stopped lands in an episode) and the restore of the four turns.

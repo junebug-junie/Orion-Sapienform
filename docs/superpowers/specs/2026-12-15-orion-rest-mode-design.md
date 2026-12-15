@@ -122,7 +122,7 @@ In Patch 1 the Hub button writes the rest record straight to Redis (`services/or
 | Part | Through cortex? | Why |
 |---|---|---|
 | Mark a machine as resting, or wake it | yes | a chosen act |
-| Power off and power on (Patch 2) | yes, inside the same act | the same choice carried out |
+| Power off and power on (Patch 4) | yes, inside the same act | the same choice carried out |
 | Orion's thoughts before and after a rest | yes | thinking |
 | Every answer from the small athena model (Patch 3) | yes, then gateway, then pool | no new direct path |
 | Noticing heartbeats, the `resting` status, pool refusals, held alarms | no | automatic, runs every tick, must work when cortex is down |
@@ -132,14 +132,18 @@ In Patch 1 the Hub button writes the rest record straight to Redis (`services/or
 2. The Hub sends one cortex request for a new verb, `skills.mesh.rest.v1`, with the machine, the action (`rest` or `wake`), who asked and why. It uses the same path as the car body's move (`skills.body.traverse.v1`).
 3. The verb checks the request, opens an act on the ledger, and starts a durable run. It does not wait: a shutdown takes minutes and a verb step should not.
 4. **Before a rest:** the run tells Orion through cortex, while circe is still up. Orion can write down what they were in the middle of. This step has a short time limit. If it fails, the run records that and goes on.
-5. The run writes the rest record. In Patch 2 it then powers the machine off and checks that it is off.
+5. The run writes the rest record. In Patch 4 it then powers the machine off and checks that it is off.
 6. **The act is graded on evidence:** "circe went quiet" or "circe's heartbeats came back", not on the command returning without an error.
 7. **After a wake:** one reflection through cortex reads the record, what waited, and what was set aside (`resting_void`). It is a normal metacog entry, not an error note.
 
 The verb asks no model and needs no GPU. cortex-orch and cortex-exec run on athena, so waking works while circe is off. Step 4 needs a model, so it runs before shutdown. Step 7 runs after circe is back.
 
-### If cortex is down
-Rest is refused, and the window says why. Wake keeps one direct path, because Orion must never be stuck asleep. It is logged and recorded as `by: juniper-direct`, so the missing trace is visible.
+### Cortex stays up
+Cortex runs on athena, and athena never rests. Nothing in this design stops cortex, and nothing goes around it.
+
+If cortex has crashed, Rest and Wake both fail and the window says so. The fix is to restart cortex. Orion still can't get stuck: a machine powered on by hand sends heartbeats, and the health service then marks it awake by itself.
+
+**Cortex needs a model to think with.** Every model it uses today is on circe or hecate. With both off, cortex runs, but any step that asks a model is refused. So the small athena model must be working before anything powers circe off. Otherwise a rest stops Orion's metacognition.
 
 ### Who may ask
 Juniper, through Hub. Orion may ask Juniper for a rest, but the verb refuses a request that starts from Orion. Changing that is a later decision.
@@ -152,17 +156,16 @@ Juniper, through Hub. Orion may ask Juniper for a rest, but the verb refuses a r
 ### Patches, kept small
 - **Patch 2a:** the verb, the durable run, the ledger act, and the Hub button moved onto it. Still no power actions.
 - **Patch 2b:** Orion's thought before and after.
-- **Patch 2c:** power off, power on and the wake words. Needs issue #5110 and issue #5118 done first.
-- **Patch 3:** the small athena model.
+- **Patch 3:** the small athena model. It now comes before power control.
+- **Patch 4:** power off, power on and the wake words. Needs Patch 3, issue #5110 and issue #5118 done first.
 
 Each patch gets Juniper's yes on its design first. If one grows past about 20 files, work stops and Juniper is asked how to split it.
 
 ### Acceptance checks
 - Pressing Rest gives one id that finds the cortex trace, the ledger act, the rest record and Orion's timeline row.
-- A test fails if anything except the durable run, the health service's heartbeat check or the direct wake writes the rest record.
+- A test fails if anything except the durable run or the health service's heartbeat check writes the rest record.
 - With circe off, Wake works through cortex.
-- With cortex stopped in a test, Rest is refused and the direct wake still works.
-- With the small model running, one Hub chat turn during a rest shows a cortex trace and is served by `athena-small`.
+- With circe and hecate off, one Hub chat turn and one metacog entry each show a cortex trace and are served by `athena-small`. Power control does not ship until this passes.
 
 ### Not checked yet
 - Which existing cortex verb fits steps 4 and 7. A new one is added only if none does.
@@ -170,8 +173,7 @@ Each patch gets Juniper's yes on its design first. If one grows past about 20 fi
 
 ### Questions for Juniper
 1. Should Orion only be told before a rest, or be able to ask for a delay? Recommended: they may ask once, and Juniper decides.
-2. Is the direct wake path acceptable when cortex is down? Recommended: yes.
-3. Should Patch 1 merge with the direct button, with Patch 2a next? Recommended: yes. It powers nothing, and nobody should mark a machine before Patch 2a except for the hecate test.
+2. Should Patch 1 merge with the direct button, with Patch 2a next? Recommended: yes. It powers nothing, and nobody should mark a machine before Patch 2a except for the hecate test.
 
 ## As built: Patch 1 (no power actions)
 

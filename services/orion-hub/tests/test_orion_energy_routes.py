@@ -140,6 +140,21 @@ def test_orion_dollars_at_marginal_rate_and_partial_pricing_is_visible() -> None
     assert b["house_usd"] == pytest.approx(0.30)
 
 
+def test_dollars_split_by_source_sum_to_orion_dollars() -> None:
+    h1, h2 = utc(2026, 10, 22, 14), utc(2026, 10, 22, 15)
+    out = agg(
+        orion_rows=[orion(h1, "athena", 1.0), orion(h1, "circe", 3.0), orion(h2, "athena", 2.0),
+                    orion(h2, "cooling", 0.5)],
+        house_rows=[{"hour_start": h1, "kwh": 6.0}],
+        price_rows=[{"hour_start": h1, "usd": 0.9, "marginal_usd_per_kwh": 0.15}],  # h2 has no price
+        periods=1,
+    )
+    b = out["buckets"][0]
+    assert b["usd_by_source"] == {"athena": pytest.approx(0.15), "circe": pytest.approx(0.45)}
+    assert "cooling" not in b["usd_by_source"]  # never priced: unknown, not $0
+    assert sum(b["usd_by_source"].values()) == pytest.approx(b["orion_usd"])
+
+
 def test_hour_grain_labels_and_window() -> None:
     out = agg(grain="hour", periods=3, now=utc(2026, 10, 22, 18, 30))
     assert [b["label"] for b in out["buckets"]] == ["Oct 22 10am", "Oct 22 11am", "Oct 22 12pm"]

@@ -1,5 +1,5 @@
 // Orion energy tab (static/orion-energy.html): Orion's own kWh by source, stacked,
-// against the whole house from Rocky Mountain Power, plus Orion's share of the house.
+// against the whole house from Rocky Mountain Power, the same in RMP dollars, plus Orion's share of the house.
 // Reads GET /api/energy/orion. Unknown stays "unknown": a missing bucket is a gap, never 0.
 (function () {
   "use strict";
@@ -63,8 +63,23 @@
     return b.house_kwh !== null && b.house_hours < Math.floor(b.hours_elapsed) - 1;
   }
 
+  // RMP prices arrive with its meter data, so a recent period's $ can cover only part of its kWh.
+  // Say so with "≥": side by side, a bare $0.51 next to 36.7 kWh would read as a price.
+  function fmtUsdPart(v, partial) {
+    return (partial && v !== null && v !== undefined ? "≥" : "") + fmtUsd(v);
+  }
+  function orionUsdPartial(b) {
+    return b.orion_kwh !== null && b.orion_priced_kwh < 0.98 * b.orion_kwh;
+  }
+  function houseUsdPartial(b) {
+    return b.house_priced_hours !== undefined && b.house_priced_hours < 0.98 * b.house_hours;
+  }
+
+  // One row per line of the tooltip: kWh and $ side by side. "" means the column does not apply.
   function tooltipRows(b, sources) {
     var rows = [];
+    var usdBy = b.usd_by_source || {};
+    var oPart = orionUsdPartial(b), hPart = houseUsdPartial(b);
     sources.forEach(function (s) {
       var kwh = b.kwh_by_source[s];
       var covered = b.covered_hours_by_source[s];
@@ -75,59 +90,65 @@
           : "";
       }
       rows.push({ swatch: colorFor(s, sources), name: sourceName(s),
-                  value: kwh === undefined ? "unknown" : fmtKwh(kwh), note: note });
+                  kwh: kwh === undefined ? "unknown" : fmtKwh(kwh),
+                  usd: kwh === undefined ? "unknown" : fmtUsdPart(usdBy[s], oPart), note: note });
     });
-    rows.push({ name: "Orion total", value: fmtKwh(b.orion_kwh), note: "", strong: true });
     rows.push({
-      name: "House (RMP meter)", value: fmtKwh(b.house_kwh), line: true,
+      name: "Orion total", kwh: fmtKwh(b.orion_kwh), usd: fmtUsdPart(b.orion_usd, oPart), strong: true,
+      note: b.orion_kwh === null ? "no Orion data" : b.orion_usd === null ? "no RMP price for these hours yet"
+        : oPart ? "≥: $ covers " + fmtKwh(b.orion_priced_kwh) + "; the rest has no RMP price yet"
+        : "$ at the next-kWh rate, pre-tax",
+    });
+    rows.push({
+      name: "House (RMP meter)", kwh: fmtKwh(b.house_kwh), usd: fmtUsdPart(b.house_usd, hPart), line: true,
       note: b.house_kwh === null ? "no RMP data yet"
-        : b.house_hours + " of " + Math.round(b.hours_elapsed) + " h delivered",
+        : b.house_hours + " of " + Math.round(b.hours_elapsed) + " h delivered; $ pre-tax" + (hPart && b.house_usd !== null ? ", covers " + b.house_priced_hours + " h" : ""),
     });
     rows.push({
-      name: "Orion share", value: fmtPct(b.orion_share),
-      note: (b.overlap_hours ? "over " + b.overlap_hours + " h both meters have"
+      name: "Orion share", kwh: fmtPct(b.orion_share), usd: "",
+      note: (b.overlap_hours ? "of the kWh, over " + b.overlap_hours + " h both meters have"
         : b.orion_kwh === null ? "no Orion data" : b.house_kwh === null ? "needs RMP data" : "no hour both meters have") +
         (b.partial_hours ? "; " + b.partial_hours + " partly measured h left out" : ""),
     });
     var delta = deltaPoint(b);
     rows.push({
-      name: "Rest of the house", value: delta ? fmtKwh(delta.rest) : "unknown",
+      name: "Rest of the house", kwh: delta ? fmtKwh(delta.rest) : "unknown", usd: "",
       note: !delta ? "" : delta.rest < 0
         ? "Orion read above the house: RMP rounds each hour to whole kWh"
         : "house " + fmtKwh(delta.house) + " − Orion " + fmtKwh(delta.orion) + ", same " + b.overlap_hours + " h",
     });
-    rows.push({
-      name: "Orion cost", value: fmtUsd(b.orion_usd),
-      note: b.orion_kwh === null ? "no Orion data" : b.orion_usd === null ? "no price for these hours"
-        : "priced " + fmtKwh(b.orion_priced_kwh) + " at the next-kWh rate",
-    });
-    rows.push({ name: "House cost", value: fmtUsd(b.house_usd), note: "pre-tax" });
     return rows;
   }
 
-  function windowTotals(buckets) {
-    var t = { orion: 0, ovO: 0, ovH: 0, ovHours: 0, houseHours: 0, orionUsd: 0, houseUsd: 0,
-              hasO: false, hasOv: false, hasOU: false, hasHU: false };
-    buckets.forEach(function (b) {
-      if (b.orion_kwh !== null) { t.orion += b.orion_kwh; t.hasO = true; }
-      t.houseHours += b.house_hours || 0;
-      if (b.overlap_hours) {
-        t.ovO += b.orion_kwh_overlap; t.ovH += b.house_kwh_overlap; t.ovHours += b.overlap_hours; t.hasOv = true;
-      }
-      if (b.orion_usd !== null) { t.orionUsd += b.orion_usd; t.hasOU = true; }
-      if (b.house_usd !== null) { t.houseUsd += b.house_usd; t.hasHU = true; }
-    });
-    return {
-      orion_kwh: t.hasO ? t.orion : null,
-      // Both kWh tiles show the same hours (the share's hours), so they compare directly.
-      orion_kwh_overlap: t.hasOv ? t.ovO : null,
-      house_kwh_overlap: t.hasOv ? t.ovH : null,
-      overlap_hours: t.ovHours,
-      house_hours: t.houseHours,
-      orion_share: t.hasOv && t.ovH > 0 ? t.ovO / t.ovH : null,
-      orion_usd: t.hasOU ? t.orionUsd : null,
-      house_usd: t.hasHU ? t.houseUsd : null,
-    };
+  // The time-frame buttons change the bucket size, and every window reaches back past the
+  // first Orion reading, so whole-window totals read the same for Week through Year. The tiles
+  // show one period instead: the newest one both meters cover for at least half its time so far
+  // (RMP runs about a day late, so the newest day may hold 2 h), else the newest with any overlap.
+  function tileBucket(buckets) {
+    var last = buckets.length - 1, any = -1;
+    for (var i = last; i >= 0; i--) {
+      var b = buckets[i];
+      if (!b.overlap_hours) continue;
+      if (any < 0) any = i;
+      if (b.overlap_hours >= 0.5 * b.hours_elapsed) return { bucket: b, newest: i === last };
+    }
+    if (last < 0) return null;
+    return any < 0 ? { bucket: buckets[last], newest: true } : { bucket: buckets[any], newest: any === last };
+  }
+
+  function periodText(pick, grain) {
+    if (!pick) return "";
+    var b = pick.bucket;
+    return "Tiles show " + b.label + (b.complete ? "" : ", so far") +
+      (pick.newest ? "" : ": the newest " + grain + " RMP has sent most of") + ". Hover a bar for any other period.";
+  }
+
+  // Drop the empty periods before the first reading of either meter, so a long grain does not
+  // spend most of its width on years nothing was measured. Never drops a period with data.
+  function trimLeadingEmpty(buckets) {
+    var first = 0;
+    while (first < buckets.length - 1 && buckets[first].orion_kwh === null && buckets[first].house_kwh === null) first++;
+    return buckets.slice(first);
   }
 
   function esc(s) {
@@ -183,24 +204,27 @@
     return out;
   }
 
-  function renderKwhChart(el, data) {
+  // Stacked bars per source, with the house as a line over each bar. opts.part(b, s) is a
+  // source's value, opts.house(b) the house's; null or undefined draws nothing (unknown, not 0).
+  function renderStackChart(el, data, opts) {
     var W = Math.max(el.clientWidth || 800, 320), H = 300;
     var buckets = data.buckets, sources = data.sources;
     var plotH = H - M.top - M.bottom;
     var band = (W - M.left - M.right) / Math.max(buckets.length, 1);
     var barW = Math.max(2, Math.min(band * 0.7, 56));
     var yMax = niceMax(Math.max.apply(null, buckets.map(function (b) {
-      return Math.max(b.orion_kwh || 0, b.house_kwh || 0);
+      var sum = sources.reduce(function (acc, s) { return acc + (opts.part(b, s) || 0); }, 0);
+      return Math.max(sum, opts.house(b) || 0);
     }).concat([0])));
     var y = function (v) { return M.top + plotH * (1 - v / yMax); };
-    var svg = axisAndGrid(W, H, yMax, function (v) { return v >= 100 ? Math.round(v) : +v.toFixed(1); }, 4);
+    var svg = axisAndGrid(W, H, yMax, opts.axis, 4);
 
     buckets.forEach(function (b, i) {
       var x = M.left + band * i + (band - barW) / 2;
       var base = 0;
-      var present = sources.filter(function (s) { return b.kwh_by_source[s] > 0; });
+      var present = sources.filter(function (s) { return opts.part(b, s) > 0; });
       present.forEach(function (s, k) {
-        var v = b.kwh_by_source[s];
+        var v = opts.part(b, s);
         var y0 = y(base), y1 = y(base + v);
         var gap = k > 0 ? 2 : 0; // 2px surface gap between stacked segments
         var h = Math.max(0, y0 - y1 - gap);
@@ -209,14 +233,34 @@
           : '<rect x="' + x + '" y="' + y1 + '" width="' + barW + '" height="' + h + '" fill="' + colorFor(s, sources) + '"/>';
         base += v;
       });
-      if (b.house_kwh !== null) {
-        var hy = y(b.house_kwh);
+      var house = opts.house(b);
+      if (house !== null && house !== undefined) {
+        var hy = y(house);
         svg += '<line x1="' + (x - 4) + '" x2="' + (x + barW + 4) + '" y1="' + hy + '" y2="' + hy +
           '" stroke="var(--ink)" stroke-width="2"' + (housePartial(b) ? ' stroke-dasharray="4 3"' : "") + "/>";
       }
     });
     svg += xLabels(buckets, W, H, band) + hitTargets(buckets, W, H, band);
-    el.innerHTML = '<svg width="' + W + '" height="' + H + '" role="img" aria-label="Orion kWh by source against the house">' + svg + "</svg>";
+    el.innerHTML = '<svg width="' + W + '" height="' + H + '" role="img" aria-label="' + esc(opts.label) + '">' + svg + "</svg>";
+  }
+
+  function axisKwh(v) { return v >= 100 ? Math.round(v) : +v.toFixed(1); }
+  function axisUsd(v) { return "$" + (v >= 100 ? Math.round(v) : +v.toFixed(v >= 1 ? 1 : 2)); }
+
+  function renderKwhChart(el, data) {
+    renderStackChart(el, data, {
+      label: "Orion kWh by source against the house", axis: axisKwh,
+      part: function (b, s) { return b.kwh_by_source[s]; },
+      house: function (b) { return b.house_kwh; },
+    });
+  }
+
+  function renderUsdChart(el, data) {
+    renderStackChart(el, data, {
+      label: "Orion cost by source against the house's RMP cost, dollars", axis: axisUsd,
+      part: function (b, s) { return (b.usd_by_source || {})[s]; },
+      house: function (b) { return b.house_usd; },
+    });
   }
 
   // Orion and the house over the same hours (the share's hours), so the gap between the two
@@ -288,27 +332,30 @@
     ].join("");
   }
 
-  function renderLegend(el, sources) {
+  function renderLegend(el, sources, houseName) {
     var items = sources.map(function (s) {
       return '<span class="flex items-center gap-1.5"><span class="inline-block w-3 h-3 rounded-sm" style="background:' +
         colorFor(s, sources) + '"></span>' + esc(sourceName(s)) + "</span>";
     });
-    items.push('<span class="flex items-center gap-1.5"><span class="inline-block w-4 border-t-2" style="border-color:var(--ink)"></span>house (RMP meter)</span>');
+    items.push('<span class="flex items-center gap-1.5"><span class="inline-block w-4 border-t-2" style="border-color:var(--ink)"></span>' + esc(houseName || "house (RMP meter)") + '</span>');
     items.push('<span class="flex items-center gap-1.5"><span class="inline-block w-4 border-t-2 border-dashed" style="border-color:var(--ink)"></span>house, RMP data still arriving</span>');
     el.innerHTML = items.join("");
   }
 
-  function renderTiles(doc, buckets) {
-    var t = windowTotals(buckets);
-    doc.getElementById("oeOrionKwh").textContent = fmtKwh(t.orion_kwh_overlap);
-    doc.getElementById("oeOrionKwhNote").textContent = t.orion_kwh === null ? ""
-      : fmtKwh(t.orion_kwh) + " incl. hours RMP hasn't sent";
-    doc.getElementById("oeHouseKwh").textContent = fmtKwh(t.house_kwh_overlap);
-    doc.getElementById("oeHouseKwhNote").textContent = "same " + t.overlap_hours + " h as the share";
-    doc.getElementById("oeShare").textContent = fmtPct(t.orion_share);
-    doc.getElementById("oeOrionUsd").textContent = fmtUsd(t.orion_usd);
-    doc.getElementById("oeHouseUsd").textContent = fmtUsd(t.house_usd);
-    doc.getElementById("oeHouseUsdNote").textContent = t.house_hours + " h of RMP data, pre-tax";
+  function renderTiles(doc, buckets, grain) {
+    var pick = tileBucket(buckets);
+    var b = pick ? pick.bucket : null;
+    var get = function (key) { return b ? b[key] : null; };
+    doc.getElementById("oePeriod").textContent = periodText(pick, grain);
+    doc.getElementById("oeOrionKwh").textContent = fmtKwh(get("orion_kwh_overlap"));
+    doc.getElementById("oeOrionKwhNote").textContent = !b || b.orion_kwh === null || b.orion_kwh === b.orion_kwh_overlap ? ""
+      : fmtKwh(b.orion_kwh) + " incl. hours RMP hasn't sent";
+    doc.getElementById("oeHouseKwh").textContent = fmtKwh(get("house_kwh_overlap"));
+    doc.getElementById("oeHouseKwhNote").textContent = b ? "same " + b.overlap_hours + " h as the share" : "";
+    doc.getElementById("oeShare").textContent = fmtPct(get("orion_share"));
+    doc.getElementById("oeOrionUsd").textContent = fmtUsd(get("orion_usd"));
+    doc.getElementById("oeHouseUsd").textContent = fmtUsd(get("house_usd"));
+    doc.getElementById("oeHouseUsdNote").textContent = !b || b.house_usd === null ? "" : b.house_priced_hours + " h RMP has priced, pre-tax";
   }
 
   function renderTable(el, data) {
@@ -327,14 +374,20 @@
   }
 
   function tooltipHtml(b, sources) {
+    var cell = function (text, strong) {
+      return '<span class="text-right font-mono' + (strong ? " font-semibold" : "") + '" style="color:var(--ink)">' + esc(text) + "</span>";
+    };
     return '<div class="font-semibold mb-1" style="color:var(--ink)">' + esc(b.label) + (b.complete ? "" : " (so far)") + "</div>" +
+      '<div style="display:grid;grid-template-columns:1fr auto auto;column-gap:14px;align-items:center">' +
+      '<span></span><span class="text-right text-[10px]" style="color:var(--ink-muted)">kWh</span>' +
+      '<span class="text-right text-[10px]" style="color:var(--ink-muted)">$</span>' +
       tooltipRows(b, sources).map(function (r) {
         var mark = r.swatch ? '<span class="inline-block w-2.5 h-2.5 rounded-sm mr-1.5" style="background:' + r.swatch + '"></span>'
           : '<span class="inline-block w-2.5 mr-1.5"></span>';
-        return '<div class="flex items-baseline gap-3"><span class="flex items-center' + (r.strong ? " font-semibold" : "") + '">' + mark + esc(r.name) +
-          '</span><span class="ml-auto font-mono' + (r.strong ? " font-semibold" : "") + '" style="color:var(--ink)">' + esc(r.value) + "</span></div>" +
-          (r.note ? '<div class="pl-4 text-[10px]" style="color:var(--ink-muted)">' + esc(r.note) + "</div>" : "");
-      }).join("");
+        return '<span class="flex items-center' + (r.strong ? " font-semibold" : "") + '">' + mark + esc(r.name) + "</span>" +
+          cell(r.kwh.replace(/ kWh$/, ""), r.strong) + cell(r.usd, r.strong) +
+          (r.note ? '<span class="pl-4 text-[10px]" style="grid-column:1 / -1;color:var(--ink-muted)">' + esc(r.note) + "</span>" : "");
+      }).join("") + "</div>";
   }
 
   function wireHover(doc, chartEls, data) {
@@ -371,7 +424,8 @@
 
   // A failed load must not leave the previous grain's numbers looking current.
   function clearView(doc) {
-    ["oeKwhChart", "oeDeltaChart", "oeDeltaLegend", "oeTable", "oeLegend", "oeOrionKwhNote", "oeHouseKwhNote", "oeHouseUsdNote"]
+    ["oeKwhChart", "oeUsdChart", "oeDeltaChart", "oeDeltaLegend", "oeTable", "oeLegend", "oeUsdLegend", "oePeriod",
+     "oeOrionKwhNote", "oeHouseKwhNote", "oeHouseUsdNote"]
       .forEach(function (id) { doc.getElementById(id).innerHTML = ""; });
     ["oeOrionKwh", "oeHouseKwh", "oeShare", "oeOrionUsd", "oeHouseUsd"]
       .forEach(function (id) { doc.getElementById(id).textContent = "unknown"; });
@@ -386,15 +440,18 @@
       return;
     }
     status.textContent = data.sources.length ? "" : "No Orion energy rows yet: sql-writer fills them every 10 minutes.";
-    renderTiles(doc, data.buckets);
+    var view = Object.assign({}, data, { buckets: trimLeadingEmpty(data.buckets) });
+    renderTiles(doc, view.buckets, data.grain);
     doc.getElementById("oeHourNote").classList.toggle("hidden", data.grain !== "hour");
     renderLegend(doc.getElementById("oeLegend"), data.sources);
-    var kwh = doc.getElementById("oeKwhChart"), delta = doc.getElementById("oeDeltaChart");
-    renderKwhChart(kwh, data);
-    renderDeltaChart(delta, data);
+    renderLegend(doc.getElementById("oeUsdLegend"), data.sources, "house (RMP bill, pre-tax)");
+    var kwh = doc.getElementById("oeKwhChart"), usd = doc.getElementById("oeUsdChart"), delta = doc.getElementById("oeDeltaChart");
+    renderKwhChart(kwh, view);
+    renderUsdChart(usd, view);
+    renderDeltaChart(delta, view);
     renderDeltaLegend(doc.getElementById("oeDeltaLegend"));
-    renderTable(doc.getElementById("oeTable"), data);
-    wireHover(doc, [kwh, delta], data);
+    renderTable(doc.getElementById("oeTable"), view);
+    wireHover(doc, [kwh, usd, delta], view);
   }
 
   function load(doc, grain) {
@@ -428,7 +485,8 @@
   var api = {
     GRAINS: GRAINS, colorFor: colorFor, sourceName: sourceName, fmtKwh: fmtKwh, fmtUsd: fmtUsd,
     fmtPct: fmtPct, niceMax: niceMax, labelEvery: labelEvery, housePartial: housePartial,
-    tooltipRows: tooltipRows, deltaPoint: deltaPoint, windowTotals: windowTotals, clearView: clearView, init: init,
+    tooltipRows: tooltipRows, deltaPoint: deltaPoint, tileBucket: tileBucket, periodText: periodText,
+    trimLeadingEmpty: trimLeadingEmpty, clearView: clearView, init: init,
   };
   if (typeof window !== "undefined") {
     window.OrionEnergyTab = api;

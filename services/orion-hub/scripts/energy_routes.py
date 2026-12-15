@@ -278,6 +278,7 @@ def aggregate_orion_energy(
     every reporting source was measured for 90% of the hour (partial_hours counts the rest).
     orion_usd prices each Orion hour at that hour's next-kWh rate (what Orion adds to the
     bill under block pricing); orion_priced_kwh says how much of orion_kwh had a price.
+    usd_by_source splits orion_usd the same way, source by source.
     """
     current = _bucket_floor(now.astimezone(tz), grain)
     starts = [_bucket_step(current, grain, -i) for i in range(periods - 1, -1, -1)]
@@ -305,7 +306,7 @@ def aggregate_orion_energy(
 
     sources = sorted({s for per in orion_by_hour.values() for s in per}, key=_source_sort_key)
     buckets = [
-        {"kwh": {}, "covered": {}, "house_kwh": 0.0, "house_hours": 0, "overlap_hours": 0,
+        {"kwh": {}, "covered": {}, "usd": {}, "house_kwh": 0.0, "house_hours": 0, "overlap_hours": 0,
          "orion_overlap": 0.0, "house_overlap": 0.0, "partial_hours": 0, "orion_usd": 0.0,
          "orion_priced_kwh": 0.0, "orion_priced_hours": 0, "house_usd": 0.0, "house_priced_hours": 0}
         for _ in starts
@@ -330,6 +331,8 @@ def aggregate_orion_energy(
         marginal = price_by_hour.get(hour, (None, None))[1]
         if marginal is not None:
             b["orion_usd"] += orion_kwh * marginal
+            for source, (kwh, _covered) in per.items():
+                b["usd"][source] = b["usd"].get(source, 0.0) + kwh * marginal
             b["orion_priced_kwh"] += orion_kwh
             b["orion_priced_hours"] += 1
 
@@ -357,6 +360,8 @@ def aggregate_orion_energy(
             "complete": _utc(end) <= now_utc,
             "kwh_by_source": {s: _round(v) for s, v in b["kwh"].items()},
             "covered_hours_by_source": {s: _round(v / 3600.0, 2) for s, v in b["covered"].items()},
+            # Only sources with at least one priced hour: a missing key is unknown, not $0.
+            "usd_by_source": {s: _round(v, 4) for s, v in b["usd"].items()},
             "orion_kwh": _round(orion_kwh),
             "house_kwh": _round(b["house_kwh"]) if b["house_hours"] else None,
             "house_hours": b["house_hours"],

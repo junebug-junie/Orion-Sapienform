@@ -38,36 +38,54 @@ test("tooltip names a missing source as no data and explains the share", () => {
   const b = bucket({
     kwh_by_source: { athena: 7.2 }, covered_hours_by_source: { athena: 23.8 }, orion_kwh: 7.2,
     house_kwh: 60, house_hours: 20, overlap_hours: 20, orion_share: 0.12, orion_usd: 1.1, orion_priced_kwh: 6,
+    usd_by_source: { athena: 0.9 }, house_usd: 7.5, house_priced_hours: 20,
   });
   const rows = tab.tooltipRows(b, ["athena", "cooling"]);
-  assert.deepEqual(rows[0], { swatch: "var(--series-1)", name: "athena", value: "7.20 kWh", note: "99% of the time measured" });
+  assert.deepEqual(rows[0], { swatch: "var(--series-1)", name: "athena", kwh: "7.20 kWh", usd: "≥$0.90", note: "99% of the time measured" });
   assert.equal(rows[1].name, "cabinet cooling");
-  assert.equal(rows[1].value, "unknown");
+  assert.equal(rows[1].kwh, "unknown");
+  assert.equal(rows[1].usd, "unknown");
   assert.equal(rows[1].note, "no data");
+  const total = rows.find((r) => r.name === "Orion total");
+  assert.deepEqual([total.kwh, total.usd], ["7.20 kWh", "≥$1.10"]); // 6 of 7.2 kWh priced: never shown as the whole cost
+  assert.equal(total.note, "≥: $ covers 6.00 kWh; the rest has no RMP price yet");
+  const full = tab.tooltipRows(Object.assign({}, b, { orion_priced_kwh: 7.2 }), ["athena"]);
+  assert.equal(full[0].usd, "$0.90");
   const house = rows.find((r) => r.name === "House (RMP meter)");
-  assert.equal(house.note, "20 of 24 h delivered");
-  assert.equal(rows.find((r) => r.name === "Orion share").note, "over 20 h both meters have");
+  assert.deepEqual([house.kwh, house.usd], ["60.0 kWh", "$7.50"]);
+  assert.equal(house.note, "20 of 24 h delivered; $ pre-tax");
+  assert.equal(rows.find((r) => r.name === "Orion share").note, "of the kWh, over 20 h both meters have");
   assert.ok(tab.housePartial(b));
   assert.ok(!tab.housePartial(bucket({ house_kwh: 60, house_hours: 24 })));
 });
 
-test("window totals weight the share by kWh, not by averaging bucket shares", () => {
-  const t = tab.windowTotals([
-    bucket({ orion_kwh: 10, house_kwh: 20, overlap_hours: 24, orion_kwh_overlap: 10, house_kwh_overlap: 20, orion_share: 0.5 }),
-    bucket({ orion_kwh: 10, house_kwh: 80, overlap_hours: 24, orion_kwh_overlap: 10, house_kwh_overlap: 80, orion_share: 0.125 }),
-    bucket({}),
-  ]);
-  assert.equal(t.orion_kwh, 20);
-  assert.equal(t.orion_kwh_overlap, 20);
-  assert.equal(t.house_kwh_overlap, 100);
-  assert.equal(t.overlap_hours, 48);
-  assert.equal(t.orion_share, 0.2);
-  assert.equal(t.orion_usd, null);
+test("tiles show the newest period both meters have, so every time frame reads differently", () => {
+  const aug = bucket({ label: "Nov 2026", orion_kwh: 1600, house_kwh: 3000, overlap_hours: 720 });
+  const now = bucket({ label: "Dec 2026", complete: false, orion_kwh: 30 }); // RMP lag: no house hours yet
+  const pick = tab.tileBucket([aug, now]);
+  assert.equal(pick.bucket.label, "Nov 2026");
+  assert.equal(pick.newest, false);
+  assert.match(tab.periodText(pick, "month"), /^Tiles show Nov 2026: the newest month RMP has sent most of\./);
+  const current = bucket({ label: "Dec 2026", complete: false, overlap_hours: 290 });
+  assert.match(tab.periodText(tab.tileBucket([aug, current]), "month"), /^Tiles show Dec 2026, so far\./);
+  // RMP has sent 2 h of the newest day: the day before is the honest tile
+  const sat = bucket({ label: "Sat Dec 12", overlap_hours: 24 }), sun = bucket({ label: "Sun Dec 13", overlap_hours: 2 });
+  assert.equal(tab.tileBucket([sat, sun]).bucket.label, "Sat Dec 12");
+  assert.equal(tab.tileBucket([sun]).bucket.label, "Sun Dec 13");
+  assert.equal(tab.tileBucket([]), null);
+  assert.equal(tab.tileBucket([now]).bucket.label, "Dec 2026"); // nothing to compare: still name the period
+});
+
+test("leading periods nobody measured are dropped; gaps and the last period never are", () => {
+  const empty = bucket({ label: "2024" }), house = bucket({ label: "2025", house_kwh: 5 });
+  const hole = bucket({ label: "hole" }), orion = bucket({ label: "2026", orion_kwh: 1 });
+  assert.deepEqual(tab.trimLeadingEmpty([empty, empty, house, hole, orion]).map((b) => b.label), ["2025", "hole", "2026"]);
+  assert.deepEqual(tab.trimLeadingEmpty([empty, empty]).map((b) => b.label), ["2024"]);
 });
 
 test("tooltip says how many partly measured hours the share left out", () => {
   const rows = tab.tooltipRows(bucket({ overlap_hours: 20, partial_hours: 2, orion_share: 0.5 }), []);
-  assert.equal(rows.find((r) => r.name === "Orion share").note, "over 20 h both meters have; 2 partly measured h left out");
+  assert.equal(rows.find((r) => r.name === "Orion share").note, "of the kWh, over 20 h both meters have; 2 partly measured h left out");
 });
 
 test("a failed load blanks the previous numbers instead of leaving them up", () => {
@@ -75,6 +93,8 @@ test("a failed load blanks the previous numbers instead of leaving them up", () 
   const doc = { getElementById: (id) => (els[id] = els[id] || { innerHTML: "old", textContent: "old" }) };
   tab.clearView(doc);
   assert.equal(els.oeKwhChart.innerHTML, "");
+  assert.equal(els.oeUsdChart.innerHTML, "");
+  assert.equal(els.oePeriod.innerHTML, "");
   assert.equal(els.oeTable.innerHTML, "");
   assert.equal(els.oeShare.textContent, "unknown");
   assert.equal(els.oeOrionUsd.textContent, "unknown");
@@ -83,7 +103,8 @@ test("a failed load blanks the previous numbers instead of leaving them up", () 
 test("an empty bucket blames the missing meter, not RMP", () => {
   const rows = tab.tooltipRows(bucket({ house_kwh: 323, house_hours: 146 }), ["athena"]);
   assert.equal(rows.find((r) => r.name === "Orion share").note, "no Orion data");
-  assert.equal(rows.find((r) => r.name === "Orion cost").note, "no Orion data");
+  const orion = rows.find((r) => r.name === "Orion total");
+  assert.deepEqual([orion.kwh, orion.usd, orion.note], ["unknown", "unknown", "no Orion data"]);
   const noHouse = tab.tooltipRows(bucket({ orion_kwh: 5, kwh_by_source: { athena: 5 } }), ["athena"]);
   assert.equal(noHouse.find((r) => r.name === "Orion share").note, "needs RMP data");
 });
@@ -97,7 +118,7 @@ test("delta point and tooltip: the rest of the house is house minus Orion over t
   assert.equal(tab.deltaPoint(nearlyFullWeek).partial, false);
   assert.equal(tab.deltaPoint(bucket({ house_kwh: 60, house_hours: 20 })), null);
   const rest = tab.tooltipRows(b, []).find((r) => r.name === "Rest of the house");
-  assert.equal(rest.value, "48.0 kWh");
+  assert.equal(rest.kwh, "48.0 kWh");
   assert.equal(rest.note, "house 102 kWh − Orion 54.0 kWh, same 24 h");
 });
 

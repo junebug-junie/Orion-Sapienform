@@ -3631,11 +3631,16 @@ shows that reason. Tests: `tests/test_body_economy_routes.py`, `static/js/body-e
 `#orion-energy` (iframe: `static/orion-energy.html` + `static/js/orion-energy.js`) shows what
 Orion itself draws -- athena, circe, hecate and the cabinet AC's Shelly plug -- stacked per
 hour / day / week / month / quarter / year, with the RMP house meter as a line on the same
-kWh axis. A second chart draws the whole house and Orion as two kWh lines over the same
+kWh axis. Below it, the same stack in RMP dollars (`usd_by_source`: each source's kWh at that
+hour's next-kWh rate) against what RMP charged the house. A third chart draws the whole house and Orion as two kWh lines over the same
 hours (the share's hours), with the gap between them shaded as the rest of the house; hollow,
 dashed points mark periods where both meters cover under 90% of the time. Hovering a period
-lists each source's kWh and how much of the period it was measured, the house kWh and how
-many RMP hours have arrived, the share, the rest of the house, and the dollars.
+lists kWh and $ side by side per source, for Orion and for the house, how much of the period each
+was measured, the share and the rest of the house. "≥$" means RMP has not priced every hour of
+that period yet. The tiles show one period of the chosen time frame (the newest RMP has sent most
+of, named above them), not the whole window: every window reaches back past the first Orion
+reading, so window totals read the same from Week to Year. Browser check:
+`tests/test_orion_energy_browser_smoke.py`.
 
 API: `GET /api/energy/orion?grain=day&periods=31` (`scripts/energy_routes.py`). Reads
 `orion_energy_hourly` (sql-writer's rollup), `energy_usage_interval` and the newest pricing

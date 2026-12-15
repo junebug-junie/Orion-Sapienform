@@ -44,7 +44,8 @@ def test_the_ask_starts_the_review_now_even_with_every_seat_taken(mode, monkeypa
         other = (await send_pr(w, pr=11, body="also waiting"))["thread"]["thread_id"]
         target = (await send_pr(w, pr=10, body="the one Juniper wants"))["thread"]["thread_id"]
         w.durable.replies = [FakeDurable.PENDING]
-        result = await w.loop.claim_pr_review(pr_number=10, requested_by="chat:test")
+        result = await w.loop.claim_pr_review(pr_number=10, requested_by="chat:test",
+                                              asked_words="please review\nPR #10")
         assert result["ok"] is True and result["outcome"] == "started", result
         assert result["receipt"].startswith("Orion started reviewing PR #10 now.")
         sub = w.durable.submits[-1]
@@ -53,7 +54,9 @@ def test_the_ask_starts_the_review_now_even_with_every_seat_taken(mode, monkeypa
         assert "Juniper asked in Hub chat for you to review this pull request now" in sub["prompt"]
         target_after, turns = await state(w, target)
         assert target_after["status"] == core.STATUS_READING
-        assert any((t.get("meta") or {}).get(core.REVIEW_REQUEST_META) for t in turns if t["speaker"] == "session")
+        asks = [t for t in turns if t["speaker"] == "session" and (t.get("meta") or {}).get(core.REVIEW_REQUEST_META)]
+        # chat_history_log never holds a claimed message, so the ask row keeps her words.
+        assert len(asks) == 1 and asks[0]["body"].endswith('Her words: "please review PR #10"')
         # Nobody else's review was pushed out of the queue.
         other_after, _ = await state(w, other)
         assert other_after["status"] == core.STATUS_HELD

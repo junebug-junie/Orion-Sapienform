@@ -298,7 +298,8 @@ _PR_REVIEW_NUMBER_PATTERNS: tuple[re.Pattern[str], ...] = (
     # A link's own number first: "#4201" or "pr:7" further along the link is not the PR.
     re.compile(r"\bpull\s*/\s*(\d+)\b", re.IGNORECASE),
     re.compile(r"#\s*(\d+)\b", re.IGNORECASE),
-    re.compile(r"\b(?:pr|pull\s+request)\s*[:#]?\s*(\d+)\b", re.IGNORECASE),
+    # Bounded gaps: this runs on every chat message, and two open-ended \s* are quadratic on a long run of spaces.
+    re.compile(r"\b(?:pr|pull\s+request)\s{0,3}[:#]?\s{0,3}(\d+)\b", re.IGNORECASE),
 )
 
 

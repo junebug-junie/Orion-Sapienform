@@ -114,6 +114,19 @@ def test_a_message_that_mentions_a_pr_is_not_a_review_ask(phrase: str) -> None:
     assert resolve_user_workflow_invocation(phrase) is None
 
 
+def test_an_ask_is_at_most_400_characters() -> None:
+    ask = "review PR #4200"
+    for length, number in ((400, 4200), (401, None)):
+        match = resolve_user_workflow_invocation(ask + " please" * 55 + "!" * (length - len(ask) - 7 * 55))
+        assert (match and match.pr_number) == number
+
+
+def test_finding_a_number_in_a_long_message_is_fast() -> None:
+    start = time.monotonic()
+    assert parse_pr_review_claim_number("pr" + " " * 50_000 + "x") is None
+    assert time.monotonic() - start < 2
+
+
 def test_a_long_message_is_rejected_fast() -> None:
     start = time.monotonic()
     for filler in ("please ", " ", "- ", "#1 ", "review ", "orion, "):

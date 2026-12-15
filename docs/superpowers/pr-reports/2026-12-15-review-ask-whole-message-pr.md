@@ -14,6 +14,7 @@ Reviews that Juniper can start from Hub chat, designed in `docs/superpowers/spec
 
 ## Related tickets
 
+- A spoken review ask often misses the shortcut: issue #5125. Opened from this PR, not fixed here.
 - The chat review features from PR #4817 still need live proof: issue #4895. This PR does not close it.
 - Other callers can also lift Orion's 3-round limit on a PR, when only Juniper's chat ask should: issue #4829. This PR does not change that.
 
@@ -33,11 +34,15 @@ Reviews that Juniper can start from Hub chat, designed in `docs/superpowers/spec
 - New `parse_pr_review_ask`: exactly one PR reference, and every other word must belong to a review ask. Messages over 400 characters are never an ask.
 - Two different PR numbers in one message are not an ask. Links to another repo's PR are not an ask.
 - The PR number comes from the link itself first, so `/pull/N#M` gives N.
+- Hub logs each message that names a PR number but is not an ask, and stores her words with each ask that starts or queues a review.
+- The workflow's five fixed phrases are removed. They could no longer match, and never matched without a PR number.
 - The memory intake gate treats a matched review ask as a command, so it is not kept as a memory.
 
 ## Outcome moved
 
-A replay of 529 stored chat prompts from the last 90 days: the old rule matched 13, and none was a real review ask. The new rule matches 0. Messages that Hub caught are not stored in `chat_history_log`, so this replay says nothing about real asks. Only the tests cover those.
+"implement this <PR link>" reaches Orion in tests, over both HTTP and the websocket. Live is UNVERIFIED.
+
+A replay of 529 stored prompts does not prove the live behaviour. The old rule matched 13 of them and the new rule 0, but all 13 are from before PR #4729 merged on 2026-12-08. Messages that Hub caught after that are not in `chat_history_log`, so the replay says nothing about them. What will show correct behaviour after deploy: the ask rows in `orion_session_turn`, which now hold her words; the `pr_review_claim_chat_not_an_ask` log line for each miss; and missed asks, which become normal turns whose prompts can be replayed through the parser.
 
 ## Current architecture
 
@@ -51,7 +56,11 @@ The shared workflow resolver, and the memory intake gate that reads its result.
 
 - `orion/cognition/workflows/registry.py`: the whole-message rule
 - `orion/memory/intake_junk.py`: a matched review ask is a command
-- `tests/test_pr_review_claim_workflow.py`: asks, non-asks, number extraction, speed on long input
+- `services/orion-hub/scripts/pr_review_claim_chat.py`: logs misses, passes her words on
+- `services/orion-hub/scripts/session_roundup_loop.py`: the stored ask row keeps her words
+- `.github/workflows/session-threads-tests.yml`: runs the claim tests against Postgres
+- `services/orion-hub/tests/test_ws_unified_history_orion_replies.py`: an ask ends the turn, a mention reaches Orion (websocket)
+- `tests/test_pr_review_claim_workflow.py`: asks, non-asks, number extraction, the 400-character limit, speed on long input
 - `services/orion-hub/tests/test_pr_review_claim_loop.py`: the reported message, at Hub's matcher
 - `services/orion-memory-consolidation/tests/test_intake_junk_gate.py`: ask against mention
 
@@ -61,7 +70,8 @@ The shared workflow resolver, and the memory intake gate that reads its result.
 - Removed: none
 - Renamed: none
 - Behavior changed: `resolve_user_workflow_invocation` returns `pr_review_claim` only for a whole-message ask. `matched_alias` is now always `pr_review_claim_pr_<N>`.
-- Compatibility notes: the HTTP and bus review doors are unchanged.
+- `aliases` for `pr_review_claim` is now empty in `workflow_registry_payload`.
+- Compatibility notes: the HTTP and bus review doors are unchanged. They store no words.
 
 ## Env/config changes
 
@@ -70,9 +80,10 @@ None. No `.env_example` changed.
 ## Tests run
 
 ```text
-tests/test_pr_review_claim_workflow.py + tests/test_chat_workflow_registry.py: 55 passed
+tests/test_pr_review_claim_workflow.py + tests/test_chat_workflow_registry.py: 57 passed
 services/orion-memory-consolidation/tests/test_intake_junk_gate.py: 100 passed
-services/orion-hub/tests/test_pr_review_claim_loop.py: 15 passed, 14 skipped (need a Postgres test database)
+services/orion-hub/tests/test_pr_review_claim_loop.py + test_ws_unified_history_orion_replies.py: 33 passed, 14 skipped (need Postgres; session-threads-tests now runs them in CI)
+services/orion-hub/tests/test_session_roundup_loop.py + test_session_thread_routes.py: 119 passed, 75 skipped (need Postgres)
 services/orion-cortex-orch/tests -k workflow: 66 passed
 ```
 
@@ -115,7 +126,7 @@ scripts/safe_docker_build.sh orion-hub up -d --build && scripts/safe_docker_buil
 - Severity: low
 - Concern: live behaviour is UNVERIFIED.
 - Mitigation: after deploy, send "implement this <PR link>" in Hub chat and confirm a normal turn, not `chat_route=pr_review_claim`.
-- Issues opened: none. Issues closed: none.
+- Issues opened: issue #5125 (voice asks). Issues closed: none.
 
 ## PR link
 

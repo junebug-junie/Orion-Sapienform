@@ -74,14 +74,16 @@ async def handle_pr_review_claim_chat(
         pr_number=matched["pr_number"],
         requested_by=requested_by,
         correlation_id=str(correlation_id or "")[:128],
+        asked_words=prompt,
     )
     text = str(result.get("receipt") or result.get("error") or "Claim finished with no receipt.")
     logger.info(
-        "pr_review_claim_chat pr=%s outcome=%s ok=%s corr=%s",
+        "pr_review_claim_chat pr=%s outcome=%s ok=%s corr=%s words=%r",
         matched["pr_number"],
         result.get("outcome"),
         result.get("ok"),
         correlation_id,
+        " ".join(prompt.split()),  # "already_reading" stores no row, so this line is its only record
     )
     return {
         "ok": bool(result.get("ok")),

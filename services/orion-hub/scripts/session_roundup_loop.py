@@ -1042,7 +1042,7 @@ class SessionRoundupLoop:
     # -- chat-driven PR review claim ------------------------------------------------------------
 
     async def claim_pr_review(self, *, pr_number: int, requested_by: str = "chat",
-                              correlation_id: str = "") -> Dict[str, Any]:
+                              correlation_id: str = "", asked_words: str = "") -> Dict[str, Any]:
         """Juniper asked (Hub chat, the bus or HTTP) for Orion to review PR ``pr_number`` now.
 
         The same review as a round-up, started at once. Hub stores the ask as a session turn marked
@@ -1088,12 +1088,12 @@ class SessionRoundupLoop:
                                 receipt=core.review_request_receipt(pr, "already_reading"))
                 # The round in flight only reads answers (the 3 rounds are used). Her ask waits on the thread, and
                 # the round after this one is her full review (tick: no seat cap, at the next bucket at most).
-                note = await self._store_review_request(pool, thread, pr, requested_by, correlation_id)
+                note = await self._store_review_request(pool, thread, pr, requested_by, correlation_id, asked_words)
                 self._open_in_chat.add(tid)   # the answers-only round ends first: show it where she asked too
                 outcome = "queued_after_current" if note else "not_started"
                 return done(ok=bool(note), outcome=outcome, thread_id=tid, started=None,
                             receipt=core.review_request_receipt(pr, outcome, detail="" if note else "intake_refused"))
-            note = await self._store_review_request(pool, thread, pr, requested_by, correlation_id)
+            note = await self._store_review_request(pool, thread, pr, requested_by, correlation_id, asked_words)
             if note is None:
                 # No marked ask turn (intake refused it, e.g. the thread holds the unread maximum): the round still
                 # starts, so remember the thread here, or her answer would land as a collapsed line (Orion, PR #4815 r3 Q3).
@@ -1168,16 +1168,18 @@ class SessionRoundupLoop:
         return await get_thread(pool, str(thread["thread_id"])) or thread
 
     async def _store_review_request(self, pool, thread: Dict[str, Any], pr: int, requested_by: str,
-                                    correlation_id: str) -> Optional[Dict[str, Any]]:
+                                    correlation_id: str, asked_words: str = "") -> Optional[Dict[str, Any]]:
         """Juniper's ask as a session turn marked ``core.REVIEW_REQUEST_META``. None when Hub refused or dropped it.
-        The text carries the time and a fresh id, so intake's digest never drops a second ask as the same message."""
+        The text carries the time and a fresh id, so intake's digest never drops a second ask as the same message.
+        It also carries her words: the claim ends her turn, so ``chat_history_log`` never holds them."""
+        words = core.one_line(asked_words, 400)
         try:
             note = await self.intake(
                 session_id="hub-chat-review-request", session_name="Juniper in Hub chat",
                 title=f"Juniper asked: review PR #{pr} now",
                 body=(f"Juniper asked in Hub chat at {self._clock().isoformat(timespec='seconds')} that Orion review "
                       f"pull request #{pr} now (requested_by={requested_by}, correlation_id={correlation_id or '-'}, "
-                      f"ask={_new_id()[:12]})."),
+                      f"ask={_new_id()[:12]})." + (f' Her words: "{words}"' if words else "")),
                 pr_number=pr, pr_url=thread.get("pr_url"), branch=thread.get("branch"),
                 thread_id=str(thread["thread_id"]), review_request=True)
         except IntakeRefused as exc:

@@ -143,7 +143,8 @@ jobs:
           set -o pipefail
           python -m pytest -q -rs -p no:cacheprovider --timeout=180 \
             tests/test_session_threads_core.py tests/test_session_roundup_loop.py tests/test_session_pr_backfill.py \
-            tests/test_session_thread_routes.py tests/test_session_threads_js.py tests/test_pr_review_claim_loop.py | tee /tmp/session_threads.out
+            tests/test_session_thread_routes.py tests/test_session_threads_js.py tests/test_pr_review_claim_loop.py \
+            tests/test_ws_unified_history_orion_replies.py | tee /tmp/session_threads.out
           if grep -q "SKIPPED" /tmp/session_threads.out; then echo "session threads tests skipped (Postgres or node missing)" >&2; exit 1; fi
       - name: Hooks and CLI (real subprocesses, stand-in Hub and gh)
         env:

@@ -330,3 +330,20 @@ def test_legacy_lane_appends_reply_and_stays_bounded(monkeypatch):
     second = [m["content"] for m in client.messages[1]]
     assert "brain reply 0" in second
     assert max(lens) <= 1 + 2 * turns + 1
+
+
+def test_a_review_ask_ends_the_turn_and_a_pr_mention_reaches_orion(unified_ws, monkeypatch):
+    import scripts.main as hub_main
+
+    claimed = []
+
+    class _Loop:
+        async def claim_pr_review(self, **kwargs):
+            claimed.append((kwargs["pr_number"], kwargs["asked_words"]))
+            return {"ok": True, "outcome": "started", "receipt": "reviewing"}
+
+    monkeypatch.setattr(hub_main, "session_roundup_loop", _Loop(), raising=False)
+    mention = "implement this https://github.com/junebug-junie/Orion-Sapienform/pull/4192"
+    calls = unified_ws([_turn("review PR #4192"), _turn(mention)], [_final("on it")])
+    assert claimed == [(4192, "review PR #4192")]
+    assert len(calls) == 1 and calls[0][-1]["content"] == mention

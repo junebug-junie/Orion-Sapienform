@@ -314,7 +314,8 @@ A run that kept its copies but logged a `WARNING` (a container that did not rest
 file that changed mid-read, a folder with less than half the files it had last time)
 sends a `warning` card that needs an ack, not a quiet `info`. `orion-files` writes
 `file-counts.json` beside the archive for that last check. The next night compares with
-the newest copy, so an emptied folder warns once.
+the highest count in the last 3 copies, so an emptied folder warns on 3 nights. The
+check never fails the backup: if it cannot run, that is a warning too.
 
 ### Manual run
 

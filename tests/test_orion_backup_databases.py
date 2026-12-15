@@ -300,7 +300,7 @@ def test_capture_postgres_terminates_orphaned_backend_on_timeout(
     # With the pipeline, a hung dump surfaces as the compressor still waiting on stdin.
     calls, procs = _patch_dump_pipeline(monkeypatch, comp_timeout=True)
     dest = tmp_path / "postgres_snapshot"
-    with pytest.raises(subprocess.TimeoutExpired):
+    with pytest.raises(RuntimeError, match="7200 s limit after writing .* compressed bytes"):
         capture_postgres(dest, container="orion-athena-sql-db", pg_user="postgres", log=[])
 
     terminate_calls = [c for c in calls if "pg_terminate_backend" in " ".join(c)]
@@ -1080,4 +1080,24 @@ def test_an_emptied_folder_warns_and_asks_for_a_look(tmp_path: Path, monkeypatch
     only.rename(folder / "2026-01-01T12-00-00Z-1")
     second = night()
     assert (second["severity"], second["require_ack"]) == ("warning", True)
-    assert "look/ went from 5 files to 1" in second["message"]
+    assert "look/ has 1 files; a recent copy had 5" in second["message"]
+
+
+@pytest.mark.parametrize("torn", ["", '{"look": 5', "[]", '{"look": "x"}'])
+def test_a_torn_count_file_never_costs_the_copy(tmp_path: Path, torn: str) -> None:
+    # Orion's third review of PR #5149: this check runs after the archive is written.
+    root = tmp_path / "orion"
+    (root / "look").mkdir(parents=True)
+    (root / "look" / "a.txt").write_text("x")
+    snaps = tmp_path / "snapshots"
+    (snaps / "2026-01-01T12-00-00Z-1").mkdir(parents=True)
+    (snaps / "2026-01-01T12-00-00Z-1" / "file-counts.json").write_text('{"look": 9}')
+    (snaps / "2026-01-02T12-00-00Z-1").mkdir()
+    (snaps / "2026-01-02T12-00-00Z-1" / "file-counts.json").write_text(torn)
+    log: list[str] = []
+    capture_orion_files(snaps / ".incomplete-r", root=root, required=("look",), optional=(),
+                        require_mount=False, log=log)
+    assert (snaps / ".incomplete-r" / "orion-files.tar.gz").stat().st_size > 0
+    assert any("could not read the file counts" in line for line in log)
+    # The older good count is still used.
+    assert any("look/ has 1 files; a recent copy had 9" in line for line in log)

@@ -81,6 +81,7 @@ ORION_FILES_OPTIONAL = ("body",)
 
 
 FILE_COUNTS_NAME = "file-counts.json"
+BASELINE_COPIES = 3
 # Below this share of free space, a failed run still deletes aged-out copies.
 MIN_FREE_FRACTION = 0.2
 
@@ -294,7 +295,7 @@ def capture_postgres(dest_dir: Path, *, container: str, pg_user: str, log: list[
                 _, comp_err = comp.communicate(timeout=POSTGRES_DUMP_TIMEOUT_SEC)
                 remaining = POSTGRES_DUMP_TIMEOUT_SEC - (time.monotonic() - dump_started)
                 dump.wait(timeout=max(1, round(remaining)))
-        except BaseException:
+        except BaseException as exc:
             # Not just TimeoutExpired: if starting the compressor raises
             # (FileNotFoundError, or OSError on fork), pg_dumpall is already
             # running and would be left behind entirely. Killing the local
@@ -306,7 +307,13 @@ def capture_postgres(dest_dir: Path, *, container: str, pg_user: str, log: list[
                 if proc is not None:
                     proc.kill()
             _terminate_stale_pg_dump_backends(container=container, pg_user=pg_user, log=log)
+            partial = dest_file.stat().st_size if dest_file.exists() else 0
             dest_file.unlink(missing_ok=True)
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise RuntimeError(
+                    f"postgres dump hit its {POSTGRES_DUMP_TIMEOUT_SEC} s limit after writing {partial} compressed "
+                    "bytes; if it was still growing, raise POSTGRES_DUMP_TIMEOUT_SEC"
+                ) from exc
             raise
         dump_err_file.seek(0)
         dump_err = dump_err_file.read()
@@ -451,19 +458,28 @@ def _tar_folders(dest_dir: Path, name: str, *, root: Path, folders: list[str], l
 
 
 def _warn_if_emptied(dest_dir: Path, *, root: Path, folders: list[str], log: list[str]) -> None:
-    """Warn when a folder holds less than half the files it had in the last copy.
+    """Warn when a folder holds less than half the files it had in a recent copy.
 
-    A wiped folder still exists, so the missing-folder check cannot see it.
+    A wiped folder still exists, so the missing-folder check cannot see it. It compares
+    with the highest count in the last BASELINE_COPIES copies, so one wipe warns on that
+    many nights, not only the first. The archive is already written when this runs, so
+    nothing here may raise: a failed check must not cost the night its copy.
     """
-    counts = {name: sum(1 for p in (root / name).rglob("*") if p.is_file()) for name in folders}
-    previous = max(
-        (p for p in dest_dir.parent.glob(f"[0-9]*/{FILE_COUNTS_NAME}")), default=None, key=lambda p: p.parent.name
-    )
-    if previous is not None:
-        for name, before in json.loads(previous.read_text()).items():
-            if counts.get(name, 0) * 2 < before:
-                log.append(f"WARNING: {name}/ went from {before} files to {counts.get(name, 0)} since the last copy")
-    (dest_dir / FILE_COUNTS_NAME).write_text(json.dumps(counts, sort_keys=True) + "\n")
+    try:
+        counts = {name: sum(1 for p in (root / name).rglob("*") if p.is_file()) for name in folders}
+        before: dict[str, int] = {}
+        for path in sorted(dest_dir.parent.glob(f"[0-9]*/{FILE_COUNTS_NAME}"))[-BASELINE_COPIES:]:
+            try:
+                for name, count in json.loads(path.read_text()).items():
+                    before[name] = max(before.get(name, 0), int(count))
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                log.append(f"WARNING: could not read the file counts in {path.parent.name}: {exc}")
+        for name, count in sorted(before.items()):
+            if counts.get(name, 0) * 2 < count:
+                log.append(f"WARNING: {name}/ has {counts.get(name, 0)} files; a recent copy had {count}")
+        (dest_dir / FILE_COUNTS_NAME).write_text(json.dumps(counts, sort_keys=True) + "\n")
+    except OSError as exc:
+        log.append(f"WARNING: the emptied-folder check failed: {exc}")
 
 
 def capture_orion_files(

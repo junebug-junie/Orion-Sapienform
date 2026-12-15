@@ -140,6 +140,14 @@ make check-postgres-live-drift                                   ok (missing tab
   - Fix: a folder with less than half its previous files gives a warning.
   - Evidence: same test.
 
+- Finding (Orion, round 3): a damaged count file would have thrown away that night's copy of Orion's files.
+  - Fix: the emptied-folder check can no longer fail the backup, and it compares with the last 3 copies.
+  - Evidence: `test_a_torn_count_file_never_costs_the_copy`
+- Finding (Orion, round 3): a dump that hit its time limit did not say how far it got.
+  - Fix: the error names the limit and the bytes written.
+  - Evidence: `test_capture_postgres_terminates_orphaned_backend_on_timeout`
+- Checked (Orion, round 3): a `warning` card with the new reason was sent live on 2026-12-15 and showed in Hub's pending list.
+
 ## Restart required
 
 ```text

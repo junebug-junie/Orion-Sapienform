@@ -63,6 +63,18 @@ LINK = "https://github.com/junebug-junie/Orion-Sapienform/pull/4200"
     "do a code review on PR #4200",
     "re-review pull request 4200, thanks!",
     "review\n#4200",
+    "force review PR #4200",
+    "force a review of PR #4200",
+    "plz review PR #4200 right now",
+    "can u review PR #4200? thx",
+    "just review PR #4200",
+    f"PR review: {LINK}",
+    f"{LINK} can you review this?",
+    f"review [PR #4200]({LINK})",
+    f"review <{LINK}>",
+    f"review PR #4200 — {LINK}",
+    f"review {LINK}#4201",
+    f"review {LINK}/files?a=pr:7",
 ])
 def test_a_message_that_is_only_a_review_ask_claims_the_pr(phrase: str) -> None:
     match = resolve_user_workflow_invocation(phrase)
@@ -89,6 +101,14 @@ def test_a_message_that_is_only_a_review_ask_claims_the_pr(phrase: str) -> None:
     "review issue #4200",
     "review PR #4200 and PR #4201",
     "review PR #4200 PR #4201",
+    "thanks for the review on PR #4200",
+    "did you review PR #4200?",
+    "should I review PR #4200?",
+    "I can review PR #4200",
+    "can you review PR #4200? no",
+    "PR #4200",
+    # Another repo's PR is not ours.
+    "review https://github.com/other/repo/pull/4200",
 ])
 def test_a_message_that_mentions_a_pr_is_not_a_review_ask(phrase: str) -> None:
     assert resolve_user_workflow_invocation(phrase) is None
@@ -99,6 +119,7 @@ def test_a_long_message_is_rejected_fast() -> None:
     for filler in ("please ", " ", "- ", "#1 ", "review ", "orion, "):
         assert resolve_user_workflow_invocation("review PR #4200 " + filler * 4000 + "x") is None
         assert resolve_user_workflow_invocation(filler * 4000 + "x") is None
+    assert resolve_user_workflow_invocation("review pr" + " " * 16000 + "x") is None
     assert time.monotonic() - start < 5
 
 

@@ -19,7 +19,7 @@ Room-arrival attention: noticing someone come in, looking closer, and telling Or
 
 ## What this changes
 
-Orion's Room line is true again, for example "Room (seen 2 min ago): Someone has been in view for 10 minutes. Same scene as the camera line below." If the named-scene lookup ever fails again, the Room line still arrives.
+Orion's Room line is true again, for example "Room (seen 2 min ago): Someone has been in view for 10 minutes. A door, a chair, a table, and a desk are visible in the scene." If the named-scene lookup ever fails again, the Room line still arrives.
 
 ## What this does not do
 
@@ -31,7 +31,6 @@ Orion's Room line is true again, for example "Room (seen 2 min ago): Someone has
 - The named-scene query now reads the `entities` column as text. The column is `jsonb`, and Postgres has no `LIKE` for that type.
 - A failed named-scene query is now rolled back. Before, Postgres refused the room query that came next on the same connection.
 - The room query now skips three kinds of row that could have reached the Room line without a label: a named scene that failed its own check, a single-frame camera caption, and a walkway grade.
-- A scene that the camera line already says is not repeated on the Room line.
 - The placeholder used when no room camera is configured no longer contains a NUL byte, which Postgres refuses.
 - New tests run this read against a real Postgres, and CI fails if they do not all run.
 
@@ -45,14 +44,13 @@ Failure mode removed, in tests and in a read-only run of the fixed query against
 
 ## Architecture touched
 
-The shared situation brief in `orion/situational`, and one CI workflow.
+One shared reader, `orion/situational/perception_reader.py`, and one CI workflow.
 
 ## Files changed
 
 - `orion/situational/perception_reader.py`: the query fixes
-- `orion/situational/context.py`: the Room line does not repeat the camera line
 - `orion/situational/tests/test_perception_reader_pg.py`: Postgres tests on the 11-column live table shape
-- `orion/situational/tests/test_hub_situation_perception.py`, `test_room_percept_stream_filter.py`: Room line test; the SQLite table gains `event_type`
+- `orion/situational/tests/test_room_percept_stream_filter.py`: the SQLite table gains `event_type`
 - `.github/workflows/session-scope-tests.yml`: runs the Postgres tests on a disposable Postgres
 - `docs/superpowers/pr-reports/2026-12-15-named-scene-jsonb-pr.md`: this report
 
@@ -69,7 +67,7 @@ None. No `.env_example` change, so no env sync was needed.
 ```text
 test_perception_reader_pg.py on a disposable postgres:15: 12 passed
 Without the original fix: the first 6 of these failed. Without the room query's new filter: 3 of 12 failed.
-orion/situational/tests without a database: 310 passed, 13 skipped (they need a database)
+orion/situational/tests without a database: 308 passed, 13 skipped (they need a database)
 orion-cortex-exec tests/test_situation_perception_context.py: 56 passed
 ```
 
@@ -86,9 +84,8 @@ The fixed reader (before the review round's row filter) was run against the live
 - Finding (subagent review): with no room camera configured, the placeholder id held a NUL byte, so Postgres refused both reads.
   - Fix: a plain-text placeholder.
   - Evidence: `test_no_room_cameras_configured_still_reads_legacy_rows`
-- Finding (Orion, round 1): the same scene would appear on two lines.
-  - Fix: the Room line points to the camera line when the text is the same.
-  - Evidence: `test_a_scene_the_camera_line_already_says_is_not_said_twice`
+- Finding (Orion, round 1): the same scene will appear on two lines.
+  - Not changed: a first try compared the text and dropped the repeat. A second subagent review showed it could match another camera's caption and lose the fact that someone was in the room, so it was removed. See Risks.
 - Finding (from Orion's round 1 question on row types): an ungrounded named scene, a single-frame caption or a walkway grade could reach the Room line unlabelled.
   - Fix: the room query skips them.
   - Evidence: `test_a_newer_row_that_is_not_a_room_percept_never_reaches_the_room_line`
@@ -110,8 +107,8 @@ Done when the stored prompt of a new turn (`cockpit_turn_sighting`, stage `motor
 ## Risks / concerns
 
 - Severity: low
-- Concern: the camera line can still hold two near-identical captions, because it keeps the two newest distinct ones. That is unchanged here.
-- Mitigation: none needed for this fix; both captions are true and recent.
+- Concern: the newest office scene will appear twice in a turn, on the Room line and on the office camera line. It costs about 60 to 100 characters.
+- Mitigation: both are true and recent, and the prompt has room (about 4,100 of 7,200 characters are used before the office caption).
 - Issues opened: none. Issues closed: issue #4901 on merge.
 
 ## PR link

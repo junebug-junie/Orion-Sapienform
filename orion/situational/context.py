@@ -2480,24 +2480,6 @@ def _runtime_line(runtime: RuntimeContextV1) -> Optional[str]:
     return "Current model: unavailable; do not infer or guess a name."
 
 
-def _room_scene_text(perception: PerceptionContextV1) -> str:
-    """The Room line's text, without a scene the camera line already says.
-
-    A camera in both lists (cam0) puts its newest narrative on both lines. The
-    street line keeps it, because chat stance reads only that line. The Room
-    line keeps who is in view and how long ago the room was seen.
-    """
-    scene = str(perception.scene_summary or "")
-    who = presence_fragment(
-        perception.presence_state, perception.presence_since_sec, subject=perception.presence_subject
-    )
-    bare = scene[len(who):].strip() if who and scene.startswith(who) else scene.strip()
-    bare = bare.rstrip(".")
-    if not bare or bare not in (perception.street_summary or ""):
-        return scene
-    return f"{who} Same scene as the camera line below.".strip() if who else "same scene as the camera line below."
-
-
 def _build_prompt_fragment(brief: SituationBriefV1, max_chars: int) -> SituationPromptFragmentV1:
     lines = [
         f"Local context: {brief.time.time_of_day_label.replace('_', ' ')} {brief.time.weekday}, {brief.time.timezone}.",
@@ -2654,7 +2636,7 @@ def _build_prompt_fragment(brief: SituationBriefV1, max_chars: int) -> Situation
         )
     if brief.perception.available and brief.perception.scene_summary:
         seen = _recency_phrase(brief.perception.observation_age_seconds)
-        lines.append(f"Room (seen {seen}): {_room_scene_text(brief.perception)}")
+        lines.append(f"Room (seen {seen}): {brief.perception.scene_summary}")
     else:
         # Never phrase this as "the room is empty/quiet" -- not seeing and
         # seeing nothing are different claims, and only one of them is true.

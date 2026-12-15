@@ -24,7 +24,7 @@ SOURCE = Path(__file__).resolve().parent / "hooks" / "deploy_permission_gate.py"
 NAME = SOURCE.name
 # The context-mode MCP tools run shell commands without the Bash tool. Other characters than letters and | make
 # this a regular expression that matches anywhere, so it is anchored.
-MATCHER = "^(Bash|Monitor|mcp__.*ctx_(batch_execute|execute|execute_file))$"
+MATCHER = "^(Bash|Monitor|mcp__.*ctx_(batch|batch_execute|execute|execute_file))$"
 # Before: decide. After: write down that a command Juniper was asked about ran, which is her yes.
 EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
 

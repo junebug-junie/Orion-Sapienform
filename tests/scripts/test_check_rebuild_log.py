@@ -219,8 +219,11 @@ def _board(at: str, session: str | None, service: str = "orion-hub", verb: str =
                        "payload": payload if session else {k: v for k, v in payload.items() if k != "session_id"}}) + "\n"
 
 
-def _perm(at: str, event: str, session: str = "s1") -> str:
-    return json.dumps({"at": f"2026-12-16T{at}:00Z", "event": event, "session_id": session}) + "\n"
+def _perm(at: str, event: str, session: str = "s1", to: str = "09:59") -> str:
+    row = {"at": f"2026-12-16T{at}:00Z", "event": event, "session_id": session}
+    if event == "ran":
+        row["asked_at"] = f"2026-12-16T{to}:00Z"
+    return json.dumps(row) + "\n"
 
 
 AT_20 = datetime(2026, 12, 16, 20, 0, tzinfo=timezone.utc).timestamp()
@@ -230,27 +233,32 @@ FIRST = _perm("01:00", "refused", "other")      # the log exists from 01:00
 @pytest.mark.parametrize("board,log,said", [
     ([_board("10:00", "s1")], [FIRST], "shows Juniper was not asked"),                                     # hook not loaded
     ([_board("10:00", "s1")], [FIRST, _perm("09:59", "refused")], "shows Juniper was not asked"),
-    ([_board("10:00", "s1")], [FIRST, _perm("09:59", "asked")], "asked but no yes is recorded"),           # a no, then a deploy
+    ([_board("10:00", "s1")], [FIRST, _perm("09:59", "asked")], "asked something but no yes is recorded"),           # a no, then a deploy
     ([_board("10:00", "s1")], [FIRST, _perm("09:59", "asked"), _perm("10:02", "ran")], None),              # yes; ran is written at the end
     ([_board("10:00", "s1")], [FIRST, _perm("09:59", "asked", "s2"), _perm("10:02", "ran", "s2")], "not asked"),   # another session's yes
     ([_board("19:59", "s1")], [FIRST, _perm("19:58", "asked")], None),                                     # still running
+    ([_board("17:00", "s1")], [FIRST, _perm("09:59", "asked"), _perm("17:05", "ran")], None),              # the prompt waited 7 h
+    ([_board("10:00", "s1")], [FIRST, _perm("09:59", "asked"), _perm("11:00", "asked"), _perm("11:05", "ran", to="11:00")],
+     "no yes is recorded for this"),                                                                       # a later yes to something else
+    ([_board("17:00", "s1")], [FIRST, _perm("09:59", "asked"), _perm("10:02", "ran")], "no yes is recorded for this"),   # an old yes
     ([_board("10:00", None)], [FIRST], None),                                                              # not a Claude session
     ([_board("10:00", "s1", verb="build")], [FIRST], None),
     ([_board("00:30", "s1")], [FIRST], None),                                                              # before the hook existed
     ([_board("10:00", "s1")], [], None),                                                                   # no log on this host
-    (["not json docker compose \"session_id\"\n"], [FIRST, "broken\n"], None),
+    (["not json docker compose \"session_id\"\n", '{"at": 5, "payload": {"session_id": "docker compose"}}\n'],
+     [FIRST, "broken\n", '{"at": null, "event": "x"}\n', "[]\n"], None),
 ])
 def test_a_deploy_with_no_recorded_yes_is_reported(board, log, said) -> None:
     out = crl.unasked_deploys(board, log, now=AT_20)
     assert len(out) == (1 if said else 0)
     if said:
-        assert said in out[0] and "s1 deployed orion-hub" in out[0] and "Tell Juniper" in out[0]
+        assert said in out[0] and "s1 started a deploy of orion-hub" in out[0] and "Tell Juniper" in out[0]
 
 
 def test_one_session_is_one_report_and_old_ones_stop() -> None:
     board = [_board("10:00", "s1"), _board("10:05", "s1", "orion-thought")]
     [text] = crl.unasked_deploys(board, [FIRST], now=AT_20)
-    assert "deployed orion-hub, orion-thought (last 2026-12-16T10:05:00Z)" in text
+    assert "a deploy of orion-hub, orion-thought (last 2026-12-16T10:05:00Z)" in text
     assert crl.unasked_deploys(board, [FIRST], now=AT_20 + 80 * 3600) == []
 
 
@@ -259,4 +267,4 @@ def test_the_session_start_report_carries_it_without_a_rebuild_log(tmp_path, cap
     (tmp_path / "permission").write_text(FIRST)
     monkeypatch.setattr(crl.time, "time", lambda: AT_20)
     crl.main(["--log", str(tmp_path / "missing"), "--session-start"])
-    assert "s1 deployed orion-hub" in json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+    assert "s1 started a deploy of orion-hub" in json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]

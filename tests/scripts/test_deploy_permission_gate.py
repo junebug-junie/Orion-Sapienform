@@ -265,6 +265,9 @@ CTX = "mcp__plugin_context-mode_context-mode__ctx_"
     ("execute", {"language": "python", "code": "import subprocess\nsubprocess.run(['git', 'pull'])"}, "deny"),
     ("execute", {"language": "python", "code": "print('git pull')"}, None),
     ("execute_file", {"path": "x", "language": "python", "code": "import os\nos.system('docker restart orion-athena-hub')"}, "deny"),
+    ("execute_file", {"path": "x", "language": "shell", "code": "git pull"}, "deny"),
+    ("execute", {"language": "ruby", "code": "system('git pull')"}, "deny"),
+    ("batch", {"commands": ["ls", "git pull"], "queries": ["x"]}, "deny"),
     ("search", {"queries": ["git pull"]}, None),
 ])
 def test_commands_run_through_the_context_mode_tools_are_read_too(live, tool, given, expected):
@@ -277,7 +280,7 @@ def test_the_registered_matcher_covers_the_tools_that_run_commands():
     spec = importlib.util.spec_from_file_location("installer", INSTALLER)
     installer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(installer)
-    covered = ["Bash", "Monitor", CTX + "execute", CTX + "batch_execute", CTX + "execute_file", "mcp__context-mode__ctx_execute"]
+    covered = ["Bash", "Monitor", CTX + "execute", CTX + "batch_execute", CTX + "batch", CTX + "execute_file", "mcp__context-mode__ctx_execute"]
     assert all(re.search(installer.MATCHER, name) for name in covered)
     assert not any(re.search(installer.MATCHER, name) for name in ["BashOutput", "Read", CTX + "search", "mcp__x__execute"])
 

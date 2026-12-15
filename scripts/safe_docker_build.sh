@@ -183,37 +183,6 @@ if [ ! -f "services/$SERVICE/$COMPOSE_FILE_NAME" ]; then
     exit 1
 fi
 
-# --- 2.5. Best-effort collision-visibility heartbeat ------------------------
-# Advisory only, never blocks the build: this repo has had a real incident
-# of concurrent agents stepping on each other's docker deploys (see header),
-# and separately, live sessions have reported real collisions from multiple
-# concurrent agents working similar topics. Announce the action on the
-# shared host-local agent board (scripts/agent_board.py) before running it,
-# so a concurrent session's `agent_board.py checkin` sees it. Every call
-# through this wrapper heartbeats, not just build/up -- config/logs/ps calls
-# are cheap to announce too and the wrapper has no reliable way to tell
-# which subcommands are read-only vs mutating across arbitrary compose args.
-#
-# Resolve agent_board.py relative to THIS script's own location, not the
-# caller's cwd/git-toplevel -- this wrapper can be invoked via a relative
-# path or from a subdirectory, and cwd is not guaranteed to be the repo root
-# even in normal use. `$0`'s directory is always this repo's scripts/, where
-# agent_board.py lives as a sibling file.
-# A preflight changes nothing, so it announces nothing: a board "up" line means a real one
-# (scripts/check_rebuild_log.py compares those lines with Juniper's recorded yes).
-_SCRIPT_DIR_FOR_BOARD=$(cd "$(dirname "$0")" && pwd)
-if [ "${ORION_SAFE_BUILD_PREFLIGHT_ONLY:-}" != "1" ] && [ -f "$_SCRIPT_DIR_FOR_BOARD/agent_board.py" ] && command -v python3 >/dev/null 2>&1; then
-    if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
-        python3 "$_SCRIPT_DIR_FOR_BOARD/agent_board.py" heartbeat \
-            --summary "docker compose $* for services/$SERVICE/$COMPOSE_FILE_NAME" \
-            --task "deploy:$SERVICE" --session-id "$CLAUDE_CODE_SESSION_ID" >/dev/null 2>&1 || true
-    else
-        python3 "$_SCRIPT_DIR_FOR_BOARD/agent_board.py" heartbeat \
-            --summary "docker compose $* for services/$SERVICE/$COMPOSE_FILE_NAME" \
-            --task "deploy:$SERVICE" >/dev/null 2>&1 || true
-    fi
-fi
-
 # --- 2b. Refuse to ship a service whose live .env is behind its contract ---
 # `.env` is gitignored and machine-local, so NO CI gate can ever see it drift
 # behind the committed `.env_example`. This is the only chokepoint that can --
@@ -447,6 +416,37 @@ EOF
         echo "safe_docker_build.sh: dropped ${_orion_dropped_n} shell key(s) so --env-file wins for $SERVICE:${_orion_dropped}" >&2
     fi
     unset _orion_dropped _orion_dropped_n _orion_env_file _orion_env_key _orion_env_line
+fi
+
+# --- 2.5. Best-effort collision-visibility heartbeat ------------------------
+# Advisory only, never blocks the build: this repo has had a real incident
+# of concurrent agents stepping on each other's docker deploys (see header),
+# and separately, live sessions have reported real collisions from multiple
+# concurrent agents working similar topics. Announce the action on the
+# shared host-local agent board (scripts/agent_board.py) before running it,
+# so a concurrent session's `agent_board.py checkin` sees it. Every call
+# through this wrapper heartbeats, not just build/up -- config/logs/ps calls
+# are cheap to announce too and the wrapper has no reliable way to tell
+# which subcommands are read-only vs mutating across arbitrary compose args.
+#
+# Resolve agent_board.py relative to THIS script's own location, not the
+# caller's cwd/git-toplevel -- this wrapper can be invoked via a relative
+# path or from a subdirectory, and cwd is not guaranteed to be the repo root
+# even in normal use. `$0`'s directory is always this repo's scripts/, where
+# agent_board.py lives as a sibling file.
+# Written last, after every refusal check and the preflight exit, so a board "up" line means compose was run
+# (scripts/check_rebuild_log.py compares those lines with Juniper's recorded yes).
+_SCRIPT_DIR_FOR_BOARD=$(cd "$(dirname "$0")" && pwd)
+if [ -f "$_SCRIPT_DIR_FOR_BOARD/agent_board.py" ] && command -v python3 >/dev/null 2>&1; then
+    if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
+        python3 "$_SCRIPT_DIR_FOR_BOARD/agent_board.py" heartbeat \
+            --summary "docker compose $* for services/$SERVICE/$COMPOSE_FILE_NAME" \
+            --task "deploy:$SERVICE" --session-id "$CLAUDE_CODE_SESSION_ID" >/dev/null 2>&1 || true
+    else
+        python3 "$_SCRIPT_DIR_FOR_BOARD/agent_board.py" heartbeat \
+            --summary "docker compose $* for services/$SERVICE/$COMPOSE_FILE_NAME" \
+            --task "deploy:$SERVICE" >/dev/null 2>&1 || true
+    fi
 fi
 
 exec docker compose \

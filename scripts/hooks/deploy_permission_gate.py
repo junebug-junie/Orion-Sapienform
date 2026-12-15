@@ -75,7 +75,7 @@ SYSTEMCTL_VERBS = {"restart", "start", "stop", "reload", "try-restart", "reload-
 MAKE_WORDS = {"up", "deploy", "redeploy", "restart", "recreate", "rebuild", "down", "stop", "start", "recover"}
 MAKE_SAFE_WORDS = {"check", "test", "status", "eval", "dry", "list"}
 BRINGUP_RE = re.compile(r"container-bringup|compose_service_bringup")
-PROGRAM_CALLS = re.compile(r"subprocess|os\.system|Popen|execSync|execFile|spawn|child_process")
+PROGRAM_CALLS = re.compile(r"subprocess|os\.system|Popen|execSync|execFile|spawn|child_process|\bsystem\s*\(|shell_exec")
 # A command inside a Python or Node program: a string handed to a run-like call, or a list of words.
 PROGRAM_STRING = re.compile(r"(?:system|run|Popen|call|check_output|getoutput|exec\w*|spawn\w*)\(\s*[rbf]{0,2}(['\"`])(.+?)\1")
 PROGRAM_LIST = re.compile(r"\[([^\[\]]{3,600})\]")
@@ -885,9 +885,10 @@ def record_ran(payload: dict, command: str) -> None:
 
 def command_text(payload: dict) -> str:
     """What this tool call runs, as shell text. The context-mode MCP tools run commands without Bash:
-    ctx_batch_execute takes a list, ctx_execute and ctx_execute_file take code in a language."""
+    ctx_batch_execute (ctx_batch in newer versions) takes a list, ctx_execute and ctx_execute_file take code in
+    a language. Shell and Python are read well; other languages only where they call system() or the like."""
     tool, given = str(payload.get("tool_name") or ""), payload.get("tool_input") or {}
-    if tool.endswith("ctx_batch_execute"):
+    if tool.endswith(("ctx_batch", "ctx_batch_execute")):
         items = given.get("commands") or []
         if isinstance(items, str):
             try:
@@ -898,7 +899,7 @@ def command_text(payload: dict) -> str:
         return "\n".join(f"(\n{t}\n)" for t in texts if t.strip())       # one command's cd does not reach the next
     if tool.endswith(("ctx_execute", "ctx_execute_file")):
         code = str(given.get("code") or "")
-        if tool.endswith("ctx_execute") and (given.get("language") or "shell") in SHELLS | {"shell"}:
+        if str(given.get("language") or "shell").lower() in SHELLS | {"shell"}:
             return code
         return f"python3 - <<'ORION_PROGRAM_END'\n{code}\nORION_PROGRAM_END" if code.strip() else ""
     return str(given.get("command") or "")

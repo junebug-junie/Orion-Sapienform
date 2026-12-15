@@ -219,12 +219,15 @@ def unasked_deploys(board_lines, permission_lines, *, now: float, max_age_hours:
     for raw in permission_lines:
         try:
             row = json.loads(raw)
-            rows.append((_when(row["at"]), row["event"], row.get("session_id")))
-        except (ValueError, KeyError, TypeError):
+            rows.append((_when(row["at"]), row["event"], row.get("session_id"), row["at"], row.get("asked_at")))
+        except (ValueError, KeyError, TypeError, AttributeError):
             continue
     if not rows:
         return []
-    start = min(at for at, _, _ in rows)
+    start = min(row[0] for row in rows)
+    # Each question, with the time its own yes was written (asked_at names the question), or None.
+    yes_at = {(s, asked_at): at for at, e, s, _, asked_at in rows if e == "ran"}
+    questions = [(s, at, yes_at.get((s, stamp))) for at, e, s, stamp, _ in rows if e == "asked"]
     found: dict[str, tuple[str, set[str], bool]] = {}
     for raw in board_lines:
         if '"session_id"' not in raw or "docker compose" not in raw:
@@ -233,21 +236,20 @@ def unasked_deploys(board_lines, permission_lines, *, now: float, max_age_hours:
             row = json.loads(raw)
             at, body = _when(row["at"]), row["payload"]
             session, summary = body["session_id"], str(body.get("thread_summary") or "")
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, AttributeError):
             continue
         if not session or at < start or now - at > max_age_hours * 3600 or not BOARD_UP.match(summary):
             continue
-        before = {e for t, e, s in rows if s == session and at - YES_WINDOW_S <= t <= at + 60}
-        # A yes is written when the command ends, and one pull can deploy for hours.
-        after = any(e == "ran" and s == session and t >= at for t, e, s in rows)
-        if "asked" in before and ("ran" in before or after or now - at < YES_WINDOW_S):
+        # A prompt can wait for hours. The yes is written when the command ends, or at once for a background one.
+        before = [yes for s, asked, yes in questions if s == session and asked <= at + 1]
+        if any(at <= yes + YES_WINDOW_S for yes in before if yes) or (None in before and now - at < YES_WINDOW_S):
             continue
         _, services, asked = found.get(session, ("", set(), False))
         found[session] = (row["at"][:19] + "Z", services | {summary.rsplit("services/", 1)[-1].split("/")[0]},
-                          asked or "asked" in before)
+                          asked or bool(before))
     return [
-        f"Claude session {session} deployed {', '.join(sorted(services))} (last {at}), and "
-        + ("Juniper was asked but no yes is recorded. " if asked else "the permission log shows Juniper was not asked. ")
+        f"Claude session {session} started a deploy of {', '.join(sorted(services))} (last {at}), and "
+        + ("Juniper was asked something but no yes is recorded for this. " if asked else "the permission log shows Juniper was not asked. ")
         + "Tell Juniper. Either that session had not loaded the deploy permission hook, or Juniper typed the command in a "
           "terminal that session started. Evidence: ~/.orion/agent-board.jsonl and ~/.orion/deploy_permission.jsonl."
         for session, (at, services, asked) in found.items()]

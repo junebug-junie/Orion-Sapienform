@@ -43,7 +43,7 @@ def commands_in(block: dict, hook) -> list[str]:
     """What a tool call runs, or the shell strings written inside a REPL script."""
     given = block.get("input") or {}
     name = str(block.get("name") or "")
-    if name in {"Bash", "Monitor"} or "ctx_" in name and "execute" in name:
+    if name in {"Bash", "Monitor"} or re.search(r"ctx_(?:batch|execute)", name):
         return [hook.command_text({"tool_name": name, "tool_input": given})]
     if block.get("name") == "REPL":
         code = str(given.get("code") or "")

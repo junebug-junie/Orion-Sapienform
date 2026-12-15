@@ -78,7 +78,7 @@ No service env keys. `ORION_DEPLOY_ASK` is a per-command variable, not a setting
 ## Tests run
 
 ```text
-hook, deploy script, migration gate and contract docs suites: 468 passed
+hook, deploy script, migration gate and contract docs suites: 367 passed (2026-12-15 12:50Z, after round 3)
 ```
 
 ## Evals run
@@ -142,11 +142,20 @@ file that does not exist was refused by the hook; an ordinary command ran.
   - Evidence: the log did not grow during the full run.
 
 - Finding (Orion, round 3): commands run through the context-mode MCP tools never reached the hook.
-  - Fix: the matcher and the reader cover ctx_batch_execute, ctx_execute and ctx_execute_file.
+  - Fix: the matcher and the reader cover ctx_batch_execute (ctx_batch in newer versions), ctx_execute and ctx_execute_file.
   - Evidence: test_commands_run_through_the_context_mode_tools_are_read_too. No such call exists in 21 days of transcripts on athena.
 - Finding (Orion, round 3): an installed hook that a session did not load was silent.
-  - Fix: the session-start check compares the agent board with the decision log. A preflight no longer writes a board line.
+  - Fix: the session-start check compares the agent board with the decision log. The wrapper writes its board line last, so a preflight or a refused deploy leaves none.
   - Evidence: test_a_deploy_with_no_recorded_yes_is_reported, test_a_preflight_writes_no_board_line.
+- Finding (subagent review, round 3): shell code in ctx_execute_file was read as Python, and the newer tool name ctx_batch was not covered.
+  - Fix: the language decides how the code is read; ctx_batch is in the matcher.
+  - Evidence: the same test, with a case for each.
+- Finding (subagent review, round 3): a yes after a long wait was reported as "not asked", and a later unrelated yes hid a deploy.
+  - Fix: a yes counts only for the question it names (asked_at).
+  - Evidence: three cases in test_a_deploy_with_no_recorded_yes_is_reported.
+- Finding (subagent review, round 3): a malformed log row crashed the session-start check.
+  - Fix: such a row is skipped.
+  - Evidence: same test.
 
 ## Restart required
 

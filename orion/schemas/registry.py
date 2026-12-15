@@ -781,6 +781,7 @@ from orion.schemas.situation import (
 from orion.schemas.field_attention_frame import FieldAttentionFrameV1, FieldAttentionTargetV1
 from orion.schemas.field_goal import FieldGoalProvenanceV1
 from orion.schemas.field_dominance_run import FieldDominanceRunV1
+from orion.schemas.working_context import ExperienceEdgeV1, WorkingContextV1
 from orion.schemas.temporal_self import (
     ArcAttentionSummaryV1,
     ArcBindingV1,
@@ -1615,6 +1616,8 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # GET /temporal-self/now, POST /temporal-self/now/use and GET /temporal-self/integration. No bus channel.
     "TemporalNowV1": TemporalNowV1,
     "TemporalCatchupV1": TemporalCatchupV1,
+    "ExperienceEdgeV1": ExperienceEdgeV1,
+    "WorkingContextV1": WorkingContextV1,
     "TemporalNowItemV1": TemporalNowItemV1,
     "ExperienceCitesV1": ExperienceCitesV1,
     "ExperienceUseRowV1": ExperienceUseRowV1,

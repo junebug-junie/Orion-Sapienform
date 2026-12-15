@@ -166,6 +166,8 @@ class TurnRecord:
     # True: this Hub process never handed the turn over (usually it restarted mid-turn), it
     # only saw steps. turn_finished never comes for it, so its own steps must end it.
     orphan: bool = False
+    # An orphan's result step was seen at least once, even if later work reopened it.
+    had_result: bool = False
 
     @property
     def group(self) -> str:
@@ -404,8 +406,8 @@ class RuntimeActivity:
         if rec.orphan and raw.get("type") == "result":
             # The CLI's "result" event ends the turn.
             failed = bool(raw.get("is_error"))
-            rec.finished_at, rec.ok = now, not failed
-            rec.error = str(raw.get("result") or "error")[:300] if failed else None
+            rec.finished_at, rec.ok, rec.had_result = now, not failed, True
+            rec.error = str(raw.get("result") or "no_result")[:300] if failed else None
         elif rec.orphan and raw.get("type") in _WORK_STEP_TYPES:
             # Work after a result (turn-end review, a background task) means the turn went on.
             rec.finished_at = rec.ok = rec.error = None
@@ -527,8 +529,8 @@ class RuntimeActivity:
         for cid, t in list(self._turns.items()):
             if t.orphan and t.finished_at is None and (now - (t.last_step_at or t.requested_at)) > self._orphan_stale_sec:
                 self._turns.pop(cid, None)
-                logger.info("runtime_activity_orphan_turn_dropped corr=%s steps=%s silent_sec=%.0f",
-                            cid, t.step_count, now - (t.last_step_at or t.requested_at))
+                logger.info("runtime_activity_orphan_turn_dropped corr=%s steps=%s silent_sec=%.0f seat=%s had_result=%s",
+                            cid, t.step_count, now - (t.last_step_at or t.requested_at), t.pool_role, t.had_result)
         finished = [t for t in self._turns.values() if t.finished_at is not None]
         finished.sort(key=lambda t: t.finished_at or 0.0)
         stale = [t for t in finished if (now - (t.finished_at or 0.0)) > self._finished_ttl_sec]

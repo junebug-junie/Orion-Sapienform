@@ -173,6 +173,8 @@ def test_orphan_turn_is_finished_by_its_result_step():
     act.harness_step(_result_step("ghost", 24, is_error=False, result="done"))
     recent = act.snapshot()["lanes"]["unknown"]["recent"][0]
     assert recent["ok"] is True and recent["error"] is None
+    act.harness_step(_result_step("ghost", 25, is_error=True, result=""))
+    assert act.snapshot()["lanes"]["unknown"]["recent"][0]["error"] == "no_result"
 
 
 @pytest.mark.parametrize(
@@ -225,7 +227,7 @@ def test_silent_orphan_turn_ages_out_but_a_requested_one_stays(caplog):
     assert lanes["chat"]["running"][0]["seen_only"] is False
     # Both ends leave a log line, so lost turns can be counted later.
     assert "orphan_turn_seen corr=ghost" in caplog.text
-    assert "orphan_turn_dropped corr=ghost steps=2 silent_sec=101" in caplog.text
+    assert "orphan_turn_dropped corr=ghost steps=2 silent_sec=101 seat=None had_result=False" in caplog.text
 
 
 def test_finished_turns_and_runs_expire():

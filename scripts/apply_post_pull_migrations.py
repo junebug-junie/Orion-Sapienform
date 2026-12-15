@@ -175,8 +175,11 @@ def max_backup_wait(env=os.environ) -> float:
 
 
 def default_psql(env=os.environ) -> list[str]:
-    """docker exec into the database container, writing the same role/database the read uses."""
-    return ["docker", "exec", "-i", "-e", f"PGOPTIONS={PGOPTIONS}", "-e", f"PGAPPNAME={APP_NAME}",
+    """docker exec into the database container, writing the same role/database the read uses.
+
+    ``-u postgres``: the container accepts a local postgres login only from the postgres OS user
+    (pg_hba ``local all postgres peer``, live 2026-12-12). Plain docker exec is root and is refused."""
+    return ["docker", "exec", "-u", "postgres", "-i", "-e", f"PGOPTIONS={PGOPTIONS}", "-e", f"PGAPPNAME={APP_NAME}",
             drift.SQL_DB_CONTAINER, "psql", "-U", env.get("ORION_PG_USER", "postgres"), "-d", env.get("ORION_PG_DB", "conjourney")]
 
 

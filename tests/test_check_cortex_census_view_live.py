@@ -167,4 +167,4 @@ def test_other_permission_denied_is_a_read_failure_not_an_apply():
 def test_apply_command_has_no_env_override(monkeypatch):
     """Orion r1 on PR #4689, q5: the superuser apply path is fixed, never from env."""
     monkeypatch.setenv("ORION_CENSUS_VIEW_PSQL", "psql -h elsewhere -U postgres")
-    assert mod.psql_cmd()[:4] == ["docker", "exec", "-i", "orion-athena-sql-db"]
+    assert mod.psql_cmd()[:6] == ["docker", "exec", "-u", "postgres", "-i", "orion-athena-sql-db"]

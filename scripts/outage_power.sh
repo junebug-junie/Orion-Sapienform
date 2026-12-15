@@ -75,7 +75,7 @@ cmd_down() {
   local pg
   for pg in $(awk -F'\t' '$4 ~ /postgres|timescale|pgvector|postgis/ {print $1}' "$snap"); do
     if [ "$dry" = 1 ]; then echo "  would CHECKPOINT $pg"; continue; fi
-    if timeout -k 10 120 docker exec "$pg" sh -c \
+    if timeout -k 10 120 docker exec -u postgres "$pg" sh -c \
         'psql -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}" -c CHECKPOINT' >/dev/null 2>&1; then
       echo "  ok   $pg"
     else

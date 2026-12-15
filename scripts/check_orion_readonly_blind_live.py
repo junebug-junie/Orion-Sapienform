@@ -52,11 +52,11 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
 # The bus-fallback grant and the Layer 2 grant stay in the line. They do not revoke those tables.
 _COPY_PASTE_FILES = tuple(p for p in GRANT_FILES if p.name != "2026-12-11_blind_turn_record_arm_keys.sql")
-APPLY = " ; ".join(f"docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "
+APPLY = " ; ".join(f"docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "
                    f"< {p.relative_to(ROOT)}" for p in _COPY_PASTE_FILES)
 APPLY_NOTE = ("The turn-record arm hide is not in the line above. Issue #4958: deploy Hub first, then "
               "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql. That file revokes the public tables.")
-PSQL = ["docker", "exec", "-i", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney"]
+PSQL = ["docker", "exec", "-u", "postgres", "-i", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney"]
 
 ARM_COLUMNS_SQL = r"""
 SELECT c.table_schema || '.' || c.table_name || '.' || c.column_name

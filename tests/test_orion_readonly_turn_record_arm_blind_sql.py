@@ -199,7 +199,7 @@ SELECT 'view_only_missing' FROM ({check}) q;
 ROLLBACK;
 """
     run = subprocess.run(
-        ["docker", "exec", "-i", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney",
+        ["docker", "exec", "-u", "postgres", "-i", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney",
          "-q", "-v", "ON_ERROR_STOP=1", "-At"],
         input=script, capture_output=True, text=True, timeout=60)
     if run.returncode != 0 and "No such container" in (run.stderr + run.stdout):

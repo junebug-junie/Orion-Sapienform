@@ -19,7 +19,7 @@ Access, not just shape (Orion's review of #4236, question 1): both modes also SE
 read every listed column. In --deploy mode a denied read is repaired like a missing column: re-apply, check again.
 
 ORION_READONLY_VIEW_PSQL (optional; tests and CI only): the psql command prefix, default
-`docker exec [-i] orion-athena-sql-db psql -U postgres -d conjourney`. tests/test_orion_readonly_view_deploy_pg.py points
+`docker exec -u postgres [-i] orion-athena-sql-db psql -U postgres -d conjourney`. tests/test_orion_readonly_view_deploy_pg.py points
 it at a throwaway Postgres to run the real apply path.
 
 Run: python3 scripts/check_orion_readonly_view_live.py [--deploy]
@@ -43,7 +43,7 @@ LIVE_SQL = ("SELECT column_name FROM information_schema.columns "
             "WHERE table_schema = 'orion_scope' AND table_name = 'substrate_action_outcomes'")
 SQL_DB = "orion-athena-sql-db"
 PSQL = ["psql", "-X", "-U", "postgres", "-d", "conjourney"]  # -X: no .psqlrc output in the read
-APPLY = (f"docker exec -i {SQL_DB} psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "
+APPLY = (f"docker exec -u postgres -i {SQL_DB} psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "
          "< scripts/sql/2026-11-30_grant_orion_readonly_sky_trail_hops.sql")
 
 
@@ -63,7 +63,7 @@ def psql_cmd(*, stdin: bool = False) -> list[str]:
     custom = os.environ.get("ORION_READONLY_VIEW_PSQL", "").strip()
     if custom:
         return shlex.split(custom)
-    return ["docker", "exec", *(["-i"] if stdin else []), SQL_DB, *PSQL]
+    return ["docker", "exec", "-u", "postgres", *(["-i"] if stdin else []), SQL_DB, *PSQL]
 
 
 def live_columns() -> set[str]:

@@ -190,7 +190,7 @@ def test_a_long_upsert_and_a_row_lock_need_update() -> None:
     assert not any("only_insert" in line for line in missing), missing
 
 
-# SQL memory-consolidation runs from shared orion/ modules. The app scan cannot see these files (issue #5056),
+# SQL memory-consolidation runs from shared orion/ modules. Kept by hand: add a module here when the service imports it. The app scan cannot see these files (issue #5056),
 # so the role shipped without them and no chat window became a memory for three days (issue #5152).
 # None = every function and constant in the file.
 CONSOLIDATION_SHARED_SQL = {
@@ -200,13 +200,16 @@ CONSOLIDATION_SHARED_SQL = {
         "_load_children", "insert_crystallization", "update_crystallization", "get_crystallization",
         "list_crystallizations", "find_exact_duplicates", "insert_history", "insert_concept_relation_decision",
     ),
-    "orion/core/storage/memory_cards.py": ("_insert_card_on_conn",),
+    "orion/core/storage/memory_cards.py": ("insert_card",),
+    "orion/memory/episode/confirmation.py": None,
+    "orion/substrate/graph_journal.py": None,
+    "orion/memory_graph/draft_repository.py": ("insert_pending_draft",),
 }
 _VERB_PRIV = {"from": "SELECT", "join": "SELECT", "into": "INSERT", "update": "UPDATE", "delete": "DELETE"}
 
 
 def _shared_sql_needs() -> set[tuple[str, str]]:
-    from orion.postgres.sql_grant_scan import _CTE, _INTRO, _qualify, _registry_tables, sql_blobs
+    from orion.postgres.sql_grant_scan import _CTE, _INTRO, _needs_update, _qualify, _registry_tables, sql_blobs
 
     known = _registry_tables(_reg())
     needs: set[tuple[str, str]] = set()
@@ -224,8 +227,15 @@ def _shared_sql_needs() -> set[tuple[str, str]]:
             ctes = {name.lower() for name in _CTE.findall(blob)}
             for kind, schema, name in _INTRO.findall(blob):
                 table = _qualify(schema.lower() or None, name, known)
-                if table and name.lower() not in ctes:
-                    needs.add((table, _VERB_PRIV[kind.lower().split()[0]]))
+                if not table or name.lower() in ctes:
+                    continue
+                verb = kind.lower().split()[0]
+                needs.add((table, _VERB_PRIV[verb]))
+                # Postgres also wants SELECT to return or match a row, and UPDATE for an upsert or a row lock.
+                if verb == "into" and re.search(r"(?i)\breturning\b|\bon\s+conflict\s*\(", blob):
+                    needs.add((table, "SELECT"))
+                if _needs_update(blob, name):
+                    needs.add((table, "UPDATE"))
     return needs
 
 
@@ -239,6 +249,7 @@ def test_memory_consolidation_can_run_the_shared_sql_it_imports() -> None:
         ("public.memory_crystallizations", "UPDATE"),
         ("public.memory_crystallization_history", "INSERT"),
         ("public.memory_cards", "INSERT"),
+        ("public.memory_concept_relation_decisions", "SELECT"),
         ("public.episode_distill_run", "SELECT"),
     ):
         assert seen in needs, seen

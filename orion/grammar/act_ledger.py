@@ -52,7 +52,7 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy import text
 
@@ -91,6 +91,7 @@ from orion.grammar.output_used import (
     DUE_OUTPUT_USED_SQL,
     OUTPUT_USED_SIGNAL,
     UNOBSERVABLE_NOTE,
+    UNUSED_NOTE,
     UseEvidence,
     act_output_kinds,
     output_used_grade,
@@ -153,6 +154,33 @@ def act_surprise_nats(predicted: float, value: float, kl_nats: float, source: st
 # producer before the resolver records it as not produced. Covers bus + writer
 # lag only (grammar batches flush in seconds); it is not a second horizon.
 EXPIRY_GRACE_SEC = 120.0
+
+RESTING_VOID_NOTE = "void:host_resting Orion's model host was resting in this window (censored, not graded)"
+
+# (start, end) -> how much of that span Orion's model host was powered down on purpose, 0 to 1 (orion/rest_mode). Set
+# once by the process that owns the ledger (orion-sql-writer). Unset: rest is not consulted.
+_REST_LOOKUP: Callable[[datetime, datetime], float] | None = None
+# An act nobody closed in time is excused only when its host rested for this much of its window: a short rest inside a
+# day-long window is not why nothing came of it.
+REST_EXCUSES_SHARE = 0.5
+
+
+def set_rest_lookup(lookup: Callable[[datetime, datetime], float] | None) -> None:
+    global _REST_LOOKUP
+    _REST_LOOKUP = lookup
+
+
+def _rest_excuses(start: datetime | None, end: datetime, *, said_then: bool = False) -> bool:
+    """Is rest why this act made nothing? ``said_then``: its producer said so at ``end``, so a rest at that moment is
+    reason enough. False when nobody can say: the act is then graded as it always was."""
+    if _REST_LOOKUP is None:
+        return False
+    try:
+        return (said_then and _REST_LOOKUP(end, end) > 0.0) \
+            or (start is not None and _REST_LOOKUP(_aware(start), end) >= REST_EXCUSES_SHARE)
+    except Exception:  # noqa: BLE001 - a rest read must never cost a close
+        logger.warning("act_ledger_rest_lookup_failed", exc_info=True)
+        return False
 
 
 # --- rung 3: bind an act to the workspace winner it answers, and close that loop ----------
@@ -782,6 +810,10 @@ def close_act(
 
     value = float(outcome.value)
     observed_at = _aware(outcome.observed_at)
+    if value == 0.0 and outcome.source == "producer" and _rest_excuses(opened_at_row, observed_at, said_then=True):
+        # "Nothing made" while the body that makes it was powered down on purpose: censored, not a miss. This is the
+        # one place every producer's close passes, so no organ has to know about rest to be graded fairly.
+        outcome = outcome.model_copy(update={"note": f"{RESTING_VOID_NOTE}: {outcome.note or ''}"[:500]})
     note = outcome.note or ""
     if signal_at_open == OUTPUT_USED_SIGNAL and outcome.source == "producer":
         # The producer can only say the output exists. Whether another organ used it is the resolver's
@@ -1177,6 +1209,8 @@ class ResolveSummary:
     # Body car traverse acts (orion/grammar/body_acts.py): graded from embodied_action / censored (void, not graded).
     closed_body_graded: int = 0
     closed_body_void: int = 0
+    # Nobody closed it, and Orion's model host was resting in its window (void, not graded).
+    closed_resting_void: int = 0
 
 
 def _body_outcome(conn: Any, row: Any, now: datetime, opened_at: datetime, horizon_at: datetime) -> ActOutcomeV1 | None:
@@ -1377,7 +1411,7 @@ def _juniper_chat_in_window(conn: Any, *, opened_at: datetime | None, horizon_at
 
 def _resolve_output_used(conn: Any, *, now: datetime, limit: int, commit: Any) -> dict[str, int]:
     """Close open ``output_used`` acts that another organ used, or whose horizon (+ grace) passed."""
-    counts = {"examined": 0, "used": 0, "unused": 0, "unobservable": 0, "chat_quiet": 0,
+    counts = {"examined": 0, "used": 0, "unused": 0, "unobservable": 0, "chat_quiet": 0, "resting": 0,
               "no_output": 0, "registry_unread": 0}
     # Cheap gate on grammar_acts alone: no open output_used act (every sweep until a family switches in
     # Patch 1b) means the experience joins never run.
@@ -1421,6 +1455,9 @@ def _resolve_output_used(conn: Any, *, now: datetime, limit: int, commit: Any) -
                                     juniper_chat_in_window=chat_in)
         if outcome is None:
             continue
+        if outcome.note == UNUSED_NOTE and _rest_excuses(opened, due):
+            # The organs that would have used it were powered down with their host.
+            outcome = outcome.model_copy(update={"note": RESTING_VOID_NOTE})
         if _one_close(conn, commit, None, _act_from_row(row), outcome, f"resolver:{row['act_id']}"):
             if outcome.value >= 1.0:
                 counts["used"] += 1
@@ -1428,6 +1465,8 @@ def _resolve_output_used(conn: Any, *, now: datetime, limit: int, commit: Any) -
                 counts["unobservable"] += 1
             elif outcome.note == CHAT_QUIET_VOID_NOTE:
                 counts["chat_quiet"] += 1
+            elif outcome.note == RESTING_VOID_NOTE:
+                counts["resting"] += 1
             else:
                 counts["unused"] += 1
     return counts
@@ -1442,6 +1481,8 @@ def resolve_due_acts(
 ) -> ResolveSummary:
     """Close acts whose outcome is now known from the world or from the clock.
 
+    An act no producer closed because the model host was resting closes void (``set_rest_lookup``).
+
     ``commit`` (the session's commit) is called after every act, so the resolver
     never holds act or posterior row locks across a whole tick: a long transaction
     here would deadlock against grammar lanes closing acts on the same posterior.
@@ -1452,7 +1493,7 @@ def resolve_due_acts(
     ).mappings().all()
     replied = not_replied = expired = recovered = asks_graded = asks_withdrawn = 0
     promises_expired = promises_void = 0
-    body_graded = body_void = 0
+    body_graded = body_void = resting_void = 0
     void_kinds: dict[str, int] = {}
     unread: dict[str, int] = {}
     for row in rows:
@@ -1550,9 +1591,13 @@ def resolve_due_acts(
                     promises_expired += 1
                 _one_close(conn, commit, None, act, outcome, f"resolver:{act.act_id}")
                 continue
-            outcome = ActOutcomeV1(value=0.0, observed_at=horizon_at, source="expired",
-                                   note=f"no producer close within horizon + {EXPIRY_GRACE_SEC:.0f}s grace")
-            expired += 1
+            if _rest_excuses(opened_at, horizon_at):
+                note = RESTING_VOID_NOTE
+                resting_void += 1
+            else:
+                note = f"no producer close within horizon + {EXPIRY_GRACE_SEC:.0f}s grace"
+                expired += 1
+            outcome = ActOutcomeV1(value=0.0, observed_at=horizon_at, source="expired", note=note)
         _one_close(conn, commit, None, act, outcome, f"resolver:{act.act_id}")
     used_counts = _resolve_output_used(conn, now=now, limit=limit, commit=commit)
     return ResolveSummary(len(rows) + used_counts["examined"], replied, not_replied, expired, recovered, asks_graded, asks_withdrawn,
@@ -1568,7 +1613,8 @@ def resolve_due_acts(
                           closed_output_chat_quiet=used_counts["chat_quiet"],
                           closed_output_no_output=used_counts["no_output"],
                           output_used_registry_unread=used_counts["registry_unread"],
-                          closed_body_graded=body_graded, closed_body_void=body_void)
+                          closed_body_graded=body_graded, closed_body_void=body_void,
+                          closed_resting_void=resting_void + used_counts["resting"])
 
 
 # --- late cost fill (attention patch 3a, "reading's real cost") ------------------------------------
@@ -1794,6 +1840,8 @@ _SUMMARY_SQL = text(
            -- Surprisal rows only (Patch B): older KL rows are another unit and are not averaged in.
            avg(surprise_nats) FILTER (WHERE surprise_kind = 'surprisal') AS mean_surprise_nats,
            count(*) FILTER (WHERE outcome_source = 'expired')    AS expired,
+           -- Acts set aside because the model host was powered down on purpose: closed, never graded.
+           count(*) FILTER (WHERE outcome_note LIKE 'void:host_resting%') AS resting_void,
            max(coalesce(closed_at, opened_at))                   AS latest
       FROM grammar_acts
      WHERE coalesce(opened_at, closed_at) >= :since
@@ -1819,7 +1867,8 @@ def ledger_summary(conn: Any, *, days: float = 7.0, now: datetime | None = None)
                 "verb": r["verb"], "actor": r["actor"], "level": r["level"], "signal_id": r["signal_id"],
                 "opened": int(r["opened"]), "closed": int(r["closed"]), "open": int(r["open"]),
                 "closed_in_horizon": int(r["closed_in_horizon"]), "with_expect": int(r["with_expect"]),
-                "expired": int(r["expired"]), "resolved_absent": int(r["resolved_absent"]),
+                "expired": int(r["expired"]), "resting_void": int(r["resting_void"]),
+                "resolved_absent": int(r["resolved_absent"]),
                 "outcome_rate": _f(r["outcome_rate"]), "mean_predicted": _f(r["mean_predicted"]),
                 "mean_abs_error": _f(r["mean_abs_error"]), "mean_surprise_nats": _f(r["mean_surprise_nats"]),
                 "latest": r["latest"].isoformat() if r["latest"] else None,

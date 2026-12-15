@@ -387,7 +387,8 @@ def test_text_report_prints_the_window_lanes_expected_and_prime_lines(monkeypatc
     turns = [{**_turn("b1-aaaaaaaa", []), "created_at": LIVE, "from_browser": True, "session_id": "s"}]
     monkeypatch.setattr(rpt, "gather", lambda dsn, since: {"acts": [], "starts": [], "turns": turns, "carry": {},
                                                            "stored": stored})
-    assert rpt.main(["--dsn", "x"]) == 0
+    # A window wide enough to reach the finder's fixed go-live date on any day this runs.
+    assert rpt.main(["--dsn", "x", "--days", "36500"]) == 0
     out = capsys.readouterr().out
     assert "expected vs observed: 0.08 firm promises expected over 1 judged browser turns" in out
     assert "browser window: 1 Juniper browser turns since 2026-11-16 18:05Z (1 judged); last " in out

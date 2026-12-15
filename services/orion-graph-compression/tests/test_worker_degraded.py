@@ -44,6 +44,18 @@ def test_worker_disabled_skips_tick():
     store.drain_stale_queue.assert_not_called()
 
 
+def test_a_resting_model_host_leaves_the_queue_for_the_wake():
+    """A region summarised during a rest would keep its structural stand-in for good."""
+    worker, store, bus = _make_worker(enable=True)
+    worker._rest = MagicMock(refresh_sync=lambda: frozenset({"circe"}))
+    worker._tick()
+    store.drain_stale_queue.assert_not_called()
+    store.drain_stale_queue.return_value = []
+    worker._rest = MagicMock(refresh_sync=lambda: frozenset({"hecate"}))
+    worker._tick()
+    store.drain_stale_queue.assert_called_once()
+
+
 def test_worker_empty_federators_no_crash():
     """All federators returning [] must not raise — just skip region."""
     worker, store, bus = _make_worker(enable=True)

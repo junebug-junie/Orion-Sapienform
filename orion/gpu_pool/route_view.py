@@ -153,6 +153,10 @@ def build_route_view(state: Mapping[str, Any] | None, cfg: PoolConfig | None = N
     def up(role: str) -> bool:
         return (roles.get(role) or {}).get("status") in UP_STATUSES
 
+    def missing(role: str) -> str:
+        """A role that serves nothing: "resting" (its host is powered down on purpose) or "down"."""
+        return "resting" if (roles.get(role) or {}).get("status") == "resting" else "down"
+
     def checked(role: str) -> str | None:
         value = (roles.get(role) or {}).get("checked_at") or generated_at
         return str(value) if value is not None else None
@@ -163,19 +167,19 @@ def build_route_view(state: Mapping[str, Any] | None, cfg: PoolConfig | None = N
         if route_id == "chat-burst" and "chat" in cfg.roles:
             # Borrowable only while Juniper has gpu0 lent.
             lent = all(bool((cards.get(c) or {}).get("lent")) for c in cfg.roles["chat"].cards)
-            status = ("up" if up("chat") else "down") if lent else "operator_closed"
+            status = ("up" if up("chat") else missing("chat")) if lent else "operator_closed"
             routes.append(_entry(route_id, cfg=cfg, role="chat", status=status, discovered=roles.get("chat"),
                                  checked_at=checked("chat"), gate_open=lent))
             continue
         if route_id == "agent-burst" and "agent-gpu2" in cfg.roles:
-            status = "up" if up("agent-gpu2") else "down"
+            status = "up" if up("agent-gpu2") else missing("agent-gpu2")
             routes.append(_entry(route_id, cfg=cfg, role="agent-gpu2", status=status,
                                  discovered=roles.get("agent-gpu2"), checked_at=checked("agent-gpu2")))
             continue
         candidates = cfg.classes[work_class].roles
         chosen = next((r for r in candidates if up(r) and _role_serves_class(cfg, work_class, r, cards)), None)
         role = chosen or candidates[0]
-        routes.append(_entry(route_id, cfg=cfg, role=role, status="up" if chosen else "down",
+        routes.append(_entry(route_id, cfg=cfg, role=role, status="up" if chosen else missing(role),
                              discovered=roles.get(role), checked_at=checked(role)))
     return {"source": SOURCE_POOL, "routes": routes}
 

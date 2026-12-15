@@ -936,6 +936,29 @@ def hub_browse(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | Non
     )
 
 
+REST_EVENT_PREFIX = "rest_transition:"
+_REST_WORDS = {"resting": "went to rest", "waking": "is waking", "awake": "is awake again"}
+
+
+def rest_transition(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """temporal_self_event rows orion-durable-runs wrote from the rest record (app/rest_transitions.py): one of
+    Orion's hosts was powered down on purpose, or is coming back (experience only). Verdict: the new status."""
+    event_id = str(row.get("event_id") or "")
+    payload = _json(row.get("payload_json")) or {}
+    if not event_id.startswith(REST_EVENT_PREFIX) or not isinstance(payload, dict):
+        return None
+    host, to = payload.get("host"), payload.get("to")
+    if not host or to not in _REST_WORDS:
+        return None
+    reason = clip(payload.get("reason"))
+    return _event(
+        kind="rest_transition", table="rest_mode", ref=event_id[len(REST_EVENT_PREFIX):], at=row.get("occurred_at"),
+        tz_name=tz_name, subject_ref=f"orion:body:{host}", verdict=str(to),
+        label=clip(f"{host} {_REST_WORDS[to]}" + (f": {reason}" if reason else "")),
+        payload={"host": host, "from": payload.get("from"), "to": to, "by": payload.get("by"), "reason": reason},
+    )
+
+
 def street_event(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One notable outside event, from one of three driver reads (``row['origin']``):
 
@@ -2160,6 +2183,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "embodied_body_event": embodied_body_event,
     "body_change_review": body_change_review,
     "orion_want": orion_want,
+    "rest_transition": rest_transition,
 }
 
 
@@ -2174,12 +2198,12 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "dream_day", "reverie_question", "intention_close", "day_letter",
                                    "personality_choice", "goal_episode", "project_step", "rhythm_measure",
                                    "hub_browse", "room_arrival", "finding_bet", "orion_want",
-                                   "replica_thought", "body_change_review"})
+                                   "replica_thought", "body_change_review", "rest_transition"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
                                     "hub", "prediction_turn_self_bet", "orion_want_event",
-                                    "body_change_review_event"})
+                                    "body_change_review_event", "rest_mode"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

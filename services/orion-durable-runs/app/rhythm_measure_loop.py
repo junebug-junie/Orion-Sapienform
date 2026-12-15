@@ -12,9 +12,9 @@ checkout and reset before the connection goes back, so one slow source cannot
 poison the next clock or leave a short timeout on a checkpoint connection
 (#4499). Collapse runs in SQL (``GROUP BY`` tick key and time). Python receives
 one aggregate row. The pass logs wall time and the biggest raw row count.
-Rows older than ``RHYTHM_MEASURE_RETENTION_DAYS`` (default 30, same horizon as
-``gpu_pool_events``) are deleted after the pass writes. 0 keeps every row.
-Thirty days is the table-size horizon. A 14-day window overlaps the next day
+Rows older than ``RHYTHM_MEASURE_RETENTION_DAYS`` (default 180, same horizon as
+``temporal_self_event``) are deleted after the pass writes. 0 keeps every row.
+A 14-day window overlaps the next day
 by 13 days, so a day-over-day delta is weak. ``source_first_tick_at`` and
 ``source_coverage_sec`` record the span the source actually filled. A longer
 drift history needs a longer retention, and that is a follow-up.

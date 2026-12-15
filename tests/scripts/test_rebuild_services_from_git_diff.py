@@ -86,6 +86,7 @@ def _run(
     census_view_helper: str | None = None,
     env_extra: dict[str, str] | None = None,
     gh_shim: bool = False,
+    permission_hook: bool = False,
 ):
     fake_root = tmp_path / "repo"
     fake_scripts = fake_root / "scripts"
@@ -114,6 +115,11 @@ def _run(
         (fake_scripts / "check_cortex_census_view_live.py").write_text(census_view_helper)
     if gh_shim:
         for name in ("install_gh_shim.sh", "gh_shim.sh", "github_app_bot.py"):
+            shutil.copy2(ROOT / "scripts" / name, fake_scripts / name)
+
+    if permission_hook:
+        (fake_scripts / "hooks").mkdir()
+        for name in ("install_deploy_permission_gate.py", "hooks/deploy_permission_gate.py"):
             shutil.copy2(ROOT / "scripts" / name, fake_scripts / name)
 
     capture = tmp_path / "safe-build-args.txt"
@@ -168,6 +174,7 @@ def _run(
     env["FAKE_MIGRATIONS"] = migrations
     # Never append to the operator's real ~/.orion/post_pull_rebuild.log.
     env["ORION_REBUILD_LOG"] = str(tmp_path / "post_pull_rebuild.log")
+    env["ORION_DEPLOY_PERMISSION_LOG"] = str(tmp_path / "deploy_permission.jsonl")
     env.pop("ORION_POST_MERGE_REBUILD", None)
     env.pop("ORION_POST_PULL_SANDBOX_SYNC", None)
     env.pop("ORION_POST_PULL_READONLY_VIEW", None)
@@ -1310,3 +1317,26 @@ def test_a_failed_gh_shim_install_never_fails_the_run(tmp_path: Path) -> None:
     assert completed.returncode == 0, completed.stderr
     (line,) = _gh_shim_lines(tmp_path)
     assert line.startswith("GH_SHIM failed reason=install_failed err=refused:"), line
+
+
+# --- PERMISSION_HOOK: the deploy run keeps the "ask Juniper" hook installed (Orion's review of PR #5140) ---------
+
+
+def test_deploy_run_installs_the_permission_hook_where_claude_is_used(tmp_path: Path) -> None:
+    home = tmp_path / "claude"
+    env = {"ORION_POST_PULL_PERMISSION_HOOK": "1", "CLAUDE_CONFIG_DIR": str(home)}
+    seen = []
+    for run, setup in (("none", None), ("new", lambda: home.mkdir()), ("again", None),
+                       ("old", lambda: (home / "hooks" / "deploy_permission_gate.py").write_text("old")),
+                       ("broken", lambda: (home / "settings.json").write_text("{not json"))):
+        if setup:
+            setup()
+        (tmp_path / run).mkdir()
+        completed, _ = _run(tmp_path / run, plan="", init_git=True, permission_hook=True, env_extra=env)
+        assert completed.returncode == 0, completed.stderr       # never fails the run
+        log = (tmp_path / run / "post_pull_rebuild.log").read_text().splitlines()
+        seen += [ln.split(" ", 3)[3] for ln in log if " PERMISSION_HOOK " in ln]
+    assert seen[:4] == ["PERMISSION_HOOK skipped reason=no_claude_on_this_host", "PERMISSION_HOOK installed",
+                        "PERMISSION_HOOK ok", "PERMISSION_HOOK installed"]
+    assert seen[4].startswith("PERMISSION_HOOK failed reason=install_failed")
+    assert (home / "settings.json").read_text() == "{not json"

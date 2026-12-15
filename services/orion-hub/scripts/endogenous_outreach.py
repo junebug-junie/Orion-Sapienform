@@ -294,6 +294,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from orion.cognition.cortex_payload_extract import looks_like_error_text
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.rest_mode.state import LLM_HOST
+from orion.rest_mode.store import RestReader
 from orion.schemas.notify import HubNotificationEvent
 from orion.situational.perception_reader import fetch_presence, presence_fragment
 from orion.regulation.arousal_view import AROUSAL_STRAINED_REASON
@@ -1691,6 +1693,7 @@ class EndogenousOutreach:
         self.durable_runs_url = str(durable_runs_url or "")
         # Orion's arousal: while it reads `strained`, background outreach is refused.
         self.arousal_reader = arousal_reader
+        self._rest = RestReader()
         # Orion's rest drive: while it reads `due`, the cooldown is multiplied.
         self.rest_drive_reader = rest_drive_reader
         self.recent_chat_sec = max(0.0, float(recent_chat_sec))
@@ -2418,7 +2421,8 @@ class EndogenousOutreach:
         if self.arousal_reader is not None:
             await self.arousal_reader.refresh(self._bus)
         # Cheap gates first: the DB read for recent_chat only happens when nothing else blocks.
-        blocked = outreach_block_reason(self._gate_inputs())
+        await self._refresh_rest()
+        blocked = self._rest_block() or outreach_block_reason(self._gate_inputs())
         if not blocked:
             self._last_spoke_ago = await self._spoke_ago()
             blocked = outreach_block_reason(self._gate_inputs())
@@ -3041,11 +3045,19 @@ class EndogenousOutreach:
         cooldown that delivery will also skip.
         """
         inputs = self._gate_inputs()
-        return outreach_block_reason(
+        return self._rest_block() or outreach_block_reason(
             replace(inputs, daily_cap=-1) if cap_exempt else inputs,
             skip_schedule_gates=skip_schedule_gates,
             skip_rate_gates=skip_rate_gates,
         )
+
+    def _rest_block(self) -> Optional[str]:
+        """Nothing can write a message while the model host is powered down on purpose. Only gates composing: a
+        message already written may still be delivered."""
+        return "host_resting" if LLM_HOST in self._rest.resting() else None
+
+    async def _refresh_rest(self) -> None:
+        await self._rest.refresh(lambda: self._bus.redis)
 
     async def refresh_human_gates(self) -> None:
         """Re-read the gates that protect Juniper's moment (recent_chat, arousal).
@@ -3053,6 +3065,7 @@ class EndogenousOutreach:
         The background tick refreshes "seconds since Juniper spoke" only when its own
         cap and cooldown pass, so a caller that skips those (``skip_rate_gates``) would
         otherwise check recent_chat against a stale reading."""
+        await self._refresh_rest()
         if self.arousal_reader is not None:
             await self.arousal_reader.refresh(self._bus)
         if self.recent_chat_sec > 0:

@@ -37,7 +37,8 @@ test("cardModel places roles on their cards, spanning seats separately, with bor
 test("liveByRole counts slots in use now and grant waits from events", () => {
   const rows = gp.liveByRole(STATE, [
     { event: "granted", role: "metacog", waited_ms: 10 }, { event: "granted", role: "metacog", waited_ms: 30 },
-    { event: "expired", role: "metacog" }, { event: "recalled", role: "chat" }]);
+    { event: "expired", role: "metacog" }, { event: "recalled", role: "chat" },
+    { event: "unavailable", role: "metacog", reason: "shed:host_resting" }]);   // a rest is not a failure
   const m = rows.find((r) => r.role === "metacog");
   assert.equal(m.busy, 1); assert.equal(m.grants, 2); assert.equal(m.failures, 1);
   assert.equal(m.wait_p50_ms, 20);

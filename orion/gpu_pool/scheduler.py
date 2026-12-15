@@ -104,6 +104,13 @@ Stage 5 (docs/superpowers/specs/2026-09-29-gpu-pool-stage5-world-diffusion-gener
      there and the partner drains. A lease a free role would otherwise
      take is reported as Serialized(reason="serialized:<role>"), never silent
 
+Rest mode (docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md):
+  R1 ``resting``: roles whose host is powered down on purpose and that do not answer. A lease whose class has no other
+     role is shed with reason ``shed:host_resting``, whatever its priority (U4's rules: a one-shot request is refused
+     at once, work someone comes back for keeps its place). It does not age out or miss a deadline in the backlog: the
+     wait was a decision. No seat on a resting host is loaded or unloaded. A resting host's role that still answers is
+     not in ``resting`` and serves as before. A run's hold on a role that went to rest is recalled and queues again
+
 Warm standby (2026-10-14, Juniper: "gpu2 should not sit idle while agent work exists"):
   W1 a swap seat with ``swap.standby: warm`` loads with no demand (SwapLoad reason="standby") once
      every role it evicts has no lease, none waiting, and none held for standby_after_idle_sec
@@ -117,7 +124,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import Collection, Iterable, Mapping, Union
+from typing import Callable, Collection, Iterable, Mapping, Union
 
 from orion.gpu_pool.config import PoolConfig, RoleSpec
 from orion.gpu_pool.value_order import VALUE_PRIORITY, ValueOrderConfig, is_operator_class, sequence
@@ -126,6 +133,8 @@ from orion.schemas.gpu_pool import BACKGROUND_MAX_HOLD as BACKGROUND_MAX_HOLD
 from orion.schemas.gpu_pool import URGENT_PREEMPT as PREEMPT
 
 ACTIVE = ("granted", "recalling")
+# The shed reason of a lease only a resting host could serve (rule R1). Readers know "shed:" as "not a failure".
+HOST_RESTING = "host_resting"
 URGENT = "urgent"
 # H5 recall reason: a hold recalled from a seat that drains only for background owner demand.
 BACKGROUND_DRAIN = "draining_background"
@@ -553,6 +562,27 @@ def queue_position(cfg: PoolConfig, leases: Iterable[LeaseView], lease_id: str, 
     return 0
 
 
+def waits_on_rest(cfg: PoolConfig, work_class: str, resting: Collection[str], ctx: "_Ctx",
+                  fits: Callable[[str], bool] = lambda role: True) -> bool:
+    """R1: can only a resting host serve this class? A role on an awake host counts when its card may be used (the
+    class owns it or it is lent) and it answers or is a seat that can come back to its card. One that is simply off
+    serves nobody, so it does not keep work waiting. ``fits``: what one lease needs beyond its class."""
+    def serves(role: str) -> bool:
+        live = ctx.roles.get(role)
+        allowed = cfg.owns(work_class, role) or all(ctx.cards[c].lent for c in cfg.lendable_cards(role))
+        return role not in resting and allowed and fits(role) \
+            and (bool(live and live.healthy) or not ctx.loaded(role) or ctx.swap_blocked(role))
+    roles = cfg.classes[work_class].roles
+    return any(r in resting for r in roles) and not any(serves(r) for r in roles)
+
+
+def resting_classes(cfg: PoolConfig, roles: dict[str, RoleLive], cards: dict[str, CardLive], now: datetime,
+                    resting: Collection[str]) -> list[str]:
+    """The work classes nothing can serve until a host wakes."""
+    ctx = _Ctx(cfg, roles, cards, now, {}, {}, set(), set(), set())
+    return sorted(name for name in cfg.classes if waits_on_rest(cfg, name, resting, ctx))
+
+
 def schedule(
     cfg: PoolConfig,
     roles: dict[str, RoleLive],
@@ -565,6 +595,7 @@ def schedule(
     frozen: Collection[str] | None = None,
     value: ValueOrderConfig | None = None,
     operator_last: bool = True,
+    resting: Collection[str] | None = None,
 ) -> list[Decision]:
     """``seen_ctx``: each role's last-seen per-slot context, kept by the caller across restarts of
     the role. Used ONLY to decide "too big for this class" -- a briefly-down big role must not make
@@ -615,6 +646,13 @@ def schedule(
             if l.hold_lease_id in hold_by_id and hold_by_id[l.hold_lease_id].role == l.role}
 
     ctx = _Ctx(cfg, roles, cards, now, used, holds, busy, set(), set())
+    # R1: nothing else can serve these until a host wakes.
+    resting = frozenset(resting or ())
+    resting_held = {l.lease_id for l in leases
+                    if resting and l.hold_lease_id is None and l.status in ("queued", "backlogged", "retry_wait")
+                    and waits_on_rest(cfg, l.work_class, resting, ctx,
+                                      lambda r, l=l: ctx.fits_for_load(l, r, seen_ctx or {}) is not False)}
+    shed_of.update({lease_id: HOST_RESTING for lease_id in resting_held})
     rank = cfg.priority_rank
 
     # --- 1. timeouts that need no placement -----------------------------------------
@@ -623,9 +661,15 @@ def schedule(
     backlogged: list[LeaseView] = []
     expiring: set[str] = set()   # expired this tick: no later step may act on them as granted
     for lease in leases:
+        if lease.hold_lease_id in hold_by_id and hold_by_id[lease.hold_lease_id].role in resting \
+                and lease.status in ("queued", "retry_wait"):
+            # R1: a run's own call to a role that went to rest. Its hold is recalled below and waits for the wake.
+            out.append(Unavailable(lease.lease_id, f"shed:{HOST_RESTING}"))
+            continue
         if lease.status == "retry_wait":
             if lease.deadline_at is not None and lease.deadline_at <= now:
-                out.append(Unavailable(lease.lease_id, "deadline"))
+                out.append(Unavailable(lease.lease_id, f"shed:{HOST_RESTING}" if lease.lease_id in resting_held
+                                       else "deadline"))
             elif lease.hold_lease_id is not None and lease.hold_lease_id not in hold_by_id:
                 out.append(Unavailable(lease.lease_id, "hold_not_granted"))   # never re-queue for a gone run
             elif lease.not_before is None or lease.not_before <= now:
@@ -643,7 +687,8 @@ def schedule(
         if lease.status == "queued":
             too_big = _exceeds_class(cfg, roles, lease, seen_ctx or {})
             if lease.deadline_at is not None and lease.deadline_at <= now:
-                out.append(Unavailable(lease.lease_id, "deadline"))
+                out.append(Unavailable(lease.lease_id, f"shed:{HOST_RESTING}" if lease.lease_id in resting_held
+                                       else "deadline"))
             elif too_big is not None:
                 # No card this class can use has a slot that big: say so now, naming the biggest,
                 # instead of queueing until the deadline for a placement that can never happen.
@@ -653,7 +698,8 @@ def schedule(
         elif lease.status == "backlogged":
             # U4: a shed lease still ages out here -- deadlines apply under shed by design (plan
             # 2026-09-29 "Deadlines still apply"); only a very long cooling incident reaches it.
-            if (now - lease.created_at).total_seconds() >= d.backlog_max_age_sec:
+            if lease.lease_id not in resting_held \
+                    and (now - lease.created_at).total_seconds() >= d.backlog_max_age_sec:
                 out.append(DeadLetter(lease.lease_id, "backlog_max_age"))
             else:
                 backlogged.append(lease)
@@ -909,6 +955,11 @@ def schedule(
                 grace = d.hold_clawback_grace_sec if lease.kind == "hold" else d.clawback_grace_sec
             out.append(Recall(lease.lease_id, now + timedelta(seconds=grace), reason))
 
+    # R1: a run cannot go on where its host rests. Given back, it queues again in its place and starts after the wake.
+    for lease in active:
+        if lease.kind == "hold" and lease.role in resting:
+            recall(lease, HOST_RESTING)
+
     # H5: a hold on its long background-drain grace whose seat now drains for anything else
     # (a non-background owner, max_hold, an operator) gets only the normal hold grace, counted
     # from its recall; past that it is aborted like any expired recall.
@@ -1098,7 +1149,7 @@ def schedule(
     for seat in swap_roles:
         spec = cfg.roles[seat]
         seat_cards = [cards[c] for c in spec.cards]
-        if any(c.swap_state != "idle" for c in seat_cards):
+        if seat in resting or any(c.swap_state != "idle" for c in seat_cards):
             continue
         evicted = cfg.evicted_by(seat)
         if ctx.loaded(seat):

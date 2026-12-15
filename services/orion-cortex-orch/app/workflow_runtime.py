@@ -38,6 +38,7 @@ from orion.cognition.github_compactor.digest import (
     build_quiet_day_digest,
     stable_github_compactor_journal_entry_id,
 )
+from orion.gpu_pool.shed import HOST_RESTING, shed_reason_from_error
 from orion.schemas.compactor_digest_run import (
     COMPACTOR_DIGEST_WORKFLOW,
     DURABLE_DIGEST_KEY,
@@ -54,7 +55,7 @@ from orion.schemas.pr_review_claim_request import (
     PR_REVIEW_CLAIM_REQUEST_KIND,
     PrReviewClaimRequestV1,
 )
-from orion.cognition.workflows.registry import parse_pr_review_claim_number
+from orion.cognition.workflows.registry import parse_pr_review_ask
 from orion.schemas.durable_run import DurableRunRequestV1
 from orion.schemas.resource_admission import ResourceRequirementV1
 from orion.cognition.github_compactor.window import resolve_github_compactor_window
@@ -387,6 +388,7 @@ async def _emit_workflow_notify(
     notify_on: str,
     recipient_group: str,
     execution_source: str,
+    error: str = "",
 ) -> None:
     """Notify on workflow completion via orion-notify's HTTP /notify endpoint.
 
@@ -408,15 +410,20 @@ async def _emit_workflow_notify(
     if not _should_notify(notify_on=notify_on, ok=ok):
         return
     status = "completed" if ok else "failed"
-    event_kind = "orion.workflow.completed" if ok else "orion.workflow.failed"
-    title = f"Workflow {workflow_name} {status}"
-    body = f"{workflow_name} {status}.\n\n{final_text}".strip()
+    if not ok and shed_reason_from_error(error or final_text) == HOST_RESTING:
+        # The pool refused its model call because the host is powered down on purpose: it did not run, it did not break.
+        # Any other failure stays a failure, also during a rest.
+        status = "resting"
+    event_kind = f"orion.workflow.{status}"
+    outcome = "did not run: Orion is resting" if status == "resting" else status
+    title = f"Workflow {workflow_name} {outcome}"
+    body = f"{workflow_name} {outcome}.\n\n{final_text}".strip()
     preview = body[:280]
     try:
         notification = NotificationRequest(
             source_service=source.name or "orion-cortex-orch",
             event_kind=event_kind,
-            severity="info" if ok else "warning",
+            severity="warning" if status == "failed" else "info",
             title=title,
             body_text=body,
             body_md=final_text,
@@ -1141,9 +1148,9 @@ async def _execute_pr_review_claim(
     """Chat phrase with a PR number -> Hub session-thread review claim."""
     workflow_id = "pr_review_claim"
     prompt = (req.context.raw_user_text or req.context.user_message or "").strip()
-    pr_number = parse_pr_review_claim_number(prompt)
+    pr_number = parse_pr_review_ask(prompt)  # the rule that routed the message here, so the number cannot differ
     if pr_number is None:
-        error_text = "no PR number found in the message"
+        error_text = "the message is not only an ask to review one PR"
         summary = f"Could not request a PR review claim: {error_text}."
         metadata = _workflow_metadata_base(request=_workflow_request(req), status="failed")
         metadata["workflow"] = {
@@ -3162,7 +3169,7 @@ async def execute_chat_workflow(
             )
         else:
             raise WorkflowExecutionError(f"unimplemented_workflow:{workflow_id}")
-    except Exception:
+    except Exception as exc:
         logger.exception("workflow_failed corr=%s workflow_id=%s", correlation_id, workflow_id)
         finalize_retry = DURABLE_DIGEST_KEY in request
         logger.info(
@@ -3195,6 +3202,7 @@ async def execute_chat_workflow(
             notify_on=policy.notify_on,
             recipient_group=policy.recipient_group,
             execution_source="immediate",
+            error=str(exc),
         )
         raise
     submitted = ((result.metadata or {}).get("workflow") or {}).get("durable_run") if isinstance(result.metadata, dict) else None

@@ -28,6 +28,7 @@ from orion.schemas.gpu_pool import (
     GPU_LEASE_REQUEST_KIND, GPU_POOL_EVENT_CHANNEL, GPU_POOL_LEASE_REPLY_PREFIX, GPU_POOL_LEASE_REQUEST_CHANNEL, GpuLeaseGrantV1,
     GpuLeaseRefV1, GpuLeaseReplyV1, GpuLeaseRequestV1,
 )
+from orion.gpu_pool.shed import HOST_RESTING
 from orion.gpu_pool.shed_backoff import ShedBackoff, is_shed_reason
 
 logger = logging.getLogger(__name__)
@@ -84,6 +85,8 @@ SHED_BACKOFF = ShedBackoff(name="gpu_pool_client")
 # A probe still queued after this long was not shed (the pool refuses a shed one-shot lease on its
 # first tick, GPU_POOL_TICK_SEC = 1 s): three ticks of margin.
 QUEUED_PROBE_CLEARS_SEC = 3.0
+# What a caller refused "shed:host_resting" is told to wait: a rest lasts hours, and the answer costs one pool tick.
+RESTING_RETRY_SEC = 60.0
 
 
 class LeaseBacklogged(LeaseUnavailable):
@@ -191,7 +194,12 @@ async def gpu_lease(
             lease, req = await _acquire(bus, req, source=source, deadline=deadline, rpc_timeout=rpc_timeout,
                                         retryable=retryable, on_queued=on_queued)
     except LeaseUnavailable as exc:
-        if shed_key is not None:
+        if shed_key is not None and exc.reason == f"shed:{HOST_RESTING}":
+            # About this work class only (its host is powered down on purpose), never about the priority: another class
+            # at the same priority may be served right now, so nothing here may hold it back.
+            SHED_BACKOFF.abandon(shed_key, token=token)
+            exc.retry_after_sec = RESTING_RETRY_SEC
+        elif shed_key is not None:
             SHED_BACKOFF.resolve(shed_key, exc.reason, token=token)
             if is_shed_reason(exc.reason):
                 exc.retry_after_sec = SHED_BACKOFF.remaining(shed_key)

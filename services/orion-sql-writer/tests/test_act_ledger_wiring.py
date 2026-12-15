@@ -70,6 +70,47 @@ def test_flags_ship_on():
     assert fields["sql_writer_act_resolver_interval_sec"].default > 0
 
 
+_BOOT = """
+import asyncio
+from unittest.mock import MagicMock
+import app.act_resolver_loop as loop
+import app.main as main
+import orion.grammar.act_ledger as ledger
+
+seen = []
+
+async def resolver(settings):
+    seen.append(ledger._REST_LOOKUP)
+
+async def boot():
+    main.engine = MagicMock()
+    main._ensure_office_env_columns = lambda: None  # raises without real columns
+    loop.act_resolver_loop = resolver
+    async with main.lifespan(main.app):
+        await asyncio.sleep(0.2)
+
+asyncio.run(boot())
+owner = getattr(seen[0], "__self__", None)
+print("LOOKUP", type(owner).__name__, getattr(seen[0], "__name__", None))
+"""
+
+
+def test_the_process_that_closes_acts_knows_about_rest():
+    """Boots the real app (no database, no bus) and asks what the act resolver sees when it starts. Without the rest
+    lookup, an act that made nothing during a rest is graded as a miss and nothing says so."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    service = Path(__file__).resolve().parents[1]
+    nowhere = "postgresql://none:none@127.0.0.1:1/none"
+    env = {**os.environ, "PYTHONPATH": f"{service.parents[1]}{os.pathsep}{service}", "ORION_BUS_ENABLED": "false",
+           "ORION_BUS_URL": "redis://127.0.0.1:1/0", "POSTGRES_URI": nowhere, "DATABASE_URL": nowhere}
+    out = subprocess.run([sys.executable, "-c", _BOOT], cwd=service, env=env, capture_output=True, text=True, timeout=120)
+    assert "LOOKUP RestReader llm_rest_share" in out.stdout, (out.stdout + out.stderr)[-3000:]
+
+
 def test_grammar_acts_table_is_registered_for_create_all():
     from app.db import Base
     from app.models import GrammarActSQL

@@ -1228,7 +1228,7 @@ reference kind `arc` in `orion/refs.py`), and outside the chronicle `GET /acts/{
 `/temporal-self/cursors` (per-source last folded row, the read watermark and its lag, late rows in
 the last 24 h; a watermark more than `READ_LAG + 10 ticks` behind is named in `warnings`).
 
-Retention every 6 h: `temporal_self_event` 30 days (this includes the regulate node's
+Retention every 6 h: `temporal_self_event` 180 days (this includes the regulate node's
 `arousal_transition` rows), closed arcs 90 days, days 365 days
 (`TEMPORAL_SELF_{EVENT,ARC,DAY}_RETENTION_DAYS`).
 
@@ -2148,3 +2148,7 @@ Why two: until 2026-12-09 claims used the shared pool of 8. On 2026-12-08 13:00-
 When the claim pool is full, a claim waits `DURABLE_RUNS_CLAIM_LOCK_WAIT_SEC` (default 5), then skips the run for this tick (log `durable_claim_lock_pool_exhausted`). The next reconcile tick drives it. Nothing fails.
 
 A `PoolTimeout` inside a step is parked and replayed (`pool_wait:N/M` in `last_error`, case `pool_timeout` on `run.listener_wait`), but only in a workflow that declares its step duplicate-safe (`in_flight_resends`, today `reading.turn` and `session_roundup`), under that same cap. Other workflows spend an attempt as before.
+
+## Rest mode
+
+Each rest and wake is copied into `temporal_self_event` as `rest_transition`. A job whose deadline passes during a rest still ends `workflow_deadline`. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

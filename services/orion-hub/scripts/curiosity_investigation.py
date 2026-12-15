@@ -337,6 +337,8 @@ from orion.curiosity.journal import (  # moved 2026-09-06; names unchanged for c
     format_footprint,
 )
 from orion.hub.runtime_activity import get_runtime_activity
+from orion.rest_mode.state import LLM_HOST
+from orion.rest_mode.store import RestReader
 from orion.schemas.attention_schema import ATTENTION_SCHEMA_CHANNEL, ATTENTION_SCHEMA_KIND, bind_correlation
 from orion.schemas.durable_run import (
     CURIOSITY_TURN_REQUEST_CHANNEL,
@@ -1357,6 +1359,7 @@ class CuriosityInvestigation:
         # investigation line -- engaged stretches the cooldown (strain is the bid's call);
         # self-inquiry -- runs only at idle. Unknown/off leaves every gate as it was.
         self.arousal_reader = arousal_reader
+        self._rest = RestReader()
         self.arousal_pacing_enabled = bool(arousal_pacing_enabled)
         self.arousal_engaged_cooldown_multiplier = float(arousal_engaged_cooldown_multiplier)
         self.arousal_self_inquiry_enabled = bool(arousal_self_inquiry_enabled)
@@ -2698,6 +2701,12 @@ class CuriosityInvestigation:
             await self.rest_drive_reader.refresh(self._bus, now)
         if self.arousal_reader is not None:
             await self.arousal_reader.refresh(self._bus, now)
+
+        # Every line below needs Orion's model host. While it is powered down on purpose a started run would only sit in
+        # the GPU queue until its deadline and be recorded as a failed one. An operator's forced run still queues.
+        if not force and LLM_HOST in await self._rest.refresh(lambda: self._bus.redis):
+            logger.info("curiosity_investigation_blocked reason=host_resting")
+            return "host_resting"
 
         # The self-inquiry line gets first refusal on every scheduled tick
         # (never on a forced investigation run). It is the rarer line and it

@@ -106,6 +106,7 @@ from orion.schemas.memory_episode import MEMORY_EPISODE_CLOSED_KIND, MemoryEpiso
 from orion.schemas.situation_state import SITUATION_STATE_KIND, SituationStateV1
 from orion.schemas.drive_reading import DriveReadingV1
 from orion.schemas.regulation import REGULATION_STATE_KIND, RegulationStateV1
+from orion.schemas.rest_mode import RestModeStateV1
 from orion.schemas.self_monitor import (
     FACULTY_RECORD_KIND,
     SELF_MONITOR_STATE_KIND,
@@ -1736,6 +1737,8 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # Regulation state (Temporal Self rev 4 R3, 2026-10-10). Redis orion:regulation:latest and
     # GET /regulation/state only; no bus channel until a bus consumer exists. Also in SCHEMA_REGISTRY.
     "RegulationStateV1": RegulationStateV1,
+    # Rest mode (2026-12-15): Redis orion:mesh:rest_mode only, read by every alarm; no bus channel.
+    "RestModeStateV1": RestModeStateV1,
     "SettledBetV1": SettledBetV1,
     "FacultyRecordV1": FacultyRecordV1,
     "SelfMonitorStateV1": SelfMonitorStateV1,

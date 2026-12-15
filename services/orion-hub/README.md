@@ -3631,11 +3631,21 @@ shows that reason. Tests: `tests/test_body_economy_routes.py`, `static/js/body-e
 `#orion-energy` (iframe: `static/orion-energy.html` + `static/js/orion-energy.js`) shows what
 Orion itself draws -- athena, circe, hecate and the cabinet AC's Shelly plug -- stacked per
 hour / day / week / month / quarter / year, with the RMP house meter as a line on the same
-kWh axis. A second chart draws the whole house and Orion as two kWh lines over the same
+kWh axis. Below it, the same stack in RMP dollars (`usd_by_source`: each source's kWh at that
+hour's next-kWh rate) against RMP's energy charges for the house (pre-tax, without the ~$12 fixed monthly charge, so below the printed bill). A third chart draws the whole house and Orion as two kWh lines over the same
 hours (the share's hours), with the gap between them shaded as the rest of the house; hollow,
 dashed points mark periods where both meters cover under 90% of the time. Hovering a period
-lists each source's kWh and how much of the period it was measured, the house kWh and how
-many RMP hours have arrived, the share, the rest of the house, and the dollars.
+lists kWh and $ side by side per source, for Orion and for the house, how much of the period each
+was measured, the share and the rest of the house. "≥" means more than 0.5% of that
+period is missing (lost by a meter, or not sent or priced by RMP yet), so the real figure is higher. The tile dollars cover the
+share's hours (`orion_usd_overlap`, `house_usd_overlap`), like the tile kWh. The tiles show the last full period of the chosen time frame (finished, and both
+meters cover 90% of it), named above them; a line below gives the running period so far, and for
+Month a whole-month projection (none while a machine's reading is missing). Its Orion dollars (`orion_usd_carried`) price the hours RMP has not priced
+yet at the newest earlier rate (also one from up to 14 days before the window; `unpriced_hours` counts hours with none, and then the cost is unknown), the rule `body-economy money` uses, so the two figures agree: `python3 scripts/check_energy_tab_money.py` checks it live. A new RMP tariff version re-prices
+past hours, so a past period's dollars can change; both figures read the newest price. With no full
+period yet (Quarter, Year) the tiles show the one with the most hours both meters cover, and name its days. Never the whole window: every window reaches back past the first Orion
+reading, so window totals read the same from Week to Year. Browser check:
+`tests/test_orion_energy_browser_smoke.py`.
 
 API: `GET /api/energy/orion?grain=day&periods=31` (`scripts/energy_routes.py`). Reads
 `orion_energy_hourly` (sql-writer's rollup), `energy_usage_interval` and the newest pricing
@@ -3643,14 +3653,21 @@ per interval in `energy_cost_accrued`. Buckets follow `HUB_ENERGY_TIMEZONE` (wee
 Monday). Rules:
 
 - The share counts only hours where both Orion's meters and the RMP meter have data, so RMP's
-  ~24 h lag never reads as Orion using the whole house -- and only hours where every reporting
-  source was measured for 90% of the hour (`partial_hours` counts the ones left out). The two
+  ~24 h lag never reads as Orion using the whole house -- and only hours where every expected
+  source was measured for 90% of the hour (`partial_hours` counts the ones left out). A source is
+  expected from its first reading on, so a machine with no row is unmeasured, not zero; for a
+  machine that leaves the mesh, add the first hour it is gone to `_RETIRED_FROM` in `scripts/energy_routes.py`,
+  then rebuild and redeploy Hub (the code is baked into the image; a restart is not enough).
+  `left_out_hours` counts finished hours since the first reading that missed a source.
+  An expected source silent for 3 hours is in `silent_sources`, and the page names it and its last hour; all of them at once means the rollup stopped (`totals_stopped`).
+  A machine asleep is not silent: hecate's watts come from the power strip, about 96 W in standby. The two
   kWh tiles cover those same hours.
 - Orion cost prices each Orion hour at that hour's next-kWh rate -- what Orion adds to the
   bill under block pricing. Pre-tax. `orion_priced_kwh` says how much of Orion's kWh had a price.
 - Unknown is null: no rows means `orion_kwh: null`, never 0.
 - RMP reports whole kWh per hour, so the hourly share is rough (the tab says so).
-- Not measured: prometheus, the network switch, UPS losses. Per-node history starts 2026-09-22.
+- Cooling reads near zero in winter, when the cabinet AC is off; that is not a lost reading.
+- Not measured: the network switch, UPS losses. Per-node history starts 2026-09-22.
 
 API: `GET /api/energy/latest` (stakes, importer, reconcile, `stale`, `as_of`,
 `covered_through`), `GET /api/energy/usage/daily?days=1..90` (`scripts/energy_routes.py`,
@@ -3715,8 +3732,12 @@ The drawer beside chat, and the full page at `/static/inner-sky.html`, draw Orio
 stored rows. Every light is one row; nothing is a fused score.
 
 The same card has five tabs: Inner Sky, Clouds, Mesh, Block, and Cites. Inner Sky stays this live sky.
-Clouds, Mesh, Block, and Cites read stored mind-atlas windows (`static/js/mind-atlas.js`). Clouds is the
-token partition. GPU seconds and message counts are other lenses, and the three are never added. A click
+Clouds, Mesh, Block, and Cites read stored mind-atlas windows (`static/js/mind-atlas.js`), and "Full screen"
+opens them over the whole page. Clouds opens on message traffic: channels and organs grouped when the route
+is read (`orion/mind_atlas/message_groups.py`), one grouping for every stored window. "Tokens" shows the
+stored token partition instead. Mesh is the hops between organs. A hop is stored only when a message with the same
+correlation id is next seen from a different organ, so an organ that only broadcasts has listeners but no hop. Block is the same links stacked through
+time, and Cites is each organ's use of a past experience. Messages, tokens and GPU seconds are never added. A click
 goes cloud, concept, organ, tract, then one source row. That last click is the sky dossier below, not a
 new page. Read routes: `GET /api/mind-atlas/windows`, `/concept/{id}`, `/organ/{organ}`, `/tract/{id}`.
 
@@ -5415,3 +5436,7 @@ Hub freezes recent completed readings with retrieved worldview, memory, graph an
 `HUB_READING_RESONANCE_ENABLED` controls new requests; in-flight durable runs finish. `HUB_READING_RESONANCE_SHARE_ENABLED=false` is the default because the historical replay failed share quality. Accepted notes and shares feed the daily letter after current citation hydration. When explicitly enabled, shares retain the existing attention budget/human gates plus normal cooldown, one per root thread per local day, seven-day citation-set dedupe and `HUB_READING_RESONANCE_DAILY_MAX` (12). Strain evidence reopens at most two priors for later tests; resonance does not change belief confidence. The lane defaults to `agent`, output budget to 900 tokens.
 
 Apply `manual_migration_reading_resonance.sql` before deploying the consumers. No runtime dependency or compose change is needed: Hub's compose already loads its env file. See [implementation report](../../docs/superpowers/pr-reports/2026-11-11-reading-resonance-runtime-pr.md) for tests, quality limitations, metric provenance and deferred rollout checks.
+
+## Rest mode
+
+Operator Tools has a Rest mode window: mark circe or hecate as resting, or wake them. It turns no machine off. While circe rests, curiosity runs and outreach wait. An urgent run that cannot start still alarms and emails, and says Orion is resting. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

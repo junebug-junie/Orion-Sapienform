@@ -19,8 +19,8 @@ Two modes:
 
 * --mode live (the rule itself, for the first full week after patch 7d is live): B from stance arc uses.
 
-Retention deadline: temporal_self_event and experience_use keep 30 days (TEMPORAL_SELF_EVENT_RETENTION_DAYS). Run a
-week's live replay after its last act window has closed (week start + about 11 days) and before week start + 29 days;
+Retention deadline: temporal_self_event and experience_use keep 180 days since 2026-12-15, 30 before (TEMPORAL_SELF_EVENT_RETENTION_DAYS). Run a
+week's live replay after its last act window has closed (week start + about 11 days) and before week start + 179 days;
 past that, the week's first events and uses are gone and the replay undercounts both sides.
 * --mode simulate (before patch 7d is live, e.g. the 2026-11-16 week): B from chat uses rebuilt from
   thought_decision.day_citations.cited_valid and the arcs' CURRENT evidence (the same pure code the route runs:

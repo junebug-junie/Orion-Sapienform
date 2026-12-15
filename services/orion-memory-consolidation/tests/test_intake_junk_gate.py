@@ -182,6 +182,12 @@ def test_command_with_only_politeness_is_still_a_command(prompt):
     assert prompt_junk_reason(prompt) == "hub_command"
 
 
+def test_a_pr_review_ask_is_a_command_and_a_pr_mention_is_not():
+    link = "https://github.com/junebug-junie/Orion-Sapienform/pull/4200"
+    assert hub_command_workflow(f"please review {link}") == "pr_review_claim"
+    assert hub_command_workflow(f"implement this {link}") is None
+
+
 def test_command_with_content_is_not_a_command():
     for prompt in COMMAND_PLUS_CONTENT:
         assert hub_command_workflow(prompt) is None, prompt

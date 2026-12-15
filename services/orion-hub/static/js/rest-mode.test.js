@@ -1,0 +1,56 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {describeHost, confirmText, mount} = require('./rest-mode.js');
+
+const NOW = Date.parse('2026-12-15T04:00:00Z');
+const host = (over) => ({host: 'circe', status: 'awake', alarms_held: false, since: null, by: null, reason: '', heartbeats_stopped: false, ...over});
+
+test('each status has its own words and at most one button', () => {
+  assert.equal(describeHost(host(), NOW).action, 'rest');
+  const resting = describeHost(host({status: 'resting', since: '2026-12-15T03:00:00Z', heartbeats_stopped: true}), NOW);
+  assert.deepEqual([resting.action, resting.button], ['wake', 'wake-circe']);
+  assert.match(resting.text, /Resting for 60 min/);
+  assert.match(describeHost(host({status: 'resting', since: '2026-12-15T03:59:00Z'}), NOW).text, /not shut down yet/);
+  assert.equal(describeHost(host({status: 'waking', since: '2026-12-15T03:59:00Z'}), NOW).action, null);
+  assert.match(describeHost(host({by: 'timeout', reason: 'no heartbeat', since: '2026-12-15T03:59:00Z'}), NOW).text, /did not answer/);
+});
+
+test('the confirm says what is lost and that nothing is powered', () => {
+  assert.match(confirmText('circe', 'rest', false), /no model to think or chat with[\s\S]*does not power it off/);
+  assert.match(confirmText('circe', 'wake', false), /does not power it on/);
+  assert.doesNotMatch(confirmText('circe', 'rest', true), /does not power/);
+});
+
+let JSDOM = null;
+try { ({JSDOM} = require('jsdom')); } catch (_) { /* CI installs it */ }
+
+test('click, confirm, post, render', {skip: !JSDOM && 'jsdom not installed'}, async () => {
+  const dom = new JSDOM(`<button id="restModeOpenBtn"></button><div id="restModeModalRoot" class="hidden">
+    <div id="restModeModalBackdrop"></div><button id="restModeModalClose"></button>
+    <div id="restModeHosts"></div><div id="restModeNotice"></div></div>`);
+  const calls = [];
+  let reply = {ok: true, body: {hosts: [host()], power_control: false}};
+  Object.assign(globalThis, {
+    document: dom.window.document,
+    confirm: () => true,
+    fetch: async (url, options) => { calls.push([url, options]); return {ok: reply.ok, status: 503, json: async () => reply.body}; },
+  });
+  const modal = mount();
+  await modal.open();
+  const list = document.getElementById('restModeHosts');
+  reply = {ok: true, body: {hosts: [host({status: 'resting', since: new Date().toISOString()})], power_control: false}};
+  list.querySelector('button').click();
+  await new Promise((r) => setImmediate(r));
+  const [url, options] = calls[1];
+  assert.equal(url, '/api/rest-mode/mark');
+  assert.deepEqual(JSON.parse(options.body), {host: 'circe', action: 'rest'});
+  assert.equal(options.headers['X-Requested-With'], 'orion-hub');
+  assert.equal(list.firstChild.dataset.tone, 'resting');
+  reply = {ok: false, body: {detail: 'bus_unavailable'}};
+  await modal.refresh();
+  assert.equal(list.children.length, 0, 'an unknown state never keeps the last known one');
+  assert.match(document.getElementById('restModeNotice').textContent, /bus_unavailable/);
+  modal.close();
+  assert.ok(document.getElementById('restModeModalRoot').classList.contains('hidden'));
+});

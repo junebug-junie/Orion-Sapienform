@@ -198,3 +198,7 @@ PYTHONPATH=services/orion-graph-compression:. pytest services/orion-graph-compre
 - `stale_queue` — work queue; rows drain per tick and are deleted after processing
 - `compression_artifacts` — idempotent artifact index (region_id PK, ON CONFLICT upsert)
 - `compression_jobs` — optional job audit log
+
+## Rest mode
+
+While circe rests, the tick is skipped and the stale queue waits, so no region keeps a structural stand-in summary. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

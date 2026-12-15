@@ -161,8 +161,11 @@ class ShedBoard:
         return ShedView(enabled, blocked, active, rows)
 
 
-def shed_held_queue(leases: Any, blocked: Any, *,
-                    reasons: Any = None) -> tuple[dict[str, int], str | None]:
+HOST_RESTING = "host_resting"
+
+
+def shed_held_queue(leases: Any, blocked: Any, *, reasons: Any = None,
+                    resting_classes: Any = ()) -> tuple[dict[str, int], str | None]:
     """Of a pool snapshot's QUEUED leases, the ones a shed is holding back right now (U4's own
     test in ``scheduler.schedule``: no ``hold_lease_id`` and a priority in ``blocked``).
 
@@ -175,16 +178,20 @@ def shed_held_queue(leases: Any, blocked: Any, *,
 
     ``reasons``: count only leases held by these reasons (None = any). The history row passes
     ``REFLEX_REASONS``: a lease held by Orion's own ``orion_self_shed`` waits on a choice made while
-    the cabinet is warm but below the reflex, which arousal's cabinet input does not read as hot."""
+    the cabinet is warm but below the reflex, which arousal's cabinet input does not read as hot.
+
+    ``resting_classes`` (``GpuPoolStateV1.shed["resting_classes"]``): classes only a host powered down on purpose can
+    serve. Their queue waits on that decision, so it is always held, reason ``host_resting``."""
     blocked = blocked if isinstance(blocked, dict) else {}
+    resting = frozenset(resting_classes or ())
     held: dict[str, int] = {}
     seen: set[str] = set()
     for lease in leases or ():
         row = lease if isinstance(lease, dict) else vars(lease)
         if row.get("status") != "queued" or row.get("hold_lease_id") is not None:
             continue
-        reason = blocked.get(row.get("priority"))
-        if not reason or (reasons is not None and reason not in reasons):
+        reason = HOST_RESTING if row.get("work_class") in resting else blocked.get(row.get("priority"))
+        if not reason or (reasons is not None and reason not in reasons and reason != HOST_RESTING):
             continue
         held[row["work_class"]] = held.get(row["work_class"], 0) + 1
         seen.add(str(reason))
@@ -210,7 +217,8 @@ def is_deferrable_self_work(row: Any) -> bool:
             and not is_operator_class(row.get("work_class")))
 
 
-def deferrable_queued(leases: Any, blocked: Any, *, reasons: Any = None) -> dict[str, int]:
+def deferrable_queued(leases: Any, blocked: Any, *, reasons: Any = None,
+                      resting_classes: Any = ()) -> dict[str, int]:
     """Of a pool snapshot's QUEUED leases, the deferrable self-work (``is_deferrable_self_work``)
     that a shed is NOT already holding: ``{work_class: n}``.
 
@@ -223,7 +231,7 @@ def deferrable_queued(leases: Any, blocked: Any, *, reasons: Any = None) -> dict
     out: dict[str, int] = {}
     for lease in leases or ():
         row = lease if isinstance(lease, dict) else vars(lease)
-        if not is_deferrable_self_work(row):
+        if not is_deferrable_self_work(row) or row.get("work_class") in (resting_classes or ()):
             continue
         reason = blocked.get(row.get("priority"))
         if reason and (reasons is None or reason in reasons):

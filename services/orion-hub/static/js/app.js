@@ -10734,7 +10734,8 @@ let chatTurnTimer = null;
     const rid = String((entry && entry.id) || HUB_COMPUTE_DEFAULT).toLowerCase();
     const status = (entry && entry.status) || 'unknown';
     const glyph = formatComputeStatusGlyph(status);
-    const statusWord = String(status).toLowerCase() === 'up' ? 'up' : 'down';
+    const normalized = String(status).toLowerCase();
+    const statusWord = normalized === 'up' || normalized === 'resting' ? normalized : 'down';
     const servedBy = (entry && entry.served_by) || '—';
     const backend = (entry && entry.backend) || '—';
     if (selected) {
@@ -10782,13 +10783,23 @@ let chatTurnTimer = null;
     const rid = String(routeId || HUB_COMPUTE_DEFAULT).toLowerCase();
     const entry = (llmRouteCatalog.routes || []).find((r) => String(r.id || '').toLowerCase() === rid);
     if (!entry) return false;
-    return entry.status === 'down' || entry.status === 'not_configured';
+    return entry.status === 'down' || entry.status === 'resting' || entry.status === 'not_configured';
+  }
+
+  // The pool refuses with shed:host_resting while the model's machine is powered down on purpose (Rest mode).
+  function restingTurnText(reason) {
+    return String(reason || '').includes('host_resting')
+      ? 'Orion is resting: the machine that runs the chat model is powered down on purpose. Wake it from Operator Tools > Rest mode.'
+      : null;
   }
 
   async function confirmDownRouteOrProceed(routeId) {
     const rid = String(routeId || HUB_COMPUTE_DEFAULT).toLowerCase();
     if (!routeStatusIsDown(rid)) return rid;
     const entry = (llmRouteCatalog.routes || []).find((r) => String(r.id || '').toLowerCase() === rid) || { id: rid };
+    if (entry.status === 'resting') {
+      return window.confirm(`Compute lane "${rid}" is resting: its machine was powered down on purpose.\n\nOK = Send anyway\nCancel = Don't send`) ? rid : null;
+    }
     const detail = `${entry.served_by || '—'} / ${entry.backend || '—'}`;
     const useQuick = window.confirm(
       `Selected compute lane "${rid}" is down (${detail}).\n\nOK = Use quick instead\nCancel = more options`
@@ -11947,7 +11958,7 @@ let chatTurnTimer = null;
             if (pendingDraftNode) window.OrionDraftRevision.settleWithoutFinal(pendingDraftNode);
             appendMessage(
               'System',
-              `Turn deferred: ${d.reason || 'stance unavailable'}`,
+              restingTurnText(d.reason) || `Turn deferred: ${d.reason || 'stance unavailable'}`,
               'text-yellow-400',
             );
             return;
@@ -11977,7 +11988,8 @@ let chatTurnTimer = null;
                 partialDraft: true,
               });
             }
-            appendMessage('System', `Turn error${phase}: ${detail}`, 'text-red-400');
+            const restingText = restingTurnText(detail);
+            appendMessage('System', restingText || `Turn error${phase}: ${detail}`, restingText ? 'text-yellow-400' : 'text-red-400');
             return;
           }
           const displayText = resolveAssistantDisplayText(d);

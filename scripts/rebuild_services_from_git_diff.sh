@@ -122,6 +122,30 @@ rebuild_log() {
 }
 
 
+# A Claude session needs Juniper's yes (scripts/hooks/deploy_permission_gate.py shows the prompt and
+# requires ORION_DEPLOY_ASK). Missing here = nobody asked. Nothing is lost: the deploy state file
+# still holds the last deployed head, so the next permitted run includes these commits. A terminal means
+# a person typed it (a tmux started by a Claude session passes CLAUDECODE on to Juniper's own shell).
+if [ -n "${CLAUDECODE:-}" ] && [ -z "${ORION_DEPLOY_ASK:-}" ] && [ ! -t 0 ] && [ ! -t 1 ] && [ ! -t 2 ] && [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
+    rebuild_log "REFUSED reason=claude_session_without_permission session=${CLAUDE_CODE_SESSION_ID:-unknown}"
+    echo "rebuild_services_from_git_diff.sh: REFUSING to rebuild: this is a Claude session and Juniper was not asked. No service was touched." >&2
+    echo "Claude: tell Juniper what this restarts, then run it directly:" >&2
+    echo "  ORION_DEPLOY_ASK=\"<which services, what stops, how long>\" $REPO_ROOT/scripts/rebuild_services_from_git_diff.sh" >&2
+    echo "If origin/main has moved since, use git pull with the same prefix instead; it includes these commits." >&2
+    echo "If nobody is at the keyboard, leave it undone and say so on the pull request or on an issue labelled needs-juniper." >&2
+    python3 "$REPO_ROOT/scripts/hooks/deploy_permission_gate.py" --record-refusal "rebuild_services_from_git_diff.sh (post-pull rebuild)" 2>/dev/null || true
+    exit 1
+fi
+# The variable is set, but only the hook turns it into a question. No hook = nobody asked.
+if [ -n "${CLAUDECODE:-}" ] && [ -n "${ORION_DEPLOY_ASK:-}" ] && [ ! -t 0 ] && [ ! -t 1 ] && [ ! -t 2 ] && [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] &&
+    ! python3 "$REPO_ROOT/scripts/install_deploy_permission_gate.py" --registered 2>/dev/null; then
+    rebuild_log "REFUSED reason=permission_hook_not_installed session=${CLAUDE_CODE_SESSION_ID:-unknown}"
+    echo "rebuild_services_from_git_diff.sh: REFUSING to rebuild: the hook that asks Juniper is not installed for this account, so nobody was asked. No service was touched." >&2
+    echo "Claude: leave it undone and tell Juniper. The fix is python3 scripts/install_deploy_permission_gate.py; a deploy from Juniper's own terminal also installs it." >&2
+    python3 "$REPO_ROOT/scripts/hooks/deploy_permission_gate.py" --record-refusal "rebuild_services_from_git_diff.sh (no hook installed)" 2>/dev/null || true
+    exit 1
+fi
+
 # Judge every `up` of this run against the commit the run started on, not
 # against an origin/main that a PR merge moves mid-run (2026-10-20: one merge
 # refused 55 remaining services). safe_docker_build.sh still refuses a main
@@ -653,6 +677,30 @@ sync_gh_shim() {
     rebuild_log "GH_SHIM $line"
 }
 
+# PERMISSION_HOOK: keep the hook that asks Juniper before a Claude deploy installed and current on this host
+# (scripts/install_deploy_permission_gate.py). Runs on every deploy run, so Juniper's own pull installs it
+# on a host that never had it. Never fails the run. Kill switch: ORION_POST_PULL_PERMISSION_HOOK=0.
+sync_permission_hook() {
+    [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
+    [ -n "$ORION_DEPLOY_PINNED_HEAD" ] || return 0
+    local line out inst="$REPO_ROOT/scripts/install_deploy_permission_gate.py"
+    if [ "${ORION_POST_PULL_PERMISSION_HOOK:-1}" = "0" ]; then
+        line="skipped reason=disabled (ORION_POST_PULL_PERMISSION_HOOK=0)"
+    elif [ ! -f "$inst" ]; then
+        line="failed reason=helper_missing"
+    elif [ ! -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" ]; then
+        line="skipped reason=no_claude_on_this_host"
+    elif python3 "$inst" --check </dev/null >/dev/null 2>&1; then
+        line="ok"
+    elif out=$(python3 "$inst" </dev/null 2>&1); then
+        line="installed"
+    else
+        line="failed reason=install_failed err=$(printf '%s\n' "$out" | awk 'NF' | tail -n 1 | cut -c1-200)"
+    fi
+    echo "rebuild_services_from_git_diff.sh: PERMISSION_HOOK $line"
+    rebuild_log "PERMISSION_HOOK $line"
+}
+
 sync_fcc_sandbox() {
     [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
     local line helper="$REPO_ROOT/scripts/sync_fcc_sandbox_after_deploy.sh"
@@ -701,6 +749,7 @@ if [ -z "${SERVICES//[$'\n\r\t ']}" ]; then
     sync_census_view
     check_blind_gate
     sync_gh_shim
+    sync_permission_hook
     record_deploy_state
     export_consult_source
     sync_fcc_sandbox ok
@@ -1134,6 +1183,7 @@ if [ -n "${FAILED//[$'\n\r\t ']}" ]; then
     sync_census_view
     check_blind_gate
     sync_gh_shim
+    sync_permission_hook
     record_deploy_state
     # Some stack did not deploy; the operator finishes it with --services, and
     # that run's success refreshes the sandbox.
@@ -1145,6 +1195,7 @@ sync_readonly_view
 sync_census_view
 check_blind_gate
 sync_gh_shim
+sync_permission_hook
 record_deploy_state
 export_consult_source
 sync_fcc_sandbox ok

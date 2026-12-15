@@ -198,7 +198,8 @@ class DiscoveredRoleV1(BaseModel):
     kind: Literal["llm", "service"]
     cards: list[str]
     url: str
-    status: Literal["confirmed", "mismatch", "silent", "down", "unloaded", "evicted", "static"]
+    # "resting": no answer, and its host is powered down on purpose (orion/rest_mode). Not a fault.
+    status: Literal["confirmed", "mismatch", "silent", "down", "unloaded", "evicted", "static", "resting"]
     profile_name: str | None = None
     model_file: str | None = None  # llama.cpp basename; vLLM exact /v1/models served id
     model_path: str | None = None   # as /props or vLLM /orion/server-info reports it (durable-runs compares full paths)

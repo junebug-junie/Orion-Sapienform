@@ -15,6 +15,8 @@ from app.clustering.region_builder import build_region
 from app.federators.episodic import EpisodicFederator
 from app.federators.episodic_falkor import FalkorEpisodicFederator
 from app.federators.substrate_falkor import FalkorSubstrateFederator
+from orion.rest_mode.state import LLM_HOST
+from orion.rest_mode.store import RestReader
 
 if TYPE_CHECKING:
     from orion.core.bus.async_service import OrionBusAsync
@@ -33,6 +35,7 @@ class CompressionWorker:
         self._settings = _app_settings.get_settings()
         self._store = store
         self._bus = bus
+        self._rest = RestReader(self._settings.orion_bus_url)
         self._stop = asyncio.Event()
         self._policy = self._load_policy()
         # Captured in start() so the sync _tick thread can schedule async bus
@@ -74,6 +77,10 @@ class CompressionWorker:
 
     def _tick(self) -> None:
         if not self._settings.enable_compression_runtime:
+            return
+        if self._settings.enable_llm_summaries and LLM_HOST in self._rest.refresh_sync():
+            # A region summarised now would keep a structural stand-in: nothing redoes it. The queue waits for the wake.
+            logger.info("compression_tick_skipped reason=host_resting host=%s", LLM_HOST)
             return
 
         items = self._store.drain_stale_queue(batch_size=self._settings.compression_batch_size)

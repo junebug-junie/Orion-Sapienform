@@ -758,3 +758,7 @@ POSTGRES_URI=... PYTHONPATH=../..:. python evals/run_event_pair_live_eval.py  # 
 POSTGRES_URI=... PYTHONPATH=../..:. python evals/run_act_chain_replay_eval.py [--since 2026-10-23]  # family B act chain, read-only, ~3 s
 python evals/export_cabinet_fixture.py --until <iso>                     # refresh the fixture
 ```
+
+## Rest mode
+
+A turn bet that overlaps circe's rest is voided. Joint surprise is not published for a forecast that spans circe or hecate going to rest or waking (`events_dropped_host_resting`); the scored row is kept. The `room` group, and forecasts inside a settled rest, are told as usual. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

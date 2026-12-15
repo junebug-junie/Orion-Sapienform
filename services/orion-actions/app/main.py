@@ -45,6 +45,8 @@ from orion.schemas.compactor_digest_run import COMPACTOR_DIGEST_WORKFLOW
 from orion.schemas.durable_run import DURABLE_RUN_STATE_CHANNEL, DURABLE_RUN_STATE_KIND, DurableRunStateV1
 from orion.schemas.cortex.schemas import PlanExecutionArgs, PlanExecutionRequest
 from orion.schemas.notify import NotificationRequest
+from orion.rest_mode.state import LLM_HOST
+from orion.rest_mode.store import RestReader
 from orion.self_monitor.gate import ActGate, last_attempt_sql, read_view_sync
 from orion.self_monitor.view import TRACK_RECORD_FAILING_REASON
 from . import act_emit
@@ -2309,6 +2311,11 @@ async def lifespan(app: FastAPI):
     # Last outcome logged per job, so the per-tick INFO log fires on change only.
     daily_tick_last_logged: dict[str, tuple[str, str]] = {}
 
+    _rest = RestReader()
+
+    async def _llm_resting() -> bool:
+        return LLM_HOST in await _rest.refresh(lambda: hunter.bus.redis)
+
     async def _scheduled_daily_tick(
         *,
         action_name: str,
@@ -2407,6 +2414,7 @@ async def lifespan(app: FastAPI):
             execute=_execute,
             on_completed=_on_completed,
             on_gave_up=_on_gave_up,
+            resting=_llm_resting,
         )
         if outcome != "not_due":
             state = (local_date, outcome)

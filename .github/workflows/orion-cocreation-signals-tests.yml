@@ -10,7 +10,8 @@ on:
       - "orion/structural_mass/**"
       - "orion/cocreation/**"
       - "orion/dev_economics/**"
-      - "orion/schemas/codebase_delta.py"
+      - "orion/schemas/**"
+      - "requirements-dev.txt"
       - "orion/core/bus/**"
       - ".github/workflows/orion-cocreation-signals-tests.yml"
   push:
@@ -20,7 +21,8 @@ on:
       - "orion/structural_mass/**"
       - "orion/cocreation/**"
       - "orion/dev_economics/**"
-      - "orion/schemas/codebase_delta.py"
+      - "orion/schemas/**"
+      - "requirements-dev.txt"
       - "orion/core/bus/**"
       - ".github/workflows/orion-cocreation-signals-tests.yml"
 

@@ -224,7 +224,8 @@ def published_status():
     published = storage_root() / 'published'
     snapshots, link = published / 'snapshots', published / 'graphify-out'
     live = link.resolve()
-    copies = [path for path in snapshots.iterdir() if path.is_dir()] if snapshots.is_dir() else []
+    # A .partial- copy may belong to a publish that is running now; publish sweeps dead ones.
+    copies = [path for path in snapshots.glob('[!.]*') if path.is_dir()]
     return dict(live=str(live), readable=(live / 'graph.json').is_file(), own_copy=live.parent == snapshots,
                 not_live=sorted(path.name for path in copies if path != live))
 

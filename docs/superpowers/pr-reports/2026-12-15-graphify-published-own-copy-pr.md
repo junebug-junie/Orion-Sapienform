@@ -143,6 +143,12 @@ Reviewed by hand in a subagent, not with the code-review skill.
 - Finding (Orion): nothing showed which copies are safe to delete.
   - Fix: `status` lists the copies that are not live.
   - Evidence: `test_status_separates_the_live_copy_from_the_rest`
+- Finding: that list could name a copy that a running publish was still making.
+  - Fix: unfinished copies are left out, and the doc says not to delete during a publish.
+  - Evidence: `test_status_separates_the_live_copy_from_the_rest`
+- Finding: the new CI job did not run when a schema it uses changed.
+  - Fix: it now watches `orion/schemas/` and `requirements-dev.txt`.
+  - Evidence: code only.
 - Finding (Orion): a bad `--seed` folder got the repair for a dead published link.
   - Fix: each case names its own repair.
   - Evidence: `test_bad_seed_names_the_seed_repair_not_publish`
@@ -180,7 +186,7 @@ The before and after checks are the steps in issue #5115. They include what Orio
 - Severity: low
 - Concern: published copies accumulate at about 253 MB each. If the publish runs before the service is rebuilt, the old reader sends one false no-change event.
 - Mitigation: publishing is manual and rare, and the disk had 484 GB (451 GiB) free on 2026-12-15 at 08:01Z. Issue #5115 checks the running code before the publish.
-- Issues opened: issue #5115 (the live check after merge). Issues closed: issue #5101 on merge.
+- Issues opened: issue #5115 (the live check after merge) and issue #5124 (the first graph change after a fresh baseline is stored as a calm 0.0). Issues closed: issue #5101 on merge.
 
 ## PR link
 

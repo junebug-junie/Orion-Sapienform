@@ -207,6 +207,7 @@ class StorageTests(unittest.TestCase):
         storage.checkpoint(output)
         storage.publish(output)
         link = storage.storage_root() / 'published/graphify-out'
+        (first.parent / '.partial-running').mkdir()
         self.assertEqual(storage.published_status(), dict(
             live=str(link.resolve()), readable=True, own_copy=True, not_live=[first.name]))
         # The old publish code, still in worktrees cut before this change, links out of published/.

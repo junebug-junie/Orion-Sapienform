@@ -884,3 +884,7 @@ what the step really did. Nothing changes what the step does.
   step was blocked releases its reservation.
 - Switch: `THOUGHT_PHYSIOLOGY_SHADOW_BID_ENABLED` (default true). The bid runs as a background task
   and never delays the step.
+
+## Rest mode
+
+While circe rests, the painting-gap and failed-streak alarms do not open. Hours without a painting are not counted across a rest. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

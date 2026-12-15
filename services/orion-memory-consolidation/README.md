@@ -284,3 +284,7 @@ bash scripts/smoke_memory_consolidation_gate.sh
 ```
 
 Gate smoke runs deterministic unit tests (greeting skip + substantive propose). Pipeline smoke requires live stack (bus, sql-writer, postgres, llm-gateway, cortex).
+
+## Rest mode
+
+While circe rests, both retry loops wait and spend no attempt. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

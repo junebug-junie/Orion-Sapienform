@@ -75,3 +75,13 @@ def test_an_urgent_run_waiting_on_a_resting_host_emails_nobody(resting, severity
     [req] = [r for r in notify.sent if r.dedupe_key.endswith(":no_gpu")]
     assert (req.severity, req.channels_requested) == (severity, channels)
     assert ("resting" in req.body_text) is bool(resting)
+
+
+@pytest.mark.parametrize("resting,blocked", [(["circe"], "host_resting"), (["hecate"], None), ([], None)])
+def test_no_outreach_door_composes_while_nothing_can_write_the_message(resting, blocked):
+    from test_endogenous_outreach import _outreach
+
+    outreach = _outreach(recent_chat_sec=0.0)
+    outreach._bus = SimpleNamespace(redis=_redis(*resting))
+    asyncio.run(outreach.refresh_human_gates())
+    assert outreach.blocked_reason(skip_rate_gates=True) == blocked

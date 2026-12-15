@@ -10,6 +10,8 @@ on:
       - 'orion/biometrics/node_catalog.py'
       - 'orion/substrate/biometrics_loop/**'
       - 'config/gpu_pool.yaml'
+      - 'orion/gpu_pool/**'
+      - 'orion/grammar/act_ledger.py'
       - 'services/orion-equilibrium-service/**'
       - '.github/workflows/rest-mode-tests.yml'
 permissions:
@@ -28,7 +30,7 @@ jobs:
             requirements-dev.txt
       - run: pip install -r services/orion-equilibrium-service/requirements.txt -r requirements-dev.txt pytest-asyncio
       - name: The record, its readers and the biometrics loop
-        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/rest_mode/tests
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/rest_mode/tests orion/gpu_pool/tests/test_rest_mode.py
       - name: A resting circe through the health service
         working-directory: services/orion-equilibrium-service
         run: |

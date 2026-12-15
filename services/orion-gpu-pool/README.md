@@ -585,3 +585,7 @@ the vLLM host as a producer. Default llama.cpp role serialization omits
 
 Existing readers reject unknown role fields: rebuild readers of pool config
 before **activating** a vLLM role. See the [Hecate runbook](../../docs/runbooks/hecate-glm53-vllm.md).
+
+## Rest mode
+
+A role on a resting machine reads `resting`. Work that only a resting machine could do is refused with `shed:host_resting`; held and retryable work keeps its place. A resting machine that still answers keeps serving. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

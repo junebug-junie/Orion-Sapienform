@@ -1335,9 +1335,10 @@ used, and how much of one fixed amount of attention reaches it along links from 
 anything.** `WORKING_CONTEXT_STEERS=true` only logs a warning today. The list of things is kept 30 days, what was held 180.
 
 **One read of the now in ten comes in random order** (`NOW_SHUFFLE_SHARE`), so that a later replay can tell "cited because
-it was first" from "cited because it mattered". Same rows; pinned and held rows keep their places. `play` and
-`field_goals` are never shuffled. Which reads were shuffled is kept in `experience_shown_shuffle` and is not in the
-response or the logs. Orion can read it through `orion_scope.experience_shown_shuffle`, which opens by itself after 100
+it was first" from "cited because it mattered". Same rows; pinned and held rows keep their places. `play`,
+`field_goals` and `projects` are never shuffled: no model chooses their cites. Which reads were shuffled, and the order
+each was shown in, is kept in `experience_shown_shuffle` and is not in the response or the logs. For those reads
+`experience_shown.event_ids` is sorted by id, because the order alone would give a shuffled read away. Orion can read it through `orion_scope.experience_shown_shuffle`, which opens by itself after 100
 usable shuffled reads.
 
 | Key | Ships as | Off means |

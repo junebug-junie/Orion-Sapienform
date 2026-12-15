@@ -506,6 +506,7 @@ class PrimeRuntime(MindLoopRuntime):
         self._stretch_unseen: Optional[tuple[datetime, TemporalCatchupV1]] = None
         self._stretch_shown: Optional[TemporalCatchupV1] = None
         self._stretch_note_ids: list[str] = []
+        self._stretch_cites: list[str] = []  # what the thought cited, kept for the one retry of a failed close
         # Hunger (integration Part B, orion/prime/hunger.py). The durable-runs read (surprise, connection) is cached
         # for PRIME_HUNGER_READ_SEC; the needs are recomputed every tick. ``_thought_need``: the need that woke the
         # thought being built (set by _woke_note, cleared after the thought); ``_shown_needs``: what its frame showed.
@@ -911,7 +912,10 @@ class PrimeRuntime(MindLoopRuntime):
         if not reached or page is None or not page.episodes:
             return
         self._stretch_unseen, self._stretch_shown = None, page
-        self._stretch_note_ids = episode_ids(page)
+        self._stretch_note_ids, self._stretch_cites = episode_ids(page), []
+        # How far behind the reading is: oldest first, so the first episode shown is the oldest unread one.
+        logger.info("prime_stretch_shown episodes=%d waiting=%d oldest_at=%s", len(page.episodes), page.remaining,
+                    page.episodes[0].at.isoformat())
 
     async def _close_stretch(self, cites: list[str], thought_id: str) -> str:
         """Mark the shown episodes read. Called once the model was reached; a failed post leaves them unread and
@@ -922,6 +926,8 @@ class PrimeRuntime(MindLoopRuntime):
         use = await self._record_now_use(shown_id=page.shown_id, cites=cites, thought_id=thought_id)
         if use != "failed":
             self._stretch_shown = None
+        else:
+            self._stretch_cites = cites
         return use
 
     def _thought_close_note(self, woke: str, note: str) -> str:
@@ -938,7 +944,7 @@ class PrimeRuntime(MindLoopRuntime):
         if self._stretch_shown is not None:
             # The model saw the stretch but the thought did not conclude (preempted, an unusable answer), or the close
             # post failed: it was read either way.
-            await self._close_stretch([], self._thought_id or "")
+            await self._close_stretch(self._stretch_cites, self._thought_id or "")
             self._stretch_shown = None
         await self._flush_concern_acts()
 

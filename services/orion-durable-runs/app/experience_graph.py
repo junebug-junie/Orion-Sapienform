@@ -24,6 +24,7 @@ from psycopg.types.json import Jsonb
 
 from orion.refs import canonical_ref
 from orion.schemas.working_context import ORIGIN_BACKFILL, ORIGIN_EARNED, ExperienceEdgeV1, HolderV1, WorkingContextV1
+from orion.temporal_self.now import CODE_CITED_ORGANS
 from orion.working_context.strength import (
     MAX_CONCERNS,
     PER_KIND_HELD,
@@ -79,7 +80,11 @@ WHERE a.verb = 'look' AND a.actor = 'hub.world_pulse_read' AND a.opened_at > %(l
 WRITERS: tuple[LinkWriter, ...] = (
     LinkWriter("memory", """
 SELECT 'memory_episode:' || r.memory_id AS from_ref, 'referent:' || r.node_id AS to_ref, 'about' AS kind,
-  'episode_memory_referent:' || r.memory_id || ':' || r.referent_key AS evidence_ref, m.created_at AS observed_at
+  'episode_memory_referent:' || r.memory_id || ':' || r.referent_key AS evidence_ref,
+  -- Moved to another named thing since it was linked: known only from now on, not from when the memory was made.
+  CASE WHEN EXISTS (SELECT 1 FROM experience_edge x WHERE x.from_ref = 'memory_episode:' || r.memory_id AND x.kind = 'about'
+      AND x.evidence_ref = 'episode_memory_referent:' || r.memory_id || ':' || r.referent_key
+      AND x.to_ref <> 'referent:' || r.node_id) THEN %(hi)s::timestamptz ELSE m.created_at END AS observed_at
 FROM episode_memory_referent r JOIN episode_memory m USING (memory_id)
 WHERE r.node_id IS NOT NULL AND m.created_at > %(lo)s AND m.created_at <= %(hi)s
 """),
@@ -126,15 +131,15 @@ FROM reverie_question q JOIN curiosity_run_outcomes o ON o.run_id = q.outcome->>
 WHERE q.outcome_at > %(lo)s AND q.outcome_at <= %(hi)s
 """),
     # A checked cite. Prime's cites name the thought; its experience is named by its act, and the event holds both. An
-    # arc cite names no experience the reader chose, and field_goals' cites are picked by code: neither is a link.
-    LinkWriter("cites", """
+    # arc cite names no experience the reader chose, and CODE_CITED_ORGANS' cites are picked by code: neither is a link.
+    LinkWriter("cites", f"""
 SELECT coalesce(t.event_id, u.citing_ref) AS from_ref, u.event_id AS to_ref, 'cites' AS kind,
   'experience_use:' || u.use_id AS evidence_ref, u.cited_at AS observed_at
 FROM experience_use u LEFT JOIN LATERAL (
   SELECT e.event_id FROM temporal_self_event e
   WHERE u.citing_ref LIKE 'prime_thought:%%' AND e.source_kind = 'prime_thought' AND u.citing_ref = ANY(e.related_refs)
     AND e.occurred_at > u.cited_at - interval '3 days' AND e.occurred_at < u.cited_at + interval '3 days' LIMIT 1) t ON true
-WHERE position('|' in u.citing_ref) = 0 AND u.citing_organ <> 'field_goals'
+WHERE position('|' in u.citing_ref) = 0 AND u.citing_organ NOT IN ({", ".join(f"'{o}'" for o in sorted(CODE_CITED_ORGANS))})
   AND (u.citing_ref NOT LIKE 'prime_thought:%%' OR t.event_id IS NOT NULL)
   AND u.cited_at > %(lo)s AND u.cited_at <= %(hi)s
 """),
@@ -220,8 +225,9 @@ SELECT from_ref, to_ref, weight, observed_at FROM experience_edge WHERE observed
 
 
 async def load_stored(conn: Any, refs: Sequence[str], at: datetime) -> dict[str, datetime]:
-    """When each experience was first stored. A row rewritten later (a revised drive) has only its newer time left, so
-    the time it was lived stands in for a moment before that."""
+    """When each experience was first stored. A row rewritten later (a revised drive) has only its newer time left, so the
+    time it was lived stands in. That adds no later knowledge: every ref asked for is an end of a link stored by ``at``,
+    or was shown at ``at``."""
     return {r["event_id"]: r["at"] for r in await _rows(conn, """
 SELECT event_id, CASE WHEN ingested_at <= %(at)s THEN ingested_at ELSE occurred_at END AS at
 FROM temporal_self_event WHERE event_id = ANY(%(refs)s::text[]) AND occurred_at <= %(at)s
@@ -242,10 +248,12 @@ FROM temporal_self_event WHERE occurred_at > %(lo)s AND occurred_at <= %(at)s GR
 
 
 async def load_held(conn: Any, at: datetime, concerns: Sequence[str]) -> list[HolderV1]:
-    """What held attention at ``at``: the turn, Prime's concerns (given), the 5 newest open questions and wants."""
+    """What held attention at ``at``: the turn, Prime's concerns (given), the 5 newest open questions and wants. The turn
+    comes from the chat log itself (created_at is when its row was stored): the diary gets it about 6 minutes later."""
     held = [HolderV1(ref=f"chat_turn:{r['ref']}", why="turn") for r in await _rows(conn, """
-SELECT source_ref AS ref FROM temporal_self_event WHERE source_kind = 'chat_turn' AND payload_json->>'speaker' = 'juniper'
-  AND occurred_at > %(lo)s AND occurred_at <= %(at)s ORDER BY occurred_at DESC LIMIT 1
+SELECT id AS ref FROM chat_history_log WHERE source = 'hub_orion' AND btrim(coalesce(prompt, '')) <> ''
+  AND created_at > (%(lo)s::timestamptz AT TIME ZONE 'UTC') AND created_at <= (%(at)s::timestamptz AT TIME ZONE 'UTC')
+ORDER BY created_at DESC LIMIT 1
 """, lo=at - TURN_WINDOW, at=at)]
     held += [HolderV1(ref=c, why="concern") for c in concerns[:MAX_CONCERNS]]
     held += [HolderV1(ref=f"reverie_question:{r['ref']}", why="question") for r in await _rows(conn, """
@@ -314,6 +322,7 @@ INSERT INTO experience_blind_window (window_id, closes_at) VALUES (%(id)s, %(at)
 
 
 async def count_shuffled(conn: Any, now: datetime) -> int:
+    """Never logged or shown: a count that steps by one right after a read closed would point at that read."""
     n = int((await _rows(conn, SHUFFLE_COUNT_SQL))[0]["n"])
     if n >= SHUFFLE_READS_WANTED:
         await conn.execute(CLOSE_WINDOW_SQL, {"id": SHUFFLE_WINDOW_ID, "at": now})
@@ -413,9 +422,8 @@ SELECT coalesce(has_table_privilege(to_regclass('experience_shown_shuffle')::oid
             return
         self.passes += 1
         self.last_error = None
-        # The shuffle count is not secret (Orion may know how many); which reads is.
         self.last = {"at": now.isoformat(), "links": links, "held": len(ctx.held), "things": ctx.things_total,
-                     "warm": sum(1 for t in ctx.things if t.context > 0), "shuffled_usable_reads": shuffled}
+                     "warm": sum(1 for t in ctx.things if t.context > 0), "shuffle_marks": "open" if shuffled >= SHUFFLE_READS_WANTED else "hidden"}
         logger.info("experience_graph_pass %s", self.last)
 
     async def run_forever(self, stop: asyncio.Event) -> None:

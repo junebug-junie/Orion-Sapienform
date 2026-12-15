@@ -58,6 +58,10 @@ logger = logging.getLogger(__name__)
 # A related ref longer than this is not an id (stored consolidation_window_close rows hold whole chat turns, #4752);
 # it is left out of the item, never cut. Real refs: reading URLs run to ~225 chars, act object_refs are cut at 300.
 NOW_REF_MAX = 512
+# Organs whose cites code picks from the list (field_goals, projects). Such a cite says nothing about what drew a reader.
+CODE_CITED_ORGANS = frozenset({"field_goals", "projects"})
+# Reads no model chooses from: those, and play, which shows its first 3 rows.
+NO_CHOICE_ORGANS = CODE_CITED_ORGANS | {"play"}
 NOW_MAX_PINNED = 3  # a need's content rows a reader may pin into its now (build_now ``pinned``)
 USE_WINDOW = timedelta(hours=24)  # a use counts for the metric when cited within 24 h of the event
 EXPERIENCE_PREFIX = "experience:"

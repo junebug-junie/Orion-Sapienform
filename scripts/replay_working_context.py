@@ -49,10 +49,10 @@ from orion.working_context.strength import Graph, context_strengths, own_strengt
 RESULT = ROOT / "docs/superpowers/evals/working-context-grading.json"
 DENVER = ZoneInfo("America/Denver")
 READS_SQL = """
-SELECT s.shown_id, s.reader_organ AS organ, s.reader_run_ref AS run_ref, s.event_ids, s.shown_at,
-  ARRAY(SELECT u.event_id FROM experience_use u WHERE u.shown_id = s.shown_id) AS cited,
-  EXISTS (SELECT 1 FROM experience_shown_shuffle x WHERE x.shown_id = s.shown_id AND x.shuffled) AS shuffled
-FROM experience_shown s
+SELECT s.shown_id, s.reader_organ AS organ, s.reader_run_ref AS run_ref, coalesce(x.shown_order, s.event_ids) AS event_ids,
+  s.shown_at, coalesce(x.shuffled, false) AS shuffled,
+  ARRAY(SELECT u.event_id FROM experience_use u WHERE u.shown_id = s.shown_id AND position('|' in u.citing_ref) = 0) AS cited
+FROM experience_shown s LEFT JOIN experience_shown_shuffle x USING (shown_id)
 WHERE s.closed_at IS NOT NULL AND s.shown_at >= %(lo)s AND s.shown_at < %(hi)s ORDER BY s.shown_at
 """
 
@@ -120,10 +120,9 @@ async def main(argv: list[str] | None = None) -> int:
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--older", action="store_true")
     mode.add_argument("--grade", action="store_true")
-    ap.add_argument("--result", type=Path, default=RESULT, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
-    if args.grade and args.result.exists():
-        print(f"refused: the newer reads were already graded ({args.result}). A changed formula needs reads made after it.")
+    if args.grade and RESULT.exists():
+        print(f"refused: the newer reads were already graded ({RESULT}). A changed formula needs reads made after it.")
         return 2
 
     from psycopg import AsyncConnection
@@ -148,8 +147,8 @@ async def main(argv: list[str] | None = None) -> int:
             return 2
         _, _, reads = await collect(conn, GRADE_FROM, now, score=True)
     result = {"graded_at": now.isoformat(), "from": GRADE_FROM.isoformat(), **grade(reads), "counts": counts}
-    args.result.parent.mkdir(parents=True, exist_ok=True)
-    args.result.write_text(json.dumps(result, indent=1) + "\n")
+    RESULT.parent.mkdir(parents=True, exist_ok=True)
+    RESULT.write_text(json.dumps(result, indent=1) + "\n")
     print(json.dumps(result, indent=1))
     return 0
 

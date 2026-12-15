@@ -523,15 +523,14 @@ SELECT event_id FROM temporal_self_event WHERE source_kind = 'chat_turn' AND sou
 LAST_SHOWN_SQL = ("SELECT max(shown_at) AS at FROM experience_shown"
                   " WHERE reader_organ = %(o)s AND advances_cursor AND closed_at IS NOT NULL")
 INSERT_SHOWN_SQL = """
-INSERT INTO experience_shown (shown_id, reader_organ, reader_run_ref, event_ids, since, shown_at, advances_cursor,
-  pinned_ids, held_ids)
-VALUES (%(shown_id)s, %(reader_organ)s, %(reader_run_ref)s, %(event_ids)s, %(since)s, %(shown_at)s, %(advances_cursor)s,
-  %(pinned_ids)s, %(held_ids)s)
+INSERT INTO experience_shown (shown_id, reader_organ, reader_run_ref, event_ids, since, shown_at, advances_cursor)
+VALUES (%(shown_id)s, %(reader_organ)s, %(reader_run_ref)s, %(event_ids)s, %(since)s, %(shown_at)s, %(advances_cursor)s)
 """
-# Whether this read's list was shuffled (issue #5155, A7). Its own table, which orion_readonly is never granted.
+# Whether this read's list was shuffled, and the order it was shown in (issue #5155, A7). Its own table, which
+# orion_readonly is never granted: the order alone would give a shuffled read away.
 INSERT_SHUFFLE_SQL = """
-INSERT INTO experience_shown_shuffle (shown_id, shuffled, share, drawn_at)
-VALUES (%(shown_id)s, %(shuffled)s, %(share)s, %(at)s)
+INSERT INTO experience_shown_shuffle (shown_id, shuffled, share, shown_order, pinned_ids, held_ids, drawn_at)
+VALUES (%(shown_id)s, %(shuffled)s, %(share)s, %(shown_order)s, %(pinned_ids)s, %(held_ids)s, %(at)s)
 """
 SHOWN_BY_ID_SQL = "SELECT shown_id, reader_organ, event_ids, shown_at FROM experience_shown WHERE shown_id = %(s)s"
 # The same row, locked: concurrent cite calls on one shown row are serialized, so the 3-cite cap holds.
@@ -759,15 +758,17 @@ class ExperienceStore:
                            advances_cursor: bool = True, pinned_ids: Optional[list[str]] = None,
                            held_ids: Optional[list[str]] = None, shuffled: Optional[bool] = None,
                            shuffle_share: float = 0.0) -> None:
-        """``shuffled``: the draw's answer, None when this read was not one that can be shuffled (nothing is stored)."""
+        """``shuffled``: the draw's answer, None when this read was not one that can be shuffled (no mark is stored). A
+        read that drew keeps its order in the mark's table, and its ids here are sorted."""
         async with self._pool.connection() as conn, conn.transaction():
             await conn.execute(INSERT_SHOWN_SQL, {
                 "shown_id": shown_id, "reader_organ": reader_organ, "reader_run_ref": reader_run_ref,
-                "event_ids": event_ids, "since": since, "shown_at": shown_at, "advances_cursor": advances_cursor,
-                "pinned_ids": pinned_ids, "held_ids": held_ids})
+                "event_ids": event_ids if shuffled is None else sorted(event_ids), "since": since, "shown_at": shown_at,
+                "advances_cursor": advances_cursor})
             if shuffled is not None:
                 await conn.execute(INSERT_SHUFFLE_SQL, {"shown_id": shown_id, "shuffled": shuffled,
-                                                        "share": shuffle_share, "at": shown_at})
+                                                        "share": shuffle_share, "at": shown_at, "shown_order": event_ids,
+                                                        "pinned_ids": pinned_ids or [], "held_ids": held_ids or []})
 
     async def record_cites(self, shown_id: str, decide: Callable[[dict, list[str]], Any],
                            closed_at: Optional[datetime] = None) -> Any:

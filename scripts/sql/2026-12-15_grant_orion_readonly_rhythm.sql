@@ -14,7 +14,7 @@ BEGIN;
 SET LOCAL lock_timeout = '10s';
 CREATE SCHEMA IF NOT EXISTS orion_scope;
 CREATE OR REPLACE VIEW orion_scope.experience_shown_shuffle AS
-  SELECT x.shown_id, x.shuffled, x.share, x.drawn_at
+  SELECT x.shown_id, x.shuffled, x.share, x.shown_order, x.pinned_ids, x.held_ids, x.drawn_at
     FROM public.experience_shown_shuffle x
    WHERE EXISTS (SELECT 1 FROM public.experience_blind_window w
                   WHERE w.window_id = 'now_shuffle' AND w.closes_at <= now());

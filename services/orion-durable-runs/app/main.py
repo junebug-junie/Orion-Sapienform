@@ -1464,7 +1464,6 @@ async def temporal_self_arc(arc_id: str):
 # --- Orion's now (docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md, A3/A4) ----
 
 
-NOW_NEVER_SHUFFLED = frozenset({"play", "field_goals"})
 
 
 def _now_store():
@@ -1486,8 +1485,7 @@ async def _now_read(coro):
     except (UndefinedTable, UndefinedColumn) as exc:
         raise HTTPException(503, "Orion's now tables missing: apply "
                                  "services/orion-sql-db/manual_migration_experience_now_v1.sql and "
-                                 "manual_migration_experience_shown_closed_v1.sql and "
-                                 "manual_migration_experience_graph_v1.sql") from exc
+                                 "manual_migration_experience_shown_closed_v1.sql") from exc
 
 
 # The cursor (#3498) is the cut-off of the organ's newest CLOSED read (POST /temporal-self/now/use). The bound on
@@ -1521,7 +1519,7 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
 
     from orion.integration.organs import load_organs
     from orion.schemas.temporal_self import NOW_MAX_PER_ORGAN
-    from orion.temporal_self.now import build_now
+    from orion.temporal_self.now import NO_CHOICE_ORGANS, build_now
 
     store = _now_store()
     registry = load_organs()
@@ -1563,10 +1561,9 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
         # never exceeds it. (A held row inside the window but past the per-kind cut is already in ``total``.)
         rows, total = rows + extra, total + sum(1 for r in extra if r.get("before_window", True))
     # One read in ten is shown in random order (Juniper's yes, 2026-12-15; issue #5155, A7), to tell "good ranking" from
-    # "read first". Only a read a run will choose from: play shows its first 3 rows and field_goals' cites are picked by
-    # code. Never logged and never in the body: the reader must not know.
+    # "read first". Only a read a run will choose from (NO_CHOICE_ORGANS). Never logged and never in the body: the reader must not know.
     share = _settings.now_shuffle_share
-    draws = (bool(run_ref) and share > 0 and organ not in NOW_NEVER_SHUFFLED
+    draws = (bool(run_ref) and share > 0 and organ not in NO_CHOICE_ORGANS
              and experience_graph is not None and experience_graph.can_mark_shuffles)
     shuffled = draws and random.random() < share
     placed: dict[str, list[str]] = {}

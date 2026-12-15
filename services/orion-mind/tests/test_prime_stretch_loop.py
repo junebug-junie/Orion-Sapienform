@@ -95,9 +95,10 @@ def test_a_thought_the_model_saw_but_could_not_conclude_still_closes():
 
 def test_a_failed_close_never_fails_the_thought_and_is_tried_once_more():
     posts = Posts(raises=urllib.error.URLError("refused"))
-    rt = rt_with(catch_page(), posts=posts)
+    rt = rt_with(catch_page(), posts=posts, reply=answer(IDS[1]))
     asyncio.run(rt.tick())
-    assert len(posts.calls) == 2 and rt.state.last_reading == "the reading was about heat"
+    assert [b["cites"] for _u, b in posts.calls] == [[IDS[1]]] * 2  # the retry still says what was cited
+    assert rt.state.last_reading == "the reading was about heat"
 
 
 @pytest.mark.parametrize("bad", [urllib.error.URLError("refused"), TimeoutError("t")])

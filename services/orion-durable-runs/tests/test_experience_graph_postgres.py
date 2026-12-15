@@ -57,7 +57,9 @@ async def seed(pool):
     async with pool.connection() as conn:
         for s in fdb.statements(EXTRA):
             await conn.execute(s)
-    await event(pool, "chat_turn:c-now", ago(minutes=5), speaker="juniper")
+    # The turn itself is in the chat log at once; the diary row comes minutes later.
+    await run_sql(pool, ("INSERT INTO chat_history_log (id, source, prompt, created_at) VALUES"
+                         " ('c-now', 'hub_orion', 'hi', %s::timestamptz AT TIME ZONE 'UTC')", (ago(minutes=5),)))
     await event(pool, f"prime_thought:{ACT}", ago(minutes=50), related=[f"act:{ACT}", "prime_thought:t1"])
     for i, (m, at) in enumerate(((M[0], ago(minutes=4)), (M[1], ago(days=20)))):
         await run_sql(pool, ("INSERT INTO episode_memory (memory_id, occurred_at, created_at) VALUES (%s, %s, %s)", (m, at, at)),
@@ -82,7 +84,7 @@ async def seed(pool):
         ("INSERT INTO orion_want_event VALUES ('w1', 'want', 'active', %s, 'c-now')", (ago(minutes=3),)),
         ("INSERT INTO dream_day VALUES ('2026-12-14', %s, %s)", ([M[1]], ago(hours=9))),
         "INSERT INTO experience_shown (shown_id, reader_organ, event_ids, since, shown_at) VALUES ('s', 'prime', '{}', now(), now())")
-    for uid, organ, ref in (("u1", "prime", "prime_thought:t1"), ("u2", "prime", "prime_thought:unknown"),
+    for uid, organ, ref in (("u0", "projects", "correlation:z"), ("u1", "prime", "prime_thought:t1"), ("u2", "prime", "prime_thought:unknown"),
                             ("u3", "chat", "thought_decision:z|arc:1"), ("u4", "field_goals", "field_goal:g")):
         await run_sql(pool, ("INSERT INTO experience_use (use_id, event_id, citing_organ, citing_ref, shown_id, cited_at)"
                              " VALUES (%s, 'chat_turn:c-now', %s, %s, 's', %s)", (uid, organ, ref, ago(minutes=2))))
@@ -211,7 +213,7 @@ def test_the_route_draws_stores_the_mark_apart_and_says_nothing(monkeypatch, cap
         await main.temporal_self_now("curiosity", run_ref="curiosity_run:0")
         assert await marks() == []
         loop.can_mark_shuffles = True
-        for organ, ref in (("play", "retro_line:1"), ("field_goals", "field_goal:1"), ("curiosity", None)):
+        for organ, ref in (("play", "retro_line:1"), ("field_goals", "field_goal:1"), ("projects", "correlation:1"), ("curiosity", None)):
             await main.temporal_self_now(organ, run_ref=ref)
         assert await marks() == []
         body = await main.temporal_self_now("curiosity", run_ref="curiosity_run:1", held=["chat_turn:1"])
@@ -219,9 +221,11 @@ def test_the_route_draws_stores_the_mark_apart_and_says_nothing(monkeypatch, cap
         assert mark["shown_id"] == body["shown_id"] and mark["shuffled"] is True and mark["share"] == 0.1
         assert "shuffl" not in json.dumps(body) and "shuffl" not in caplog.text
         async with pool.connection() as conn:
-            row = await (await conn.execute("SELECT pinned_ids, held_ids, event_ids FROM experience_shown WHERE shown_id = %s",
-                                            (body["shown_id"],))).fetchone()
-        assert row["pinned_ids"] == [] and row["held_ids"] == ["chat_turn:1"] == row["event_ids"][:1]
+            row = await (await conn.execute("SELECT s.event_ids, x.* FROM experience_shown s JOIN experience_shown_shuffle x"
+                                            " USING (shown_id) WHERE shown_id = %s", (body["shown_id"],))).fetchone()
+        shown = [i["event_id"] for i in body["items"]]
+        assert row["pinned_ids"] == [] and row["held_ids"] == ["chat_turn:1"] == shown[:1] and row["shown_order"] == shown
+        assert row["event_ids"] == sorted(shown) != shown  # what Orion can read gives no order, so no hint
         monkeypatch.setattr(main.random, "random", lambda: 0.5)
         await main.temporal_self_now("curiosity", run_ref="curiosity_run:2")
         assert [m["shuffled"] for m in await marks()].count(False) == 1  # a read that drew "no" is stored too
@@ -263,7 +267,7 @@ def test_the_hidden_mark_opens_by_itself_once_a_hundred_usable_reads_are_in():
                 for i in range(100):
                     await conn.execute("INSERT INTO experience_shown (shown_id, reader_organ, event_ids, since, shown_at, closed_at)"
                                        " VALUES (%s, %s, '{a:1,b:2}', now(), now(), now())", (f"s{i}", "reverie" if i == 99 else "dream"))
-                    await conn.execute("INSERT INTO experience_shown_shuffle VALUES (%s, true, 0.1, now())", (f"s{i}",))
+                    await conn.execute("INSERT INTO experience_shown_shuffle VALUES (%s, true, 0.1, '{}', '{}', '{}', now())", (f"s{i}",))
                     await conn.execute("INSERT INTO experience_use (use_id, event_id, citing_organ, citing_ref, shown_id, cited_at)"
                                        " VALUES (%s, 'a:1', 'dream', 'x:1', %s, now())", (f"u{i}", f"s{i}"))
                 assert await G.count_shuffled(conn, NOW) == 99  # reverie's is not counted
@@ -309,10 +313,40 @@ def test_the_replay_counts_by_default_and_refuses_to_grade_early_or_twice(monkey
         counts = json.loads(capsys.readouterr().out)
         assert (counts["usable_reads"], counts["cited_one_and_left_one"]) == (1, 2) and "scores" not in counts
         assert await replay.main(["--grade"]) == 2 and "Nothing was scored" in capsys.readouterr().out
-        done = tmp_path / "graded.json"
-        done.write_text("{}")
-        assert await replay.main(["--grade", "--result", str(done)]) == 2 and "already graded" in capsys.readouterr().out
+        monkeypatch.setattr(replay, "RESULT", tmp_path / "graded.json")
+        replay.RESULT.write_text("{}")
+        assert await replay.main(["--grade"]) == 2 and "already graded" in capsys.readouterr().out
         assert await replay.main(["--older"]) == 0 and json.loads(capsys.readouterr().out)["older_reads"] == 0
+    with_db(go)
+
+
+def test_a_missing_migration_never_breaks_a_read(monkeypatch):
+    async def go(pool):
+        import app.main as main
+
+        await run_sql(pool, "DROP TABLE experience_shown_shuffle", "DROP TABLE experience_edge", "DROP TABLE working_context_snapshot")
+        monkeypatch.setattr(main, "_checkpointer_cm", pool)
+        loop = loop_for(pool)
+        await loop.tick()
+        monkeypatch.setattr(main, "experience_graph", loop)
+        monkeypatch.setattr(main.random, "random", lambda: 0.0)
+        await event(pool, "memory_episode:1", NOW - timedelta(minutes=30))
+        assert loop.last_error and loop.can_mark_shuffles is False
+        body = await main.temporal_self_now("curiosity", run_ref="curiosity_run:1")
+        assert [i["event_id"] for i in body["items"]] == ["memory_episode:1"]
+        assert (await main.temporal_self_catch_up(run_ref="prime_thought:1"))["episodes"] is not None
+    with_db(go)
+
+
+def test_a_memory_moved_to_another_thing_is_linked_to_it_only_from_then_on():
+    async def go(pool):
+        await seed(pool)
+        await G.write_links(pool, NOW)
+        await run_sql(pool, ("UPDATE episode_memory_referent SET node_id = 'referent-new' WHERE memory_id = %s AND node_id = %s", (M[0], OVEN)))
+        await G.write_links(pool, NOW)
+        got = await edges(pool)
+        assert got[(f"memory_episode:{M[0]}", "about", "referent:referent-new")]["observed_at"] == NOW
+        assert got[(f"memory_episode:{M[0]}", "about", f"referent:{OVEN}")]["observed_at"] == NOW - timedelta(minutes=4)
     with_db(go)
 
 

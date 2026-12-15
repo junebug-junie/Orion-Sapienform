@@ -17,11 +17,13 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Mapping, Optional, Sequence
 
+from orion.temporal_self.now import NO_CHOICE_ORGANS
+
 RANKINGS = ("shown_order", "recency", "own_strength", "full")
 MIN_READS, MIN_DAYS, ALPHA = 300, 21, 0.05
 PERMUTATIONS = 20_000
 APART = frozenset({"reverie", "prime"})                       # reported, never pooled: seeded or held reads
-LEFT_OUT = frozenset({"play", "field_goals", "prime_catchup"})  # not a list a run chose from, or shown in time order
+LEFT_OUT = NO_CHOICE_ORGANS | {"prime_catchup"}                # not a list a run chose from, or shown in time order
 GRADE_FROM = datetime.fromisoformat("2026-12-01T00:00:00+00:00")  # newer reads are graded once, together
 
 

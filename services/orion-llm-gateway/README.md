@@ -498,6 +498,19 @@ OpenAI passthrough preserves streaming, tool payloads and the existing lease
 lifecycle. Anthropic passthrough refuses a vLLM grant with HTTP 400
 `unsupported_backend_protocol` and releases it. The pinned fork has an
 Anthropic endpoint, but Orion's integration with it has not been validated.
+The verified deep worker (`deep.thinker.v1`) is the exception: it accepts Anthropic Messages.
+
+The deep worker's chat template accepts `low`, `medium` and `xhigh` thinking effort; `high` and
+`max` return HTTP 400. Claude Code sends `high`. The map from a caller's
+word to the template's word lives with the model: `effort.aliases` on its profile in
+`config/llm_profiles.yaml` (`high` and `max` become `xhigh` today). On a vLLM grant both the HTTP
+passthrough and the bus path apply the granted profile's map (`app/vllm_effort.py`); no map means the
+request is forwarded as sent. Each rewrite logs `vllm_effort_rewritten` with the correlation id, profile,
+field, word in and word out. llama.cpp and Strata grants are never touched. The profile file is baked
+into this image, so a map change needs a gateway rebuild. Every `backend: vllm` profile must state
+`effort`, and `effort.checked_for` must equal its `model_id`, so changing
+`model_id` without rechecking the map fails a test. New weights under the same path are not noticed.
+
 The model-list backend is `mixed` when a route can be granted different backend
 types; it is not a promise that every role supports Anthropic.
 

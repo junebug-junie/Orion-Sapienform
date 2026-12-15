@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -318,12 +319,15 @@ def test_log_files_roll_daily_and_old_ones_are_removed(tmp_path):
     old.write_text("{}\n")
     other_lane = tmp_path / "fast-2000-01-01.jsonl"
     other_lane.write_text("{}\n")
-    log.write({"ts": "2026-11-14T00:00:00.000+00:00", "x": 1})
-    log.write({"ts": "2026-11-15T00:00:00.000+00:00", "x": 2})
+    # Relative days: fixed ones age past the retention and get pruned by the code under test.
+    today = datetime.now(timezone.utc)
+    first, second = ((today - timedelta(days=n)).strftime("%Y-%m-%d") for n in (1, 0))
+    log.write({"ts": f"{first}T00:00:00.000+00:00", "x": 1})
+    log.write({"ts": f"{second}T00:00:00.000+00:00", "x": 2})
     log.close()
     assert not old.exists() and other_lane.exists()   # each door prunes only its own lane
-    assert (tmp_path / "chat-2026-11-14.jsonl").read_text().count("\n") == 1
-    assert (tmp_path / "chat-2026-11-15.jsonl").exists()
+    assert (tmp_path / f"chat-{first}.jsonl").read_text().count("\n") == 1
+    assert (tmp_path / f"chat-{second}.jsonl").exists()
 
 
 def test_the_host_header_can_be_set_for_an_engine_that_needs_it(tmp_path):

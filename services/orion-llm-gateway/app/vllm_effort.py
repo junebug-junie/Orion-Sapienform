@@ -1,25 +1,41 @@
-"""Translate thinking levels the deep worker's chat template does not know.
+"""Translate a caller's thinking-effort word into one the granted vLLM model accepts.
 
-The Qwen3.8 template on hecate accepts only low, medium and xhigh and raises on anything else,
-which vLLM returns as a 400. Claude Code sends ``output_config.effort: "high"`` on agent turns, so
-every FCC turn on that worker failed (2026-12-15). Unsloth's copy of the same template reads high
-as xhigh; this does the same for both levels above medium that the template lacks.
+Chat templates differ: the Qwen3.8 template on hecate raises on "high" (vLLM returns a 400), the GLM
+one accepts it. Claude Code sends ``output_config.effort: "high"`` on every agent turn. So the map
+belongs to the model: ``effort.aliases`` on its profile in config/llm_profiles.yaml.
 """
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
-_EFFORT_ALIASES = {"high": "xhigh", "max": "xhigh"}
+from .settings import settings
+
+logger = logging.getLogger("orion-llm-gateway.vllm_effort")
+
+_registry = settings.load_profile_registry()
 
 
-def with_supported_effort(payload: dict[str, Any]) -> dict[str, Any]:
-    """Map high/max to xhigh wherever a caller can set it; leave every other value alone."""
+def effort_aliases(profile_name: str | None) -> dict[str, str]:
+    profile = _registry.profiles.get(profile_name or "")
+    if profile is None:
+        # The worker runs a profile this gateway build does not carry: forward as sent, but say so.
+        logger.warning("vllm_effort_profile_unknown profile=%s", profile_name)
+        return {}
+    return profile.effort.aliases if profile.effort else {}
+
+
+def with_supported_effort(payload: dict[str, Any], profile_name: str | None) -> dict[str, Any]:
+    """Apply the profile's map wherever a caller can set effort; every other value passes unchanged."""
+    aliases = effort_aliases(profile_name)
+    if not aliases:
+        return payload
     result = dict(payload)
     if isinstance(result.get("reasoning_effort"), str):
-        result["reasoning_effort"] = _EFFORT_ALIASES.get(result["reasoning_effort"], result["reasoning_effort"])
+        result["reasoning_effort"] = aliases.get(result["reasoning_effort"], result["reasoning_effort"])
     for outer, inner in (("output_config", "effort"), ("chat_template_kwargs", "reasoning_effort")):
         block = result.get(outer)
         if isinstance(block, dict) and isinstance(block.get(inner), str):
-            result[outer] = {**block, inner: _EFFORT_ALIASES.get(block[inner], block[inner])}
+            result[outer] = {**block, inner: aliases.get(block[inner], block[inner])}
     return result

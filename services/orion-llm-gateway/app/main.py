@@ -41,6 +41,7 @@ from .embed_publish import publish_assistant_embedding
 from .models import ChatBody
 from .resource_lease import ResourceLeaseRejected, gpu_lease_from_options
 from .settings import settings
+from .vllm_effort import with_supported_effort
 
 logger = logging.getLogger("orion-llm-gateway")
 bus_handle: Optional[Any] = None
@@ -331,12 +332,14 @@ async def _run_on_grant(plan: ChatDispatchPlan, lease: Lease, read_timeout_s: fl
     grant = lease.grant
     if plan.route == "deep.thinker.v1" and not pool_placement.deep_grant_ready(grant):
         return {"text": "", "raw": {"error": "gpu_pool_unavailable", "reason": "deep_thinker_not_ready"}, "route": plan.route}
-    run_body = plan.body.model_copy(update={"options": {
-        **(plan.body.options or {}), "gateway_read_timeout_sec": read_timeout_s,
-    }})
+    backend = pool_placement.granted_backend(grant)
+    options = {**(plan.body.options or {}), "gateway_read_timeout_sec": read_timeout_s}
+    if backend == "vllm":
+        options = with_supported_effort(options, grant.profile_name)
+    run_body = plan.body.model_copy(update={"options": options})
     run_plan = dataclasses.replace(
         plan, body=run_body,
-        route_target=RouteTarget(url=grant.url, backend=pool_placement.granted_backend(grant),
+        route_target=RouteTarget(url=grant.url, backend=backend,
                                  model=pool_placement.granted_model(grant), served_by=grant.served_by),
     )
     loop = asyncio.get_running_loop()

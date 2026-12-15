@@ -2479,6 +2479,8 @@ profiles:
     backend: vllm
     task_type: chat
     model_id: /models/GLM-5.3-Flash-EXL3
+    # Its template accepts "high" as sent (rendered 2026-12-15).
+    effort: {checked_for: /models/GLM-5.3-Flash-EXL3, aliases: {}}
     supports_tools: true
     supports_embeddings: false
     gpu:
@@ -2515,6 +2517,8 @@ profiles:
     backend: vllm
     task_type: chat
     model_id: /models/Qwen3-4B-Instruct-2507
+    # Instruct model with no thinking levels; nothing to translate. Template not rendered.
+    effort: {checked_for: /models/Qwen3-4B-Instruct-2507, aliases: {}}
     supports_tools: true
     supports_embeddings: false
     gpu:
@@ -2568,6 +2572,12 @@ profiles:
     backend: vllm
     task_type: analysis
     model_id: /models/Qwen3.8-27B-QUASAR-NVFP4
+    # Thinking-effort words the gateway rewrites for this model. This template takes only low, medium
+    # and xhigh and answers 400 to the rest; Claude Code sends high. Changing model_id? Render the new
+    # template with each level, then update both fields (a gateway test fails until you do).
+    effort:
+      checked_for: /models/Qwen3.8-27B-QUASAR-NVFP4
+      aliases: {high: xhigh, max: xhigh}
     supports_tools: true
     supports_embeddings: false
     gpu:

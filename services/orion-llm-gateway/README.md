@@ -501,8 +501,13 @@ Anthropic endpoint, but Orion's integration with it has not been validated.
 The verified deep worker (`deep.thinker.v1`) is the exception: it accepts Anthropic Messages.
 
 The deep worker's chat template accepts only `low`, `medium` and `xhigh` thinking effort and
-returns HTTP 400 for anything else. Claude Code sends `high`, so for any vLLM grant the HTTP
-passthrough rewrites `high` and `max` to `xhigh` (`app/vllm_effort.py`).
+returns HTTP 400 for anything else. Claude Code sends `high`. The map from a caller's
+word to the template's word lives with the model: `effort.aliases` on its profile in
+`config/llm_profiles.yaml` (`high` and `max` become `xhigh` today). On a vLLM grant both the HTTP
+passthrough and the bus path apply the granted profile's map (`app/vllm_effort.py`); no map means the
+request is forwarded as sent. llama.cpp and Strata grants are never touched. The profile file is baked
+into this image, so a map change needs a gateway rebuild. Every `backend: vllm` profile must state
+`effort`, and `effort.checked_for` must equal its `model_id`, so a model swap cannot keep the old map.
 
 The model-list backend is `mixed` when a route can be granted different backend
 types; it is not a promise that every role supports Anthropic.

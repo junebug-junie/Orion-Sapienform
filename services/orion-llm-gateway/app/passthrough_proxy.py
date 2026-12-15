@@ -417,7 +417,7 @@ async def proxy_on_pool(
                         "unsupported_backend_protocol",
                         "This vLLM route supports /v1/chat/completions; Anthropic Messages is not enabled",
                     ), status_code=400)
-                dispatch_body = with_supported_effort(dispatch_body)
+                dispatch_body = with_supported_effort(dispatch_body, lease.grant.profile_name)
                 dispatch_body["model"] = granted_model(lease.grant)
             if stream:
                 client = httpx.AsyncClient(timeout=timeout)

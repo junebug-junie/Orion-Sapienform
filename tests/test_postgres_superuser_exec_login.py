@@ -27,10 +27,10 @@ DEPLOY_PATH = (
 )
 # A docker exec, as shell text or as an argv list, up to the client it runs.
 EXEC = re.compile(
-    r"""docker(?:"\s*,\s*"|\s+)exec\b(?P<args>(?:(?!docker|`).){0,220}?)\b(?P<client>psql|pg_dump|pg_dumpall|pg_restore)\b""",
+    r"""docker(?:["']\s*,\s*["']|\s+)exec\b(?P<args>(?:(?!docker|`).){0,220}?)\b(?P<client>psql|pg_dump|pg_dumpall|pg_restore)\b""",
     re.S | re.I,
 )
-AS_POSTGRES = re.compile(r"""-u(?:"\s*,\s*"|\s+)postgres\b""")
+AS_POSTGRES = re.compile(r"""(?:-u|--user)(?:["']\s*,\s*["']|\s+|=)postgres\b""")
 
 
 def old_form(text: str) -> list[str]:
@@ -49,6 +49,7 @@ def test_deploy_path_logs_in_as_the_postgres_os_user(rel: str) -> None:
     [
         'docker exec -i orion-athena-sql-db psql -U postgres -d conjourney',
         '["docker", "exec", "-i", SQL_DB, "psql", "-X", "-U", "postgres"]',
+        "['docker', 'exec', 'orion-athena-sql-db', 'pg_dump', '-U', 'postgres']",
         '["docker", "exec", *(["-i"] if stdin else []), SQL_DB, *PSQL]',
     ],
 )
@@ -58,4 +59,5 @@ def test_the_old_form_is_caught(bad: str) -> None:
 
 def test_the_new_form_passes() -> None:
     assert not old_form("docker exec -u postgres -i orion-athena-sql-db psql -U postgres")
+    assert not old_form("docker exec --user postgres orion-athena-sql-db psql")
     assert not old_form('["docker", "exec", "-u", "postgres", "-i", SQL_DB, "psql"]')

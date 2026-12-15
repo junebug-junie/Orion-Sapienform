@@ -372,7 +372,7 @@ assert "--post-pull-report" in args, args
 for rel in args[args.index("--post-pull-report") + 1:]:
     print("  - " + rel + " (required by: orion-sql-writer, orion-hub)")
     print("      live state: NOT APPLIED -- the services above stay refused by safe_docker_build.sh until it is")
-    print("      apply: docker exec -i orion-athena-sql-db psql -U postgres -d conjourney "
+    print("      apply: docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney "
           "-v ON_ERROR_STOP=1 < " + rel)
 """
 
@@ -390,7 +390,7 @@ def test_migration_only_pull_builds_nothing_and_names_the_apply_command(tmp_path
     out = completed.stdout
     assert f"  - {_MIG} (required by: orion-sql-writer, orion-hub)" in out
     assert "live state: NOT APPLIED" in out
-    assert "apply: docker exec -i orion-athena-sql-db psql" in out
+    assert "apply: docker exec -u postgres -i orion-athena-sql-db psql" in out
     assert "no affected services to rebuild" in out
 
 

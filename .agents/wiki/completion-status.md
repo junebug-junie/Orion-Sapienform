@@ -1,6 +1,4 @@
-# Completion status definitions (CLAUDE.md section 19)
-
-Moved verbatim out of `CLAUDE.md` (which loads every turn). Read on demand.
+# Completion status definitions
 
 End every task with exactly one status.
 

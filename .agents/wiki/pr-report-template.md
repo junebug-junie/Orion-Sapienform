@@ -1,10 +1,8 @@
-# PR description template (CLAUDE.md section 18)
-
-Moved verbatim out of `CLAUDE.md` (which loads every turn). Read on demand.
+# PR description template
 
 Every implementation ends with a Markdown PR report.
 
-Write the plain-language brief first. Follow `docs/agent-contract/pull-request-brief.md`, then use this shape:
+Write the plain-language brief first. Follow `.agents/wiki/pull-request-brief.md`, then use this shape:
 
 ```markdown
 ## Why this exists

@@ -258,10 +258,10 @@ def test_fcc_agents_json_is_orions_sandbox_variant_not_the_operator_file() -> No
     assert "docker compose up" in spec["prompt"]
     assert "git worktree add" not in spec["prompt"]
     assert "Explore" in spec["description"]
-    # The operator file's opening instruction (read all of AGENTS.md first) is not in Orion's variant.
+    # The operator file's opening instruction (read the rules file first) is not in Orion's variant.
     operator = (REPO_ROOT / ".claude/agents/orion-repo-agent.md").read_text(encoding="utf-8")
-    assert "Before anything else, read the `AGENTS.md`" in operator
-    assert "Before anything else, read the `AGENTS.md`" not in spec["prompt"]
+    assert "Before anything else, read the `.agents/rules.md`" in operator
+    assert "Before anything else, read the" not in spec["prompt"]
 
 
 def test_fcc_agents_json_refuses_a_file_whose_name_does_not_match(tmp_path, monkeypatch) -> None:

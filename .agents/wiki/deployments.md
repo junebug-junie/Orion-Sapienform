@@ -1,10 +1,43 @@
-# Docker readiness and deploy mechanics (CLAUDE.md section 8)
+# Deployments
 
-Moved verbatim out of `CLAUDE.md` (which loads every turn). Read on demand.
+## The short version
 
-If the change affects runtime behavior, config read at boot, dependencies, ports, health checks, workers, Redis, or compose wiring, run the affected Docker build or service smoke.
+1. Juniper merges.
+2. You tell her which services will deploy, what stops, and for how long.
+3. She says yes to that one deploy.
+4. You run it from the clean primary `main` checkout, not from a worktree.
+5. You check the live path and say what you saw.
 
-## Juniper approves every deploy a Claude session makes
+Juniper does not run deploys for you. But nothing live moves without her yes.
+
+- **What counts as a deploy:** any restart, stop, recreate or `up`, any rollback, and `git pull` on the primary checkout, because it rebuilds services.
+- **A yes covers one deploy of the named services.** It does not cover the next one. A yes to a setting is not a yes to its restart.
+- **Say it first.** Telling her while you do it is not asking.
+
+## The rules
+
+If a change affects runtime behavior, boot-time config, dependencies, ports, health checks, workers, Redis, or compose wiring, run the affected Docker build or smoke.
+- Build and deploy only through `scripts/safe_docker_build.sh <service> <args...>`, not raw `docker compose`.
+- Builds may run in worktrees. `up` (live deploy) runs only from the clean primary `main` checkout synced with `origin/main`. The wrapper refuses anything else.
+- No deploy, restart or stop of a live service without Juniper's yes to that one, in a Claude session. `git pull` on the primary checkout counts: it rebuilds services. Say which services, what stops, and for how long. Then run the command with `ORION_DEPLOY_ASK="<that>"` in front; Juniper gets a yes/no prompt. Without it, the hook `scripts/hooks/deploy_permission_gate.py` and the deploy scripts refuse.
+- The wrapper also refuses `up` while a migration the service needs is unapplied. It prints the apply command.
+- Do not run `sudo` restart commands. Print them for Juniper.
+- If Docker cannot run here, say so and run non-Docker checks.
+
+
+## Before you deploy
+
+- Read what the pull will rebuild. It can include other people's merged work.
+- **Migrations** must fit the auto-apply allowlist, or the pull refuses them and drops the service from the rebuild. No `DO $$`, `GRANT`, `SELECT` or `SET`.
+- **Table changes at boot** take locks even when there is nothing to do. Use `orion/db/guarded_ddl.py`.
+- **Moving a service to another host:** edit `mesh-utilities/common/include_services_circe.txt` and `exclude_services.txt` in the same pull request. Otherwise the new host skips it and the old one brings it back.
+- **A stuck deploy may be waiting for a backup.** Check `pg_blocking_pids` before you blame the code.
+
+## After you deploy
+
+Search inside the running container for the code you shipped. Then watch the real path move: a row, an event, a log line. If you did not see it, write `UNVERIFIED`.
+
+## How the permission gate works
 
 A Claude session cannot deploy, restart or stop a live service unless Juniper says yes to that command. This includes `git pull` on the primary checkout, because the post-merge hook rebuilds services. It also includes commands sent over ssh to another host.
 

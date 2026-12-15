@@ -21,7 +21,7 @@ hook for one command. ``ORION_PULL_REQUEST_BRIEF_GATE=0`` turns the client hook
 off. Neither key is read in CI mode. A waiver is written to
 ``~/.orion/env-backups/overrides.log`` and, when the branch already has a
 thread, posted the way the draft gate posts an env-check waiver.
-See docs/agent-contract/pull-request-brief.md.
+See .agents/wiki/pull-request-brief.md.
 """
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ if str(_HOOKS) not in sys.path:
 
 import pr_draft_gate as draft  # noqa: E402
 
-DOC = "docs/agent-contract/pull-request-brief.md"
+DOC = ".agents/wiki/pull-request-brief.md"
 HEADINGS = (
     "## Why this exists",
     "## The broader arc",

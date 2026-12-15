@@ -1,6 +1,4 @@
-# Copy-paste subagent task preamble (CLAUDE.md section 20)
-
-Moved verbatim out of `CLAUDE.md` (which loads every turn). Read on demand.
+# Copy-paste subagent task preamble
 
 Use this when launching a coding subagent:
 
@@ -8,6 +6,8 @@ Use this when launching a coding subagent:
 You are working in `Orion-Sapienform`.
 
 Use a clean branch or worktree. Inspect before editing. Keep the patch thin and service-bounded.
+
+Read `.agents/rules.md` first, then the wiki page for your task (`.agents/wiki/README.md` lists them).
 
 Rules:
 
@@ -17,11 +17,13 @@ Rules:
 - Update `settings.py`, Docker compose, requirements, README, tests, and evals as needed.
 - Update `orion/bus/channels.yaml` and `orion/schemas/registry.py` if this changes bus/schema/API contracts.
 - Do not bleed unrelated files into the branch.
-- Bring up or validate affected Docker services when runtime behavior changes.
+- Build and validate affected Docker services when runtime behavior changes. Never deploy, restart or stop a live service.
+- Never use `git stash`. Every worktree shares it.
+- Never merge a PR.
 - For frontend/template changes, check rendered template, linked static asset, and UI interaction coverage.
 - Run the relevant tests and evals.
 - Run the code review skill in a subagent and fix all material findings.
-- Commit, push, and produce a Markdown PR description. Open the PR as a draft; mark it ready after answering Orion's first review.
+- Commit, push, and produce a Markdown PR description. Do not open a new PR unless your brief asks for one. Open it as a draft; mark it ready after answering Orion's first review.
 
 Env parity is non-negotiable:
 

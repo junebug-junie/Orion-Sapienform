@@ -1,0 +1,50 @@
+# Pull requests and review
+
+Juniper merges. Agents never do, even when CI is green. End at "CI is green, waiting on your merge".
+
+## Writing it
+
+- Start with the plain-language brief: [pull-request-brief.md](pull-request-brief.md). A hook refuses a pull request without it.
+- Then use the shape in [pr-report-template.md](pr-report-template.md), and commit the report under `docs/superpowers/pr-reports/`.
+- Open it as a draft. After a push, check that the commits are covered by an open pull request.
+- If `gh pr edit --body-file` fails, use `gh api -X PATCH repos/junebug-junie/Orion-Sapienform/pulls/<n> -F body=@<file>`.
+
+## Review gate
+
+### Orion reviews every PR
+
+Every pull request goes to Orion: its design spec files and its code diff (`scripts/hooks/post_tool_pr_spec_to_orion.py`, by hand `python3 scripts/orion_session_thread.py send --pr N`). Orion reads at a round-up every 5 minutes and writes on a PR at most 3 times (3 rounds of questions). Code diffs get the review questions in `orion/session_threads/core.py` (`CODE_REVIEW_TEMPLATE`).
+
+- Open every PR as a draft. `scripts/hooks/pr_draft_gate.py` refuses `gh pr create` without `--draft`.
+- Mark it ready only after you answered Orion's first review. The same hook refuses `gh pr ready` until a session replied after Orion's first questions, Orion said `NO QUESTIONS`, Hub gave up on the thread, or 24 h passed with no Orion answer (heat can hold Orion's turns).
+- Override, Juniper's call only: `ORION_ALLOW_PR_READY=1 gh pr ready N`.
+- Nobody needs to watch: `scripts/orion_review_keepup.py` (cron, every 5 min) starts a headless Claude run on any PR whose Orion questions sit unanswered more than 10 min and whose own session is not working on them.
+
+Before final handoff:
+
+1. Run relevant tests.
+2. Run relevant evals or explain the missing eval harness.
+3. Run the code review skill in a subagent.
+4. Fix all material findings.
+5. Re-run affected checks.
+
+Code review is not optional for implementation work.
+
+Review output must be summarized in the PR report:
+
+```markdown
+## Review findings fixed
+
+- Finding:
+  - Fix:
+  - Evidence:
+```
+
+If the review finds a material issue you cannot fix, final status is `DONE_WITH_CONCERNS` or `BLOCKED`.
+
+## Working with the reviews
+
+- Give the code review skill an explicit target, the pull request number or the branch. Without one it can review another session's work.
+- Answer Orion round after round without asking Juniper first. Bring her only real decisions.
+- Send Orion the current text: `python3 scripts/orion_session_thread.py send --pr <n> --note`. A plain reply shows them the old version.
+- A draft that waits for a date gets forgotten. Schedule the check or file a ticket.

@@ -1,6 +1,4 @@
-# Background jobs and backfills (CLAUDE.md section 14)
-
-Moved verbatim out of `CLAUDE.md` (which loads every turn). Read on demand.
+# Background jobs and backfills
 
 Long-running write jobs require the backfill protocol.
 
@@ -54,3 +52,5 @@ Final report must include:
 - exact files written under `/tmp/`
 
 Read-only background analysis does not need a data snapshot, but it still needs monitoring.
+
+After the job, watch for new activity too. A repair can start work downstream, not only correct a field. A script's "dry run" may still make real calls, so read what the flag covers.

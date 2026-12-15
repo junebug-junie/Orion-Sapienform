@@ -205,7 +205,7 @@ def stuck_steps(lines, *, runs: int = STUCK_RUNS, now: float | None = None, max_
                 continue
             out.append(f"Post-pull step {step} {verdict} the same way (reason={reason or '-'}) on its last {runs} lines, "
                        f"latest {ts}: {rest[:300]}. The step never fails the run, so nothing else reports it; it "
-                       f"needs a human (docs/agent-contract/docker-deploy.md). This report clears when the next deploy run "
+                       f"needs a human (.agents/wiki/deployments.md). This report clears when the next deploy run "
                        f"logs anything else for {step}; --mark does not clear it.")
     return out
 

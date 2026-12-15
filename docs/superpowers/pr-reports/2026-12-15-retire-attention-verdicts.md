@@ -91,9 +91,11 @@ The five-node contest scenario in tests/fixtures/world_first_parity gives byte-i
 Live, read only, loop ids starting open-loop- (the only ids the contest has): 0 resolve or dismiss rows in the last
   48 hours; the newest is 2026-10-24 18:24Z. Without that filter there are 6, all answers to memory questions
   (memory-confirm-), which the contest never saw.
-Live, the removed query in pg_stat_statements: 3,855 calls at 18:08Z, 3,856 at 18:10Z. After the restart it must stop rising.
-  That is the sum over four entries, read as postgres. Orion's own role can watch seq_scan on attention_loop_outcome
-  instead: the removed query scans the whole table, about 9 times an hour. idx_scan comes from other readers.
+Live, the removed query in pg_stat_statements, read as postgres, summed over its four entries.
+  START VALUE: 3,875 calls at 2026-12-15 19:36:14Z (3,855 at 18:08Z). This is the main check. Read it again just after the
+  restart and 24 h later: those two must be equal while contest rows keep arriving.
+  Supporting check Orion's own role can run: seq_scan on attention_loop_outcome, 30,017 at 19:36:19Z. The removed query adds
+  about 9 an hour, but other readers added 109 between 19:27Z and 19:36Z, so this number alone proves nothing.
 Live, the last restart of this service (2026-12-15 16:58Z): 227 s between contest rounds. Over 7 days the median is
   147 s and 95% are under 255 s, so that restart cost no measurable attention.
 ```

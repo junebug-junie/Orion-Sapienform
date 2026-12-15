@@ -120,6 +120,11 @@ def initialize(root, seed=None):
             # Removing formerly tracked artifacts can leave only ignored caches
             # or untracked query notes. Seed missing core data from publication.
             source = link if (link / 'graph.json').is_file() else Path(seed) if seed else storage_root() / 'published/graphify-out'
+            if not (source / 'graph.json').is_file():
+                raise FileNotFoundError(
+                    f'no graph to copy: {source} -> {source.resolve()} has no graph.json. If the published '
+                    'graph is gone, run "python3 scripts/graphify_storage.py publish" in the main checkout, '
+                    'then run init here again.')
             validate_bundle(source)
             with locked(source.parent) if source.is_relative_to(storage_root()) else nullcontext():
                 staging = output.parent / ('import-' + uuid.uuid4().hex)
@@ -169,10 +174,14 @@ def publish(output):
         # A killed publish cannot clean up after itself. Every live one holds this lock.
         for stale in snapshots.glob('.partial-*'):
             shutil.rmtree(stale)
+        current = link.resolve()
         with locked(published):  # Publishers on older branches hold only this lock.
             for stale in published.glob('.publish-*'):
+                # A pointer still here names a copy that never went live.
+                abandoned = snapshots / stale.name.removeprefix('.publish-')
+                if abandoned.is_dir() and abandoned != link.resolve():
+                    shutil.rmtree(abandoned)
                 stale.unlink()
-        current = link.resolve()
         # Readers treat a new path as a new graph, so an unchanged republish is a no-op.
         if not (current.parent == snapshots and
                 hashes(current, bundle=True) == hashes(snapshot, bundle=True)):
@@ -186,10 +195,14 @@ def publish(output):
                 # Wait for seeders before the final name exists: a publish killed
                 # while waiting then leaves only a .partial- copy, which is swept.
                 with locked(published):
-                    staging.rename(own)
-                    flush(snapshots, published)  # The name must be on disk before the link uses it.
+                    # The pointer exists before the final name does, so whatever fails
+                    # from here to the link move, the next publish can tell this copy
+                    # from one that was really published.
                     pointer = published / ('.publish-' + name)
                     pointer.symlink_to(os.path.relpath(own, published), target_is_directory=True)
+                    flush(published)
+                    staging.rename(own)
+                    flush(snapshots)  # The name must be on disk before the link uses it.
                     pointer.replace(link)
                     flush(published)
             except BaseException:

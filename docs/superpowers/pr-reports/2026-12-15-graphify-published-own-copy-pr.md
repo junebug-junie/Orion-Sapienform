@@ -24,7 +24,8 @@ Publishing the graph now makes its own full copy. Deleting any worktree's storag
 
 - It does not refresh the graph by itself. The graph was refreshed and published by hand on 2026-12-15 (181,543 nodes).
 - It does not repair worktrees that have no graph today. Running `python3 scripts/graphify_storage.py init` in one does that.
-- It does not clean up old published copies. Each is about 200 MB.
+- It does not clean up old published copies. Each is about 240 MB.
+- It does not repair a dead published link by itself. `init` stops and names the command that does.
 - It does not find out what deleted the folder.
 
 ## Summary
@@ -34,7 +35,7 @@ Publishing the graph now makes its own full copy. Deleting any worktree's storag
 - A failed publish keeps the old graph live and removes its own partial copy.
 - The copy and its folder name are flushed to disk before the link moves.
 - New worktrees no longer wait for a whole publish. They wait only while the link moves.
-- The next publish removes a partial copy that a killed publish left behind.
+- The next publish removes any copy that a killed or failed publish left behind, partial or complete. So every other folder in `published/snapshots` was really published.
 - The doc matches the new layout and no longer names removed readers or a removed test file.
 
 ## Outcome moved
@@ -45,6 +46,10 @@ Deleting the publishing worktree's storage no longer breaks readers or new workt
 
 `published/graphify-out` was a symlink into `worktrees/<id>/checkpoints/<id>`. `initialize()` seeds new worktrees from it, and `orion-cocreation-signals` reads it at `/graphify`.
 
+No reader needs any other file from the published copy. `publish` copies six named files when they exist: `graph.json`, `manifest.json`, `GRAPH_REPORT.md`, `graph.html`, `.graphify_labels.json` and `.graphify_learning.json`. `orion-cocreation-signals` opens only `graph.json` and `GRAPH_REPORT.md`. `initialize()` copies whatever is there and requires the first three.
+
+Only the host athena has this storage. circe, hecate, carbon-x1, hermes and pan-1 were checked on 2026-12-15 and do not have it. atlas, janus, prometheous and raspi01 were offline and not checked.
+
 ## Architecture touched
 
 Only the publish step in `scripts/graphify_storage.py`. The link path that readers use is unchanged.
@@ -52,7 +57,7 @@ Only the publish step in `scripts/graphify_storage.py`. The link path that reade
 ## Files changed
 
 - `scripts/graphify_storage.py`: publish makes its own verified copy
-- `tests/scripts/test_graphify_storage.py`: seven new tests
+- `tests/scripts/test_graphify_storage.py`: ten new tests
 - `docs/graphify-local-storage.md`: new layout, stale mentions removed
 - `docs/superpowers/pr-reports/2026-12-15-graphify-published-own-copy-pr.md`: this report
 
@@ -68,7 +73,7 @@ None.
 
 ```text
 python3 -m unittest discover -s tests/scripts -p 'test_graphify_storage.py'
-Ran 19 tests - OK
+Ran 22 tests - OK
 The deleted-folder test fails on the old code.
 ```
 
@@ -80,7 +85,7 @@ publish -> snapshots/<id>; publish again -> same path;
 publisher's storage moved away -> a fresh worktree still initialized with the full graph.
 Timing on the real disk (/mnt/storage-warm, ext4), temporary root, 181,543 nodes, 242 MB:
   before: publish 7.08 s, lock that new worktrees wait on held 4.68 s
-  after:  publish 6.61 s, that lock held 0.02 s
+  after:  publish 7.06 s, that lock held 0.04 s
 kill -9 in the middle of a real publish: left one .partial- folder and no link; the next publish removed it.
 scripts/evals/graphify_local_storage_smoke.py was not run; it does not exercise this change.
 ```
@@ -116,6 +121,12 @@ Reviewed by hand in a subagent, not with the code-review skill.
 - Finding: the cleanup could remove a link that an older branch's publish was still making.
   - Fix: the cleanup takes the lock that older publishers use.
   - Evidence: code only.
+- Finding (Orion): a new worktree failed with an unhelpful error if the published copy was deleted.
+  - Fix: the error now names the repair command.
+  - Evidence: `test_dead_published_link_names_the_repair_and_publish_repairs_it`
+- Finding (Orion): a publish that failed just before the link moved left a full copy that looked published.
+  - Fix: the temporary link is made first, so it marks the copy as unfinished, and the next publish removes both.
+  - Evidence: `test_copy_that_failed_before_the_link_moved_is_removed_by_the_next_publish`
 - Finding: a failed publish left its partial copy behind.
   - Fix: it removes its own partial copy.
   - Evidence: `test_failed_publish_keeps_the_previous_publication`
@@ -148,7 +159,7 @@ If the graph itself has not changed since the last publish, that line reads `nod
 ## Risks / concerns
 
 - Severity: low
-- Concern: published copies accumulate at about 200 MB each. The first publish after merge also sends one no-change graph event.
+- Concern: published copies accumulate at about 240 MB each. The first publish after merge also sends one no-change graph event.
 - Mitigation: publishing is manual and rare, and the disk has 456 GB free.
 - Issues opened: issue #5115 (the live check after merge). Issues closed: issue #5101 on merge.
 

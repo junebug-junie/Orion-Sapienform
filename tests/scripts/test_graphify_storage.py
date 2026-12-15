@@ -207,11 +207,54 @@ class StorageTests(unittest.TestCase):
             flush(*paths)
         with patch.object(storage, 'flush', side_effect=recording):
             storage.publish(output)
-        copy, name, link = calls
+        copy, pointer, name, link = calls
         self.assertEqual(copy[:2], (0, False))
         self.assertIn('graph.json', copy[2])
-        self.assertEqual(name, (1, False, ['snapshots', 'published']))
+        self.assertEqual(pointer, (0, False, ['published']))
+        self.assertEqual(name, (1, False, ['snapshots']))
         self.assertEqual(link, (1, True, ['published']))
+
+    def test_copy_that_failed_before_the_link_moved_is_removed_by_the_next_publish(self):
+        output = storage.initialize(self.repo)
+        storage.publish(output)
+        first, flush = self.snapshots(), storage.flush
+        (output / 'graph.json').write_text(json.dumps(dict(self.graph, nodes=[{'id': 'a'}, {'id': 'b'}])))
+        storage.checkpoint(output)
+        def failing(*paths):
+            if paths[0].name == 'snapshots':
+                raise OSError('disk error')  # Final name exists, link not moved.
+            flush(*paths)
+        with patch.object(storage, 'flush', side_effect=failing), self.assertRaisesRegex(OSError, 'disk error'):
+            storage.publish(output)
+        published = storage.storage_root() / 'published'
+        self.assertEqual((published / 'graphify-out').resolve(), first[0])
+        self.assertEqual(len(self.snapshots()), 2)
+        storage.publish(output)
+        live = (published / 'graphify-out').resolve()
+        self.assertCountEqual(self.snapshots(), [first[0], live])  # The older published copy is kept.
+        self.assertEqual(list(published.glob('.publish-*')), [])
+
+    def test_sweep_keeps_an_abandoned_copy_that_an_operator_made_live(self):
+        output = storage.initialize(self.repo)
+        storage.publish(output)
+        published = storage.storage_root() / 'published'
+        live = (published / 'graphify-out').resolve()
+        (published / ('.publish-' + live.name)).symlink_to('snapshots/' + live.name)
+        storage.publish(output)
+        self.assertEqual((published / 'graphify-out').resolve(), live)
+        self.assertEqual(self.snapshots(), [live])
+        self.assertEqual(list(published.glob('.publish-*')), [])
+
+    def test_dead_published_link_names_the_repair_and_publish_repairs_it(self):
+        output = storage.initialize(self.repo)
+        storage.publish(output)
+        fresh = self.base / 'fresh'
+        subprocess.run(['git', '-C', str(self.repo), 'worktree', 'add', '-qb', 'fresh', str(fresh)], check=True)
+        storage.shutil.rmtree((storage.storage_root() / 'published/graphify-out').resolve())
+        with self.assertRaisesRegex(FileNotFoundError, 'graphify_storage.py publish'):
+            storage.initialize(fresh)
+        storage.publish(output)
+        self.assertEqual(json.loads((storage.initialize(fresh) / 'graph.json').read_text()), self.graph)
 
     def test_publish_killed_while_waiting_for_seeders_leaves_only_a_sweepable_copy(self):
         output = storage.initialize(self.repo)

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 
@@ -53,8 +52,7 @@ def _isolate(monkeypatch):
     ab._transition_history.clear()
     ab._current_active_coalition = None
     ab._dwell_ticks = 0
-    with patch.object(ab, "load_terminal_verdict_loop_ids", return_value=set()):
-        yield
+    yield
 
 
 _CAMERAS = frozenset({"node:substrate.perception", "node:substrate.perception_walkway"})
@@ -376,12 +374,42 @@ def test_chat_evidence_reaches_the_winning_loop_not_the_trace() -> None:
     assert no_ev.id == loop.id and no_ev.salience == loop.salience
 
 
-def test_a_human_dismiss_on_the_chat_loop_holds_across_conversations() -> None:
-    """Documented trade-off of the fixed label (2026-11-12): world:chat has ONE loop id for all
-    time, so a Hub resolve/dismiss on it excludes chat for the verdict TTL (48 h) in every later
-    conversation too -- as it already did for the old 1-message id, the most common one."""
+def test_a_human_dismiss_no_longer_changes_the_contest(monkeypatch) -> None:
+    """Attention winner design, acceptance check 7. A Resolve or Dismiss used to bar a loop for
+    48 h. Here the database holds a fresh dismissal of the chat loop, and chat still wins.
+    Reading the verdicts at all would be the old coupling, so any query is a failure too."""
+    import sqlalchemy
+
+    opened: list[str] = []
+    dismissed: list[dict] = []
+
+    class _Dismissed:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def connect(self):
+            return self
+
+        def execute(self, *args, **kwargs):
+            return self
+
+        def mappings(self):
+            return self
+
+        def all(self):
+            return list(dismissed)
+
+    def _create_engine(url, *args, **kwargs):
+        opened.append(str(url))
+        return _Dismissed()
+
+    # Before the first frame: a lookup that keeps its engine would otherwise keep a real one.
+    monkeypatch.setattr(sqlalchemy, "create_engine", _create_engine)
     chat_id = _chat_frame([1]).open_loops[0].id
-    with patch.object(ab, "load_terminal_verdict_loop_ids", return_value={chat_id}):
-        frame = _chat_frame([1, 3])
-    assert all(loop.id != chat_id for loop in frame.open_loops)
-    assert _chat_frame([2]).open_loops[0].id == chat_id  # any later burst maps to the same id
+    dismissed.append({"loop_id": chat_id, "verdict": "dismissed", "created_at": NOW})
+    proj = ab.broadcast_projection_from_frame(_chat_frame([1, 3]))
+    assert proj.selected_open_loop_id == chat_id
+    assert opened == []

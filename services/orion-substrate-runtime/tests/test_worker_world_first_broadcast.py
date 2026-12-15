@@ -47,9 +47,7 @@ def _snapshot():
 def _tick(worker):
     store = MagicMock()
     store.snapshot.return_value = _snapshot()
-    with patch("orion.substrate.graphdb_store.build_substrate_store_from_env", return_value=store), patch(
-        "orion.substrate.attention_broadcast.load_terminal_verdict_loop_ids", return_value=set()
-    ):
+    with patch("orion.substrate.graphdb_store.build_substrate_store_from_env", return_value=store):
         worker._attention_broadcast_tick()
     return worker._store.save_attention_broadcast.call_args.args[0]
 

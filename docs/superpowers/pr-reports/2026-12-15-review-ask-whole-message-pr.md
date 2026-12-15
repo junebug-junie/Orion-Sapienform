@@ -14,6 +14,7 @@ Reviews that Juniper can start from Hub chat, designed in `docs/superpowers/spec
 
 ## Related tickets
 
+- An ask for a PR that is already being reviewed leaves no database row: issue #5133. Opened from this PR, not fixed here.
 - A spoken review ask often misses the shortcut: issue #5125. Opened from this PR, not fixed here.
 - The chat review features from PR #4817 still need live proof: issue #4895. This PR does not close it.
 - Other callers can also lift Orion's 3-round limit on a PR, when only Juniper's chat ask should: issue #4829. This PR does not change that.
@@ -35,6 +36,7 @@ Reviews that Juniper can start from Hub chat, designed in `docs/superpowers/spec
 - Two different PR numbers in one message are not an ask. Links to another repo's PR are not an ask.
 - The PR number comes from the link itself first, so `/pull/N#M` gives N.
 - Hub logs each message that names a PR number but is not an ask, and stores her words with each ask that starts or queues a review.
+- Hub and cortex-orch take the PR number from the same rule that decides the message is an ask. Cortex-orch used to parse it again with a looser one.
 - The workflow's five fixed phrases are removed. They could no longer match, and never matched without a PR number.
 - The memory intake gate treats a matched review ask as a command, so it is not kept as a memory.
 
@@ -58,7 +60,8 @@ The shared workflow resolver, and the memory intake gate that reads its result.
 - `orion/memory/intake_junk.py`: a matched review ask is a command
 - `services/orion-hub/scripts/pr_review_claim_chat.py`: logs misses, passes her words on
 - `services/orion-hub/scripts/session_roundup_loop.py`: the stored ask row keeps her words
-- `.github/workflows/session-threads-tests.yml`: runs the claim tests against Postgres
+- `services/orion-cortex-orch/app/workflow_runtime.py` and its new test `test_pr_review_claim_workflow_runtime.py`: one rule for the number
+- `.github/workflows/session-threads-tests.yml`: runs the claim tests against Postgres, and the parser tests, which no job named before
 - `services/orion-hub/tests/test_ws_unified_history_orion_replies.py`: an ask ends the turn, a mention reaches Orion (websocket)
 - `tests/test_pr_review_claim_workflow.py`: asks, non-asks, number extraction, the 400-character limit, speed on long input
 - `services/orion-hub/tests/test_pr_review_claim_loop.py`: the reported message, at Hub's matcher
@@ -84,7 +87,7 @@ tests/test_pr_review_claim_workflow.py + tests/test_chat_workflow_registry.py: 5
 services/orion-memory-consolidation/tests/test_intake_junk_gate.py: 100 passed
 services/orion-hub/tests/test_pr_review_claim_loop.py + test_ws_unified_history_orion_replies.py: 33 passed, 14 skipped (need Postgres; session-threads-tests now runs them in CI)
 services/orion-hub/tests/test_session_roundup_loop.py + test_session_thread_routes.py: 119 passed, 75 skipped (need Postgres)
-services/orion-cortex-orch/tests -k workflow: 66 passed
+services/orion-cortex-orch/tests -k workflow: 70 passed
 ```
 
 Run with PYTEST_DISABLE_PLUGIN_AUTOLOAD=1, because a plugin in the local venv crashes pytest at startup.
@@ -126,7 +129,7 @@ scripts/safe_docker_build.sh orion-hub up -d --build && scripts/safe_docker_buil
 - Severity: low
 - Concern: live behaviour is UNVERIFIED.
 - Mitigation: after deploy, send "implement this <PR link>" in Hub chat and confirm a normal turn, not `chat_route=pr_review_claim`.
-- Issues opened: issue #5125 (voice asks). Issues closed: none.
+- Issues opened: issue #5125 (voice asks), issue #5133 (no row for an ask during a review). Issues closed: none.
 
 ## PR link
 

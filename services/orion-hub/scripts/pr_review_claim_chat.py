@@ -24,12 +24,9 @@ CHAT_ROUTE_PR_REVIEW_CLAIM = "pr_review_claim"
 def match_pr_review_claim(prompt: str) -> Optional[Dict[str, Any]]:
     """Return ``{pr_number, matched_alias}`` when the prompt is a review-claim ask, else None."""
     match = resolve_user_workflow_invocation(prompt or "", allow_workflow_ids=["pr_review_claim"])
-    if match is None or match.workflow_id != "pr_review_claim":
+    if match is None or match.workflow_id != "pr_review_claim" or match.pr_number is None:
         return None
-    pr_number = getattr(match, "pr_number", None) or parse_pr_review_claim_number(prompt or "")
-    if pr_number is None:
-        return None
-    return {"pr_number": int(pr_number), "matched_alias": match.matched_alias}
+    return {"pr_number": int(match.pr_number), "matched_alias": match.matched_alias}
 
 
 async def handle_pr_review_claim_chat(

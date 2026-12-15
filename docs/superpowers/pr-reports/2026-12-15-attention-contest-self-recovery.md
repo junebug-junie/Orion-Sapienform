@@ -1,0 +1,133 @@
+## Why this exists
+
+Orion's attention contest stopped for 41 hours and nothing said so. The contest picks what Orion attends to. One call inside it never returned, so the loop waited forever. The loop that spreads and fades activation in the graph stopped at the same moment.
+
+## The broader arc
+
+The design is "the attention winner steers what Orion does next" (PR #5104, not merged yet). This is its first patch: the contest must stay alive before anything can depend on its winner. Patches 2 and 3 are not approved and are not here.
+
+## What came before
+
+PR #1198 added the history log that showed the stop. PR #3369 measured what the contest is good for. This patch keeps that contest running.
+
+## Related tickets
+
+The attention log stopped on 2026-12-10 while the contest was switched on (issue #5004). This stays open until the running service shows the fix. A win for someone arriving in the room never starts the camera look (issue #5119). It was found on the way and is not fixed here.
+
+## What this changes
+
+If a call hangs, the loop gives up on it, logs it, and runs the next round. A round that wakes up late writes nothing more.
+
+## What this does not do
+
+It does not say what hung on 2026-12-10; nothing saved that. It does not change how a winner is picked. It is not deployed, so recovery is UNVERIFIED on the running system. A contest row computed from the last good graph copy still looks like any other row. The loops still cannot recover if the whole process freezes.
+
+## Summary
+
+- One FalkorDB read gives up after 30 s and one connect after 5 s. Before, there was no limit, and a hung read held a lock both loops need.
+- A whole contest round is abandoned after 900 s and a dynamics round after 1800 s. After three hung rounds, new ones wait.
+- A loop that exits while the service is up starts again after 5 s.
+- An abandoned round checks before it counts a win, saves a row, or writes a graph node. The stored contest row never goes back to an older one.
+- Each of the three publishes after a contest round has its own time limit and error handling.
+- Both Postgres connections made by this service's store and worker notice a server that vanished.
+
+## Outcome moved
+
+Failure mode: one hung call now costs at most one round, not the loop.
+
+## Current architecture
+
+Both loops awaited a thread with no time limit. The shared graph client had no read limit and held its snapshot lock across the read.
+
+## Architecture touched
+
+`orion-substrate-runtime`, and the shared `SubstrateDynamicsEngine.tick()`, which takes an optional `should_stop`.
+
+## Files changed
+
+- `services/orion-substrate-runtime/app/loop_guard.py`: the time limit and the restart
+- `services/orion-substrate-runtime/app/worker.py`: both loops use it; checks before each write
+- `services/orion-substrate-runtime/app/store.py`: Postgres connection limits; newest contest row wins
+- `services/orion-substrate-runtime/app/settings.py`, `.env_example`, `docker-compose.yml`, `README.md`: four settings
+- `orion/substrate/dynamics.py`: `should_stop`, asked before each node write
+- tests for both, and `.github/workflows/prediction-surprise-node-tests.yml` to run them
+
+## Schema / bus / API changes
+
+- Added: none
+- Removed: none
+- Renamed: none
+- Behavior changed: the single stored contest row ignores a write older than itself
+- Compatibility notes: `should_stop` is optional; other callers are unchanged
+
+## Env/config changes
+
+- Added keys: `SUBSTRATE_DYNAMICS_TICK_TIMEOUT_SEC`, `ORION_ATTENTION_BROADCAST_TICK_TIMEOUT_SEC`, `SUBSTRATE_FALKOR_SOCKET_TIMEOUT_SEC`, `SUBSTRATE_FALKOR_CONNECT_TIMEOUT_SEC`
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: yes
+- local `.env` synced with `python scripts/sync_local_env_from_example.py`: yes, `--check` passes
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+services/orion-substrate-runtime: pytest tests evals (without test_grammar_consumer_integration.py)
+  676 passed, 5 skipped, 14 failed, 9 errors
+  The same 23 fail without this change (compared by name); none are new.
+orion/substrate/tests + tests/test_cognitive_substrate_phase4_dynamics.py
+  1451 passed, 52 skipped, 3 failed; the same 3 fail without this change.
+Each fix from the review was removed in turn: its test failed every time (11 of 11).
+```
+
+## Evals run
+
+```text
+The service's evals ran in the first command. No eval covers a hung call; the tests do.
+```
+
+## Docker/build/smoke checks
+
+```text
+docker compose config: the four keys resolve.
+Live Postgres EXPLAIN of the guarded contest upsert: accepted.
+psycopg2 accepts tcp_user_timeout.
+No image was built: a build here could replace the image name the live service uses.
+```
+
+## Review findings fixed
+
+A subagent reviewed the first commit and found no blocker. The second commit, which fixes these five, has not had its own subagent review.
+
+- Finding: an abandoned dynamics round kept writing node pressure beside the new one.
+  - Fix: `should_stop` before each node write.
+  - Evidence: `test_a_tick_its_caller_gave_up_on_stops_writing`
+- Finding: an abandoned contest could count a win or replace a newer row.
+  - Fix: checks before the win, before the save and after it; newest row wins in SQL.
+  - Evidence: four `test_a_contest_abandoned_*` tests and `test_a_late_contest_row_does_not_replace_a_newer_one`
+- Finding: Postgres keepalives do not run while sent data is unacknowledged.
+  - Fix: `tcp_user_timeout` of 60 s on both connections.
+  - Evidence: `test_both_postgres_engines_notice_a_vanished_server`
+- Finding: no test covered the publish limits or the flag set on cancel.
+  - Fix: tests added.
+  - Evidence: `test_an_intent_publish_that_never_returns_does_not_stop_dynamics`, `test_cancelling_a_tick_tells_the_thread_it_was_abandoned`
+- Finding: one hung publish skipped the other two.
+  - Fix: each is handled on its own.
+  - Evidence: `test_one_publish_that_never_returns_costs_only_itself`
+
+## Restart required
+
+After merge, from the clean primary `main` checkout, and only after telling Juniper:
+
+```bash
+scripts/safe_docker_build.sh orion-substrate-runtime up -d --build
+```
+
+## Risks / concerns
+
+- Severity: low
+- Concern: a round that is slow but healthy could be abandoned. The longest normal contest gap in the week to 2026-12-15 was 436 s (limit 900 s); the longest dynamics gap was 746 s (limit 1800 s).
+- Mitigation: the limits are settings, and each abandoned round is logged as `*_tick_timed_out`.
+- Issues opened: issue #5119. Issues closed: none; issue #5004 closes on live evidence.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

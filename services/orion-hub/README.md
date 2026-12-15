@@ -3641,7 +3641,7 @@ period is missing (lost by a meter, or not sent or priced by RMP yet), so the re
 share's hours (`orion_usd_overlap`, `house_usd_overlap`), like the tile kWh. The tiles show the last full period of the chosen time frame (finished, and both
 meters cover 90% of it), named above them; a line below gives the running period so far, and for
 Month a whole-month projection (none while a machine's reading is missing). Its Orion dollars (`orion_usd_carried`) price the hours RMP has not priced
-yet at the newest earlier rate, the rule `body-economy money` uses, so the two figures agree: `python3 scripts/check_energy_tab_money.py` checks it live. A new RMP tariff version re-prices
+yet at the newest earlier rate (also one from up to 14 days before the window; `unpriced_hours` counts hours with none, and then the cost is unknown), the rule `body-economy money` uses, so the two figures agree: `python3 scripts/check_energy_tab_money.py` checks it live. A new RMP tariff version re-prices
 past hours, so a past period's dollars can change; both figures read the newest price. With no full
 period yet (Quarter, Year) the tiles show the one with the most hours both meters cover, and name its days. Never the whole window: every window reaches back past the first Orion
 reading, so window totals read the same from Week to Year. Browser check:

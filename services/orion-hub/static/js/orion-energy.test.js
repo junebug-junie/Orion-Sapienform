@@ -75,6 +75,8 @@ test("tiles show the last full period, never the first days of this one", () => 
   const early = Object.assign({}, dec, { house_priced_hours: 40 });
   assert.doesNotMatch(tab.soFarText([nov, early], pick, "month"), /pace/); // too few days to project
   assert.equal(tab.soFarText([nov, Object.assign({}, dec, { orion_usd_carried: null })], pick, "month"), "");
+  assert.equal(tab.soFarText([nov, Object.assign({}, dec, { orion_usd_carried: null, unpriced_hours: 5 })], pick, "month"),
+    "Dec 2026 so far: Orion's cost is unknown, 5 h have no recent RMP price."); // never a line that just vanishes
   assert.equal(tab.soFarText([dec], tab.tileBucket([dec]), "month"), ""); // the tiles already show it
   // a finished week RMP has sent 87% of waits for the rest
   const full = bucket({ label: "Week of Nov 30", hours_elapsed: 168, overlap_hours: 168 });

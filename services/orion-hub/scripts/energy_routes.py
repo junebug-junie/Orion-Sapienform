@@ -196,7 +196,8 @@ FROM energy_usage_interval
 WHERE interval_start >= $1 AND interval_start < $2
 GROUP BY 1
 """
-# One row per interval: the newest pricing wins when a tariff revision re-accrued it.
+# One row per interval: the newest pricing wins when a tariff revision re-accrued it. The read starts 14 days
+# BEFORE the window, so hours at its start still have an earlier rate to carry: PRICE_SEED_LOOKBACK in durable-runs.
 _PRICE_HOURLY_SQL = """
 SELECT date_trunc('hour', interval_start) AS hour_start, SUM(interval_cost_usd) AS usd,
        SUM(marginal_usd_per_kwh * energy_kwh) / NULLIF(SUM(energy_kwh), 0) AS marginal_usd_per_kwh,
@@ -205,7 +206,7 @@ FROM (
   SELECT DISTINCT ON (usage_point_id, interval_start) interval_start, energy_kwh, interval_cost_usd,
          marginal_usd_per_kwh
   FROM energy_cost_accrued
-  WHERE interval_start >= $1 AND interval_start < $2
+  WHERE interval_start >= $1::timestamptz - interval '14 days' AND interval_start < $2
   ORDER BY usage_point_id, interval_start, computed_at DESC
 ) latest
 GROUP BY 1
@@ -470,6 +471,7 @@ def aggregate_orion_energy(
             "orion_usd_carried": (_round(b["orion_usd_carried"], 2)
                                   if b["orion_hours"] and not b["unpriced_hours"] else None),
             "carried_hours": b["carried_hours"],
+            "unpriced_hours": b["unpriced_hours"],  # no price up to 14 days before: why the cost is null
             "measured_hours": b["measured_hours"],
             "orion_usd_measured": (_round(b["orion_usd_measured"], 2)
                                    if b["measured_hours"] and not b["unpriced_hours"] else None),

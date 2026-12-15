@@ -64,7 +64,7 @@ Hub only: one read API, one page script, one page. No bus, schema or table chang
 
 ## Schema / bus / API changes
 
-- Added (JSON fields on `/api/energy/orion` buckets): `usd_by_source`, `priced_kwh_by_source`, `orion_usd_overlap`, `house_usd_overlap`, `overlap_priced_hours`, `overlap_first_day`, `overlap_last_day`, `orion_usd_carried`, `orion_usd_measured`, `carried_hours`, `measured_hours`, `orion_hours`, `orion_priced_hours`, `left_out_hours`, `readings_start_day`; on the response: `silent_sources`, `totals_stopped`
+- Added (JSON fields on `/api/energy/orion` buckets): `usd_by_source`, `priced_kwh_by_source`, `orion_usd_overlap`, `house_usd_overlap`, `overlap_priced_hours`, `overlap_first_day`, `overlap_last_day`, `orion_usd_carried`, `orion_usd_measured`, `carried_hours`, `measured_hours`, `orion_hours`, `orion_priced_hours`, `left_out_hours`, `readings_start_day`, `unpriced_hours`; on the response: `silent_sources`, `totals_stopped`
 - Removed: none
 - Renamed: none
 - Behavior changed: an hour with no row from an expected machine now counts in `partial_hours` and leaves the share
@@ -79,7 +79,7 @@ No key or value change. One `.env_example` comment in orion-biometrics now shows
 ```text
 node --test services/orion-hub/static/js/orion-energy.test.js                       16 passed
 pytest test_orion_energy_routes.py test_orion_energy_hub_tab.py test_energy_routes.py   47 passed
-pytest test_orion_energy_pg.py (real SQL, throwaway Postgres 16)                      1 passed
+pytest test_orion_energy_pg.py (real SQL, throwaway Postgres 16)                      3 passed
 pytest test_orion_energy_browser_smoke.py (Chromium)                                 1 passed
 ```
 
@@ -131,6 +131,12 @@ Not run. Hub is deployed after merge.
   - Fix: none in code. Hours before Nov 14 were averaged from days in the replay only; the deployed page reads real hourly rows.
 - Finding (fourth review): four small ones: wording when the rollup stops, a false mismatch just after the month starts, a wrong docstring, and a test that could drop real tables.
   - Fix: all four corrected; the test refuses a database whose tables hold rows.
+
+- Finding (Orion's third review): the carried rate could only come from a price inside the chosen window, and an unknown cost made the so-far line vanish.
+  - Fix: prices are read from 14 days before the window, as the body report does. The line now says the cost is unknown and why.
+  - Evidence: `test_hours_after_the_last_price_carry_a_rate_from_before_the_window`
+- Finding (Orion): nothing tested a source that died weeks ago.
+  - Fix: `test_a_source_dead_for_weeks_is_named_and_keeps_the_hours_before_it_died`. No source is in that state: all four have rows on 2026-12-14.
 
 ## Restart required
 

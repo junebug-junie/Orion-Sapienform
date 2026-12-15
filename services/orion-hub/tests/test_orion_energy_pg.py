@@ -105,3 +105,22 @@ def test_every_time_frame_reads_the_real_tables(client) -> None:
     assert oct_["orion_usd"] == pytest.approx(1.5 * 0.12 * oct_["orion_priced_hours"], abs=0.01)
     year = client.get("/api/energy/orion", params={"grain": "year"}).json()["buckets"][-1]
     assert (year["left_out_hours"], year["readings_start_day"]) == (12, "Sep 21")  # circe, 06:00 to 18:00
+
+
+def test_hours_after_the_last_price_carry_a_rate_from_before_the_window(client) -> None:
+    buckets = client.get("/api/energy/orion", params={"grain": "hour", "periods": 12}).json()["buckets"]
+    assert all(b["orion_usd"] is None for b in buckets)  # RMP priced nothing inside this window
+    assert [b["unpriced_hours"] for b in buckets] == [0] * 12
+    assert buckets[0]["orion_usd_carried"] == pytest.approx(0.5 * 0.12)  # the newest earlier rate, re-priced
+
+
+def test_a_source_dead_for_weeks_is_named_and_keeps_the_hours_before_it_died(client) -> None:
+    import psycopg2
+
+    with psycopg2.connect(PG) as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO orion_energy_hourly SELECT hour_start, 'atlas', 0.5, covered_sec, sample_count"
+                    " FROM orion_energy_hourly WHERE source = 'athena' AND hour_start < '2026-09-25T00:00Z'")
+    for grain in ("hour", "day", "week", "month", "quarter", "year"):
+        body = client.get("/api/energy/orion", params={"grain": grain}).json()
+        assert "atlas" in [s["source"] for s in body["silent_sources"]], grain
+        assert body["buckets"][-1]["overlap_hours"] == (72 if grain == "year" else 0), grain

@@ -205,7 +205,9 @@
   function soFarText(buckets, pick, grain, silent) {
     var b = buckets[buckets.length - 1];
     if (!pick || !b || b === pick.bucket || b.complete || grain === "hour" || grain === "day") return "";
-    if (b.orion_usd_carried === null || b.orion_usd_carried === undefined) return "";
+    if (b.orion_usd_carried === null || b.orion_usd_carried === undefined) {
+      return b.unpriced_hours ? b.label + " so far: Orion's cost is unknown, " + hours(b.unpriced_hours) + " h have no recent RMP price." : "";
+    }
     var lost = orionKwhPartial(b);
     var text = b.label + " so far: Orion " + atLeast(fmtUsd(b.orion_usd_carried), lost) + " over " + hours(orionHours(b)) + " h" +
       (b.carried_hours ? " (" + hours(b.carried_hours) + " h RMP has not priced yet are at its latest rate)" : "") +

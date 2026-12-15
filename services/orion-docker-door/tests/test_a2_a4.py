@@ -480,7 +480,7 @@ def test_rows_written_while_down_are_read_after_a_restart(tmp_path: Path) -> Non
     assert resumed == seen and resume_seen(tmp_path, date(2026, 12, 15)) is None
     hits = scan(record_dir=tmp_path, day=day, seen=resumed, known_turns=set(), turn_running=True)
     # The late row is refused, and is not blamed on the turn that happens to run now.
-    assert [r for r, _ in hits] == ["refused"]
+    assert [r for r, _ in hits] == ["refused", "late_no_turn_id"]
 
 
 def test_the_last_rows_of_a_day_are_read_after_midnight(tmp_path: Path) -> None:
@@ -492,6 +492,7 @@ def test_the_last_rows_of_a_day_are_read_after_midnight(tmp_path: Path) -> None:
     cards, counts = Cards(), {"refused": 2}
     _tick_day(tmp_path, day, set(), counts, date(2026, 12, 1), {"refused"}, "u", "t", cards)
     assert counts["refused"] == 3 and cards.queue["refused"]["count"] == 1
+    assert counts["late_no_turn_id"] == 1 and "late_no_turn_id" not in cards.queue
     saved = json.loads((tmp_path / f"tripwire-counts-{day}.json").read_text(encoding="utf-8"))
     assert saved["counts"]["refused"] == 3
 

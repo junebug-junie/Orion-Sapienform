@@ -27,7 +27,7 @@ Juniper sees a card when an alarm goes off: what happened, which container, whic
 
 - It blocks nothing. The alarms only report.
 - It does not email. Cards are `warning`, and only `error` and `critical` go to email.
-- It is not live until the Docker door is redeployed. No real card has been sent: UNVERIFIED.
+- It is not live until the Docker door is redeployed. A test card with the same shape and severity, sent by hand from another source, did show in Hub's pending list on 2026-12-15. A card from the door itself is UNVERIFIED.
 
 ## Summary
 
@@ -57,6 +57,9 @@ The door's tripwire process, its notify settings, and the host-reach registry. N
 - `services/orion-docker-door/tests/test_a2_a4.py`: tests for each of these.
 - `config/integration/host_reach.yaml`: Juniper's decisions; ceiling 22 to 1.
 
+- `services/orion-docker-door/tests/test_door.py`: the stale caller test.
+- `.github/workflows/docker-door-tests.yml`: runs the door's tests in CI.
+
 ## Schema / bus / API changes
 
 - Added: none. It uses the existing `ChatAttentionRequest`.
@@ -77,9 +80,7 @@ The door's tripwire process, its notify settings, and the host-reach registry. N
 ## Tests run
 
 ```text
-pytest services/orion-docker-door/tests -q    199 passed, 1 failed
-  The failure, test_unknown_caller_is_refused_before_it_sends_anything, also fails on a checkout without this change.
-pytest tests/test_check_host_reach.py services/orion-docker-door/tests/test_d3_census.py -q    42 passed
+pytest services/orion-docker-door/tests tests/test_check_host_reach.py -q    232 passed
 scripts/check_host_reach.py    ok (138 services, 34 reach the host, all registered)
 ```
 
@@ -111,6 +112,13 @@ The image was not built for this pull request.
   - Fix: the queue is saved, and each card keeps one id.
   - Evidence: `test_a_failed_card_survives_a_restart_and_keeps_its_id`
 
+- Finding (Orion, round 1): a caller-fence test failed and nobody had a ticket for it.
+  - Fix: the test was stale. It expected a refusal before the request is read; the door has read the request line first since the health check was added. The test now sends a request. The door's tests also run in CI now; they did not before.
+  - Evidence: `test_unknown_caller_is_refused_and_nothing_is_forwarded`; a live call to the running door from a caller that is not allowed got 403.
+- Finding (Orion, round 1): rows read late could not be judged by the turn-id rule, and nothing counted them.
+  - Fix: they are counted as `late_no_turn_id` in the daily file. No card.
+  - Evidence: `test_rows_written_while_down_are_read_after_a_restart`
+
 ## Restart required
 
 Ask Juniper first. Orion's Docker calls fail while the door restarts.
@@ -125,7 +133,7 @@ scripts/safe_docker_build.sh orion-docker-door up -d --build
 - Concern: cards could crowd the panel, which shows only the newest 50 (issue #5166).
 - Mitigation: the daily alarms are grouped for 6 or 24 hours, and one setting turns any rule off.
 - If the door is down across midnight, the rows of the old day since its last read are not checked.
-- Issues opened: #5165, #5166, #5167, #5173. Issues closed: none.
+- Issues opened: #5165, #5166, #5167, #5173, #5183. Issues closed: none.
 
 ## PR link
 

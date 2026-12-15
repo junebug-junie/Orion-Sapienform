@@ -403,6 +403,9 @@ def scan(*, record_dir: Path, day: date, seen: set[str], known_turns: set[str],
             ts = _parse_ts(row.get("ts") or row.get("at"))
             if ts is not None and ((now or datetime.now(timezone.utc)) - ts).total_seconds() > TURN_RUNNING_SEC:
                 rules = [r for r in rules if r not in ("unknown_turn", "no_header_while_turn")]
+                if not str(row.get("claimed_turn") or "").strip():
+                    # Counted, never a card: how many rows the turn-id rule could not judge.
+                    rules.append("late_no_turn_id")
             for rule in rules:
                 hits.append((rule, row))
     return hits

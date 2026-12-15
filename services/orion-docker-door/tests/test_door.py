@@ -595,14 +595,12 @@ def test_exec_start_checks_the_exec_target(tmp_path: Path) -> None:
     assert [r["reason"] for r in records(tmp_path)] == ["exec", "socket:/var/run/docker.sock", "exec_privileged"]
 
 
-def test_unknown_caller_is_refused_before_it_sends_anything(tmp_path: Path) -> None:
-    # Finding 5: the caller check runs before the head is read.
+def test_unknown_caller_is_refused_and_nothing_is_forwarded(tmp_path: Path) -> None:
+    # The head is read first, so the health path can answer loopback. After that the caller
+    # check comes before anything else, and a name that does not resolve allows nobody.
     async def script(port, fake, door, _sock):
         door.allowed_callers = ("name-that-does-not-resolve.invalid",)
-        r, w = await asyncio.open_connection("127.0.0.1", port)
-        out = await asyncio.wait_for(r.read(), 10)
-        w.close()
-        return out, fake
+        return await call(port, b"GET /containers/json HTTP/1.1\r\nHost: d\r\n\r\n"), fake
     out, fake = run_door(tmp_path, script)
     assert out.startswith(b"HTTP/1.1 403") and fake.seen == []
     assert records(tmp_path)[0]["reason"] == "caller"

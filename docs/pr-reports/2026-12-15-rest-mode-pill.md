@@ -14,7 +14,7 @@ Rest mode: Juniper can shut circe or hecate down without Orion's alarms treating
 
 ## Related tickets
 
-- The proof on a real machine that rest mode holds the alarms and that a machine wakes by itself is issue #5118. It stays open; this change does not affect it.
+- The proof on a real machine that rest mode holds the alarms and that a machine wakes by itself is issue #5118, closed on 2026-12-15 with that proof.
 
 ## What this changes
 

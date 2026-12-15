@@ -777,6 +777,71 @@ def coerce_temporal_now(raw: Any) -> Optional[TemporalNowV1]:
         return None
 
 
+# --- Prime's catch-up: the stretch in order (docs/superpowers/specs/2026-12-11-prime-wake-nod-design.md, patch 1) ---
+# The finished episodes Prime has not been shown yet, oldest lived first, with the gaps between them. Built by
+# orion/temporal_self/catchup.py (pure), served by orion-durable-runs GET /temporal-self/catch-up.
+
+# The ``experience_shown.reader_organ`` value of a catch-up read. A reader KEY, not an organ: it keeps the catch-up's
+# closes apart from Prime's glance cursor. Anything that reads the column as an organ goes through reader_key_organ.
+CATCHUP_READER_KEY = "prime_catchup"
+READER_KEY_ORGAN: dict[str, str] = {CATCHUP_READER_KEY: "prime"}
+CATCHUP_FRAME_BEATS = 12  # episodes one thought is shown
+
+
+def reader_key_organ(reader: str) -> str:
+    """The organ behind an ``experience_shown.reader_organ`` value (a catch-up read is Prime's)."""
+    return READER_KEY_ORGAN.get(reader, reader)
+
+
+class _CatchupModel(BaseModel):
+    # Unlike the now's models, unknown keys are dropped, not refused: a later field must not blank an older reader's
+    # whole stretch (the forbid models need a consumer-first deploy for every new field).
+    model_config = ConfigDict(extra="ignore")
+
+
+class CatchupEpisodeV1(_CatchupModel):
+    """One finished episode. ``text`` is code-written (orion.temporal_self.now.now_label), never model prose."""
+
+    episode_id: str
+    at: AwareDatetime  # when it was lived (occurred_at), not when it was stored
+    source_kind: TemporalSourceKind
+    source_ref: str = ""
+    text: str = Field(default="", max_length=NOW_LABEL_MAX)
+    late: bool = False  # stored after a beat that was lived later
+    revised: bool = False  # the store rewrote the row since it was first written (embodied_action only)
+
+
+class CatchupGapV1(_CatchupModel):
+    """Time with no unread episode. ``sensing``: rows per sensing kind inside it. ``already_read``: episodes inside
+    it that an earlier thought was shown (a late beat can land among them), so the gap never claims they did not happen."""
+
+    from_at: AwareDatetime
+    to_at: AwareDatetime
+    seconds: int = Field(ge=1)
+    sensing: dict[str, int] = Field(default_factory=dict)
+    already_read: int = Field(default=0, ge=0)
+
+
+class CatchupLatestV1(_CatchupModel):
+    episode_id: str
+    at: AwareDatetime
+    source_kind: TemporalSourceKind
+
+
+class TemporalCatchupV1(_CatchupModel):
+    """``GET /temporal-self/catch-up``. ``shown_id``: the stored read a close names; None when the caller only looked
+    (no run_ref) or nothing is unread."""
+
+    schema_version: Literal["temporal_self.catchup.v1"] = "temporal_self.catchup.v1"
+    shown_id: str | None = None
+    since: AwareDatetime  # the floor: the enable stamp, or 30 days back when that is later
+    as_of: AwareDatetime
+    episodes: list[CatchupEpisodeV1] = Field(default_factory=list, max_length=CATCHUP_FRAME_BEATS)
+    gaps: list[CatchupGapV1] = Field(default_factory=list)
+    remaining: int = Field(default=0, ge=0)  # unread episodes past the ones listed
+    latest: CatchupLatestV1 | None = None  # the latest-lived unread episode, listed or not
+
+
 class ExperienceCitesV1(_Forbid):
     """A reader's cites at its run's close (``POST /temporal-self/now/use``). At most 3 count. ``cites`` may be
     empty: every post closes the shown read, and only a closed read moves the organ's cursor (#3498). A reader

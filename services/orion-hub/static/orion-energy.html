@@ -29,7 +29,7 @@
     }
     body { font-family: Inter, system-ui, sans-serif; }
     #oeTooltip {
-      position: fixed; pointer-events: none; z-index: 20; min-width: 19rem; max-width: 24rem;
+      position: fixed; pointer-events: none; z-index: 20; min-width: min(19rem, calc(100vw - 16px)); max-width: min(24rem, calc(100vw - 16px));
       font-size: 11px; line-height: 1.5; background: #0d0d0d; border: 1px solid var(--axis);
       border-radius: 6px; padding: 8px 10px; color: var(--ink-2);
     }
@@ -71,6 +71,7 @@
       <div class="rounded-lg border border-gray-800 bg-gray-900/60 px-3 py-2">
         <div class="text-[10px] uppercase tracking-wide text-gray-500">Orion cost (est.)</div>
         <div id="oeOrionUsd" class="mt-1 font-mono text-lg text-white">unknown</div>
+        <div id="oeOrionUsdNote" class="text-[10px] text-gray-500"></div>
       </div>
       <div class="rounded-lg border border-gray-800 bg-gray-900/60 px-3 py-2">
         <div class="text-[10px] uppercase tracking-wide text-gray-500">House cost</div>
@@ -116,7 +117,7 @@
         <li>RMP data arrives about a day late and has a hole from mid-August to mid-September. A dashed house line means that period's RMP data is incomplete.</li>
         <li>RMP reports each hour as a whole number of kWh. Rounding mostly cancels out over a day (about ±1.5%), but not within an hour.</li>
         <li>The tiles show one period of the chosen time frame, named above them: the newest one RMP has sent most of.</li>
-        <li>"≥" before a dollar amount: RMP has not priced every hour of that period yet, so the real cost is higher.</li>
+        <li>"≥" before a number: RMP has not sent, or not priced, all of that period, so the real figure is higher.</li>
         <li>Orion cost prices each Orion hour at the house's next-kWh rate that hour. Under block pricing, that is what Orion adds to the bill. Costs are before tax.</li>
       </ul>
     </details>

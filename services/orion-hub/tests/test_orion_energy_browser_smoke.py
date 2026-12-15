@@ -81,20 +81,24 @@ def test_time_frame_buttons_cost_chart_and_side_by_side_tooltips():
         page.wait_for_selector("#oeKwhChart svg")
 
         tiles: dict[str, str] = {}
+        # RMP is 42 h behind, so each time frame has one right period: wait for its name, not a timer.
+        period = {"hour": "Dec 13 1am", "day": "Sat Dec 12", "week": "Week of Dec 7", "month": "Dec 2026, so far",
+                  "quarter": "Q4 2026, so far", "year": "2026, so far"}
+
+        def click(grain: str) -> None:
+            page.click(f'[data-grain="{grain}"]')
+            page.wait_for_function("t => document.getElementById('oePeriod').textContent.startsWith(t)",
+                                   arg=f"Tiles show {period[grain]}", timeout=5000)
+
         for grain in ("hour", "day", "week", "month", "quarter", "year"):
-            with page.expect_response(lambda r, g=grain: f"grain={g}" in r.url):
-                page.click(f'[data-grain="{grain}"]')
-            page.wait_for_function("() => document.getElementById('oePeriod').textContent !== ''")
-            page.wait_for_timeout(50)
+            click(grain)
             assert page.get_attribute(f'[data-grain="{grain}"]', "aria-pressed") == "true"
             tiles[grain] = page.inner_text("#oeOrionKwh")
             assert page.locator("#oeUsdChart path").count() > 0, grain
         assert asked[1:] == ["hour", "day", "week", "month", "quarter", "year"]
         assert len(set(tiles.values())) == 6, tiles  # the bug: Week..Year all said the same number
 
-        with page.expect_response(lambda r: "grain=month" in r.url):
-            page.click('[data-grain="month"]')
-        page.wait_for_timeout(50)
+        click("month")
         assert page.locator("#oeKwhChart .hit").count() == 4  # Sep..Dec: empty months before are trimmed
         for chart in ("#oeKwhChart", "#oeUsdChart"):
             page.locator(f"{chart} .hit").nth(2).hover()  # Nov: every hour priced

@@ -162,7 +162,8 @@ async def api_energy_usage_daily(days: int = Query(14, ge=1, le=90)) -> dict[str
 # reads as Orion using 100% (or 0%) of the house.
 
 Grain = Literal["hour", "day", "week", "month", "quarter", "year"]
-_DEFAULT_PERIODS = {"hour": 48, "day": 31, "week": 13, "month": 12, "quarter": 8, "year": 3}
+# 72 hours, not 48: RMP runs up to ~45 h late, and the tab needs at least one hour both meters have.
+_DEFAULT_PERIODS = {"hour": 72, "day": 31, "week": 13, "month": 12, "quarter": 8, "year": 3}
 _MAX_PERIODS = {"hour": 744, "day": 366, "week": 104, "month": 60, "quarter": 20, "year": 10}
 # Fixed display order; any other node that reports watts sorts after these, cooling last.
 _SOURCE_ORDER = ("athena", "circe", "hecate")
@@ -306,7 +307,8 @@ def aggregate_orion_energy(
 
     sources = sorted({s for per in orion_by_hour.values() for s in per}, key=_source_sort_key)
     buckets = [
-        {"kwh": {}, "covered": {}, "usd": {}, "house_kwh": 0.0, "house_hours": 0, "overlap_hours": 0,
+        {"kwh": {}, "covered": {}, "usd": {}, "priced_kwh": {}, "orion_usd_overlap": 0.0,
+         "house_usd_overlap": 0.0, "overlap_priced_hours": 0, "house_kwh": 0.0, "house_hours": 0, "overlap_hours": 0,
          "orion_overlap": 0.0, "house_overlap": 0.0, "partial_hours": 0, "orion_usd": 0.0,
          "orion_priced_kwh": 0.0, "orion_priced_hours": 0, "house_usd": 0.0, "house_priced_hours": 0}
         for _ in starts
@@ -328,11 +330,17 @@ def aggregate_orion_energy(
             b["overlap_hours"] += 1
             b["orion_overlap"] += orion_kwh
             b["house_overlap"] += house_by_hour[hour]
+            usd, rate = price_by_hour.get(hour, (None, None))
+            if usd is not None and rate is not None:
+                b["overlap_priced_hours"] += 1
+                b["orion_usd_overlap"] += orion_kwh * rate
+                b["house_usd_overlap"] += usd
         marginal = price_by_hour.get(hour, (None, None))[1]
         if marginal is not None:
             b["orion_usd"] += orion_kwh * marginal
             for source, (kwh, _covered) in per.items():
                 b["usd"][source] = b["usd"].get(source, 0.0) + kwh * marginal
+                b["priced_kwh"][source] = b["priced_kwh"].get(source, 0.0) + kwh
             b["orion_priced_kwh"] += orion_kwh
             b["orion_priced_hours"] += 1
 
@@ -362,6 +370,7 @@ def aggregate_orion_energy(
             "covered_hours_by_source": {s: _round(v / 3600.0, 2) for s, v in b["covered"].items()},
             # Only sources with at least one priced hour: a missing key is unknown, not $0.
             "usd_by_source": {s: _round(v, 4) for s, v in b["usd"].items()},
+            "priced_kwh_by_source": {s: _round(v) for s, v in b["priced_kwh"].items()},
             "orion_kwh": _round(orion_kwh),
             "house_kwh": _round(b["house_kwh"]) if b["house_hours"] else None,
             "house_hours": b["house_hours"],
@@ -369,6 +378,10 @@ def aggregate_orion_energy(
             "partial_hours": b["partial_hours"],
             "orion_kwh_overlap": _round(b["orion_overlap"]) if b["overlap_hours"] else None,
             "house_kwh_overlap": _round(b["house_overlap"]) if b["overlap_hours"] else None,
+            # Dollars over the share's own hours, so the $ and kWh tiles compare like for like.
+            "orion_usd_overlap": _round(b["orion_usd_overlap"], 2) if b["overlap_priced_hours"] else None,
+            "house_usd_overlap": _round(b["house_usd_overlap"], 2) if b["overlap_priced_hours"] else None,
+            "overlap_priced_hours": b["overlap_priced_hours"],
             "orion_share": (_round(b["orion_overlap"] / b["house_overlap"], 4)
                             if b["overlap_hours"] and b["house_overlap"] > 0 else None),
             "orion_usd": _round(b["orion_usd"], 2) if b["orion_priced_hours"] else None,

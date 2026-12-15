@@ -63,16 +63,27 @@
     return b.house_kwh !== null && b.house_hours < Math.floor(b.hours_elapsed) - 1;
   }
 
-  // RMP prices arrive with its meter data, so a recent period's $ can cover only part of its kWh.
+  // RMP sends meter data and prices late, so a recent period's number can cover only part of it.
   // Say so with "≥": side by side, a bare $0.51 next to 36.7 kWh would read as a price.
-  function fmtUsdPart(v, partial) {
-    return (partial && v !== null && v !== undefined ? "≥" : "") + fmtUsd(v);
+  // 0.5% of slack absorbs rounding.
+  function atLeast(text, partial) {
+    return partial && text !== "unknown" ? "≥" + text : text;
+  }
+  function short(part, whole) {
+    return whole > 0 && (part || 0) < 0.995 * whole;
   }
   function orionUsdPartial(b) {
-    return b.orion_kwh !== null && b.orion_priced_kwh < 0.98 * b.orion_kwh;
+    return b.orion_kwh !== null && short(b.orion_priced_kwh, b.orion_kwh);
+  }
+  function sourceUsdPartial(b, s) {
+    return short((b.priced_kwh_by_source || {})[s], b.kwh_by_source[s]);
+  }
+  // The hour still running can't have been delivered, so it does not count as missing.
+  function houseKwhPartial(b) {
+    return b.house_kwh !== null && short(b.house_hours, Math.floor(b.hours_elapsed));
   }
   function houseUsdPartial(b) {
-    return b.house_priced_hours !== undefined && b.house_priced_hours < 0.98 * b.house_hours;
+    return short(b.house_priced_hours, Math.floor(b.hours_elapsed));
   }
 
   // One row per line of the tooltip: kWh and $ side by side. "" means the column does not apply.
@@ -91,18 +102,19 @@
       }
       rows.push({ swatch: colorFor(s, sources), name: sourceName(s),
                   kwh: kwh === undefined ? "unknown" : fmtKwh(kwh),
-                  usd: kwh === undefined ? "unknown" : fmtUsdPart(usdBy[s], oPart), note: note });
+                  usd: kwh === undefined ? "unknown" : atLeast(fmtUsd(usdBy[s]), sourceUsdPartial(b, s)), note: note });
     });
     rows.push({
-      name: "Orion total", kwh: fmtKwh(b.orion_kwh), usd: fmtUsdPart(b.orion_usd, oPart), strong: true,
+      name: "Orion total", kwh: fmtKwh(b.orion_kwh), usd: atLeast(fmtUsd(b.orion_usd), oPart), strong: true,
       note: b.orion_kwh === null ? "no Orion data" : b.orion_usd === null ? "no RMP price for these hours yet"
-        : oPart ? "≥: $ covers " + fmtKwh(b.orion_priced_kwh) + "; the rest has no RMP price yet"
+        : oPart ? "≥: $ covers " + fmtKwh(b.orion_priced_kwh) + "; the rest has no RMP price"
         : "$ at the next-kWh rate, pre-tax",
     });
     rows.push({
-      name: "House (RMP meter)", kwh: fmtKwh(b.house_kwh), usd: fmtUsdPart(b.house_usd, hPart), line: true,
+      name: "House (RMP meter)", kwh: atLeast(fmtKwh(b.house_kwh), houseKwhPartial(b)), usd: atLeast(fmtUsd(b.house_usd), hPart), line: true,
       note: b.house_kwh === null ? "no RMP data yet"
-        : b.house_hours + " of " + Math.round(b.hours_elapsed) + " h delivered; $ pre-tax" + (hPart && b.house_usd !== null ? ", covers " + b.house_priced_hours + " h" : ""),
+        : b.house_hours + " of " + Math.round(b.hours_elapsed) + " h delivered; " + (b.house_usd === null ? "no RMP price yet" : "$ pre-tax" +
+          (b.house_priced_hours !== b.house_hours ? ", covers " + b.house_priced_hours + " h" : "")),
     });
     rows.push({
       name: "Orion share", kwh: fmtPct(b.orion_share), usd: "",
@@ -130,17 +142,20 @@
       var b = buckets[i];
       if (!b.overlap_hours) continue;
       if (any < 0) any = i;
-      if (b.overlap_hours >= 0.5 * b.hours_elapsed) return { bucket: b, newest: i === last };
+      if (b.overlap_hours >= 0.5 * b.hours_elapsed) return { bucket: b, newest: i === last, why: "most" };
     }
     if (last < 0) return null;
-    return any < 0 ? { bucket: buckets[last], newest: true } : { bucket: buckets[any], newest: any === last };
+    return any < 0 ? { bucket: buckets[last], newest: true, why: "none" } : { bucket: buckets[any], newest: any === last, why: "some" };
   }
 
   function periodText(pick, grain) {
     if (!pick) return "";
     var b = pick.bucket;
-    return "Tiles show " + b.label + (b.complete ? "" : ", so far") +
-      (pick.newest ? "" : ": the newest " + grain + " RMP has sent most of") + ". Hover a bar for any other period.";
+    var name = "Tiles show " + b.label + (b.complete ? "" : ", so far");
+    if (pick.why === "none") return name + ". RMP has sent no hour here that Orion's meters also cover, so the house, share and $ are unknown.";
+    var why = pick.why === "some" ? ": RMP has sent only " + b.overlap_hours + " h of it that Orion's meters also cover"
+      : pick.newest ? "" : ": the newest " + grain + " RMP has sent most of";
+    return name + why + ". Hover a bar for any other period.";
   }
 
   // Drop the empty periods before the first reading of either meter, so a long grain does not
@@ -234,10 +249,11 @@
         base += v;
       });
       var house = opts.house(b);
+      var dashed = housePartial(b) || (opts.partial && opts.partial(b));
       if (house !== null && house !== undefined) {
         var hy = y(house);
         svg += '<line x1="' + (x - 4) + '" x2="' + (x + barW + 4) + '" y1="' + hy + '" y2="' + hy +
-          '" stroke="var(--ink)" stroke-width="2"' + (housePartial(b) ? ' stroke-dasharray="4 3"' : "") + "/>";
+          '" stroke="var(--ink)" stroke-width="2"' + (dashed ? ' stroke-dasharray="4 3"' : "") + "/>";
       }
     });
     svg += xLabels(buckets, W, H, band) + hitTargets(buckets, W, H, band);
@@ -260,6 +276,7 @@
       label: "Orion cost by source against the house's RMP cost, dollars", axis: axisUsd,
       part: function (b, s) { return (b.usd_by_source || {})[s]; },
       house: function (b) { return b.house_usd; },
+      partial: function (b) { return b.house_priced_hours < b.house_hours - 1; },
     });
   }
 
@@ -353,9 +370,14 @@
     doc.getElementById("oeHouseKwh").textContent = fmtKwh(get("house_kwh_overlap"));
     doc.getElementById("oeHouseKwhNote").textContent = b ? "same " + b.overlap_hours + " h as the share" : "";
     doc.getElementById("oeShare").textContent = fmtPct(get("orion_share"));
-    doc.getElementById("oeOrionUsd").textContent = fmtUsd(get("orion_usd"));
-    doc.getElementById("oeHouseUsd").textContent = fmtUsd(get("house_usd"));
-    doc.getElementById("oeHouseUsdNote").textContent = !b || b.house_usd === null ? "" : b.house_priced_hours + " h RMP has priced, pre-tax";
+    // The share's hours again, so $ and kWh tiles compare directly.
+    var part = b && b.overlap_priced_hours < b.overlap_hours;
+    var usdNote = !b || !b.overlap_priced_hours ? ""
+      : part ? "covers " + b.overlap_priced_hours + " of those " + b.overlap_hours + " h, pre-tax" : "same " + b.overlap_hours + " h, pre-tax";
+    doc.getElementById("oeOrionUsd").textContent = atLeast(fmtUsd(get("orion_usd_overlap")), part);
+    doc.getElementById("oeOrionUsdNote").textContent = usdNote;
+    doc.getElementById("oeHouseUsd").textContent = atLeast(fmtUsd(get("house_usd_overlap")), part);
+    doc.getElementById("oeHouseUsdNote").textContent = usdNote;
   }
 
   function renderTable(el, data) {
@@ -363,7 +385,8 @@
     var rows = data.buckets.slice().reverse().map(function (b) {
       var cells = [b.label + (b.complete ? "" : " (so far)")]
         .concat(data.sources.map(function (s) { return fmtKwh(b.kwh_by_source[s] === undefined ? null : b.kwh_by_source[s]); }))
-        .concat([fmtKwh(b.orion_kwh), fmtKwh(b.house_kwh), fmtPct(b.orion_share), fmtUsd(b.orion_usd), fmtUsd(b.house_usd)]);
+        .concat([fmtKwh(b.orion_kwh), atLeast(fmtKwh(b.house_kwh), houseKwhPartial(b)), fmtPct(b.orion_share),
+          atLeast(fmtUsd(b.orion_usd), orionUsdPartial(b)), atLeast(fmtUsd(b.house_usd), houseUsdPartial(b))]);
       return "<tr>" + cells.map(function (c, i) {
         return '<td class="px-2 py-1 ' + (i ? "text-right font-mono" : "") + '">' + esc(c) + "</td>";
       }).join("") + "</tr>";
@@ -403,7 +426,7 @@
         var r = tip.getBoundingClientRect();
         if (x + r.width > window.innerWidth - 8) x = ev.clientX - r.width - 14;
         if (y + r.height > window.innerHeight - 8) y = Math.max(8, window.innerHeight - r.height - 8);
-        tip.style.left = x + "px";
+        tip.style.left = Math.max(8, x) + "px";
         tip.style.top = y + "px";
         chartEls.forEach(function (other) {
           other.querySelectorAll(".hit").forEach(function (h) {
@@ -425,7 +448,7 @@
   // A failed load must not leave the previous grain's numbers looking current.
   function clearView(doc) {
     ["oeKwhChart", "oeUsdChart", "oeDeltaChart", "oeDeltaLegend", "oeTable", "oeLegend", "oeUsdLegend", "oePeriod",
-     "oeOrionKwhNote", "oeHouseKwhNote", "oeHouseUsdNote"]
+     "oeOrionKwhNote", "oeHouseKwhNote", "oeOrionUsdNote", "oeHouseUsdNote"]
       .forEach(function (id) { doc.getElementById(id).innerHTML = ""; });
     ["oeOrionKwh", "oeHouseKwh", "oeShare", "oeOrionUsd", "oeHouseUsd"]
       .forEach(function (id) { doc.getElementById(id).textContent = "unknown"; });

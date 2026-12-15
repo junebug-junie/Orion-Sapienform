@@ -3636,8 +3636,9 @@ hour's next-kWh rate) against what RMP charged the house. A third chart draws th
 hours (the share's hours), with the gap between them shaded as the rest of the house; hollow,
 dashed points mark periods where both meters cover under 90% of the time. Hovering a period
 lists kWh and $ side by side per source, for Orion and for the house, how much of the period each
-was measured, the share and the rest of the house. "≥$" means RMP has not priced every hour of
-that period yet. The tiles show one period of the chosen time frame (the newest RMP has sent most
+was measured, the share and the rest of the house. "≥" means RMP has not sent, or
+not priced, more than 0.5% of that period, so the real figure is higher. The tile dollars cover the
+share's hours (`orion_usd_overlap`, `house_usd_overlap`), like the tile kWh. The tiles show one period of the chosen time frame (the newest RMP has sent most
 of, named above them), not the whole window: every window reaches back past the first Orion
 reading, so window totals read the same from Week to Year. Browser check:
 `tests/test_orion_energy_browser_smoke.py`.

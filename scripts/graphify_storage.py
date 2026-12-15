@@ -77,9 +77,9 @@ def copy_verified(source, destination, *, bundle=False):
         raise ValueError(f'copy verification failed; originals retained: {source}')
 
 
-def flush(directory):
-    """Put a flat copied bundle on disk, so a power loss cannot leave a live link on short files."""
-    for path in (*directory.iterdir(), directory):
+def flush(*paths):
+    """Put files or directory entries on disk, so a power loss cannot undo what a later step relies on."""
+    for path in paths:
         handle = os.open(path, os.O_RDONLY)
         try:
             os.fsync(handle)
@@ -157,6 +157,47 @@ def initialize(root, seed=None):
     return output
 
 
+def publish(output):
+    """Explicit promotion only: branch updates never overwrite the service graph."""
+    published = storage_root() / 'published'
+    snapshots, link = published / 'snapshots', published / 'graphify-out'
+    # The snapshots lock serializes publishers for the slow copy. Readers seeding a
+    # new worktree take only the published lock, so they wait for the link move alone.
+    with locked(output.parent), locked(snapshots):
+        snapshot = (output.parent / 'checkpoint').resolve(strict=True)
+        counts = validate_bundle(snapshot)
+        # A killed publish cannot clean up after itself. Every live one holds this lock.
+        for stale in snapshots.glob('.partial-*'):
+            shutil.rmtree(stale)
+        with locked(published):  # Publishers on older branches hold only this lock.
+            for stale in published.glob('.publish-*'):
+                stale.unlink()
+        current = link.resolve()
+        # Readers treat a new path as a new graph, so an unchanged republish is a no-op.
+        if not (current.parent == snapshots and
+                hashes(current, bundle=True) == hashes(snapshot, bundle=True)):
+            # Copy, never link into the publisher's storage: deleting that
+            # worktree's folder left every reader with a dead link (#5101).
+            name = uuid.uuid4().hex
+            staging, own = snapshots / ('.partial-' + name), snapshots / name
+            try:
+                copy_verified(snapshot, staging, bundle=True)
+                flush(*staging.iterdir(), staging)
+                # Wait for seeders before the final name exists: a publish killed
+                # while waiting then leaves only a .partial- copy, which is swept.
+                with locked(published):
+                    staging.rename(own)
+                    flush(snapshots, published)  # The name must be on disk before the link uses it.
+                    pointer = published / ('.publish-' + name)
+                    pointer.symlink_to(os.path.relpath(own, published), target_is_directory=True)
+                    pointer.replace(link)
+                    flush(published)
+            except BaseException:
+                shutil.rmtree(staging, ignore_errors=True)  # Only this run's own copy.
+                raise
+        return dict(path=str(link), **counts)
+
+
 def check_local(root, *, check_only=False, already_locked=False, allow_escape=True):
     output = target(Path(root))
     result = dict(dirty=[], destructive=False, desync=False, restored=False,
@@ -206,31 +247,7 @@ def main():
             with locked(output.parent):
                 print(json.dumps(checkpoint(output)))
         elif args.action == 'publish':
-            # Explicit promotion only: branch updates never overwrite the service graph.
-            with locked(output.parent):
-                snapshot = (output.parent / 'checkpoint').resolve(strict=True)
-                counts = validate_bundle(snapshot)
-                published = storage_root() / 'published'
-                with locked(published):
-                    # Copy, never link into the publisher's storage: deleting that
-                    # worktree's folder left every reader with a dead link (#5101).
-                    snapshots, current = published / 'snapshots', (published / 'graphify-out').resolve()
-                    # Readers treat a new path as a new graph, so an unchanged republish is a no-op.
-                    if not (current.parent == snapshots and
-                            hashes(current, bundle=True) == hashes(snapshot, bundle=True)):
-                        name = uuid.uuid4().hex
-                        staging = snapshots / ('.partial-' + name)
-                        try:
-                            copy_verified(snapshot, staging, bundle=True)
-                            flush(staging)
-                        except BaseException:
-                            shutil.rmtree(staging, ignore_errors=True)  # Only this run's own copy.
-                            raise
-                        own = staging.rename(snapshots / name)
-                        pointer = published / ('.publish-' + name)
-                        pointer.symlink_to(os.path.relpath(own, published), target_is_directory=True)
-                        pointer.replace(published / 'graphify-out')
-                print(json.dumps(dict(path=str(published / 'graphify-out'), **counts)))
+            print(json.dumps(publish(output)))
         else:
             print(json.dumps(dict(path=str(output), **validate_bundle(output),
                                   integrity=check_local(args.repo, check_only=True))))

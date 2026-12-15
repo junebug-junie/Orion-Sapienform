@@ -39,6 +39,10 @@ class StorageTests(unittest.TestCase):
         (self.source / '2026-07-29').mkdir()
         (self.source / '2026-07-29' / 'graph.json').write_text('historical bytes')
 
+    def snapshots(self):
+        folder = storage.storage_root() / 'published/snapshots'
+        return [path for path in folder.iterdir() if path.name != '.orion-storage.lock']
+
     def test_migration_preserves_all_bytes_and_originals(self):
         before = storage.hashes(self.source)
         output = storage.initialize(self.repo)
@@ -154,7 +158,7 @@ class StorageTests(unittest.TestCase):
                 storage.main()
         self.assertEqual(published.resolve(), before)
         self.assertEqual(json.loads((published / 'graph.json').read_text()), self.graph)
-        self.assertEqual(list(before.parent.iterdir()), [before])  # No partial copy left.
+        self.assertEqual(self.snapshots(), [before])  # No partial copy left.
 
     def test_republishing_an_unchanged_graph_keeps_the_same_path(self):
         storage.initialize(self.repo)
@@ -164,7 +168,81 @@ class StorageTests(unittest.TestCase):
             first = published.resolve()
             storage.main()
         self.assertEqual(published.resolve(), first)
-        self.assertEqual(list(first.parent.iterdir()), [first])
+        self.assertEqual(self.snapshots(), [first])
+
+    def test_publish_sweeps_what_a_killed_publish_left(self):
+        output = storage.initialize(self.repo)
+        storage.publish(output)
+        published = storage.storage_root() / 'published'
+        kept = (published / 'graphify-out').resolve()
+        orphan = published / 'snapshots/.partial-killed'
+        orphan.mkdir()
+        (orphan / 'graph.json').write_text('half a gra')
+        (published / '.publish-killed').symlink_to('snapshots/.partial-killed')
+        storage.publish(output)
+        self.assertEqual(self.snapshots(), [kept])
+        self.assertFalse(os.path.lexists(published / '.publish-killed'))
+
+    def test_publish_copy_does_not_hold_the_lock_that_seeding_needs(self):
+        output = storage.initialize(self.repo)
+        published, copy = storage.storage_root() / 'published', storage.copy_verified
+        seen = []
+        def copying(*args, **kwargs):
+            with storage.locked(published, blocking=False):  # Raises if publish holds it.
+                seen.append('free')
+            with self.assertRaises(BlockingIOError), storage.locked(published / 'snapshots', blocking=False):
+                pass  # A second publisher must wait, or the sweep could take this copy.
+            return copy(*args, **kwargs)
+        with patch.object(storage, 'copy_verified', side_effect=copying):
+            storage.publish(output)
+        self.assertEqual(seen, ['free'])
+
+    def test_publish_flushes_the_copy_and_its_name_before_the_link_moves(self):
+        output = storage.initialize(self.repo)
+        published = storage.storage_root() / 'published'
+        calls, flush = [], storage.flush
+        def recording(*paths):
+            named = [path for path in self.snapshots() if not path.name.startswith('.partial-')]
+            calls.append((len(named), os.path.lexists(published / 'graphify-out'), [path.name for path in paths]))
+            flush(*paths)
+        with patch.object(storage, 'flush', side_effect=recording):
+            storage.publish(output)
+        copy, name, link = calls
+        self.assertEqual(copy[:2], (0, False))
+        self.assertIn('graph.json', copy[2])
+        self.assertEqual(name, (1, False, ['snapshots', 'published']))
+        self.assertEqual(link, (1, True, ['published']))
+
+    def test_publish_killed_while_waiting_for_seeders_leaves_only_a_sweepable_copy(self):
+        output = storage.initialize(self.repo)
+        published = storage.storage_root() / 'published'
+        code = '''
+import contextlib, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import graphify_storage as s
+real, waits = s.locked, []
+def locked(directory, **kwargs):
+    # Let the first, brief pointer sweep pass; the wait for the link move is the one under test.
+    if directory.name == 'published' and not waits:
+        waits.append(1)
+        return contextlib.nullcontext()
+    return real(directory, **kwargs)
+s.locked, s.flush = locked, lambda *paths: print('copied', flush=True)
+s.publish(Path(sys.argv[2]))
+'''
+        with storage.locked(published):
+            child = subprocess.Popen([sys.executable, '-c', code, str(ROOT / 'scripts'), str(output)],
+                                     stdout=subprocess.PIPE, text=True)
+            self.assertEqual(child.stdout.readline(), 'copied\n')
+            with self.assertRaises(subprocess.TimeoutExpired):
+                child.wait(timeout=0.5)
+            child.kill()
+            child.communicate()
+        left, = self.snapshots()
+        self.assertTrue(left.name.startswith('.partial-'))
+        storage.publish(output)
+        self.assertEqual(self.snapshots(), [(published / 'graphify-out').resolve()])
 
     def test_interrupted_initial_checkpoint_recovers_on_retry(self):
         with patch.object(storage, 'checkpoint', side_effect=OSError('disk full')):

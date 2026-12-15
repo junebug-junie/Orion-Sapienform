@@ -32,7 +32,9 @@ Publishing the graph now makes its own full copy. Deleting any worktree's storag
 - `publish` copies the accepted graph into `published/snapshots/<id>`, checks the copy, then moves the link to it.
 - Publishing an unchanged graph does nothing, so readers do not see a false new graph.
 - A failed publish keeps the old graph live and removes its own partial copy.
-- The copy is flushed to disk before the link moves.
+- The copy and its folder name are flushed to disk before the link moves.
+- New worktrees no longer wait for a whole publish. They wait only while the link moves.
+- The next publish removes a partial copy that a killed publish left behind.
 - The doc matches the new layout and no longer names removed readers or a removed test file.
 
 ## Outcome moved
@@ -50,7 +52,7 @@ Only the publish step in `scripts/graphify_storage.py`. The link path that reade
 ## Files changed
 
 - `scripts/graphify_storage.py`: publish makes its own verified copy
-- `tests/scripts/test_graphify_storage.py`: three new tests
+- `tests/scripts/test_graphify_storage.py`: seven new tests
 - `docs/graphify-local-storage.md`: new layout, stale mentions removed
 - `docs/superpowers/pr-reports/2026-12-15-graphify-published-own-copy-pr.md`: this report
 
@@ -66,7 +68,7 @@ None.
 
 ```text
 python3 -m unittest discover -s tests/scripts -p 'test_graphify_storage.py'
-Ran 15 tests - OK
+Ran 19 tests - OK
 The deleted-folder test fails on the old code.
 ```
 
@@ -76,6 +78,10 @@ The deleted-folder test fails on the old code.
 Real graph in a temporary storage root (154,684 nodes, 204 MB):
 publish -> snapshots/<id>; publish again -> same path;
 publisher's storage moved away -> a fresh worktree still initialized with the full graph.
+Timing on the real disk (/mnt/storage-warm, ext4), temporary root, 181,543 nodes, 242 MB:
+  before: publish 7.08 s, lock that new worktrees wait on held 4.68 s
+  after:  publish 6.61 s, that lock held 0.02 s
+kill -9 in the middle of a real publish: left one .partial- folder and no link; the next publish removed it.
 scripts/evals/graphify_local_storage_smoke.py was not run; it does not exercise this change.
 ```
 
@@ -96,8 +102,20 @@ Reviewed by hand in a subagent, not with the code-review skill.
   - Fix: an unchanged publish is a no-op.
   - Evidence: `test_republishing_an_unchanged_graph_keeps_the_same_path`
 - Finding: a power loss could leave the live link on incomplete files.
-  - Fix: files are flushed before the link moves.
-  - Evidence: code only; no crash test.
+  - Fix: files, then the folder name, are flushed before the link moves; the link move is flushed after.
+  - Evidence: `test_publish_flushes_the_copy_and_its_name_before_the_link_moves` checks the order. No power-loss test was run.
+- Finding (Orion): a killed publish left a partial copy that nothing removed.
+  - Fix: the next publish removes it.
+  - Evidence: `test_publish_sweeps_what_a_killed_publish_left` and a real kill -9
+- Finding (Orion): a new worktree could wait behind a whole publish.
+  - Fix: the slow copy has its own lock.
+  - Evidence: `test_publish_copy_does_not_hold_the_lock_that_seeding_needs` and the timing above
+- Finding: a publish killed while waiting for that lock left a full copy that was never published.
+  - Fix: the copy gets its final name only after the wait.
+  - Evidence: `test_publish_killed_while_waiting_for_seeders_leaves_only_a_sweepable_copy`
+- Finding: the cleanup could remove a link that an older branch's publish was still making.
+  - Fix: the cleanup takes the lock that older publishers use.
+  - Evidence: code only.
 - Finding: a failed publish left its partial copy behind.
   - Fix: it removes its own partial copy.
   - Evidence: `test_failed_publish_keeps_the_previous_publication`

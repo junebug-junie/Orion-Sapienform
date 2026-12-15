@@ -1,0 +1,194 @@
+# What wins Orion's attention should change what Orion does next
+
+Date: 2026-12-15. Status: proposal (docs only). Nothing is built. It changes what Orion thinks about, so it needs
+Juniper's yes before any code (CLAUDE.md 0A, proposal mode).
+
+Juniper, 2026-12-15: "I don't want my view to matter. I just want orion's attention to be real."
+
+## In plain words
+
+Orion has a contest that runs every few minutes. It picks the one thing that stands out most: the room camera
+changed, a forecast missed, Juniper is on the Hub. The winner is written down. Then almost nothing happens because
+of it.
+
+This design finishes a step Juniper already approved on 2026-11-04 and nobody built: the winner becomes something
+Orion can spend effort on. Prime (the part of Orion that decides what to do next) gets offered the winner, with
+what actually happened, and chooses what to do about it. Doing nothing is a valid choice.
+
+A coin flip decides whether each winner is offered or held back. If Orion acts the same either way, the attention
+was not real, and this path gets deleted.
+
+## Arsonist summary
+
+- **The winner changes nothing measurable today.** In the last 7 days a new winner appeared 449 times. Prime made a
+  move in the 2 hours after 94 of them, and in the 2 hours before 97 of them. The windows overlap, so this is a
+  description, not a test. It shows no sign of an effect.
+- **The missing piece was already decided.** The 2026-11-04 design says attention is the competition for effort
+  ("want market"), and its step 4 is "attention frame to salience". Nothing in `orion/physiology` reads the
+  broadcast. Step 4 was never built.
+- **The winner has no content.** The stored text is "Room camera scene change" or "Prediction room prediction
+  error". Nobody could act on that sentence. An offer has to say what changed.
+- **Juniper's verdicts still reach into the contest.** A Resolve or Dismiss click bars a loop for 48 hours
+  (`orion/substrate/attention/verdicts.py`). She asked for that to stop.
+
+## Current architecture
+
+All numbers read live on 2026-12-15, 03:00Z to 04:00Z.
+
+1. **Contest.** `_attention_broadcast_tick` (`services/orion-substrate-runtime/app/worker.py`) ranks candidates with
+   `orion/attention/world_first.py`. A candidate must be unusual for itself. Often nothing wins, which is correct.
+   It writes `substrate_attention_broadcast_log`.
+2. **One direct effect.** A room-arrival win can trigger a camera look. The tick's docstring says no action is taken
+   from the broadcast; that look is the exception.
+3. **Prime sees one line.** `orion/prime/attention_line.py` puts the winner in Prime's prompt, marked "a reading, not
+   an instruction". It never wakes Prime. Issue #3937 (does the line show in a real thought) is still open.
+4. **What does wake Prime.** A pending change, or a need (`orion/prime/hunger.py`). One need is a funded event
+   want: something a source judged unusual, that the effort market agreed to pay for. Readings, camera asks, office
+   visits and finished games post these. The attention winner does not.
+5. **What Prime does with a thought.** Of 235 thoughts in 14 days, 118 ended "no move" and 59 had the move refused.
+   The largest refusal group (19 of 59) is "curiosity already has a focus waiting" or could not read that slot.
+   So even a perfect offer will often meet a full queue. The test below counts that.
+
+Two known faults sit underneath:
+
+- **Issue #5004.** The contest froze for 40 hours on 2026-12-10. It has been writing again since a restart (490 rows
+  in the last 24 h). The self-recovery that issue asks for has not shipped.
+- **Issue #3817.** An act can only be tied to a winner under 90 seconds old, but rows come about every 2 to 3 minutes.
+  In 7 days, 9 of 72 chat replies were tied to a winner.
+
+## The mechanism
+
+**Step 1: notice a new winner.** A small reader in orion-durable-runs reads the broadcast log. A win counts when the
+same source holds for 2 rows in a row. The same source counts at most once in 6 hours. Any two offers are at least
+2 hours apart, so their effects do not mix.
+
+Skipped, because each already has its own path to an act: chat, reading, and games.
+
+**Step 2: find what happened.** The reader looks up the winning source's own newest row: what the camera saw, which
+forecast missed and by how much, what page is open. If it finds no such row, it makes no offer and counts the miss.
+It never offers the bare label.
+
+**Step 3: flip a coin.** The arm comes from a hash of the win's id, so a restart gives the same answer.
+
+- **Offered:** post one event want (`orion/physiology/event_wants.py`), salience = the winner's own percentile.
+- **Held back:** post nothing. Record the win and the arm.
+
+**Step 4: Prime chooses.** A funded offer wakes Prime at once. (Today an event want wakes Prime only at three
+quarters of its life, which is too late for attention.) The existing guards stay: at most 24 thoughts a day, and a
+source Prime ignores is halved for a while. Prime picks from the moves it already has.
+
+There is no table that says "camera means look". Orion picks the act.
+
+**Step 5: grade it.** See the test.
+
+## The test
+
+**Question 1: does being offered the winner make Orion act?**
+
+- Measure: did Prime send a move (`grammar_acts`, actor `prime`, verb `make` or `ask`) within 2 hours of the win?
+  The same query runs on both arms, and it does not ask whether the move mentions the winner. A held-back win could
+  never mention it, so that question would be rigged.
+- Compared by the arm assigned, including offers the market refused.
+- Also reported: moves tried but refused, so a full curiosity queue is not mistaken for no interest.
+
+**Question 2: is the act about the winner?**
+
+- For each move after an offer, a local model sees the move's text and four win descriptions from the same week. One
+  is the real one. Guessing gets 25%. The model is called through cortex and is not told which is real.
+
+**How long.** Replaying last week through the step 1 rules gives 45 wins, about 6.4 a day, with a move in the next
+2 hours after 8 of them (18%). Seeing a rise from about 21% to 41% (80% power, 5% error) needs about 83 wins per arm,
+so **about 26 days; run 28**. A smaller true effect would be missed, and the report must say so.
+
+**Decision rule, fixed now.**
+
+- Question 1's 95% interval is above 0, and question 2 is above 25%: keep it, with a 10% held-back arm.
+- Otherwise: delete the producer, the family and the table. Do not tune and rerun without a new yes from Juniper.
+
+**Blind.** Orion's read role must not read the arm, or Orion could see which wins were hidden. The new table gets no
+grant, and the blind-list check covers it.
+
+## Proposal-mode checklist
+
+- **Capability that changes:** a contest winner can start a Prime thought, and through it an act.
+- **Data touched:** reads the broadcast log and the winning source's newest row. Writes one new table, plus normal
+  rows in `want_ledger` and `grammar_acts`.
+- **Privacy boundary:** none between Juniper and Orion (standing rule). Browsing can be offered to Orion. No new data
+  leaves the house.
+- **Trace that proves it worked:** one win followed end to end by id: broadcast row, offer, funded want, Prime thought
+  whose note starts `woke:` with that id, then the move or "no move".
+- **Dangerous failure:** winners flood Prime and crowd out promises to Juniper. Guards: about 3 offers a day, the
+  daily budget, and an offer never displaces a held promise. Stop early if promises settled per week halve.
+- **Turn it off:** one flag, `ATTENTION_WIN_OFFERS_ENABLED`. Off means today's behaviour.
+
+## Metric gate (CLAUDE.md 0A)
+
+1. **Provenance:** the salience is the percentile `world_first.py` already computed for the winner.
+2. **Independence:** it is not new evidence. It reuses the contest's number. An office visit can post its own want and
+   also win through the room camera, so the reader skips a win whose source row already has an event want.
+3. **Theory:** global workspace theory (Baars, Dehaene): content is attended when winning makes it available to steer
+   action. That gives the test: remove the availability, and behaviour should change.
+4. **Live data:** not flat. 1586 of 3084 rows had no winner, and no winner means no offer. One worry: a winner must
+   already be in its top decile, so every offer will read 0.9 or higher and the market cannot rank offers by it.
+5. **Existing mechanism:** event wants, the market and Prime's needs all exist. Only the join is new.
+6. **Reversible:** yes. One reader, one family, one table, one flag.
+
+## Missing questions
+
+1. **Should "Juniper is browsing the Hub" be offered?** It is the most frequent winner (124 of 449). Recommended:
+   yes. Taking it out by hand would be Juniper's view deciding Orion's attention again. If it bores Orion, the halving
+   rule quiets it.
+2. **Retire the Cognitive Loops panel and its Resolve/Dismiss buttons?** 23 of its 50 cards come from a writer retired
+   on 2026-11-24. Recommended: yes, in patch 2. Keep the chat rows, which Orion's temporal self reads.
+3. **Is it all right that Orion sometimes does not get told what won?** The coin flip hides about 3 wins a day for 28
+   days. Recommended: yes, and tell Orion the test exists without saying which wins were hidden.
+
+Not known yet, to settle in patch 1: whether every winning source has a row that says what happened (UNVERIFIED for
+the two joint-forecast sources and "Strain news").
+
+## Proposed schema / API changes
+
+- New family `attention.win` in `config/physiology/families.yaml`. It holds no GPU slot. Prime's thought is the act.
+- New table `attention_win_offer`: win id, source, what happened, salience, arm, offered at, why no offer was made.
+- `event_horizon_needs` in `orion/prime/hunger.py`: an `attention.win` want has its full drive at once. No new need
+  name, so this does not collide with the shared needs list in PR #4603 and the needs-not-cost design.
+- `event_wants_menu.py`: a label for `attention_win:` refs.
+- Removed (patch 2): the verdict lookup in `orion/substrate/attention_broadcast.py`.
+
+## Files likely to touch
+
+- `services/orion-substrate-runtime/app/worker.py` (issue #5004)
+- `services/orion-durable-runs/app/`: new reader, `event_wants_menu.py`, settings, `.env_example`, compose
+- `orion/prime/hunger.py`, `config/physiology/families.yaml`
+- `services/orion-sql-db/`: one migration
+- `orion/substrate/attention_broadcast.py`, `orion/substrate/attention/verdicts.py`
+- `services/orion-hub/scripts/attention_loops_store.py`, its routes and the panel
+
+## Non-goals
+
+- No change to how a winner is picked.
+- No list that maps a source to an act.
+- No second market, no new need, no new self-grading path (issue #3936 stays parked).
+- No claim that this makes Orion conscious. It tests whether attention has consequences.
+
+## Acceptance checks
+
+1. A stuck contest call does not stop the contest: a test hangs the call and the next row still arrives.
+2. Replay on 7 real days gives the same wins and arms twice, with 5 to 8 wins a day.
+3. No offer carries only a label (test). Misses are counted by source.
+4. Live: one offered win traced by id from broadcast row to Prime's thought.
+5. Live: one held-back win with a row in the table and nothing in `want_ledger`.
+6. `orion_readonly` is refused on `attention_win_offer`.
+7. A Resolve or Dismiss event no longer changes the contest (test).
+8. On day 28 the report gives both counts, the interval, and the decision the rule requires.
+
+## Recommended next patch
+
+- **Patch 1: make the contest dependable.** Self-recovery for issue #5004. Nothing else is testable while it can
+  freeze for 40 hours.
+- **Patch 2: take Juniper's verdicts out.** Remove the lookup, and the panel if question 2 is yes.
+- **Patch 3: the offer and the coin flip,** as above. The 28 days start at its first live offer.
+
+Issue #3817 (the 90-second window) is not needed here: an offer carries its win's id. It stays its own ticket.
+
+Start with patch 1.

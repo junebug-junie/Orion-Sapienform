@@ -5296,7 +5296,13 @@ while waiting for sound → emerald Stop while playing, and its tooltip says why
 playback is silent), and **Options** opens a modal that borrows the same Cabinet
 panel — never a second copy — so every option is editable while sound keeps playing.
 Opening or closing the modal never changes playback; only the pill's Play/Stop, the
-panel's own Listen/Stop, or a sensor dropout do. While the pill wants sound the 1 Hz
+panel's own controls, or a sensor dropout do. Stop and Pause end playback wherever
+they are pressed, in the modal or in the biometrics Cabinet section. Emerald means the
+browser's audio context is running and at least one voice is not muted; it does not
+prove a speaker made sound. Pill playback continues in a background browser tab and
+waits out a sensor outage for as long as it lasts (amber) until she presses Stop. If
+audio will not start, it gives up and one press of Play retries. A 60 s history window
+plays once. Each browser tab has its own pill. While the pill wants sound the 1 Hz
 poller keeps feeding it even with the Cabinet section hidden — live playback dies
 without that feed, so both the poller guard and `deactivate()` ask the pill first.
 

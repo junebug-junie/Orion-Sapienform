@@ -46,7 +46,7 @@ function fakeClock(win) {
 function fresh({payload = null, payloadCanRefresh = false, sectionHidden = true, mode = 'live', playing = false} = {}) {
   const dom = new JSDOM(`<!doctype html><html><body>
     <section id="cabinet" class="${sectionHidden ? 'hidden' : ''}">
-      <div id="cabinetSonification"><button id="cabinetSoundListen"></button><button id="cabinetSoundStop"></button><select id="cabinetSoundMode"></select></div>
+      <div id="cabinetSonification"><button id="cabinetSoundListen"></button><button id="cabinetSoundStop"></button><button id="cabinetSoundPause"></button><button id="cabinetSoundReplay"></button><select id="cabinetSoundMode"></select></div>
     </section>
     <div id="sonificationPill">
       <button id="sonificationPlay" aria-pressed="false"><svg id="sonificationIconPlay"></svg><svg id="sonificationIconStop" class="hidden"></svg><span id="sonificationPlayLabel">Play</span></button>
@@ -259,9 +259,22 @@ describe('audio that will not start gives up with a reason, not silently', async
   t.instrument.audioFails = true;
   t.doc.getElementById('sonificationPlay').click();
   for (let i = 0; i < 8; i++) t.clock.advance(500);
-  assert.match(t.doc.getElementById('sonificationPlay').title, /audio would not start/);
+  assert.match(t.doc.getElementById('sonificationPlay').title, /audio would not start — press to try again/);
   assert.equal(t.clock.pending(), 0); // watcher stood down
   assert.equal(t.calls.filter((c) => c[0] === 'listen').length, 5);
+  // Giving up ends the want: the label, title and notice all say one press retries,
+  // and the poller is not left running with no consumer.
+  assert.equal(t.api.isWanted(), false);
+  assert.equal(t.playLabel(), 'Play');
+  assert.match(t.playClass(), /text-amber-200/);
+  assert.ok(t.calls.some((c) => c[0] === 'deactivate'));
+  // Opening Options must not wipe the reason she opened it to read.
+  t.doc.getElementById('sonificationOpenModal').click();
+  assert.match(t.notice(), /press Play again/);
+  t.instrument.audioFails = false;
+  t.doc.getElementById('sonificationPlay').click();
+  assert.equal(t.instrument.armed, true);
+  assert.equal(t.notice(), '');
 });
 
 describe('a payload that looks fresh but has aged-out readings spends no Listen attempts', async () => {
@@ -411,4 +424,75 @@ describe('the pill exposes what the poller guard needs', async () => {
   assert.equal(t.api.wantsPlayback(), true);
   t.doc.getElementById('sonificationPlay').click();
   assert.equal(t.api.wantsPlayback(), false);
+});
+
+describe('Stop or Pause in the Cabinet section sticks while the pill is playing', async () => {
+  // The panel is at home in the section here, never borrowed. A modal-only listener
+  // missed these clicks and the watcher re-armed the sound she had just stopped.
+  for (const id of ['cabinetSoundStop', 'cabinetSoundPause']) {
+    const t = fresh({payload: freshPayload, sectionHidden: false});
+    t.doc.getElementById('sonificationPlay').click();
+    t.doc.getElementById(id).click();
+    t.instrument.stop('Stopped');
+    t.clock.advance(4000);
+    assert.equal(t.api.isWanted(), false, id);
+    assert.equal(t.instrument.armed, false, id);
+  }
+});
+
+describe('sound started without the pill shows on the pill, and one press stops it', async () => {
+  const t = fresh({payload: freshPayload, sectionHidden: false});
+  t.doc.getElementById('cabinetSoundListen').click();
+  t.instrument.listen();
+  t.api.render(); // the real instrument calls this from onChange
+  // The section's Listen keeps its own rule, so it does not set the want.
+  assert.equal(t.api.isWanted(), false);
+  assert.equal(t.playLabel(), 'Stop');
+  assert.equal(t.ariaPressed(), 'true');
+  assert.match(t.playClass(), /text-emerald-200/);
+  t.doc.getElementById('sonificationPlay').click();
+  assert.equal(t.instrument.armed, false);
+  assert.equal(t.playLabel(), 'Play');
+});
+
+describe('emerald needs running audio and a voice that is not muted', async () => {
+  const t = fresh({payload: freshPayload});
+  t.doc.getElementById('sonificationPlay').click();
+  t.instrument.targets = [{voice: 'magnetic', enabled: false}];
+  t.api.render();
+  assert.match(t.playClass(), /text-amber-200/);
+  assert.match(t.doc.getElementById('sonificationPlay').title, /every voice is muted or silent/);
+  t.instrument.targets = [{voice: 'magnetic', enabled: true}];
+  t.api.render();
+  assert.match(t.playClass(), /text-emerald-200/);
+  t.instrument.armed = false;
+  t.instrument.starting = true;
+  t.api.render();
+  assert.match(t.playClass(), /text-amber-200/);
+});
+
+describe('a slow history load spends no Listen attempts, and a failed one gives up', async () => {
+  const t = fresh({payload: freshPayload, mode: 'history'});
+  t.doc.getElementById('sonificationPlay').click();
+  t.clock.advance(10000);
+  assert.equal(t.calls.filter((c) => c[0] === 'listen').length, 0);
+  assert.match(t.doc.getElementById('sonificationPlay').title, /history is still loading/);
+  t.instrument.historyNote = 'History unavailable';
+  t.clock.advance(500);
+  assert.equal(t.api.isWanted(), false);
+  assert.match(t.doc.getElementById('sonificationPlay').title, /history did not load/);
+});
+
+describe('a finished history window ends playback instead of looping', async () => {
+  const t = fresh({payload: freshPayload, mode: 'history'});
+  t.win.OrionCabinetHistory = {DURATION_SEC: 60};
+  t.instrument.history = {window: '24h'};
+  t.instrument.positionSec = 60; // left over from an earlier run: Play must still start
+  t.doc.getElementById('sonificationPlay').click();
+  assert.equal(t.instrument.armed, true);
+  t.instrument.stop('History complete — Replay to restart');
+  t.clock.advance(2000);
+  assert.equal(t.instrument.armed, false);
+  assert.equal(t.api.isWanted(), false);
+  assert.equal(t.playLabel(), 'Play');
 });

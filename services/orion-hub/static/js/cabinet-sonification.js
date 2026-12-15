@@ -251,6 +251,8 @@
       debug.textContent = JSON.stringify({mappingVersion: PRESET.version, readings: instrument.frame?.readings,
         bounds: PRESET.voices, targets: instrument.targets, historyStats: instrument.history?.stats, sourceTime: instrument.frame?.sourceTime, gapMultiple: instrument.gapMultiple}, null, 2);
       host.querySelectorAll('[data-sound-solo]').forEach(b => b.setAttribute('aria-pressed', String(instrument.solo === b.dataset.soundSolo)));
+      // Keep the chat-card pill honest when sound starts or stops without it.
+      if (root.OrionCabinetSonificationPill) root.OrionCabinetSonificationPill.render();
     }});
     root.OrionCabinetSonification = instrument;
     // The chat-card modal arms the poller without history (activateLatest), so
@@ -279,7 +281,9 @@
     };
     host.querySelectorAll('[data-sound-mute]').forEach(input => input.onchange = () => instrument.mute(input.dataset.soundMute, input.checked));
     host.querySelectorAll('[data-sound-solo]').forEach(button => button.onclick = () => instrument.setSolo(button.dataset.soundSolo));
-    document.addEventListener('visibilitychange', () => { if (document.hidden) instrument.stop('Page hidden'); });
+    // Pill playback keeps going in a background browser tab, like Cabinet audio does.
+    // Sound started by the Cabinet section's own Listen still stops.
+    document.addEventListener('visibilitychange', () => { if (document.hidden && !pillWants()) instrument.stop('Page hidden'); });
     root.addEventListener('pagehide', () => instrument.stop('Page hidden'));
     // Ancestor modal can be hidden without calling cabinet.deactivate().
     const visible = () => !document.hidden && host.getClientRects().length > 0 && getComputedStyle(host).visibility !== 'hidden';

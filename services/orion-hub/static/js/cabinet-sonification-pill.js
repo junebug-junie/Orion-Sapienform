@@ -17,6 +17,8 @@
   const MAX_ARM_ATTEMPTS = 5;
   const NOTICE_STALE = 'Cabinet sensors are not reporting fresh data — playback stays silent until they do.';
   const NOTICE_AUDIO = 'Playback could not start — press Play again, or Listen in the panel.';
+  const NOTICE_HISTORY_LOADING = 'Loading history — playback starts when it lands.';
+  const NOTICE_HISTORY_FAILED = 'History did not load — press Play to try again.';
 
   function mount() {
     const playButton = document.getElementById('sonificationPlay');
@@ -38,6 +40,7 @@
     // Why playback is silent right now, for the button's tooltip: the row has no room
     // for a sentence, and the modal notice only exists while the modal is open.
     let silenceReason = '';
+    let rendered = '';
 
     function panel() {
       return document.getElementById('cabinetSonification');
@@ -113,37 +116,76 @@
       renderPlay();
     }
 
+    function running(instrument) {
+      return !!(instrument && (instrument.armed || instrument.starting));
+    }
+
     // The play button is a live readout of the instrument, not just of `wanted`:
-    // gray Play -> amber Stop (wanted, no sound yet) -> emerald Stop (sound running).
+    // gray Play -> amber Stop (no sound yet, or every voice silent) -> emerald Stop
+    // (audio context running with a voice enabled). Amber Play = gave up, says why.
+    // The instrument calls this from its own onChange, so sound that starts or stops
+    // elsewhere (the Cabinet section's Listen) shows here too.
     // Class strings are set wholesale so jsdom sees exactly what the browser does.
     const IDLE_CLASSES = ['text-gray-300', 'hover:text-white', 'hover:bg-gray-800'];
     const WAITING_CLASSES = ['text-amber-200', 'bg-amber-500/10'];
     const PLAYING_CLASSES = ['text-emerald-200', 'bg-emerald-500/10'];
     function renderPlay() {
       const instrument = root.OrionCabinetSonification;
-      const playing = !!(instrument && (instrument.armed || instrument.starting));
-      playButton.setAttribute('aria-pressed', String(wanted));
+      const on = wanted || running(instrument);
+      // `armed` is set only once the AudioContext reports running; `starting` is not
+      // proof of sound. Targets carry mute and solo, so all-muted is not "playing".
+      const armed = !!(instrument && instrument.armed);
+      const playing = armed && (!instrument.targets || instrument.targets.some((t) => t.enabled));
+      const why = silenceReason ? ': ' + silenceReason : '';
+      const title = playing
+        ? 'Cabinet sonification is playing — press to stop'
+        : armed
+          ? 'Running, but every voice is muted or silent — press to stop'
+          : on
+            ? `Wanted, not playing${why} — press to stop`
+            : silenceReason
+              ? `Not playing${why} — press to try again`
+              : 'Play the cabinet instrument live, at its current settings';
+      // History playback fires onChange every 25 ms; only touch the DOM on a change.
+      const next = [on, playing, title].join('|');
+      if (next === rendered) return;
+      rendered = next;
+      playButton.setAttribute('aria-pressed', String(on));
       const label = document.getElementById('sonificationPlayLabel');
-      if (label) label.textContent = wanted ? 'Stop' : 'Play';
+      if (label) label.textContent = on ? 'Stop' : 'Play';
       // The swap rides the .hidden utility class, not the hidden attribute: `hidden`
       // is an HTMLElement property that SVG elements do not implement, so setting it
       // on an <svg> is a JS expando that never touches the DOM (caught by the live
       // browser eval -- the stop square stayed invisible with the attribute "off").
       const iconPlay = document.getElementById('sonificationIconPlay');
       const iconStop = document.getElementById('sonificationIconStop');
-      if (iconPlay) iconPlay.classList.toggle('hidden', wanted);
-      if (iconStop) iconStop.classList.toggle('hidden', !wanted);
+      if (iconPlay) iconPlay.classList.toggle('hidden', on);
+      if (iconStop) iconStop.classList.toggle('hidden', !on);
       playButton.classList.remove(...IDLE_CLASSES, ...WAITING_CLASSES, ...PLAYING_CLASSES);
-      playButton.classList.add(...(playing ? PLAYING_CLASSES : wanted ? WAITING_CLASSES : IDLE_CLASSES));
-      playButton.title = playing
-        ? 'Cabinet sonification is playing — press to stop'
-        : wanted
-          ? `Wanted, not playing${silenceReason ? ': ' + silenceReason : ''} — press to stop`
-          : 'Play the cabinet instrument live, at its current settings';
+      playButton.classList.add(...(playing ? PLAYING_CLASSES : on || silenceReason ? WAITING_CLASSES : IDLE_CLASSES));
+      playButton.title = title;
     }
 
     function stopWatch() {
       if (watchTimer !== null) { root.clearInterval(watchTimer); watchTimer = null; }
+    }
+
+    // With nothing wanting sound and the panel off screen, the poller has no consumer
+    // left -- stand it down.
+    function standDownPoller() {
+      const panelEl = panel();
+      if (!wanted && !holding && !(panelEl && onScreen(panelEl)) && root.OrionCabinetSensors) {
+        root.OrionCabinetSensors.deactivate();
+      }
+    }
+
+    // Ends the want itself, not just the watcher: one more press of Play is a clean
+    // retry, and nothing keeps polling for a sound that is not coming.
+    function giveUp(full, short) {
+      wanted = false;
+      stopWatch();
+      standDownPoller();
+      setNotice(full, short);
     }
 
     // Pressing Listen needs a fresh payload or tick() stops within one beat, so arm
@@ -156,6 +198,7 @@
       stopWatch();
       armAttempts = 0;
       let historyRequested = !!instrument.history;
+      let historyStarted = false;
       const tick = () => {
         if (!wanted) { stopWatch(); return; }
         // History playback runs on its buffer, not the live feed: listen() there
@@ -167,13 +210,22 @@
             const sensors = root.OrionCabinetSensors;
             if (sensors && sensors.ensureSensorHistory) sensors.ensureSensorHistory();
           }
+          // A slow history load is not an audio failure, so it spends no attempts.
+          if (!instrument.history) {
+            if (/unavailable/i.test(instrument.historyNote || '')) giveUp(NOTICE_HISTORY_FAILED, 'history did not load');
+            else setNotice(NOTICE_HISTORY_LOADING, 'history is still loading');
+            return;
+          }
           if (instrument.armed || instrument.starting) { setNotice('', ''); armAttempts = 0; return; }
+          // The 60 s window played out: that is the end, not a dropout to re-arm.
+          const end = root.OrionCabinetHistory && root.OrionCabinetHistory.DURATION_SEC;
+          if (historyStarted && end && instrument.positionSec >= end) { giveUp('', ''); return; }
           if (armAttempts >= MAX_ARM_ATTEMPTS) {
-            setNotice(NOTICE_AUDIO, 'audio would not start');
-            stopWatch();
+            giveUp(NOTICE_AUDIO, 'audio would not start');
             return;
           }
           armAttempts += 1;
+          historyStarted = true;
           setNotice('', '');
           instrument.listen();
           renderPlay(); // listen() sets `starting` synchronously; show it right away
@@ -185,8 +237,7 @@
         // long session with several transient dropouts never runs out and blames audio.
         if (instrument.armed || instrument.starting) { setNotice('', ''); armAttempts = 0; return; }
         if (armAttempts >= MAX_ARM_ATTEMPTS) {
-          setNotice(NOTICE_AUDIO, 'audio would not start');
-          stopWatch();
+          giveUp(NOTICE_AUDIO, 'audio would not start');
           return;
         }
         armAttempts += 1;
@@ -196,7 +247,7 @@
         renderPlay(); // listen() sets `starting` synchronously; show it right away
       };
       tick();
-      watchTimer = root.setInterval(tick, WATCH_MS);
+      if (wanted) watchTimer = root.setInterval(tick, WATCH_MS);
     }
 
     // The poller feeds the instrument (cabinet-sensors.js -> receive). While playback
@@ -229,26 +280,23 @@
       stopWatch();
       const instrument = root.OrionCabinetSonification;
       if (instrument) instrument.stop(reason);
-      // With nothing wanting sound and the Cabinet section off screen, the poller has
-      // no consumer left -- stand it down.
-      const panelEl = panel();
-      if (!holding && !(panelEl && onScreen(panelEl)) && root.OrionCabinetSensors) {
-        root.OrionCabinetSensors.deactivate();
-      }
+      standDownPoller();
       setNotice('', '');
     }
 
-    // Touching a control in the borrowed panel keeps the pill's readout honest:
-    // Listen there is her asking for sound (watcher on, fresh budget), Stop there is
-    // her turning it off (watcher off, everywhere). Any other control changes options
-    // only -- it never touches playback intent.
+    // Listens on the panel itself, so it hears her in the modal AND in the Cabinet
+    // section. Stop or Pause in either place ends the want; otherwise the watcher would
+    // re-arm the sound she just stopped within half a second. Listen or Replay in the
+    // modal is her asking for lasting sound. In the Cabinet section Listen keeps its
+    // own rule (it stops when the section hides), so it does not set the want. Any
+    // other control changes options only.
     function onPanelTouch(event) {
       const el = event && event.target && event.target.closest
         ? event.target.closest('button, select, input')
         : null;
       if (!el) return;
-      if (el.id === 'cabinetSoundListen') {
-        if (!wanted) {
+      if (el.id === 'cabinetSoundListen' || el.id === 'cabinetSoundReplay') {
+        if (holding && !wanted) {
           wanted = true;
           setNotice('', '');
           ensurePoller();
@@ -256,7 +304,7 @@
         }
         return;
       }
-      if (el.id === 'cabinetSoundStop') {
+      if (el.id === 'cabinetSoundStop' || el.id === 'cabinetSoundPause') {
         wanted = false;
         stopWatch();
         setNotice('', '');
@@ -273,7 +321,6 @@
       modalRoot.classList.remove('hidden');
       modalRoot.setAttribute('aria-hidden', 'false');
       if (typeof root.syncDebugModalScrollLock === 'function') root.syncDebugModalScrollLock();
-      setNotice('', '');
       // The modal is a view: it never starts or stops sound. It does keep the poller
       // alive while open so the borrowed panel shows live readings rather than a
       // frozen last payload.
@@ -281,8 +328,6 @@
       if (wanted && root.OrionCabinetSonification && watchTimer === null) {
         watchInstrument(root.OrionCabinetSonification);
       }
-      modalBody.addEventListener('click', onPanelTouch, true);
-      modalBody.addEventListener('change', onPanelTouch, true);
       if (openButton) openButton.setAttribute('aria-expanded', 'true');
       renderPlay();
     }
@@ -291,8 +336,6 @@
       // The watcher belongs to `wanted`, not to the modal, so it outlives close when
       // she is still playing.
       if (!wanted) stopWatch();
-      modalBody.removeEventListener('click', onPanelTouch, true);
-      modalBody.removeEventListener('change', onPanelTouch, true);
       giveBack();
       modalRoot.classList.add('hidden');
       modalRoot.setAttribute('aria-hidden', 'true');
@@ -303,17 +346,17 @@
       // 2026-09-02), and closing that modal leaves the section's own class untouched
       // -- so walk the ancestor chain: any hidden ancestor means off screen. Class
       // based, not layout, so it behaves the same under node:test as in the browser.
-      const panelEl = panel();
-      const sectionOnScreen = !!(panelEl && onScreen(panelEl));
-      if (!wanted && !sectionOnScreen && root.OrionCabinetSensors) root.OrionCabinetSensors.deactivate();
+      standDownPoller();
       if (openButton) openButton.setAttribute('aria-expanded', 'false');
       renderPlay();
     }
 
     playButton.addEventListener('click', () => {
-      if (wanted) stop('Stopped from pill');
+      if (wanted || running(root.OrionCabinetSonification)) stop('Stopped from pill');
       else play();
     });
+    // The panel node moves between the section and the modal; a listener on it moves too.
+    if (panel()) panel().addEventListener('click', onPanelTouch, true);
     openButton.addEventListener('click', open);
     if (closeButton) closeButton.addEventListener('click', close);
     if (backdrop) backdrop.addEventListener('click', close);

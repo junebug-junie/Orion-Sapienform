@@ -71,7 +71,9 @@ def test_play_starts_live_without_the_modal_and_the_modal_never_touches_playback
     assert "watchInstrument(instrument)" in js
     # The watcher belongs to `wanted`, not the modal: close() must not stop sound.
     assert "if (!wanted) stopWatch();" in js
-    assert "instrument.stop('Modal closed')" not in js
+    # Checked on the whole close() body, so no spelling of a stop call slips past.
+    close_body = js.split("function close() {", 1)[1].split("playButton.addEventListener", 1)[0]
+    assert "instrument" not in close_body and "stop(" not in close_body
     # The sensors module exposes the last payload, a history-free arm, and keeps polling
     # while the modal holds the panel or the pill wants sound.
     assert "getLatest: function ()" in sensors

@@ -208,13 +208,87 @@ function historyNowAnchored(payload, windowParam) {
     st = await pillState();
     assert.deepEqual({pressed: st.pressed, label: st.label}, {pressed: 'false', label: 'Play'}, 'back to Play');
 
-    console.log(JSON.stringify({passed: true, polls: polls, historyFetches: historyFetches,
+    await sleep(1500); // let an in-flight poll finish before counting
+    let idle = polls;
+    await sleep(3500);
+    assert.equal(polls, idle, 'polls stop rising after the pill Stop');
+
+    // 12. Opening Options with nothing playing polls; closing it stands the poller down.
+    await page.click('#sonificationOpenModal');
+    await sleep(2500);
+    assert.ok(polls > idle, 'the open modal shows live readings');
+    await page.click('#sonificationModalClose');
+    await sleep(1500);
+    idle = polls;
+    await sleep(3500);
+    assert.equal(polls, idle, 'polls stop rising after close with nothing wanting sound');
+
+    // 13. A background browser tab keeps pill playback, without a stop/re-arm gap.
+    await page.click('#sonificationOpenModal');
+    await page.select('#cabinetSoundMode', 'live');
+    await page.click('#sonificationModalClose');
+    await page.click('#sonificationPlay');
+    await page.waitForFunction(() => window.OrionCabinetSonification.armed, {timeout: 5000});
+    await page.evaluate(() => {
+      window.__stops = [];
+      const real = window.OrionCabinetSonification.stop;
+      window.OrionCabinetSonification.stop = function (reason) { window.__stops.push(reason); return real.call(this, reason); };
+    });
+    const other = await browser.newPage();
+    await other.bringToFront();
+    // Old headless reports every page visible; say which way the hide was driven.
+    let backgroundedBy = 'real tab switch';
+    if (!await page.evaluate(() => document.hidden)) {
+      backgroundedBy = 'simulated visibilitychange';
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', {configurable: true, get: () => true});
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+    }
+    await sleep(7000); // > HOLD_MS
+    assert.equal(await page.evaluate(() => document.hidden), true);
+    assert.deepEqual(await page.evaluate(() => window.__stops), [], 'nothing stopped the sound while hidden');
+    assert.equal(await page.evaluate(() => window.OrionCabinetSonification.armed), true, 'sound sustains in a background tab');
+    await other.close();
+    await page.bringToFront();
+    await page.evaluate(() => { delete document.hidden; });
+
+    // 14. Muting the only approved voice is silence, and the pill says so.
+    const mute = (on) => page.evaluate((v) => {
+      const box = document.querySelector('[data-sound-mute="magnetic"]');
+      box.checked = v; box.dispatchEvent(new Event('change', {bubbles: true}));
+    }, on);
+    await mute(true);
+    st = await pillState();
+    assert.equal(st.emerald, false, 'all-muted is not playing');
+    assert.match(st.title, /every voice is muted or silent/);
+    await mute(false);
+    assert.equal((await pillState()).emerald, true);
+
+    // 15. The Cabinet section's own controls: Stop there beats the pill, Listen there
+    //     shows on the pill, and one pill press ends it.
+    await page.evaluate(() => window.openBiometricsModal());
+    await page.click('#biometricsSubtabCabinet');
+    await page.click('#cabinetSoundStop');
+    await sleep(2000);
+    assert.equal(await page.evaluate(() => window.OrionCabinetSonification.armed), false, 'Stop in the Cabinet section is not re-armed by the pill');
+    assert.equal((await pillState()).label, 'Play');
+    await page.click('#cabinetSoundListen');
+    await page.waitForFunction(() => window.OrionCabinetSonification.armed, {timeout: 5000});
+    st = await pillState();
+    assert.deepEqual({label: st.label, emerald: st.emerald}, {label: 'Stop', emerald: true}, 'Listen in the Cabinet section shows on the pill');
+    await page.evaluate(() => document.getElementById('sonificationPlay').click()); // under the modal
+    assert.equal(await page.evaluate(() => window.OrionCabinetSonification.armed), false, 'one pill press stops sound it did not start');
+    assert.equal((await pillState()).label, 'Play');
+
+    console.log(JSON.stringify({passed: true, backgroundedBy, polls: polls, historyFetches: historyFetches,
       checks: ['pill play arms with nothing open', 'play fetches no history', 'button reads playing (emerald Stop)',
         'poller sustains playback past HOLD_MS with the modal closed', 'modal open does not touch playback',
         'dropout re-arms while playing', 'close keeps playback running', 'deliberate Stop sticks everywhere',
         'silent play explains itself in the tooltip', 'recovers without a second click',
         'foreign deactivate() does not starve a wanted pill', 'history mode fetches on demand and plays from its buffer',
         'close keeps her chosen mode with sound running', 'Cabinet section still works after close',
-        'poller sustains with #cabinet un-hidden but off-screen (both guard branches)', 'pill Stop ends playback and stands the poller down']}));
+        'poller sustains with #cabinet un-hidden but off-screen (both guard branches)', 'pill Stop ends playback', 'poll count flat after pill Stop', 'poll count flat after closing Options with nothing wanted',
+        'sound sustains in a background tab', 'all-muted does not read as playing', 'Cabinet-section Stop is not re-armed', 'Cabinet-section Listen shows on the pill']}));
   } finally { await browser.close(); }
 })().catch((err) => { console.error(err); process.exit(1); });

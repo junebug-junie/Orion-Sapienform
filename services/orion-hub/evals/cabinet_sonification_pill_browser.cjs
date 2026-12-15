@@ -29,15 +29,18 @@ function historyNowAnchored(payload, windowParam) {
 }
 
 (async () => {
-  const browser = await puppeteer.launch({headless: true, args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required']});
+  const browser = await puppeteer.launch({headless: true, args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required'],
+    // Puppeteer turns Chrome's background slowdown off by default; step 13 needs it on.
+    ignoreDefaultArgs: ['--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding']});
   try {
     const page = await browser.newPage();
     await page.setRequestInterception(true);
-    let polls = 0, historyFetches = 0, sensorsDown = false;
+    let polls = 0, historyFetches = 0, sensorsDown = false, historyHangs = false;
     page.on('request', (req) => {
       const url = new URL(req.url());
       if (url.pathname === '/api/cabinet/sensors/history') {
         historyFetches++;
+        if (historyHangs) return; // accepted, never answered
         return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify(historyNowAnchored(historical, url.searchParams.get('window')))});
       }
       if (url.pathname === '/api/cabinet/sensors/latest') {
@@ -302,13 +305,32 @@ function historyNowAnchored(payload, windowParam) {
       });
     }
     assert.equal(await page.evaluate(() => document.hidden), true, 'the page reads hidden');
-    await sleep(7000); // > HOLD_MS while backgrounded: a wanted pill must survive the tab switch
+    const pollsBeforeHidden = polls;
+    await sleep(7000); // > HOLD_MS while backgrounded; minutes-long: cabinet_sonification_hidden_soak.cjs
+    assert.ok(polls > pollsBeforeHidden + 4, 'the 1 Hz feed keeps rising while hidden');
     assert.equal(await page.evaluate(() => window.OrionCabinetSonification.armed), true, 'switching tabs does not stop a wanted pill (review Q1)');
     assert.equal(await page.evaluate(() => window.OrionCabinetSonification.reason), 'Listening', 'no "Page hidden" stop behind the exemption');
     // Un-want and background again: with nothing wanting, the guard still stops an
     // off-screen panel -- the exemption is for wanted playback only.
     await page.evaluate(() => document.getElementById('sonificationPlay').click()); // her Stop: clears wanted
     assert.equal(await page.evaluate(() => window.OrionCabinetSonification.armed), false, 'Stop works while backgrounded');
+
+    // 14. A history load that is accepted and never answered: it times out (30 s), the
+    //     pill gives up by name, and one press asks again instead of waiting on it forever.
+    await page.bringToFront();
+    await page.click('#sonificationOpenModal');
+    await page.select('#cabinetSoundMode', 'history');
+    historyHangs = true;
+    await page.select('#cabinetSoundWindow', '3d');
+    await page.click('#sonificationModalClose');
+    await page.click('#sonificationPlay');
+    await page.waitForFunction(() => /history is still loading/.test(document.getElementById('sonificationPlay').title), {timeout: 3000});
+    await page.waitForFunction(() => /Playback gave up \(history did not load\)/.test(document.getElementById('sonificationPlay').title), {timeout: 40000});
+    historyHangs = false;
+    const fetchesBeforeRetry = historyFetches;
+    await page.click('#sonificationPlay');
+    await page.waitForFunction(() => window.OrionCabinetSonification.armed, {timeout: 20000});
+    assert.equal(historyFetches, fetchesBeforeRetry + 1, 'one press asked for the window again');
 
     console.log(JSON.stringify({passed: true, polls: polls, historyFetches: historyFetches, visibilityMethod: visMethod,
       checks: ['pill play arms with nothing open', 'play fetches no history', 'button reads playing (emerald Stop)',
@@ -324,6 +346,7 @@ function historyNowAnchored(payload, windowParam) {
         'poller sustains with #cabinet un-hidden but off-screen (both guard branches)',
         "polls stop rising after the pill's Stop (live assertion)",
         'audio give-up: label/title read Play, poller stood down, one press restarts',
-        'tab switch does not stop a wanted pill; wanted Stop works backgrounded']}));
+        'tab switch does not stop a wanted pill; wanted Stop works backgrounded',
+        'a history load that never answers times out, gives up by name, and one press retries']}));
   } finally { await browser.close(); }
 })().catch((err) => { console.error(err); process.exit(1); });

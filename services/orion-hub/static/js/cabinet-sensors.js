@@ -30,6 +30,9 @@
 
   // Nano reader ticks ~1 Hz; poll at the same cadence while the tab is visible.
   var POLL_MS = 1000;
+  var LATEST_TIMEOUT_MS = 10000;
+  // The 7d window took 5.5 s on live Hub (2026-12-15), so 30 s is a hang, not a slow read.
+  var SENSOR_HISTORY_TIMEOUT_MS = 30000;
 
   var SENSOR_TILES = [
     {
@@ -843,15 +846,29 @@
     }
   }
 
+  // Fetch JSON, or throw once timeoutMs passes -- headers and body both. A request that
+  // is accepted and never answered would otherwise hold its "already on its way" flag
+  // forever, and nothing could ask again without a page reload.
+  async function fetchJson(url, timeoutMs) {
+    var abort = new AbortController();
+    var timer = setTimeout(function () { abort.abort(); }, timeoutMs);
+    try {
+      var resp = await fetch(url, { headers: { Accept: "application/json" }, signal: abort.signal });
+      if (!resp.ok) throw new Error("HTTP " + resp.status + " from " + url);
+      return await resp.json();
+    } catch (err) {
+      if (abort.signal.aborted) throw new Error("no answer within " + timeoutMs / 1000 + " s from " + url);
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function poll() {
     if (state.inFlight) return;
     state.inFlight = true;
     try {
-      var resp = await fetch(LATEST_URL, { headers: { Accept: "application/json" } });
-      if (!resp.ok) {
-        throw new Error("HTTP " + resp.status + " from " + LATEST_URL);
-      }
-      var payload = await resp.json();
+      var payload = await fetchJson(LATEST_URL, LATEST_TIMEOUT_MS);
       state.lastPayload = payload;
       state.lastFetchedAt = Date.now();
       renderPayload(payload);
@@ -883,6 +900,10 @@
       }
     } finally {
       state.inFlight = false;
+      // Let a waiting pill look at this result now. In a slowed-down hidden tab its own
+      // timer comes round a minute later, when the readings are too old to play.
+      var pill = window.OrionCabinetSonificationPill;
+      if (pill && typeof pill.pollSettled === "function") pill.pollSettled();
     }
   }
 
@@ -1044,12 +1065,7 @@
     state.sensorHistoryNote = "Loading " + requestedWindow + " sensor history…";
     renderSensorHistoryStatus();
     try {
-      var url = SENSOR_HISTORY_URL + encodeURIComponent(requestedWindow);
-      var resp = await fetch(url, { headers: { Accept: "application/json" } });
-      if (!resp.ok) {
-        throw new Error("HTTP " + resp.status + " from sensor history");
-      }
-      var payload = await resp.json();
+      var payload = await fetchJson(SENSOR_HISTORY_URL + encodeURIComponent(requestedWindow), SENSOR_HISTORY_TIMEOUT_MS);
       if (!payload.ok) {
         throw new Error(payload.error || "sensor history unavailable");
       }

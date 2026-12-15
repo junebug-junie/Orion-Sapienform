@@ -367,10 +367,9 @@ def test_cabinet_sensors_js_keeps_last_good_on_poll_error() -> None:
     assert "poll error" in CABINET_SENSORS_JS.lower() or "poll-error" in CABINET_SENSORS_JS
     assert "state.lastPayload" in CABINET_SENSORS_JS
     # On fetch failure, do not blank previously good content.
-    catch_region = CABINET_SENSORS_JS[
-        CABINET_SENSORS_JS.index("catch (err)") : CABINET_SENSORS_JS.index("} finally {")
-    ]
-    assert "lastPayload" in catch_region or "poll" in catch_region.lower()
+    poll_body = CABINET_SENSORS_JS.split("async function poll() {", 1)[1]
+    catch_region = poll_body[poll_body.index("catch (err)") : poll_body.index("} finally {")]
+    assert "lastPayload" in catch_region
 
 
 def test_cabinet_sensors_js_names_no_snapshot_service() -> None:

@@ -4,7 +4,8 @@
 // Cabinet section's panel -- one copy, never cloned, same pattern as #recallModeControls
 // in app.js) so she can see and change every option while sound keeps playing. Opening
 // or closing the modal never changes playback; only the pill's Play/Stop, the panel's
-// own Listen/Stop, or a sensor dropout do. The Cabinet section itself is untouched.
+// own Listen/Replay/Stop/Pause, the end of a history window, or a sensor dropout do.
+// The Cabinet section itself is untouched.
 (function (root) {
   'use strict';
   const HOME_MARK_ID = 'sonificationPanelHome';
@@ -15,13 +16,15 @@
   const WATCH_MS = 500;
   // Consecutive Listen attempts that had fresh data but never armed (audio blocked).
   const MAX_ARM_ATTEMPTS = 5;
-  // How long playback may stay wanted with sensors dark before the pill gives up out
-  // loud: watcher off, wanted cleared, poller stood down, notice + tooltip say why.
+  // How long playback may stay wanted with sensors dark (or history still loading)
+  // before the pill gives up out loud: watcher off, wanted cleared, poller stood down,
+  // notice + tooltip say why. Measured on a clock, never in ticks: Chrome slows a
+  // silent hidden tab's timers to as little as one a minute, where 240 ticks is hours.
   // Without this a sensor lane going dark for a day keeps poll + ambient + cooling
   // running at 1 Hz forever with no consumer (review Q4).
   const GIVE_UP_MS = 120000;
   const NOTICE_STALE = 'Cabinet sensors are not reporting fresh data — playback stays silent until they do.';
-  const NOTICE_GAVE_UP = 'Playback gave up — the cabinet sensors have not reported fresh data for two minutes. Press Play to try again.';
+  const NOTICE_GAVE_UP = 'Playback gave up — the cabinet sensors have not reported fresh data for at least two minutes. Press Play to try again.';
   // Give-up clears `wanted`, so in this state the button reads "Play" and its title is
   // the play title: one press restarts, and NOTICE_AUDIO's "press Play again" matches
   // what she actually sees (review Q7).
@@ -46,6 +49,8 @@
     // on the pill or in the panel -- clears it, so a deliberate stop sticks.
     let wanted = false;
     let armAttempts = 0;
+    // Set by the running watcher: re-check now if it is waiting on sensors.
+    let checkSensors = null;
     // Why playback is silent right now, for the button's tooltip: the row has no room
     // for a sentence, and the modal notice only exists while the modal is open.
     let silenceReason = '';
@@ -176,6 +181,7 @@
 
     function stopWatch() {
       if (watchTimer !== null) { root.clearInterval(watchTimer); watchTimer = null; }
+      checkSensors = null;
     }
 
     // Give up out loud instead of waiting forever: clear the want, end the watcher,
@@ -207,16 +213,25 @@
     // giving up after a few seconds, and re-arms if a sensor dropout stops playback
     // underneath her. Her Stop clears `wanted`, which ends the watcher, so a
     // deliberate stop sticks wherever she pressed it. The retry is bounded: sensors
-    // dark for GIVE_UP_MS (counted in ticks, not wall time, so it behaves the same
-    // under faked timers) gives up loudly -- notice, tooltip, poller stood down --
-    // rather than polling forever with no consumer (review Q4).
+    // dark for GIVE_UP_MS of real time gives up loudly -- notice, tooltip, poller
+    // stood down -- rather than polling forever with no consumer (review Q4).
     function watchInstrument(instrument) {
       stopWatch();
       armAttempts = 0;
-      let staleTicks = 0;
+      // What playback is waiting for and since when. A different wait, or progress,
+      // starts the clock again.
+      let waitingFor = '', waitingSince = 0;
+      let lastLook = root.performance.now(), deferred = false;
+      const waitedTooLong = (what) => {
+        const now = root.performance.now();
+        if (waitingFor !== what) { waitingFor = what; waitingSince = now; deferred = false; }
+        return now - waitingSince >= GIVE_UP_MS;
+      };
       let historyRequested = !!instrument.history;
       let historyStarted = false;
-      const tick = () => {
+      const tick = (fromPoll = false) => {
+        const late = root.performance.now() - lastLook > FRESH_SEC * 1000;
+        lastLook = root.performance.now();
         if (!wanted) { stopWatch(); return; }
         // History playback runs on its buffer, not the live feed: listen() there
         // refuses until the window lands ('No calibrated history available'), so ask
@@ -225,15 +240,19 @@
           if (!instrument.history && !historyRequested) {
             historyRequested = true;
             const sensors = root.OrionCabinetSensors;
-            if (sensors && sensors.ensureSensorHistory) sensors.ensureSensorHistory();
+            // Nothing to ask means no window will ever land.
+            if (!sensors || !sensors.ensureSensorHistory) { giveUp(NOTICE_HISTORY_FAILED, 'history did not load'); return; }
+            sensors.ensureSensorHistory();
           }
           // A slow history load is not an audio failure, so it spends no attempts. A
-          // failed one gives up by name, and one press of Play asks for it again.
+          // failed one gives up by name, and one press of Play asks for it again. The
+          // fetch has its own timeout (cabinet-sensors.js); the clock here is the backstop.
           if (!instrument.history) {
-            if (/unavailable/i.test(instrument.historyNote || '')) giveUp(NOTICE_HISTORY_FAILED, 'history did not load');
+            if (/unavailable/i.test(instrument.historyNote || '') || waitedTooLong('history')) giveUp(NOTICE_HISTORY_FAILED, 'history did not load');
             else setNotice(NOTICE_HISTORY_LOADING, 'history is still loading');
             return;
           }
+          waitingFor = '';
           // A buffer that ran to its end is a natural finish, not a dropout: re-arming
           // would replay it forever. The want ends with it; a want left behind with no
           // watcher would read amber Stop and ignore a switch back to live.
@@ -261,15 +280,19 @@
         if (sensors && sensors.isActive && !sensors.isActive()) ensurePoller();
         const payload = freshPayload();
         if (!payload || !playable(payload)) {
-          staleTicks += 1;
-          if (staleTicks >= GIVE_UP_MS / WATCH_MS) { giveUp(NOTICE_GAVE_UP, 'sensors dark'); return; }
+          if (waitedTooLong('sensors')) {
+            // A late tick means a slowed-down tab: this wake's poll is still in flight and
+            // may bring the sensors back. Let its result decide, once.
+            if (!late || fromPoll || deferred) { giveUp(NOTICE_GAVE_UP, 'sensors dark'); return; }
+            deferred = true;
+          }
           setNotice(NOTICE_STALE, 'sensors are not reporting fresh data');
           return;
         }
         // A confirmed arm clears the budget: it counts *consecutive* failures, so a
         // long session with several transient dropouts never runs out and blames audio.
         // `starting` is not a confirmed arm, so a slow failure still counts.
-        staleTicks = 0;
+        waitingFor = '';
         if (instrument.starting) return;
         if (instrument.armed) { setNotice('', ''); armAttempts = 0; return; }
         if (armAttempts >= MAX_ARM_ATTEMPTS) { giveUp(NOTICE_AUDIO, 'audio would not start'); return; }
@@ -280,7 +303,10 @@
         renderPlay(); // listen() sets `starting` synchronously; show it right away
       };
       tick();
-      if (wanted) watchTimer = root.setInterval(tick, WATCH_MS);
+      if (wanted) {
+        watchTimer = root.setInterval(() => tick(), WATCH_MS);
+        checkSensors = () => { if (waitingFor === 'sensors') tick(true); };
+      }
     }
 
     // The poller feeds the instrument (cabinet-sensors.js -> receive). While playback
@@ -441,6 +467,8 @@
       open,
       close,
       render: renderPlay,
+      // cabinet-sensors.js calls this when a poll ends, good or bad.
+      pollSettled: () => { if (checkSensors) checkSensors(); },
     };
   }
 

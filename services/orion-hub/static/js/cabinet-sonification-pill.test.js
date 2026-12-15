@@ -22,7 +22,17 @@ function fakeClock(win) {
     return id;
   };
   win.clearInterval = (id) => timers.delete(id);
+  win.performance.now = () => now;
   return {
+    // A throttled hidden tab: time passes and each timer fires once, not once per period.
+    throttled(ms) {
+      now += ms;
+      for (const [id, t] of [...timers.entries()]) {
+        if (!timers.has(id)) continue;
+        t.fn();
+        t.at = now + t.ms;
+      }
+    },
     advance(ms) {
       const target = now + ms;
       for (;;) {
@@ -420,11 +430,11 @@ describe('sensors dark for two minutes gives up loudly and stands everything dow
   const t = fresh({payload: null});
   t.doc.getElementById('sonificationPlay').click(); // the click itself runs tick #1
   assert.equal(t.api.isWanted(), true);
-  // 238 more advances = 239 stale ticks: still wanted, still watching, reason shown.
-  for (let i = 0; i < 238; i++) t.clock.advance(500);
+  // 119.5 s in: still wanted, still watching, reason shown.
+  for (let i = 0; i < 239; i++) t.clock.advance(500);
   assert.equal(t.api.isWanted(), true);
   assert.match(t.doc.getElementById('sonificationPlay').title, /sensors are not reporting fresh data/);
-  // The 240th stale tick (GIVE_UP_MS / WATCH_MS) gives up.
+  // At 120 s (GIVE_UP_MS) it gives up.
   t.clock.advance(500);
   assert.equal(t.api.isWanted(), false);
   assert.equal(t.clock.pending(), 0); // watcher stood down
@@ -661,4 +671,107 @@ describe('a new Listen is not the last window\'s finish while audio is still sta
   i.listen();
   assert.equal(i.starting, true);
   assert.equal(i.finished, false);
+});
+
+describe('the two-minute give-up is real time, not a count of throttled ticks', async () => {
+  // A silent hidden tab gets one timer a minute. Counting 240 ticks there took hours.
+  const t = fresh({payload: null});
+  t.doc.getElementById('sonificationPlay').click();
+  t.clock.throttled(60000);
+  assert.equal(t.api.isWanted(), true);
+  t.clock.throttled(60000);
+  // Late tick at the deadline: this wake's poll has not answered yet, so it decides.
+  assert.equal(t.api.isWanted(), true);
+  t.api.pollSettled();
+  assert.equal(t.api.isWanted(), false);
+  assert.match(t.doc.getElementById('sonificationPlay').title, /sensors dark/);
+  // Same deadline, but that poll brings the sensors back: play, do not give up.
+  const t3 = fresh({payload: null});
+  t3.doc.getElementById('sonificationPlay').click();
+  t3.clock.throttled(60000);
+  t3.clock.throttled(60000);
+  t3.setPayload(freshPayload);
+  t3.api.pollSettled();
+  assert.equal(t3.instrument.armed, true);
+  // And if no poll ever answers, the next late tick ends it.
+  const t4 = fresh({payload: null});
+  t4.doc.getElementById('sonificationPlay').click();
+  for (let i = 0; i < 3; i++) t4.clock.throttled(60000);
+  assert.equal(t4.api.isWanted(), false);
+  // Fresh data starts the clock again: two separate dark minutes are not two minutes.
+  const t2 = fresh({payload: null});
+  t2.doc.getElementById('sonificationPlay').click();
+  t2.clock.throttled(60000);
+  t2.setPayload(freshPayload);
+  t2.clock.throttled(60000);
+  t2.setPayload(null);
+  t2.clock.throttled(60000);
+  t2.clock.throttled(60000);
+  assert.equal(t2.api.isWanted(), true);
+});
+
+describe('a payload that lands while waiting on sensors is played at once', async () => {
+  // In a throttled tab the next watcher tick is a minute away and the readings stale by then.
+  const t = fresh({payload: null});
+  t.api.pollSettled(); // nothing wanted: no effect
+  assert.equal(t.calls.filter((c) => c[0] === 'listen').length, 0);
+  t.doc.getElementById('sonificationPlay').click();
+  t.setPayload(freshPayload);
+  t.api.pollSettled();
+  assert.equal(t.instrument.armed, true);
+  // Not waiting on sensors any more: a later payload spends no audio attempts.
+  t.instrument.armed = false;
+  t.api.pollSettled();
+  assert.equal(t.calls.filter((c) => c[0] === 'listen').length, 1);
+});
+
+describe('history that never lands gives up, and so does history nobody can fetch', async () => {
+  const t = fresh({payload: freshPayload, mode: 'history'});
+  t.doc.getElementById('sonificationPlay').click();
+  t.clock.advance(119500);
+  assert.equal(t.api.isWanted(), true);
+  t.clock.advance(500);
+  assert.equal(t.api.isWanted(), false);
+  assert.match(t.doc.getElementById('sonificationPlay').title, /history did not load/);
+  const t2 = fresh({payload: freshPayload, mode: 'history'});
+  delete t2.win.OrionCabinetSensors;
+  t2.doc.getElementById('sonificationPlay').click();
+  assert.equal(t2.api.isWanted(), false);
+});
+
+describe('real poller: a request that never answers times out and can be asked again', async () => {
+  const dom = new JSDOM('<section id="cabinet" class="hidden"></section>', {url: 'http://localhost/'});
+  global.window = dom.window;
+  global.document = dom.window.document;
+  const realFetch = global.fetch, realSetTimeout = global.setTimeout;
+  const asked = {history: 0, latest: 0};
+  let failed = 0;
+  // Accepts and never answers; only the caller's own abort ends it.
+  global.fetch = (url, opts) => {
+    if (String(url).includes('/sensors/history')) asked.history++;
+    if (String(url).includes('/sensors/latest')) asked.latest++;
+    return new Promise((_, reject) => {
+      if (opts.signal) opts.signal.addEventListener('abort', () => reject(new Error('aborted')));
+    });
+  };
+  global.setTimeout = (fn, ms) => realSetTimeout(fn, ms / 1000);
+  dom.window.OrionCabinetSonification = {mode: 'history', history: null, receive() {}, fail() {}, stop() {},
+    historyLoading() {}, historyFailed() { failed++; }, receiveHistory() {}};
+  const settle = () => new Promise((r) => realSetTimeout(r, 80));
+  try {
+    delete require.cache[require.resolve('./cabinet-sensors.js')];
+    require('./cabinet-sensors.js');
+    const sensors = dom.window.OrionCabinetSensors;
+    sensors.activateLatest();
+    sensors.ensureSensorHistory();
+    sensors.ensureSensorHistory(); // still on its way
+    assert.deepEqual(asked, {history: 1, latest: 1});
+    await settle();
+    assert.equal(failed, 1);
+    sensors.ensureSensorHistory();
+    sensors.activateLatest();
+    assert.deepEqual(asked, {history: 2, latest: 2});
+    sensors.deactivate();
+    await settle();
+  } finally { global.fetch = realFetch; global.setTimeout = realSetTimeout; }
 });

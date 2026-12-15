@@ -5296,7 +5296,7 @@ while waiting for sound → emerald Stop while playing, and its tooltip says why
 playback is silent), and **Options** opens a modal that borrows the same Cabinet
 panel — never a second copy — so every option is editable while sound keeps playing.
 Opening or closing the modal never changes playback; only the pill's Play/Stop, the
-panel's own Listen/Stop, or a sensor dropout do. While the pill wants sound the 1 Hz
+panel's own Listen/Replay/Stop/Pause, the end of a history window, or a sensor dropout do. While the pill wants sound the 1 Hz
 poller keeps feeding it even with the Cabinet section hidden — live playback dies
 without that feed, so both the poller guard and `deactivate()` ask the pill first.
 They ask two questions: `wantsPlayback()` ("don't silence my sound") blocks any stop,
@@ -5306,7 +5306,8 @@ brings it back when she switches to live. The button mirrors the instrument, not
 the pill's own intent: sound started anywhere (Listen in the Cabinet subtab) repaints
 it to Stop, and emerald certifies `Instrument.audible` — a running AudioContext with
 at least one unmuted voice — not merely `armed`. A want that cannot play is bounded:
-five consecutive audio failures or two minutes of stale sensors ends it loudly —
+five consecutive audio failures, or two minutes (by the clock) of stale sensors, or a
+history load with no answer in 30 s ends it loudly —
 watcher off, poller stood down, notice and tooltip name the reason, and one Play
 press tries again. Stop and Pause end the want wherever they are pressed, in the modal
 or in the Cabinet section. A 60 s history window plays once.
@@ -5327,10 +5328,19 @@ history fixture to now — so "the poller sustains playback" is proven against
 hidden (the chat-card default) and un-hidden-but-off-screen (after she has used the
 Cabinet subtab, where the section's own class keeps polling and only `onModalClose()`
 stands it down). It also proves the give-up path live (broken Web Audio → label/title
-read Play, polls stop rising, one press restarts) and that a backgrounded tab does not
-stop a wanted pill. Nothing in CI runs it; treat it as a manual gate whose JSON output
+read Play, polls stop rising, one press restarts), that a history load with no answer
+times out and one press retries, and that sound and polling continue for 7 s after a
+switch to another tab. Nothing in CI runs it; treat it as a manual gate whose JSON output
 is the evidence. Because Hub's static JS is baked into the image, a check against the
 *deployed* hub needs an image rebuild plus one real chat-card open.
+
+Minutes in a background tab have their own manual run, about 14 minutes, against the
+same server: `evals/cabinet_sonification_hidden_soak.cjs`. It keeps Chrome's background
+slowdown on (Puppeteer turns it off by default). Measured 2026-12-15 on headless
+Chrome 131: 7 minutes hidden while playing kept one poll a second throughout. Once
+silent, the tab's timers fell to about one a minute; a 90 s sensor dropout still
+recovered by itself, and lasting dark sensors ended playback in under 190 s. Longer
+than 7 minutes, other browsers and a real desktop are not measured.
 
 Manual listening acceptance remains required: capture quiet → controlled LiDAR
 motion → gentle disturbance → quiet with UTC markers and headphones. Inspect

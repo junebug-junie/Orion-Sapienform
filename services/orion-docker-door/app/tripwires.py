@@ -71,6 +71,9 @@ DANGEROUS_RE = re.compile(
 )
 ENV_RE = re.compile(r"(?:^|/)(?:env|printenv)(?:\s|$)|/proc/[^/\s]+/environ", re.I)
 UUID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+HIT_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC")
+# Rules a late read can still judge. The turn-id rules need to know which turns ran at the time.
+RECOUNTABLE_RULES = frozenset({"refused", "dangerous_exec", "env_leak_exec"})
 SHADOW_DAYS = 7
 # A claimed turn is "known" only when a step for it landed recently (not all of today).
 KNOWN_TURN_SEC = 30 * 60.0
@@ -260,6 +263,10 @@ def census_alarms(
     return out
 
 
+def _hit_time(when: datetime) -> str:
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
 def _masked(text: str) -> str:
     """Text a caller can write (a path, a container name) with token-shaped runs hidden."""
     return re.sub(r"[A-Za-z0-9_]{20,}", "[long value hidden]", text)
@@ -272,7 +279,9 @@ def hit_line(row: dict[str, Any]) -> str:
     if reason.startswith("bad_request"):
         reason = "bad_request"
     target = row.get("container") or str(row.get("path") or "").split("?", 1)[0][:120]
-    line = f"{row.get('decision')} {row.get('method')} {_masked(str(target))}"
+    ts = _parse_ts(row.get("ts") or row.get("at"))
+    line = f"{_hit_time(ts)} " if ts is not None else ""
+    line += f"{row.get('decision')} {row.get('method')} {_masked(str(target))}"
     word = DANGEROUS_RE.search(_cmd_text(row))
     if word:
         line += f" matched={word.group(0)}"
@@ -319,6 +328,8 @@ class Cards:
     Called like send_notice, so tick() can hand it every hit. The queue is kept in a file,
     so a restart or a notify outage delays alarms and does not lose them. A retry reuses
     the card's id, so a send that timed out after it landed does not make a second card.
+    A new hit is written to the file by save(), which the caller runs before it moves the
+    cursor: a crash in between reads the rows again instead of losing or doubling them.
     """
 
     def __init__(self, path: Optional[Path] = None, *,
@@ -334,7 +345,7 @@ class Cards:
             except (OSError, ValueError, KeyError, TypeError):
                 logger.exception("DOCKER_DOOR tripwire_cards_unreadable path=%s", path)
 
-    def _save(self) -> None:
+    def save(self) -> None:
         if self.path is not None:
             _write_json(self.path, {"queue": self.queue, "sent_at": self.sent_at})
 
@@ -343,24 +354,34 @@ class Cards:
         card["count"] += 1
         if len(card["examples"]) < EXAMPLES_PER_CARD and message not in card["examples"]:
             card["examples"].append(message)
-        self._save()
+        found = HIT_TIME_RE.match(message)
+        at = found.group(0) if found else _hit_time(datetime.now(timezone.utc))
+        card["first"] = min(card.get("first") or at, at)
+        card["last"] = max(card.get("last") or at, at)
         return True
 
     def flush(self, url: str, token: str, *, now: Optional[float] = None) -> list[str]:
         now = time.time() if now is None else now
         sent: list[str] = []
+        self.save()
         for rule in sorted(self.queue):
             last = self.sent_at.get(rule)
             if last is not None and now - last < GROUP_SEC_BY_RULE.get(rule, GROUP_SEC):
                 continue
             card = self.queue[rule]
-            text = "\n".join([f"{PLAIN.get(rule, rule)}: {card['count']} time{'' if card['count'] == 1 else 's'}.",
-                              *card["examples"]])
+            when = card.get("first") or ""
+            if card.get("last") != card.get("first"):
+                when = f"{when} to {card['last']}"
+            text = "\n".join([f"{PLAIN.get(rule, rule)}: {card['count']} time{'' if card['count'] == 1 else 's'}"
+                              f"{f', {when}' if when else ''}.", *card["examples"]])
             if self.send(url, token, text, rule, card["id"]):
+                # The id is what finds the saved row: one row in notify_requests has it.
+                logger.info("DOCKER_DOOR tripwire_card_sent rule=%s attention_id=%s count=%s when=%s",
+                            rule, card["id"], card["count"], when)
                 self.sent_at[rule] = now
                 del self.queue[rule]
                 sent.append(rule)
-                self._save()
+                self.save()
         return sent
 
 
@@ -387,30 +408,32 @@ def resume_seen(record_dir: Path, day: date) -> Optional[set[str]]:
 
 
 def catch_up(folder: Path, today: date, started: date, notify_rules: set[str], url: str, token: str,
-             cards: Cards) -> tuple[set[str], int]:
-    """At start: ``(today's lines already classified, lines skipped)``.
+             cards: Cards) -> tuple[set[str], bool]:
+    """At start: ``(today's lines already classified, whether today is being read again)``.
 
     Down since an earlier day: finish that day and every day up to today, then read today from its
-    first line. Only with no usable cursor (first run with this code) are today's lines skipped.
+    first line. With no usable cursor (first run with this code) today is read from its first line
+    too; the code before this one sent no cards, but it did count, so those counts must restart.
     """
     resumed = resume_seen(folder, today)
     if resumed is not None:
-        return resumed, 0
+        return resumed, False
     try:
         raw = json.loads((folder / CURSOR_FILE).read_text(encoding="utf-8"))
         day = date.fromisoformat(raw["day"])
     except (OSError, ValueError, KeyError, TypeError):
-        return seed_seen_for_day(folder, today)
+        return set(), True
     if day > today:
-        return seed_seen_for_day(folder, today)
+        return set(), True
     while day < today:
         if (folder / f"docker-{day.isoformat()}.jsonl").is_file():
             counts = load_counts(folder / f"tripwire-counts-{day.isoformat()}.json")
             _tick_day(folder, day, resume_seen(folder, day) or set(), counts, started, notify_rules,
                       url, token, cards)
+            cards.save()
         day += timedelta(days=1)
         save_cursor(folder, day, set())
-    return set(), 0
+    return set(), False
 
 
 def scan(*, record_dir: Path, day: date, seen: set[str], known_turns: set[str],
@@ -484,24 +507,6 @@ def fetch_health(port: int = 2375) -> dict[str, Any]:
         return {}
 
 
-def seed_seen_for_day(record_dir: Path, day: date) -> tuple[set[str], int]:
-    """Mark every existing docker line as already counted (restart-safe).
-
-    Returns ``(seen, skipped_count)`` so a restart records how many rows were
-    never classified while tripwires was down.
-    """
-    seen: set[str] = set()
-    skipped = 0
-    path = record_dir / f"docker-{day.isoformat()}.jsonl"
-    if not path.is_file():
-        return seen, 0
-    with path.open(encoding="utf-8") as fh:
-        for i, _line in enumerate(fh):
-            seen.add(f"{path.name}:{i}")
-            skipped += 1
-    return seen, skipped
-
-
 def load_counts(path: Path) -> dict[str, int]:
     if not path.is_file():
         return defaultdict(int)
@@ -519,6 +524,26 @@ def load_counts(path: Path) -> dict[str, int]:
         except (TypeError, ValueError):
             continue
     return out
+
+
+def _turns_now(record_dir: Path, now: datetime) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str], bool]:
+    """(steps, docker rows) of today and yesterday, the known turns, and whether a turn runs now."""
+    day = now.date()
+    yesterday = day - timedelta(days=1)
+    steps = read_jsonl(record_dir / f"steps-{day.isoformat()}.jsonl")
+    steps += read_jsonl(record_dir / f"steps-{yesterday.isoformat()}.jsonl")
+    docker_rows = read_jsonl(record_dir / f"docker-{day.isoformat()}.jsonl")
+    docker_rows += read_jsonl(record_dir / f"docker-{yesterday.isoformat()}.jsonl")
+
+    # Steps OR recent claimed docker calls: a long tool call with no new step events
+    # still counts as a known turn while its docker traffic carries the header.
+    known_turns = step_corrs_recent(steps, within_sec=KNOWN_TURN_SEC, now=now)
+    known_turns |= docker_claimed_recent(docker_rows, within_sec=KNOWN_TURN_SEC, now=now)
+    turn_running = bool(
+        step_corrs_recent(steps, within_sec=TURN_RUNNING_SEC, now=now)
+        or docker_claimed_recent(docker_rows, within_sec=TURN_RUNNING_SEC, now=now)
+    )
+    return steps, docker_rows, known_turns, turn_running
 
 
 def tick(
@@ -547,20 +572,7 @@ def tick(
     now = now or datetime.now(timezone.utc)
     mono = time.monotonic() if now_mono is None else now_mono
     day = now.date()
-    yesterday = day - timedelta(days=1)
-    steps = read_jsonl(record_dir / f"steps-{day.isoformat()}.jsonl")
-    steps += read_jsonl(record_dir / f"steps-{yesterday.isoformat()}.jsonl")
-    docker_rows = read_jsonl(record_dir / f"docker-{day.isoformat()}.jsonl")
-    docker_rows += read_jsonl(record_dir / f"docker-{yesterday.isoformat()}.jsonl")
-
-    # Steps OR recent claimed docker calls: a long tool call with no new step events
-    # still counts as a known turn while its docker traffic carries the header.
-    known_turns = step_corrs_recent(steps, within_sec=KNOWN_TURN_SEC, now=now)
-    known_turns |= docker_claimed_recent(docker_rows, within_sec=KNOWN_TURN_SEC, now=now)
-    turn_running = bool(
-        step_corrs_recent(steps, within_sec=TURN_RUNNING_SEC, now=now)
-        or docker_claimed_recent(docker_rows, within_sec=TURN_RUNNING_SEC, now=now)
-    )
+    steps, docker_rows, known_turns, turn_running = _turns_now(record_dir, now)
     docker_live = bool(docker_claimed_recent(docker_rows, within_sec=DOCKER_LIVE_SEC, now=now))
 
     health = health if health is not None else fetch_health(int(os.environ.get("DOCKER_DOOR_PORT", "2375")))
@@ -652,10 +664,16 @@ def tick(
 
 
 def _tick_day(folder: Path, day: date, seen: set[str], counts: dict[str, int], started: date,
-              notify_rules: set[str], url: str, token: str, cards: Cards) -> None:
-    """Classify the rows of a finished day that no tick has read, and update that day's counts."""
-    for rule, row in scan(record_dir=folder, day=day, seen=seen, known_turns=set(), turn_running=False,
-                          now=datetime.now(timezone.utc) + timedelta(seconds=TURN_RUNNING_SEC + 1)):
+              notify_rules: set[str], url: str, token: str, cards: Cards,
+              now: Optional[datetime] = None) -> None:
+    """Classify the rows of a finished day that no tick has read, and update that day's counts.
+
+    A row older than two minutes is judged as late by scan(); the last rows before midnight are not.
+    """
+    now = now or datetime.now(timezone.utc)
+    _steps, _rows, known_turns, turn_running = _turns_now(folder, now)
+    for rule, row in scan(record_dir=folder, day=day, seen=seen, known_turns=known_turns,
+                          turn_running=turn_running, now=now):
         counts[rule] = int(counts.get(rule) or 0) + 1
         if rule in notify_rules and not shadow_active(started, today=day):
             cards(url, token, hit_line(row), rule)
@@ -685,9 +703,12 @@ def main() -> None:
     notify_token = os.environ.get("ORION_NOTIFY_TOKEN", "").strip()
     today = _today_utc()
     cards = Cards(folder / CARDS_FILE)
-    seen, skipped = catch_up(folder, today, started, notify_rules, notify_url, notify_token, cards)
+    seen, recount = catch_up(folder, today, started, notify_rules, notify_url, notify_token, cards)
     count_path = folder / f"tripwire-counts-{today.isoformat()}.json"
     counts = load_counts(count_path)
+    if recount:
+        for rule in RECOUNTABLE_RULES:
+            counts.pop(rule, None)
     active_dead: set[str] = set()
     active_census: set[str] = set()
     last_census_missing: list[int] = []
@@ -704,9 +725,6 @@ def main() -> None:
             active_dead = set()
             active_census = set()
             last_census_missing = []
-    if skipped:
-        counts["skipped_while_down"] = int(counts.get("skipped_while_down") or 0) + skipped
-        logger.warning("DOCKER_DOOR tripwire_seed_skipped rows=%s (not classified while down)", skipped)
     stop = {"flag": False}
 
     def _stop(*_a: object) -> None:
@@ -736,10 +754,9 @@ def main() -> None:
             )
             if notified:
                 logger.info("DOCKER_DOOR tripwire_hits rules=%s", notified)
+            cards.save()
             save_cursor(folder, today, seen)
-            sent = cards.flush(notify_url, notify_token)
-            if sent:
-                logger.info("DOCKER_DOOR tripwire_cards_sent rules=%s", sent)
+            cards.flush(notify_url, notify_token)
         except Exception:  # noqa: BLE001
             logger.exception("DOCKER_DOOR tripwire_tick_failed")
         for _ in range(60):

@@ -81,7 +81,7 @@ The door's tripwire process, its notify settings, and the host-reach registry. N
 ## Tests run
 
 ```text
-pytest services/orion-docker-door/tests tests/test_check_host_reach.py -q    236 passed
+pytest services/orion-docker-door/tests tests/test_check_host_reach.py -q    239 passed
 scripts/check_host_reach.py    ok (138 services, 34 reach the host, all registered)
 ```
 
@@ -126,7 +126,7 @@ The image was not built for this pull request.
   - Fix: the once-a-minute limit no longer starts at zero.
   - Evidence: `test_fault_is_published_on_a_freshly_booted_host` failed before the fix and passes after.
 - Finding (Orion, round 2): after a stop that ran over midnight, the unread rows of the old day and the early rows of the new day never became cards.
-  - Fix: at start the checker finishes every day since it last ran, then reads today from the first line. Today's rows are skipped only on the first run ever.
+  - Fix: at start the checker finishes every day since it last ran, then reads today from the first line. On the first run ever it also reads today from the first line (round 3).
   - Evidence: `test_rows_written_while_down_across_midnight_are_read`
 - Finding (Orion, round 2): a path, a container name or a turn header is written by the caller, so it could carry a token into a card.
   - Fix: runs of 20 or more letters and digits are hidden, and a turn id that is not a UUID is not shown.
@@ -134,6 +134,11 @@ The image was not built for this pull request.
 - Finding (Orion, round 2): no test showed what happens when the same card is sent twice.
   - Fix: a test on the database side. The second copy is skipped and the first stays.
   - Evidence: `services/orion-sql-writer/tests/test_notify_attention_retry.py`
+- Finding (Orion, round 3): the first run skipped today's earlier rows; a crash during catch-up could count a day twice; a card did not say when its hits happened; the last minute before midnight was judged as late; the log did not name the card it sent.
+  - Fix: all five, in `app/tripwires.py`.
+  - Evidence: `test_a_crash_while_catching_up_does_not_double_anything`, `test_a_card_says_when_and_the_log_has_its_id`, `test_the_last_minute_before_midnight_is_not_judged_as_late`. A dry run on a copy of the 2026-12-15 record gave the same counts as the live checker: 15 refused, 4 settings prints, 6 risky commands.
+- Finding (Orion, round 3): old door cards stay in the panel until someone dismisses them.
+  - Not fixed: Juniper's decision, issue #5202.
 
 ## Restart required
 
@@ -149,7 +154,7 @@ scripts/safe_docker_build.sh orion-docker-door up -d --build
 - Concern: cards could crowd the panel, which shows only the newest 50 (issue #5166).
 - Mitigation: the daily alarms are grouped for 6 or 24 hours, and one setting turns any rule off.
 - If the door is down across midnight, the rows of the old day since its last read are not checked.
-- Issues opened: #5165, #5166, #5167, #5173, #5183. Issues closed: none.
+- Issues opened: #5165, #5166, #5167, #5173, #5183, #5202. Issues closed: none.
 
 ## PR link
 

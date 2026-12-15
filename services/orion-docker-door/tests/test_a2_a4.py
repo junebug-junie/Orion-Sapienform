@@ -471,7 +471,9 @@ def test_a_card_never_carries_the_command(tmp_path: Path, cmd: list[str]) -> Non
     row = {"decision": "allow", "method": "POST", "path": "/build?buildargs=hunter2", "exec_cmd": cmd,
            "call_id": "c1", "claimed_turn": "t1"}
     path = tmp_path / "cards.json"
-    Cards(path)("u", "t", hit_line(row), "dangerous_exec")
+    cards = Cards(path)
+    cards("u", "t", hit_line(row), "dangerous_exec")
+    cards.save()
     assert "hunter2" not in path.read_text(encoding="utf-8") and "call=c1" in hit_line(row)
 
 
@@ -504,18 +506,70 @@ def test_rows_written_while_down_across_midnight_are_read(tmp_path: Path) -> Non
     today, cards = date(2026, 12, 14), Cards()
     args = (tmp_path, today, date(2026, 12, 1), {"refused"}, "u", "t", cards)
     rows("2026-12-14", 2)
-    assert len(catch_up(*args)[0]) == 2 and catch_up(*args)[1] == 2  # first run ever: skip, and say so
+    assert catch_up(*args) == (set(), True)  # first run ever: today is read from its first line
     # Stopped on the 12th after one of two lines; the 13th was missed whole.
     rows("2026-12-12", 2)
     rows("2026-12-13", 3)
     save_cursor(tmp_path, date(2026, 12, 12), {"docker-2026-12-12.jsonl:0"})
     seen, skipped = catch_up(*args)
-    assert (seen, skipped) == (set(), 0) and cards.queue["refused"]["count"] == 1 + 3
+    assert (seen, skipped) == (set(), False) and cards.queue["refused"]["count"] == 1 + 3
     assert len(scan(record_dir=tmp_path, day=today, seen=seen, known_turns=set(), turn_running=False)) == 4
     # A second start does not read the finished days again.
     assert resume_seen(tmp_path, today) == set()
     catch_up(*args)
     assert cards.queue["refused"]["count"] == 4
+
+
+def test_the_last_minute_before_midnight_is_not_judged_as_late(tmp_path: Path) -> None:
+    from app.tripwires import Cards, _tick_day
+
+    turn = "8c0c1a20-9a9f-45b1-9aa0-1af6d1f7a6f3"
+    (tmp_path / "docker-2026-12-14.jsonl").write_text("".join(json.dumps(r) + "\n" for r in (
+        {"ts": "2026-12-14T23:59:40Z", "decision": "allow", "claimed_turn": turn},
+        {"ts": "2026-12-14T23:59:50Z", "decision": "allow"})), encoding="utf-8")
+    counts: dict = {}
+    _tick_day(tmp_path, date(2026, 12, 14), set(), counts, date(2026, 12, 1), set(), "u", "t", Cards(),
+              now=datetime(2026, 12, 15, 0, 0, 30, tzinfo=timezone.utc))
+    assert counts == {"no_header_while_turn": 1}
+
+
+def test_a_crash_while_catching_up_does_not_double_anything(tmp_path: Path) -> None:
+    from app.tripwires import Cards, catch_up, load_counts, save_cursor
+
+    class Dies(Cards):
+        def __call__(self, *a):
+            super().__call__(*a)
+            if self.queue["refused"]["count"] == 3:  # in the middle of the second day
+                raise KeyboardInterrupt
+            return True
+
+    for day in ("2026-12-12", "2026-12-13"):
+        (tmp_path / f"docker-{day}.jsonl").write_text(
+            (json.dumps({"ts": f"{day}T05:00:00Z", "decision": "refuse"}) + "\n") * 2, encoding="utf-8")
+    save_cursor(tmp_path, date(2026, 12, 12), set())
+    path = tmp_path / ".tripwire_cards.json"
+    args = (tmp_path, date(2026, 12, 14), date(2026, 12, 1), {"refused"}, "u", "t")
+    with pytest.raises(KeyboardInterrupt):
+        catch_up(*args, Dies(path))
+    after = Cards(path)
+    catch_up(*args, after)
+    assert after.queue["refused"]["count"] == 4
+    for day in ("2026-12-12", "2026-12-13"):
+        assert load_counts(tmp_path / f"tripwire-counts-{day}.json")["refused"] == 2
+
+
+def test_a_card_says_when_and_the_log_has_its_id(caplog) -> None:
+    from app.tripwires import Cards, hit_line
+
+    sent: list[tuple] = []
+    cards = Cards(send=lambda _u, _t, msg, _rule, card_id: sent.append((msg, card_id)) or True)
+    for ts in ("2026-12-14T09:30:00Z", "2026-12-12T05:00:00Z"):
+        cards("u", "t", hit_line({"ts": ts, "decision": "refuse", "method": "POST", "path": "/x"}), "refused")
+    with caplog.at_level("INFO"):
+        cards.flush("u", "t", now=0.0)
+    text, card_id = sent[0]
+    assert "2 times, 2026-12-12 05:00 UTC to 2026-12-14 09:30 UTC." in text
+    assert f"attention_id={card_id}" in caplog.text
 
 
 def test_text_the_caller_writes_cannot_carry_a_token_into_a_card() -> None:
@@ -537,7 +591,8 @@ def test_the_last_rows_of_a_day_are_read_after_midnight(tmp_path: Path) -> None:
     (tmp_path / f"docker-{day}.jsonl").write_text(
         json.dumps({"ts": "2026-12-14T23:59:50Z", "decision": "refuse"}) + "\n", encoding="utf-8")
     cards, counts = Cards(), {"refused": 2}
-    _tick_day(tmp_path, day, set(), counts, date(2026, 12, 1), {"refused"}, "u", "t", cards)
+    _tick_day(tmp_path, day, set(), counts, date(2026, 12, 1), {"refused"}, "u", "t", cards,
+              now=datetime(2026, 12, 15, 1, 0, tzinfo=timezone.utc))
     assert counts["refused"] == 3 and cards.queue["refused"]["count"] == 1
     assert counts["late_no_turn_id"] == 1 and "late_no_turn_id" not in cards.queue
     saved = json.loads((tmp_path / f"tripwire-counts-{day}.json").read_text(encoding="utf-8"))

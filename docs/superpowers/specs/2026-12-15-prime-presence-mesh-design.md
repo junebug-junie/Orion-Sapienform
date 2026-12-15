@@ -1,6 +1,6 @@
 # Orion's persistent presence and mesh cognition
 
-Status: DESIGN, version 3.6. Nothing here is built.
+Status: DESIGN, version 3.7. Nothing here is built.
 
 - **Accepted:** the architectural direction.
 - **Recorded:** the five design choices below, with their qualifications.
@@ -606,18 +606,28 @@ In the pilot a source's period was its average gap in the same 14 days, not the 
 - **Pass:** the full formula beats both the shown order and the formula without links, pooled over all organs except reverie and Prime. Both differences must hold at the 5% level, two-sided, in a permutation test that flips whole days.
 - **Size:** at least 300 such reads, over at least 21 days. From the spread in the pilot, that finds a gain of 0.10 about 8 times in 10.
 - **Not possible yet.** There are 292 unscored reads since 2026-12-01, but the links that exist today reach a shown experience in only about 30 of them. Nobody can pass a test on that. So the count starts when the link writers are live. The number of usable reads is checked first, and the one grading waits until it is enough. At today's rate, about 2 usable reads a day, that would take about 5 months. If the link writers made every read usable, about 21 a day, it would take the 21 days. Two weeks after the writers are live, the measured rate and a date are published. Until the test passes, explorers cover and wander, and steps 4 to 6 go ahead.
-- **The reads must be kept.** `experience_shown` and `experience_use` are deleted after 30 days, by the same setting as the chronicle (`TEMPORAL_SELF_EVENT_RETENTION_DAYS=30`). The unscored reads start to disappear on 2026-12-31. The setting has to go to 180 before then. If the count needs longer, it is raised again first. `rhythm_clock_measure` has its own 30-day setting (`RHYTHM_MEASURE_RETENTION_DAYS`). The replay needs each source's period as it stood at the read, so that setting goes to 180 too.
+- **The reads must be kept.** `experience_shown` and `experience_use` were deleted after 30 days, by the same setting as the chronicle (`TEMPORAL_SELF_EVENT_RETENTION_DAYS`). `rhythm_clock_measure` had its own 30-day setting (`RHYTHM_MEASURE_RETENTION_DAYS`), and the replay needs each source's period as it stood at the read. Juniper approved 180 days for both on 2026-12-15 (issue #5129). If the count needs longer, they are raised again first.
 - **What a pass does not say.** Chat had 27 usable reads in 28 days, memory 9 and reading 2. None can pass alone. They are reported as "too few to tell", never as passed.
 
 **What a pass allows, and what a failure means.** A pass allows one thing: context-led looks may run, as one of the three modes drawn at random. It does not show that the context is right about what matters. The comparison of modes tests that.
 
-Reading order makes this test harder to pass, not easier. If organs cite what they read first, that helps the shown order, and the formula has to beat it anyway. Agreeing with the shown order is not enough to win. So a habit of citing from the top cannot by itself explain a pass. Another habit, such as citing the last rows, could. The pilot's 0.62 says that is not the habit today, and the report shows how often each position was cited, to check that it still holds. It can explain a failure: a good formula could lose because organs cite from the top. So a failure is stored as "not shown", and not as "the context is wrong", unless the shuffled reads below exist to tell the two apart.
+Reading order makes this test harder to pass, not easier. If organs cite what they read first, that helps the shown order, and the formula has to beat it anyway. Agreeing with the shown order is not enough to win. So a habit of citing from the top cannot by itself explain a pass. Another habit, such as citing the last rows, could. The pilot's 0.62 says that is not the habit today, and the report shows how often each position was cited, to check that it still holds. It can explain a failure: a good formula could lose because organs cite from the top. So a failure is stored as "not shown", and not as "the context is wrong", until the shuffled reads below have told the two apart.
 
-**The gate has a date.** Juniper's own bar was recency alone. This one is harder, because in the pilot recency did no better than a coin flip. So if the first grading says "not shown", or the published date is more than 90 days away, Juniper decides what comes next. The choices are the shuffled reads, or her original bar. If she picks her original bar after a grading, the result is stored as "beat recency, did not beat the shown order", and never as passing this test. The gate is never left waiting without a date.
+**The gate has a date.** Juniper's own bar was recency alone. This one is harder, because in the pilot recency did no better than a coin flip. So if the first grading says "not shown", or the published date is more than 90 days away, Juniper decides what comes next. The choices are to wait for more reads, or her original bar. The shuffled reads are there to inform that. If she picks her original bar after a grading, the result is stored as "beat recency, did not beat the shown order", and never as passing this test. The gate is never left waiting without a date.
 
 If the links add nothing, the links are fixed first. If the formula loses, it is replaced, and the rest of the design still stands. The newer reads can be graded once. A changed formula needs reads made after the change.
 
-*Recommended, and needing its own yes:* in a small share of reads, shuffle the order of the rows that were not pinned or held. Only that can separate "good ranking" from "read first", and so only that makes a failed replay readable. Orion asks for it before step 3b. It changes what organs are shown, so it is not part of this design.
+**Shuffled reads** (Juniper's yes, 2026-12-15). In 1 read in 10, the rows that were not pinned or held are shown in random order. Only this can separate "good ranking" from "read first".
+
+- **What changes:** the order, and nothing else. The same rows are chosen and shown. Pinned and held rows keep their places.
+- **How it is drawn:** by chance for each read, in the code that orders the now (`_fair_order`, `orion/temporal_self/now.py`). `experience_shown` stores which reads were shuffled.
+- **What it answers:** how often organs cite a place in the list when the place means nothing. If the top is still cited more, that is reading order. The rankings are also compared inside the shuffled reads, where the shown order can help none of them.
+- **When there is enough:** 100 shuffled reads with at least one cited and one uncited experience, without reverie and Prime. At about 21 reads a day that is about 7 weeks. These reads are reported apart, and do not count toward the 300.
+- **What it cannot do:** turn a failure into a pass. It says whether a failure was the context or the reading order.
+- **Hidden from Orion** until the 100 are in, because knowing that a list is shuffled could change how it is read.
+- **Off switch:** `NOW_SHUFFLE_SHARE=0`. One in 10 is a starting value. A larger share is Juniper's call.
+
+It is built in step 3a, before the replay in step 3b, as Orion asked.
 
 **Then compare the modes.** Coverage, context-led, and wandering. The mode is drawn at random for each look, and hidden from Orion's read role while the test runs (the exact list is under "What is hidden from Orion during the test"). The proposal's "no scouts" arm is the shadow period before Prime sees anything.
 
@@ -639,10 +649,11 @@ A measure that Prime controls can be gamed by Prime keeping everything. So "kept
 
 ## Missing questions
 
-Two are open for Juniper. Build approvals are listed at the end of this section.
+None is open for Juniper. Build approvals are listed at the end of this section.
 
-1. **May the chronicle, the read records and the clock measures be kept for 180 days instead of 30?** *Recommendation:* yes, as soon as possible. Each day of waiting moves the first calibration check (2026-12-27) and the hunger road test (2027-01-10) by a day. After 2026-12-31 the unscored reads start to go too. Without it, the context replay, the sentinels' calibration check and the hunger road can never be tested. The cost is about 600 MB for the chronicle.
-2. **May a small share of reads show the unpinned rows in shuffled order?** *Recommendation:* yes. Without it, a failed replay cannot be read. The cost is a less useful order in those reads.
+**Answered: how long are the chronicle, the read records and the clock measures kept?** 180 days instead of 30 (Juniper, 2026-12-15, issue #5129).
+
+**Answered: may a small share of reads show the unpinned rows in shuffled order?** Yes (Juniper, 2026-12-15). See "Shuffled reads".
 
 **Answered: how many of the 600 calls may exploration use?** 120 a day (Juniper, issue #5108, 2026-12-15 05:13 UTC). The running value stays 0 until the two conditions in "Model calls" are met. The measurements behind the number:
 
@@ -677,7 +688,7 @@ With it: at most 3 of the 15 daytime calls an hour, so a 10-call investigation t
 
 **Answered: may Orion read the graph change log?** Yes (Juniper, issue #5108). `orion_readonly` gets `SELECT` on `substrate_graph_journal`, after a check against the list of blinded columns. Not applied yet.
 
-**What still needs Juniper's yes:** each build step, the body-economy tier of the two new families, the band for `exploration`, every other database grant, any change to how the memory resolver decides identity, and the shuffled share of reads recommended above.
+**What still needs Juniper's yes:** each build step, the body-economy tier of the two new families, the band for `exploration`, every other database grant, and any change to how the memory resolver decides identity.
 
 ## Proposed schema / API changes
 
@@ -693,7 +704,7 @@ With it: at most 3 of the 15 daytime calls an hour, so a 10-call investigation t
 - `link_candidate`: two refs, what proposed it (matching text or a vector), its state (open, confirmed, rejected), the work that checked it, and the evidence. Never read by the context.
 - `prime_agenda_item`: item id, thread id, kind (finding, request, delegation, follow-up), `finding_id`, state, owner, refs, Prime's current direction (action, `prefer_refs`, `avoid_refs`, allowed domains, reason), due, outcome, reason.
 - `prime_thought` rows in Temporal Self gain `wake_road`, `wake_reason`, `wake_ref` and `wake_also` in their payload. Older rows keep their sentence and are not rewritten.
-- `experience_shown` gains which rows were pinned and which were held, so later replays can use Prime's reads.
+- `experience_shown` gains whether the read was shuffled, which rows were pinned and which were held, so later replays can use Prime's reads.
 - `thought_episode` is not changed and not written by this design.
 
 **Schemas and bus.** `orion/schemas/presence.py`, `working_context.py`, `exploration.py`, all registered.
@@ -740,6 +751,7 @@ Every message is a nudge about a stored row. A lost one costs time, not work.
 
 **What is hidden from Orion during the test.** The random draw is the only secret. These would give it away, so the views and the routes leave them out until the test closes:
 
+- until the 100 shuffled reads are in: whether a read was shuffled (`experience_shown`);
 - `exploration_work.mode`, and `picked_by`, `reach` and `score` for sentinels;
 - the same fields in `GET /exploration/now`, `GET /exploration/chain/{id}`, `GET /scouts/regions`, the dig commands, and any log or chronicle label.
 
@@ -791,7 +803,7 @@ Each step needs Juniper's yes.
 |---|---|---|---|
 | 1 | December 11 catch-up, patch 1 only | Nothing | Prime reads episodes and gaps in order, and what was read stays marked as read across a restart |
 | 2 | Presence, activation, events that end the tick wait, and why each thought woke stored as data | Nothing. Merge after step 1, because both edit `prime_loop.py` | Other processes obey the stored state. The 15 s tick still finds what a lost event missed. A question Prime asked stores the id of the run it started as data. Until step 6, only events raise AROUSED, because there are no threads yet |
-| 3a | Edge table, link writers, and the working context, computed and stored but steering nothing | December 2 layer A2 is its first half | Stored links connect experiences, and the context can be rebuilt for any past moment |
+| 3a | Edge table, link writers, the shuffled reads, and the working context, computed and stored but steering nothing | December 2 layer A2 is its first half | Stored links connect experiences, and the context can be rebuilt for any past moment |
 | 3b | The replay | Step 3a, read records kept for 180 days, and enough usable reads | The context passes the test in "How we will know". Only context-led mode waits for this |
 | 4 | Sentinels: organ first, in shadow | Its own table and read access. Its checks also need the chronicle kept for 180 days | Regions are forecast, read and graded. Stable and unavailable are distinct |
 | 5 | Coordinator and explorers: memory, graph, body, organ, intention. In shadow, no model | Steps 2 and 3a. The organ explorer also needs step 4, because it starts from a sentinel's change. Context-led mode also needs step 3b; until then explorers cover and wander | Explorers do bounded multi-step work across domains |
@@ -838,6 +850,7 @@ Each step needs Juniper's yes.
 - A use at the current instant, or stamped in the future, gives a finite strength. The test uses t = 0 for every source.
 - Two records that share only a display name are not joined by anything this design adds. A test makes a pair and checks that only a candidate is written.
 - A rejected candidate is not checked again until a record outside the first check names both.
+- About 1 read in 10 is shuffled. It shows the same rows as it would have without the shuffle, with pinned and held rows in their places. `orion_readonly` cannot read which ones.
 - The replay beats the order already shown, and the formula without links, on at least 300 usable reads it has not seen, with reverie and Prime left out.
 - With thousands of open bids in `want_ledger`, at most 19 things hold attention.
 - One subject that fills 40 of 50 places makes the circling guard fire, with 39 links among them and with 200.

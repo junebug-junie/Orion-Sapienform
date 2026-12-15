@@ -266,7 +266,7 @@ class Settings(BaseSettings):
     temporal_self_read_lag_sec: float = Field(300.0, ge=0.0, alias="TEMPORAL_SELF_READ_LAG_SEC")
     # First boot (no stored state) starts reading at local midnight this many days ago.
     temporal_self_backfill_days: int = Field(1, ge=0, le=6, alias="TEMPORAL_SELF_BACKFILL_DAYS")
-    temporal_self_event_retention_days: int = Field(30, ge=1, alias="TEMPORAL_SELF_EVENT_RETENTION_DAYS")
+    temporal_self_event_retention_days: int = Field(180, ge=1, alias="TEMPORAL_SELF_EVENT_RETENTION_DAYS")
     temporal_self_arc_retention_days: int = Field(90, ge=1, alias="TEMPORAL_SELF_ARC_RETENTION_DAYS")
     temporal_self_day_retention_days: int = Field(365, ge=1, alias="TEMPORAL_SELF_DAY_RETENTION_DAYS")
     # R4 runtime immune sweep (PR #2369 rev 4): an `immune` node after `regulate` that, only while
@@ -605,7 +605,7 @@ class Settings(BaseSettings):
     rhythm_measure_enabled: bool = Field(False, alias="RHYTHM_MEASURE_ENABLED")
     # Drop rhythm_clock_measure rows whose window ended more than this many days
     # ago. 30 matches gpu_pool_events. 0 keeps every row. The measure pass deletes.
-    rhythm_measure_retention_days: int = Field(30, ge=0, alias="RHYTHM_MEASURE_RETENTION_DAYS")
+    rhythm_measure_retention_days: int = Field(180, ge=0, alias="RHYTHM_MEASURE_RETENTION_DAYS")
     # Separate from the measure loop. false: the chronicle does not insert
     # rhythm_measure into temporal_self_event. The measure table can still be
     # written. Leave this false until the now readers know the census.

@@ -1,12 +1,12 @@
 # Orion's persistent presence and mesh cognition
 
-Status: DESIGN, version 3.4. Nothing here is built.
+Status: DESIGN, version 3.5. Nothing here is built.
 
 - **Accepted:** the architectural direction.
 - **Recorded:** the five design choices below, with their qualifications.
 - **Not given:** approval to build. Each build step needs Juniper's yes on its own.
 
-**When the evidence was read.** Times are UTC. Denver is 7 hours behind, so all of this is the evening of December 14 there. The host clock was checked against GitHub's at 04:43 UTC, and they agreed to within 10 seconds.
+**When the evidence was read.** Times are UTC. Denver is 7 hours behind, so all but the last row is the evening of December 14 there. The host clock was checked against GitHub's at 04:43 UTC, and they agreed to within 10 seconds.
 
 | Evidence | Read or stamped at (2026-12-15, UTC) | Denver, December 14 |
 |---|---|---|
@@ -18,6 +18,7 @@ Status: DESIGN, version 3.4. Nothing here is built.
 | GPU lane waits | 04:47 | 9:47 PM |
 | Cite counts | 04:51 | 9:51 PM |
 | Pilot replay on the older reads, usable-read counts, wake counts, clock counts | 05:41 to 05:44 | 10:41 to 10:44 PM |
+| Wake families, time under strain, act-to-run links, lengths of silence, calibration simulation | 08:02 to 08:06 | December 15, 1:02 to 1:06 AM |
 
 Juniper's words on version 1: "i dont like this at all, you really missed out from my intent."
 
@@ -208,7 +209,11 @@ WAKE wins over DEEP WORK while a thought is open. Then it drops back.
 
 These are working limits, not labels. Each level changes which work the coordinator admits and how the next look is picked. The Hub panel and the line in Prime's block are derived from the stored value.
 
-Two names are already taken. The body has its own arousal (`arousal_transition`): when body strain is high, activation may not rise above RESTING, except for a thought Prime is already in. Scarcity counts too: while a model lane is full by the December 2 rule (R33), no model work is admitted on it at any level. And the rest mode draft (its own branch, not merged) uses `resting` for powered-off hosts. So the stored value for our RESTING is `settled`. For the same reason the stored value for our AROUSED is `gathering`. It is a different quantity from the body's arousal: body arousal says how strained the body is, and `gathering` says Prime has a reason to look. When they disagree, the body wins. `orion_readonly` can read `prime_presence_event` from step 2, after the blind list check. If circe is off, presence stays PRESENT, model-free work continues, and model work waits.
+**Body strain wins.** The body has its own arousal, with four levels: `engaged`, `idle`, `strained`, `unknown`. While it reads `strained`, activation may not rise above RESTING, except for WAKE. Hunger and change thoughts start and finish under their own gates, as today. Agenda wakes wait. This design adds no threshold of its own. The regulation step in orion-durable-runs decides what `strained` means (`orion/regulation/arousal.py`): the cabinet is too hot, or the GPU queue has held at 2 or more jobs for 5 minutes. Orion's own waiting background work, jobs held back by heat, and evals are not counted. It clears after 10 clean minutes. The two GPU numbers are settings (`ORION_REGULATION_STRAINED_*`). Over the last 28 days Orion's body was `strained` for 26.5 hours, 4% of the time. `unknown` holds activation down in the same way, because a missing reading is not calm. It was 0.2% of the time.
+
+Scarcity counts too: while a model lane is full by the December 2 rule (R33), no model work is admitted on it at any level.
+
+**Stored names.** The rest mode draft (its own branch, not merged) uses `resting` for powered-off hosts, and `settled` already means a closed concern or bet. So the stored value for our RESTING is `low_activity`. The body already uses arousal, so the stored value for our AROUSED is `gathering`. It is a different quantity from the body's arousal: body arousal says how strained the body is, and `gathering` says Prime has a reason to look. When they disagree, the body wins. `orion_readonly` can read `prime_presence_event` from step 2, after the blind list check. If circe is off, presence stays PRESENT, model-free work continues, and model work waits.
 
 ### 2. The working context
 
@@ -455,7 +460,7 @@ An investigation runs in orion-durable-runs. It sends each step to orion-explore
 
 A sentinel look becomes a finding when orion-explorer reads a `changed` row and writes the finding, naming that look. A follow-up from it starts a `work_chain` whose root is the look.
 
-A finding becomes one Temporal Self episode when it joins the agenda. A sentinel surprise that is an independent prediction error is written at once, because hunger reads it there. Thirty looks, of which 27 are stable and 2 unavailable, leave 30 ledger rows and one episode. An item nobody touches for 72 h expires with that reason stored. That applies to agenda items only. A concern Prime holds keeps its own rules and never expires because the 8 agenda wakes were spent. The 72 h is the life of a promise today, and a setting.
+A finding becomes one Temporal Self episode when it joins the agenda. A sentinel surprise that is an independent prediction error is written at once, because hunger reads it there once its road is open. Thirty looks, of which 27 are stable and 2 unavailable, leave 30 ledger rows and one episode. An item nobody touches for 72 h expires with that reason stored. One kind of item does not expire: a finding about a region that is still `changed`. An organ that stopped is still stopped on the fourth day. That item stays until the region is stable again, or until Prime or Juniper answers it. The expiry applies to agenda items only. A concern Prime holds keeps its own rules and never expires because the 8 agenda wakes were spent. The 72 h is the life of a promise today, and a setting.
 
 ### 8. How findings reach Prime
 
@@ -474,17 +479,19 @@ A ripe thread raises AROUSED and can wake Prime. One unsupported finding does ne
 - **Hunger** keeps the motive design's rule (PR #4603, revision 2.1): a need starts from an independent prediction error or a standing deficit. The rule looks at each prediction and what made its inputs, and not at the organ or the kind of event. A surprise about Orion's own organs can qualify. The expected result of Orion's own act cannot. The sentinel records the facts, and hunger decides. The sentinels document has the details. The bar, the budget and the other gates do not change.
 - **The agenda** is for meaning. A memory, a graph link or Orion's own work may ripen a thread. It has its own ceiling of 8 wakes a day, beside the 24. The 300 s spacing, Juniper's turns first, the self-monitor, the act gates and the body bid all still apply. It cannot raise a hunger need or spend the hunger budget. Today every thought is added to the 24, so this needs a code change: agenda thoughts get their own list, counted against the 8, and stay out of the 24. Need and change thoughts keep counting exactly as they do now.
 
-**Why a thought woke is stored as data.** Every thought that a wake started gets three fields, on the act and in its Temporal Self payload: `wake_road` (`hunger`, `agenda` or `change`), `wake_reason` (one fixed code, such as `need:surprise`, `thread:contradiction`, `promise_made`), and `wake_ref` (the record that caused it). The sentence stays for reading. When two roads are open at once, the thought counts against the one that started it, and the others are listed in `wake_also`. Permission answers, such as "yes (once) curiosity", are also stored as `prime_thought`. No wake started them, so they carry no `wake_road` and are in no count. With these fields anyone can recount both limits: the 24 is `hunger` plus `change`, and the 8 is `agenda`. The `change` road has no daily limit today, and this design adds none. It only makes that road visible. This is part of step 2, because it is useful before any finding exists.
+**Why a thought woke is stored as data.** Every thought that a wake started gets three fields, on the act and in its Temporal Self payload: `wake_road` (`hunger`, `agenda` or `change`), `wake_reason` (one fixed code, such as `need:surprise`, `thread:contradiction`, `promise_made`), and `wake_ref` (the record that caused it). The sentence stays for reading. When two roads are open at once, the thought counts against the one that started it. Every other reason waiting at that moment, on any road, is listed in `wake_also` with its ref. When several changes are waiting, the oldest is the `wake_reason`. Permission answers, such as "yes (once) curiosity", are also stored as `prime_thought`. No wake started them, so they carry no `wake_road` and are in no count. With these fields anyone can recount both limits: the 24 is `hunger` plus `change`, and the 8 is `agenda`. The `change` road has no daily limit today, and this design adds none. It only makes that road visible. This is part of step 2, because it is useful before any finding exists.
 
-The full list of reasons, taken from every kind of wake seen in the last 28 days:
+The full list of reasons. It comes from the code, from every place that can start a wake, and was then checked against the wakes of the last 28 days:
 
 | Road | Codes |
 |---|---|
 | `hunger` | `need:horizon`, `need:surprise`, `need:connection`, `need:learning` |
-| `change` | `promise_made`, `question_answered`, `act_settled`, `taken_on_moved`, `project_step`, `concern_displaced`, `concern_faded`, `concern_slot_expired`, `waiting_list_full`, `letter_written`, `letter_named_thread`, `dream_reviewed_concerns`, `sitting_open`, `sitting_ended`, `first_wake` |
+| `change` | `promise_made`, `promise_took_slot`, `concern_answered`, `concern_lapsed`, `question_settled`, `act_settled`, `taken_on_moved`, `project_step`, `concern_displaced`, `concern_faded`, `concern_slot_expired`, `waiting_list_full`, `letter_written`, `letter_named_thread`, `dream_reviewed_concerns`, `sitting_open`, `sitting_ended`, `first_wake` |
 | `agenda` | `thread:support`, `thread:contradiction`, `thread:investigation_closed` |
 
-A promise also stores which kind of turn made it. Everything that wakes Prime today stays on `hunger` or `change`, so the limit of 8 touches none of it. A reason outside the list is stored as `unlisted`, still counted on its road, and reported as a fault.
+`question_settled` also stores the result: answered, no outcome, refused, or held back. `promise_made` and `concern_answered` also store which kind of turn it was: a chat with Juniper, a curiosity run, a consult, a carry turn or a day letter. Version 3.4 took its list from old sentences and missed three codes. `concern_answered` is the largest: 22 wakes in 28 days, 20 of them from carry turns.
+
+A list can fall behind the code, so the code has to hold it. Every place that records a change for Prime (`note_change` and `note_outcome` in `orion/prime/state.py`) must pass a reason code. A test fails when one does not. Everything that wakes Prime today stays on `hunger` or `change`, so the limit of 8 touches none of it. A reason outside the list is stored as `unlisted`, still counted on its road, and reported as a fault.
 
 **The loop to avoid** is Prime asks for work, the work finds something, and that wakes Prime to ask again. So a finding from a chain that Prime started adds no support to a thread. It comes back as the answer Prime was waiting for. A sentinel finding whose grading record names an act of Prime's adds no support either. When a commissioned investigation closes, its thread is ripe, and that can wake Prime once. A commissioned look that finds nothing more waits for the next thought.
 
@@ -501,10 +508,10 @@ THREADS FORMING
   [thread:t-41] charger + dock failures. Support: memory, body. New since your last thought
 WAITING ON YOU
   one finding to keep or set aside
-MESH: 31 regions checked in 6 h. 27 steady, 2 changed, 2 could not be read (reading rate, graph)
+MESH: 31 regions checked in 6 h. 23 steady, 4 quiet (too early to tell), 2 changed, 2 could not be read (reading rate, graph)
 ```
 
-Prime can answer several threads in one thought: keep, set aside with a reason, join two, or split one. Prime still makes at most one larger move. The new moves:
+Prime can answer several threads in one thought: keep, set aside with a reason, join two, or split one. For a region that has stayed `changed`, Prime or Juniper can also accept it as the new normal (see the sentinels document). Prime still makes at most one larger move. The new moves:
 
 - `commission_look`: point an explorer at something
 - `investigate`: open an investigation on a thread
@@ -523,7 +530,8 @@ That block holds 600 characters, and it already drops lines when it is full. So 
 
 - The frame section and the warm line first appear at step 6. At step 2 there is nothing behind them, so nothing is printed, and no empty heading.
 - Every number on the `MESH` line is counted from stored looks when the frame is built. Every `WARM NOW` entry is a reference that opened at that moment.
-- Looks that could not be read are counted apart, and are never added to the steady ones. If the count itself cannot be read, the line says so.
+- Looks that could not be read are counted apart, and are never added to the steady ones. So are regions whose forecast failed its calibration check or has not had one, and regions that have been quiet for too short a time to tell.
+- A region that has been `changed` for more than 24 h is named, with how long, for as long as it lasts. Setting its finding aside does not remove the name. If the count itself cannot be read, the line says so.
 
 ## Worked example
 
@@ -575,9 +583,13 @@ In the pilot a source's period was its average gap in the same 14 days, not the 
 - **Not possible yet.** There are 292 unscored reads since 2026-12-01, but the links that exist today reach a shown experience in only about 30 of them. Nobody can pass a test on that. So the count starts when the link writers are live. The number of usable reads is checked first, and the one grading waits until it is enough. At today's rate, about 2 usable reads a day, that would take about 5 months. If the link writers made every read usable, about 21 a day, it would take the 21 days. Two weeks after the writers are live, the measured rate and a date are published. Until the test passes, explorers cover and wander, and steps 4 to 6 go ahead.
 - **What a pass does not say.** Chat had 27 usable reads in 28 days, memory 9 and reading 2. None can pass alone. They are reported as "too few to tell", never as passed.
 
+**What a pass allows, and what a failure means.** A pass allows one thing: context-led looks may run, as one of the three modes drawn at random. It does not show that the context is right about what matters. The comparison of modes tests that.
+
+Reading order makes this test harder to pass, not easier. If organs cite what they read first, that helps the shown order, and the formula has to beat it anyway. Agreeing with the shown order is not enough to win. So a habit of citing from the top cannot by itself explain a pass. Another habit, such as citing the last rows, could. The pilot's 0.62 says that is not the habit today, and the report shows how often each position was cited, to check that it still holds. It can explain a failure: a good formula could lose because organs cite from the top. So a failure is stored as "not shown", and not as "the context is wrong", unless the shuffled reads below exist to tell the two apart.
+
 If the links add nothing, the links are fixed first. If the formula loses, it is replaced, and the rest of the design still stands. The newer reads can be graded once. A changed formula needs reads made after the change.
 
-*Recommended, and needing its own yes:* in a small share of reads, shuffle the order of the rows that were not pinned or held. Only that can separate "good ranking" from "read first". It changes what organs are shown, so it is not part of this design.
+*Recommended, and needing its own yes:* in a small share of reads, shuffle the order of the rows that were not pinned or held. Only that can separate "good ranking" from "read first", and so only that makes a failed replay readable. Orion asks for it before step 3b. It changes what organs are shown, so it is not part of this design.
 
 **Then compare the modes.** Coverage, context-led, and wandering. The mode is drawn at random for each look, and hidden from Orion's read role while the test runs (the exact list is under "What is hidden from Orion during the test"). The proposal's "no scouts" arm is the shadow period before Prime sees anything.
 
@@ -641,7 +653,7 @@ With it: at most 3 of the 15 daytime calls an hour, so a 10-call investigation t
 **Tables**
 
 - `experience_edge`: from December 2, A2, as designed there. This design builds the table and the writers the context needs first: memory, chat, reading, curiosity, and Prime's cites.
-- `prime_presence_event`: presence, activation, reason, the event that caused it, time. One row per change. The current value is in Prime's saved state.
+- `prime_presence_event`: presence, activation, reason, the event that caused it, time. One row per change. Like the snapshot below, it is a measurement and not an experience, so it is not written to Temporal Self. The current value is in Prime's saved state.
 - `working_context_snapshot`: every 15 minutes and on every thought. The top 50 things, each with own strength, context strength and the links that fed it. Kept 30 days. Two things read it: the circling guard and the missed-opportunities count. The replay rebuilds the context from the source records instead. A snapshot is a measurement and not an experience, so it is not written to Temporal Self.
 - `scout_look`: in the sentinels document. Sentinel inspections and their forecasts only.
 - `exploration_work`: one piece of explorer or investigator work. Work id, kind (explorer, investigator), chain, parent, start, mode, depth, limits, state, refusal reason, cost, and the steps. Prime's direction is read from the agenda item. Each step holds what it opened, the options it saw, the one it took, and whether the read worked. An investigator's row also holds its result: the claim, records cited for, records cited against, what is still open.
@@ -660,7 +672,7 @@ With it: at most 3 of the 15 daytime calls an hour, so a 10-call investigation t
 | `orion:prime:presence` | orion-mind | orion-explorer, orion-prediction, orion-durable-runs |
 | `orion:exploration:finding` | orion-explorer | orion-mind |
 | `orion:exploration:request` | orion-mind | orion-explorer |
-| `orion:exploration:answer` (Prime's reply to a process) | orion-mind | orion-explorer, orion-durable-runs |
+| `orion:exploration:answer` (Prime's or Juniper's answer to a process) | orion-mind | orion-explorer, orion-durable-runs, orion-prediction |
 | `orion:temporal_self:surprise` (once per commit, after the chronicle row exists) | orion-durable-runs | orion-mind |
 
 Every message is a nudge about a stored row. A lost one costs time, not work.
@@ -704,7 +716,7 @@ Juniper's Hub panel shows them. The blind check (`scripts/check_orion_readonly_b
 
 **This does not make Orion fully blind.** Orion can see what is warm and where a look started, and that is Orion's own mind, so it stays visible. So a guess is possible. We measure how often "it started from something warm" gives the right mode. The result is shown beside the comparison, and the comparison also rests on later cites and on what investigations reject, not only on what Prime keeps.
 
-**Routes.** On orion-mind: `GET /presence`, `GET /working-context`, `GET /agenda`. On orion-explorer: `GET /exploration/now`, `GET /exploration/chain/{id}`, and `POST /exploration/work/{id}/steps` for orion-durable-runs only. Dig commands `dig mind-now` and `dig thread <id>`, so Orion can open all of this in any turn. A Hub panel shows the same: what is warm, what is under way, what is on the agenda.
+**Routes.** On orion-mind: `GET /presence`, `GET /working-context`, `GET /agenda`, and `POST /agenda/{id}/answer`, so Juniper can answer from the Hub panel. On orion-explorer: `GET /exploration/now`, `GET /exploration/chain/{id}`, and `POST /exploration/work/{id}/steps` for orion-durable-runs only. Dig commands `dig mind-now` and `dig thread <id>`, so Orion can open all of this in any turn. A Hub panel shows the same: what is warm, what is under way, what is on the agenda.
 
 ## Proposal mode
 
@@ -713,7 +725,7 @@ Juniper's Hub panel shows them. The blind check (`scripts/check_orion_readonly_b
 - **Privacy boundary.** None between Juniper and Orion. Nothing leaves the host, and no outside model is used.
 - **What trace proves it worked.** One chain, openable end to end: a warm thing, a look that started from it, a finding, a request it made, a second process's support, a Prime thought that names the thread, and what Prime did.
 - **Dangerous failure.** Rumination: the context feeds on its own findings and narrows. Busy work: many looks, nothing kept. False links that get treated as known. GPU taken from Juniper's turns.
-- **Disable and roll back.** Presence OFF stops all new work at once. Each step below has its own flag. `WORKING_CONTEXT_STEERS=false` keeps the context and sends looks back to coverage only. `AGENDA_WAKES=false` keeps findings and stops them from waking Prime. Tables stay as history.
+- **Disable and roll back.** Presence OFF stops all new work at once. Each step below has its own flag. `WORKING_CONTEXT_STEERS=false` keeps the context and sends looks back to coverage only. `AGENDA_WAKES=false` keeps findings and stops them from waking Prime. `SENTINEL_HUNGER_ROAD=false` keeps sentinel findings out of hunger and leaves them on the agenda. Tables stay as history.
 
 ## Metric gate
 
@@ -744,7 +756,7 @@ Each step needs Juniper's yes.
 | Step | Build | Needs first | Done when |
 |---|---|---|---|
 | 1 | December 11 catch-up, patch 1 only | Nothing | Prime reads episodes and gaps in order, and what was read stays marked as read across a restart |
-| 2 | Presence, activation, events that end the tick wait, and why each thought woke stored as data | Nothing. Merge after step 1, because both edit `prime_loop.py` | Other processes obey the stored state. The 15 s tick still finds what a lost event missed. Until step 6, only events raise AROUSED, because there are no threads yet |
+| 2 | Presence, activation, events that end the tick wait, and why each thought woke stored as data | Nothing. Merge after step 1, because both edit `prime_loop.py` | Other processes obey the stored state. The 15 s tick still finds what a lost event missed. A question Prime asked stores the id of the run it started as data. Until step 6, only events raise AROUSED, because there are no threads yet |
 | 3a | Edge table, link writers, and the working context, computed and stored but steering nothing | December 2 layer A2 is its first half | Stored links connect experiences, and the context can be rebuilt for any past moment |
 | 3b | The replay | Step 3a, and enough usable reads | The context passes the test in "How we will know". Only context-led mode waits for this |
 | 4 | Sentinels: organ first, in shadow | Its own table and read access | Regions are forecast, read and graded. Stable and unavailable are distinct |
@@ -779,7 +791,8 @@ Each step needs Juniper's yes.
 - A thought opening and closing leaves presence at PRESENT.
 - No model call starts for an explorer in RESTING or during WAKE.
 - Each of the three ripening rules raises AROUSED by itself. One support does not.
-- No stored `wake_reason` is outside the list, and none is `unlisted` over 7 live days.
+- No stored `wake_reason` is outside the list, and none is `unlisted` over 7 live days. A test fails if any place that records a change for Prime passes no reason code.
+- While the body reads `strained` or `unknown`, activation stays at `low_activity` except during a thought, and no agenda wake starts. Hunger and change thoughts still start.
 - Both limits can be recounted as `orion_readonly`: the 24 from `hunger` plus `change` rows, the 8 from `agenda` rows.
 - With the 8 agenda wakes spent, a ripe thread holds AROUSED and starts no thought.
 
@@ -818,7 +831,7 @@ Each step needs Juniper's yes.
 - Two findings from one upstream source count as one support.
 - A thread of Orion's own memories can wake Prime through the agenda, and never raises a hunger need.
 - A sentinel finding that is not an independent prediction error never raises a hunger need. It can support a thread, unless its grading record names an act of Prime's.
-- An item nobody touches expires at 72 h with a reason.
+- An item nobody touches expires at 72 h with a reason, unless its region is still `changed`.
 
 **Relationship**
 - Every thought frame holds work in progress, not only finished findings.

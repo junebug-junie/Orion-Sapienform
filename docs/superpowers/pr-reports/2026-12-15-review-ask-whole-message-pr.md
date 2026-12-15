@@ -14,7 +14,7 @@ Reviews that Juniper can start from Hub chat, designed in `docs/superpowers/spec
 
 ## Related tickets
 
-- An ask for a PR that is already being reviewed leaves no database row: issue #5133. Opened from this PR, not fixed here.
+- An ask for a PR that is already being reviewed left no database row. Opened and fixed in this PR. Fixes #5133
 - A spoken review ask often misses the shortcut: issue #5125. Opened from this PR, not fixed here.
 - The chat review features from PR #4817 still need live proof: issue #4895. This PR does not close it.
 - Other callers can also lift Orion's 3-round limit on a PR, when only Juniper's chat ask should: issue #4829. This PR does not change that.
@@ -35,7 +35,9 @@ Reviews that Juniper can start from Hub chat, designed in `docs/superpowers/spec
 - New `parse_pr_review_ask`: exactly one PR reference, and every other word must belong to a review ask. Messages over 400 characters are never an ask.
 - Two different PR numbers in one message are not an ask. Links to another repo's PR are not an ask.
 - The PR number comes from the link itself first, so `/pull/N#M` gives N.
-- Hub logs each message that names a PR number but is not an ask, and stores her words with each ask that starts or queues a review.
+- Hub logs each message that names a PR number but is not an ask, and says whether it held a link to one of our PRs.
+- Hub stores her words with each ask that starts or queues a review. An ask that arrives while Orion is already reviewing that PR, or that intake refuses, is stored as a Hub line on the thread (`meta.review_ask_noted`). Round-ups never read those lines, so it starts no second review.
+- "review the review on PR #N" is not an ask: the word "review" must appear once.
 - Hub and cortex-orch take the PR number from the same rule that decides the message is an ask. Cortex-orch used to parse it again with a looser one.
 - The workflow's five fixed phrases are removed. They could no longer match, and never matched without a PR number.
 - The memory intake gate treats a matched review ask as a command, so it is not kept as a memory.
@@ -44,7 +46,9 @@ Reviews that Juniper can start from Hub chat, designed in `docs/superpowers/spec
 
 "implement this <PR link>" reaches Orion in tests, over both HTTP and the websocket. Live is UNVERIFIED.
 
-A replay of 529 stored prompts does not prove the live behaviour. The old rule matched 13 of them and the new rule 0, but all 13 are from before PR #4729 merged on 2026-12-08. Messages that Hub caught after that are not in `chat_history_log`, so the replay says nothing about them. What will show correct behaviour after deploy: the ask rows in `orion_session_turn`, which now hold her words; the `pr_review_claim_chat_not_an_ask` log line for each miss; and missed asks, which become normal turns whose prompts can be replayed through the parser.
+A replay of 529 stored prompts does not prove the live behaviour. The old rule matched 13 of them and the new rule 0, but all 13 are from before PR #4729 merged on 2026-12-08. Messages that Hub caught after that are not in `chat_history_log`, so the replay says nothing about them. What will show correct behaviour after deploy: the ask records in `orion_session_turn`, which now hold her words; and `chat_history_log`, which keeps every unclaimed message as a normal turn. Running the parser over those prompts finds each one that names a PR number, without the Hub log. Someone must still read them to say which were meant as asks: 10 of the 247 prompts from the last 30 days name a number, and none is an ask under the new rule.
+
+An ask that fails before Hub has a thread (no such PR, GitHub down, round-up off) still leaves only a log line.
 
 ## Current architecture
 
@@ -59,7 +63,7 @@ The shared workflow resolver, and the memory intake gate that reads its result.
 - `orion/cognition/workflows/registry.py`: the whole-message rule
 - `orion/memory/intake_junk.py`: a matched review ask is a command
 - `services/orion-hub/scripts/pr_review_claim_chat.py`: logs misses, passes her words on
-- `services/orion-hub/scripts/session_roundup_loop.py`: the stored ask row keeps her words
+- `services/orion-hub/scripts/session_roundup_loop.py`, `orion/session_threads/core.py`: the stored ask row keeps her words; asks with no ask row get a Hub line
 - `services/orion-cortex-orch/app/workflow_runtime.py` and its new test `test_pr_review_claim_workflow_runtime.py`: one rule for the number
 - `.github/workflows/session-threads-tests.yml`: runs the claim tests against Postgres, and the parser tests, which no job named before
 - `services/orion-hub/tests/test_ws_unified_history_orion_replies.py`: an ask ends the turn, a mention reaches Orion (websocket)
@@ -74,7 +78,7 @@ The shared workflow resolver, and the memory intake gate that reads its result.
 - Renamed: none
 - Behavior changed: `resolve_user_workflow_invocation` returns `pr_review_claim` only for a whole-message ask. `matched_alias` is now always `pr_review_claim_pr_<N>`.
 - `aliases` for `pr_review_claim` is now empty in `workflow_registry_payload`.
-- Compatibility notes: the HTTP and bus review doors are unchanged. They store no words.
+- Compatibility notes: the HTTP and bus review doors still send no words. Their ask records hold the time, PR, requester and correlation id.
 
 ## Env/config changes
 
@@ -83,9 +87,9 @@ None. No `.env_example` changed.
 ## Tests run
 
 ```text
-tests/test_pr_review_claim_workflow.py + tests/test_chat_workflow_registry.py: 57 passed
+tests/test_pr_review_claim_workflow.py + tests/test_chat_workflow_registry.py: 58 passed
 services/orion-memory-consolidation/tests/test_intake_junk_gate.py: 100 passed
-services/orion-hub/tests/test_pr_review_claim_loop.py + test_ws_unified_history_orion_replies.py: 33 passed, 14 skipped (need Postgres; session-threads-tests now runs them in CI)
+services/orion-hub/tests/test_pr_review_claim_loop.py + test_ws_unified_history_orion_replies.py: 36 passed, 16 skipped (need Postgres; session-threads-tests now runs them in CI)
 services/orion-hub/tests/test_session_roundup_loop.py + test_session_thread_routes.py: 119 passed, 75 skipped (need Postgres)
 services/orion-cortex-orch/tests -k workflow: 70 passed
 ```
@@ -129,7 +133,7 @@ scripts/safe_docker_build.sh orion-hub up -d --build && scripts/safe_docker_buil
 - Severity: low
 - Concern: live behaviour is UNVERIFIED.
 - Mitigation: after deploy, send "implement this <PR link>" in Hub chat and confirm a normal turn, not `chat_route=pr_review_claim`.
-- Issues opened: issue #5125 (voice asks), issue #5133 (no row for an ask during a review). Issues closed: none.
+- Issues opened: issue #5125 (voice asks), issue #5133 (no row for an ask during a review). Issues closed: issue #5133, when this merges.
 
 ## PR link
 

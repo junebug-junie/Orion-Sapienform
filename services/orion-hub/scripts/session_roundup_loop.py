@@ -1084,6 +1084,7 @@ class SessionRoundupLoop:
                     # The round in flight is a full review already: it is the review she asked for. Its answer
                     # opens in chat like an asked-for one (in memory only: a Hub restart mid-round loses that).
                     self._open_in_chat.add(tid)
+                    await self._note_review_ask(pool, tid, pr, requested_by, correlation_id, asked_words, "already_reading")
                     return done(ok=True, outcome="already_reading", thread_id=tid, started=None,
                                 receipt=core.review_request_receipt(pr, "already_reading"))
                 # The round in flight only reads answers (the 3 rounds are used). Her ask waits on the thread, and
@@ -1172,23 +1173,38 @@ class SessionRoundupLoop:
         """Juniper's ask as a session turn marked ``core.REVIEW_REQUEST_META``. None when Hub refused or dropped it.
         The text carries the time and a fresh id, so intake's digest never drops a second ask as the same message.
         It also carries her words: the claim ends her turn, so ``chat_history_log`` never holds them."""
-        words = core.one_line(asked_words, 400)
         try:
             note = await self.intake(
                 session_id="hub-chat-review-request", session_name="Juniper in Hub chat",
                 title=f"Juniper asked: review PR #{pr} now",
-                body=(f"Juniper asked in Hub chat at {self._clock().isoformat(timespec='seconds')} that Orion review "
-                      f"pull request #{pr} now (requested_by={requested_by}, correlation_id={correlation_id or '-'}, "
-                      f"ask={_new_id()[:12]})." + (f' Her words: "{words}"' if words else "")),
+                body=self._review_ask_body(pr, requested_by, correlation_id, asked_words),
                 pr_number=pr, pr_url=thread.get("pr_url"), branch=thread.get("branch"),
                 thread_id=str(thread["thread_id"]), review_request=True)
         except IntakeRefused as exc:
             # Too many unread messages on the thread: those are still read in the next round, without the mark.
             logger.warning("session_review_claim_note_refused pr=%s thread=%s err=%s", pr, thread["thread_id"], exc)
+            await self._note_review_ask(pool, str(thread["thread_id"]), pr, requested_by, correlation_id, asked_words,
+                                        "intake_refused")
             return None
         if not note or note.get("duplicate"):
             return None
         return note
+
+    def _review_ask_body(self, pr: int, requested_by: str, correlation_id: str, asked_words: str) -> str:
+        words = core.one_line(asked_words, 400)
+        return (f"Juniper asked in Hub chat at {self._clock().isoformat(timespec='seconds')} that Orion review "
+                f"pull request #{pr} now (requested_by={requested_by}, correlation_id={correlation_id or '-'}, "
+                f"ask={_new_id()[:12]})." + (f' Her words: "{words}"' if words else ""))
+
+    async def _note_review_ask(self, pool, thread_id: str, pr: int, requested_by: str, correlation_id: str,
+                               asked_words: str, why: str) -> None:
+        """A record of an ask that stored no ask turn (issue #5133). A Hub line: rounds read only session turns, so it
+        never starts a review. A failed write never costs her the reply."""
+        try:
+            await add_hub_line(pool, thread_id=thread_id, meta={core.REVIEW_ASK_NOTED_META: why},
+                               body=self._review_ask_body(pr, requested_by, correlation_id, asked_words))
+        except Exception as exc:  # noqa: BLE001 -- the log line of the ask still has her words
+            logger.warning("session_review_claim_ask_not_noted pr=%s thread=%s err=%s", pr, thread_id, type(exc).__name__)
 
     async def _force_start_thread(self, pool, thread_id: str) -> Dict[str, Any]:
         """Submit a round that holds only ``thread_id``, now: no bucket wait, no seat cap (Juniper asked)."""

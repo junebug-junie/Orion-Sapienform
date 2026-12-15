@@ -69,8 +69,12 @@ def test_a_pr_already_being_read_starts_nothing_new(mode, monkeypatch):
     async def scenario(w):
         tid = await _busy_seat(w, pr=55)
         submits = len(w.durable.submits)
-        result = await w.loop.claim_pr_review(pr_number=55, requested_by="chat:test")
+        result = await w.loop.claim_pr_review(pr_number=55, requested_by="chat:test", asked_words="review PR #55")
         assert result["outcome"] == "already_reading" and result["thread_id"] == tid
+        # The ask is on record as a Hub line, which no round reads (issue #5133).
+        _, turns = await state(w, tid)
+        [noted] = [t for t in turns if (t.get("meta") or {}).get(core.REVIEW_ASK_NOTED_META)]
+        assert noted["speaker"] == core.SPEAKER_HUB and noted["body"].endswith('Her words: "review PR #55"')
         assert result["receipt"].startswith("Orion is already reviewing PR #55.")
         assert len(w.durable.submits) == submits
         # The receipt says the review shows up in chat: the round in flight's answer opens there.
@@ -82,6 +86,85 @@ def test_a_pr_already_being_read_starts_nothing_new(mode, monkeypatch):
         assert pushed and pushed[-1]["meta"].get(core.OPEN_IN_CHAT_META) is True
         # It was not her ask: it is an ordinary round (no lifted limit).
         assert core.REVIEW_REQUEST_META not in pushed[-1]["meta"]
+        # The recorded ask starts no second review of the same PR.
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        assert len(w.durable.submits) == submits
+
+    run(mode, monkeypatch, scenario)
+
+
+def test_an_ask_record_that_cannot_be_stored_still_answers_her(monkeypatch):
+    async def scenario(w):
+        await _busy_seat(w, pr=55)
+
+        async def _down(*_args, **_kwargs):
+            raise ConnectionError("postgres gone")
+
+        monkeypatch.setattr(srl, "add_hub_line", _down)
+        result = await w.loop.claim_pr_review(pr_number=55, requested_by="chat:test", asked_words="review PR #55")
+        assert result["ok"] is True and result["outcome"] == "already_reading"
+
+    run("fake", monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_an_ask_that_intake_refuses_is_on_record(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w, pr=56))["thread"]["thread_id"]
+        monkeypatch.setattr(core, "MAX_UNREAD_TURNS_PER_THREAD", 1)
+        w.durable.replies = [FakeDurable.PENDING]
+        await w.loop.claim_pr_review(pr_number=56, requested_by="chat:test", asked_words="review PR #56")
+        _, turns = await state(w, tid)
+        assert [t["meta"][core.REVIEW_ASK_NOTED_META] for t in turns
+                if core.REVIEW_ASK_NOTED_META in (t.get("meta") or {})] == ["intake_refused"]
+        assert not core.is_review_request(turns)
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_review_pr_with_an_issue_number_says_so_and_starts_nothing(mode, monkeypatch):
+    """Over Hub's HTTP chat door, with the real claim code: GitHub answers 404 for an issue number."""
+    import contextlib
+
+    import scripts.api_routes as api_routes
+    import scripts.main as hub_main
+    from orion.hub import turn_orchestrator
+
+    class _Bus:
+        enabled = True
+
+    class _GitHub:
+        @contextlib.asynccontextmanager
+        async def client(self):
+            yield object()
+
+        async def pull(self, _client, _number):
+            return None
+
+    turns = []
+
+    async def _turn(**kwargs):
+        turns.append(kwargs)
+        return [{"type": "final", "correlation_id": "c", "llm_response": "ok", "finalize_ran": True}]
+
+    async def scenario(w):
+        w.loop._diff_reader = _GitHub()
+        monkeypatch.setattr(api_routes.settings, "ORION_UNIFIED_TURN_ENABLED", True, raising=False)
+        monkeypatch.setattr(api_routes.settings, "ORION_HARNESS_GOVERNOR_ENABLED", True, raising=False)
+        monkeypatch.setattr(hub_main, "bus", _Bus(), raising=False)
+        monkeypatch.setattr(hub_main, "harness_step_relay", None, raising=False)
+        monkeypatch.setattr(hub_main, "rpc_bus", None, raising=False)
+        monkeypatch.setattr(hub_main, "session_roundup_loop", w.loop, raising=False)
+        monkeypatch.setattr(turn_orchestrator, "execute_unified_turn", _turn)
+        out = await api_routes.handle_chat_request(
+            object(), {"mode": "orion", "messages": [{"role": "user", "content": "review pr 4200"}]}, "sid-issue",
+            no_write=True)
+        assert out["chat_route"] == "pr_review_claim"
+        assert out["text"] == "GitHub has no pull request #4200 in Hub's configured repo."
+        assert w.durable.submits == [] and turns == []
+        assert await srl.threads_for_pr(w.pool, 4200) == []
 
     run(mode, monkeypatch, scenario)
 
@@ -400,7 +483,7 @@ def test_a_pr_mention_that_is_not_an_ask_is_logged(caplog):
         assert asyncio.run(handle_pr_review_claim_chat("give me a review of PR #4192", correlation_id="c1")) is None
         assert asyncio.run(handle_pr_review_claim_chat("how are you")) is None
     lines = [r.getMessage() for r in caplog.records]
-    assert lines == ["pr_review_claim_chat_not_an_ask number=4192 says_review=True chars=28 corr=c1"]
+    assert lines == ["pr_review_claim_chat_not_an_ask number=4192 our_pr_link=False says_review=True chars=28 corr=c1"]
 
 
 @pytest.mark.parametrize("prompt, claimed", [

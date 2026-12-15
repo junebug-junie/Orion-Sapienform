@@ -343,7 +343,7 @@ def parse_pr_review_ask(prompt: str) -> Optional[int]:
     numbers = {parse_pr_review_claim_number(ref) for ref in _REVIEW_ASK_REF.findall(text)}
     words = re.findall(r"[^\W_]+", _REVIEW_ASK_REF.sub(" ", text).lower())
     asks = [i for i, word in enumerate(words) if word in ("review", "rereview")]
-    if len(numbers) != 1 or not asks:
+    if len(numbers) != 1 or len(asks) != 1:  # "review the review on PR #1" is about a review, not an ask for one
         return None
     for i, word in enumerate(words):
         # "review PR #1, thanks" is an ask; "thanks for the review on PR #1" is not.

@@ -38,12 +38,14 @@ async def handle_pr_review_claim_chat(
     """Run the claim when the prompt matches; None means "not this workflow, continue the turn"."""
     matched = match_pr_review_claim(prompt)
     if matched is None:
-        # A miss is silent in chat, so leave a line to compare against the claims logged below.
+        # A miss is silent in chat, so leave a line. Her words are in chat_history_log under the same correlation id:
+        # an unclaimed message is a normal turn. our_pr_link=False is often an issue number or another repo's PR.
         mentioned = parse_pr_review_claim_number(prompt or "")
         if mentioned is not None:
             logger.info(
-                "pr_review_claim_chat_not_an_ask number=%s says_review=%s chars=%d corr=%s",
+                "pr_review_claim_chat_not_an_ask number=%s our_pr_link=%s says_review=%s chars=%d corr=%s",
                 mentioned,
+                "github.com/junebug-junie/orion-sapienform/pull/" in prompt.lower(),
                 "review" in prompt.lower(),
                 len(prompt),
                 correlation_id,

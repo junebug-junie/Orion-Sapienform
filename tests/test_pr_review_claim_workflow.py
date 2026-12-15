@@ -102,6 +102,7 @@ def test_a_message_that_is_only_a_review_ask_claims_the_pr(phrase: str) -> None:
     "review PR #4200 and PR #4201",
     "review PR #4200 PR #4201",
     "thanks for the review on PR #4200",
+    "review the review on PR #4200",
     "did you review PR #4200?",
     "should I review PR #4200?",
     "I can review PR #4200",

@@ -5,6 +5,9 @@ import asyncio
 
 import pytest
 
+from orion.cockpit.markers import COCKPIT_WORKING_NOTES_MARKER
+from orion.fcc.context_budget import build_context_pressure_step
+from orion.harness.fcc_motor import build_step_frame
 from orion.hub.runtime_activity import (
     RuntimeActivity,
     get_runtime_activity,
@@ -145,6 +148,86 @@ def test_step_for_an_unknown_turn_is_kept_on_the_unknown_lane():
     lanes = act.snapshot()["lanes"]
     assert [t["correlation_id"] for t in lanes["unknown"]["running"]] == ["ghost"]
     assert lanes["unknown"]["running"][0]["step_count"] == 4
+    assert lanes["unknown"]["running"][0]["seen_only"] is True
+
+
+def _result_step(cid, index, **raw):
+    return {"correlation_id": cid, "step_index": index, "step": build_step_frame({"type": "result", **raw})}
+
+
+def test_orphan_turn_is_finished_by_its_result_step():
+    # Live 2026-12-15: Hub restarted mid-turn, so only steps were seen and turn_finished never came.
+    # Two dead turns then read "unknown lane - unknown running" for 5.7 hours.
+    act, clock = _activity()
+    act.harness_step({"correlation_id": "ghost", "step_index": 21, "step": {}})
+    act.harness_step(_result_step("ghost", 22, is_error=True, result="API Error: 503 GPU pool"))
+    snap = act.snapshot()
+    assert snap["busy"] is False
+    assert snap["lanes"]["unknown"]["running"] == []
+    recent = snap["lanes"]["unknown"]["recent"][0]
+    assert recent["ok"] is False and recent["error"] == "API Error: 503 GPU pool"
+    # A step after the result (turn-end review) means the turn went on.
+    clock.t += 1
+    act.harness_step({"correlation_id": "ghost", "step_index": 23, "step": build_step_frame({"type": "assistant"})})
+    assert act.snapshot()["lanes"]["unknown"]["running"][0]["error"] is None
+    act.harness_step(_result_step("ghost", 24, is_error=False, result="done"))
+    recent = act.snapshot()["lanes"]["unknown"]["recent"][0]
+    assert recent["ok"] is True and recent["error"] is None
+    act.harness_step(_result_step("ghost", 25, is_error=True, result=""))
+    assert act.snapshot()["lanes"]["unknown"]["recent"][0]["error"] == "no_result"
+
+
+@pytest.mark.parametrize(
+    "index,step",
+    [
+        (-1, {"_cockpit": COCKPIT_WORKING_NOTES_MARKER}),  # the runner's last frame of every chat turn
+        (6, build_context_pressure_step(fill_pct=72)),
+        (6, build_step_frame({"type": "system", "subtype": "hook_started"})),
+        (6, build_step_frame({"type": "system", "subtype": "task_updated"})),
+    ],
+)
+def test_a_trailing_note_after_the_result_does_not_reopen_an_orphan(index, step):
+    act, _ = _activity()
+    act.harness_step(_result_step("ghost", 5, is_error=False, result="done"))
+    act.harness_step({"correlation_id": "ghost", "step_index": index, "step": step})
+    snap = act.snapshot()
+    assert snap["busy"] is False and snap["lanes"]["unknown"]["recent"][0]["ok"] is True
+
+
+@pytest.mark.parametrize("kind", ["assistant", "user", "tool_progress"])
+def test_work_after_the_result_reopens_an_orphan(kind):
+    act, _ = _activity()
+    act.harness_step(_result_step("ghost", 5, is_error=False, result="done"))
+    act.harness_step({"correlation_id": "ghost", "step_index": 6, "step": build_step_frame({"type": kind})})
+    assert act.snapshot()["busy"] is True
+
+
+def test_result_step_does_not_finish_a_turn_hub_requested():
+    act, _ = _activity()
+    act.turn_requested(correlation_id="mine", mode="orion", model_label=None, source="chat")
+    act.harness_step(_result_step("mine", 0, is_error=False, result="done"))
+    # Hub's own handoff closes it, with the full run outcome.
+    assert len(act.snapshot()["lanes"]["chat"]["running"]) == 1
+
+
+def test_silent_orphan_turn_ages_out_but_a_requested_one_stays(caplog):
+    caplog.set_level("INFO", logger="orion-hub.runtime_activity")
+    act, clock = _activity(orphan_stale_sec=100)
+    act.turn_requested(correlation_id="mine", mode="orion", model_label=None, source="chat")
+    act.harness_step({"correlation_id": "mine", "step_index": 0, "step": {}})
+    act.harness_step({"correlation_id": "ghost", "step_index": 0, "step": {}})
+    clock.t += 90
+    act.harness_step({"correlation_id": "ghost", "step_index": 1, "step": {}})
+    clock.t += 90
+    assert len(act.snapshot()["lanes"]["unknown"]["running"]) == 1  # 90 s since its last step
+    clock.t += 11
+    lanes = act.snapshot()["lanes"]
+    assert "unknown" not in lanes
+    assert len(lanes["chat"]["running"]) == 1
+    assert lanes["chat"]["running"][0]["seen_only"] is False
+    # Both ends leave a log line, so lost turns can be counted later.
+    assert "orphan_turn_seen corr=ghost" in caplog.text
+    assert "orphan_turn_dropped corr=ghost steps=2 silent_sec=101 seat=None had_result=False" in caplog.text
 
 
 def test_finished_turns_and_runs_expire():

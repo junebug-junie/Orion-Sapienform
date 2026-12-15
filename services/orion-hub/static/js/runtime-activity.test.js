@@ -198,3 +198,10 @@ test('a curiosity run chip names the seat its turn holds', () => {
   });
   assert.strictEqual(marqueeItems(s, NOW, NOW)[0].text, 'curiosity · thinking (harness turn) · 10s · agent-gpu2 lane (asked agent)');
 });
+
+test('a turn Hub did not see start reads "seen for", not a full running time', () => {
+  const t = { correlation_id: 'g', lane: 'unknown', phase: 'running', elapsed_sec: 60, source: 'unknown', seen_only: true };
+  const s = snapshot({ lanes: { unknown: { running: [t], queued: [], recent: [] } } });
+  assert.strictEqual(marqueeItems(s, NOW, NOW)[0].text, 'unknown lane · unknown running, seen for 1m 00s');
+  assert.ok(renderModalBody(s, NOW, NOW).includes('seen for 1m 00s'));
+});

@@ -7,9 +7,9 @@ became a memory. Orion's own messages have no prompt, so nothing looked for them
 
 Each pass finds saved turns that no episode holds; a turn still missing on the next pass is handed
 to ``EpisodeShadowStore.place_missed_turns``. (One pass is not enough: created_at is when Juniper
-sent her message, so a long turn can be past the grace before the live path has even seen it.) It
-needs no model: the conversation phase is recomputed from the clock the live stamp uses, and the
-classify retry still scores the turn afterwards.
+sent her message, so a long turn can be past the grace before the live path has even seen it. After
+an hour it is placed on the first pass.) It needs no model: the conversation phase is recomputed
+from the clock the live stamp uses, and the classify retry still scores the turn afterwards.
 The legacy consolidation windows are left alone, as they are for Orion's own messages.
 """
 
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.settings import settings
@@ -30,6 +30,10 @@ logger = logging.getLogger(__name__)
 # Leave a turn this young to the live path: it may still be classifying it.
 GRACE_MINUTES = 10
 LOOKBACK_HOURS = 72
+
+# No turn takes this long, so it is missed, not slow: place it on the first sighting. A service that
+# keeps crashing before its second pass still places these at boot.
+SURELY_MISSED_MINUTES = 60
 
 # Missing on the previous pass.
 _seen_missing: set[str] = set()
@@ -141,7 +145,8 @@ async def place_missed_turns(*, pool, bus, episode_store) -> int:
             continue
         if turn is not None:
             found.setdefault(turn[0].correlation_id, turn)
-    missed = [turn for corr, turn in found.items() if corr in _seen_missing]
+    surely = datetime.now(timezone.utc) - timedelta(minutes=SURELY_MISSED_MINUTES)
+    missed = [m for corr, m in found.items() if corr in _seen_missing or _utc(m[0].created_at) < surely]
     _seen_missing.clear()
     _seen_missing.update(found)
     if not missed:

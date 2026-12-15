@@ -43,7 +43,7 @@ from orion.memory.episode.distill import (
     template_prompt_version,
     turns_from_state,
 )
-from orion.memory.episode.validate import coverage, validate_distillation
+from orion.memory.episode.validate import coverage, date_undated, validate_distillation
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.memory_episode import CLOSE_MISSED_TURN, EpisodeDistillBriefV1
 
@@ -280,6 +280,8 @@ def build_episode_distill_graph(load: LoadFn, call_llm: CallLlmFn, persist: Pers
         turns = turns_from_state(state["turns"])
         prompt_version = rendered_prompt_version(dict(state))
         result = validated(dict(state))
+        if brief.close_reason == CLOSE_MISSED_TURN:
+            date_undated(result.memories, brief.ended_at)
         # Issue #3659: only a plan that says apply == "on" (clean index, clean answers, passing eval)
         # applies anything; a degraded or pre-#3659 checkpoint applies nothing.
         from orion.memory.episode.supersede import links_to_apply

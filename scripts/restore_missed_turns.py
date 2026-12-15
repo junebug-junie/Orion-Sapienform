@@ -2,18 +2,22 @@
 """Put named chat turns that were never remembered into episodes and distill them (issue #5194).
 
 Four turns were missed by orion-memory-consolidation on 2026-12-04 and 2026-12-14. The service now
-looks for such turns itself (app/missed_turns.py), but only three days back, and a live distill stamps
-its memories with today's date. This one-time restore covers the named turns and keeps their own dates.
+looks for such turns itself (app/missed_turns.py), but only three days back. This one-time restore covers
+the named turns.
 
 It is a thin front on ``scripts/backfill_episode_memory_jul_sep.py``: same grouping, distill, persist,
 GPU hold, "no confirmation questions" rule and file privacy. Only the plan differs: exact turn ids
 instead of everything older than the tracker. The turns get their own closed episode, as the service
 gives any missed turn whose neighbours' episode has already closed; no existing episode is changed.
 
+Unlike the backfill, and like the service, ``created_at`` is the write time: the temporal-self chronicle
+reads memories by it and only moves forward, so a back-dated row is never folded. ``occurred_at`` is the time of the chat when the distiller gives no date. No supersede check
+runs, so the late ``created_at`` cannot retire a newer memory here.
+
     plan <turn ids>   snapshot the turns and group them     (no DB writes, no GPU)
     dry-run           distill and validate                  (no DB writes)
     counts            before/after counts (--label before|after)
-    run               write the episodes and memories (safe to repeat)
+    run               write exactly what the dry run distilled; no GPU (safe to repeat)
 """
 from __future__ import annotations
 
@@ -44,6 +48,8 @@ CLOCK_SQL = """
 SELECT session_id, prompt, created_at FROM chat_history_log
 WHERE session_id = ANY(%(sessions)s) AND created_at <= %(last)s
 """
+# app/episode_shadow._TRACKER_LOCK_SQL
+LOCK_SQL = "SET LOCAL lock_timeout = '5s'; SELECT pg_advisory_xact_lock(hashtext('memory_episode_shadow'))"
 HELD_SQL = """
 SELECT e.episode_id, t->>'correlation_id' AS cid
 FROM memory_episode_shadow e, jsonb_array_elements(e.turns) t
@@ -58,6 +64,19 @@ def point_backfill_at_this_job() -> None:
     B.RUN_PREFIX = f"restore{ISSUE}-"
     B.HOLDER = f"operator:memory-restore-{ISSUE}"
     B.EPISODE_NS = uuid.uuid5(uuid.NAMESPACE_URL, f"orion/issue/{ISSUE}")
+    B.memory_written_at = lambda _episode: datetime.now(timezone.utc)
+    B.validated_for = validated_and_dated
+
+
+_validated_for = B.validated_for
+
+
+def validated_and_dated(episode: dict[str, Any], turns: list[Any], answer: dict[str, Any]):
+    from orion.memory.episode.validate import date_undated
+
+    result = _validated_for(episode, turns, answer)
+    date_undated(result.memories, B._utc(episode["last_turn_at"]))
+    return result
 
 
 def build_episodes(rows: list[dict[str, Any]], clock_rows: list[dict[str, Any]], *, now: datetime) -> list[dict[str, Any]]:
@@ -72,15 +91,42 @@ def build_episodes(rows: list[dict[str, Any]], clock_rows: list[dict[str, Any]],
     return episodes
 
 
-async def refuse_if_held_elsewhere(args: argparse.Namespace) -> None:
-    """The running service places missed turns too. If it got to one first, writing the plan would
-    remember that turn twice."""
+async def claim(pool: Any, episode: dict[str, Any], mine: list[str]) -> None:
+    """Write the episode row, unless another episode holds one of its turns. Check and write are one
+    transaction under the service's own tracker lock, so the service cannot place a turn in between."""
+    async with pool.connection() as conn:
+        async with conn.transaction():
+            await conn.execute(LOCK_SQL)
+            rows = await (await conn.execute(HELD_SQL, {"ids": episode["turn_ids"]})).fetchall()
+            held = [dict(r) for r in rows if r["episode_id"] not in mine]
+            if held:
+                raise SystemExit(f"already in another episode, re-plan without them: {held}")
+            await conn.execute(B.INSERT_SHADOW_SQL, B.shadow_params(episode))
+
+
+async def cmd_run(args: argparse.Namespace) -> int:
+    pool = B.OneShotPool(args.dsn)
     episodes = B._load_plan()["episodes"]
-    mine = {e["episode_id"] for e in episodes}
-    held = await B._fetch(B.OneShotPool(args.dsn), HELD_SQL, {"ids": [t for e in episodes for t in e["turn_ids"]]})
-    held = [h for h in held if h["episode_id"] not in mine]
-    if held:
-        raise SystemExit(f"already in another episode, re-plan without them: {held}")
+    mine = [e["episode_id"] for e in episodes]
+    done = {r["episode_id"] for r in await B._fetch(pool, B.DONE_SQL, (mine,))}
+    todo = [e for e in episodes if e["episode_id"] not in done]
+    missing = [e["episode_id"] for e in todo if e["episode_status"] == "closed" and not B.cache_path_for(e).exists()]
+    if missing:
+        raise SystemExit(f"no distilled answer, do the dry run first: {missing}")
+    prog = B.Progress(B.OUT / "progress.log", len(todo), sum(len(e["turn_ids"]) for e in todo))
+    prog.line(f"run_started todo={len(todo)} already_done={len(done)}")
+    for e in todo:
+        now = datetime.now(timezone.utc)
+        e.update(closed_at=now.isoformat(), close_lag_sec=(now - B._utc(e["last_turn_at"])).total_seconds())
+        await claim(pool, e, mine)
+        written = "skipped"
+        if e["episode_status"] == "closed":
+            answer = json.loads(B.cache_path_for(e).read_text(encoding="utf-8"))
+            written = (await B.persist(pool, e, await B.load_turns(pool, e), answer))["counts"]
+        prog.done += 1
+        prog.turns += len(e["turn_ids"])
+        prog.line(f"episode_done episode={e['episode_id']} written={written}")
+    return 0
 
 
 async def cmd_plan(args: argparse.Namespace) -> int:
@@ -122,14 +168,12 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(cmd_plan(args))
     if args.cmd == "counts":
         return B.cmd_counts(args)
+    if args.cmd == "run":
+        return asyncio.run(cmd_run(args))
     if not args.bus_url:
         raise SystemExit("ORION_BUS_URL is not set: the GPU pool hold needs the bus")
-    if args.cmd == "dry-run":
-        args.episodes, args.exchanges = 10**6, 0  # every planned episode
-        return B.cmd_dry_run(args)
-    asyncio.run(refuse_if_held_elsewhere(args))
-    args.limit, args.confirmation_asks = 0, False
-    return B.cmd_run(args)
+    args.episodes, args.exchanges = 10**6, 0  # every planned episode
+    return B.cmd_dry_run(args)
 
 
 if __name__ == "__main__":

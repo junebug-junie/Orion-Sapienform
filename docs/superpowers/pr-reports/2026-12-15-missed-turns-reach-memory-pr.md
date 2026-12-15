@@ -33,7 +33,8 @@ A message missed by a restart is found within a few minutes, put into the right 
 - `EpisodeShadowStore.place_missed_turns` uses the live boundary rule. It inserts into the open episode, splits it when the turn starts something new, or writes a separate closed episode when the one beside it has already closed.
 - A database lock keeps the live path and this loop from writing episodes at the same time.
 - orion-durable-runs skips the supersede check for these late episodes, so an old statement cannot retire a newer one.
-- `scripts/restore_missed_turns.py` restores named turns, dated when they were said.
+- `scripts/restore_missed_turns.py` restores named turns. Like the service, it writes them with today's `created_at`, so Orion's temporal self reads them, and dates them from the chat when the distiller gives no date.
+- A turn over an hour old is placed on the first pass, so a service that keeps crashing still places it.
 
 ## Outcome moved
 
@@ -72,9 +73,9 @@ None. The existing `MEMORY_EPISODE_SHADOW_ENABLED` switches this off with the tr
 ## Tests run
 
 ```text
-services/orion-memory-consolidation/tests: 381 passed, 3 skipped (they need a Falkor server; CI has one)
+services/orion-memory-consolidation/tests: 382 passed, 3 skipped (they need a Falkor server; CI has one)
 with its evals and orion/memory/episode/tests: 936 passed, 4 skipped, 1 failed; the failure was a wrong
-  assertion in a new test, fixed, and it passes in the 381 above
+  assertion in a new test, fixed, and it passes in the 382 above
 services/orion-durable-runs episode distill tests: 22 passed, 1 skipped
 Postgres-backed tests ran on a throwaway Postgres 16.
 ```
@@ -104,7 +105,7 @@ branch's code mounted read-only: it loads. The query was run read-only on the li
   - Fix: no supersede check for late episodes.
   - Evidence: `test_an_episode_of_missed_turns_is_never_checked_for_supersede`
 - Finding: the restore script and the service could both place the same turn.
-  - Fix: `run` refuses a turn held by another episode.
+  - Fix: `run` refuses a turn held by another episode. The check and the write share one transaction under the service's own lock.
   - Evidence: `test_run_refuses_a_turn_the_service_already_placed`
 - Finding (CI): the new code imported `orion.situational.context`, which needs sqlalchemy. The service's image does not have it, so the service would not have started.
   - Fix: the clock function moved, unchanged, to `orion/situational/conversation_clock.py`.
@@ -112,6 +113,9 @@ branch's code mounted read-only: it loads. The query was run read-only on the li
 - Finding (Orion's review): the live path could wait without limit on the new lock if a session got stuck holding it.
   - Fix: it gives up after 5 seconds, and the missed-turn loop places the turn later.
   - Evidence: `test_a_stuck_lock_holder_does_not_block_the_live_path_forever`
+- Finding (Orion's second review): restored memories would have been written with an old `created_at`, behind the point Orion's temporal self has already read, so they would never reach it.
+  - Fix: `created_at` is the write time; an undated memory gets the time of its chat.
+  - Evidence: `test_memories_are_written_now_and_dated_from_the_chat`
 - Smaller ones: a slow turn taken for a missed one (now two passes), one bad row blocking the rest, duplicate rows, blank replies, close times in the past.
 
 ## Restart required

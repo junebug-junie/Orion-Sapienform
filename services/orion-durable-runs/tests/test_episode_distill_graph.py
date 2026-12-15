@@ -168,6 +168,9 @@ def test_an_episode_of_missed_turns_is_never_checked_for_supersede():
         result = await graph(world, saver, d, link=link).ainvoke(Command(resume={}), CFG)
         assert result["status"] == "completed" and "supersede_links" not in d.persisted[0]
         assert result["supersede"]["error"] == "late_missed_turn"
+        # The distiller dated none of them: the chat's own time, not the late write time.
+        ended = EpisodeDistillBriefV1.model_validate(start["brief"]).ended_at
+        assert {m.occurred_at for m in d.persisted[0]["result"].memories} == {ended}
 
     asyncio.run(run())
 

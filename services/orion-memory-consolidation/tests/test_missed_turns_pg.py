@@ -85,8 +85,7 @@ def world():
 
         async def run(self):
             """Two passes: a turn is placed only once it was already missing on the pass before."""
-            await self.one_pass()
-            return await self.one_pass()
+            return await self.one_pass() + await self.one_pass()
 
         async def one_pass(self):
             return await missed.place_missed_turns(pool=self.pool, bus=self.bus, episode_store=self.store)
@@ -186,6 +185,14 @@ def test_a_turn_still_on_its_way_is_not_placed_on_the_first_sighting(world):
     world(t)
 
 
+def test_a_turn_over_an_hour_old_is_placed_at_boot_so_a_crash_loop_still_heals(world):
+    async def t(w):
+        await w.save("a", 1.1)
+        assert await w.one_pass() == 1
+        assert await w.episodes() == [("open", ["a"])]
+    world(t)
+
+
 def test_one_bad_row_does_not_hold_up_the_others(world, monkeypatch):
     async def t(w):
         await w.live("a", 2.0)
@@ -199,7 +206,7 @@ def test_one_bad_row_does_not_hold_up_the_others(world, monkeypatch):
             return await real(conn, shadow, *a, **k)
 
         monkeypatch.setattr(w.store, "_observe", observe)
-        await w.run()
+        await w.one_pass()
         assert await w.episodes() == [("open", ["a", "good"])]
     world(t)
 
@@ -264,8 +271,6 @@ def test_two_writers_at_once_open_only_one_episode(world):
 
 def test_a_stuck_lock_holder_does_not_block_the_live_path_forever(world, monkeypatch):
     """The live turn gives up instead of hanging the bus handler; the next passes place it."""
-    import asyncpg
-
     async def t(w):
         globals_ = EpisodeShadowStore.observe_turn.__globals__
         assert "lock_timeout = '5s'" in globals_["_TRACKER_LOCK_SQL"]
@@ -273,8 +278,12 @@ def test_a_stuck_lock_holder_does_not_block_the_live_path_forever(world, monkeyp
         async with w.pool.acquire() as stuck:
             async with stuck.transaction():
                 await stuck.execute("SELECT pg_advisory_xact_lock(hashtext('memory_episode_shadow'))")
-                with pytest.raises(asyncpg.exceptions.LockNotAvailableError):
-                    await asyncio.wait_for(w.live("a", 1.0), 5)
+                at = await w.save("a", 1.0)
+                turn = MemoryTurnPersistedV1(correlation_id="a", prompt="hello", response="reply", created_at=at)
+                # What the bus handler calls: it logs and goes on, so the next message is not held up.
+                await asyncio.wait_for(sys.modules["app.worker"].observe_shadow_episode(
+                    w.bus, w.store, turn=turn, scores={}, legacy_close_reason=None), 5)
+                assert await w.episodes() == []
         await w.run()
         assert await w.episodes() == [("open", ["a"])]
     world(t)

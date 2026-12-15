@@ -645,13 +645,18 @@ def without_asks(result: Any, *, asks: bool = False) -> Any:
     return result
 
 
+def memory_written_at(episode: dict[str, Any]) -> datetime:
+    """This backfill's created_at: episode time (see "Time" above). restore_missed_turns.py replaces it."""
+    return _utc(episode["last_turn_at"])
+
+
 async def persist(pool: OneShotPool, episode: dict[str, Any], turns: list[Any], answer: dict[str, Any],
                   *, asks: bool = False) -> dict[str, Any]:
     from orion.memory.episode.store import persist_episode
     from orion.memory.episode.validate import coverage
 
     result = without_asks(validated_for(episode, turns, answer), asks=asks)
-    now = _utc(episode["last_turn_at"])
+    now = memory_written_at(episode)
     async with pool.connection() as conn:
         await conn.execute(INSERT_SHADOW_SQL, shadow_params(episode))
     counts = await persist_episode(

@@ -77,6 +77,16 @@ def copy_verified(source, destination, *, bundle=False):
         raise ValueError(f'copy verification failed; originals retained: {source}')
 
 
+def flush(directory):
+    """Put a flat copied bundle on disk, so a power loss cannot leave a live link on short files."""
+    for path in (*directory.iterdir(), directory):
+        handle = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(handle)
+        finally:
+            os.close(handle)
+
+
 def checkpoint(output):
     """Caller holds the bundle lock. Never discard a previous recovery snapshot."""
     counts = validate_bundle(output)
@@ -204,13 +214,22 @@ def main():
                 with locked(published):
                     # Copy, never link into the publisher's storage: deleting that
                     # worktree's folder left every reader with a dead link (#5101).
-                    name = uuid.uuid4().hex
-                    staging = published / 'snapshots' / ('.partial-' + name)
-                    copy_verified(snapshot, staging, bundle=True)
-                    own = staging.rename(published / 'snapshots' / name)
-                    pointer = published / ('.publish-' + name)
-                    pointer.symlink_to(os.path.relpath(own, published), target_is_directory=True)
-                    pointer.replace(published / 'graphify-out')
+                    snapshots, current = published / 'snapshots', (published / 'graphify-out').resolve()
+                    # Readers treat a new path as a new graph, so an unchanged republish is a no-op.
+                    if not (current.parent == snapshots and
+                            hashes(current, bundle=True) == hashes(snapshot, bundle=True)):
+                        name = uuid.uuid4().hex
+                        staging = snapshots / ('.partial-' + name)
+                        try:
+                            copy_verified(snapshot, staging, bundle=True)
+                            flush(staging)
+                        except BaseException:
+                            shutil.rmtree(staging, ignore_errors=True)  # Only this run's own copy.
+                            raise
+                        own = staging.rename(snapshots / name)
+                        pointer = published / ('.publish-' + name)
+                        pointer.symlink_to(os.path.relpath(own, published), target_is_directory=True)
+                        pointer.replace(published / 'graphify-out')
                 print(json.dumps(dict(path=str(published / 'graphify-out'), **counts)))
         else:
             print(json.dumps(dict(path=str(output), **validate_bundle(output),

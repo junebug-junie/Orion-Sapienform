@@ -140,18 +140,31 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(json.loads((storage.initialize(fresh) / 'graph.json').read_text()), self.graph)
 
     def test_failed_publish_keeps_the_previous_publication(self):
-        storage.initialize(self.repo)
+        output = storage.initialize(self.repo)
         argv = ['storage', 'publish', '--repo', str(self.repo)]
         with patch.object(sys, 'argv', argv):
             storage.main()
         published = storage.storage_root() / 'published/graphify-out'
         before = published.resolve()
+        (output / 'graph.json').write_text(json.dumps(dict(self.graph, nodes=[{'id': 'a'}, {'id': 'b'}])))
+        storage.checkpoint(output)
         with patch.object(sys, 'argv', argv), \
              patch.object(storage.shutil, 'copy2', side_effect=OSError('disk full')):
             with self.assertRaisesRegex(OSError, 'disk full'):
                 storage.main()
         self.assertEqual(published.resolve(), before)
         self.assertEqual(json.loads((published / 'graph.json').read_text()), self.graph)
+        self.assertEqual(list(before.parent.iterdir()), [before])  # No partial copy left.
+
+    def test_republishing_an_unchanged_graph_keeps_the_same_path(self):
+        storage.initialize(self.repo)
+        published = storage.storage_root() / 'published/graphify-out'
+        with patch.object(sys, 'argv', ['storage', 'publish', '--repo', str(self.repo)]):
+            storage.main()
+            first = published.resolve()
+            storage.main()
+        self.assertEqual(published.resolve(), first)
+        self.assertEqual(list(first.parent.iterdir()), [first])
 
     def test_interrupted_initial_checkpoint_recovers_on_retry(self):
         with patch.object(storage, 'checkpoint', side_effect=OSError('disk full')):

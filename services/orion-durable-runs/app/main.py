@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -60,6 +61,8 @@ reminiscence: Any = None    # app.reminiscence_poll.ReminiscenceTicker while REM
 _reminiscence_task: asyncio.Task | None = None
 dream_day: Any = None       # app.dream_day_poll.DreamDayTicker while DREAM_DAY_ENABLED (day dream Patch 2)
 _dream_day_task: asyncio.Task | None = None
+experience_graph: Any = None  # app.experience_graph.ExperienceGraphLoop while the service is enabled
+_experience_graph_task: asyncio.Task | None = None
 rhythm_measure: Any = None  # app.rhythm_measure_loop.RhythmMeasureLoop while the service is enabled
 _rhythm_measure_task: asyncio.Task | None = None
 situation: Any = None
@@ -746,6 +749,7 @@ async def lifespan(app: FastAPI):
     global checkpoint_prune, _checkpoint_prune_task
     global core_pages, _core_pages_task, _market_refresh_task
     global rhythm_measure, _rhythm_measure_task
+    global experience_graph, _experience_graph_task
     from app.runner import DurableRunner
 
     try:
@@ -794,6 +798,16 @@ async def lifespan(app: FastAPI):
                 rhythm_measure.run_forever(_stop), name="rhythm-measure")
         else:
             logger.info("rhythm_measure_not_started reason=RHYTHM_MEASURE_ENABLED=false")
+        if _settings.experience_graph_enabled:
+            from app.experience_graph import ExperienceGraphLoop
+
+            experience_graph = ExperienceGraphLoop(
+                _checkpointer_cm, lambda: rpc_bus.redis if rpc_bus is not None else None,
+                event_retention_days=_settings.temporal_self_event_retention_days,
+                steers=_settings.working_context_steers)
+            _experience_graph_task = asyncio.create_task(experience_graph.run_forever(_stop), name="experience-graph")
+        else:
+            logger.info("experience_graph_not_started reason=EXPERIENCE_GRAPH_ENABLED=false")
         if _settings.checkpoint_prune_mode != "off":
             from app.checkpoint_prune import PrunePoller
 
@@ -928,6 +942,8 @@ async def lifespan(app: FastAPI):
             _dream_day_task.cancel()
         if _rhythm_measure_task is not None:
             _rhythm_measure_task.cancel()
+        if _experience_graph_task is not None:
+            _experience_graph_task.cancel()
         if _core_pages_task is not None:
             _core_pages_task.cancel()
         if _cooling_act_task is not None:
@@ -1009,6 +1025,7 @@ async def health() -> dict[str, Any]:
         # The day dream Patch 2: the last night tick's decision (day, run submitted or why not).
         "dream_day_tick": dream_day.health() if dream_day is not None else None,
         # Layer A1: last daily clock measure (windows written, clocks skipped, agent-card load).
+        "experience_graph": experience_graph.health() if experience_graph is not None else None,
         "rhythm_measure": rhythm_measure.health() if rhythm_measure is not None else None,
         # Core memory pages: the last page:juniper fold tick (decision, version, check; no text). Kept as
         # its own key so existing readers of /health see the same shape.
@@ -1447,6 +1464,9 @@ async def temporal_self_arc(arc_id: str):
 # --- Orion's now (docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md, A3/A4) ----
 
 
+NOW_NEVER_SHUFFLED = frozenset({"play", "field_goals"})
+
+
 def _now_store():
     if not _settings.temporal_self_now_enabled:
         raise HTTPException(404, "Orion's now is off (TEMPORAL_SELF_NOW_ENABLED=false)")
@@ -1466,7 +1486,8 @@ async def _now_read(coro):
     except (UndefinedTable, UndefinedColumn) as exc:
         raise HTTPException(503, "Orion's now tables missing: apply "
                                  "services/orion-sql-db/manual_migration_experience_now_v1.sql and "
-                                 "manual_migration_experience_shown_closed_v1.sql") from exc
+                                 "manual_migration_experience_shown_closed_v1.sql and "
+                                 "manual_migration_experience_graph_v1.sql") from exc
 
 
 # The cursor (#3498) is the cut-off of the organ's newest CLOSED read (POST /temporal-self/now/use). The bound on
@@ -1541,15 +1562,48 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
         # A held row from before the window is a candidate too: ``candidates`` counts it, so shown + dropped
         # never exceeds it. (A held row inside the window but past the per-kind cut is already in ``total``.)
         rows, total = rows + extra, total + sum(1 for r in extra if r.get("before_window", True))
+    # One read in ten is shown in random order (Juniper's yes, 2026-12-15; issue #5155, A7), to tell "good ranking" from
+    # "read first". Only a read a run will choose from: play shows its first 3 rows and field_goals' cites are picked by
+    # code. Never logged and never in the body: the reader must not know.
+    share = _settings.now_shuffle_share
+    draws = (bool(run_ref) and share > 0 and organ not in NOW_NEVER_SHUFFLED
+             and experience_graph is not None and experience_graph.can_mark_shuffles)
+    shuffled = draws and random.random() < share
+    placed: dict[str, list[str]] = {}
     now = build_now(rows, organ, since=lo, as_of=as_of, shown_id=uuid4().hex, registry=registry,
                     reader_run_ref=(run_ref or None) and run_ref[:300], candidates_total=total, pinned=pinned,
-                    held=held_refs, arc_subjects=arc_subjects)
+                    held=held_refs, arc_subjects=arc_subjects, shuffle=random.shuffle if shuffled else None,
+                    placed=placed)
     # Every read is stored. It moves the organ's cursor only once the reader closes it (POST /now/use), and an
     # explicit since= read never does: it is an inspection read (Prime keeps its own since=).
     await _now_read(store.insert_shown(shown_id=now.shown_id, reader_organ=organ, reader_run_ref=now.reader_run_ref,
                                        event_ids=[i.event_id for i in now.items], since=lo, shown_at=as_of,
-                                       advances_cursor=not since))
+                                       advances_cursor=not since, pinned_ids=placed["pinned"],
+                                       held_ids=placed["held"], shuffled=shuffled if draws else None,
+                                       shuffle_share=share))
+    if organ == "prime" and run_ref and experience_graph is not None:
+        experience_graph.snapshot_soon(run_ref[:300])  # what was within reach as this thought began
     return now.model_dump(mode="json")
+
+
+@app.get("/working-context")
+async def working_context(at: Optional[str] = None, limit: int = 50):
+    """What is within Orion's reach now, or as it stood at ``at`` (rebuilt from records stored by then; issue #5155, A8).
+    Read-only: nothing is stored, and nothing is steered by it (WORKING_CONTEXT_STEERS ships false).
+    ``concerns_read`` false: Prime's concerns at that moment are not known, so only the rest of what was held counts."""
+    from datetime import datetime
+
+    if experience_graph is None:
+        raise HTTPException(404, "the experience graph is off (EXPERIENCE_GRAPH_ENABLED=false) or not started")
+    when = None
+    if at:
+        try:
+            when = datetime.fromisoformat(at.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise HTTPException(422, "at must be an ISO-8601 time") from exc
+        if when.tzinfo is None:
+            raise HTTPException(422, "at must carry a time zone")
+    return (await experience_graph.at(when, max(1, min(int(limit), 200)))).model_dump(mode="json")
 
 
 @app.get("/temporal-self/catch-up")

@@ -249,6 +249,7 @@ services:
     - public.cabinet_ambient_spike
     - public.chat_history_log
     - public.curiosity_finding_bet
+    - public.curiosity_focus_request
     - public.curiosity_offer_decisions
     - public.curiosity_run_outcomes
     - public.dev_economics_ledger_log
@@ -394,8 +395,17 @@ services:
     - name: public.episode_memory_referent
       privileges: [INSERT, SELECT]
       ref: orion/memory/episode/store.py
+    - name: public.experience_blind_window
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/experience_graph.py
+    - name: public.experience_edge
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/experience_graph.py
     - name: public.experience_shown
       privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/temporal_self_store.py
+    - name: public.experience_shown_shuffle
+      privileges: [INSERT, DELETE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
     - name: public.experience_use
       privileges: [INSERT, DELETE, SELECT]
@@ -483,6 +493,9 @@ services:
     - name: public.temporal_self_state
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
+    - name: public.working_context_snapshot
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/experience_graph.py
   orion-equilibrium-service:
     writer: false
     access: read_only

@@ -67,6 +67,12 @@ on:
       - "services/orion-sql-db/manual_migration_field_goal_episode_verdict_v1.sql"
       - "orion/vision/motion_story_gate.py"
       - "orion/temporal_self/**"
+      - "orion/working_context/**"   # links and the working context (issue #5155)
+      - "orion/schemas/working_context.py"
+      - "orion/refs.py"
+      - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"
+      - "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql"   # applied for real in test_experience_graph_postgres.py
+      - "scripts/replay_working_context.py"
       - "orion/self_monitor/**"
       - "orion/schemas/self_monitor.py"
       - "orion/prediction/**"
@@ -252,6 +258,12 @@ on:
       - "services/orion-sql-db/manual_migration_field_goal_episode_verdict_v1.sql"
       - "orion/vision/motion_story_gate.py"
       - "orion/temporal_self/**"
+      - "orion/working_context/**"   # links and the working context (issue #5155)
+      - "orion/schemas/working_context.py"
+      - "orion/refs.py"
+      - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"
+      - "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql"   # applied for real in test_experience_graph_postgres.py
+      - "scripts/replay_working_context.py"
       - "orion/self_monitor/**"
       - "orion/schemas/self_monitor.py"
       - "orion/prediction/**"
@@ -313,6 +325,10 @@ jobs:
           ORION_ADMISSION_TEST_DSN: postgresql://postgres:admission-test@127.0.0.1:5432/admission_test
         run: |
           cd services/orion-durable-runs && python -m pytest tests -q -p no:cacheprovider
+      - name: The working context's formula and its replay (pure)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest -q -p no:cacheprovider orion/working_context/tests
       - name: Day dream citable facts, dig side (the totals file; the durable-runs side runs in the suite above)
         env:
           PYTHONPATH: ${{ github.workspace }}

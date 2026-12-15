@@ -254,6 +254,15 @@ class Settings(BaseSettings):
     # cites, checked against what it was shown; valid ones stored in experience_use). Off: both return
     # 404 and readers keep their current inputs; the tables, salience and the new sources stay.
     temporal_self_now_enabled: bool = Field(True, alias="TEMPORAL_SELF_NOW_ENABLED")
+    # The share of now reads shown in random order, after the rows are picked (issue #5155, A7; Juniper 2026-12-15). Only
+    # this separates "good ranking" from "read first". 0: every read in the ranked order.
+    now_shuffle_share: float = Field(0.1, ge=0.0, le=1.0, alias="NOW_SHUFFLE_SHARE")
+    # Link writers, the working context and its snapshots, every 15 minutes (app/experience_graph.py). false: no new
+    # links or snapshots, GET /working-context is 404; stored rows stay.
+    experience_graph_enabled: bool = Field(True, alias="EXPERIENCE_GRAPH_ENABLED")
+    # May the working context choose anything? Stays false until the replay has passed (scripts/replay_working_context.py).
+    # Nothing reads it as a command yet, so true only logs a warning.
+    working_context_steers: bool = Field(False, alias="WORKING_CONTEXT_STEERS")
     # K: consecutive broadcast ticks that open or resume an attention arc (~110 s live). PR #2597 sweep.
     temporal_self_arc_min_ticks: int = Field(3, ge=1, alias="TEMPORAL_SELF_ARC_MIN_TICKS")
     # R: a suspended arc may return within this window, else it closes (PR #2597 sweep: 30, not 180).

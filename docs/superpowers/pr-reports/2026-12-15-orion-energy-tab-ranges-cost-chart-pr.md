@@ -118,3 +118,7 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 - Concern: the projection does not model the cheaper first 400 kWh of each billing cycle.
 - Mitigation: the line says the month can end lower.
 - Issues opened: issue #5103. Issues closed: none.
+
+## PR link
+
+https://github.com/junebug-junie/Orion-Sapienform/pull/5109

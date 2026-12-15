@@ -121,7 +121,7 @@ The attention contest and the dynamics tick once stopped for 41 hours while `/he
 - `graph_loops_ok`: false if either loop is stalled. It counts toward `ok`/`status`.
 - `graph_loops.attention_contest` / `graph_loops.dynamics` (only loops that are switched on): `stalled`, `last_progress_age_sec`, `stalled_after_sec`, `last_tick_sec` (how long the last tick took) and `stuck_threads`.
 
-Progress means real output: a stored contest row, or a dynamics tick that completed. A tick that returned but failed, or whose row was refused, is not progress. Stalled means no progress for twice the tick limit: 30 min for the contest, 60 min for dynamics. `HealthMonitor` then raises a critical `substrate_graph_loop_stalled:<loop>` attention card at its next check (every 15 min) and a recovery note later. The history table still does not mark the hole; the card does.
+Progress means real output: a stored contest row, or a dynamics tick that completed. A tick that returned but failed, whose row was refused, or that ran on an old graph copy because the FalkorDB read failed, is not progress. Stalled means no progress for twice the tick limit plus the loop interval: about 30 min for the contest, 60 min for dynamics. `HealthMonitor` then raises a critical `substrate_graph_loop_stalled:<loop>` attention card at its next check (every 15 min) and a recovery note later. The history table still does not mark the hole; the card does.
 
 ## Health monitoring -> hub pending-attention box
 

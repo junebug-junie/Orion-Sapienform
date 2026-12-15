@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from orion.core.bus import resilience
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -117,3 +119,13 @@ def test_the_running_worker_alerts_on_a_stalled_graph_loop(monkeypatch):
     contest.mark_progress()
     monitor.run_tick()
     assert sent[-1][1] is True and len(sent) == 2
+
+    def database_down(store):
+        raise RuntimeError("no database")
+
+    # The outage that stalls the loop can take the database checks down too.
+    monkeypatch.setattr(hm, "build_substrate_grammar_truth", database_down)
+    monkeypatch.setattr(contest, "_last_progress", contest._last_progress - 1e6)
+    with pytest.raises(RuntimeError, match="no database"):
+        monitor.run_tick()
+    assert len(sent) == 3 and sent[-1][1] is False

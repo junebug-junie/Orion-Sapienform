@@ -21,9 +21,11 @@ logger = logging.getLogger("orion.substrate.runtime")
 
 RESTART_DELAY_SEC = 5.0
 MAX_ABANDONED_THREADS = 3
-# A loop with no real output for this many tick limits counts as stalled.
+# A loop with no real output for this many tick limits (plus its wait between
+# ticks) counts as stalled.
 STALLED_AFTER_LIMITS = 2.0
-_STACK_FRAMES = 12
+# Deep enough to reach our own code: SQLAlchemy and psycopg2 alone take 12.
+_STACK_FRAMES = 40
 
 _abandoned: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
     "substrate_tick_abandoned", default=None
@@ -66,9 +68,10 @@ class TickRunner:
     knows which threads are stuck.
     """
 
-    def __init__(self, name: str, timeout_sec: float) -> None:
+    def __init__(self, name: str, timeout_sec: float, *, interval_sec: float = 0.0) -> None:
         self._name = name
         self._timeout = float(timeout_sec)
+        self._stalled_after = STALLED_AFTER_LIMITS * self._timeout + float(interval_sec)
         self._stuck: list[threading.Thread] = []
         self._last_progress = time.monotonic()
         self._last_tick_sec: float | None = None
@@ -80,12 +83,11 @@ class TickRunner:
 
     def status(self) -> dict[str, object]:
         age = time.monotonic() - self._last_progress
-        stalled_after = STALLED_AFTER_LIMITS * self._timeout
         return {
-            "stalled": age > stalled_after,
+            "stalled": age > self._stalled_after,
             # Counted from process start until the first output.
             "last_progress_age_sec": round(age, 1),
-            "stalled_after_sec": stalled_after,
+            "stalled_after_sec": self._stalled_after,
             "last_tick_sec": self._last_tick_sec,
             "stuck_threads": sum(t.is_alive() for t in self._stuck),
         }

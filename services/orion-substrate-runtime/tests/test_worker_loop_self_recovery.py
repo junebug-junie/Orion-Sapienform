@@ -618,6 +618,74 @@ def test_a_timed_out_tick_logs_where_it_hangs_and_who_holds_the_lock(caplog):
     assert "the_call_that_really_hung" in others
 
 
+def test_the_stack_reaches_our_own_code_below_a_deep_library_call(caplog):
+    """SQLAlchemy and psycopg2 alone fill 12 frames; the tick must still show."""
+    release = threading.Event()
+
+    def library(depth):
+        return library(depth - 1) if depth else release.wait(30)
+
+    def our_own_tick():
+        library(20)
+
+    try:
+        assert asyncio.run(TickRunner("t", 0.1).run(our_own_tick)) is False
+    finally:
+        release.set()
+    assert "our_own_tick" in caplog.text
+
+
+def test_the_wait_between_ticks_is_not_a_stall():
+    runner = TickRunner("t", 10, interval_sec=100)
+    runner._last_progress -= 110
+    assert runner.status()["stalled"] is False
+    runner._last_progress -= 20
+    assert runner.status()["stalled"] is True
+
+
+def test_a_round_on_an_old_graph_copy_is_not_progress(monkeypatch):
+    """With FalkorDB down the read fails, and a fresh row is stored from the last good copy."""
+    worker = _make_worker(monkeypatch)
+    receipt = SimpleNamespace(complete=False, stale=True)
+    state = _state("a node")
+    state.scan_receipt = receipt
+    worker._substrate_graph_store = SimpleNamespace(snapshot=lambda: state, last_scan_receipt=receipt)
+    for runner in worker._graph_loop_runners():
+        _age(runner, 10)
+    result = SimpleNamespace(
+        stopped_early=False, activation_updates=[], pressure_updates=[],
+        dormancy_transitions=[], activation_cas_skips=0,
+    )
+
+    def run_both() -> list[bool]:
+        with patch("orion.substrate.dynamics.SubstrateDynamicsEngine") as engine_cls:
+            engine_cls.return_value.tick.return_value = result
+            worker._dynamics_tick()
+        worker._attention_broadcast_tick()
+        return [loop["stalled"] for loop in worker.graph_loop_status().values()]
+
+    assert run_both() == [True, True]
+    assert worker._store.save_attention_broadcast.call_count == 1
+    receipt.complete = True  # still stale: an ordinary write during the round sets that
+    assert run_both() == [False, False]
+
+
+def test_a_late_signal_write_keeps_rows_a_newer_round_queued(monkeypatch):
+    from datetime import datetime, timezone
+
+    worker = _make_worker(monkeypatch)
+    at = datetime(2026, 12, 15, 6, 0, tzinfo=timezone.utc)
+    mine, queued_later = ("a", at, 0.1, "alarm", "v1"), ("b", at, 0.2, "alarm", "v1")
+    worker._signal_history_pending = [mine]
+
+    def save(rows):
+        worker._signal_history_pending = [mine, queued_later]
+
+    worker._store.save_signal_history_samples.side_effect = save
+    assert worker._write_signal_history([]) == [mine]
+    assert worker._signal_history_pending == [queued_later]
+
+
 def test_a_restarted_loop_keeps_its_stuck_threads(monkeypatch):
     """A restart must not buy another three hung threads."""
     worker = _make_worker(monkeypatch, ORION_ATTENTION_BROADCAST_TICK_TIMEOUT_SEC="0.05")
@@ -776,6 +844,9 @@ def test_an_abandoned_round_writes_no_more_history(monkeypatch, gives_up_in):
     assert worker._store.prune_prediction_error_history.call_count == (reached >= 3)
     assert worker._store.prune_signal_history.call_count == (reached >= 3)
     # A reading counts as recorded only when its save ran, so the next round takes the rest.
-    assert (node_id in worker._pe_history_last_observed) is (reached >= 1)
+    if gives_up_in == "seed read":
+        assert not hasattr(worker, "_pe_history_cache"), "a late read replaced the window"
+    else:
+        assert node_id in worker._pe_history_last_observed
     if gives_up_in is not None:
         assert out is None

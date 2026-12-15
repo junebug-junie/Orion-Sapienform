@@ -8,6 +8,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as _dataclass_field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Sequence
@@ -139,6 +140,11 @@ from .world_model_features import (
 )
 
 logger = logging.getLogger("orion.substrate.runtime")
+
+
+def _graph_read_ok(receipt: Any) -> bool:
+    """False when the graph read failed and the tick ran on the last good copy."""
+    return receipt is None or bool(receipt.complete)
 
 _PREDICTION_ERROR_NODE_FLAG = "SUBSTRATE_WRITE_PREDICTION_ERROR_NODES"
 
@@ -967,10 +973,16 @@ class BiometricsSubstrateWorker:
         s = self._settings
         if self._contest_runner is None:
             self._contest_runner = TickRunner(
-                "substrate_attention_broadcast", s.attention_broadcast_tick_timeout_sec
+                "substrate_attention_broadcast",
+                s.attention_broadcast_tick_timeout_sec,
+                interval_sec=s.attention_broadcast_interval_sec,
             )
         if self._dynamics_runner is None:
-            self._dynamics_runner = TickRunner("substrate_dynamics", s.dynamics_tick_timeout_sec)
+            self._dynamics_runner = TickRunner(
+                "substrate_dynamics",
+                s.dynamics_tick_timeout_sec,
+                interval_sec=s.dynamics_tick_interval_sec,
+            )
         return self._contest_runner, self._dynamics_runner
 
     def graph_loop_status(self) -> dict[str, dict[str, object]]:
@@ -984,9 +996,13 @@ class BiometricsSubstrateWorker:
         return out
 
     async def _health_loop(self) -> None:
+        # Its own thread: hung calls can fill the shared pool, and then the alert
+        # about them would never run.
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="substrate-health")
+        loop = asyncio.get_running_loop()
         while not self._stop.is_set():
             try:
-                await asyncio.to_thread(self._health_monitor.run_tick)
+                await loop.run_in_executor(pool, self._health_monitor.run_tick)
             except Exception:
                 logger.exception("substrate_runtime_health_check_failed")
             try:
@@ -3419,7 +3435,8 @@ class BiometricsSubstrateWorker:
                 len(result.dormancy_transitions),
                 result.activation_cas_skips,
             )
-            self._graph_loop_runners()[1].mark_progress()
+            if _graph_read_ok(getattr(store, "last_scan_receipt", None)):
+                self._graph_loop_runners()[1].mark_progress()
         except Exception:
             logger.exception("substrate_dynamics_tick_failed")
 
@@ -3949,9 +3966,9 @@ class BiometricsSubstrateWorker:
             stored = self._store.save_attention_broadcast(
                 projection, include_world_body_hold=include_hold
             )
-            if stored is not False:
-                # A skipped older write is not progress: after a clock jump the
-                # stored row can stay frozen while every round "works".
+            if stored is not False and _graph_read_ok(getattr(state, "scan_receipt", None)):
+                # Neither a skipped older write nor a round on an old graph copy
+                # is progress: the contest would look alive while it is frozen.
                 self._graph_loop_runners()[0].mark_progress()
             if tick_abandoned():
                 return
@@ -4226,7 +4243,12 @@ class BiometricsSubstrateWorker:
             if not rows:
                 return []
             self._store.save_signal_history_samples(rows)
-            self._signal_history_pending = []
+            # Only what this call wrote: a late write must not drop rows a newer round queued.
+            written = {(r[0], r[1]) for r in rows}
+            self._signal_history_pending = [
+                r for r in getattr(self, "_signal_history_pending", None) or []
+                if (r[0], r[1]) not in written
+            ]
             return rows
         except Exception as exc:
             self._signal_history_pending = rows[-self._SIGNAL_HISTORY_PENDING_MAX:]
@@ -4300,7 +4322,11 @@ class BiometricsSubstrateWorker:
                     logger.exception("substrate_pe_history_seed_failed")
                 else:
                     logger.warning("substrate_pe_history_seed_failed err=%s", exc)
-                self._pe_history_seed_failed_at = now
+                if not tick_abandoned():
+                    self._pe_history_seed_failed_at = now
+                return None
+            if tick_abandoned():
+                # A newer round may have loaded and extended the window already.
                 return None
             self._pe_history_seed_failed_at = None
             cache = {}
@@ -4371,9 +4397,6 @@ class BiometricsSubstrateWorker:
             # table only; every other node keeps its PE row.
             pe_rows, _ = split_history_samples(new_samples)
             landed: list[tuple[str, datetime, float]] = []
-            if tick_abandoned():
-                # Nothing here is marked as recorded, so the next tick takes these readings.
-                return None
             try:
                 if pe_rows:
                     self._store.save_prediction_error_history_samples(pe_rows)

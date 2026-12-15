@@ -16,11 +16,11 @@ The attention log stopped on 2026-12-10 while the contest was switched on (issue
 
 ## What this changes
 
-If a call hangs, the loop gives up on it, logs it, and runs the next round. A round that wakes up late starts no new write.
+If a call hangs, the loop gives up on it, logs where it hung, and runs the next round. A round that wakes up late starts no new write. If a loop produces nothing for about 30 minutes (contest) or 60 minutes (dynamics), `/health` turns degraded and Juniper gets an alert card.
 
 ## What this does not do
 
-It does not say what hung on 2026-12-10; nothing saved that. It does not change how a winner is picked. It is not deployed, so recovery is UNVERIFIED on the running system. A contest row computed from the last good graph copy still looks like any other row. The loops still cannot recover if the whole process freezes.
+It does not say what hung on 2026-12-10; nothing saved that. The next hang will name itself. It does not change how a winner is picked. It is not deployed, so recovery is UNVERIFIED on the running system. A contest row computed from the last good graph copy still looks like any other row (issue #5128), but such rounds no longer count as progress. The loops still cannot recover if the whole process freezes.
 
 ## Summary
 
@@ -29,6 +29,9 @@ It does not say what hung on 2026-12-10; nothing saved that. It does not change 
 - A loop that exits while the service is up starts again after 5 s.
 - An abandoned round checks before it counts a win, saves a row, queues a message, or writes a graph node. The stored contest row never goes back to an older one, and a skipped older write is logged.
 - Each of the three publishes after a contest round has its own time limit and error handling.
+- The time-out line carries the stack of the hung thread and of every other busy thread.
+- `/health` and the health monitor report each loop's last real output, last tick time and stuck threads.
+- The limit of three stuck threads is per loop for the life of the process; a loop restart does not reset it.
 - Both Postgres connections made by this service's store and worker notice a server that vanished.
 
 ## Outcome moved
@@ -48,13 +51,14 @@ Both loops awaited a thread with no time limit. The shared graph client had no r
 - `services/orion-substrate-runtime/app/loop_guard.py`: the time limit and the restart
 - `services/orion-substrate-runtime/app/worker.py`: both loops use it; checks before each write
 - `services/orion-substrate-runtime/app/store.py`: Postgres connection limits; newest contest row wins
+- `services/orion-substrate-runtime/app/health_monitor.py`, `app/main.py`: the stalled-loop alert and `/health` fields
 - `services/orion-substrate-runtime/app/settings.py`, `.env_example`, `docker-compose.yml`, `README.md`: four settings
 - `orion/substrate/dynamics.py`: `should_stop`, asked before each node write
-- tests for both, and `.github/workflows/prediction-surprise-node-tests.yml` to run them
+- tests for these, one of them on real Postgres, and `.github/workflows/prediction-surprise-node-tests.yml` to run them
 
 ## Schema / bus / API changes
 
-- Added: none
+- Added: `graph_loops_ok` and `graph_loops` on `GET /health`; they count toward `ok`
 - Removed: none
 - Renamed: none
 - Behavior changed: the single stored contest row ignores a write older than itself
@@ -73,11 +77,12 @@ Both loops awaited a thread with no time limit. The shared graph client had no r
 
 ```text
 services/orion-substrate-runtime: pytest tests evals (without test_grammar_consumer_integration.py)
-  683 passed, 5 skipped, 14 failed, 9 errors
-  The same 23 fail without this change (compared by name); none are new.
+  700 passed, 6 skipped, 14 failed, 9 errors
+  The first commits had the same 14 and 9, and those fail without this change too (compared by name).
+test_attention_broadcast_upsert_postgres.py on a throwaway Postgres 15: passed. CI runs it too.
 orion/substrate/tests + tests/test_cognitive_substrate_phase4_dynamics.py
   1451 passed, 52 skipped, 3 failed; the same 3 fail without this change.
-Each fix from the review was removed in turn: its test failed every time (18 of 18).
+Each fix from the review was removed in turn: its test failed every time.
 ```
 
 ## Evals run
@@ -124,6 +129,26 @@ A subagent reviewed the first commit and found no blocker. The second commit fix
   - Fix: a `substrate_projection_older_write_skipped` warning. The row still waits for real time to catch up.
   - Evidence: `test_a_late_contest_row_does_not_replace_a_newer_one`
 
+- Orion's first review (8 questions) led to the stack dump, the stalled-loop alert, the per-process thread limit, the real-Postgres test and the corrected "710 s" comment. A third subagent review of that commit found six gaps, all fixed:
+- Finding: with FalkorDB down, the contest kept storing rows from an old graph copy and looked healthy.
+  - Fix: a round whose graph read failed is not progress.
+  - Evidence: `test_a_round_on_an_old_graph_copy_is_not_progress`
+- Finding: 12 stack frames could show only library code.
+  - Fix: 40 frames.
+  - Evidence: `test_the_stack_reaches_our_own_code_below_a_deep_library_call`
+- Finding: a long loop interval could raise a false alert.
+  - Fix: the interval is added to the stall limit.
+  - Evidence: `test_the_wait_between_ticks_is_not_a_stall`
+- Finding: the outage that stalls a loop could also block the alert.
+  - Fix: the loop check runs before the database checks, and the monitor has its own thread.
+  - Evidence: `test_the_running_worker_alerts_on_a_stalled_graph_loop` covers the order; no test covers the thread.
+- Finding: a late first history read could replace newer readings in memory.
+  - Fix: an abandoned round drops what it read.
+  - Evidence: `test_an_abandoned_round_writes_no_more_history`
+- Finding: a late signal write could drop rows queued by a newer round.
+  - Fix: it removes only the rows it wrote.
+  - Evidence: `test_a_late_signal_write_keeps_rows_a_newer_round_queued`
+
 ## Restart required
 
 After merge, from the clean primary `main` checkout, and only after telling Juniper:
@@ -137,6 +162,6 @@ scripts/safe_docker_build.sh orion-substrate-runtime up -d --build
 - Severity: low
 - Concern: a round that is slow but healthy could be abandoned. The longest normal contest gap in the week to 2026-12-15 was 436 s (limit 900 s); the longest dynamics gap was 746 s (limit 1800 s).
 - Mitigation: the limits are settings, and each abandoned round is logged as `*_tick_timed_out`.
-- Issues opened: issue #5119. Issues closed: none; issue #5004 closes on live evidence.
+- Issues opened: issue #5119, issue #5128. Issues closed: none; issue #5004 closes on live evidence.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

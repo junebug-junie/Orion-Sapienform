@@ -91,11 +91,7 @@ def _graph_loop_checks(status: dict[str, dict]) -> list[HealthCheck]:
     ]
 
 
-def run_checks(
-    store: BiometricsSubstrateStore,
-    settings: Settings,
-    graph_loop_status: GraphLoopStatus | None = None,
-) -> list[HealthCheck]:
+def run_checks(store: BiometricsSubstrateStore, settings: Settings) -> list[HealthCheck]:
     checks: list[HealthCheck] = []
 
     truth = build_substrate_grammar_truth(store)
@@ -131,8 +127,6 @@ def run_checks(
     )
 
     checks.extend(_node_availability_checks(store, settings))
-    if graph_loop_status is not None:
-        checks.extend(_graph_loop_checks(graph_loop_status()))
 
     return checks
 
@@ -241,8 +235,17 @@ class HealthMonitor:
         # cleared as soon as the key is observed healthy again.
         self._recheck_confirmed: set[str] = set()
 
+    def _graph_checks(self) -> list[HealthCheck]:
+        return _graph_loop_checks(self._graph_loop_status()) if self._graph_loop_status else []
+
     def run_tick(self) -> None:
-        for check in run_checks(self._store, self._settings, self._graph_loop_status):
+        # First and on their own: they need no database, and the outage that
+        # stalls a graph loop can also make the database checks below raise.
+        self._handle(self._graph_checks())
+        self._handle(run_checks(self._store, self._settings))
+
+    def _handle(self, checks: list[HealthCheck]) -> None:
+        for check in checks:
             previous = self._last_healthy.get(check.key)
             if check.healthy:
                 self._recheck_confirmed.discard(check.key)
@@ -295,7 +298,9 @@ class HealthMonitor:
         if delay > 0:
             time.sleep(delay)
         try:
-            rechecked = {c.key: c for c in run_checks(self._store, self._settings, self._graph_loop_status)}
+            rechecked = {c.key: c for c in self._graph_checks()}
+            if key not in rechecked:
+                rechecked = {c.key: c for c in run_checks(self._store, self._settings)}
         except Exception:
             logger.exception("substrate_runtime_health_recheck_failed key=%s", key)
             # Fail toward alerting, mirroring `_has_open_alert`'s own fail-open

@@ -158,6 +158,26 @@ def test_flag_on_puts_the_live_room_narrative_in_the_hub_prompt(monkeypatch) -> 
     assert brief["perception"]["source"] == "live"
 
 
+@pytest.mark.parametrize("someone", [False, True])
+def test_a_scene_the_camera_line_already_says_is_not_said_twice(monkeypatch, someone) -> None:
+    scene = "A door, a chair, a table, and a desk are visible in the scene."
+    monkeypatch.setattr(situation_mod, "fetch_latest_percept", lambda **_: _percept(120, scene))
+    if someone:
+        fresh = {"state": "present", "since_sec": 600.0, "row_updated_at": datetime.now(timezone.utc)}
+        monkeypatch.setattr(
+            situation_mod, "fetch_presence_resolved",
+            lambda stream_ids, *, max_age_seconds: PresenceResolution("cam0", fresh, True))
+    monkeypatch.setattr(
+        situation_mod, "fetch_street_summary",
+        lambda sid, *, tz_name: StreetSummary(
+            sid, [f"On the office camera just now: {scene}"] if sid == "cam0" else [], True))
+    brief, text = _fragment(_hub_ns())
+    assert text.count("a chair, a table, and a desk are visible") == 1
+    assert "Room (seen 2 min ago): " in text and "ame scene as the camera line below." in text
+    assert ("Someone has been in view" in text) is someone
+    assert scene in brief["perception"]["scene_summary"]  # the data is whole; only the line is shorter
+
+
 # --- stale / absent camera ----------------------------------------------------
 
 

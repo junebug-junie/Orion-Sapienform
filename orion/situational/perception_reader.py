@@ -25,6 +25,7 @@ from typing import Any, Mapping, NamedTuple, Sequence
 from sqlalchemy import bindparam, create_engine, text
 
 from orion.situational.street_material import (
+    NOT_CAMERA_CAPTION_SQL,
     REDUCER_EVENT_TYPES_SQL,
     dedupe_street_captions,
     split_caption_sql,
@@ -163,6 +164,11 @@ def _room_percept_stmt():
     (`vision_events_legacy_cutoff`) -- they all came from the room cameras,
     the only ones that existed then. A NULL row after the cutoff is refused.
 
+    Three kinds of room-camera row are not the room percept (Orion, PR #5160):
+    reducer grades; a `camera_caption`, one frame's caption, which must carry
+    its label and does so on the street line; and a `named_scene`, which only
+    `_named_scene_stmt` may show, after checking its grounding and age.
+
     Expanding IN (not `= ANY`) so the same statement runs on SQLite in tests.
     """
     from sqlalchemy import DateTime, Text, bindparam
@@ -171,6 +177,8 @@ def _room_percept_stmt():
         text(
             "SELECT narrative, created_at FROM vision_events "
             "WHERE narrative IS NOT NULL AND narrative <> '' "
+            f"AND {REDUCER_EVENT_TYPES_SQL} AND {NOT_CAMERA_CAPTION_SQL} "
+            "AND COALESCE(event_type, '') <> 'named_scene' "
             "AND (stream_id IN :stream_ids "
             "     OR (stream_id IS NULL AND created_at < :legacy_cutoff)) "
             "ORDER BY created_at DESC LIMIT 1"

@@ -3732,8 +3732,12 @@ The drawer beside chat, and the full page at `/static/inner-sky.html`, draw Orio
 stored rows. Every light is one row; nothing is a fused score.
 
 The same card has five tabs: Inner Sky, Clouds, Mesh, Block, and Cites. Inner Sky stays this live sky.
-Clouds, Mesh, Block, and Cites read stored mind-atlas windows (`static/js/mind-atlas.js`). Clouds is the
-token partition. GPU seconds and message counts are other lenses, and the three are never added. A click
+Clouds, Mesh, Block, and Cites read stored mind-atlas windows (`static/js/mind-atlas.js`), and "Full screen"
+opens them over the whole page. Clouds opens on message traffic: channels and organs grouped when the route
+is read (`orion/mind_atlas/message_groups.py`), one grouping for every stored window. "Tokens" shows the
+stored token partition instead. Mesh is the hops between organs. A hop is stored only when a message with the same
+correlation id is next seen from a different organ, so an organ that only broadcasts has listeners but no hop. Block is the same links stacked through
+time, and Cites is each organ's use of a past experience. Messages, tokens and GPU seconds are never added. A click
 goes cloud, concept, organ, tract, then one source row. That last click is the sky dossier below, not a
 new page. Read routes: `GET /api/mind-atlas/windows`, `/concept/{id}`, `/organ/{organ}`, `/tract/{id}`.
 

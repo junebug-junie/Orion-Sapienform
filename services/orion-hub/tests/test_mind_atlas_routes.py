@@ -292,6 +292,23 @@ def test_the_family_tree_stays_on_the_picture():
     assert body["windows"][0]["concepts"][0]["event"] == "born"
 
 
+def test_windows_carry_one_message_grouping_for_the_whole_record():
+    def sent(start, src, channel):
+        return {"bucket_start": start, "rail": "bus_publish", "src_kind": "organ", "src": src, "dst_kind": "channel", "dst": channel, "count": 5}
+
+    later = datetime(2026, 12, 13, tzinfo=timezone.utc)
+    body = atlas.assemble_windows(
+        [_window(T0, partial=False), _window(later, partial=False)],
+        [],
+        [sent(T0, "orion-vision-host", "orion:vision:frames"), sent(later, "bus", "orion:grammar:event"), sent(T0, "http:openai", "orion:door:x")],
+        grain="6h",
+        lens="tokens",
+    )
+    groups = body["message_groups"]
+    assert {c["name"] for c in groups["clouds"]} == {"frames · vision", "event · grammar"}
+    assert {o for c in groups["concepts"] for o in c["organs"]} == {"vision-host", "bus"}
+
+
 def test_a_tract_says_order_of_arrival_not_cause():
     shaped = atlas.shape_tract(
         "cid-1",
@@ -334,6 +351,18 @@ def test_windows_route_defaults_to_six_hours_and_one_hour_is_only_a_zoom(monkeyp
     ).json()
     assert zoom["grain"] == "1h" and zoom["lens"] == "gpu"
     assert client.get("/api/mind-atlas/windows", params={"grain": "5m", "from": "2026-12-12T00:00:00Z", "to": "2026-12-12T06:00:00Z"}).status_code == 400
+
+
+def test_the_windows_answer_carries_message_groups_the_card_can_open(monkeypatch):
+    contact = {"bucket_start": T0, "rail": "bus_publish", "src_kind": "organ", "src": "orion-vision-host", "dst_kind": "channel", "dst": "orion:vision:frames", "count": 5}
+    monkeypatch.setattr(atlas, "fetch_windows", lambda grain, start, end: ([_window(T0, partial=False)], [], [contact]))
+    answer = _client().get("/api/mind-atlas/windows", params={"from": "2026-12-12T00:00:00Z", "to": "2026-12-13T00:00:00Z"})
+    assert answer.status_code == 200
+    groups = answer.json()["message_groups"]
+    known = {c["id"]: c for c in groups["concepts"]}
+    assert groups["clouds"] and all(i in known for cloud in groups["clouds"] for i in cloud["concepts"])
+    assert known["mg:0"]["channels"] == ["orion:vision:frames"]
+    assert known["mg:0"]["organs"] == ["vision-host"]
 
 
 def test_concept_organ_and_tract_routes(monkeypatch):

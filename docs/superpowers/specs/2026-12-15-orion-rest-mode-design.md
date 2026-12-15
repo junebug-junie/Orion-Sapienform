@@ -4,6 +4,8 @@ Status: design draft, 2026-12-15. Nothing is built yet. Branch `feat/orion-rest-
 
 Juniper's ask (2026-12-14): a mode that keeps Orion alive on athena only, with minimal cognition and the vision inference athena can carry, and fully powers off circe and hecate. It needs its own status so nothing reads it as a failure. It must reach metacog error notes, surprise/prediction error and every other downstream reader. A new modal in Hub Operator Tools switches in and out. It includes shutting down circe and hecate, and the wake words `wake-circe` and `wake-hecate`.
 
+Full per-service impact list (all 93 services, about 101 processes, 64 shared status types): [2026-12-15-orion-rest-mode-impact-inventory.md](2026-12-15-orion-rest-mode-impact-inventory.md). The reader list under "Current architecture" below is only the first sample; the inventory replaces it as the scope.
+
 ## Name
 
 Recommended: **rest mode** (code: `rest_mode`, status value `resting`).

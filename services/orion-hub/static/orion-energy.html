@@ -111,8 +111,8 @@
       <summary class="text-sm font-semibold text-gray-200 cursor-pointer">What these numbers do and don't include</summary>
       <ul class="mt-2 list-disc pl-5 space-y-1">
         <li>athena: its server management chip (iLO) reading at the power supply. circe and hecate: the smart power strip (PDU) at the wall. Hecate draws power even when it is "off".</li>
-        <li>Cabinet cooling: the portable AC on the Shelly Z-Wave plug.</li>
-        <li><strong>Not measured:</strong> prometheus, the network switch, the UPS's own losses, monitors. Orion's real share is somewhat higher than shown.</li>
+        <li>Cabinet cooling: the portable AC on the Shelly Z-Wave plug. It reads near zero in winter, when the AC is off.</li>
+        <li><strong>Not measured:</strong> the network switch, the UPS's own losses, monitors. Orion's real share is somewhat higher than shown.</li>
         <li>Per-machine history starts 2026-09-22 and cooling 2026-09-26; nothing older was kept.</li>
         <li>RMP data arrives about a day late and has a hole from mid-August to mid-September. A dashed house line means that period's RMP data is incomplete.</li>
         <li>RMP reports each hour as a whole number of kWh. Rounding mostly cancels out over a day (about ±1.5%), but not within an hour.</li>

@@ -3656,7 +3656,8 @@ Monday). Rules:
   bill under block pricing. Pre-tax. `orion_priced_kwh` says how much of Orion's kWh had a price.
 - Unknown is null: no rows means `orion_kwh: null`, never 0.
 - RMP reports whole kWh per hour, so the hourly share is rough (the tab says so).
-- Not measured: prometheus, the network switch, UPS losses. Per-node history starts 2026-09-22.
+- Cooling reads near zero in winter, when the cabinet AC is off; that is not a lost reading.
+- Not measured: the network switch, UPS losses. Per-node history starts 2026-09-22.
 
 API: `GET /api/energy/latest` (stakes, importer, reconcile, `stale`, `as_of`,
 `covered_through`), `GET /api/energy/usage/daily?days=1..90` (`scripts/energy_routes.py`,

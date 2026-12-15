@@ -89,6 +89,8 @@
       this.mode = 'live'; this.history = null; this.historyWindow = '24h'; this.historyNote = 'History not loaded';
       this.positionSec = 0; this.historyAnchor = 0; this.gapMultiple = preset.historyGapMultiple; this.rampTargets = new WeakMap();
       this.targets = []; this.trace = null; this.nextPulse = 0; this.reason = 'Stopped';
+      // True after a history buffer ran to its end: a natural finish, not a dropout.
+      this.finished = false;
     }
     receive(payload) {
       this.payload = payload; this.lastPoll = this.now(); if (this.mode === 'live') this.update();
@@ -173,7 +175,7 @@
         this.master = context.createGain(); this.master.gain.value = 0; this.master.connect(context.destination);
         this.tone = context.createOscillator(); this.toneGain = context.createGain(); this.toneGain.gain.value = 0;
         this.tone.connect(this.toneGain); this.toneGain.connect(this.master); this.tone.start();
-        this.onset.reset(); this.historyAnchor = context.currentTime; this.armed = true; this.reason = 'Listening'; this.nextPulse = context.currentTime;
+        this.onset.reset(); this.historyAnchor = context.currentTime; this.armed = true; this.finished = false; this.reason = 'Listening'; this.nextPulse = context.currentTime;
         this.ramp(this.master.gain, 0.35, context.currentTime);
         this.update(); this.timer = setInterval(() => this.tick(), 25);
         this.tick();
@@ -187,7 +189,13 @@
       if (this.context.state !== 'running') { this.stop('Audio suspended — press Listen to retry'); return; }
       if (this.mode === 'history') {
         this.update();
-        if (this.playbackSeconds() >= History.DURATION_SEC) { this.stop('History complete — Replay to restart'); return; }
+        if (this.playbackSeconds() >= History.DURATION_SEC) {
+          // A finite buffer that ran to the end is a natural stop, not a dropout:
+          // `finished` tells an arming watcher not to Listen again (which would reset
+          // positionSec and replay forever under a still-wanted pill).
+          this.finished = true;
+          this.stop('History complete — Replay to restart'); return;
+        }
       }
       // Live freshness only; historical silence does not stop the playback clock.
       if (this.mode === 'live' && this.frame.readings.some(r => r.status === 'ok' && this.now() - timestamp(r.observedAt) > HOLD_MS)) this.update();
@@ -208,6 +216,14 @@
       const node = {oscillator, gain, voice}; this.nodes.add(node);
       oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); this.nodes.delete(node); };
       oscillator.start(at); oscillator.stop(at + duration + 0.01);
+    }
+    // What the pill's emerald state is allowed to certify: sound is actually leaving
+    // an audio device right now -- armed, a running AudioContext, and at least one
+    // voice she has not muted/soloed away. `armed` alone can be true with every voice
+    // muted or a suspended context, which is silent, not playing (review Q6).
+    get audible() {
+      return this.armed && !!this.context && this.context.state === 'running'
+        && this.targets.some((t) => t.enabled);
     }
     stop(reason = 'Stopped') {
       if (this.mode === 'history') this.positionSec = reason === 'Stopped' ? 0 : this.playbackSeconds();
@@ -251,8 +267,14 @@
       debug.textContent = JSON.stringify({mappingVersion: PRESET.version, readings: instrument.frame?.readings,
         bounds: PRESET.voices, targets: instrument.targets, historyStats: instrument.history?.stats, sourceTime: instrument.frame?.sourceTime, gapMultiple: instrument.gapMultiple}, null, 2);
       host.querySelectorAll('[data-sound-solo]').forEach(b => b.setAttribute('aria-pressed', String(instrument.solo === b.dataset.soundSolo)));
-      // Keep the chat-card pill honest when sound starts or stops without it.
-      if (root.OrionCabinetSonificationPill) root.OrionCabinetSonificationPill.render();
+      // The chat-card pill is a readout of THIS instrument, not of its own intent: when
+      // sound starts or stops without the pill touching it -- Listen/Stop in the
+      // Cabinet subtab, a sensor dropout, history finishing -- the button repaints too,
+      // so it can never sit gray "Play" while my cabinet is audible (review Q2).
+      // Look the pill up on every change, not once at mount: this script loads before
+      // cabinet-sonification-pill.js, so a captured reference would pin null forever.
+      const pill = root.OrionCabinetSonificationPill;
+      if (pill && typeof pill.render === 'function') pill.render();
     }});
     root.OrionCabinetSonification = instrument;
     // The chat-card modal arms the poller without history (activateLatest), so
@@ -281,18 +303,20 @@
     };
     host.querySelectorAll('[data-sound-mute]').forEach(input => input.onchange = () => instrument.mute(input.dataset.soundMute, input.checked));
     host.querySelectorAll('[data-sound-solo]').forEach(button => button.onclick = () => instrument.setSolo(button.dataset.soundSolo));
-    // Pill playback keeps going in a background browser tab, like Cabinet audio does.
-    // Sound started by the Cabinet section's own Listen still stops.
+    // The chat-card pill plays with this panel deliberately off screen (hidden Cabinet
+    // section, nothing open), so "not visible" is not a reason to stop while the pill
+    // wants sound -- that guard belongs to the pill and the poller, not here. Every
+    // off-screen guard in this file asks it first, including the tab-switch ones:
+    // switching Hub tabs is the likeliest way she'd use "sound keeps playing", and
+    // stopping here would kill a wanted pill while backgrounded (review Q1). pagehide
+    // keeps no exemption -- the document is going away and its audio with it.
+    const pillWants = () => !!(root.OrionCabinetSonificationPill
+      && typeof root.OrionCabinetSonificationPill.wantsPlayback === 'function'
+      && root.OrionCabinetSonificationPill.wantsPlayback());
     document.addEventListener('visibilitychange', () => { if (document.hidden && !pillWants()) instrument.stop('Page hidden'); });
     root.addEventListener('pagehide', () => instrument.stop('Page hidden'));
     // Ancestor modal can be hidden without calling cabinet.deactivate().
     const visible = () => !document.hidden && host.getClientRects().length > 0 && getComputedStyle(host).visibility !== 'hidden';
-    // The chat-card pill plays with this panel deliberately off screen (hidden Cabinet
-    // section, nothing open), so "not visible" is not a reason to stop while the pill
-    // wants sound -- that guard belongs to the pill and the poller, not here.
-    const pillWants = () => !!(root.OrionCabinetSonificationPill
-      && typeof root.OrionCabinetSonificationPill.wantsPlayback === 'function'
-      && root.OrionCabinetSonificationPill.wantsPlayback());
     const observer = new MutationObserver(() => { if ((instrument.armed || instrument.starting) && !visible() && !pillWants()) instrument.stop('Cabinet hidden'); });
     for (let parent = host; parent; parent = parent.parentElement) observer.observe(parent, {attributes: true, attributeFilter: ['class', 'style', 'hidden']});
     instrument.onChange();

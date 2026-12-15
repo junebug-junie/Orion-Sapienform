@@ -1053,7 +1053,7 @@
       }
       if (requestId !== state.sensorHistoryRequest) return;
       state.sensorHistory = payload;
-      if (state.active && window.OrionCabinetSonification) window.OrionCabinetSonification.receiveHistory(payload, requestStartedAt);
+      if ((state.active || pillWantsPlayback()) && window.OrionCabinetSonification) window.OrionCabinetSonification.receiveHistory(payload, requestStartedAt);
       renderSensorHistory(payload);
       var stats = payload.stats || {};
       var tempStats = stats.temp_c || {};
@@ -1098,6 +1098,16 @@
     return !!(pill && typeof pill.wantsPlayback === "function" && pill.wantsPlayback());
   }
 
+  // True only while that want needs THIS feed: a wanted history session plays from its
+  // buffer, not the live poll, so it must not keep 1 Hz latest+ambient+cooling fetches
+  // alive with no consumer (review Q5). wantsPlayback still guards "don't stop my
+  // sound"; this guards "don't starve my feed".
+  function pillNeedsLiveFeed() {
+    var pill = window.OrionCabinetSonificationPill;
+    if (pill && typeof pill.needsLiveFeed === "function") return !!pill.needsLiveFeed();
+    return pillWantsPlayback(); // older pill build: the conservative reading
+  }
+
   // Fetch sensor history only when the charts or the instrument lack the selected
   // window. Both are checked: a load that lands after deactivate() fills only the
   // charts, and a failed reload clears only the instrument. Asking the charts alone
@@ -1133,9 +1143,10 @@
       // same guard field-attention.js uses. Two exemptions: while the
       // sonification modal holds #cabinetSonification, its panel is on screen
       // even though the Cabinet section itself is hidden; and while the chat-
-      // card pill wants playback, live sound needs this feed even with both
-      // off screen.
-      if (!els.panel || (els.panel.classList.contains("hidden") && !modalHoldsPanel() && !pillWantsPlayback())) {
+      // card pill wants LIVE playback, live sound needs this feed even with both
+      // off screen. A wanted history session is exempt from neither -- it plays
+      // from its buffer, so the feed stands down (review Q5).
+      if (!els.panel || (els.panel.classList.contains("hidden") && !modalHoldsPanel() && !pillNeedsLiveFeed())) {
         deactivate();
         return;
       }
@@ -1176,12 +1187,17 @@
   }
 
   function deactivate() {
-    // The chat-card pill owns playback now. Standing down while it wants sound (or
-    // while the modal holds the panel) would starve live playback -- the instrument
-    // stops a beat after its feed goes quiet -- so leave the poller running; the
-    // startTimer guard keeps deciding from the DOM every tick.
-    if (pillWantsPlayback() || modalHoldsPanel()) return;
-    if (window.OrionCabinetSonification) window.OrionCabinetSonification.stop("Cabinet hidden");
+    // Two separate questions, and the old code conflated them (review Q5):
+    // (1) silence? never stop a wanted pill's sound or a panel that is on screen in
+    //     the modal -- live playback dies a beat after its feed goes quiet;
+    // (2) keep fetching? only while something consumes this feed: a live-wanted pill,
+    //     or an on-screen panel. A wanted HISTORY session plays from its buffer, so
+    //     its poll + ambient + cooling fetches stand down; the pill's watcher brings
+    //     the feed back (isActive -> ensurePoller) when she switches to live.
+    if (!pillWantsPlayback() && !modalHoldsPanel() && window.OrionCabinetSonification) {
+      window.OrionCabinetSonification.stop("Cabinet hidden");
+    }
+    if (pillNeedsLiveFeed() || modalHoldsPanel()) return;
     state.active = false;
     stopTimer();
     // Rendered DOM is deliberately left in place -- switching away and back
@@ -1262,6 +1278,13 @@
     // playback without waiting a whole poll cycle (cabinet-sonification-pill.js).
     getLatest: function () {
       return state.lastPayload;
+    },
+    // True while the 1 Hz poll is running. The pill's arming watcher checks this
+    // before re-arming the poller itself: a wanted history session stands the feed
+    // down (pillNeedsLiveFeed), and switching back to live needs it brought back --
+    // without hammering the API every 500 ms when it is already up.
+    isActive: function () {
+      return !!state.active;
     },
   };
 

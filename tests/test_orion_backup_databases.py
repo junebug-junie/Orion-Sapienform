@@ -863,7 +863,7 @@ def test_orion_files_backup_restores_with_modes_and_skips_worktrees(tmp_path: Pa
     script.write_text("print('hi')")
     script.chmod(0o755)
     (root / "state").mkdir()
-    (root / "state" / "portrait.jsonl").write_text("{}")
+    (root / "state" / "organ.jsonl").write_text("{}")
     (root / "wt" / "clone").mkdir(parents=True)
     log: list[str] = []
 
@@ -874,7 +874,7 @@ def test_orion_files_backup_restores_with_modes_and_skips_worktrees(tmp_path: Pa
     subprocess.run(["tar", "-C", str(out), "-xzpf", str(tmp_path / "snap" / "orion-files.tar.gz")], check=True)
     assert (out / "projects" / "p1" / "play.py").read_text() == "print('hi')"
     assert (out / "projects" / "p1" / "play.py").stat().st_mode & 0o777 == 0o755
-    assert (out / "state" / "portrait.jsonl").exists()
+    assert (out / "state" / "organ.jsonl").exists()
     assert not (out / "wt").exists()
     assert any("body" in line and "skipped" in line for line in log)
 

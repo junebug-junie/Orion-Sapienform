@@ -142,9 +142,27 @@ from .world_model_features import (
 logger = logging.getLogger("orion.substrate.runtime")
 
 
-def _graph_read_ok(receipt: Any) -> bool:
-    """False when the graph read failed and the tick ran on the last good copy."""
-    return receipt is None or bool(receipt.complete)
+def _graph_read_ok(store: Any, receipt: Any) -> bool:
+    """False when the graph read failed and the tick ran on the last good copy.
+
+    Only FalkorDB's store makes scan receipts. From it, no receipt means no scan
+    happened. The other stores cannot answer, see ``_warn_if_graph_age_unknown``.
+    """
+    if receipt is None:
+        return not hasattr(store, "last_scan_receipt")
+    return bool(receipt.complete)
+
+
+def _warn_if_graph_age_unknown(store: Any) -> None:
+    """Say once, at start, that a failed graph read will not raise the stall card."""
+    from orion.substrate.store import InMemorySubstrateGraphStore
+
+    if hasattr(store, "last_scan_receipt") or isinstance(store, InMemorySubstrateGraphStore):
+        return  # an in-memory graph has no copy that can go old
+    logger.warning(
+        "substrate_graph_copy_age_unknown store=%s: a tick on an old graph copy counts as progress",
+        type(store).__name__,
+    )
 
 _PREDICTION_ERROR_NODE_FLAG = "SUBSTRATE_WRITE_PREDICTION_ERROR_NODES"
 
@@ -1513,6 +1531,7 @@ class BiometricsSubstrateWorker:
                             self._settings.falkor_connect_timeout_sec
                         ),
                     )
+                    _warn_if_graph_age_unknown(self._substrate_graph_store)
                 except Exception:
                     logger.exception(log_label)
                     return None
@@ -3435,7 +3454,7 @@ class BiometricsSubstrateWorker:
                 len(result.dormancy_transitions),
                 result.activation_cas_skips,
             )
-            if _graph_read_ok(getattr(store, "last_scan_receipt", None)):
+            if _graph_read_ok(store, getattr(store, "last_scan_receipt", None)):
                 self._graph_loop_runners()[1].mark_progress()
         except Exception:
             logger.exception("substrate_dynamics_tick_failed")
@@ -3966,7 +3985,9 @@ class BiometricsSubstrateWorker:
             stored = self._store.save_attention_broadcast(
                 projection, include_world_body_hold=include_hold
             )
-            if stored is not False and _graph_read_ok(getattr(state, "scan_receipt", None)):
+            if stored is not False and _graph_read_ok(
+                store, getattr(state, "scan_receipt", None)
+            ):
                 # Neither a skipped older write nor a round on an old graph copy
                 # is progress: the contest would look alive while it is frozen.
                 self._graph_loop_runners()[0].mark_progress()

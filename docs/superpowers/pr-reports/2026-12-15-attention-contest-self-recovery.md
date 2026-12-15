@@ -77,7 +77,7 @@ Both loops awaited a thread with no time limit. The shared graph client had no r
 
 ```text
 services/orion-substrate-runtime: pytest tests evals (without test_grammar_consumer_integration.py)
-  700 passed, 6 skipped, 14 failed, 9 errors
+  701 passed, 6 skipped, 14 failed, 9 errors
   The first commits had the same 14 and 9, and those fail without this change too (compared by name).
 test_attention_broadcast_upsert_postgres.py on a throwaway Postgres 15: passed. CI runs it too.
 orion/substrate/tests + tests/test_cognitive_substrate_phase4_dynamics.py
@@ -148,6 +148,11 @@ A subagent reviewed the first commit and found no blocker. The second commit fix
 - Finding: a late signal write could drop rows queued by a newer round.
   - Fix: it removes only the rows it wrote.
   - Evidence: `test_a_late_signal_write_keeps_rows_a_newer_round_queued`
+
+- Orion's second review (6 questions) led to one fix:
+- Finding: a FalkorDB store with no scan receipt counted as a good read, and the stores that never make a receipt said nothing about it.
+  - Fix: no receipt from FalkorDB's store is not progress. Any other stored graph logs `substrate_graph_copy_age_unknown` once at start.
+  - Evidence: `test_a_missing_scan_receipt_is_only_fine_for_a_store_that_never_makes_one`
 
 ## Restart required
 

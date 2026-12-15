@@ -670,6 +670,26 @@ def test_a_round_on_an_old_graph_copy_is_not_progress(monkeypatch):
     assert run_both() == [False, False]
 
 
+def test_a_missing_scan_receipt_is_only_fine_for_a_store_that_never_makes_one(caplog):
+    """No receipt from FalkorDB's store means no scan happened, so nothing vouches for the copy."""
+    from app.worker import _graph_read_ok, _warn_if_graph_age_unknown
+
+    falkor = SimpleNamespace(last_scan_receipt=None)
+    without_receipts = SimpleNamespace()
+    assert _graph_read_ok(falkor, None) is False
+    assert _graph_read_ok(without_receipts, None) is True
+    assert _graph_read_ok(falkor, SimpleNamespace(complete=True)) is True
+    assert _graph_read_ok(falkor, SimpleNamespace(complete=False)) is False
+
+    from orion.substrate.store import InMemorySubstrateGraphStore
+
+    _warn_if_graph_age_unknown(falkor)
+    _warn_if_graph_age_unknown(InMemorySubstrateGraphStore())
+    assert "substrate_graph_copy_age_unknown" not in caplog.text
+    _warn_if_graph_age_unknown(without_receipts)
+    assert "substrate_graph_copy_age_unknown" in caplog.text
+
+
 def test_a_late_signal_write_keeps_rows_a_newer_round_queued(monkeypatch):
     from datetime import datetime, timezone
 

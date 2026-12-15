@@ -167,6 +167,6 @@ scripts/safe_docker_build.sh orion-substrate-runtime up -d --build
 - Severity: low
 - Concern: a round that is slow but healthy could be abandoned. The longest normal contest gap in the week to 2026-12-15 was 436 s (limit 900 s); the longest dynamics gap was 746 s (limit 1800 s).
 - Mitigation: the limits are settings, and each abandoned round is logged as `*_tick_timed_out`.
-- Issues opened: issue #5119, issue #5128. Issues closed: none; issue #5004 closes on live evidence.
+- Issues opened: issue #5119, issue #5128, issue #5137, issue #5138, issue #5139. Issues closed: none; issue #5004 closes on live evidence.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

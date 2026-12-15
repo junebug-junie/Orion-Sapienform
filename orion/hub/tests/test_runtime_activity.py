@@ -5,6 +5,8 @@ import asyncio
 
 import pytest
 
+from orion.fcc.context_budget import build_context_pressure_step
+from orion.harness.fcc_motor import build_step_frame
 from orion.hub.runtime_activity import (
     RuntimeActivity,
     get_runtime_activity,
@@ -148,7 +150,7 @@ def test_step_for_an_unknown_turn_is_kept_on_the_unknown_lane():
 
 
 def _result_step(cid, index, **raw):
-    return {"correlation_id": cid, "step_index": index, "step": {"type": "step", "raw": {"type": "result", **raw}}}
+    return {"correlation_id": cid, "step_index": index, "step": build_step_frame({"type": "result", **raw})}
 
 
 def test_orphan_turn_is_finished_by_its_result_step():
@@ -169,6 +171,21 @@ def test_orphan_turn_is_finished_by_its_result_step():
     act.harness_step(_result_step("ghost", 24, is_error=False, result="done"))
     recent = act.snapshot()["lanes"]["unknown"]["recent"][0]
     assert recent["ok"] is True and recent["error"] is None
+
+
+def test_context_pressure_after_the_result_does_not_reopen_an_orphan():
+    act, _ = _activity()
+    act.harness_step(_result_step("ghost", 5, is_error=False, result="done"))
+    act.harness_step({"correlation_id": "ghost", "step_index": 6, "step": build_context_pressure_step(fill_pct=72)})
+    snap = act.snapshot()
+    assert snap["busy"] is False and snap["lanes"]["unknown"]["recent"][0]["ok"] is True
+
+
+def test_orphan_result_that_is_an_upstream_error_reads_as_failed():
+    act, _ = _activity()
+    act.harness_step(_result_step("ghost", 5, is_error=False, result="Upstream provider llamacpp returned HTTP 400: too long"))
+    recent = act.snapshot()["lanes"]["unknown"]["recent"][0]
+    assert recent["ok"] is False and recent["error"].startswith("Upstream provider")
 
 
 def test_result_step_does_not_finish_a_turn_hub_requested():

@@ -44,6 +44,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
 from orion.cockpit.markers import COCKPIT_WORKING_NOTES_MARKER
+from orion.fcc.context_budget import is_provider_error_envelope
 from orion.harness.step_summary import _extract_tool_name, summarize_harness_step
 from orion.llm.routes import is_agent_route_model_label
 
@@ -392,12 +393,14 @@ class RuntimeActivity:
         rec.recent_steps.append(summarize_step(step, index=index))
         if len(rec.recent_steps) > _RECENT_STEP_SUMMARIES:
             del rec.recent_steps[: len(rec.recent_steps) - _RECENT_STEP_SUMMARIES]
-        if rec.orphan:
+        raw = step.get("raw") if isinstance(step.get("raw"), dict) else step
+        # context_pressure is the motor's own note; it can follow the result and changes nothing here.
+        if rec.orphan and raw.get("subtype") != "context_pressure":
             # The CLI's "result" event ends the turn. A step after it (turn-end review)
             # means the turn went on, so any other step reopens it.
-            raw = step.get("raw") if isinstance(step.get("raw"), dict) else step
             ended = raw.get("type") == "result"
-            failed = ended and bool(raw.get("is_error"))
+            # An upstream failure can arrive as a normal answer with is_error false.
+            failed = ended and (bool(raw.get("is_error")) or is_provider_error_envelope(str(raw.get("result") or "")))
             rec.finished_at = now if ended else None
             rec.ok = (not failed) if ended else None
             rec.error = str(raw.get("result") or "error")[:300] if failed else None

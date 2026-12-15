@@ -65,6 +65,15 @@ no win's 2-hour window overlaps another's. At most 8 wins count in any 24 hours,
 
 Skipped, because each already has its own path to an act: chat, reading, and games.
 
+**A win counts only if an offer of it could wake Prime right now.** This check also runs before the coin flip, so it
+treats both arms the same. A win is recorded but not counted when:
+
+- Prime has used 20 or more of its 24 thoughts in the last 24 hours, or
+- the source is quiet: its last offer, less than 24 hours ago, woke a thought that did nothing (no move sent, no
+  concern taken up or dropped).
+
+Without this check, a replay of last week shows about 37% of offers could never have woken Prime.
+
 **Step 2: find what happened.** The reader looks up the winning source's own newest row: what the camera saw, which
 forecast missed and by how much, what page is open. If it finds no such row, it makes no offer and counts the miss.
 It never offers the bare label.
@@ -78,12 +87,30 @@ Two sources need a particular row, not their newest one:
   `temporal_self_event`, kind `arousal_transition`. Use the row that opened the strained episode (same `since`),
   because later rows in an episode can say only "still holding".
 
+The table copies what was found, the winner's percentile and the time. The broadcast log and the attention schema table
+each hold only the last 7 days, so a report that went back to them would find nothing for the first weeks.
+
 **Step 3: flip a coin.** The arm is a random draw, stored once per win. A restart reads the stored arm and never draws
 again. It is not a hash of the win's id, because anyone who can read the code and the id could compute that.
 
-- **Offered:** post one event want (`orion/physiology/event_wants.py`), salience = the winner's own percentile. It
-  expires after 2 hours, so it cannot still be on offer during the next win's window.
+- **Offered:** post one event want (`event_want` in `orion/physiology/event_wants.py`), salience = the percentile the
+  contest already gave the winner. It does not call `source_salience`, so the "20 past events" rule there does not
+  apply. The contest has its own rule: a source with too little history cannot win. The want expires after 2 hours, so
+  it cannot still be on offer during the next win's window.
 - **Held back:** post nothing. Record the win and the arm.
+
+**What the market does with it.** Tier 2, priority background, no GPU lane, and a stated cost of "holds no slot". Prime's
+thought pays for itself on Prime's own budget. The family is `weighted: false`, so its weight stays 1 and no other
+family's weight moves.
+
+- **On day 0** a family with no history is ranked by its salience alone, so the first offers score about 0.9 to 1.0
+  and are funded.
+- **After 10 offers the normal rule would break it.** The market then ranks each offer against the family's past
+  offers. All of them sit between 0.9 and 1.0, so that rank is close to a random number, and an offer at the bottom
+  scores 0 and is refused. Replayed: about 3 of 83 refused, and about 37 of 83 ranked in the bottom half.
+- **So this family keeps the day-0 rule for good:** rank = salience. This is one new field on the family, `event_rank: salience`.
+- **Prime reads only the top 8 funded wants.** Up to 20 were open at once last week. The read always includes the open
+  `attention.win` offer. There is never more than one.
 
 **Step 4: Prime chooses.** A funded offer wakes Prime at once. (Today an event want wakes Prime only at three
 quarters of its life, which is too late for attention.) Prime picks from the moves it already has.
@@ -92,11 +119,11 @@ The limits on that wake:
 
 - **Its pull is fixed at 0.5**, the same cap other event wants have (`EVENT_DRIVE_CAP`). That is just enough to wake
   Prime. A promise past three quarters of its life pulls harder, so it goes first.
-- **It leaves room in the budget.** Prime has 24 thoughts in any 24 hours. An offer may wake Prime only while fewer than
-  20 are used. Past that it is only listed in the next thought. Over the last 14 days, 81 of 234 Prime thoughts came
-  with 20 or more already in their 24 hours, so this limit will often apply. The report counts those offers.
-- **A source Prime ignores goes quiet for a day.** The existing halving is kept per family, so one ignored room win
-  would silence every other source. For this family it is kept per source, and it recovers over 24 hours.
+- **It leaves room in the budget.** Prime has 24 thoughts in any 24 hours. No win is counted once 20 are used (step 1).
+  Over the last 14 days, 81 of 234 Prime thoughts came with 20 or more already in their 24 hours, so this limit will
+  often apply. The report counts those wins.
+- **A source Prime ignores goes quiet for a day** (step 1). Prime's existing halving is skipped for this family. It is kept per
+  family, so one ignored room win would silence every other source, and it would act after the coin flip.
 - **It cannot push a promise out.** If Prime holds the win as one of its 3 concerns, it counts as a non-promise. The
   existing slot rules (`orion/prime/slots.py`) let a new promise take such a slot, and never let a non-promise take a
   promise's.
@@ -114,22 +141,54 @@ There is no table that says "camera means look". Orion picks the act.
   never mention it, so that question would be rigged.
 - Compared by the arm assigned, including offers the market refused.
 - Also reported: moves tried but refused, so a full curiosity queue is not mistaken for no interest.
+- Also reported: offers that were refused or woke no thought, with the reason, and the result for woken offers alone.
+  That second number does not decide anything: what stops a wake may also change how much Prime acts.
 - Also reported: held-back wins split by whether the win before them was offered. Prime can hold an offered win as a
   concern for 24 hours and act on it late, inside a held-back win's window. That would hide a real effect, not invent one.
 
+**What the two arms compare.** Not "winner" against "no winner". Prime's frame already has one line from the attention
+schema, which can name the current winner in both arms. The test compares an offer that wakes Prime and says what
+happened, with that line alone. The report says it in those words.
+
+- The line stays on in both arms. Hiding it for held-back wins would remove something Orion has today.
+- Held-back wins rarely reach Prime through it. Rebuilt from stored rows, it named the counted win in a Prime thought
+  within 2 hours for 3 of 40 wins last week. The line shows the newest reading, and by then usually nothing or something
+  else was winning.
+- Patch 3 stores, for each Prime thought, which winner the line named, or why it was absent. The report splits both arms by it.
+  This also gives issue #3937 its proof.
+
 **Question 2: is the act about the winner?**
 
-- For each move after an offer, a local model sees the move's text and four win descriptions from the same week. One
-  is the real one. Guessing gets 25%. The model is called through cortex and is not told which is real.
+- For each move after an offer, a local model sees the move's own text and four win descriptions. One is the real one.
+  Guessing gets 25%.
+- **What the grader sees.** The move's text only. Win ids, refs, the `woke:` note and source labels are removed, and
+  a test checks that. So it can match on meaning and not on an id.
+- **The three others** are counted wins from the 7 days either side, each from a different source than the real one and
+  from each other. They are drawn at random once and stored, and so is the order.
+- **The grader** is the local 27B on the agent lane, called through cortex. The whole set is graded in one batch at the
+  end, by one model, and the report names it.
+- **A check on the grader.** The same question is asked about moves after held-back wins, which Prime was never offered.
+  That should score near 25%. If its interval is wholly above 25%, the grader is guessing from something else, and
+  question 2 counts as unclear.
+- **Size.** About 17 to 34 graded moves. "Above 25%" means the whole 95% interval (Wilson) is above it: 8 of 17, or 14 of 34.
+  If the true rate is 60%, that passes about 9 times in 10 at 17 moves. If it is 50%, about 7 in 10.
 
-**How long.** Replaying last week through the step 1 rules, before the cap of 8, gave 45 wins, with a move in the next
-2 hours after 8 of them (18%). With the cap it gives 41, about 5.9 a day. Seeing a rise from about 21% to 41% (80%
-power, 5% error) needs about 83 wins per arm, so **about 28 days; run 28**. A smaller true effect would be missed, and the report must say so.
+**How long.** Replaying last week through the step 1 rules gives about 30 counted wins, 4.3 a day. (Before the "could it wake
+Prime" check it was 41.) Seeing a rise from about 21% to 41% (80% power, 5% error) needs 83 wins per arm, 166 in all.
+That is **about 39 days. Stop at 166 counted wins or day 45, whichever comes first**, and do not look at the result before.
+A smaller true effect would be missed, and the report must say so.
 
-**Decision rule, fixed now.**
+**The clock starts only after one offer is seen to work.** The first eligible win after launch is offered without a coin
+flip and is not counted. It must be funded in `want_ledger` and wake a thought whose note starts
+`woke: need:horizon attention_win:<win id>`. If that has not happened within 24 hours of launch, the test does not start
+and the cause is fixed first.
 
-- Question 1's 95% interval is above 0, and question 2 is above 25%: keep it, with a 10% held-back arm.
-- Otherwise: delete the producer, the family and the table. Do not tune and rerun without a new yes from Juniper.
+**Decision rule, fixed now.** Question 1 passes when its 95% interval is wholly above 0.
+
+- **Both pass:** keep it, with a 10% held-back arm.
+- **Question 1 fails:** delete the producer, the family and the table. Do not tune and rerun without a new yes from Juniper.
+- **Question 1 passes, question 2 is unclear or fails:** being offered a winner makes Orion act, but the act is not shown to be about
+  the winner. Turn the flag off, keep the rows, and ask Juniper. Nothing is deleted or kept running by default.
 
 **Blind: only partly.** Orion's read role gets no grant on the new table, and the blind-list check covers it. But Orion
 can still work out most held-back wins. An offer is visible by nature, the broadcast log lists every win, and Orion can
@@ -150,7 +209,7 @@ self-knowledge away from Orion, so this design does not. The cost, stated in the
 - **Trace that proves it worked:** one win followed end to end by id: broadcast row, offer, funded want, Prime thought
   whose note starts `woke:` with that id, then the move or "no move".
 - **Dangerous failure:** winners flood Prime and crowd out promises to Juniper. Guards: at most 8 counted wins in
-  24 hours (about 3 offers on a usual day), no offer wake past 20 of the 24 thoughts, and the step 4 promise rules. Stop early if promises settled per week halve.
+  24 hours (about 2 offers on a usual day), no counted win past 20 of the 24 thoughts, and the step 4 promise rules. Stop early if promises settled per week halve.
 - **Turn it off:** one flag, `ATTENTION_WIN_OFFERS_ENABLED`. Off means today's behaviour.
 
 ## Metric gate (CLAUDE.md 0A)
@@ -171,10 +230,11 @@ self-knowledge away from Orion, so this design does not. The cost, stated in the
 All three answered by Juniper, 2026-12-15:
 
 1. **Offer "Juniper is browsing the Hub"?** Yes. It is the most frequent winner (124 of 449). If it bores Orion, the
-   per-source halving quiets it.
+   one-day quiet rule stops it.
 2. **Retire the Cognitive Loops panel and its Resolve/Dismiss buttons?** Yes, in patch 2. Keep the chat rows, which
    Orion's temporal self reads.
-3. **Hide about 3 wins a day from Orion for 28 days?** No preference, so the default stands: run the coin flip, and
+3. **Hide about 3 wins a day from Orion for 28 days?** (Now about
+   2 a day for about 39 days.) No preference, so the default stands: run the coin flip, and
    tell Orion the test exists without saying which wins were hidden.
 
 Settled 2026-12-15, 04:31Z, over the last 7 days: the sources that were in doubt do have a stored record. All 30
@@ -183,18 +243,21 @@ strained `arousal_transition` row before them. Step 2 says which row to read.
 
 ## Proposed schema / API changes
 
-- New family `attention.win` in `config/physiology/families.yaml`. It holds no GPU slot. Prime's thought is the act.
-- New table `attention_win_offer`: win id, source, what happened, salience, arm, offered at, why no offer was made.
-- `event_horizon_needs` in `orion/prime/hunger.py`: an `attention.win` want has drive 0.5 at once, a wake limit of 20
-  thoughts, and a halving key per source. No new need name, so this does not collide with the shared needs list in PR #4603 and the needs-not-cost design.
-- `event_wants_menu.py`: a label for `attention_win:` refs.
+- New family `attention.win` in `config/physiology/families.yaml`: tier 2, background, no lanes, `weighted: false`, and the new
+  field `event_rank: salience` (read in `orion/physiology/appetite.py`).
+- New table `attention_win_offer`: win id, source, what happened, salience, arm, offered at, why the win was not counted
+  or not offered, and the question 2 choices.
+- Each Prime thought stores which winner its attention line named, or why the line was absent.
+- `event_horizon_needs` in `orion/prime/hunger.py`: an `attention.win` want has drive 0.5 at once and is never halved. No new need name, so this does not collide with the shared needs list in PR #4603 and the needs-not-cost design.
+- `event_wants_menu.py`: a label for `attention_win:` refs, and the open offer is always in the list.
 - Removed (patch 2): the verdict lookup in `orion/substrate/attention_broadcast.py`.
 
 ## Files likely to touch
 
 - `services/orion-substrate-runtime/app/worker.py` (issue #5004)
 - `services/orion-durable-runs/app/`: new reader, `event_wants_menu.py`, settings, `.env_example`, compose
-- `orion/prime/hunger.py`, `config/physiology/families.yaml`
+- `orion/prime/hunger.py`, `orion/physiology/appetite.py`, `orion/physiology/families.py`, `config/physiology/families.yaml`
+- `services/orion-mind/app/prime_loop.py` (store what the attention line named)
 - `services/orion-sql-db/`: one migration
 - `orion/substrate/attention_broadcast.py`, `orion/substrate/attention/verdicts.py`
 - `services/orion-hub/scripts/attention_loops_store.py`, its routes and the panel
@@ -212,18 +275,22 @@ strained `arousal_transition` row before them. Step 2 says which row to read.
 2. Replay on 7 real days gives the same wins twice, at least 2 hours apart, never more than 8 in 24 hours. A restart
    keeps every stored arm.
 3. No offer carries only a label (test). Misses are counted by source.
-4. Live: one offered win traced by id from broadcast row to Prime's thought.
+4. Live, within 24 hours of launch and before the clock starts: one offer reaches `funded` in `want_ledger` and wakes a
+   thought whose note starts `woke: need:horizon attention_win:<win id>`.
 5. Live: one held-back win with a row in the table and nothing in `want_ledger`.
 6. `orion_readonly` is refused on `attention_win_offer`.
 7. A Resolve or Dismiss event no longer changes the contest (test).
-8. On day 28 the report gives both counts, the interval, and the decision the rule requires.
+8. At the end (166 counted wins or day 45) the report gives both counts, the interval, and the decision the rule requires.
+9. The 11th and later offers are ranked by salience, and an offer is in Prime's list with 20 other wants open (tests).
+10. No coin is flipped for a win that could not wake Prime (test). The text given to the grader holds no id, ref,
+    `woke:` note or source label (test).
 
 ## Recommended next patch
 
 - **Patch 1: make the contest dependable.** Self-recovery for issue #5004. Nothing else is testable while it can
   freeze for 40 hours.
 - **Patch 2: take Juniper's verdicts out.** Remove the lookup, and the Cognitive Loops panel with its Resolve/Dismiss routes.
-- **Patch 3: the offer and the coin flip,** as above. The 28 days start at its first live offer.
+- **Patch 3: the offer and the coin flip,** as above. The clock starts after its first proven offer.
 
 Issue #3817 (the 90-second window) is not needed here: an offer carries its win's id. It stays its own ticket.
 

@@ -122,8 +122,8 @@ scripts/safe_docker_build.sh orion-substrate-runtime up -d --build
 - Severity: low
 - Concern: PR #1078 was added because a few closed loops kept winning without end. If one source gets stuck on top again, a Dismiss will not stop it.
 - Mitigation: the contest has changed since then. A source now competes only when it is unusual for itself, and about half of all rounds have no winner. If a source still gets stuck, the fix belongs in that rule.
-- Issues opened: none. Issues closed: none.
+- Issues opened: four attention tests already fail on main (issue #5169). Issues closed: none.
 
 ## PR link
 
-PENDING
+https://github.com/junebug-junie/Orion-Sapienform/pull/5168

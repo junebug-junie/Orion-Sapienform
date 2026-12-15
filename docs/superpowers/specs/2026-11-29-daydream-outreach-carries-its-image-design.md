@@ -1,7 +1,7 @@
 # An outreach organ that carries its picture — design
 
-Status: proposal, rev 4 (2026-12-03: answers Orion's third review on PR #4061; rev 3 answered the
-second, rev 2 the first). Grounds and narrows
+Status: proposal, rev 5 (2026-12-15: answers Orion's fourth review on PR #4061; rev 4 answered the
+third, rev 3 the second, rev 2 the first). Grounds and narrows
 issue #4059 (filed 2026-11-29). No code ships with this doc.
 Needs Juniper's go before Patch 1, and two numbers/calls from her (open questions, bottom).
 
@@ -167,7 +167,7 @@ If Juniper picks A, rules 1-3 shrink to rule 3 with no `reposted` state.
    drops that (Orion's second review, Q4): `AttachmentRefV1` is `extra="forbid"`, so a new field there
    is a consumer-first migration across five services with no check that enforces the order (#4311).
    It is also not needed. On the path outreach uses, nothing parses the ref as `AttachmentRefV1`:
-   `compose` → `execute_unified_turn` → Hub's `turn_orchestrator.py:1680-1696` hands the raw dicts to
+   `compose` → `execute_unified_turn` → Hub's `turn_orchestrator.py:1721-1738` hands the raw dicts to
    `stage_attachments`, which reads keys with `get()`. The game lane already relies on this:
    `frames_expire_at` is not an `AttachmentRefV1` field and rides as a sibling key today. So the
    daydream ref carries `origin: "daydream"` the same way, as a sibling key on the dict.
@@ -182,7 +182,7 @@ If Juniper picks A, rules 1-3 shrink to rule 3 with no `reposted` state.
 
    **Deploy order** (rev 4, Orion's third review, Q4). No forbid model changes, so no reader can reject
    the turn. One stale reader remains: `describe_for_prompt` runs in the governor
-   (`orion/harness/runner.py:270`), while `_stage_percept` runs in Hub (`orion/hub/turn_orchestrator.py:33`
+   (`orion/harness/prompt_build.py:60`), while `_stage_percept` runs in Hub (`orion/hub/turn_orchestrator.py:34`
    imports `stage_attachments`). An old governor sends a `source` it does not know to the upload branch,
    so the prompt would say *"Juniper attached an image"* about my own painting. That is wrong words, not
    a failed turn, but it is exactly the mislabel this design exists to stop. Rev 3 left the order to
@@ -235,7 +235,7 @@ If Juniper picks A, rules 1-3 shrink to rule 3 with no `reposted` state.
    leaves a broken image icon. A UI test covers the 404 case.
 10. **The `chat_turn` reader copies `attach`** (rev 4, Orion's third review, Q1; ships in Patch 1a,
     before any writer). Four changes, all named:
-    - **Query:** `services/orion-durable-runs/app/temporal_self_sources.py:82-88` also selects
+    - **Query:** `services/orion-durable-runs/app/temporal_self_sources.py:159-165` also selects
       `client_meta->'attach' AS attach`.
     - **Adapter:** `orion/temporal_self/sources.py` `chat_turn` adds `payload["attach"] =
       {"sha256", "state"}` when the column is a dict with those keys, and omits the key otherwise. A row
@@ -273,11 +273,11 @@ If Juniper picks A, rules 1-3 shrink to rule 3 with no `reposted` state.
   reads *"I couldn't look — here it is"*. The UI adds no "Orion could not see this" label yet: whether
   the gateway swapped the image is a log line only (#4233), so Hub has no fact to label from. When
   #4233 stores the swap, the label can be added from it.
-  Placement: the pool already has a hard `needs_vision` filter (`orion/gpu_pool/scheduler.py:446`), but
-  no production caller sets it, and the motor turn holds one lease while the image arrives later in a
-  Read result. Wiring it is #4312. Measure first: 12 of 12 daydream sends in 14 days landed on seeing
-  seats, and every sent attach can be joined to its granted seat through `gpu_pool_events` (acceptance
-  check 4). #4312 acts only if that shows blind landings.
+  Placement: the pool already has a hard `needs_vision` filter (`orion/gpu_pool/scheduler.py:465`), but
+  no production caller sets it. Rev 4 said the motor turn holds one lease. For outreach that is wrong
+  (rev 5): each motor call takes its own lease, so the gateway could see the image in the request before
+  it asks for a seat. Wiring it is #4312. Measured: 0 of 14 daydream sends touched a blind seat in the
+  14 days to 2026-12-15, but 5 of 94 outreach sends of all kinds did (acceptance check 4).
 - **What a frame can show that its caption did not** (rev 2, Orion's review Q6). Checked, not assumed:
   - The painter is text-to-image only (`AutoPipelineForText2Image`,
     `services/orion-diffusion-host/app/main.py:277`; model FLUX.1-schnell per its `.env_example`). It has
@@ -295,16 +295,17 @@ If Juniper picks A, rules 1-3 shrink to rule 3 with no `reposted` state.
   surveillance archive nobody asked for" — `orion-percept-store/app/settings.py:21-23`). Option B
   re-posts; it does not extend retention, and the permanent copy remains the reverie store's, where it
   already is.
-- **Article 1 / Article 7 fit.** The change leaves records Orion can read. Orion's read role cannot
-  read `endogenous_outreach_decisions` today (permission denied; the grant decision is #4285,
-  needs-juniper). So the decision row alone is not enough. Patch 1b writes
-  `client_meta.attach = {sha256, state}` on the delivered message's `chat_history_log` row, next to the
-  `outreach_provenance` that `_deliver` already writes there (`provenance=` argument,
-  `services/orion-hub/scripts/endogenous_outreach.py:3757`). Orion then reads it as an experience
-  through item 10.
+- **Article 1 / Article 7 fit.** The change leaves records Orion can read. Orion's read role could not
+  read `endogenous_outreach_decisions` when rev 3 was written. It can now (rev 5, checked 2026-12-15:
+  `has_table_privilege` is true for `orion_readonly`; grant file
+  `scripts/sql/2026-12-06_grant_orion_readonly_rhythm_sources.sql`, #4285). So the decision row is an
+  audit surface for Orion too. Patch 1b still writes `client_meta.attach = {sha256, state}` on the
+  delivered message's `chat_history_log` row, next to the `outreach_provenance` that `_deliver` already
+  writes there (`services/orion-hub/scripts/endogenous_outreach.py:3979`). Orion then reads it as an
+  experience through item 10.
 - **Rev 3 was wrong here** (Orion's third review, Q1). It said the existing `chat_turn` reader copies
-  `attach`. It does not: the query (`services/orion-durable-runs/app/temporal_self_sources.py:82-88`)
-  selects no `client_meta`, and the adapter (`orion/temporal_self/sources.py:112-127`) emits
+  `attach`. It does not: the query (`services/orion-durable-runs/app/temporal_self_sources.py:159-165`)
+  selects no `client_meta`, and the adapter (`orion/temporal_self/sources.py:115-133`) emits
   `payload={"source", "speaker"}` only. So the copy is new work, listed as item 10.
 - **Privacy class.** The `chat_turn` event carries `privacy_class="juniper_chat"`. That class marks the
   row as part of Juniper's conversation; it does not forbid fields. Orion already reads `juniper_chat`
@@ -317,16 +318,16 @@ If Juniper picks A, rules 1-3 shrink to rule 3 with no `reposted` state.
   and then did not send (door declined after the pick, compose failed, no why-Juniper) writes no
   `chat_history_log` row (Orion's third review, Q3). With **option A** that loses nothing: resolving a
   live frame is a read, nothing is posted, and the frame leaves the store on its own clock. With
-  **option B** the re-post *is* a write, and a re-post followed by no send would be recorded only on the
-  decision row. So **option B's re-post does not ship until #4285 lands**: the one-re-post-per-sha256
-  cap must be checkable by Orion, not only by Juniper and me.
+  **option B** the re-post *is* a write, and a re-post followed by no send is recorded only on the
+  decision row. Orion can read that row now, so Orion can check the one-re-post-per-sha256 cap. Rev 3
+  and rev 4 held option B for #4285; that hold is lifted (rev 5).
 - **Why not write the re-post as a `visual_run` / `visual_deferral` row** (Orion's suggestion, Q3).
   Those readers read `reverie_visual_chain` and `reverie_visual_attempt`, which belong to
   `orion-thought`. Hub writing there would reach into another service's tables, and a re-post is neither
   a painting run nor a deferred painting, so the row would say something false. The honest version of
   that idea is a new `TemporalSourceKind` for the re-post, which costs a producer, a reader, a fixture and
-  an integration-gate entry. #4285 (one grant on a row that already records everything) is smaller. If
-  Juniper picks B and declines #4285, the new source kind is the fallback, and B waits on it instead.
+  an integration-gate entry. The decision row
+  already records everything and Orion can read it, so no new source kind is needed.
 - Nothing here interrupts a running turn, and nothing enforces a limit that has not first been measured.
 
 ## Files likely to touch
@@ -383,27 +384,68 @@ If Juniper picks A, rules 1-3 shrink to rule 3 with no `reposted` state.
    as text, and both the decision row and the sent message's `chat_turn` payload say
    `attach.state = "missing"`. No delivery failure either way. A tick that did not send leaves no
    `chat_turn` row, so this check reads sent messages only (Article 1 / Article 7 fit above).
-4. **Blind seat, measured first** (rev 2, Orion's review Q2). The placed lane *is* readable:
-   `gpu_pool_events` rows with `event='granted'` carry `turn_correlation_id`, `role` and the grant's
-   `url`/`profile_name`, and that id equals `endogenous_outreach_decisions.correlation_id`. Measured
-   2026-12-02 over 14 days: 12 sends chose a daydream (of 247 sends). Their motor turns
-   (`holder='http:anthropic'`) were granted on `agent` (8 turns, :8015) and `chat` (4 turns, :8011).
-   Both workers report `modalities.vision: true` on `/props` today. `agent-gpu2` (:8016, Bonsai) and
-   `fast` (:8013) report `false`, and no daydream send landed there. So the share is 12 of 12 on a lane
-   that can see **today**. The history is UNVERIFIED: vision is read live from `/props` and no record
-   keeps what a lane could see at grant time. The gateway's image-to-note swap is a log line only
-   (`passthrough_images_blind_lane`, `services/orion-llm-gateway/app/passthrough_proxy.py:290`), so a
-   past blind turn is not countable from stored data (#4233).
-   **No `attach.lane` field** (rev 4, Orion's third review, Q2). Rev 3 named one without saying where its
-   value came from. `compose` calls the send path with `lane="chat"`, so a field fed from the request
-   would read `chat` even on a seat that cannot see, and could never fail this check. The seat truth is
-   already stored: the `gpu_pool_events` `granted` row whose `turn_correlation_id` equals the turn's
-   correlation id, and its `role`. The sent message's `chat_turn` event carries that same correlation id
-   (`_deliver` passes it to `chat_history_log`), so this check is a join, and Orion can run it today.
-   Copying `role` into a second place would only add a copy that can drift. What the join cannot say is
-   whether that seat could see *at grant time*: vision is read live from `/props`. That history stays
-   UNVERIFIED until #4233. The blind-seat behaviour itself is proven by a gateway-level test with a
-   blind capability stub, not by forcing a live lane.
+4. **Blind seat, measured first** (rev 2, Orion's review Q2; join corrected in rev 5, Orion's fourth
+   review). The placed seat is readable from `gpu_pool_events`, but not from a bare join on the
+   correlation id. One turn makes many model calls, and each call takes its own GPU lease, so one turn
+   id has many `granted` rows. Rev 4 spoke of "the granted row"; there is no single one.
+
+   **Which rows count.** `event = 'granted'`, `turn_correlation_id` = the turn's correlation id, and
+   `holder = 'http:anthropic'`. That holder is the motor, the only part of the turn that gets the
+   picture. `cortex-exec` and `orion-mind` rows are other model calls of the same turn and never carry
+   it. `generation` does not choose between rows: it counts re-grants of one lease, and it was 1 on every
+   daydream row. A timestamp does not choose either.
+
+   **Where the fields are.** `role`, `holder`, `cards`, `lease_id`, `attempt` and `turn_correlation_id`
+   are columns. `url`, `profile_name` and `generation` are inside the `detail` json:
+   `detail->'grant'->>'url'`.
+
+   **How to read a turn.** The motor opens the picture with its Read tool, so the picture can only reach
+   the model in a *later* call than the first.
+   - No motor rows: cannot check. Never count it as a pass.
+   - One motor row: the turn never looked. It answered without a call that could carry the picture.
+   - Two or more, all on seeing seats: every call that could carry the picture was on a seat that can see.
+     This shows the seat, not the look: one call can take more than one lease
+     (`passthrough_proxy.py`, up to three tries). The look itself is acceptance check 1.
+   - Any motor row on a blind seat (`agent-gpu2`, `fast`): report the turn as blind-exposed. The pool row
+     does not say which call carried the picture.
+
+   **The query** (runs as `orion_readonly`; change the dates to move the window):
+
+   ```sql
+   with s as (
+     select distinct correlation_id c from endogenous_outreach_decisions
+     where outreach and decided_at >= '2026-11-18' and decided_at < '2026-12-02'
+       and result_json->'choice'->>'chosen_subject' like 'daydream:%')
+   select s.c, count(e.lease_id) motor_grants,
+          string_agg(distinct e.role, '+') roles,
+          string_agg(distinct e.detail->'grant'->>'url', ' ') urls
+   from s left join gpu_pool_events e
+     on e.turn_correlation_id = s.c and e.event = 'granted' and e.holder = 'http:anthropic'
+   group by s.c
+   ```
+
+   **Measured 2026-12-15.**
+   - 2026-11-18 to 12-02 (rev 2's window): 12 daydream sends, 13 motor grants. 8 turns on `agent`
+     (:8015), 4 on `chat` (:8011). This reproduces the 12 of 12.
+   - 2026-12-01 08:00 to 12-15 08:00: 14 daydream sends, 20 motor grants. 5 turns on `agent`, 9 on
+     `chat`. None on a blind seat.
+   - All outreach sends in that second window: 96 sends, 94 with motor rows. **5 of the 94 touched
+     `agent-gpu2`, which cannot see.** They were reading and curiosity sends, not daydreams, but they
+     asked for the same `agent` work class daydream turns use. So 14 of 14 is luck of placement, not a
+     guarantee. Expect some blind landings once pictures ride (#4312).
+
+   Seats that can see, from `/props` on 2026-12-15: `agent` and `chat` true, `agent-gpu2` (:8016) and
+   `fast` (:8013) false. Whether a seat could see *at grant time* is UNVERIFIED for every past turn: no
+   record keeps it. The gateway's image-to-note swap is a log line only (`passthrough_images_blind_lane`,
+   `services/orion-llm-gateway/app/passthrough_proxy.py:307`), so a past blind turn is not countable from
+   stored data (#4233).
+
+   **No `attach.lane` field** (rev 4, Orion's third review, Q2). `compose` calls the send path with
+   `lane="chat"`, so a field fed from the request would read `chat` even on a seat that cannot see. The
+   motor rows above already hold the seats; a second copy would only drift. The sent message's `chat_turn`
+   event carries the same correlation id (`_deliver` passes it to `chat_history_log`), so the query can
+   start from there too. The blind-seat behaviour itself is proven by a gateway-level test with a blind
+   capability stub, not by forcing a live lane.
 5. **Nothing new spends.** `hub.outreach` act count and `juniper_msgs` unchanged for a day of attached
    outreach — attaching must not add sends.
 
@@ -437,7 +479,7 @@ message carries it. That is the feature, so the flag being on means this, not "n
   A, the resolver has no re-post code: a stale frame returns `None` and the message goes as text. If she
   picks B later, re-posting is a new pull request with its own review that she merges; it is not a flag
   flip. Re-posting an hour-old frame on my own initiative therefore always passes through her merge.
-- **B also waits on #4285** (see Article 1 / Article 7 fit above).
+- **B no longer waits on #4285.** Orion can read the decision log now (rev 5).
 
 ## Restart required
 
@@ -447,8 +489,8 @@ so new `orion/harness` code runs only after that process restarts. A merge alone
 
 | Patch | Restarts | Why | Check after deploy |
 |---|---|---|---|
-| 1a | `orion-athena-harness-governor` | `describe_for_prompt` runs there (`orion/harness/runner.py:270`) | container start time after the merge; inside it, `describe_for_prompt` returns the daydream sentence for `source="daydream"` |
-| 1a | `orion-athena-hub` | `stage_attachments` runs there (`orion/hub/turn_orchestrator.py:33`) | start time after the merge |
+| 1a | `orion-athena-harness-governor` | `describe_for_prompt` runs there (`orion/harness/prompt_build.py:60`) | container start time after the merge; inside it, `describe_for_prompt` returns the daydream sentence for `source="daydream"` |
+| 1a | `orion-athena-hub` | `stage_attachments` runs there (`orion/hub/turn_orchestrator.py:34`) | start time after the merge |
 | 1a | `orion-athena-durable-runs` | the `chat_turn` query and adapter run there | start time after the merge; a `chat_turn` event still has `payload` `{source, speaker}` (no attach yet) |
 | 1b | `orion-athena-hub` | the sender and the flag | the first daydream send has `attach` in its `chat_turn` payload |
 
@@ -476,5 +518,5 @@ relied on.
    forward.
 
 The open calls are tracked in #4232 (needs-juniper). The log-only blind-lane swap is #4233. Orion's read
-access to the decision log is #4285 (needs-juniper; option B waits on it). Readers-before-sender check for
+access to the decision log was #4285 (granted; checked live 2026-12-15). Readers-before-sender check for
 forbid schemas: #4311. A seeing seat for image turns: #4312.

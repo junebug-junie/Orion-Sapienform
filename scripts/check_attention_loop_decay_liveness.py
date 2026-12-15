@@ -69,16 +69,21 @@ def trace_supply(trace_rows: list[dict], *, now: datetime) -> dict:
     """How much the digest had to look at. "Nothing is eligible" reads the same whether every loop
     is handled or no new loop ever arrives, so the gate prints this next to its verdict.
     ``new_loops_7d`` counts loops first traced in the window, not rows: one loop can be re-scored
-    thousands of times. It has no floor: gaps of a week between new loops have happened.
+    thousands of times. ``loops_ever`` has no time limit and can only grow, so it is not supply.
     ``newest_trace_age_hours`` is how long ago anything was traced at all; None when nothing was."""
     first_seen: dict[str, datetime] = {}
+    recent: set[str] = set()
+    since = now - SUPPLY_WINDOW
     for row in trace_rows:
         seen = first_seen.get(row["loop_id"])
         if seen is None or row["created_at"] < seen:
             first_seen[row["loop_id"]] = row["created_at"]
+        if row["created_at"] >= since:
+            recent.add(row["loop_id"])
     return {
-        "loops_scanned": len(first_seen),
-        "new_loops_7d": sum(1 for t in first_seen.values() if t >= now - SUPPLY_WINDOW),
+        "loops_ever": len(first_seen),
+        "loops_traced_7d": len(recent),
+        "new_loops_7d": sum(1 for t in first_seen.values() if t >= since),
         "newest_trace_age_hours": (
             (now - max(row["created_at"] for row in trace_rows)).total_seconds() / 3600.0 if trace_rows else None
         ),
@@ -136,6 +141,14 @@ def main(argv: list[str] | None = None) -> int:
         help="fail if the newest chat trace is older than this (default: 48.0, twice the longest gap "
         "recorded between chat traces, 24.0h as of 2026-12-15).",
     )
+    parser.add_argument(
+        "--warn-new-loops-below",
+        type=int,
+        default=6,
+        help="print a WARN line, without failing, when fewer new loops than this arrived in 7 days "
+        "(default: 6). Complete weeks from 2026-09-14 to 2026-12-06 had 8 to 67, median 19; a rolling "
+        "7 days went below 6 once in that time, for 65 hours in mid-October.",
+    )
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON instead of prose.")
     args = parser.parse_args(argv)
 
@@ -158,6 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     stale = overshoot_hours > args.max_overshoot_hours
     newest_age = supply["newest_trace_age_hours"]
     no_supply = newest_age is None or newest_age > args.max_trace_age_hours
+    low_supply = supply["new_loops_7d"] < args.warn_new_loops_below
 
     if args.json:
         print(json.dumps({
@@ -167,12 +181,13 @@ def main(argv: list[str] | None = None) -> int:
             "max_overshoot_hours": args.max_overshoot_hours,
             "stale": stale,
             "no_supply": no_supply,
+            "low_supply": low_supply,
             **supply,
         }))
     else:
         if no_supply:
             cause = (
-                "no chat-scope loop was scanned"
+                "no chat-scope loop was ever traced"
                 if newest_age is None
                 else f"the newest chat trace is {newest_age:.1f}h old (max {args.max_trace_age_hours:.1f}h)"
             )
@@ -190,10 +205,16 @@ def main(argv: list[str] | None = None) -> int:
                 f"max allowed overshoot {args.max_overshoot_hours:.2f}h)"
             )
         print(
-            f"  supply: {supply['loops_scanned']} loop(s) scanned, "
-            f"{supply['new_loops_7d']} first seen in the last 7 days, "
+            f"  supply, last 7 days: {supply['loops_traced_7d']} loop(s) traced, "
+            f"{supply['new_loops_7d']} of them new ({supply['loops_ever']} ever), "
             + ("no trace at all" if newest_age is None else f"newest trace {newest_age:.1f}h ago")
         )
+        if low_supply and not no_supply:
+            print(
+                f"WARN: only {supply['new_loops_7d']} new chat loop(s) in 7 days "
+                f"(warns below {args.warn_new_loops_below}). Few chat concerns are reaching the record; see issue #5206.",
+                file=sys.stderr,
+            )
         if stale:
             print(
                 "STALE: the attention-loop decay digest does not appear to be running on "

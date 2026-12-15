@@ -16,8 +16,8 @@ if str(_SCRIPTS_DIR) not in sys.path:
 import check_attention_loop_decay_liveness as liveness  # noqa: E402
 
 
-SUPPLY = {"loops_scanned": 453, "new_loops_7d": 5, "newest_trace_age_hours": 0.1}
-EMPTY = {"loops_scanned": 0, "new_loops_7d": 0, "newest_trace_age_hours": None}
+SUPPLY = {"loops_ever": 453, "loops_traced_7d": 12, "new_loops_7d": 9, "newest_trace_age_hours": 0.1}
+EMPTY = {"loops_ever": 0, "loops_traced_7d": 0, "new_loops_7d": 0, "newest_trace_age_hours": None}
 
 
 class FakeConn:
@@ -173,8 +173,10 @@ def test_supply_counts_new_loops_not_rows():
     now = datetime.now(timezone.utc)
     rows = _rows("old-and-busy", [now - timedelta(days=30)] + [now - timedelta(minutes=m) for m in range(50)])
     rows += _rows("new", [now - timedelta(days=2)])
+    rows += _rows("old-and-quiet", [now - timedelta(days=40)])
     assert liveness.trace_supply(rows, now=now) == {
-        "loops_scanned": 2,
+        "loops_ever": 3,
+        "loops_traced_7d": 2,
         "new_loops_7d": 1,
         "newest_trace_age_hours": 0.0,
     }
@@ -183,7 +185,7 @@ def test_supply_counts_new_loops_not_rows():
 def test_main_prints_supply_next_to_ok(capsys):
     with patch.object(liveness, "_query_overshoot", new=AsyncMock(return_value=(0, 0.0, None, SUPPLY))):
         assert liveness.main(["--postgres-uri", "postgresql://fake/db"]) == 0
-    assert "453 loop(s) scanned, 5 first seen in the last 7 days" in capsys.readouterr().out
+    assert "last 7 days: 12 loop(s) traced, 9 of them new (453 ever)" in capsys.readouterr().out
 
 
 def test_main_fails_when_nothing_was_scanned(capsys):
@@ -212,4 +214,12 @@ def test_json_reports_no_supply(capsys, supply, code):
         assert liveness.main(["--postgres-uri", "postgresql://fake/db", "--json"]) == code
     payload = json.loads(capsys.readouterr().out)
     assert payload["no_supply"] is bool(code)
-    assert payload["loops_scanned"] == supply["loops_scanned"]
+    assert payload["loops_traced_7d"] == supply["loops_traced_7d"]
+
+
+@pytest.mark.parametrize(("new", "warns"), [(5, True), (6, False)])
+def test_few_new_loops_warns_but_does_not_fail(capsys, new, warns):
+    supply = {**SUPPLY, "new_loops_7d": new}
+    with patch.object(liveness, "_query_overshoot", new=AsyncMock(return_value=(0, 0.0, None, supply))):
+        assert liveness.main(["--postgres-uri", "postgresql://fake/db"]) == 0
+    assert ("WARN: only" in capsys.readouterr().err) is warns

@@ -87,6 +87,14 @@ def test_named_scene_that_does_not_count_is_passed_over(engine, grounded, minute
     assert got["scene_summary"] == "A desk and a chair."
 
 
+def test_no_room_cameras_configured_still_reads_legacy_rows(engine):
+    # The placeholder id used to hold a NUL byte, which psycopg2 refuses.
+    _add(engine, "visual_observation", "Legacy room.", [], minutes_ago=1, stream_id=None)
+    _add(engine, "visual_observation", "A desk.", ["desk"], minutes_ago=0)
+    got = perception_reader.fetch_latest_percept(stream_ids=[], legacy_cutoff=NOW)
+    assert got is not None and got["scene_summary"] == "Legacy room."
+
+
 def test_a_failed_named_scene_read_does_not_cost_the_room_percept(engine, monkeypatch, caplog):
     _add(engine, "visual_observation", "A desk and a chair.", ["desk"], minutes_ago=1)
     broken = text("SELECT narrative FROM vision_events WHERE entities LIKE '%x%' AND :stream_ids IS NOT NULL "

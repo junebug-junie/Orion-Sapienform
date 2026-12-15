@@ -202,7 +202,7 @@ def fetch_latest_percept(
         with engine.connect() as conn:
             # A sentinel keeps the expanding IN valid when no stream is
             # configured: legacy rows only, never "every camera".
-            ids = [str(s) for s in stream_ids if str(s).strip()] or ["\x00none"]
+            ids = [str(s) for s in stream_ids if str(s).strip()] or ["__no_room_stream__"]
             cutoff = legacy_cutoff or vision_events_legacy_cutoff()
             max_age = named_scene_max_age_sec()
             min_created = now - timedelta(seconds=max_age)

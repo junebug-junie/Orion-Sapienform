@@ -190,9 +190,11 @@ def test_a_long_upsert_and_a_row_lock_need_update() -> None:
     assert not any("only_insert" in line for line in missing), missing
 
 
-# SQL memory-consolidation runs from shared orion/ modules. Kept by hand: add a module here when the service imports it. The app scan cannot see these files (issue #5056),
-# so the role shipped without them and no chat window became a memory for three days (issue #5152).
-# None = every function and constant in the file.
+# SQL memory-consolidation runs from shared orion/ modules. Kept by hand: add a module here when the service
+# imports it. The app scan cannot see these files (issue #5056), so the role shipped without them and no chat
+# window became a memory for three days (issue #5152).
+# None = every function and constant in the file. Where functions are named,
+# test_every_shared_function_the_service_reaches_is_in_the_list fails on a call to one that is not.
 CONSOLIDATION_SHARED_SQL = {
     "orion/memory/consolidation_grammar.py": None,
     "orion/memory/episode/report.py": None,
@@ -256,3 +258,137 @@ def test_memory_consolidation_can_run_the_shared_sql_it_imports() -> None:
     grants = grants_for(_reg(), "orion-memory-consolidation")
     missing = sorted(f"{table}: {priv}" for table, priv in needs if priv not in grants.get(table, set()))
     assert missing == [], missing
+
+
+def _module_file(module: str, app_root: Path, repo: Path) -> Path | None:
+    base = (app_root if module.split(".")[0] == "app" else repo).joinpath(*module.split("."))
+    for path in (base.with_suffix(".py"), base / "__init__.py"):
+        if path.is_file():
+            return path
+    return None
+
+
+def _imports(tree: ast.AST, package: list[str]) -> list[tuple[str, str | None, str]]:
+    """(module, imported name or None, local name), relative imports resolved. Function-level imports count."""
+    out: list[tuple[str, str | None, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            out += [(a.name, None, a.asname or a.name) for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level:
+                module = ".".join(package[: len(package) - node.level + 1] + ([module] if module else []))
+            out += [(module, a.name, a.asname or a.name) for a in node.names]
+    return out
+
+
+def _dotted(node: ast.AST) -> str:
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    return ".".join(reversed([*parts, node.id])) if isinstance(node, ast.Name) else ""
+
+
+def _unlisted_shared_functions(app_root: Path, listed: dict[str, tuple[str, ...] | None], repo: Path = REPO) -> set[str]:
+    """Functions of the partly listed files that code reachable from app_root/app uses, and the list leaves out.
+
+    Follows imports, because the service reaches most of this SQL through orion/ code, not from app/ itself.
+    A package that re-exports one of these functions is not a use; importing it from that package is.
+    """
+    functions: dict[str, set[str]] = {}
+    wanted: dict[str, str] = {}
+    for rel, names in listed.items():
+        if names is None:
+            continue
+        wanted[rel.removesuffix(".py").replace("/", ".")] = rel
+        tree = ast.parse((repo / rel).read_text(encoding="utf-8"))
+        functions[rel] = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+    uses: set[tuple[str, str]] = set()
+    seen: set[Path] = set()
+    queue = sorted((app_root / "app").rglob("*.py"))
+    while queue:
+        path = queue.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        root = app_root if path.is_relative_to(app_root) else repo
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        aliases: dict[str, str] = {}
+        for module, name, local in _imports(tree, list(path.relative_to(root).with_suffix("").parts[:-1])):
+            if module.split(".")[0] not in ("orion", "app"):
+                continue
+            full = f"{module}.{name}" if name else module
+            for candidate in (full, module):
+                found = _module_file(candidate, app_root, repo)
+                if found:
+                    queue.append(found)
+            if full in wanted:
+                aliases[local] = wanted[full]
+            elif name and path.name != "__init__.py":
+                for target, rel in wanted.items():
+                    if module == target or (target.startswith(f"{module}.") and name in functions[rel]):
+                        uses.add((rel, name))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and _dotted(node.value) in aliases:
+                uses.add((aliases[_dotted(node.value)], node.attr))
+
+    from orion.postgres.sql_grant_scan import _INTRO, _qualify, _registry_tables, sql_blobs
+
+    known = _registry_tables(_reg())
+
+    def names_a_table(code: str) -> bool:
+        return any(
+            _qualify(schema.lower() or None, name, known)
+            for blob in sql_blobs(code) for _kind, schema, name in _INTRO.findall(blob)
+        )
+
+    missing: set[str] = set()
+    for rel, defined in functions.items():
+        code = (repo / rel).read_text(encoding="utf-8")
+        bodies = {n.name: n for n in ast.parse(code).body if getattr(n, "name", None) in defined}
+        todo = {name for used_rel, name in uses if used_rel == rel} & defined
+        reached: set[str] = set()
+        while todo:  # a used function may call a sibling in the same file
+            name = todo.pop()
+            reached.add(name)
+            todo |= {n.id for n in ast.walk(bodies[name]) if isinstance(n, ast.Name)} & defined - reached
+        # A helper with no SQL of its own needs no grant.
+        missing |= {
+            f"{rel}: {name}" for name in reached - set(listed[rel] or ())
+            if names_a_table(ast.get_source_segment(code, bodies[name]) or "")
+        }
+    return missing
+
+
+def test_every_shared_function_the_service_reaches_is_in_the_list() -> None:
+    app_root = REPO / "services" / "orion-memory-consolidation"
+    assert _unlisted_shared_functions(app_root, CONSOLIDATION_SHARED_SQL) == set()
+    # It follows the real path: insert_card is reached only through orion/memory/crystallization/projector.py.
+    shorter = {**CONSOLIDATION_SHARED_SQL, "orion/core/storage/memory_cards.py": ()}
+    assert "orion/core/storage/memory_cards.py: insert_card" in _unlisted_shared_functions(app_root, shorter)
+
+
+def test_a_new_call_into_a_listed_file_is_caught_however_it_is_imported(tmp_path) -> None:
+    rel = "orion/core/storage/memory_cards.py"
+    (tmp_path / "app").mkdir()
+    worker = tmp_path / "app" / "worker.py"
+    for code in (
+        "from orion.core.storage import memory_cards as mc\nasync def f(p):\n    await mc.update_card(p)\n",
+        "from orion.core.storage.memory_cards import update_card\n",
+        "from orion.core.storage import update_card\n",
+        "import orion.core.storage.memory_cards\nasync def f(p):\n"
+        "    await orion.core.storage.memory_cards.update_card(p)\n",
+    ):
+        worker.write_text(code, encoding="utf-8")
+        assert f"{rel}: update_card" in _unlisted_shared_functions(tmp_path, {rel: ("insert_card",)}), code
+    # A listed function that hands its SQL to an unlisted sibling is caught too.
+    repo = tmp_path / "repo"
+    (repo / "orion").mkdir(parents=True)
+    (repo / "orion" / "store.py").write_text(
+        "def outer(c):\n    return _inner(c)\ndef _inner(c):\n    return c.x('SELECT event_id FROM grammar_events')\n", encoding="utf-8")
+    worker.write_text("from orion.store import outer\n", encoding="utf-8")
+    assert _unlisted_shared_functions(tmp_path, {"orion/store.py": ("outer",)}, repo) == {"orion/store.py: _inner"}
+    worker.write_text("from orion.core.storage.memory_cards import insert_card\n", encoding="utf-8")
+    assert _unlisted_shared_functions(tmp_path, {rel: ("insert_card",)}) == set()

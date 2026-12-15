@@ -25,7 +25,7 @@ Building this login from the repo now gives it everything it needs to save memor
 ## What this does not do
 
 - It does not change the live database. The access is already there.
-- It does not fix the blind spot for every service. The new test uses a list kept by hand, so a newly imported shared module can still be missed.
+- It does not fix the blind spot for every service. The new test uses a list kept by hand, so a newly imported shared module can still be missed. A new call into one of the files already on the list is caught.
 - It adds no alarm. Nothing told anyone during the three days, and nothing would next time: issue #5205.
 
 ## Summary
@@ -33,12 +33,13 @@ Building this login from the repo now gives it everything it needs to save memor
 - Added ten tables for `orion-memory-consolidation` to the table registry: two read-only, eight written.
 - Re-rendered the role file from the registry with `orion/postgres/role_sql.py`.
 - Added a test that reads the SQL in the seven shared files this service runs and compares it with the role's grants.
+- Added a test that follows the service's imports and fails when it starts using a function in those files that the list leaves out.
 - Added that test file to the static checks on GitHub. It had never run there since it was created on December 11.
 - Listed `substrate_prediction_raw_reading` as dropped on purpose, so the live drift check passes again.
 
 ## Outcome moved
 
-On December 15 at 17:57Z, after the live grants, the 16 windows still stuck all finished: 15 consolidated, 1 skipped. They made 13 rows in `memory_crystallizations` (7 active, 6 proposed). The first grant alone had let 5 earlier windows finish as skipped at 17:27Z.
+On December 15 at 17:57Z, after the live grants, the 16 windows still stuck all finished: 15 consolidated, 1 skipped. They made 13 rows in `memory_crystallizations` (7 active, 6 proposed). The first grant alone had let 5 earlier windows finish as skipped at 17:27Z. All 6 skipped windows are AI Town chat, which never becomes memory by design.
 
 ## Current architecture
 
@@ -78,7 +79,9 @@ The Postgres table registry, one role file, two test files and one GitHub workfl
 
 ```text
 pytest -q tests/test_check_postgres_table_writers.py tests/test_check_postgres_live_drift.py tests/test_d1_exo_role_sql.py tests/test_d1_swing1_role_sql.py tests/test_pg_scram_verifier.py
-78 passed
+80 passed
+
+With a call to mc_dal.update_card added to worker.py (then removed): 1 failed, and it names update_card
 
 The first version of the new test against main's registry: 1 failed (it listed the missing grants)
 Every new privilege (17) is required by the test's scan: 17 guarded, 0 unguarded
@@ -110,7 +113,7 @@ scripts/rebuild_affected_services.py --plan: no services to rebuild
   - Evidence: SELECT on `memory_concept_relation_decisions` is now guarded.
 - Finding: three shared files were left out of the list.
   - Fix: added.
-  - Evidence: 78 tests pass.
+  - Evidence: the role tests pass.
 - Finding (Orion): the regression test was in no GitHub check.
   - Fix: added to the Postgres table-writer gate.
   - Evidence: `.github/workflows/orion-static-gates.yml`.
@@ -119,6 +122,9 @@ scripts/rebuild_affected_services.py --plan: no services to rebuild
   - Evidence: `check_postgres_live_drift: ok`.
 - Finding (Orion): the report said 13 memories without naming the table.
   - Fix: it now says `memory_crystallizations`, and says the `episode_memory` path kept working.
+- Finding (Orion): nothing failed if the service started calling another function in a file already on the list.
+  - Fix: a test follows the imports from the service's `app` folder and compares every function used with the list.
+  - Evidence: the `update_card` trial above.
 
 ## Restart required
 

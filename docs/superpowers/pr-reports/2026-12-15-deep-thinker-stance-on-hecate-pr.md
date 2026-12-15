@@ -34,7 +34,7 @@ Hecate's deep reasoning lane (`docs/runbooks/hecate-deep-thinking.md`): a slow, 
 
 ## Outcome moved
 
-A deep thinker turn no longer needs the chat GPU to start. UNVERIFIED live until hecate is awake.
+A deep thinker turn no longer needs the chat GPU to start. The stance step is proven on hecate. A whole Hub turn with this change is UNVERIFIED until Hub is deployed.
 
 ## Current architecture
 
@@ -79,7 +79,8 @@ orion-cortex-exec: test_default_llm_route_for_step.py                        14 
 ## Evals run
 
 ```text
-None yet. Owed before merge: real stance requests on hecate, checked for valid JSON, quality and speed.
+No eval harness run. Two real stance requests were read by hand (below): both proceeded, with a fitting task mode and instruction.
+Not compared side by side with the chat model's stances.
 ```
 
 ## Docker/build/smoke checks
@@ -87,7 +88,11 @@ None yet. Owed before merge: real stance requests on hecate, checked for valid J
 ```text
 Two live stance requests with this route, 17:33 UTC (2cd557f3, b81ba31d). Both reached hecate's
 lane with the route intact. Both were refused: shed:host_resting, because Juniper had put hecate to rest.
-No stance has run on hecate's model yet.
+
+Retried once hecate was awake, 18:00 UTC, through the running orion-thought, cortex-exec and gateway:
+  5ac59765  served_by=hecate-worker-agent-deep  200  8.1 s  339 tokens  finish=stop  disposition=proceed
+  c48854df  served_by=hecate-worker-agent-deep  200  5.5 s  332 tokens  finish=stop  disposition=proceed
+Both parsed as a full stance. Times are the model call alone. The Hub half is not deployed.
 ```
 
 ## Review findings fixed
@@ -112,9 +117,9 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 
 ## Risks / concerns
 
-- Severity: medium
-- Concern: hecate's model has never answered a stance request. The request asks for JSON output, thinking off, token probabilities and up to 8,000 tokens. If hecate's server rejects any of those, every deep thinker turn stops at the stance step.
-- Mitigation: do not merge until the live stance test passes. It needs hecate awake, not a deploy.
+- Severity: low
+- Concern: hecate's model has answered only two stance requests, both about technical work. How it does on personal or emotional messages is not known.
+- Mitigation: only deep thinker turns use it. Reverting this PR and rebuilding Hub puts the step back.
 - Issues opened: issue #5154. Issues closed: none.
 
 ## PR link

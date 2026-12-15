@@ -14,6 +14,7 @@ No broader arc found. I searched `docs/superpowers/specs/` for "marquee" and "ac
 ## Related tickets
 
 - Restarting Hub hands back the GPU of a background turn that is still running, so the turn dies with a 503. Found while tracing this bug; not fixed here: issue #5146.
+- The wait that keeps a rebuild from killing a chat turn cannot see a chat turn Hub lost track of. Found in Orion's round 2 review; not fixed here: issue #5148.
 - The marquee should say plainly when it does not know which GPU a turn is on. Close to this, not fixed here: issue #4749.
 
 ## What this changes
@@ -32,7 +33,8 @@ A turn that was running when Hub restarted leaves the "unknown lane" row when it
 - An orphan ends on its own `result` step, with success or failure read from that step.
 - Only model or tool steps after that (`assistant`, `user`, `tool_progress`) reopen it. Hooks, task notes, `context_pressure` and cockpit markers do not.
 - An orphan with no step for 30 minutes is dropped. A later step brings it back.
-- Hub logs each orphan when first seen and when dropped.
+- Hub logs each orphan when first seen and when dropped. The drop line names the GPU seat (if known) and whether a result was ever seen.
+- A failed orphan with no error text reads `no_result`, the same as turns Hub did start.
 - The snapshot has a new `seen_only` flag, and the page shows "seen for".
 - Turns Hub did start behave as before.
 
@@ -105,6 +107,13 @@ Live evidence for the bug, read-only, on 2026-12-15: Hub restarted at 14:52:07Z.
   - Fix: removed. The CLI's own `is_error` flag decides.
   - Evidence: a local 503 test against the CLI gave `is_error: true`; the step store has no result that opens with that text
 
+- Finding (Orion, round 2): the drop line could not tell a turn that never ended from one that was reopened.
+  - Fix: added `seat` and `had_result` to it.
+  - Evidence: `test_silent_orphan_turn_ages_out_but_a_requested_one_stays`
+- Finding (Orion, round 2): an empty failed result read `error`, but Hub's normal path reads `no_result`.
+  - Fix: both read `no_result`.
+  - Evidence: `test_orphan_turn_is_finished_by_its_result_step`
+
 ## Restart required
 
 Hub must be rebuilt after merge, from the primary `main` checkout, with Juniper's yes first.
@@ -113,14 +122,18 @@ Hub must be rebuilt after merge, from the primary `main` checkout, with Juniper'
 ORION_DEPLOY_ASK="rebuild orion-hub for the marquee fix; Hub is down while it restarts" scripts/safe_docker_build.sh orion-hub up -d --build
 ```
 
+Before the rebuild, check that no background run is going (latest row in `substrate_durable_run_state` is `running` or `resumed`) and that `GET /api/runtime-activity` shows no running turn.
+
+After the rebuild, check that a turn Hub did not see start shows `seen_only: true` and leaves `running` on its result step, and that Hub's log has `runtime_activity_orphan_turn_seen`. If no turn crosses the restart, this stays UNVERIFIED. Do not kill a turn to test it.
+
 ## Risks / concerns
 
 - Severity: low
 - Concern: an orphan that is silent for over 30 minutes but still working disappears from the marquee until its next step.
 - Mitigation: its next step brings it back.
 - Concern: restarting Hub can kill background turns in progress (issue #5146).
-- Mitigation: deploy when no background turn is running.
-- Issues opened: issue #5146. Issues closed: none.
+- Mitigation: run the two checks above before the rebuild. A turn can still start between the check and the restart.
+- Issues opened: issue #5146, issue #5148. Issues closed: none.
 
 ## PR link
 

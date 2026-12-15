@@ -29,16 +29,27 @@ def effort_aliases(profile_name: str | None) -> dict[str, str]:
     return profile.effort.aliases if profile.effort else {}
 
 
-def with_supported_effort(payload: dict[str, Any], profile_name: str | None) -> dict[str, Any]:
-    """Apply the profile's map wherever a caller can set effort; every other value passes unchanged."""
+def with_supported_effort(payload: dict[str, Any], profile_name: str | None,
+                          correlation_id: str | None = None) -> dict[str, Any]:
+    """Apply the profile's map wherever a caller can set effort; every other value passes unchanged.
+    Each rewrite logs one line with the field it changed. On the bus path only chat_template_kwargs goes on
+    to the worker, so a top-level reasoning_effort line there does not prove what the worker got."""
     aliases = effort_aliases(profile_name)
     if not aliases:
         return payload
+
+    def translate(field: str, word: str) -> str:
+        sent = aliases.get(word, word)
+        if sent != word:
+            logger.info("vllm_effort_rewritten corr=%s profile=%s field=%s word_in=%s word_out=%s",
+                        correlation_id or "-", profile_name, field, word, sent)
+        return sent
+
     result = dict(payload)
     if isinstance(result.get("reasoning_effort"), str):
-        result["reasoning_effort"] = aliases.get(result["reasoning_effort"], result["reasoning_effort"])
+        result["reasoning_effort"] = translate("reasoning_effort", result["reasoning_effort"])
     for outer, inner in (("output_config", "effort"), ("chat_template_kwargs", "reasoning_effort")):
         block = result.get(outer)
         if isinstance(block, dict) and isinstance(block.get(inner), str):
-            result[outer] = {**block, inner: aliases.get(block[inner], block[inner])}
+            result[outer] = {**block, inner: translate(f"{outer}.{inner}", block[inner])}
     return result

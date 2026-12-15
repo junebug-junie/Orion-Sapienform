@@ -172,8 +172,9 @@ def _grant_profile(pool, name):
 
 @pytest.mark.parametrize('sent,forwarded', [
     ('high', 'xhigh'), ('max', 'xhigh'), ('xhigh', 'xhigh'), ('medium', 'medium'), ('low', 'low')])
-def test_deep_anthropic_sends_only_efforts_the_template_accepts(vllm_pool, effort_profiles, sent, forwarded):
+def test_deep_anthropic_sends_only_efforts_the_template_accepts(vllm_pool, effort_profiles, caplog, sent, forwarded):
     """Claude Code sends effort=high; hecate's template 400s on it, so every FCC agent turn failed."""
+    caplog.set_level('INFO', logger=vllm_effort.logger.name)
     pool_placement.pool_config().classes["agent-deep"].roles = ["agent"]
     old = vllm_pool.grant
     vllm_pool.grant = lambda role, n: old(role, n).model_copy(update={
@@ -187,9 +188,13 @@ def test_deep_anthropic_sends_only_efforts_the_template_accepts(vllm_pool, effor
         response = TestClient(main.app).post('/v1/messages', json={
             'model': 'deep.thinker.v1', 'max_tokens': 64,
             'output_config': {'effort': sent, 'format': {'type': 'text'}},
-            'messages': [{'role': 'user', 'content': 'hi'}]})
+            'messages': [{'role': 'user', 'content': 'hi'}]}, headers={'X-Orion-Correlation-Id': 'agent-turn-1'})
     assert response.status_code == 200
     assert seen[0]['output_config'] == {'effort': forwarded, 'format': {'type': 'text'}}
+    rewrites = [m for m in caplog.messages if m.startswith('vllm_effort_rewritten')]
+    assert rewrites == ([] if sent == forwarded else [
+        'vllm_effort_rewritten corr=agent-turn-1 profile=deep.thinker.v1 field=output_config.effort '
+        f'word_in={sent} word_out={forwarded}'])
 
 
 @pytest.mark.parametrize('profile,forwarded', [
@@ -211,7 +216,9 @@ def test_openai_effort_follows_the_granted_profile(vllm_pool, effort_profiles, p
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('profile,forwarded', [('deep.thinker.v1', 'xhigh'), ('takes-high', 'high')])
-async def test_bus_effort_follows_the_granted_profile(vllm_pool, effort_profiles, monkeypatch, profile, forwarded):
+async def test_bus_effort_follows_the_granted_profile(
+        vllm_pool, effort_profiles, monkeypatch, caplog, profile, forwarded):
+    caplog.set_level('INFO', logger=vllm_effort.logger.name)
     _grant_profile(vllm_pool, profile)
     seen = []
     def run(body, plan):
@@ -224,6 +231,9 @@ async def test_bus_effort_follows_the_granted_profile(vllm_pool, effort_profiles
         correlation_id='vllm-effort')
     for body in seen[0]:
         assert body.options['chat_template_kwargs'] == {'enable_thinking': True, 'reasoning_effort': forwarded}
+    rewrites = [m for m in caplog.messages if m.startswith('vllm_effort_rewritten')]
+    assert len(rewrites) == (1 if forwarded == 'xhigh' else 0)
+    assert all('corr=vllm-effort ' in m for m in rewrites)
 
 
 def test_llamacpp_grant_keeps_the_callers_effort(fake_pool, effort_profiles):

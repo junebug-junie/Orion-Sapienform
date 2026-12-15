@@ -505,7 +505,8 @@ The deep worker's chat template accepts `low`, `medium` and `xhigh` thinking eff
 word to the template's word lives with the model: `effort.aliases` on its profile in
 `config/llm_profiles.yaml` (`high` and `max` become `xhigh` today). On a vLLM grant both the HTTP
 passthrough and the bus path apply the granted profile's map (`app/vllm_effort.py`); no map means the
-request is forwarded as sent. llama.cpp and Strata grants are never touched. The profile file is baked
+request is forwarded as sent. Each rewrite logs `vllm_effort_rewritten` with the correlation id, profile,
+field, word in and word out. llama.cpp and Strata grants are never touched. The profile file is baked
 into this image, so a map change needs a gateway rebuild. Every `backend: vllm` profile must state
 `effort`, and `effort.checked_for` must equal its `model_id`, so changing
 `model_id` without rechecking the map fails a test. New weights under the same path are not noticed.

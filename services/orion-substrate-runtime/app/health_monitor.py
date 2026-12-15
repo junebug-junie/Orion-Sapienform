@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Literal
 from uuid import uuid4
@@ -59,14 +59,24 @@ class HealthCheck:
     healthy: bool
     severity: Severity
     message: str = ""
+    # Stored with the card, so an outage can be queried afterwards.
+    details: dict[str, object] = field(default_factory=dict)
 
 
-def _check(key: str, *, healthy: bool, severity: Severity, message_if_unhealthy: str) -> HealthCheck:
+def _check(
+    key: str,
+    *,
+    healthy: bool,
+    severity: Severity,
+    message_if_unhealthy: str,
+    details: dict[str, object] | None = None,
+) -> HealthCheck:
     return HealthCheck(
         key=key,
         healthy=healthy,
         severity=severity,
         message=message_if_unhealthy if not healthy else "",
+        details=details or {},
     )
 
 
@@ -86,6 +96,7 @@ def _graph_loop_checks(status: dict[str, dict]) -> list[HealthCheck]:
                 f"{loop['last_progress_age_sec'] / 60:.0f} min "
                 f"({loop['stuck_threads']} hung threads). Look for *_tick_timed_out in its log."
             ),
+            details={"loop": name, **loop},
         )
         for name, loop in status.items()
     ]
@@ -354,6 +365,7 @@ class HealthMonitor:
                 severity=severity,
                 require_ack=True,
                 context={
+                    **check.details,
                     "source_service": _SOURCE_SERVICE,
                     "reason": check.key,
                     "event_kind": "orion.substrate_runtime.health.attention.v1",

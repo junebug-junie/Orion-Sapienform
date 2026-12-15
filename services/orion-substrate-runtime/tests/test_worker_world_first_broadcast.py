@@ -41,7 +41,7 @@ def _snapshot():
         node_id="node:concept.hot", label="unresolved contradiction",
         metadata={"dynamic_pressure": 0.9}, signals=SimpleNamespace(confidence=0.8),
     )
-    return SimpleNamespace(nodes={"node:concept.hot": node})
+    return SimpleNamespace(nodes={"node:concept.hot": node}, scan_receipt=SimpleNamespace(complete=True))
 
 
 def _tick(worker):

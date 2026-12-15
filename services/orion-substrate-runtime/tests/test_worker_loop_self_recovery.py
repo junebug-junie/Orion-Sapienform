@@ -666,8 +666,11 @@ def test_a_round_on_an_old_graph_copy_is_not_progress(monkeypatch):
 
     assert run_both() == [True, True]
     assert worker._store.save_attention_broadcast.call_count == 1
+    # The history is Orion's record of their own attention: the hole must show.
+    worker._store.save_attention_broadcast_history.assert_not_called()
     receipt.complete = True  # still stale: an ordinary write during the round sets that
     assert run_both() == [False, False]
+    worker._store.save_attention_broadcast_history.assert_called_once()
 
 
 def test_a_missing_scan_receipt_is_only_fine_for_a_store_that_never_makes_one(caplog):

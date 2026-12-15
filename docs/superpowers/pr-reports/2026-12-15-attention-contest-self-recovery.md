@@ -20,7 +20,7 @@ If a call hangs, the loop gives up on it, logs where it hung, and runs the next 
 
 ## What this does not do
 
-It does not say what hung on 2026-12-10; nothing saved that. The next hang will name itself. It does not change how a winner is picked. It is not deployed, so recovery is UNVERIFIED on the running system. A contest row computed from the last good graph copy still looks like any other row (issue #5128), but such rounds no longer count as progress. The loops still cannot recover if the whole process freezes.
+It does not say what hung on 2026-12-10; nothing saved that. The next hang will name itself. It does not change how a winner is picked. It is not deployed, so recovery is UNVERIFIED on the running system. A round whose graph read failed no longer writes a history row, so it shows as a gap. The single current row is still updated from the old copy, and a read that skipped many edges still looks clean (issue #5128). The loops still cannot recover if the whole process freezes.
 
 ## Summary
 
@@ -61,7 +61,7 @@ Both loops awaited a thread with no time limit. The shared graph client had no r
 - Added: `graph_loops_ok` and `graph_loops` on `GET /health`; they count toward `ok`
 - Removed: none
 - Renamed: none
-- Behavior changed: the single stored contest row ignores a write older than itself
+- Behavior changed: the single stored contest row ignores a write older than itself; a contest whose graph read failed adds no row to `substrate_attention_broadcast_log`
 - Compatibility notes: `should_stop` is optional; other callers are unchanged
 
 ## Env/config changes
@@ -96,6 +96,7 @@ The service's evals ran in the first command. No eval covers a hung call; the te
 ```text
 docker compose config: the four keys resolve.
 Live Postgres EXPLAIN of the guarded contest upsert: accepted.
+The save and the history insert ran on a throwaway Postgres 15 loaded with pg_dump --schema-only of the two live tables: passed.
 psycopg2 accepts tcp_user_timeout.
 No image was built: a build here could replace the image name the live service uses.
 ```
@@ -153,6 +154,18 @@ A subagent reviewed the first commit and found no blocker. The second commit fix
 - Finding: a FalkorDB store with no scan receipt counted as a good read, and the stores that never make a receipt said nothing about it.
   - Fix: no receipt from FalkorDB's store is not progress. Any other stored graph logs `substrate_graph_copy_age_unknown` once at start.
   - Evidence: `test_a_missing_scan_receipt_is_only_fine_for_a_store_that_never_makes_one`
+- Orion's third review (4 questions) led to two changes:
+- Finding: a round on an old graph copy still added a fresh-looking row to the attention history.
+  - Fix: that round writes no history row and logs that it skipped it.
+  - Evidence: `test_a_round_on_an_old_graph_copy_is_not_progress`
+- Finding: after a stall, the stored alert did not carry its numbers as fields.
+  - Fix: the card's context holds the loop, the age of its last output, the limit and the stuck threads.
+  - Evidence: `test_the_running_worker_alerts_on_a_stalled_graph_loop`
+
+A subagent reviewed these two changes and found two side effects of the gap, both only in a long FalkorDB outage. Neither is fixed here:
+
+- A car drive could not be linked to the car session, because that link is read from the skipped row. None of the 3,108 rows of the last 7 days held a car session.
+- The reverie gate can count the gap as calm. Any gap does this today (issue #5142).
 
 ## Restart required
 
@@ -167,6 +180,6 @@ scripts/safe_docker_build.sh orion-substrate-runtime up -d --build
 - Severity: low
 - Concern: a round that is slow but healthy could be abandoned. The longest normal contest gap in the week to 2026-12-15 was 436 s (limit 900 s); the longest dynamics gap was 746 s (limit 1800 s).
 - Mitigation: the limits are settings, and each abandoned round is logged as `*_tick_timed_out`.
-- Issues opened: issue #5119, issue #5128, issue #5137, issue #5138, issue #5139. Issues closed: none; issue #5004 closes on live evidence.
+- Issues opened: issue #5119, issue #5128, issue #5137, issue #5138, issue #5139, issue #5141, issue #5142. Issues closed: none; issue #5004 closes on live evidence.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

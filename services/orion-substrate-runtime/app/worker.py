@@ -3985,9 +3985,8 @@ class BiometricsSubstrateWorker:
             stored = self._store.save_attention_broadcast(
                 projection, include_world_body_hold=include_hold
             )
-            if stored is not False and _graph_read_ok(
-                store, getattr(state, "scan_receipt", None)
-            ):
+            graph_ok = _graph_read_ok(store, getattr(state, "scan_receipt", None))
+            if stored is not False and graph_ok:
                 # Neither a skipped older write nor a round on an old graph copy
                 # is progress: the contest would look alive while it is frozen.
                 self._graph_loop_runners()[0].mark_progress()
@@ -3999,14 +3998,19 @@ class BiometricsSubstrateWorker:
                 logger.exception("substrate_coalition_dwell_persist_failed")
             if tick_abandoned():
                 return
-            try:
-                self._store.save_attention_broadcast_history(
-                    projection,
-                    retention_hours=s.attention_broadcast_log_retention_hours,
-                    include_world_body_hold=include_hold,
-                )
-            except Exception:
-                logger.exception("substrate_attention_broadcast_history_persist_failed")
+            if graph_ok:
+                try:
+                    self._store.save_attention_broadcast_history(
+                        projection,
+                        retention_hours=s.attention_broadcast_log_retention_hours,
+                        include_world_body_hold=include_hold,
+                    )
+                except Exception:
+                    logger.exception("substrate_attention_broadcast_history_persist_failed")
+            else:
+                # The row cannot say it came from an old copy (issue #5128), and Orion
+                # reads this table as their own attention. A gap is the honest record.
+                logger.warning("substrate_attention_broadcast_history_skipped reason=old_graph_copy")
             logger.info(
                 "substrate_attention_broadcast_completed selected=%s loop=%s "
                 "open_loops=%d",

@@ -91,6 +91,7 @@ def test_health_degrades_when_a_graph_loop_stalls(monkeypatch):
 def test_the_running_worker_alerts_on_a_stalled_graph_loop(monkeypatch):
     """Through the worker's own monitor, so the wiring is covered too."""
     import sys
+    from types import SimpleNamespace
 
     main = _import_main(monkeypatch)
     worker = main.worker
@@ -116,6 +117,16 @@ def test_the_running_worker_alerts_on_a_stalled_graph_loop(monkeypatch):
     assert [(c.key, c.severity, r) for c, r in sent] == [
         ("substrate_graph_loop_stalled:attention_contest", "critical", False)
     ]
+    # What Orion can query after the outage: the stored card carries the numbers.
+    cards = []
+    monkeypatch.setattr(monitor, "_client", SimpleNamespace(
+        attention_request=lambda **kw: cards.append(kw["context"]) or SimpleNamespace(ok=True)))
+    assert type(monitor)._publish(monitor, sent[0][0], recovered=False) is True
+    assert cards[0]["reason"] == "substrate_graph_loop_stalled:attention_contest"
+    assert cards[0]["loop"] == "attention_contest"
+    assert cards[0]["last_progress_age_sec"] > cards[0]["stalled_after_sec"] > 0
+    assert cards[0]["stuck_threads"] == 0
+
     contest.mark_progress()
     monitor.run_tick()
     assert sent[-1][1] is True and len(sent) == 2

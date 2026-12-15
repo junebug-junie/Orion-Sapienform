@@ -40,6 +40,8 @@ Juniper can see on the main Hub page that a machine is resting or waking, withou
 - `services/orion-hub/templates/index.html`: the pill on the button
 - `services/orion-hub/static/js/rest-mode.test.js`, `services/orion-hub/tests/test_rest_mode_routes.py`: tests
 
+- `services/orion-hub/tests/test_endogenous_outreach.py`: one unrelated test that sometimes hung in CI. It assumed a send takes its lock after one pause. It now waits for the lock.
+
 ## Schema / bus / API / env changes
 
 None.

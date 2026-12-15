@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
-from orion.rest_mode.state import LLM_HOST, rested_during, resting_hosts
+from orion.rest_mode.state import LLM_HOST, RESTABLE_HOSTS, rested_during, resting_hosts
 from orion.schemas.rest_mode import REST_MODE_REDIS_KEY, RestModeStateV1
 
 logger = logging.getLogger("orion.rest_mode")
@@ -102,6 +102,11 @@ class RestReader:
         unknown reads as no."""
         self.refresh_sync()
         return rested_during(self.state, LLM_HOST, start, end)
+
+    def any_rested(self, start: datetime, end: datetime) -> bool:
+        """The same for any host that can rest: a machine's own readings (watts, heat, load) are not its usual day."""
+        self.refresh_sync()
+        return any(rested_during(self.state, host, start, end) for host in RESTABLE_HOSTS)
 
     def refresh_sync(self) -> frozenset[str]:
         if self._url and self._due():

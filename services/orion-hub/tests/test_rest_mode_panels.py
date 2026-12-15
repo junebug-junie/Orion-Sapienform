@@ -49,3 +49,29 @@ def test_a_silent_node_says_why(monkeypatch, resting, error):
 
 def test_the_pool_history_does_not_count_a_rest_as_failures():
     assert "reason IS DISTINCT FROM 'shed:host_resting'" in gpu_pool_routes._AGG
+
+
+@pytest.mark.parametrize("resting,blocked", [(["circe"], "host_resting"), (["hecate"], None), ([], None)])
+def test_curiosity_does_not_start_a_run_nothing_can_answer(resting, blocked):
+    from test_curiosity_investigation import _FakeBus, _loop
+
+    loop = _loop(_FakeBus())
+    asyncio.run(loop._rest.refresh(lambda: _redis(*resting)))   # cached for this tick
+    assert asyncio.run(loop.tick()) == blocked
+
+
+@pytest.mark.parametrize("resting,severity,channels", [
+    (["circe"], "info", ["in_app"]), ([], "critical", ["in_app", "email"])])
+def test_an_urgent_run_waiting_on_a_resting_host_emails_nobody(resting, severity, channels):
+    from test_urgent_report import _Notify, _incident, _progress, _reporter, _run_watch
+
+    async def reader(run_id):
+        return _progress(past=False)
+
+    notify = _Notify()
+    reporter = _reporter(notify=notify, reader=reader)
+    asyncio.run(reporter._rest.refresh(lambda: _redis(*resting)))
+    _run_watch(reporter, _incident())
+    [req] = [r for r in notify.sent if r.dedupe_key.endswith(":no_gpu")]
+    assert (req.severity, req.channels_requested) == (severity, channels)
+    assert ("resting" in req.body_text) is bool(resting)

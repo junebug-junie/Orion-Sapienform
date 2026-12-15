@@ -38,6 +38,8 @@ from orion.cognition.github_compactor.digest import (
     build_quiet_day_digest,
     stable_github_compactor_journal_entry_id,
 )
+from orion.rest_mode.state import LLM_HOST
+from orion.rest_mode.store import RestReader
 from orion.schemas.compactor_digest_run import (
     COMPACTOR_DIGEST_WORKFLOW,
     DURABLE_DIGEST_KEY,
@@ -408,15 +410,19 @@ async def _emit_workflow_notify(
     if not _should_notify(notify_on=notify_on, ok=ok):
         return
     status = "completed" if ok else "failed"
-    event_kind = "orion.workflow.completed" if ok else "orion.workflow.failed"
-    title = f"Workflow {workflow_name} {status}"
-    body = f"{workflow_name} {status}.\n\n{final_text}".strip()
+    if not ok and LLM_HOST in await asyncio.to_thread(RestReader(get_settings().orion_bus_url).refresh_sync):
+        # The model host is powered down on purpose: say the workflow did not run, not that it broke.
+        status = "resting"
+    event_kind = f"orion.workflow.{status}"
+    outcome = "did not run: Orion is resting" if status == "resting" else status
+    title = f"Workflow {workflow_name} {outcome}"
+    body = f"{workflow_name} {outcome}.\n\n{final_text}".strip()
     preview = body[:280]
     try:
         notification = NotificationRequest(
             source_service=source.name or "orion-cortex-orch",
             event_kind=event_kind,
-            severity="info" if ok else "warning",
+            severity="warning" if status == "failed" else "info",
             title=title,
             body_text=body,
             body_md=final_text,

@@ -7,6 +7,8 @@ import json
 import logging
 
 from orion.core.bus.async_service import OrionBusAsync
+from orion.rest_mode.state import LLM_HOST
+from orion.rest_mode.store import RestReader
 from orion.schemas.memory_consolidation import MemoryTurnPersistedV1
 
 from app.boundary import legacy_view
@@ -149,14 +151,17 @@ async def run_classify_retry_loop(
     suggest_runner: ConsolidationSuggestRunner,
 ) -> None:
     interval = max(60, int(settings.MEMORY_CLASSIFY_RETRY_INTERVAL_SEC))
+    rest = RestReader()
     while True:
         try:
-            await retry_degraded_classifies(
-                pool=pool,
-                bus=bus,
-                window_store=window_store,
-                suggest_runner=suggest_runner,
-            )
+            # Every retry needs a model on LLM_HOST. While it rests nothing is asked and no attempt is spent.
+            if LLM_HOST not in await rest.refresh(lambda: bus.redis):
+                await retry_degraded_classifies(
+                    pool=pool,
+                    bus=bus,
+                    window_store=window_store,
+                    suggest_runner=suggest_runner,
+                )
         except Exception:
             logger.exception("memory_classify_retry_loop_error")
         await asyncio.sleep(interval)

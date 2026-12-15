@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 
 from app.settings import get_settings
 from app.worker import EmbodimentWorker
+from orion.rest_mode.store import RestReader
 from orion.embodiment.aitown_client import AitownClientError
 
 
@@ -22,6 +23,7 @@ _LIVE_WORLD_ID = "m174spk0rd4namch9qvt53fs4x8a4f62"
 
 def _worker() -> EmbodimentWorker:
     w = EmbodimentWorker.__new__(EmbodimentWorker)
+    w._rest = RestReader()
     w._settings = get_settings()
     w._bus = object()
     w._stop = asyncio.Event()

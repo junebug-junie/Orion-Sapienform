@@ -25,6 +25,8 @@ RESTABLE_HOSTS: tuple[str, ...] = get_args(RestableHost)
 # orion/rest_mode/tests/test_rest_mode_state.py). While it rests there is no model to answer, so a failed turn or a
 # timed-out model call says nothing new. hecate serves only agent-deep: its rest excuses no chat failure.
 LLM_HOST = "circe"
+# Where the AI Town stack runs (mesh-utilities/common/include_services_circe.txt).
+AITOWN_HOST = "circe"
 
 # Heartbeat ``node`` values that are not a host name. orion-llamacpp-host hard-codes "llamacpp-node"
 # (services/orion-llamacpp-host/app/main.py) and runs on circe only (live equilibrium:state, 2026-12-15).

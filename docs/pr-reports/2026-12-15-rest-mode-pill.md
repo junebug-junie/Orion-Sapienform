@@ -31,7 +31,7 @@ Juniper can see on the main Hub page that a machine is resting or waking, withou
 - The Rest mode button on the Hub now has a pill, like the "1 lent" pill on GPU leases. It says "1 at rest" when one machine is resting.
 - While a machine is starting again it says "1 waking", then "1 starting" for the 10 minutes its services get to come up.
 - The pill counts machines whose alarms are held right now. When no alarms are held there is no pill.
-- It updates once a minute, and at once when you mark a machine, open the window, or come back to the browser tab. Hover shows which machine.
+- It updates once a minute, and at once when you mark a machine, open the window, or come back to the browser tab. Hover shows which machine, and says "still running" while a machine is marked as resting but has not shut down yet.
 - If the rest record cannot be read, the pill says "rest ?" and hover shows the error. The last known count is not kept.
 
 ## Files changed
@@ -70,13 +70,17 @@ None.
   - Fix: it reads at once when the tab comes back.
   - Evidence: `a tab that comes back reads at once`, and the Chromium run
 
+- Finding (Orion): "1 at rest" also shows for a machine that is marked but still on.
+  - Fix: hover says "resting, still running" until its heartbeats have stopped.
+  - Evidence: `the pill updates with the modal closed, and says the host has not shut down yet`, and the Chromium run
+
 ## Evals run
 
 None. This is a display change.
 
 ## Restart required
 
-None. The Hub serves `static` and `templates` straight from the primary checkout and reads the page template on every load, so pulling `main` there puts this live. Reload the page to see it. Ask Juniper before the pull.
+None. The Hub serves `static` and `templates` straight from the primary checkout, `/mnt/scripts/Orion-Sapienform`, and reads the page template on every load, so pulling `main` there puts this live. Reload the page to see it. Ask Juniper before the pull. Proof after it: `curl -s http://localhost:8080/static/js/rest-mode.js | grep -c restModePill` is 0 today and must be above 0. Then hecate shows in the pill the next time Juniper puts it to rest.
 
 ## Risks / concerns
 

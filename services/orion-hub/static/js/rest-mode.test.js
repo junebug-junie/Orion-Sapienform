@@ -59,8 +59,12 @@ test('click, confirm, post, render', {skip: !JSDOM && 'jsdom not installed'}, as
   reply = {ok: true, body: {hosts: [host(), host({host: 'hecate', status: 'resting', alarms_held: true})], power_control: false}};
   polls[0]();
   await tick();
-  assert.deepEqual([pill.hidden, pill.textContent, pill.title], [false, '1 at rest', 'hecate: resting'],
-    'the pill updates with the modal closed');
+  assert.deepEqual([pill.hidden, pill.textContent, pill.title], [false, '1 at rest', 'hecate: resting, still running'],
+    'the pill updates with the modal closed, and says the host has not shut down yet');
+  reply = {ok: true, body: {hosts: [host({host: 'hecate', status: 'resting', alarms_held: true, heartbeats_stopped: true})], power_control: false}};
+  polls[0]();
+  await tick();
+  assert.equal(pill.title, 'hecate: resting');
   reply = {ok: true, body: {hosts: [host()], power_control: false}};
   await modal.open();
   assert.equal(pill.hidden, true);

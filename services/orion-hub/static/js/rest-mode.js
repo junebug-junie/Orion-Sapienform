@@ -83,7 +83,8 @@
 
     function render(state) {
       setPill(pillText(state.hosts), (state.hosts || []).filter((h) => h.alarms_held)
-        .map((h) => `${h.host}: ${h.status === 'awake' ? 'starting' : h.status}`).join(', '));
+        .map((h) => `${h.host}: ${h.status === 'awake' ? 'starting' : h.status}${
+          h.status === 'resting' && !h.heartbeats_stopped ? ', still running' : ''}`).join(', '));
       list.textContent = '';
       (state.hosts || []).forEach((h) => {
         const d = describeHost(h, Date.now());

@@ -129,7 +129,9 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 - Concern: hecate's model has answered only two stance requests, both about technical work. How it does on personal or emotional messages is not known.
 - Mitigation: only deep thinker turns use it. Reverting this PR and rebuilding Hub puts the step back.
 - Concern: personal messages on hecate's stance are UNVERIFIED (issue #5186).
-- Issues opened: issue #5154, issue #5184 (stance ledger columns never filled), issue #5186 (side-by-side stance check). Issues closed: none.
+- Concern: the final check and repair still need circe's chat card. If the check gets no seat, the draft goes to repair. If repair also gets no seat, the turn ends in an error and Hub shows the unchecked draft, cut at 2,000 characters (issue #5196).
+- Limit of the records: `llm_call_usage` holds only calls that reached a model. A refused call is in `gpu_pool_events` (`event='unavailable'`, with the reason).
+- Issues opened: issue #5196 (draft cut when repair fails), issue #5154, issue #5184 (stance ledger columns never filled), issue #5186 (side-by-side stance check). Issues closed: none.
 
 ## PR link
 

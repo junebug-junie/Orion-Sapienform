@@ -1,0 +1,122 @@
+# feat(hub): a deep thinker turn forms its stance on hecate
+
+## Why this exists
+
+Juniper wants to run a chat turn and a deep thinker turn at the same time. Today they collide. Before its main work on hecate, a deep thinker turn forms a stance on the message, and that step runs on circe's chat GPU, which does one job at a time. On 2026-12-15 two deep thinker turns died there after about four and a half minutes each, while hecate sat idle.
+
+## The broader arc
+
+Hecate's deep reasoning lane (`docs/runbooks/hecate-deep-thinking.md`): a slow, long-context model for hard work. This moves one more step of such a turn onto that machine.
+
+## What came before
+
+- PR #5127 made hecate accept Hub agent turns at all. Its live check found this problem.
+
+## Related tickets
+
+- Part of issue #5154 (a chat turn can wait minutes for the chat GPU while background work holds it). That issue stays open: ordinary chat turns can still hit it.
+
+## What this changes
+
+- A Hub turn in Agent mode with deep thinker picked forms its stance on hecate.
+- Every other turn forms its stance where it did before.
+
+## What this does not do
+
+- **The end of the turn still uses the chat GPU.** After the main work, Orion checks the answer and may rewrite it. Both steps still run on the `chat` route, so a deep thinker turn can still wait there. `config/gpu_pool.yaml` keeps that check off hecate on purpose. Moving it needs a replay test and Juniper's decision.
+- It does not let a chat turn interrupt background work on the chat GPU.
+- It does not add a fallback. If hecate is off or resting, the turn stops at the stance step. Its main work would have been refused anyway.
+
+## Summary
+
+- New `stance_route_for_model_label` in `orion/llm/routes.py`: agent model, route `agent`; deep thinker model, route `deep.thinker.v1`; anything else, no override.
+- Hub uses it when it builds the stance request. orion-thought, cortex-exec and the gateway already pass that route through.
+
+## Outcome moved
+
+A deep thinker turn no longer needs the chat GPU to start. UNVERIFIED live until hecate is awake.
+
+## Current architecture
+
+Hub sent a route for the stance step only for agent-lane turns. For a deep thinker turn it sent none, and cortex-exec then used its default, `chat`.
+
+## Architecture touched
+
+Hub's turn orchestrator and the shared route list. Turns that hold a GPU reservation are unchanged.
+
+## Files changed
+
+- `orion/llm/routes.py`: the helper
+- `orion/hub/turn_orchestrator.py`: uses it
+- `services/orion-hub/tests/test_turn_orchestrator_ws_frames.py`: which turns get which route
+- `services/orion-cortex-exec/tests/test_default_llm_route_for_step.py`: pins that exec accepts the route
+
+## Schema / bus / API changes
+
+- Added: none
+- Removed: none
+- Renamed: none
+- Behavior changed: `StanceReactRequestV1.llm_route` can now be `deep.thinker.v1`
+- Compatibility notes: the field already exists and the running services already accept this value
+
+## Env/config changes
+
+- Added keys: none
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: not needed
+- local `.env` synced with `python scripts/sync_local_env_from_example.py`: not needed
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+orion-hub: turn orchestrator, utterance origin, curiosity, thought client   241 passed
+orion/harness compute lane, orion/schemas stance route, orion/llm            72 passed
+orion-cortex-exec: test_default_llm_route_for_step.py                        14 passed
+```
+
+## Evals run
+
+```text
+None yet. Owed before merge: real stance requests on hecate, checked for valid JSON, quality and speed.
+```
+
+## Docker/build/smoke checks
+
+```text
+Two live stance requests with this route, 17:33 UTC (2cd557f3, b81ba31d). Both reached hecate's
+lane with the route intact. Both were refused: shed:host_resting, because Juniper had put hecate to rest.
+No stance has run on hecate's model yet.
+```
+
+## Review findings fixed
+
+- Finding: the final check and repair still use the chat route, so the wait can move to the end of the turn.
+  - Fix: not in this PR. Stated above; waits on Juniper.
+  - Evidence: `orion/harness/finalize.py` `resolve_finalize_llm_lane`
+- Finding: heat can refuse this route, and cannot refuse `chat`.
+  - Fix: none needed. The main work uses the same route, so a hot cabinet already stopped these turns.
+  - Evidence: `config/gpu_pool.yaml` routes
+- Finding: the exec test pins old behaviour and does not guard this change.
+  - Fix: none needed. The Hub test covers the new behaviour.
+  - Evidence: `test_stance_runs_on_hecate_only_for_deep_thinker_turns`
+
+## Restart required
+
+After merge, from the clean primary `main` checkout, once Juniper says yes to this restart:
+
+```bash
+scripts/safe_docker_build.sh orion-hub up -d --build
+```
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: hecate's model has never answered a stance request. The request asks for JSON output, thinking off, token probabilities and up to 8,000 tokens. If hecate's server rejects any of those, every deep thinker turn stops at the stance step.
+- Mitigation: do not merge until the live stance test passes. It needs hecate awake, not a deploy.
+- Issues opened: issue #5154. Issues closed: none.
+
+## PR link
+
+PENDING

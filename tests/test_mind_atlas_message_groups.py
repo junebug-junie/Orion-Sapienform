@@ -1,6 +1,6 @@
 """Message clouds: grouped on read from stored contacts."""
 
-from orion.mind_atlas.message_groups import message_groups
+from orion.mind_atlas.message_groups import _names, message_groups
 
 
 def _sent(src, dst, count):
@@ -62,6 +62,13 @@ def test_a_fixed_record_gives_fixed_ids_names_and_members():
             {"id": "mg:1", "name": "gpu pool · lease", "channels": ["orion:gpu_pool:lease", "orion:gpu_pool:state"], "organs": ["durable-runs", "gpu-pool"]},
         ],
     }
+
+
+def test_two_groups_never_share_a_name_while_a_word_can_tell_them_apart():
+    mass = {"orion:gpu_pool:actuate:result": 5.0, "orion:gpu_pool:actuate:request": 4.0, "orion:vision:frames": 9.0}
+    names = _names({0: ["orion:gpu_pool:actuate:result"], 1: ["orion:gpu_pool:actuate:request"], 2: ["orion:vision:frames"]}, mass)
+    assert len(set(names.values())) == 3
+    assert "result" in names[0] and "request" in names[1]
 
 
 def test_only_message_rails_count():

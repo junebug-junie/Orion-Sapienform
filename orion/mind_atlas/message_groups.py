@@ -34,11 +34,19 @@ def _names(groups: Mapping[int, Iterable[str]], mass: Mapping[str, float]) -> di
                 words[word] += mass.get(channel, 0.0)
         counts[key] = words
     seen_in: Counter = Counter(word for words in counts.values() for word in words)
-    out: dict[int, str] = {}
-    for key, words in counts.items():
-        ranked = sorted(words, key=lambda w: (-words[w] * math.log(1 + len(counts) / seen_in[w]), w))
-        out[key] = " · ".join(word.replace("_", " ") for word in ranked[:2]) or "unnamed group"
-    return out
+    ranked = {
+        key: sorted(words, key=lambda w: (-words[w] * math.log(1 + len(counts) / seen_in[w]), w))
+        for key, words in counts.items()
+    }
+    size = {key: 2 for key in ranked}
+    while True:
+        out = {key: " · ".join(w.replace("_", " ") for w in ranked[key][: size[key]]) or "unnamed group" for key in ranked}
+        used = Counter(out.values())
+        same = [key for key in ranked if used[out[key]] > 1 and size[key] < len(ranked[key])]
+        if not same:
+            return out
+        for key in same:  # two groups with one name each take one more word
+            size[key] += 1
 
 
 def message_groups(contacts: Iterable[Mapping[str, Any]]) -> dict[str, Any]:

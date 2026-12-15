@@ -322,6 +322,30 @@ function tenClouds(newest) {
   };
 }
 
+test("a gap as the first window does not hide the message clouds", { skip: !JSDOM }, () => {
+  const body = tenClouds();
+  body.windows.unshift({ gap: true, window_start: "2026-12-11T18:00:00Z", window_end: "2026-12-12T00:00:00Z", label: "missing window" });
+  const page = mounted({ windowsBody: body });
+  try {
+    assert.equal(page.$("#mindAtlas").getAttribute("data-clouds"), "messages");
+    assert.match(page.panel(), /1\.0k messages/);
+  } finally { page.done(); }
+});
+
+test("an organ that sent messages but has no stored path says both", { skip: !JSDOM }, async () => {
+  const api = hub();
+  const page = mounted(api.fetch);
+  try {
+    page.$("[data-ekg-tab='mesh']").click();
+    api.last("/windows").send(Object.assign({ grain: "6h" }, GROUPED));
+    await api.settle();
+    page.$("[data-panel] [data-organ='vision-host']").click();
+    api.last("/organ/vision-host").send({ tracts: [], contacts: [SENT("vision-host", "orion:vision:frames", 600)] });
+    await api.settle();
+    assert.match(page.panel(), /It sent 600 messages in this window\. No path is stored for them/);
+  } finally { page.done(); }
+});
+
 test("share is of this window, and growth is against the window before", { skip: !JSDOM }, () => {
   const model = atlas.buildModel(tenClouds());
   assert.deepEqual(model.messageClouds[1].map((c) => c.mass), [300, 100, 50, 101, 100, 100, 100, 100, 49, 0]);

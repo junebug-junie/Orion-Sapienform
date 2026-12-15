@@ -81,9 +81,9 @@ The card fetched `/api/mind-atlas/windows` again for each unit, drew every view 
 ## Tests run
 
 ```text
-node --test services/orion-hub/static/js/mind-atlas.test.js      31 passed
+node --test services/orion-hub/static/js/mind-atlas.test.js      33 passed
 pytest services/orion-hub/tests/test_mind_atlas_routes.py        19 passed
-pytest tests/test_mind_atlas_message_groups.py                    5 passed
+pytest tests/test_mind_atlas_message_groups.py                    6 passed
 ```
 
 ## Evals run

@@ -813,7 +813,7 @@
     function timelineLens() { return mode === "clouds" ? (grouped() ? "messages" : "tokens") : mode === "cites" ? "cites" : lens || "messages"; }
 
     /* ---------- the two kinds of cloud: message groups and stored token groups ---------- */
-    function grouped() { return basis === "messages" && model.messageClouds.length > 0 && model.messageClouds[0].length > 0; }
+    function grouped() { return basis === "messages" && model.messageState === "ok"; }
     function fallbackLine() { return mode === "clouds" && windows().length && model.messageState !== "ok" ? FALLBACK[model.messageState] || "" : ""; }
     function unitWord() { return grouped() ? "messages" : cloudMassUnit(); }
     function cloudsAt(f) {
@@ -2164,7 +2164,12 @@
       }
       if (!tracts.length && !(organBody.cite_gaps || []).length && !(organBody.contacts || []).length) {
         html += '<p data-organ-empty="1">No path in this window, and no contact row for this name.</p>';
-      } else if (!tracts.length) html += "<p>No path in this window.</p>";
+      } else if (!tracts.length) {
+        var sent = (organBody.contacts || []).reduce(function (sum, c) { return sum + (c.rail === "bus_publish" ? Number(c.count) || 0 : 0); }, 0);
+        html += sent > 0
+          ? '<p data-sent-no-path="1">It sent ' + esc(fmt(sent)) + " messages in this window. No path is stored for them, so this does not show who they reached.</p>"
+          : "<p>No path in this window.</p>";
+      }
       return html;
     }
 
@@ -2247,7 +2252,7 @@
       cites: "Time runs upward. Each curve is one organ citing a past experience. Click a dot on the ring.",
     };
     var FEET = {
-      clouds: "Colours and places are computed from the members. They are not anatomy.",
+      clouds: "Names, colours and places are worked out for this page load, so they can change later. They are not anatomy.",
       mesh: "A link is two messages that share a correlation id, seen one after the other on different organs. Order of arrival, not cause.",
       block: "The same links as Mesh, stacked through time.",
       cites: "Read from the cites stored in each window.",

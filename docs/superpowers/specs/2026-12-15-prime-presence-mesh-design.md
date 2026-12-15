@@ -1,6 +1,8 @@
 # Prime's persistent presence and mesh cognition
 
-Status: DESIGN. Nothing here is built.
+Status: BEING REWRITTEN. Do not build from this version, and do not treat it as the architecture.
+
+On 2026-12-15 Juniper rejected this as the overall design. It describes monitoring that detects odd events. Juniper's proposal is a persistent presence whose processes explore, follow meaning, hand each other work, and stay in an ongoing relationship with Prime. The forecasting scouts below are kept as one component of the rewrite ("sentinels"). The decisions under "Missing questions" are withdrawn: Juniper accepted the defaults before seeing that they narrowed the proposal. Nothing here is built.
 Date: 2026-12-15.
 Builds on: `docs/superpowers/specs/2026-12-11-prime-wake-nod-design.md` (PR #5045, merged, not built). That design stays the time-order part of this one. Nothing in it changes.
 

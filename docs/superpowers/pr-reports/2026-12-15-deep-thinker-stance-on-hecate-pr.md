@@ -72,6 +72,7 @@ Hub's turn orchestrator and the shared route list. Turns that hold a GPU reserva
 
 ```text
 orion-hub: turn orchestrator, utterance origin, curiosity, thought client   241 passed
+  after Orion's review, orchestrator file again                           61 passed
 orion/harness compute lane, orion/schemas stance route, orion/llm            72 passed
 orion-cortex-exec: test_default_llm_route_for_step.py                        14 passed
 ```
@@ -107,6 +108,13 @@ Both parsed as a full stance. Times are the model call alone. The Hub half is no
   - Fix: none needed. The Hub test covers the new behaviour.
   - Evidence: `test_stance_runs_on_hecate_only_for_deep_thinker_turns`
 
+- Finding (Orion): the resting message names the chat machine, which is wrong when hecate rests.
+  - Fix: it now says a machine this turn needs.
+  - Evidence: `restingTurnText` in `services/orion-hub/static/js/app.js`
+- Finding (Orion): what happens with `judge`, or with hecate's model named in Orion mode?
+  - Fix: both pinned by tests. `judge` cannot be picked; a named model takes the stance with it.
+  - Evidence: `test_stance_runs_on_hecate_only_for_deep_thinker_turns`
+
 ## Restart required
 
 After merge, from the clean primary `main` checkout, once Juniper says yes to this restart:
@@ -120,7 +128,8 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 - Severity: low
 - Concern: hecate's model has answered only two stance requests, both about technical work. How it does on personal or emotional messages is not known.
 - Mitigation: only deep thinker turns use it. Reverting this PR and rebuilding Hub puts the step back.
-- Issues opened: issue #5154. Issues closed: none.
+- Concern: personal messages on hecate's stance are UNVERIFIED (issue #5186).
+- Issues opened: issue #5154, issue #5184 (stance ledger columns never filled), issue #5186 (side-by-side stance check). Issues closed: none.
 
 ## PR link
 

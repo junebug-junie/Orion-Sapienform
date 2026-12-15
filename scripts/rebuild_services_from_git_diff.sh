@@ -454,6 +454,7 @@ if [ "$LIST_ONLY" != "1" ] && [ -z "$ONLY_SERVICES" ]; then
             fi
         else
             APPLIER=""
+            rebuild_log "MIGRATION_APPLY failed reason=helper_missing"
         fi
         REPORT_RC=1
         if [ -f "$CHECKER" ]; then

@@ -114,7 +114,13 @@ apply_post_pull_migrations.py         not run live; its exact login form works. 
 - Finding (Orion, round 1): the outage script hid the reason a database flush failed.
   - Fix: it prints the first error line.
   - Evidence: `bash -n` and `outage_power.sh down --dry-run`; the failing path was not run.
-- Issues opened from this review: #5163 (nothing checks the live login rule), #5164 (the blind gate's fix line).
+- Finding (Orion, round 2): a missing migration script logged nothing.
+  - Fix: it logs `MIGRATION_APPLY failed reason=helper_missing`.
+  - Evidence: `bash -n`; that path has no test.
+- Finding (Orion, round 2): the new note could be read as "use the superuser login for anything".
+  - Fix: the note now says when to use it, and to use the service's own login otherwise.
+  - Evidence: `docs/agent-contract/docker-deploy.md`
+- Issues opened from this review: #5177 (stuck deploy steps reach no person), #5178 (prove the applier on the first real migration), #5163 (nothing checks the live login rule), #5164 (the blind gate's fix line).
 
 ## Restart required
 

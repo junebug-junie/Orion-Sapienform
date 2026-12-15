@@ -108,6 +108,13 @@ apply_post_pull_migrations.py         not run live; its exact login form works. 
 - Finding: six hand-run tools and two comments still show the old form.
   - Fix: added to issue #5150.
   - Evidence: the issue text
+- Finding (Orion, round 1): the migration step could fail every deploy and nobody would be told.
+  - Fix: each deploy logs `MIGRATION_APPLY ok|deferred|failed`, and two same failures are reported at session start.
+  - Evidence: `test_an_applier_that_cannot_log_in_twice_is_reported`
+- Finding (Orion, round 1): the outage script hid the reason a database flush failed.
+  - Fix: it prints the first error line.
+  - Evidence: `bash -n` and `outage_power.sh down --dry-run`; the failing path was not run.
+- Issues opened from this review: #5163 (nothing checks the live login rule), #5164 (the blind gate's fix line).
 
 ## Restart required
 

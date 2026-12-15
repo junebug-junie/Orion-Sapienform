@@ -443,6 +443,15 @@ if [ "$LIST_ONLY" != "1" ] && [ -z "$ONLY_SERVICES" ]; then
             (cd "$REPO_ROOT" && "$CHECK_PY" "$APPLIER" $APPLY_ARGS $MIGRATIONS </dev/null 2>&1)
             APPLY_RC=$?
             set -e
+            # One line per run, so an applier that cannot log in is reported at session start
+            # (scripts/check_rebuild_log.py). 3 = waiting for a backup; DEFERRED-APPLY logs that pass.
+            if [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
+                case "$APPLY_RC" in
+                    0) rebuild_log "MIGRATION_APPLY ok" ;;
+                    3) rebuild_log "MIGRATION_APPLY deferred" ;;
+                    *) rebuild_log "MIGRATION_APPLY failed reason=exit_$APPLY_RC" ;;
+                esac
+            fi
         else
             APPLIER=""
         fi

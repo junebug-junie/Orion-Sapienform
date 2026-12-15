@@ -500,6 +500,7 @@ def test_backup_defers_the_apply_until_after_the_other_rebuilds_then_retries_the
     assert "rebuilding the services the deploy gate refused: orion-hub" in completed.stdout
     events = [ln.split(" ", 4)[3] for ln in _log_lines(tmp_path)]
     assert "DEFERRED-APPLY" in events and "RETRY-AFTER-MIGRATION" in events
+    assert any(ln.endswith(" MIGRATION_APPLY deferred") for ln in _log_lines(tmp_path))
     assert _log_lines(tmp_path)[-1].endswith("DONE rebuilt=2 failed=")
 
 

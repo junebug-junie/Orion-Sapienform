@@ -124,6 +124,35 @@ class StorageTests(unittest.TestCase):
             storage.main()
         self.assertEqual(len(json.loads((published / 'graph.json').read_text())['nodes']), 2)
 
+    def test_published_graph_survives_deleting_the_publishing_worktree_storage(self):
+        # Issue #5101: the published link pointed into one worktree's folder.
+        output = storage.initialize(self.repo)
+        publisher, fresh = self.base / 'publisher', self.base / 'fresh'
+        for path in (publisher, fresh):
+            subprocess.run(['git', '-C', str(self.repo), 'worktree', 'add', '-qb', path.name, str(path)], check=True)
+        private = storage.initialize(publisher, output)
+        with patch.object(sys, 'argv', ['storage', 'publish', '--repo', str(publisher)]):
+            storage.main()
+        storage.shutil.rmtree(private.parent)
+        published = storage.storage_root() / 'published/graphify-out'
+        self.assertTrue(published.resolve().is_relative_to(storage.storage_root() / 'published'))
+        self.assertEqual(json.loads((published / 'graph.json').read_text()), self.graph)
+        self.assertEqual(json.loads((storage.initialize(fresh) / 'graph.json').read_text()), self.graph)
+
+    def test_failed_publish_keeps_the_previous_publication(self):
+        storage.initialize(self.repo)
+        argv = ['storage', 'publish', '--repo', str(self.repo)]
+        with patch.object(sys, 'argv', argv):
+            storage.main()
+        published = storage.storage_root() / 'published/graphify-out'
+        before = published.resolve()
+        with patch.object(sys, 'argv', argv), \
+             patch.object(storage.shutil, 'copy2', side_effect=OSError('disk full')):
+            with self.assertRaisesRegex(OSError, 'disk full'):
+                storage.main()
+        self.assertEqual(published.resolve(), before)
+        self.assertEqual(json.loads((published / 'graph.json').read_text()), self.graph)
+
     def test_interrupted_initial_checkpoint_recovers_on_retry(self):
         with patch.object(storage, 'checkpoint', side_effect=OSError('disk full')):
             with self.assertRaisesRegex(OSError, 'disk full'):

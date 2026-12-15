@@ -202,8 +202,14 @@ def main():
                 counts = validate_bundle(snapshot)
                 published = storage_root() / 'published'
                 with locked(published):
-                    pointer = published / ('.publish-' + uuid.uuid4().hex)
-                    pointer.symlink_to(os.path.relpath(snapshot, published), target_is_directory=True)
+                    # Copy, never link into the publisher's storage: deleting that
+                    # worktree's folder left every reader with a dead link (#5101).
+                    name = uuid.uuid4().hex
+                    staging = published / 'snapshots' / ('.partial-' + name)
+                    copy_verified(snapshot, staging, bundle=True)
+                    own = staging.rename(published / 'snapshots' / name)
+                    pointer = published / ('.publish-' + name)
+                    pointer.symlink_to(os.path.relpath(own, published), target_is_directory=True)
                     pointer.replace(published / 'graphify-out')
                 print(json.dumps(dict(path=str(published / 'graphify-out'), **counts)))
         else:

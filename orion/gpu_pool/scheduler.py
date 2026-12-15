@@ -668,7 +668,8 @@ def schedule(
             continue
         if lease.status == "retry_wait":
             if lease.deadline_at is not None and lease.deadline_at <= now:
-                out.append(Unavailable(lease.lease_id, "deadline"))
+                out.append(Unavailable(lease.lease_id, f"shed:{HOST_RESTING}" if lease.lease_id in resting_held
+                                       else "deadline"))
             elif lease.hold_lease_id is not None and lease.hold_lease_id not in hold_by_id:
                 out.append(Unavailable(lease.lease_id, "hold_not_granted"))   # never re-queue for a gone run
             elif lease.not_before is None or lease.not_before <= now:

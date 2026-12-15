@@ -7,7 +7,7 @@ wake has taken too long.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Iterable, Mapping, Optional, get_args
 
 from orion.schemas.rest_mode import (
@@ -142,8 +142,10 @@ def rest_windows(state: Optional[RestModeStateV1], host: str) -> list[tuple[date
         if t.host != host:
             continue
         if t.to_status == "awake":
-            # A dropped oldest transition leaves an end with no start: it began before anything kept.
-            out.append((began or datetime.min.replace(tzinfo=timezone.utc), t.at))
+            # A dropped oldest transition leaves an end with no start. When it began is unknown, and unknown means
+            # awake: that rest excuses nothing.
+            if began is not None:
+                out.append((began, t.at))
             began = None
         elif began is None:
             began = t.at

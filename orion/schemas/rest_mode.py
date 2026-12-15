@@ -6,7 +6,6 @@ host that is resting is not down: no reader may count its silence as a failure. 
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Literal, Optional
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -51,4 +50,4 @@ class RestModeStateV1(BaseModel):
     schema_version: Literal["rest_mode.v1"] = "rest_mode.v1"
     hosts: dict[RestableHost, HostRestV1] = Field(default_factory=dict)
     transitions: list[RestTransitionV1] = Field(default_factory=list)  # oldest first, the last MAX_REST_TRANSITIONS
-    updated_at: Optional[datetime] = None
+    updated_at: Optional[AwareDatetime] = None

@@ -33,8 +33,9 @@ def test_a_one_shot_request_is_refused_at_once_whatever_its_priority(priority):
     assert of(Unavailable, d) == [Unavailable("q", "shed:host_resting")] and grants(d) == {}
 
 
-def test_a_passed_deadline_names_the_rest_and_not_the_deadline():
-    d = run([lease("chat", lease_id="q", deadline_at=T0 - timedelta(seconds=1))], BOTH)
+@pytest.mark.parametrize("status", ["queued", "retry_wait"])
+def test_a_passed_deadline_names_the_rest_and_not_the_deadline(status):
+    d = run([lease("chat", status, lease_id="q", deadline_at=T0 - timedelta(seconds=1))], BOTH)
     assert of(Unavailable, d) == [Unavailable("q", "shed:host_resting")]
 
 

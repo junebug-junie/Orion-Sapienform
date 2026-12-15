@@ -13,7 +13,16 @@ on:
       - 'orion/gpu_pool/**'
       - 'orion/grammar/act_ledger.py'
       - 'services/orion-equilibrium-service/**'
+      - 'services/orion-actions/**'
+      - 'services/orion-cortex-orch/app/workflow_runtime.py'
+      - 'services/orion-cortex-orch/tests/test_rest_mode_workflow_notify.py'
+      - 'services/orion-graph-compression/**'
+      - 'services/orion-memory-consolidation/**'
+      - 'services/orion-thought/app/visual_chain_health_monitor.py'
+      - 'services/orion-thought/tests/test_rest_mode.py'
+      - 'services/orion-sql-writer/app/main.py'
       - '.github/workflows/rest-mode-tests.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -43,3 +52,40 @@ jobs:
         run: |
           PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider \
             tests/test_rest_mode.py tests/test_self_signal_outcome_rollup.py
+  # The readers whose rest tests no other workflow runs. One venv each: their pins differ.
+  readers:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {service: orion-actions, tests: tests/test_rest_mode.py}
+          - {service: orion-cortex-orch, tests: tests/test_rest_mode_workflow_notify.py}
+          - {service: orion-graph-compression, tests: tests/test_worker_degraded.py}
+          - {service: orion-memory-consolidation, tests: tests/test_retry_failed_windows.py}
+          - {service: orion-thought, tests: tests/test_rest_mode.py}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-actions/requirements.txt
+            services/orion-cortex-orch/requirements.txt
+            services/orion-graph-compression/requirements.txt
+            services/orion-memory-consolidation/requirements.txt
+            services/orion-thought/requirements.txt
+      - run: pip install -r services/${{ matrix.service }}/requirements.txt pytest pytest-asyncio
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-actions/requirements.txt
+            services/orion-cortex-orch/requirements.txt
+            services/orion-graph-compression/requirements.txt
+            services/orion-memory-consolidation/requirements.txt
+            services/orion-thought/requirements.txt
+      - working-directory: services/${{ matrix.service }}
+        run: PYTHONPATH=${{ github.workspace }}:. python -m pytest -q -p no:cacheprovider ${{ matrix.tests }}

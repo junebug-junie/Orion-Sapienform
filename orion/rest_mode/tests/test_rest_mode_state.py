@@ -111,6 +111,12 @@ def test_registered():
     assert resolve("RestModeStateV1") is RestModeStateV1
 
 
+def test_a_rest_whose_start_was_dropped_excuses_nothing():
+    s = R.set_status(rest(), "circe", "awake", now=T + 60 * MIN, by="heartbeat")
+    cut = s.model_copy(update={"transitions": s.transitions[1:]})
+    assert R.rest_share(s, "circe", T, T + 60 * MIN) == 1.0 and R.rest_share(cut, "circe", T, T + 60 * MIN) == 0.0
+
+
 def test_rest_share_and_change():
     s = R.set_status(rest(), "circe", "awake", now=T + 60 * MIN, by="heartbeat")
     assert R.rest_share(s, "circe", T - 60 * MIN, T + 60 * MIN) == 0.5

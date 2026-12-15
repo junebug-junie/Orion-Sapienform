@@ -17,6 +17,7 @@ This is the first patch of the arc. It builds on the GPU pool's existing "refuse
 - A long job whose deadline passes during a rest still ends as failed. It must be fixed before Patch 2: issue #5110.
 - Some screens and rows still say failed, timeout or unreachable during a rest: issue #5111.
 - Two services name the wrong machine by default, so their silence could read as down: issue #5112.
+- Rest mode must be proven once on a real shutdown of hecate before the power-off patch: issue #5118.
 
 ## What this changes
 
@@ -87,7 +88,7 @@ orion-llm-gateway 707 passed   orion-thought 673 passed, 31 skipped   orion-acti
 orion-memory-consolidation 282 passed, 11 skipped   orion-embodiment 197 passed   orion-graph-compression 62 passed
 orion-prediction (rest, turn bets) 56 passed
 orion-cortex-orch 264 passed, 34 failed: the same 34 fail on main
-orion-cortex-exec: not proven. The full suite stops at collection ("Verb already registered"); this patch does not touch it.
+orion-cortex-exec: not proven. The full suite stops at collection ("Verb already registered"), on main too; this patch does not touch it.
 Static CI gates: 65 of 65 passed
 ```
 
@@ -110,6 +111,10 @@ Not run. No image, port or dependency changed.
 - Finding: any workflow failure during a rest read as resting. Fix: only a pool refusal does. Evidence: `test_rest_mode_workflow_notify.py`
 - Finding: a run on a machine going to rest failed on its deadline. Fix: its seat is recalled and it queues again. Evidence: `test_a_run_whose_host_went_to_rest_gives_its_seat_back_and_its_own_call_says_why`
 - Finding: a GPU load in progress was dropped too early. Fix: only after the machine's heartbeats stop. Evidence: orion-gpu-pool `test_rest_mode.py`
+- Finding (Orion's review): work waiting to retry still failed as `deadline` during a rest. Fix: it now says the host is resting, like queued work. Evidence: `test_a_passed_deadline_names_the_rest_and_not_the_deadline`
+- Finding (Orion's review): a rest whose start had dropped off the 200-change record could excuse any older act. Fix: an unknown start excuses nothing. Evidence: `test_a_rest_whose_start_was_dropped_excuses_nothing`
+- Finding (Orion's review): nothing failed if the act-closing process forgot to look up rests. Fix: `test_the_process_that_closes_acts_knows_about_rest`
+- Finding (Orion's review): five services' rest tests ran in no CI workflow. Fix: the Rest mode workflow runs them
 - Not fixed: a llama.cpp worker on hecate would end circe's rest, because it sends a hard-coded name. It fails in the safe direction (alarms return). Tracked in issue #5112.
 
 ## Restart required
@@ -123,12 +128,16 @@ From the clean primary `main` checkout, with `scripts/safe_docker_build.sh <serv
 5. orion-gpu-pool
 6. orion-biometrics, orion-substrate-runtime, orion-field-digester, orion-cortex-orch, orion-actions, orion-memory-consolidation, orion-graph-compression, orion-embodiment
 
+Mark no machine until all of these are running. The new values are only sent once a machine is marked, so a half-finished deploy is safe by itself. An old reader that receives `resting` drops that whole message.
+
+**Live check after the deploy, before Patch 2.** Juniper shuts hecate down by hand and marks it in the Rest mode window. Within a few minutes hecate's services must read `resting` in `equilibrium:state`, one `rest_transition` row must exist, and no new alarm for hecate may appear. Power it back on: the record must return to `awake` by itself. Tracked in issue #5118.
+
 ## Risks / concerns
 
 - Severity: medium
 - Concern: no machine has been marked as resting on the live mesh, so the live effect is UNVERIFIED. Long jobs can still end as failed in a rest.
 - Mitigation: nothing changes until someone marks a machine. Wake, or deleting the Redis key, undoes it. Issue #5110 comes before any power-off button.
-- Issues opened: issue #5110, issue #5111, issue #5112. Issues closed: none.
+- Issues opened: issue #5110, issue #5111, issue #5112, issue #5118. Issues closed: none.
 
 ## PR link
 

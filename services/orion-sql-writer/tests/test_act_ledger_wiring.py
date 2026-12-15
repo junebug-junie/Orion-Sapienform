@@ -70,6 +70,15 @@ def test_flags_ship_on():
     assert fields["sql_writer_act_resolver_interval_sec"].default > 0
 
 
+def test_the_process_that_closes_acts_knows_about_rest():
+    """Every act is closed in this process (the resolver and the grammar writer). Without this call at boot, an act
+    that made nothing during a rest is graded as a miss and nothing says so."""
+    from pathlib import Path
+
+    main = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text()
+    assert main.index("set_rest_lookup(RestReader(") < main.index("import act_resolver_loop")
+
+
 def test_grammar_acts_table_is_registered_for_create_all():
     from app.db import Base
     from app.models import GrammarActSQL

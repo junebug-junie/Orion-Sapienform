@@ -107,4 +107,6 @@ jobs:
           PYTHONPATH=.:services/orion-substrate-runtime python -m pytest -q -p no:cacheprovider \
             services/orion-substrate-runtime/tests/test_prediction_surprise_listener.py \
             services/orion-substrate-runtime/tests/test_prediction_turn_surprise_listener.py \
-            services/orion-substrate-runtime/tests/test_prediction_joint_surprise_listener.py
+            services/orion-substrate-runtime/tests/test_prediction_joint_surprise_listener.py \
+            services/orion-substrate-runtime/tests/test_substrate_store_warm.py \
+            services/orion-substrate-runtime/tests/test_worker_loop_self_recovery.py

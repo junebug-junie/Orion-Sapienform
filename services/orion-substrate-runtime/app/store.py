@@ -208,6 +208,16 @@ def _cursor_lag_seconds(last_created_at: datetime | None) -> float:
     return max(0.0, (datetime.now(timezone.utc) - ts).total_seconds())
 
 
+# A Postgres that vanished mid-query is noticed in about a minute, not the two
+# hours the kernel waits by default. A query that is only slow is left alone.
+_DEAD_PEER_ARGS = {
+    "connect_timeout": 10,
+    "keepalives_idle": 30,
+    "keepalives_interval": 10,
+    "keepalives_count": 3,
+}
+
+
 class BiometricsSubstrateStore:
     def load_cabinet_points(self, *, since: datetime, until: datetime) -> list:
         """athena's cabinet_temp_c readings (orion/autonomy/cabinet_heat.py's shared read)."""
@@ -222,6 +232,7 @@ class BiometricsSubstrateStore:
             pool_pre_ping=True,
             json_serializer=json.dumps,
             json_deserializer=json.loads,
+            connect_args=_DEAD_PEER_ARGS if postgres_uri.startswith("postgres") else {},
         )
 
     def _seed_grammar_cursor_at_tail(

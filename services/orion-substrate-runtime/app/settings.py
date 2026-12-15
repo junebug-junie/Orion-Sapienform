@@ -79,6 +79,19 @@ class Settings(BaseSettings):
     # nothing decays at all.
     enable_dynamics_tick: bool = Field(True, alias="SUBSTRATE_DYNAMICS_TICK_ENABLED")
     dynamics_tick_interval_sec: float = Field(30.0, alias="SUBSTRATE_DYNAMICS_TICK_INTERVAL_SEC")
+    # The loop stops waiting for a tick after this long and starts the next one
+    # (issue #5004). Live ticks took up to ~710 s on 2026-12-15.
+    dynamics_tick_timeout_sec: float = Field(
+        1800.0, gt=0, alias="SUBSTRATE_DYNAMICS_TICK_TIMEOUT_SEC"
+    )
+    # Limits on one FalkorDB read/connect by the shared graph store. The slowest
+    # logged query took under 1 s on 2026-12-15.
+    falkor_socket_timeout_sec: float = Field(
+        30.0, gt=0, alias="SUBSTRATE_FALKOR_SOCKET_TIMEOUT_SEC"
+    )
+    falkor_connect_timeout_sec: float = Field(
+        5.0, gt=0, alias="SUBSTRATE_FALKOR_CONNECT_TIMEOUT_SEC"
+    )
     # since_last: decay stored activation only by the time since its last decay
     # (metadata activation_decayed_at). legacy: pre-2026-10-06 compounding decay
     # by full age every tick -- rollback only. Validated in
@@ -261,6 +274,11 @@ class Settings(BaseSettings):
     enable_attention_broadcast: bool = Field(False, alias="ORION_ATTENTION_BROADCAST_ENABLED")
     attention_broadcast_interval_sec: float = Field(
         30.0, alias="ORION_ATTENTION_BROADCAST_INTERVAL_SEC"
+    )
+    # Same limit for the attention contest. The longest normal gap between rows
+    # was 436 s over the week to 2026-12-15.
+    attention_broadcast_tick_timeout_sec: float = Field(
+        900.0, gt=0, alias="ORION_ATTENTION_BROADCAST_TICK_TIMEOUT_SEC"
     )
     attention_broadcast_min_salience: float = Field(
         0.05, alias="ORION_ATTENTION_BROADCAST_MIN_SALIENCE"

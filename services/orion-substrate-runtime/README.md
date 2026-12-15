@@ -224,6 +224,16 @@ seeds and propagates activation pressure from those `prediction_error` values.
 - `SUBSTRATE_DYNAMICS_TICK_INTERVAL_SEC` (default `30.0`): tick cadence. Deliberately slower
   than `GRAMMAR_POLL_INTERVAL_SEC` because each tick issues a bounded but real query
   (`snapshot()`, `limit_nodes=500`) against the configured store backend, not an in-memory read.
+- **When a call hangs** (issue #5004: one hung graph read stopped this tick and the attention
+  contest for 41 hours). Three limits, outermost last. One FalkorDB read gives up after
+  `SUBSTRATE_FALKOR_SOCKET_TIMEOUT_SEC` (30 s), one connect after
+  `SUBSTRATE_FALKOR_CONNECT_TIMEOUT_SEC` (5 s); the tick then runs on the last good graph copy and
+  `falkor_substrate_hydrate_failed` is logged. A whole tick is abandoned after
+  `SUBSTRATE_DYNAMICS_TICK_TIMEOUT_SEC` (1800 s) or, for the contest,
+  `ORION_ATTENTION_BROADCAST_TICK_TIMEOUT_SEC` (900 s): the log says `*_tick_timed_out` and the next
+  tick runs. After three abandoned ticks are still hung, new ones wait (`*_tick_skipped`). A loop
+  that exits while the service is up is started again after 5 s (`*_loop_exited`). Code:
+  `app/loop_guard.py`.
 - `SUBSTRATE_DYNAMICS_DECAY_MODE` (default `since_last`): how the tick decays a node's stored
   activation. `since_last` decays it only by the time since its last decay, recorded on the
   node as `activation_decayed_at` (durable Falkor property, decoded into `metadata`), falling

@@ -121,6 +121,7 @@ from orion.substrate.vision_organ_loop.reducer import (
 )
 
 from .health_monitor import HealthMonitor
+from .loop_guard import TickRunner, keep_running, tick_abandoned
 from .publish import publish_accepted_events
 from .reducer_health import (
     health_snapshots,
@@ -142,6 +143,9 @@ logger = logging.getLogger("orion.substrate.runtime")
 _PREDICTION_ERROR_NODE_FLAG = "SUBSTRATE_WRITE_PREDICTION_ERROR_NODES"
 
 _TRUTHY = {"1", "true", "yes", "on"}
+# Limit on the bus publishes inside the attention and dynamics loops. Each is
+# one or a few small messages; a publish that hangs must not stop the loop (#5004).
+_LOOP_PUBLISH_TIMEOUT_SEC = 30.0
 # How often an idle vision organ poll re-reads its projection to check for router
 # silence. Far below VISION_ORGAN_SILENCE_SEC (180 s), so the alarm is late by
 # at most this much.
@@ -723,14 +727,20 @@ class BiometricsSubstrateWorker:
             ),
             asyncio.create_task(self._prune_loop(), name="substrate-receipt-pruner"),
             asyncio.create_task(self._health_loop(), name="substrate-health-monitor"),
-            asyncio.create_task(self._dynamics_tick_loop(), name="substrate-dynamics-tick"),
+            asyncio.create_task(
+                keep_running("substrate_dynamics", self._dynamics_tick_loop, self._stop),
+                name="substrate-dynamics-tick",
+            ),
             asyncio.create_task(self._episodic_tick_loop(), name="substrate-episodic-tick"),
             asyncio.create_task(
                 self._perception_prediction_error_tick_loop(),
                 name="substrate-perception-prediction-error-tick",
             ),
             asyncio.create_task(
-                self._attention_broadcast_loop(), name="substrate-attention-broadcast"
+                keep_running(
+                    "substrate_attention_broadcast", self._attention_broadcast_loop, self._stop
+                ),
+                name="substrate-attention-broadcast",
             ),
         ]
         if (
@@ -1451,7 +1461,15 @@ class BiometricsSubstrateWorker:
                 try:
                     from orion.substrate.graphdb_store import build_substrate_store_from_env
 
-                    self._substrate_graph_store = build_substrate_store_from_env()
+                    # Without a read limit, a FalkorDB that stops answering holds
+                    # snapshot()'s lock forever and every tick that needs the graph
+                    # stops with no log line (issue #5004).
+                    self._substrate_graph_store = build_substrate_store_from_env(
+                        falkor_socket_timeout_s=float(self._settings.falkor_socket_timeout_sec),
+                        falkor_socket_connect_timeout_s=float(
+                            self._settings.falkor_connect_timeout_sec
+                        ),
+                    )
                 except Exception:
                     logger.exception(log_label)
                     return None
@@ -3369,15 +3387,16 @@ class BiometricsSubstrateWorker:
 
     async def _dynamics_tick_loop(self) -> None:
         interval = float(self._settings.dynamics_tick_interval_sec)
+        runner = TickRunner("substrate_dynamics", self._settings.dynamics_tick_timeout_sec)
         while not self._stop.is_set():
             try:
-                await asyncio.to_thread(self._dynamics_tick)
+                await runner.run(self._dynamics_tick)
             except Exception:
                 logger.exception("substrate_dynamics_tick_loop_failed")
             # Orion embodiment C producer reuses the dynamics cadence (no new
             # timer, real drive source). Gated + fail-open inside _emit_c_intent.
             try:
-                await self._emit_c_intent()
+                await asyncio.wait_for(self._emit_c_intent(), timeout=_LOOP_PUBLISH_TIMEOUT_SEC)
             except Exception:
                 logger.exception("substrate_embodiment_c_tick_loop_failed")
             try:
@@ -3806,6 +3825,8 @@ class BiometricsSubstrateWorker:
             )
 
             state = store.snapshot()
+            if tick_abandoned():
+                return
             tick_now = datetime.now(timezone.utc)
             magnitudes = None
             if s.pe_history_enabled:
@@ -3871,6 +3892,10 @@ class BiometricsSubstrateWorker:
                         asyncio.create_task(self._maybe_trigger_room_arrival_look())
             except Exception:  # noqa: BLE001 -- a counter must not cost the broadcast
                 logger.debug("substrate_street_win_count_failed", exc_info=True)
+            if tick_abandoned():
+                # The loop gave up on this tick and a newer one may have stored
+                # its row already. Do not put this older reading on top of it.
+                return
             include_hold = False
             if bool(getattr(s, "attention_world_body_enabled", True)):
                 try:
@@ -3903,6 +3928,8 @@ class BiometricsSubstrateWorker:
                 projection.selected_open_loop_id,
                 len(frame.open_loops),
             )
+            if tick_abandoned():
+                return
             if s.enable_attention_self_model_tick:
                 try:
                     self._attention_self_model_tick(state=state, broadcast=projection)
@@ -4662,12 +4689,18 @@ class BiometricsSubstrateWorker:
 
     async def _attention_broadcast_loop(self) -> None:
         interval = float(self._settings.attention_broadcast_interval_sec)
+        runner = TickRunner(
+            "substrate_attention_broadcast", self._settings.attention_broadcast_tick_timeout_sec
+        )
         while not self._stop.is_set():
             try:
-                await asyncio.to_thread(self._attention_broadcast_tick)
-                await self._publish_pending_attention_schema()
-                await self._publish_pending_system_one_grammar()
-                await self._publish_pending_system_one_appraisal()
+                if await runner.run(self._attention_broadcast_tick):
+                    for publish in (
+                        self._publish_pending_attention_schema,
+                        self._publish_pending_system_one_grammar,
+                        self._publish_pending_system_one_appraisal,
+                    ):
+                        await asyncio.wait_for(publish(), timeout=_LOOP_PUBLISH_TIMEOUT_SEC)
             except Exception:
                 logger.exception("substrate_attention_broadcast_loop_failed")
             try:

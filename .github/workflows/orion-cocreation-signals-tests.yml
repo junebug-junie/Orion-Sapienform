@@ -1,0 +1,53 @@
+name: orion-cocreation-signals-tests
+
+# The co-creation signals producers' own test folder. Fake bus, no DB or LLM.
+# Added with PR 5105: until then no workflow ran these tests.
+
+on:
+  pull_request:
+    paths:
+      - "services/orion-cocreation-signals/**"
+      - "orion/structural_mass/**"
+      - "orion/cocreation/**"
+      - "orion/dev_economics/**"
+      - "orion/schemas/codebase_delta.py"
+      - "orion/core/bus/**"
+      - ".github/workflows/orion-cocreation-signals-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "services/orion-cocreation-signals/**"
+      - "orion/structural_mass/**"
+      - "orion/cocreation/**"
+      - "orion/dev_economics/**"
+      - "orion/schemas/codebase_delta.py"
+      - "orion/core/bus/**"
+      - ".github/workflows/orion-cocreation-signals-tests.yml"
+
+jobs:
+  unit:
+    name: Co-creation signals — producers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-cocreation-signals/requirements.txt
+            requirements-dev.txt
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r services/orion-cocreation-signals/requirements.txt
+          python -m pip install -r requirements-dev.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-cocreation-signals/requirements.txt
+            requirements-dev.txt
+      - name: Producer tests
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider services/orion-cocreation-signals/tests

@@ -183,6 +183,51 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.snapshots(), [kept])
         self.assertFalse(os.path.lexists(published / '.publish-killed'))
 
+    def test_sweep_holds_the_lock_that_older_worktrees_publish_under(self):
+        output = storage.initialize(self.repo)
+        storage.publish(output)
+        published, unlink, seen = storage.storage_root() / 'published', Path.unlink, []
+        (published / '.publish-old').symlink_to('../main/checkpoints/old')
+        def checking(path, *args, **kwargs):
+            if path.name == '.publish-old':
+                with self.assertRaises(BlockingIOError), storage.locked(published, blocking=False):
+                    pass
+                seen.append(path.name)
+            return unlink(path, *args, **kwargs)
+        with patch.object(Path, 'unlink', checking):
+            storage.publish(output)
+        self.assertEqual(seen, ['.publish-old'])
+
+    def test_status_separates_the_live_copy_from_the_rest(self):
+        output = storage.initialize(self.repo)
+        self.assertEqual(storage.published_status()['readable'], False)
+        storage.publish(output)
+        first, = self.snapshots()
+        (output / 'graph.json').write_text(json.dumps(dict(self.graph, nodes=[{'id': 'a'}, {'id': 'b'}])))
+        storage.checkpoint(output)
+        storage.publish(output)
+        link = storage.storage_root() / 'published/graphify-out'
+        self.assertEqual(storage.published_status(), dict(
+            live=str(link.resolve()), readable=True, own_copy=True, not_live=[first.name]))
+        # The old publish code, still in worktrees cut before this change, links out of published/.
+        link.unlink()
+        link.symlink_to('../main/checkpoint')
+        self.assertFalse(storage.published_status()['own_copy'])
+
+    def test_bad_seed_names_the_seed_repair_not_publish(self):
+        seed = self.base / 'seed'
+        storage.copy_verified(self.source, seed, bundle=True)
+        storage.shutil.rmtree(self.source)
+        (seed / 'graph.json').write_text('version https://git-lfs.github.com/spec/v1')
+        with self.assertRaisesRegex(ValueError, 'not Git LFS pointers') as pointer:
+            storage.initialize(self.repo, seed)
+        (seed / 'graph.json').write_text(json.dumps(self.graph))
+        (seed / 'manifest.json').unlink()
+        with self.assertRaisesRegex(FileNotFoundError, 'has no manifest.json') as absent:
+            storage.initialize(self.repo, seed)
+        for error in (pointer, absent):
+            self.assertNotIn('publish', str(error.exception))
+
     def test_publish_copy_does_not_hold_the_lock_that_seeding_needs(self):
         output = storage.initialize(self.repo)
         published, copy = storage.storage_root() / 'published', storage.copy_verified

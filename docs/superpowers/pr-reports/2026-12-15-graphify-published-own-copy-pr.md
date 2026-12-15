@@ -24,7 +24,8 @@ Publishing the graph now makes its own full copy. Deleting any worktree's storag
 
 - It does not refresh the graph by itself. The graph was refreshed and published by hand on 2026-12-15 (181,543 nodes).
 - It does not repair worktrees that have no graph today. Running `python3 scripts/graphify_storage.py init` in one does that.
-- It does not clean up old published copies. Each is about 240 MB.
+- It does not clean up old published copies. Each is about 253 MB. `status` now lists the ones that are not live.
+- It does not stop an older worktree's `publish` from using the old layout. On 2026-12-15, 90 of 91 worktrees that have the script still had the old code. `status` shows when that has happened.
 - It does not repair a dead published link by itself. `init` stops and names the command that does.
 - It does not find out what deleted the folder.
 
@@ -36,6 +37,9 @@ Publishing the graph now makes its own full copy. Deleting any worktree's storag
 - The copy and its folder name are flushed to disk before the link moves.
 - New worktrees no longer wait for a whole publish. They wait only while the link moves.
 - The next publish removes any copy that a killed or failed publish left behind, partial or complete. So every other folder in `published/snapshots` was really published.
+- The same graph at a new path no longer sends Orion a false "nothing changed" event.
+- `status` shows the live copy and lists the others.
+- `init` names the right repair for a bad `--seed` folder.
 - The doc matches the new layout and no longer names removed readers or a removed test file.
 
 ## Outcome moved
@@ -52,18 +56,23 @@ Only the host athena has this storage. circe, hecate, carbon-x1, hermes and pan-
 
 ## Architecture touched
 
-Only the publish step in `scripts/graphify_storage.py`. The link path that readers use is unchanged.
+The publish, init and status steps in `scripts/graphify_storage.py`, and the graph reader in `orion-cocreation-signals`. The link path that readers use is unchanged.
 
 ## Files changed
 
 - `scripts/graphify_storage.py`: publish makes its own verified copy
-- `tests/scripts/test_graphify_storage.py`: ten new tests
+- `tests/scripts/test_graphify_storage.py`: thirteen new tests
+- `services/orion-cocreation-signals/app/producers/graph_delta.py`: the same graph at a new path is logged, not sent
+- `services/orion-cocreation-signals/tests/test_graph_delta_producer.py`: one new test
+- `services/orion-cocreation-signals/README.md`: says so
+- `.github/workflows/orion-cocreation-signals-tests.yml`: runs that service's tests, which no CI job ran before
 - `docs/graphify-local-storage.md`: new layout, stale mentions removed
 - `docs/superpowers/pr-reports/2026-12-15-graphify-published-own-copy-pr.md`: this report
 
 ## Schema / bus / API changes
 
-None.
+- Behavior changed: no `orion:substrate:codebase_delta` event when the published graph moves but its commit, counts and main nodes are the same. A rebuild at a new commit still sends an event, even if the counts did not change.
+- The event shape is unchanged.
 
 ## Env/config changes
 
@@ -73,17 +82,23 @@ None.
 
 ```text
 python3 -m unittest discover -s tests/scripts -p 'test_graphify_storage.py'
-Ran 22 tests - OK
+Ran 25 tests - OK
 The deleted-folder test fails on the old code.
+
+pytest services/orion-cocreation-signals/tests
+112 passed
+test_same_graph_at_a_new_path_publishes_nothing fails on the old code.
 ```
 
 ## Evals run
 
 ```text
-Real graph in a temporary storage root (154,684 nodes, 204 MB):
+Real graph in a temporary storage root (154,684 nodes; graph.json is 213,595,268 bytes):
 publish -> snapshots/<id>; publish again -> same path;
 publisher's storage moved away -> a fresh worktree still initialized with the full graph.
-Timing on the real disk (/mnt/storage-warm, ext4), temporary root, 181,543 nodes, 242 MB:
+Timing on the real disk (/mnt/storage-warm, ext4), temporary root, 181,543 nodes,
+253 MB for the whole copy (252,697,149 bytes). Measured with the publish code of commit ac9ed50d47, unchanged since except one comment.
+An earlier run, on commit 1dea197d5d, gave 6.61 s and 0.02 s:
   before: publish 7.08 s, lock that new worktrees wait on held 4.68 s
   after:  publish 7.06 s, that lock held 0.04 s
 kill -9 in the middle of a real publish: left one .partial- folder and no link; the next publish removed it.
@@ -93,7 +108,8 @@ scripts/evals/graphify_local_storage_smoke.py was not run; it does not exercise 
 ## Docker/build/smoke checks
 
 ```text
-No image change. The live graph was republished on 2026-12-15 with the existing code, from the main checkout.
+orion-cocreation-signals needs a rebuild. Not built in this run: docker is not allowed in it. No dependency or Dockerfile change.
+The live graph was republished on 2026-12-15 with the existing code, from the main checkout.
 orion-cocreation-signals can see the 213,595,268-byte graph.json again.
 orion-cocreation-signals logged a graph event for each of that day's two publishes (04:20:06Z and 05:00:13Z), so it follows a moved link without a restart.
 The new publish code is UNVERIFIED on the live storage until it is run after merge.
@@ -120,7 +136,16 @@ Reviewed by hand in a subagent, not with the code-review skill.
   - Evidence: `test_publish_killed_while_waiting_for_seeders_leaves_only_a_sweepable_copy`
 - Finding: the cleanup could remove a link that an older branch's publish was still making.
   - Fix: the cleanup takes the lock that older publishers use.
-  - Evidence: code only.
+  - Evidence: `test_sweep_holds_the_lock_that_older_worktrees_publish_under`. The old code is real: 90 worktrees have it. No cron or script runs it; a person or agent would.
+- Finding (Orion): the first publish after merge would send Orion a false zero-change reading. Their graph baseline had only 2 samples, so it would have dropped the average from 214,735 to 171,788.
+  - Fix: the same graph at a new path sends no event.
+  - Evidence: `test_same_graph_at_a_new_path_publishes_nothing`
+- Finding (Orion): nothing showed which copies are safe to delete.
+  - Fix: `status` lists the copies that are not live.
+  - Evidence: `test_status_separates_the_live_copy_from_the_rest`
+- Finding (Orion): a bad `--seed` folder got the repair for a dead published link.
+  - Fix: each case names its own repair.
+  - Evidence: `test_bad_seed_names_the_seed_repair_not_publish`
 - Finding (Orion): a new worktree failed with an unhelpful error if the published copy was deleted.
   - Fix: the error now names the repair command.
   - Evidence: `test_dead_published_link_names_the_repair_and_publish_repairs_it`
@@ -136,31 +161,25 @@ Reviewed by hand in a subagent, not with the code-review skill.
 
 ## Restart required
 
-```text
-No restart required.
+`orion-cocreation-signals` must run the new code **before** the publish. The primary checkout rebuilds changed services after a pull. If it did not:
+
+```bash
+scripts/safe_docker_build.sh orion-cocreation-signals up -d --build
 ```
 
-After merge, run once from the primary checkout:
+Then run once from the primary checkout:
 
 ```bash
 python3 scripts/graphify_storage.py publish
 ```
 
-Then, within about 5 minutes (the service's poll interval), check all three:
-
-```bash
-readlink /mnt/storage-warm/orion-graphify/published/graphify-out   # snapshots/<id>
-docker exec orion-athena-cocreation-signals readlink -f /graphify/published/graphify-out   # /graphify/published/snapshots/<same id>
-docker logs --since 10m orion-athena-cocreation-signals 2>&1 | grep cocreation_graph_delta   # one cocreation_graph_delta_published line, no graph_json_missing or tick_failed
-```
-
-If the graph itself has not changed since the last publish, that line reads `node_delta=+0 edge_delta=+0`.
+The before and after checks are the steps in issue #5115. They include what Orion's baseline did.
 
 ## Risks / concerns
 
 - Severity: low
-- Concern: published copies accumulate at about 240 MB each. The first publish after merge also sends one no-change graph event.
-- Mitigation: publishing is manual and rare, and the disk has 456 GB free.
+- Concern: published copies accumulate at about 253 MB each. If the publish runs before the service is rebuilt, the old reader sends one false no-change event.
+- Mitigation: publishing is manual and rare, and the disk had 484 GB (451 GiB) free on 2026-12-15 at 08:01Z. Issue #5115 checks the running code before the publish.
 - Issues opened: issue #5115 (the live check after merge). Issues closed: issue #5101 on merge.
 
 ## PR link

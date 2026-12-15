@@ -120,12 +120,20 @@ def initialize(root, seed=None):
             # Removing formerly tracked artifacts can leave only ignored caches
             # or untracked query notes. Seed missing core data from publication.
             source = link if (link / 'graph.json').is_file() else Path(seed) if seed else storage_root() / 'published/graphify-out'
-            if not (source / 'graph.json').is_file():
+            if source == storage_root() / 'published/graphify-out':
+                repair = ('Run "python3 scripts/graphify_storage.py publish" in the main checkout, '
+                          'then run init here again.')
+            else:
+                repair = ('Restore graph.json, manifest.json and GRAPH_REPORT.md there in full '
+                          '(not Git LFS pointers), then run init again.')
+            missing = [name for name in BUNDLE[:3] if not (source / name).is_file()]
+            if missing:
                 raise FileNotFoundError(
-                    f'no graph to copy: {source} -> {source.resolve()} has no graph.json. If the published '
-                    'graph is gone, run "python3 scripts/graphify_storage.py publish" in the main checkout, '
-                    'then run init here again.')
-            validate_bundle(source)
+                    f'no graph to copy: {source} -> {source.resolve()} has no {", ".join(missing)}. {repair}')
+            try:
+                validate_bundle(source)
+            except ValueError as exc:  # Includes JSON that does not parse.
+                raise ValueError(f'cannot copy the graph in {source}: {exc}. {repair}') from exc
             with locked(source.parent) if source.is_relative_to(storage_root()) else nullcontext():
                 staging = output.parent / ('import-' + uuid.uuid4().hex)
                 copy_verified(source, staging)
@@ -175,7 +183,7 @@ def publish(output):
         for stale in snapshots.glob('.partial-*'):
             shutil.rmtree(stale)
         current = link.resolve()
-        with locked(published):  # Publishers on older branches hold only this lock.
+        with locked(published):  # Worktrees on older branches run a publish that holds only this lock.
             for stale in published.glob('.publish-*'):
                 # A pointer still here names a copy that never went live.
                 abandoned = snapshots / stale.name.removeprefix('.publish-')
@@ -209,6 +217,16 @@ def publish(output):
                 shutil.rmtree(staging, ignore_errors=True)  # Only this run's own copy.
                 raise
         return dict(path=str(link), **counts)
+
+
+def published_status():
+    """What readers get, and which copies they do not, so disk can be reclaimed safely."""
+    published = storage_root() / 'published'
+    snapshots, link = published / 'snapshots', published / 'graphify-out'
+    live = link.resolve()
+    copies = [path for path in snapshots.iterdir() if path.is_dir()] if snapshots.is_dir() else []
+    return dict(live=str(live), readable=(live / 'graph.json').is_file(), own_copy=live.parent == snapshots,
+                not_live=sorted(path.name for path in copies if path != live))
 
 
 def check_local(root, *, check_only=False, already_locked=False, allow_escape=True):
@@ -263,7 +281,8 @@ def main():
             print(json.dumps(publish(output)))
         else:
             print(json.dumps(dict(path=str(output), **validate_bundle(output),
-                                  integrity=check_local(args.repo, check_only=True))))
+                                  integrity=check_local(args.repo, check_only=True),
+                                  published=published_status())))
 
 
 if __name__ == '__main__':

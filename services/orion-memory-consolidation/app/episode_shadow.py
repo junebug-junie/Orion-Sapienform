@@ -38,7 +38,12 @@ SKIP_NO_JUNIPER_TURN = "no_juniper_turn"  # only Orion's own messages, no reply 
 
 # The bus handler and the missed-turn loop both write episodes. One transaction at a time, so
 # neither can open a second open episode or place one turn twice.
-_TRACKER_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('memory_episode_shadow'))"
+# A wait is a few milliseconds; if a stuck session ever holds the lock, the live turn gives up after
+# 5 s (logged) rather than blocking the bus handler, and the missed-turn loop places it later.
+_TRACKER_LOCK_SQL = """
+SET LOCAL lock_timeout = '5s';
+SELECT pg_advisory_xact_lock(hashtext('memory_episode_shadow'));
+"""
 
 
 def is_workflow_command_turn(response: str | None) -> bool:

@@ -260,3 +260,21 @@ def test_two_writers_at_once_open_only_one_episode(world):
         eps = await w.episodes()
         assert [s for s, _ in eps] == ["open"] and len(eps[0][1]) == 6
     world(t)
+
+
+def test_a_stuck_lock_holder_does_not_block_the_live_path_forever(world, monkeypatch):
+    """The live turn gives up instead of hanging the bus handler; the next passes place it."""
+    import asyncpg
+
+    async def t(w):
+        globals_ = EpisodeShadowStore.observe_turn.__globals__
+        assert "lock_timeout = '5s'" in globals_["_TRACKER_LOCK_SQL"]
+        monkeypatch.setitem(globals_, "_TRACKER_LOCK_SQL", globals_["_TRACKER_LOCK_SQL"].replace("5s", "200ms"))
+        async with w.pool.acquire() as stuck:
+            async with stuck.transaction():
+                await stuck.execute("SELECT pg_advisory_xact_lock(hashtext('memory_episode_shadow'))")
+                with pytest.raises(asyncpg.exceptions.LockNotAvailableError):
+                    await asyncio.wait_for(w.live("a", 1.0), 5)
+        await w.run()
+        assert await w.episodes() == [("open", ["a"])]
+    world(t)

@@ -72,9 +72,9 @@ None. The existing `MEMORY_EPISODE_SHADOW_ENABLED` switches this off with the tr
 ## Tests run
 
 ```text
-services/orion-memory-consolidation/tests: 380 passed, 3 skipped (they need a Falkor server; CI has one)
+services/orion-memory-consolidation/tests: 381 passed, 3 skipped (they need a Falkor server; CI has one)
 with its evals and orion/memory/episode/tests: 936 passed, 4 skipped, 1 failed; the failure was a wrong
-  assertion in a new test, fixed, and it passes in the 380 above
+  assertion in a new test, fixed, and it passes in the 381 above
 services/orion-durable-runs episode distill tests: 22 passed, 1 skipped
 Postgres-backed tests ran on a throwaway Postgres 16.
 ```
@@ -109,6 +109,9 @@ branch's code mounted read-only: it loads. The query was run read-only on the li
 - Finding (CI): the new code imported `orion.situational.context`, which needs sqlalchemy. The service's image does not have it, so the service would not have started.
   - Fix: the clock function moved, unchanged, to `orion/situational/conversation_clock.py`.
   - Evidence: the image check above
+- Finding (Orion's review): the live path could wait without limit on the new lock if a session got stuck holding it.
+  - Fix: it gives up after 5 seconds, and the missed-turn loop places the turn later.
+  - Evidence: `test_a_stuck_lock_holder_does_not_block_the_live_path_forever`
 - Smaller ones: a slow turn taken for a missed one (now two passes), one bad row blocking the rest, duplicate rows, blank replies, close times in the past.
 
 ## Restart required
@@ -123,6 +126,6 @@ scripts/safe_docker_build.sh orion-memory-consolidation up -d --build
 ## Risks / concerns
 
 - Severity: low
-- Concern: memories from a missed turn carry the date they were written, up to three days after the chat.
+- Concern: a memory from a missed turn has a late `created_at` (the write time), up to three days after the chat. Its `occurred_at` is the time of the chat, when the distiller dates it (1,801 of 1,935 live memories have one).
 - Mitigation: the supersede check is off for them, so the late date cannot retire anything.
 - Issues: closes none yet. issue #5194 closes after the live check (a turn sent while the service is stopped lands in an episode) and the restore of the four turns.

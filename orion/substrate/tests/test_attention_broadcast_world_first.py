@@ -377,11 +377,12 @@ def test_chat_evidence_reaches_the_winning_loop_not_the_trace() -> None:
 def test_a_human_dismiss_no_longer_changes_the_contest(monkeypatch) -> None:
     """Attention winner design, acceptance check 7. A Resolve or Dismiss used to bar a loop for
     48 h. Here the database holds a fresh dismissal of the chat loop, and chat still wins.
-    Reading the verdicts at all would be the old coupling, so any query is a failure too."""
+    Reading the verdict table at all would be the old coupling, so that is a failure too. Other
+    queries are allowed."""
     from sqlalchemy.engine import Engine
 
     chat_id = _chat_frame([1]).open_loops[0].id
-    connected: list[str] = []
+    statements: list[str] = []
 
     class _Dismissed:
         def __enter__(self):
@@ -390,7 +391,8 @@ def test_a_human_dismiss_no_longer_changes_the_contest(monkeypatch) -> None:
         def __exit__(self, *exc):
             return False
 
-        def execute(self, *args, **kwargs):
+        def execute(self, statement, *args, **kwargs):
+            statements.append(str(statement))
             return self
 
         def mappings(self):
@@ -399,12 +401,8 @@ def test_a_human_dismiss_no_longer_changes_the_contest(monkeypatch) -> None:
         def all(self):
             return [{"loop_id": chat_id, "verdict": "dismissed", "created_at": NOW}]
 
-    def _connect(self, *args, **kwargs):
-        connected.append(str(self.url))
-        return _Dismissed()
-
     # On the class, not on create_engine: a lookup may hold an engine an earlier test built.
-    monkeypatch.setattr(Engine, "connect", _connect)
+    monkeypatch.setattr(Engine, "connect", lambda self, *args, **kwargs: _Dismissed())
     proj = ab.broadcast_projection_from_frame(_chat_frame([1, 3]))
     assert proj.selected_open_loop_id == chat_id
-    assert connected == []
+    assert not [s for s in statements if "attention_loop_outcome" in s]

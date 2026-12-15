@@ -20,7 +20,7 @@ No ticket asks for this change; it comes from the design. The attention contest 
 
 A Resolve or Dismiss no longer changes what Orion attends to. The contest also makes one less database query per round.
 
-Nothing looks different on the day it ships. Juniper's last such click was on 2026-10-24, so no loop is barred now.
+Nothing looks different on the day it ships. Juniper's last click on an attention loop was on 2026-10-24, so no loop is barred now. The panel also has no Dismiss button for any of the 19 loops that won in the last 7 days: 8 never appear in it and 11 are shown without buttons.
 
 ## What this does not do
 
@@ -32,8 +32,8 @@ Nothing looks different on the day it ships. Juniper's last such click was on 20
 
 - Deleted `orion/substrate/attention/verdicts.py` and the `verdict_lookup` argument of `build_open_loops`.
 - Removed the setting `ORION_ATTENTION_VERDICT_EXCLUSION_TTL_HOURS`.
-- A test puts a fresh dismissal in the database and checks that the loop still wins and that no query is made.
-- Comments that pointed at the old rule now say what is true.
+- A test puts a fresh dismissal in the database and checks that the loop still wins and that the verdict table is not read.
+- Comments that pointed at the old rule now say what is true. The reasoning behind it is kept in `docs/notes/2026-12-15-retired-attention-verdict-rule.md`.
 
 ## Outcome moved
 
@@ -88,7 +88,10 @@ tests/test_attention_world_first_parity.py: 2 failed, both also on main (its sto
 
 ```text
 The five-node contest scenario in tests/fixtures/world_first_parity gives byte-identical output on main and on this branch.
-Live, read only: 0 loops have a resolve or dismiss in the last 48 hours; the newest is 2026-10-24 18:24Z.
+Live, read only, loop ids starting open-loop- (the only ids the contest has): 0 resolve or dismiss rows in the last
+  48 hours; the newest is 2026-10-24 18:24Z. Without that filter there are 6, all answers to memory questions
+  (memory-confirm-), which the contest never saw.
+Live, the removed query in pg_stat_statements: 3,855 calls at 18:08Z, 3,856 at 18:10Z. After the restart it must stop rising.
 ```
 
 ## Docker/build/smoke checks
@@ -121,8 +124,8 @@ scripts/safe_docker_build.sh orion-substrate-runtime up -d --build
 
 - Severity: low
 - Concern: PR #1078 was added because a few closed loops kept winning without end. If one source gets stuck on top again, a Dismiss will not stop it.
-- Mitigation: the contest has changed since then. A source now competes only when it is unusual for itself, and about half of all rounds have no winner. If a source still gets stuck, the fix belongs in that rule.
-- Issues opened: four attention tests already fail on main (issue #5169). Issues closed: none.
+- Mitigation: the scoring that got stuck in July is gone. Most sources now compete only when they are unusual for themselves, and about half of all rounds have no winner. `world:hub` is an exception: every browse counts as unusual (issue #5180). Most sources have an on/off setting, which needs a restart but no code change.
+- Issues opened: four attention tests already fail on main (issue #5169); `world:hub` always counts as unusual (issue #5180); an "acted" verdict closes a concern in the temporal self (issue #5181). Issues closed: none.
 
 ## PR link
 

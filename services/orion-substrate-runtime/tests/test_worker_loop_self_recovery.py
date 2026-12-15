@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -285,3 +285,221 @@ def test_start_wraps_both_graph_loops_in_the_guard():
     for loop in ("_dynamics_tick_loop", "_attention_broadcast_loop"):
         assert f"self.{loop}()" not in source
         assert f"self.{loop}, self._stop" in source
+
+
+def test_cancelling_a_tick_tells_the_thread_it_was_abandoned():
+    """A stopping service cannot kill the thread, so the thread must see the flag."""
+    started, cancelled = threading.Event(), threading.Event()
+    seen: list[bool] = []
+    abandoned = TickRunner.run.__globals__["tick_abandoned"]
+
+    def tick():
+        started.set()
+        cancelled.wait(5)
+        seen.append(abandoned())
+
+    async def scenario():
+        task = asyncio.create_task(TickRunner("t", 30).run(tick))
+        await _until(started.is_set)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        cancelled.set()
+        await _until(lambda: bool(seen))
+
+    asyncio.run(scenario())
+    assert seen == [True]
+
+
+def _abandon_during(monkeypatch, worker) -> threading.Event:
+    """The returned event is the tick's abandoned flag: set it inside a call to
+    mean "the loop gave up while this call was running"."""
+    flag = threading.Event()
+    monkeypatch.setitem(
+        type(worker)._attention_broadcast_tick.__globals__, "tick_abandoned", flag.is_set
+    )
+    worker._substrate_graph_store = SimpleNamespace(snapshot=lambda: _state("a node"))
+    return flag
+
+
+def test_a_contest_abandoned_while_building_candidates_counts_no_win(monkeypatch):
+    worker = _make_worker(monkeypatch, ATTENTION_WORLD_FIRST_ENABLED="true")
+    flag = _abandon_during(monkeypatch, worker)
+    wins: list = []
+    worker._note_world_play_winner = lambda *a, **k: wins.append(a)
+    worker._world_first_external_candidates = lambda now: []
+
+    worker._attention_broadcast_tick()
+    assert len(wins) == 1, "the normal path must reach the win record"
+    assert worker._store.save_attention_broadcast.call_count == 1
+
+    def slow_candidates(now):
+        flag.set()
+        return []
+
+    worker._world_first_external_candidates = slow_candidates
+    worker._attention_broadcast_tick()
+    assert len(wins) == 1
+    assert worker._store.save_attention_broadcast.call_count == 1
+
+
+def test_a_contest_abandoned_just_before_the_save_stores_nothing(monkeypatch):
+    worker = _make_worker(monkeypatch)
+    flag = _abandon_during(monkeypatch, worker)
+
+    def slow_hold(projection, *, now):
+        flag.set()
+        return False
+
+    worker._apply_cached_world_body_hold = slow_hold
+    worker._attention_broadcast_tick()
+    assert flag.is_set()
+    worker._store.save_attention_broadcast.assert_not_called()
+
+
+def test_a_contest_abandoned_during_the_save_writes_nothing_after_it(monkeypatch):
+    worker = _make_worker(monkeypatch)
+    flag = _abandon_during(monkeypatch, worker)
+    worker._store.save_attention_broadcast.side_effect = lambda *a, **k: flag.set()
+    worker._attention_broadcast_tick()
+    worker._store.save_attention_broadcast.assert_called_once()
+    worker._store.save_coalition_dwell.assert_not_called()
+    worker._store.save_attention_broadcast_history.assert_not_called()
+
+
+def test_a_contest_abandoned_during_the_history_write_skips_the_self_model(monkeypatch):
+    worker = _make_worker(monkeypatch, SUBSTRATE_ATTENTION_SELF_MODEL_TICK_ENABLED="true")
+    flag = _abandon_during(monkeypatch, worker)
+    worker._attention_self_model_tick = MagicMock()
+    worker._attention_broadcast_tick()
+    worker._attention_self_model_tick.assert_called_once()
+
+    worker._store.save_attention_broadcast_history.side_effect = lambda *a, **k: flag.set()
+    worker._attention_broadcast_tick()
+    worker._attention_self_model_tick.assert_called_once()
+
+
+def test_a_late_contest_row_does_not_replace_a_newer_one(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    import json
+
+    from sqlalchemy import text
+
+    from app.store import BiometricsSubstrateStore
+
+    # SQLite has the same ON CONFLICT ... WHERE; only the JSON wrapper is Postgres-only.
+    monkeypatch.setitem(BiometricsSubstrateStore._save_projection.__globals__, "Json", json.dumps)
+    store = BiometricsSubstrateStore("sqlite://")
+    table = "substrate_attention_broadcast_projection"
+    with store._engine.begin() as conn:
+        conn.execute(text(
+            f"CREATE TABLE {table} (projection_id TEXT PRIMARY KEY, generated_at TEXT,"
+            " projection_json TEXT, created_at TEXT)"
+        ))
+    monkeypatch.setattr(
+        store, "_broadcast_json", lambda p, **k: {"label": p.label}
+    )
+
+    def save(label, at):
+        store.save_attention_broadcast(
+            SimpleNamespace(projection_id="p", generated_at=at.isoformat(), label=label)
+        )
+        with store._engine.connect() as conn:
+            return json.loads(conn.execute(text(f"SELECT projection_json FROM {table}")).scalar())["label"]
+
+    now = datetime(2026, 12, 15, 6, 0, tzinfo=timezone.utc)
+    assert save("first", now) == "first"
+    assert save("newer", now + timedelta(seconds=30)) == "newer"
+    assert save("late", now + timedelta(seconds=10)) == "newer"
+
+
+def test_one_publish_that_never_returns_costs_only_itself(monkeypatch):
+    worker = _make_worker(monkeypatch)
+    monkeypatch.setitem(
+        type(worker)._attention_broadcast_loop.__globals__, "_LOOP_PUBLISH_TIMEOUT_SEC", 0.05
+    )
+    ran = {"tick": 0, "grammar": 0, "appraisal": 0}
+
+    def tick():
+        ran["tick"] += 1
+
+    async def never_returns():
+        await asyncio.sleep(60)
+
+    async def grammar():
+        ran["grammar"] += 1
+
+    async def appraisal():
+        ran["appraisal"] += 1
+
+    worker._attention_broadcast_tick = tick
+    worker._publish_pending_attention_schema = never_returns
+    worker._publish_pending_system_one_grammar = grammar
+    worker._publish_pending_system_one_appraisal = appraisal
+
+    async def scenario():
+        task = asyncio.create_task(worker._attention_broadcast_loop())
+        try:
+            return await _until(lambda: min(ran.values()) >= 2)
+        finally:
+            await _stop_loop(worker, task)
+
+    assert asyncio.run(scenario()), f"a hung publish stopped the others: {ran}"
+
+
+def test_an_intent_publish_that_never_returns_does_not_stop_dynamics(monkeypatch):
+    worker = _make_worker(monkeypatch)
+    monkeypatch.setitem(
+        type(worker)._dynamics_tick_loop.__globals__, "_LOOP_PUBLISH_TIMEOUT_SEC", 0.05
+    )
+    ticks = []
+    worker._dynamics_tick = lambda: ticks.append(1)
+
+    async def never_returns():
+        await asyncio.sleep(60)
+
+    worker._emit_c_intent = never_returns
+
+    async def scenario():
+        task = asyncio.create_task(worker._dynamics_tick_loop())
+        try:
+            return await _until(lambda: len(ticks) >= 2)
+        finally:
+            await _stop_loop(worker, task)
+
+    assert asyncio.run(scenario()), "a hung publish stopped the dynamics loop"
+
+
+def test_the_dynamics_tick_hands_the_engine_its_abandoned_check(monkeypatch):
+    worker = _make_worker(monkeypatch)
+    worker._substrate_graph_store = MagicMock()
+    with patch("orion.substrate.dynamics.SubstrateDynamicsEngine") as engine_cls:
+        worker._dynamics_tick()
+    expected = type(worker)._dynamics_tick.__globals__["tick_abandoned"]
+    assert engine_cls.return_value.tick.call_args.kwargs["should_stop"] is expected
+
+
+def test_both_postgres_engines_notice_a_vanished_server(monkeypatch):
+    from app.store import BiometricsSubstrateStore
+
+    made: list[dict] = []
+
+    def fake_create_engine(uri, **kwargs):
+        made.append(kwargs)
+        return MagicMock()
+
+    monkeypatch.setitem(
+        BiometricsSubstrateStore.__init__.__globals__, "create_engine", fake_create_engine
+    )
+    monkeypatch.setattr("sqlalchemy.create_engine", fake_create_engine)
+    BiometricsSubstrateStore("postgresql://unused/unused")
+    worker = _make_worker(monkeypatch)
+    worker._sql_engine = None
+    assert worker._get_sql_engine() is not None
+
+    assert len(made) == 2
+    for kwargs in made:
+        args = kwargs["connect_args"]
+        assert args["connect_timeout"] == 10
+        assert args["keepalives_idle"] == 30
+        assert args["tcp_user_timeout"] == 60000

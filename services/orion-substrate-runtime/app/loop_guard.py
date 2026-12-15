@@ -2,8 +2,8 @@
 
 A thread cannot be killed, so a hung tick is abandoned: the loop logs it, moves
 on, and the next tick runs on a new thread. The abandoned tick can still wake up
-later. It asks ``tick_abandoned()`` before it stores anything, so an old reading
-does not land on top of a newer one.
+later. Both ticks ask ``tick_abandoned()`` before they store anything (the dynamics
+tick before each node), so an old reading does not land on top of a newer one.
 """
 
 from __future__ import annotations

@@ -132,7 +132,7 @@ from .reducer_health import (
     record_tick,
 )
 from .settings import Settings, get_settings
-from .store import AlarmReadMisuse, BiometricsSubstrateStore
+from .store import AlarmReadMisuse, BiometricsSubstrateStore, dead_peer_connect_args
 from .world_model_features import (
     WorldModelFeatureDims,
     assemble_world_model_trajectory_step,
@@ -3020,7 +3020,11 @@ class BiometricsSubstrateWorker:
             if engine is None:
                 from sqlalchemy import create_engine
 
-                engine = create_engine(self._settings.postgres_uri, pool_pre_ping=True)
+                engine = create_engine(
+                    self._settings.postgres_uri,
+                    pool_pre_ping=True,
+                    connect_args=dead_peer_connect_args(self._settings.postgres_uri),
+                )
                 self._sql_engine = engine
             return engine
         except Exception:
@@ -3373,7 +3377,13 @@ class BiometricsSubstrateWorker:
                 decay_mode=self._settings.dynamics_decay_mode,
                 propagation_decay_mode=self._settings.dynamics_propagation_decay_mode,
             )
-            result = engine.tick(now=datetime.now(timezone.utc))
+            result = engine.tick(now=datetime.now(timezone.utc), should_stop=tick_abandoned)
+            if result.stopped_early is True:
+                logger.warning(
+                    "substrate_dynamics_tick_stopped_early activation_updates=%d",
+                    len(result.activation_updates),
+                )
+                return
             logger.info(
                 "substrate_dynamics_tick_completed activation_updates=%d "
                 "pressure_updates=%d dormancy_transitions=%d activation_cas_skips=%d",
@@ -3861,6 +3871,10 @@ class BiometricsSubstrateWorker:
                 sustain=bool(getattr(s, "attention_sustained_body_enabled", True)),
             )
             projection = broadcast_projection_from_frame(frame)
+            if tick_abandoned():
+                # The loop gave up on this tick and a newer one may have run. An
+                # old win must not reset hunger or count as a win either.
+                return
             if world_first:
                 # Hunger resets only when attention actually went to play: the SELECTED loop carries
                 # world:play (the ranking's top can still lose to a goal loop, a terminal verdict or "none").
@@ -3892,10 +3906,6 @@ class BiometricsSubstrateWorker:
                         asyncio.create_task(self._maybe_trigger_room_arrival_look())
             except Exception:  # noqa: BLE001 -- a counter must not cost the broadcast
                 logger.debug("substrate_street_win_count_failed", exc_info=True)
-            if tick_abandoned():
-                # The loop gave up on this tick and a newer one may have stored
-                # its row already. Do not put this older reading on top of it.
-                return
             include_hold = False
             if bool(getattr(s, "attention_world_body_enabled", True)):
                 try:
@@ -3906,9 +3916,13 @@ class BiometricsSubstrateWorker:
                     projection.held_node_ids = []
                     projection.held_since = None
                     include_hold = False
+            if tick_abandoned():
+                return
             self._store.save_attention_broadcast(
                 projection, include_world_body_hold=include_hold
             )
+            if tick_abandoned():
+                return
             try:
                 self._store.save_coalition_dwell(projection)
             except Exception:
@@ -4693,16 +4707,22 @@ class BiometricsSubstrateWorker:
             "substrate_attention_broadcast", self._settings.attention_broadcast_tick_timeout_sec
         )
         while not self._stop.is_set():
+            finished = False
             try:
-                if await runner.run(self._attention_broadcast_tick):
-                    for publish in (
-                        self._publish_pending_attention_schema,
-                        self._publish_pending_system_one_grammar,
-                        self._publish_pending_system_one_appraisal,
-                    ):
-                        await asyncio.wait_for(publish(), timeout=_LOOP_PUBLISH_TIMEOUT_SEC)
+                finished = await runner.run(self._attention_broadcast_tick)
             except Exception:
                 logger.exception("substrate_attention_broadcast_loop_failed")
+            if finished:
+                for name, publish in (
+                    ("attention_schema", self._publish_pending_attention_schema),
+                    ("system_one_grammar", self._publish_pending_system_one_grammar),
+                    ("system_one_appraisal", self._publish_pending_system_one_appraisal),
+                ):
+                    # Each on its own: one that hangs must not cost the others.
+                    try:
+                        await asyncio.wait_for(publish(), timeout=_LOOP_PUBLISH_TIMEOUT_SEC)
+                    except Exception:
+                        logger.exception("substrate_attention_broadcast_publish_failed which=%s", name)
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=interval)
             except asyncio.TimeoutError:

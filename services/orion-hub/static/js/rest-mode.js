@@ -177,7 +177,9 @@
       if (event.key === 'Escape' && !modal.classList.contains('hidden')) close();
     });
     refresh();
-    root.setInterval(() => { if (!doc.hidden && timer === null) refresh(); }, PILL_POLL_MS);
+    const poll = () => { if (!doc.hidden && timer === null) refresh(); };
+    root.setInterval(poll, PILL_POLL_MS);
+    doc.addEventListener('visibilitychange', poll); // a background tab does not poll, so catch up when she is back
     return {open, close, refresh, mark};
   }
 

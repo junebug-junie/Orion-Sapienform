@@ -71,6 +71,9 @@ test('click, confirm, post, render', {skip: !JSDOM && 'jsdom not installed'}, as
   polls[0]();
   await tick();
   assert.equal(calls.length, reads + 1, 'the pill polls again after the window was opened and closed');
+  document.dispatchEvent(new dom.window.Event('visibilitychange'));
+  await tick();
+  assert.equal(calls.length, reads + 2, 'a tab that comes back reads at once');
   await modal.open();
   calls.length = 0;
   const list = document.getElementById('restModeHosts');

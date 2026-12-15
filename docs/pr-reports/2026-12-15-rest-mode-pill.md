@@ -31,7 +31,7 @@ Juniper can see on the main Hub page that a machine is resting or waking, withou
 - The Rest mode button on the Hub now has a pill, like the "1 lent" pill on GPU leases. It says "1 at rest" when one machine is resting.
 - While a machine is starting again it says "1 waking", then "1 starting" for the 10 minutes its services get to come up.
 - The pill counts machines whose alarms are held right now. When no alarms are held there is no pill.
-- It updates once a minute, and at once when you mark a machine or open the window. Hover shows which machine.
+- It updates once a minute, and at once when you mark a machine, open the window, or come back to the browser tab. Hover shows which machine.
 - If the rest record cannot be read, the pill says "rest ?" and hover shows the error. The last known count is not kept.
 
 ## Files changed
@@ -48,7 +48,7 @@ None.
 
 - `node --test rest-mode.test.js` with jsdom: 4 passed
 - `pytest services/orion-hub/tests/test_rest_mode_routes.py`: 4 passed
-- Before Orion's review, headless Chromium with the real button, window and script: "Rest mode 1 at rest" when hecate rests, no pill when all are awake, no page errors
+- Headless Chromium on the final code, with the real button, window and script and a stand-in for the Hub's answers: "1 at rest", "1 waking", "1 starting" and "rest ?" each show when they should, the pill keeps reading after the window was opened and closed, a hidden tab stops reading and reads at once when it comes back, no page errors
 
 ## Review findings fixed
 
@@ -66,6 +66,10 @@ None.
   - Fix: a test. The code was already right.
   - Evidence: `the pill polls again after the window was opened and closed`
 
+- Finding (Orion): a tab in the background stops reading and stayed out of date for up to a minute after you came back to it.
+  - Fix: it reads at once when the tab comes back.
+  - Evidence: `a tab that comes back reads at once`, and the Chromium run
+
 ## Evals run
 
 None. This is a display change.
@@ -77,4 +81,4 @@ None. The Hub serves `static` and `templates` straight from the primary checkout
 ## Risks / concerns
 
 - Severity: low. A change made in another browser can take a minute to show.
-- Issues opened: none. Issues closed: none.
+- Issues opened: issue #5193 (the body atlas does not know about rest). Issues closed: none.

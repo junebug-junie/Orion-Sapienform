@@ -108,7 +108,7 @@ score(region) = expected_surprise(region, now) * reach(region) / read_seconds(re
 
 There are two roads, and which one a finding takes depends on who wrote the region.
 
-**Road 1: a region Orion did not write.** Organ rates, body readings, service health. Rule 2.1 of the motive design (PR #4603) says a need starts only from a gap on something Orion did not write. Body readings and service health clearly qualify. An organ's row count is less clear: Orion does not write the count, but Orion's choices move it. Two guards cover that. The organs `prime` and `scouts` are never regions. A region is skipped while Prime has a regulation open on one of its families or an act of Prime's is running in it. Missing question 1 asks Juniper to confirm this reading of the rule. A `changed` look writes one `scout_finding` row to the chronicle with `payload.surprise_kind = 'surprisal'` and `surprise_nats`. Hunger's surprise need already reads such rows (`hunger.py:270-275`). At ln 10 or more, it can wake Prime under the existing budget of 24 and the 300 s refractory. No new need is added.
+**Road 1: a region Orion did not write.** Organ rates, body readings, service health. Rule 2.1 of the motive design (PR #4603) says a need starts only from a gap on something Orion did not write. Body readings and service health clearly qualify. An organ's row count is less clear: Orion does not write the count, but Orion's choices move it. Two guards cover that. The organs `prime` and `scouts` are never regions. A region is skipped while Prime has a regulation open on one of its families or an act of Prime's is running in it. Juniper confirmed this reading of the rule on 2026-12-15. A `changed` look writes one `scout_finding` row to the chronicle with `payload.surprise_kind = 'surprisal'` and `surprise_nats`. Hunger's surprise need already reads such rows (`hunger.py:270-275`). At ln 10 or more, it can wake Prime under the existing budget of 24 and the 300 s refractory. No new need is added.
 
 **Road 2: a region Orion wrote.** The substrate graph is written by Orion's own consolidation (`services/orion-memory-consolidation/app/referent_projector.py:311`). Memories and reminiscences are Orion's own. A change there is real and may be worth knowing, but by Rule 2.1 it cannot start a need. A `changed` look writes a `scout_finding` row with `payload.surprise_kind = 'self_written'`. Hunger ignores it. The December 11 catch-up shows it to the next thought as a beat, in time order. A graph change waits for the next thought. It does not cause one.
 
@@ -163,11 +163,15 @@ In orion-prediction. Forecasts and their grading already live there (prediction 
 
 ## Missing questions
 
-1. **Does an organ's row count fall under Rule 2.1?** I read it as yes, with the two guards above, because Orion does not write the count. If you read it as no, organ findings take Road 2: they show up in the next thought but never cause one.
-2. **Where does the graph scout read from?** orion-prediction would need new read-only access to the `orion_substrate` graph. orion-substrate-runtime already works with that graph. Default: orion-prediction, so all scouts have one home. This blocks only Patch 4.
-3. **Exploration share.** One scan in five ignores Prime's concerns. Default: yes. It is also the evaluation's comparison arm.
-4. **Replica review.** Hold replica review of findings until the replica's challenge rate is measured. Default: hold.
-5. **Presence.** A readout only. Default: yes.
+None open. Juniper took every default on 2026-12-15:
+
+1. **An organ's row count falls under Rule 2.1: yes**, with the two Road 1 guards above. Orion does not write the count. Organ findings may wake Prime.
+2. **The graph scout runs in orion-prediction**, so all scouts have one home. Patch 4 must add read-only access to the `orion_substrate` graph there.
+3. **Exploration share: one scan in five ignores Prime's concerns.** It is also the evaluation's comparison arm.
+4. **Replica review of findings is held** until the replica's challenge rate is measured (issue #5099).
+5. **Presence is a readout only.** It is not a switch.
+
+These settle the design. They are not approval to build a patch.
 
 ## Proposed schema / API changes
 

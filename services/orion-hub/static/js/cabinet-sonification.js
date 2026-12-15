@@ -165,6 +165,7 @@
       if (this.mode === 'history' && (!this.history || !this.preset.voices.some(v => v.approved && v.voice !== 'vibration' && this.history.stats[v.key.replace('cabinet_', '')]?.valid))) { this.reason = 'No calibrated history available'; this.onChange(); return; }
       if (this.mode === 'history' && this.positionSec >= History.DURATION_SEC) this.positionSec = 0;
       this.starting = true;
+      this.finished = false; // a new start is not the last one's end, even while audio is slow
       const generation = ++this.generation;
       let context;
       try {

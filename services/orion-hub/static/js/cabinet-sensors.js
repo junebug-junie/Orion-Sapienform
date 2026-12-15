@@ -135,6 +135,7 @@
     coolingHistoryNote: "History not loaded.",
     sensorHistory: null,
     sensorHistoryRequest: 0,
+    sensorHistoryPending: null,
     sensorWindow: "24h",
     sensorHistoryNote: "History not loaded.",
   };
@@ -1037,6 +1038,7 @@
   async function fetchSensorHistory() {
     var requestId = ++state.sensorHistoryRequest;
     var requestedWindow = state.sensorWindow;
+    state.sensorHistoryPending = requestedWindow;
     var requestStartedAt = Date.now();
     if (window.OrionCabinetSonification) window.OrionCabinetSonification.historyLoading(requestedWindow);
     state.sensorHistoryNote = "Loading " + requestedWindow + " sensor history…";
@@ -1078,7 +1080,10 @@
         (err.message || err) +
         ")";
     } finally {
-      if (requestId === state.sensorHistoryRequest) renderSensorHistoryStatus();
+      if (requestId === state.sensorHistoryRequest) {
+        state.sensorHistoryPending = null;
+        renderSensorHistoryStatus();
+      }
     }
   }
 
@@ -1114,6 +1119,7 @@
   // left history playback waiting for a fetch that never came.
   function ensureSensorHistory() {
     var sound = window.OrionCabinetSonification;
+    if (state.sensorHistoryPending === state.sensorWindow) return; // already on its way
     if (
       state.sensorHistory &&
       state.sensorWindow === state.sensorHistory.window &&

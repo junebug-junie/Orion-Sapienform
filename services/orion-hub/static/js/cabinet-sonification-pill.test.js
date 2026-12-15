@@ -46,7 +46,7 @@ function fakeClock(win) {
 function fresh({payload = null, payloadCanRefresh = false, sectionHidden = true, mode = 'live', playing = false} = {}) {
   const dom = new JSDOM(`<!doctype html><html><body>
     <section id="cabinet" class="${sectionHidden ? 'hidden' : ''}">
-      <div id="cabinetSonification"><button id="cabinetSoundListen"></button><button id="cabinetSoundStop"></button><button id="cabinetSoundPause"></button><button id="cabinetSoundReplay"></button><select id="cabinetSoundMode"></select></div>
+      <div id="cabinetSonification"><button id="cabinetSoundListen"></button><button id="cabinetSoundStop"></button><button id="cabinetSoundPause"></button><button id="cabinetSoundReplay"></button><input id="cabinetSoundSeek" type="range"><select id="cabinetSoundMode"></select></div>
     </section>
     <div id="sonificationPill">
       <button id="sonificationPlay" aria-pressed="false"><svg id="sonificationIconPlay"></svg><svg id="sonificationIconStop" class="hidden"></svg><span id="sonificationPlayLabel">Play</span></button>
@@ -589,6 +589,7 @@ describe('real poller: history is refetched whenever the instrument lacks it', a
     const sensors = dom.window.OrionCabinetSensors;
     // The load lands while the poller is stood down: charts have it, instrument does not.
     sensors.ensureSensorHistory();
+    sensors.ensureSensorHistory(); // already on its way: not fetched twice
     await settle();
     assert.equal(sound.history, null);
     sensors.activateLatest();
@@ -636,4 +637,28 @@ describe('an armed but muted instrument reads amber Stop with the reason', async
   assert.match(t.doc.getElementById('sonificationPlay').title, /every voice is muted or silent/);
   t.doc.getElementById('sonificationPlay').click();
   assert.equal(t.instrument.armed, false);
+});
+
+describe('dragging the seek slider does not spend the audio budget', async () => {
+  const t = fresh({payload: freshPayload, mode: 'history'});
+  t.instrument.history = {window: '24h'};
+  t.doc.getElementById('sonificationPlay').click();
+  for (let i = 0; i < 12; i++) {
+    t.instrument.stop('Seek paused — Listen resumes');
+    t.doc.getElementById('cabinetSoundSeek').dispatchEvent(new t.win.Event('input', {bubbles: true}));
+    t.clock.advance(500);
+    t.instrument.stop('Seek paused — Listen resumes');
+  }
+  assert.equal(t.api.isWanted(), true);
+  t.clock.advance(500);
+  assert.equal(t.instrument.armed, true);
+});
+
+describe('a new Listen is not the last window\'s finish while audio is still starting', async () => {
+  const {Instrument} = require('./cabinet-sonification.js');
+  const i = new Instrument({contextFactory: () => ({currentTime: 0, state: 'suspended', resume: () => new Promise(() => {}), close: async () => {}})});
+  i.finished = true;
+  i.listen();
+  assert.equal(i.starting, true);
+  assert.equal(i.finished, false);
 });

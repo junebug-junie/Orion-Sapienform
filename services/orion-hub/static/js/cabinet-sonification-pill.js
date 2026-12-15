@@ -412,7 +412,13 @@
       else play();
     });
     // The panel node moves between the section and the modal; its listener moves too.
-    if (panel()) panel().addEventListener('click', onPanelTouch, true);
+    if (panel()) {
+      panel().addEventListener('click', onPanelTouch, true);
+      // Every step of a seek drag stops the sound; those stops are hers, not audio failures.
+      panel().addEventListener('input', (event) => {
+        if (event.target && event.target.id === 'cabinetSoundSeek') armAttempts = 0;
+      }, true);
+    }
     openButton.addEventListener('click', open);
     if (closeButton) closeButton.addEventListener('click', close);
     if (backdrop) backdrop.addEventListener('click', close);

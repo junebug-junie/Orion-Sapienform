@@ -386,3 +386,15 @@ def test_match_pr_review_claim_requires_number():
     assert match_pr_review_claim(f"review {link}")["pr_number"] == 4192
     # A link to a PR that holds a spec is work for Orion's turn, not a review ask.
     assert match_pr_review_claim(f"implement this {link}") is None
+
+
+def test_a_pr_mention_that_is_not_an_ask_is_logged(caplog):
+    import asyncio
+
+    from scripts.pr_review_claim_chat import handle_pr_review_claim_chat
+
+    with caplog.at_level("INFO", logger="orion-hub.pr_review_claim_chat"):
+        assert asyncio.run(handle_pr_review_claim_chat("give me a review of PR #4192", correlation_id="c1")) is None
+        assert asyncio.run(handle_pr_review_claim_chat("how are you")) is None
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines == ["pr_review_claim_chat_not_an_ask number=4192 says_review=True chars=28 corr=c1"]

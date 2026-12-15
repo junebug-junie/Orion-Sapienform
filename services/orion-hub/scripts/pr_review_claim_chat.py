@@ -41,6 +41,16 @@ async def handle_pr_review_claim_chat(
     """Run the claim when the prompt matches; None means "not this workflow, continue the turn"."""
     matched = match_pr_review_claim(prompt)
     if matched is None:
+        # A miss is silent in chat, so leave a line to compare against the claims logged below.
+        mentioned = parse_pr_review_claim_number(prompt or "")
+        if mentioned is not None:
+            logger.info(
+                "pr_review_claim_chat_not_an_ask number=%s says_review=%s chars=%d corr=%s",
+                mentioned,
+                "review" in prompt.lower(),
+                len(prompt),
+                correlation_id,
+            )
         return None
 
     from scripts import main as hub_main

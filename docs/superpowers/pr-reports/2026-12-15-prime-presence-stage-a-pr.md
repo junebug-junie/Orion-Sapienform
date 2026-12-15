@@ -110,7 +110,7 @@ sync_local_env_from_example.py --check: ok
 
 ```text
 run_prime_block_eval.py: PASS
-run_prime_frame_eval.py: PASS (run before the review fixes)
+run_prime_frame_eval.py: PASS
 run_play_cue_eval.py: PASS
 run_arc_precision_eval.py: exit 0
 replay_working_context.py on copied live rows, counts only: 121 usable reads over 16 days, 8.1 per day, enough on 2027-01-06
@@ -187,4 +187,4 @@ Issues opened: none. Issues closed: none. Issue #5155 closes with the live proof
 
 ## PR link
 
-PENDING
+https://github.com/junebug-junie/Orion-Sapienform/pull/5188

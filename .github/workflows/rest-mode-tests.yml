@@ -55,37 +55,44 @@ jobs:
   # The readers whose rest tests no other workflow runs. One venv each: their pins differ.
   readers:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {service: orion-actions, tests: tests/test_rest_mode.py}
-          - {service: orion-cortex-orch, tests: tests/test_rest_mode_workflow_notify.py}
-          - {service: orion-graph-compression, tests: tests/test_worker_degraded.py}
-          - {service: orion-memory-consolidation, tests: tests/test_retry_failed_windows.py}
-          - {service: orion-thought, tests: tests/test_rest_mode.py}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
-          cache: "on"
-          cache-dependency-path: |
-            services/orion-actions/requirements.txt
-            services/orion-cortex-orch/requirements.txt
-            services/orion-graph-compression/requirements.txt
-            services/orion-memory-consolidation/requirements.txt
-            services/orion-thought/requirements.txt
-      - run: pip install -r services/${{ matrix.service }}/requirements.txt pytest pytest-asyncio
-      - uses: ./.github/actions/save-orion-pip-cache
-        if: github.event_name != 'pull_request'
-        with:
-          python-version: "3.12"
-          cache-dependency-path: |
-            services/orion-actions/requirements.txt
-            services/orion-cortex-orch/requirements.txt
-            services/orion-graph-compression/requirements.txt
-            services/orion-memory-consolidation/requirements.txt
-            services/orion-thought/requirements.txt
-      - working-directory: services/${{ matrix.service }}
-        run: PYTHONPATH=${{ github.workspace }}:. python -m pytest -q -p no:cacheprovider ${{ matrix.tests }}
+          cache: "off"
+      - name: orion-actions
+        if: ${{ !cancelled() }}
+        run: |
+          python -m venv /tmp/orion-actions
+          /tmp/orion-actions/bin/python -m pip install -r services/orion-actions/requirements.txt pytest pytest-asyncio
+          cd services/orion-actions
+          PYTHONPATH=${{ github.workspace }}:. /tmp/orion-actions/bin/python -m pytest -q -p no:cacheprovider tests/test_rest_mode.py
+      - name: orion-cortex-orch
+        if: ${{ !cancelled() }}
+        run: |
+          python -m venv /tmp/orion-cortex-orch
+          /tmp/orion-cortex-orch/bin/python -m pip install -r services/orion-cortex-orch/requirements.txt pytest pytest-asyncio
+          cd services/orion-cortex-orch
+          PYTHONPATH=${{ github.workspace }}:. /tmp/orion-cortex-orch/bin/python -m pytest -q -p no:cacheprovider tests/test_rest_mode_workflow_notify.py
+      - name: orion-graph-compression
+        if: ${{ !cancelled() }}
+        run: |
+          python -m venv /tmp/orion-graph-compression
+          /tmp/orion-graph-compression/bin/python -m pip install -r services/orion-graph-compression/requirements.txt pytest pytest-asyncio
+          cd services/orion-graph-compression
+          PYTHONPATH=${{ github.workspace }}:. /tmp/orion-graph-compression/bin/python -m pytest -q -p no:cacheprovider tests/test_worker_degraded.py
+      - name: orion-memory-consolidation
+        if: ${{ !cancelled() }}
+        run: |
+          python -m venv /tmp/orion-memory-consolidation
+          /tmp/orion-memory-consolidation/bin/python -m pip install -r services/orion-memory-consolidation/requirements.txt pytest pytest-asyncio
+          cd services/orion-memory-consolidation
+          PYTHONPATH=${{ github.workspace }}:. /tmp/orion-memory-consolidation/bin/python -m pytest -q -p no:cacheprovider tests/test_retry_failed_windows.py
+      - name: orion-thought
+        if: ${{ !cancelled() }}
+        run: |
+          python -m venv /tmp/orion-thought
+          /tmp/orion-thought/bin/python -m pip install -r services/orion-thought/requirements.txt pytest pytest-asyncio
+          cd services/orion-thought
+          PYTHONPATH=${{ github.workspace }}:. /tmp/orion-thought/bin/python -m pytest -q -p no:cacheprovider tests/test_rest_mode.py

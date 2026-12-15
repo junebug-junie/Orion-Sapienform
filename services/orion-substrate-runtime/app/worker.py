@@ -3927,6 +3927,8 @@ class BiometricsSubstrateWorker:
                 self._store.save_coalition_dwell(projection)
             except Exception:
                 logger.exception("substrate_coalition_dwell_persist_failed")
+            if tick_abandoned():
+                return
             try:
                 self._store.save_attention_broadcast_history(
                     projection,
@@ -3949,6 +3951,8 @@ class BiometricsSubstrateWorker:
                     self._attention_self_model_tick(state=state, broadcast=projection)
                 except Exception:
                     logger.exception("substrate_attention_self_model_tick_failed")
+            if tick_abandoned():
+                return
             if s.enable_system_one_appraisal:
                 try:
                     self._system_one_appraisal_tick(broadcast=projection)
@@ -4532,10 +4536,16 @@ class BiometricsSubstrateWorker:
             prediction_error_omitted_by_domain=pe_omitted or None,
             heartbeat_h1=heartbeat_h1,
         )
+        if tick_abandoned():
+            # This row is stamped now but describes an old contest: readers take
+            # the newest row, so it would show an old winner as the current one.
+            return
         self._store.save_attention_self_model(
             self_model,
             retention_hours=self._settings.attention_self_model_log_retention_hours,
         )
+        if tick_abandoned():
+            return
         # Projected here, published by _attention_broadcast_loop() once this
         # thread returns -- the shared attention surface (orion/schemas/
         # attention_schema.py) rides the bus, not a second direct table write.
@@ -4590,10 +4600,14 @@ class BiometricsSubstrateWorker:
             max_targets=s.system_one_max_targets,
             now=now,
         )
+        if tick_abandoned():
+            return
         self._store.save_system_one_appraisal(
             frame,
             retention_hours=s.system_one_retention_hours,
         )
+        if tick_abandoned():
+            return
         self._pending_system_one_grammar_events = build_system_one_grammar_events(frame)
         self._pending_system_one_appraisal_frame = frame
 

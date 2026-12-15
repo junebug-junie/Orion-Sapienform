@@ -231,9 +231,10 @@ seeds and propagates activation pressure from those `prediction_error` values.
   `falkor_substrate_hydrate_failed` is logged. A whole tick is abandoned after
   `SUBSTRATE_DYNAMICS_TICK_TIMEOUT_SEC` (1800 s) or, for the contest,
   `ORION_ATTENTION_BROADCAST_TICK_TIMEOUT_SEC` (900 s): the log says `*_tick_timed_out` and the next
-  tick runs. An abandoned tick that wakes up later writes nothing more
-  (`substrate_dynamics_tick_stopped_early` for dynamics), and the stored contest row never goes back
-  to an older one. After three abandoned ticks are still hung, new ones wait (`*_tick_skipped`). A loop
+  tick runs. An abandoned tick that wakes up later starts no new write
+  (`substrate_dynamics_tick_stopped_early` for dynamics); a write already under way can still finish.
+  The stored contest row never goes back to an older one (`substrate_projection_older_write_skipped`;
+  many of these in a row mean the stored row is dated in the future, after a clock jump). After three abandoned ticks are still hung, new ones wait (`*_tick_skipped`). A loop
   that exits while the service is up is started again after 5 s (`*_loop_exited`). Code:
   `app/loop_guard.py`.
 - `SUBSTRATE_DYNAMICS_DECAY_MODE` (default `since_last`): how the tick decays a node's stored

@@ -378,7 +378,92 @@ def test_a_contest_abandoned_during_the_history_write_skips_the_self_model(monke
     worker._attention_self_model_tick.assert_called_once()
 
 
-def test_a_late_contest_row_does_not_replace_a_newer_one(monkeypatch):
+def test_a_contest_abandoned_during_the_dwell_write_skips_the_history(monkeypatch):
+    worker = _make_worker(monkeypatch)
+    flag = _abandon_during(monkeypatch, worker)
+    worker._store.save_coalition_dwell.side_effect = lambda *a, **k: flag.set()
+    worker._attention_broadcast_tick()
+    worker._store.save_coalition_dwell.assert_called_once()
+    worker._store.save_attention_broadcast_history.assert_not_called()
+
+
+def _self_model_worker(monkeypatch):
+    worker = _make_worker(monkeypatch, SUBSTRATE_ATTENTION_SELF_MODEL_TICK_ENABLED="true")
+    worker._attention_self_model_trend_buffer = []
+    worker._fetch_heartbeat_h1 = lambda: None
+    worker._fresh_prediction_error_and_evidence_by_domain = lambda *a, **k: ({}, {}, {})
+    worker._store.get_latest_field_attention_frame.return_value = None
+    return worker, _abandon_during(monkeypatch, worker)
+
+
+def test_a_self_model_abandoned_during_its_read_stores_and_queues_nothing(monkeypatch):
+    """Its row would be stamped now, so an old winner would read as the newest."""
+    worker, flag = _self_model_worker(monkeypatch)
+    worker._attention_broadcast_tick()
+    worker._store.save_attention_self_model.assert_called_once()
+    assert worker._pending_attention_schema is not None, "the normal path must queue the schema"
+
+    worker._pending_attention_schema = None
+    worker._store.get_latest_field_attention_frame.side_effect = lambda: flag.set()
+    worker._attention_broadcast_tick()
+    assert flag.is_set()
+    worker._store.save_attention_self_model.assert_called_once()
+    assert worker._pending_attention_schema is None
+
+
+def test_a_self_model_abandoned_during_its_save_queues_no_schema(monkeypatch):
+    worker, flag = _self_model_worker(monkeypatch)
+    worker._store.save_attention_self_model.side_effect = lambda *a, **k: flag.set()
+    worker._attention_broadcast_tick()
+    assert flag.is_set()
+    assert worker._pending_attention_schema is None
+
+
+def test_a_contest_abandoned_during_the_self_model_skips_system_one(monkeypatch):
+    worker, flag = _self_model_worker(monkeypatch)
+    worker._settings = worker._settings.model_copy(update={"enable_system_one_appraisal": True})
+    worker._system_one_appraisal_tick = MagicMock()
+    worker._attention_broadcast_tick()
+    worker._system_one_appraisal_tick.assert_called_once()
+
+    worker._store.save_attention_self_model.side_effect = lambda *a, **k: flag.set()
+    worker._attention_broadcast_tick()
+    worker._system_one_appraisal_tick.assert_called_once()
+
+
+@pytest.mark.parametrize("hangs_in", ["model call", "save", None])
+def test_an_abandoned_system_one_call_stores_and_queues_nothing(monkeypatch, hangs_in):
+    worker = _make_worker(monkeypatch)
+    flag = _abandon_during(monkeypatch, worker)
+    worker._store.get_latest_field_attention_frame.return_value = None
+    frame = SimpleNamespace(answers={}, frame_id="f", model_id="m", latency_ms=1)
+
+    def call(**kwargs):
+        if hangs_in == "model call":
+            flag.set()
+        return frame
+
+    def save(*args, **kwargs):
+        if hangs_in == "save":
+            flag.set()
+
+    worker._store.save_system_one_appraisal.side_effect = save
+    with (
+        patch("orion.substrate.system_one_appraisal.run_system_one_appraisal", call),
+        patch(
+            "orion.substrate.system_one_appraisal.build_system_one_grammar_events",
+            lambda f: ["event"],
+        ),
+    ):
+        worker._system_one_appraisal_tick(broadcast=None)
+
+    assert worker._store.save_system_one_appraisal.call_count == (0 if hangs_in == "model call" else 1)
+    queued = hangs_in is None
+    assert worker._pending_system_one_grammar_events == (["event"] if queued else [])
+    assert (worker._pending_system_one_appraisal_frame is frame) is queued
+
+
+def test_a_late_contest_row_does_not_replace_a_newer_one(monkeypatch, caplog):
     from datetime import datetime, timedelta, timezone
 
     import json
@@ -410,7 +495,9 @@ def test_a_late_contest_row_does_not_replace_a_newer_one(monkeypatch):
     now = datetime(2026, 12, 15, 6, 0, tzinfo=timezone.utc)
     assert save("first", now) == "first"
     assert save("newer", now + timedelta(seconds=30)) == "newer"
+    assert "older_write_skipped" not in caplog.text
     assert save("late", now + timedelta(seconds=10)) == "newer"
+    assert "substrate_projection_older_write_skipped" in caplog.text
 
 
 def test_one_publish_that_never_returns_costs_only_itself(monkeypatch):

@@ -16,7 +16,7 @@ The attention log stopped on 2026-12-10 while the contest was switched on (issue
 
 ## What this changes
 
-If a call hangs, the loop gives up on it, logs it, and runs the next round. A round that wakes up late writes nothing more.
+If a call hangs, the loop gives up on it, logs it, and runs the next round. A round that wakes up late starts no new write.
 
 ## What this does not do
 
@@ -27,7 +27,7 @@ It does not say what hung on 2026-12-10; nothing saved that. It does not change 
 - One FalkorDB read gives up after 30 s and one connect after 5 s. Before, there was no limit, and a hung read held a lock both loops need.
 - A whole contest round is abandoned after 900 s and a dynamics round after 1800 s. After three hung rounds, new ones wait.
 - A loop that exits while the service is up starts again after 5 s.
-- An abandoned round checks before it counts a win, saves a row, or writes a graph node. The stored contest row never goes back to an older one.
+- An abandoned round checks before it counts a win, saves a row, queues a message, or writes a graph node. The stored contest row never goes back to an older one, and a skipped older write is logged.
 - Each of the three publishes after a contest round has its own time limit and error handling.
 - Both Postgres connections made by this service's store and worker notice a server that vanished.
 
@@ -73,11 +73,11 @@ Both loops awaited a thread with no time limit. The shared graph client had no r
 
 ```text
 services/orion-substrate-runtime: pytest tests evals (without test_grammar_consumer_integration.py)
-  676 passed, 5 skipped, 14 failed, 9 errors
+  683 passed, 5 skipped, 14 failed, 9 errors
   The same 23 fail without this change (compared by name); none are new.
 orion/substrate/tests + tests/test_cognitive_substrate_phase4_dynamics.py
   1451 passed, 52 skipped, 3 failed; the same 3 fail without this change.
-Each fix from the review was removed in turn: its test failed every time (11 of 11).
+Each fix from the review was removed in turn: its test failed every time (18 of 18).
 ```
 
 ## Evals run
@@ -97,7 +97,7 @@ No image was built: a build here could replace the image name the live service u
 
 ## Review findings fixed
 
-A subagent reviewed the first commit and found no blocker. The second commit, which fixes these five, has not had its own subagent review.
+A subagent reviewed the first commit and found no blocker. The second commit fixes its five findings. A second subagent review of that commit found three more, the last three below, fixed in the next commit.
 
 - Finding: an abandoned dynamics round kept writing node pressure beside the new one.
   - Fix: `should_stop` before each node write.
@@ -114,6 +114,15 @@ A subagent reviewed the first commit and found no blocker. The second commit, wh
 - Finding: one hung publish skipped the other two.
   - Fix: each is handled on its own.
   - Evidence: `test_one_publish_that_never_returns_costs_only_itself`
+- Finding: an abandoned contest could still store the self-model row. That row is stamped with the current time, so Prime would read an old winner as the newest. The System One step had the same gap.
+  - Fix: checks before each of those saves, before each queued message, and between the two steps.
+  - Evidence: `test_a_self_model_abandoned_during_its_read_stores_and_queues_nothing`, `test_a_self_model_abandoned_during_its_save_queues_no_schema`, `test_a_contest_abandoned_during_the_self_model_skips_system_one`, `test_an_abandoned_system_one_call_stores_and_queues_nothing`
+- Finding: a contest abandoned during the dwell write still wrote its history row.
+  - Fix: a check between the two writes.
+  - Evidence: `test_a_contest_abandoned_during_the_dwell_write_skips_the_history`
+- Finding: nothing was logged when the "newest row wins" rule skipped a write. After a clock jump the row could freeze silently.
+  - Fix: a `substrate_projection_older_write_skipped` warning. The row still waits for real time to catch up.
+  - Evidence: `test_a_late_contest_row_does_not_replace_a_newer_one`
 
 ## Restart required
 

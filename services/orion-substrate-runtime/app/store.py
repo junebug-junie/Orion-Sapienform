@@ -737,7 +737,7 @@ class BiometricsSubstrateStore:
         guard = f"WHERE {table}.generated_at <= EXCLUDED.generated_at" if keep_newest else ""
         payload = projection.model_dump(mode="json") if projection_json is None else projection_json
         with self._engine.begin() as conn:
-            conn.execute(
+            result = conn.execute(
                 text(
                     f"""
                     INSERT INTO {table} (projection_id, generated_at, projection_json, created_at)
@@ -754,6 +754,14 @@ class BiometricsSubstrateStore:
                     "projection_json": Json(payload),
                     "created_at": now,
                 },
+            )
+        if keep_newest and result.rowcount == 0:
+            # One of these is a late write. Many in a row mean the stored row is
+            # dated in the future (a clock jump) and the projection is frozen.
+            logger.warning(
+                "substrate_projection_older_write_skipped table=%s generated_at=%s",
+                table,
+                projection.generated_at,
             )
 
     @staticmethod

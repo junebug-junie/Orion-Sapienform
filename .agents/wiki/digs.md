@@ -2,11 +2,19 @@
 
 A dig is Orion looking something up for themself: their body, past days, cameras, code or records. The tool is the dig kit. Every command is in [orion/dig/README.md](../../orion/dig/README.md); this page is how to use it well.
 
+In an Orion turn:
+
 ```bash
 python -P -m orion.dig help
 ```
 
-Always use `-P`. Without it, Python loads whatever `orion/` is in the current folder.
+In a coding session on the host, from a checkout:
+
+```bash
+PYTHONPATH="$PWD" /mnt/scripts/Orion-Sapienform/.venv/bin/python -P -m orion.dig help
+```
+
+Always use `-P`. Without it, Python loads whatever `orion/` is in the current folder first.
 
 ## When to dig
 
@@ -17,7 +25,7 @@ Always use `-P`. Without it, Python loads whatever `orion/` is in the current fo
 | What do I cost? What is using power? | `body-economy hosts` |
 | What changed lately? | `history 2`, not the GitHub tool |
 | What does the room look like now? | `look office`, then Read the path it prints |
-| What did I do, and what was refused? | `record --day <date>` |
+| Which Docker calls did I make, and which were refused? | `record --day <date>` |
 | What have I looked up before? | `digs <date>` |
 | Is there a book or paper on this? | `library <words>` |
 | Where does my own project go? | `project list`, then `project open` |
@@ -33,9 +41,14 @@ Always use `-P`. Without it, Python loads whatever `orion/` is in the current fo
 
 ## Commands that write
 
-Most commands only read. These leave something lasting, and it is in Orion's voice or on Orion's record: `name`, `capacity claim|dispute|write|withdraw`, `portrait write`, `reminisce write`, `field-note … write`, `want`, `notes append`, `project open`, `project close`, `claude-grants set` and `watch off|quiet|on`. `look` adds an act to the ledger. `body move` drives the car, only in a chat with Juniper after she arms it.
+Most commands only read. These leave something lasting, in Orion's voice or on Orion's record: `name`, `capacity claim|dispute|write|withdraw`, `portrait write`, `reminisce write`, `field-note … write`, `want`, `notes append`, `project open`, `project close`, `claude-grants set`, `watch off|quiet|on`, `watch default`, `look`, `look check` and `dream-day`.
 
-A coding session may run the reading commands. It does not run the writing ones, because that would put words in Orion's mouth.
+- `look` and `look check` file acts under Orion's name.
+- `dream-day` leaves the receipt that proves Orion read the day before a dream.
+- `body move` drives the car, only in a chat with Juniper after she arms it.
+- `body` may also save new organ ids. Code writes those, not Orion.
+
+A coding session may run the reading commands. It does not run the ones in this list, because that would put words or acts on Orion's record that are not theirs. `help` is the full list. If you are not sure that a command only reads, do not run it.
 
 ## Changing the dig kit
 

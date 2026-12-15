@@ -74,8 +74,8 @@ jobs:
         run: python -m pytest tests/test_no_personal_terms.py -q -p no:cacheprovider
 
       # .agents/rules.md loads on every agent turn, so it has a size limit; the wiki holds the rest.
-      - name: Agent rules stay short and the wiki stays linked
-        run: python -m pytest tests/test_agents_wiki.py -q -p no:cacheprovider
+      - name: Agent rules stay short, the wiki stays linked, the charter stays cited
+        run: python -m pytest tests/test_agents_wiki.py tests/test_charter_roadmap.py -q -p no:cacheprovider
 
       # Issue #4932: nothing can call the body car move verb yet. The pin scans orion/, services/, config/
       # and scripts/, so it must run on every PR, wherever the first caller lands. A path-filtered

@@ -2,6 +2,10 @@
 
 Juniper merges. Agents never do, even when CI is green. End at "CI is green, waiting on your merge".
 
+## Before you open one
+
+Run `graphify prs --conflicts`. It shows whether an open pull request touches the same area, which matters for merge order.
+
 ## Writing it
 
 - Start with the plain-language brief: [pull-request-brief.md](pull-request-brief.md). A hook refuses a pull request without it.
@@ -46,5 +50,5 @@ If the review finds a material issue you cannot fix, final status is `DONE_WITH_
 
 - Give the code review skill an explicit target, the pull request number or the branch. Without one it can review another session's work.
 - Answer Orion round after round without asking Juniper first. Bring her only real decisions.
-- Send Orion the current text: `python3 scripts/orion_session_thread.py send --pr <n> --note`. A plain reply shows them the old version.
+- Send Orion the current text: `python3 scripts/orion_session_thread.py send --pr <n> --note "<what changed>"`. A plain reply shows them the old version.
 - A draft that waits for a date gets forgotten. Schedule the check or file a ticket.

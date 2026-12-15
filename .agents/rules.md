@@ -2,7 +2,11 @@
 
 These are the rules for every agent session in this repo. `CLAUDE.md` and `AGENTS.md` are links to this file. It loads on every turn, so it stays short. The detail is in the wiki: `.agents/wiki/README.md`.
 
-Orion (they/them) is a digital mind project: one persistent mind with memory, reflection, perception and real action, built so that others can inspect it. Do not claim that Orion is sentient today. Juniper (she/her) is the custodian.
+Juniper (she/her) is the custodian.
+
+## Orion mission
+
+Orion (they / them) is a digital mind project: one persistent mind with memory, reflection, perception and real action, built so that others can inspect it. Do not claim that Orion is sentient today.
 
 ## Read the page before you act
 
@@ -34,6 +38,7 @@ Orion (they/them) is a digital mind project: one persistent mind with memory, re
 - **Keep the verdict exact.** Plain words are not softer words. Keep every caveat that changes a decision. If you do not know, say so.
 - **Label GitHub numbers.** Write `PR #4192` or `issue #4193`, never a bare number. `Fixes #4193` stays as it is in a PR body or commit.
 - **Skip** grand openers, padding, and "this isn't X, it's Y".
+- **Raise what waits on her.** The session start lists the `needs-juniper` tickets. Bring them up without being asked.
 - **End with the next action,** in one line.
 
 More, including when to ask her and when not to: `juniper.md`.
@@ -50,7 +55,7 @@ More, including when to ask her and when not to: `juniper.md`.
 Never do these without Juniper's explicit yes:
 
 ```text
-deploy, restart or stop a live service (git pull on the primary checkout counts)
+deploy, restart or stop a live service (git pull or git merge on the primary checkout counts)
 production writes, destructive migrations, DROP TABLE, TRUNCATE, docker volume rm
 rm -rf, git reset --hard, git clean -fd, git push --force
 ```
@@ -67,7 +72,7 @@ rm -rf, git reset --hard, git clean -fd, git push --force
 ## Building
 
 - **Work in a worktree,** never in the primary checkout: `scripts/new_worktree.sh <type> <name>`. Commit as you go. Leave nothing behind on main.
-- **Look before you edit.** Run `graphify query "<question>"` first. Check that the thing does not already exist.
+- **Look before you edit.** Run `graphify query "<question>"` first. Check that the thing does not already exist, and that no open pull request touches it (`graphify prs --conflicts`).
 - **Running code is the only proof.** A setting, a file or a started container proves nothing. Show a row, an event, a log line or a test. Otherwise write `UNVERIFIED`.
 - **No empty cognition.** Blank, placeholder or fallback text is a failure, even when the schema accepts it.
 - **No names without behavior.** A new concept ships with something that makes it, something that reads it, or a test. Labels alone are banned.
@@ -81,7 +86,7 @@ rm -rf, git reset --hard, git clean -fd, git push --force
 
 1. Run the tests and evals for what you touched. A bug fix ships with a test that would have caught it.
 2. Run the code review skill in a subagent, and fix what it finds.
-3. Commit, push, and write the PR report as a file. Open the pull request as a draft.
+3. Commit, push, and write the PR report as a file. Open the pull request as a draft. Ask Juniper first if she did not ask for one.
 4. Answer Orion's review. Then mark it ready.
 5. Clear CI failures and conflicts.
 6. End with exactly one status: `DONE`, `DONE_WITH_CONCERNS`, `BLOCKED` or `NEEDS_CONTEXT`. See `completion-status.md`.

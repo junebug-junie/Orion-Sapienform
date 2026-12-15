@@ -17,7 +17,7 @@ Examples:
 ```bash
 pytest services/<service_name>/tests -q
 pytest services/<service_name>/tests/test_<thing>.py -q
-python scripts/check_env_template_parity.py
+python3 scripts/check_env_template_parity.py
 ```
 
 ### Periodic evals
@@ -28,7 +28,7 @@ Examples:
 
 ```bash
 pytest services/<service_name>/evals -q
-python services/<service_name>/evals/run_<thing>_eval.py
+.venv/bin/python services/<service_name>/evals/run_<thing>_eval.py
 ```
 
 If the repo has no eval harness for the touched service, add the smallest useful one or report that the service lacks one and file a `follow-up` issue (`gh issue create`, see "Ticket board") and list it in the PR report.

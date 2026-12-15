@@ -13,7 +13,7 @@ Rules:
 
 - New branch, commit as you go.
 - Do not stage or commit `.env`.
-- If you update any `.env_example`, also sync local `.env` by running `python scripts/sync_local_env_from_example.py` from repo root.
+- If you update any `.env_example`, also sync local `.env` by running `python3 scripts/sync_local_env_from_example.py --all-keys <service>`, then `--check` (must exit 0).
 - Update `settings.py`, Docker compose, requirements, README, tests, and evals as needed.
 - Update `orion/bus/channels.yaml` and `orion/schemas/registry.py` if this changes bus/schema/API contracts.
 - Do not bleed unrelated files into the branch.

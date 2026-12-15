@@ -63,7 +63,7 @@ Services, contracts, config paths, and runtime seams changed.
 - Removed keys:
 - Renamed keys:
 - `.env_example` updated:
-- local `.env` synced with `python scripts/sync_local_env_from_example.py`:
+- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys <service>`, and `--check` exits 0:
 - skipped keys requiring operator action:
 
 ## Tests run

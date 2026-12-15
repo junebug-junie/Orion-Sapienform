@@ -41,7 +41,9 @@ case "$NAME" in
         ;;
 esac
 
-REPO_ROOT=$(git rev-parse --show-toplevel)
+# The primary checkout, also when this runs from a linked worktree: the new folder's name and
+# place must not depend on where the caller stands.
+REPO_ROOT=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
 REPO_NAME=$(basename "$REPO_ROOT")
 TARGET_DIR="$(dirname "$REPO_ROOT")/${REPO_NAME}-${NAME}"
 BRANCH="${TYPE}/${NAME}"
@@ -64,10 +66,19 @@ if [ -n "$_EXISTING" ]; then
     echo "" >&2
 fi
 
+# Branch from fresh origin/main, not from the caller's HEAD: the primary checkout's main is often
+# behind, because pulling there is a deploy. No origin/main (a bare clone, a test repo): use HEAD.
+git -C "$REPO_ROOT" fetch --quiet origin main 2>/dev/null ||
+    echo "warning: could not fetch origin main; using the last fetched copy" >&2
+START=HEAD
+if git -C "$REPO_ROOT" rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+    START=refs/remotes/origin/main
+fi
+
 _STDERR_TMP=$(mktemp)
 trap 'rm -f "$_STDERR_TMP"' EXIT
 
-if ! git -C "$REPO_ROOT" worktree add "$TARGET_DIR" -b "$BRANCH" 2>"$_STDERR_TMP"; then
+if ! git -C "$REPO_ROOT" worktree add --no-track -b "$BRANCH" "$TARGET_DIR" "$START" 2>"$_STDERR_TMP"; then
     if grep -q "already exists" "$_STDERR_TMP" 2>/dev/null; then
         echo "error: branch $BRANCH already exists. If its worktree was already pruned" >&2
         echo "  (see scripts/prune_merged_worktrees.py), reuse it with:" >&2

@@ -76,3 +76,31 @@ def test_helpful_error_when_branch_already_exists(primary_repo: Path) -> None:
     assert proc.returncode != 0
     assert "already exists" in proc.stderr
     assert "git branch -d" in proc.stderr
+
+
+def test_branches_from_fresh_origin_main_even_from_a_stale_linked_worktree(primary_repo: Path, tmp_path: Path) -> None:
+    """The old script branched from the caller's HEAD and named the folder after the caller's worktree."""
+    def git(cwd: Path, *args: str) -> str:
+        done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True)
+        return done.stdout.strip()
+
+    git(primary_repo, "branch", "-M", "main")
+    remote = tmp_path / "remote.git"
+    git(tmp_path, "clone", "-q", "--bare", str(primary_repo), str(remote))
+    if "origin" in git(primary_repo, "remote").split():
+        git(primary_repo, "remote", "remove", "origin")
+    git(primary_repo, "remote", "add", "origin", str(remote))
+    # Someone else merges: origin/main moves, the primary checkout does not know yet.
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(remote), str(other))
+    git(other, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "newer")
+    git(other, "push", "-q", "origin", "HEAD:main")
+    newest = git(other, "rev-parse", "HEAD")
+    linked = tmp_path / "linked-elsewhere"
+    git(primary_repo, "worktree", "add", "-q", str(linked), "-b", "feat/stale")
+
+    proc = subprocess.run(["sh", str(SCRIPT), "feat", "gadget"], cwd=linked, capture_output=True, text=True)
+
+    assert proc.returncode == 0, proc.stderr
+    target = primary_repo.parent / f"{primary_repo.name}-gadget"
+    assert git(target, "rev-parse", "HEAD") == newest

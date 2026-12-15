@@ -10,6 +10,13 @@ WIKI = ROOT / ".agents" / "wiki"
 # rules.md loads on every turn of every session. The file it replaced had grown to 37 KB.
 # Over the limit: move detail to a wiki page, do not raise the number.
 MAX_RULES_BYTES = 7000
+# Pages that hold a rule an agent must not miss. rules.md is the only way it learns they exist.
+MUST_POINT_AT = {
+    "access.md", "backfills.md", "completion-status.md", "config.md", "contracts.md", "debugging.md",
+    "deployments.md", "design-mode.md", "digs.md", "git.md", "graphify.md", "juniper.md", "metrics.md",
+    "orion.md", "pull-requests.md", "standards.md", "subagent-preamble.md", "testing.md", "tickets.md",
+    "workflow.md",
+}
 _LINK = re.compile(r"\]\(([^)#\s]+)(?:#[^)]*)?\)")
 
 
@@ -36,7 +43,7 @@ def test_readme_lists_every_page() -> None:
 
 def test_pages_named_in_rules_exist() -> None:
     named = set(re.findall(r"`([a-z\-]+\.md)`", RULES.read_text(encoding="utf-8")))
-    assert len(named) > 10, "the read-before-you-act table is gone"
+    assert MUST_POINT_AT <= named, f"rules.md no longer points at {sorted(MUST_POINT_AT - named)}"
     assert named <= _pages(), sorted(named - _pages())
 
 
@@ -50,10 +57,23 @@ def test_wiki_links_resolve() -> None:
     assert not broken, broken
 
 
+def test_repo_paths_named_in_backticks_exist() -> None:
+    tops = ("scripts/", "orion/", "config/", "docs/", "tests/", ".agents/", ".github/", "mesh-utilities/")
+    missing = []
+    for page in [RULES, *sorted(WIKI.glob("*.md"))]:
+        for token in re.findall(r"`([^`\s]+)`", page.read_text(encoding="utf-8")):
+            path = token.split(":")[0]
+            if path.startswith(tops) and not re.search(r"[<>*{$]", path) and not (ROOT / path).exists():
+                missing.append(f"{page.name}: {token}")
+    assert not missing, missing
+
+
 def test_old_section_numbers_still_lead_somewhere() -> None:
     """Hundreds of code comments say "CLAUDE.md section N"."""
     table = (WIKI / "README.md").read_text(encoding="utf-8").split("## Old section numbers")[1]
-    cells = " ".join(row.split("|")[1] for row in table.splitlines() if row.startswith("| "))
+    rows = [row.split("|") for row in table.splitlines() if row.startswith("| ")][1:]
+    assert all(_LINK.search(row[2]) for row in rows), "a section with no page"
+    cells = " ".join(row[1] for row in rows)
     found = {int(n) for n in re.findall(r"\b(\d+)\b", cells)}
     assert set(range(2, 22)) <= found, sorted(set(range(2, 22)) - found)
     assert "0A" in cells and "1a" in cells

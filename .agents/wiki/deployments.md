@@ -10,7 +10,7 @@
 
 Juniper does not run deploys for you. But nothing live moves without her yes.
 
-- **What counts as a deploy:** any restart, stop, recreate or `up`, any rollback, and `git pull` on the primary checkout, because it rebuilds services.
+- **What counts as a deploy:** any restart, stop, recreate or `up`, any rollback, and `git pull` or `git merge` on the primary checkout, because it rebuilds services.
 - **A yes covers one deploy of the named services.** It does not cover the next one. A yes to a setting is not a yes to its restart.
 - **Say it first.** Telling her while you do it is not asking.
 

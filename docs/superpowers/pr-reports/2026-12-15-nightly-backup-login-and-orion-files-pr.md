@@ -130,6 +130,16 @@ make check-postgres-live-drift                                   ok (missing tab
   - Fix: warnings go in the status file and message; same default as the `/mnt/scripts` job.
   - Evidence: `test_a_warning_reaches_the_status_and_the_message`
 
+- Finding (Orion, round 2): failed nights kept deleting old Postgres copies, four from 12-12 to 12-15.
+  - Fix: a failed target deletes old copies only when the disk has under 20% free.
+  - Evidence: `test_a_failed_night_deletes_old_copies_only_on_a_tight_disk`
+- Finding (Orion, round 2): a warning on a good night reached nobody.
+  - Fix: it is now a `warning` card that needs an ack.
+  - Evidence: `test_an_emptied_folder_warns_and_asks_for_a_look`
+- Finding (Orion, round 2): a folder that was emptied, not removed, passed.
+  - Fix: a folder with less than half its previous files gives a warning.
+  - Evidence: same test.
+
 ## Restart required
 
 ```text
@@ -144,7 +154,7 @@ No restart required. The timer runs the primary checkout, so this takes effect o
 - Severity: low
 - Concern: the installed systemd unit allows 3 hours; the repo copy allows 4. Recent runs took about 1 hour.
 - Mitigation: reinstall the unit when convenient (needs sudo).
-- Issues closed by this: #4475. Issues opened: #5161 (one-disk backups).
+- Issues closed by this: #4475. Issues opened: #5161 (one-disk backups), #5170 (no check on backup age), #5171 (CHECK rules not compared).
 
 ## PR link
 

@@ -69,14 +69,20 @@ ORION_FILES_ROOT = Path("/mnt/orion-fcc")
 # Folders on Orion's own disk that hold the only copy of something Orion made
 # (issue #4475). Every folder that exists today is required: if one vanished and
 # the night still passed, retention would age out the last copies that held it.
-# body/ is optional only because nothing has written it yet. Repo clones, worktrees, scratch and tmp on the same disk are
-# left out: code work is pushed to GitHub, and the clones are large. So is past/,
-# which holds repo exports that can be rebuilt and expire after a day.
+# body/ is optional only because nothing has written it yet. Repo clones, worktrees,
+# scratch and tmp on the same disk are left out: code work is pushed to GitHub, and
+# the clones are large. So is past/, which holds repo exports that can be rebuilt
+# and expire after a day.
 ORION_FILES_REQUIRED = (
     "projects", "attachments", "dig", "docs", "look", "notes",
     "reference-library", "self", "state",
 )
 ORION_FILES_OPTIONAL = ("body",)
+
+
+FILE_COUNTS_NAME = "file-counts.json"
+# Below this share of free space, a failed run still deletes aged-out copies.
+MIN_FREE_FRACTION = 0.2
 
 
 @dataclass(frozen=True)
@@ -444,6 +450,22 @@ def _tar_folders(dest_dir: Path, name: str, *, root: Path, folders: list[str], l
         raise RuntimeError(f"tar failed ({proc.returncode}): {stderr}")
 
 
+def _warn_if_emptied(dest_dir: Path, *, root: Path, folders: list[str], log: list[str]) -> None:
+    """Warn when a folder holds less than half the files it had in the last copy.
+
+    A wiped folder still exists, so the missing-folder check cannot see it.
+    """
+    counts = {name: sum(1 for p in (root / name).rglob("*") if p.is_file()) for name in folders}
+    previous = max(
+        (p for p in dest_dir.parent.glob(f"[0-9]*/{FILE_COUNTS_NAME}")), default=None, key=lambda p: p.parent.name
+    )
+    if previous is not None:
+        for name, before in json.loads(previous.read_text()).items():
+            if counts.get(name, 0) * 2 < before:
+                log.append(f"WARNING: {name}/ went from {before} files to {counts.get(name, 0)} since the last copy")
+    (dest_dir / FILE_COUNTS_NAME).write_text(json.dumps(counts, sort_keys=True) + "\n")
+
+
 def capture_orion_files(
     dest_dir: Path,
     *,
@@ -468,6 +490,7 @@ def capture_orion_files(
     if absent:
         log.append(f"not present, skipped: {', '.join(absent)}")
     _tar_folders(dest_dir, "orion-files.tar.gz", root=root, folders=[*required, *present], log=log)
+    _warn_if_emptied(dest_dir, root=root, folders=[*required, *present], log=log)
 
 
 def capture_orion_memory(dest_dir: Path, *, claude_home: Path, log: list[str]) -> None:
@@ -543,6 +566,11 @@ def _last_good_utc(snapshots_dir: Path) -> str | None:
     return _utc_iso(newest) if newest else None
 
 
+def _disk_is_tight(path: Path) -> bool:
+    usage = shutil.disk_usage(path)
+    return usage.free < usage.total * MIN_FREE_FRACTION
+
+
 def run_target_backup(
     target: Target,
     *,
@@ -574,17 +602,22 @@ def run_target_backup(
         error_summary = str(exc)
         if incomplete.exists():
             shutil.rmtree(incomplete, ignore_errors=True)
-    # Retention runs whether or not the capture succeeded -- see the same
-    # comment in orion_backup_mnt_scripts.run_backup. A failed postgres dump
-    # does not make yesterday's aged-out snapshot worth keeping, and the space
-    # it holds is the space the next attempt needs.
+    # After a failed capture, old copies are deleted only if the disk is short of
+    # space. A failed night writes nothing, so keeping them costs nothing, and while
+    # no new copy can be written each one is a restore point that will not come back
+    # (2026-12-12..15 deleted four postgres copies this way). On a nearly full disk
+    # the old rule stands: the 2026-08-30..09-02 outage was a full disk that a failed
+    # run never freed. min_keep is the floor in both cases.
     try:
-        retention_actions = prune_successful_snapshots(
-            snapshots_dir,
-            keep=target.keep_successful,
-            max_age_days=target.max_age_days,
-            min_keep=target.min_keep,
-        )
+        if status == "failure" and not _disk_is_tight(storage_warm):
+            retention_actions = []
+        else:
+            retention_actions = prune_successful_snapshots(
+                snapshots_dir,
+                keep=target.keep_successful,
+                max_age_days=target.max_age_days,
+                min_keep=target.min_keep,
+            )
     except Exception as exc:  # noqa: BLE001 - must not mask the capture error
         retention_actions = []
         # Still a failed target: retention breaking is how the disk fills up,
@@ -636,9 +669,12 @@ def send_backup_notification(
         require_ack = True
     else:
         lines = [f"Nightly backup completed on {outcome.node_name} (run_id={outcome.run_id}): {target_names}"]
-        reason = "db_backup_succeeded"
-        severity = "info"
-        require_ack = False
+        # A warning can be a container left stopped or a half-empty folder. Notify shows
+        # nothing to anyone for an info success, so it has to ask for a look.
+        warned = any(t.get("warnings") for t in outcome.targets)
+        reason = "db_backup_succeeded_with_warnings" if warned else "db_backup_succeeded"
+        severity = "warning" if warned else "info"
+        require_ack = warned
     for t in outcome.targets:
         lines.extend(f"{t['name']}: {w}" for w in t.get("warnings") or [])
     message = "\n".join(lines)

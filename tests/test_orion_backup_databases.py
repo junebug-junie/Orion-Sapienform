@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import fcntl
 import io
 import json
@@ -610,7 +611,12 @@ def test_capture_stopped_container_tree_raises_if_host_path_missing(monkeypatch:
         )
 
 
-def test_retention_runs_even_when_the_capture_fails(tmp_path: Path) -> None:
+def test_retention_runs_on_a_full_disk_even_when_the_capture_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.backup import orion_backup_databases as mod
+
+    monkeypatch.setattr(mod, "_disk_is_tight", lambda _path: True)
     # The 2026-08-30..09-02 postgres outage: retention was gated on the
     # success path, so four consecutive failed runs released no space at all
     # while /mnt/storage-warm sat at 0 bytes free -- the one condition under
@@ -1016,3 +1022,62 @@ def test_a_warning_reaches_the_status_and_the_message(tmp_path: Path, monkeypatc
     assert outcome.status == "success"
     assert outcome.targets[0]["warnings"] == ["WARNING: files changed while being copied: x"]
     assert "files changed" in sent[0]
+
+
+def _dated_snapshots(tmp_path: Path, ages: range) -> Path:
+    snapshots = tmp_path / "backups" / "n" / "db" / "t" / "snapshots"
+    now = dt.datetime.now(dt.timezone.utc)
+    for age in ages:
+        (snapshots / f"{(now - dt.timedelta(days=age)).strftime('%Y-%m-%dT%H-%M-%SZ')}-1").mkdir(parents=True)
+    return snapshots
+
+
+@pytest.mark.parametrize(("tight", "left"), [(False, 12), (True, 7)])
+def test_a_failed_night_deletes_old_copies_only_on_a_tight_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tight: bool, left: int
+) -> None:
+    # 2026-12-12..15: four postgres copies were deleted on nights that wrote none.
+    from scripts.backup import orion_backup_databases as mod
+
+    snapshots = _dated_snapshots(tmp_path, range(10, 22))
+    monkeypatch.setattr(mod, "_disk_is_tight", lambda _path: tight)
+
+    def fail(dest: Path, log: list[str]) -> None:
+        raise RuntimeError("login refused")
+
+    run_target_backup(Target("t", fail), storage_warm=tmp_path, node_name="n", run_id="r")
+    assert len(list(snapshots.iterdir())) == left
+
+
+def test_an_emptied_folder_warns_and_asks_for_a_look(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "orion"
+    (root / "look").mkdir(parents=True)
+    for i in range(5):
+        (root / "look" / f"{i}.txt").write_text("x")
+
+    sent: list[dict] = []
+
+    def fake_urlopen(request, timeout):
+        sent.append(json.loads(request.data))
+        raise TimeoutError
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    target = Target("orion-files", lambda dest, log: capture_orion_files(
+        dest, root=root, required=("look",), optional=(), require_mount=False, log=log))
+
+    def night() -> dict:
+        run_backup(storage_warm=tmp_path, node_name="n", targets=[target],
+                   notify_url="http://example/x", require_mount=False)
+        return sent[-1]
+
+    first = night()
+    assert (first["severity"], first["require_ack"]) == ("info", False)
+    for i in range(4):
+        (root / "look" / f"{i}.txt").unlink()
+    # Same second, same pid would be the same run id; move the first copy back a day.
+    folder = tmp_path / "backups" / "n" / "db" / "orion-files" / "snapshots"
+    only = next(folder.iterdir())
+    only.rename(folder / "2026-01-01T12-00-00Z-1")
+    second = night()
+    assert (second["severity"], second["require_ack"]) == ("warning", True)
+    assert "look/ went from 5 files to 1" in second["message"]

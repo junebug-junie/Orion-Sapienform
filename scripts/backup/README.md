@@ -204,8 +204,8 @@ One `orion-files.tar.gz` per night from `/mnt/orion-fcc`, the disk Orion writes 
 It holds `projects/`, `attachments/`, `dig/`, `docs/`, `look/`, `notes/`,
 `reference-library/`, `self/` and `state/`, plus `body/` once it exists. The target
 fails if any of the first nine is missing or the disk is not mounted, so a lost
-folder is never stored as a good backup. It does not notice a folder that is still
-there but was emptied. Repo clones, worktrees, `past/` (repo exports that expire),
+folder is never stored as a good backup. A folder that is
+still there but was emptied gives a warning (see "Warnings"). Repo clones, worktrees, `past/` (repo exports that expire),
 `scratch/` and `tmp/` are left out. It is a live copy: if a file changes while it is
 read, the copy is kept and a warning goes in the status JSON and the message.
 
@@ -300,8 +300,21 @@ safe to prune on a **failed** run. Retention used to be gated on the success
 path, which meant a failure streak released no space at all -- the exact
 condition under which the next run needs space most. The 2026-08-30..09-02
 postgres failures sat on a 100%-full `/mnt/storage-warm` for four nights
-without releasing a byte. Retention now runs either way; the floor guarantees
-a long outage can never age out every restore point.
+without releasing a byte. The floor guarantees a long outage can never age out
+every restore point.
+
+In the database job, a failed target deletes old copies only when the disk has less
+than 20% free. A failed night writes nothing, so on a roomy disk keeping them costs
+nothing. Between 2026-12-12 and 12-15 the old rule deleted four Postgres copies on
+nights that wrote none. The `/mnt/scripts` job still deletes by age on a failed night.
+
+### Warnings
+
+A run that kept its copies but logged a `WARNING` (a container that did not restart, a
+file that changed mid-read, a folder with less than half the files it had last time)
+sends a `warning` card that needs an ack, not a quiet `info`. `orion-files` writes
+`file-counts.json` beside the archive for that last check. The next night compares with
+the newest copy, so an emptied folder warns once.
 
 ### Manual run
 

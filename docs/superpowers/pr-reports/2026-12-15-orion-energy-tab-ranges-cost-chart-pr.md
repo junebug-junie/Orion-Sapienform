@@ -61,7 +61,7 @@ Hub only: one read API, one page script, one page. No bus, schema or table chang
 
 ## Schema / bus / API changes
 
-- Added (JSON fields on `/api/energy/orion` buckets): `usd_by_source`, `priced_kwh_by_source`, `orion_usd_overlap`, `house_usd_overlap`, `overlap_priced_hours`, `overlap_first_day`, `overlap_last_day`, `orion_usd_carried`, `orion_usd_measured`, `carried_hours`, `measured_hours`
+- Added (JSON fields on `/api/energy/orion` buckets): `usd_by_source`, `priced_kwh_by_source`, `orion_usd_overlap`, `house_usd_overlap`, `overlap_priced_hours`, `overlap_first_day`, `overlap_last_day`, `orion_usd_carried`, `orion_usd_measured`, `carried_hours`, `measured_hours`, `orion_hours`, `orion_priced_hours`; on the response: `silent_sources`
 - Removed: none
 - Renamed: none
 - Behavior changed: an hour with no row from an expected machine now counts in `partial_hours` and leaves the share
@@ -75,7 +75,7 @@ None. No `.env_example` change.
 
 ```text
 node --test services/orion-hub/static/js/orion-energy.test.js                       16 passed
-pytest test_orion_energy_routes.py test_orion_energy_hub_tab.py test_energy_routes.py   42 passed
+pytest test_orion_energy_routes.py test_orion_energy_hub_tab.py test_energy_routes.py   43 passed
 pytest test_orion_energy_browser_smoke.py (Chromium)                                 1 passed
 ```
 
@@ -102,6 +102,12 @@ Not run. Hub is deployed after merge.
   - Fix: renamed to energy charges, with the fixed charge and tax named as left out.
 - Finding: the page blamed RMP when one of Orion's meters was the cause; two history dates were wrong.
   - Fix: both corrected.
+- Finding (Orion's first review): a machine whose reading stopped was not named, and the projection did not mention it.
+  - Fix: `silent_sources` on the API, an amber line on the page, and a sentence after the projection.
+  - Evidence: `test_a_machine_whose_rows_stopped_is_named_with_its_last_hour`; live rows replayed with hecate cut off from Dec 13
+- Finding (Orion): a bar RMP has not priced looked like $0; dollars did not say how many hours they cover; hours with no Orion row were not counted as left out.
+  - Fix: a hollow marker with a legend entry, hour counts in the tooltip and the so-far line, and blackout hours counted.
+  - Evidence: JS tests and the browser check
 
 ## Restart required
 

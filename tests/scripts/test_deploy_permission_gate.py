@@ -409,6 +409,11 @@ def test_a_git_that_hangs_does_not_hide_a_pull(live):
     assert time.monotonic() - start < 5
 
 
+def test_an_empty_git_folder_does_not_hide_a_pull(live):
+    (live["primary"] / "sub" / ".git").mkdir(parents=True)
+    assert _hook(live, "cd sub && git pull")[0] == "deny"
+
+
 def test_a_log_that_cannot_be_written_does_not_change_the_answer(live):
     (live["tmp"] / ".orion").write_text("a file, not a folder")
     assert _hook(live, "docker restart orion-athena-hub")[0] == "deny"

@@ -76,7 +76,7 @@ No service env keys. `ORION_DEPLOY_ASK` is a per-command variable, not a setting
 ## Tests run
 
 ```text
-hook, deploy script, migration gate and contract docs suites: 467 passed
+hook, deploy script, migration gate and contract docs suites: 468 passed
 ```
 
 ## Evals run
@@ -85,7 +85,7 @@ hook, deploy script, migration gate and contract docs suites: 467 passed
 python3 scripts/replay_deploy_permission_gate.py --days 5 --show   (2026-12-15 11:01Z)
 18,935 commands (11,276 different) in 60 sessions. 38 flagged (27 different).
 Deploys the wrapper announced on the agent board: caught 2, missed 0, no session id to check 142.
-Those 142 came from a terminal, not from a Claude session: the wrapper has stamped the session id since 2026-07-17.
+The wrapper has stamped the session id since 2026-07-17, so those 142 were not started by a command of a Claude session on this host.
 The 2 are the durable-runs restarts of 2026-12-15 09:30Z and 09:32Z that Juniper had not approved.
 Two is a small sample. Raw docker and commands to other hosts are not in this count.
 Many flagged rows are the hook's own author and reviewer testing sample commands.
@@ -129,6 +129,12 @@ file that does not exist was refused by the hook; an ordinary command ran.
 - Finding (Orion, round 2): a missing hook was silent.
   - Fix: the deploy scripts refuse without it, and each deploy run installs it.
   - Evidence: test_deploy_scripts_refuse_an_unasked_claude_session_only, test_deploy_run_installs_the_permission_hook_where_claude_is_used.
+- Finding (keep-up review): an empty .git folder inside the live checkout hid a pull. Git walks past such a folder; the hook stopped at it.
+  - Fix: a .git folder counts only when it holds a HEAD file.
+  - Evidence: test_an_empty_git_folder_does_not_hide_a_pull fails on the previous hook.
+- Finding (keep-up review): three tests failed when the caller set CLAUDE_CONFIG_DIR.
+  - Fix: the test setup removes it.
+  - Evidence: the suite passes with the variable set.
 - Finding (keep-up run): one test wrote two rows to the real decision log on athena (11:01Z and 11:02Z, no session id).
   - Fix: the test uses its own home folder. The two rows are still in the log.
   - Evidence: the log did not grow during the full run.

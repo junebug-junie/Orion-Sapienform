@@ -394,9 +394,10 @@ def _resolve(path: str, ctx: Ctx) -> str | None:
 def deploying_checkout(directory: str) -> str | None:
     """Top of the checkout whose post-merge hook rebuilds services, when directory is inside it.
     A linked worktree does not carry the marker file, so pulling or merging there deploys nothing.
-    Reads files and never runs git: a git that hangs must not read as "not a checkout"."""
+    Reads files and never runs git: a git that hangs must not read as "not a checkout".
+    Like git, walks past a .git folder with no HEAD in it."""
     top = os.path.realpath(directory)
-    while not os.path.lexists(os.path.join(top, ".git")):
+    while not (os.path.isfile(os.path.join(top, ".git")) or os.path.exists(os.path.join(top, ".git", "HEAD"))):
         if os.path.dirname(top) == top:
             return None
         top = os.path.dirname(top)

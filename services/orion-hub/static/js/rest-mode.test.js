@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {describeHost, confirmText, mount} = require('./rest-mode.js');
+const {describeHost, pillText, confirmText, mount} = require('./rest-mode.js');
 
 const NOW = Date.parse('2026-12-15T04:00:00Z');
 const host = (over) => ({host: 'circe', status: 'awake', alarms_held: false, since: null, by: null, reason: '', heartbeats_stopped: false, ...over});
@@ -16,6 +16,15 @@ test('each status has its own words and at most one button', () => {
   assert.match(describeHost(host({by: 'timeout', reason: 'no heartbeat', since: '2026-12-15T03:59:00Z'}), NOW).text, /did not answer/);
 });
 
+test('the pill counts hosts at rest and says nothing while all are awake', () => {
+  const [awake, resting, waking] = ['awake', 'resting', 'waking'].map((status) => host({status}));
+  assert.equal(pillText([awake, awake]), '');
+  assert.equal(pillText([awake, resting]), '1 at rest');
+  assert.equal(pillText([resting, resting]), '2 at rest');
+  assert.equal(pillText([resting, waking]), '1 at rest · 1 waking');
+  assert.equal(pillText(undefined), '');
+});
+
 test('the confirm says what is lost and that nothing is powered', () => {
   assert.match(confirmText('circe', 'rest', false), /no model to think or chat with[\s\S]*does not power it off/);
   assert.match(confirmText('circe', 'wake', false), /does not power it on/);
@@ -26,30 +35,47 @@ let JSDOM = null;
 try { ({JSDOM} = require('jsdom')); } catch (_) { /* CI installs it */ }
 
 test('click, confirm, post, render', {skip: !JSDOM && 'jsdom not installed'}, async () => {
-  const dom = new JSDOM(`<button id="restModeOpenBtn"></button><div id="restModeModalRoot" class="hidden">
+  const dom = new JSDOM(`<button id="restModeOpenBtn">Rest mode <span id="restModePill" hidden></span></button><div id="restModeModalRoot" class="hidden">
     <div id="restModeModalBackdrop"></div><button id="restModeModalClose"></button>
-    <div id="restModeHosts"></div><div id="restModeNotice"></div></div>`);
+    <div id="restModeHosts"></div><div id="restModeNotice"></div></div>`, {pretendToBeVisual: true}); // else document.hidden, and the pill does not poll
   const calls = [];
+  const polls = [];
+  const tick = () => new Promise((r) => setImmediate(r));
   let reply = {ok: true, body: {hosts: [host()], power_control: false}};
   Object.assign(globalThis, {
     document: dom.window.document,
     confirm: () => true,
+    setInterval: (fn) => polls.push(fn),
+    clearInterval: () => {},
     fetch: async (url, options) => { calls.push([url, options]); return {ok: reply.ok, status: 503, json: async () => reply.body}; },
   });
   const modal = mount();
+  const pill = document.getElementById('restModePill');
+  await tick();
+  assert.equal(pill.hidden, true, 'every host awake: no pill');
+  reply = {ok: true, body: {hosts: [host(), host({host: 'hecate', status: 'resting'})], power_control: false}};
+  polls[0]();
+  await tick();
+  assert.deepEqual([pill.hidden, pill.textContent, pill.title], [false, '1 at rest', 'hecate: resting'],
+    'the pill updates with the modal closed');
+  reply = {ok: true, body: {hosts: [host()], power_control: false}};
   await modal.open();
+  assert.equal(pill.hidden, true);
+  calls.length = 0;
   const list = document.getElementById('restModeHosts');
   reply = {ok: true, body: {hosts: [host({status: 'resting', since: new Date().toISOString()})], power_control: false}};
   list.querySelector('button').click();
-  await new Promise((r) => setImmediate(r));
-  const [url, options] = calls[1];
+  await tick();
+  const [url, options] = calls[0];
   assert.equal(url, '/api/rest-mode/mark');
   assert.deepEqual(JSON.parse(options.body), {host: 'circe', action: 'rest'});
   assert.equal(options.headers['X-Requested-With'], 'orion-hub');
   assert.equal(list.firstChild.dataset.tone, 'resting');
+  assert.equal(pill.textContent, '1 at rest');
   reply = {ok: false, body: {detail: 'bus_unavailable'}};
   await modal.refresh();
   assert.equal(list.children.length, 0, 'an unknown state never keeps the last known one');
+  assert.equal(pill.hidden, true);
   assert.match(document.getElementById('restModeNotice').textContent, /bus_unavailable/);
   modal.close();
   assert.ok(document.getElementById('restModeModalRoot').classList.contains('hidden'));

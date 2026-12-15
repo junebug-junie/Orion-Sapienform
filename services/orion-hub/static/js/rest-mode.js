@@ -3,6 +3,7 @@
 (function (root) {
   'use strict';
   const REFRESH_MS = 5000;
+  const PILL_POLL_MS = 60000; // same pace as the GPU leases pill; the open modal refreshes it faster
   // What Orion loses while the host rests. Shown before she confirms.
   const LOSES = {
     circe: 'Orion has no model to think or chat with while circe rests (there is no small model on athena yet).',
@@ -42,6 +43,13 @@
     };
   }
 
+  // The pill on the Rest mode button: "1 at rest", "1 waking", or nothing while every host is awake.
+  function pillText(hosts) {
+    const count = (status) => (hosts || []).filter((h) => h.status === status).length;
+    return [[count('resting'), 'at rest'], [count('waking'), 'waking']]
+      .filter(([n]) => n).map(([n, word]) => `${n} ${word}`).join(' · ');
+  }
+
   function confirmText(host, action, powerControl) {
     const power = powerControl ? '' : action === 'rest'
       ? `\n\nThis does not power it off. Shut ${host} down yourself within 30 minutes, or the mark lapses.`
@@ -58,11 +66,21 @@
     const modal = el('restModeModalRoot');
     const list = el('restModeHosts');
     const notice = el('restModeNotice');
+    const pill = el('restModePill');
     if (!openButton || !modal || !list || !notice) return null;
     let timer = null;
     let busy = false;
+    let readSeq = 0; // only the newest read may draw, so a slow one cannot undo a fresh mark
+
+    function setPill(hosts) {
+      if (!pill) return;
+      pill.textContent = pillText(hosts);
+      pill.hidden = !pill.textContent;
+      pill.title = (hosts || []).filter((h) => h.status !== 'awake').map((h) => `${h.host}: ${h.status}`).join(', ');
+    }
 
     function render(state) {
+      setPill(state.hosts);
       list.textContent = '';
       (state.hosts || []).forEach((h) => {
         const d = describeHost(h, Date.now());
@@ -100,13 +118,16 @@
 
     async function refresh() {
       if (busy) return;
+      const seq = ++readSeq;
       try {
         const state = await call('/api/rest-mode/state', {cache: 'no-store'});
-        if (busy) return;
+        if (busy || seq !== readSeq) return;
         render(state);
         notice.textContent = '';
       } catch (err) {
+        if (busy || seq !== readSeq) return;
         // An unknown state must not keep showing the last known one.
+        setPill([]);
         list.textContent = '';
         notice.textContent = `Cannot read the rest record (${err.message}). While it is unreadable every host counts as awake.`;
       }
@@ -115,6 +136,7 @@
     async function mark(host, action, powerControl) {
       if (busy || !root.confirm(confirmText(host, action, powerControl))) return;
       busy = true;
+      readSeq += 1; // a read already in flight is older than this mark
       try {
         render(await call('/api/rest-mode/mark', {
           method: 'POST',
@@ -149,6 +171,8 @@
     doc.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && !modal.classList.contains('hidden')) close();
     });
+    refresh();
+    root.setInterval(() => { if (!doc.hidden && timer === null) refresh(); }, PILL_POLL_MS);
     return {open, close, refresh, mark};
   }
 
@@ -156,5 +180,5 @@
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, {once: true});
     else mount();
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = {describeHost, confirmText, ago, mount};
+  if (typeof module !== 'undefined' && module.exports) module.exports = {describeHost, pillText, confirmText, ago, mount};
 })(typeof window === 'undefined' ? globalThis : window);

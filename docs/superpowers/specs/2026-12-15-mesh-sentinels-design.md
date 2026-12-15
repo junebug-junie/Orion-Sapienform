@@ -72,7 +72,7 @@ A region is one named thing a scout owns: "the chronicle rate of organ `reading`
    - `stable`: what was seen is ordinary for this region.
    - `changed`: what was seen is rare for this region, after the charge for looking often (below). Surprise is `-ln p`, in nats, where p is the two-sided chance of a count at least this odd.
    - `unavailable`: the read failed, timed out, or returned `degraded`. No surprise is computed. It is never `stable`.
-   - `inconclusive`: the read worked, but there is too little history to forecast (fewer than the region's minimum looks), or the result was `truncated`. No surprise is computed.
+   - `inconclusive`: the read worked, but there is too little history to forecast (fewer than the region's minimum looks), or the result was `truncated`, or the region failed its calibration check. No surprise is computed.
 5. **Charge for looking often.** Prime's bar is ln 10, which is a one-in-ten event. Sixty looks a day would cross it about six times a day by chance alone. So a scout subtracts `ln(looks in the last 24 h)` from every surprise before it compares or reports. This is the Bonferroni correction written in nats. At 60 looks a day, a finding needs raw odds of 1 in 600 to reach Prime's bar, and chance alone gets there about once in ten days.
 6. **Store.** Every look is one ledger row. Stable looks stay there. Two looks whose windows overlap read the same rows, so a second `changed` look does not make a second finding, and the first one is not edited. Both looks stay in the ledger.
 7. **Report.** Only a `changed` look can leave the ledger (next sections).
@@ -117,7 +117,7 @@ Versions 1 to 3.1 of this text sorted source kinds into "Road 1" and "Road 2" wi
 |---|---|
 | What was forecast? | The observable, its window, and the forecast, all stored before the read |
 | What made the measurement? | One entry per input: the source kind, the source table behind it (`services/orion-durable-runs/app/temporal_self_sources.py`), that table's writer (`config/integration/postgres_table_writers.yaml`), how many rows, and whether the sentinel or its own findings produced any of them. Where the writer is orion-sql-writer, also the service that published the row. The chronicle itself only copies rows, so its own writer says nothing |
-| Could Orion's own acts have moved those inputs? | The particular acts that overlap the window, or closed shortly before it, and could have, by id, and how each was tied: a row that names the act, or only the same target and time |
+| Could Orion's own acts have moved those inputs? | The particular acts that overlap the window, or closed shortly before it, and could have, by id, and the stored path that ties each one to the rows |
 | Was that effect already in the forecast? | For each act, the effect the forecast expected from it, or `none` |
 | Is what remains an independent prediction error? | `independent`: true, false or unknown, with the reason |
 
@@ -130,6 +130,10 @@ Versions 1 to 3.1 of this text sorted source kinds into "Road 1" and "Road 2" wi
 Orion's ordinary habits are already in the forecast, because it is fitted on 28 days of them. Being on the act ledger is not enough to make a separate cause, because routine runs are there too: 376 `hub.world_pulse_read` acts in the last 7 days. An act is a separate cause when a particular decision started it outside the organ's usual schedule, such as a regulation, a look Prime asked for, or a run Prime asked for. The look stores which record showed that. If a run cannot be told apart from routine, the answer is unknown.
 
 **Effects that outlast the act.** An act can close before the window opens and still move what is in it. A run ends at noon, and the records it caused arrive at one. So the check also looks back before the window, by a time measured for each kind of act: how long after its close 95% of the rows that name it have arrived. Until a kind of act has 20 measured cases, the look-back is one full window, 6 hours. An act found this way has no expected effect in the forecast, so the look is not independent.
+
+**Which acts count.** Only an act that could have reached these rows. There must be a stored path: the act itself writes rows this look counts, or it started a run that does, or a counted row names it. A thought about something else is not a cause. This matters: 111 of the last 112 windows have some act of Prime's in or just before them, and most of those acts are only thoughts. Windows with a question Prime asked are 37 of 112. "Checked, and no path exists" means the act is not a cause. "Could not be traced" means unknown.
+
+Shadow mode reports, for each region, the share of looks graded independent, not independent and unknown. A region where fewer than 1 in 10 are independent is shown as "cannot be judged". That label is for display only. Each look is still judged by its own `independent` value.
 
 This still misses an effect that names no act and comes later than the look-back. Shadow mode looks for it: for each act, it compares looks on the region the act aimed at with looks on the same region, at the same time of day, on days with no such act. It uses only looks graded independent. (Comparing "after an act" with "the rest of the time" would not work: 97% of the last 7 days fell within 24 h of one of Prime's moves.) If `changed` is clearly more common after acts, the look-back is too short, and the hunger road stays off. With too few cases to tell, it also stays off.
 
@@ -146,7 +150,9 @@ This still misses an effect that names no act and comes later than the look-back
 
 **What hunger reads.** The finding's episode carries `surprise_kind = 'surprisal'`, `surprise_nats` and `independent`. For an `exploration_finding` episode, hunger's surprise need counts the row only when `independent` is true. False, unknown and missing all fail. The bar of ln 10, the budget of 24, the 300 s refractory, the self-monitor and the body bid apply unchanged. No new need is added.
 
-**This may never wake Prime.** Over 28 days, 51 rows crossed the bar of ln 10, and all 51 were `action_outcome`. None of the 15,680 sensor surprises did. So a quiet hunger road is a real possibility, and it must not look like a fault or like success. So before the hunger road is switched on, a replay over past windows counts the independent findings that would have crossed the bar, after the charge for looking often. It compares that count with the number chance alone predicts for that many looks, which is about 3 in 28 days. Only a clear excess, by a significance test, switches the road on. Otherwise sentinel findings go by the agenda, which does not need the bar.
+**This may never wake Prime.** Over 28 days, 51 rows crossed the bar of ln 10, and all 51 were `action_outcome`. None of the 15,680 sensor surprises did. So a quiet hunger road is a real possibility, and it must not look like a fault or like success. So before the hunger road is switched on, a replay over past windows counts the independent findings that would have crossed the bar, after the charge for looking often. It compares that count with the number chance alone predicts for that many looks, which is about 3 in 28 days.
+
+The pass mark is set now: the road switches on only if a count that high would happen by chance less than 1 time in 100. Each forecast uses only data from before the window it grades. Windows do not overlap. Only independent looks in regions that passed their calibration check are counted, so one bad region does not block the rest. The chance count comes from 10,000 simulated replays of exactly those looks. Each replay draws whole windows together, so regions that go quiet together still do. Orion ran a rough version: 8 crossings against about 3 expected. It graded the same windows it was fitted on, which flatters it, so it is a hint and not a pass. The count so far can be published at any time, but the mark does not move. Otherwise sentinel findings go by the agenda, which does not need the bar.
 
 This takes time. Each forecast needs 28 days of history, so 28 days of replay need 56. The chronicle starts on 2026-11-15, so the earliest date is about 2027-01-10. Until then the answer is "too early to tell", and the road stays off.
 
@@ -187,12 +193,14 @@ One runtime. The organ sentinel is built first. The graph sentinel is optional. 
 | Scout | Regions | Forecast | What is new |
 |---|---|---|---|
 | Chronicle | The catch-up's unread count | — | Nothing. This is the December 11 catch-up and its stretch need. It is listed so no one builds it again |
-| Organ | Each organ's chronicle rate over 6 h, one region per source kind with enough rows, grouped by its organ in `config/integration/organs.yaml` | Negative binomial count from the last 28 days, by time of day | The forecast, the ledger, the census line. Unlike `dig organs`, a failed read is `unavailable`, and silence where rows were expected is a `changed` finding, not quiet |
+| Organ | Each organ's chronicle rate over 6 h, one region per source kind with enough rows, grouped by its organ in `config/integration/organs.yaml` | Chance of an empty window, then a zero-truncated negative binomial count, from the last 28 days, by time of day | The forecast, the ledger, the census line. Unlike `dig organs`, a failed read is `unavailable`, and silence where rows were expected is a `changed` finding, not quiet |
 | Graph | A rotating sample of one-hop concept neighborhoods. Reach: see "Graph regions and reach" | The edge set from the last look, read from `substrate_graph_journal` revisions | A diff reader over the journal; a bounded `read_neighborhood` call per look |
 
 The body does not get a sentinel. Sensor series already have conformal forecasts in `surprise.py`. A body sentinel would duplicate them. The parent's body explorer covers the rest. The body's gap is the stable report, and the census line covers that by counting `prediction_surprise` calm and missing rows in the same window.
 
 **Why not a simple Poisson count.** A Poisson forecast assumes the spread of a count equals its average. Live, over 28 days of 6 h windows, the spread is far larger for most kinds: 8.9 times the average for `reading_turn`, 13.8 for `attention_row`, 52.4 for `hub_browse`. Some of that is time of day. A Poisson forecast would call ordinary bursts surprising all day long. The negative binomial carries the extra spread as its own number.
+
+**It still gets silence wrong for some organs.** `reading_turn` was empty in 35 of 112 windows (31%). Orion's fit of the plain negative binomial expected about 4%. Before the charge for looking often, it would treat ordinary quiet as news more than once a day. So the forecast has two parts: the chance of an empty window, learned by time of day, and a zero-truncated negative binomial for windows that are not empty. Each region must pass a calibration check on windows it was not fitted on: the number of empty windows must fall inside the middle 99% of what was forecast, and a test of the whole spread (a PIT histogram) must not reject it at the 1% level. A region that fails stores `inconclusive`, and makes no finding. The share of `stable` looks cannot catch this fault, so it does not replace the check.
 
 **What the organ scout cannot see.** For many kinds an empty 6 h window is normal: `hub_browse` has none in 79% of windows, `attention_loop_verdict` in 49%, `personality_choice` in 38%. Silence there can never be surprising, so a dead producer would read `stable`. Each region therefore carries `sees_silence`: yes only if zero rows would cross the bar. The census counts regions that cannot see silence separately and never as healthy. `prediction_surprise`, `attention_row`, `faculty_status_changed` and `vision_percept` had no empty window in 28 days, so they are the best first regions to grade.
 
@@ -265,7 +273,7 @@ No route calls a model. Nothing here goes through cortex, so `config/integration
 
 Three new signals. Each gets the full gate in its patch's PR. What is known now:
 
-- **Organ-rate surprise.** Provenance: `temporal_self_event` counts per `source_kind`. Independence: it uses the same counts as the `dig organs` "break" line, so it replaces that line in the day letter and does not sit beside it. Theory: a count against its own negative binomial forecast. Live check so far: 21 kinds average 2 or more rows per 6 h window, and their spread and empty share are above. Still owed: that the fitted forecast calls at least 90% of past windows ordinary. UNVERIFIED.
+- **Organ-rate surprise.** Provenance: `temporal_self_event` counts per `source_kind`. Independence: it uses the same counts as the `dig organs` "break" line, so it replaces that line in the day letter and does not sit beside it. Theory: a count against its own two-part forecast. Live check so far: 21 kinds average 2 or more rows per 6 h window, and their spread and empty share are above. Still owed: that the fitted forecast calls at least 90% of past windows ordinary. UNVERIFIED.
 - **Graph neighborhood change.** Provenance: `substrate_graph_journal` revisions. Live: 1 to 23 applied changes a day over 14 days. Owed: the replay named above, per neighborhood. If they almost never change, the graph scout is cut.
 - **Chorus.** A rank of a sum of the first signal. Owed: the 112-window history, and a check that it is not just the largest single finding under another name.
 
@@ -300,7 +308,9 @@ Three new signals. Each gets the full gate in its patch's PR. What is known now:
 - No code in this design reads a list of source kinds or organs to decide whether hunger may count a row.
 - Two qualifying rows in one commit send one `orion:temporal_self:surprise` message.
 - `orion_readonly` cannot read `picked_by` or `reach`, and `GET /scouts/regions` returns neither, nor a score.
-- An act that closed 2 hours before the window, with no measured aftereffect, makes `independent` false.
+- An act that closed 2 hours before the window, has a stored path to the counted rows and has no measured aftereffect, makes `independent` false. A thought with no such path does not.
+- A fixture organ that is empty in a third of its windows makes no finding by being empty once.
+- A region that fails its calibration check makes no finding.
 - A finding with `independent = true` and an incomplete grading record fails the live check. One marked false or unknown does not.
 - A finding that is not independent never reaches the surprise need, and does appear in the catch-up and on the agenda.
 - With `SCOUTS_SHADOW=true`, no finding and no episode is made from a sentinel look.

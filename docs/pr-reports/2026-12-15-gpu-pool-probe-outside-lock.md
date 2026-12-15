@@ -4,7 +4,7 @@
 
 The GPU pool is the service that hands out turns on the graphics cards. Every 15 seconds it asks each model server "are you up?". It asked them one after another, and nobody could get or keep a turn while it waited. When hecate was off, that question took 3 seconds to fail, so every call waited up to 3 seconds each time.
 
-On 2026-12-15 hecate was off from 17:27 to 17:55 UTC. In that time all 87 logged slow rounds spent 3 seconds waiting on it, and 352 log lines show a caller waiting more than 1 second. With hecate on, there were none.
+On 2026-12-15 hecate was off from 17:27 to 17:55 UTC. In that time all 87 logged slow rounds spent 3 seconds waiting on it, and 352 log lines show a caller waiting more than 1 second. With hecate on, no round spent 3 seconds asking. Calls still waited then, for another reason: see "What this does not do".
 
 ## The broader arc
 
@@ -25,7 +25,7 @@ A machine that is off, marked as resting or not, no longer delays calls to the m
 ## What this does not do
 
 - It does not stop asking resting machines. A resting machine that still answers keeps serving until it is shut down.
-- It does not touch the other cause of slow calls in issue #4267, the pool's own database reads.
+- It does not fix the other cause of slow calls: the pool also holds the lock while it writes to its database. In the hour after hecate came back, 716 "I'm still here" calls waited 500 ms or more because of that. It is issue #5195.
 - It is not verified on the running pool. It needs a deploy, then a day with hecate off.
 
 ## Summary
@@ -46,7 +46,7 @@ None. The `probe` entry is gone from the `phases` of the `gpu_pool_slow_lock op=
 
 ## Tests run
 
-- `pytest services/orion-gpu-pool/tests`: 252 passed, 15 skipped (no Postgres here)
+- `pytest services/orion-gpu-pool/tests`: 254 passed, 15 skipped (no Postgres here)
 - `pytest orion/gpu_pool/tests`: 830 passed
 - Run against the old code before the review, the lock test and the fault test failed, as they should. Each "ignore older answers" test also fails when its part of the check is taken out. One new test only protects behaviour that was already right.
 
@@ -65,6 +65,12 @@ None. The `probe` entry is gone from the `phases` of the `gpu_pool_slow_lock op=
 - Finding: the note at the top of `runtime.py` still said the whole tick runs under the lock.
   - Fix: reworded.
   - Evidence: the diff
+- Finding (Orion): a failed card restored without an end time skipped the check for older answers.
+  - Fix: fall back to the alert clock, which a restart sets to the boot time.
+  - Evidence: `test_a_restored_fault_with_no_end_time_is_not_cleared_by_an_older_probe`
+- Finding (Orion): nothing limited one whole question. A server that answers very slowly, a little at a time, could stop the pool's round for ever.
+  - Fix: 10 seconds for one server, then it counts as down.
+  - Evidence: `test_a_port_that_never_finishes_answering_cannot_stop_the_tick`
 
 ## Restart required
 
@@ -73,5 +79,5 @@ orion-gpu-pool, from the clean primary `main` checkout: `scripts/safe_docker_bui
 ## Risks / concerns
 
 - Severity: low. While a machine is off, the pool's own round still takes 3 seconds when it asks, so timeouts and swaps can act up to 3 seconds late. That was already so.
-- Live proof owed on issue #4267: the 90th percentile lock wait for `op=heartbeat` under 500 ms over a day with hecate off.
-- Issues opened: none. Issues closed: none.
+- Live proof owed on issue #4267: over a day with hecate off, no `gpu_pool_slow_lock` line names a probe, and fewer than 10% of heartbeats wait 500 ms or more. Today it is 2,047 of 13,113 (15.6%) since 14:50 UTC. The second number may stay high until issue #5195 is fixed.
+- Issues opened: issue #5195. Issues closed: none.

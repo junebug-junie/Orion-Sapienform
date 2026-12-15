@@ -124,6 +124,38 @@ def test_a_second_fault_is_not_cleared_by_a_probe_asked_between_the_two():
     run(go())
 
 
+def test_a_restored_fault_with_no_end_time_is_not_cleared_by_an_older_probe():
+    """A row without finished_at falls back to the alert clock, which a restart sets to the boot time."""
+    async def go():
+        rt, clock = hmake()
+        await hboot(rt)
+        await hannounce(rt)
+        await rt.tick()                                  # diffusion up, seat down: would clear the fault
+        clock.advance(1)
+        card = rt.cards["gpu2"]
+        card.swap_state, card.swap_role, card.swap_action = "fault", SEAT, {}
+        rt._fault_since["gpu2"] = clock()
+        rt.probe_interval_sec = 15
+        await rt.tick()
+        assert card.swap_state == "fault"
+        clock.advance(15)
+        await rt.tick()                                  # asked after it: clears
+        assert card.swap_state == "idle"
+    run(go())
+
+
+def test_a_port_that_never_finishes_answering_cannot_stop_the_tick(monkeypatch):
+    async def go():
+        rt, _ = make()
+        await boot(rt)
+        monkeypatch.setattr("app.runtime.PROBE_DEADLINE_SEC", 0.01)
+        hold_probes(rt, only="agent-deep")
+        async with asyncio.timeout(2):
+            await rt.tick()
+        assert not rt.probes["agent-deep"].ok and rt.probes["fast"].ok
+    run(go())
+
+
 def test_lease_calls_do_not_wait_for_a_slow_rest_record():
     async def go():
         rt, _ = make()

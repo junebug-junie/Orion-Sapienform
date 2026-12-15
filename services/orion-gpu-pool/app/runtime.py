@@ -118,6 +118,10 @@ RECENT_ACTIONS = 8
 MAX_STATUS_EXTENSIONS = 4
 
 
+# One role's whole probe. The HTTP timeout (GPU_POOL_PROBE_TIMEOUT_SEC) starts again on every read and every
+# request, so a port that trickles bytes could keep the tick waiting for ever.
+PROBE_DEADLINE_SEC = 10.0
+
 POOL_MODES = ("enforce", "observe")
 
 
@@ -376,7 +380,8 @@ class PoolRuntime:
             spec = self.cfg.roles[role]
             asked = self.now()
             try:
-                return await self.prober(role, self.cfg.url(role), spec.kind, spec.discovery_path)
+                return await asyncio.wait_for(
+                    self.prober(role, self.cfg.url(role), spec.kind, spec.discovery_path), PROBE_DEADLINE_SEC)
             except Exception as exc:  # noqa: BLE001
                 return Probe(False, error=f"{type(exc).__name__}: {exc}", checked_at=asked)
 
@@ -1709,7 +1714,7 @@ class PoolRuntime:
                 continue
             residents = self.cfg.evicted_by(seat)
             # This fault's own time: _fault_since is the alert clock and keeps the first fault's.
-            since = _ts((card.swap_action or {}).get("finished_at"))
+            since = _ts((card.swap_action or {}).get("finished_at")) or self._fault_since.get(card.card)
             if since and self._probes_asked_at and self._probes_asked_at < since:
                 continue   # asked before the fault (results land while a probe is out): not evidence about it
             up = [bool(self.probes.get(r) and self.probes[r].ok) for r in residents]

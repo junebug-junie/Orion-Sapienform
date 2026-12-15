@@ -301,6 +301,7 @@
     ".mind-atlas-stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}",
     ".mind-atlas-zoom{position:absolute;right:10px;top:10px;display:flex;flex-direction:column;gap:4px}",
     ".mind-atlas-zoom button{width:30px;height:30px;padding:0;font-size:16px}",
+    ".mind-atlas button:disabled{opacity:0.45;cursor:default}",
     ".mind-atlas-hint{position:absolute;left:8px;bottom:6px;max-width:calc(100% - 16px);box-sizing:border-box;padding:2px 6px;border-radius:6px;background:rgba(26,26,26,0.88);color:#9c9c9c;font-size:12px;pointer-events:none}",
     ".mind-atlas-tip{position:absolute;display:none;max-width:260px;background:#0b0b0b;border:1px solid rgba(255,255,255,.25);border-radius:7px;padding:6px 9px;font-size:12px;pointer-events:none;z-index:2}",
     ".mind-atlas-tip span{color:#9c9c9c}",
@@ -459,6 +460,27 @@
 
   /* The stored windows shaped for Mesh, Block and Cites. A link is a bus hop between two organs.
      A gap window has no links and stays a gap. */
+  /* "ok" only when every cloud can be opened. Anything else falls back to tokens, and the card says why. */
+  function groupState(groups) {
+    if (groups === undefined || groups === null) return "missing";
+    if (!Array.isArray(groups.clouds) || !Array.isArray(groups.concepts)) return "broken";
+    var known = {};
+    var ok = groups.concepts.every(function (c) {
+      if (!c || !c.id || !Array.isArray(c.channels) || !Array.isArray(c.organs)) return false;
+      known[c.id] = 1;
+      return true;
+    }) && groups.clouds.every(function (cloud) {
+      return cloud && cloud.id && Array.isArray(cloud.concepts) && cloud.concepts.every(function (id) { return known[id]; });
+    });
+    if (!ok) return "broken";
+    return groups.clouds.length ? "ok" : "empty";
+  }
+  var FALLBACK = {
+    missing: "This Hub does not send message clouds yet, so these are the token clouds.",
+    broken: "The message clouds this Hub sent could not be read, so these are the token clouds.",
+    empty: "No published message is stored, so these are the token clouds.",
+  };
+
   function buildModel(body) {
     var rows = (body && body.windows) || [];
     var names = [];
@@ -523,7 +545,8 @@
       if (start0 != null && frames[f].start != null && frames[f].start >= start0 + DAY) { bornMin = f; break; }
     }
     /* message clouds: one grouping for the whole record, with each window's own counts */
-    var groups = (body && body.message_groups) || {};
+    var messageState = groupState(body && body.message_groups);
+    var groups = messageState === "ok" ? body.message_groups : {};
     var conceptById = {};
     (groups.concepts || []).forEach(function (c) { conceptById[c.id] = c; });
     var publishers = [];
@@ -601,7 +624,7 @@
       rows: rows, frames: frames, names: names, index: index, N: N, F: frames.length, messages: messages,
       firstPair: firstPair, firstNode: firstNode, pairTotal: pairTotal, lmax: Math.log1p(lmax), amax: Math.log1p(amax),
       bornMin: bornMin, colors: colors, organColor: organColor, publishers: publishers,
-      messageClouds: messageClouds, messageConcepts: messageConcepts, messageColors: messageColors, organConcept: organConceptOf(groups), cites: cites, ring: ring,
+      messageState: messageState, messageClouds: messageClouds, messageConcepts: messageConcepts, messageColors: messageColors, organConcept: organConceptOf(groups), cites: cites, ring: ring,
       t0: frames.length ? frames[0].start : null, t1: frames.length ? frames[frames.length - 1].end : null,
     };
   }
@@ -791,6 +814,7 @@
 
     /* ---------- the two kinds of cloud: message groups and stored token groups ---------- */
     function grouped() { return basis === "messages" && model.messageClouds.length > 0 && model.messageClouds[0].length > 0; }
+    function fallbackLine() { return mode === "clouds" && windows().length && model.messageState !== "ok" ? FALLBACK[model.messageState] || "" : ""; }
     function unitWord() { return grouped() ? "messages" : cloudMassUnit(); }
     function cloudsAt(f) {
       var row = windows()[f];
@@ -1942,6 +1966,7 @@
 
     function cloudsHtml(row) {
       var html = "<h2>What Orion is made of, this window</h2>";
+      if (fallbackLine()) html += '<p class="mind-atlas-fact" data-fallback="1">' + esc(fallbackLine()) + "</p>";
       var prior = windows()[frame - 1];
       /* a partial window is an undercount, so growth into or out of one is not growth */
       var compare = !!prior && !prior.gap && !prior.partial && !row.partial;
@@ -1951,9 +1976,10 @@
       if (prior && !prior.gap) cloudsAt(frame - 1).forEach(function (cloud) { before[keyOf(frame - 1, cloud.concept_id)] = cloud.mass; });
       if (!(total > 0)) html += "<p>" + (grouped() ? "No message in this window." : "No token mass in this window.") + "</p>";
       else {
-        html += "<p><b>" + esc(fmt(total)) + "</b> " + unitWord() + " in " + hoursText() + ". One dot is about <b>" + esc(fmt(dots.unit())) + "</b> " + unitWord() + ". "
+        html += "<p><b>" + esc(fmt(total)) + "</b> " + unitWord() + " in " + hoursText() + (dots.unit() < 1 ? ". One dot is less than one. " : ". One dot is about <b>" + esc(fmt(dots.unit())) + "</b> " + unitWord() + ". ")
           + (grouped() ? "Each cloud is a group of channels that the traffic sorted itself into, from who publishes what and who talks to whom." : "Each cloud is a group of organs and models that share model work. The name is its heaviest members, not a topic.")
           + " Click one to go inside.</p>";
+        if (grouped() && place.clouds.length > COL.length) html += "<p>Grey clouds are the smaller ones. Each opens like the rest.</p>";
         if (place.off) html += "<p>Shares leave out " + place.off + (place.off === 1 ? " hidden cloud." : " hidden clouds.") + "</p>";
         if (live.length && live[0].share != null) html += '<p class="mind-atlas-fact">Biggest cloud: <b>' + esc(displayName(live[0].view)) + "</b> at " + esc(pct(live[0].share)) + (grouped() ? "" : " of the token groups") + ".</p>";
         var fastest = null;
@@ -1971,7 +1997,8 @@
           ? conceptsOf(cloud.view).filter(function (c) { return c.mass > 0; }).map(displayName)
           : memberShares(cloud.view.members).sort(function (a, b) { return (b.share || 0) - (a.share || 0); }).map(function (m) { return m.name; });
         var more = members.length > 6 ? " and " + (members.length - 6) + " more" : "";
-        var line = cloud.mass > 0 ? fmt(cloud.mass) + " " + unitWord() + (compare ? ", " + deltaText(cloud.mass, before[cloud.key]) : "") + ". " : "";
+        var line = cloud.mass > 0 ? fmt(cloud.mass) + " " + unitWord() + (compare ? ", " + deltaText(cloud.mass, before[cloud.key]) : "") + ". "
+          : grouped() ? "Silent in this window" + (compare && before[cloud.key] > 0 ? ", " + fmt(before[cloud.key]) + " messages in the last one." : ".") : "";
         html += '<div class="mind-atlas-crowd"><div class="mind-atlas-crow"><span class="mind-atlas-dot" style="background:' + colorAt(cloud.color) + '"></span>'
           + '<button type="button" class="mind-atlas-link" data-cloud="' + esc(cloud.id) + '">' + esc(displayName(cloud.view)) + "</button>"
           + "<span>" + (cloud.share == null ? "" : esc(pct(cloud.share))) + "</span>"
@@ -2239,6 +2266,9 @@
       });
       container.querySelectorAll("[data-view]").forEach(function (button) { button.setAttribute("aria-pressed", button.getAttribute("data-view") === mode ? "true" : "false"); });
       container.querySelectorAll("[data-basis]").forEach(function (button) { button.setAttribute("aria-pressed", (button.getAttribute("data-basis") === "messages") === grouped() ? "true" : "false"); });
+      container.querySelector("[data-basis='messages']").disabled = !!fallbackLine();
+      container.setAttribute("data-clouds", grouped() ? "messages" : "tokens");
+      container.setAttribute("data-message-groups", windows().length ? model.messageState : "");
       container.querySelectorAll("[data-only]").forEach(function (el) { el.hidden = el.getAttribute("data-only") === "clouds" ? mode !== "clouds" : mode !== "mesh" && mode !== "block"; });
       container.querySelector("[data-play]").innerHTML = playing ? "&#10073;&#10073; Pause" : "&#9654; Play";
       if ((phase === "loading" || phase === "error") && !windows().length) {

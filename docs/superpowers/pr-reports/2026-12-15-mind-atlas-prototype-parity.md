@@ -67,7 +67,7 @@ The card fetched `/api/mind-atlas/windows` again for each unit, drew every view 
 - Removed: none.
 - Renamed: none.
 - Behavior changed: none for existing fields.
-- Compatibility notes: with an older Hub that lacks the field, the card falls back to token clouds.
+- Compatibility notes: if the field is missing, broken or empty, the card falls back to token clouds, says so in the panel, and sets `data-clouds` and `data-message-groups` on `#mindAtlas`.
 
 ## Env/config changes
 
@@ -81,9 +81,9 @@ The card fetched `/api/mind-atlas/windows` again for each unit, drew every view 
 ## Tests run
 
 ```text
-node --test services/orion-hub/static/js/mind-atlas.test.js      29 passed
-pytest services/orion-hub/tests/test_mind_atlas_routes.py        18 passed
-pytest tests/test_mind_atlas_message_groups.py                    4 passed
+node --test services/orion-hub/static/js/mind-atlas.test.js      31 passed
+pytest services/orion-hub/tests/test_mind_atlas_routes.py        19 passed
+pytest tests/test_mind_atlas_message_groups.py                    5 passed
 ```
 
 ## Evals run

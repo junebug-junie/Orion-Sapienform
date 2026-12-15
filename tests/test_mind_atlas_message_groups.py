@@ -51,6 +51,19 @@ def test_same_rows_same_groups_in_any_order():
     assert message_groups(VISION + POOL) == message_groups(list(reversed(VISION + POOL)))
 
 
+def test_a_fixed_record_gives_fixed_ids_names_and_members():
+    assert message_groups(VISION + POOL) == {
+        "clouds": [
+            {"id": "mc:0", "name": "vision · frames", "concepts": ["mg:0"]},
+            {"id": "mc:1", "name": "gpu pool · lease", "concepts": ["mg:1"]},
+        ],
+        "concepts": [
+            {"id": "mg:0", "name": "vision · frames", "channels": ["orion:vision:frames", "orion:vision:windows"], "organs": ["vision-host", "vision-window"]},
+            {"id": "mg:1", "name": "gpu pool · lease", "channels": ["orion:gpu_pool:lease", "orion:gpu_pool:state"], "organs": ["durable-runs", "gpu-pool"]},
+        ],
+    }
+
+
 def test_only_message_rails_count():
     noise = [{"rail": "model_call", "src": "hub", "dst": "qwen", "count": 9}, _sent("hub", "", 4), _sent("hub", "orion:x", 0)]
     assert message_groups(noise) == {"clouds": [], "concepts": []}

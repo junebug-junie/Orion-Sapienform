@@ -5,7 +5,9 @@ them. This groups the stored message contacts instead. It reads contacts that ar
 stored. It writes nothing, and it is not a family tree.
 
 One partition covers every window handed in, so a cloud keeps its place and colour while time
-moves. The mass of a cloud in one window is its own publish count in that window.
+moves in one read. A later read holds more rows, so ids and ranks can differ between reads. Ids
+are positions in this answer. Do not store them. The mass of a cloud in one window is its own
+publish count in that window.
 """
 
 from __future__ import annotations

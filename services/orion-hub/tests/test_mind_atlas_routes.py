@@ -353,6 +353,18 @@ def test_windows_route_defaults_to_six_hours_and_one_hour_is_only_a_zoom(monkeyp
     assert client.get("/api/mind-atlas/windows", params={"grain": "5m", "from": "2026-12-12T00:00:00Z", "to": "2026-12-12T06:00:00Z"}).status_code == 400
 
 
+def test_the_windows_answer_carries_message_groups_the_card_can_open(monkeypatch):
+    contact = {"bucket_start": T0, "rail": "bus_publish", "src_kind": "organ", "src": "orion-vision-host", "dst_kind": "channel", "dst": "orion:vision:frames", "count": 5}
+    monkeypatch.setattr(atlas, "fetch_windows", lambda grain, start, end: ([_window(T0, partial=False)], [], [contact]))
+    answer = _client().get("/api/mind-atlas/windows", params={"from": "2026-12-12T00:00:00Z", "to": "2026-12-13T00:00:00Z"})
+    assert answer.status_code == 200
+    groups = answer.json()["message_groups"]
+    known = {c["id"]: c for c in groups["concepts"]}
+    assert groups["clouds"] and all(i in known for cloud in groups["clouds"] for i in cloud["concepts"])
+    assert known["mg:0"]["channels"] == ["orion:vision:frames"]
+    assert known["mg:0"]["organs"] == ["vision-host"]
+
+
 def test_concept_organ_and_tract_routes(monkeypatch):
     monkeypatch.setattr(atlas, "fetch_concept", lambda concept_id: {"concept_id": concept_id, "rows": [], "inside": []})
     monkeypatch.setattr(

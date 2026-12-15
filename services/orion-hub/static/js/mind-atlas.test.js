@@ -284,11 +284,73 @@ test("clouds open on message traffic, and tokens are one click away with no seco
   } finally { page.done(); }
 });
 
-test("an older Hub with no message groups still draws the token clouds", { skip: !JSDOM }, () => {
-  const page = mounted({ windowsBody: { windows: GROUPED.windows } });
+test("missing, broken or empty message groups fall back to tokens and say so", { skip: !JSDOM }, () => {
+  const broken = { clouds: [{ id: "mc:0", name: "x", concepts: ["mg:9"] }], concepts: [] };
+  [[undefined, "missing", /does not send message clouds yet/], [broken, "broken", /could not be read/], [{ clouds: {}, concepts: [] }, "broken", /could not be read/], [{ clouds: [], concepts: [] }, "empty", /No published message is stored/]].forEach(([groups, state, words]) => {
+    const page = mounted({ windowsBody: { windows: GROUPED.windows, message_groups: groups } });
+    try {
+      assert.match(page.panel(), /agent · hub/);
+      assert.match(page.$("[data-fallback='1']").textContent, words);
+      assert.equal(page.$("#mindAtlas").getAttribute("data-clouds"), "tokens");
+      assert.equal(page.$("#mindAtlas").getAttribute("data-message-groups"), state);
+      assert.equal(page.$("[data-basis='messages']").disabled, true);
+    } finally { page.done(); }
+  });
+  const page = mounted({ windowsBody: GROUPED });
   try {
-    assert.match(page.panel(), /agent · hub/);
-    assert.equal(page.$("[data-basis='tokens']").getAttribute("aria-pressed"), "true");
+    assert.equal(page.$("#mindAtlas").getAttribute("data-clouds"), "messages");
+    assert.equal(page.$("[data-fallback]"), null);
+    page.$("[data-basis='tokens']").click();
+    assert.equal(page.$("#mindAtlas").getAttribute("data-clouds"), "tokens");
+    assert.equal(page.$("[data-fallback]"), null);
+    assert.equal(page.$("[data-basis='messages']").disabled, false);
+  } finally { page.done(); }
+});
+
+/* ten clouds, one channel each. Cloud 9 is silent in the newest window, cloud 8 was silent before it. */
+function tenClouds(newest) {
+  const ids = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+  const before = [200, 100, 100, 100, 100, 100, 100, 100, 0, 100];
+  const now = newest || [300, 100, 50, 101, 100, 100, 100, 100, 49, 0];
+  const sent = (counts) => ids.filter((i) => counts[i]).map((i) => SENT("organ-" + i, "orion:c" + i, counts[i]));
+  return {
+    message_groups: {
+      clouds: ids.map((i) => ({ id: "mc:" + i, name: "cloud " + i, concepts: ["mg:" + i] })),
+      concepts: ids.map((i) => ({ id: "mg:" + i, name: "group " + i, channels: ["orion:c" + i], organs: ["organ-" + i] })),
+    },
+    windows: [day("2026-12-12T00:00:00Z", sent(before)), day("2026-12-12T06:00:00Z", sent(now))],
+  };
+}
+
+test("share is of this window, and growth is against the window before", { skip: !JSDOM }, () => {
+  const model = atlas.buildModel(tenClouds());
+  assert.deepEqual(model.messageClouds[1].map((c) => c.mass), [300, 100, 50, 101, 100, 100, 100, 100, 49, 0]);
+  const page = mounted({ windowsBody: tenClouds() });
+  const row = (i) => { const all = page.panel(); const at = all.lastIndexOf("cloud " + i); return all.slice(at, all.indexOf("group " + i, at)); };
+  try {
+    assert.match(page.panel(), /1\.0k messages in six hours\. One dot is less than one\./);
+    assert.match(row(0), /30%/);
+    assert.match(row(0), /300 messages, up 50% since the last window/);
+    assert.match(row(1), /100 messages, steady since the last window/);
+    assert.match(row(2), /50 messages, down 50% since the last window/);
+    assert.match(row(8), /49 messages, silent in the last window/);
+    assert.match(page.panel(), /Silent in this window, 100 messages in the last one\./);
+    assert.equal(/NaN|Infinity/.test(page.panel()), false);
+    assert.match(page.panel(), /Fastest grower: cloud 0, up 50%/);
+  } finally { page.done(); }
+});
+
+test("a cloud past the eighth colour is grey, has its own name, and opens; a silent one stays listed", { skip: !JSDOM }, () => {
+  const words = [];
+  const page = mounted({ windowsBody: tenClouds([300, 0, 0, 0, 0, 0, 0, 0, 200, 0]) }, { fillText(text, x, y) { words.push([text, x, y]); } });
+  try {
+    const at = words.filter(([text]) => /^cloud 8 /.test(text)).pop();
+    assert.ok(at, "the grey cloud is named on the picture");
+    assert.equal(words.some(([text]) => /^cloud 9/.test(text)), false);
+    assert.ok(page.$("[data-hide='mc:9']"));
+    page.$("[data-canvas]").dispatchEvent(new page.win.MouseEvent("click", { clientX: at[1], clientY: at[2], bubbles: true }));
+    assert.match(page.panel(), /^All clouds \/ cloud 8/);
+    assert.match(page.panel(), /c8/);
   } finally { page.done(); }
 });
 

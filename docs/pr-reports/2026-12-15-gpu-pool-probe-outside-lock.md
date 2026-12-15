@@ -1,0 +1,77 @@
+# A machine that is off no longer slows every GPU call
+
+## Why this exists
+
+The GPU pool is the service that hands out turns on the graphics cards. Every 15 seconds it asks each model server "are you up?". It asked them one after another, and nobody could get or keep a turn while it waited. When hecate was off, that question took 3 seconds to fail, so every call waited up to 3 seconds each time.
+
+On 2026-12-15 hecate was off from 17:27 to 17:55 UTC. In that time all 87 logged slow rounds spent 3 seconds waiting on it, and 352 log lines show a caller waiting more than 1 second. With hecate on, there were none.
+
+## The broader arc
+
+Rest mode lets Juniper shut circe or hecate down without Orion treating it as a failure. A machine that rests should cost Orion nothing but that machine.
+
+## What came before
+
+- PR #5116 built rest mode. The pool then knew hecate was resting, but still waited on it.
+
+## Related tickets
+
+- Issue #4267 is this fault. It stays open until the live numbers below are in.
+
+## What this changes
+
+A machine that is off, marked as resting or not, no longer delays calls to the machines that are on.
+
+## What this does not do
+
+- It does not stop asking resting machines. A resting machine that still answers keeps serving until it is shut down.
+- It does not touch the other cause of slow calls in issue #4267, the pool's own database reads.
+- It is not verified on the running pool. It needs a deploy, then a day with hecate off.
+
+## Summary
+
+- The pool asks every model server at once, before it takes the lock that all calls share. It takes the lock only to store the answers.
+- The read of the rest record moved out of the lock too. It can take 1 second when Redis is slow.
+- Calls can now finish while the question is out, so an answer can be older than what just happened. One case matters: a card that just failed could be declared healthy from an answer given before the failure. The pool now ignores answers asked for before the failure.
+
+## Files changed
+
+- `services/orion-gpu-pool/app/runtime.py`: the change
+- `services/orion-gpu-pool/tests/test_probe_outside_lock.py`: new tests
+- `services/orion-gpu-pool/README.md`: what the tick does now
+
+## Schema / bus / API / env changes
+
+None. The `probe` entry is gone from the `phases` of the `gpu_pool_slow_lock op=tick` log line, because the lock is no longer held then.
+
+## Tests run
+
+- `pytest services/orion-gpu-pool/tests`: 252 passed, 15 skipped (no Postgres here)
+- `pytest orion/gpu_pool/tests`: 830 passed
+- Run against the old code before the review, the lock test and the fault test failed, as they should. Each "ignore older answers" test also fails when its part of the check is taken out. One new test only protects behaviour that was already right.
+
+## Evals run
+
+- `python services/orion-gpu-pool/evals/run_pool_day_eval.py`: PASS
+
+## Review findings fixed
+
+- Finding: when the same card fails twice, the check compared against the first failure, so an answer from between the two could still free a broken card. The old code had this fault too.
+  - Fix: compare against the time of the current failure.
+  - Evidence: `test_a_second_fault_is_not_cleared_by_a_probe_asked_between_the_two`
+- Finding: nothing tested that a slow read of the rest record no longer blocks calls.
+  - Fix: `test_lease_calls_do_not_wait_for_a_slow_rest_record`
+  - Evidence: it passes; the whole suite passes
+- Finding: the note at the top of `runtime.py` still said the whole tick runs under the lock.
+  - Fix: reworded.
+  - Evidence: the diff
+
+## Restart required
+
+orion-gpu-pool, from the clean primary `main` checkout: `scripts/safe_docker_build.sh orion-gpu-pool up -d --build`. Ask Juniper first.
+
+## Risks / concerns
+
+- Severity: low. While a machine is off, the pool's own round still takes 3 seconds when it asks, so timeouts and swaps can act up to 3 seconds late. That was already so.
+- Live proof owed on issue #4267: the 90th percentile lock wait for `op=heartbeat` under 500 ms over a day with hecate off.
+- Issues opened: none. Issues closed: none.

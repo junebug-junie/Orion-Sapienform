@@ -366,6 +366,49 @@ def test_every_decision_is_written_down_and_a_run_command_is_her_yes(live):
     assert rows[2]["asked_at"] == rows[1]["at"] and rows[2]["what"] == rows[1]["what"]
 
 
+def _event(live, event: str, command: str, call: str | None, **extra: str) -> str:
+    """One hook call with a session and a call id, as Claude Code sends it."""
+    proc = subprocess.run([sys.executable, str(HOOK)], capture_output=True, text=True,
+                          env={**os.environ, "PATH": f"{live['bin']}:{os.environ['PATH']}", "HOME": str(live["tmp"])},
+                          input=json.dumps({"hook_event_name": event, "session_id": "s1", "tool_use_id": call,
+                                            "tool_input": {"command": command}, "cwd": str(live["primary"]), **extra}))
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout
+
+
+def test_a_yes_is_never_credited_to_an_earlier_no(live):
+    """asked (no), asked again with the same words, ran: only the second question gets the yes."""
+    command = f"{ASK} docker restart orion-athena-hub"
+    _event(live, "PreToolUse", command, "call-1")            # she says no, so no PostToolUse follows
+    _event(live, "PreToolUse", command, "call-2")
+    _event(live, "PostToolUse", command, "call-2")
+    rows = _log(live)
+    assert [(r["event"], r["tool_use_id"]) for r in rows] == [("asked", "call-1"), ("asked", "call-2"), ("ran", "call-2")]
+    assert rows[2]["matched_by"] == "tool_use_id"
+    # The same sentence under a call that was never asked about is nobody's yes.
+    _event(live, "PostToolUse", command, "call-3")
+    assert len(_log(live)) == 3
+
+
+def test_a_mode_that_skips_prompts_is_refused_instead(live):
+    command = f"{ASK} docker restart orion-athena-hub"
+    for mode, expected in (("bypassPermissions", "deny"), ("auto", "ask"), ("default", "ask"), ("dontAsk", "ask")):
+        out = json.loads(_event(live, "PreToolUse", command, mode, permission_mode=mode))["hookSpecificOutput"]
+        assert out["permissionDecision"] == expected, mode
+    assert [(r["event"], r["permission_mode"]) for r in _log(live)][0] == ("refused", "bypassPermissions")
+
+
+def test_a_git_that_hangs_does_not_hide_a_pull(live):
+    (live["bin"] / "git").write_text("#!/bin/sh\nsleep 60\n")
+    (live["bin"] / "git").chmod(0o755)
+    (live["primary"] / "services").mkdir()
+    start = time.monotonic()
+    for command in ("git pull", "cd services && git pull", "git merge origin/main"):
+        assert _hook(live, command)[0] == "deny", command
+    assert _hook(live, "git pull", cwd="wt") == (None, "")
+    assert time.monotonic() - start < 5
+
+
 def test_a_log_that_cannot_be_written_does_not_change_the_answer(live):
     (live["tmp"] / ".orion").write_text("a file, not a folder")
     assert _hook(live, "docker restart orion-athena-hub")[0] == "deny"
@@ -412,6 +455,7 @@ def _script(tmp_path: Path, name: str, args: list[str], **env: str) -> subproces
     (repo / "scripts" / "rebuild_affected_services.py").write_text("")
     (repo / "scripts" / "hooks").mkdir(exist_ok=True)
     (repo / "scripts" / "hooks" / HOOK.name).write_bytes(HOOK.read_bytes())
+    (repo / "scripts" / INSTALLER.name).write_bytes(INSTALLER.read_bytes())
     return subprocess.run(["bash", str(target), *args], cwd=repo, capture_output=True, text=True, timeout=60,
                           stdin=subprocess.DEVNULL,
                           env={**os.environ, "HOME": str(tmp_path), "ORION_REBUILD_LOG": str(tmp_path / "log"), **env})
@@ -427,8 +471,15 @@ def test_deploy_scripts_refuse_an_unasked_claude_session_only(tmp_path, name, ar
     assert refused.returncode == 1 and "Juniper was not asked" in refused.stderr
     row = json.loads((tmp_path / ".orion" / "deploy_permission.jsonl").read_text())
     assert row["event"] == "refused" and name in row["what"][0]
-    for env in ({}, {"CLAUDECODE": "1", "ORION_DEPLOY_ASK": "Restarts Hub."}):
-        assert "Juniper was not asked" not in _script(tmp_path, name, args, **env).stderr
+    asked = {"CLAUDECODE": "1", "ORION_DEPLOY_ASK": "Restarts Hub."}
+    # The variable alone is no yes: with no hook on this account, nobody turned it into a question.
+    no_hook = _script(tmp_path, name, args, **asked)
+    assert no_hook.returncode == 1 and "nobody was asked" in no_hook.stderr
+    assert _install(tmp_path / ".claude").returncode == 0
+    for env in ({}, asked):
+        stderr = _script(tmp_path, name, args, **env).stderr
+        assert "Juniper was not asked" not in stderr and "nobody was asked" not in stderr
+    assert "Juniper was not asked" in _script(tmp_path, name, args, CLAUDECODE="1").stderr
 
 
 def test_a_person_at_a_terminal_is_not_refused(tmp_path):
@@ -470,14 +521,18 @@ def test_installer_keeps_other_settings_repeats_safely_and_reverses(tmp_path):
     data = json.loads(settings.read_text())
     assert data["model"] == "opus" and data["hooks"]["PreToolUse"][1:] == [other]
     assert len(list(tmp_path.glob("settings.json.bak-*"))) == 1
-    assert _install(tmp_path, "--check").returncode == 0
+    assert _install(tmp_path, "--check").returncode == 0 and _install(tmp_path, "--registered").returncode == 0
+    (tmp_path / "hooks" / "deploy_permission_gate.py").write_text("an older version")      # old: still asks
+    assert _install(tmp_path, "--check").returncode == 1 and _install(tmp_path, "--registered").returncode == 0
+    assert _install(tmp_path).returncode == 0
 
     assert settings.stat().st_mode & 0o777 == 0o600
 
     # The registered command works, and a missing hook file does not block every command.
     command = data["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     payload = json.dumps({"tool_input": {"command": "docker compose up -d"}, "cwd": "/"})
-    run = lambda: subprocess.run(["sh", "-c", command], input=payload, capture_output=True, text=True)
+    run = lambda: subprocess.run(["sh", "-c", command], input=payload, capture_output=True, text=True,
+                                 env={**os.environ, "HOME": str(tmp_path)})       # not the real decision log
     assert '"deny"' in run().stdout
     (tmp_path / "hooks" / "deploy_permission_gate.py").unlink()
     assert (run().returncode, run().stdout) == (0, "")

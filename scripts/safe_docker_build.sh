@@ -99,6 +99,19 @@ if [ -n "${CLAUDECODE:-}" ] && [ -z "${ORION_DEPLOY_ASK:-}" ] && [ ! -t 0 ] && [
         esac
     done
 fi
+# The variable is set, but only the hook turns it into a question. No hook = nobody asked.
+if [ -n "${CLAUDECODE:-}" ] && [ -n "${ORION_DEPLOY_ASK:-}" ] && [ ! -t 0 ] && [ ! -t 1 ] && [ ! -t 2 ] && [ "${ORION_SAFE_BUILD_PREFLIGHT_ONLY:-}" != "1" ]; then
+    for arg in "$@"; do
+        case "$arg" in
+            up|restart|start|stop|down|kill|rm|create|pause|unpause|scale|watch)
+                python3 "$(dirname "$0")/install_deploy_permission_gate.py" --registered 2>/dev/null && break
+                echo "safe_docker_build.sh: REFUSING '$arg' for $SERVICE: the hook that asks Juniper is not installed for this account, so nobody was asked." >&2
+                echo "Claude: leave it undone and tell Juniper. The fix is python3 scripts/install_deploy_permission_gate.py; a deploy from Juniper's own terminal also installs it." >&2
+                python3 "$(dirname "$0")/hooks/deploy_permission_gate.py" --record-refusal "safe_docker_build.sh $SERVICE $* (no hook installed)" 2>/dev/null || true
+                exit 1 ;;
+        esac
+    done
+fi
 
 if [ "$IS_DEPLOY" = "1" ]; then
     if [ "$IS_SHARED_CHECKOUT" != "1" ]; then

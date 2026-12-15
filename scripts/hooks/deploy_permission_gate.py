@@ -7,14 +7,17 @@ rebuilds services), without asking. Written rules did not stop it. This hook doe
 What happens when a session runs a command that deploys, restarts or stops a live service:
   1. Without ORION_DEPLOY_ASK="<what this does>" in front, the command is refused, and Claude is
      told to say in plain words what will be interrupted.
-  2. With it, Juniper gets a yes/no prompt, in every permission mode. The prompt shows Claude's
+  2. With it, Juniper gets a yes/no prompt. Seen live in auto mode (issue #5145). In
+     bypassPermissions mode the command is refused, because a prompt is not certain there. Claude Code
+     documents that dontAsk mode refuses what would prompt; not tried here. The prompt shows Claude's
      sentence, what this hook worked out by itself (for a pull: which services it would rebuild),
      and the command. ORION_DEPLOY_ASK never grants anything. Only her answer does.
   3. A run nobody is watching (claude -p) has no one to answer, so it is refused.
 
 Second layer: scripts/safe_docker_build.sh and scripts/rebuild_services_from_git_diff.sh refuse
 inside a Claude session (CLAUDECODE set) when ORION_DEPLOY_ASK is missing. That catches a deploy
-hidden where this hook cannot read it, such as a Python program that calls them.
+hidden where this hook cannot read it, such as a Python program that calls them. They also refuse when
+this hook is not registered for the account, because then ORION_DEPLOY_ASK was set and nobody asked.
 
 Every decision is one line in ~/.orion/deploy_permission.jsonl (see record()).
 
@@ -390,11 +393,13 @@ def _resolve(path: str, ctx: Ctx) -> str | None:
 
 def deploying_checkout(directory: str) -> str | None:
     """Top of the checkout whose post-merge hook rebuilds services, when directory is inside it.
-    A linked worktree does not carry the marker file, so pulling or merging there deploys nothing."""
-    proc = _run(["git", "-C", directory, "rev-parse", "--show-toplevel"], 5)
-    if proc is None or proc.returncode != 0:
-        return None
-    top = proc.stdout.strip()
+    A linked worktree does not carry the marker file, so pulling or merging there deploys nothing.
+    Reads files and never runs git: a git that hangs must not read as "not a checkout"."""
+    top = os.path.realpath(directory)
+    while not os.path.lexists(os.path.join(top, ".git")):
+        if os.path.dirname(top) == top:
+            return None
+        top = os.path.dirname(top)
     if os.path.exists(os.path.join(top, ".orion", "post-merge-rebuild-enabled")):
         return top
     return top if os.environ.get("ORION_POST_MERGE_REBUILD") == "1" else None
@@ -859,12 +864,15 @@ def record_ran(payload: dict, command: str) -> None:
     except Exception:
         return
     mine = [r for r in rows if r.get("session_id") == payload.get("session_id")]
-    done = {r.get("asked_at") for r in mine if r["event"] == "ran"}
+    done = {(r.get("asked_at"), r.get("tool_use_id")) for r in mine if r["event"] == "ran"}
     for row in reversed(mine):
-        # Another hook may rewrite the command, so the stated reason also identifies it.
-        same = row.get("tool_use_id") == payload.get("tool_use_id") or any(a and a in command for a in row.get("claude_says", []))
-        if row["event"] == "asked" and same and row["at"] not in done:
-            record("ran", payload, asked_at=row["at"], what=row.get("what"),
+        # The call id decides. The stated reason is used only when a side has no id, so a sentence
+        # repeated after a no never turns that no into a yes.
+        ids = row.get("tool_use_id"), payload.get("tool_use_id")
+        by = "tool_use_id" if all(ids) else "claude_says"
+        same = ids[0] == ids[1] if all(ids) else any(a and a in command for a in row.get("claude_says", []))
+        if row["event"] == "asked" and same and (row["at"], payload.get("tool_use_id")) not in done:
+            record("ran", payload, asked_at=row["at"], matched_by=by, what=row.get("what"),
                    failed=payload.get("hook_event_name") == "PostToolUseFailure")
             return
 
@@ -934,6 +942,10 @@ def main() -> None:
     if result is None:
         return
     decision, reason = result
+    if decision == "ask" and payload.get("permission_mode") == "bypassPermissions":
+        # Claude Code's documentation lists what still prompts in this mode. A hook's "ask" is not on the list.
+        decision, reason = "deny", ("[deploy-permission] Not run. This session skips permission prompts (bypassPermissions), so "
+                                    "Juniper may never see the question. Ask Juniper to switch the mode with Shift+Tab, then run it again.")
     record("asked" if decision == "ask" else "refused", payload, **facts)
     sys.stdout.write(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason,

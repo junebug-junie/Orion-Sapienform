@@ -28,7 +28,7 @@ When a Claude session tries to deploy, restart or stop a live service, Juniper g
 ## What this does not do
 
 - It does not stop a session that sets out to get around it. It reads command text.
-- It does not cover Claude sessions running on circe, hermes or hecate until the installer runs there. Commands sent to those hosts over ssh from this host are covered.
+- It does not cover Claude sessions running on circe, hermes or hecate until main is pulled there once. That pull installs the hook. Commands sent to those hosts over ssh from this host are covered.
 - It does not change Juniper's terminal, Hub, cortex or cron.
 
 ## Summary
@@ -36,6 +36,8 @@ When a Claude session tries to deploy, restart or stop a live service, Juniper g
 - New hook `scripts/hooks/deploy_permission_gate.py` finds deploy, restart, stop and live-checkout pull commands, including over ssh, in scripts, wrappers and heredocs.
 - A command needs `ORION_DEPLOY_ASK="<which services, what stops, how long>"` in front. That text is shown to Juniper. It approves nothing.
 - `safe_docker_build.sh` and `rebuild_services_from_git_diff.sh` refuse inside a Claude session that did not ask.
+- The deploy scripts also refuse when the hook is not installed for the account, and each deploy run on main installs or refreshes the hook.
+- In `bypassPermissions` mode the hook refuses, because a prompt is not certain there.
 - Every decision leaves one line in `~/.orion/deploy_permission.jsonl`: refused, asked, or ran. "Ran" after "asked" is Juniper's yes.
 - The prompt for one service names the running containers it can stop, read from docker.
 - `scripts/install_deploy_permission_gate.py` installs the hook in the user settings, so sessions in old worktrees are covered. A session-start check reports a missing or stale copy.
@@ -56,6 +58,7 @@ Claude Code user settings, two deploy scripts, the repo's session-start hooks.
 
 - `scripts/hooks/deploy_permission_gate.py`: the hook
 - `scripts/install_deploy_permission_gate.py`: install, check, remove
+- `scripts/check_rebuild_log.py`: reports the new PERMISSION_HOOK step when it fails twice
 - `scripts/replay_deploy_permission_gate.py`: replays past sessions and counts missed deploys
 - `scripts/safe_docker_build.sh`, `scripts/rebuild_services_from_git_diff.sh`: refuse an unasked Claude session
 - `.claude/settings.json`: session-start check that the installed hook is current
@@ -73,7 +76,7 @@ No service env keys. `ORION_DEPLOY_ASK` is a per-command variable, not a setting
 ## Tests run
 
 ```text
-hook, deploy script, migration gate and contract docs suites: 447 passed
+hook, deploy script, migration gate and contract docs suites: 467 passed
 ```
 
 ## Evals run
@@ -82,6 +85,7 @@ hook, deploy script, migration gate and contract docs suites: 447 passed
 python3 scripts/replay_deploy_permission_gate.py --days 5 --show   (2026-12-15 11:01Z)
 18,935 commands (11,276 different) in 60 sessions. 38 flagged (27 different).
 Deploys the wrapper announced on the agent board: caught 2, missed 0, no session id to check 142.
+Those 142 came from a terminal, not from a Claude session: the wrapper has stamped the session id since 2026-07-17.
 The 2 are the durable-runs restarts of 2026-12-15 09:30Z and 09:32Z that Juniper had not approved.
 Two is a small sample. Raw docker and commands to other hosts are not in this count.
 Many flagged rows are the hook's own author and reviewer testing sample commands.
@@ -116,6 +120,19 @@ file that does not exist was refused by the hook; an ordinary command ran.
   - Fix: the mode is kept.
   - Evidence: installer test.
 
+- Finding (Orion, round 2): a git that hangs read as "not a checkout", so a pull ran unasked.
+  - Fix: the checkout is found by reading files, without git.
+  - Evidence: test_a_git_that_hangs_does_not_hide_a_pull; the old hook gives no answer on the same input.
+- Finding (Orion, round 2): a repeated sentence could pair a yes with an earlier no.
+  - Fix: the call id decides; the sentence is used only when an id is missing.
+  - Evidence: test_a_yes_is_never_credited_to_an_earlier_no.
+- Finding (Orion, round 2): a missing hook was silent.
+  - Fix: the deploy scripts refuse without it, and each deploy run installs it.
+  - Evidence: test_deploy_scripts_refuse_an_unasked_claude_session_only, test_deploy_run_installs_the_permission_hook_where_claude_is_used.
+- Finding (keep-up run): one test wrote two rows to the real decision log on athena (11:01Z and 11:02Z, no session id).
+  - Fix: the test uses its own home folder. The two rows are still in the log.
+  - Evidence: the log did not grow during the full run.
+
 ## Restart required
 
 ```text
@@ -128,8 +145,8 @@ No restart required. The deploy-script refusals take effect when main is pulled 
 - Concern: no prompt has been answered yet. The prompt was seen on athena in auto mode at 10:15Z and was still waiting at 10:57Z; the command had not run. What a yes and a no do is UNVERIFIED (issue #5145).
 - Mitigation: an unanswered prompt does not run the command.
 - Severity: medium
-- Concern: the copy installed on athena is the first version, without the decision log and the container list. It must be refreshed after the merge. circe has no hook (issue #5144).
-- Mitigation: the session-start check on main reports a stale copy.
+- Concern: the copy installed on athena is the first version, without the decision log and the container list. circe has no hook (issue #5144).
+- Mitigation: the first deploy run after the merge refreshes it on each host. UNVERIFIED live until a PERMISSION_HOOK line appears in `~/.orion/post_pull_rebuild.log`.
 - Severity: low
 - Concern: Claude's sentence only has to have four words. Nothing checks that it is true.
 - Mitigation: the prompt adds lines the hook computes itself.

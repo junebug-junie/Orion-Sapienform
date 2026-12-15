@@ -3,11 +3,13 @@
 
   python3 scripts/install_deploy_permission_gate.py            # install or refresh
   python3 scripts/install_deploy_permission_gate.py --check    # exit 1 when missing or out of date
+  python3 scripts/install_deploy_permission_gate.py --registered  # exit 1 when missing; an old copy passes, it still asks
   python3 scripts/install_deploy_permission_gate.py --remove   # take it out
 
 It goes in the USER settings (~/.claude/settings.json), not the repo's .claude/settings.json: a session
 in an old worktree reads that worktree's old settings file, so a repo hook would miss it. The hook is
 copied to ~/.claude/hooks so no branch switch can remove it. Settings are backed up first.
+Each deploy run on main refreshes it (PERMISSION_HOOK in scripts/rebuild_services_from_git_diff.sh).
 """
 from __future__ import annotations
 
@@ -37,6 +39,8 @@ def main(argv: list[str]) -> int:
     ours = {e: [g for g in groups if any(NAME in h.get("command", "") for h in g.get("hooks", []))]
             for e, groups in before.items()}
 
+    if "--registered" in argv:
+        return 0 if ours["PreToolUse"] and hook.exists() else 1
     if "--check" in argv or "--session-start" in argv:
         ok = all(ours[e] == [entry] for e in EVENTS) and hook.exists() and hook.read_bytes() == SOURCE.read_bytes()
         if "--session-start" in argv:

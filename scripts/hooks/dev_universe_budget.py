@@ -47,7 +47,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 MANAGED_TMUX_RE = re.compile(r"^cc-[A-Za-z0-9_-]+$")
-STDIN_LIMIT = 1 << 20
+STDIN_LIMIT = 1 << 25  # a PostToolUse payload carries the tool's whole response
 CONTROL_URL = "http://127.0.0.1:8791"
 HEALTH_TIMEOUT_SECONDS = 0.3
 
@@ -143,11 +143,13 @@ def _check(payload: dict, env, folder: Path, sid: str, transcript: str, after_to
         seat = "prime" if env.get("ORION_DEV_UNIVERSE_SEAT") == "prime" else None
         # A prompt the control plane typed (a ping, a message, a first prompt) is not counted.
         # After a tool call the prompt is already in the transcript: none is pending.
-        ev = budget.evaluate(scan, seat=seat, env=env, context_latched=bool(st.get("context_latched")),
+        # A latch from before issue #5229 may have fired at 120,000: it holds only past today's limit.
+        latched = bool(st.get("context_latched")) and (
+            int(scan.get("max_context_tokens") or 0) >= budget.CONTEXT_LIMIT_TOKENS)
+        ev = budget.evaluate(scan, seat=seat, env=env, context_latched=latched,
                              pending_prompt=not after_tool and not budget.machine_typed(payload.get("prompt")))
         st["last"] = ev
-        if ev.get("context_latched"):
-            st["context_latched"] = True
+        st["context_latched"] = bool(ev.get("context_latched"))
         if after_tool:
             due = ev["context_latched"] and budget.tool_nudge_due(ev["context_tokens"], st.get("nudge_tokens"))
         else:

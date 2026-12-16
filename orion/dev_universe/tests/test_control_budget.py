@@ -228,8 +228,8 @@ def test_hook_is_silent_when_the_control_plane_does_not_answer(tmp_path):
 
 def test_context_limit_is_a_token_count_below_compaction(tmp_path):
     """Issue #5229: at 60% of a guessed window the limit jumped from 120,000 to 600,000 once a
-    session passed 200,000, and Claude Code compacts before that (lowest seen: 202,617)."""
-    assert budget.CONTEXT_LIMIT_TOKENS < 202_617
+    session passed 200,000, and Claude Code compacts before that (lowest seen: 200,242)."""
+    assert budget.CONTEXT_LIMIT_TOKENS < 200_242
     for tokens, over in ((159_000, False), (160_000, True), (210_000, True), (367_562, True)):
         t = tmp_path / f"{tokens}.jsonl"
         _write(t, [_user("one"), _assistant(tokens=tokens)])
@@ -287,6 +287,29 @@ def test_tool_calls_never_fire_the_prompt_budget(tmp_path):
         st = json.loads((tmp_path / "state" / "budget" / "solo.json").read_text())
         assert st["last"]["prompts"] == 9  # nothing pending
         assert "prompt 10" in _run_hook({**_tool(t), "hook_event_name": "UserPromptSubmit"}, env)[1]
+
+
+def test_a_latch_from_the_old_limit_does_not_fire(tmp_path):
+    """State files written before issue #5229 hold a latch that fired at 120,000 tokens."""
+    t = tmp_path / "s.jsonl"
+    _write(t, [_user("one"), _assistant(tokens=125_000)])
+    with _health_server() as url:
+        env = _env(tmp_path / "state", url)
+        _run_hook(_tool(t), env)
+        path = tmp_path / "state" / "budget" / "solo.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "context_latched": True}))
+        assert _run_hook(_tool(t), env)[1] == ""
+        assert json.loads(path.read_text())["context_latched"] is False
+        _write(t, [_assistant(tokens=165_000)])
+        assert "context at 165,002" in _run_hook(_tool(t), env)[1]
+
+
+def test_a_large_tool_response_is_still_checked(tmp_path):
+    t = tmp_path / "s.jsonl"
+    _write(t, [_user("one"), _assistant(tokens=170_000)])
+    with _health_server() as url:
+        env = _env(tmp_path / "state", url)
+        assert _run_hook(_tool(t, tool_response="x" * 2_000_000), env)[1] != ""
 
 
 def test_a_subagents_tool_call_is_not_told_to_hand_off(tmp_path):

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from orion.postgres.dsn import require_nonempty
 from orion.postgres.role_sql import grants_only_command
@@ -65,9 +66,9 @@ def _stay_up(service: str) -> str:
 
 def password_verdict(service: str, entry: dict | None, role_files: list[Path],
                      env_text: str | None) -> Verdict | None:
-    """Skip, refuse, or None when the password is present and pg_roles still has to be read.
+    """Skip, refuse, or None when the DSN names the role with a password and pg_roles still has to be read.
 
-    The line never contains the URL or the password.
+    The line never contains the URL, the password, or the user name it found.
     """
     tag = f"role gate [{service}]"
     if not entry or not role_files:
@@ -84,6 +85,14 @@ def password_verdict(service: str, entry: dict | None, role_files: list[Path],
             1,
             f"{tag}: {exc}. Write the password into services/{service}/.env, apply {names}, "
             f"then deploy. {_stay_up(service)}",
+        )
+    # Every later check reads the role from the database. They say nothing about a service that logs in as another.
+    user = unquote(urlsplit(env_value(env_text, key) or "").username or "")
+    if user != role:
+        return Verdict(
+            1,
+            f"{tag}: {key} in services/{service}/.env does not log in as {role}. "
+            f"Put {role} and its password in it, then deploy. {_stay_up(service)}",
         )
     return None
 

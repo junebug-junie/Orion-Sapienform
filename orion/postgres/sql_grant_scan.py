@@ -4,11 +4,14 @@ A limited role is refused a table the registry forgot. The live drift check comp
 database. It does not read the code. This does, and it fails before a deploy instead of after one.
 
 Scope: string literals in services/<service>/app, and in the orion/ code that app can reach (code_reach.py).
-A string counts as SQL when it has SELECT, INSERT, DELETE, WITH, TRUNCATE, or UPDATE ... SET. Known names are the
+A string counts as SQL when it has SELECT, INSERT, DELETE, WITH, TRUNCATE, or UPDATE ... SET, or is a piece of a
+query: FROM or JOIN in capitals before a name. Known names are the
 tables in the registry and the public views that scripts/sql and services/orion-sql-db create.
 
-Not seen: a table name that only a placeholder holds, SQL that SQLAlchemy writes from a model, COPY and LOCK TABLE,
-a row lock on the tables inside a subquery in FROM, and a table read inside a WITH query of the same name.
+Not seen: a table name or a schema that only a placeholder holds, SQL that SQLAlchemy writes from a model, COPY,
+LOCK TABLE, MERGE, CREATE and ALTER, a row lock on the tables inside a subquery in FROM, a table after a subquery and
+a comma, a row lock added to a query that is held under a name (QUERY + " FOR UPDATE"), the read that ON CONFLICT ON
+CONSTRAINT needs, and a table read inside a WITH query of the same name.
 """
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ from typing import Any, Iterable, Iterator
 from orion.postgres.code_reach import CodeReach, Reached
 
 _SQLISH = re.compile(r"(?is)\b(select|insert|delete|with|truncate)\b|\bupdate\b.*?\bset\b")
+_PIECE = re.compile(r'\b(?:FROM|JOIN)\s+"?[a-z_]')
 _TABLE = r'(?:only\s+)?(?:"?(public|gpu_pool)"?\s*\.\s*)?"?\b([a-z_][a-z0-9_]*)\b"?'
 _INTRO = re.compile(
     rf"(?i)\b(from|join|using|into|update|truncate(?:\s+table)?|delete\s+from)\b\s*{_TABLE}")
@@ -65,7 +69,7 @@ def sql_blobs(nodes: Iterable[ast.AST]) -> list[str]:
         if text is None:
             queue += ast.iter_child_nodes(node)
             continue
-        if _SQLISH.search(text):
+        if _SQLISH.search(text) or _PIECE.search(text):
             blobs.append(text)
         # A literal inside a placeholder, or in a part of "a" + b(...), is a string of its own.
         queue += [v for v in ast.walk(node) if isinstance(v, ast.FormattedValue)]
@@ -204,9 +208,10 @@ def grant_problems(repo: Path, reg: dict[str, Any], service: str, reach: CodeRea
 
     Two registry keys say a need is fine without a grant. Each is tied to the definition that has the SQL (file:name,
     or the file for app/ code), so the same table needed anywhere else still fails:
-      reads_as_orion_readonly  {at, tables}: it reads them only after SET LOCAL ROLE orion_readonly. SELECT only.
+      reads_as_orion_readonly  {at, tables}: it reads them only after SET LOCAL ROLE orion_readonly.
       scan_exempt              {table, at, why}: the walk reaches the SQL there, and the service does not run it
                                as its own role.
+    Both excuse a SELECT and never a write.
     """
     from orion.postgres.role_sql import grants_for
 
@@ -224,7 +229,7 @@ def grant_problems(repo: Path, reg: dict[str, Any], service: str, reach: CodeRea
             continue
         if need.privilege == "SELECT" and (need.table, need.at) in borrowed:
             used_borrowed.add((need.table, need.at))
-        elif (need.table, need.at) in exempt:
+        elif need.privilege == "SELECT" and (need.table, need.at) in exempt:
             used_exempt.add((need.table, need.at))
         else:
             problems.append(need.line())

@@ -10,10 +10,10 @@ those, and the file is a hand-applied production write, so it must not be auto-a
 
 A service with no scripts/sql/*_create_role_<role>.sql is not checked.
 
-Exit 0: nothing to check, or the role can log in, the DSN has a password, and the role holds every
+Exit 0: nothing to check, or the role can log in, the DSN logs in as it with a password, and it holds every
         privilege the registry lists for the service (tables, views, schemas, the sequences behind
         serial columns it inserts into, and membership in another role).
-Exit 1: the password is missing, the role is not in pg_roles or may not log in, or a privilege is missing.
+Exit 1: the password is missing, the DSN names another user, the role is not in pg_roles or may not log in, or a privilege is missing.
 Exit 2: the database could not be read. No answer is not ready.
 """
 from __future__ import annotations

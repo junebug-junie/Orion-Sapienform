@@ -38,7 +38,7 @@ Each service is getting its own limited Postgres login, so one faulty service ca
 
 - `orion/postgres/code_reach.py` (new) works out which functions in `orion/` a service can reach from its `app/` folder, by name, so one import of a large module does not pull in every query in it.
 - `orion/postgres/sql_grant_scan.py` takes SQL from the parsed code and compares the exact privilege, not only the table.
-- The deploy gate refuses `up` when the live login cannot log in, or lacks a table or sequence privilege the registry lists.
+- The deploy gate refuses `up` when the service's `.env` names another user, or the live login cannot log in, or lacks a table or sequence privilege the registry lists.
 - All eight role files can run with no password: they then add grants and leave the password and login flags alone.
 - The registry gains 11 privileges for durable-runs that its code needs and its login does not have.
 
@@ -100,6 +100,9 @@ pytest tests/test_sql_grant_scan.py tests/test_d1_role_ready.py tests/test_d1_sw
        tests/test_d1_role_sql_postgres.py, plus the registry, safe_docker_build, migration gate and wiki tests
 307 passed in 76.74s
 
+After the second review's fixes: the scan, role gate, role file and registry tests
+124 passed in 28.32s
+
 scripts/check_postgres_table_writers.py --require-base
 ok (398 tables with a writer, 47 shared, 48 unattributed, 31 services)
 ```
@@ -116,20 +119,20 @@ None. There is no eval harness for deploy checks, and no model or cognition beha
 
 ## Docker/build/smoke checks
 
-The real gate, run read only against the live database on 2026-12-16 at 20:02 UTC:
+The real gate, run read only for all eight services against the live database on 2026-12-16 at 20:14 UTC, after all fixes:
 
 ```text
-orion-gpu-pool:      holds all 31 privileges the registry lists. Pass.
 orion-durable-runs:  missing 11 of 230 privileges. Refused, naming each one.
+the other seven:     pass
 ```
-
-At 19:39 UTC, before the review fixes, it ran for all eight services. Seven passed and durable-runs was refused for the same 11.
 
 No image was built and nothing was deployed.
 
 ## Review findings fixed
 
-A subagent reviewed `git diff origin/main...HEAD`. It had no code review skill to load, so this was its own review. It found no missing grant and no way to change a password by accident.
+Two subagents reviewed this. Neither used the code review skill: both did their own review. The first read `git diff origin/main...HEAD`, and found no missing grant and no way to change a password by accident. The second read the commit that fixed the first one's findings.
+
+First review:
 
 - Finding: SQL after a `\n` escape or an escaped quote was not read.
   - Fix: strings come from the parsed code, and docstrings are not SQL.
@@ -151,7 +154,19 @@ A subagent reviewed `git diff origin/main...HEAD`. It had no code review skill t
 
 Comparing what the scan finds before and after these fixes: nothing was lost. Two real needs were new, and both were already granted (TRUNCATE on `referent_projection` for memory-consolidation, UPDATE on `rhythm_clock_measure` for durable-runs).
 
-The fixes were written after that review. The author read them a second time and found nothing. No second reviewer has looked at them.
+Second review. It found no privilege that is needed and not granted:
+
+- Finding: the gate passed a service whose `.env` logs in as another user, such as `postgres`. It then checked a role the service was not using. This is older than this pull request.
+  - Fix: it refuses, and does not print the user or the URL. All eight live `.env` files name the right role.
+  - Evidence: `tests/test_d1_role_ready.py`
+- Finding: a piece of a query kept under its own name (`"FROM t WHERE ..."`) was not read.
+  - Fix: `FROM` or `JOIN` in capitals before a name now counts.
+  - Evidence: `tests/test_sql_grant_scan.py`
+- Finding: `scan_exempt` excused a write as well as a read.
+  - Fix: it excuses a SELECT only.
+  - Evidence: `tests/test_sql_grant_scan.py`
+- Finding: a schema held by a placeholder, a lock added to a named query, `MERGE`, `CREATE`, `ALTER` and a few rarer forms are missed.
+  - Fix: not read, but now listed in the module docstring and under Risks. The two that exist in real code today are granted.
 
 ## Restart required
 
@@ -171,7 +186,7 @@ cat scripts/sql/2026-12-11_create_role_orion_durable_runs.sql | docker exec -u p
   - Concern: orion-durable-runs cannot be deployed between the merge and the grants.
   - Mitigation: the refusal prints the command, the running container stays up, and `ORION_ALLOW_ROLE_NOT_READY=1` overrides it for one command.
 - Severity: medium
-  - Concern: the scan does not see a table name that only a placeholder holds, SQL that SQLAlchemy writes from a model, `COPY` and `LOCK TABLE`, a row lock on tables inside a subquery in `FROM`, a table read inside a `WITH` query of the same name, code reached by `getattr` or `importlib`, or a module imported only for what its import does.
+  - Concern: the scan does not see a table name or schema that only a placeholder holds, SQL that SQLAlchemy writes from a model, `COPY`, `LOCK TABLE`, `MERGE`, `CREATE` and `ALTER`, a row lock on tables inside a subquery in `FROM`, a table after a subquery and a comma, a row lock added to a query held under a name, the read that `ON CONFLICT ON CONSTRAINT` needs, a table read inside a `WITH` query of the same name, code reached by `getattr` or `importlib`, or a module imported only for what its import does.
   - Mitigation: the two module docstrings list these. A need missed this way still shows up as `permission denied` at run time.
 - Severity: low
   - Concern: nothing checks the shape of `scan_exempt` and `reads_as_orion_readonly`. On a service without a role file they are ignored.

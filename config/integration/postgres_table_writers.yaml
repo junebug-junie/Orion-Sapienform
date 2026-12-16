@@ -29,7 +29,8 @@
 #                         orion_readonly. The service's own role gets no grant, and the scan accepts a SELECT
 #                         there. An entry that stops being needed fails.
 #     scan_exempt         [{table, at, why}]: the scan reaches the SQL at that definition (file:name), and the
-#                         service does not run it as its own role. An entry that stops being needed fails.
+#                         service does not run it as its own role. It excuses a SELECT, never a write. An entry
+#                         that stops being needed fails.
 #     dsn_env_keys        the env keys that hold its Postgres DSN (in its .env_example or compose file).
 #     superuser_dsn       its .env_example holds postgresql://postgres: (counted by host_reach superuser_dsn_ceiling).
 #                         A TEMPLATE fact, not a login fact: false does not mean the service logs in as a limited

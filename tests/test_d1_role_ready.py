@@ -63,6 +63,10 @@ def test_an_empty_password_refuses_and_does_not_repeat_the_url(tmp_path: Path) -
         'GPU_POOL_PG_DSN="postgresql://orion_gpu_pool:secret@orion-athena-sql-db:5432/conjourney"\n',
     )
     assert ready is None
+    for url in ("postgresql://postgres:secret@db:5432/conjourney", "secret"):
+        other = password_verdict("orion-gpu-pool", ENTRY, files, f"GPU_POOL_PG_DSN={url}\n")
+        assert other is not None and other.code == 1, url
+        assert "orion_gpu_pool" in other.line and "stays up" in other.line and "secret" not in other.line
 
 
 def test_a_missing_role_refuses_and_a_present_role_passes(tmp_path: Path) -> None:

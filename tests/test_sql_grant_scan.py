@@ -260,6 +260,7 @@ def test_each_statement_asks_for_exactly_what_postgres_asks_for(tmp_path: Path, 
     'Q = f"SELECT {cols} FROM t_own WHERE a = {a}"',
     'Q = "SELECT {cols} FROM t_own".format(cols=1)',
     'Q = "SELECT a " + "FROM t_own"',
+    'TAIL = "FROM t_own WHERE a = 1"\nQ = "SELECT a " + TAIL',
     'Q = "SELECT a FROM " + name + where("SELECT b FROM t_own")',
     "Q = f'''SELECT a FROM unknown {extra('SELECT b FROM t_own')}'''",
     "def f(c):\n    return c.x('SELECT a FROM t_own')  # it's fine",
@@ -295,6 +296,9 @@ def test_an_exemption_covers_one_table_at_one_definition_and_must_be_needed_and_
     one = {"table": "public.t_shared", "at": "orion/a.py:read", "why": "it logs in as another role"}
     assert [p.split(" (")[0] for p in _problems(tmp_path, files, scan_exempt=[one])] == [
         "orion/b.py:again: needs SELECT on public.t_shared"]
+    writes = {**files, "orion/a.py": READ + "    c.execute('DELETE FROM t_shared')\n"}
+    assert "orion/a.py:read: needs DELETE on public.t_shared" in [
+        p.split(" (")[0] for p in _problems(tmp_path, writes, scan_exempt=[one])]
     both = [one, {**one, "at": "orion/b.py:again", "why": " "}]
     assert _problems(tmp_path, files, scan_exempt=both) == [
         "scan_exempt public.t_shared at orion/b.py:again gives no reason"]

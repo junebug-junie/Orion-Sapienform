@@ -1636,7 +1636,9 @@ def test_concurrent_ticks_cannot_both_send(monkeypatch) -> None:
 
     async def scenario():
         first = asyncio.create_task(outreach.maybe_outreach())
-        await asyncio.sleep(0)  # let `first` reach slow_generate
+        async with asyncio.timeout(5):
+            while not outreach._send_lock.locked():  # `first` awaits other reads before it takes the lock
+                await asyncio.sleep(0)
         second = await outreach.maybe_outreach(force=True)
         released.set()
         return await first, second

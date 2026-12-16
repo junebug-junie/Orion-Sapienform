@@ -122,6 +122,41 @@ def test_every_writer_links_by_exact_id_once_and_marks_what_came_before_it():
     with_db(go)
 
 
+def test_a_room_sighting_is_linked_to_the_visit_it_was_seen_in():
+    async def go(pool):
+        await seed(pool)
+        at = lambda m: NOW - timedelta(minutes=m)  # noqa: E731
+
+        async def visit(sid, start, end, *, status="closed", evidence=()):
+            await run_sql(pool, (
+                "INSERT INTO vision_office_session (session_id, stream_id, status, started_at, last_seen_at, ended_at, closed_at,"
+                " evidence_refs) VALUES (%s, 'cam0', %s, %s, %s, %s, %s, %s::jsonb)",
+                (sid, status, at(start), at(end), at(end), at(end - 10) if status == "closed" else None, json.dumps(list(evidence)))))
+
+        async def seen(vid, m, stream="cam0"):
+            await event(pool, f"vision_percept:{vid}", at(m), entities=["chair", "desk", "door", "table"])
+            await run_sql(pool, ("INSERT INTO vision_events (event_id, event_type, entities, created_at, stream_id) VALUES"
+                                 " (%s, 'visual_observation', '[\"chair\"]', %s, %s)", (vid, at(m), stream)))
+
+        await visit("long", 120, 60, evidence=["vision_presence_transition:came", "vision_presence_transition:never-stored", "thumb:x"])
+        await visit("inner", 90, 60)
+        await visit("still-here", 20, 15, status="open")
+        await event(pool, "presence_transition:came", at(120))
+        for vid, m, stream in (("early", 100, "cam0"), ("both", 70, "cam0"), ("empty-room", 40, "cam0"), ("street", 100, "walkway"),
+                               ("open", 18, "cam0")):
+            await seen(vid, m, stream)
+        report = await G.write_links(pool, NOW)
+        assert report["sight"] == {"read": 3, "stored": 3, "refused": 0}
+        got = {k: r for k, r in (await edges(pool)).items() if r["written_by"] == "sight"}
+        assert set(got) == {("vision_percept:early", "about", "office_session:long"),
+                            ("vision_percept:both", "about", "office_session:inner"),
+                            ("office_session:long", "cites", "presence_transition:came")}
+        # Known only once the visit closed, never at the moment of the sighting.
+        assert got[("vision_percept:early", "about", "office_session:long")]["observed_at"] == at(50)
+        assert (await G.write_links(pool, NOW))["sight"]["stored"] == 0
+    with_db(go)
+
+
 def test_one_broken_source_never_stops_the_others():
     async def go(pool):
         await seed(pool)

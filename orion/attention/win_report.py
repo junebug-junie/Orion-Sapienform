@@ -98,6 +98,11 @@ def above_chance(k: int, n: int) -> bool:
     return n > 0 and wilson(k / n, n)[0] > CHANCE
 
 
+def chance_noticed(n: int, true_share: float) -> float:
+    """How often ``above_chance`` is true over n moves when the grader is really right this often."""
+    return sum(math.comb(n, k) * true_share ** k * (1 - true_share) ** (n - k) for k in range(n + 1) if above_chance(k, n))
+
+
 def question2(offered: tuple[int, int], offered_no_echo: tuple[int, int], held: tuple[int, int],
               held_no_echo: tuple[int, int]) -> dict[str, Any]:
     """Each pair is (right answers, moves graded). The held-back pairs check the grader: Prime was never offered those wins,
@@ -461,6 +466,7 @@ def build(facts: Facts, q2: Mapping[str, Any], *, grader: str, skipped: Mapping[
     size = (q1["offered"][1], q1["held_back"][1])
     return {
         "could_see": {rise: chances(*size, rise) for rise in (0.0, 0.10, 0.20)} if all(size) else {},
+        "could_see_measured": (chances(*size, 0.20, base) if all(size) and (base := q1["held_back"][0] / size[1]) <= 0.80 else {}),
         "acts": {"distinct": len(acts_seen), "in_windows": sum(moved.values()), "wins_with_one": sum(1 for n in moved.values() if n)},
         "test_id": facts.test_id, "started_at": facts.started_at, "ended_at": facts.ended_at, "counted": len(wins),
         "q1": q1, "q2": dict(q2), "decision": decision(q1["verdict"], q2["verdict"]), "grader": grader, "ungraded": dict(skipped),
@@ -516,6 +522,9 @@ def render(r: Mapping[str, Any]) -> str:
     size += "What a test of this size gives, worked out from the wins counted and the share expected before the test (21%): " + ("; ".join(
         f"if offers add {rise * 100:.0f} points, pass {c['pass']:.0%}, unclear {c['unclear']:.0%}, fail {c['fail']:.0%}"
         for rise, c in r["could_see"].items()) or "nothing, one half is empty") + "."
+    if at := r["could_see_measured"]:
+        size += (f" With the held-back share this test really had ({_share(*q1['held_back'])}) instead of 21%, and 20 points added: pass "
+                 f"{at['pass']:.0%}, unclear {at['unclear']:.0%}, fail {at['fail']:.0%}.")
     acts = r["acts"]
     out = [
         "# Does what wins Orion's attention change what Orion does?", "",
@@ -533,6 +542,8 @@ def render(r: Mapping[str, Any]) -> str:
         f"- {q2['why'][:1].upper()}{q2['why'][1:]}.", f"- Guessing gets {CHANCE:.0%}. Right answers after offers: {_share(*q2['offered'])}; "
         f"with the offer's own words removed: {_share(*q2['offered_no_echo'])}.",
         f"- The check on held-back wins: {_share(*q2['held_back'])}; with shared words removed: {_share(*q2['held_back_no_echo'])}.",
+        f"- That check is weak. If the grader were really right 40% of the time for some other reason, it would notice in only "
+        f"{chance_noticed(q2['held_back'][1], 0.40):.0%} of tests with this many held-back moves. A check that found nothing is not proof.",
         f"- Grader: {r['grader']}. Moves not graded: {_counts(r['ungraded'])}.", "",
         "## What this compares", "",
         "- One line more on Prime's list, which wakes Prime and says what happened, on top of everything else, against everything "

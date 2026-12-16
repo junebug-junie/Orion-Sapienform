@@ -79,7 +79,7 @@ None.
 ## Tests run
 
 ```text
-attention winner tests (rules, report, reader, evidence, menu), throwaway Postgres: 127 passed in 17.38s
+attention winner tests (rules, report, reader, evidence, menu), throwaway Postgres: 131 passed in 23.77s
 cortex-exec verbatim and background-routing tests: 33 passed, 1 warning in 0.61s
 verb physiology and family lane tests: 37 passed in 1.99s
 24 deliberate breaks in a scratch copy: all 24 fail a test
@@ -126,6 +126,12 @@ Round 1 changed three things:
 - The report says at the top what a test of its size can detect, and warns when it was too small.
 - It prints how many different moves are behind the shares, and what the interval assumes.
 - `grades.json` keeps every prompt with its answer, the easy question, calls, failed calls, seconds held and the GPU lease. A finished grading can be read again without a seat.
+
+Round 2 changed three more:
+
+- The size line also uses the held-back share the test really had, beside the 21% fixed before it.
+- The report says how often its check on the grader would notice a problem. With few moves that is less than half the time.
+- `--grader-lane` names the GPU seat. Before, `--grader-model` alone could not work. No seat means no report and no decision.
 
 ## Restart required
 

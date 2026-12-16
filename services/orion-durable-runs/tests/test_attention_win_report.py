@@ -18,6 +18,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve
 import attention_win_report as rep  # noqa: E402
 from orion.attention import win_offers as wo  # noqa: E402
 from orion.attention import win_report as wr  # noqa: E402
+from orion.evals.leased_llm import LaneUnavailable  # noqa: E402
 from test_attention_win_offers import Bench  # noqa: E402
 from test_experience_now_postgres import pytestmark as needs_db, with_db  # noqa: E402
 
@@ -178,7 +179,7 @@ def test_a_made_up_trial_that_works_passes_both_questions_and_a_second_run_chang
         drawn = await b.sql("SELECT win_id, question2_choices::text AS c FROM attention_win_offer WHERE question2_choices IS NOT NULL ORDER BY 1")
         assert len(drawn) == 42 + 9
 
-        assert "It held a GPU seat" in text and "lease: lease-1" in text and "0 failed" in text
+        assert "It held a GPU seat" in text and "lease: lease-1 on agent-gpu2" in text and "0 failed" in text
         book = json.loads((tmp_path / "grades.json").read_text())
         assert book["model"] == MODEL and book["runs"][0]["easy_question"]["pick"] == 2
         assert all("Which of these four events" in a["prompt"] and a["pick"] in (0, 1, 2, 3) for a in book["answers"].values())
@@ -190,6 +191,43 @@ def test_a_made_up_trial_that_works_passes_both_questions_and_a_second_run_chang
         assert drawn == await b.sql("SELECT win_id, question2_choices::text AS c FROM attention_win_offer WHERE question2_choices IS NOT NULL"
                                     " ORDER BY 1")
     run(go)
+
+
+@needs_db
+def test_no_gpu_seat_means_no_report_and_no_decision(tmp_path):
+    async def go(b, db):
+        last = await trial(b, wo.TARGET_COUNTED)
+
+        @asynccontextmanager
+        async def no_seat():
+            raise LaneUnavailable("the queue wait ran out")
+            yield
+
+        with pytest.raises(LaneUnavailable):
+            await rep.final(db.rows, db.write, no_seat, test_id="t", now=last + 4 * H, out=tmp_path, model_part="27B")
+        assert list(tmp_path.iterdir()) == []
+    run(go)
+
+
+def test_the_named_seat_is_the_one_asked_for(monkeypatch):
+    asked = []
+
+    @asynccontextmanager
+    async def lane(name, **kw):
+        asked.append((name, kw["holder"]))
+        raise LaneUnavailable("busy")
+        yield
+
+    monkeypatch.setattr(rep, "operator_lane", lane)
+
+    async def go(*args):
+        async with rep.cortex_asker(None, *args):
+            pass
+
+    for args in ((), ("agent-deep",)):
+        with pytest.raises(LaneUnavailable):
+            asyncio.run(go(*args))
+    assert asked == [("agent-gpu2", rep.HOLDER), ("agent-deep", rep.HOLDER)]
 
 
 @needs_db

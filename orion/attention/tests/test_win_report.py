@@ -302,6 +302,22 @@ def test_a_small_test_says_at_the_top_that_it_could_not_tell():
     assert "too small" not in big and "if offers add 20 points, pass 81%" in big
 
 
+def test_the_held_back_check_says_how_often_it_would_notice():
+    assert [round(wr.chance_noticed(n, 0.40), 2) for n in (17, 20, 34)] == [0.36, 0.40, 0.51] and wr.chance_noticed(0, 0.4) == 0
+    f = facts([a_win(0), a_win(1, "held_back")])
+    r = wr.build(f, wr.question2((8, 17), (8, 17), (4, 20), (4, 20)), grader="none", skipped={})
+    assert "would notice in only 40% of tests" in " ".join(wr.render(r).split())
+
+
+def test_the_size_line_also_uses_the_share_the_test_really_had():
+    wins = [a_win(i, "offered" if i % 2 else "held_back") for i in range(166)]
+    acts = [ask(i, wins[i]["won_at"] + M) for i in range(0, 22, 2)]   # 11 of 83 held-back wins: 13%
+    r, text = built(facts(wins, acts))
+    assert "really had (11 of 83 (13%)) instead of 21%" in text and r["could_see_measured"]["pass"] > r["could_see"][0.20]["pass"]
+    everyone, _ = built(facts(wins[:2], [ask(1, wins[0]["won_at"] + M)]))
+    assert everyone["could_see_measured"] == {}
+
+
 def test_the_report_counts_the_different_moves_behind_the_shares():
     wins = [a_win(0), a_win(1, "held_back"), a_win(2)]
     _, text = built(facts(wins, [ask(1, T + M), ask(2, T + 2 * M), ask(3, T + 6 * H + M)]))

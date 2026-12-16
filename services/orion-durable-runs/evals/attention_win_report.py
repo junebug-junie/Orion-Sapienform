@@ -38,7 +38,7 @@ from attention_win_replay import literal  # noqa: E402
 from orion.attention import win_offers as wo  # noqa: E402
 from orion.attention import win_report as wr  # noqa: E402
 from orion.attention import world_first as wf  # noqa: E402
-from orion.evals.leased_llm import LaneRecalled, operator_lane  # noqa: E402
+from orion.evals.leased_llm import OPERATOR_LANES, LaneRecalled, operator_lane  # noqa: E402
 from orion.substrate.prediction_error_freshness import node_signal_label  # noqa: E402
 
 TEST_ID = "2026-12-a"                # ATTENTION_WIN_TEST_ID
@@ -274,7 +274,7 @@ def grading_words(book: Mapping[str, Any], prompts: Iterable[str]) -> str:
     """How the grading went, for the report."""
     silent = sum(1 for p in prompts if book["answers"][_key(p)]["pick"] is None)
     runs = book["runs"]
-    leases = ", ".join(r["seat"]["lease_id"] for r in runs if r["seat"].get("lease_id")) or "none recorded"
+    leases = ", ".join(f"{r['seat']['lease_id']} on {r['seat'].get('role')}" for r in runs if r["seat"].get("lease_id")) or "none recorded"
     return (f"{book['model']}. It got the easy question right first. {sum(r['calls'] for r in runs)} calls, "
             f"{sum(r['failed'] for r in runs)} failed and tried again; {silent} prompts got no number, counted as wrong. It held a GPU seat "
             f"for {sum(r['held_sec'] for r in runs):.0f} s (gpu_pool_events lease: {leases}). Every prompt and answer is in grades.json")
@@ -314,8 +314,9 @@ def read_reply(body: dict[str, Any]) -> tuple[str, str]:
 
 
 @contextlib.asynccontextmanager
-async def cortex_asker(bus: Any) -> AsyncIterator[tuple[Ask, dict[str, Any]]]:
-    """Waits for the 27B's seat, holds it for the block, and asks through cortex under that hold."""
+async def cortex_asker(bus: Any, lane_name: str = GRADER_LANE) -> AsyncIterator[tuple[Ask, dict[str, Any]]]:
+    """Waits for the grader's seat, holds it for the block, and asks through cortex under that hold. No seat: LaneUnavailable,
+    so no report is written and nothing is decided."""
     from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 
     async def ask(prompt: str) -> tuple[str, str]:
@@ -332,7 +333,7 @@ async def cortex_asker(bus: Any) -> AsyncIterator[tuple[Ask, dict[str, Any]]]:
         body = decoded.envelope.payload
         return read_reply(body if isinstance(body, dict) else body.model_dump(mode="json"))
 
-    async with operator_lane(GRADER_LANE, holder=HOLDER, bus=bus) as lane:
+    async with operator_lane(lane_name, holder=HOLDER, bus=bus) as lane:
         yield ask, {k: lane.summary()[k] for k in ("lease_id", "holder", "work_class", "role")}
 
 
@@ -386,7 +387,7 @@ async def main(a: argparse.Namespace) -> int:
     bus = OrionBusAsync(url=url)
     await bus.connect()
     try:
-        print(await final(db.rows, db.write, lambda: cortex_asker(bus), test_id=a.test_id, now=now, out=a.out, model_part=a.grader_model))
+        print(await final(db.rows, db.write, lambda: cortex_asker(bus, a.grader_lane), test_id=a.test_id, now=now, out=a.out, model_part=a.grader_model))
     finally:
         await bus.close()
     return 0
@@ -400,4 +401,5 @@ if __name__ == "__main__":
     p.add_argument("--test-id", default=TEST_ID)
     p.add_argument("--out", type=Path)
     p.add_argument("--grader-model", default=GRADER_MODEL, help="part of the model's name; the report prints the full name")
+    p.add_argument("--grader-lane", default=GRADER_LANE, choices=sorted(OPERATOR_LANES), help="the GPU seat that runs that model")
     raise SystemExit(asyncio.run(main(p.parse_args())))

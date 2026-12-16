@@ -279,14 +279,16 @@ def unwrap_semantic_root(raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     if "claims" in raw and _claims_list_empty(out) and not _is_bare_semantic_claim_root(out):
         return raw, False
     notes, suppressed = _beside_the_wrapper([holder] if holder is raw else [holder, raw])
-    if suppressed and isinstance(out.get("suppressed") or [], list):
-        out["suppressed"] = [*(out.get("suppressed") or []), *suppressed]
+    own_suppressed = out.get("suppressed") or []
+    if suppressed and isinstance(own_suppressed, list):
+        out["suppressed"] = [*own_suppressed, *(s for s in suppressed if s not in own_suppressed)]
     diagnostics = out.get("diagnostics")
     if diagnostics is None or isinstance(diagnostics, dict):
         diagnostics = dict(diagnostics or {})
         own_notes = diagnostics.get("notes")
         if own_notes is None or isinstance(own_notes, list):
-            diagnostics["notes"] = [*(own_notes or []), *notes, WRAPPED_ROOT_NOTE]
+            own_notes = own_notes or []
+            diagnostics["notes"] = [*own_notes, *(n for n in notes if n not in own_notes), WRAPPED_ROOT_NOTE]
         out["diagnostics"] = diagnostics
     return out, True
 
@@ -294,22 +296,37 @@ def unwrap_semantic_root(raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
 def _beside_the_wrapper(levels: list[dict[str, Any]]) -> tuple[list[str], list[dict[str, Any]]]:
     """Notes and suppressed candidates the model wrote next to the wrapper instead of inside it.
 
-    Only well-formed ones: a malformed sibling must not sink the claims it sits beside."""
+    Only well-formed ones that can be sent and stored: a malformed sibling must not sink the claims
+    it sits beside."""
     notes: list[str] = []
     suppressed: list[dict[str, Any]] = []
     for level in levels:
         diagnostics = level.get("diagnostics")
         found = diagnostics.get("notes") if isinstance(diagnostics, dict) else None
         if isinstance(found, list):
-            notes.extend(n for n in found if isinstance(n, str))
+            notes.extend(n for n in found if isinstance(n, str) and _storable(n))
         candidates = level.get("suppressed")
         for item in candidates if isinstance(candidates, list) else []:
             try:
                 SuppressedMindCandidateV1.model_validate(item)
             except ValidationError:
                 continue
-            suppressed.append(item)
+            if _storable(item):
+                suppressed.append(item)
     return notes, suppressed
+
+
+_NUL_IN_JSON = json.dumps(chr(0))[1:-1]
+
+
+def _storable(value: Any) -> bool:
+    """False for half an emoji escape (the JSON response cannot encode it) or a NUL (Postgres refuses it)."""
+    text = json.dumps(value, ensure_ascii=False)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return _NUL_IN_JSON not in text
 
 
 def _claims_missing(raw: dict[str, Any]) -> bool:

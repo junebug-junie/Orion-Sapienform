@@ -357,8 +357,9 @@
         id: "semantic_nothing_claimed",
         severity: "info",
         stage: "semantic_synthesis",
-        title: "The model returned no claims.",
-        explanation: "The guardrails removed nothing. This is normal for a very short message.",
+        title: "No claims reached the guardrails.",
+        explanation:
+          "The guardrails removed nothing. A very short message can have nothing to claim. On runs stored before this card existed, the claims may have been written but lost by the reader.",
         next_action: "None for a short message. For a long one, inspect the semantic route and its JSON output.",
         evidence: { raw_claim_count: 0, filtered_claim_count: semTelemetry.filtered_claim_count ?? null },
       });

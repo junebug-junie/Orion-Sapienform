@@ -501,6 +501,7 @@ Held seats invent claim labels (issue #3274, 2026-11-13). The `agent` seat (Stra
 
 The model nests its claims (2026-12-16). Qwen3.5-9B, which serves typed turns, often returns a complete reply one level too deep: `{"semantic_synthesis": [claims]}`, `{"semantic_synthesis": {"claims": [...]}}` or `{"mind": {"semantic_synthesis": [...]}}`. `claims` defaults to `[]` in the contract, so each one read as "nothing to claim" and the work was lost with no error. `unwrap_semantic_root` in `app/synthesis.py` lifts the claims back to the root and notes `normalized_from_wrapped_root`; after that the reply passes the same checks as a flat one. Two outcomes that used to look the same are now apart:
 - No `claims` at the root or in one of those wrappers, and not a bare single claim: an error, `semantic_schema_invalid:claims_missing:root_keys=<what it sent>`.
+- Notes and suppressed items written beside the wrapper are kept too. Malformed ones are dropped, so they cannot sink the claims.
 - An explicit empty list (`"claims": []`, also inside a wrapper): allowed, `semantic_synthesis_empty` as before. A very short message can have nothing to claim.
 
 Fixtures: `tests/fixtures/wrapped_semantic_replies_2026-12-16.json` (real replies to made-up messages).

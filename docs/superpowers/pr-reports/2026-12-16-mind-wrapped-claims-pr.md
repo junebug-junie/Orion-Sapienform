@@ -24,7 +24,7 @@ Once deployed, Orion gets Mind's reading on typed messages where it was being lo
 
 ## What this does not do
 
-- It does not make chat faster. A recovered run goes on to two more model steps that an "empty" run skipped, so those turns may take longer. I could not measure this: `mind_runs` is closed to the read role.
+- It does not make chat faster. It makes long typed messages slower. A recovered run goes on to two more model steps that an "empty" run skipped, and chat waits for them: 24 seconds more in the middle case, 16 to 34 in all. Shorter messages that already worked pay this today.
 - It does not prove that all 91 empty runs of the past week were wrapped. Their replies were not stored.
 - It does not change the prompt, so the model will keep wrapping.
 - It is not deployed. The effect on the running system is UNVERIFIED.
@@ -34,18 +34,24 @@ Once deployed, Orion gets Mind's reading on typed messages where it was being lo
 - `unwrap_semantic_root` lifts claims from `{"semantic_synthesis": [...]}`, `{"semantic_synthesis": {"claims": [...]}}` and the same under `mind`.
 - No claims key anywhere known: `semantic_schema_invalid`, with telemetry `claims_missing:root_keys=...`.
 - An explicit empty list is still an allowed empty. A very short message can have nothing to claim.
-- The Hub no longer says "guardrails removed all claims" for a reply that never passed the schema.
+- The Hub no longer says "guardrails removed all claims" for a reply that never passed the schema, or for one that held no claims.
 
 ## Outcome moved
 
-12 live replies from Qwen3.5-9B to four made-up messages of 826 to 929 characters, production prompt, same replies read by both versions:
+Replay of real typed messages from the past 7 days through all three Mind steps, on the same 9B model, 2026-12-16. Every message of 300 characters or more (18 of 18), and 4 of the 54 shorter ones. The same reply was read by both versions.
 
-| reader | replies with claims kept |
-|---|---|
-| origin/main | 3 of 12 |
-| this branch | 12 of 12 |
+| message length | runs | claims kept, origin/main | claims kept, this branch | all three steps finished | middle total time | longest |
+|---|---|---|---|---|---|---|
+| 800 to 1,476 | 6 | 0 | 6 | 6 | 43 s | 49 s |
+| 300 to 800 | 12 | 6 | 12 | 12 | 31 s | 36 s |
+| 200 to 260 | 4 | 4 | 4 | 4 | 31 s | 40 s |
 
-Nine were wrapped: seven under `semantic_synthesis`, two under `mind`. This is a small sample of long messages, not a live rate.
+- No step failed, timed out or was skipped. The longest single step took 24 s against a 60 s limit, and the longest run 49 s against 180 s.
+- The 12 recovered runs filled the same stance fields as the 10 flat ones, and all 22 were authorized for use.
+- The losses match the live week: 6 of 6 over 800 characters and 6 of 13 at 300 to 800 came back empty there.
+- Left out of the replay: recalled memories, the situation line, and waiting for a GPU seat. Live runs can take longer. Each message ran once.
+
+An earlier run with four made-up messages gave 3 of 12 and 12 of 12.
 
 ## Current architecture
 
@@ -76,7 +82,7 @@ The orion-mind semantic reader and one Hub display condition. No contract, bus, 
 ## Tests run
 
 ```text
-services/orion-mind: pytest tests -q -> 548 passed
+services/orion-mind: pytest tests -q -> 564 passed
 services/orion-hub: pytest tests/test_mind_provenance_normalizer.py -q -> all passed; the new test fails on the old JS
 First version of the new Mind test file against origin/main's reader -> 17 failed, 6 passed
 ```
@@ -112,8 +118,18 @@ The code review skill was not available inside the review subagent, so it review
   - Fix: it now shows one level inside, such as `semantic_synthesis>semantic_claims`.
   - Evidence: `test_reply_without_claims_is_an_error_not_an_empty_success`
 - Finding: three mutations broke no test, and one README line was too broad.
-  - Fix: added tests for root claims winning and for kept notes; corrected the README. Dropping fields beside the wrapper is still untested.
+  - Fix: added tests for root claims winning and for kept notes; corrected the README. Notes and suppressed items beside the wrapper are now kept, with tests (Orion's question 4).
   - Evidence: `test_claims_at_the_root_win_over_a_wrapper`, `test_unwrapping_keeps_the_notes_the_reply_already_had`
+
+A second review, also by hand, covered the follow-up to Orion's questions:
+
+- Finding: a broken character in a note beside the wrapper made the whole result impossible to send.
+  - Fix: only siblings that can be encoded and stored are kept.
+  - Evidence: `test_junk_beside_the_wrapper_does_not_sink_the_claims`
+- Finding: the new "no claims" card was false for older rows, where the reader had lost the claims.
+  - Fix: the card says that no claims reached the guardrails, and names that case.
+  - Evidence: `test_a_reply_with_no_claims_is_not_blamed_on_the_guardrails`, `test_a_row_without_the_counts_keeps_the_guardrail_card`
+- Not fixed: one claim's fields placed inside `mind` beside an empty `semantic_synthesis` list are read as empty. Never seen in a real reply.
 
 ## Restart required
 
@@ -124,13 +140,15 @@ scripts/safe_docker_build.sh orion-mind up -d --build
 scripts/safe_docker_build.sh orion-hub up -d --build
 ```
 
-Orion Prime's loop runs inside orion-mind, so it pauses during that restart. The Hub restart is only for the card text and can wait.
+Orion Prime's loop runs inside orion-mind, so it pauses during that restart. On the last deploy, 2026-12-16 17:16 UTC, Prime started 7 seconds after the new container was created; stopping the old one is not counted. A thought in progress would be cut, so read `/presence` on orion-mind first and restart when no thought is running. The Hub restart is only for the card text and can wait.
 
 ## Risks / concerns
 
 - Severity: medium
-- Concern: recovered runs add two model steps to longer typed turns, inside the existing time limit for the run.
-- Mitigation: after deploy, compare Mind time and the empty rate on typed turns by message length, for a few days.
+- Concern: long typed messages wait about 24 seconds longer for Mind. Mind also runs one at a time, so a longer run can hold up the next one.
+- Mitigation: none in this PR. Letting chat start without waiting for Mind is step 2 of the proposal and needs its own yes.
+- Concern: the live check needs a read that Orion does not have.
+- Mitigation: issue #5281 (opened by this PR) asks Juniper for a narrow view, and holds the 7-day check.
 
 ## PR link
 

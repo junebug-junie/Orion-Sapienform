@@ -152,6 +152,8 @@ def test_inner_and_outer_fields_are_joined_not_replaced() -> None:
         {"suppressed": "none"},
         {"suppressed": ["x", {"label": "no reason given"}]},
         {"schema_version": "something.else"},
+        {"diagnostics": {"notes": ["cut " + _LONE_SURROGATE, "nul " + chr(0)]}},
+        {"suppressed": [{**_SUPPRESSED, "label": _LONE_SURROGATE}, {**_SUPPRESSED, "label": chr(0)}]},
     ],
 )
 def test_junk_beside_the_wrapper_does_not_sink_the_claims(junk: dict[str, Any]) -> None:
@@ -159,6 +161,21 @@ def test_junk_beside_the_wrapper_does_not_sink_the_claims(junk: dict[str, Any]) 
     result, err, _ = _run({"semantic_synthesis": claims, **junk})
     assert err is None and len(result.claims) == len(claims)
     assert result.suppressed == []
+    assert chr(0) not in "".join(result.diagnostics.notes)
+    result.model_dump_json()  # the HTTP route answers 500 if this raises
+
+
+def test_the_same_note_inside_and_beside_the_wrapper_is_kept_once() -> None:
+    from app.synthesis import WRAPPED_ROOT_NOTE
+
+    result, _, _ = _run({"semantic_synthesis": {"claims": _real_claims(), **_BESIDE}, **_BESIDE})
+    assert result.diagnostics.notes == ["said beside it", WRAPPED_ROOT_NOTE]
+    assert len(result.suppressed) == 1
+
+
+def test_malformed_suppressed_inside_the_wrapper_fails_as_on_a_flat_reply() -> None:
+    inner = {"claims": _real_claims(), "suppressed": "none"}
+    assert _run({"semantic_synthesis": inner, **_BESIDE})[:2] == _run(inner)[:2] == (None, "semantic_schema_invalid")
 
 
 def test_single_claim_inside_the_wrapper_is_kept() -> None:

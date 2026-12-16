@@ -342,7 +342,7 @@ console.log(JSON.stringify({{
     assert "semantic_filtered" not in out["ids"]
 
 
-def _semantic_cards(status: str, raw: int, filtered: int) -> dict:
+def _semantic_cards(status: str, raw: int | None, filtered: int | None) -> dict:
     run = {
         "result_jsonb": {
             "brief": {
@@ -382,6 +382,11 @@ def test_a_reply_with_no_claims_is_not_blamed_on_the_guardrails() -> None:
     cards = _semantic_cards("filtered", raw=0, filtered=0)
     assert cards["semantic_nothing_claimed"] == "info"
     assert "semantic_filtered" not in cards
+
+
+def test_a_row_without_the_counts_keeps_the_guardrail_card() -> None:
+    cards = _semantic_cards("filtered", raw=None, filtered=None)
+    assert "semantic_filtered" in cards and "semantic_nothing_claimed" not in cards
 
 
 def test_claims_the_guardrails_removed_still_show_the_guardrail_card() -> None:

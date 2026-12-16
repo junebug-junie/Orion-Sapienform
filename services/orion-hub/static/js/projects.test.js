@@ -169,7 +169,7 @@ test("turn texts: no turn, nothing recorded, cut lists, missing tables, several 
   assert.match(show(cut), /The first 5 of 9000 characters\.[\s\S]*4 hold no text[\s\S]*The earliest 4 are left out\./);
   const two = turn({ more_turns: true });
   two.turns.push(Object.assign({}, two.turns[0], { reply: null }));
-  assert.match(show(two), /Only the newest 3 tries[\s\S]*Try 2 of those shown[\s\S]*Try 1 of those shown/);
+  assert.match(show(two), /Only the newest 3 tries[\s\S]*Try 2 of those shown, started [\s\S]*Try 1 of those shown, started /);
 });
 
 test("ended projects are folded, notes are shown, and a failed load keeps the old list", async () => {

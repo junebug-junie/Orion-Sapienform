@@ -134,6 +134,11 @@ def test_each_step_finds_its_own_turn_before_and_after_migration_v5(monkeypatch)
             assert run["turns"][1]["reply"] is None
             live = await pr.project_run(OPEN, req)
             assert live["running"] is True and live["turns"][0]["recorded"] == 0
+            async with pool.acquire() as conn:  # an urgent run takes its GPU: the wait lands right after the pause
+                await _event(conn, OPEN, "run.preempted", 0.5)
+                await _event(conn, OPEN, "run.waiting_resource", 0.4)
+            (card,) = (await pr.list_projects(req))["projects"]
+            assert card["state"]["code"] == "queued" and "for a more urgent run" in card["state"]["text"]
             with pytest.raises(Exception) as err:  # a promise carry is not a project step
                 await pr.project_run(OTHER, req)
             assert getattr(err.value, "status_code", None) == 404

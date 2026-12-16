@@ -102,6 +102,21 @@ def test_an_open_run_that_is_not_working_says_why(event, started, code, words):
     assert got["code"] == code and words in got["text"]
 
 
+@pytest.mark.parametrize("event", ["run.preempted", "run.waiting_resource"])
+@pytest.mark.parametrize("started", [None, NOW - timedelta(minutes=9)])
+def test_a_run_paused_for_an_urgent_one_says_so(event, started):
+    got = _line(runs=[_run(last_event=event, started_at=started, preempted_at=NOW - timedelta(minutes=2))])
+    assert got["code"] == "queued"
+    assert "It was paused at 2026-12-16 19:58 UTC for a more urgent run. It kept its place in line" in got["text"]
+
+
+def test_an_old_pause_is_not_told_once_the_run_started_again():
+    old = NOW - timedelta(minutes=20)
+    assert _line(runs=[_run(preempted_at=old)])["code"] == "running"
+    later_wait = _line(runs=[_run(last_event="run.waiting_resource", preempted_at=old)])["text"]
+    assert "urgent" not in later_wait and "did not finish; it waits to go on" in later_wait
+
+
 def test_a_step_closed_today_names_when_the_next_can_start():
     got = _line(steps=[_step(correlation_id="corr-2", closed_at="2026-12-16T07:00:00+00:00")],
                 runs=[_run(terminal="completed", last_event="run.completed")], prime=_prime(held=_held()))

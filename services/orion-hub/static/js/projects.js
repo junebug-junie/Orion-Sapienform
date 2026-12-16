@@ -118,7 +118,7 @@
     turns.forEach(function (t, i) {
       const part = add(box, "space-y-1");
       part.setAttribute("data-turn-id", String(t.turn_id || ""));
-      add(part, "text-gray-400", (turns.length > 1 ? "Try " + (turns.length - i) + " of those shown, s" : "S") + "tarted " + when(t.started_at) + ".");
+      add(part, "text-gray-400", (turns.length > 1 ? "Try " + (turns.length - i) + " of those shown, started " : "Started ") + when(t.started_at) + ".");
       if (t.reply) {
         add(part, "text-gray-300 font-semibold", "Orion's closing reply, " + when(t.reply.at));
         add(part, "text-gray-200 whitespace-pre-wrap break-words border-l-2 border-gray-600 pl-2", t.reply.text);

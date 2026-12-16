@@ -96,13 +96,13 @@ None.
 ## Tests run
 
 ```text
-tests/test_projects_routes.py + tests/test_wants_routes.py   58 passed
+tests/test_projects_routes.py + tests/test_wants_routes.py   63 passed
 tests/test_projects_routes_pg.py (throwaway postgres:15)      1 passed
 Hub page tests, wants, memory pages, intention order        125 passed
 node --test on every Hub *.test.js                          533 passed, 0 failed
 ```
 
-Nine breaks were made on purpose: the two joins, the event list, the used-concern check, the unread-tables check, the folder check, the git guard, the lost-arguments text and the unread commit before a step. Each one turned a test red. The git guard's test did not at first; it was fixed.
+Ten breaks were made on purpose: the pause for an urgent run, the two joins, the event list, the used-concern check, the unread-tables check, the folder check, the git guard, the lost-arguments text and the unread commit before a step. Each one turned a test red. The git guard's test did not at first; it was fixed.
 
 Static gates run by hand and green: blocking routes, env parity, sentience instruments, chat route, integration seam, cortex routing, hostname refs, personal terms.
 
@@ -138,6 +138,13 @@ None. The card has no model output or scored behavior to measure.
 - Finding: some "next step" shapes were missed, a late reply never appeared, an older answer could replace a newer one, and messages to Orion were labelled as tool answers.
   - Fix: all four.
   - Evidence: tests for each.
+
+- Finding (Orion's first review): a run paused for a more urgent one read as a try that "did not finish".
+  - Fix: the card says it was paused, when, and that it kept its place in line. It compares the pause with the last start, because `run.waiting_resource` or `run.retrying` followed every one of the 19 pauses on record. The last event alone would not show it.
+  - Evidence: `test_a_run_paused_for_an_urgent_one_says_so`, and the same case on a real Postgres. No project step has been paused yet, so it is UNVERIFIED on a live one.
+- Finding (Orion's first review): the "Started" text was built from a split word.
+  - Fix: two whole strings.
+  - Evidence: `projects.test.js`
 
 Also found while testing: Hub's Python 3.10 refuses times with one or two decimals, which Postgres does write. They are now read.
 

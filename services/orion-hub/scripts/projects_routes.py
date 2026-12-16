@@ -62,7 +62,8 @@ REDIS_TIMEOUT_SEC = 2.0
 CLOSE_GRACE = timedelta(hours=1)
 RUN_ID_RE = re.compile(r"intention-[0-9a-f]{16}")
 QUOTE_PREFIX = "orion_project:"
-# The run events that say where a run stands. Others (run.checkpoint_resume_failed, run.lane_assigned, ...) can come
+# The run events that say where a run stands. run.accepted comes from orion/durable_runs/registry_store.py, the rest
+# from services/orion-durable-runs. Others (run.checkpoint_resume_failed, run.lane_assigned, ...) can come
 # after these and would hide them.
 _RUN_EVENTS = ["run.accepted", "run.economy_held", "run.economy_admitted", "run.waiting_resource", "run.started",
                "run.running", "run.preempted", "run.listener_wait", "run.retrying", "run.completed", "run.failed",
@@ -96,7 +97,9 @@ SELECT r.run_id, r.control, r.terminal, r.created_at, r.updated_at,
        r.request->'brief'->>'head_before' AS head_before, r.request->'brief'->>'head_before_ok' AS head_before_ok,
        r.request->'brief'->>'timeout_sec' AS timeout_sec,
        e.event AS last_event, e.generated_at AS last_event_at, e.error,
-       s.generated_at AS started_at, s.turn_id
+       s.generated_at AS started_at, s.turn_id,
+       (SELECT max(generated_at) FROM durable_resource_events
+         WHERE run_id = r.run_id AND event = 'run.preempted') AS preempted_at
 FROM r
 LEFT JOIN LATERAL (SELECT event, generated_at, payload->'detail'->>'error' AS error FROM durable_resource_events
                     WHERE run_id = r.run_id AND event = ANY($2::text[])
@@ -325,6 +328,11 @@ def _open_run_state(run: dict[str, Any], now: datetime) -> dict[str, Any]:
                       run.get("last_event_at"))
     if event == "run.retrying":
         return _state("retrying", f"{taken}. One try failed, and it will try again.", run.get("last_event_at"))
+    # A pause is followed at once by run.waiting_resource, so the last event alone never shows it.
+    paused = _dt(run.get("preempted_at"))
+    if paused and event in ("run.preempted", "run.waiting_resource") and (not started or paused > started):
+        return _state("queued", f"{taken}. It was paused at {_say(paused)} for a more urgent run. It kept its place in "
+                                "line and will try again when a GPU is free.", paused)
     if started:
         return _state("queued", f"{taken}. One try started at {_say(started)} and did not finish; it waits to go on.",
                       run.get("created_at"))

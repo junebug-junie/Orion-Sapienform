@@ -35,11 +35,15 @@ SETTLE = timedelta(minutes=3)
 # Over-attribution beyond float noise.
 NEGATIVE_TOLERANCE_WH = 0.01
 
-# Cheap pre-check: a host with no chassis reading in the span (hecate asleep, any host offline) is
-# skipped instead of recomputing its whole backfill every tick.
+# Cheap pre-check: a host with no chassis reading in the span is skipped instead of recomputing its
+# whole backfill every tick. The second arm is the PDU reading athena makes for a host that cannot
+# report its own (hecate): it is there while hecate sleeps too, so its sleep is measured at rest.
 _HAS_CHASSIS_SQL = text(
-    "SELECT 1 FROM orion_biometrics_summary WHERE node = :node AND timestamp >= :since AND timestamp < :until "
-    "AND measurements ? 'chassis_watts' LIMIT 1"
+    "(SELECT 1 FROM orion_biometrics_summary WHERE node = :node AND timestamp >= :since AND timestamp < :until "
+    "AND measurements ? 'chassis_watts' LIMIT 1) UNION ALL "
+    "(SELECT 1 FROM orion_biometrics_cluster WHERE observed_at >= CAST(:since || '+00' AS timestamptz) "
+    "AND observed_at < CAST(:until || '+00' AS timestamptz) "
+    "AND jsonb_typeof(measurements_by_node->CAST(:node AS text)->'chassis_watts') = 'number' LIMIT 1) LIMIT 1"
 )
 
 _LATEST_SQL = text("SELECT MAX(hour_start) FROM orion_energy_attribution_hourly WHERE host = :host")

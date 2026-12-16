@@ -969,3 +969,30 @@ def test_deferred_by_read_failing_keeps_the_counts_and_says_why():
     assert fam["hub.outreach"].deferred_by == []
     assert any("why bids were deferred is unavailable" in r for r in _reasons(rep, "wants"))
     assert not any(m.section == "wants" and m.reason.startswith("read failed") for m in rep.missing)
+
+
+def _hecate_rows(proxy):
+    rows = _hosts_rows()
+    rows[pr.VRAM_SQL] = [r for r in rows[pr.VRAM_SQL] if r["node"] != "hecate"] + [
+        {"node": "hecate", "ts": (NOW - timedelta(seconds=20)).isoformat(),
+         "measurements": {"gpu_count": 2.0, "gpu0_watts": 57.0, "gpu1_watts": 58.0, "gpu_watts_total": 115.0,
+                          "cpu_watts_total": 80.0, "cpu_idle_watts": 80.0}}]
+    rows[pr.HOSTS_PROXY_NOW_SQL] = proxy
+    rows[pr.HOSTS_DAILY_PROXY_SQL] = [{"node": "hecate", "d": "2026-10-29", "w": 120.0}]
+    return rows
+
+
+def test_hecate_wall_watts_come_from_the_pdu_reading_made_for_it():
+    """Issue #5232: the report said hecate's draw was unknown while the cluster rows held it."""
+    rep = _build(_hecate_rows([{"node": "hecate", "ch": 445.0}]), q=pr.parse_query("24h", "hosts", None, None, None))
+    h = next(x for x in rep.hosts if x.host == "hecate")
+    assert (h.chassis_w_now, h.above_rest_w, h.other_w) == (445.0, 349.0, 250.0)
+    assert [d.chassis_w_avg for d in h.daily] == [120.0]
+    reasons = " | ".join(_reasons(rep, "hosts"))
+    assert "wall watts for hecate are measured" in reasons and "hecate: no chassis_watts" not in reasons
+
+
+def test_a_host_with_neither_meter_is_still_said_as_unknown():
+    rep = _build(_hecate_rows([]), q=pr.parse_query("24h", "hosts", None, None, None))
+    assert next(x for x in rep.hosts if x.host == "hecate").chassis_w_now is None
+    assert any(r.startswith("hecate: no chassis_watts") for r in _reasons(rep, "hosts"))

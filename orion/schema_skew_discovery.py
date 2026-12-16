@@ -188,11 +188,6 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "tool arguments into the bus request; orion-hub's power_attribution introspect listener validates them back",
     ),
     # No cross-service writer.
-    "orion.substrate.neighborhood:NeighborhoodRequestV1": (
-        None,
-        "in-process query-plan arguments / explicit diagnostic request JSON; "
-        "no bus payload or cross-service writer",
-    ),
     "orion/attention/field_attention/policy.py": (None, "policy YAML the reader loads itself"),
     "orion.autonomy.models:CapabilityPolicyV1": (None, "capability policy YAML the reader loads itself"),
     "orion.cognition.verb_physiology:VerbPhysiologyV1": (None, "the verb YAML physiology block cortex-orch loads itself (plan_loader.load_verb_physiology, Patch C3a)"),

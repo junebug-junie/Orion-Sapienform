@@ -1,0 +1,10 @@
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+pydantic==2.10.3
+pydantic-settings==2.6.1
+# Not below 5.1: its graph module imports distutils, which Python 3.12 does not have, and the service would not start with a graph user.
+redis[hiredis]==5.2.1
+psycopg[binary,pool]>=3.2.0,<4
+PyYAML>=6.0,<7
+orjson>=3.10,<4
+requests==2.32.3  # orion.substrate imports it, and the graph look imports orion.substrate

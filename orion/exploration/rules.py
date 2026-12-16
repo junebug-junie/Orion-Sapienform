@@ -1,0 +1,175 @@
+"""Which look starts next, and who is turned away: the coordinator's rules, with no I/O (issue #5157, tasks C7 and C12).
+
+Order, from the design (docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md, section 3):
+
+1. A domain that has waited 24 h goes first, from the thing that has waited longest.
+2. Then a mode is drawn. Context-led is refused until the replay passes, so the draw is between coverage and wandering.
+3. Cost divides the score: of two equal starts the cheaper one goes first.
+4. A place just visited is held down until its source has had time to change.
+"""
+
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Iterable, Mapping, Optional, Sequence, get_args
+
+from orion.schemas.exploration import Domain, ExplorationRequestV1, ExplorationWorkV1
+
+DOMAINS: tuple[str, ...] = get_args(Domain)
+DUE_AFTER = timedelta(hours=24)
+# The same start and kind is one look in this window.
+REPEAT_WINDOW = timedelta(hours=24)
+
+# The context has not passed its replay (step 3b of the design). The patch that shows it passed changes this line, and that patch
+# must also store the closing time of the comparison of modes before the first context-led look.
+REPLAY_PASSED = False
+CONTEXT_LED_WAITS = "context_led_waits_for_the_replay"
+# A closing time stored before the first context-led look, by a trial, that leaves less than the whole comparison: its arms would be
+# readable while it runs. Only the database's owner can remove the row. A second comparison needs its own window name, here and in both views.
+MODE_TEST_TOO_SHORT = "mode_test_window_closes_too_early"
+
+
+@dataclass(frozen=True)
+class ChainLimits:
+    depth: int = 3
+    children: int = 2
+    chain: int = 12
+
+
+@dataclass(frozen=True)
+class Start:
+    """A thing an explorer can start from. ``changed_at``: its newest record. ``period_sec``: its source's measured pace."""
+
+    ref: str
+    domain: str
+    first_at: datetime
+    changed_at: datetime
+    period_sec: Optional[float] = None
+
+
+# --- 600 s of database time a day, released evenly --------------------------------------------------------------------
+
+
+def db_time_left(spent: Iterable[tuple[datetime, float]], now: datetime, *, per_day: float, first: float = 0.0) -> float:
+    """Seconds that may be used now. Time is released at ``per_day / 24`` an hour and what is not used carries over, up to one
+    day's worth. The last 24 h never hold more than ``per_day``. With nothing stored yet there is one hour's release, or ``first``
+    if that is more: what one look may take. Less than that and the first look would never start."""
+    per_sec, begin = per_day / 86400.0, min(per_day, max(per_day / 24.0, first))
+    rows = sorted((at, float(sec)) for at, sec in spent if at <= now)
+    if not rows:
+        return begin
+    left, last = begin, rows[0][0]
+    for at, sec in rows:
+        left = min(per_day, left + (at - last).total_seconds() * per_sec) - sec
+        last = at
+    left = min(per_day, left + (now - last).total_seconds() * per_sec)
+    return min(left, per_day - sum(sec for at, sec in rows if at > now - timedelta(days=1)))
+
+
+# --- the draw ---------------------------------------------------------------------------------------------------------
+
+
+def mode_shares(configured: Mapping[str, float], *, replay_passed: bool = REPLAY_PASSED) -> dict[str, float]:
+    """The shares that may be drawn. Before the replay passes, context-led has none, and the other two keep their ratio."""
+    kept = {m: max(0.0, s) for m, s in configured.items() if replay_passed or m != "context_led"}
+    total = sum(kept.values())
+    if total <= 0:
+        raise ValueError("no mode has a share")
+    return {m: s / total for m, s in kept.items()}
+
+
+def draw_mode(configured: Mapping[str, float], rng: random.Random, *, replay_passed: bool = REPLAY_PASSED) -> str:
+    shares = mode_shares(configured, replay_passed=replay_passed)
+    return rng.choices(list(shares), weights=list(shares.values()))[0]
+
+
+def due_domains(last_look: Mapping[str, datetime], now: datetime, available: Iterable[str]) -> list[str]:
+    """The domains past their 24 h, the one that has waited longest first."""
+    waits = {d: last_look.get(d) for d in DOMAINS if d in set(available)}
+    late = [d for d, at in waits.items() if at is None or now - at >= DUE_AFTER]
+    return sorted(late, key=lambda d: (waits[d] is not None, waits[d] or now, DOMAINS.index(d)))
+
+
+def held_down(start: Start, visited_at: Optional[datetime], now: datetime) -> bool:
+    """Just visited, and its source has had no time to change. With no measured pace: until the source writes a new record."""
+    if visited_at is None:
+        return False
+    if start.period_sec:
+        return (now - visited_at).total_seconds() < start.period_sec
+    return start.changed_at <= visited_at
+
+
+def waited(start: Start, visited: Mapping[str, datetime], now: datetime) -> float:
+    return max(0.0, (now - visited.get(start.ref, start.first_at)).total_seconds())
+
+
+def pick_start(mode: str, starts: Sequence[Start], visited: Mapping[str, datetime], cost: Mapping[str, float], now: datetime,
+               rng: random.Random, *, skip: frozenset[str] = frozenset()) -> Optional[Start]:
+    """One start. ``due``: the thing that has waited longest, the cheaper of two equals. ``coverage``: longest wait per second
+    of read time. ``wandering``: any thing, whatever its wait or cost. ``cost``: measured seconds per domain."""
+    if mode == "context_led":
+        raise ValueError(CONTEXT_LED_WAITS)
+    here = [s for s in starts if s.ref not in skip]
+    free = [s for s in here if not held_down(s, visited.get(s.ref), now)]
+    if not free:
+        # A penalty, not a ban: a domain that is due is still looked at once a day, if anything in it is a day old.
+        free = [s for s in here if waited(s, visited, now) >= REPEAT_WINDOW.total_seconds()] if mode == "due" else []
+        if not free:
+            return None
+    usual = _mean(cost.values()) or 1.0
+    price = {d: max(cost.get(d) or usual, 1e-3) for d in {s.domain for s in free}}
+    if mode == "wandering":
+        return rng.choice(sorted(free, key=lambda s: s.ref))
+    if mode == "due":
+        return min(free, key=lambda s: (-waited(s, visited, now), price[s.domain], s.ref))
+    if mode == "coverage":
+        return min(free, key=lambda s: (-waited(s, visited, now) / price[s.domain], s.ref))
+    raise ValueError(f"{mode} is not drawn")
+
+
+def _mean(values: Iterable[float]) -> float:
+    got = [v for v in values if v]
+    return sum(got) / len(got) if got else 0.0
+
+
+def full_pass_days(starts: int, looks_per_day: float) -> Optional[float]:
+    """How long one visit to everything takes at the present pace."""
+    return round(starts / looks_per_day, 1) if looks_per_day > 0 else None
+
+
+# --- requests -----------------------------------------------------------------------------------------------------------
+
+
+def why_refused(request: ExplorationRequestV1, parent: Optional[ExplorationWorkV1], chain: Sequence[ExplorationWorkV1],
+                recent: Iterable[tuple[str, str, datetime]], now: datetime, limits: ChainLimits = ChainLimits(),
+                *, mode: str = "request", replay_passed: bool = REPLAY_PASSED) -> Optional[str]:
+    """Why this request is turned away, or None. ``recent``: (start, kind, asked at) of work that was not refused."""
+    if mode == "context_led" and not replay_passed:
+        return CONTEXT_LED_WAITS
+    if request.kind == "investigator":
+        return "investigations_are_not_built"
+    admitted = [w for w in chain if w.state != "refused"]
+    if parent is not None:
+        if parent.depth + 1 > limits.depth:
+            return f"too_deep: {parent.depth + 1} from the first, at most {limits.depth}"
+        if sum(w.parent_id == parent.work_id for w in admitted) >= limits.children:
+            return f"enough_children: {limits.children} for one look"
+    if len(admitted) >= limits.chain:
+        return f"chain_full: {limits.chain} looks"
+    if any(start == request.start_ref and kind == request.kind and now - at < REPEAT_WINDOW for start, kind, at in recent):
+        return "repeat: the same start was looked at or is in line within 24 h"
+    return None
+
+
+def public_work(work: Mapping[str, Any], hidden: Iterable[str], *, hide: bool) -> dict[str, Any]:
+    """One row as a route may show it: the hidden fields are left out while the comparison of modes runs."""
+    gone = frozenset(hidden) if hide else frozenset()
+    return {k: v for k, v in work.items() if k not in gone}
+
+
+__all__ = [
+    "CONTEXT_LED_WAITS", "ChainLimits", "DOMAINS", "MODE_TEST_TOO_SHORT", "REPLAY_PASSED", "Start", "db_time_left", "draw_mode", "due_domains",
+    "full_pass_days", "held_down", "mode_shares", "pick_start", "public_work", "waited", "why_refused",
+]

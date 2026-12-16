@@ -205,6 +205,8 @@ SYNC_PREFIXES = (
     # orion-prediction (2026-10-15) and hardware-watch's forecast keys: neither prefix was listed, so a
     # default sync visited nothing and added nothing.
     "PREDICTION_",
+    # orion-explorer (issue #5157): new service, same dual-half rule; its SCOUTS_SHADOW is in SYNC_EXACT.
+    "EXPLORER_",
     "HARDWARE_WATCH_",
     "LLM_GATEWAY_POOL_",
     "LLM_GATEWAY_EXECUTOR_",
@@ -540,6 +542,8 @@ SYNC_PREFIXES = (
 
 SYNC_EXACT = frozenset(
     {
+        # orion-explorer: a sentinel's changed look makes no finding while true (issue #5157).
+        "SCOUTS_SHADOW",
         # Act energy cost (2026-10-29): orion-biometrics per-container CPU watt split.
         "CPU_IDLE_WATTS_BY_NODE",
         "DOCKER_ROOT_PATH",
@@ -698,6 +702,7 @@ DEFAULT_SERVICES = (
     "orion-kev",
     "orion-exo-exploration",
     "orion-prediction",
+    "orion-explorer",
     "orion-hardware-watch",
     # Added 2026-09-08 with the claude_limit producer. Same blind spot as
     # orion-whisper-tts above (PR #1956): the service was absent here AND no

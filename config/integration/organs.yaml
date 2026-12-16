@@ -343,6 +343,12 @@ organs:
     reads_now: null
     exempt_read: "The Pi never reads the now (architecture v2 §16). The Cortex verb has no model, so a now read could cite nothing, and build_now hides an organ's own items, so a physical_body read cannot hold body trouble. The trouble guard is the Pi lease (Phase 6 spec 6.2 step 3). The choice to move is made in the chat turn. This exemption covers the Pi and the verb only: the chat turn reads the now as its own organ and does see physical_body items, body trouble included."
     channels: ["orion:physical_body:state", "orion:physical_body:outcome", "orion:physical_body:stored", "orion:physical_body:action_request"]
+  exploration:
+    # Prime presence Stage C (issue #5157, docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md): orion-explorer follows
+    # stored links between Prime's thoughts and keeps what it finds in its own tables.
+    reads_now: null
+    exempt_read: "Stage C runs in shadow, and code would pick the cite: no model reads the list. A use row is not harmless: the first one settles an open output_used act as used (orion/grammar/output_used.py), so a chance meeting of a look and a shown row would grade Orion's real acts. It comes with the delivery of Stage D (issue #5158), once such a use is kept out of that grade."
+    exempt_emit: "Stage C runs in shadow: a finding stays in exploration_finding, which Orion can read, and reaches neither the now nor Prime. Delivery is Stage D (issue #5158): that patch adds the TemporalSourceKind and its reader and removes this exemption. Writing findings into temporal_self_event before anyone has read a week of them would put unproven output into every organ's now."
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:

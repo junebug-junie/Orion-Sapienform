@@ -24,6 +24,8 @@ SCOPED_VIEWS = frozenset({
     "cockpit_turn_sighting",  # issue #4958 arm key stripped
     "harness_turn_trace",
     "grammar_acts",  # issue #4858 replica plans and the holdback arm hidden
+    "scout_look",  # issue #5157: picked_by and reach hidden while the comparison of modes runs
+    "exploration_work",  # issue #5157: mode hidden while the comparison of modes runs
     "experience_shown_shuffle",  # issue #5155: which reads of the now were shuffled, hidden until its window closes
 })
 _IDENT_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")

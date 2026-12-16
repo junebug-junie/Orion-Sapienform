@@ -1517,6 +1517,7 @@ class PrimeRuntime(MindLoopRuntime):
             inputs.no_take_on = it.no_take_on_ids(self.intentions)
         if self._personality_line_on():
             inputs.tending, inputs.tending_error = await self._read_tending(now)
+        self._line_facts = al.no_winner("the line is off")  # every thought: never the last thought's winner
         if self._attention_schema_on():
             inputs.attention_schema = await self._read_attention_schema(now)
         inputs.evidence_clock = self._evidence_clock_on()

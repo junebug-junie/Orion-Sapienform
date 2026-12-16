@@ -5,6 +5,7 @@ import asyncio
 from datetime import timedelta
 from types import SimpleNamespace
 
+from orion.mindloop.runtime import ModelReply
 from orion.prime.attention_line import HEADER, PrimeThoughtAttentionV1
 from orion.prime.state import PrimeConcernV1, PrimeStateV1
 from test_prime_event_intake import EVENTS, _event_runtime
@@ -148,14 +149,22 @@ def test_a_thought_that_never_concluded_is_unknown_and_one_that_never_ran_is_not
     rt = _rt()
 
     async def no_model(*a, **k):
-        return SimpleNamespace(kind="error", error="down", context={})
+        return ModelReply(route="chat", parsed=None, err="down", gateway_error=None, kind="no_seat")
 
     rt._ask_model = no_model
-    try:
-        asyncio.run(rt.tick())
-    except Exception:  # noqa: BLE001 -- the stub reply is only good enough to reach the hook
-        pass
-    assert rt.thought_records == []
+    assert _recorded(rt) == []
+    assert rt.state.no_model_tries_total == 1 and len(rt.schema_reads) == 1  # it built the frame, asked, and got no model
+
+
+def test_a_line_switched_off_between_thoughts_does_not_store_the_last_thought_s_winner():
+    rt = _rt()
+    [first] = _recorded(rt)
+    assert first["line_loop_id"]
+    rt.s = SimpleNamespace(**{**vars(rt.s), "PRIME_ATTENTION_SCHEMA_LINE_ENABLED": False})
+    asyncio.run(rt.think(asyncio.run(rt._upkeep())[0]))
+    asyncio.run(rt._after_think())
+    second = rt.thought_records[-1][1]
+    assert len(rt.thought_records) == 2 and second["line_loop_id"] is None and second["line_absent"] == "the line is off"
 
 
 def test_one_record_per_thought_a_failed_post_never_fails_it_and_the_line_off_still_records_the_wake():

@@ -1732,7 +1732,7 @@ async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
 async def prime_thought_attention(body: dict) -> dict[str, bool]:
     """What one Prime thought was woken by and what its attention line named (``PrimeThoughtAttentionV1``), one row per
     thought in ``prime_thought_attention``. Idempotent: the first write wins. Records only; decides nothing."""
-    from psycopg.errors import InsufficientPrivilege, UndefinedTable
+    from psycopg.errors import InsufficientPrivilege, InvalidColumnReference, UndefinedColumn, UndefinedTable
     from pydantic import ValidationError
 
     from app.prime_thought_attention import store_thought
@@ -1746,6 +1746,9 @@ async def prime_thought_attention(body: dict) -> dict[str, bool]:
         raise HTTPException(422, exc.errors(include_url=False, include_context=False)) from exc
     try:
         return {"stored": await store_thought(_checkpointer_cm, rec)}
+    except (UndefinedColumn, InvalidColumnReference) as exc:  # an older table, which IF NOT EXISTS keeps as it was
+        raise HTTPException(503, "prime_thought_attention has an old shape (a missing column or key); compare it with "
+                                 "services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql") from exc
     except (UndefinedTable, InsufficientPrivilege) as exc:
         raise HTTPException(503, "apply services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql, then "
                                  "scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql") from exc

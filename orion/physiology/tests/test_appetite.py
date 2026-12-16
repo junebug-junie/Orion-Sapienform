@@ -125,3 +125,16 @@ def test_families_config_rejects_lane_prefix_and_bad_tier():
         parse_families({"version": 1, "families": {"x": {"tier": 2, "deferrable_window_s": 10, "lanes": ["lane:agent"]}}})
     with pytest.raises(ValueError):
         parse_families({"version": 1, "families": {"x": {"tier": 2}}})   # a bidder needs a hunger clock
+
+
+def test_an_attention_win_is_ranked_by_its_own_salience_however_many_came_before():
+    """The 11th and later offers (attention winner design, step 3): all offers sit at 0.9 to 1.0, so a percentile among them
+    would refuse the lowest. Any other family still ranks against its history."""
+    fams, why = load_families(Path(__file__).resolve().parents[3] / "config/physiology/families.yaml")
+    assert why is None
+    cfg = fams.get("attention.win")
+    assert cfg.event_rank == "salience" and cfg.weighted is False and cfg.lanes == () and cfg.tier == 2
+    app = build_family_appetite(cfg, [], NOW, event_intensities=[0.95] * 40)
+    assert rank_value(app, 0.9, None, event=True)[:2] == (0.9, "event_salience")
+    other = build_family_appetite(fams.get("hub.world_pulse_read"), [], NOW, event_intensities=[0.95] * 40)
+    assert rank_value(other, 0.9, None, event=True)[0] == 0.0

@@ -35,6 +35,7 @@ from orion.harness.attachment_staging import prune_staging, stage_attachments
 from orion.harness.repair import map_repair_pressure_contract
 from orion.harness.prompt_build import build_harness_prompt
 from orion.harness.prefix import format_recent_turns
+from orion.rest_mode.notes import SOURCE as REST_NOTE_SOURCE
 from orion.schemas.harness_finalize import (
     HARNESS_RECENT_TURNS_MAX,
     HarnessAttachmentV1,
@@ -2411,7 +2412,7 @@ async def _publish_promise_acts(
     Only Juniper's own turns: the caller passes the pre-turn ``promise_view`` only when
     ``_promise_ledger_applies`` (Juniper's turn from a Hub browser surface, the same rule as the judge's
     view and the report's guard), and the reply act's guards
-    (hub_orion, not unsolicited) apply too. Opens one ``hub.promise``
+    (hub_orion, not unsolicited) apply too, except that a rest note's reply counts (orion/rest_mode/notes.py). Opens one ``hub.promise``
     act per firm promise in this reply and one per earlier offer this message accepted; closes each
     promise the judge marked kept with a delivering quote (orion/hub/promise_ledger.py). Best-effort,
     never raises. Runs as a background task, so the reply never waits on it. Gated by
@@ -2426,7 +2427,7 @@ async def _publish_promise_acts(
         skip = "no_bus"
     elif promise_view is None:
         skip = "no_view"
-    elif source_label != "hub_orion":
+    elif source_label not in ("hub_orion", REST_NOTE_SOURCE):  # a promise made before a rest is still a promise to her
         skip = "not_hub_orion"
     elif str((client_meta or {}).get("unsolicited") or "").lower() == "true" or (client_meta or {}).get("unsolicited") is True:
         skip = "unsolicited"

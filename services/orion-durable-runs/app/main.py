@@ -78,6 +78,8 @@ relief_loop: Any = None     # app.relief_store.ReliefLoop while ORION_PHYSIOLOGY
 HTTP_EMBED_WAIT_SEC = 0.25  # personality care: the most an HTTP bid waits for its object text's embedding
 cooling_act: Any = None     # app.cooling_act.CoolingAct while ORION_COOLING_ACT_ENABLED (ladder retirement PR 5)
 _cooling_act_task: asyncio.Task | None = None
+attention_wins: Any = None  # app.attention_win_offers.AttentionWinOffers while ATTENTION_WIN_OFFERS_ENABLED
+_attention_wins_task: asyncio.Task | None = None
 _relief_task: asyncio.Task | None = None
 _market_refresh_task: asyncio.Task | None = None   # keeps the bid market's history warm (issue #3382)
 chronicle: Any = None
@@ -754,6 +756,7 @@ async def lifespan(app: FastAPI):
     global runner, rpc_bus, hunter, heartbeat, _sweep_task, admission, _admission_task, _reconcile_task
     global field_notes, _field_notes_task, reminiscence, _reminiscence_task, dream_day, _dream_day_task
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
+    global attention_wins, _attention_wins_task
     global relief_loop, _relief_task
     global checkpoint_prune, _checkpoint_prune_task
     global core_pages, _core_pages_task, _market_refresh_task
@@ -865,6 +868,16 @@ async def lifespan(app: FastAPI):
                 cooling_act = CoolingAct(settings=_settings, store=CoolingActStore.from_uri(_checkpoint_dsn()),
                                          market_getter=lambda: market, bus_getter=lambda: rpc_bus)
                 _cooling_act_task = asyncio.create_task(cooling_act.run(_stop))
+        if _settings.attention_win_offers_enabled:
+            if market is None or _checkpointer_cm is None:
+                logger.warning("attention_win_reader_not_started reason=%s", "no_market" if market is None else "no_db")
+            else:
+                from app.attention_win_offers import AttentionWinOffers
+
+                attention_wins = AttentionWinOffers(
+                    test_id=_settings.attention_win_test_id, tick_sec=_settings.attention_win_offers_tick_sec,
+                    pool_getter=lambda: _checkpointer_cm, market_getter=lambda: market)
+                _attention_wins_task = asyncio.create_task(attention_wins.run(_stop))
         if _settings.orion_core_pages_enabled:
             if rpc_bus is None and _checkpointer_cm is None:
                 logger.warning("core_page_fold_not_started reason=no_bus_no_db (nothing can record it)")
@@ -974,6 +987,8 @@ async def lifespan(app: FastAPI):
             _core_pages_task.cancel()
         if _cooling_act_task is not None:
             _cooling_act_task.cancel()
+        if _attention_wins_task is not None:
+            _attention_wins_task.cancel()
         if _relief_task is not None:
             _relief_task.cancel()
             await asyncio.gather(_relief_task, return_exceptions=True)
@@ -1044,6 +1059,8 @@ async def health() -> dict[str, Any]:
         "physiology_market": market.health() if market is not None else None,
         # Ladder retirement PR 5: the cooling world act (counts, last tick, the open want).
         "cooling_act": cooling_act.health() if cooling_act is not None else None,
+        # Blind: wins seen today and errors by type only (app/attention_win_offers.py).
+        "attention_wins": attention_wins.health() if attention_wins is not None else None,
         # PR field notes Patch 2: the last poll (merged PRs seen, runs submitted, code records written).
         "field_note_poll": field_notes.health() if field_notes is not None else None,
         # Daily reminiscence Patch 2: the last tick's decision (episode, week, run submitted or why not).

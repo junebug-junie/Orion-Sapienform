@@ -111,6 +111,7 @@ from orion.schemas.presence import (
     PrimePresenceV1,
     TemporalSurpriseV1,
 )
+from orion.schemas.scout import ScoutLookV1, ScoutRegionBaselineV1
 from orion.schemas.regulation import REGULATION_STATE_KIND, RegulationStateV1
 from orion.schemas.rest_mode import RestModeStateV1
 from orion.schemas.self_monitor import (
@@ -1753,6 +1754,9 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "PrimePresenceV1": PrimePresenceV1,
     "PrimePresenceSwitchV1": PrimePresenceSwitchV1,
     "TemporalSurpriseV1": TemporalSurpriseV1,
+    # The sentinels' ledger (issue #5157): Postgres scout_look and scout_region_baseline only, no bus channel.
+    "ScoutLookV1": ScoutLookV1,
+    "ScoutRegionBaselineV1": ScoutRegionBaselineV1,
     "SettledBetV1": SettledBetV1,
     "FacultyRecordV1": FacultyRecordV1,
     "SelfMonitorStateV1": SelfMonitorStateV1,

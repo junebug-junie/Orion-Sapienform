@@ -109,6 +109,17 @@ FALLBACK_VIEW_SQL = (
 # One entry per table and column, so a harmless column of the same name elsewhere is not caught.
 BLIND_WINDOWS = (("public.experience_shown_shuffle.shuffled", "orion_scope.experience_shown_shuffle", "now_shuffle"),)
 
+# The comparison of modes (issue #5157) hides columns, not rows, and only while it runs: (the table never readable, the view,
+# the column, its window). No closing time stored: the test has not started and the column is open.
+MODE_WINDOWS = (("public.scout_look", "orion_scope.scout_look", "picked_by", "exploration_mode"),
+                ("public.scout_look", "orion_scope.scout_look", "reach", "exploration_mode"))
+
+
+def mode_window_sql(view: str, column: str, window: str) -> str:
+    """"<hidden or open>|<rows whose column the view shows>|<rows it lists>"."""
+    return (f"SELECT (CASE WHEN EXISTS (SELECT 1 FROM public.experience_blind_window WHERE window_id = '{window}' "
+            f"AND closes_at > now()) THEN 'hidden' ELSE 'open' END) || '|' || count({column}) || '|' || count(*) FROM {view}")
+
 
 def blind_window_sql(view: str, window: str) -> str:
     """"<closed or open>|<rows the view shows>|<rows there are>". The same closing time the view compares with."""
@@ -352,6 +363,16 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
                 out.append(("blind_mark", f"{view} shows {shown} rows before its window has closed"))
             elif state == "open" and shown != stored:
                 out.append(("blind_mark", f"{view} still hides rows after its window closed ({shown} of {stored})"))
+    for table, view, column, window in MODE_WINDOWS:
+        if table in readable:
+            out.append(("blind_mark", f"orion_readonly can read {table}.{column}; only {view} may show it"))
+        if view in readable:
+            answer = (read(mode_window_sql(view, column, window)) or [""])[0].split("|")
+            state, shown, stored = answer if len(answer) == 3 else ("unread", "unknown", "unknown")
+            if state == "unread" or (state == "hidden" and shown != "0"):
+                out.append(("blind_mark", f"{view}.{column} shows {shown} values while the comparison of modes runs"))
+            elif state == "open" and shown != stored:
+                out.append(("blind_mark", f"{view}.{column} is hidden though no comparison runs ({shown} of {stored})"))
     # A column the sweep could not finish is not a pass (two same failures in a row reach session start).
     out += [("unswept", f"the content sweep could not finish {u}") for u in unswept]
     return out

@@ -1188,6 +1188,12 @@ services:
     - name: public.prediction_weather_hourly
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-prediction/app/store.py
+    - name: public.scout_look
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-prediction/app/scouts/store.py
+    - name: public.scout_region_baseline
+      privileges: [INSERT, SELECT]
+      ref: services/orion-prediction/app/scouts/store.py
   orion-recall:
     writer: true
     role: orion_recall

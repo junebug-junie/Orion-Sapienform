@@ -1,6 +1,6 @@
 # Mind as a faculty of Prime: from separate steps to one cognitive cycle
 
-Status: PROPOSAL for Juniper's review. Step 0 is a bug fix that she approved; it is built in PR #5277 and not merged or deployed. Nothing else here is built or approved. The proposal changes Orion's cognition loop, so Orion reviews it before any build. Feeling is the exception: Juniper settled that section and said Orion need not be consulted on it.
+Status: PROPOSAL for Juniper's review. Step 0 is a bug fix that she approved; it is live since 2026-12-16 (PR #5277). Nothing else here is built or approved. The proposal changes Orion's cognition loop, so Orion reviews it before any build. Feeling is the exception: Juniper settled that section and said Orion need not be consulted on it.
 Date: 2026-12-16.
 
 Juniper's framing, 2026-12-16: "Prime is orion's persistent state. Mind is a component of the self (prime). mind has Thoughts (also an organ)." And on Mind's purpose: "mind precomputes often so chat just fills without waiting".
@@ -136,6 +136,24 @@ Rules:
 4. **Understanding proposes, Prime decides.** It may suggest a new or settled concern. It cannot write Prime's state.
 5. **Every thought names the version it came from,** so a later outcome can be traced back.
 6. **Juniper first.** Background runs yield to a live turn and pay through the body economy like Prime's other thinking.
+7. **Durable from the start.** Every background run of Understanding is a durable run. See the next section.
+
+## Durable runs
+
+Juniper decided this on 2026-12-16: Mind needs durable runs. Today a Mind run is a web call held in memory. A restart or an impatient caller loses it, and nothing tries again.
+
+**What changes for Understanding's background runs:**
+
+- A run is a durable workflow in `orion-durable-runs`, started through cortex so that it leaves a trace.
+- Its id comes from the turn that caused it. Asking twice gives one run, not two.
+- It saves after each step: gather, understand, keep the new version. A restart picks up at the next step.
+- It waits for a GPU in the pool's own queue, at background priority. It never takes the lane a live turn needs.
+- If several turns end while one run waits, only the newest is worked out, with all of those turns in it.
+- A run that gives up leaves the old version in place (rule 1), and records why.
+
+**What does not change here:** the Mind run inside a chat turn. Juniper is waiting on it, so a saved queue would not make it faster. Making the chat turn itself survive a restart is a separate proposal, `2026-11-25-durable-chat-turns-design.md`. The lane that let background runs hold up her messages is issue #5284.
+
+**Not checked yet:** how much time the extra saves and the seat wait add between a turn's end and a new version.
 
 ## What already holds part of this
 
@@ -161,7 +179,7 @@ Two rules follow:
 
 ## How this fits the Prime campaign already under way
 
-The active campaign is epic #5159, from the design in PR #5100 (`2026-12-15-prime-presence-mesh-design.md`). Stages A and B are live, Stage C is being built, Stage D is not started. The first version of this proposal missed it. This proposal is an addition to that campaign, not a second one beside it.
+The active campaign is epic #5159, from the design in PR #5100 (`2026-12-15-prime-presence-mesh-design.md`). Stages A, B and C are live, and Stage D is being built. The first version of this proposal missed it. This proposal is an addition to that campaign, not a second one beside it.
 
 **What the campaign does not cover.** Its Prime design never mentions Mind or the stance step. It builds what Orion is in the middle of, what processes find, and how findings reach Prime. It does not build what it all means, or how a chat turn starts from that meaning. That gap is this proposal.
 
@@ -181,8 +199,8 @@ Each is a separate yes from Juniper. Step 1a runs in shadow: its only reader is 
 
 | Step | Change | Proof |
 |---|---|---|
-| 0 | Accept the wrapped claims; report missing claims as an error. Built in PR #5277, not live yet | captured shapes as tests; live empty rate by message length |
-| 1a | In shadow: Understanding reads Prime and the conversation, runs after a turn, and keeps the standing version. Can start beside Stage C | versions form with no turn running; the same event with different Prime concerns gives a different version |
+| 0 | Accept the wrapped claims; report missing claims as an error. Live since 2026-12-16 (PR #5277); the 7-day check is issue #5281 | captured shapes as tests; live empty rate by message length |
+| 1a | In shadow, as a durable run: Understanding reads Prime and the conversation, runs after a turn, and keeps the standing version. Can start beside Stage C | versions form with no turn running; a run survives a restart of `orion-mind` or `orion-durable-runs` midway and gives one version, not two; the same event with different Prime concerns gives a different version |
 | 1b | Prime reads it in its thought frame, next to the Stage D section. Waits for Stage D and the end of the attention winner test | Prime thoughts cite versions |
 | 2 | Stance reads the standing version. Chat stops waiting for a full Mind run | time to first word before and after; blind comparison of answers |
 | 3 | Expectations are checked through the existing prediction service | better than "nothing changes", with a significance test |
@@ -214,10 +232,10 @@ Having all the boxes proves nothing. These would:
 
 1. **Where the understanding lives.** Recommended: its own store, with Prime reading it. Prime's saved state rejects unknown fields, so each addition there forces a fixed rebuild order across services. It also keeps rule 4 enforceable.
 2. **Whether a stance and a reverie are the same kind of thing.** Recommended: yes, one Thought record with two triggers.
-3. **Step 0 ships ahead of the rest.** Decided: yes. It is PR #5277. Its merge and deploy still wait on Juniper.
+3. **Step 0 ships ahead of the rest.** Decided: yes. Live since 2026-12-16 (PR #5277).
 4. **Whether this joins epic #5159** as its own stage. Recommended: yes, so one place owns the order.
 5. **How many background runs Understanding may make a day.** Recommended: its own named limit, outside the 600, set from the measured number of conversations after step 0.
 
 ## Related
 
-`2026-12-15-prime-presence-mesh-design.md` (epic #5159), `2026-12-15-attention-winner-steers-design.md`, `2026-10-29-orion-prime-design.md`, `2026-11-12-living-prime-one-orion-design.md`, `2026-05-02-orions-mind-service-design.md`, `2026-09-26-temporal-self-design.md`, `2026-10-07-situation-graph-design.md`, `2026-12-02-mind-rhythm-topology-and-ignition-design.md`.
+`2026-12-15-prime-presence-mesh-design.md` (epic #5159), `2026-12-15-attention-winner-steers-design.md`, `2026-10-29-orion-prime-design.md`, `2026-11-12-living-prime-one-orion-design.md`, `2026-05-02-orions-mind-service-design.md`, `2026-09-26-temporal-self-design.md`, `2026-10-07-situation-graph-design.md`, `2026-11-25-durable-chat-turns-design.md`, `2026-12-02-mind-rhythm-topology-and-ignition-design.md`.

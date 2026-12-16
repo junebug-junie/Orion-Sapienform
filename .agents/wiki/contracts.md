@@ -67,7 +67,7 @@ Cortex is not only for model calls. **Any major act of an organ runs as a cortex
 
 You choose to look. You do not choose to sweat. The left column is the goal; some organs do not do it yet. The full rule and the state of each organ when it was written: "Execution seam" in `docs/superpowers/specs/2026-10-23-organism-body-economy-design.md`.
 
-Every design says what goes through cortex, what does not, and why. Write that before the code. The check below sees only model calls, so a green check does not prove that an act goes through cortex.
+Every design says what goes through cortex, what does not, and why. Write that before the code. The check below sees only model calls, so a green check does not prove that an act goes through cortex (issue #5216).
 
 A verb is a file in `orion/cognition/verbs/`. `log_orion_metacognition.yaml` is a working example for metacognition.
 

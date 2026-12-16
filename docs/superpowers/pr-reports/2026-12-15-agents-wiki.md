@@ -125,4 +125,4 @@ No restart required.
 - Severity: low. PR #5151 edits `docs/agent-contract/docker-deploy.md`, which is now `.agents/wiki/deployments.md`. Whichever merges second needs a check.
 - UNVERIFIED: whether the GitHub Claude workflow loads the rules through the link.
 
-Issues opened: issue #5191. Issues closed: none.
+Issues opened: issue #5191 and issue #5216. Issues closed: none.

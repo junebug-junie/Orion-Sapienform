@@ -17,6 +17,8 @@ The living map of Orion's mind: showing where parts of the mesh do not touch, an
 - The whole plan for a lasting presence and a mind that looks around the mesh. Follows issue #5159.
 - The explorer, which will read these links, spends most of its database time choosing where to look. Not changed here. issue #5283.
 - 42 cut-down copies of office visits are still in Orion's diary, and what to do with them needs a decision. issue #5285.
+- The office camera has seen far fewer people since late November, and nobody knows yet if that is a fault. It limits how many new links there can be. issue #5197.
+- Street cameras reach the diary only as a few street events, so there is almost nothing to link. Whether that should change needs a decision. issue #5289.
 - A visit of about 24 hours or more would never be closed. Found here, not fixed here. issue #5286.
 
 ## What this changes
@@ -44,6 +46,8 @@ None of this is verified on the running system.
 ## Outcome moved
 
 Linked room sightings: expected to rise to 211, joined to 46 visits, plus 222 links from visits to arrivals and departures. That is a read-only count of the same query on live data over 180 days. UNVERIFIED until deployed.
+
+This is mostly old records: 183 of the 211 are from two weeks in November. At the pace of the last 14 days expect about 10 new ones a week, because the office camera has seen far fewer people since 2026-11-23 (issue #5197). This change makes paths that can be followed. It does not by itself change anything Orion perceives. That needs the walk, which is not built.
 
 ## Current architecture
 
@@ -141,6 +145,10 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 ## Risks / concerns
 
 - Severity: low
+- Concern: if durable-runs is rebuilt before the explorer, the old explorer can store two sightings of one visit as a find. Nothing checks the order.
+- Mitigation: keep the order above. The explorer runs in shadow, so a wrong order gives false rows, not a false thought.
+
+- Severity: low
 - Concern: these links enter the reads that the planned replay of the working context rebuilds (`scripts/replay_working_context.py`).
 - Mitigation: decide whether `written_by = 'sight'` counts before grading it. The README says so.
 
@@ -148,7 +156,7 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Concern: a visit whose first row is older than 24 hours is now dropped, where before it became a copy.
 - Mitigation: it was already stored whole, unless it lasted about 24 hours (issue #5286).
 
-Issues opened: issue #5285, issue #5286. Issues closed: none.
+Issues opened: issue #5285, issue #5286, issue #5289. Issues closed: none.
 
 ## PR link
 

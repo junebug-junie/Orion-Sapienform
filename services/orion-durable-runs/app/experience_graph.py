@@ -2,7 +2,8 @@
 
 Every record a link rests on is already stored by the organ that made it, so one reader turns records into links instead of
 a writer inside each organ: the organ's own write is never at risk, a link is never lost to a crashed turn, and a link's
-``observed_at`` is the record's own time. Each pass re-reads the last LOOKBACK days, so a record whose other half lands later
+``observed_at`` is when the record was complete enough to know the link, so a replay of a past moment never sees a link
+early (a sighting's visit is known when the visit closes). When the thing was lived is its diary row's own time. Each pass re-reads the last LOOKBACK days, so a record whose other half lands later
 (a Prime thought is stored when its act closes) is joined then. Inserts are ON CONFLICT DO NOTHING.
 
 **Exact ids only.** Nothing here matches text across organs: two records that merely share a name are a candidate

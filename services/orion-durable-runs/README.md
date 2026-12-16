@@ -1322,7 +1322,7 @@ Kill switch: `TEMPORAL_SELF_NOW_ENABLED=false` (both now routes 404; salience an
 Every 15 minutes `app/experience_graph.py` turns records the organs already stored into rows of `experience_edge`: one
 thing joined to another by an exact stored id. Kinds: `cites`, `caused`, `about`. Both ends use the one `kind:id` form
 (`orion/refs.py:canonical_ref`). The organs write nothing extra, so a link can never fail an organ's own write, and
-`observed_at` is the record's own time.
+`observed_at` is when the link could first be known, so a replay of a past moment never sees it early.
 
 | Writer | Reads | Links |
 |---|---|---|
@@ -1336,8 +1336,9 @@ thing joined to another by an exact stored id. Kinds: `cites`, `caused`, `about`
 
 `sight` links no furniture and no names. Nearly every room sighting names the same door, chair, desk and table. A sighting
 outside a visit gets no link, and so does a stored visit that is a cut-down copy of another. The links also enter reads the planned
-replay of the working context rebuilds (`scripts/replay_working_context.py`): decide whether `written_by = 'sight'` counts there
-before it is graded, not after.
+replay of the working context rebuilds (`scripts/replay_working_context.py`). It already counts the first pass
+(`origin = 'backfill:sight'`) apart from later links (`earned`). Whether `written_by = 'sight'` counts at all must be decided
+before it is graded, not after. The explorer follows both origins, for every writer.
 
 A match that rests only on a name is never a link. Reading concepts stay inside the reading organ for that reason. The
 first pass of each writer reads 180 days and marks those rows `backfill:<writer>`; rows from later records are `earned`.

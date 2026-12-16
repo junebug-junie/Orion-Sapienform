@@ -32,7 +32,11 @@ def _fake(threads, turns, seats=None):
 
 
 def test_recon_exits_1_on_an_overdue_message_and_0_when_answered(monkeypatch, capsys):
-    old = (datetime.now(timezone.utc) - timedelta(hours=7)).isoformat()
+    # Half an hour past the bound of the shipped deadline; pinned, so a local .env cannot change the result.
+    deadline = recon.HUB_SETTINGS_DEFAULT_SEC
+    monkeypatch.setattr(recon, "hub_run_deadline", lambda: (deadline, "Hub settings default"))
+    overdue_after = recon.core.recon_bounds(deadline)[0]
+    old = (datetime.now(timezone.utc) - timedelta(seconds=overdue_after + 1800)).isoformat()
     threads = [{"thread_id": "t1", "status": "held", "status_reason": None, "pr_number": 4106,
                 "last_roundup_id": None, "updated_at": old}]
     turns = [{"thread_id": "t1", "seq": 1, "speaker": "session", "created_at": old, "meta": None}]

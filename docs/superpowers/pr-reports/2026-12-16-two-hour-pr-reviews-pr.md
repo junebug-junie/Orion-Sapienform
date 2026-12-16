@@ -87,6 +87,8 @@ repo root: pytest -q tests/scripts/test_session_roundup_recon.py
   8 passed
 ```
 
+CI failed on the first push: the recon test used a message 7 hours old, and the new limits call a message overdue only after 9 hours. The test now takes its age from the shipped limit.
+
 Shortening the deadline makes `test_the_shipped_review_limits_fit_each_other` fail, as it should.
 
 ## Evals run
@@ -127,7 +129,7 @@ Proof afterwards: a new round's brief has `timeout_sec` 7200.
 - Mitigation: issue #4142 compares the waits, and issue #4275 is Juniper's decision. To roll back, set the two keys to 4320 and 18000 in the live file and restart Hub.
 
 - Severity: low
-- Concern: a stuck round is noticed later, after 7.5 hours plus 30 minutes instead of 5 hours plus 30 minutes.
+- Concern: problems are noticed later. A stuck round is flagged after 8 hours instead of 5.5, and an unanswered message counts as overdue after 9 hours instead of 6.5.
 - Mitigation: none needed for correctness; its messages are held and go into a later round.
 
 Issues opened: none. Issues closed: none.

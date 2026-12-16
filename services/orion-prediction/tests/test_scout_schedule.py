@@ -269,6 +269,55 @@ def test_off_means_503_and_the_forecasts_go_on(monkeypatch):
     assert TestClient(main.app).get("/scouts/census").status_code == 503
 
 
+@pytest.mark.parametrize("ledger_ready", [True, False])
+def test_the_service_starts_with_the_sentinels_and_without_their_tables(monkeypatch, ledger_ready):
+    """The real startup: no other test runs it. A name assigned inside it once stopped every start of the service (2026-12-16)."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    import app.main as main
+    import app.scouts.reads as reads
+
+    store = MagicMock()
+
+    def check_schema(tables=None):
+        if tables is not None and not ledger_ready:
+            raise PermissionError("permission denied for table scout_look")
+
+    store.check_schema = check_schema
+    for name, fake in {"PostgresStore": lambda *a, **k: store, "OrionBusAsync": lambda *a, **k: AsyncMock(),
+                       "HeartbeatOnly": lambda *a, **k: AsyncMock(), "RestReader": MagicMock()}.items():
+        monkeypatch.setattr(main, name, fake)
+    monkeypatch.setattr(reads, "ChronicleReader", MagicMock())
+    off = {f: False for f in type(main._settings).model_fields if f.endswith("_enabled")}
+    monkeypatch.setattr(main, "_settings", main._settings.model_copy(
+        update={**off, "scouts_enabled": True, "postgres_uri": "postgresql://orion_prediction:unused@unused/x",
+                "series_path": str(Path(__file__).resolve().parents[3] / "config/prediction/series.v1.yaml")}))
+    # startup sets these module names; put them back afterwards
+    for name in ("engine", "effects", "action_bets", "turn_self_bets", "finding_bets", "reachable", "act_chain", "scouts",
+                 "_store", "_bus", "_rest"):
+        monkeypatch.setattr(main, name, None)
+    monkeypatch.setattr(main, "_tasks", [])
+    monkeypatch.setattr(main, "_chassis", [])
+    monkeypatch.setattr(main, "_last_scout", dict(main._last_scout))
+    started = []
+
+    async def loop(name):
+        started.append(name)
+
+    monkeypatch.setattr(main, "_scouts_forever", lambda: loop("looks"))
+    monkeypatch.setattr(main, "_presence_listen_forever", lambda: loop("presence"))
+
+    async def start():
+        async with main.lifespan(main.app):
+            await asyncio.sleep(0)
+            assert (main.scouts is not None) is ledger_ready
+
+    asyncio.run(start())
+    assert started == (["looks", "presence"] if ledger_ready else [])
+    if not ledger_ready:
+        assert "permission denied" in main._last_scout["error"]
+
+
 def test_a_look_never_leaves_the_ledger():
     """No finding and no episode is made here, whatever a look found. No bus, no model, two tables."""
     text = "\n".join(p.read_text() for p in (Path(sc.__file__).parent).glob("*.py"))

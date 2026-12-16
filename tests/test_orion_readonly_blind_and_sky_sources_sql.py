@@ -122,8 +122,10 @@ def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
 
 
 def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), fallback="0", viewdef="ok",
-          view_strip=()):
+          view_strip=(), window="closed|0|7"):
     def read(q: str) -> list[str]:
+        if "experience_blind_window" in q:
+            return [window]
         # The turn-record strip check and the bus-fallback view check both call pg_get_viewdef.
         if "strip_arm_keys" in q:
             return list(view_strip)
@@ -191,6 +193,20 @@ def test_gate_fails_on_each_kind_of_problem(capsys):
     for kind, (read, run) in cases.items():
         assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1, kind
         assert f"failed reason={kind}" in capsys.readouterr().out, kind
+
+
+def test_a_hidden_mark_fails_before_its_window_closes_and_a_still_hidden_one_after(capsys):
+    """Issue #5155: which reads of the now were shuffled. Hidden until 100 are in, then open by itself."""
+    rel = _all_granted()
+    g = _gate()
+    for window, base, code in (("closed|0|7", False, 0), ("open|7|7", False, 0), ("closed|2|7", False, 1),
+                               ("open|0|7", False, 1), ("closed|0|7", True, 1)):
+        readable = rel | ({"public.experience_shown_shuffle"} if base else set())
+        read, run = _fake([], readable=sorted(readable), window=window)
+        assert g.main(["--line"], read, run, named=readable, host_runs_sql_db=lambda: True) == code, (window, base)
+        if code:
+            assert "failed reason=blind_mark" in capsys.readouterr().out
+    assert "public.experience_shown_shuffle" not in g.named_anywhere()
 
 
 def test_the_layer2_grant_is_checked_forward():

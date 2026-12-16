@@ -151,6 +151,17 @@ now read (`include=`), so it can be cited. When a need wakes Prime the bid carri
 `orion.prime.hunger.parse_woke_need`); a
 change-woken one starts `woke: <changes>` as before. Off: no needs, Prime wakes on changes only (the floor is not
 restored). Replay on live data: `orion/prime/evals/run_prime_hunger_replay.py`.
+**The catch-up: what happened, in order (`orion/prime/stretch.py`, `PRIME_CATCHUP_ENABLED`, ships on).** The now below is
+a glance; this is the stretch. Each thought reads durable-runs `GET /temporal-self/catch-up?run_ref=prime_thought:<id>` into
+the frame section WHAT HAPPENED, IN ORDER: the finished episodes Prime has not been shown yet, oldest lived first, at
+most 12, with the gaps between them and what the senses counted there. The thought's act note ends with
+`shown_episodes: <ids>` (that list is the proof of reading), and the read is closed with `POST /temporal-self/now/use`.
+Only a closed read marks episodes read, by id, so closing 12 never skips the 13th; a try that never reached the model
+closes nothing. On every tick Prime also looks (no `run_ref`: nothing is stored) and publishes the unread count and the
+latest beat to Redis `orion:prime:stretch` (`PrimeStretchViewV1`), which the Prime block shows as one
+`[stretch:<id>]` line. Reading never wakes Prime and adds no field to its saved state. A failed read closes nothing and the
+frame says the stretch was not read. Design: `docs/superpowers/specs/2026-12-11-prime-wake-nod-design.md`, patch 1.
+
 **Orion's now (integration patch 3).** Each thought reads durable-runs `GET /temporal-self/now?organ=prime&since=<last
 thought - 120 s>` into the frame section WHAT YOUR ORGANS LIVED SINCE YOUR LAST THOUGHT (at most 24 experiences of other
 organs, a seat for every organ since #4752, each with `[experience:<id>]`, salience, refs). Prime cites what it used with `refs: [{"kind": "experience",
@@ -287,6 +298,7 @@ for slack by design.
 | `PRIME_TICK_SEC` | `15` | CPU tick |
 | `PRIME_REFRACTORY_SEC` | `300` | least time between thoughts (at most 12 an hour while E9 is measured) |
 | `PRIME_HUNGER_NEEDS_ENABLED` | `true` | hunger needs wake Prime (off: changes only; the quiet floor is deleted) |
+| `PRIME_CATCHUP_ENABLED` | `true` | each thought shows up to 12 unread episodes in lived order and marks them read; off: no read, no close, no section, no block line |
 | `PRIME_SITTING_WAKE_ENABLED` | `true` | a game sitting wakes Prime when it passes 3 min and when it ends; at most 2 thoughts name one sitting; the frame shows one sitting line (`orion/prime/sitting.py`; reads `orion:retro:sitting` and `orion:retro:watch` on the bus Redis) |
 | `PRIME_ATTENTION_SCHEMA_LINE_ENABLED` | `true` | the frame shows YOUR ATTENTION SCHEMA: one line from the newest `substrate_attention_self_model` row (what is salient, top-down or bottom-up, its confidence or "unknown"); older than 10 min reads as absent (`orion/prime/attention_line.py`); false = no read, no section |
 | `PRIME_ATTENTION_SCHEMA_PG_DSN` | empty | read-only Postgres for that line; empty = the line says the read is not configured |

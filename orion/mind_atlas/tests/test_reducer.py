@@ -5,7 +5,12 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from orion.mind_atlas.concepts import graph_from_contacts, match_family, parts_from_graph, token_weight
-from orion.mind_atlas.contacts import contacts_from_calls, contacts_from_gpu, contacts_from_rollups
+from orion.mind_atlas.contacts import (
+    contacts_from_calls,
+    contacts_from_gpu,
+    contacts_from_rollups,
+    contacts_from_shown,
+)
 from orion.mind_atlas.cycle import run_mind_atlas_cycle
 from orion.mind_atlas.enrich import enrich_tracts, first_publishers
 from orion.mind_atlas.load import previous_for_match
@@ -16,6 +21,12 @@ from orion.mind_atlas.replay import blank_share_by_kind, rail_day, rail_window, 
 from orion.schemas.mind_atlas import MindAtlasBatchV1
 
 T0 = datetime(2026, 12, 11, 2, 0, tzinfo=timezone.utc)
+
+
+def test_a_catch_up_read_is_primes_not_a_new_organ():
+    # experience_shown.reader_organ holds the reader key prime_catchup for Prime's in-order read.
+    [c] = contacts_from_shown([{"reader_organ": "prime_catchup", "shown_at": T0}, {"reader_organ": "prime", "shown_at": T0}])
+    assert c.src == "prime" and c.count == 2
 
 
 def _hop(src, dst, count=1, latency=1.0):

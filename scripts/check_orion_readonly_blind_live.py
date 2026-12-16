@@ -46,7 +46,9 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                ROOT / "scripts/sql/2026-12-11_grant_orion_readonly_bus_fallback_meta.sql",
                # Forward: a missing apply of the Layer 2 hourly table fails the gate (issue #4995).
                ROOT / "scripts/sql/2026-12-11_grant_orion_readonly_whole_body_structure.sql",
-               ROOT / "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql")
+               ROOT / "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql",
+               # The experience graph, the working context, and the view that hides the shuffle mark (issue #5155).
+               ROOT / "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
@@ -103,6 +105,19 @@ FALLBACK_VIEW_SQL = (
     "WHEN position('payload' in pg_get_viewdef('public.bus_fallback_log_meta'::regclass, true)) > 0 THEN 'payload' "
     "ELSE 'ok' END"
 )
+# Marks hidden until a stored closing time (issue #5155): (relation never readable, the view that opens, its window).
+# One entry per table and column, so a harmless column of the same name elsewhere is not caught.
+BLIND_WINDOWS = (("public.experience_shown_shuffle.shuffled", "orion_scope.experience_shown_shuffle", "now_shuffle"),)
+
+
+def blind_window_sql(view: str, window: str) -> str:
+    """"<closed or open>|<rows the view shows>|<rows there are>". The same closing time the view compares with."""
+    base = "public." + view.split(".", 1)[1]
+    return (f"SELECT (CASE WHEN EXISTS (SELECT 1 FROM public.experience_blind_window WHERE window_id = '{window}' "
+            f"AND closes_at <= now()) THEN 'open' ELSE 'closed' END) || '|' || (SELECT count(*) FROM {view}) "
+            f"|| '|' || (SELECT count(*) FROM {base})")
+
+
 TIME_COLS = ("created_at", "occurred_at", "generated_at", "updated_at", "ingested_at", "completed_at", "started_at",
              "decided_at")
 JSON_COLS_SQL = f"""
@@ -327,6 +342,16 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
             out.append(("fallback_view",
                         "the live bus_fallback_log_meta definition is not the pinned view "
                         f"({defined[0] if defined else 'none'})"))
+    for hidden, view, window in BLIND_WINDOWS:
+        if hidden.rsplit(".", 1)[0] in readable:
+            out.append(("blind_mark", f"orion_readonly can read {hidden}; only {view} may show it, once its window closes"))
+        if view in readable:
+            answer = (read(blind_window_sql(view, window)) or [""])[0].split("|")
+            state, shown, stored = answer if len(answer) == 3 else ("unread", "unknown", "unknown")
+            if state == "unread" or (state == "closed" and shown != "0"):
+                out.append(("blind_mark", f"{view} shows {shown} rows before its window has closed"))
+            elif state == "open" and shown != stored:
+                out.append(("blind_mark", f"{view} still hides rows after its window closed ({shown} of {stored})"))
     # A column the sweep could not finish is not a pass (two same failures in a row reach session start).
     out += [("unswept", f"the content sweep could not finish {u}") for u in unswept]
     return out

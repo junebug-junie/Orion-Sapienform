@@ -15,7 +15,6 @@ import pytest
 import yaml
 
 import app.main as main
-from app.now_read import NowReader
 from app.settings import Settings
 from app.store import TABLES, cols
 from conftest import DSN, NOW, REPO, SERVICE, migration, play
@@ -60,31 +59,6 @@ def test_the_contract_the_table_and_the_registry_name_the_same_columns():
     view = re.search(r"VIEW orion_scope.exploration_work AS(.*?)FROM public", GRANT_SQL.read_text(), re.S).group(1)
     assert tuple(re.findall(r"(?:e\.|AS )([a-z_]+)(?:,|\s*$)", view)) == cols("exploration_work")
     assert f"w.window_id = '{MODE_TEST_WINDOW}'" in GRANT_SQL.read_text()
-
-
-def test_the_now_is_read_once_an_hour_and_a_use_is_recorded_when_a_look_starts_from_it():
-    calls = []
-
-    def http(url, body=None):
-        calls.append((url, body))
-        return {"shown_id": f"s{len(calls)}", "items": [{"event_id": "curiosity_run:a"}]} if body is None else {"used": 1}
-
-    async def go():
-        r = NowReader("http://now", http)
-        assert await r.look_starts("w1", "want:w", NOW) is False
-        assert await r.look_starts("w2", "curiosity_run:a", NOW + timedelta(minutes=5)) is True
-        assert await r.look_starts("w3", "curiosity_run:a", NOW + timedelta(minutes=6)) is False     # one use for one read
-        assert await r.look_starts("w4", "want:w", NOW + timedelta(minutes=61)) is False
-        assert [u.split("?")[0].replace("http://now", "") for u, _ in calls] == [
-            "/temporal-self/now", "/temporal-self/now/use", "/temporal-self/now"]
-        assert "organ=exploration" in calls[0][0] and calls[1][1] == {"shown_id": "s1", "citing_ref": "exploration_work:w2",
-                                                                      "cites": ["curiosity_run:a"]}
-
-        def down(*_):
-            raise OSError("down")
-        r = NowReader("http://now", down)
-        assert await r.look_starts("w", "want:w", NOW) is False and "OSError" in r.health()["last_error"]
-    asyncio.run(go())
 
 
 def test_presence_that_can_not_be_read_is_off():
@@ -227,3 +201,30 @@ def test_orion_reads_the_mode_before_and_after_the_comparison_and_never_during_i
     with pytest.raises(psycopg.errors.InsufficientPrivilege), roles.transaction():
         roles.execute("SET LOCAL ROLE orion_readonly")
         roles.execute("SELECT mode FROM public.exploration_work")
+
+
+def test_the_readers_see_the_view_and_never_the_arm_of_a_look(roles):
+    """As live: the read role, and the views before the tables. What Orion can not read is not there for an explorer either."""
+    from psycopg.rows import dict_row
+    from psycopg_pool import AsyncConnectionPool
+
+    from app.readers import Readers
+
+    for ref in ("curiosity_run:shown", "curiosity_run:hidden"):
+        roles.execute("INSERT INTO temporal_self_event (event_id, day_id, occurred_at, source_kind) VALUES (%s, 'd', %s, 'curiosity_run')", (ref, NOW))
+    roles.execute("CREATE VIEW orion_scope.temporal_self_event AS SELECT * FROM public.temporal_self_event WHERE event_id <> 'curiosity_run:hidden'")
+    roles.execute("GRANT SELECT ON orion_scope.temporal_self_event TO orion_readonly")
+    roles.execute("INSERT INTO scout_look (look_id, scout, region_id, upstream, changed_since, forecast_json, forecast_at, read_at, status, opened_json, "
+                  "surprise_nats, raw_nats, reach, picked_by, grading_json, independent) VALUES ('s', 'organ', 'chronicle:curiosity_run', 'curiosity_run', "
+                  "%s, '{\"coverage\": true, \"lag_s\": 1}', %s, %s, 'changed', '{}', 5, 6, 0.5, 'explore', '{}', true)", (NOW, NOW, NOW))
+
+    async def go():
+        async with AsyncConnectionPool(conninfo=DSN, min_size=1, max_size=2, open=False, kwargs={"autocommit": True, "row_factory": dict_row}) as pool:
+            r = Readers(pool, role="orion_readonly", now=lambda: NOW)
+            assert (await r.open("curiosity_run:shown", domain="organ")).status == "opened"
+            assert (await r.open("curiosity_run:hidden", domain="organ")).status == "not_found"
+            look = (await r.open("scout_look:s", domain="organ")).facts["look"]
+            assert look["surprise_nats"] == 5 and look["forecast_json"] == {"lag_s": 1} and not {"reach", "picked_by"} & set(look)
+            with pytest.raises(Exception, match="permission denied"):
+                await r.rows("SELECT picked_by FROM public.scout_look")
+    asyncio.run(go())

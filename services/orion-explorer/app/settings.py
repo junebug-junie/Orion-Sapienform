@@ -49,7 +49,6 @@ class Settings(BaseSettings):
     # Work in line that cannot run is stopped after this long, counted only while Prime is present.
     waiting_expires_hours: float = Field(72.0, gt=0, alias="EXPLORER_WAITING_EXPIRES_HOURS")
 
-    now_url: str = Field("http://orion-athena-durable-runs:8121", alias="EXPLORER_NOW_URL")
     falkordb_uri: str = Field("redis://orion-athena-falkordb:6379", alias="EXPLORER_FALKORDB_URI")
     falkordb_graph: str = Field("orion_substrate", alias="EXPLORER_FALKORDB_GRAPH")
     # The read-only graph user (config/falkordb/orion_explorer.acl.md). Without it every graph read is unavailable.

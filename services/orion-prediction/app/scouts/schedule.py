@@ -118,7 +118,7 @@ class Scouts:
         self._lock = threading.Lock()                            # two looks at once would both pass the cap
 
     def _all(self, now: datetime) -> dict[str, tuple[list[dict[str, Any]], Optional[ScoutRegionBaselineV1]]]:
-        """Every kind on the list, with its looks and what was accepted. A kind once looked at stays. When the list cannot be read
+        """Every kind on the list that is not retired, with its looks and what was accepted. A kind once looked at stays. When the list cannot be read
         the known regions go on: their looks say ``unavailable``, and a chronicle nobody can read never looks like calm."""
         if self._kinds_at is None or now - self._kinds_at >= KINDS_EVERY:
             try:
@@ -131,7 +131,8 @@ class Scouts:
         for x in self.store.region_looks(now - LEDGER):
             looks.setdefault(x["region_id"], []).append(x)
         accepted = self.store.baselines()
-        return {r: (xs, accepted.get(r)) for r, xs in sorted(looks.items())}
+        gone = {sn.region_id(k) for k in self.sentinel.who.retired}
+        return {r: (xs, accepted.get(r)) for r, xs in sorted(looks.items()) if r not in gone}
 
     def _regions(self, now: datetime) -> dict[str, tuple[list[dict[str, Any]], Optional[ScoutRegionBaselineV1]]]:
         """Those that nobody accepted as ended."""
@@ -212,7 +213,7 @@ class Scouts:
         # Read again every hour: the dates hold only while nothing deletes the oldest row.
         dates = {"oldest_row": self._oldest, "first_calibration_check": self._oldest + timedelta(days=42),
                  "first_hunger_replay": self._oldest + timedelta(days=56)} if self._oldest else {}
-        return {"as_of": now, "regions_unread": self.kinds_error, "regions": out, **dates}
+        return {"as_of": now, "regions_unread": self.kinds_error, "regions": out, "retired": sorted(self.sentinel.who.retired), **dates}
 
 
 __all__ = ["EXPLORE", "INTERVAL", "LOOKS_A_DAY", "Pick", "Region", "Scouts", "expected_surprise", "pick", "region_of", "verdict"]

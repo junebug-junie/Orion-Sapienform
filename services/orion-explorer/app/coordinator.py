@@ -16,7 +16,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional
 from uuid import uuid4
 
-from app.now_read import NowReader
 from app.proposer import Proposer, check_domain
 from app.readers import GRAPH_HOPS, Readers, domain_of
 from app.settings import Settings
@@ -49,11 +48,10 @@ PresenceNow = Callable[[], Awaitable[tuple[str, str, str]]]
 class Coordinator:
     """Chooses, admits and runs the looks. One instance for each process; the ledger is the only memory it needs."""
 
-    def __init__(self, settings: Settings, store: Store, readers: Readers, presence: PresenceNow, *, now_reader: Optional[NowReader] = None,
-                 proposer: Optional[Proposer] = None, clock_kinds: Mapping[str, str] = {}, organ_of: Mapping[str, str] = {},
+    def __init__(self, settings: Settings, store: Store, readers: Readers, presence: PresenceNow, *, proposer: Optional[Proposer] = None, clock_kinds: Mapping[str, str] = {}, organ_of: Mapping[str, str] = {},
                  rng: Optional[random.Random] = None, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self.s, self.store, self.readers, self.presence = settings, store, readers, presence
-        self.now_reader, self.proposer = now_reader, proposer
+        self.proposer = proposer
         self.clock_kinds, self.organ_of = dict(clock_kinds), organ_of
         self.rng, self.now = rng or random.SystemRandom(), now
         self.limits, self.replay_passed = ChainLimits(), rules.REPLAY_PASSED
@@ -130,8 +128,6 @@ class Coordinator:
         # No mode here: while the comparison of modes runs, Orion can read this log.
         logger.info("look_started work_id=%s chain_id=%s domain=%s start=%s depth=%d", work.work_id, work.chain_id, work.domain,
                     work.start_ref, work.depth)
-        if self.now_reader is not None and not work.steps_json:
-            await self.now_reader.look_starts(work.work_id, work.start_ref, now)
         task = asyncio.create_task(self._run(work), name=f"look-{work.work_id}")
         self._running[work.work_id] = (work, task)
 
@@ -465,7 +461,6 @@ class Coordinator:
     def health(self) -> dict[str, Any]:
         return {**self.last, "running": len(self._running), "starts": len(self.starts), "last_error": self.last_error,
                 "scout_looks": self.store.looks_error or "ok", "starts_unread": self.readers.starts_unread, "graph": "ok" if self.readers.graph else self.readers.graph_error,
-                "now": self.now_reader.health() if self.now_reader else None,
                 "possible_links_error": self.proposer.last_error if self.proposer else None}
 
     async def report(self, *, hide: bool) -> dict[str, Any]:

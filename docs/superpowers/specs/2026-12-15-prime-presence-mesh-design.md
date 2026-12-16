@@ -722,7 +722,7 @@ With it: at most 3 of the 15 daytime calls an hour, so a 10-call investigation t
 
 Every message is a nudge about a stored row. A lost one costs time, not work.
 
-**Integration gate.** New organ `exploration` in `config/integration/organs.yaml`. It emits `exploration_finding` through Temporal Self. Explorers read `GET /temporal-self/now`, and record a use when an experience shown there is the start of a look. Presence changes are not an organ's experience; the registry needs an exemption with that reason.
+**Integration gate.** New organ `exploration` in `config/integration/organs.yaml`. It emits `exploration_finding` through Temporal Self. Explorers read `GET /temporal-self/now`, and record a use when an experience shown there is the start of a look. (Changed on Orion's review of PR #5254: not in Stage C. Code picks that use, and the first use settles an open `output_used` act as used. Stage D adds the read once such a use is kept out of that grade.) Presence changes are not an organ's experience; the registry needs an exemption with that reason.
 
 **Who does what.**
 

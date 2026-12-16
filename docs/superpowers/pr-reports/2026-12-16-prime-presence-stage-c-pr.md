@@ -63,6 +63,7 @@ Prime's loop and curiosity runs look only when something wakes them. Stage A sto
 - **Differs from the design.**
   - The charge for looking often is fixed at the size of a full day of looks. A charge that grew with the count let a region look surprising just because it was looked at early.
   - One silence is one episode. It ends when a row comes back, and the row that ended it is kept.
+  - Explorers do not read Orion's now. The design asked for it. Code would pick the use, and the first use can settle one of Orion's acts as used.
   - The measured cost of a look is about 0.1 s, so the 600 s a day in the design is far too large. A real budget is proposed after 7 days (issue #5253).
 - **About the size.** 76 files, 55 of them new. Issue #5157 asks for one PR; each task is its own commit.
 
@@ -82,13 +83,13 @@ Prime's loop and curiosity runs look only when something wakes them. Stage A sto
 
 - Added: `ScoutLookV1`, `ScoutRegionBaselineV1`, `ExplorationWorkV1`, `WorkChainV1`, `ExplorationFindingV1`, `LinkCandidateV1` and their small parts. Tables `scout_look`, `scout_region_baseline`, `exploration_work`, `work_chain`, `exploration_finding`, `link_candidate`. Routes on orion-prediction: `GET /scouts/census`, `GET /scouts/regions`, `POST /scouts/regions/{id}/accept`. Routes on orion-explorer: `GET /health`, `GET /exploration/now`, `GET /exploration/chain/{id}`.
 - Removed: none. Renamed: none.
-- Behavior changed: orion-durable-runs knows the organ `exploration` when it reads the now, so those reads stay out of the shuffle test.
+- Behavior changed: none in services that exist today.
 - Compatibility notes: no channel is added. orion-explorer listens to `orion:prime:presence` and sends only its heartbeat.
-- The organ `exploration` is exempt from emitting events until issue #5158.
+- The organ `exploration` is exempt from emitting events and from reading Orion's now until issue #5158.
 
 ## Env/config changes
 
-- Added keys: `SCOUTS_ENABLED` in orion-prediction. In orion-explorer: the service keys, `SCOUTS_SHADOW` and 19 keys that start with `EXPLORER_`.
+- Added keys: `SCOUTS_ENABLED` in orion-prediction. In orion-explorer: the service keys, `SCOUTS_SHADOW` and 18 keys that start with `EXPLORER_`.
 - Removed keys: none. Renamed keys: none.
 - `.env_example` updated: yes, both.
 - local `.env` synced: yes, and `--check` exits 0.
@@ -100,8 +101,9 @@ Prime's loop and curiosity runs look only when something wakes them. Stage A sto
 1. Provenance: `services/orion-prediction/app/scouts/forecast.py`, from row counts in `temporal_self_event`, read as Orion reads it.
 2. Independence: it shares its rows with any count of the same events. Never put both in one model. Each look stores which of Orion's own acts could have moved it, and says "unknown" when the rows name no work.
 3. Theory: surprise as minus the log of the probability, less a charge for looking often (a Bonferroni charge).
-4. Live data, read-only, 08:22 UTC: 19 regions, 99.1 to 100% ordinary over 2,128 windows, so it can rest. That is flattering: the same 28 days were used to fit it. 6 windows crossed the line against about 3.5 expected: 3 are one chat evening (11-27), 1 is an outage of orion-prediction (11-24), 2 are unexplained. In 192 windows with only earlier data, none crossed. The 21 crossings in the design were not reproduced.
+4. Live data, read-only, 08:22 UTC: 19 regions with a forecast that still write (24 kinds clear the bar; 2 are retired and 3 are too young), 99.1 to 100% ordinary over 2,128 windows, so it can rest. That is flattering: the same 28 days were used to fit it. 6 windows crossed the line against about 3.5 expected: 3 are one chat evening (11-27), 1 is an outage of orion-prediction (11-24), 2 are unexplained. In 192 windows with only earlier data, none crossed. The 21 crossings in the design were not reproduced.
 5. Existing mechanism: orion-prediction had no forecast of rows by organ.
+   **Whose doing it was**, over the last 28 windows of all 24 kinds (11:37 UTC, 672 windows): independent 446 (66%), not independent 39 (6%), unknown 187 (28%). So 72% were traced, and at least half is the bar. `presence_transition` was independent in 2 of 28: that region cannot be judged. The unknowns are mostly rows that do not name the work behind them, in windows where Prime had something under way.
 6. Reversibility: one flag, two tables, no reader but orion-explorer, which makes nothing of it in shadow.
 
 **The six findings.** Never turned into one unit, and each compared only with its own kind. They share the same links, so they are not independent of each other; each names its source. Live, read-only, 300 looks at 08:57 UTC, ledger in a throw-away database:
@@ -125,11 +127,11 @@ Provenance: `orion/exploration/findings.py`. Existing mechanism: none walks stor
 
 ```text
 services/orion-explorer/tests on a throw-away Postgres 16: 52 passed
-services/orion-prediction/tests -k scout on the same Postgres: 66 passed
+services/orion-prediction/tests -k scout on the same Postgres: 67 passed
 orion/exploration/tests, role SQL and hidden-label SQL tests: 49 passed
 static gate commands from orion-static-gates.yml: 54 run, 0 failed. Not run: dependency install, one watchdog step, Hub frontend.
 services/orion-prediction/tests, all: 726 passed, 27 failed on this machine, which has no statsmodels and no prophet.
-  Most errors name those two; I did not trace every one. None is a sentinel test. In a fresh environment with both packages, before the last fixes: 739 passed, 8 skipped. GitHub CI decides.
+  Most errors name those two; I did not trace every one. None is a sentinel test. In a fresh environment with both packages, before the last fixes: 739 passed, 8 skipped. GitHub CI, which has both: 753 passed, 0 failed.
 env --check: exit 0
 ```
 
@@ -177,6 +179,19 @@ Three review passes by subagents: the sentinels, the explorer, and then the whol
 - Finding: `SCOUTS_SHADOW` was also a key of orion-prediction, where it did nothing.
   - Fix: removed there.
 
+Orion's first review (8 questions) added these:
+
+- Finding: the explorer's read of the now wrote uses picked by code. Such a use can settle one of Orion's real acts as used.
+  - Fix: the read is removed until Stage D. The same question for two older readers is issue #5266.
+- Finding: two retired kinds of event would have been looked at as silent organs.
+  - Fix: a `retired` list.
+  - Evidence: `test_a_retired_kind_is_never_looked_at_and_the_list_is_the_clock_registrys`.
+- Finding: no test ran the explorer's reads through Orion's views.
+  - Fix: one does now, and the explorer no longer reads `coverage` of a look.
+  - Evidence: `test_the_readers_see_the_view_and_never_the_arm_of_a_look`.
+- Finding: the page for the graph user said that FalkorDB has no logins. It has one, `orion_curiosity`.
+  - Fix: corrected.
+
 ## Please know
 
 - While building, one subagent printed four attention labels of Prime's thoughts from 2026-12-16, and another counted links by writer and kind with no date limit, so it saw totals of what was cited after 2026-12-01. Nothing was scored or joined to an outcome.
@@ -216,14 +231,14 @@ To stop it later: `EXPLORER_ENABLED=false` and `SCOUTS_ENABLED=false`, or Prime'
 - Mitigation: the expected effect is stored as empty, not guessed. No finding is made in shadow.
 
 - Severity: low
-- Concern: two kinds of event are dead (`reverie_chain`, `expectation_verdict`) and will show as silent.
-- Mitigation: Juniper or a session marks them as ended through the accept route.
+- Concern: a kind of event that is retired or renamed later will show as silent.
+- Mitigation: it goes on the `retired` list, which a test keeps equal to the clock registry. `reverie_chain` and `expectation_verdict` are on it.
 
 - Severity: low
 - Concern: graph looks stop after each FalkorDB restart.
-- Mitigation: they are stored as unavailable, and `/health` says it.
+- Mitigation: they are stored as unavailable, and `/health` says it. Issue #5267.
 
-Issues opened: issue #5252, issue #5253. Issues closed: none.
+Issues opened: issue #5252, issue #5253, issue #5266, issue #5267. Issues closed: none.
 
 ## PR link
 

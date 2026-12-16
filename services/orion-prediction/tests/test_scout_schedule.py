@@ -273,3 +273,15 @@ def test_a_look_never_leaves_the_ledger():
     text = "\n".join(p.read_text() for p in (Path(sc.__file__).parent).glob("*.py"))
     assert set(re.findall(r"(?:INSERT INTO|UPDATE|DELETE FROM) (\w+)", text)) == {"scout_look", "scout_region_baseline"}
     assert not re.search(r"publish\(|httpx|requests|llm", text, re.I)
+
+
+def test_a_retired_kind_is_never_looked_at_and_the_list_is_the_clock_registrys():
+    s, stub, clock = scouts(["reading_turn", "reverie_chain", "expectation_verdict"])
+    for _ in range(6):
+        s.step(True)
+        clock["now"] += timedelta(hours=1)
+    assert {kind for kind, _, _ in stub.calls} == {"reading_turn"}
+    got = s.regions()
+    assert [r["region_id"] for r in got["regions"]] == ["chronicle:reading_turn"] and got["retired"] == ["expectation_verdict", "reverie_chain"]
+    text = (Path(__file__).resolve().parents[3] / "config/rhythm/clocks.yaml").read_text()
+    assert set(re.findall(r'temporal_kind:(\w+): "retired', text)) == set(WHO.retired)

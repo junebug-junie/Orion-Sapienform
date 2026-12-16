@@ -39,8 +39,8 @@ joining checks run out of time, the look says so (`result_json.unchecked`).
 It writes `exploration_work`, `work_chain`, `exploration_finding` and `link_candidate`, and is their only writer. At the first context-led
 look it also stores when the comparison of modes closes: one row in `experience_blind_window`, the first midnight after 28 days. It logs in as
 `orion_explorer` and reads the rest as `orion_readonly`, so it sees what Orion sees. It also reads `scout_look`, FalkorDB (read-only
-user), the stored memory vectors in Chroma, `GET /temporal-self/now` (once an hour; a look that starts from something shown there is
-recorded as a use), and `orion:prime:presence`. It publishes only its heartbeat.
+user), the stored memory vectors in Chroma, and `orion:prime:presence`. It does not read Orion's
+now: a use picked by code could settle one of Orion's open acts as used (`orion/grammar/output_used.py`). Stage D decides that (issue #5158). It publishes only its heartbeat.
 
 `exploration_work.mode` is hidden from Orion, in the view and in the routes, only while the comparison of modes runs (window
 `exploration_mode` in `experience_blind_window`). Before and after, everything is open. Logs never hold it.
@@ -62,8 +62,7 @@ has anyone at the other end yet.
    `python3 scripts/check_orion_explorer_writes_live.py`.
 3. With her yes: `scripts/sql/2026-12-16_grant_orion_readonly_exploration.sql`, then `python3 scripts/check_orion_readonly_blind_live.py`.
 4. With her yes: the graph user, `config/falkordb/orion_explorer.acl.md`. Without it every graph look is `unavailable`.
-5. Deploy orion-durable-runs first: it must know the organ `exploration` before that organ reads the now, or the reads would count
-   in the shuffle test. Then `scripts/safe_docker_build.sh orion-explorer`.
+5. `scripts/safe_docker_build.sh orion-explorer up -d --build`.
 
 To stop it: `EXPLORER_ENABLED=false` (no look starts, the routes answer), or Prime's own switch.
 

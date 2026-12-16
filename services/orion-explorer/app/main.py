@@ -27,7 +27,6 @@ from orion.schemas.exploration import HIDDEN_WORK_FIELDS
 from orion.schemas.presence import PRIME_PRESENCE_CHANNEL, PRIME_PRESENCE_KEY, parse_presence, presence_now
 
 from app.coordinator import Coordinator
-from app.now_read import NowReader
 from app.proposer import Proposer
 from app.readers import Readers
 from app.settings import Settings, get_settings
@@ -75,7 +74,7 @@ def build(s: Settings, pool: Any, presence: Any) -> Coordinator:
     store, readers = Store(pool), Readers(pool, graph=graph)
     readers.graph_error = graph_error
     clocks = {c.id: c.source.temporal_source_kind for c in load_clock_registry().clocks.values() if c.source.temporal_source_kind}
-    return Coordinator(s, store, readers, presence, now_reader=NowReader(s.now_url), clock_kinds=clocks, organ_of=load_organs().organ_of,
+    return Coordinator(s, store, readers, presence, clock_kinds=clocks, organ_of=load_organs().organ_of,
                        proposer=Proposer(store, readers, s.chroma_url) if s.candidates_enabled else None)
 
 

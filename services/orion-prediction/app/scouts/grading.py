@@ -50,6 +50,7 @@ class Provenance:
         self.by_family = {f: o for o, e in organs["organs"].items() for f in e.get("families") or ()}
         self.writers = {t["name"].removeprefix("public."): s for s, e in writers["services"].items() for t in e.get("tables") or ()}
         self.writers |= sources["written_by"]
+        self.retired = frozenset(sources["retired"])
         producers = {c["name"]: c.get("producer_services") or [] for c in channels["channels"]}
         self.publishers = {t: sorted({p for c in cs for p in producers.get(c, ())}) for t, cs in sources["channels"].items()}
 

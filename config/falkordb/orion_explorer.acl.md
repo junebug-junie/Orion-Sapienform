@@ -2,8 +2,9 @@
 
 WAITS FOR JUNIPER'S YES. Nothing has been created.
 
-orion-explorer looks at named things in the concept graph. Today FalkorDB has no logins, so any service that can reach it can write
-every graph. This user can run one command, `GRAPH.RO_QUERY`, on one graph, `orion_substrate`.
+orion-explorer looks at named things in the concept graph. Today FalkorDB's `default` user has no password and may do everything, so any service that can
+reach it can write every graph. This user limits orion-explorer and nobody else. One other login exists, `orion_curiosity`, which Hub sets
+again before every run. This user can run one command, `GRAPH.RO_QUERY`, on one graph, `orion_substrate`.
 
 ```text
 user orion_explorer on resetkeys resetchannels %R~orion_substrate -@all +graph.ro_query

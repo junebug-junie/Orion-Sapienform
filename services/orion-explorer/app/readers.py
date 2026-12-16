@@ -208,7 +208,7 @@ SELECT m.memory_id::text AS id FROM episode_memory m WHERE m.status = 'active'
 ORDER BY m.created_at DESC LIMIT 100
 """
 LOOK_SQL = """
-SELECT look_id, scout, region_id, upstream, window_start, forecast_json, forecast_at, read_at, status, surprise_nats, raw_nats,
+SELECT look_id, scout, region_id, upstream, window_start, forecast_json - 'coverage' AS forecast_json, forecast_at, read_at, status, surprise_nats, raw_nats,
        opened_json, grading_json, independent, reason
 FROM scout_look WHERE look_id = %(id)s
 """

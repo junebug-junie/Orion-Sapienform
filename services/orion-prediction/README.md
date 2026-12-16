@@ -500,7 +500,8 @@ About every 24 minutes the loop makes one look, at most 60 a day:
 - **Shadow**. A look never leaves `scout_look`. Its reader, orion-explorer, has the switch (`SCOUTS_SHADOW`, there): no finding while true.
 - **Endpoints**. `GET /scouts/census?hours=6`, `GET /scouts/regions` (never reach, the arm or a score: they are hidden while the
   comparison of modes runs), `POST /scouts/regions/{id}/accept` with `{"accepted_by": "...", "ended": false}`: what the region does
-  now is its new normal, or it has ended (an ended region can be accepted again). `regions_unread` says why the list of regions is
+  now is its new normal, or it has ended (an ended region can be accepted again). Kinds that nothing writes any more are listed in
+  `config/prediction/scout_sources.yaml` (`retired`) and never looked at. `regions_unread` says why the list of regions is
   old. `/health` `scouts` holds the last look.
 - **Kill switch** `SCOUTS_ENABLED=false`. Tables: `services/orion-sql-db/manual_migration_scout_look_v1.sql`, then
   `scripts/sql/2026-12-16_grant_orion_prediction_scouts.sql` and `scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql`.

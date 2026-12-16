@@ -3,7 +3,7 @@
 # temporal_self_event only copies rows, so its own writer says nothing. Each row names its source_table. That table's writer is in
 # config/integration/postgres_table_writers.yaml. Where the writer is orion-sql-writer, the service that PUBLISHED the row is the
 # producer of one of the channels below (orion/bus/channels.yaml): all its producers are kept, for a row does not say which. A table missing here cannot be traced, and a look that counted
-# its rows is graded `independent: unknown`. This file decides nothing else: no kind and no organ is let in or kept out by it.
+# its rows is graded `independent: unknown`. The last list is the only one that keeps a kind out.
 
 channels:            # tables that orion-sql-writer fills, and the channels it fills them from
   chat_history_log: ["orion:chat:history:log", "orion:chat:history:turn"]
@@ -20,3 +20,8 @@ written_by:          # source_table values that are no table: the service that w
   physiology: orion-durable-runs
   regulation: orion-durable-runs
   self_monitor: orion-durable-runs
+
+# Kinds that nothing writes any more. Their silence is known, so no sentinel looks at them and they never read as changed. The same
+# kinds are called "retired" in config/rhythm/clocks.yaml: tests/test_scout_schedule.py keeps the two equal. A kind that only changed
+# its name belongs here under the old one; the new one is its own region, with its own history.
+retired: [expectation_verdict, reverie_chain]

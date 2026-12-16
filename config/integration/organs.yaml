@@ -345,7 +345,8 @@ organs:
   exploration:
     # Prime presence Stage C (issue #5157, docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md): orion-explorer follows
     # stored links between Prime's thoughts and keeps what it finds in its own tables.
-    reads_now: services/orion-explorer/app/now_read.py
+    reads_now: null
+    exempt_read: "Stage C runs in shadow, and code would pick the cite: no model reads the list. A use row is not harmless: the first one settles an open output_used act as used (orion/grammar/output_used.py), so a chance meeting of a look and a shown row would grade Orion's real acts. It comes with the delivery of Stage D (issue #5158), once such a use is kept out of that grade."
     exempt_emit: "Stage C runs in shadow: a finding stays in exploration_finding, which Orion can read, and reaches neither the now nor Prime. Delivery is Stage D (issue #5158): that patch adds the TemporalSourceKind and its reader and removes this exemption. Writing findings into temporal_self_event before anyone has read a week of them would put unproven output into every organ's now."
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.

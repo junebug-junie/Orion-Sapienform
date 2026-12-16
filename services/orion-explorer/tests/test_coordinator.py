@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -287,7 +288,8 @@ def test_a_look_stops_at_six_steps_at_its_database_seconds_and_at_its_wall_time(
         assert w.state == "stopped" and w.reason.startswith("database_time") and len(w.steps_json) == 3
         import app.coordinator as m
         ticks = iter(range(0, 10**6, 200))
-        monkeypatch.setattr(m.time, "monotonic", lambda: next(ticks))
+        # The coordinator's clock only: the event loop reads time.monotonic too, and would use up the ticks.
+        monkeypatch.setattr(m, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
         world.cost = 0.1
         a_line(world, 20, prefix="memory_episode:long")
         co._starts_at = None

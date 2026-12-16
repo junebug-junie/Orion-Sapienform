@@ -20,7 +20,7 @@ OWN = {"public.exploration_work": "INSERT,UPDATE", "public.work_chain": "INSERT,
        "public.link_candidate": "INSERT,UPDATE", "public.experience_blind_window": "INSERT"}
 PSQL = ["docker", "exec", "-u", "postgres", "-i", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney"]
 
-CAN_WRITE_SQL = f"""
+CAN_WRITE_SQL = rf"""
 WITH me AS (SELECT r.oid, r.rolname FROM pg_roles r WHERE pg_has_role('{ROLE}', r.oid, 'MEMBER'))
 SELECT DISTINCT n.nspname || '.' || c.relname || '|' || p.priv
   FROM me, pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace

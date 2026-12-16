@@ -1,0 +1,114 @@
+## Why this exists
+
+A message Juniper types could wait up to three minutes before Orion's Mind started on it. `orion-mind` did one run at a time, in the order they arrived, and background work (world-pulse reading, curiosity, PR review round-ups) used the same line. The GPU pool puts Juniper's turn first, but her turn had to get through that line before the pool saw it.
+
+## The broader arc
+
+Mind should help Orion's conversation, not hold it up. The proposal for a standing picture that Mind keeps between turns is on branch `docs/mind-as-prime-organ` (`docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md`), beside epic issue #5159. It puts new background thinking on durable runs. This PR only fixes the line that exists today.
+
+## What came before
+
+- Commit b6c91398f7 (2026-11-13) moved Mind runs off the main loop, because a run froze the whole service. It kept one run at a time on purpose. This PR keeps that within each kind of run.
+- PR #5277 made Mind finish its work on long typed messages. That holds the line longer, so this matters more.
+
+## Related tickets
+
+- Juniper's message can wait behind a background Mind run: issue #5284. Fixes #5284.
+- The live check of PR #5277 needs a view for Orion: issue #5281. It can also read the stored waiting time from this PR.
+
+## What this changes
+
+Once deployed, a message Juniper types starts in Mind at once, even while background runs are going. Each run also records how long it waited, and the service's health page shows whether a run is in progress, so a restart can be timed to cut nothing.
+
+## What this does not do
+
+- It does not make Mind's own three steps faster.
+- It does not interrupt model calls already running. Her turn can still wait if every slot on that model is busy, or behind an earlier live turn of hers.
+- It does not make Mind runs survive a restart.
+- It is not deployed. The effect on live turns is UNVERIFIED.
+
+## Summary
+
+- Two lanes in `orion-mind`: Juniper's turns, and everything else. Each still does one run at a time.
+- `slot_wait_ms` is stored in the run's `timing_ms_by_phase`, and logged as `mind_run_slot lane=... waited_ms=...`.
+- `/health` has `mind_runs_in_progress` for each lane.
+
+## Outcome moved
+
+Measured before, orion-mind log, 2026-12-16 17:19 to 18:54 UTC: 29 runs, all background. The single lane was busy at least 28% of the time, for 25 to 180 seconds a run, and 7 runs had waited for the one before.
+
+After: test only. With one background run going and another queued, a live turn starts in under 50 ms. The same test fails when the lanes are joined again.
+
+## Current architecture
+
+`/v1/mind/run` took one `asyncio.Lock` around the whole run, with no order of importance and no record of the wait.
+
+## Architecture touched
+
+The `/v1/mind/run` route and `/health` in orion-mind. A turn is live when `engine.carries_live_turn` says so, the same test that already picks the GPU route.
+
+Her turns keep a lane of their own instead of no lock at all, because model replies come back on a channel named after the turn's id. Two overlapping runs of one turn could read each other's answers.
+
+## Files changed
+
+- `services/orion-mind/app/main.py`: the two lanes, the stored wait, the health field
+- `services/orion-mind/tests/test_mind_run_off_event_loop.py`: the new behavior, and the old rules for each lane
+- `services/orion-mind/tests/test_prime_loop.py`: the stand-in reply needs the timing field
+- `services/orion-mind/README.md`: how it works; also corrects an old line that said runs block Prime's loop
+
+## Schema / bus / API changes
+
+- Added: `mind_runs_in_progress` on `GET /health`; key `slot_wait_ms` in the existing `timing_ms_by_phase` map.
+- Removed: none. Renamed: none.
+- Behavior changed: one live and one background Mind run can now overlap.
+- Compatibility notes: no contract model changed.
+
+## Env/config changes
+
+- None.
+
+## Tests run
+
+```text
+services/orion-mind: pytest tests -q -> 578 passed
+Lanes joined again on purpose -> test_a_juniper_turn_does_not_wait_behind_background_runs fails
+```
+
+## Evals run
+
+```text
+orion-mind has no evals folder.
+```
+
+## Docker/build/smoke checks
+
+```text
+No image built. Python only, no dependency change.
+```
+
+## Review findings fixed
+
+A review in a subagent, by hand because the review skill was not available there, found no defects. It tried five deliberate breaks, and each failed a test. Limits it named:
+
+- If the caller gives up first (210 s), the run is not stored, so the longest waits appear only in the log line. Stored waits will read a little low.
+- Turns in a third-party room carry no Juniper mark, so they stay in the background lane.
+
+## Restart required
+
+After merge, and only with Juniper's yes:
+
+```bash
+scripts/safe_docker_build.sh orion-mind up -d --build
+```
+
+Prime pauses for about 7 seconds, plus stopping the old container. A Mind run in progress is cut. The image running now has no health field for that, so check the log first.
+
+## Risks / concerns
+
+- Severity: low
+- Concern: one more Mind run can be active at once, so two sets of model calls can be waiting.
+- Mitigation: the GPU pool already queues and ranks them, and Prime's calls already overlap Mind runs in this process today.
+
+## PR link
+
+PR_LINK

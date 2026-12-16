@@ -90,7 +90,7 @@ None.
 
 Run locally, with a throwaway Postgres for the database tests:
 
-- `orion-durable-runs`: `test_physiology_report.py`, 41 passed. It includes the whole report against real Postgres, now with a hecate row.
+- `orion-durable-runs`: `test_physiology_report.py`, 42 passed. It includes the whole report against real Postgres, now with a hecate row.
 - `orion-sql-writer`: the four energy files, 69 passed.
 - `orion/energy`, `orion/grammar/tests`, `orion/physiology`: 720 passed.
 - All other `orion-sql-writer` tests that load here: the only failures are vision and person tests that need tables my empty database lacks.
@@ -98,7 +98,7 @@ Run locally, with a throwaway Postgres for the database tests:
 
 ## Evals run
 
-`act_energy_closure.py --day 2026-12-15`, read-only on live data: PASS. circe and athena still close, with no negative hours. The eval does not cover hecate; the table above does.
+`act_energy_closure.py` now covers hecate by default. Read-only on live data for 2026-12-15 and 2026-12-16 (to 06:00 UTC): PASS on all three hosts. On 12-16 the one measured hecate act cost 27.80 Wh by the per-act path and 27.71 Wh by the hourly path. Its cards alone were 14.69 Wh.
 
 ## Docker/build/smoke checks
 
@@ -114,10 +114,24 @@ Not run locally. No dependency, port or compose change.
   - Evidence: `test_report_sql_on_postgres` passes.
 - Finding: a failed read of hecate's daily average would also have dropped circe's and athena's.
   - Fix: it is its own read now.
+- Finding (Orion): an hour with both a host's own rows and PDU rows could average the two meters.
+  - Fix: one meter per hour, the host's own when it has any.
+  - Evidence: the mixed hour in `test_report_sql_on_postgres`.
+- Finding (Orion): "asleep or its reporter is down" could not tell the two apart.
+  - Fix: the note now also says what the PDU reads for the silent host, next to its rest.
+  - Evidence: `test_a_silent_host_says_what_the_pdu_reads_for_it`.
+- Finding (Orion): the energy check did not cover hecate.
+  - Fix: hecate is in its default hosts.
 
 ## Restart required
 
-`orion-sql-writer` and `orion-durable-runs`, from the clean primary checkout after merge. Each needs Juniper's yes.
+`orion-sql-writer` and `orion-durable-runs`, from the clean primary checkout after merge. Each needs Juniper's yes. Both must be recreated on a new image.
+
+Verified only when all three hold:
+
+1. `orion_energy_attribution_hourly` has `host = 'hecate'` rows with `covered_sec` near 3600.
+2. `GET /physiology/report?sections=hosts` shows hecate's watts, within a minute of the PDU value on athena's `GET :8100/health`.
+3. `act_energy_closure.py` passes for a day after the deploy.
 
 ## Risks / concerns
 
@@ -125,7 +139,7 @@ Not run locally. No dependency, port or compose change.
 - Card idle levels come from the day before. After a day asleep, an act on hecate still has no cost, and its basis says `no_idle_floor`. The hourly row still has the total, but cannot split it. Unchanged by this PR.
 - The PDU is polled every 60 s, so a short act sees a reading up to a minute old.
 
-Issues closed: issue #5232. Issues opened: none.
+Issues closed: issue #5232. Issues opened: issue #5236 (a machine that stops reporting keeps its last watts in the hourly totals) and issue #5237 (the body map has no organ for `orion/grammar/`).
 
 ## PR link
 

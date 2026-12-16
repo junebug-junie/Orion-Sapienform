@@ -526,8 +526,11 @@ _PROXY_AT_ROW = """
     AND c.measurements_proxied->s.node @> '["chassis_watts"]'::jsonb  -- never a silent host's replayed value
   ORDER BY c.observed_at DESC LIMIT 1
 """
+#: One meter per hour: the host's own rows when the hour has any, else its PDU-paired rows, never an average
+#: of both.
 HOSTS_OVERHEAD_SQL = """
-SELECT node, date_trunc('hour', "timestamp"::timestamptz) AS hr,
+SELECT DISTINCT ON (node, hr) node, hr, ch, gpu, cpu, cpu_idle FROM (
+SELECT node, date_trunc('hour', "timestamp"::timestamptz) AS hr, measurements ? 'chassis_watts' AS own,
        AVG(COALESCE((measurements->>'chassis_watts')::float, p.ch)) AS ch,
        AVG((measurements->>'gpu_watts_total')::float) AS gpu,
        AVG((measurements->>'cpu_watts_total')::float) AS cpu,
@@ -536,17 +539,24 @@ FROM orion_biometrics_summary s LEFT JOIN LATERAL (""" + _PROXY_AT_ROW + """) p 
 WHERE node = ANY(%(hosts)s) AND "timestamp" >= %(fit_since)s AND "timestamp" < %(until_ts)s
   AND (measurements ? 'chassis_watts' OR p.ch IS NOT NULL)
   AND measurements ? 'gpu_watts_total' AND measurements ? 'cpu_watts_total'
-GROUP BY 1, 2
+GROUP BY 1, 2, 3
+) h ORDER BY node, hr, own DESC
 """
-#: The PDU reading beside each host's NEWEST row, for hosts whose row has no wall watts.
+#: Per host: the PDU reading beside its NEWEST row (``ch``, when that row has no wall watts), and the newest PDU
+#: reading of the last 3 min (``latest_w``), which is there when the host itself reports nothing.
 HOSTS_PROXY_NOW_SQL = """
-SELECT s.node, p.ch
+SELECT n.node, p.ch, l.latest_w
 FROM unnest(%(hosts)s::text[]) AS n(node)
-CROSS JOIN LATERAL (
+LEFT JOIN LATERAL (
   SELECT b.node, b."timestamp", b.measurements FROM orion_biometrics_summary b
   WHERE b.node = n.node ORDER BY b."timestamp" DESC LIMIT 1
-) s
-CROSS JOIN LATERAL (""" + _PROXY_AT_ROW + """) p
+) s ON true
+LEFT JOIN LATERAL (""" + _PROXY_AT_ROW + """) p ON true
+LEFT JOIN LATERAL (
+  SELECT (c.measurements_by_node->n.node->>'chassis_watts')::float AS latest_w FROM orion_biometrics_cluster c
+  WHERE c.observed_at > %(latest_since)s AND c.measurements_proxied->n.node @> '["chassis_watts"]'::jsonb
+  ORDER BY c.observed_at DESC LIMIT 1
+) l ON true
 """
 _OVERHEAD_CACHE: dict[tuple, tuple[datetime, tuple[list[dict], str]]] = {}
 
@@ -1452,6 +1462,7 @@ def shape_hosts(bio_rows: Sequence[Mapping], rest_rows: Sequence[Mapping], daily
             meas[str(r.get("node"))] = (ts, m)
     rest = {str(r.get("node")): r for r in rest_rows}
     proxy = {str(r.get("node")): _f(r.get("ch")) for r in proxy_rows}
+    latest = {str(r.get("node")): _f(r.get("latest_w")) for r in proxy_rows}
     own_daily = {str(r.get("node")) for r in daily_rows}
     daily: dict[str, list[dict]] = {}
     # The hourly rollup's days only for a host on the PDU reading now that has none of its own.
@@ -1568,7 +1579,7 @@ def shape_hosts(bio_rows: Sequence[Mapping], rest_rows: Sequence[Mapping], daily
         })
         if chassis is None:
             missing.append({"section": "hosts", "reason": f"{host}: no chassis_watts on its newest row, and no PDU "
-                            "reading made for it: its draw now and above-rest are unknown"})
+                            "reading made for it within 75 s of that row: its draw now and above-rest are unknown"})
         if rest_w is None:
             missing.append({"section": "hosts", "reason": f"{host}: no pinned rest in rest_body.yaml, so above-rest is unknown"})
         if any(_CONTAINER_ID_RE.match(c["name"]) for c in containers[:HOST_TOP_CONTAINERS]):
@@ -1577,13 +1588,20 @@ def shape_hosts(bio_rows: Sequence[Mapping], rest_rows: Sequence[Mapping], daily
     out.sort(key=lambda h: -(h["chassis_w_now"] or 0.0))
     if proxied:
         missing.append({"section": "hosts", "reason": f"wall watts for {', '.join(proxied)} are measured, but by the PDU "
-                        "reading athena makes for it, not its own row (polled every 60 s); its recent floor is not computed"})
+                        "reading athena makes for it, not its own row (polled every 60 s, stored every ~15 s); its recent floor is not computed"})
     if recent_idle_hosts:
         missing.append({"section": "hosts", "reason": f"card rests on {', '.join(recent_idle_hosts)} are the last 7 days' "
                         f"5th percentile (per-card watts began 2026-10-29, after the pinned window {window_words})"})
     if asleep:
         missing.append({"section": "hosts", "reason": f"no biometrics row in the last 15 min for {', '.join(asleep)} "
                         "(asleep or its reporter is down): not shown"})
+        for host in asleep:
+            if latest.get(host) is not None:
+                host_rest, _ = _pinned_rest(pinned.get(host))
+                rest_words = f", its rest is {host_rest:.0f} W" if host_rest is not None else ""
+                missing.append({"section": "hosts", "reason": f"{host} reports nothing itself, but the PDU reads "
+                                f"{latest[host]:.0f} W for it now{rest_words}: near rest means asleep, well above means "
+                                "awake with its reporter down"})
     for note in att_notes:
         missing.append({"section": "hosts", "reason": note})
     no_att = [h["host"] for h in out if h.get("unattributed_above_rest_w") is None]
@@ -1851,7 +1869,7 @@ async def build_report(deps: ReportDeps, q: ReportQuery, now: Optional[datetime]
         tasks["hosts_daily"] = timed("hosts_daily", lambda: _rows(pool, HOSTS_DAILY_SQL, {
             **hp, "tz": deps.tz, "since_ts": _bio_ts(since)}), ("hosts",))
         tasks["hosts_proxy"] = timed("hosts_proxy", lambda: _rows(pool, HOSTS_PROXY_NOW_SQL, {
-            "hosts": list(VRAM_HOSTS)}), ("hosts",))
+            "hosts": list(VRAM_HOSTS), "latest_since": now - timedelta(minutes=3)}), ("hosts",))
         tasks["hosts_daily_proxy"] = timed("hosts_daily_proxy", lambda: _rows(pool, HOSTS_DAILY_PROXY_SQL, {
             **hp, "tz": deps.tz, "since_ts": _bio_ts(since)}), ("hosts",))
 

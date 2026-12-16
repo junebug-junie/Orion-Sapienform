@@ -362,7 +362,7 @@ def test_report_sql_on_postgres():
            priority varchar, role varchar, cards json, turn_correlation_id varchar, attempt integer,
            waited_ms double precision, held_ms double precision, reason varchar, detail json)""",
         "CREATE TABLE orion_energy_hourly (hour_start timestamptz, source varchar, kwh double precision, covered_sec double precision, PRIMARY KEY (hour_start, source))",
-        "CREATE TABLE orion_biometrics_cluster (observed_at timestamptz, measurements_by_node jsonb, measurements_proxied jsonb)",
+        "CREATE TABLE orion_biometrics_cluster (observed_at timestamptz, measurements_by_node jsonb, measurements_proxied jsonb, nodes_absent jsonb)",
         # services/orion-sql-writer/app/models/orion_energy_attribution_hourly.py
         """CREATE TABLE orion_energy_attribution_hourly (hour_start timestamptz, host varchar, rest_w double precision,
            rest_wh double precision, above_rest_wh double precision, sponsored_wh double precision,
@@ -431,9 +431,20 @@ def test_report_sql_on_postgres():
                                        ((now - timedelta(seconds=25)).strftime("%Y-%m-%d %H:%M:%S.%f+00"),
                                         json.dumps({"gpu_count": 2, "gpu_watts_total": 115, "cpu_watts_total": 80})))
                     for ago, w in ((30, 445.0), (600, 96.0)):
-                        await conn.execute("INSERT INTO orion_biometrics_cluster VALUES (%s, %s, %s)", (
+                        await conn.execute("INSERT INTO orion_biometrics_cluster VALUES (%s, %s, %s, %s)", (
                             now - timedelta(seconds=ago), json.dumps({"hecate": {"chassis_watts": w}, "circe": {"chassis_watts": 5000.0}}),
-                            json.dumps({"hecate": ["chassis_watts", "pdu_watts"], "circe": ["pdu_watts"]})))
+                            json.dumps({"hecate": ["chassis_watts", "pdu_watts"], "circe": ["pdu_watts"]}),
+                            # live: 61,862 of 80,393 rows name hecate absent AND carry its PDU reading
+                            json.dumps(["hecate", "prometheus"])))
+                    # one hour, both meters: the host's own row is the hour's value, the PDU one is dropped
+                    both = now.replace(minute=0, second=0, microsecond=0) - timedelta(days=9)
+                    for mins, m in ((10, {"chassis_watts": 300}), (20, {})):
+                        await conn.execute("INSERT INTO orion_biometrics_summary (\"timestamp\", node, measurements) VALUES (%s, 'athena', %s)",
+                                           ((both + timedelta(minutes=mins)).strftime("%Y-%m-%d %H:%M:%S.%f+00"),
+                                            json.dumps({**m, "gpu_watts_total": 10, "cpu_watts_total": 10})))
+                    await conn.execute("INSERT INTO orion_biometrics_cluster VALUES (%s, %s, %s, NULL)", (
+                        both + timedelta(minutes=20), json.dumps({"athena": {"chassis_watts": 900.0}}),
+                        json.dumps({"athena": ["chassis_watts"]})))
                     for h in (2, 3):
                         await conn.execute("INSERT INTO orion_energy_attribution_hourly VALUES (%s, 'circe', 541, 541, "
                                            "600, 0, 10, 500, 590, 3600, 0, 'fixture', now())",
@@ -499,6 +510,9 @@ def test_report_sql_on_postgres():
                 assert rep.claude.window_tokens.cache_write == 3 and rep.claude.usd_est == 0.5
                 assert next(c for c in rep.vram if c.card == "gpu0").headroom_mb == 32668.0
                 assert rep.services.down[0].name == "orion-kev/kev"
+                mixed = await pr._rows(pool, pr.HOSTS_OVERHEAD_SQL, {"hosts": ["athena"], "fit_since": pr._bio_ts(now - timedelta(days=14)),
+                                                                      "until_ts": pr._bio_ts(now)})
+                assert [r["ch"] for r in mixed] == [300.0]
                 hec = next(h for h in rep.hosts if h.host == "hecate")
                 assert (hec.chassis_w_now, hec.above_rest_w, hec.other_w) == (445.0, 349.0, 250.0)
                 assert [d.chassis_w_avg for d in hec.daily] == [120.0]
@@ -1011,3 +1025,12 @@ def test_a_host_with_neither_meter_is_still_said_as_unknown():
     rep = _build(_hecate_rows([]), q=pr.parse_query("24h", "hosts", None, None, None))
     assert next(x for x in rep.hosts if x.host == "hecate").chassis_w_now is None
     assert any(r.startswith("hecate: no chassis_watts") for r in _reasons(rep, "hosts"))
+
+
+def test_a_silent_host_says_what_the_pdu_reads_for_it():
+    """Asleep and "reporter down" looked the same; the wall reading tells them apart."""
+    rows = _hosts_rows()
+    rows[pr.HOSTS_PROXY_NOW_SQL] = [{"node": "hecate", "ch": None, "latest_w": 96.0}]
+    rep = _build(rows, q=pr.parse_query("24h", "hosts", None, None, None))
+    assert any("the PDU reads 96 W for it now, its rest is 96 W" in r for r in _reasons(rep, "hosts"))
+    assert "hecate" not in [h.host for h in rep.hosts]

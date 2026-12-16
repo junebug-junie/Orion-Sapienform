@@ -194,7 +194,8 @@ channels:
   - name: "orion:cortex:exec:request:background"
     kind: "request"
     schema_id: "CortexExecRequestPayload"
-    producer_services: ["orion-cortex-orch", "orion-actions", "orion-harness-governor", "orion-hardware-watch"]
+    # orion-mind (issue #5158): a thought of Prime asks for skills.exploration.commission_look.v1 here.
+    producer_services: ["orion-cortex-orch", "orion-actions", "orion-harness-governor", "orion-hardware-watch", "orion-mind"]
     consumer_services: ["orion-cortex-exec"]
     single_consumer: true
     stability: "experimental"
@@ -365,6 +366,7 @@ channels:
       - orion-thought
       - orion-hub
       - orion-hardware-watch
+      - orion-mind
       - "*"
     stability: "experimental"
     since: "2026-01-08"

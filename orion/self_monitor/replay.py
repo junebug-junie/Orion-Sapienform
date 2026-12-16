@@ -50,7 +50,7 @@ SELF_START_SEAMS = {("thought.painting", "make"): "painting_self_start",
                     ("aitown.session", "play"): "town_self_start"}
 
 
-PRIME_GATED_VERBS = frozenset({"infer", "predict", "ask", "regulate"})
+PRIME_GATED_VERBS = frozenset({"infer", "predict", "ask", "regulate", "look"})
 
 
 def reach(actor: str, verb: str) -> str:

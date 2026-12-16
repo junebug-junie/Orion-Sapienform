@@ -21,6 +21,7 @@ from uuid import UUID
 
 from orion.dig import project as dig_project
 from orion.dig import wants as dig_wants
+from orion.exploration.domains import DOMAIN_OF, domain_of
 from orion.exploration.rules import Start
 from orion.exploration.trail import Opened, StoredLink
 from orion.refs import canonical_ref, ref_kind
@@ -44,20 +45,8 @@ THING_KINDS = frozenset({"referent", "want", "project", "prior", "reading_concep
 OPENABLE = CHRONICLE_KINDS | THING_KINDS
 SAME_REF = {"promise": "act", "temporal_self_event": None}   # None: the id is itself a ref
 
-# Which domain a record belongs to: what "crossed two domains" is counted on. A named thing and a graph node are memory's.
-DOMAIN_OF = {
-    **dict.fromkeys(("memory_episode", "referent", "graph_node", "chat_turn", "day_letter", "dream_day", "dream_cycle"), "memory"),
-    **dict.fromkeys(("embodied_action", "embodied_body_event", "energy_hour", "gpu_wait", "body_binding", "rest_transition",
-                     "prediction_surprise", "visual_deferral"), "body"),
-    **dict.fromkeys(("want", "orion_want", "project", "project_step", "reverie_question", "intention_close", "goal_episode"),
-                    "intention"),
-}
 GRAPH_HOPS = 3
 HOSTS = ("athena", "circe")
-
-
-def domain_of(ref: str) -> str:
-    return DOMAIN_OF.get(ref_kind(ref), "organ")
 
 
 def openable(raw: Any) -> Optional[str]:

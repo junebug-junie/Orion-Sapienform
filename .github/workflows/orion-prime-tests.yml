@@ -25,6 +25,12 @@ on:
       - "scripts/sql/2026-12-16_grant_*_prime_agenda.sql"
       - "tests/test_prime_agenda_contract.py"
       - "orion/exploration/findings.py"   # the agenda counts sources with it
+      # A look Prime asks for, through cortex and back.
+      - "orion/exploration/commission_look.py"
+      - "orion/exploration/domains.py"
+      - "orion/exploration/tests/test_commission_look.py"
+      - "orion/cognition/verbs/skills.exploration.commission_look.v1.yaml"
+      - "orion/docker_callers.py"
       - "scripts/prime_state_to_plain.py"
       - "orion/curiosity/finding_bet.py"
       - "config/integration/organs.yaml"
@@ -88,6 +94,12 @@ on:
       - "scripts/sql/2026-12-16_grant_*_prime_agenda.sql"
       - "tests/test_prime_agenda_contract.py"
       - "orion/exploration/findings.py"   # the agenda counts sources with it
+      # A look Prime asks for, through cortex and back.
+      - "orion/exploration/commission_look.py"
+      - "orion/exploration/domains.py"
+      - "orion/exploration/tests/test_commission_look.py"
+      - "orion/cognition/verbs/skills.exploration.commission_look.v1.yaml"
+      - "orion/docker_callers.py"
       - "scripts/prime_state_to_plain.py"
       - "orion/curiosity/finding_bet.py"
       - "config/integration/organs.yaml"
@@ -167,6 +179,8 @@ jobs:
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/prime
       - name: Work agenda contract (registry, channels, table, grants)
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_prime_agenda_contract.py
+      - name: A look Prime asks for (both ends of the cortex verb, and who may use it)
+        run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/exploration/tests/test_commission_look.py
       - name: Loop library (orion/mindloop; a second instance runs on it with its own key, family and actor)
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/mindloop
       - name: Curiosity replica pure parts and contracts (candidates, plan check, frame, grading, answers to Prime)

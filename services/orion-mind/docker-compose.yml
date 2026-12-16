@@ -63,7 +63,7 @@ services:
       PRIME_STARVED_LLM_ROUTE: ${PRIME_STARVED_LLM_ROUTE:-prime_starved}
       PRIME_SEAT_WAIT_SEC: ${PRIME_SEAT_WAIT_SEC:-600}
       PRIME_BID_LANE: ${PRIME_BID_LANE:-chat}
-      PRIME_MAX_TOKENS: ${PRIME_MAX_TOKENS:-700}
+      PRIME_MAX_TOKENS: ${PRIME_MAX_TOKENS:-1200}
       PRIME_LLM_TIMEOUT_SEC: ${PRIME_LLM_TIMEOUT_SEC:-60}
       PRIME_HOLDBACK_FRACTION: ${PRIME_HOLDBACK_FRACTION:-0.2}
       PRIME_DURABLE_RUNS_URL: ${PRIME_DURABLE_RUNS_URL:-http://orion-athena-durable-runs:8121}
@@ -98,6 +98,11 @@ services:
       PRIME_HUNGER_DAILY_BUDGET: ${PRIME_HUNGER_DAILY_BUDGET:-24}
       PRIME_HUNGER_READ_SEC: ${PRIME_HUNGER_READ_SEC:-300}
       PRIME_PREDICTION_URL: ${PRIME_PREDICTION_URL-http://orion-athena-prediction:8132}
+      PRIME_EXPLORER_URL: ${PRIME_EXPLORER_URL-http://orion-athena-explorer:8133}
+      AGENDA_WAKES: ${AGENDA_WAKES:-true}
+      AGENDA_DAILY_BUDGET: ${AGENDA_DAILY_BUDGET:-8}
+      AGENDA_ITEM_TTL_HOURS: ${AGENDA_ITEM_TTL_HOURS:-72}
+      SENTINEL_HUNGER_ROAD: ${SENTINEL_HUNGER_ROAD:-false}
       PRIME_PERSONALITY_LINE_ENABLED: ${PRIME_PERSONALITY_LINE_ENABLED:-false}
       # The attention schema line in Prime's frame (orion/prime/attention_line.py); see .env_example.
       PRIME_ATTENTION_SCHEMA_LINE_ENABLED: ${PRIME_ATTENTION_SCHEMA_LINE_ENABLED:-true}
@@ -145,7 +150,9 @@ services:
           - orion-athena-mind
           - orion-mind
     ports:
-      - "${HOST_PORT:-6611}:${PORT:-6611}"
+      # Only this host (Hub runs on its network). Every other caller uses the Docker name, and a container must not get in through
+      # the published port as if it were the host: POST /agenda/{id}/answer speaks for Juniper (app/caller.py).
+      - "127.0.0.1:${HOST_PORT:-6611}:${PORT:-6611}"
     healthcheck:
       test:
         [

@@ -5,7 +5,7 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import ServiceRef
@@ -14,9 +14,13 @@ from orion.core.bus.rpc_health_publish import RpcHealthPublisher
 from orion.mind.v1 import MindRunRequestV1, MindRunResultV1
 # One tracker per process: every loop instance (orion/mindloop/) yields to the same Juniper turn.
 from orion.mindloop.turns import JUNIPER_TURNS
+from orion.exploration.commission_look import LOOKS_PATH, LookAnswerV1
+from orion.schemas.agenda import CommissionedLookV1
 
+from .caller import gateway, may_answer
 from .engine import carries_live_turn, run_mind
 from .llm_client import RPC_HEALTH_SINK, MindLLMClient
+from .prime_agenda import AgendaUnread, JuniperAnswerV1
 from .prime_consent import PrimeConsentResponder
 from .prime_loop import PrimeRuntime
 from .replica_loop import ReplicaRuntime
@@ -315,6 +319,46 @@ async def presence() -> dict:
     return {"presence": value, "activation": activation, "reason": why,
             "cause_ref": state.cause_ref if state else None, "body": state.body if state else None, "since": state.since if state else None,
             "as_of": state.as_of if state else None, "unread": [u.ref for u in state.unread] if state else []}
+
+
+def _agenda_of_prime() -> PrimeRuntime:
+    if prime_runtime is None:
+        raise HTTPException(503, "prime_not_running")
+    if not prime_runtime._agenda_on():
+        raise HTTPException(404, "the agenda is off (PRIME_EXPLORER_URL is empty)")
+    return prime_runtime
+
+
+@app.get("/agenda")
+async def agenda() -> dict:
+    """Prime's work agenda as it is in memory, with when the explorers' findings were last read. Unread: 503, never an empty agenda."""
+    try:
+        return _agenda_of_prime().agenda_view()
+    except AgendaUnread as exc:
+        raise HTTPException(503, f"agenda_unread: {exc}") from exc
+
+
+@app.post(LOOKS_PATH)
+async def agenda_look(look: CommissionedLookV1) -> LookAnswerV1:
+    """The cortex verb (orion/exploration/commission_look.py) brings back the look Prime is waiting for. Any other look is refused."""
+    return await _agenda_of_prime().take_look(look)
+
+
+@app.post("/agenda/{about}/answer")
+async def agenda_answer(about: str, said: JuniperAnswerV1, request: Request) -> dict:
+    """Juniper's answer to a thread, or to a look Prime asked for (narrow, widen, stop). Only from outside Docker's networks, or from the host
+    (Hub). 409: the rules refuse it, with the reason."""
+    if not may_answer(request.client.host if request.client else None, gateway_ip=gateway()):
+        raise HTTPException(403, "only Juniper answers here")
+    runtime = _agenda_of_prime()
+    try:
+        return await runtime.juniper_answers(about, said)
+    except AgendaUnread as exc:
+        raise HTTPException(503, f"agenda_unread: {exc}") from exc
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 # run_mind is synchronous and waits minutes on model calls. Called on the event loop it froze the

@@ -1191,6 +1191,49 @@ def test_mesh_rest_writes_the_record_for_juniper_and_refuses_orion():
     assert parse(redis.raw).transitions[0].correlation_id == "trace-9"
 
 
+# --- skills.exploration.commission_look.v1 (issue #5158) -----------------------------------------
+
+
+def test_commission_look_answers_prime_and_is_never_resolved_by_a_semantic_verb(monkeypatch):
+    from datetime import datetime, timezone
+
+    from app.executor import _plan_request_from_step_ctx
+    from app.exec_ctx import build_exec_ctx
+    from orion.cognition.verb_activation import is_active, refresh_verb_activation_cache
+    from orion.core.verbs.registry import registry
+    from orion.exploration import commission_look as cl
+    from orion.schemas.agenda import CommissionedLookV1
+
+    assert registry.get(cl.SKILL) is verb_adapters.CommissionLookVerb
+    refresh_verb_activation_cache()
+    assert is_active(cl.SKILL, node_name="athena") and cl.SKILL not in capability_bridge._SEMANTIC_VERB_TO_SKILL.values()
+
+    sent = []
+
+    def post(url, body, timeout):
+        sent.append(url)
+        return {"request_id": body["request_id"], "status": "refused", "reason": "a look from there is asked for already"}
+
+    monkeypatch.setattr(cl.forward, "__kwdefaults__", {**cl.forward.__kwdefaults__, "post": post})
+    look = CommissionedLookV1(request_id="r1", start_ref="referent:dock", domain="memory", why="w", thought_id="t",
+                              asked_at=datetime(2026, 12, 16, tzinfo=timezone.utc))
+    req = cl.plan_request(look, act_id="act_1")
+
+    def run(trigger):
+        # The whole way through cortex-exec: what orion-mind sends is what the adapter reads.
+        sent_req = req.model_copy(update={"args": req.args.model_copy(update={"trigger_source": trigger})})
+        ctx = build_exec_ctx(payload_context=sent_req.context, req=sent_req, trace_id="t", parent_event_id=None, corr_id="c")
+        step = _plan_request_from_step_ctx(sent_req.plan.steps[0], ctx, "c")
+        return asyncio.run(verb_adapters.CommissionLookVerb().execute(VerbContext(meta={}), step))[0]
+
+    out = run(cl.PRIME_TRIGGER)
+    assert not out.ok and out.status == "refused" and sent == ["http://orion-athena-mind:6611/agenda/looks"]
+    reply = {"ok": True, "result": {"steps": [{"result": {cl.SKILL: out.model_dump(mode="json")}}]}}
+    assert cl.result_of(reply) == ("refused", "a look from there is asked for already")
+    out = run("cortex-orch")
+    assert out.metadata["skill_result"]["reason"].startswith("origin_not_allowed") and len(sent) == 1
+
+
 # --- skills.body.traverse.v1 (body car Phase 6 spec 6.2) ----------------------------------------
 
 _CHAT_ORIGIN = {"utterance_origin": "juniper", "policy_dispatch_only": False, "options_source": None,

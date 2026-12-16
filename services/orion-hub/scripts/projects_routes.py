@@ -96,12 +96,12 @@ SELECT r.run_id, r.control, r.terminal, r.created_at, r.updated_at,
        r.request->'brief'->>'head_before' AS head_before, r.request->'brief'->>'head_before_ok' AS head_before_ok,
        r.request->'brief'->>'timeout_sec' AS timeout_sec,
        e.event AS last_event, e.generated_at AS last_event_at, e.error,
-       s.generated_at AS started_at
+       s.generated_at AS started_at, s.turn_id
 FROM r
 LEFT JOIN LATERAL (SELECT event, generated_at, payload->'detail'->>'error' AS error FROM durable_resource_events
                     WHERE run_id = r.run_id AND event = ANY($2::text[])
                     ORDER BY generated_at DESC, entry_id DESC LIMIT 1) e ON true
-LEFT JOIN LATERAL (SELECT generated_at FROM durable_resource_events
+LEFT JOIN LATERAL (SELECT generated_at, payload->'detail'->>'step_correlation_id' AS turn_id FROM durable_resource_events
                     WHERE run_id = r.run_id AND event = 'run.started'
                     ORDER BY generated_at DESC, entry_id DESC LIMIT 1) s ON true
 ORDER BY r.created_at DESC
@@ -128,6 +128,8 @@ WHERE correlation_id = $1 AND NOT (kind = ANY($2::text[])) AND position(': ' IN 
 ORDER BY step_index DESC LIMIT $3
 """
 
+_LAST_MOVE_SQL = "SELECT max(recorded_at) AS at FROM orion_turn_step WHERE correlation_id = $1"
+
 _TURN_COUNT_SQL = "SELECT count(*) FROM orion_turn_step WHERE correlation_id = $1"
 
 _REPLY_SQL = f"""
@@ -145,8 +147,10 @@ _SCHEMA_ERRORS = tuple(e for e in (ask_routes._AsyncpgUndefinedTableError, ask_r
 
 def _dt(value: Any) -> Optional[datetime]:
     if isinstance(value, str):
+        # Hub runs Python 3.10, whose fromisoformat takes only 3 or 6 decimals; to_jsonb drops trailing zeros.
+        text = re.sub(r"\.(\d{1,6})\d*", lambda m: "." + m[1].ljust(6, "0"), value.strip().replace("Z", "+00:00"))
         try:
-            value = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            value = datetime.fromisoformat(text)
         except ValueError:
             return None
     if not isinstance(value, datetime):
@@ -162,6 +166,13 @@ def _now() -> datetime:
 def _iso(value: Any) -> Optional[str]:
     at = _dt(value)
     return at.isoformat() if at else None
+
+
+def _seconds(value: Any, default: float = 3600.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
 
 
 def _say(value: Any) -> str:
@@ -183,21 +194,23 @@ def next_step_of(plan: str) -> Optional[str]:
     """The text under (or after) the plan's "next step" heading, or None when it has no such part."""
     lines = plan.splitlines()
     for i, line in enumerate(lines):
-        heading = line.lstrip().startswith("#")
-        body = line.strip().lstrip("#*_-0123456789.)> \t")
+        s = line.strip()
+        level = len(s) - len(s.lstrip("#"))  # 0 for a line that is not a heading
+        body = s.lstrip("#*_-0123456789.)> \t")
         m = re.match(r"(?:the |my )?next steps?\b", body, re.IGNORECASE)
         if not m:
             continue
         rest = body[m.end():].strip("*_ \t")
-        if not (heading or not rest or rest[0] in ":—–-"):
+        if not (level or not rest or rest[0] in ":—–-"):
             continue  # a sentence that only starts with the words
         out = [rest.lstrip("*_:—–- \t")]
         for follow in lines[i + 1:]:
-            s = follow.strip()
-            label = s.startswith("#") or (s.startswith("**") and s.rstrip(":").endswith("**"))
-            if label or (not s and not heading and any(out)):
+            f = follow.strip()
+            if f.startswith("#") and (not level or len(f) - len(f.lstrip("#")) <= level):
+                break  # a deeper heading still belongs to this part
+            if not level and any(out) and (not f or re.match(r"\*\*[^*]+\*\*:?$|\*\*[^*]+:\*\*", f)):
                 break
-            out.append(s)
+            out.append(f)
         return _clip("\n".join(out), NEXT_STEP_CHARS) or None
     return None
 
@@ -215,8 +228,10 @@ def _folder_of(project: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
     try:
         assert_workdir_under_root(Path(folder), projects_root())
         there = Path(folder).is_dir()
-    except (ProjectError, OSError, ValueError, RuntimeError):
+    except ProjectError:
         return None, "its folder is outside the projects folder"
+    except (OSError, ValueError, RuntimeError):
+        return None, "its folder could not be read"
     return (folder, None) if there else (None, "its folder is missing")
 
 
@@ -255,7 +270,8 @@ def parse_prime(raw_state: Any, raw_view: Any, raw_intentions: Any, now: datetim
             for c in state.get(key) or []:
                 ref = str(c.get("event_ref") or "")
                 if ref.startswith(PROJECT_EVENT_PREFIX):
-                    out[name][ref[len(PROJECT_EVENT_PREFIX):]] = c.get("opened_at")
+                    out[name][ref[len(PROJECT_EVENT_PREFIX):]] = {
+                        "id": c.get("concern_id"), "at": c.get("opened_at"), "graded": c.get("graded")}
         out["open"] = [o for o in intentions.get("open") or [] if o.get("source") == "project_step"]
         out["done"] = [d for d in intentions.get("done") or [] if d.get("source") == "project_step"]
         out["ok"] = True
@@ -292,16 +308,21 @@ def _same_day(value: Any, now: datetime) -> bool:
 
 def _open_run_state(run: dict[str, Any], now: datetime) -> dict[str, Any]:
     event, started = str(run.get("last_event") or ""), _dt(run.get("started_at"))
+    taken = f"Orion took the next step on at {_say(run.get('created_at'))}"
+    control = str(run.get("control") or "")
+    if control:
+        return _state("held_up", f"{taken}, and the run is now marked {control}.", run.get("created_at"))
     if event == "run.started" and started:
-        limit = float(run.get("timeout_sec") or 3600)
+        limit = _seconds(run.get("timeout_sec"))
+        move = _dt(run.get("last_move_at"))
+        moved = f" The last thing recorded from it was at {_say(move)}." if move else ""
         if (now - started).total_seconds() > limit:
             return _state("stuck", f"Stuck: a step has been running since {_say(started)}, longer than its limit of "
-                                   f"{int(limit // 60)} minutes.", started)
-        return _state("running", f"A step is running since {_say(started)}.", started)
+                                   f"{int(limit // 60)} minutes.{moved}", started)
+        return _state("running", f"A step is running since {_say(started)}.{moved}", started)
     if event == "run.running":
         return _state("finishing", f"A step's work is done; the run is closing since {_say(run.get('last_event_at'))}.",
                       run.get("last_event_at"))
-    taken = f"Orion took the next step on at {_say(run.get('created_at'))}"
     if event == "run.retrying":
         return _state("retrying", f"{taken}. One try failed, and it will try again.", run.get("last_event_at"))
     if started:
@@ -309,6 +330,17 @@ def _open_run_state(run: dict[str, Any], now: datetime) -> dict[str, Any]:
                       run.get("created_at"))
     why = "It waits for a free GPU." if event == "run.waiting_resource" else "It has not started yet."
     return _state("queued", f"{taken}. {why}", run.get("created_at"))
+
+
+def _ended_state(outcome: Any, what: str, reason: Any, at: Any) -> dict[str, Any]:
+    """A try that ended today with no step. Orion letting go is their choice, so it is not called stuck."""
+    reason = _clip(reason or "no reason was recorded", 300).rstrip(".")
+    if outcome == "let_go":
+        return _state("let_go", f"Orion let today's step go ({reason}). {NEXT_DAY}", at)
+    return _state("stuck", f"Stuck: {what} ({reason}). {NEXT_DAY}", at)
+
+
+NEXT_DAY = "The next one can start after 00:00 UTC at the earliest."
 
 
 def state_line(project: dict[str, Any], *, steps: Optional[list[dict[str, Any]]], runs: Optional[list[dict[str, Any]]],
@@ -324,67 +356,77 @@ def state_line(project: dict[str, Any], *, steps: Optional[list[dict[str, Any]]]
     open_run = next((r for r in runs or [] if not r.get("terminal")), None)
     if open_run:
         return _open_run_state(open_run, now)
-    run = runs[0] if runs else None
     if not steps_on:
         return _state("stuck", "Stuck: project steps are switched off (ORION_DIG_PROJECT_ENABLED).")
     if folder_problem:
         return _state("stuck", f"Stuck: {folder_problem}.")
+    if runs is None:
+        return _state("unknown", "The run tables could not be read, so this card cannot say whether a step is running.")
 
-    tomorrow = "The next one can start after 00:00 UTC."
-    note = next((str(d.get("note") or "").strip() for d in prime["done"]
-                 if run and d.get("run_id") == run.get("run_id")), "")
-    unclosed = run if run and steps is not None and not any(
-        s.get("correlation_id") == run.get("correlation_id") for s in steps) else None
-    if unclosed:
-        ended, at = unclosed["terminal"], _dt(unclosed.get("last_event_at")) or _dt(unclosed.get("updated_at"))
-        if ended == "completed" and at and now - at <= CLOSE_GRACE and not note:
-            return _state("finishing", f"A step's turn ended at {_say(at)}. Its result is not recorded yet.", at)
-        reason = _clip(note or unclosed.get("error") or "no reason was recorded", 300).rstrip(".")
+    # The newest run ended. Did it become a step?
+    run = runs[0] if runs else None
+    last_try = ""
+    if run and steps is not None and not any(s.get("correlation_id") == run.get("correlation_id") for s in steps):
+        ended, at = run["terminal"], _dt(run.get("last_event_at")) or _dt(run.get("updated_at"))
+        # Prime keeps its record of the run open while the result is not delivered, and opens nothing new until then.
+        held = next((o for o in prime["open"] if o.get("run_id") == run.get("run_id")), None)
+        done = next((d for d in prime["done"] if d.get("run_id") == run.get("run_id") and d.get("outcome") != "carried"), {})
+        fresh = ended == "completed" and at is not None and now - at <= CLOSE_GRACE
+        if held and held.get("deliver_detail") and not fresh:
+            return _state("stuck", f"Stuck: a step's turn ended ({ended}) at {_say(at)}, but its result could not be "
+                                   f"recorded ({_clip(held['deliver_detail'], 300).rstrip('.')}). No new step can start "
+                                   "until it is.", at)
+        if fresh and not done:
+            why = f" ({_clip(held['deliver_detail'], 300).rstrip('.')})" if held and held.get("deliver_detail") else ""
+            return _state("finishing", f"A step's turn ended at {_say(at)}. Its result is not recorded yet{why}.", at)
         how = "finished, but its result was never recorded" if ended == "completed" else f"ended {ended}"
-        last_try = f"the last try {how} at {_say(at)} ({reason})"
+        what, reason = f"the last try {how} at {_say(at)}", done.get("note") or run.get("error")
         if _same_day(at, now):
-            return _state("stuck", f"Stuck: {last_try}. {tomorrow}", at)
-    else:
-        last_try = ""
+            return _ended_state(done.get("outcome"), what, reason, at)
+        last_try = f" Before that, {what} ({_clip(reason or 'no reason was recorded', 300).rstrip('.')})."
 
-    # Taken on, but no run is stored for it: Hub has not answered, or refused the order.
-    run_ids = {r.get("run_id") for r in runs or []}
+    # Taken on, but no run is stored for it: Hub has not answered, refused, or Orion chose a later start.
+    run_ids = {r.get("run_id") for r in runs}
     for o in prime["open"]:
         if o.get("event_ref") == PROJECT_EVENT_PREFIX + pid and o.get("run_id") not in run_ids:
-            detail = _clip(o.get("order_detail") or "", 300)
-            took = f"Orion took the next step on at {_say(o.get('taken_at'))}"
+            took, detail = f"Orion took the next step on at {_say(o.get('taken_at'))}", _clip(o.get("order_detail"), 300)
             if o.get("order_status") in ("refused", "unavailable"):
                 return _state("stuck", f"Stuck: {took}, but the order was {o['order_status']}"
                                        f"{': ' + detail if detail else ''}.", o.get("taken_at"))
-            return _state("queued", f"{took}. The run has not started yet.", o.get("taken_at"))
+            later = _dt(o.get("not_before"))
+            when = f"They chose to start it after {_say(later)}." if later and later > now else "The run has not started yet."
+            return _state("queued", f"{took}. {when}", o.get("taken_at"))
 
     if steps and _same_day(steps[0].get("closed_at"), now):
-        return _state("done_today", f"A step was already closed today, at {_say(steps[0].get('closed_at'))}. {tomorrow}",
+        return _state("done_today", f"A step was already closed today, at {_say(steps[0].get('closed_at'))}. {NEXT_DAY}",
                       steps[0].get("closed_at"))
     for d in prime["done"]:  # tried today without any run row: refused, let go, or expired
         if _same_day(d.get("closed_at"), now) and names_project(str(d.get("concern_id") or ""), pid) \
                 and d.get("outcome") != "carried":
-            reason = _clip(d.get("note") or "no reason was recorded", 300).rstrip(".")
-            return _state("stuck", f"Stuck: today's try ended without a step ({reason}). {tomorrow}", d.get("closed_at"))
+            return _ended_state(d.get("outcome"), "today's try ended without a step", d.get("note"), d.get("closed_at"))
 
-    also = f" Before that, {last_try}." if last_try else ""
     if not prime["ok"]:
         return _state("unknown", "No step is running. Orion's attention could not be read, so this card cannot say "
-                                 "whether the next step is coming." + also)
+                                 "whether the next step is coming." + last_try)
+    concern = prime["held"].get(pid) or prime["waiting"].get(pid)
+    if concern and (concern["graded"] or concern["id"] in {d.get("concern_id") for d in prime["done"]}):
+        # Prime refuses to take one concern on twice, and opens no other while this one is on its list.
+        return _state("resting", "No step is running. Orion's concern from an earlier step is still on their list; "
+                                 "the next step can come after a new one opens." + last_try, concern["at"])
     if pid in prime["held"]:
         return _state("waiting", f"Waiting for Orion to take the next step. It is one of their open concerns since "
-                                 f"{_say(prime['held'][pid])}." + also, prime["held"][pid])
-    if pid in prime["waiting"]:
+                                 f"{_say(concern['at'])}." + last_try, concern["at"])
+    if concern:
         return _state("waiting", f"Waiting for a free place among Orion's open concerns since "
-                                 f"{_say(prime['waiting'][pid])}." + also, prime["waiting"][pid])
-    return _state("idle", "No step is running, and it is not among Orion's open concerns now." + also)
+                                 f"{_say(concern['at'])}." + last_try, concern["at"])
+    return _state("idle", "No step is running, and it is not among Orion's open concerns now." + last_try)
 
 
 # --- the cards ----------------------------------------------------------------------------------
 
 
-def _run_card(run: dict[str, Any]) -> dict[str, Any]:
-    return {"run_id": run.get("run_id"), "taken_at": _iso(run.get("created_at")), "started_at": _iso(run.get("started_at")),
+def _run_card(run: dict[str, Any], now: datetime) -> dict[str, Any]:
+    return {"run_id": run.get("run_id"), "state": None if run.get("terminal") else _open_run_state(run, now)["code"], "taken_at": _iso(run.get("created_at")), "started_at": _iso(run.get("started_at")),
             "ended": run.get("terminal"), "ended_at": _iso(run.get("last_event_at")) if run.get("terminal") else None,
             "error": _clip(run.get("error"), 300) or None}
 
@@ -404,6 +446,13 @@ def _step_card(step: dict[str, Any], folder: Optional[str], run: Optional[dict[s
     }
 
 
+def _unclosed(run: dict[str, Any], closed_corrs: set[Any], now: datetime) -> bool:
+    if not run.get("terminal") or run.get("correlation_id") in closed_corrs:
+        return False
+    at = _dt(run.get("last_event_at"))
+    return not (run["terminal"] == "completed" and at and now - at <= CLOSE_GRACE)
+
+
 def build_cards(projects: list[dict[str, Any]], steps: Optional[list[dict[str, Any]]],
                 runs: Optional[list[dict[str, Any]]], prime: dict[str, Any], now: datetime) -> list[dict[str, Any]]:
     """Rows -> one card per project. Reads the project folders, so call it in a thread."""
@@ -420,6 +469,7 @@ def build_cards(projects: list[dict[str, Any]], steps: Optional[list[dict[str, A
         closed_corrs = {s.get("correlation_id") for s in mine or []}
         active = p.get("status") == "active"
         n_all = int(mine[0].get("n_all") or 0) if mine else 0
+        whole = mine is not None and n_all <= len(mine)
         cards.append({
             "project_id": pid, "title": p.get("title"), "why": p.get("why"), "status": p.get("status"),
             "opened_at": _iso(p.get("opened_at")), "closed_at": _iso(p.get("closed_at")),
@@ -431,11 +481,12 @@ def build_cards(projects: list[dict[str, Any]], steps: Optional[list[dict[str, A
                                   "at": review["closed_at"]},
             "folder_problem": problem,
             "plan": _plan(folder) if active and folder else None,
-            "open_run": next((_run_card(r) for r in my_runs or [] if not r.get("terminal")), None),
-            # Ended tries with no step row. Unknown, so left out, when the steps cannot be read or are cut.
-            "unclosed_runs": [_run_card(r) for r in my_runs or [] if r.get("terminal")
-                              and r.get("correlation_id") not in closed_corrs][:MAX_STEPS]
-            if mine is not None and n_all <= len(mine) else [],
+            "open_run": next((_run_card(r, now) for r in my_runs or [] if not r.get("terminal")), None),
+            # Ended tries with no step row, except one whose result is still on its way. Left out when the steps cannot
+            # be read or are cut: its step may be in the part not read.
+            "unclosed_runs": [_run_card(r, now) for r in my_runs or [] if _unclosed(r, closed_corrs, now)][:MAX_STEPS]
+            if whole else [],
+            "unclosed_known": whole and my_runs is not None,
             "steps": step_cards,
         })
     return cards
@@ -467,6 +518,10 @@ async def list_projects(request: Request) -> dict[str, Any]:
                 steps = None if step_rows is None else [_row(r) for r in step_rows]
                 run_rows = await _optional(conn, notes, "durable_runs_unavailable", _RUNS_SQL, MAX_RUNS, _RUN_EVENTS)
                 runs = None if run_rows is None else [dict(r) for r in run_rows]
+                for r in runs or []:
+                    if not r["terminal"] and r["turn_id"]:
+                        move = await _optional(conn, notes, "orion_turn_step_unavailable", _LAST_MOVE_SQL, r["turn_id"])
+                        r["last_move_at"] = move[0]["at"] if move else None
         prime = await _read_prime(now) if projects else parse_prime(None, None, None, now)
         cards = await asyncio.to_thread(build_cards, projects, steps, runs, prime, now)
     except HTTPException:
@@ -481,7 +536,7 @@ async def list_projects(request: Request) -> dict[str, Any]:
 
 # --- one step's turn ----------------------------------------------------------------------------
 
-_RISK_RE = re.compile(r" ?⚠ context risk \([^)]*\)")
+_RISK_RE = re.compile(r" ⚠ context (?:risk|critical) \([^)]*\)$")  # orion/fcc/context_budget.py
 _LEAD_RE = re.compile(r"^\[\d+\] ?(?:(?:assistant|user|result): )?(?:tool_use )?")
 _RESULT_RE = re.compile(r"^tool_result(?P<bad> \[error\])?(?: \((?P<chars>\d+) chars\))?:? ?")
 
@@ -495,7 +550,9 @@ def _turn_step(row: dict[str, Any]) -> dict[str, Any]:
     result = _RESULT_RE.match(text) if kind == "user" else None
     if result:
         text = text[result.end():]
-    return {"index": row.get("step_index"), "what": {"user": "answer", "assistant": "said", "result": "end"}.get(kind, "tool"),
+    # A user row with no tool result is the harness (or the turn) speaking to Orion, not a tool.
+    what = {"user": "answer" if result else "told", "assistant": "said", "result": "end"}.get(kind, "tool")
+    return {"index": row.get("step_index"), "what": what,
             "text": _clip(text, TURN_STEP_CHARS) or "(no text recorded)", "error": bool(result and result["bad"]),
             "chars": int(result["chars"]) if result and result["chars"] else None, "at": _iso(row.get("recorded_at"))}
 

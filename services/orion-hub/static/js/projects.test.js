@@ -25,6 +25,7 @@ test("the status line never reads as an empty all-clear", () => {
   assert.equal(api.statusLine({ projects: [], notes: ["orion_project_unavailable"] }), "The projects table is not set up yet.");
   assert.equal(api.statusLine({ projects: [], notes: [] }), "Orion has not opened a project yet.");
   assert.equal(api.statusLine(list({ projects: [project({ state: { code: "stuck" } }), project({ status: "closed" })] })), "1 active project, 1 ended. Something is stuck.");
+  assert.equal(api.statusLine(list({ notes: ["durable_runs_unavailable"] })), "1 active project. Some of it could not be read.");
   assert.equal(api.statusLine(list({ shown_cap: 1 })), "1 active project. (newest 1 shown)");
 });
 
@@ -82,7 +83,7 @@ test("a step's turn loads only when the step is opened, once", async () => {
 });
 
 test("a running step is read again at each refresh", async () => {
-  const open_run = { run_id: "intention-aaaaaaaaaaaaaaaa", started_at: "2026-12-16T19:51:00Z", ended: null };
+  const open_run = { state: "running", run_id: "intention-aaaaaaaaaaaaaaaa", started_at: "2026-12-16T19:51:00Z", ended: null };
   const live = turn({ running: true });
   live.turns[0].reply = null;
   const answers = { "/api/projects": list({ projects: [project({ open_run, steps: [], step_count: 0, produced_count: 0 })] }), [RUN]: live };
@@ -93,12 +94,53 @@ test("a running step is read again at each refresh", async () => {
   openKey(p.list, "run:intention-aaaaaaaaaaaaaaaa");
   await tick();
   assert.match(textOf(p.list), /1 of 9 recorded steps so far/);
-  assert.match(textOf(p.list), /the step is still running/);
+  assert.match(textOf(p.list), /the step has not ended/);
   answers[RUN] = new Error("down");
   await card.refresh();
   await tick();
   assert.equal(p.urls.filter((u) => u === RUN).length, 2);
   assert.match(textOf(p.list), /I look\.[\s\S]*Could not load newer steps\./);
+});
+
+test("between tries the row does not say running, and cut steps are said", async () => {
+  const open_run = { state: "retrying", run_id: "intention-aaaaaaaaaaaaaaaa", taken_at: "2026-12-16T19:40:00Z", started_at: "2026-12-16T19:51:00Z", ended: null };
+  const p = page({ "/api/projects": list({ projects: [project({ open_run, unclosed_known: false })] }) });
+  api.mount(p.doc, p.fetchFn);
+  await tick();
+  openKey(p.list, "project:proj_1");
+  assert.match(textOf(p.list), /Not finished\. Taken on at 2026-12-16 19:40 UTC, last started at 2026-12-16 19:51 UTC/);
+  assert.doesNotMatch(textOf(p.list), /Running since/);
+  assert.match(textOf(p.list), /Tries that ended without a step are not listed here/);
+});
+
+test("a reply stored late appears at the next refresh", async () => {
+  const body = turn();
+  body.turns[0].reply = null;
+  const answers = { "/api/projects": list(), [RUN]: body };
+  const p = page(answers);
+  const card = api.mount(p.doc, p.fetchFn);
+  await tick();
+  openKey(p.list, "project:proj_1");
+  openKey(p.list, "step:s1");
+  await tick();
+  assert.match(textOf(p.list), /No closing reply is stored/);
+  answers[RUN] = turn();
+  await card.refresh();
+  await tick();
+  assert.match(textOf(p.list), /Orion's closing reply/);
+});
+
+test("an older answer that comes back last does not replace the newer one", async () => {
+  const waits = [];
+  const p = page({});
+  const card = api.mount(p.doc, () => new Promise((done) => waits.push((body) => done({ ok: true, status: 200, json: async () => body }))));
+  card.refresh();
+  waits[1](list({ projects: [project({ title: "Newer" })] }));
+  await tick();
+  waits[0](list({ projects: [project({ title: "Older" })] }));
+  await tick();
+  assert.match(textOf(p.list), /Newer/);
+  assert.doesNotMatch(textOf(p.list), /Older/);
 });
 
 test("a step that cannot be linked says so and asks for nothing", async () => {

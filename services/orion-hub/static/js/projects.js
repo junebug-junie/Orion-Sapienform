@@ -9,8 +9,8 @@
   const POLL_MS = 60000;
   const VERDICTS = { on_purpose: "still on purpose", drifted: "drifted from its purpose", stop: "stop" };
   const STATE_CLASS = { running: "text-emerald-300", finishing: "text-emerald-300", stuck: "text-amber-300",
-                        retrying: "text-amber-300", unknown: "text-amber-300" };
-  const WHAT = { said: "Orion wrote", answer: "Tool answered", end: "Turn ended", tool: "Tool" };
+                        retrying: "text-amber-300", held_up: "text-amber-300", unknown: "text-amber-300" };
+  const WHAT = { said: "Orion wrote", answer: "Tool answered", told: "Orion was told", end: "Turn ended", tool: "Tool" };
   const NOTE_TEXT = {
     orion_project_step_unavailable: "The project steps table is not set up, so steps are not shown.",
     durable_runs_unavailable: "The run tables could not be read, so this card cannot say whether a step is running.",
@@ -45,6 +45,7 @@
     const has = function (code) { return states.indexOf(code) >= 0; };
     return count(active.length, "active project", "active projects") + (ended ? ", " + ended + " ended" : "") + "." +
       (has("running") ? " A step is running now." : "") + (has("stuck") ? " Something is stuck." : "") +
+      (has("unknown") || notes.length ? " Some of it could not be read." : "") +
       (body.shown_cap && projects.length >= body.shown_cap ? " (newest " + body.shown_cap + " shown)" : "");
   }
 
@@ -123,7 +124,7 @@
         add(part, "text-gray-200 whitespace-pre-wrap break-words border-l-2 border-gray-600 pl-2", t.reply.text);
         if (t.reply.chars > t.reply.text.length) add(part, "text-gray-500", "The first " + t.reply.text.length + " of " + t.reply.chars + " characters.");
       } else {
-        add(part, "text-gray-400", body.running && i === 0 ? "No closing reply yet: the step is still running." : "No closing reply is stored for this try.");
+        add(part, "text-gray-400", body.running && i === 0 ? "No closing reply yet: the step has not ended." : "No closing reply is stored for this try.");
       }
       if (t.recorded === null || t.recorded === undefined) return;
       if (!t.recorded) { add(part, "text-gray-400", body.running && i === 0 ? "No step is recorded yet." : "No step of this turn was recorded."); return; }
@@ -182,7 +183,8 @@
 
   function renderRun(doc, ui, r) {
     const text = r.ended ? "Ended without a recorded step: " + r.ended + " at " + when(r.ended_at) + (r.error ? " (" + r.error + ")" : "")
-                         : (r.started_at ? "Running since " + when(r.started_at) + ": what Orion has done so far" : "Taken on at " + when(r.taken_at) + ", not started yet");
+                         : (r.state === "running" ? "Running since " + when(r.started_at) + ": what Orion has done so far"
+                            : "Not finished. Taken on at " + when(r.taken_at) + (r.started_at ? ", last started at " + when(r.started_at) : ", not started yet"));
     const sum = el(doc, "summary", "cursor-pointer break-words " + (r.ended ? "text-amber-300" : "text-emerald-300"), text);
     return fold(doc, ui, "run:" + r.run_id, "rounded border border-gray-700 p-2", sum, function (body) { ui.loadTurn(r.run_id, body, !r.ended); }).node;
   }
@@ -226,6 +228,7 @@
           .concat(tries.map(function (r) { return [r.ended_at, renderRun, r]; }))
           .sort(function (a, b) { return Date.parse(b[0] || 0) - Date.parse(a[0] || 0); })
           .forEach(function (x) { body.appendChild(x[1](doc, ui, x[2])); });
+        if (p.unclosed_known === false) body.appendChild(el(doc, "div", "text-gray-500", "Tries that ended without a step are not listed here: not all steps or runs could be read."));
       }).node);
     }
     card.appendChild(el(doc, "div", "text-[10px] text-gray-500", String(p.project_id || "")));
@@ -264,7 +267,9 @@
       loadTurn: async function (runId, box, live) {
         const had = turns[runId];
         if (had) drawTurn(box, had); else box.textContent = "Loading…";
-        if (had && !live && !had.running) return;
+        // An ended turn does not change once its reply is stored and nothing failed to read.
+        const whole = had && !had.running && !(had.notes || []).length && (had.turns || []).length && had.turns[0].reply;
+        if (whole && !live) return;
         try {
           turns[runId] = await getJson("/api/projects/runs/" + encodeURIComponent(runId));
           drawTurn(box, turns[runId]);
@@ -275,11 +280,15 @@
       },
     };
 
+    let asked = 0;
     async function refresh() {
+      const mine = ++asked;
       let body;
       try {
         body = await getJson("/api/projects");
+        if (mine !== asked) return; // a newer refresh is out; its answer wins
       } catch (_e) {
+        if (mine !== asked) return;
         status.textContent = "Could not load Orion's projects." + (lastOk ? " Shown: as read at " + when(lastOk) + "." : "");
         return;
       }

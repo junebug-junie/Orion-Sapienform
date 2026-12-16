@@ -50,11 +50,16 @@ def _run(**over):
     return {"run_id": RUN, "control": None, "terminal": None, "created_at": NOW - timedelta(minutes=12),
             "updated_at": NOW, "correlation_id": "corr-2", "quote_ref": "orion_project:" + PID, "head_before": None,
             "head_before_ok": None, "timeout_sec": "3600.0", "last_event": "run.started",
-            "last_event_at": NOW - timedelta(minutes=9), "error": None, "started_at": NOW - timedelta(minutes=9), **over}
+            "last_event_at": NOW - timedelta(minutes=9), "error": None, "started_at": NOW - timedelta(minutes=9),
+            "turn_id": TURN, **over}
 
 
 def _prime(**over):
     return {"ok": True, "held": {}, "waiting": {}, "open": [], "done": [], **over}
+
+
+def _held(**over):
+    return {PID: {"id": "c1", "at": "2026-12-16T00:01:00+00:00", "graded": None, **over}}
 
 
 def _line(steps=(), runs=(), prime=None, folder_problem=None, steps_on=True, project=None):
@@ -69,11 +74,19 @@ def _line(steps=(), runs=(), prime=None, folder_problem=None, steps_on=True, pro
 def test_a_running_step_says_since_when_even_if_one_closed_today():
     got = _line(steps=[_step(closed_at=NOW.isoformat())], runs=[_run()])
     assert got["code"] == "running" and got["text"] == "A step is running since 2026-12-16 19:51 UTC."
+    moved = _line(runs=[_run(last_move_at=NOW - timedelta(minutes=1))])["text"]
+    assert moved.endswith("The last thing recorded from it was at 2026-12-16 19:59 UTC.")
 
 
 def test_a_step_past_its_time_limit_is_stuck_not_running():
     got = _line(runs=[_run(started_at=NOW - timedelta(minutes=61))])
     assert got["code"] == "stuck" and "longer than its limit of 60 minutes" in got["text"]
+    assert _line(runs=[_run(timeout_sec="abc")])["code"] == "running"
+
+
+def test_a_paused_run_is_neither_running_nor_stuck():
+    got = _line(runs=[_run(control="paused", started_at=NOW - timedelta(hours=5))])
+    assert got["code"] == "held_up" and got["text"].endswith("and the run is now marked paused.")
 
 
 @pytest.mark.parametrize("event, started, code, words", [
@@ -91,18 +104,26 @@ def test_an_open_run_that_is_not_working_says_why(event, started, code, words):
 
 def test_a_step_closed_today_names_when_the_next_can_start():
     got = _line(steps=[_step(correlation_id="corr-2", closed_at="2026-12-16T07:00:00+00:00")],
-                runs=[_run(terminal="completed", last_event="run.completed")], prime=_prime(held={PID: NOW.isoformat()}))
+                runs=[_run(terminal="completed", last_event="run.completed")], prime=_prime(held=_held()))
     assert got["code"] == "done_today"
-    assert got["text"] == "A step was already closed today, at 2026-12-16 07:00 UTC. The next one can start after 00:00 UTC."
+    assert got["text"] == "A step was already closed today, at 2026-12-16 07:00 UTC. The next one can start after 00:00 UTC at the earliest."
 
 
 def test_a_step_closed_yesterday_waits_for_orion():
     got = _line(steps=[_step()], runs=[_run(correlation_id="corr-1", terminal="completed")],
-                prime=_prime(held={PID: "2026-12-16T00:01:00+00:00"}))
+                prime=_prime(held=_held()))
     assert got["code"] == "waiting"
     assert got["text"] == ("Waiting for Orion to take the next step. It is one of their open concerns since "
                            "2026-12-16 00:01 UTC.")
-    assert "free place" in _line(prime=_prime(waiting={PID: "2026-12-16T00:01:00+00:00"}))["text"]
+    assert "free place" in _line(prime=_prime(waiting=_held()))["text"]
+
+
+@pytest.mark.parametrize("held, done", [(dict(graded="settled"), []), ({}, [{"concern_id": "c1", "outcome": "not_carried"}])])
+def test_a_concern_that_was_already_used_is_not_waiting_for_orion(held, done):
+    # Prime refuses to take such a concern on, and opens no new one while it is on the list.
+    got = _line(steps=[_step()], runs=[_run(correlation_id="corr-1", terminal="completed")],
+                prime=_prime(held=_held(**held), done=done))
+    assert got["code"] == "resting" and "Waiting" not in got["text"]
 
 
 def test_a_failed_run_today_is_stuck_with_its_reason_and_yesterdays_is_still_said():
@@ -110,7 +131,7 @@ def test_a_failed_run_today_is_stuck_with_its_reason_and_yesterdays_is_still_sai
     got = _line(runs=[failed])
     assert got["code"] == "stuck" and "ended failed at 2026-12-16 19:51 UTC (HarnessStepFailed: empty reply)" in got["text"]
     older = {**failed, "last_event_at": NOW - timedelta(days=2)}
-    got = _line(runs=[older], prime=_prime(held={PID: NOW.isoformat()}))
+    got = _line(runs=[older], prime=_prime(held=_held()))
     assert got["code"] == "waiting" and "Before that, the last try ended failed" in got["text"]
 
 
@@ -119,8 +140,16 @@ def test_a_finished_run_with_no_step_row_is_closing_then_stuck():
     assert _line(runs=[done])["code"] == "finishing"
     got = _line(runs=[{**done, "last_event_at": NOW - timedelta(hours=2)}])
     assert got["code"] == "stuck" and "its result was never recorded" in got["text"]
-    noted = _line(runs=[done], prime=_prime(done=[{"run_id": RUN, "note": "folder unread", "concern_id": "x"}]))
+    note = {"run_id": RUN, "note": "folder unread", "concern_id": "x", "outcome": "not_carried"}
+    noted = _line(runs=[done], prime=_prime(done=[note]))
     assert noted["code"] == "stuck" and "(folder unread)" in noted["text"]
+    assert _line(runs=[done], prime=_prime(done=[{**note, "outcome": "carried"}]))["code"] == "finishing"
+    # Prime still tries to record it, on any later day: nothing new can start, so the card is not idle.
+    held = {"run_id": RUN, "event_ref": "project:" + PID, "deliver_detail": "HTTP 500"}
+    for hours, code, words in ((0, "finishing", "not recorded yet (HTTP 500)"), (2, "stuck", "could not be recorded (HTTP 500)"),
+                               (72, "stuck", "could not be recorded (HTTP 500)")):
+        got = _line(runs=[{**done, "last_event_at": NOW - timedelta(hours=hours)}], prime=_prime(open=[held]))
+        assert got["code"] == code and words in got["text"]
     # The steps table could not be read: never claim that a step was not recorded.
     assert "never recorded" not in _line(steps=None, runs=[{**done, "last_event_at": NOW - timedelta(hours=2)}])["text"]
 
@@ -131,6 +160,8 @@ def test_a_refused_order_is_stuck_and_one_not_answered_yet_is_queued():
     got = _line(prime=_prime(open=[order]))
     assert got["code"] == "stuck" and "the order was refused: no workdir" in got["text"]
     assert _line(prime=_prime(open=[{**order, "order_status": None}]))["code"] == "queued"
+    later = {**order, "order_status": None, "not_before": (NOW + timedelta(hours=2)).isoformat()}
+    assert "They chose to start it after 2026-12-16 22:00 UTC." in _line(prime=_prime(open=[later]))["text"]
     assert _line(prime=_prime(open=[{**order, "event_ref": "project:" + OLD_PID}]))["code"] == "idle"
 
 
@@ -139,6 +170,9 @@ def test_a_try_that_ended_today_without_a_run_is_stuck():
     done = {"concern_id": mine, "run_id": None, "outcome": "not_carried", "note": "Hub refused", "closed_at": NOW.isoformat()}
     got = _line(prime=_prime(done=[done]))
     assert got["code"] == "stuck" and "(Hub refused)" in got["text"]
+    # Orion's no is an answer, not a fault.
+    let_go = _line(prime=_prime(done=[{**done, "outcome": "let_go", "note": "let go: I would rather rest"}]))
+    assert let_go["code"] == "let_go" and "Stuck" not in let_go["text"] and "I would rather rest" in let_go["text"]
     other = {**done, "concern_id": concern_id_for(OLD_PID, NOW, set())}
     assert _line(prime=_prime(done=[other]))["code"] == "idle"
 
@@ -147,17 +181,26 @@ def test_folder_switch_unknown_attention_and_closed():
     assert _line(folder_problem="its folder is missing")["text"] == "Stuck: its folder is missing."
     assert "switched off" in _line(steps_on=False)["text"]
     assert _line(prime=_prime(ok=False))["code"] == "unknown"  # never "idle" from a failed read
-    assert _line(runs=None)["code"] == "idle"
+    order = {"event_ref": "project:" + PID, "run_id": RUN, "order_status": "submitted"}
+    for prime in (_prime(), _prime(open=[order]), _prime(held=_held())):  # nothing is claimed without the run tables
+        assert _line(runs=None, prime=prime)["code"] == "unknown"
     assert _line(project=_project(status="closed", closed_at=NOW.isoformat()), runs=[])["code"] == "closed"
 
 
+@pytest.mark.parametrize("text, micros", [("20:00:00.14+00:00", 140000), ("20:00:00Z", 0), ("20:00:00.1234567Z", 123456)])
+def test_times_with_any_number_of_decimals_are_read(text, micros):
+    assert pr._dt("2026-12-16T" + text) == NOW.replace(microsecond=micros)  # Python 3.10 refuses these as they are
+
+
 def test_prime_state_is_read_loosely_and_an_old_or_broken_one_is_unknown():
-    state = json.dumps({"concerns": [{"event_ref": "project:" + PID, "opened_at": "2026-12-16T00:01:00Z"},
+    state = json.dumps({"concerns": [{"event_ref": "project:" + PID, "opened_at": "2026-12-16T00:01:00Z",
+                                      "graded": "settled"},
                                      {"event_ref": "turn:x"}], "waiting": [], "a_newer_key": 1})
     view = json.dumps({"as_of": NOW.isoformat()})
     intentions = json.dumps({"open": [{"source": "turn_promise"}, {"source": "project_step"}], "done": []})
     got = pr.parse_prime(state, view, intentions, NOW)
     assert got["ok"] and list(got["held"]) == [PID] and len(got["open"]) == 1
+    assert got["held"][PID]["graded"] == "settled"
     assert pr.parse_prime(state, view, None, NOW)["ok"]
     for bad in ((None, view, None), (state, None, None), (state, view, "{"), ("[]", view, None),
                 (state, json.dumps({"as_of": (NOW - timedelta(hours=1)).isoformat()}), None)):
@@ -171,6 +214,9 @@ def test_prime_state_is_read_loosely_and_an_old_or_broken_one_is_unknown():
     ("Next steps are hard to choose.\nwords", None),
     ("# What is done\nall", None),
     ("## Next step\n## Open questions\nx", None),
+    ("## Next step\n### 1. Add the owl\nsoon\n## Done\nx", "### 1. Add the owl\nsoon"),
+    ("## Next step\n**Add the owl lane.**\n\n## Done", "**Add the owl lane.**"),
+    ("**Next step**\n**Add the owl lane.**\n\n**Done**\nx", "**Add the owl lane.**"),
 ])
 def test_the_next_step_comes_from_the_plans_own_heading(plan, want):
     assert pr.next_step_of(plan) == want
@@ -190,7 +236,8 @@ class FakeConn:
         if self.db.broken:
             raise ConnectionError("connection dropped")
         name = {pr._PROJECTS_SQL: "projects", pr._STEPS_SQL: "steps", pr._RUNS_SQL: "runs", pr._RUN_SQL: "run",
-                pr._TURNS_SQL: "turns", pr._TURN_STEPS_SQL: "turn_steps", pr._REPLY_SQL: "reply"}[sql]
+                pr._TURNS_SQL: "turns", pr._TURN_STEPS_SQL: "turn_steps", pr._REPLY_SQL: "reply",
+                pr._LAST_MOVE_SQL: "last_move"}[sql]
         if name in self.db.missing:
             raise UndefinedTableError("does not exist")
         rows = self.db.rows.get(name, [])
@@ -253,7 +300,7 @@ def test_a_card_holds_the_plan_the_commit_the_files_and_the_review(root, monkeyp
     def no_process(*_a, **_k):
         raise AssertionError("a process was started")
 
-    monkeypatch.setattr(subprocess, "run", no_process)
+    monkeypatch.setattr(subprocess, "Popen", no_process)
     steps = [_step(artifact=after, n_all=7, n_produced=6),
              _step(step_id="step_0", correlation_id="corr-0", produced=0, artifact=None, note="no lasting trace",
                    review_verdict="drifted", review_quote="map the ridge well", closed_at="2026-12-14T01:00:00+00:00")]
@@ -280,13 +327,14 @@ def test_files_are_unknown_when_the_head_before_the_step_was_not_read(root):
 
 def test_columns_before_migration_v5_and_a_folder_without_git_start_no_process(root, monkeypatch):
     shutil.rmtree(root / ".git")
-    monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: pytest.fail("git was started"))
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **_k: started.append(a) or 1 / 0)
     old = {k: v for k, v in _step().items() if not k.startswith(("plan_", "review_"))}
     (card,) = _list(projects=[_project(workdir=str(root))], steps=[old], runs=[_run(correlation_id="corr-1", terminal="completed")])["projects"]
     step = card["steps"][0]
     assert step["plan_updated"] is None and card["review"] is None
     assert step["commit_subject"] is None and step["files"] is None
-    assert card["plan"]["status"] == "missing"
+    assert card["plan"]["status"] == "missing" and started == []
 
 
 def test_missing_folder_folder_outside_the_root_and_unreadable_plan(root, tmp_path):
@@ -328,7 +376,12 @@ def test_an_ended_try_without_a_step_row_is_listed(root):
     kw = dict(projects=[_project(workdir=str(root))], runs=[failed])
     (card,) = _list(steps=[_step()], **kw)["projects"]
     assert [(r["run_id"], r["ended"], r["error"]) for r in card["unclosed_runs"]] == [(RUN, "failed", "boom")]
-    assert _list(steps=[_step(n_all=99)], **kw)["projects"][0]["unclosed_runs"] == []  # its step may be in the cut part
+    assert card["unclosed_known"] is True
+    (card,) = _list(steps=[_step(n_all=99)], **kw)["projects"]
+    assert (card["unclosed_runs"], card["unclosed_known"]) == ([], False)  # its step may be in the cut part
+    closing = {**failed, "terminal": "completed", "last_event": "run.completed"}  # the normal minute before delivery
+    (card,) = _list(steps=[_step()], projects=kw["projects"], runs=[closing])["projects"]
+    assert card["unclosed_runs"] == [] and card["state"]["code"] == "finishing"
 
 
 # --- one step's turn ----------------------------------------------------------------------------
@@ -342,7 +395,8 @@ def _turn_row(i, kind, summary):
 TURN_ROWS = [  # newest first, as the query returns them
     _turn_row(8, "user", "[8] user: tool_result [error] (26 chars): Exit code 1\n" + HOSTILE),
     _turn_row(6, "Bash", "[6] assistant: tool_use Bash(command=<max-depth>, description=look)"),
-    _turn_row(4, "assistant", "[4] assistant ⚠ context risk (8039 chars, 9% fill): I will look: first the folder."),
+    _turn_row(5, "user", "[5] user: Output limit hit. Go on: no recap. ⚠ context critical (90000 chars, 80% fill)"),
+    _turn_row(4, "assistant", "[4] assistant: I will look: first the folder. ⚠ context risk (8039 chars, 9% fill)"),
 ]
 RUN_ROW = {"run_id": RUN, "terminal": "completed", "created_at": NOW, "correlation_id": "corr-1"}
 REPLY = {"text": "Step taken. " + HOSTILE, "chars": 9000, "updated_at": datetime(2026, 12, 16, 20, 1)}
@@ -356,11 +410,12 @@ def _turn(**kw):
 def test_a_turn_shows_its_steps_in_order_and_orions_reply():
     body = _turn()
     (turn,) = body["turns"]
-    assert [s["index"] for s in turn["steps"]] == [4, 6, 8]
-    assert [s["what"] for s in turn["steps"]] == ["said", "tool", "answer"]
+    assert [s["index"] for s in turn["steps"]] == [4, 5, 6, 8]
+    assert [s["what"] for s in turn["steps"]] == ["said", "told", "tool", "answer"]
     assert turn["steps"][0]["text"] == "I will look: first the folder."
-    assert turn["steps"][1]["text"] == "Bash(command=(not recorded), description=look)"  # issue #5239
-    assert (turn["steps"][2]["error"], turn["steps"][2]["chars"]) == (True, 26)
+    assert turn["steps"][1]["text"] == "Output limit hit. Go on: no recap."
+    assert turn["steps"][2]["text"] == "Bash(command=(not recorded), description=look)"  # issue #5239
+    assert (turn["steps"][3]["error"], turn["steps"][3]["chars"]) == (True, 26)
     assert (turn["recorded"], turn["readable"]) == (9, 5)
     assert turn["reply"]["text"].startswith("Step taken.") and turn["reply"]["at"] == "2026-12-16T20:01:00+00:00"
     assert {k for k in body if k.endswith("_cap")} == {"turns_cap", "steps_cap", "step_chars_cap", "reply_chars_cap"}
@@ -445,5 +500,5 @@ const {page, textOf, openKey, tick} = require(__DOM__);
     assert "Next step, from Orion's plan: add the owl lane" in got["closed"]
     assert got["urls"] == ["/api/projects", "/api/projects/runs/intention-bbbbbbbbbbbbbbbb"]
     assert "Files and folders changed (top level): PLAN.md, README" in got["open"]
-    assert "Orion's closing reply" in got["open"] and "3 of 9 recorded steps" in got["open"]
+    assert "Orion's closing reply" in got["open"] and "4 of 9 recorded steps" in got["open"]
     assert "max-depth" not in got["open"]

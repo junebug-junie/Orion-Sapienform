@@ -51,7 +51,7 @@ test-actions:
 env-check:
 	@python3 scripts/sync_local_env_from_example.py --check $(ARGS)
 
-# NOTE: CLAUDE.md §17 describes a `make agent-check` target chaining
+# NOTE: the old CLAUDE.md §17 described a `make agent-check` target chaining
 # check_env_template_parity.py, check_schema_registry.py, check_bus_channels.py,
 # and this check -- confirmed 2026-07-12 that `agent-check` itself and the
 # first two of those three scripts do not exist in this repo. Not built here

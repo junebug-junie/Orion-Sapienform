@@ -27,7 +27,7 @@ def _no_real_step_summary(monkeypatch):
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
 
 
-DOC = "docs/agent-contract/pull-request-brief.md"
+DOC = ".agents/wiki/pull-request-brief.md"
 
 BRIEF = """## Why this exists
 
@@ -445,9 +445,9 @@ def test_skills_match_and_hooks_are_wired():
 
 
 def test_template_points_at_the_procedure():
-    template = (ROOT / "docs" / "agent-contract" / "pr-report-template.md").read_text(encoding="utf-8")
-    procedure = (ROOT / "docs" / "agent-contract" / "pull-request-brief.md").read_text(encoding="utf-8")
-    assert "docs/agent-contract/pull-request-brief.md" in template
+    template = (ROOT / ".agents" / "wiki" / "pr-report-template.md").read_text(encoding="utf-8")
+    procedure = (ROOT / ".agents" / "wiki" / "pull-request-brief.md").read_text(encoding="utf-8")
+    assert ".agents/wiki/pull-request-brief.md" in template
     assert "## Why this exists" in template and "## What this does not do" in template
     assert "gh issue view" in procedure
     assert f"`{gate.WAIVER_LABEL}`" in procedure and "waived by label" in procedure

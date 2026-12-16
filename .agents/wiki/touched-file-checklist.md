@@ -1,6 +1,4 @@
-# Orion-specific touched-file checklist (CLAUDE.md section 16)
-
-Moved verbatim out of `CLAUDE.md` (which loads every turn). Read on demand.
+# Orion-specific touched-file checklist
 
 For every task, check whether these need updates.
 

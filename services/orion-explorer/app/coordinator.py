@@ -99,6 +99,7 @@ class Coordinator:
         self._unstored: dict[str, tuple[int, float]] = {}     # work -> how often its end was not stored, and its whole bill so far
         self.last: dict[str, Any] = {"presence": None}
         self.last_error: Optional[str] = None
+        self.asked_waiting: dict[str, str] = {}     # request_id -> its start, where another look has not ended yet
         self.asked_error: Optional[str] = None      # a look Prime asked for that could not be stored
 
     def nudge(self) -> None:
@@ -238,20 +239,27 @@ class Coordinator:
             self._starts_at = now
 
     async def _take_asked_looks(self, now: datetime) -> None:
-        """The looks Prime asked for, each once: in line, or refused with the reason. The rules are the same as for any other request."""
+        """The looks Prime asked for, each once: in line, or refused with the reason. While another look from the same start waits or runs,
+        this one stays on the agenda as asked, and is taken when that one has ended."""
         agenda = self.agenda.agenda
         asked = [k for k in (agenda.looks if agenda else ()) if k.state == "asked" and (k.due_at is None or k.due_at > now)]
-        self.asked_error = None
+        self.asked_error, self.asked_waiting = None, {}
         stored = await self.store.asked_already(k.request_id for k in asked) if asked else set()
         for k in (k for k in asked if k.request_id not in stored):
             ref, stop = openable(k.start_ref), direction_for(agenda, look_names(k.start_ref, request_id=k.request_id)).stop
             why_not = f"stopped before it began: {stop}" if stop else None if ref else "an explorer can not open such a record"
             try:
+                if not why_not and ref in await self.store.starts_in_line() and ref not in await self._asked_before(now):
+                    self.asked_waiting[k.request_id] = ref
+                    continue
                 await self._open_chain(ExplorationRequestV1(start_ref=ref or k.start_ref, why=k.why), now, root_kind="prime_request", domain=k.domain,
                                        mode="request", asked_by=REQUEST_REF + k.request_id, started_by_prime=True, why_not=why_not)
             except Exception as exc:  # noqa: BLE001 -- one look that can not be stored holds up no other. It is tried again until it is due.
                 self.asked_error = f"{k.request_id}: {type(exc).__name__}: {str(exc)[:200]}"
                 logger.warning("asked_look_not_stored request_id=%s", self.asked_error)
+
+    async def _asked_before(self, now: datetime) -> set[str]:
+        return {ref for ref, kind, _ in await self.store.recent_starts(now - rules.REPEAT_WINDOW, asked_for=True) if kind == "explorer"}
 
     async def _preferred(self, now: datetime) -> Optional[ExplorationWorkV1]:
         """A thing an answer says to look at first. Stored as a request, so it counts in no comparison of modes."""
@@ -260,7 +268,8 @@ class Coordinator:
         if not said:
             return None
         await self._load_starts(now)
-        busy = {ref for ref, kind, _ in await self.store.recent_starts(now - rules.REPEAT_WINDOW) if kind == "explorer"}
+        # The same rule as for a look Prime asked for. One of those that waits for the same start goes before the wish.
+        busy = await self._asked_before(now) | await self.store.starts_in_line() | set(self.asked_waiting.values())
         free = [s for s in self._in_said_domain() if s.ref not in busy]
         wished = {r: d.at for d in sorted(said, key=lambda d: d.at) for r in d.prefer_refs}
         opened = await self._opened_at({s.ref: wished[s.ref] for s in free if s.ref in wished})
@@ -273,7 +282,7 @@ class Coordinator:
         domain = "memory" if start.domain == "graph" and self.readers.graph is None else start.domain
         return await self._open_chain(ExplorationRequestV1(start_ref=start.ref, why=f"{domain}: an answer says to look here first"), now,
                                       root_kind="thing", domain=domain, mode="request",
-                                      asked_by=f"agenda_direction:{newest.direction_id}" if newest.direction_id else None,
+                                      asked_by=rules.DIRECTION_REF + (newest.direction_id or newest.at.isoformat()),
                                       started_by_prime=any(d.by == "prime" for d in by))  # what Prime started never supports itself
 
     async def _free_starts(self) -> list[Start]:
@@ -369,8 +378,10 @@ class Coordinator:
         ``why_not``: the caller turns it away already."""
         chain_id = new.chain_id if new is not None else parent.chain_id
         chain = await self.store.chain_work(chain_id) if new is None else []
-        recent = [] if mode == "check" else await self.store.recent_starts(now - rules.REPEAT_WINDOW)
-        why_not = why_not or rules.why_refused(request, parent, chain, recent, now, self.limits, mode=mode, replay_passed=self.replay_passed)
+        asked_for = bool(asked_by) and asked_by.startswith(rules.ASKED_FOR)
+        recent = [] if mode == "check" else await self.store.recent_starts(now - rules.REPEAT_WINDOW, asked_for=asked_for)
+        why_not = why_not or rules.why_refused(request, parent, chain, recent, now, self.limits, mode=mode, replay_passed=self.replay_passed,
+                                               asked_for=asked_for)
         if mode == "context_led" and not why_not:
             # Before the row exists, so the first context-led look is never readable as one. If this can not be stored: no look.
             # The end of a day: a closing time to the second would name the look that set it.
@@ -664,7 +675,7 @@ class Coordinator:
     def health(self) -> dict[str, Any]:
         return {**self.last, "running": len(self._running), "starts": len(self.starts), "last_error": self.last_error,
                 "agenda": self._agenda_health(), "findings_told": self.told, "tell_error": self.tell_error,
-                "asked_look_error": self.asked_error,
+                "asked_look_error": self.asked_error, "asked_looks_waiting": len(self.asked_waiting),
                 "scout_looks": self.store.looks_error or "ok", "scouts_shadow": self.s.scouts_shadow, "starts_unread": self.readers.starts_unread, "graph": self.readers.graph_state(),
                 "possible_links_error": self.proposer.last_error if self.proposer else None}
 

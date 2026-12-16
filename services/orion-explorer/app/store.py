@@ -13,6 +13,7 @@ from typing import Any, Iterable, Optional, Sequence
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
+from orion.exploration.rules import ASKED_FOR
 from orion.schemas.agenda import REQUEST_REF
 from orion.schemas.exploration import ExplorationFindingV1, ExplorationWorkV1, LinkCandidateV1, WorkChainV1
 from orion.schemas.scout import MODE_TEST_WINDOW
@@ -250,10 +251,18 @@ class Store:
                               "WHERE requested_at > %(lo)s AND state <> 'refused'", {"lo": since})
         return [(r["at"], r["sec"]) for r in rows]
 
-    async def recent_starts(self, since: datetime) -> list[tuple[str, str, datetime]]:
+    async def recent_starts(self, since: datetime, *, asked_for: bool = False) -> list[tuple[str, str, datetime]]:
+        """``asked_for``: only the looks Prime or Juniper asked for."""
         rows = await self._do("SELECT start_ref, kind, requested_at FROM exploration_work WHERE requested_at > %(lo)s "
-                              "AND state <> 'refused' AND mode <> 'check'", {"lo": since})
+                              "AND state <> 'refused' AND mode <> 'check' "
+                              "AND (NOT %(a)s OR EXISTS (SELECT 1 FROM unnest(%(p)s::text[]) p WHERE starts_with(asked_by, p)))",
+                              {"lo": since, "a": asked_for, "p": list(ASKED_FOR)})
         return [(r["start_ref"], r["kind"], r["requested_at"]) for r in rows]
+
+    async def starts_in_line(self) -> set[str]:
+        """Where the looks start that wait or run now, however long ago they were asked for."""
+        rows = await self._do("SELECT DISTINCT start_ref FROM exploration_work WHERE state = ANY(%(line)s) AND mode <> 'check'", {"line": list(IN_LINE)})
+        return {r["start_ref"] for r in rows}
 
     async def last_looks(self, since: datetime) -> dict[str, datetime]:
         """When each domain was last looked at from a start the coordinator chose. A request or a check is not that. None since: due."""

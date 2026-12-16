@@ -321,12 +321,13 @@ def test_a_look_prime_asked_for_goes_before_one_that_was_cut_and_is_older():
 def test_a_look_that_can_not_be_made_is_refused_with_the_reason_and_asked_once():
     async def go(co, world, clock, presence):
         a_line(world, 1)
+        put(world, looks=[asked("r0")])
         await run(co, clock)
         put(world, said("stop", about=["prime_request:r3"], reason="not now"),
             looks=[asked("r1"), asked("r2", "hub_browse:x"), asked("r3", "want:s"), asked("r4", "want:late", due_at=NOW), asked("r5", "want:w", state="expired")])
         await run(co, clock, 3)
-        assert [(k.request_id, k.state, k.reason.split(":")[0]) for k in (await the_page(co)).looks] == [
-            ("r1", "refused", "repeat"), ("r2", "refused", "an explorer can not open such a record"), ("r3", "refused", "stopped before it began")]
+        assert [(k.request_id, k.state, (k.reason or "-").split(":")[0]) for k in (await the_page(co)).looks] == [
+            ("r0", "done", "-"), ("r1", "refused", "repeat"), ("r2", "refused", "an explorer can not open such a record"), ("r3", "refused", "stopped before it began")]
     play(go)
 
 
@@ -347,6 +348,116 @@ def test_a_look_that_can_not_be_stored_holds_up_no_other_and_a_nul_is_left_out()
         w, = await all_work(co)
         assert (w.asked_by, w.state, w.why) == ("prime_request:r1", "done", "the dock " + written_out)
         assert co.health()["asked_look_error"] == "bad: ValueError: no"
+    play(go)
+
+
+def a_web(world):
+    world.add("want:s", "memory_episode:b", "memory_episode:c", "memory_episode:d")
+    for r in "bcd":
+        world.add(f"memory_episode:{r}")
+    world.start("want:s", "intention")
+
+
+def test_a_look_asked_for_right_after_the_same_look_is_made_and_goes_another_way():
+    async def go(co, world, clock, presence):
+        a_web(world)
+        await run(co, clock)
+        first, = await all_work(co)
+        went = [s.ref for s in first.steps_json][1]
+        put(world, looks=[asked(start="want:s", domain="intention", avoid_refs=[went])])
+        await run(co, clock)
+        _, second = await all_work(co)
+        assert (second.start_ref, second.state, second.asked_by) == (first.start_ref, "done", "prime_request:r1") and first.mode == "due"
+        assert second.steps_json[1].ref != went and went not in second.opened_refs
+        # Asked for again within the day: a repeat. A day after it: not.
+        put(world, looks=[asked("r2", "want:s")])
+        await run(co, clock)
+        assert (await all_work(co))[-1].reason == "repeat: a look from the same start was asked for within 24 h"
+        clock.on(hours=24)
+        put(world, looks=[asked("r3", "want:s")])
+        await run(co, clock)
+        assert [w.state for w in await all_work(co) if w.asked_by == "prime_request:r3"] == ["done"]
+    play(go)
+
+
+def test_of_two_looks_asked_for_at_once_from_one_start_the_second_is_a_repeat():
+    async def go(co, world, clock, presence):
+        a_web(world)
+        put(world, looks=[asked("r1", "want:s"), asked("r2", "want:s")])
+        await run(co, clock)
+        assert {k.request_id: k.state for k in (await the_page(co)).looks} == {"r1": "done", "r2": "refused"}
+    play(go)
+
+
+@pytest.mark.parametrize("state", ["admitted", "running"])
+def test_an_asked_for_look_waits_for_the_one_from_the_same_start_and_is_then_made(state):
+    async def go(co, world, clock, presence):
+        a_web(world)
+        # Older than the window: it waits or runs all the same.
+        old = await co._open_chain(ExplorationRequestV1(start_ref="want:s", why="t"), NOW - 30 * H, root_kind="thing", domain="intention", mode="coverage")
+        await co.store._do("UPDATE exploration_work SET state = %(s)s", {"s": state})
+        put(world, said(about=["want:other"], prefer_refs=["want:s"]), looks=[asked("r1", "want:s")])
+        await co.read_agenda()
+        for _ in range(2):
+            await co._take_asked_looks(clock())
+            assert await co._preferred(clock()) is None
+        assert [w.work_id for w in await all_work(co)] == [old.work_id] and co.health()["asked_looks_waiting"] == 1
+        assert (await the_page(co)).looks == []                     # nothing to report: on the agenda it is still asked for
+        await co.store._do("UPDATE exploration_work SET state = 'done', finished_at = %(t)s", {"t": NOW})
+        assert await co._preferred(clock()) is None                 # what Prime asked for goes before the wish
+        await co._take_asked_looks(clock())
+        assert [(w.asked_by, w.state) for w in await all_work(co)][1:] == [("prime_request:r1", "admitted")]
+        assert co.health()["asked_looks_waiting"] == 0
+    play(go)
+
+
+def test_a_wish_goes_before_the_repeat_rule_once_and_the_wish_is_itself_asked_for():
+    async def go(co, world, clock, presence):
+        a_web(world)
+        await run(co, clock)
+        put(world, said(about=["want:other"], prefer_refs=["want:s"], at=clock()))
+        clock.on(minutes=1)
+        await run(co, clock, 3)
+        assert [w.asked_by for w in await all_work(co)] == [None, "agenda_direction:d1"]
+        put(world, looks=[asked("r1", "want:s")])
+        await run(co, clock)
+        assert [(w.asked_by, w.state) for w in await all_work(co)][2:] == [("prime_request:r1", "refused")]
+    play(go)
+
+
+def test_a_wish_waits_for_a_look_in_line_and_a_second_wish_within_the_day_waits_without_a_row():
+    async def go(co, world, clock, presence):
+        a_web(world)
+        await co._open_chain(ExplorationRequestV1(start_ref="want:s", why="t"), NOW, root_kind="thing", domain="intention", mode="coverage")
+        put(world, said(about=["want:other"], prefer_refs=["want:s"], at=clock()))
+        await co.read_agenda()
+        assert await co._preferred(clock()) is None
+        await co.store._do("UPDATE exploration_work SET state = 'done', finished_at = %(t)s", {"t": NOW})
+        clock.on(minutes=1)
+        await run(co, clock)
+        assert [w.asked_by for w in await all_work(co)] == [None, "agenda_direction:d1"]
+        put(world, said(about=["want:other"], prefer_refs=["want:s"], at=clock()))     # said again
+        clock.on(minutes=1)
+        await run(co, clock, 3)
+        assert len(await all_work(co)) == 2
+        clock.on(hours=24)
+        await run(co, clock)
+        assert [w.asked_by for w in await all_work(co)][2:3] == ["agenda_direction:d1"]
+    play(go)
+
+
+def test_an_automatic_look_is_still_a_repeat_after_any_look_from_that_start():
+    async def go(co, world, clock, presence):
+        a_web(world)
+        put(world, looks=[asked("r1", "want:s")])
+        await run(co, clock)
+        ask = ExplorationRequestV1(start_ref="want:s", why="t")
+        for asked_by in (None, "finding:f"):
+            assert await co._open_chain(ask, clock(), root_kind="thing", domain="intention", mode="request", asked_by=asked_by) is None
+        assert (await all_work(co))[-1].reason == "repeat: the same start was looked at or is in line within 24 h"
+        before = len(await all_work(co))
+        await run(co, clock, 2)
+        assert len(await all_work(co)) == before            # and it is not drawn
     play(go)
 
 

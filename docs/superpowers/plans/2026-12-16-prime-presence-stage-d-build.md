@@ -49,6 +49,7 @@ Every bus message is a nudge about a stored record. A lost one costs time, not w
 - Preferred: taken first, once. After a look has opened it, an ordinary option.
 - Domains: options outside them are not taken. `stop`: the look ends as `stopped` with Prime's reason.
 - A set-aside finding no longer counts as a use of what it opened.
+- **Repeats (a choice the design did not settle).** A look that Prime or Juniper asked for, and a preferred start, is a repeat only of another asked-for look from the same start within 24 h; a look the explorers chose never blocks it, and while any look from that start waits or runs, it waits and is admitted when that one ends. Automatic looks keep the old rule, and asked-for looks count against them.
 - A failed read of the agenda keeps the last one read and says so in health. It never means "no direction".
 
 ## Tasks

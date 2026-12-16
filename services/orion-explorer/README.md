@@ -34,8 +34,10 @@ start. The rules are in `orion/exploration/direction.py`.
 - **Only these domains.** A named thing belongs to memory and to the graph.
 - **Stop.** The look ends as `stopped` with Prime's reason. It keeps what it found and asks for nothing more. What its chain has in line
   ends at its first step.
-- **A look Prime asked for** is stored once, as `asked_by = prime_request:<id>` in a chain marked `started_by_prime`. The same rules turn it
-  away as any other request: the same start is not looked at twice in 24 h. Its end is in `looks` of the findings route.
+- **A look Prime asked for** is stored once, as `asked_by = prime_request:<id>` in a chain marked `started_by_prime`. It is a
+  repeat, and refused, only when a look from the same start was already asked for within 24 h. A look the explorers chose never stands in
+  its way: while one from the same start waits or runs, the new one waits on the agenda and is taken when that one has ended
+  (`asked_looks_waiting` in `/health`). "Here first" follows the same rule. An asked-for look does count against a later automatic one. Its end is in `looks` of the findings route.
 - **Set aside.** What only that finding rests on no longer counts as visited when two options tie. It is stored on the work that found it
   (`exploration_work.result_json->'set_aside'`), because the agenda forgets. The place itself stays held down like any place just visited.
 

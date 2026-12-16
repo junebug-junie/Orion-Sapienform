@@ -15,12 +15,16 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Iterable, Mapping, Optional, Sequence, get_args
 
+from orion.schemas.agenda import REQUEST_REF
 from orion.schemas.exploration import Domain, ExplorationRequestV1, ExplorationWorkV1
 
 DOMAINS: tuple[str, ...] = get_args(Domain)
 DUE_AFTER = timedelta(hours=24)
 # The same start and kind is one look in this window.
 REPEAT_WINDOW = timedelta(hours=24)
+# How ``asked_by`` begins when Prime or Juniper asked for the look: by itself, or by an answer that says to look there first.
+DIRECTION_REF = "agenda_direction:"
+ASKED_FOR = (REQUEST_REF, DIRECTION_REF)
 
 # The context has not passed its replay (step 3b of the design). The patch that shows it passed changes this line, and that patch
 # must also store the closing time of the comparison of modes before the first context-led look.
@@ -144,8 +148,10 @@ def full_pass_days(starts: int, looks_per_day: float) -> Optional[float]:
 
 def why_refused(request: ExplorationRequestV1, parent: Optional[ExplorationWorkV1], chain: Sequence[ExplorationWorkV1],
                 recent: Iterable[tuple[str, str, datetime]], now: datetime, limits: ChainLimits = ChainLimits(),
-                *, mode: str = "request", replay_passed: bool = REPLAY_PASSED) -> Optional[str]:
-    """Why this request is turned away, or None. ``recent``: (start, kind, asked at) of work that was not refused."""
+                *, mode: str = "request", replay_passed: bool = REPLAY_PASSED, asked_for: bool = False) -> Optional[str]:
+    """Why this request is turned away, or None. ``recent``: (start, kind, asked at) of work that was not refused. ``asked_for``: Prime or
+    Juniper asked for this look, and ``recent`` then holds only others that were asked for: what they ask about was mostly just found, so a
+    look the explorers chose themselves never stands in its way."""
     if mode == "context_led" and not replay_passed:
         return CONTEXT_LED_WAITS
     if request.kind == "investigator":
@@ -159,7 +165,8 @@ def why_refused(request: ExplorationRequestV1, parent: Optional[ExplorationWorkV
     if len(admitted) >= limits.chain:
         return f"chain_full: {limits.chain} looks"
     if any(start == request.start_ref and kind == request.kind and now - at < REPEAT_WINDOW for start, kind, at in recent):
-        return "repeat: the same start was looked at or is in line within 24 h"
+        return ("repeat: a look from the same start was asked for within 24 h" if asked_for
+                else "repeat: the same start was looked at or is in line within 24 h")
     return None
 
 
@@ -170,6 +177,6 @@ def public_work(work: Mapping[str, Any], hidden: Iterable[str], *, hide: bool) -
 
 
 __all__ = [
-    "CONTEXT_LED_WAITS", "ChainLimits", "DOMAINS", "MODE_TEST_TOO_SHORT", "REPLAY_PASSED", "Start", "db_time_left", "draw_mode", "due_domains",
+    "ASKED_FOR", "CONTEXT_LED_WAITS", "ChainLimits", "DIRECTION_REF", "DOMAINS", "MODE_TEST_TOO_SHORT", "REPLAY_PASSED", "Start", "db_time_left", "draw_mode", "due_domains",
     "full_pass_days", "held_down", "mode_shares", "pick_start", "public_work", "waited", "why_refused",
 ]

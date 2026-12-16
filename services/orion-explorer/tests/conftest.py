@@ -51,6 +51,9 @@ def db():
         for name in MIGRATIONS:
             conn.execute(migration(name))
             conn.execute("RESET ALL")
+        # The acts ledger is orion-sql-writer's: the columns the readers ask for.
+        conn.execute("CREATE TABLE grammar_acts (act_id text PRIMARY KEY, actor text, verb text, object_ref text, goal_ref text, parent_act_id text, "
+                     "correlation_id text, opened_at timestamptz, closed_at timestamptz)")
         yield conn
 
 
@@ -75,11 +78,13 @@ class World(Readers):
         self.begin: list[Start] = list(starts)
         self.cost, self.read = cost, []
         self.touch: dict[str, tuple[list, list]] = {}
-        self.base = self
+        self.agenda: dict = {"raw": None, "failed": None}       # the saved agenda, and why it can not be read
+        self.named: dict[str, datetime] = {}                    # the newest record that names a thing
+        self.base, self.named_reads = self, 0
 
     def fresh(self) -> "World":
         one = World(cost=self.cost)
-        one.records, one.read, one.touch, one.base = self.records, self.read, self.touch, self
+        one.records, one.read, one.touch, one.named, one.base = self.records, self.read, self.touch, self.named, self
         return one
 
     def add(self, ref: str, *to: str, status: str = "opened", degree=None, **facts) -> None:
@@ -99,6 +104,11 @@ class World(Readers):
 
     async def starts(self, clock_kinds):
         return list(self.begin)
+
+    async def named_at(self, refs, since):
+        self.seconds += self.cost
+        self.base.named_reads += 1
+        return {r: at for r in refs if (at := self.named.get(r)) is not None and at > since}
 
     async def joined(self, a, c):
         return False
@@ -121,8 +131,11 @@ def play(scenario, **settings):
 
             async def read():
                 return presence["state"], presence["activation"], "test"
+
+            async def agenda():
+                return world.agenda["raw"], world.agenda["failed"]
             made = Settings(**{"EXPLORER_DB_SECONDS_PER_DAY": 86400.0, **settings})
-            return await scenario(Coordinator(made, Store(pool, role=None), world, read, now=clock), world, clock, presence)
+            return await scenario(Coordinator(made, Store(pool, role=None), world, read, agenda, now=clock), world, clock, presence)
         finally:
             await pool.close()
     return asyncio.run(go())

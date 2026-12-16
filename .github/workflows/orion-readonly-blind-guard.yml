@@ -55,7 +55,7 @@ jobs:
           python-version: "3.12"
           cache: "on"
           cache-dependency-path: .github/workflows/orion-readonly-blind-guard.yml
-      - run: pip install pytest psycopg2-binary pydantic
+      - run: pip install pytest psycopg2-binary pydantic pyyaml
       - uses: ./.github/actions/save-orion-pip-cache
         if: github.event_name != 'pull_request'
         with:

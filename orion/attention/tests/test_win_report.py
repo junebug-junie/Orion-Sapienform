@@ -131,6 +131,24 @@ def test_orions_own_sentence_about_waking_is_not_a_woke_note():
     assert wr.scrub("It woke: need:horizon reading:0cdb8b78 and then?") == "It and then?"
 
 
+def test_held_back_matches_are_split_by_whether_primes_line_had_named_the_win():
+    wins = [a_win(i, "held_back", loop_id=f"l{i}") for i in range(4)]
+    f = facts(wins, [ask(1, T + 5 * M), ask(2, wins[1]["won_at"] + 5 * M)], woke=[woke(1, T + 2 * M, loop="l0"), woke(2, T, loop="l1")],
+              focus={"f1": {"question": "one", "why": ""}, "f2": {"question": "two", "why": ""}})
+    items, _ = wr.grading_items(f, {w["win_id"]: wr.draw_choices(w, wins) for w in wins[:2]})
+    assert [i.named for i in items] == [True, False]
+    q2 = wr.score(items, {p: items[0].answer if p in (items[0].prompt, items[0].prompt_no_echo) else None
+                          for i in items for p in (i.prompt, i.prompt_no_echo)})
+    assert q2["held_by_line"] == {"named": (1, 1), "not_named": (0, 1)}
+    text = wr.render(wr.build(f, q2, grader="none", skipped={}))
+    assert "had named the win: 1 of 1 (100%); where it had not: 0 of 1 (0%)" in text
+
+
+def test_a_match_without_an_offer_is_not_called_a_grader_fault():
+    why = wr.question2((12, 20), (12, 20), (12, 20), (12, 20))["why"]
+    assert "acts on winners without an offer" in why and "cannot tell which" in why
+
+
 def test_the_echo_is_taken_out_against_all_four_descriptions():
     wins = [a_win(i, what_happened=f"unlike the rest number {'abcd'[i]} {'wxyz'[i]} did it") for i in range(4)]
     f = facts(wins, [ask(1, T + 5 * M)], focus={"f1": {"question": " ".join(w["what_happened"] + " ok" for w in wins), "why": ""}})

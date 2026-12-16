@@ -79,7 +79,7 @@ None.
 ## Tests run
 
 ```text
-attention winner tests (rules, report, reader, evidence, menu), throwaway Postgres: 131 passed in 23.77s
+attention winner tests (rules, report, reader, evidence, menu), throwaway Postgres: 134 passed in 17.31s
 cortex-exec verbatim and background-routing tests: 33 passed, 1 warning in 0.61s
 verb physiology and family lane tests: 37 passed in 1.99s
 24 deliberate breaks in a scratch copy: all 24 fail a test
@@ -133,6 +133,11 @@ Round 2 changed three more:
 - The report says how often its check on the grader would notice a problem. With few moves that is less than half the time.
 - `--grader-lane` names the GPU seat. Before, `--grader-model` alone could not work. No seat means no report and no decision.
 
+Round 3 changed two more:
+
+- A match on held-back moves is no longer called a grader fault. It can also mean Prime acts on winners without an offer. The fixed rule still counts it as unclear. The report shows those matches by whether Prime's attention line had named the win.
+- `--rehearse` runs the whole grading path on made-up moves and reads no table.
+
 ## Restart required
 
 Not for the test. Before `--final`, and only with Juniper's yes:
@@ -152,7 +157,7 @@ scripts/safe_docker_build.sh orion-cortex-exec up -d --build
 - Concern: question 2 will have about 17 to 34 graded moves, so a weak match can be missed.
 - Mitigation: that leads to "turn it off and ask Juniper", never to a silent keep or delete.
 
-Issues opened: issue #5239, issue #5246 (an eval's calls through cortex count partly as Orion's own energy), issue #5245 (let Orion read the rows and the grading record once the test is over; waits on Juniper). Issues closed: issue #5221.
+Issues opened: issue #5239, issue #5246 (an eval's calls through cortex count partly as Orion's own energy), issue #5245 (let Orion read the rows and the grading record once the test is over; waits on Juniper). Issue #5250 (rehearse the grading live before the test ends; waits on the rebuild). Issues closed: issue #5221.
 
 ## PR link
 

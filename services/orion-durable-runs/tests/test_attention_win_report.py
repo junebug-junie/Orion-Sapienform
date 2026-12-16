@@ -193,6 +193,17 @@ def test_a_made_up_trial_that_works_passes_both_questions_and_a_second_run_chang
     run(go)
 
 
+def test_a_rehearsal_grades_made_up_moves_and_reads_no_table(tmp_path, capsys):
+    key = dict(zip(rep.REHEARSAL_MOVES, "1234"))
+
+    async def ask(prompt):
+        return ("3" if prompt == rep.PREFLIGHT else key[prompt.split("\n")[1]]), MODEL
+
+    said = asyncio.run(rep.rehearse(asker(ask), tmp_path, "27B"))
+    assert said.startswith("4 of 4 made-up moves matched") and "lease-1" in said and "rehearsal.json" in said
+    assert capsys.readouterr().out.count("raw reply") == 5 and [p.name for p in tmp_path.iterdir()] == ["rehearsal.json"]
+
+
 @needs_db
 def test_no_gpu_seat_means_no_report_and_no_decision(tmp_path):
     async def go(b, db):

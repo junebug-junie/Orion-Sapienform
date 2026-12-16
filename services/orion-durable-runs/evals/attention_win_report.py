@@ -189,6 +189,10 @@ PREFLIGHT = wr.grader_prompt("Why did the office get so warm this afternoon?", [
     "A car stopped in the street.", "Juniper opened a page about music.", "The office was 4 degrees warmer than forecast.",
     "The walkway camera saw a cat."])
 PREFLIGHT_ANSWER = 2
+REHEARSAL_EVENTS = ("The office ran two degrees warmer than forecast.", "A red chair came into view of the camera.",
+                    "Juniper opened a page about music.", "A white car stopped in the street.")
+REHEARSAL_MOVES = ("Why is the room heating up today?", "Where did that new piece of furniture come from?",
+                   "What has Juniper been listening to?", "Who parked outside just now?")
 
 
 async def ask_one(ask: Ask, prompt: str, model_part: str) -> tuple[Optional[int], str]:
@@ -270,14 +274,28 @@ async def grade(ask: Ask, items: Iterable[wr.Item], kept: Path, model_part: str,
     return read_book(kept)
 
 
-def grading_words(book: Mapping[str, Any], prompts: Iterable[str]) -> str:
+async def rehearse(asker: Callable[[], AsyncContextManager[tuple[Ask, Mapping[str, Any]]]], out: Path, model_part: str) -> str:
+    """The whole grading path on made-up moves with known answers. Reads no table, so it is safe while the test runs."""
+    items = [wr.Item(f"made-up-{i}", wr.OFFERED, i % 4, p, p) for i, p in enumerate(wr.grader_prompt(t, REHEARSAL_EVENTS) for t in REHEARSAL_MOVES)]
+    out.mkdir(parents=True, exist_ok=True)
+    async with asker() as (ask, seat):
+        async def shown(prompt: str) -> tuple[str, str]:
+            reply, model = await ask(prompt)
+            print(f"raw reply {reply!r} from {model}")
+            return reply, model
+        book = await grade(shown, items, out / "rehearsal.json", model_part, seat)
+    right = sum(book["answers"][_key(i.prompt)]["pick"] == i.answer for i in items)
+    return f"{right} of {len(items)} made-up moves matched. Grader: {grading_words(book, prompts_of(items), 'rehearsal.json')}."
+
+
+def grading_words(book: Mapping[str, Any], prompts: Iterable[str], kept: str = "grades.json") -> str:
     """How the grading went, for the report."""
     silent = sum(1 for p in prompts if book["answers"][_key(p)]["pick"] is None)
     runs = book["runs"]
     leases = ", ".join(f"{r['seat']['lease_id']} on {r['seat'].get('role')}" for r in runs if r["seat"].get("lease_id")) or "none recorded"
     return (f"{book['model']}. It got the easy question right first. {sum(r['calls'] for r in runs)} calls, "
             f"{sum(r['failed'] for r in runs)} failed and tried again; {silent} prompts got no number, counted as wrong. It held a GPU seat "
-            f"for {sum(r['held_sec'] for r in runs):.0f} s (gpu_pool_events lease: {leases}). Every prompt and answer is in grades.json")
+            f"for {sum(r['held_sec'] for r in runs):.0f} s (gpu_pool_events lease: {leases}). Every prompt and answer is in {kept}")
 
 
 def cortex_request(prompt: str, trace_id: str, hold: Mapping[str, Any]) -> Any:
@@ -378,15 +396,18 @@ async def main(a: argparse.Namespace) -> int:
         print("\n".join(await dry_run(db.rows, a.test_id, now)))
         return 0
     if a.out is None:
-        raise SystemExit("--final needs --out")
+        raise SystemExit("--final and --rehearse need --out")
     url = os.environ.get("ORION_BUS_URL")
     if not url:
-        raise SystemExit("--final needs ORION_BUS_URL")
+        raise SystemExit("--final and --rehearse need ORION_BUS_URL")
     from orion.core.bus.async_service import OrionBusAsync
 
     bus = OrionBusAsync(url=url)
     await bus.connect()
     try:
+        if a.rehearse:
+            print(await rehearse(lambda: cortex_asker(bus, a.grader_lane), a.out, a.grader_model))
+            return 0
         print(await final(db.rows, db.write, lambda: cortex_asker(bus, a.grader_lane), test_id=a.test_id, now=now, out=a.out, model_part=a.grader_model))
     finally:
         await bus.close()
@@ -397,6 +418,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true")
+    mode.add_argument("--rehearse", action="store_true", help="grade made-up moves on the real path; safe while the test runs")
     mode.add_argument("--final", action="store_true")
     p.add_argument("--test-id", default=TEST_ID)
     p.add_argument("--out", type=Path)

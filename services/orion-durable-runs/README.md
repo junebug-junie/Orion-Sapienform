@@ -1722,6 +1722,7 @@ Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Rea
    refuses until the test is over and its last window has closed. It then stores each win's four descriptions
    (`question2_choices`), grades the moves with one local 27B through cortex (verb `attention_win_match`), and writes the
    report with the decision the design requires. `grades.json` in that folder keeps every prompt, answer, call count and GPU lease.
+   `--rehearse --out <dir>` runs the whole grading path on made-up moves and reads no table: run it once after that build.
    If the 27B's GPU seat never comes free, no report is written and nothing is decided: run it again. To use another model, a person
    names it and its seat: `--grader-model`, `--grader-lane`. The report names the model and the seat. Orion cannot read either file yet: issue #5245. Before `--final`, orion-cortex-exec and orion-cortex-orch must run a build that has that verb.
 

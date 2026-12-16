@@ -106,14 +106,16 @@ def chance_noticed(n: int, true_share: float) -> float:
 def question2(offered: tuple[int, int], offered_no_echo: tuple[int, int], held: tuple[int, int],
               held_no_echo: tuple[int, int]) -> dict[str, Any]:
     """Each pair is (right answers, moves graded). The held-back pairs check the grader: Prime was never offered those wins,
-    so a score above chance there means it is guessing from something else."""
+    so a score above chance there means the match does not come from the offer: the grader guesses from something else, or Prime acts
+    on winners anyway. The rule was fixed before the test and counts both as unclear."""
     raw, clean = above_chance(*offered), above_chance(*offered_no_echo)
     if offered[1] == 0:
         verdict, why = "unclear", "no move after an offer could be graded"
     elif held[1] == 0:
         verdict, why = "unclear", "no move after a held-back win could be graded, so the grader could not be checked"
     elif above_chance(*held) or above_chance(*held_no_echo):
-        verdict, why = "unclear", "the grader also beats chance on held-back wins, so it is guessing from something else"
+        verdict, why = "unclear", ("the grader also beats chance on held-back wins. Either it is guessing from something else, or Prime "
+                                   "acts on winners without an offer. This test cannot tell which")
     elif raw and clean:
         verdict, why = "pass", "the moves match their own win, also with the offer's words removed"
     elif raw:
@@ -256,6 +258,7 @@ class Item:
     answer: int
     prompt: str
     prompt_no_echo: str
+    named: bool = False   # Prime's attention line named this win in a thought inside the window
 
 
 def grading_items(facts: Facts, choices: Mapping[str, Mapping[str, Any]],
@@ -264,6 +267,7 @@ def grading_items(facts: Facts, choices: Mapping[str, Mapping[str, Any]],
     labels = list(labels)
     items, skipped = [], Counter()
     for win in counted(facts):
+        named = bool(win["loop_id"]) and any(t["line_loop_id"] == win["loop_id"] and _after(win, t["thought_at"]) for t in facts.woke)
         for act in moves_after(win, facts):
             if str(act.get("object_ref") or "").startswith(LETTER_PREFIX):
                 skipped["the daily letter, which a clock opens"] += 1
@@ -280,7 +284,7 @@ def grading_items(facts: Facts, choices: Mapping[str, Mapping[str, Any]],
             text = scrub(words, labels)
             bare = without_echo(text, shown)
             items.append(Item(act["act_id"], win["arm"], int(drawn["answer"]), grader_prompt(text, shown) if text else "",
-                              grader_prompt(bare, shown) if bare else ""))
+                              grader_prompt(bare, shown) if bare else "", named))
     return items, skipped
 
 
@@ -294,8 +298,11 @@ def score(items: Sequence[Item], answers: Mapping[str, Optional[int]]) -> dict[s
         mine = [i for i in items if i.arm == arm]
         return sum(1 for i in mine if getattr(i, attr) and answers[getattr(i, attr)] == i.answer), len(mine)
 
-    return question2(right(OFFERED, "prompt"), right(OFFERED, "prompt_no_echo"), right(HELD, "prompt"),
-                     right(HELD, "prompt_no_echo"))
+    held = [i for i in items if i.arm == HELD]
+    by_line = {name: (sum(1 for i in mine if i.prompt and answers[i.prompt] == i.answer), len(mine))
+               for name, mine in (("named", [i for i in held if i.named]), ("not_named", [i for i in held if not i.named]))}
+    return {**question2(right(OFFERED, "prompt"), right(OFFERED, "prompt_no_echo"), right(HELD, "prompt"), right(HELD, "prompt_no_echo")),
+            "held_by_line": by_line}
 
 
 # --- counting --------------------------------------------------------------------------------
@@ -511,6 +518,8 @@ def _counts(c: Mapping[str, Any]) -> str:
 def render(r: Mapping[str, Any]) -> str:
     q1, q2 = r["q1"], r["q2"]
     nothing, reached = r["nothing_found"]
+    d, lo, hi = newcombe(*q2["offered"], *q2["held_back"])
+    match = {"offered": q2["offered"], "held_back": q2["held_back"], "diff": d, "lo": lo, "hi": hi}
     meaning = {"pass": "A wake leads to acts. That alone does not say the winner steered Orion.",
                "fail": "Offers do not raise the share by 20 points or more. A smaller effect was probably missed.",
                "unclear": "The test could not tell."}[q1["verdict"]]
@@ -542,6 +551,10 @@ def render(r: Mapping[str, Any]) -> str:
         f"- {q2['why'][:1].upper()}{q2['why'][1:]}.", f"- Guessing gets {CHANCE:.0%}. Right answers after offers: {_share(*q2['offered'])}; "
         f"with the offer's own words removed: {_share(*q2['offered_no_echo'])}.",
         f"- The check on held-back wins: {_share(*q2['held_back'])}; with shared words removed: {_share(*q2['held_back_no_echo'])}.",
+        *([f"- Right answers after offers minus after held-back wins: {_points(match)}. "
+           f"Held-back moves where Prime's attention line had named the win: {_share(*q2['held_by_line']['named'])}; where it had not: "
+           f"{_share(*q2['held_by_line']['not_named'])}. If only the first is high, Prime probably acts on winners without an offer. This decides "
+           "nothing."] if q2.get("held_by_line") else []),
         f"- That check is weak. If the grader were really right 40% of the time for some other reason, it would notice in only "
         f"{chance_noticed(q2['held_back'][1], 0.40):.0%} of tests with this many held-back moves. A check that found nothing is not proof.",
         f"- Grader: {r['grader']}. Moves not graded: {_counts(r['ungraded'])}.", "",

@@ -1068,7 +1068,7 @@ REGISTRY: tuple[InnerStateSignal, ...] = (
             "Persisted log of the per-loop salience stamped on OpenLoopV1 "
             "(orion/substrate/attention/scoring.py:192-200). The same value "
             "reaches the stance prompt through the chat attention frame; the "
-            "trace table itself is read by Hub's attention-loops view."
+            "trace table itself is read by the temporal self and the decay digest."
         ),
         cognition_consumers=(
             "services.orion-cortex-exec.app.chat_stance:build_chat_stance_inputs",

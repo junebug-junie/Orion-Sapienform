@@ -1,6 +1,6 @@
 (function (global) {
   // Pure elapsed-time formatting for the chat turn timer (app.js::paintTurnTimer).
-  // Kept as a standalone module (mirrors container-bringup-ui.js/cognitive-loop-card.js)
+  // Kept as a standalone module (mirrors container-bringup-ui.js)
   // so the sub-minute vs minute-rollover branching is unit-testable without a DOM
   // harness. app.js owns the interval and the element; this owns only the string.
   function formatTurnElapsed(elapsedMs) {

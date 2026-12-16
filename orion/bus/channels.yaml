@@ -3396,6 +3396,8 @@ channels:
     # after the "Orion is asking" Confirm/Revise/Reject commit (loop_id memory-confirm-<memory_id>);
     # orion-memory-consolidation applies it to the shadow memory and catches up from the
     # attention_loop_outcome table, so a lost publish delays an answer but never drops it.
+    # 2026-12-15: memory answers are now the ONLY thing published here. Hub's Resolve/Dismiss on attention
+    # loops was removed; the decay digest and Orion's own "acted" write the table and do not publish.
     producer_services: ["orion-hub"]
     consumer_services: ["orion-memory-consolidation"]
     stability: "experimental"

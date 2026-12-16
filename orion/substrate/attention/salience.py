@@ -78,7 +78,7 @@ _TRUTHY = {"1", "true", "yes", "on"}
 # exact flag/truthy-set to describe what was live on 2026-07-30).
 SALIENCE_V2_FLAG = "ORION_ATTENTION_SALIENCE_V2_ENABLED"
 
-# Provenance string for AttentionSalienceTraceV1/PendingAttentionCardV1/
+# Provenance string for AttentionSalienceTraceV1/
 # AttentionLoopOutcomeV1's `weights_version` field. Replaces killed
 # `"seed-v1"` -- there is no weight dict to version anymore (Borda has no
 # free cross-scorer parameters), but the field stays a real "which scoring

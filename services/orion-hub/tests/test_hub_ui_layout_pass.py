@@ -250,13 +250,20 @@ def test_notification_dismiss_all_is_scoped_to_the_active_filter() -> None:
     assert "!isOrionTrayMessage(n)" in scope
 
 
-# --- Cognitive Loops scroll window -----------------------------------------
+# --- Cognitive Loops panel is gone ------------------------------------------
 
 
-def test_cognitive_loops_scrolls_like_the_notification_tray() -> None:
-    classes = _classes(_html(), "cognitiveLoopsList")
-    assert "overflow-y-auto" in classes
-    assert "max-h-56" in classes
+def test_the_cognitive_loops_panel_and_its_verdict_routes_are_gone() -> None:
+    """Attention winner design, patch 2: no human verdict on what Orion attends to. The notify cards
+    in the same Pending Attention box stay."""
+    html, js = _html(), _js()
+    for gone in ("cognitiveLoops", "cognitive-loop-card", "Cognitive Loops"):
+        assert gone not in html
+    assert "attention/loops" not in js
+    assert "CognitiveLoop" not in js
+    assert 'id="attentionList"' in html
+    routes = (Path(__file__).resolve().parents[1] / "scripts" / "api_routes.py").read_text()
+    assert "attention_loops" not in routes
 
 
 # --- Toggle strip no longer overflows the card -----------------------------

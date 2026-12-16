@@ -1,0 +1,22 @@
+# Where the rows a sentinel counts come from (issue #5157, task C4; services/orion-prediction/app/scouts/grading.py).
+#
+# temporal_self_event only copies rows, so its own writer says nothing. Each row names its source_table. That table's writer is in
+# config/integration/postgres_table_writers.yaml. Where the writer is orion-sql-writer, the service that PUBLISHED the row is the
+# producer of one of the channels below (orion/bus/channels.yaml): all its producers are kept, for a row does not say which. A table missing here cannot be traced, and a look that counted
+# its rows is graded `independent: unknown`. This file decides nothing else: no kind and no organ is let in or kept out by it.
+
+channels:            # tables that orion-sql-writer fills, and the channels it fills them from
+  chat_history_log: ["orion:chat:history:log", "orion:chat:history:turn"]
+  gpu_pool_events: ["orion:stream:gpu_pool:event"]
+  grammar_acts: ["orion:grammar:event"]
+  orion_metacog: ["orion:metacog:sql-write"]
+  orion_want_event: ["orion:dig:want"]
+  substrate_action_outcomes: ["orion:autonomy:action:outcome", "orion:grammar:event"]
+  substrate_attention_schema: ["orion:attention:schema"]
+  vision_events: ["orion:vision:events:sql-write"]
+
+written_by:          # source_table values that are no table: the service that wrote the chronicle row itself
+  hub: orion-hub
+  physiology: orion-durable-runs
+  regulation: orion-durable-runs
+  self_monitor: orion-durable-runs

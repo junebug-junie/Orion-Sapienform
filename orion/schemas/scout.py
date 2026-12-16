@@ -24,6 +24,7 @@ READ_FAILED = "read_failed"                    # with the error after a colon
 TOO_LITTLE_HISTORY = "too_little_history"
 CALIBRATION_NOT_RUN = "calibration_not_run"
 NOT_CALIBRATED = "not_calibrated"
+TRUNCATED = "truncated"                        # the window held more rows than one read may take
 QUIET_TOO_EARLY = "quiet_too_early"
 
 
@@ -92,5 +93,5 @@ class ScoutRegionBaselineV1(BaseModel):
 
 __all__ = [
     "CALIBRATION_NOT_RUN", "LookStatus", "MODE_TEST_HIDDEN", "MODE_TEST_WINDOW", "NOT_CALIBRATED", "NOT_READ_YET",
-    "QUIET_TOO_EARLY", "READ_FAILED", "ScoutLookV1", "ScoutRegionBaselineV1", "TOO_LITTLE_HISTORY",
+    "QUIET_TOO_EARLY", "READ_FAILED", "ScoutLookV1", "ScoutRegionBaselineV1", "TOO_LITTLE_HISTORY", "TRUNCATED",
 ]

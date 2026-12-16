@@ -473,6 +473,39 @@ cabinet 15 min -0.072 +-0.167, office 5 min -0.032 +-0.099, office 15 min -0.050
 `evals/run_surprise_node_replay_eval.py --hours 72` replays the event gate and the substrate fold
 over live rows: what the two nodes would have read.
 
+## Organ sentinels (`app/scouts/`, issue #5157, shadow)
+
+A sentinel notices when one of Orion's organs goes quiet, or writes far more or less than it normally does. A region is one kind of
+event in Orion's chronicle (`temporal_self_event`). Plain code, no model. Design:
+`docs/superpowers/specs/2026-12-15-mesh-sentinels-design.md`.
+
+About every 24 minutes the loop makes one look, at most 60 a day:
+
+1. **Pick** (`schedule.py`). Any region that would otherwise go 24 h without a look goes first. Otherwise the best
+   `expected surprise * reach / read seconds`. One scored pick in five ignores reach. Reach is 1 for every region for now.
+2. **Forecast** (`forecast.py`), from the latest 28 days outside any change already found, and store it in `scout_look`. A silence
+   is judged by its length in whole hours. A count is judged only when the 6 h window holds rows, by time of day.
+3. **Read** (`reads.py`), one bounded SQL as `orion_readonly`. The window ends before now by the time in which 95 % of that kind's rows
+   arrive, and later rows are left out of the past too.
+4. **Grade**. `stable`, `changed` (one in ten, after the charge `ln(looks in 24 h)`), `unavailable` (the read failed, never
+   `stable`), or `inconclusive` with its reason. `quiet_too_early` on a stable look means silent now, but not yet long enough to
+   tell: `silence_visible_h` says how long that takes.
+5. **Say whose doing it was** (`grading.py`). `independent` is true, false or unknown: false when an act Prime or Juniper decided on
+   has a stored path to what was graded, unknown when it cannot be traced.
+
+- **Weekly check**. Each region is tested against its own forecast on 56 windows the fit did not use, so it needs 42 days of rows (about
+  2026-12-27). Before that, and after a failed check, a look is `inconclusive` (`calibration_not_run`, `not_calibrated`) and has no
+  surprise. The result travels in `forecast_json.calibration`.
+- **Prime's presence**. Off, or not saved for 3 ticks (`orion:prime:presence:latest`): no look starts.
+- **Shadow**. A look never leaves `scout_look`. `SCOUTS_SHADOW` is for its reader, orion-explorer: no finding while it is true.
+- **Endpoints**. `GET /scouts/census?hours=6`, `GET /scouts/regions` (never reach, the arm or a score: they are hidden while the
+  comparison of modes runs), `POST /scouts/regions/{id}/accept` with `{"accepted_by": "...", "ended": false}`: what the region does
+  now is its new normal, or it has ended. `/health` `scouts` holds the last look.
+- **Kill switch** `SCOUTS_ENABLED=false`. Tables: `services/orion-sql-db/manual_migration_scout_look_v1.sql`, then
+  `scripts/sql/2026-12-16_grant_orion_prediction_scouts.sql` and `scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql`.
+- **Eval** (reads only): `PREDICTION_PG_DSN=... python evals/run_sentinel_replay_eval.py` says how many past windows the fitted
+  forecast calls ordinary, region by region.
+
 ## Street rhythm surprise (`app/street_rhythm.py`, 2026-11-25, shadow)
 
 How surprised the walkway rhythm forecast was by who did or didn't appear. This is Orion's one real

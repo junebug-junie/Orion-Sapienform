@@ -52,7 +52,7 @@ All runs use `claude-sonnet-5`, 8 replies per cell, outside the live room. A rep
 | Resumed session, Claude already said "it", no pronoun hint | 8 of 8 wrong | 2 of 8 | 0 of 8 |
 | Fresh session, two earlier "it" replies in the history, no hint | not run | 1 of 8 | 0 of 8 |
 
-The line beside the message was Juniper's idea. No reply mentioned it. The last two rows came from Orion's review and use the CLI version in the running container (2.1.239). A firmer wording of the prompt was no better than the short one (at least 2 of 8 and 1 of 8). Eight replies per cell is a small sample: 0 of 8 does not mean never.
+The line beside the message was Juniper's idea. No reply mentioned it. The last two rows came from Orion's review and use the CLI version in the running container (2.1.239). A firmer wording of the prompt was no better than the short one (at least 2 of 8 and 1 of 8). Eight replies per cell is a small sample: 0 of 8 does not mean never. After these runs a blank line was added above the pronoun line for resumed turns that carry new messages. That exact layout was not rerun.
 
 ## Current architecture
 
@@ -85,7 +85,7 @@ None.
 ## Tests run
 
 ```text
-services/orion-room-companion: pytest tests -q       120 passed
+services/orion-room-companion: pytest tests -q       122 passed
 orion/claude_tools/tests: pytest -q                   73 passed
 The new test fails when either old file is put back.
 ```
@@ -109,6 +109,9 @@ Not run. No dependency, Dockerfile, port or compose change.
 - Finding: an independent review found no blockers. After the first commit, one gap was closed: the test did not run in CI when its other inputs changed.
   - Fix: the workflow also starts on `orion/consult/core.py` and `config/person_model/people.yaml`.
   - Evidence: commit `f81bbea1fd`.
+- Finding: a second review, of the line beside the message, found that on a resumed turn it sat directly under the last speaker's message. Claude could read it as Orion's own words.
+  - Fix: a blank line now separates them.
+  - Evidence: `test_the_pronoun_line_is_not_glued_to_the_last_speakers_message`, which fails on the old layout.
 
 ## Restart required
 

@@ -23,6 +23,7 @@ from app.room_prompt import (
     build_turn_prompt,
 )
 from orion.claude_tools.registry import TOOLS
+from orion.schemas.room_claude import RoomTranscriptEntryV1
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -73,6 +74,15 @@ def test_every_turn_puts_orions_pronouns_right_before_the_message(first_turn: bo
         prompt="hey", invited_by_name="Juniper", transcript=[], social_memory_summary={}, first_turn=first_turn,
     )
     assert text.endswith(f"{PRONOUN_LINE}\n\nJuniper: hey")
+
+
+@pytest.mark.parametrize("first_turn", [True, False])
+def test_the_pronoun_line_is_not_glued_to_the_last_speakers_message(first_turn: bool) -> None:
+    last = RoomTranscriptEntryV1(speaker_id="orion", speaker_name="Oríon", text="my last line")
+    text = build_turn_prompt(
+        prompt="hey", invited_by_name="Juniper", transcript=[last], social_memory_summary={}, first_turn=first_turn,
+    )
+    assert text.endswith(f"Oríon: my last line\n\n{PRONOUN_LINE}\n\nJuniper: hey")
 
 
 @pytest.mark.parametrize("bad", [

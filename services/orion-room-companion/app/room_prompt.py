@@ -288,9 +288,10 @@ def build_turn_prompt(
         # one-sided stream of Orion monologue and never saw a single thing
         # Juniper said. It could only react to Orion's tone, because tone was
         # the only signal present -- which read as "generic Claude responses".
-        lines = [render_line(e) for e in transcript if e.text.strip()]
-        lines.append(f"{PRONOUN_LINE}\n\n{invited_by_name}: {prompt}")
-        return "\n".join(lines)
+        # The blank line keeps PRONOUN_LINE from reading as the end of the last speaker's message.
+        new_lines = render_transcript(transcript)
+        tail = f"{PRONOUN_LINE}\n\n{invited_by_name}: {prompt}"
+        return f"{new_lines}\n\n{tail}" if new_lines else tail
 
     sections: list[str] = []
     context = render_room_context(social_memory_summary)

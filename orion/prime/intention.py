@@ -335,7 +335,8 @@ def age_out(state: PrimeStateV1, st: PrimeIntentionsStateV1, now: datetime) -> P
         why = (f"I took it on and it ended {ended[c.concern_id]}" if c.concern_id in ended
                else "already settled" if c.graded == "settled" else "I never took it on")
         state = close_concern(state, c, end="lapsed", now=now, note=f"aged out: its {hours:.0f} h horizon passed; {why}")
-        state = note_change(state, f"a concern aged out at its horizon ({why}): {c.text[:120]!r}")
+        state = note_change(state, f"a concern aged out at its horizon ({why}): {c.text[:120]!r}",
+                            code="concern_lapsed", ref=f"prime_concern:{c.concern_id}", at=now)
     return state.model_copy(update={"concerns": kept})
 
 

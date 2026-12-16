@@ -36,6 +36,8 @@ from typing import Any, Callable, Literal, Optional, get_args
 
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
+from orion.prime.wake import split_wake
+
 RefKind = Literal["arc", "act"]
 REF_KINDS: tuple[str, ...] = get_args(RefKind)
 MAX_REFS = 4
@@ -131,7 +133,14 @@ def _render_act(a: dict[str, Any]) -> list[str]:
         f"opened {_s(a.get('opened_at'))}; expected {a.get('signal_id')} by {_s(a.get('horizon_at'))}; {outcome}",
     ]
     if a.get("outcome_note"):
-        lines.append(f"close note: {_s(a['outcome_note'])[:400]}")
+        note, wake = split_wake(_s(a["outcome_note"]))
+        lines.append(f"close note: {note[:400]}")
+        if wake.get("wake_unreadable"):
+            lines.append("why it woke: stored, but it does not read")
+        elif wake:
+            also = len(wake.get("wake_also") or []) + int(wake.get("wake_also_cut") or 0)
+            lines.append(f"why it woke: {wake.get('wake_road')}, {wake.get('wake_reason')} ({wake.get('wake_ref') or 'no ref'}); "
+                         f"{also} other reasons waited, {int(wake.get('wake_dropped') or 0)} were dropped for room")
     for key in ("goal_ref", "parent_act_id", "test_before"):
         if a.get(key):
             lines.append(f"{key}: {a[key]}")

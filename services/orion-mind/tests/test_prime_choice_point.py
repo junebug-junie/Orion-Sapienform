@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 from datetime import timedelta
 
+from orion.prime.wake import PrimeChangeV1
 from orion.prime.state import PrimeConcernV1
 from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CHOICE_KIND, PersonalityChoiceV1
 from test_prime_event_intake import EVENTS, EVENTS_URL
@@ -29,7 +30,7 @@ def _rt(answer, *, held=HELD, holdback=0.0, event_mode=True, pages=None, flag=Fa
     rt.s.PRIME_EVENT_WANTS_HOURS = 24.0
     rt.s.PRIME_EVENT_WANTS_LIMIT = 8
     rt.s.PRIME_PERSONALITY_LINE_ENABLED = flag
-    rt.state = rt.state.model_copy(update={"concerns": list(held), "pending_changes": ["attention moved"]})
+    rt.state = rt.state.model_copy(update={"concerns": list(held), "pending_changes": [PrimeChangeV1(text="attention moved")]})
     return rt
 
 

@@ -220,6 +220,21 @@ def missed_for(st: PrimeDayLetterStateV1, day: date) -> list[MissedLetterV1]:
     return out[-MAX_MISSED_TOLD:]
 
 
+def missed_while_off(st: PrimeDayLetterStateV1, paused_from: datetime, now: datetime) -> PrimeDayLetterStateV1:
+    """Prime is back. It only ever writes yesterday's letter, so the days before that whose turn came while it was off get
+    none: each is recorded, and the next letter says so. Hub leaves out a day that has a letter after all."""
+    day, known = yesterday(paused_from), {d.letter_date for d in st.done} | ({st.open.letter_date} if st.open else set())
+    new = []
+    while day < yesterday(now):
+        if day not in known:
+            new.append(PrimeDayLetterDoneV1(letter_date=day, outcome="not_written", closed_at=now,
+                                            reason="Prime was off when this day's letter was due"))
+        day += timedelta(days=1)
+    if not new:
+        return st
+    return st.model_copy(update={"done": sorted([*st.done, *new], key=lambda d: d.letter_date)[-MAX_DONE:]})
+
+
 def mark_told(st: PrimeDayLetterStateV1, days: list[date]) -> PrimeDayLetterStateV1:
     told = set(days)
     return st.model_copy(update={"done": [d.model_copy(update={"told": True}) if d.letter_date in told else d
@@ -288,7 +303,8 @@ def thread_concerns(state: PrimeStateV1, day: date, threads: list[str], now: dat
             waiting += 1
     if opened:
         state = note_change(state, f"my letter for {day.isoformat()} named {len([t for t in threads if t.strip()])} "
-                                   f"thread(s); I now hold {len(opened)} of them as concerns")
+                                   f"thread(s); I now hold {len(opened)} of them as concerns",
+                            code="letter_named_thread", ref=f"{LETTER_EVENT_PREFIX}{day.isoformat()}", at=now)
     return state, opened, waiting
 
 
@@ -311,6 +327,6 @@ __all__ = [
     "ACT_HORIZON_GRACE_SEC", "CHECK_INTERVAL_SEC", "DAY_LETTER_COMPONENT", "DAY_LETTER_KEY", "DEFAULT_MAX_ATTEMPTS",
     "LETTER_CONCERNS_MAX", "MAKE_BASIS", "PrimeDayLetterDoneV1", "PrimeDayLetterOpenV1", "PrimeDayLetterStateV1",
     "attempts_note", "can_retry", "finish", "own_run", "handled", "letter_correlation_id", "letter_run_id", "make_act", "mark_told",
-    "missed_for", "next_attempt", "run_outcome", "start", "status_lines", "thread_concern_id", "thread_concerns",
+    "missed_for", "missed_while_off", "next_attempt", "run_outcome", "start", "status_lines", "thread_concern_id", "thread_concerns",
     "yesterday",
 ]

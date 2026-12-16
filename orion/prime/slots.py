@@ -140,7 +140,7 @@ def _seat(state: PrimeStateV1, c: PrimeConcernV1, now: datetime) -> PrimeStateV1
                                     "waiting": [w for w in state.waiting if w.concern_id != c.concern_id]})
 
 
-def queue(state: PrimeStateV1, c: PrimeConcernV1) -> PrimeStateV1:
+def queue(state: PrimeStateV1, c: PrimeConcernV1, *, now: datetime) -> PrimeStateV1:
     """Put ``c`` on the waiting list (newest kept). Over ``WAITING_MAX`` the oldest non-promise leaves first; a
     promise that has to leave is a change Prime is told about, never silent."""
     if c.concern_id in {w.concern_id for w in state.waiting}:
@@ -150,7 +150,8 @@ def queue(state: PrimeStateV1, c: PrimeConcernV1) -> PrimeStateV1:
         gone = next((w for w in waiting if not is_promise_concern(w)), waiting[0])
         waiting = [w for w in waiting if w is not gone]
         line = f"no room on my waiting list, a waiting concern left it: {gone.text[:120]!r}"
-        state = note_change(state, line) if is_promise_concern(gone) else _outcome_line(state, line)
+        state = (note_change(state, line, code="waiting_list_full", ref=f"prime_concern:{gone.concern_id}", at=now)
+                 if is_promise_concern(gone) else _outcome_line(state, line))
     return state.model_copy(update={"waiting": waiting})
 
 
@@ -161,7 +162,7 @@ def seat_or_wait(state: PrimeStateV1, c: PrimeConcernV1, now: datetime) -> tuple
         return state, False
     if len(state.concerns) < MAX_CONCERNS and not _group_full(state.concerns, c):
         return _seat(state, c, now), True
-    return queue(state, c), False
+    return queue(state, c, now=now), False
 
 
 def displace(state: PrimeStateV1, held: PrimeConcernV1, by: PrimeConcernV1, *, now: datetime,
@@ -172,7 +173,8 @@ def displace(state: PrimeStateV1, held: PrimeConcernV1, by: PrimeConcernV1, *, n
     state = close_concern(state, held, end="displaced", now=now, note=note)
     state = state.model_copy(update={"concerns": [c for c in state.concerns if c.concern_id != held.concern_id]})
     return note_change(state, f"concern displaced ({note[len('displaced: '):][:160]}): {held.text[:100]!r} gave its "
-                              f"slot to {by.text[:100]!r}")
+                              f"slot to {by.text[:100]!r}",
+                       code="concern_displaced", ref=f"prime_concern:{held.concern_id}", at=now)
 
 
 def seat_promise(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *, taken_on: frozenset[str] = frozenset(),
@@ -207,10 +209,11 @@ def seat_promise(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
             # Seat first, so a promise that was itself waiting leaves the list before the moved one joins it: the other
             # order lets the list reach 11 for a moment, and queue then drops a waiter (Orion's review, PR #4770 round 3).
             state = _seat(state, promise, now)
-            state = note_change(queue(state, dead),
+            state = note_change(queue(state, dead, now=now),
                                 f"a promise I made in a chat with Juniper ({promise.concern_id}) {DEAD_PROMISE_INTAKE}"
                                 f" ({dead.concern_id}, evidence {age_h:.1f} h old, the oldest of those); it waits "
-                                f"for a slot again and is not closed: my own next run may still keep it")
+                                f"for a slot again and is not closed: my own next run may still keep it",
+                                code="promise_took_slot", ref=f"prime_concern:{promise.concern_id}", at=now)
             return state, True, None
         if victim is not None:
             held = next(c for c in state.concerns if c.concern_id == victim.concern_id)
@@ -239,11 +242,11 @@ def seat_promise(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
                 state = _outcome_line(state, f"a promise Hub can never carry ({promise.concern_id}) did not push my "
                                              f"project out of its slot ({spared.concern_id}, {spared.text[:100]!r}); "
                                              f"it waits for a slot")
-            return queue(state, promise), False, why
+            return queue(state, promise, now=now), False, why
         why = f"waiting: all {MAX_CONCERNS} concerns I hold are promises or taken on"
     else:
         why = f"waiting: already holding {MAX_CONCERNS} concerns (the concern contest is off)"
-    return queue(state, promise), False, why
+    return queue(state, promise, now=now), False, why
 
 
 def _never_carried_to_move(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
@@ -299,7 +302,8 @@ def run_contest(state: PrimeStateV1, now: datetime, *, taken_on: frozenset[str] 
         if now - w.last_evidence_at > concern_ttl(w):
             rep.expired.append(w.concern_id)
             line = f"a concern waited for a slot until its own life ran out and left my list: {w.text[:120]!r}"
-            state = note_change(state, line) if is_promise_concern(w) else _outcome_line(state, line)
+            state = (note_change(state, line, code="concern_slot_expired", ref=f"prime_concern:{w.concern_id}", at=now)
+                     if is_promise_concern(w) else _outcome_line(state, line))
             continue
         keep.append(w)
     state = state.model_copy(update={"waiting": keep})

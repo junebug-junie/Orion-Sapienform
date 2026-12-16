@@ -60,7 +60,7 @@ def test_a_quiet_held_concern_is_displaced_with_a_close_note_and_a_young_one_is_
     rec = st.concern_record[-1]
     assert rec.end == "displaced" and not rec.produced and not rec.published
     assert rec.note.startswith("displaced: by dddddddddddddddd; score unscored held vs unscored new; quiet 21.0 h")
-    assert any(c.startswith("concern displaced") for c in st.pending_changes)
+    assert any(c.text.startswith("concern displaced") for c in st.pending_changes)
     assert "1 displaced" in track_record(st)
     # Nothing else is quiet for 12 h: a second waiting concern stays waiting.
     st2 = st.model_copy(update={"waiting": [_c("eeeeeeeeeeeeeeee", 0.1)]})
@@ -118,15 +118,15 @@ def test_a_waiting_concern_that_outlives_its_life_leaves_with_a_line_a_promise_w
                       waiting=[_c("dddddddddddddddd", 25), _promise("pppppppppppppppp", 73)])
     st, rep = slots.run_contest(st, NOW, promise_bound=lambda s, p: "bound")
     assert set(rep.expired) == {"dddddddddddddddd", "pppppppppppppppp"} and st.waiting == []
-    woke = [c for c in st.pending_changes if "waited for a slot" in c]
-    assert len(woke) == 1 and "pppppppppppppppp" in woke[0]  # only the promise wakes Prime
+    woke = [c for c in st.pending_changes if "waited for a slot" in c.text]
+    assert len(woke) == 1 and "pppppppppppppppp" in woke[0].text  # only the promise wakes Prime
     assert any("dddddddddddddddd" in o and "waited for a slot" in o for o in st.recent_outcomes)
 
 
 def test_the_waiting_list_is_capped_and_a_promise_is_the_last_to_leave():
     st = PrimeStateV1(waiting=[_promise("pppppppppppppppp", 1)])
     for i in range(slots.WAITING_MAX + 2):
-        st = slots.queue(st, _c(f"{i:016x}", 0.5))
+        st = slots.queue(st, _c(f"{i:016x}", 0.5), now=NOW)
     assert len(st.waiting) == slots.WAITING_MAX and st.waiting[0].concern_id == "pppppppppppppppp"
 
 

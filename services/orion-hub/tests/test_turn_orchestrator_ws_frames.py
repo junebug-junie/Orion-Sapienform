@@ -313,6 +313,31 @@ async def test_turn_orchestrator_stance_req_llm_route_agent_when_agent_lane() ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("payload,stance_route", [
+    ({"mode": "agent", "llm_route": "deep.thinker.v1"}, "deep.thinker.v1"),
+    ({"mode": "agent", "llm_route": "agent"}, "agent"),
+    ({"mode": "agent", "llm_route": "chat"}, None),
+    # `judge` is system-only: no Compute choice reaches it, so the turn keeps the default model.
+    ({"mode": "agent", "llm_route": "judge"}, None),
+    # A caller that names hecate's model runs the whole turn there, whatever the mode.
+    ({"mode": "orion", "fcc_model_label": "llamacpp/deep.thinker.v1"}, "deep.thinker.v1"),
+    # Mode=Orion names its model, so a deep thinker Compute choice does not move its stance.
+    ({"mode": "orion", "llm_route": "deep.thinker.v1", "fcc_model_label": "MODEL_SONNET"}, None),
+])
+async def test_stance_runs_on_hecate_only_for_deep_thinker_turns(payload, stance_route) -> None:
+    """Issue #5154: a deep thinker turn's stance waited for circe's chat card while hecate was idle."""
+    harness_run = HarnessRunV1(
+        correlation_id=_CORR_ID, final_text="hello", finalize_ran=True, step_count=1,
+        compliance_verdict="completed", grounding_status="grounded")
+    patches = _hub_client_patches(thought=_thought(), harness_run=AsyncMock(return_value=harness_run))
+    with patches[0], patches[1] as react_mock, patches[2]:
+        await execute_unified_turn(
+            bus=MagicMock(), correlation_id=_CORR_ID, session_id="sess-1", user_message="hello",
+            payload=payload, emit_observation_fn=lambda **_kwargs: None)
+    assert react_mock.await_args.args[0].llm_route == stance_route
+
+
+@pytest.mark.asyncio
 async def test_turn_orchestrator_stance_req_llm_route_none_by_default() -> None:
     """Unchanged-behaviour guard: an ordinary turn (no agent-lane request)
     must leave StanceReactRequestV1.llm_route at its default (None), so

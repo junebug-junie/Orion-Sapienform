@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from orion.physiology import prime_charge as pc
+from orion.prime.wake import PrimeChangeV1
 from test_prime_loop import T0, Bus, Redis, runtime
 
 FAMILIES = str(Path(__file__).resolve().parents[3] / "config/physiology/families.yaml")
@@ -195,12 +196,12 @@ def test_after_a_signal_the_organ_rests_as_long_as_it_lasted_then_prime_may_sign
     asyncio.run(rt.tick())                                   # graded; Prime thinks again (no move)
     assert rt.state.regulation_rest_until[C] == reg.expires_at + timedelta(hours=2)
     rt.llm.answer = SLOW
-    rt.state = rt.state.model_copy(update={"pending_changes": ["something moved"], "last_thought_at": None})
+    rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="something moved")], "last_thought_at": None})
     asyncio.run(rt.tick())
     assert len([a for k, a in regulate_acts(rt) if k == "act_opened"]) == 1
     assert any("rests from my signals" in o for o in rt.state.recent_outcomes)
     rt.clock_box["now"] = reg.expires_at + timedelta(hours=2, minutes=1)
-    rt.state = rt.state.model_copy(update={"pending_changes": ["something moved"], "last_thought_at": None})
+    rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="something moved")], "last_thought_at": None})
     asyncio.run(rt.tick())
     assert len([a for k, a in regulate_acts(rt) if k == "act_opened"]) == 2 and C not in rt.state.regulation_rest_until
 

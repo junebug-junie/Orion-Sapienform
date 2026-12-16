@@ -673,6 +673,13 @@
             title="Put circe or hecate to rest, or wake them"
             aria-haspopup="dialog"
           >Rest mode <span id="restModePill" class="rounded-full bg-indigo-600 px-1.5 text-[10px] text-white" hidden></span></button>
+          <button
+            type="button"
+            id="primePresenceBtn"
+            class="rounded-lg border border-gray-600 bg-gray-700/80 px-2.5 py-1 text-[11px] font-semibold text-gray-200 hover:bg-gray-600"
+            title="Whether Prime is here"
+            disabled
+          >Prime: ?</button>
         </div>
 
         <div id="runtimeDebugPanel" class="bg-gray-800/40 border border-gray-700 rounded-xl p-3 space-y-2">
@@ -5094,6 +5101,7 @@
   <script src="/static/js/cabinet-sonification-history.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-sonification.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/rest-mode.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/prime-presence.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-sonification-pill.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/chart-hover.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-sensors.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

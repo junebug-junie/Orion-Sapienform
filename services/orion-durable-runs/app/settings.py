@@ -260,6 +260,9 @@ class Settings(BaseSettings):
     # Link writers, the working context and its snapshots, every 15 minutes (app/experience_graph.py). false: no new
     # links or snapshots, GET /working-context is 404; stored rows stay.
     experience_graph_enabled: bool = Field(True, alias="EXPERIENCE_GRAPH_ENABLED")
+    # Prime's presence: store each change orion-mind saves in Redis, tell Prime when the chronicle stored a surprise, and store
+    # how long each surprise waited (app/prime_presence.py, issue #5156). false: none of the three.
+    prime_presence_enabled: bool = Field(True, alias="PRIME_PRESENCE_ENABLED")
     # May the working context choose anything? Stays false until the replay has passed (scripts/replay_working_context.py).
     # Nothing reads it as a command yet, so true only logs a warning.
     working_context_steers: bool = Field(False, alias="WORKING_CONTEXT_STEERS")

@@ -94,8 +94,9 @@ def ref(sitting_id: str) -> str:
     return f"{SITTING_REF_PREFIX}{sitting_id}"
 
 
-def names_sitting(change: str, sitting_id: str) -> bool:
-    return f"({ref(sitting_id)})" in change
+def names_sitting(change: Any, sitting_id: str) -> bool:
+    """``change``: a PrimeChangeV1. One saved as a plain sentence has no ref; its text still names the sitting."""
+    return change.ref == ref(sitting_id) or (change.ref is None and f"({ref(sitting_id)})" in change.text)
 
 
 def observe_sitting(state: Any, sitting: Optional[PrimeSittingV1], *, read_ok: bool, now: datetime) -> Any:
@@ -116,7 +117,8 @@ def observe_sitting(state: Any, sitting: Optional[PrimeSittingV1], *, read_ok: b
             rec = rec.model_copy(update={"opened_woke": True})
             if rec.thoughts < MAX_THOUGHTS_PER_SITTING:
                 state = note_change(state, f"a game sitting is open: {rec.who} has played {rec.title} for "
-                                           f"{int(minutes)} min on your Retro service ({ref(sitting.sitting_id)})")
+                                           f"{int(minutes)} min on your Retro service ({ref(sitting.sitting_id)})",
+                                    code="sitting_open", ref=ref(sitting.sitting_id), at=now)
         seen[sitting.sitting_id] = rec
     open_id = sitting.sitting_id if sitting is not None else None
     for sid, rec in list(seen.items()):
@@ -125,7 +127,8 @@ def observe_sitting(state: Any, sitting: Optional[PrimeSittingV1], *, read_ok: b
         seen[sid] = rec.model_copy(update={"closed_woke": True})
         if rec.thoughts < MAX_THOUGHTS_PER_SITTING:
             state = note_change(state, f"a game sitting ended: {rec.who} played {rec.title} for about "
-                                       f"{int(round(rec.minutes))} min ({ref(sid)})")
+                                       f"{int(round(rec.minutes))} min ({ref(sid)})",
+                                code="sitting_ended", ref=ref(sid), at=now)
     state = _drop_capped(state, seen)
     if len(seen) > MAX_TRACKED:
         keep = sorted(seen.items(), key=lambda kv: kv[1].last_seen_at)[-MAX_TRACKED:]

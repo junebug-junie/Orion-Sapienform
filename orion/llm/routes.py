@@ -440,3 +440,24 @@ def is_agent_route_model_label(resolved_fcc_model_label: object) -> bool:
     real chat turn for its whole duration.
     """
     return resolved_fcc_model_label == AGENT_ROUTE_FCC_MODEL_LABEL
+
+
+DEEP_THINKER_ROUTE = "deep.thinker.v1"
+DEEP_THINKER_FCC_MODEL_LABEL = fcc_model_for_route(DEEP_THINKER_ROUTE)
+assert DEEP_THINKER_FCC_MODEL_LABEL, "the deep thinker route must resolve to a real FCC model label"
+
+
+def turn_route_for_model_label(resolved_fcc_model_label: object) -> Optional[str]:
+    """The gateway route for a turn's own model steps (stance, the final check, the repair), or
+    None for the Hub chat default (`chat`).
+
+    They run where the turn's motor runs. Without this a deep thinker turn, whose motor is on
+    hecate, waited for the one slot on circe's chat card before and after its work (issue #5154,
+    live 2026-12-15: deferred after 271 s and 254 s, hecate idle). Takes the fully resolved label,
+    like `is_agent_route_model_label`.
+    """
+    if is_agent_route_model_label(resolved_fcc_model_label):
+        return "agent"
+    if resolved_fcc_model_label == DEEP_THINKER_FCC_MODEL_LABEL:
+        return DEEP_THINKER_ROUTE
+    return None

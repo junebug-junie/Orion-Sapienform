@@ -60,7 +60,7 @@ Code checks that the fields are filled in. It does not judge them.
 3. **One full turn chooses.** Taking it on orders one `intention.carry` turn. It is a background Orion turn with dig, not a chat, and it pings nobody. It is shown up to 20 ideas in full (those not shown in full for longest come first) and the rest by title, the wants behind them, the active projects, how past projects ended, and the hecate time left this week.
 4. **The answer** is one of: start this idea, finish a card first, pause or drop a project, or choose nothing. Orion gives an order for the top ideas and a reason in their own words. Code checks only facts: a free slot, a complete card, the idea still on the shelf, every id in the order was shown. If the pick is not first in the order, the answer must say why.
 5. **Choosing nothing is a real answer.** The question does not come back for 7 days, unless a new idea arrives or a slot opens.
-6. **Backstop.** If the trigger has been true for 7 days and no choosing turn ran, the tick orders one directly, as the day letter does. This matters because Prime's waiting list is often nearly full. It is a background turn: it waits for a free model and interrupts nobody. If 3 backstop turns in a row start nothing, the backstop stops until a new idea arrives.
+6. **Backstop.** If the trigger has been true for 7 days and no choosing turn ran, the tick orders one directly, as the day letter does. This matters because Prime's waiting list is often nearly full. It is a background turn: it waits for a free model and interrupts nobody. If 3 backstop turns in a row change nothing, the backstop stops until a new idea arrives. Choosing nothing, an invalid answer and a failed turn count as changing nothing. Starting an idea, completing a card, or pausing or dropping a project sets the count back to zero. Code counts from the rows that turn changed, not from its words.
 
 Orion can still run `dig project open` in any turn, including chat. The choosing turn is an added path, not a gate. `open` asks for the same card.
 
@@ -68,23 +68,29 @@ Orion can still run `dig project open` in any turn, including chat. The choosing
 
 Each project folder gets a `PLAN.md`: the original purpose word for word, what is done, the next step, and open questions. The step turn is shown the plan and the last 3 steps, and updates the plan in its commit. If there is no plan, as with the live project, the prompt says so plainly and that step writes the first one. Code never shows an empty plan.
 
+A step that changes other files but not the plan still closes `produced=1`, because the work is real. The step row records that the plan was not updated, and the next prompt says the plan is behind. When there is no plan yet, the prompt asks for the plan and one piece of work in the same step.
+
 A step whose only change is `PLAN.md` closes with `produced=0` and the note "plan only". Hub reads the changed file names between the commits before and after the step.
 
 Every 5th step is a review: Orion compares the work with the original purpose and may stop the project. The step row stores a verdict (`on_purpose`, `drifted` or `stop`), a quote from the original why and the commits looked at. Code refuses a quote that is not in the why or a commit that does not exist. That proves the comparison used the real text. It does not prove the verdict is right. This answers issue #4229.
 
-**How long a project lives.** A step's deadline becomes 7 days from when that step was ordered. The project has no end date: it ends when Orion closes it, at a review, or when a choosing turn drops it. The limit of one attempt a day stays until issue #4524 sets a number.
+**How long a project lives.** A step's deadline becomes 7 days from when that step was ordered. **Concern ids.** A new project concern's id is made from the project and the moment the concern opens, so it is never handed out twice. The record of a finished intention also stores the project it was for, because the one-attempt-a-day check finds the project through the old fixed id list today. A concern already held with a finished id, opened after that run closed, is closed with a note and replaced on the same tick. That frees the live project.
+
+The project has no end date: it ends when Orion closes it, at a review, or when a choosing turn drops it. The limit of one attempt a day stays until issue #4524 sets a number.
 
 ### 5. A hecate session
 
 1. Prime takes on a step for a project whose card says `needs_hecate`. Code checks this week's count and hours, and the heat (below).
 2. hecate is woken, and the session waits until its model answers a real request. If it does not, the session ends and the failure is recorded.
-3. Steps run one after another on the `agent-deep` lane until Orion is finished, the plan has no next step, or the time is up.
-4. Shutdown happens only if this session woke hecate and no one else is using it. hecate is first marked as resting, so the GPU pool gives out no new work there. Then the pool's live state is read for any lease on `agent-deep` that is not this session's, including one older than the session. If one is still running after 30 minutes, hecate stays on and Juniper is told. The leases seen and the decision are written on the session row, which Orion can read.
-5. The session row holds its end time, and a regular check in orion-durable-runs on athena ends any session past it. The time is in the database, not in a process, so a restart of orion-mind or of orion-durable-runs does not lose it. If orion-durable-runs stays down, nothing enforces the limit until it is back.
+3. Steps run one after another on the `agent-deep` lane until Orion is finished, the plan has no next step, or minute 150. No step may run past minute 150, which leaves 30 minutes to close.
+4. Shutdown happens only if this session woke hecate and no one else is using it. hecate is first marked as resting, so the GPU pool gives out no new work there. Then the pool's live state is read for any lease on `agent-deep` that is not this session's, including one older than the session. If one is still running after 15 minutes, hecate stays on, the resting mark is removed and Juniper is told. 15 minutes is deliberate: the rest record drops its own mark after 30 minutes on a machine that never went quiet. Another lease always wins over the 180 minutes: the limit ends Orion's steps, never someone else's work. The leases seen and the decision are written on the session row, which Orion can read.
+5. The session row holds its state, its end time and when closing began. A regular check in orion-durable-runs on athena does the closing, the lease check and the shutdown, and ends any session past its time. The step turn and orion-mind do none of it. The time is in the database, not in a process, so a restart of orion-mind or of orion-durable-runs does not lose it. If orion-durable-runs stays down, nothing enforces the limit until it is back.
 
 **Heat.** No session starts while the cabinet is at 32 C or more, and a running one ends at 34 C. Both lines come from `orion/autonomy/thermal_gate.py`. That sensor barely sees hecate: its heat goes to the top of the closet, where no limit has ever been set. Part 3 measures the closet's rise during real sessions, and a closet limit must exist before part 4.
 
-The limit lives in one config file: 3 sessions per 7 days, 180 minutes each, counted from wake to shutdown. A refusal prints the number that caused it. If Juniper already has hecate on, steps may use it, but the session never shuts it down.
+The limit lives in one config file: 3 sessions per 7 days, 180 minutes each, counted from wake to shutdown. A refusal prints the number that caused it. Wake is the first heartbeat after the session asked for hecate. The check in orion-durable-runs writes it on the session row as `woke_at`, with where it came from (heartbeat, or in part 4 the power command), and the first real model answer separately as `ready_at`. The minutes hecate spends starting up before that heartbeat are not counted. Part 3 measures them.
+
+If Juniper already has hecate on for herself, steps may use it, but the session never shuts it down. That session still counts as one of the 3, and its time counts from its first step to its last. So the hours shown to Orion are never more than what is left.
 
 Waking and shutting down are chosen acts, so both go through cortex. The verb would accept Orion for hecate only, inside a session with time left. That check lives inside the rest act. The shared `origin_refusal`, which also guards the car body, does not change. circe stays Juniper's.
 
@@ -96,9 +102,9 @@ Orion marks the project done, paused or dropped, with a closing note. The next c
 
 - New table `orion_project_idea`: title, why, `from_want_id`, the turn that wrote it, and the card.
 - `orion_project`: new nullable columns `idea_id` and `close_note`. No constraint changes.
-- `orion_project_step`: new nullable columns for the review: verdict, quote, commits.
+- `orion_project_step`: new nullable columns: whether the plan was updated, and for the review the verdict, quote and commits.
 - New table `orion_project_choice`: ids shown in full, ids shown by title, the full order, ids shown but not ranked, the pick or "nothing", the reason, the turn's correlation id, and what started it (`prime` or `backstop`). The reason is Orion's words, not evidence. The checkable parts are the ids and which project got the next step.
-- New table `orion_project_session`: wake, ready, end-by and shutdown times, who woke hecate, steps run, leases seen at shutdown, peak temperatures, how it ended.
+- New table `orion_project_session`: state, asked, wake, ready, end-by, closing and shutdown times, who woke hecate, steps run, leases seen at shutdown, peak temperatures, how it ended.
 - Orion gets read access to the new tables when they are made, after Juniper's yes to the grants.
 - `IntentionSource` gains `project_choice`, with an adapter beside `project_step.py`.
 - `dig project` gains `idea`, `scope`, `choose` and `plan`.
@@ -125,13 +131,13 @@ No scoring formula. No automatic turning of wants into projects. No circe power 
 
 ## Acceptance checks
 
-1. A project opened 30 days ago still gets a step (test, then live on `proj_cd9565849021`). A test also takes a step on after more than 20 other concerns have ended, so a reused id fails it.
-2. A step prompt contains the plan's next step, or says there is no plan. The following commit updates the plan and at least one other file. A plan-only commit closes `produced=0`.
+1. A project opened 30 days ago still gets a step (test, then live on `proj_cd9565849021`). A test also takes a step on after more than 20 other concerns have ended, so a reused id fails it. Another test loads the live stuck state (a held concern whose id is already finished) and expects a fresh concern that can be taken on.
+2. A step prompt contains the plan's next step, or says there is no plan. A commit with work and a plan update closes `produced=1`. Work without a plan update closes `produced=1` and is marked. A plan-only commit closes `produced=0`.
 3. A free slot and one idea open exactly one choice concern. No free slot or an empty shelf opens none.
 4. "Choose nothing" stays quiet for 7 days, and a new idea ends the quiet.
 5. The backstop fires after 7 days with no choosing turn, and not before.
 6. Live: one `orion_project_choice` row with a reason, followed by a first step in that project.
-7. A 4th session in 7 days is refused, and a session is ended at 180 minutes, also when orion-durable-runs restarts in the middle.
+7. A 4th session in 7 days is refused, and a session is ended at 180 minutes, also when orion-durable-runs restarts in the middle or during closing. With another lease running, hecate stays on past minute 180.
 8. Live: hecate on, steps run, hecate off, with the power state read from its management board. Watts do not prove it: hecate draws about 96 W while it is off.
 9. A session never shuts hecate down when Juniper woke it.
 

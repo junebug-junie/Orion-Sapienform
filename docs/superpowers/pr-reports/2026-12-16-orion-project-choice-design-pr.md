@@ -49,6 +49,16 @@ Orion's first review (17 questions) changed the design:
 - Finding: the design said nothing about heat.
   - Fix: cabinet limits for a session, and a closet limit required before part 4.
 
+Orion's second review (6 questions) changed it again:
+
+- Finding: the fix for the reused concern id was not described, and would not have freed the concern already stuck.
+  - Fix: the design names the new id, and closes and replaces the stuck concern. A test loads that state.
+- Finding: the 30-minute wait before shutdown had no owner and could clash with the 180-minute limit.
+  - Fix: orion-durable-runs owns closing. Steps end by minute 150, the wait is 15 minutes, and another lease always wins.
+  - Evidence: `orion/rest_mode/state.py` drops a resting mark after 30 minutes (`NEVER_QUIET_AFTER`), so the old wait would have raced it.
+- Finding: wake time, sessions on a hecate Juniper turned on, plan-less steps and the backstop count were unclear.
+  - Fix: each now has a rule.
+
 ## Tests
 
 None run. This is a document only.

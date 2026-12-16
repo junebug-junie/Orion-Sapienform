@@ -516,8 +516,8 @@ class Control:
         return {"delivered": True, "tmux": tmux, "note": "delivered does not mean read"}
 
     def _budget_facts(self, session_id: str, *, prime: bool = False) -> dict:
-        """The predecessor's budget kind, prompts, context share, the window that share was taken
-        over, the reason the trigger fired, whether the context latch held, the prompts the
+        """The predecessor's budget kind, prompts, context tokens and their share of a window, the window that
+        share was taken over, the reason the trigger fired, whether the context latch held, the prompts the
         control plane typed (not counted), and where they
         came from (facts_source): the budget hook's state file ("hook_state"), else the
         predecessor's own transcript read with budget.py ("transcript"), else nulls ("none")."""
@@ -528,6 +528,7 @@ class Control:
             ev = st.get("last") if isinstance(st, dict) else None
             if isinstance(ev, dict) and ev:
                 return {"budget_kind": ev.get("kind"), "prompts": ev.get("prompts"),
+                        "context_tokens": ev.get("context_tokens"),
                         "context_share": ev.get("context_share"), "window": ev.get("window"),
                         "reason": ev.get("reason"),
                         "context_latched": bool(st.get("context_latched") or ev.get("context_latched")),
@@ -541,13 +542,14 @@ class Control:
                 scan = budget_mod.scan_transcript(path)
                 # The handoff prompts are already in the transcript, so none is pending.
                 ev = budget_mod.evaluate(scan, seat="prime" if prime else None, pending_prompt=False)
-                return {"budget_kind": ev["kind"], "prompts": ev["prompts"], "context_share": ev["context_share"],
+                return {"budget_kind": ev["kind"], "prompts": ev["prompts"],
+                        "context_tokens": ev["context_tokens"], "context_share": ev["context_share"],
                         "window": ev["window"], "reason": ev["reason"], "context_latched": ev["context_latched"],
                         "machine_prompts": scan.get("machine_prompts"), "facts_source": "transcript"}
         except Exception as exc:  # the facts are a record, never a reason to fail a handoff
             print(f"budget facts from transcript failed for {session_id}: {exc}", flush=True)
-        return {"budget_kind": None, "prompts": None, "context_share": None, "window": None, "reason": None,
-                "context_latched": None, "machine_prompts": None, "facts_source": "none"}
+        return {"budget_kind": None, "prompts": None, "context_tokens": None, "context_share": None,
+                "window": None, "reason": None, "context_latched": None, "machine_prompts": None, "facts_source": "none"}
 
     def submit_handoff(self, page_path: str, *, actor: str, cls: str, command_id: str) -> dict:
         root = (self.state / "handoff").resolve()

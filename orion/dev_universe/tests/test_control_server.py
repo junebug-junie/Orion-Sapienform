@@ -120,6 +120,19 @@ def test_seeded_two_sessions_same_file_shared_pr_digest_names_both(tmp_path):
     assert c.digest(0) == d  # deterministic
 
 
+def test_the_digest_shows_a_handoffs_tokens_not_a_share_of_a_guessed_window(tmp_path):
+    log = EventLog(tmp_path)
+    facts = {"budget_kind": "build", "prompts": 2, "context_share": 0.8725, "window": 200_000}
+    log.append("handoff", actor=f"session:{A}", authority_class="coordinate", lineage="new", spawn_id="sp-1",
+               from_session=A, at=T0, context_tokens=174_500, **facts)
+    log.append("handoff", actor=f"session:{A}", authority_class="coordinate", lineage="old", spawn_id="sp-2",
+               from_session=A, at=T0 + 1, **facts)  # logged before the count was recorded
+    c = S.Control(tmp_path, live=lambda: {}, snapshot=lambda: {}, tmux_exists=lambda n: False, clock=lambda: T0 + 2)
+    text = F.render_digest(c.digest(0))
+    assert "2 prompts, context 174,500 tokens)" in text and "context size not recorded)" in text
+    assert "0.8725" not in text
+
+
 # ----- HTTP routes -----------------------------------------------------------------------
 
 TOKEN = "t" * 40
@@ -555,7 +568,8 @@ def test_budget_facts_fall_back_to_the_transcript(tmp_path):
             fh.write(json.dumps(rec) + "\n")
     c = S.Control(tmp_path / "state", live=lambda: {}, snapshot=lambda: {}, tmux_exists=lambda n: False,
                   projects_root=tmp_path / "projects")
-    assert c._budget_facts(A) == {"budget_kind": "build", "prompts": 2, "context_share": 0.25, "window": 200_000,
+    assert c._budget_facts(A) == {"budget_kind": "build", "prompts": 2, "context_tokens": 50_000,
+                                  "context_share": 0.25, "window": 200_000,
                                   "reason": "", "context_latched": False, "machine_prompts": 0,
                                   "facts_source": "transcript"}
     none = c._budget_facts(B)

@@ -26,7 +26,8 @@ Coding tools only. A session is told to hand off at 160,000 tokens of context, e
 - It does not force a handoff. It adds a note, and the session acts on it.
 - It does not change the typed-prompt budgets (4 design, 7 build, 5 unknown, 10 Prime).
 - It does not reach sessions started in an older worktree until that branch has merged main, because the hook and its settings load from where the session started.
-- It is not verified on a live session yet.
+- No live session has been told by the after-tool path yet. The hook does run there: session 57bc5165, started in this worktree, has a state file updated after its own tool calls.
+- It does not limit how often a lineage hands off. The most so far is 7 handoffs in one hour across all sessions (73 in total).
 
 ## Summary
 
@@ -52,15 +53,16 @@ The same hook, now also on PostToolUse, with a per-session file lock because par
 ## Files changed
 
 - `orion/dev_universe/control/budget.py`: the token limit and the repeat rule between tool calls
-- `scripts/hooks/dev_universe_budget.py`: the after-tool path, the subagent skip, the lock
+- `scripts/hooks/dev_universe_budget.py`: the after-tool path, the subagent skip, the lock, one log line when a check fails
+- `orion/dev_universe/control/server.py`, `orion/dev_universe/control/flags.py`: a handoff records its token count, and Prime's digest shows that instead of a share of a guessed window
 - `.claude/settings.json`: runs the hook after every tool
-- `orion/dev_universe/tests/test_control_budget.py`: regression tests
+- `orion/dev_universe/tests/test_control_budget.py`, `orion/dev_universe/tests/test_control_server.py`: regression tests
 - `.github/workflows/dev-universe-tests.yml`: path filters
 - `orion/dev_universe/README.md`, `.agents/wiki/workflow.md`: docs
 
 ## Schema / bus / API changes
 
-None. `context_share` and `window` are still recorded with a handoff; they no longer trigger anything.
+No bus or schema-registry change. The control plane's handoff record gains `context_tokens`; older records lack it and the digest says "size not recorded". `context_share` and `window` are still recorded with a handoff; they no longer trigger anything.
 
 ## Env/config changes
 
@@ -71,7 +73,7 @@ None. `DEV_UNIVERSE_CONTEXT_WINDOW` still sets the recorded window guess and no 
 ```text
 pytest orion/dev_universe/tests tests/test_agents_wiki.py tests/scripts/test_orion_session_thread_hooks.py
   tests/test_stop_label_github_refs.py tests/scripts/test_cursor_bridge.py -q
-475 passed
+480 passed
 ```
 
 ## Evals run
@@ -84,13 +86,13 @@ run_handoff_eval.py was not run: it scores finished handoffs, and this changes w
 ## Docker/build/smoke checks
 
 ```text
-No service changes. Hook time on a 46 MB transcript: 0.5 s the first time, then about 0.1 s per tool call.
+No Docker service changes. The control plane is a systemd user service; its changed code was tested, not restarted. Hook time on a 46 MB transcript: 0.5 s the first time, then about 0.1 s per tool call.
 ```
 
 ## Review findings fixed
 
 - Finding: latches stored under the old 120,000 limit would make the new note claim 160,000 was passed.
-  - Fix: a stored latch counts only when the session really passed 160,000.
+  - Fix: the hook no longer reads a stored latch. Only a session that really passed 160,000 counts.
   - Evidence: `test_a_latch_from_the_old_limit_does_not_fire`
 - Finding: the "lowest compaction seen" figure was wrong; it is 200,242.
   - Fix: corrected in the code, README and test. The limit still leaves about 40,000 tokens.
@@ -105,17 +107,41 @@ No service changes. Hook time on a 46 MB transcript: 0.5 s the first time, then 
   - Fix: marked as superseded in both places.
   - Evidence: `docs/superpowers/specs/2026-12-02-claude-prime-universe-design.md`
 
+From Orion's first review:
+
+- Finding: a lost state file made a session that had passed the limit go quiet.
+  - Fix: the trigger is read from the highest context in the transcript, not from a stored flag.
+  - Evidence: `test_a_lost_state_file_does_not_cancel_the_trigger`, `test_a_shrunk_transcript_keeps_the_highest_context_seen`
+- Finding: a payload over 32 MB skipped the check with no trace.
+  - Fix: one line in `hook_errors.log`, without the payload's text. The largest transcript line in 400 sessions is 2.8 MB.
+  - Evidence: `test_a_payload_over_the_read_limit_leaves_one_line`
+- Finding: the parallel test could pass without a lock.
+  - Fix: a new test holds the lock from outside. The parallel test also checks the note count now, but that alone would not catch a missing lock.
+  - Evidence: `test_a_tool_call_that_finds_the_lock_held_leaves_at_once`
+- Finding: Prime's digest showed a share of a guessed window.
+  - Fix: it shows tokens.
+  - Evidence: `test_the_digest_shows_a_handoffs_tokens_not_a_share_of_a_guessed_window`
+- Finding: "hand off anyway" had no meaning when the control plane is down.
+  - Fix: the wiki says what to do.
+  - Evidence: `.agents/wiki/workflow.md`
+
 ## Restart required
 
 ```text
-No restart required for the hook. The control plane (orion-dev-universe-control) keeps the old limit in memory until its next restart. It uses that only to describe a handoff whose session has no hook state file.
+The hook needs no restart. The control plane (orion-dev-universe-control) needs one to record token counts and to drop the old 60% wording. Until then the digest keeps showing the share. Restart it with the pull, after Juniper's yes.
 ```
 
 ## Risks / concerns
 
 - Severity: medium
 - Concern: handoffs will be frequent. Some build sessions reach 160,000 tokens within 10 minutes, and a successor starts at about 52,000.
-- Mitigation: one constant (`CONTEXT_LIMIT_TOKENS`) moves it. `~/.orion/dev-universe/handoff.off` turns the note off at once.
+- Severity: medium
+- Concern: some sessions may still compact before they finish. After a note, 10 of the last 12 sessions handed off within 30,000 tokens; the other two took 57,000 and 98,000.
+- Mitigation: the note repeats every 20,000 tokens.
+- Severity: low
+- Concern: at the pull, every open session that ever passed 160,000 tokens is told at its next check, even if it has compacted since.
+- Mitigation: that is the intent of the rule. Nothing is forced.
+- For the first concern: one constant (`CONTEXT_LIMIT_TOKENS`) moves it. `~/.orion/dev-universe/handoff.off` turns the note off at once.
 
 ## PR link
 

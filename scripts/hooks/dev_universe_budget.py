@@ -4,8 +4,8 @@
 It counts this session's typed prompts and context use (orion/dev_universe/control/budget.py).
 Past budget, it adds a note to the turn: finish the current step, then run
 `scripts/universe handoff new` and `scripts/universe handoff submit`. After the first note it repeats at most every second prompt.
-Once the context trigger fires it stays fired for that session (a latch in its state file),
-even after a compaction shrinks the context.
+Once the context trigger fires it stays fired for that session, even after a compaction shrinks
+the context.
 
 After a tool call it checks the context only, never the prompt budget: a session that works for
 hours between prompts would otherwise compact before anyone told it to hand off (issue #5229).
@@ -13,7 +13,9 @@ That note repeats only after the context moved by 20,000 tokens. A subagent's to
 the parent's session id plus an agent_id; they are skipped, since a subagent must not hand off
 its parent.
 
-It never blocks a prompt. Any error: no output, exit 0. It reads only the new part of the
+It never blocks a prompt. Any error: no output, exit 0, and one line in
+~/.orion/dev-universe/budget/hook_errors.log (the error's type and the payload's size, never its
+text). It reads only the new part of the
 transcript each time (the scan state is kept per session in
 ~/.orion/dev-universe/budget/<session>.json), so it stays fast on a large transcript.
 
@@ -42,12 +44,14 @@ import json
 import os
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 MANAGED_TMUX_RE = re.compile(r"^cc-[A-Za-z0-9_-]+$")
 STDIN_LIMIT = 1 << 25  # a PostToolUse payload carries the tool's whole response
+ERROR_LOG_LIMIT = 1 << 20
 CONTROL_URL = "http://127.0.0.1:8791"
 HEALTH_TIMEOUT_SECONDS = 0.3
 
@@ -143,10 +147,7 @@ def _check(payload: dict, env, folder: Path, sid: str, transcript: str, after_to
         seat = "prime" if env.get("ORION_DEV_UNIVERSE_SEAT") == "prime" else None
         # A prompt the control plane typed (a ping, a message, a first prompt) is not counted.
         # After a tool call the prompt is already in the transcript: none is pending.
-        # A latch from before issue #5229 may have fired at 120,000: it holds only past today's limit.
-        latched = bool(st.get("context_latched")) and (
-            int(scan.get("max_context_tokens") or 0) >= budget.CONTEXT_LIMIT_TOKENS)
-        ev = budget.evaluate(scan, seat=seat, env=env, context_latched=latched,
+        ev = budget.evaluate(scan, seat=seat, env=env,
                              pending_prompt=not after_tool and not budget.machine_typed(payload.get("prompt")))
         st["last"] = ev
         st["context_latched"] = bool(ev.get("context_latched"))
@@ -171,17 +172,35 @@ def _check(payload: dict, env, folder: Path, sid: str, transcript: str, after_to
     return out
 
 
+def log_error(exc: Exception, size: int, env) -> None:
+    """One line per failure, so a check that did not run leaves a trace. Never raises."""
+    try:
+        state = _state(env)
+        path = state / "budget" / "hook_errors.log"
+        if switched_off(env, state) or (path.exists() and path.stat().st_size > ERROR_LOG_LIMIT):
+            return
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        cut = " (cut at the read limit)" if size >= STDIN_LIMIT else ""
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as fh:
+            fh.write(f"{at} {type(exc).__name__} payload={size} chars{cut}\n")
+    except Exception:
+        pass
+
+
 def main(stdin=None, env=None, stdout=None) -> int:
+    env = os.environ if env is None else env
+    raw = ""
     try:
         raw = (stdin or sys.stdin).read(STDIN_LIMIT)
         payload = json.loads(raw) if raw and raw.strip() else {}
         if not isinstance(payload, dict):
             return 0
-        out = decide(payload, os.environ if env is None else env)
+        out = decide(payload, env)
         if out:
             (stdout or sys.stdout).write(json.dumps(out) + "\n")
-    except Exception:  # a hook must never break a prompt
-        pass
+    except Exception as exc:  # a hook must never break a prompt
+        log_error(exc, len(raw), env)
     return 0
 
 

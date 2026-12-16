@@ -65,8 +65,8 @@ def test_handoff_eval_reports_rework_per_kind(tmp_path):
     text = out.getvalue()
     lines = text.splitlines()
     assert sum(1 for line in lines if " prompts=" in line) == 4
-    assert "build prompts=7 context=0.31 successor=s1 before_first_edit=2" in text
-    assert "design prompts=4 context=0.2 successor=s3 before_first_edit=none" in text
+    assert "build prompts=7 context_tokens=None share=0.31 of None successor=s1 before_first_edit=2" in text
+    assert "design prompts=4 context_tokens=None share=0.2 of None successor=s3 before_first_edit=none" in text
     assert "successor=s5-gone before_first_edit=no transcript" in text
     summary = json.loads(text[text.index("{"):])
     assert summary["build"] == {"handoffs": 2, "with_transcript": 2, "mean_prompts": 6.5, "mean_context_share": 0.465,

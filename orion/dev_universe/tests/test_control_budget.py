@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import http.server
+import importlib.util
 import io
 import json
 import socket
@@ -312,6 +314,53 @@ def test_a_large_tool_response_is_still_checked(tmp_path):
         assert _run_hook(_tool(t, tool_response="x" * 2_000_000), env)[1] != ""
 
 
+def _hook_module():
+    spec = importlib.util.spec_from_file_location("dev_universe_budget_hook", HOOK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_a_payload_over_the_read_limit_leaves_one_line(tmp_path, monkeypatch):
+    """Orion review of PR #5238: the check is skipped, and that must not be silent."""
+    t = tmp_path / "s.jsonl"
+    _write(t, [_user("one"), _assistant(tokens=170_000)])
+    hook = _hook_module()
+    monkeypatch.setattr(hook, "STDIN_LIMIT", 5_000)
+    env = _env(tmp_path / "state", _dead_url())
+    out = io.StringIO()
+    payload = json.dumps(_tool(t, tool_response="secret" * 2_000))
+    assert hook.main(stdin=io.StringIO(payload), env=env, stdout=out) == 0 and out.getvalue() == ""
+    lines = (tmp_path / "state" / "budget" / "hook_errors.log").read_text().splitlines()
+    assert len(lines) == 1 and "payload=5000 chars (cut at the read limit)" in lines[0]
+    assert "secret" not in lines[0]
+    # With no control plane installed the hook leaves nothing behind, errors included.
+    hook.main(stdin=io.StringIO("not json"), env={"ORION_DEV_UNIVERSE_STATE": str(tmp_path / "none")}, stdout=out)
+    assert not (tmp_path / "none").exists()
+
+
+def test_a_lost_state_file_does_not_cancel_the_trigger(tmp_path):
+    """Orion review of PR #5238: the transcript keeps its lines from before a compaction."""
+    t = tmp_path / "s.jsonl"
+    _write(t, [_user("one"), _assistant(tokens=170_000), _assistant(tokens=40_000)])
+    with _health_server() as url:
+        env = _env(tmp_path / "state", url)
+        assert "context passed 160,000 tokens earlier (now 40,002)" in _run_hook(_tool(t), env)[1]
+        (tmp_path / "state" / "budget" / "solo.json").unlink()
+        assert "earlier" in _run_hook(_tool(t), env)[1]
+
+
+def test_a_shrunk_transcript_keeps_the_highest_context_seen(tmp_path):
+    t = tmp_path / "s.jsonl"
+    _write(t, [_user("one"), _user("two"), _assistant(tokens=170_000)])
+    scan = budget.scan_transcript(t)
+    t.write_text("")
+    _write(t, [_user("one"), _assistant(tokens=40_000)])
+    again = budget.scan_transcript(t, scan)
+    assert (again["prompts"], again["context_tokens"], again["max_context_tokens"]) == (1, 40_002, 170_002)
+    assert budget.evaluate(again, env={})["context_latched"] is True
+
+
 def test_a_subagents_tool_call_is_not_told_to_hand_off(tmp_path):
     t = tmp_path / "s.jsonl"
     _write(t, [_user("one"), _assistant(tokens=170_000)])
@@ -334,6 +383,23 @@ def test_parallel_tool_calls_give_one_note(tmp_path):
         outs = [p.stdout.read() for p in ps]
         assert all(p.wait(timeout=20) == 0 for p in ps)
     assert sum("additionalContext" in o for o in outs) == 1
+    assert json.loads((tmp_path / "state" / "budget" / "solo.json").read_text())["nudges"] == 1
+
+
+def test_a_tool_call_that_finds_the_lock_held_leaves_at_once(tmp_path):
+    t = tmp_path / "s.jsonl"
+    _write(t, [_user("one"), _assistant(tokens=170_000)])
+    with _health_server() as url:
+        env = _env(tmp_path / "state", url)
+        folder = tmp_path / "state" / "budget"
+        folder.mkdir()
+        with (folder / "solo.lock").open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            start = time.monotonic()
+            assert _run_hook(_tool(t), env) == (0, "")
+            assert time.monotonic() - start < 1.0
+            assert not (folder / "solo.json").exists()  # it read and wrote nothing
+        assert "additionalContext" in _run_hook(_tool(t), env)[1]  # free again: the next call says it
 
 
 def test_settings_run_the_hook_on_prompts_and_after_every_tool():

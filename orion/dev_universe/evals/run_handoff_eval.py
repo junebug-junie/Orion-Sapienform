@@ -71,6 +71,7 @@ def rows(state: Path | str | None, projects: Path | str | None) -> list[dict[str
         path = find_transcript(succ, projects)
         out.append({"at": h.get("at"), "lineage": h.get("lineage"), "from_session": h.get("from_session"),
                     "successor": succ, "kind": h.get("budget_kind") or "unrecorded", "prompts": h.get("prompts"),
+                    "context_tokens": h.get("context_tokens"),
                     "context_share": h.get("context_share"), "facts_source": h.get("facts_source"),
                     "window": h.get("window"), "reason": h.get("reason"), "context_latched": h.get("context_latched"),
                     "transcript": str(path) if path else None,
@@ -108,7 +109,7 @@ def main(argv: list[str] | None = None, out=None) -> int:
     items = rows(args.state, args.projects)
     for r in items:
         bfe = r["before_first_edit"] if r["before_first_edit"] is not None else ("none" if r["transcript"] else "no transcript")
-        print(f"{r['at']} {r['kind']} prompts={r['prompts']} context={r['context_share']} "
+        print(f"{r['at']} {r['kind']} prompts={r['prompts']} context_tokens={r['context_tokens']} share={r['context_share']} of {r['window']} "
               f"successor={str(r['successor'])[:8]} before_first_edit={bfe}", file=out)
     if not items:
         print("no handoff with a bound successor in the log", file=out)

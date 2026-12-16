@@ -17,8 +17,9 @@ context_share and window are still reported, as facts about a handoff. They trig
 The window is 1,000,000 when the model id ends in "[1m]" or the session already went past
 200,000 tokens, else 200,000 (DEV_UNIVERSE_CONTEXT_WINDOW overrides).
 
-Once the context trigger fires for a session it stays fired (the hook keeps a latch in the
-session's state file), so a compaction that shrinks the context does not cancel it.
+Once a session has passed the limit the trigger stays fired, so a compaction that shrinks the
+context does not cancel it. That is read from the highest count in the transcript, which keeps
+its lines from before a compaction, so a lost state file does not cancel it either.
 
 The transcript is read incrementally: the caller keeps the scan state (byte offset and
 counts) between prompts, so each prompt reads only the new lines. Typed prompts use the
@@ -138,7 +139,8 @@ def new_scan() -> dict[str, Any]:
 
 def scan_transcript(path: Path | str, scan: dict[str, Any] | None = None) -> dict[str, Any]:
     """Read the transcript from scan["offset"] to the last complete line and update the
-    counts. Never raises on content. A transcript that shrank (rewritten) is read again."""
+    counts. Never raises on content. A transcript that shrank (rewritten) is read again; only the
+    highest context seen is carried over."""
     scan = dict(scan or new_scan())
     try:
         fh = open(path, "rb")
@@ -147,7 +149,7 @@ def scan_transcript(path: Path | str, scan: dict[str, Any] | None = None) -> dic
     with fh:
         size = os.fstat(fh.fileno()).st_size
         if size < int(scan.get("offset") or 0):
-            scan = new_scan()
+            scan = {**new_scan(), "max_context_tokens": scan.get("max_context_tokens")}
         fh.seek(int(scan["offset"]))
         data = fh.read(size - int(scan["offset"]))
     end = data.rfind(b"\n")
@@ -205,11 +207,10 @@ def scan_transcript(path: Path | str, scan: dict[str, Any] | None = None) -> dic
 
 
 def evaluate(scan: dict[str, Any], *, seat: str | None = None, pending_prompt: bool = True,
-             env: dict[str, str] | None = None, context_latched: bool = False) -> dict[str, Any]:
+             env: dict[str, str] | None = None) -> dict[str, Any]:
     """Where this session stands. pending_prompt: count the prompt being submitted now
     (UserPromptSubmit runs before Claude Code writes it to the transcript).
-    context_latched: the context trigger fired earlier; it stays fired even when a compaction
-    shrinks the context. The result's context_latched says whether to keep the latch."""
+    The result's context_latched: the session is, or once was, past CONTEXT_LIMIT_TOKENS."""
     kind = "prime" if seat == "prime" else classify_kind(scan.get("edits") or [])
     budget = BUDGETS[kind]
     prompts = int(scan.get("prompts") or 0) + (1 if pending_prompt else 0)
@@ -219,6 +220,7 @@ def evaluate(scan: dict[str, Any], *, seat: str | None = None, pending_prompt: b
     reasons = []
     if prompts >= budget:
         reasons.append(f"prompt {prompts} of a {kind} budget of {budget}")
+    context_latched = int(scan.get("max_context_tokens") or 0) >= CONTEXT_LIMIT_TOKENS
     context_hit = isinstance(tokens, int) and tokens >= CONTEXT_LIMIT_TOKENS
     if context_hit:
         reasons.append(f"context at {tokens:,} tokens, limit {CONTEXT_LIMIT_TOKENS:,}")

@@ -905,7 +905,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             self._seat_wait_sec() + float(self.s.PRIME_LLM_TIMEOUT_SEC))
         await self._presence_step()
         try:
-            await super().think(inputs)
+            if self._still_awake():     # asked again: that save waited, and nothing waits from here to the note of why it woke
+                await super().think(inputs)
         finally:
             self._thinking = None
             self._beat_until = time.monotonic() + BEAT_SLACK_SEC
@@ -2412,6 +2413,11 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         if self._intentions_on():
             await self._let_go_dropped(answer, now)
         threads_note = await self._answer_threads(answer.threads, processes_shown, thought_id)
+        if isinstance(applied.move, (CommissionLookMoveV1, SteerMoveV1)):
+            # Asked again: an answer of this same thought can have closed the thread it is about.
+            why = self._agenda_move_check(processes_shown, thought_id)(applied.move)
+            if why:
+                applied.move, applied.move_refusal = None, why
         if applied.move is not None and applied.refs:
             unopened = await self._unresolved(applied.refs)
             if unopened:

@@ -190,6 +190,7 @@ class PrimeAnswerV1(BaseModel):
     threads: Any = None
     # Set by parse_answer: the move could not be read, and why. It is refused like any other move that can not be sent.
     move_unread: Optional[str] = None
+    unread: list[str] = Field(default_factory=list)     # the concern entries parse_answer had to leave out
 
     @field_validator("pick", mode="before")
     @classmethod
@@ -348,11 +349,11 @@ You may answer any of its threads, several in one thought, in the top-level "thr
 - join: the same thing as another thread; add "with_thread_id". split: add "item_ids", the findings that belong to another matter.
 - accept: what a changed region does now is its new normal.
 - "item_ids" may name some of its findings; without it the answer is about all of the thread you were shown.
-- "prefer_refs" and "avoid_refs" (refs the frame shows) tell the next look from there where to go first and where not to go.
+- "prefer_refs" and "avoid_refs" (refs that section shows) tell the next look from there where to go first and where not to go.
 A thread you do not answer stays as it is. No answer is a normal answer.
 
 Two more kinds of move. At most one move a thought, so either takes the place of any other move:
-"move": {"kind": "commission_look", "start_ref": "<a ref the frame shows>", "why": "...", "thread_id": null | "<thread_id>",
+"move": {"kind": "commission_look", "start_ref": "<a ref shown in WHAT YOUR PROCESSES ARE DOING>", "why": "...", "thread_id": null | "<thread_id>",
          "prefer_refs": [], "avoid_refs": [], "domains": []}
 sends an explorer to look from there. Its findings come back as the answer to you; they never count as new support for a thread.
 "move": {"kind": "steer", "action": "narrow" | "widen" | "stop", "thread_id": "<thread_id>" | null, "request_id": "<request_id>" | null,
@@ -830,6 +831,30 @@ def build_frame(state: PrimeStateV1, inputs: FrameInputs) -> str:
     return f"Now: {inputs.now.isoformat()}\n\n" + "\n\n".join(sections)
 
 
+def _readable_concerns(raw: Any) -> tuple[dict[str, list[Any]], list[str]]:
+    """(the concern edits that could be read, what could not be). One odd entry does not lose the thought or its other answers."""
+    if raw is None:
+        return {}, []
+    if not isinstance(raw, dict):
+        return {}, [f"the concerns could not be read: {str(raw)[:60]!r}"]
+    out: dict[str, list[Any]] = {}
+    problems = []
+    for key, model in (("add", ConcernAddV1), ("keep", None), ("drop", ConcernDropV1)):
+        given = raw.get(key)
+        for x in [] if given is None else given if isinstance(given, list) else [given]:
+            if model is ConcernDropV1 and isinstance(x, str):
+                x = {"concern_id": x}
+            if model is None and isinstance(x, dict):
+                x = x.get("concern_id")
+            try:
+                entry = TypeAdapter(model or str).validate_python(x)
+            except ValidationError:
+                problems.append(f"one entry of concerns.{key} could not be read: {str(x)[:60]!r}")
+            else:
+                out.setdefault(key, []).append(entry)
+    return out, problems
+
+
 _ANSWER_KEYS = frozenset({"reading", "concerns", "move", "pick", "refs", "threads"})
 
 
@@ -860,9 +885,11 @@ def parse_answer(parsed: Optional[dict[str, Any]]) -> tuple[Optional[PrimeAnswer
         return None, "no_json_object"
     parsed = _unwrapped(parsed)
     move, unread = _readable_move(parsed.get("move"))
-    if unread and not _ANSWER_KEYS - {"move"} & set(parsed):
-        return None, f"invalid_answer: {unread}, and it says nothing else"
-    parsed = {**parsed, "move": move, "move_unread": unread}
+    concerns, problems = _readable_concerns(parsed.get("concerns"))
+    reading = parsed.get("reading") if isinstance(parsed.get("reading"), str) else ""
+    if (unread or problems) and not (reading.strip() or concerns or move or parsed.get("threads")):
+        return None, f"invalid_answer: {'; '.join([*([unread] if unread else []), *problems])[:200]}, and it says nothing else"
+    parsed = {**parsed, "reading": reading[:4000], "concerns": concerns, "move": move, "move_unread": unread, "unread": problems}
     try:
         return PrimeAnswerV1.model_validate(parsed), None
     except ValidationError as exc:
@@ -1028,7 +1055,7 @@ def apply_answer(
     ``contest`` (PRIME_CONCERN_CONTEST_ENABLED, design 2026-11-17 patch 2): a concern Prime adds while all 3 slots
     are full waits for a slot (``state.waiting``) instead of being refused; the contest decides on the tick. An event
     concern records its want's own ``salience`` as ``evidence_salience`` (its contest score)."""
-    warnings: list[str] = []
+    warnings: list[str] = list(answer.unread)
     concerns = list(state.concerns)
     by_id = {c.concern_id for c in concerns}
     dropped: list[str] = []

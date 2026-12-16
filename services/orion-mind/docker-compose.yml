@@ -63,7 +63,7 @@ services:
       PRIME_STARVED_LLM_ROUTE: ${PRIME_STARVED_LLM_ROUTE:-prime_starved}
       PRIME_SEAT_WAIT_SEC: ${PRIME_SEAT_WAIT_SEC:-600}
       PRIME_BID_LANE: ${PRIME_BID_LANE:-chat}
-      PRIME_MAX_TOKENS: ${PRIME_MAX_TOKENS:-700}
+      PRIME_MAX_TOKENS: ${PRIME_MAX_TOKENS:-1200}
       PRIME_LLM_TIMEOUT_SEC: ${PRIME_LLM_TIMEOUT_SEC:-60}
       PRIME_HOLDBACK_FRACTION: ${PRIME_HOLDBACK_FRACTION:-0.2}
       PRIME_DURABLE_RUNS_URL: ${PRIME_DURABLE_RUNS_URL:-http://orion-athena-durable-runs:8121}
@@ -150,7 +150,9 @@ services:
           - orion-athena-mind
           - orion-mind
     ports:
-      - "${HOST_PORT:-6611}:${PORT:-6611}"
+      # Only this host (Hub runs on its network). Every other caller uses the Docker name, and a container must not get in through
+      # the published port as if it were the host: POST /agenda/{id}/answer speaks for Juniper (app/caller.py).
+      - "127.0.0.1:${HOST_PORT:-6611}:${PORT:-6611}"
     healthcheck:
       test:
         [

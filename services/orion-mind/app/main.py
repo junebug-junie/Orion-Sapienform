@@ -340,7 +340,7 @@ async def agenda() -> dict:
 
 @app.post(LOOKS_PATH)
 async def agenda_look(look: CommissionedLookV1) -> LookAnswerV1:
-    """The cortex verb skills.exploration.commission_look.v1 brings back the look Prime is waiting for. Any other look is refused."""
+    """The cortex verb (orion/exploration/commission_look.py) brings back the look Prime is waiting for. Any other look is refused."""
     return await _agenda_of_prime().take_look(look)
 
 

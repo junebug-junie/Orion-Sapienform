@@ -375,7 +375,7 @@ for slack by design.
 | `PRIME_SETTLE_INTERVAL_SEC` | `300` | how often open questions are checked against curiosity's runs |
 | `PRIME_LLM_ROUTE` | `prime` | gateway route (config/gpu_pool.yaml) |
 | `PRIME_BID_LANE` | `chat` | lane named in the bid and shown in the frame |
-| `PRIME_MAX_TOKENS` | `700` | answer budget (live smoke: ~220 tokens used) |
+| `PRIME_MAX_TOKENS` | `1200` | answer budget. Without threads to answer: 317 tokens at the middle, 626 at most (439 thoughts, 2026-12). Raised from 700 for the answers to the agenda, at about 80 tokens a second |
 | `PRIME_LLM_TIMEOUT_SEC` | `60` | model call timeout |
 | `PRIME_HOLDBACK_FRACTION` | `0.2` | narrator arm share |
 | `PRIME_DURABLE_RUNS_URL` | `http://orion-athena-durable-runs:8121` | body + attention |

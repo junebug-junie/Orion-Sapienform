@@ -3,7 +3,8 @@
 Hub is the one caller. It runs on the host's network, so its requests reach this container from the gateway of its own Docker network. Every
 other address in Docker's pools is another container, where Orion's tools run, and is refused: an answer "by juniper" must be hers.
 
-A known limit: a container that calls the host's published port can also arrive from the gateway address.
+A call to the published port also arrives from the gateway address, whoever made it. docker-compose.yml therefore publishes the port on
+127.0.0.1 only: no other container and no other machine can reach it there.
 """
 
 from __future__ import annotations

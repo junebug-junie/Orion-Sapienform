@@ -249,7 +249,14 @@ class AgendaSide:
 
     # --- the tick -----------------------------------------------------------------------------------------------------------------
     async def _agenda_upkeep(self, now: datetime) -> None:
-        """After hunger, and only while presence is on."""
+        """After hunger, and only while presence is on. Never fails the tick: a fault costs the agenda's wake, not Prime's."""
+        try:
+            await self._agenda_step(now)
+        except Exception:  # noqa: BLE001
+            logger.exception("prime_agenda_step_failed")
+            self._wake_thread = None
+
+    async def _agenda_step(self, now: datetime) -> None:
         self.state = hg.prune(self.state, now)
         await self._load_agenda()
         if self.agenda is None:
@@ -266,9 +273,10 @@ class AgendaSide:
             else:
                 self.findings_read_at = now
             self.findings_error, self._regions, self._held, at = err, regions, held, self.clock()
-            done = {f.chain_id for f in found if f.chain_closed and f.chain_id}
-            self._closed_chains = self._closed_chains | done if err else done
             before = self.agenda
+            # A kept thread outlives the 72 h that are read, so what is known about a chain on the agenda is kept.
+            self._closed_chains &= {i.chain_id for i in before.items}
+            self._closed_chains |= {f.chain_id for f in found if f.chain_closed and f.chain_id}
             # A page that came is used, also when a later one did not: the next read starts 72 h back again.
             self.agenda = hear_looks(admit(before, found, held=held, now=at, ttl=self._agenda_ttl()), reports, at)
             if self.agenda.items_opened != before.items_opened:
@@ -312,6 +320,7 @@ class AgendaSide:
                                  prediction_url=str(getattr(self.s, "PRIME_PREDICTION_URL", "") or ""), query=self.query_processes)
             # As it is now, after the reads: the moment in ``Shown.at`` is what decides later what Prime has seen.
             p.agenda, p.agenda_error, p.findings_error, p.woke_thread = self.agenda, self.agenda_unread, self.findings_error, self._thought_thread
+            p.findings_read = self.findings_read_at is not None
             inputs.processes, shown = process_lines(p, self.clock())
             return shown if self.agenda is not None else None
         except Exception as exc:  # noqa: BLE001 -- the section never fails a thought
@@ -326,13 +335,13 @@ class AgendaSide:
             return None
         if shown is None or self.agenda is None:
             if raw:
-                self._tell("my answers to the threads were not carried out: the agenda could not be read")
+                self._tell("the answers to the threads were not carried out: the agenda could not be read")
             return "agenda unread" if raw else None
         now = self.clock()
         answers, problems = read_answers(raw, shown, thought_id=thought_id, at=now)
         agenda = take_up(self.agenda, shown.threads, shown_at=shown.at, now=now)
         self.agenda, refused = answer_agenda(agenda, answers, shown_threads=shown.threads, shown_items=shown.items, now=now, ttl=self._agenda_ttl())
-        problems += [f"my answer {r.answer.action} for thread {r.answer.thread_id} was not carried out: {r.why}" for r in refused]
+        problems += [f"the answer {r.answer.action} for thread {r.answer.thread_id} was not carried out: {r.why}" for r in refused]
         if problems:
             self._tell("; ".join(problems)[:600])
         await self._save_agenda()
@@ -459,6 +468,8 @@ class AgendaSide:
         for look in agenda.looks:
             act = commission_act(look.request_id, thought_act_id=self._act_of(look.thought_id), concern_id=look.concern_id, ttl=self._agenda_ttl())
             if act.act_id not in self._agenda_acts_closed and (end := look_outcome(agenda, look, now)):
+                if look.state == "done" and not end[0] and self.findings_error:
+                    continue    # what it found may be on the page that was not read, and the ledger keeps the first close
                 if await self._close(act, COMMISSION_COMPONENT, produced=end[0], note=end[1][:500]):
                     self._agenda_acts_closed.add(act.act_id)
         for d in steers(agenda, now, self._agenda_ttl()):
@@ -478,6 +489,7 @@ class AgendaSide:
         now, base = self.clock(), str(getattr(self.s, "PRIME_PREDICTION_URL", "") or "").strip().rstrip("/")
         todo = [i for i in self.agenda.items if i.outcome == "accepted" and i.region_id and i.item_id not in self._accepts_done]
         for i in [i for i in todo if now - i.closed_at > ACCEPT_TRIED_FOR]:
+            logger.warning("prime_accept_given_up region=%s: the sentinel was not told, so it may report the change again", i.region_id)
             self._accepts_done.add(i.item_id)
         todo = [i for i in todo if i.item_id not in self._accepts_done]
         if not todo or not base or (self._accepts_tried_at and now - self._accepts_tried_at < timedelta(seconds=FINDINGS_READ_SEC)):
@@ -494,10 +506,12 @@ class AgendaSide:
             at = has.get(region)
             if not at or datetime.fromisoformat(at.replace("Z", "+00:00")) < newest.closed_at:
                 by = newest.direction.by if newest.direction else "prime"
-                _, err = await self._post(f"{base}/scouts/regions/{urllib.parse.quote(region, safe='')}/accept", {"accepted_by": by, "ended": False})
-                if err:
-                    logger.warning("prime_accept_not_told region=%s err=%s", region, err)
-                    continue
+                try:    # the short timeout: this runs inside a tick
+                    await asyncio.to_thread(self._post_use, f"{base}/scouts/regions/{urllib.parse.quote(region, safe='')}/accept",
+                                            {"accepted_by": by, "ended": False})
+                except Exception as exc:  # noqa: BLE001 -- tried again in a minute, and the other regions then too
+                    logger.warning("prime_accept_not_told region=%s err=%s", region, type(exc).__name__)
+                    return
                 logger.info("prime_accept_told region=%s by=%s", region, by)
             self._accepts_done |= {i.item_id for i in mine}
 

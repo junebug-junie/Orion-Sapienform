@@ -90,7 +90,7 @@ def made(findings=(), *, answer=IDLE, regions=None, looks=(), context=HELD, pres
             return rt.context
         return plain(url)
     rt.get_json = get_json
-    rt.post_json = lambda url, body: rt.posts.append((url, body)) or {}
+    rt._post_use = lambda url, body: rt.posts.append((url, body)) or {}
     bus.redis.kv["orion:regulation:latest"] = calm(T0)
     return rt
 
@@ -478,7 +478,7 @@ def test_a_lost_reply_about_a_look_that_is_on_the_agenda_is_not_a_failure():
 
 
 @pytest.mark.parametrize("move, why", [
-    (asks(start_ref="made:up")["move"], "a look starts from a ref the frame shows"), (asks(why="")["move"], "needs a why"),
+    (asks(start_ref="made:up")["move"], "a look starts from a ref shown in"), (asks(why="")["move"], "needs a why"),
     ({"kind": "steer", "action": "stop", "thread_id": "gone", "reason": "x"}, "the frame showed no thread"),
     ({"kind": "request_review", "pr": 1}, "is not a move you have")])
 def test_a_move_that_can_not_go_is_told_and_costs_nothing(move, why):
@@ -534,6 +534,107 @@ def test_a_stop_of_work_that_is_over_is_refused():
     assert rt.agenda.directions == [] and "over already" in rt.state.recent_outcomes[-1] and not acts(rt)
 
 
+def test_a_stop_of_a_thread_stops_the_look_asked_for_about_it():
+    rt = made(TWO)
+    shown_start(rt)
+
+    def commissions():
+        rt.llm.answer = asks(thread_id=rt.agenda.threads[0].thread_id)
+    rt.llm.on_call = commissions
+    tick(rt)
+    [k] = rt.agenda.looks
+
+    def stops():
+        rt.llm.answer = {**IDLE, "move": {"kind": "steer", "action": "stop", "thread_id": k.thread_id, "reason": "enough"}}
+    rt.llm.on_call = stops
+    closed = [finding("a", chain_closed=True), finding("b", chain_closed=True)]
+    rt.page = {**rt.page, "findings": [*closed, finding("c")]}          # new support: it is ripe again
+    tick(rt, 10)
+    assert f"prime_request:{k.request_id}" in saved(rt).directions[-1].applies_to
+    rt.page = {**rt.page, "findings": [*closed, finding("c", chain_closed=True)]}
+    tick(rt, 2)
+    stop = [a["outcome"] for kind, a in acts(rt) if kind == "act_closed" and a["object_ref"].startswith("steer:")]
+    assert stop == []           # the look still runs, so the stop has not worked yet
+    rt.page = {**rt.page, "looks": [{"request_id": k.request_id, "state": "done", "at": T0.isoformat()}]}
+    tick(rt, 2)
+    [stop] = [a["outcome"] for kind, a in acts(rt) if kind == "act_closed" and a["object_ref"].startswith("steer:")]
+    assert stop["value"] == 1.0
+
+
+def test_an_answer_that_closes_the_thread_of_the_look_in_the_same_thought_costs_no_act():
+    rt = made(TWO)
+    shown_start(rt)
+
+    def both():
+        t = rt.agenda.threads[0].thread_id
+        rt.llm.answer = {**asks(thread_id=t), "threads": [{"thread_id": t, "action": "set_aside", "reason": "known"}]}
+    rt.llm.on_call = both
+    tick(rt)
+    assert rt.bus.verb_runs == 0 and not acts(rt) and "not open any more" in rt.state.recent_outcomes[-1]
+
+
+def test_a_look_is_not_closed_as_empty_while_the_findings_can_not_be_read():
+    rt = made(TWO, answer=asks())
+    shown_start(rt)
+    tick(rt)
+    rid = rt.agenda.looks[0].request_id
+    done = {"request_id": rid, "state": "done", "at": T0.isoformat()}
+
+    def page(url):
+        if "since=" in url and len(rt.asked) % 2 == 0:
+            return {**first, "more": True}
+        raise TimeoutError("slow")
+    first = {"findings": TWO, "regions": {}, "looks": [done]}
+    rt.page = page
+    rt.asked.clear()
+    rt.asked.append("-")
+    tick(rt, 20)
+    assert rt.agenda.looks[0].state == "done" and rt.findings_error
+    assert [k for k, _ in acts(rt)] == ["act_opened"]
+    rt.page = {**first, "more": False, "findings": [*TWO, finding("f", request_id=rid, started_by_prime=True)]}
+    tick(rt, 2)
+    assert [a["outcome"]["value"] for k, a in acts(rt) if k == "act_closed"] == [1.0]
+
+
+def test_a_chain_known_to_be_over_stays_known():
+    rt = made([finding("a", chain_closed=True), finding("b", chain_closed=True)])
+
+    def keeps():
+        rt.llm.answer = {**IDLE, "threads": [{"thread_id": rt.agenda.threads[0].thread_id, "action": "keep"}]}
+    rt.llm.on_call = keeps
+    tick(rt)
+    rt.page = {**rt.page, "findings": []}
+    tick(rt, 60 * 70)
+    assert rt._closed_chains == {"chain-a", "chain-b"}
+
+
+def test_a_fault_in_the_agenda_does_not_cost_the_tick():
+    from orion.prime.wake import PrimeChangeV1
+    rt = made(TWO)
+    rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="x", code="binding")]})
+
+    async def boom():
+        raise RuntimeError("bad")
+    rt._tell_accepts = boom
+    tick(rt)
+    assert len(rt.llm.calls) == 1 and rt._wake_thread is None
+
+
+def test_a_thread_answered_during_the_last_save_starts_nothing():
+    from app.prime_agenda import JuniperAnswerV1
+    rt = made(TWO, presence=True, PRIME_HUNGER_NEEDS_ENABLED=True)
+    asyncio.run(rt.load())
+    step = rt._presence_step
+
+    async def answered():
+        await step()
+        if rt._thinking and rt.agenda.threads[0].state == "ripe":
+            await rt.juniper_answers(rt.agenda.threads[0].thread_id, JuniperAnswerV1(action="set_aside", reason="known"))
+    rt._presence_step = answered
+    tick(rt)
+    assert rt.bids and not rt.llm.calls and rt.state.needs.thoughts_at == [] and rt._thinking is None
+
+
 # --- accept
 
 
@@ -561,7 +662,7 @@ def test_an_accepted_change_is_told_to_the_sentinel_once():
             fail["n"] -= 1
             raise TimeoutError("slow")
         return {}
-    rt.post_json = post
+    rt._post_use = post
     accepted(rt)
     assert rt.posts == [("http://pred/scouts/regions/chronicle%3Adock/accept", {"accepted_by": "juniper", "ended": False})]
     has["at"] = rt.clock_box["now"].isoformat()      # it was stored, and only the reply was lost
@@ -575,11 +676,11 @@ def test_an_accept_that_did_not_arrive_is_sent_again():
     plain = rt.get_json
     rt.get_json = lambda url: {"regions": []} if url == "http://pred/scouts/regions" else plain(url)
     tick(rt)
-    good = rt.post_json
-    rt.post_json = lambda url, body: (_ for _ in ()).throw(TimeoutError("slow"))
+    good = rt._post_use
+    rt._post_use = lambda url, body: (_ for _ in ()).throw(TimeoutError("slow"))
     accepted(rt)
     assert not rt.posts
-    rt.post_json = good
+    rt._post_use = good
     tick(rt, 2)
     tick(rt, 2)
     assert len(rt.posts) == 1

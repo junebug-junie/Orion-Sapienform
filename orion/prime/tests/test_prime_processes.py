@@ -9,7 +9,7 @@ import pytest
 from orion.prime import agenda as ag
 from orion.prime import agenda_acts as aa
 from orion.prime.answers import read_answers, read_look, read_steer
-from orion.prime.processes import ITEMS_SHOWN, THREADS_SHOWN, ProcessInputs, Shown, process_lines
+from orion.prime.processes import ITEMS_SHOWN, LOOKS_SHOWN, THREADS_SHOWN, ProcessInputs, Shown, process_lines
 from orion.prime.state import PrimeStateV1
 from orion.prime.tests.test_prime_agenda import H, T0, admit, finding, item, say, thread
 from orion.prime.thought import CommissionLookMoveV1, FrameInputs, SteerMoveV1, apply_answer, build_frame, parse_answer, system_prompt
@@ -113,6 +113,26 @@ def test_what_is_left_out_is_counted_and_can_not_be_answered():
     assert "not shown" in refused[0].why
 
 
+def test_what_made_a_thread_ripe_is_printed_before_newer_findings():
+    against = finding("against", ["want:charger", "m:1"], kind="contradiction")
+    a = admit(against, held={"want:charger"})
+    a = ag.admit(a, [against, *(finding(f"n{n}", found_at=T0 + n * H, started_by_prime=True) for n in range(1, 5))], held={"want:charger"}, now=T0 + 5 * H)
+    assert thread(a, "against").ripe_reason == "thread:contradiction"
+    got, shown = text(agenda=a)
+    assert "finding against" in got and item(a, "against").item_id in shown.items
+
+
+def test_what_was_cut_from_a_list_was_not_shown():
+    rows = [row(f"w{n}", "requested", start_ref=f"m:{n}") for n in range(LOOKS_SHOWN + 3)]
+    got, shown = text(looks=rows)
+    assert "(3 more)" in got and "m:0" in shown.refs and f"m:{LOOKS_SHOWN}" not in shown.refs
+
+
+def test_findings_that_were_never_read_are_not_an_empty_agenda():
+    got, _ = text(agenda=ag.new_agenda(T0), findings_error="timeout", findings_read=False)
+    assert "no thread is open that is known of" in got and "WAITING ON YOU: nothing that is known of, and the newest findings were not read" in got
+
+
 def test_a_region_that_stays_changed_is_named_and_a_silent_sensor_is_missing_not_calm():
     old = (T0 - 30 * H).isoformat()
     regions = [{"region_id": "chronicle:a", "last_look": {"status": "changed", "changed_since": old}},
@@ -171,6 +191,17 @@ def test_a_whole_answer_under_one_key_is_still_read_and_an_odd_move_is_refused_n
     answer, err = parse_answer({"reading": "quiet", "move": {"kind": "curiosity_focus", "question": ""}})
     assert err is None and "curiosity_focus move could not be read" in answer.move_unread
     assert parse_answer({"reading": "x", "move": {"kind": "none"}})[0].move_unread is None
+
+
+@pytest.mark.parametrize("bad", [{"concerns": None}, {"concerns": {"add": None}}, {"concerns": "none"}, {"concerns": {"add": [{"text": ""}]}},
+                                 {"concerns": {"keep": [{"concern_id": "c1"}], "drop": ["c2"]}}, {"reading": None}, {"reading": ["x"]}])
+def test_an_odd_concern_or_reading_does_not_lose_the_answers(bad):
+    answer, err = parse_answer({"reading": "quiet", "threads": [{"thread_id": "t1", "action": "keep"}], **bad})
+    assert err is None and answer.threads == [{"thread_id": "t1", "action": "keep"}]
+    if isinstance(bad.get("concerns"), dict) and "keep" in bad["concerns"]:
+        assert answer.concerns.keep == ["c1"] and answer.concerns.drop[0].concern_id == "c2"
+    told = apply_answer(PrimeStateV1(), answer, now=T0, arc_ids=[], focus_pending=False).warnings
+    assert any("could not be read" in w for w in told) is (bad.get("concerns") == "none" or bad.get("concerns") == {"add": [{"text": ""}]})
 
 
 def test_a_move_on_the_agenda_is_refused_when_the_agenda_can_not_be_read():

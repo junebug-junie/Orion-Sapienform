@@ -142,7 +142,7 @@ class Settings(BaseSettings):
     PRIME_SEAT_WAIT_SEC: float = Field(default=600.0, ge=0.0, le=900.0, alias="PRIME_SEAT_WAIT_SEC")
     # The pool role the bid names (config/physiology/families.yaml family `prime`).
     PRIME_BID_LANE: str = Field(default="chat", alias="PRIME_BID_LANE")
-    PRIME_MAX_TOKENS: int = Field(default=700, gt=0, alias="PRIME_MAX_TOKENS")
+    PRIME_MAX_TOKENS: int = Field(default=1200, gt=0, alias="PRIME_MAX_TOKENS")
     PRIME_LLM_TIMEOUT_SEC: float = Field(default=60.0, gt=0.0, alias="PRIME_LLM_TIMEOUT_SEC")
     # Share of questions held back (logged as acts, never sent): the narrator control arm.
     PRIME_HOLDBACK_FRACTION: float = Field(default=0.2, ge=0.0, le=1.0, alias="PRIME_HOLDBACK_FRACTION")

@@ -52,7 +52,7 @@ def _refs(raw: Any, shown: Shown, problems: list[str], about: str) -> list[str]:
     for x in _listed(raw):
         ref = _ref(x, shown)
         if ref is None:
-            problems.append(f"{about}: {str(x)[:80]!r} is not a ref the frame showed, so it was left out")
+            problems.append(f"{about}: {str(x)[:80]!r} is not a ref that WHAT YOUR PROCESSES ARE DOING showed, so it was left out")
         elif ref not in good:
             good.append(ref)
     return good[:THINGS_MAX]
@@ -82,10 +82,10 @@ def read_answers(raw: Any, shown: Shown, *, thought_id: str, at: datetime) -> tu
         if isinstance(x, dict) and len(x) == 1 and isinstance(next(iter(x.values())), dict):
             x = next(iter(x.values()))  # one answer under a key of its own
         if not isinstance(x, dict):
-            problems.append(f"an answer I gave could not be read: {str(x)[:80]!r}")
+            problems.append(f"one answer to a thread could not be read: {str(x)[:80]!r}")
             continue
         thread, action = _id(x.get("thread_id")), str(x.get("action") or "").strip().lower().replace(" ", "_").replace("-", "_")
-        about = f"my answer {action[:20] or '(none)'} for thread {thread or '(none)'}"
+        about = f"the answer {action[:20] or '(none)'} for thread {thread or '(none)'}"
         if action in STEERS:
             problems.append(f"{about} was not carried out: it is a steer, which is a move of its own")
             continue
@@ -112,7 +112,7 @@ def read_look(move: CommissionLookMoveV1, shown: Shown, *, thought_id: str, at: 
     problems: list[str] = []
     start, why, thread = _ref(move.start_ref, shown), _text(move.why), _id(move.thread_id)
     if start is None:
-        return None, f"a look starts from a ref the frame shows, and {str(move.start_ref)[:80]!r} is not one", problems
+        return None, f"a look starts from a ref shown in WHAT YOUR PROCESSES ARE DOING, and {str(move.start_ref)[:80]!r} is not one", problems
     if why is None:
         return None, "a look needs a why", problems
     if thread is not None and thread not in shown.threads:
@@ -121,11 +121,11 @@ def read_look(move: CommissionLookMoveV1, shown: Shown, *, thought_id: str, at: 
     if concern == "new":
         concern = next(iter(added), None)
     if concern is not None and concern not in held:
-        problems.append(f"my look names a concern I do not hold ({concern[:40]!r}), so it was left out")
+        problems.append(f"the look names a concern that is not held ({concern[:40]!r}), so it was left out")
         concern = None
     return CommissionedLookV1(
-        request_id=new_id(), start_ref=start, domain=domain_of(start), why=why, prefer_refs=_refs(move.prefer_refs, shown, problems, "my look"),
-        avoid_refs=_refs(move.avoid_refs, shown, problems, "my look"), domains=_domains(move.domains, problems, "my look"), asked_at=at,
+        request_id=new_id(), start_ref=start, domain=domain_of(start), why=why, prefer_refs=_refs(move.prefer_refs, shown, problems, "the look"),
+        avoid_refs=_refs(move.avoid_refs, shown, problems, "the look"), domains=_domains(move.domains, problems, "the look"), asked_at=at,
         thought_id=thought_id, thread_id=thread, concern_id=concern), None, problems
 
 
@@ -136,17 +136,17 @@ def read_steer(move: SteerMoveV1, shown: Shown, *, thought_id: str, at: datetime
     if action not in STEERS:
         return None, f"a steer is one of {', '.join(sorted(STEERS))}, not {str(move.action)[:40]!r}", problems
     if (thread is None) == (request is None):
-        return None, "a steer names one thread or one look I asked for", problems
+        return None, "a steer names one thread or one commissioned look", problems
     if request is not None:
         request = request.removeprefix(REQUEST_REF)
         if request not in shown.requests:
-            return None, f"the frame showed no look {request[:40]!r} that I asked for", problems
+            return None, f"the frame showed no commissioned look {request[:40]!r}", problems
     elif thread not in shown.threads:
         return None, f"the frame showed no thread {thread[:40]!r}", problems
     return AgendaAnswerV1(
         action=action, thread_id=thread, applies_to=[REQUEST_REF + request] if request else [], reason=_text(move.reason),
-        prefer_refs=_refs(move.prefer_refs, shown, problems, "my steer"), avoid_refs=_refs(move.avoid_refs, shown, problems, "my steer"),
-        domains=_domains(move.domains, problems, "my steer"), at=at, by="prime", thought_id=thought_id), None, problems
+        prefer_refs=_refs(move.prefer_refs, shown, problems, "the steer"), avoid_refs=_refs(move.avoid_refs, shown, problems, "the steer"),
+        domains=_domains(move.domains, problems, "the steer"), at=at, by="prime", thought_id=thought_id), None, problems
 
 
 __all__ = ["ANSWERS", "read_answers", "read_look", "read_steer"]

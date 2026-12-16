@@ -206,10 +206,9 @@ Each step waits for Juniper's yes. The order matters: a pull on the primary chec
 3. Role: `scripts/sql/2026-12-16_create_role_orion_explorer.sql` (its one line is in the header), then `python3 scripts/check_orion_explorer_writes_live.py`.
 4. Grants for Orion to read: `scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql` and `2026-12-16_grant_orion_readonly_exploration.sql`, then `python3 scripts/check_orion_readonly_blind_live.py`.
 5. The read-only graph user: `config/falkordb/orion_explorer.acl.md`. FalkorDB forgets it at each restart.
-6. The pull. A dry run before the last merge of main said about 20 services restart, because shared files changed. orion-durable-runs goes before orion-explorer:
+6. The pull. A dry run on 2026-12-16 says 18 services restart, because shared files changed. This PR needs only the two below, in any order:
 
 ```bash
-scripts/safe_docker_build.sh orion-durable-runs up -d --build
 scripts/safe_docker_build.sh orion-prediction up -d --build
 scripts/safe_docker_build.sh orion-explorer up -d --build
 ```

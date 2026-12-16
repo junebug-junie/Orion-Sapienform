@@ -121,7 +121,8 @@ def decision(q1: str, q2: str) -> str:
 
 # --- what the grader sees --------------------------------------------------------------------
 
-_WOKE = re.compile(r"woke:[^|]*(?:\||$)", re.I)
+# Only the forms code writes: the head of a thought's note, or a need and its ref. "What woke: the camera?" is Orion's own words.
+_WOKE = re.compile(r"^\s*woke:[^|]*\||\bwoke: need:\w+(?:\s+\S+:\S+)?")
 _UUID = re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.I)
 _HEX = re.compile(r"\b(?:[a-z]+_)?(?=[0-9a-f]*\d)[0-9a-f]{12,}\b", re.I)
 _REF = re.compile(r"\b[a-z][\w.\-]*:[^\s'\"()\[\],;]+", re.I)      # kind:id. "office temp: it ..." has a space, so it stays
@@ -375,7 +376,9 @@ def build(facts: Facts, q2: Mapping[str, Any], *, grader: str, skipped: Mapping[
 
     def why_no_wake(w: Mapping[str, Any]) -> str:
         if w["market_outcome"] == "funded":
-            return "funded, but it woke no thought"
+            ref = wo.offer_ref(w["win_id"])
+            shown = any(ref in (t["event_refs"] or ()) for t in facts.woke)
+            return "funded, and seen in a thought something else woke" if shown else "funded, but no thought saw it"
         return f"{w['market_outcome'] or 'never bid'}: {w['market_reason'] or 'no reason stored'}"
 
     before_held: dict[str, str] = {}
@@ -388,9 +391,11 @@ def build(facts: Facts, q2: Mapping[str, Any], *, grader: str, skipped: Mapping[
 
     # What was lost. nothing_found and its two kin are the last check, so only wins that got that far are its base.
     lost: dict[str, Counter] = defaultdict(Counter)
+    lost_by_day: Counter = Counter()
     for w in facts.wins:
         if not w["counted"] and not w["proof"]:
             lost[w["source"]][w["why_not"] or "no reason stored"] += 1
+            lost_by_day[(_day(w["won_at"]), w["source"], w["why_not"] or "no reason stored")] += 1
     unread = ("nothing_found", "no_lookup", "lookup_failed")
     reached = sum(1 for w in facts.wins if w["counted"] or w["proof"] or w["why_not"] in unread)
     nothing = sum(1 for w in facts.wins if w["why_not"] == "nothing_found")
@@ -449,7 +454,8 @@ def build(facts: Facts, q2: Mapping[str, Any], *, grader: str, skipped: Mapping[
         "since_offer": split(wins, since_offer, hit), "line": split(wins, line_said, hit),
         "by_source": split(wins, lambda w: w["source"], hit), "looked": split(wins, looked, hit),
         "held_after": held_after, "quiet": quiet_spells(facts),
-        "lost": {s: dict(c) for s, c in sorted(lost.items())}, "nothing_found": (nothing, reached),
+        "lost": {s: dict(c) for s, c in sorted(lost.items())}, "lost_by_day": dict(sorted(lost_by_day.items())),
+        "nothing_found": (nothing, reached),
         "woke_twice": dict(twice), "overlap": dict(overlap),
         "days": {d: dict(days[d], first_stop=first_stop.get(d)) for d in sorted(days)},
     }
@@ -536,5 +542,7 @@ def render(r: Mapping[str, Any]) -> str:
         "|---|---|---|---|---|---|---|---|---|",
         *(f"| {d} | {c.get('thoughts', 0)} | {c.get('woken_by_offer', 0)} | {c.get('funded_offers', 0)} | {c.get('wins', 0)} | "
           f"{c.get('counted', 0)} | {c.get('seen_late', 0)} | {c.get('kept_out_by_ceiling', 0)} | {c.get('first_stop') or '-'} |"
-          for d, c in r["days"].items()), ""]
+          for d, c in r["days"].items()), "",
+        "### Wins not counted, by day, source and reason", "", "| day | source | reason | wins |", "|---|---|---|---|",
+        *(f"| {d} | {s} | {why} | {n} |" for (d, s, why), n in r["lost_by_day"].items()), ""]
     return "\n".join(out)

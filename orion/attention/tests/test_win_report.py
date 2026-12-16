@@ -26,9 +26,9 @@ def a_thought(n, at, note="woke: x | concerns +0 -0 kept 1 | no move"):
     return {"act_id": f"t-act{n}", "thought_id": f"t{n}", "at": at, "note": note}
 
 
-def woke(n, at, ref=None, did=True, loop=None):
+def woke(n, at, ref=None, did=True, loop=None, refs=()):
     return {"thought_id": f"t{n}", "thought_at": at, "woke_ref": ref, "line_loop_id": loop, "line_label": None,
-            "line_absent": None if loop else "none", "did_something": did}
+            "line_absent": None if loop else "none", "did_something": did, "event_refs": list(refs)}
 
 
 def ask(n, at, parent=None):
@@ -80,6 +80,12 @@ def test_question_2_needs_both_gradings_and_a_clean_check(raw, clean, held, verd
     assert got["verdict"] == verdict and word in got["why"]
 
 
+def test_either_half_of_the_held_back_check_can_spoil_question_2():
+    good, chance = (12, 20), (5, 20)
+    for held, held_no_echo in ((good, chance), (chance, good)):
+        assert "guessing from something else" in wr.question2(good, good, held, held_no_echo)["why"]
+
+
 def test_the_decision_follows_the_design():
     assert wr.decision("pass", "pass").startswith("KEEP IT, with 10%")
     assert wr.decision("fail", "pass").startswith("DELETE")
@@ -119,6 +125,26 @@ def test_runs_of_four_shared_words_are_removed_and_shorter_ones_stay():
     assert wr.without_echo("I FORECAST 20.0 °C 5 min", offer) == ""
 
 
+def test_orions_own_sentence_about_waking_is_not_a_woke_note():
+    said = "What woke: the camera or Juniper? I want to know about the red chair"
+    assert wr.scrub(said) == said
+    assert wr.scrub("It woke: need:horizon reading:0cdb8b78 and then?") == "It and then?"
+
+
+def test_the_echo_is_taken_out_against_all_four_descriptions():
+    wins = [a_win(i, what_happened=f"unlike the rest number {'abcd'[i]} {'wxyz'[i]} did it") for i in range(4)]
+    f = facts(wins, [ask(1, T + 5 * M)], focus={"f1": {"question": " ".join(w["what_happened"] + " ok" for w in wins), "why": ""}})
+    [item], _ = wr.grading_items(f, {"w0": wr.draw_choices(wins[0], wins, random.Random(3))})
+    assert item.prompt.startswith("A short text:\nunlike the rest") and item.prompt_no_echo.startswith("A short text:\nok ok ok ok\n")
+
+
+def test_the_daily_letter_is_never_sent_to_the_grader():
+    wins = [a_win(i) for i in range(4)]
+    letter = {"act_id": "l", "parent_act_id": None, "verb": "make", "object_ref": "orion_day_letter:2026-12-16", "at": T + M}
+    items, skipped = wr.grading_items(facts(wins, [letter]), {"w0": wr.draw_choices(wins[0], wins)})
+    assert items == [] and skipped == {"the daily letter, which a clock opens": 1}
+
+
 def test_the_moves_words_come_from_the_stored_question_or_the_thoughts_note():
     note = "woke: x | concerns +0 -0 kept 3 | move curiosity_focus \"What's the state of it?\" refs act:act_1 | proposed 1"
     take = "woke: y | concerns +0 -0 kept 3 | move take_on 3f0f7a59a32ff0cf not before 18:00: 'The game is fading'"
@@ -150,9 +176,11 @@ def test_only_one_number_is_an_answer(reply, pick):
 
 
 def test_scoring_counts_no_number_and_nothing_left_as_wrong_and_refuses_an_ungraded_set():
-    items = [wr.Item("a", "offered", 0, "p1", ""), wr.Item("b", "offered", 1, "p2", "p3"), wr.Item("c", "held_back", 2, "p4", "p4")]
-    got = wr.score(items, {"p1": 0, "p2": None, "p3": 1, "p4": 2})
-    assert got["offered"] == (1, 2) and got["offered_no_echo"] == (1, 2) and got["held_back"] == (1, 1)
+    items = [wr.Item("a", "offered", 0, "p1", ""), wr.Item("b", "offered", 1, "p2", "p3"), wr.Item("c", "held_back", 2, "p4", "p5"),
+             wr.Item("d", "offered", 1, "p6", "p6")]
+    got = wr.score(items, {"p1": 0, "p2": 1, "p3": 3, "p4": 2, "p5": 0, "p6": None})
+    assert got["offered"] == (2, 3) and got["offered_no_echo"] == (0, 3)
+    assert got["held_back"] == (1, 1) and got["held_back_no_echo"] == (0, 1)
     with pytest.raises(ValueError):
         wr.score(items, {"p1": 0})
 
@@ -174,7 +202,19 @@ def test_a_move_counts_within_two_hours_by_the_arm_assigned_even_when_the_market
             {"act_id": "x", "parent_act_id": None, "verb": "infer", "object_ref": "prime_thought:x", "at": T + 18 * H + M}]
     r, _ = built(facts(wins, acts))
     assert r["q1"]["offered"] == (2, 2) and r["q1"]["held_back"] == (0, 2)  # 121 min is late; a move at the win itself came before it
-    assert r["no_wake"] == {"deferred: capacity": 1, "funded, but it woke no thought": 1} and r["market"] == {"funded": 1, "deferred": 1}
+    assert r["no_wake"] == {"deferred: capacity": 1, "funded, but no thought saw it": 1} and r["market"] == {"funded": 1, "deferred": 1}
+
+
+def test_an_offer_seen_in_a_thought_something_else_woke_is_not_called_unseen():
+    f = facts([a_win(0)], woke=[woke(1, T + 5 * M, "intention:x", refs=[wo.offer_ref("w0")])])
+    assert built(f)[0]["no_wake"] == {"funded, and seen in a thought something else woke": 1}
+
+
+def test_a_split_has_the_sign_of_offered_minus_held_back():
+    wins = [a_win(0), a_win(4), a_win(8, "held_back"), a_win(12, "held_back")]
+    r, text = built(facts(wins, [ask(1, T + M), ask(2, T + 24 * H + M)]))
+    [row] = r["by_source"].values()
+    assert row["diff"] == 1.0 and row["offered"] == (2, 2) and row["held_back"] == (0, 2) and "+100 points" in text
 
 
 def test_the_daily_letter_is_shown_apart_and_refusals_beside_the_main_number():
@@ -209,6 +249,8 @@ def test_what_was_lost_is_counted_by_source_and_shouts_past_ten_percent():
     loud = built(facts([*ok, lost(20, "nothing_found"), lost(24, "nothing_found"), lost(21, "no_lookup")]))
     assert loud[0]["nothing_found"] == (2, 12) and "WARNING: 2 of 12" in loud[1]
     assert loud[0]["lost"]["node:prediction.room"] == {"nothing_found": 2} and loud[0]["lost"][SOURCES[1]] == {"no_lookup": 1}
+    assert loud[0]["lost_by_day"][("2026-12-21", "node:prediction.room", "nothing_found")] == 1
+    assert "| 2026-12-21 | node:prediction.room | nothing_found | 1 |" in loud[1]
 
 
 def test_the_daily_table_gives_dose_and_the_hour_the_ceiling_first_kept_a_win_out():

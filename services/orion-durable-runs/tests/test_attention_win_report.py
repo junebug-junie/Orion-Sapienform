@@ -8,6 +8,7 @@ import asyncio
 import json
 import sys
 from datetime import datetime, timedelta, timezone
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,21 @@ from test_experience_now_postgres import pytestmark as needs_db, with_db  # noqa
 T = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
 M, H = timedelta(minutes=1), timedelta(hours=1)
 MODEL = "/models/gguf/Some-27B-Q4.gguf"
+
+
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch):
+    monkeypatch.setattr(rep, "RETRY_SEC", 0)
+
+
+def asker(ask):
+    """The grader's seat, already granted."""
+    @asynccontextmanager
+    async def cm():
+        yield ask
+    return cm
+
+
 THINGS = {"node:prediction.room": ("office temperature", "the office ran two degrees warmer than forecast"),
           "node:substrate.perception": ("office camera", "a red chair came into view of the camera"),
           "world:hub": ("music page", "Juniper opened a page about music"),
@@ -57,9 +73,11 @@ class Db:
 
 
 async def good_grader(prompt):
-    """Reads like a person would: the topic word in the text picks the description it belongs to."""
+    """Never shown a label, an id or a ref. Reads like a person would: the topic word in the text picks the description it belongs to."""
     if prompt == rep.PREFLIGHT:
         return "3", MODEL
+    for leak in ("scene change", "prediction error", "attention_win", "win1", "node:"):
+        assert leak not in prompt, leak
     text, _, rest = prompt.partition("\n\nWhich of these")
     said = next((d for topic, d in THINGS.values() if topic in text), None)
     for n in range(1, 5):
@@ -95,7 +113,7 @@ async def trial(b, wins, offered_rate=2, held_rate=10):
             focus = f"00000000-0000-0000-0000-{i:012d}"
             about = topic if on else THINGS[names[n % 5]][0]
             await b.sql("INSERT INTO curiosity_focus_request VALUES (%s, %s, 'I want to know', %s, %s)", focus,
-                        f"What is going on with the {about}?", f"prime:th{i}", at + 6 * M)
+                        f"What is going on with the {about}? Room camera scene change. Prediction room prediction error.", f"prime:th{i}", at + 6 * M)
             await b.sql("INSERT INTO grammar_acts (act_id, trace_id, level, actor, verb, object_ref, opened_at)"
                         " VALUES (%s, 't', 'act', 'prime', 'ask', %s, %s)", f"ask{i}", f"curiosity_focus:{focus}", at + 6 * M)
     last = T + 6 * wins * H
@@ -116,7 +134,7 @@ def test_it_refuses_while_the_test_runs_and_reads_no_arm(tmp_path):
     async def go(b, db):
         last = await trial(b, 20)
         with pytest.raises(SystemExit, match="REFUSED"):
-            await rep.final(db.rows, db.write, good_grader, test_id="t", now=last + 5 * H, out=tmp_path, model_part="27B")
+            await rep.final(db.rows, db.write, asker(good_grader), test_id="t", now=last + 5 * H, out=tmp_path, model_part="27B")
         assert db.sent and not any("arm" in s.split() or "arm," in s for s in db.sent)
         assert list(tmp_path.iterdir()) == []
     run(go)
@@ -127,7 +145,7 @@ def test_it_waits_for_the_last_window_to_close(tmp_path):
     async def go(b, db):
         last = await trial(b, wo.TARGET_COUNTED)
         with pytest.raises(SystemExit, match="REFUSED"):
-            await rep.final(db.rows, db.write, good_grader, test_id="t", now=last + 2 * H, out=tmp_path, model_part="27B")
+            await rep.final(db.rows, db.write, asker(good_grader), test_id="t", now=last + 2 * H, out=tmp_path, model_part="27B")
     run(go)
 
 
@@ -154,7 +172,7 @@ def test_a_made_up_trial_that_works_passes_both_questions_and_a_second_run_chang
     async def go(b, db):
         last = await trial(b, wo.TARGET_COUNTED)
         kw = dict(test_id="t", now=last + 4 * H, out=tmp_path, model_part="27B")
-        text = await rep.final(db.rows, db.write, good_grader, **kw)
+        text = await rep.final(db.rows, db.write, asker(good_grader), **kw)
         assert "**Decision: KEEP IT, with 10%" in text and "Offered: 42 of 83 (51%)" in text and "Held back: 9 of 83 (11%)" in text
         assert "Right answers after offers: 42 of 42" in text and MODEL in text
         drawn = await b.sql("SELECT win_id, question2_choices::text AS c FROM attention_win_offer WHERE question2_choices IS NOT NULL ORDER BY 1")
@@ -164,7 +182,7 @@ def test_a_made_up_trial_that_works_passes_both_questions_and_a_second_run_chang
             assert prompt == rep.PREFLIGHT, "graded again"
             return "3", MODEL
 
-        assert await rep.final(db.rows, db.write, never, **kw) == text == (tmp_path / "report.md").read_text()
+        assert await rep.final(db.rows, db.write, asker(never), **kw) == text == (tmp_path / "report.md").read_text()
         assert drawn == await b.sql("SELECT win_id, question2_choices::text AS c FROM attention_win_offer WHERE question2_choices IS NOT NULL"
                                     " ORDER BY 1")
     run(go)
@@ -174,9 +192,58 @@ def test_a_made_up_trial_that_works_passes_both_questions_and_a_second_run_chang
 def test_a_made_up_trial_with_no_effect_says_delete(tmp_path):
     async def go(b, db):
         last = await trial(b, wo.TARGET_COUNTED, offered_rate=10, held_rate=10)
-        text = await rep.final(db.rows, db.write, good_grader, test_id="t", now=last + 4 * H, out=tmp_path, model_part="27B")
+        text = await rep.final(db.rows, db.write, asker(good_grader), test_id="t", now=last + 4 * H, out=tmp_path, model_part="27B")
         assert "**Decision: DELETE" in text and "Question 1: does being offered the winner make Orion act? FAIL" in text
     run(go)
+
+
+@needs_db
+def test_the_queries_bring_back_primes_moves_and_only_those_up_to_the_end_of_the_last_window():
+    async def go(b, db):
+        last = await trial(b, 4)
+        act = "INSERT INTO grammar_acts (act_id, trace_id, level, actor, verb, object_ref, opened_at, outcome_note) VALUES (%s, 't', 'act', %s, %s, %s, %s, %s)"
+        note = "woke: x | concerns +0 -0 kept 1 | move take_on abc: 'finish the game'"
+        await b.sql(act, "late-ask", "prime", "ask", "curiosity_focus:z", last + 110 * M, None)
+        await b.sql(act, "take-on", "prime", "make", "intention:abc", last + 31 * M, None)
+        await b.sql(act, "its-thought", "prime", "infer", "prime_thought:t9", last + 30 * M, note)
+        await b.sql(act, "other-actor", "hub.office", "ask", "x", last + 32 * M, None)
+        await b.sql(act, "other-verb", "prime", "predict", "prime_concern:q", last + 33 * M, None)
+        await b.sql(act, "too-late", "prime", "ask", "curiosity_focus:y", last + 3 * H, None)
+        step = "INSERT INTO orion_turn_step VALUES ('c', 1, 'user', %s, %s::jsonb, %s)"
+        await b.sql(step, "", json.dumps({"raw": "select * FROM public.want_ledger limit 3"}), last + 5 * M)
+        await b.sql(step, 'tool_use Bash(command=psql -c "select 1 from want_ledger', "{}", last + 6 * M)
+        await b.sql(step, "the want_ledger table is mentioned", "{}", last + 7 * M)
+        want = "INSERT INTO want_ledger VALUES (%s, %s, %s, %s, %s, %s::jsonb)"
+        window = json.dumps({"want": {"window": {"latest": (last + H).isoformat()}}})
+        await b.sql(want, "d1", "w1", "vision.ask", "funded", last - M, window)
+        await b.sql(want, "d2", "w2", "vision.ask", "deferred", last - M, window)
+        st = await rep.standing(db.rows, "t", last + 4 * H)
+        f = await rep.load_facts(db.rows, "t", st, last + 4 * H)
+        assert {a["act_id"] for a in f.acts} == {"late-ask", "take-on", "ask0", "ask1"}
+        assert [len(f.looked), len(f.other_wants)] == [2, 1] and f.other_wants[0]["closes"] == last + H
+        [take] = [a for a in f.acts if a["act_id"] == "take-on"]
+        assert wr.move_text(take, f) == "finish the game" and f.ended_at == last + 2 * H
+        assert {m["act_id"] for m in wr.moves_after(f.wins[-1], f)} == {"late-ask", "take-on"}
+    run(go)
+
+
+@needs_db
+def test_a_stored_draw_is_never_replaced():
+    async def go(b, db):
+        await trial(b, 2)
+        await db.write(rep.STORE_SQL, win_id="win0", choices='{"answer": 1}')
+        await db.write(rep.STORE_SQL, win_id="win0", choices='{"answer": 2}')
+        await db.write(rep.STORE_SQL, win_id="proof", choices='{"answer": 2}')
+        got = await b.sql("SELECT win_id, question2_choices AS c FROM attention_win_offer WHERE question2_choices IS NOT NULL")
+        assert got == [{"win_id": "win0", "c": {"answer": 1}}]
+    run(go)
+
+
+def test_the_live_writer_quotes_what_orion_and_the_house_said(monkeypatch):
+    sent = []
+    monkeypatch.setattr(rep.PsqlDb, "_run", lambda self, text: sent.append(text) or "")
+    asyncio.run(rep.PsqlDb().write(rep.STORE_SQL, win_id="w'1", choices='{"t": "it\'s 100% C:\\\\x"}'))
+    assert "win_id = 'w''1'" in sent[0] and """'{"t": "it''s 100% C:\\\\x"}'::jsonb""" in sent[0]
 
 
 # --- the grader, no database -----------------------------------------------------------------
@@ -207,6 +274,22 @@ def test_no_answer_from_the_named_model_stops_the_run(tmp_path):
     assert not (tmp_path / "g.json").exists()
 
 
+def test_a_failed_call_is_tried_again_and_a_recalled_seat_stops_the_run_and_keeps_the_answers(tmp_path):
+    state = {"n": 0}
+
+    async def ask(prompt):
+        state["n"] += 1
+        if state["n"] == 1:
+            raise TimeoutError("upstream")
+        if prompt == "q":
+            raise rep.LaneRecalled("an owner needs the seat")
+        return ("3" if prompt == rep.PREFLIGHT else "2"), MODEL
+
+    with pytest.raises(rep.LaneRecalled):
+        asyncio.run(rep.grade(ask, [item(1, "p"), item(2, "q")], tmp_path / "g.json", "27B"))
+    assert list(json.loads((tmp_path / "g.json").read_text())["answers"].values()) == [1]
+
+
 def test_a_grader_that_fails_the_easy_question_grades_nothing(tmp_path):
     async def ask(prompt):
         return "1", MODEL
@@ -229,9 +312,11 @@ def test_a_reply_that_is_never_a_number_is_kept_as_no_answer(tmp_path):
 
 
 def test_the_call_is_a_cortex_verb_on_the_agent_lane_and_a_failed_one_raises():
-    req = rep.cortex_request("the prompt", "corr")
-    assert req.verb == "attention_win_match" and req.options["llm_route"] == req.options["execution_lane"] == "agent"
-    assert req.options["caller_messages_verbatim"] is True and [m.content for m in req.context.messages] == [wr.GRADER_SYSTEM, "the prompt"]
+    req = rep.cortex_request("the prompt", "corr", {"lease_id": "L"})
+    o = req.options
+    assert req.verb == "attention_win_match" and o["llm_route"] == o["llm_lane"] == "agent" and o["execution_lane"] == "background"
+    assert o["gpu_lease"] == {"lease_id": "L"} and o["max_tokens"] == 16 and o["chat_template_kwargs"] == {"enable_thinking": False}
+    assert o["temperature"] == 0.0 and o["caller_messages_verbatim"] is True and [m.content for m in req.context.messages] == [wr.GRADER_SYSTEM, "the prompt"]
     ok = {"ok": True, "steps": [{"result": {"LLMGatewayService": {"content": "2", "raw": {"model": MODEL}}}}]}
     assert rep.read_reply(ok) == ("2", MODEL)
     with pytest.raises(RuntimeError, match="cortex call failed"):

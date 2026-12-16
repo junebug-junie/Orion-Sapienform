@@ -10,13 +10,15 @@ After it ended (166 counted wins, or 45 days that count), once:
 
 --final refuses while the test runs, so nobody can look early. It stores the four descriptions of each win in
 attention_win_offer.question2_choices (drawn once; a second run reads the stored draw), grades the moves with one local
-model through cortex (verb attention_win_match), and writes <dir>/report.md. Answers are kept in <dir>/grades.json, so a
-run that stopped half way goes on. Keep <dir> outside the repo.
+model through cortex (verb attention_win_match), and writes <dir>/report.md. It holds the 27B's GPU seat while it grades,
+behind all of Orion's own work, so it can wait for hours and can be sent away. Answers are kept in <dir>/grades.json, so a
+second run goes on from there. Keep <dir> outside the repo.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
@@ -24,7 +26,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Iterable, Optional
+from typing import Any, AsyncContextManager, AsyncIterator, Awaitable, Callable, Iterable, Mapping, Optional
 from uuid import uuid4
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[3]), str(Path(__file__).resolve().parents[1]),
@@ -35,16 +37,21 @@ from attention_win_replay import literal  # noqa: E402
 from orion.attention import win_offers as wo  # noqa: E402
 from orion.attention import win_report as wr  # noqa: E402
 from orion.attention import world_first as wf  # noqa: E402
+from orion.evals.leased_llm import LaneRecalled, operator_lane  # noqa: E402
+from orion.substrate.prediction_error_freshness import node_signal_label  # noqa: E402
 
 TEST_ID = "2026-12-a"                # ATTENTION_WIN_TEST_ID
 SETTLE = timedelta(hours=1)          # after the last window closes: late ledger writes
 VERB = "attention_win_match"
-GRADER_MODEL = "27B"                 # the design fixes the local 27B; the agent lane can also place a call on another model
+GRADER_MODEL = "27B"                 # the design fixes the local 27B
+GRADER_LANE = "agent-gpu2"           # the seat the 27B runs on. Without a hold most agent calls go to another model
+HOLDER = "operator:attention-win-report"
 ASK_TIMEOUT_SEC = 180.0
-TRIES = 8
+TRIES = 8                            # failed calls, or answers from another model
+NOT_A_NUMBER_TRIES = 3
+RETRY_SEC = 15.0
 TIMES = frozenset({"at", "won_at", "offered_at", "thought_at", "opens", "closes", "started_at", "ended_at", "last_win"})
-STATIC_LABELS = (wf.CHAT_TALKING_LABEL, wf.CHAT_QUIET_LABEL, wf.HUB_BROWSING_LABEL, wf.HUB_NOT_BROWSING_LABEL,
-                 "Room camera scene change")
+STATIC_LABELS = (wf.CHAT_TALKING_LABEL, wf.CHAT_QUIET_LABEL, wf.HUB_BROWSING_LABEL, wf.HUB_NOT_BROWSING_LABEL)
 
 # The only question asked of the offer table while the test runs. It names no arm.
 TOTALS_SQL = """
@@ -65,7 +72,7 @@ SELECT act_id, split_part(object_ref, ':', 2) AS thought_id, opened_at AS at, ou
  ORDER BY opened_at
 """
 WOKE_SQL = """
-SELECT thought_id, thought_at, woke_ref, line_loop_id, line_label, line_absent, did_something FROM prime_thought_attention
+SELECT thought_id, thought_at, woke_ref, event_refs, line_loop_id, line_label, line_absent, did_something FROM prime_thought_attention
  WHERE thought_at > %(since)s AND thought_at <= %(until)s ORDER BY thought_at
 """
 # A tool's arguments are stored as "<max-depth>", so this finds a read only when its "FROM <table>" is in the step's first
@@ -184,21 +191,31 @@ PREFLIGHT_ANSWER = 2
 
 
 async def ask_one(ask: Ask, prompt: str, model_part: str) -> tuple[Optional[int], str]:
-    """(pick, model). Asks again when another model answered or the reply is not a number. None: it never gave a number."""
-    model, others = "", set()
-    for _ in range(TRIES):
-        reply, answered_by = await ask(prompt)
-        if model_part.lower() not in answered_by.lower():
-            others.add(answered_by or "unnamed")
+    """(pick, model). Asks again when the call failed, another model answered, or the reply is not a number. None: three
+    replies from the right model held no number. A failed call is never an answer."""
+    failed: list[str] = []
+    no_number = 0
+    while len(failed) < TRIES:
+        try:
+            reply, answered_by = await ask(prompt)
+        except LaneRecalled:
+            raise  # the seat is gone: run again later, the answers so far are kept
+        except Exception as exc:  # noqa: BLE001 -- a timeout or a refusal: tried again, and named if it never works
+            failed.append(f"{type(exc).__name__}: {exc}"[:200])
+            await asyncio.sleep(RETRY_SEC)
             continue
-        model = answered_by
+        if model_part.lower() not in answered_by.lower():
+            failed.append(f"answered by {answered_by or 'an unnamed model'}")
+            await asyncio.sleep(RETRY_SEC)
+            continue
         pick = wr.parse_answer(reply)
         if pick is not None:
-            return pick, model
-    if not model:
-        raise RuntimeError(f"no answer from a model named like {model_part!r} in {TRIES} tries; answered by {sorted(others)}. "
-                           "Nothing was decided. Try again later, or name the lane's model with --grader-model.")
-    return None, model
+            return pick, answered_by
+        no_number += 1
+        if no_number >= NOT_A_NUMBER_TRIES:
+            return None, answered_by
+    raise RuntimeError(f"no usable answer from a model named like {model_part!r} in {TRIES} tries ({'; '.join(sorted(set(failed)))}). "
+                       "Nothing was decided. Run again later; the answers so far are kept.")
 
 
 async def grade(ask: Ask, items: Iterable[wr.Item], kept: Path, model_part: str) -> tuple[dict[str, Optional[int]], str]:
@@ -222,15 +239,17 @@ async def grade(ask: Ask, items: Iterable[wr.Item], kept: Path, model_part: str)
     return out, model
 
 
-def cortex_request(prompt: str, trace_id: str) -> Any:
+def cortex_request(prompt: str, trace_id: str, hold: Mapping[str, Any]) -> Any:
+    """One call under the run's GPU hold. The worker lane is background, so it never sits in front of a reply to Juniper."""
     from orion.core.bus.bus_schemas import LLMMessage
     from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
 
     return CortexClientRequest(
         mode="brain", route_intent="none", verb=VERB, packs=[],
-        options={"llm_route": "agent", "execution_lane": "agent", "caller_messages_verbatim": True, "skip_brain_reply_context": True,
-                 "skip_unified_beliefs": True, "skip_autonomy_context": True, "skip_chat_stance_inputs": True, "no_write": True,
-                 "skip_spark_candidate_publish": True, "temperature": 0.0, "max_tokens": 16, "purpose": "classify",
+        options={"llm_route": "agent", "llm_lane": "agent", "execution_lane": "background", "gpu_lease": dict(hold),
+                 "caller_messages_verbatim": True, "skip_brain_reply_context": True, "skip_unified_beliefs": True,
+                 "skip_autonomy_context": True, "skip_chat_stance_inputs": True, "no_write": True, "skip_spark_candidate_publish": True,
+                 "temperature": 0.0, "max_tokens": 16, "purpose": "classify",
                  "chat_template_kwargs": {"enable_thinking": False}, "gateway_read_timeout_sec": ASK_TIMEOUT_SEC},
         recall=RecallDirective(enabled=False),
         context=CortexClientContext(messages=[LLMMessage(role="system", content=wr.GRADER_SYSTEM),
@@ -253,25 +272,42 @@ def read_reply(body: dict[str, Any]) -> tuple[str, str]:
     return fields["content"], model
 
 
-def cortex_asker(bus: Any) -> Ask:
+@contextlib.asynccontextmanager
+async def cortex_asker(bus: Any) -> AsyncIterator[Ask]:
+    """Waits for the 27B's seat, holds it for the block, and asks through cortex under that hold."""
     from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 
     async def ask(prompt: str) -> tuple[str, str]:
+        lane.check()
         corr = str(uuid4())
         reply_to = f"orion:cortex:result:{corr}"
+        req = cortex_request(prompt, corr, lane.ref().model_dump(mode="json"))
         env = BaseEnvelope(kind="cortex.orch.request", source=ServiceRef(name="attention-win-report", version="1", node="athena"),
-                           correlation_id=corr, reply_to=reply_to, payload=cortex_request(prompt, corr).model_dump(mode="json"))
+                           correlation_id=corr, reply_to=reply_to, payload=req.model_dump(mode="json"))
         msg = await bus.rpc_request("orion:cortex:request", env, reply_channel=reply_to, timeout_sec=ASK_TIMEOUT_SEC + 10)
         decoded = bus.codec.decode(msg.get("data"))
         if not decoded.ok:
             raise RuntimeError(f"cortex reply unreadable: {decoded.error}")
         body = decoded.envelope.payload
         return read_reply(body if isinstance(body, dict) else body.model_dump(mode="json"))
-    return ask
+
+    async with operator_lane(GRADER_LANE, holder=HOLDER, bus=bus) as lane:
+        yield ask
 
 
-async def final(rows: Rows, write: Callable[..., Awaitable[None]], ask: Ask, *, test_id: str, now: datetime, out: Path,
-                model_part: str = GRADER_MODEL) -> str:
+def source_labels(sources: Iterable[str]) -> set[str]:
+    """What a source is called where Orion reads it, so a move that quotes the name does not give the win away."""
+    out = set(STATIC_LABELS)
+    for s in sources:
+        out.add(node_signal_label(s))
+        name = " ".join(s.partition(":")[2].replace(".", " ").replace("_", " ").split())
+        for n in {name, name.removeprefix("substrate "), name.removeprefix("prediction ")}:
+            out.add(node_signal_label(s, n))
+    return out
+
+
+async def final(rows: Rows, write: Callable[..., Awaitable[None]], asker: Callable[[], AsyncContextManager[Ask]], *,
+                test_id: str, now: datetime, out: Path, model_part: str = GRADER_MODEL) -> str:
     """The report. Refuses, before any arm is read, unless the test is over and its last window has closed."""
     st = await standing(rows, test_id, now)
     if not st["over"] or not st["settled"]:
@@ -279,10 +315,13 @@ async def final(rows: Rows, write: Callable[..., Awaitable[None]], ask: Ask, *, 
                          f"{st['settled']}). Nobody looks at the result before it ends. Use --dry-run.")
     facts = await load_facts(rows, test_id, st, now)
     choices = await stored_choices(rows, write, facts)
-    labels = [*STATIC_LABELS, *(str(t["line_label"]) for t in facts.woke if t["line_label"])]
+    labels = source_labels(w["source"] for w in facts.wins) | {str(t["line_label"]) for t in facts.woke if t["line_label"]}
     items, skipped = wr.grading_items(facts, choices, labels)
     out.mkdir(parents=True, exist_ok=True)
-    answers, model = await grade(ask, items, out / "grades.json", model_part) if items else ({}, "none: no move could be graded")
+    answers, model = {}, "none: no move could be graded"
+    if items:
+        async with asker() as ask:
+            answers, model = await grade(ask, items, out / "grades.json", model_part)
     silent = sum(1 for v in answers.values() if v is None)
     if silent:
         model += f" ({silent} of {len(answers)} prompts got no number, counted as wrong)"
@@ -306,7 +345,7 @@ async def main(a: argparse.Namespace) -> int:
     bus = OrionBusAsync(url=url)
     await bus.connect()
     try:
-        print(await final(db.rows, db.write, cortex_asker(bus), test_id=a.test_id, now=now, out=a.out, model_part=a.grader_model))
+        print(await final(db.rows, db.write, lambda: cortex_asker(bus), test_id=a.test_id, now=now, out=a.out, model_part=a.grader_model))
     finally:
         await bus.close()
     return 0

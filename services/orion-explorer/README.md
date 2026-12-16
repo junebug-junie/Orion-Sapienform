@@ -35,7 +35,8 @@ A read that fails is stored as `unavailable` with its reason, never as "nothing 
 
 ## What it may touch
 
-It writes `exploration_work`, `work_chain`, `exploration_finding` and `link_candidate`, and is their only writer. It logs in as
+It writes `exploration_work`, `work_chain`, `exploration_finding` and `link_candidate`, and is their only writer. At the first context-led
+look it also stores when the comparison of modes closes: one row in `experience_blind_window`, 28 days on. It logs in as
 `orion_explorer` and reads the rest as `orion_readonly`, so it sees what Orion sees. It also reads `scout_look`, FalkorDB (read-only
 user), the stored memory vectors in Chroma, `GET /temporal-self/now` (once an hour; a look that starts from something shown there is
 recorded as a use), and `orion:prime:presence`. It publishes only its heartbeat.

@@ -36,6 +36,7 @@ STARTS_EVERY = timedelta(hours=1)
 COST_OVER = timedelta(days=7)
 EARLIER = timedelta(days=28)
 VISITS_OVER = timedelta(days=90)
+MODE_TEST = timedelta(days=28)      # the comparison of modes: from its first context-led look, whatever the result
 EARLIER_WORKS = 50
 LOOKS_FOLLOWED = 5
 THINGS_CHECKED = 3
@@ -54,7 +55,7 @@ class Coordinator:
         self.now_reader, self.proposer = now_reader, proposer
         self.clock_kinds, self.organ_of = dict(clock_kinds), organ_of
         self.rng, self.now = rng or random.SystemRandom(), now
-        self.limits = ChainLimits()
+        self.limits, self.replay_passed = ChainLimits(), rules.REPLAY_PASSED
         self.starts: list[Start] = []
         self.visited: dict[str, datetime] = {}
         self.cost: dict[str, float] = {}
@@ -206,13 +207,16 @@ class Coordinator:
         """Store the request either way: in line, or refused with its reason."""
         chain = await self.store.chain_work(chain_id)
         recent = [] if mode == "check" else await self.store.recent_starts(now - rules.REPEAT_WINDOW)
-        why_not = rules.why_refused(request, parent, chain, recent, now, self.limits, mode=mode)
+        why_not = rules.why_refused(request, parent, chain, recent, now, self.limits, mode=mode, replay_passed=self.replay_passed)
         limits = ExplorationLimitsV1(steps=self.s.look_steps, db_seconds=self.s.look_db_seconds, wall_seconds=self.s.look_wall_seconds)
         work = ExplorationWorkV1(
             work_id=uuid4().hex, kind=request.kind, chain_id=chain_id, parent_id=parent.work_id if parent else None, domain=domain,
             start_ref=request.start_ref, mode=mode, depth=parent.depth + 1 if parent else 1, why=request.why, asked_by=asked_by,
             limits_json=limits.model_dump(), state="refused" if why_not else "admitted", reason=why_not, requested_at=now,
             admitted_at=None if why_not else now, finished_at=now if why_not else None)
+        if mode == "context_led" and not why_not:
+            # Before the row exists, so the first context-led look is never readable as one. This fails: no look.
+            await self.store.open_mode_test(now + MODE_TEST)
         await self.store.add_work(work)
         if why_not:
             logger.info("look_refused chain_id=%s start=%s reason=%s", chain_id, request.start_ref, why_not)

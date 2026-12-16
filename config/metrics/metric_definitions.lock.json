@@ -5,7 +5,7 @@
     "change_count": 1,
     "high_severity_count": 1,
     "changes": [
-      "high   routing_changed metric://bus_channel/orion-mind/orion:prime:presence (declared_consumers: ['orion-durable-runs'] -> ['orion-durable-runs', 'orion-prediction'])"
+      "high   routing_changed metric://bus_channel/orion-mind/orion:prime:presence (declared_consumers: ['orion-durable-runs'] -> ['orion-durable-runs', 'orion-explorer', 'orion-prediction'])"
     ]
   },
   "definitions": {
@@ -2948,6 +2948,7 @@
       ],
       "declared_consumers": [
         "orion-durable-runs",
+        "orion-explorer",
         "orion-prediction"
       ],
       "notes": "kind=event stability=experimental",

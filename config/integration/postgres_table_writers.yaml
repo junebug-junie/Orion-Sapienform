@@ -405,6 +405,11 @@ services:
     - name: public.experience_blind_window
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/experience_graph.py
+      shared_writers:
+      # When the comparison of modes closes: one row, at the first context-led look (issue #5157).
+      - service: orion-explorer
+        privileges: [INSERT, SELECT]
+        ref: services/orion-explorer/app/store.py
     - name: public.experience_edge
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/experience_graph.py

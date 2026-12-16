@@ -1,7 +1,8 @@
 -- orion-explorer's own Postgres role (issue #5157, task C6).
 -- WAITS FOR JUNIPER'S YES. Not a migration: CREATE ROLE is never applied by itself after a pull.
 --
--- The role writes its own four tables and nothing else. It reads the rest of the mesh as orion_readonly, which it must ask for with
+-- The role writes its own four tables, and may add one row to experience_blind_window: when the comparison of modes closes, stored at
+-- the first context-led look. It can not change or remove a row there. It writes nothing else. It reads the rest of the mesh as orion_readonly, which it must ask for with
 -- SET LOCAL ROLE (NOINHERIT), so it sees what Orion sees and no blind column. The one other table is scout_look, read to start a
 -- look from a sentinel's changed look; the code does not read its hidden columns picked_by and reach.
 -- No DELETE: the ledger is not erased. No CREATE on schema public: the service makes no table at boot.
@@ -52,6 +53,7 @@ GRANT USAGE ON SCHEMA public TO orion_explorer;
 
 GRANT orion_readonly TO orion_explorer;
 
+GRANT SELECT, INSERT ON public.experience_blind_window TO orion_explorer;
 GRANT SELECT, INSERT ON public.exploration_finding TO orion_explorer;
 GRANT SELECT, INSERT, UPDATE ON public.exploration_work TO orion_explorer;
 GRANT SELECT, INSERT, UPDATE ON public.link_candidate TO orion_explorer;
@@ -61,7 +63,7 @@ GRANT SELECT ON public.scout_look TO orion_explorer;
 COMMIT;
 
 -- Undo (after the service is stopped):
---   REVOKE ALL ON public.exploration_finding, public.exploration_work, public.link_candidate, public.work_chain, public.scout_look
+--   REVOKE ALL ON public.experience_blind_window, public.exploration_finding, public.exploration_work, public.link_candidate, public.work_chain, public.scout_look
 --     FROM orion_explorer;
 --   REVOKE orion_readonly FROM orion_explorer;
 --   REVOKE USAGE ON SCHEMA public FROM orion_explorer;

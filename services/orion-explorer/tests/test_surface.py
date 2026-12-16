@@ -174,7 +174,8 @@ def test_the_role_writes_its_four_tables_and_nothing_else(roles):
         assert roles.execute("SELECT count(*) FROM scout_look").fetchone()[0] == 0
     for bad in ("INSERT INTO temporal_self_event (event_id, day_id, occurred_at, source_kind) VALUES ('a', 'd', now(), 'k')",
                 "SELECT * FROM temporal_self_event", "UPDATE scout_look SET reason = 'x'", "DELETE FROM work_chain", "CREATE TABLE t (a int)",
-                "UPDATE exploration_finding SET measure = 1", "TRUNCATE link_candidate"):
+                "UPDATE exploration_finding SET measure = 1", "DELETE FROM experience_blind_window",
+                "UPDATE experience_blind_window SET closes_at = now()", "TRUNCATE link_candidate"):
         with pytest.raises(psycopg.errors.InsufficientPrivilege), roles.transaction():
             roles.execute("SET LOCAL ROLE orion_explorer")
             roles.execute(bad)

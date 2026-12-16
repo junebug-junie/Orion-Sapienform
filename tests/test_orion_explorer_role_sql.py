@@ -13,8 +13,11 @@ import yaml
 REPO = Path(__file__).resolve().parents[1]
 CODE = "\n".join(line for line in (REPO / "scripts/sql/2026-12-16_create_role_orion_explorer.sql").read_text().splitlines()
                  if not line.lstrip().startswith("--"))
-ENTRY = yaml.safe_load((REPO / "config/integration/postgres_table_writers.yaml").read_text())["services"]["orion-explorer"]
+SERVICES = yaml.safe_load((REPO / "config/integration/postgres_table_writers.yaml").read_text())["services"]
+ENTRY = SERVICES["orion-explorer"]
 WANT = {t["name"]: set(t["privileges"]) for t in ENTRY["tables"]}
+WANT |= {t["name"]: set(w["privileges"]) for s in SERVICES.values() for t in s.get("tables") or [] for w in t.get("shared_writers") or []
+         if w["service"] == "orion-explorer"}
 
 
 def test_the_grants_are_the_registrys_and_the_one_table_it_reads():

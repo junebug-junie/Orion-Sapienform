@@ -62,9 +62,15 @@ jobs:
     name: explorer — rules, ledger, readers and the role on a real Postgres
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/junebug-junie/postgres:16  # private GHCR copy of postgres:16
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: explorertest

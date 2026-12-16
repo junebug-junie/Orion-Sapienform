@@ -217,6 +217,11 @@ FROM exploration_work WHERE finished_at > %(lo)s AND state = 'done' AND mode <> 
 
     # --- the comparison of modes ------------------------------------------------------------------------------------------------
 
+    async def open_mode_test(self, closes_at: datetime) -> bool:
+        """Store when the comparison closes; the hidden fields are hidden from then on. The first time stays: a later look moves nothing."""
+        return bool(await self._do("INSERT INTO experience_blind_window (window_id, closes_at) VALUES (%(w)s, %(at)s) ON CONFLICT DO NOTHING",
+                                   {"w": MODE_TEST_WINDOW, "at": closes_at}))
+
     async def hiding(self) -> bool:
         """Whether the fields of the comparison of modes are hidden now. Cannot be read: hidden."""
         try:

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Prove on the live database that orion-explorer can write its own four tables and nothing else (issue #5157, task C6). Read-only.
+"""Prove on the live database that orion-explorer can write its own four tables, add a row to the table of closing times, and
+write nothing else (issue #5157, task C6). Read-only.
 
 scripts/check_postgres_live_drift.py compares table grants with the registry for every role. This asks Postgres what the role can do in
 fact: through PUBLIC, through the role it may become (orion_readonly), on one column, on a sequence, or by making a table.
@@ -16,7 +17,7 @@ from typing import Callable
 
 ROLE = "orion_explorer"
 OWN = {"public.exploration_work": "INSERT,UPDATE", "public.work_chain": "INSERT,UPDATE", "public.exploration_finding": "INSERT",
-       "public.link_candidate": "INSERT,UPDATE"}
+       "public.link_candidate": "INSERT,UPDATE", "public.experience_blind_window": "INSERT"}
 PSQL = ["docker", "exec", "-u", "postgres", "-i", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney"]
 
 CAN_WRITE_SQL = f"""
@@ -60,7 +61,7 @@ def main(read: Callable[[str], list[str]] = _psql) -> int:
         return 1
     for line in bad:
         print(f"check_orion_explorer_writes_live: {ROLE} {line}")
-    print("check_orion_explorer_writes_live: " + ("failed" if bad else f"ok: {ROLE} writes its four tables and nothing else"))
+    print("check_orion_explorer_writes_live: " + ("failed" if bad else f"ok: {ROLE} writes its own tables and nothing else"))
     return 1 if bad else 0
 
 

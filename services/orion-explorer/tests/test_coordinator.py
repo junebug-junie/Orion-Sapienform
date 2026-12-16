@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -135,6 +135,29 @@ def test_context_led_is_refused_with_its_reason_and_investigators_too():
         assert await co.one_pass() == 0 and world.read == []
         chains = await co.store._do("SELECT state FROM work_chain")
         assert {c["state"] for c in chains} == {"closed"}
+    play(go)
+
+
+def test_the_first_context_led_look_starts_the_comparison_and_hides_the_mode(db):
+    async def go(co, world, clock, presence):
+        async def ask(ref):
+            return await co._open_chain(ExplorationRequestV1(start_ref=ref, why="t"), clock(), root_kind="thing", domain="intention", mode="context_led")
+
+        def window():
+            return db.execute("SELECT window_id, closes_at FROM experience_blind_window").fetchall()
+        clock.at = datetime.now(timezone.utc)
+        assert await ask("want:a") is None and window() == [] and await co.store.hiding() is False     # refused: nothing starts
+        co.replay_passed = True
+        first = clock()
+        assert (await ask("want:b")).mode == "context_led"
+        assert window() == [(MODE_TEST_WINDOW, first + timedelta(days=28))] and await co.store.hiding() is True
+        clock.on(days=3)
+        await ask("want:c")
+        assert window()[0][1] == first + timedelta(days=28)      # the end does not move
+        db.execute("DROP TABLE experience_blind_window")
+        with pytest.raises(Exception, match="experience_blind_window"):
+            await ask("want:d")
+        assert "want:d" not in {w.start_ref for w in await all_work(co)}
     play(go)
 
 

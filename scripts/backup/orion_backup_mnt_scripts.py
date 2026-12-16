@@ -25,6 +25,9 @@ DEFAULT_KEEP_SUCCESSFUL = 14
 # streak from aging out every restore point. See prune_successful_snapshots.
 DEFAULT_MAX_AGE_DAYS = 14
 DEFAULT_MIN_KEEP = 7
+# Used only for a real run against real mounts. athena never had the optional
+# /etc/orion-backup-mnt-scripts.env, so a failed run told nobody (2026-12-15).
+DEFAULT_NOTIFY_URL = "http://localhost:7140/attention/request"
 
 
 @dataclass(frozen=True)
@@ -355,6 +358,34 @@ def send_failure_notification(outcome: RunOutcome, cfg: BackupConfig) -> dict[st
         return {"attempted": True, "ok": False, "error": str(exc)}
 
 
+def send_crash_notification(
+    job: str, exc: Exception, *, node_name: str, notify_url: str | None, notify_token: str | None
+) -> dict[str, Any]:
+    """Alert for a run that died before it had an outcome to report: the backup
+    disk not mounted, the lock held, no space for the evidence files."""
+    if not notify_url:
+        return {"attempted": False, "ok": False, "reason": "notify_url_not_configured"}
+    payload = {
+        "source_service": "orion-backup",
+        "reason": "backup_failed",
+        "severity": "critical",
+        "message": f"Nightly {job} backup on {node_name} FAILED.\nIt stopped before it could finish.\nError: {exc}",
+        "require_ack": True,
+        "context": {"job": job},
+    }
+    request = urllib.request.Request(
+        notify_url, data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    if notify_token:
+        request.add_header("X-Orion-Notify-Token", notify_token)
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return {"attempted": True, "ok": 200 <= response.status < 300, "status": response.status}
+    except Exception as send_exc:  # noqa: BLE001 - must not mask the real error
+        return {"attempted": True, "ok": False, "error": str(send_exc)}
+
+
 def run_backup(
     cfg: BackupConfig,
     *,
@@ -465,6 +496,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--min-keep must be at least 1")
     if args.max_age_days < 0:
         parser.error("--max-age-days must be 0 (disabled) or a positive number of days")
+    # An explicit empty value still means "don't notify".
+    if args.notify_url is None and not args.no_require_mounts:
+        args.notify_url = DEFAULT_NOTIFY_URL
     cfg = BackupConfig(
         source_path=args.source,
         storage_warm_path=args.storage_warm,
@@ -499,7 +533,13 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 0
-    outcome = run_backup(cfg)
+    try:
+        outcome = run_backup(cfg)
+    except Exception as exc:  # noqa: BLE001 - alert, then fail exactly as before
+        send_crash_notification(
+            "/mnt/scripts", exc, node_name=cfg.node_name, notify_url=cfg.notify_url, notify_token=cfg.notify_token
+        )
+        raise
     print(json.dumps(asdict(outcome), sort_keys=True))
     return 0 if outcome.status == "success" else 1
 

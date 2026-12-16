@@ -1271,6 +1271,17 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   with the percentile and count), and Juniper's own messages to Orion in Hub (`chat_history_log` source
   `hub_orion`, 30 days) with the last one quoted and its `chat_turn` experience id. Read-only: writes no
   `experience_shown` row. 404 when `TEMPORAL_SELF_NOW_ENABLED=false`. Live 2026-11-16: 82 ms.
+- `GET /temporal-self/catch-up[?run_ref=<ref>]` -> `TemporalCatchupV1`: the finished episodes Prime has not been shown,
+  oldest lived first, at most 12, with the gaps between them (seconds, sensing rows per kind, episodes already read) and
+  how many more wait (`orion/temporal_self/catchup.py` sorts every source kind into episode, sensing or excluded; a test
+  fails on an unsorted kind). Without `run_ref` it only looks (`shown_id` null). With it, one `experience_shown` row under
+  reader key `prime_catchup` (not an organ; its cites are stored as `prime`) holds the listed ids, and closing it through
+  the route below marks exactly those ids read. It never moves the `prime` cursor. A row rewritten since it was read
+  is offered again. The first call ever writes `prime_catchup_floor`: nothing stored before it is offered. An episode
+  not shown within 30 days is never offered again. `scripts/analysis/prime_catchup_backlog.sql` counts those, and what
+  still waits, from stored rows; Orion's read login can run it.
+- `GET /working-context[?at=<time>&limit=<1-50>]` -> `WorkingContextV1`: what is within reach of Orion at that moment,
+  strongest first, with what fed each. Read-only. Any past moment is rebuilt from records stored by then. See below.
 - `POST /temporal-self/now/use` (`ExperienceCitesV1`: `shown_id`, `citing_ref`, `cites`) ->
   `ExperienceUseResultV1`. Cites are checked against the shown row; at most 3 valid ones per shown row,
   across calls (the row is locked while deciding), are stored in `experience_use`; the rest are counted
@@ -1300,6 +1311,51 @@ Tables: `services/orion-sql-db/manual_migration_experience_now_v1.sql` (BEFORE d
 INSERT names the new columns) and `manual_migration_experience_shown_closed_v1.sql` (`closed_at`, #3498; BEFORE
 deploy: the cursor and close SQL name it). Retention: `experience_shown`/`experience_use` follow the event horizon.
 Kill switch: `TEMPORAL_SELF_NOW_ENABLED=false` (both now routes 404; salience and the sources stay).
+
+### Links between experiences and the working context (issue #5155)
+
+Every 15 minutes `app/experience_graph.py` turns records the organs already stored into rows of `experience_edge`: one
+thing joined to another by an exact stored id. Kinds: `cites`, `caused`, `about`. Both ends use the one `kind:id` form
+(`orion/refs.py:canonical_ref`). The organs write nothing extra, so a link can never fail an organ's own write, and
+`observed_at` is the record's own time.
+
+| Writer | Reads | Links |
+|---|---|---|
+| `memory` | `episode_memory_referent` | memory -> about -> the named thing |
+| `chat` | `episode_memory_evidence`, checked quotes only | memory -> cites -> chat turn |
+| `reading` | handoff concepts, `parent_run_id` | reading -> about -> its own concept; run -> caused -> reading |
+| `curiosity` | `per_prior`, focus refs | run -> about -> belief or ref |
+| `cites` | Prime's `experience_use` rows | Prime's thought -> cites -> experience |
+| `held` | reverie questions, wants, dreams | question -> caused -> run; want and dream -> cites |
+
+A match that rests only on a name is never a link. Reading concepts stay inside the reading organ for that reason. The
+first pass of each writer reads 180 days and marks those rows `backfill:<writer>`; rows from later records are `earned`.
+
+The **working context** (`orion/working_context/strength.py`) adds two numbers per thing: how recently and often it was
+used, and how much of one fixed amount of attention reaches it along links from what Orion holds now. It is stored in
+`working_context_snapshot` every 15 minutes and at the start of each Prime thought. **Nothing reads it to decide
+anything.** `WORKING_CONTEXT_STEERS=true` only logs a warning today. The list of things is kept 30 days, what was held 180.
+
+**One read of the now in ten comes in random order** (`NOW_SHUFFLE_SHARE`), so that a later replay can tell "cited because
+it was first" from "cited because it mattered". Same rows; pinned and held rows keep their places. `play`,
+`field_goals` and `projects` are never shuffled: no model chooses their cites. Which reads were shuffled, and the order
+each was shown in, is kept in `experience_shown_shuffle` and is not in the response or the logs. For those reads
+`experience_shown.event_ids` is sorted by id, because the order alone would give a shuffled read away. Orion can read it through `orion_scope.experience_shown_shuffle`, which opens by itself after 100
+usable shuffled reads.
+Deploy the services that write prompts (orion-hub, orion-mind) before this one, and set the share to `0` before rolling
+one of them back: an older prompt promises an order a shuffled read does not have.
+
+| Key | Ships as | Off means |
+|---|---|---|
+| `EXPERIENCE_GRAPH_ENABLED` | `true` | no links, no snapshots, no shuffled reads |
+| `NOW_SHUFFLE_SHARE` | `0.1` | `0`: never shuffled |
+| `WORKING_CONTEXT_STEERS` | `false` | nothing reads it yet |
+
+The tables need `scripts/sql/2026-12-15_grant_orion_durable_runs_experience_graph.sql` (after the migration, before the
+deploy). Without it the loop reports its error in `/health` and no read is shuffled. `scripts/replay_working_context.py`
+counts usable reads; its one grading run is refused before 300 reads over 21 days, and refused a second time. The result
+also says how much rests on backfilled links, and how it looks without the largest organ. A pass is about the pooled
+organs. Prime and reverie are not among them, so it does not allow the context to choose what goes in Prime's thought.
 Eval: `evals/experience_now_live_read.py` (read-only live read: new-source rows, salience distributions
 per kind, Prime's now, the metric's baseline).
 

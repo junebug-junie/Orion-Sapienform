@@ -13,11 +13,8 @@ is the missing producer: it reads `attention_salience_trace`, finds loops that w
 scored, never explicitly closed by a human, and then stopped being re-scored, and
 labels them `decayed_unattended`.
 
-`decayed_unattended` is NOT a suppression signal for live coalition SELECTION --
-`orion/substrate/attention/verdicts.py::TERMINAL_VERDICTS` deliberately excludes it
-("implicit non-engagement signal, not an explicit closure -- left eligible to
-compete"), so a decayed loop can still be re-selected by a live reverie tick if the
-underlying pressure is real.
+No verdict suppresses live coalition SELECTION: not this one, and since 2026-12-15 (attention
+winner design patch 2) not a human resolve/dismiss either. A decayed loop can still win again.
 
 (2026-11-24: the reverie chain that read `substrate_reverie_refractory` was retired with the
 narration path; Hub's pending-attention panel query, services/orion-hub/scripts/attention_loops_store.py,

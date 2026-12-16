@@ -58,6 +58,10 @@ logger = logging.getLogger(__name__)
 # A related ref longer than this is not an id (stored consolidation_window_close rows hold whole chat turns, #4752);
 # it is left out of the item, never cut. Real refs: reading URLs run to ~225 chars, act object_refs are cut at 300.
 NOW_REF_MAX = 512
+# Organs whose cites code picks from the list (field_goals, projects). Such a cite says nothing about what drew a reader.
+CODE_CITED_ORGANS = frozenset({"field_goals", "projects"})
+# Reads no model chooses from: those, and play, which shows its first 3 rows.
+NO_CHOICE_ORGANS = CODE_CITED_ORGANS | {"play"}
 NOW_MAX_PINNED = 3  # a need's content rows a reader may pin into its now (build_now ``pinned``)
 USE_WINDOW = timedelta(hours=24)  # a use counts for the metric when cited within 24 h of the event
 EXPERIENCE_PREFIX = "experience:"
@@ -642,6 +646,8 @@ def build_now(
     pinned: Sequence[Mapping[str, Any]] = (),
     held: Sequence[str] = (),
     arc_subjects: Optional[Mapping[str, str]] = None,
+    shuffle: Optional[Callable[[list], None]] = None,
+    placed: Optional[dict[str, list[str]]] = None,
 ) -> TemporalNowV1:
     """Pick the now from candidate rows (stored shape: event_id, source_kind, occurred_at, label, verdict,
     payload, related_refs, salience, surprise_nats; optional source_ref, correlation_id, subject_ref, kind_total).
@@ -653,7 +659,11 @@ def build_now(
     row. They come first, outside the per-organ cap, and take slots from the total cap.
 
     ``held`` (#3783): refs of what the reader holds (Prime's concerns). A row whose own ids match one ranks first
-    (inside the organ cap) and its item names the refs (``held_refs``). No ``held``: no item carries the field."""
+    (inside the organ cap) and its item names the refs (``held_refs``). No ``held``: no item carries the field.
+
+    ``shuffle`` (issue #5155, A7; ``random.shuffle``'s shape): reorders the shown rows that are neither pinned nor there
+    for a held ref, among their own places. It runs after both cuts, so the same rows are shown either way. Nothing in
+    the returned now says it ran. ``placed``, when given, is filled with the pinned and the held event ids."""
     if reader_organ not in registry.organs:
         raise ValueError(f"unknown organ {reader_organ!r}; registered: {', '.join(registry.organs)}")
     max_items = max(0, min(int(max_items), NOW_MAX_ITEMS))
@@ -680,6 +690,16 @@ def build_now(
     ordered = _fair_order(pool, registry, lookup, max_per_organ)
     within = [c for c, place, _ in ordered if place < max_per_organ]
     picked = within[:max_items]
+    for_held = {str(c["event_id"]) for c, _, is_held in ordered if is_held}
+    if placed is not None:
+        placed["pinned"] = [str(p["event_id"]) for p in pins]
+        placed["held"] = [str(c["event_id"]) for c in picked if str(c["event_id"]) in for_held]
+    if shuffle is not None:
+        free = [i for i, c in enumerate(picked) if str(c["event_id"]) not in for_held]
+        rows = [picked[i] for i in free]
+        shuffle(rows)
+        for i, c in zip(free, rows):
+            picked[i] = c
     dropped_organ, dropped_total = len(pool) - len(within), len(within) - len(picked)
 
     def item(c: Mapping[str, Any]) -> TemporalNowItemV1:

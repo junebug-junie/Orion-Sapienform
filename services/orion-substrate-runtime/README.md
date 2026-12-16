@@ -1503,9 +1503,9 @@ chat wins (168 h retention), on the broadcast bus message (and the bus mirror, 2
 reverie prompt. It is not in the world-first debug trace or any log line.
 
 One id for all conversations: the fixed label gives `world:chat` one loop id
-(`open-loop-3aa14b029771`) forever, not one per conversation. A Hub resolve/dismiss on it hides
-chat from the broadcast for the 48 h verdict TTL in later conversations too, and reverie's 15-min
-refractory treats chat as one theme. The old 1-message id, the most common, already worked this
+(`open-loop-3aa14b029771`) forever, not one per conversation, and reverie's 15-min
+refractory treats chat as one theme. A Resolve or Dismiss has no effect on the contest (removed
+2026-12-15; until then it hid a loop for 48 h). The old 1-message id, the most common, already worked this
 way. Replay: `evals/run_world_chat_loop_id_replay.py --days 7`; after deploy add
 `--stored-since <deploy time>` to check the stored ids directly.
 

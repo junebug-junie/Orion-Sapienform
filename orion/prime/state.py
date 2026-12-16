@@ -80,6 +80,7 @@ from orion.mindloop.backoff import (  # noqa: F401 -- re-exports
     wants_starved_route,
 )
 from orion.schemas.promise_horizon import PROMISE_HORIZON_SEC
+from orion.schemas.temporal_self import TemporalCatchupV1
 
 # The event_ref prefix of a Prime concern about one of Orion's projects. One home for the three users
 # (orion/prime/project_concerns.py, orion/prime/slots.py, orion/prime/intention_sources/project_step.py); Orion's
@@ -455,6 +456,32 @@ class PrimeConcernsViewV1(BaseModel):
     concerns: list[PrimeConcernViewV1] = Field(default_factory=list, max_length=MAX_CONCERNS)
 
 
+PRIME_STRETCH_KEY = "orion:prime:stretch"
+
+
+class PrimeStretchViewV1(BaseModel):
+    """What Prime publishes about the episodes it has not read yet (orion/temporal_self/catchup.py): how many, and the
+    latest one. Read by the Prime block. Its own key, never a field on the state or the concerns view (both refuse
+    unknown fields, so a new one would blank an older reader). Replaced by each good catch-up read; a failed read
+    leaves it, and a reader treats an old ``as_of`` as absent."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    schema_version: Literal["prime.stretch.view.v1"] = "prime.stretch.view.v1"
+    as_of: AwareDatetime
+    unread: int = Field(default=0, ge=0)
+    latest_id: Optional[str] = None
+    latest_at: Optional[AwareDatetime] = None
+    latest_kind: Optional[str] = None
+
+
+def stretch_view(page: TemporalCatchupV1, *, now: datetime) -> PrimeStretchViewV1:
+    last = page.latest
+    return PrimeStretchViewV1(as_of=now, unread=len(page.episodes) + page.remaining,
+                              latest_id=last.episode_id if last else None, latest_at=last.at if last else None,
+                              latest_kind=last.source_kind if last else None)
+
+
 def concerns_view(state: PrimeStateV1, *, now: datetime) -> PrimeConcernsViewV1:
     """The published view of ``state``'s open concerns (a concern already graded is closed, so left out)."""
     return PrimeConcernsViewV1(
@@ -585,6 +612,9 @@ __all__ = [
     "ConcernEnd",
     "MAX_CONCERN_RECORD",
     "PRIME_CONCERNS_KEY",
+    "PRIME_STRETCH_KEY",
+    "PrimeStretchViewV1",
+    "stretch_view",
     "PrimeConcernRecordV1",
     "PrimeConcernV1",
     "PrimeConcernViewV1",

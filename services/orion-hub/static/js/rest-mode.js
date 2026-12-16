@@ -3,6 +3,7 @@
 (function (root) {
   'use strict';
   const REFRESH_MS = 5000;
+  const PILL_POLL_MS = 60000; // same pace as the GPU leases pill; the open modal refreshes it faster
   // What Orion loses while the host rests. Shown before she confirms.
   const LOSES = {
     circe: 'Orion has no model to think or chat with while circe rests (there is no small model on athena yet).',
@@ -42,6 +43,14 @@
     };
   }
 
+  // The pill on the Rest mode button. It counts hosts whose alarms are held right now, so it shows exactly while
+  // they are: "1 at rest", "1 waking", "1 starting" (back, its services still coming up), or nothing.
+  function pillText(hosts) {
+    const count = (status) => (hosts || []).filter((h) => h.alarms_held && h.status === status).length;
+    return [[count('resting'), 'at rest'], [count('waking'), 'waking'], [count('awake'), 'starting']]
+      .filter(([n]) => n).map(([n, word]) => `${n} ${word}`).join(' · ');
+  }
+
   function confirmText(host, action, powerControl) {
     const power = powerControl ? '' : action === 'rest'
       ? `\n\nThis does not power it off. Shut ${host} down yourself within 30 minutes, or the mark lapses.`
@@ -58,11 +67,24 @@
     const modal = el('restModeModalRoot');
     const list = el('restModeHosts');
     const notice = el('restModeNotice');
+    const pill = el('restModePill');
     if (!openButton || !modal || !list || !notice) return null;
     let timer = null;
     let busy = false;
+    let readSeq = 0;
+    let drawnSeq = 0; // a read older than what is drawn is dropped, so a slow one cannot undo a fresh mark
+
+    function setPill(text, title) {
+      if (!pill) return;
+      pill.textContent = text;
+      pill.hidden = !text;
+      pill.title = title;
+    }
 
     function render(state) {
+      setPill(pillText(state.hosts), (state.hosts || []).filter((h) => h.alarms_held)
+        .map((h) => `${h.host}: ${h.status === 'awake' ? 'starting' : h.status}${
+          h.status === 'resting' && !h.heartbeats_stopped ? ', still running' : ''}`).join(', '));
       list.textContent = '';
       (state.hosts || []).forEach((h) => {
         const d = describeHost(h, Date.now());
@@ -100,21 +122,27 @@
 
     async function refresh() {
       if (busy) return;
+      const seq = ++readSeq;
       try {
         const state = await call('/api/rest-mode/state', {cache: 'no-store'});
-        if (busy) return;
+        if (busy || seq < drawnSeq) return;
+        drawnSeq = seq;
         render(state);
         notice.textContent = '';
       } catch (err) {
-        // An unknown state must not keep showing the last known one.
+        if (busy || seq < drawnSeq) return;
+        drawnSeq = seq;
+        // An unknown state must not keep showing the last known one, nor look like "all awake".
         list.textContent = '';
         notice.textContent = `Cannot read the rest record (${err.message}). While it is unreadable every host counts as awake.`;
+        setPill('rest ?', notice.textContent);
       }
     }
 
     async function mark(host, action, powerControl) {
       if (busy || !root.confirm(confirmText(host, action, powerControl))) return;
       busy = true;
+      drawnSeq = ++readSeq; // a read already in flight is older than this mark
       try {
         render(await call('/api/rest-mode/mark', {
           method: 'POST',
@@ -149,6 +177,10 @@
     doc.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && !modal.classList.contains('hidden')) close();
     });
+    refresh();
+    const poll = () => { if (!doc.hidden && timer === null) refresh(); };
+    root.setInterval(poll, PILL_POLL_MS);
+    doc.addEventListener('visibilitychange', poll); // a background tab does not poll, so catch up when she is back
     return {open, close, refresh, mark};
   }
 
@@ -156,5 +188,5 @@
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, {once: true});
     else mount();
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = {describeHost, confirmText, ago, mount};
+  if (typeof module !== 'undefined' && module.exports) module.exports = {describeHost, pillText, confirmText, ago, mount};
 })(typeof window === 'undefined' ? globalThis : window);

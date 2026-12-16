@@ -1,6 +1,6 @@
 """Derive the implicit ``decayed_unattended`` attention-loop verdict.
 
-The producer counterpart to `verdicts.py` (the reader). `AttentionLoopOutcomeV1`
+`AttentionLoopOutcomeV1`
 has always specified three verdicts -- `resolved`, `dismissed`, and
 `decayed_unattended`, the last documented in `orion/schemas/attention_salience.py`
 as "the human verdict (Resolve/Dismiss) or **implicit decay** -- the
@@ -26,9 +26,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Iterable, Sequence
 
-# Verdicts that mean a human explicitly closed the loop. Mirrors
-# `verdicts.py::TERMINAL_VERDICTS` -- a loop a human already judged must never be
-# relabelled by this module.
+# Verdicts that mean a human explicitly closed the loop. A loop a human already judged must never
+# be relabelled by this module. They label a loop; they do not keep it out of the attention contest
+# (that coupling was removed 2026-12-15, attention winner design patch 2).
 TERMINAL_VERDICTS = frozenset({"resolved", "dismissed"})
 
 IMPLICIT_VERDICT = "decayed_unattended"

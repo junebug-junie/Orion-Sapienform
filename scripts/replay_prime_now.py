@@ -108,8 +108,10 @@ def main() -> int:
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     where = ("shown_id = ANY(%(ids)s)" if a.shown else "TRUE")
-    shown = query(a.container, "SELECT shown_id, since, shown_at, event_ids FROM experience_shown WHERE "
-                  f"reader_organ = 'prime' AND {where} ORDER BY shown_at DESC LIMIT %(n)s",
+    shown = query(a.container, "SELECT shown_id, since, shown_at, coalesce(x.shown_order, event_ids) AS event_ids "
+                  "FROM experience_shown LEFT JOIN experience_shown_shuffle x USING (shown_id) "
+                  # A shuffled read's order is chance (issue #5155, A7): replaying it would compare against noise.
+                  f"WHERE x.shuffled IS NOT TRUE AND reader_organ = 'prime' AND {where} ORDER BY shown_at DESC LIMIT %(n)s",
                   {"ids": a.shown, "n": max(a.last, len(a.shown), 1)})
     for s in shown:
         r = replay(a.container, s, a.held)

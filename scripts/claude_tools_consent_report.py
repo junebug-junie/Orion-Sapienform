@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from orion.claude_tools.report import consent_summary  # noqa: E402
 
-PSQL = ["docker", "exec", "-i", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney", "-v", "ON_ERROR_STOP=1", "-At"]
+PSQL = ["docker", "exec", "-u", "postgres", "-i", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney", "-v", "ON_ERROR_STOP=1", "-At"]
 
 
 def main() -> int:

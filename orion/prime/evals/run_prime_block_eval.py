@@ -64,7 +64,8 @@ def _grounded(block, state: PrimeStateV1) -> tuple[bool, str]:
 
 def _bounded(block) -> tuple[bool, str]:
     lines = block.text.splitlines()[1:]
-    uncited = [ln for ln in lines if not ln.rstrip().endswith("]")]
+    uncited = [ln for ln in lines if not ln.rstrip().endswith("]")
+               and ln != f"({block.dropped_lines} line{'' if block.dropped_lines == 1 else 's'} did not fit)"]
     missing = [r for r in block.refs if f"[{r}]" not in block.text]
     ok = len(block.text) <= BLOCK_CAP and not uncited and not missing
     return ok, f"chars={len(block.text)} uncited_lines={len(uncited)} cut_refs={missing}"

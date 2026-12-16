@@ -47,9 +47,7 @@ def _snapshot():
 def _tick(worker):
     store = MagicMock()
     store.snapshot.return_value = _snapshot()
-    with patch("orion.substrate.graphdb_store.build_substrate_store_from_env", return_value=store), patch(
-        "orion.substrate.attention_broadcast.load_terminal_verdict_loop_ids", return_value=set()
-    ):
+    with patch("orion.substrate.graphdb_store.build_substrate_store_from_env", return_value=store):
         worker._attention_broadcast_tick()
     return worker._store.save_attention_broadcast.call_args.args[0]
 
@@ -331,7 +329,7 @@ def test_the_play_hunger_flag_ships_on_and_off_restores_the_band_rule(monkeypatc
 
 
 def test_play_hunger_does_not_reset_when_the_selected_loop_is_not_play(monkeypatch) -> None:
-    """The ranking's top can still lose the broadcast's selection (a goal loop, a terminal verdict, "none"):
+    """The ranking's top can still lose the broadcast's selection (a goal loop, "none"):
     hunger resets only on what attention actually selected (``attended_node_ids``)."""
     import orion.substrate.attention_broadcast as ab
 

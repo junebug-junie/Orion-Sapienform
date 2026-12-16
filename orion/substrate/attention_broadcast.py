@@ -48,7 +48,6 @@ from orion.substrate.signal_history import (
 from orion.substrate.attention.common import compact, stable_id
 from orion.substrate.attention.policy import select_actions
 from orion.substrate.attention.scoring import build_open_loops, merge_signals
-from orion.substrate.attention.verdicts import load_terminal_verdict_loop_ids
 
 _TRUTHY = {"1", "true", "yes", "on"}
 
@@ -282,22 +281,8 @@ def build_substrate_attention_frame(
         direct_turn=False,
         stale_thread_active=False,
         max_open=max_open,
-        # Substrate broadcast is rung-3's continuous re-broadcast, the exact
-        # path a resolved/dismissed loop was found live still winning
-        # indefinitely (2026-07-14 investigation). Excludes those loops
-        # entirely rather than down-weighting them -- see
-        # orion.substrate.attention.verdicts. Not wired into the chat-scoped
-        # build_open_loops() caller (attention_frame.py): that path is
-        # per-turn and ephemeral, and this fix is scoped to the workspace
-        # competition that actually dominated indefinitely.
-        #
-        # `now=resolved_now` threads this tick's own timestamp into the TTL
-        # check (verdicts.py's VERDICT_EXCLUSION_TTL_HOURS) instead of letting
-        # it read the wall clock separately -- keeps "now" internally
-        # consistent with this frame's own generated_at, and this was the
-        # exact seam a resolved-forever exclusion was found live still
-        # blocking a loop 2026-08-19 with no way to lapse.
-        verdict_lookup=lambda ids: load_terminal_verdict_loop_ids(ids, now=resolved_now),
+        # A human Resolve/Dismiss has no say here (Juniper, 2026-12-15: "I don't want my view to
+        # matter"). Attention winner design, patch 2.
     )
     if magnitude_by_node_id:
         _attach_magnitudes(open_loops, magnitude_by_node_id)

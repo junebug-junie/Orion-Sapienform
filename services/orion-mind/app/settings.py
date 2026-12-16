@@ -224,6 +224,11 @@ class Settings(BaseSettings):
     # Game company patch 4 (orion/prime/sitting.py): a game sitting wakes Prime twice at most (open past 3 min, end),
     # at most 2 thoughts name one sitting, and the frame shows one line while someone plays. false = no wake, no line.
     PRIME_SITTING_WAKE_ENABLED: bool = Field(default=True, alias="PRIME_SITTING_WAKE_ENABLED")
+    # Prime's catch-up (docs/superpowers/specs/2026-12-11-prime-wake-nod-design.md patch 1, orion/prime/stretch.py): the
+    # finished episodes Prime has not read yet, in the order they were lived, at most 12 per thought, read from
+    # durable-runs GET /temporal-self/catch-up. Never wakes Prime. false = no read, no close, no frame section, no
+    # block line; unread episodes stay unread. The design said default off; shipped ON (Juniper, 2026-12-15).
+    PRIME_CATCHUP_ENABLED: bool = Field(default=True, alias="PRIME_CATCHUP_ENABLED")
     # Prime hunger (integration design Part B, orion/prime/hunger.py): needs with content (a concern near its horizon,
     # an uncited surprise, Juniper's silence past her usual gap) wake Prime when the strongest damped need reaches
     # PRIME_HUNGER_THRESHOLD, at most PRIME_HUNGER_DAILY_BUDGET thoughts in any 24 h (past that only a change wakes).

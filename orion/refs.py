@@ -154,6 +154,30 @@ KINDS: dict[str, RefKindSpec] = {
 }
 
 
+# --- the one ``kind:id`` form for a stored thing (experience graph, December 2 design layer A2) -----------------------
+# Every experience (a temporal_self_event row, its event_id), memory, named thing, belief and question is one string
+# ``<kind>:<id>``. Records written before this used other names for the same thing; those stay valid as aliases and are
+# read as the one form. This is wider than RefKind above: that set is what Prime may SEND, this is what a link may join.
+REF_KIND_ALIASES = {"episode_memory": "memory_episode", "chat_prompt": "chat_turn", "chat_response": "chat_turn"}
+_REF_FORM_RE = re.compile(r"[a-z][a-z0-9_]{1,63}:[^\s\[\]]{1,400}")
+
+
+def canonical_ref(raw: Any) -> Optional[str]:
+    """The one ``kind:id`` form of a stored ref, or None when it is not one (no guess, no text match)."""
+    ref = str(raw or "").strip()
+    if ref.startswith("experience:"):
+        ref = ref[len("experience:"):]
+    kind, sep, ident = ref.partition(":")
+    if not sep:
+        return None
+    ref = f"{REF_KIND_ALIASES.get(kind, kind)}:{ident}"
+    return ref if _REF_FORM_RE.fullmatch(ref) else None
+
+
+def ref_kind(ref: str) -> str:
+    return ref.split(":", 1)[0]
+
+
 def durable_runs_url(base: Optional[str] = None) -> str:
     return (base or os.environ.get(DURABLE_RUNS_URL_ENV) or DEFAULT_DURABLE_RUNS_URL).rstrip("/")
 
@@ -235,11 +259,14 @@ __all__ = [
     "RefKind",
     "RefKindSpec",
     "RefV1",
+    "REF_KIND_ALIASES",
     "Resolution",
+    "canonical_ref",
     "dig_command",
     "durable_runs_url",
     "error_words",
     "id_tokens_not_in",
     "parse_refs",
+    "ref_kind",
     "resolve",
 ]

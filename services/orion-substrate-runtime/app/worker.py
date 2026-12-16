@@ -3951,7 +3951,7 @@ class BiometricsSubstrateWorker:
                 return
             if world_first:
                 # Hunger resets only when attention actually went to play: the SELECTED loop carries
-                # world:play (the ranking's top can still lose to a goal loop, a terminal verdict or "none").
+                # world:play (the ranking's top can still lose to a goal loop or "none").
                 attended_refs = list(getattr(projection, "attended_node_ids", None) or [])
                 self._note_world_play_winner(
                     "world:play" if "world:play" in attended_refs else None, tick_now,

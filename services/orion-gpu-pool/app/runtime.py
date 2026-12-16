@@ -1,8 +1,9 @@
 """The pool runtime: the single writer that joins discovery, the scheduler, the lease graph,
 the fenced projection and the bus.
 
-Every entrypoint (RPC verb, announcement, tick) runs under one asyncio lock, so decisions are
-serial and the scheduler always sees a consistent world. Only the Postgres advisory-lock holder
+Every entrypoint (RPC verb, announcement, tick) changes state under one asyncio lock, so decisions are
+serial and the scheduler always sees a consistent world. The tick's network reads (role probes, the rest
+record) run before it takes the lock, so their answers can be older than the state they meet. Only the Postgres advisory-lock holder
 runs a runtime at all (see app/main.py), so this lock is the whole concurrency story.
 
 Stage 4.3 adds durable-run holds (acquire kind=hold, ``attach`` for each call under one, ``status``
@@ -117,6 +118,15 @@ RECENT_ACTIONS = 8
 MAX_STATUS_EXTENSIONS = 4
 
 
+PROBE_REQUESTS = 3   # the most one role is asked (main._probe, vLLM)
+
+
+def probe_deadline(http_timeout_sec: float) -> float:
+    """The longest one role's whole probe may take. The HTTP timeout starts again on every read and every request,
+    so a port that trickles bytes could keep the tick waiting for ever."""
+    return PROBE_REQUESTS * http_timeout_sec + 1.0
+
+
 POOL_MODES = ("enforce", "observe")
 
 
@@ -165,7 +175,7 @@ class PoolRuntime:
     def __init__(self, *, cfg: PoolConfig, profiles: dict[str, Any], store: Any, graph: Any,
                  bus: Any = None, prober: Prober | None = None, now: Callable[[], datetime] = _utcnow,
                  mode: str = "enforce", service_name: str = "orion-gpu-pool",
-                 announce_stale_sec: float = 120.0, probe_interval_sec: float = 15.0,
+                 announce_stale_sec: float = 120.0, probe_interval_sec: float = 15.0, probe_timeout_sec: float = 3.0,
                  state_publish_sec: float = 5.0, replay_payload_max_bytes: int = 262144,
                  shed_enabled: bool = False, orion_shed_enabled: bool = False,
                  orion_shed_caps: OrionShedCaps | None = None, orion_shed_ledger: OrionShedLedger | None = None,
@@ -202,6 +212,7 @@ class PoolRuntime:
         self.operator_last = operator_last
         self.service_name = service_name
         self.announce_stale_sec, self.probe_interval_sec = announce_stale_sec, probe_interval_sec
+        self.probe_deadline_sec = probe_deadline(probe_timeout_sec)
         self.state_publish_sec, self.replay_payload_max_bytes = state_publish_sec, replay_payload_max_bytes
         self.lock = asyncio.Lock()
         self._lock_holder: str | None = None
@@ -214,6 +225,7 @@ class PoolRuntime:
         self.roles: dict[str, RoleLive] = {}
         self.unclaimed: list[str] = []
         self._last_probe: datetime | None = None
+        self._probes_asked_at: datetime | None = None   # when the stored round of probes went out
         self._last_state: datetime | None = None
         self._swap_requested: set[tuple] = set()
         self._serialized_reported: set[tuple] = set()   # (lease_id, reason) already reported
@@ -367,16 +379,20 @@ class PoolRuntime:
         async with self._locked("on_announce"):
             self.announcements[ann.role] = ann
 
-    async def _probe_all(self) -> None:
-        if self.prober is None:
-            return
-        for role, spec in self.cfg.roles.items():
-            url = self.cfg.url(role)
+    async def _probe_all(self) -> dict[str, Probe]:
+        """Ask every role at once and change nothing here. The caller must NOT hold the lock: a host that is
+        off costs the whole probe timeout (#4267: every lease call waited 3 s behind hecate)."""
+        async def one(role: str) -> Probe:
+            spec = self.cfg.roles[role]
+            asked = self.now()
             try:
-                self.probes[role] = await self.prober(role, url, spec.kind, spec.discovery_path)
+                return await asyncio.wait_for(
+                    self.prober(role, self.cfg.url(role), spec.kind, spec.discovery_path), self.probe_deadline_sec)
             except Exception as exc:  # noqa: BLE001
-                self.probes[role] = Probe(False, error=f"{type(exc).__name__}: {exc}", checked_at=self.now())
-        self._last_probe = self.now()
+                return Probe(False, error=f"{type(exc).__name__}: {exc}", checked_at=asked)
+
+        roles = list(self.cfg.roles) if self.prober is not None else []
+        return dict(zip(roles, await asyncio.gather(*(one(r) for r in roles))))
 
     def _seat_alive(self, role: str) -> bool:
         """Its worker is really up: announced fresh AND answering /props."""
@@ -776,14 +792,19 @@ class PoolRuntime:
 
     # --- the tick ---------------------------------------------------------------------
     async def tick(self) -> None:
+        """One caller, one at a time (main._tick_forever), so two probes are never out together. The network
+        reads come first, without the lock; what they found is stored under it."""
+        probed: dict[str, Probe] | None = None
+        asked = self.now()
+        if self._last_probe is None or (asked - self._last_probe).total_seconds() >= self.probe_interval_sec:
+            probed = await self._probe_all()
+        resting = await self._rest.refresh(lambda: self.bus.redis) if self.bus is not None else self.resting_hosts
         async with self._locked("tick"):
             now = self.now()
-            if self._last_probe is None or (now - self._last_probe).total_seconds() >= self.probe_interval_sec:
-                t = time.monotonic()
-                await self._probe_all()
-                self._phase("probe", t)
-            if self.bus is not None:
-                self.resting_hosts = await self._rest.refresh(lambda: self.bus.redis)
+            if probed is not None:
+                self.probes.update(probed)
+                self._probes_asked_at, self._last_probe = asked, now
+            self.resting_hosts = resting
             t = time.monotonic()
             self._resolve()
             self._phase("resolve", t)
@@ -1698,6 +1719,10 @@ class PoolRuntime:
             if card.swap_state != "fault" or not seat or seat not in self.cfg.roles:
                 continue
             residents = self.cfg.evicted_by(seat)
+            # This fault's own time: _fault_since is the alert clock and keeps the first fault's.
+            since = _ts((card.swap_action or {}).get("finished_at")) or self._fault_since.get(card.card)
+            if since and self._probes_asked_at and self._probes_asked_at < since:
+                continue   # asked before the fault (results land while a probe is out): not evidence about it
             up = [bool(self.probes.get(r) and self.probes[r].ok) for r in residents]
             alive = self._seat_alive(seat)
             if all(up) and not alive:

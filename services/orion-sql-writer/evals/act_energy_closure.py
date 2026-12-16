@@ -126,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--day", type=date.fromisoformat,
                     default=(datetime.now(timezone.utc) - timedelta(days=1)).date())
-    ap.add_argument("--hosts", default="circe,athena")
+    ap.add_argument("--hosts", default="circe,athena,hecate")
     args = ap.parse_args(argv)
     start = datetime(args.day.year, args.day.month, args.day.day, tzinfo=timezone.utc)
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)

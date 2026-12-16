@@ -8,8 +8,9 @@ host's readings (orion_biometrics_summary ``chassis_watts``, ``cpu_watts_total``
 (config/physiology/heat_sensitivity.yaml). The arithmetic is orion/energy/act_energy.py.
 
 ``wh_by_host`` is the act's share of the whole machine's power above rest (chassis, at the wall).
-A host with no chassis meter or no rest (hecate today) falls back to GPU above idle, and ``basis``
-says so for that host. ``wh_gpu_by_host`` is always the GPU-above-idle part alone.
+A host whose own rows carry no chassis reading (hecate) takes the PDU reading athena makes for it
+(orion_biometrics_cluster). With neither, or with no rest, it falls back to GPU above idle, and
+``basis`` says so for that host. ``wh_gpu_by_host`` is always the GPU-above-idle part alone.
 
 Known limits, said here rather than hidden:
 * GPU work that takes no pool lease still draws on the card; it lands on whoever holds a lease then
@@ -134,6 +135,17 @@ _HOST_WINDOW_SQL = text(_HOST_WINDOW_COLUMNS + _HOST_WINDOW_WHERE)
 _HOST_WINDOW_CONTAINERS_SQL = text(
     _HOST_WINDOW_COLUMNS + ", (SELECT jsonb_object_agg(k, v) FROM jsonb_each_text(measurements) AS e(k, v) "
     "  WHERE k LIKE 'container_cpu_watts.%') AS containers" + _HOST_WINDOW_WHERE
+)
+
+# Wall watts athena reads from the PDU for a host whose own rows carry none (hecate: outlets 19 + 25,
+# services/orion-biometrics PDU_PROXY_OUTLETS). They land only in the cluster row, about every 15 s.
+# Only values marked measurements_proxied count: the cluster row repeats a silent host's last own value
+# for as long as it stays silent, and that replay must not read as power.
+# The PDU itself is polled every 60 s, so a repeated value is up to a minute old.
+_PROXY_CHASSIS_SQL = text(
+    "SELECT observed_at, (measurements_by_node->CAST(:node AS text)->>'chassis_watts')::float FROM orion_biometrics_cluster "
+    "WHERE observed_at >= :since AND observed_at <= :until "
+    "AND measurements_proxied->CAST(:node AS text) @> '[\"chassis_watts\"]'::jsonb ORDER BY observed_at"
 )
 
 # A floor: one quantile of one key over [since, until). percentile_cont interpolates linearly,
@@ -278,6 +290,11 @@ def read_host_series(conn: Any, host: str, ws: datetime, we: datetime, *,
                 except (TypeError, ValueError):
                     continue
             sponsored.append((t, total))
+    if not chassis:
+        # No wall watts in the host's own rows: take the ones read on its behalf, all or nothing
+        # (never mixed sample by sample with the host's own meter).
+        chassis = [(_aware(t), float(w)) for t, w in conn.execute(_PROXY_CHASSIS_SQL, {
+            "node": host, "since": ws - SAMPLE_PAD, "until": we + SAMPLE_PAD}).fetchall() if w is not None and w >= 0]
     return HostSeries(chassis=chassis, cpu_above=cpu_above, cards=cards, sponsored_cpu=sponsored)
 
 
@@ -448,7 +465,7 @@ def act_energy_cost(conn: Any, *, correlation_id: Optional[str] = None, since: d
         pool_cards = {i for (h, i) in locations.values() if h == host}
         idle, floors, why = host_floors(conn, host, days, set(series.cards) | set(cards) | pool_cards)
         if why is None and not series.chassis:
-            why = "no chassis_watts reading in the window"
+            why = "no chassis_watts reading in the window, its own or the PDU's"
         notes: list[str] = []
         gpu_wh = machine_wh = machine_gpu_wh = 0.0
         for index, (card, mine) in cards.items():

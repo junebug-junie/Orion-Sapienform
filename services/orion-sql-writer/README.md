@@ -1336,7 +1336,9 @@ physiology report reads from `grammar_acts.cost_json`:
   Rest is PINNED per host in `config/physiology/rest_body.yaml` (never a rolling percentile: the dojo
   raised athena's rolling floor ~350 W); a host whose `rest_w` exceeds `approved_rest_w` is refused.
   Card idle floor = p05 of the card's own watts over the 24 h before the UTC day (it only weights the
-  split). A host with no chassis meter or no rest (hecate today) falls back to GPU above idle, and
+  split). A host whose own rows carry no `chassis_watts` (hecate) uses the PDU reading athena makes for it
+  (`orion_biometrics_cluster.measurements_by_node`, issue #5232). With neither, or with no rest, it
+  falls back to GPU above idle, and
   `basis.wh` says so for that host. Card -> host and nvidia-smi index come from `config/gpu_pool.yaml`.
 - `wh_gpu_by_host`: the GPU-above-idle part alone (what the old meter charged). The difference is
   the overhead (fans, PSU loss, memory) the act caused. Live circe: whole machine is ~2x GPU.

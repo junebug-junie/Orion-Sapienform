@@ -254,7 +254,8 @@ class Settings(BaseSettings):
     AGENDA_DAILY_BUDGET: int = Field(default=8, ge=0, alias="AGENDA_DAILY_BUDGET")
     # How long a finding, a kept thread or a look Prime asked for waits before it expires. The clock stops while Prime is OFF.
     AGENDA_ITEM_TTL_HOURS: float = Field(default=72.0, gt=0.0, alias="AGENDA_ITEM_TTL_HOURS")
-    # Do a sentinel's changes also feed the surprise need (orion/prime/hunger.py sentinel_counts)? Ships false: a decision for Juniper.
+    # Do a sentinel's changes also feed the surprise need (orion/prime/hunger.py surprise_needs)? orion-durable-runs has the same
+    # setting, and both must be true. Ships false: a decision for Juniper.
     SENTINEL_HUNGER_ROAD: bool = Field(default=False, alias="SENTINEL_HUNGER_ROAD")
     # Personality rev 4 (docs/superpowers/specs/2026-10-16-orion-dynamic-personality-graph-design.md): Prime's
     # thought frame shows at most 2 "tending:" lines (orion/prime/tending.py), read from durable-runs

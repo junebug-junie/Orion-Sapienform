@@ -366,19 +366,13 @@ def chance_words(source_kind: Any, chance: float) -> str:
     return f"the act ledger's estimate for this kind of act gave what happened a {chance:.1%} chance"
 
 
-def sentinel_counts(row: dict[str, Any], inputs: Optional[dict[str, Any]], *, road: bool) -> bool:
-    """May this change, found by a sentinel, make Prime hungry? Only with the road open on both sides (orion-mind's setting and the one
-    orion-durable-runs reports) and a grading record that calls it independent by the one rule the threads use too."""
-    from orion.prime.agenda import hunger_grading  # it reads this module's budget window
-
-    return (road and (inputs or {}).get("sentinel_road") is True
-            and hunger_grading(row.get("independent"), row.get("acts_checked"))["independent"] is True)
-
-
 def surprise_needs(inputs: Optional[dict[str, Any]], *, sentinel_road: bool = False) -> list[tuple[NeedName, float, str, str, float]]:
+    """``sentinel_road``: orion-mind's SENTINEL_HUNGER_ROAD. A sentinel's change counts only with that setting and orion-durable-runs' own
+    both true. orion-durable-runs also leaves out each change not found to be independent of Orion's acts, so its rows are not graded again."""
+    open_ = sentinel_road and (inputs or {}).get("sentinel_hunger_road") is True
     out = []
     for s in (inputs or {}).get("surprises") or []:
-        if s.get("source_kind") == "exploration_finding" and not sentinel_counts(s, inputs, road=sentinel_road):
+        if s.get("source_kind") == "exploration_finding" and not open_:
             continue
         drive = surprise_drive(float(s.get("surprise_nats") or 0.0))
         if drive <= 0.0:

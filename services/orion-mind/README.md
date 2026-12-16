@@ -372,7 +372,7 @@ for slack by design.
 | `AGENDA_WAKES` | `true` | a ripe thread may start a thought |
 | `AGENDA_DAILY_BUDGET` | `8` | thoughts the agenda may start in any 24 h, beside hunger's 24 |
 | `AGENDA_ITEM_TTL_HOURS` | `72` | how long a finding, a kept thread or a commissioned look waits |
-| `SENTINEL_HUNGER_ROAD` | `false` | a sentinel's changes also feed the surprise need; a decision for Juniper |
+| `SENTINEL_HUNGER_ROAD` | `false` | a sentinel's changes also feed the surprise need, if orion-durable-runs' setting of the same name is true too; a decision for Juniper |
 | `PRIME_SETTLE_INTERVAL_SEC` | `300` | how often open questions are checked against curiosity's runs |
 | `PRIME_LLM_ROUTE` | `prime` | gateway route (config/gpu_pool.yaml) |
 | `PRIME_BID_LANE` | `chat` | lane named in the bid and shown in the frame |

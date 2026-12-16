@@ -15,6 +15,7 @@ Part C of the "integration and a life" design (`docs/superpowers/specs/2026-11-1
 ## Related tickets
 
 - Projects stop getting steps a week after they open, issue #5258. Part 1 of this design would fix it.
+- A project's new concern can reuse a finished id, so Prime refuses the step, issue #5263. Found during Orion's review. The live project is stuck on it now. Part 1 would fix it too.
 - Projects should restate their original purpose now and then so they do not drift, issue #4229. The plan file covers it.
 - A project gets at most one attempt a day until someone sets a real limit, issue #4524.
 - Projects could fill all three of Prime's slots, issue #4913. It needs an answer before part 2.
@@ -31,7 +32,22 @@ It builds nothing, fixes no bug yet, and gives Orion no power control. Whether a
 ## Summary
 
 - Adds `docs/superpowers/specs/2026-12-16-orion-project-choice-and-hecate-sessions-design.md`.
+- Adds this report, `docs/superpowers/pr-reports/2026-12-16-orion-project-choice-design-pr.md`.
 - Records Juniper's limit from 2026-12-16: 3 hecate sessions a week, up to 3 hours each.
+
+## Review findings fixed
+
+Orion's first review (17 questions) changed the design:
+
+- Finding: fixing the deadline alone would not free the live project.
+  - Fix: part 1 now also covers the reused concern id, issue #5263.
+  - Evidence: `take_on_refusal` on the live state answers "I already took that concern on once (one run per concern)".
+- Finding: a new `idea` status would change a live constraint and could be misread as a project.
+  - Fix: ideas get their own table.
+- Finding: plan-only commits, the purpose review, the choice record, the shutdown decision and the 3-hour limit were not checkable.
+  - Fix: each now has named fields and a rule in the design.
+- Finding: the design said nothing about heat.
+  - Fix: cabinet limits for a session, and a closet limit required before part 4.
 
 ## Tests
 

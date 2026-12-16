@@ -22,6 +22,9 @@ on:
       - "tests/test_act_ledger_contract.py"
       - "tests/test_output_used_families.py"   # reads these Dockerfiles: each listed actor's image COPYs the file
       - "services/orion-hub/Dockerfile"
+      - "services/orion-hub/scripts/projects_routes.py"
+      - "services/orion-hub/static/js/projects.js"
+      - "services/orion-hub/tests/*projects*"
       - "services/orion-thought/Dockerfile"
       - "services/orion-dream/Dockerfile"
       - "services/orion-durable-runs/Dockerfile"
@@ -57,6 +60,9 @@ on:
       - "tests/test_act_ledger_contract.py"
       - "tests/test_output_used_families.py"   # reads these Dockerfiles: each listed actor's image COPYs the file
       - "services/orion-hub/Dockerfile"
+      - "services/orion-hub/scripts/projects_routes.py"
+      - "services/orion-hub/static/js/projects.js"
+      - "services/orion-hub/tests/*projects*"
       - "services/orion-thought/Dockerfile"
       - "services/orion-dream/Dockerfile"
       - "services/orion-durable-runs/Dockerfile"
@@ -342,6 +348,19 @@ jobs:
             orion/dig/tests/test_project_step_pg.py | tee orion_project_pg.out
           if grep -q "SKIPPED" orion_project_pg.out; then
             echo "project step close Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi
+      # Hub's "Orion's projects" card: a step finds its own recorded turn through the stored ids. Same database as above.
+      - name: Run Orion's projects card tests (Postgres and page; must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/orion_project_test
+        run: |
+          set -o pipefail
+          cd services/orion-hub
+          PYTHONPATH=../..:. python -m pytest -q -rs -p no:cacheprovider \
+            tests/test_projects_routes_pg.py tests/test_projects_routes.py | tee orion_projects_card.out
+          if grep -q "SKIPPED" orion_projects_card.out; then
+            echo "Orion's projects card tests skipped -- ORION_TEST_PG_URI wiring or node is missing" >&2
             exit 1
           fi
       # Act downstream use (body economy weight source (a)): act -> output -> cited arc -> decision.

@@ -138,3 +138,5 @@ No restart required.
 - Concern: if the build lands after the night of 2026-12-26, some weeks will be written without their memories, for good.
 - Mitigation: the spec is one small PR. Building it needs Juniper's yes.
 - Issues opened: none. Issues closed: none.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

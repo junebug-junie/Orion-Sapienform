@@ -73,6 +73,12 @@ def test_run_deadline_source_order():
     assert source.startswith("services/orion-hub/") or source == "Hub settings default"
 
 
+def test_the_live_hub_container_is_never_read_from_a_test():
+    # The default reader was bound at import, so the fixture above did nothing and tests read the live Hub.
+    _, source = recon.hub_run_deadline({})
+    assert "container" not in source
+
+
 def test_recon_uses_hubs_bounds_and_prints_them(monkeypatch, capsys):
     # A message 6.2 h old: overdue at the 6 h floor (deadline 3 h), not with the 18000 s deadline given below (6.5 h bound).
     old = (datetime.now(timezone.utc) - timedelta(hours=6.2)).isoformat()

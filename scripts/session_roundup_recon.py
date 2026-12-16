@@ -69,9 +69,10 @@ def _container_value(key: str):
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
 
 
-def hub_run_deadline(environ=None, container=_container_value):
+def hub_run_deadline(environ=None, container=None):
     """(run deadline seconds, where it came from). The first source that has a number wins."""
     env = os.environ if environ is None else environ
+    container = container or _container_value   # looked up per call, so a test can replace it
     hub = ROOT / "services" / "orion-hub"
     for source, read in ((f"env {RUN_DEADLINE_KEY}", lambda: env.get(RUN_DEADLINE_KEY)),
                          (f"container {HUB_CONTAINER}", lambda: container(RUN_DEADLINE_KEY)),

@@ -84,10 +84,10 @@ services/orion-hub: pytest -q tests/test_session_roundup_loop.py
 services/orion-durable-runs: pytest -q tests/test_run_acts.py tests/test_session_roundup_graph.py
   61 passed, 8 skipped
 repo root: pytest -q tests/scripts/test_session_roundup_recon.py
-  8 passed
+  9 passed
 ```
 
-CI failed on the first push: the recon test used a message 7 hours old, and the new limits call a message overdue only after 9 hours. The test now takes its age from the shipped limit.
+CI failed on the first push: the recon test used a message 7 hours old, and the new limits call a message overdue only after 9 hours. The test now takes its age from the shipped limit. It had passed locally because the recon tests were reading the live Hub container: the script stored its container reader as a default argument, so the fixture that replaces the reader had no effect. The script now looks the reader up at each call, and a new test fails with the old code.
 
 Shortening the deadline makes `test_the_shipped_review_limits_fit_each_other` fail, as it should.
 

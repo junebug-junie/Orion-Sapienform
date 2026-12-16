@@ -106,6 +106,12 @@ Orion's second review led to these:
   - Fix: the table has the same rule, with a test on Postgres. The test also compares the table's columns with the record's fields.
 - Finding: no test ran the real post.
   - Fix: one now runs it against a server that never answers. The thought and its state survive.
+- Finding (third review): with the line switched off, a thought could store the last thought's winner.
+  - Fix: the facts are reset at each thought, with a test.
+- Finding (third review): the "never ran, not stored" test could pass without reaching the model.
+  - Fix: it now asserts the try was made and got no model.
+- Finding (third review): an older table without its key would fail with an unnamed error.
+  - Fix: the route answers 503 and names the cause.
 - Finding: Orion had no read grant for the table. A grant file is added and waits for Juniper's yes.
 
 An independent review subagent read the first commit. It found no crash, no record leaking between thoughts, and no unsafe deploy order.

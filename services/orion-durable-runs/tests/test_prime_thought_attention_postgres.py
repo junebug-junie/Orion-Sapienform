@@ -82,5 +82,10 @@ def test_the_route_refuses_a_bad_record_names_the_missing_migration_and_stores_a
                 await conn.execute(s)
         assert await main.prime_thought_attention(good) == {"stored": True}
         assert await main.prime_thought_attention(good) == {"stored": False}
+        async with pool.connection() as conn:  # an older table with no key: the insert cannot find its conflict target
+            await conn.execute("ALTER TABLE prime_thought_attention DROP CONSTRAINT prime_thought_attention_pkey")
+        with pytest.raises(HTTPException) as keyless:
+            await main.prime_thought_attention(good)
+        assert keyless.value.status_code == 503 and "old shape" in keyless.value.detail
 
     with_db(go)

@@ -406,3 +406,22 @@ def test_an_open_attention_win_is_always_in_the_list_with_20_other_wants_open():
     expired = _row("w", "attention_win:1", net=9.0, family="attention.win", latest=NOW - timedelta(minutes=1))
     menu = menu_from_rows([*others, expired], labels={}, gone=set(), families=FAMS, now=NOW, limit=8)
     assert all(w.family != "attention.win" for w in menu.wants)
+
+
+def test_the_real_market_funds_the_weakest_attention_win_after_many_stronger_ones():
+    """Salience 0.9 after 40 offers at 0.99: ranked against them it would score 0 and be refused."""
+    from orion.attention.win_offers import FAMILY
+    from orion.physiology.appetite import no_slot_cost
+
+    history = [{"family": FAMILY, "intensity": 0.99, "graded": False}] * 40
+    pool = _Pool({EVENT_HISTORY_SQL: history, "grammar_acts": _acts(), "act_downstream_use": [], "outcome = 'funded'": []})
+
+    async def publish(d):
+        pass
+
+    m = Market(families=FAMS, families_error=None, pool_getter=lambda: pool, redis_getter=lambda: _Redis(), publish=publish)
+    want = WantV1(want_id="w", family=FAMILY, producer="orion-durable-runs.attention_win", verb="infer", tier=2,
+                  opened_at=NOW, event_ref="attention_win:1", salience=0.9, cost=no_slot_cost(),
+                  window={"latest": NOW + timedelta(hours=2)})
+    d = asyncio.run(m.bid(want, NOW))
+    assert (d.outcome, d.value_basis) == ("funded", "event_salience") and d.value_rank == pytest.approx(0.9)

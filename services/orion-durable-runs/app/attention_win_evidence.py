@@ -19,6 +19,7 @@ SCENE_BEFORE = timedelta(hours=1)
 # The contest scores these two sources on their short forecasts only (orion/substrate/prediction_surprise.py). A day-ahead
 # forecast is off by degrees on any day, so it would always look like the biggest miss and would not be why this won.
 SCORED_HORIZONS_MAX_MIN = 15
+MIN_SHARE = 0.05  # a reading with less of a joint miss than this is not worth naming
 SERIES = {"node:prediction.room": "office.temp_c", "node:prediction.body": "athena.cabinet_temp_c"}
 JOINT_FAMILY = {"node:prediction.room_joint": "family_a_room", "node:prediction.body_joint": "family_a_body"}
 LABEL_KIND = {"node:substrate.street": "street_event", "node:substrate.room_arrival": "room_arrival"}
@@ -99,7 +100,9 @@ def joint_text(row: Mapping[str, Any]) -> Optional[Found]:
     shares = row.get("top_shares")
     if not isinstance(shares, Mapping) or not shares:
         return None
-    top = sorted(shares.items(), key=lambda kv: -float(kv[1]))[:3]
+    top = [kv for kv in sorted(shares.items(), key=lambda kv: -float(kv[1])) if float(kv[1]) >= MIN_SHARE][:3]
+    if not top:
+        return None
     names = ", ".join(f"{reading_words(k)[0]} ({float(v):.0%} of the miss)" for k, v in top)
     return Found(f"several readings moved together in a way I did not forecast, mostly {names}",
                  f"prediction_joint_surprise:{row['joint_id']}", {"excess": row["excess"], "top_shares": dict(top)})

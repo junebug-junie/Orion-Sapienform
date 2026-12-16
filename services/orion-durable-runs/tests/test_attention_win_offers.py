@@ -1,0 +1,259 @@
+"""The attention winner reader on real Postgres (design 2026-12-15, patch 3): judged once, one coin, the proof offer first, the
+blind in logs and health.
+
+Set ORION_ADMISSION_TEST_DSN to a disposable database (CI provides one)."""
+from __future__ import annotations
+
+import json
+import logging
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_experience_now_postgres import REPO_ROOT, pytestmark, with_db  # noqa: E402, F401
+
+from app import attention_win_evidence as ev  # noqa: E402
+from app.attention_win_offers import AttentionWinOffers  # noqa: E402
+from orion.attention import win_offers as wo  # noqa: E402
+
+T = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+M, H = timedelta(minutes=1), timedelta(hours=1)
+MIGRATIONS = ["manual_migration_prime_thought_attention_v1.sql", "manual_migration_attention_win_offer_v1.sql"]
+SOURCES = """
+CREATE TABLE substrate_attention_broadcast_log (log_id text, generated_at timestamptz, projection_json jsonb);
+CREATE TABLE prediction_forecast (forecast_id bigserial, series_id text, role text, score_status text, horizon_min int,
+  point float, actual float, abs_error float, in_80 boolean, quantiles jsonb, target_ts timestamptz, scored_at timestamptz);
+CREATE TABLE vision_office_session (session_id text, stream_id text, started_at timestamptz, ended_at timestamptz);
+CREATE TABLE want_ledger (decision_id text, decided_at timestamptz, decision jsonb);
+CREATE TABLE vision_scene_inventory (stream_id text, observed_at timestamptz, believed_labels jsonb);
+CREATE TABLE vision_events (event_id text, event_type text, narrative text, created_at timestamptz, stream_id text);
+"""
+ROOM, BODY, CAM = "node:prediction.room", "node:prediction.body", "node:substrate.perception"
+
+
+class Market:
+    def __init__(self, outcome="funded"):
+        self.outcome, self.bids, self.released = outcome, [], []
+
+    async def bid(self, want, now):
+        self.bids.append(want)
+        return SimpleNamespace(outcome=self.outcome, reason="net_positive")
+
+    def release(self, want_id):
+        self.released.append(want_id)
+
+
+class Bench:
+    def __init__(self, pool, arms=("offered",), **kw):
+        self.pool, self.now, self.market = pool, T, Market()
+        self.arms, self.draws = list(arms), 0
+        self.kw = {"test_id": "t", **kw}
+        self.reader = self.new_reader()
+
+    def new_reader(self):
+        def draw():
+            self.draws += 1
+            return self.arms[(self.draws - 1) % len(self.arms)]
+        return AttentionWinOffers(tick_sec=60, pool_getter=lambda: self.pool, market_getter=lambda: self.market,
+                                  clock=lambda: self.now, draw=draw, **self.kw)
+
+    async def sql(self, sql, *params):
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(sql, params or None)
+            return await cur.fetchall() if cur.description else []
+
+    async def setup(self):
+        import temporal_self_fixture_db as fdb
+        async with self.pool.connection() as conn:
+            for s in fdb.statements(SOURCES):  # the fixture already makes some of them, with other columns
+                await conn.execute(f"DROP TABLE IF EXISTS {s.split('(')[0].split()[-1]}")
+                await conn.execute(s)
+            for name in MIGRATIONS:
+                for s in fdb.statements((REPO_ROOT / "services/orion-sql-db" / name).read_text()):
+                    await conn.execute(s)
+
+    async def win(self, at, source=ROOM, happened=True):
+        """Two rows in a row ending at ``at``, then one with no winner, plus the forecast miss behind it."""
+        for t, s in ((at - 4 * M, source), (at, source), (at + M, None)):
+            contest = {"winner": s, "candidates": [{"source_id": source, "percentile_now": 0.95}]}
+            await self.sql("INSERT INTO substrate_attention_broadcast_log VALUES ('x', %s, %s::jsonb)", t, json.dumps(
+                {"frame": {"debug": {"world_first": contest}}, "selected_open_loop_id": "loop-1" if s else None}))
+        if happened and source in ev.SERIES:
+            for h, miss in ((5, 2.0), (1440, 9.0)):
+                await self.sql(
+                    "INSERT INTO prediction_forecast (series_id, role, score_status, horizon_min, point, actual, abs_error, in_80,"
+                    " quantiles, target_ts, scored_at) VALUES (%s, 'champion', 'scored', %s, 20, %s, %s, false, %s::jsonb, %s, %s)",
+                    ev.SERIES[source], h, 20 + miss, miss, '{"0.1": 19.5, "0.9": 20.5}', at - 5 * M, at - 4 * M)
+        self.now = at + 2 * M
+
+    async def prove(self):
+        """The first offer is funded and wakes a thought: the clock starts."""
+        await self.win(T)
+        await self.reader.tick()
+        [r] = await self.rows()
+        await self.thought(r["win_id"], did=True)
+        self.market.bids.clear()
+        return r
+
+    async def thought(self, win_id, did):
+        await self.sql("INSERT INTO prime_thought_attention (thought_id, thought_at, woke_ref, event_refs, line_absent,"
+                       " did_something) VALUES (%s, %s, %s, '{}', 'x', %s)", f"th-{win_id}", self.now, wo.offer_ref(win_id), did)
+
+    async def rows(self):
+        return await self.sql("SELECT * FROM attention_win_offer ORDER BY won_at")
+
+
+def run(fn, **kw):
+    async def go(pool):
+        b = Bench(pool, **kw)
+        await b.setup()
+        await fn(b)
+    with_db(go)
+
+
+def test_the_first_win_is_a_proof_offer_with_no_coin_and_the_clock_starts_once_it_wakes_prime():
+    async def go(b):
+        await b.win(T)
+        assert await b.reader.tick() == "proving"
+        [r] = await b.rows()
+        assert r["proof"] and not r["counted"] and r["arm"] is None and b.draws == 0 and r["market_outcome"] == "funded"
+        # The day-ahead miss (9 C) is not why this won: the contest scores the short forecasts only.
+        assert r["what_happened"] == "office temp: I forecast 20.0 °C 5 min ahead and it was 22.0 °C (outside its likely range)"
+        [want] = b.market.bids
+        assert want.event_ref == f"attention_win:{r['win_id']}" and want.family == "attention.win" and want.salience == 0.95
+        assert want.window.latest == r["won_at"] + 2 * H and b.market.released == [want.want_id]
+        await b.reader.tick()
+        assert len(b.market.bids) == 1  # funded: not bid again
+        await b.thought(r["win_id"], did=True)
+        assert await b.reader.tick() == "running"
+    run(go)
+
+
+def test_a_test_whose_proof_offer_wakes_nobody_in_24_hours_stops_until_a_new_test_id():
+    async def go(b):
+        await b.win(T)
+        await b.reader.tick()
+        await b.win(T + 25 * H, source=BODY)
+        assert await b.reader.tick() == "failed" and len(await b.rows()) == 1
+        assert b.reader.health()["stopped"] is True
+        b.kw["test_id"] = "t2"
+        assert await b.new_reader().tick() == "proving"
+    run(go)
+
+
+def test_a_counted_win_gets_one_coin_and_a_restart_never_draws_again():
+    async def go(b):
+        await b.prove()
+        await b.win(T + 3 * H, source=BODY)
+        await b.reader.tick()
+        await b.new_reader().tick()  # a restart sees the same rows
+        rows = await b.rows()
+        assert [(r["counted"], r["arm"]) for r in rows] == [(False, None), (True, "held_back")] and b.draws == 1
+        assert b.market.bids == [] and rows[1]["offered_at"] is None  # held back: a row, and nothing in the market
+        await b.win(T + 6 * H, source=ROOM)
+        await b.reader.tick()
+        assert (await b.rows())[2]["arm"] == "offered" and len(b.market.bids) == 1
+    run(go, arms=("held_back", "offered"))
+
+
+def test_no_coin_is_flipped_for_a_win_that_could_not_wake_prime():
+    async def go(b):
+        await b.prove()
+        for i in range(20):
+            await b.sql("INSERT INTO grammar_acts (act_id, trace_id, level, actor, verb, object_ref, opened_at)"
+                        " VALUES (%s, 't', 'act', 'prime', 'infer', %s, %s)", f"a{i}", f"prime_thought:{i}", T + 2 * H)
+        await b.win(T + 3 * H, source=BODY)
+        await b.reader.tick()
+        await b.sql("DELETE FROM grammar_acts")
+        await b.win(T + 5 * H, source=BODY, happened=False)
+        await b.reader.tick()
+        assert [r["why_not"] for r in await b.rows()] == ["proof_offer", "prime_budget", "nothing_found"]
+        assert b.draws == 0 and b.market.bids == []
+    run(go)
+
+
+def test_a_source_prime_ignored_is_quiet_for_a_day_and_the_others_are_not():
+    async def go(b):
+        await b.prove()
+        await b.win(T + 3 * H, source=BODY)
+        await b.reader.tick()
+        await b.thought((await b.rows())[1]["win_id"], did=False)
+        await b.win(T + 10 * H, source=BODY)
+        await b.reader.tick()
+        await b.win(T + 13 * H, source=ROOM)
+        await b.reader.tick()
+        assert [r["why_not"] for r in await b.rows()] == ["proof_offer", None, "source_quiet", None]
+    run(go)
+
+
+def test_a_room_camera_win_during_an_office_visit_that_made_its_own_want_is_skipped():
+    async def go(b):
+        await b.prove()
+        at = T + 3 * H
+        await b.sql("INSERT INTO vision_events VALUES ('e', 'visual_observation', 'A person sits at the desk.', %s, 'cam0')", at - M)
+        await b.sql("INSERT INTO vision_office_session VALUES ('s1', 'cam0', %s, NULL)", at - 20 * M)
+        await b.sql("INSERT INTO want_ledger VALUES ('d', %s, %s::jsonb)", at - 15 * M,
+                    json.dumps({"want": {"event_ref": "office_session:s1"}}))
+        await b.win(at, source=CAM)
+        await b.reader.tick()
+        assert (await b.rows())[1]["why_not"] == "has_own_want"
+    run(go)
+
+
+def test_an_unanswered_bid_is_tried_again_and_stops_when_the_offer_ends():
+    async def go(b):
+        b.market.outcome = "deferred"
+        await b.win(T)
+        await b.reader.tick()
+        b.now = T + 4 * M
+        await b.reader.tick()
+        assert len(b.market.bids) == 1
+        b.now = T + 8 * M
+        await b.reader.tick()
+        assert len(b.market.bids) == 2 and b.market.bids[0].want_id == b.market.bids[1].want_id
+        b.now = T + 2 * H
+        await b.reader.tick()
+        assert len(b.market.bids) == 2 and (await b.rows())[0]["market_outcome"] == "deferred"
+    run(go)
+
+
+def test_a_win_first_seen_late_is_let_go_and_a_long_silence_of_the_contest_is_stored():
+    async def go(b):
+        await b.win(T)
+        b.now = T + 20 * M
+        await b.reader.tick()
+        assert await b.rows() == []
+        await b.win(T + 8 * H)
+        await b.reader.tick()
+        await b.reader.tick()
+        [g] = await b.sql("SELECT * FROM attention_contest_gap")
+        assert g["started_at"] == T + M and g["ended_at"] == T + 8 * H - 4 * M
+    run(go)
+
+
+def test_the_logs_and_health_hold_no_win_id_source_arm_or_counted_decision(caplog):
+    caplog.set_level(logging.DEBUG)
+
+    async def go(b):
+        await b.prove()
+        for i, src in ((3, BODY), (6, ROOM), (9, BODY)):
+            await b.win(T + i * H, source=src, happened=i != 6)
+            await b.reader.tick()
+
+        async def boom(want, now):
+            raise RuntimeError(f"bid for {want.event_ref} arm offered")
+
+        b.market.bid = boom
+        await b.win(T + 24 * H, source=ROOM)
+        await b.reader.tick()
+        seen = "\n".join(r.getMessage() for r in caplog.records if r.name.startswith("orion.durable_runs.attention"))
+        seen += json.dumps(b.reader.health())
+        assert "wins_seen=4" in seen and "bid:RuntimeError" in seen
+        rows = await b.rows()
+        hidden = [r["win_id"] for r in rows] + [ROOM, BODY, "room", "body", "offered", "held_back", "counted", "arm",
+                                                "why_not", "quiet", "attention_win:"]
+        assert [h for h in hidden if h in seen] == []
+    run(go, arms=("offered", "held_back"))

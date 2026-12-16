@@ -1676,6 +1676,25 @@ Attention as the want competition (docs/superpowers/specs/2026-11-04-attention-a
 - **Replay.** `evals/event_wants_replay.py [--live --days 14]`: salience per source, the event rank vs
   the old rank, and how often Prime's frame would have had a funded event.
 
+### Attention winners offered to Prime (2026-12-16, a coin-flip test)
+
+Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Reader: `app/attention_win_offers.py`; rules:
+`orion/attention/win_offers.py`; what happened, in words: `app/attention_win_evidence.py`.
+
+1. **A win.** Every `ATTENTION_WIN_OFFERS_TICK_SEC` it reads `substrate_attention_broadcast_log`. One source holding the contest
+   for two rows in a row (at most 15 minutes apart) is a win, judged once.
+2. **Does it count?** Only if an offer could wake Prime now: spacing, at most 8 in 24 hours, Prime's thoughts left, the source
+   not quiet, no want of its own, and a stored row saying what happened. Every win gets a row in `attention_win_offer`.
+3. **The coin.** Offered: an event want, family `attention.win`, open for 2 hours, which wakes Prime at once. Held back: only the row.
+   The arm is drawn once and stored.
+4. **The clock** starts only after a first offer, with no coin, is funded and wakes a thought (`prime_thought_attention.woke_ref`).
+   If none does in 24 hours the reader stops. Fix the cause, then set a new `ATTENTION_WIN_TEST_ID` and restart.
+5. **The end:** 166 counted wins, or 45 days that count.
+
+**Blind.** Orion reads this service's logs and `/health`, so both say only how many wins were seen today and errors by type.
+Never grant `attention_win_offer` to `orion_readonly`. Kill: `ATTENTION_WIN_OFFERS_ENABLED=false` + restart.
+Replay: `evals/attention_win_replay.py --live` runs the rules and the lookups on the last 7 days (reads only).
+
 ### The cooling world act: the market decides, the pool acts (2026-11-05, ladder retirement PR 5, BINDING)
 
 Orion's one world act -- "hold back new background GPU work while the cabinet warms" (`shed_background_gpu`)

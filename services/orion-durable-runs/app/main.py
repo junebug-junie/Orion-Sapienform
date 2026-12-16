@@ -1711,6 +1711,29 @@ async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
     return body.model_dump(mode="json")
 
 
+@app.post("/prime/thought-attention")
+async def prime_thought_attention(body: dict) -> dict[str, bool]:
+    """What one Prime thought was woken by and what its attention line named (``PrimeThoughtAttentionV1``), one row per
+    thought in ``prime_thought_attention``. Idempotent: the first write wins. Records only; decides nothing."""
+    from psycopg.errors import InsufficientPrivilege, UndefinedTable
+    from pydantic import ValidationError
+
+    from app.prime_thought_attention import store_thought
+    from orion.prime.attention_line import PrimeThoughtAttentionV1
+
+    if _checkpointer_cm is None:
+        raise HTTPException(503, "no database pool yet (service starting or durable runs disabled)")
+    try:
+        rec = PrimeThoughtAttentionV1.model_validate(body)
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors(include_url=False, include_context=False)) from exc
+    try:
+        return {"stored": await store_thought(_checkpointer_cm, rec)}
+    except (UndefinedTable, InsufficientPrivilege) as exc:
+        raise HTTPException(503, "apply services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql, then "
+                                 "scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql") from exc
+
+
 @app.post("/temporal-self/now/use")
 async def temporal_self_now_use(body: dict):
     """Close a read at its run's end, with its cites (``ExperienceCitesV1``; ``cites`` may be empty). Each cite is

@@ -18,6 +18,9 @@ A row older than ``MAX_AGE_SEC`` (10 min, the spec's rule) renders as absent, an
 row dated more than a minute in the future. A row where no loop won says so and shows no confidence number.
 An absent line still names why, so a gap never reads as calm.
 
+What the line named is also stored per thought (``line_facts``, ``PrimeThoughtAttentionV1``): a later report can then say
+which winner a thought was shown, or why it was shown none.
+
 Pure: no I/O, no clock of its own. The read is ``services/orion-mind/app/prime_loop.py`` ``_read_attention_schema``.
 """
 from __future__ import annotations
@@ -25,6 +28,8 @@ from __future__ import annotations
 import math
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 MAX_AGE_SEC = 600.0
 FUTURE_SKEW_SEC = 60.0  # a row dated further ahead than this is clock trouble, not a fresh reading
@@ -127,3 +132,48 @@ def attention_schema_line(row: Optional[Mapping[str, Any]], *, now: datetime,
         # broadcast's constant for an empty coalition, not a reading. Say nothing was chosen; show no number.
         return f"{read}: {_salient(model)}; no loop won, so nothing was chosen; confidence n/a (nothing won)"
     return f"{read}: {_salient(model)}; {_REASON_WORDS[reason]}; {_confidence(model)}"
+
+
+class PrimeThoughtAttentionV1(BaseModel):
+    """One Prime thought that reached the model (POST /prime/thought-attention on orion-durable-runs): what woke it, which
+    event wants its list showed, which winner its attention line named or why it named none, and whether it did anything."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    thought_id: str = Field(min_length=1, max_length=64)
+    thought_at: AwareDatetime
+    woke_ref: Optional[str] = Field(default=None, max_length=200)  # None: a pending change woke it, not a need
+    event_refs: list[str] = Field(default_factory=list, max_length=50)
+    line_loop_id: Optional[str] = Field(default=None, max_length=200)
+    line_label: Optional[str] = Field(default=None, max_length=300)
+    line_absent: Optional[str] = Field(default=None, max_length=300)
+    # A move tried (a refused one counts) or a concern added or dropped. None: the thought never concluded, so unknown.
+    did_something: Optional[bool] = None
+
+    @model_validator(mode="after")
+    def _winner_or_reason(self) -> "PrimeThoughtAttentionV1":
+        if bool(self.line_loop_id) == bool(self.line_absent):
+            raise ValueError("a thought's line names a winner or says why it has none, never both or neither")
+        return self
+
+
+def line_facts(row: Optional[Mapping[str, Any]], line: str) -> dict[str, Optional[str]]:
+    """What the shown ``line`` named, for storage. ``row``: the row it was built from (None: no row, or a failed read).
+    Reads the line first, so a stale or unreadable row can never be stored as a winner the thought did not see."""
+    def absent(why: str) -> dict[str, Optional[str]]:
+        return {"line_loop_id": None, "line_label": None, "line_absent": why[:300]}
+
+    if line.startswith("(absent"):
+        return absent(line.strip("()"))
+    model = (row or {}).get("self_model_json")
+    model = model if isinstance(model, Mapping) else {}
+    reason = str(model.get("attention_reason") or "")
+    if reason not in _REASON_WORDS:
+        return absent("no attention data in either lane")
+    if reason == "field_salience_only":
+        return absent("only field salience was read; no loop was dispatched")
+    loop_id = str(model.get("broadcast_selected_open_loop_id") or "").strip()
+    if not loop_id:
+        return absent("nothing won attention")
+    return {"line_loop_id": loop_id[:200], "line_absent": None,
+            "line_label": _clip(model.get("broadcast_selected_description") or "") or None}

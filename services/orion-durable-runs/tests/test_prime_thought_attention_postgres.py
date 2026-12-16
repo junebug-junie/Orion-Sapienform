@@ -1,0 +1,63 @@
+"""prime_thought_attention on real Postgres: the migration's table takes the record, and the first write wins.
+
+Set ORION_ADMISSION_TEST_DSN to a disposable database (CI provides one)."""
+from __future__ import annotations
+
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_experience_now_postgres import REPO_ROOT, pytestmark, with_db  # noqa: E402, F401
+
+from app.prime_thought_attention import store_thought  # noqa: E402
+from orion.prime.attention_line import PrimeThoughtAttentionV1  # noqa: E402
+
+MIGRATION = REPO_ROOT / "services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql"
+
+
+def test_a_thought_is_stored_once_with_unknown_kept_unknown():
+    async def go(pool):
+        import temporal_self_fixture_db as fdb
+
+        async with pool.connection() as conn:
+            for s in fdb.statements(MIGRATION.read_text()):
+                await conn.execute(s)
+        rec = PrimeThoughtAttentionV1(thought_id="t1", thought_at=datetime.now(timezone.utc), woke_ref="x:1",
+                                      event_refs=["x:1", "y:2"], line_absent="nothing won attention")
+        assert await store_thought(pool, rec) is True
+        assert await store_thought(pool, rec.model_copy(update={"did_something": True})) is False
+        async with pool.connection() as conn:
+            [row] = await (await conn.execute("SELECT * FROM prime_thought_attention")).fetchall()
+        assert row["did_something"] is None and row["event_refs"] == ["x:1", "y:2"] and row["woke_ref"] == "x:1"
+
+    with_db(go)
+
+
+def test_the_route_refuses_a_bad_record_names_the_missing_migration_and_stores_a_good_one(monkeypatch):
+    import pytest
+
+    monkeypatch.setenv("POSTGRES_URI", "postgresql://orion_durable_runs:x@nowhere:5432/x")  # main reads settings at import
+    from app import main
+    from fastapi import HTTPException
+
+    good = {"thought_id": "t2", "thought_at": "2026-12-16T01:00:00Z", "line_loop_id": "open-loop-1", "did_something": False}
+
+    async def go(pool):
+        import temporal_self_fixture_db as fdb
+
+        monkeypatch.setattr(main, "_checkpointer_cm", pool)
+        with pytest.raises(HTTPException) as bad:
+            await main.prime_thought_attention({**good, "line_absent": "both"})
+        assert bad.value.status_code == 422
+        with pytest.raises(HTTPException) as missing:
+            await main.prime_thought_attention(good)
+        assert missing.value.status_code == 503 and MIGRATION.name in missing.value.detail
+        async with pool.connection() as conn:
+            for s in fdb.statements(MIGRATION.read_text()):
+                await conn.execute(s)
+        assert await main.prime_thought_attention(good) == {"stored": True}
+        assert await main.prime_thought_attention(good) == {"stored": False}
+
+    with_db(go)

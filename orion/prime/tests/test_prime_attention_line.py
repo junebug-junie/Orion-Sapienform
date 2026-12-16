@@ -111,3 +111,35 @@ def test_the_frame_shows_the_section_only_when_the_line_is_set():
     stale = build_frame(PrimeStateV1(), FrameInputs(
         now=NOW, attention_schema=attention_schema_line(row(age_sec=900), now=NOW)))
     assert f"{HEADER}\n(absent: the latest schema reading is 15 min old" in stale
+
+
+def test_line_facts_store_the_winner_the_line_named():
+    from orion.prime.attention_line import line_facts
+
+    r = row({"broadcast_selected_open_loop_id": "open-loop-1", "broadcast_selected_description": "Room camera scene change"})
+    assert line_facts(r, attention_schema_line(r, now=NOW)) == {
+        "line_loop_id": "open-loop-1", "line_label": "Room camera scene change", "line_absent": None}
+
+
+def test_line_facts_say_why_there_was_no_winner_and_never_store_an_unseen_one():
+    from orion.prime.attention_line import line_facts
+
+    won = {"broadcast_selected_open_loop_id": "open-loop-1"}
+    stale = row(won, age_sec=MAX_AGE_SEC + 1)  # the row holds a winner; the thought was not shown it
+    cases = [(stale, "min old"), (None, "no schema reading"), (row({**won, "broadcast_selected_open_loop_id": None}), "nothing won"),
+             (row({**won, "attention_reason": "field_salience_only"}), "only field salience"),
+             (row({**won, "attention_reason": "?"}), "no attention data")]
+    for r, why in cases:
+        facts = line_facts(r, attention_schema_line(r, now=NOW))
+        assert facts["line_loop_id"] is None and why in facts["line_absent"]
+
+
+def test_a_record_names_a_winner_or_a_reason_never_both_or_neither():
+    import pytest
+    from orion.prime.attention_line import PrimeThoughtAttentionV1
+
+    base = {"thought_id": "t", "thought_at": NOW}
+    assert PrimeThoughtAttentionV1(**base, line_absent="nothing won").did_something is None
+    for bad in ({}, {"line_loop_id": "l", "line_absent": "x"}):
+        with pytest.raises(ValueError):
+            PrimeThoughtAttentionV1(**base, **bad)

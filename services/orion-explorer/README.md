@@ -27,7 +27,7 @@ or Temporal Self before issue #5158.
 | connection | two opened records joined by a stored path, no direct link, no hub, not two parts of one thing | separate links |
 | bridge | A to B was opened before, B to C now, and no record joins A to C | Adamic-Adar over the middles |
 | convergence | independent organs on one thing within 72 h, in at most 5% of 400 time shuffles | organs |
-| contradiction | an opened record corrects another opened one | 1 |
+| contradiction | an opened record corrects another opened one | days the earlier one stood |
 | gap | an open want, promise, question or project, untouched past its own usual gap | times the usual gap |
 | deviation | a sentinel's changed look. None while `SCOUTS_SHADOW=true` | nats |
 
@@ -37,7 +37,7 @@ joining checks run out of time, the look says so (`result_json.unchecked`).
 ## What it may touch
 
 It writes `exploration_work`, `work_chain`, `exploration_finding` and `link_candidate`, and is their only writer. At the first context-led
-look it also stores when the comparison of modes closes: one row in `experience_blind_window`, 28 days on. It logs in as
+look it also stores when the comparison of modes closes: one row in `experience_blind_window`, the first midnight after 28 days. It logs in as
 `orion_explorer` and reads the rest as `orion_readonly`, so it sees what Orion sees. It also reads `scout_look`, FalkorDB (read-only
 user), the stored memory vectors in Chroma, `GET /temporal-self/now` (once an hour; a look that starts from something shown there is
 recorded as a use), and `orion:prime:presence`. It publishes only its heartbeat.

@@ -20,6 +20,8 @@ Mind should help Orion's conversation, not hold it up. The proposal for a standi
 
 Once deployed, a message Juniper types starts in Mind at once, even while background runs are going. Each run also records how long it waited, and the service's health page shows whether a run is in progress, so a restart can be timed to cut nothing.
 
+It also adds the file behind a small read-only view, so Orion can see how their own Mind runs went: times, states and counts, with no message or claim text. Juniper approved it on 2026-12-16 and it is already applied to the live database (issue #5281).
+
 ## What this does not do
 
 - It does not make Mind's own three steps faster.
@@ -54,10 +56,14 @@ Her turns keep a lane of their own instead of no lock at all, because model repl
 - `services/orion-mind/app/main.py`: the two lanes, the stored wait, the health field
 - `services/orion-mind/tests/test_mind_run_off_event_loop.py`: the new behavior, and the old rules for each lane
 - `services/orion-mind/tests/test_prime_loop.py`: the stand-in reply needs the timing field
+- `scripts/sql/2026-12-16_grant_orion_readonly_mind_run_phase.sql`: the view, its grant and its undo line
+- `scripts/check_orion_readonly_blind_live.py`: the live check now expects this view
+- `tests/test_orion_readonly_mind_run_phase_grant_sql.py`: fails if the view gains a field or opens the table
 - `services/orion-mind/README.md`: how it works; also corrects an old line that said runs block Prime's loop
 
 ## Schema / bus / API changes
 
+- Added: view `orion_scope.mind_run_phase`, readable by `orion_readonly`. Live since 2026-12-16 20:20 UTC. `public.mind_runs` stays closed to that role.
 - Added: `mind_runs_in_progress` on `GET /health`; key `slot_wait_ms` in the existing `timing_ms_by_phase` map.
 - Removed: none. Renamed: none.
 - Behavior changed: one live and one background Mind run can now overlap.
@@ -71,6 +77,9 @@ Her turns keep a lane of their own instead of no lock at all, because model repl
 
 ```text
 services/orion-mind: pytest tests -q -> 578 passed
+tests/test_orion_readonly_{mind_run_phase_grant,blind_and_sky_sources,turn_record_arm_blind}_sql.py -> 33 passed, 2 skipped
+Live, as orion_readonly: the view reads; public.mind_runs is refused
+check_orion_readonly_blind_live.py --line, from this branch -> ok
 Lanes joined again on purpose -> test_a_juniper_turn_does_not_wait_behind_background_runs fails
 ```
 
@@ -108,6 +117,10 @@ Prime pauses for about 7 seconds, plus stopping the old container. A Mind run in
 - Severity: low
 - Concern: one more Mind run can be active at once, so two sets of model calls can be waiting.
 - Mitigation: the GPU pool already queues and ranks them, and Prime's calls already overlap Mind runs in this process today.
+
+- Severity: low
+- Concern: until this merges, the live check on main reports `unnamed_grant` for the new view, because the file that names it is here.
+- Mitigation: it is a log line and blocks nothing. It clears at merge.
 
 ## PR link
 

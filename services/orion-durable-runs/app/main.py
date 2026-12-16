@@ -31,6 +31,7 @@ from orion.schemas.gpu_pool import GPU_POOL_EVENT_CHANNEL, GPU_POOL_EVENT_KIND
 from orion.schemas.resource_admission import RESOURCE_EVENT_CHANNEL, RESOURCE_EVENT_KIND, ResourceEventV1
 from orion.schemas.memory_episode import MEMORY_EPISODE_CLOSED_KIND
 from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CHOICE_KIND
+from orion.schemas.agenda import PRIME_AGENDA_CHANNEL, PRIME_AGENDA_KIND
 from orion.schemas.presence import PRIME_PRESENCE_CHANNEL, PRIME_PRESENCE_EVENT_KIND
 
 from app.rhythm_routes import router as rhythm_router
@@ -66,6 +67,8 @@ experience_graph: Any = None  # app.experience_graph.ExperienceGraphLoop while t
 _experience_graph_task: asyncio.Task | None = None
 presence_recorder: Any = None  # app.prime_presence.PresenceRecorder: stores each change of Prime's presence
 _presence_recorder_task: asyncio.Task | None = None
+agenda_recorder: Any = None  # app.prime_agenda.AgendaRecorder: copies each changed item of Prime's work agenda
+_agenda_recorder_task: asyncio.Task | None = None
 surprise_nudge: Any = None  # app.prime_presence.SurpriseNudge: tells Prime a surprise was stored
 rhythm_measure: Any = None  # app.rhythm_measure_loop.RhythmMeasureLoop while the service is enabled
 _rhythm_measure_task: asyncio.Task | None = None
@@ -125,6 +128,10 @@ async def _handle_request(env: BaseEnvelope) -> None:
     if env.kind == PRIME_PRESENCE_EVENT_KIND:
         if presence_recorder is not None:
             presence_recorder.nudge()  # the change itself is read from Prime's saved state
+        return
+    if env.kind == PRIME_AGENDA_KIND:
+        if agenda_recorder is not None:
+            agenda_recorder.nudge()  # the items are read from the saved agenda
         return
     if env.kind == CLAUDE_LIMIT_KIND:
         # The physiology node's claude constraint: keep the latest observation per kind.
@@ -762,7 +769,7 @@ async def lifespan(app: FastAPI):
     global core_pages, _core_pages_task, _market_refresh_task
     global rhythm_measure, _rhythm_measure_task
     global experience_graph, _experience_graph_task
-    global presence_recorder, _presence_recorder_task, surprise_nudge
+    global presence_recorder, _presence_recorder_task, surprise_nudge, agenda_recorder, _agenda_recorder_task
     from app.runner import DurableRunner
 
     try:
@@ -833,6 +840,11 @@ async def lifespan(app: FastAPI):
             _presence_recorder_task = asyncio.create_task(presence_recorder.run_forever(_stop), name="prime-presence")
             surprise_nudge = SurpriseNudge(_hunger_ids, lambda: rpc_bus, lambda: ServiceRef(
                 name=_settings.service_name, version=_settings.service_version, node=_settings.node_name))
+        if _settings.prime_agenda_recorder_enabled and _settings.orion_bus_enabled:
+            from app.prime_agenda import AgendaRecorder
+
+            agenda_recorder = AgendaRecorder(_checkpointer_cm, lambda: rpc_bus.redis if rpc_bus is not None else None)
+            _agenda_recorder_task = asyncio.create_task(agenda_recorder.run_forever(_stop), name="prime-agenda")
         if _settings.checkpoint_prune_mode != "off":
             from app.checkpoint_prune import PrunePoller
 
@@ -953,6 +965,8 @@ async def lifespan(app: FastAPI):
                 patterns.append(PERSONALITY_CHOICE_CHANNEL)
             if presence_recorder is not None:
                 patterns.append(PRIME_PRESENCE_CHANNEL)
+            if agenda_recorder is not None:
+                patterns.append(PRIME_AGENDA_CHANNEL)
             hunter = Hunter(_chassis_cfg(), handler=_handle_request, patterns=patterns)
             await hunter.start_background()
             logger.info("durable_runs_listening channel=%s", _settings.request_channel)
@@ -983,6 +997,8 @@ async def lifespan(app: FastAPI):
             _experience_graph_task.cancel()
         if _presence_recorder_task is not None:
             _presence_recorder_task.cancel()
+        if _agenda_recorder_task is not None:
+            _agenda_recorder_task.cancel()
         if _core_pages_task is not None:
             _core_pages_task.cancel()
         if _cooling_act_task is not None:
@@ -1070,6 +1086,7 @@ async def health() -> dict[str, Any]:
         # Layer A1: last daily clock measure (windows written, clocks skipped, agent-card load).
         "experience_graph": experience_graph.health() if experience_graph is not None else None,
         "prime_presence": presence_recorder.health() if presence_recorder is not None else None,
+        "prime_agenda": agenda_recorder.health() if agenda_recorder is not None else None,
         "surprise_nudge": ({"sent": surprise_nudge.sent, "last_error": surprise_nudge.last_error}
                            if surprise_nudge is not None else None),
         "rhythm_measure": rhythm_measure.health() if rhythm_measure is not None else None,

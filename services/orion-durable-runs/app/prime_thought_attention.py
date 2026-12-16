@@ -1,0 +1,26 @@
+"""Stores what each Prime thought was woken by and what its attention line said (attention winner design, patch 3, first half).
+
+Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md, "How an offer is tied to the thought it woke".
+orion-mind posts one ``PrimeThoughtAttentionV1`` when a thought ends; this writes one row. The first write wins, so a
+repeated post changes nothing.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from orion.prime.attention_line import PrimeThoughtAttentionV1
+
+INSERT_SQL = """
+INSERT INTO prime_thought_attention
+    (thought_id, thought_at, woke_ref, event_refs, line_loop_id, line_label, line_absent, did_something)
+VALUES (%(thought_id)s, %(thought_at)s, %(woke_ref)s, %(event_refs)s, %(line_loop_id)s, %(line_label)s, %(line_absent)s,
+        %(did_something)s)
+ON CONFLICT (thought_id) DO NOTHING
+"""
+
+
+async def store_thought(pool: Any, rec: PrimeThoughtAttentionV1) -> bool:
+    """True when this call wrote the row; False when the thought was already stored."""
+    async with pool.connection() as conn:
+        cur = await conn.execute(INSERT_SQL, rec.model_dump())
+        return cur.rowcount == 1

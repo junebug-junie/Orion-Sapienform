@@ -411,6 +411,9 @@ services:
     - name: public.experience_shown
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
+    - name: public.prime_thought_attention
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/prime_thought_attention.py
     - name: public.experience_shown_shuffle
       privileges: [INSERT, DELETE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py

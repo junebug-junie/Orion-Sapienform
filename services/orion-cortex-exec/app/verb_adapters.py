@@ -1140,6 +1140,29 @@ class MeshRestVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
                                error={"message": f"{result['status']}:{result['reason']}"}), []
 
 
+@verb("skills.exploration.commission_look.v1")
+class CommissionLookVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """A thought of Prime asks an explorer to look somewhere. All the logic is in orion/exploration/commission_look.py: the origin check
+    (orion-mind's Prime loop only), the one argument, one HTTP call to orion-mind, which alone writes the agenda. No model call."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.exploration import commission_look
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        result = await asyncio.to_thread(
+            commission_look.forward, args=_skill_args(payload), origin=origin, mind_url=str(settings.commission_look_mind_url),
+            timeout_sec=float(settings.commission_look_timeout_sec))
+        logger.info("commission_look request=%s status=%s reason=%s", result["request_id"], result["status"], result["reason"])
+        metadata = {"skill_name": commission_look.SKILL, "skill_result": result}
+        if result["status"] == "admitted":
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        return SkillVerbOutput(ok=False, status=result["status"], final_text=result["summary"], metadata=metadata,
+                               error={"message": f"{result['status']}:{result['reason']}"}), []
+
+
 @verb("skills.biometrics.raw_recent.v1")
 class BiometricsRawRecentVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
     input_model = PlanExecutionRequest

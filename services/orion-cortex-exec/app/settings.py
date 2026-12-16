@@ -369,6 +369,10 @@ class Settings(BaseSettings):
     # PageIndex query provenance includes enriched journal trigger/stance/facet metadata.
     journal_pageindex_service_url: str = Field("http://orion-pageindex:8360", alias="JOURNAL_PAGEINDEX_SERVICE_URL")
     biometrics_http_timeout_sec: float = Field(5.0, alias="BIOMETRICS_HTTP_TIMEOUT_SEC")
+    # skills.exploration.commission_look.v1: orion-mind, which keeps Prime's agenda (POST /agenda/looks). Shorter than the 20 s that
+    # orion-mind itself waits for the verb.
+    commission_look_mind_url: str = Field("http://orion-athena-mind:6611", alias="COMMISSION_LOOK_MIND_URL")
+    commission_look_timeout_sec: float = Field(8.0, alias="COMMISSION_LOOK_TIMEOUT_SEC")
     # skills.physiology.state.v1: orion-durable-runs' read-only GET /physiology/report (app-net, port 8121).
     physiology_report_url: str = Field("http://orion-athena-durable-runs:8121", alias="ORION_PHYSIOLOGY_REPORT_URL")
     physiology_report_timeout_sec: float = Field(10.0, alias="ORION_PHYSIOLOGY_REPORT_TIMEOUT_SEC")

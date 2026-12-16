@@ -10,6 +10,7 @@ from orion.cognition.skill_markers import (
     ACTUATING_SKILL_MARKERS,
     BODY_MOVE_SKILL_MARKER,
     HOST_MUTATING_SKILL_MARKERS,
+    COMMISSION_LOOK_SKILL_MARKER,
     MESH_REST_SKILL_MARKER,
     STATE_CHANGING_SKILL_MARKERS,
     is_body_move_skill,
@@ -71,6 +72,8 @@ def _family_for_skill(skill_id: str) -> str:
     # Its own family: the default below is the capability bridge's default family.
     if MESH_REST_SKILL_MARKER in sid:
         return "mesh_rest"
+    if COMMISSION_LOOK_SKILL_MARKER in sid:
+        return "exploration_request"
     # Body car Phase 6 (spec 6.2): the move verb has its own family. The capability
     # bridge picks the first candidate in a family, so a verb that asks for
     # physical_body can only resolve to the read (inspect). Must stay above the

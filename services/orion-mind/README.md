@@ -179,8 +179,16 @@ take. **A reader must use `orion/schemas/presence.py` `presence_now`: no save fo
 `prime_presence_event`.
 
 **The OFF switch** is Juniper's: the Prime button in Hub's Operator Tools (Redis `orion:prime:presence:switch`). Off: a thought
-under way finishes, then Prime starts no thought, orders nothing and lets nothing expire. Turns are still heard and kept.
-Permission answers for Claude's tools go on. Back on: every time a concern would expire by moves forward by the pause.
+under way finishes, then Prime starts no thought, orders nothing and lets nothing expire. Turns are still heard; they wait in
+`orion:prime:presence:heard` (400 at most) and are taken in when Prime is back.
+Permission answers for Claude's tools go on. Back on: the time limits of concerns and of work Prime took on move forward by
+the pause. The age of a question sent to curiosity does not move: its run goes on in Hub. The day letter's deadline does not
+move either: a letter whose deadline passes while Prime is off is missed.
+
+**Deploy and roll back.** orion-hub, orion-durable-runs and orion-harness-governor read Prime's saved state and refuse a shape
+they do not know. Rebuild those three before orion-mind (`scripts/service_rebuild_paths.yaml` does). To go back to an
+orion-mind from before issue #5156: stop orion-mind, run `scripts/prime_state_to_plain.py --redis-url <url> --apply`, then start the
+old image. Without that step Prime starts empty and loses the concerns it holds.
 
 **Earlier hunger reads.** When orion-durable-runs says on `orion:temporal_self:surprise` that it stored a surprise hunger counts,
 the next tick starts at once and reads hunger. The message carries ids only. Without it, the read happens at its usual time

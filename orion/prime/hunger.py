@@ -570,8 +570,12 @@ def pick_wake(needs_now: Sequence[NeedV1], state: PrimeStateV1, now: datetime, *
     return None
 
 
-def note_thought(state: PrimeStateV1, now: datetime, fired: Optional[NeedV1]) -> PrimeStateV1:
-    """A thought started (the model was reached): count it for the budget; record the content line that woke it."""
+def note_thought(state: PrimeStateV1, now: datetime, fired: Optional[NeedV1], *, agenda: bool = False) -> PrimeStateV1:
+    """A thought started (the model was reached): count it for the budget; record the content line that woke it.
+    ``agenda``: the agenda woke it, so it is on the agenda's own list (8 a day) and not on this one."""
+    if agenda:
+        kept = [t for t in state.agenda_thoughts_at if now - t < BUDGET_WINDOW]
+        return state.model_copy(update={"agenda_thoughts_at": [*kept, now]})
     n = state.needs
     thoughts = [t for t in n.thoughts_at if now - t < BUDGET_WINDOW] + [now]
     fired_map = dict(n.fired)
@@ -623,6 +627,9 @@ def answered_refs(*, kept: Iterable[str] = (), dropped: Iterable[str] = (), adde
 
 def prune(state: PrimeStateV1, now: datetime) -> PrimeStateV1:
     """Drop recovered halvings and budget entries outside the window (keeps the saved state small)."""
+    woke = [t for t in state.agenda_thoughts_at if now - t < BUDGET_WINDOW]
+    if woke != state.agenda_thoughts_at:
+        state = state.model_copy(update={"agenda_thoughts_at": woke})
     n = state.needs
     damp = {k: d for k, d in n.damp.items() if (now - d.at).total_seconds() < d.recover_sec}
     thoughts = [t for t in n.thoughts_at if now - t < BUDGET_WINDOW]

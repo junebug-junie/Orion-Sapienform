@@ -18,6 +18,8 @@ from typing import Any, Literal, Optional, Sequence
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+from orion.schemas.agenda import THREAD_REF, AgendaThreadV1, RipeReason
+
 WakeRoad = Literal["hunger", "change", "agenda"]
 ChangeCode = Literal[
     "promise_made", "promise_took_slot", "concern_answered", "concern_lapsed", "question_settled", "act_settled",
@@ -26,8 +28,9 @@ ChangeCode = Literal[
 ]
 CHANGE_CODES: frozenset[str] = frozenset(ChangeCode.__args__)  # type: ignore[attr-defined]
 NEED_CODES: frozenset[str] = frozenset({"need:horizon", "need:surprise", "need:connection", "need:learning"})
+AGENDA_CODES: frozenset[str] = frozenset(RipeReason.__args__)  # type: ignore[attr-defined]
 UNLISTED = "unlisted"  # a reason outside the list: still counted on its road, and reported as a fault
-REASONS = CHANGE_CODES | NEED_CODES
+REASONS = CHANGE_CODES | NEED_CODES | AGENDA_CODES
 
 CHANGE_TEXT_CAP = 1000
 REF_CAP = 200
@@ -63,15 +66,19 @@ def _entry(code: str, ref: Optional[str], detail: Optional[str] = None) -> dict[
 
 
 def wake_fields(changes: Sequence[PrimeChangeV1], *, woke_need: Any = None, needs: Sequence[Any] = (),
-                dropped: int = 0) -> Optional[dict[str, Any]]:
+                dropped: int = 0, threads: Sequence[AgendaThreadV1] = ()) -> Optional[dict[str, Any]]:
     """The thought's wake as data, or None when nothing was waiting. ``woke_need``: the need that woke it (hunger goes
-    first); else the oldest waiting change is the reason. ``needs``: every other need past its threshold now."""
+    first); else the oldest waiting change is the reason; else the thread that has been ripe longest (``threads``, in that order).
+    ``needs``: every other need past its threshold now."""
     rows = [_entry(c.code, c.ref, c.detail) for c in changes]
     other = [_entry(f"need:{n.name}", n.ref) for n in needs if woke_need is None or n.key != woke_need.key]
+    ripe = [_entry(t.ripe_reason or UNLISTED, THREAD_REF + t.thread_id) for t in threads]
     if woke_need is not None:
-        road, first, also = "hunger", _entry(f"need:{woke_need.name}", woke_need.ref), [*rows, *other]
+        road, first, also = "hunger", _entry(f"need:{woke_need.name}", woke_need.ref), [*rows, *ripe, *other]
     elif rows:
-        road, first, also = "change", rows[0], [*rows[1:], *other]
+        road, first, also = "change", rows[0], [*rows[1:], *ripe, *other]
+    elif ripe:
+        road, first, also = "agenda", ripe[0], [*ripe[1:], *other]
     else:
         return None
     out: dict[str, Any] = {"wake_road": road, "wake_reason": first["reason"], "wake_ref": first["ref"]}
@@ -116,5 +123,5 @@ def split_wake(note: Optional[str]) -> tuple[str, dict[str, Any]]:
     return head, {k: data[k] for k in WAKE_KEYS if k in data}
 
 
-__all__ = ["CHANGE_CODES", "ChangeCode", "NEED_CODES", "PrimeChangeV1", "REASONS", "UNLISTED", "WAKE_DATA_CAP", "WAKE_KEYS",
+__all__ = ["AGENDA_CODES", "CHANGE_CODES", "ChangeCode", "NEED_CODES", "PrimeChangeV1", "REASONS", "UNLISTED", "WAKE_DATA_CAP", "WAKE_KEYS",
            "WAKE_MARK", "WakeRoad", "change", "split_wake", "wake_fields", "wake_note"]

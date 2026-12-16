@@ -17,6 +17,15 @@ on:
       - "orion/temporal_self/sources.py"
       - "orion/schemas/temporal_self.py"   # the catch-up and now shapes Prime reads
       - "orion/schemas/presence.py"
+      - "orion/schemas/agenda.py"
+      - "orion/schemas/registry.py"
+      - "orion/bus/channels.yaml"
+      - "config/integration/postgres_table_writers.yaml"
+      - "services/orion-sql-db/manual_migration_prime_agenda_v1.sql"
+      - "scripts/sql/2026-12-16_grant_*_prime_agenda.sql"
+      - "tests/test_prime_agenda_contract.py"
+      - "orion/exploration/findings.py"   # the agenda counts sources with it
+      - "scripts/prime_state_to_plain.py"
       - "orion/curiosity/finding_bet.py"
       - "config/integration/organs.yaml"
       # The concern contest's rules (design 2026-11-17 patch 2): Prime's slots are decided by them.
@@ -71,6 +80,15 @@ on:
       - "orion/temporal_self/sources.py"
       - "orion/schemas/temporal_self.py"   # the catch-up and now shapes Prime reads
       - "orion/schemas/presence.py"
+      - "orion/schemas/agenda.py"
+      - "orion/schemas/registry.py"
+      - "orion/bus/channels.yaml"
+      - "config/integration/postgres_table_writers.yaml"
+      - "services/orion-sql-db/manual_migration_prime_agenda_v1.sql"
+      - "scripts/sql/2026-12-16_grant_*_prime_agenda.sql"
+      - "tests/test_prime_agenda_contract.py"
+      - "orion/exploration/findings.py"   # the agenda counts sources with it
+      - "scripts/prime_state_to_plain.py"
       - "orion/curiosity/finding_bet.py"
       - "config/integration/organs.yaml"
       # The concern contest's rules (design 2026-11-17 patch 2): Prime's slots are decided by them.
@@ -147,6 +165,8 @@ jobs:
             requirements-dev.txt
       - name: Prime pure logic + readout arithmetic
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/prime
+      - name: Work agenda contract (registry, channels, table, grants)
+        run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_prime_agenda_contract.py
       - name: Loop library (orion/mindloop; a second instance runs on it with its own key, family and actor)
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/mindloop
       - name: Curiosity replica pure parts and contracts (candidates, plan check, frame, grading, answers to Prime)

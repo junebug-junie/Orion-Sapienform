@@ -53,7 +53,10 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                # The experience graph, the working context, and the view that hides the shuffle mark (issue #5155).
                ROOT / "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql",
                # Was live with no file (issue #4918). Forward, so a re-create that drops it fails here.
-               ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_bus_tract.sql")
+               ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_bus_tract.sql",
+               # The sentinels' looks and the explorers' ledger, with the arm of the mode comparison hidden (issue #5157).
+               ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql",
+               ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_exploration.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
@@ -113,6 +116,19 @@ FALLBACK_VIEW_SQL = (
 # Marks hidden until a stored closing time (issue #5155): (relation never readable, the view that opens, its window).
 # One entry per table and column, so a harmless column of the same name elsewhere is not caught.
 BLIND_WINDOWS = (("public.experience_shown_shuffle.shuffled", "orion_scope.experience_shown_shuffle", "now_shuffle"),)
+
+# The comparison of modes (issue #5157) hides columns, not rows, and only while it runs: (the table never readable, the view,
+# the column, its window). No closing time stored: the test has not started and the column is open.
+MODE_WINDOWS = (("public.scout_look", "orion_scope.scout_look", "picked_by", "exploration_mode"),
+                ("public.scout_look", "orion_scope.scout_look", "reach", "exploration_mode"),
+                ("public.scout_look", "orion_scope.scout_look", "forecast_json->'coverage'", "exploration_mode"),
+                ("public.exploration_work", "orion_scope.exploration_work", "mode", "exploration_mode"))
+
+
+def mode_window_sql(view: str, column: str, window: str) -> str:
+    """"<hidden or open>|<rows whose column the view shows>|<rows it lists>"."""
+    return (f"SELECT (CASE WHEN EXISTS (SELECT 1 FROM public.experience_blind_window WHERE window_id = '{window}' "
+            f"AND closes_at > now()) THEN 'hidden' ELSE 'open' END) || '|' || count({column}) || '|' || count(*) FROM {view}")
 
 
 def blind_window_sql(view: str, window: str) -> str:
@@ -351,9 +367,19 @@ def _psql(query: str) -> list[str]:
     return [line.strip() for line in out.stdout.splitlines() if line.strip()]
 
 
+def _attempt(column: str) -> str | None:
+    """Really try to read one "schema.table.column" as orion_readonly. None: it was read. Else the error. No value leaves psql: it counts."""
+    rel, name = column.split(".", 2)[:2], column.split(".", 2)[2]
+    out = subprocess.run(PSQL + ["-At", "-v", "ON_ERROR_STOP=1", "-c", "SET ROLE orion_readonly", "-c",
+                                 f"SELECT count({name}) FROM {'.'.join(rel)}"], capture_output=True, text=True, timeout=120)
+    return None if out.returncode == 0 else (out.stderr.strip().splitlines() or ["no error text"])[0][:200]
+
+
 def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[..., tuple[bool, list[str]]] = _run_section,
-             named: set[str] | None = None, *, full: bool = False, stats: dict | None = None) -> list[tuple[str, str]]:
+             named: set[str] | None = None, *, full: bool = False, stats: dict | None = None,
+             attempt: Callable[[str], str | None] | None = None) -> list[tuple[str, str]]:
     """[(kind, text)], most serious kind first."""
+    attempt = attempt or (_attempt if read is _psql else lambda _column: "permission denied")
     out: list[tuple[str, str]] = [("arm_column", f"orion_readonly can read {c}") for c in read(ARM_COLUMNS_SQL)]
     cols = [tuple((r.split("|") + ["", "", "", "", ""])[:5]) for r in read(JSON_COLS_SQL)]
     detail: list[str] = []
@@ -400,6 +426,24 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
                 out.append(("blind_mark", f"{view} shows {shown} rows before its window has closed"))
             elif state == "open" and shown != stored:
                 out.append(("blind_mark", f"{view} still hides rows after its window closed ({shown} of {stored})"))
+    for table, view, column, window in MODE_WINDOWS:
+        if table in readable:
+            out.append(("blind_mark", f"orion_readonly can read {table}.{column}; only {view} may show it"))
+        if view in readable:
+            answer = (read(mode_window_sql(view, column, window)) or [""])[0].split("|")
+            state, shown, stored = answer if len(answer) == 3 else ("unread", "unknown", "unknown")
+            if state == "unread" or (state == "hidden" and shown != "0"):
+                out.append(("blind_mark", f"{view}.{column} shows {shown} values while the comparison of modes runs"))
+            elif state == "open" and shown != stored:
+                out.append(("blind_mark", f"{view}.{column} is hidden though no comparison runs ({shown} of {stored})"))
+    # The privilege functions above are asked about a right. This asks for the rows (Orion's review of PR #5254).
+    for column in sorted({h for h, _, _ in BLIND_WINDOWS} | {f"{t}.{c}" for t, _, c, _ in MODE_WINDOWS}):
+        error = attempt(column)
+        detail.append(f"{column} real select as orion_readonly: {'READ' if error is None else error}")
+        if error is None:
+            out.append(("blind_mark", f"a real select as orion_readonly reads {column}"))
+        elif "permission denied" not in error and "does not exist" not in error:
+            out.append(("blind_mark", f"a real select of {column} gave no clear answer: {error}"))
     # A column the sweep could not finish is not a pass (two same failures in a row reach session start).
     out += [("unswept", f"the content sweep could not finish {u}") for u in unswept]
     return out

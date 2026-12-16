@@ -7,6 +7,12 @@ on:
       - "orion/curiosity/value.py"
       - "orion/harness/evals/promise_ledger_replay_eval.py"
       - "orion/schemas/prediction.py"
+      - "orion/schemas/scout.py"
+      - "config/integration/postgres_table_writers.yaml"
+      - "config/integration/organs.yaml"
+      - "orion/schemas/presence.py"
+      - "services/orion-sql-db/manual_migration_scout_look_v1.sql"
+      - "scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql"
       - "orion/schemas/grammar.py"
       - "orion/schemas/registry.py"
       - "orion/bus/channels.yaml"
@@ -39,6 +45,12 @@ on:
       - "orion/curiosity/value.py"
       - "orion/harness/evals/promise_ledger_replay_eval.py"
       - "orion/schemas/prediction.py"
+      - "orion/schemas/scout.py"
+      - "config/integration/postgres_table_writers.yaml"
+      - "config/integration/organs.yaml"
+      - "orion/schemas/presence.py"
+      - "services/orion-sql-db/manual_migration_scout_look_v1.sql"
+      - "scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql"
       - "orion/schemas/grammar.py"
       - "orion/schemas/registry.py"
       - "orion/bus/channels.yaml"
@@ -70,6 +82,23 @@ jobs:
     name: prediction — unit tests + causal calibration + real cabinet replay
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: ghcr.io/junebug-junie/postgres:16  # private GHCR copy of postgres:16; Docker Hub and ECR Public both rate-limit shared runner IPs
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: scouttest
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      ORION_SCOUT_TEST_DSN: postgresql://postgres:postgres@127.0.0.1:5432/scouttest
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-orion-python

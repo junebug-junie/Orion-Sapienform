@@ -18,7 +18,7 @@ Who can reach what, and through which door. This repo is public: no passwords, t
 
 ## Hosts
 
-Last checked live: 2026-12-16 (the circe, carbon-x1 and pan-1 logins and paths). Change the date when you check again.
+Last checked live: 2026-12-16 UTC (the circe, carbon-x1 and pan-1 logins and paths). Dates on this page are UTC, the clock the hosts run on. Change the date when you check again.
 
 | Host | Login | Repo path |
 |---|---|---|
@@ -30,7 +30,7 @@ Last checked live: 2026-12-16 (the circe, carbon-x1 and pan-1 logins and paths).
 - hecate is on demand. Off is normal for it.
 - `config/biometrics/node_catalog.yaml` is the record of hosts. Read GPU facts live; notes go stale.
 - ssh lands in the home folder. Use `git -C <path>`.
-- The deploy permission hook is on athena only (issue #5144). The rule is the same on every host: ask first.
+- The deploy permission hook is on athena only (circe checked 2026-12-16 UTC; issue #5144). The rule is the same on every host: ask first.
 
 ## Database
 

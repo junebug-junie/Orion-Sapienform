@@ -78,6 +78,7 @@ A coding session may run the reading commands. It does not run the ones in this 
 
 ## Changing the dig kit
 
+- Mark a new command as reading or writing (`DIG_READS` or `DIG_WRITES` in `tests/test_agents_wiki.py`). A test fails when it has no mark, or when a writer is missing from the list above.
 - Orion's turns load the code from the sandbox clone, not from the container. A change is live for Orion only when the sandbox is at that commit: `git -C /mnt/orion-fcc/repo log -1 --oneline`.
 - Orion learns that a command exists from one always-on line (`orion/dig/brief.py`). It has a size limit. Put detail in `help`.
 - New personal text goes through the personal-terms check. The repo is public.

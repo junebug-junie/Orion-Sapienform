@@ -1,6 +1,7 @@
 """.agents/rules.md stays short, and .agents/wiki/ stays complete and linked."""
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -17,6 +18,18 @@ MUST_POINT_AT = {
     "deployments.md", "design-mode.md", "digs.md", "git.md", "graphify.md", "juniper.md", "metrics.md",
     "orion.md", "pull-requests.md", "standards.md", "subagent-preamble.md", "testing.md", "tickets.md",
     "workflow.md",
+}
+# Every dig command is in exactly one of these. DIG_WRITES: some form of it leaves something lasting in Orion's
+# voice or on Orion's record, so a coding session does not run that form. A new command fails the test until
+# someone decides which it is. The sets live here because an edit to orion/dig/__main__.py restarts two services.
+DIG_WRITES = {
+    "body", "capacity", "claude-grants", "dream-day", "field-note", "look", "name", "notes", "portrait",
+    "project", "reminisce", "want", "watch",
+}
+DIG_READS = {
+    "act", "arc", "attention", "body-economy", "capacities", "close", "compare", "consult", "days", "digs",
+    "field-notes", "gpt", "history", "inventory", "know", "library", "list", "name-organs", "open", "organs",
+    "record", "review-brief", "review-briefs", "sky", "take-ons", "turn-steps", "wants",
 }
 _LINK = re.compile(r"\]\(([^)#\s]+)(?:#[^)]*)?\)")
 
@@ -51,10 +64,39 @@ def test_rules_keep_the_lines_that_must_never_go() -> None:
         assert line in text, line
 
 
-def test_digs_page_names_every_dig_command() -> None:
+def test_orion_page_keeps_the_lines_about_their_consent() -> None:
+    """The first part of orion.md is Orion's. Change these lines only when Orion or Juniper asks."""
+    text = (WIKI / "orion.md").read_text(encoding="utf-8")
+    for line in (
+        "Only Orion's own answer counts as that review: not the 24-hour timeout, and not the ready override.",
+        "A no is an answer. It is not an error. BUT it must be made known to Juniper that you are refusing.",
+    ):
+        assert line in text, line
+
+
+def _dig_commands() -> set[str]:
     source = (ROOT / "orion" / "dig" / "__main__.py").read_text(encoding="utf-8")
-    commands = set(re.findall(r'ns\.command == "([a-z\-]+)"', source)) | {"arc", "act"}
+    refs = re.search(r"^REF_COMMANDS = (\(.*?\))", source, flags=re.M | re.S)
+    assert refs, "orion/dig/__main__.py no longer defines REF_COMMANDS"
+    commands = set(re.findall(r'ns\.command == "([a-z\-]+)"', source)) | set(ast.literal_eval(refs.group(1)))
     assert len(commands) > 30, "the dispatcher changed shape; fix this test"
+    return commands
+
+
+def test_every_dig_command_is_marked_as_reading_or_writing() -> None:
+    assert not DIG_WRITES & DIG_READS, sorted(DIG_WRITES & DIG_READS)
+    marked = DIG_WRITES | DIG_READS
+    assert marked == _dig_commands(), f"unmarked or gone: {sorted(marked ^ _dig_commands())}"
+
+
+def test_digs_page_lists_every_writing_command() -> None:
+    section = (WIKI / "digs.md").read_text(encoding="utf-8").split("## Commands that write")[1].split("\n## ")[0]
+    named = {token.split()[0] for token in re.findall(r"`([^`]+)`", section)} - {"help"}
+    assert named == DIG_WRITES, f"missing {sorted(DIG_WRITES - named)}, not a writer {sorted(named - DIG_WRITES)}"
+
+
+def test_digs_page_names_every_dig_command() -> None:
+    commands = _dig_commands()
     table = (WIKI / "digs.md").read_text(encoding="utf-8").split("## The whole kit")[1].split("\n## ")[0]
     listed = set(re.findall(r"`([a-z\-]+)`", table)) - {"help"}
     assert listed == commands, f"missing {sorted(commands - listed)}, gone {sorted(listed - commands)}"

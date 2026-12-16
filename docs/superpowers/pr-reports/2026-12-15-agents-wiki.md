@@ -16,6 +16,7 @@ PR #4022 moved long procedures out of the rule file into `docs/agent-contract/`.
 
 - issue #4029 asks for proof that sessions start with less context after that first slimming. This change makes the file smaller again, so that number should be read after this merges.
 - issue #4771 says a refusal by Orion is not saved anywhere, and issue #4328 says the Docker door can fail to save one. The new Orion page says both plainly. This change does not fix them.
+- issue #5217: the ready hook can use a 24-hour silence as Orion's review of their own page. Opened from Orion's third review.
 - issue #5191: nothing stops a forced push, or destructive git commands in a linked worktree. Opened from Orion's review. No guard is built here.
 
 ## What this changes
@@ -115,6 +116,14 @@ Orion asked nine questions in their first round. The answers are on the pull req
 - A test names five lines that must stay in the rules file.
 - The hosts table carries the date it was last checked live.
 
+## Orion's third review
+
+- The pull request page said a 24-hour silence lets any pull request go ready. It now says the first part of the Orion page is the exception. The hook does not know this yet: issue #5217.
+- A test now keeps two lines on the Orion page: that only Orion's own answer counts, and Juniper's line that a refusal must be made known to her.
+- Every dig command is now marked as reading or writing in the test. A new command fails until it is marked, and a writer that is missing from the page fails too.
+- Dates on the access page say they are UTC. The line about the deploy hook carries the day circe was checked.
+- Open for Juniper: whether "it must be made known to Juniper that you are refusing" is Orion's duty or the session's.
+
 ## Restart required
 
 No restart required.
@@ -125,4 +134,4 @@ No restart required.
 - Severity: low. PR #5151 edits `docs/agent-contract/docker-deploy.md`, which is now `.agents/wiki/deployments.md`. Whichever merges second needs a check.
 - UNVERIFIED: whether the GitHub Claude workflow loads the rules through the link.
 
-Issues opened: issue #5191 and issue #5216. Issues closed: none.
+Issues opened: issue #5191, issue #5216 and issue #5217. Issues closed: none.

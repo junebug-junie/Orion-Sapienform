@@ -408,6 +408,25 @@ def test_order_captures_head_before_the_project_step_is_spawned(monkeypatch, tmp
     assert "Already lived (projects now): could not be read." in brief["prompt"]
 
 
+def test_a_project_opened_30_days_ago_still_gets_a_step_and_a_resend_keeps_its_deadline(monkeypatch, tmp_path):
+    """Issue #5258: the deadline was the project's opened_at + 7 days, so Hub refused every later step."""
+    monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))
+    folder = tmp_path / PID
+    folder.mkdir()
+    row = {"project_id": PID, "title": "Ridge", "why": "map the ridge", "status": "active", "workdir": str(folder),
+           "opened_at": NOW - timedelta(days=30), "closed_at": None, "last_step_corr": None}
+    d = desk(row=row)
+    d._head_reader = lambda path: "abc1234"
+    res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
+    assert res.status == "submitted" and res.horizon_at == NOW + timedelta(days=7)
+    assert d.durable.submitted[0]["brief"]["horizon_at"] == d.durable.submitted[0]["admission"]["deadline_at"]
+    # Prime lost the answer and sends the order again two days later: the run keeps its first deadline.
+    again = desk(row=row, run={"status": "running", "created_at": (NOW - timedelta(days=2)).isoformat()})
+    res = asyncio.run(again.order(order(event_ref=f"project:{PID}")))
+    assert res.status == "exists" and res.horizon_at == NOW + timedelta(days=5)
+
+
 def test_order_marks_an_unreadable_before_head(monkeypatch, tmp_path):
     monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
     monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))

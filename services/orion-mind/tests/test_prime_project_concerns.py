@@ -90,8 +90,35 @@ def test_opener_counts_a_failed_project_intention_closed_today(monkeypatch):
     rt.read_active_projects = lambda: [ROW]
     now = datetime(2026, 12, 6, 18, 0, tzinfo=timezone.utc)
     rt.intentions = PrimeIntentionsStateV1(done=[PrimeIntentionDoneV1(
-        concern_id=concern_id_for(PID, set()), source="project_step", outcome="not_carried",
+        concern_id=concern_id_for(PID, now, set()), source="project_step", outcome="not_carried",
         taken_at=now, closed_at=now, act_id="act-1",
     )])
     asyncio.run(rt._open_project_concerns(now))
     assert rt.state.concerns == []
+
+
+def test_the_tick_frees_a_project_stuck_on_an_id_already_carried_out(monkeypatch):
+    """Issue #5263, live 2026-12-16: the held concern's id was carried on 12-11, so every take-on was refused."""
+    from datetime import timedelta
+
+    from orion.prime.intention import PrimeIntentionDoneV1, PrimeIntentionsStateV1, take_on_refusal
+    from orion.prime.project_concerns import concern_ids_for
+    from orion.prime.state import PrimeConcernV1
+
+    monkeypatch.setenv(ENABLED_ENV, "true")
+    rt = runtime(answer={})
+    rt.s = SimpleNamespace(**{**vars(rt.s), "PRIME_INTENTION_TAKE_ON_ENABLED": True})
+    rt.read_active_projects = lambda: [ROW]
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+    old_ids = sorted(concern_ids_for(PID))
+    rt.intentions = PrimeIntentionsStateV1(done=[PrimeIntentionDoneV1(
+        concern_id=cid, source="project_step", outcome="carried", taken_at=now - timedelta(days=4),
+        closed_at=now - timedelta(days=4), act_id=f"act-{cid}") for cid in old_ids[:30]])
+    stuck = PrimeConcernV1(concern_id=old_ids[0], text="Ridge map", event_ref=f"project:{PID}",
+                           opened_at=now - timedelta(hours=12), last_evidence_at=now - timedelta(hours=12))
+    rt.state = PrimeStateV1(concerns=[stuck])
+    assert take_on_refusal(old_ids[0], rt.state, rt.intentions, now, enabled=True) is not None
+    asyncio.run(rt._open_project_concerns(now))
+    [fresh] = rt.state.concerns
+    assert fresh.concern_id not in old_ids and fresh.event_ref == f"project:{PID}"
+    assert take_on_refusal(fresh.concern_id, rt.state, rt.intentions, now, enabled=True) is None

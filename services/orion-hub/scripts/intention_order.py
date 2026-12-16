@@ -312,12 +312,18 @@ class IntentionDesk:
                 row = await adapter.fetch(conn, order.event_ref)
         except Exception as exc:  # noqa: BLE001 -- DB down
             return self._result(order, "unavailable", detail=f"store: {type(exc).__name__}: {exc}")
-        src = adapter.adapt(order.event_ref, row, why=order.why)
+        src = adapter.adapt(order.event_ref, row, why=order.why, now=self._clock())
         if isinstance(src, str):
             return self._result(order, "refused", detail=src)
         try:
             # Before the horizon check: a re-sent order for a run that already exists must follow it (review m3).
-            if await self.durable.get_run(order.run_id) is not None:
+            existing = await self.durable.get_run(order.run_id)
+            if existing is not None:
+                # The run keeps the deadline it was first ordered with: a re-send must not move it.
+                ordered_at = _parse_ts(existing.get("created_at")) if isinstance(existing, Mapping) else None
+                from_order = getattr(adapter, "order_horizon", None)
+                if ordered_at is not None and from_order is not None:
+                    src = src.model_copy(update={"horizon_at": from_order(ordered_at)})
                 return self._result(order, "exists", src=src)
         except DurableUnavailable as exc:
             return self._result(order, "unavailable", detail=f"durable_runs: {exc}")

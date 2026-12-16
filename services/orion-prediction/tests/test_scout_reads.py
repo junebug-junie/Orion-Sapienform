@@ -71,6 +71,19 @@ def test_a_kind_that_stopped_40_days_ago_is_still_on_the_list(reader):
     assert (h.window_end - h.last).days == 39
 
 
+def test_the_sentinels_never_watch_their_own_findings(reader):
+    import psycopg
+
+    with psycopg.connect(DSN, autocommit=True) as c:
+        c.execute("INSERT INTO orion_scope.temporal_self_event SELECT 'x' || event_id, occurred_at, ingested_at, 'exploration_finding', "
+                  "'exploration_finding', source_ref, NULL, '{}', '{}' FROM orion_scope.temporal_self_event WHERE source_kind = 'late'")
+    try:
+        assert reader.kinds()[0] == {"late", "old"}
+    finally:
+        with psycopg.connect(DSN, autocommit=True) as c:
+            c.execute("DELETE FROM orion_scope.temporal_self_event WHERE source_kind = 'exploration_finding'")
+
+
 def test_the_reader_cannot_write(reader):
     import psycopg
 

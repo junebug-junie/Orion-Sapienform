@@ -267,6 +267,7 @@ services:
     - public.endogenous_outreach_decisions
     - public.energy_cost_accrued
     - public.energy_run_cost
+    - public.exploration_finding
     - public.field_dominance_run
     - public.field_goal_episode
     - public.gpu_pool_events
@@ -306,6 +307,7 @@ services:
     - public.reverie_question
     - public.reverie_visual_attempt
     - public.reverie_visual_chain
+    - public.scout_look
     - public.substrate_attention_broadcast_log
     - public.substrate_attention_frames
     - public.substrate_attention_schema
@@ -471,10 +473,9 @@ services:
     - name: public.personality_weight_history
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/personality_store.py
-    # ref: the migration until the recorder exists (issue #5158, task D4). That commit points this at its own file.
     - name: public.prime_agenda_item
       privileges: [INSERT, UPDATE, SELECT]
-      ref: services/orion-sql-db/manual_migration_prime_agenda_v1.sql
+      ref: services/orion-durable-runs/app/prime_agenda.py
     - name: public.prime_presence_event
       privileges: [INSERT, DELETE, SELECT]
       ref: services/orion-durable-runs/app/prime_presence.py

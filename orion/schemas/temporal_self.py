@@ -201,6 +201,12 @@ TemporalSourceKind = Literal[
     # Experience only (no arc folds it). ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers
     # (orion-thought, orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes the first one.
     "rest_transition",
+    # Prime presence Stage D (issue #5158), organ exploration: one finding of the explorers that came on Prime's agenda
+    # (prime_agenda_item). It holds the finding's id and label; the content stays in exploration_finding. Only a deviation (an
+    # unusual change a sentinel saw) also carries surprise_kind, surprise_nats and independent. Experience only (no arc folds
+    # it). ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind,
+    # orion-prediction) before orion-durable-runs writes the first one.
+    "exploration_finding",
 ]
 
 ArcKind = Literal[
@@ -1012,3 +1018,13 @@ class TemporalHungerInputsV1(_Forbid):
     as_of: AwareDatetime
     surprises: list[HungerSurpriseV1] = Field(default_factory=list, max_length=HUNGER_SURPRISES_CAP)
     juniper: HungerJuniperV1 = Field(default_factory=HungerJuniperV1)
+    # orion-durable-runs' SENTINEL_HUNGER_ROAD: did this read count the sentinels' changes? Sent only when it is true, because an
+    # orion-mind from before this field refuses a body that carries it. Absent: false.
+    sentinel_hunger_road: bool = False
+
+    @model_serializer(mode="wrap")
+    def _omit_closed_road(self, handler: SerializerFunctionWrapHandler) -> Any:
+        out = handler(self)
+        if isinstance(out, dict) and not out.get("sentinel_hunger_road"):
+            out.pop("sentinel_hunger_road", None)
+        return out

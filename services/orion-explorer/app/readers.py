@@ -31,7 +31,9 @@ SIBLINGS = 20
 HISTORY = timedelta(days=28)
 # Never opened and never offered. dream_hypothesis: its id is the dream experiment's join key and stays blind
 # (orion/dig/organs.py BLIND_KINDS). The others are readings taken every few seconds, not something that happened.
-SKIP_KINDS = frozenset({"dream_hypothesis", "attention_row", "metacog_observation", "field_dominance_run", "hub_browse"})
+# exploration_finding: the explorers' own output.
+SKIP_KINDS = frozenset({"dream_hypothesis", "attention_row", "metacog_observation", "field_dominance_run", "hub_browse",
+                        "exploration_finding"})
 CHRONICLE_KINDS = frozenset(get_args(TemporalSourceKind)) - SKIP_KINDS
 THING_KINDS = frozenset({"referent", "want", "project", "prior", "reading_concept", "act", "organ", "energy_hour", "scout_look",
                          "graph_node"})

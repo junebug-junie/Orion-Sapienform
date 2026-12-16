@@ -11,6 +11,7 @@ on:
       - "config/integration/postgres_table_writers.yaml"
       - "config/integration/organs.yaml"
       - "orion/schemas/presence.py"
+      - "orion/temporal_self/sentinel_guard.py"   # names the parts of a grading record
       - "services/orion-sql-db/manual_migration_scout_look_v1.sql"
       - "scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql"
       - "orion/schemas/grammar.py"
@@ -49,6 +50,7 @@ on:
       - "config/integration/postgres_table_writers.yaml"
       - "config/integration/organs.yaml"
       - "orion/schemas/presence.py"
+      - "orion/temporal_self/sentinel_guard.py"   # names the parts of a grading record
       - "services/orion-sql-db/manual_migration_scout_look_v1.sql"
       - "scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql"
       - "orion/schemas/grammar.py"

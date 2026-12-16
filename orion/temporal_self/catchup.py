@@ -38,6 +38,8 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     # Added after the design (rest mode, 2026-12-15): a host of Orion's going to rest, waking, or awake again. A rare
     # body event Orion lived, like embodied_body_event; not a reading of a sensor.
     "rest_transition",
+    # Stage D (issue #5158): the explorers found something, and it came on the agenda.
+    "exploration_finding",
 })
 SENSING_KINDS: frozenset[str] = frozenset({
     "vision_percept", "attention_row", "attention_loop_raised", "attention_loop_verdict", "body_binding",

@@ -321,6 +321,22 @@ def is_held_output_used_act(source_kind: Any, payload: Any) -> bool:
     return str(payload.get("dispatch_kind") or "").startswith("act:") and not payload.get("signal_id")
 
 
+# An unusual change a sentinel saw (issue #5158). It counts only when SENTINEL_HUNGER_ROAD is true in
+# orion-durable-runs, which filters (orion-mind has the same setting and asks for both), and only when the look found that nothing of Orion's could have caused it:
+# false, unknown and missing all fail. Every other kind of row passes.
+SENTINEL_KIND = "exploration_finding"
+# The same rule for the two queries that repeat hunger's filter (orion-durable-runs app/temporal_self_store.py HUNGER_SURPRISES_SQL and
+# app/relief_store.py SURPRISE_SQL). Alias e; %(sentinel_road)s is the setting. Its tests/test_exploration_finding_postgres.py holds the three together.
+SENTINEL_COUNTS_SQL = (f"(e.source_kind <> '{SENTINEL_KIND}'"
+                       " OR (%(sentinel_road)s AND coalesce(e.payload_json->'independent' = 'true'::jsonb, false)))")
+
+
+def sentinel_counts(source_kind: Any, payload: Any, road: bool) -> bool:
+    if str(source_kind or "") != SENTINEL_KIND:
+        return True
+    return road is True and isinstance(payload, dict) and payload.get("independent") is True
+
+
 def pick_surprises(rows: Iterable[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
     """At most ``cap`` rows (each with ``source_kind``, ``surprise_nats``, ``event_id``), ordered by s, largest first.
     Pass 1 takes each kind's single most surprising row, in order of s, until the cap is full; pass 2 fills the
@@ -363,6 +379,8 @@ def chance_words(source_kind: Any, chance: float) -> str:
         # chance you gave what happened is at most the bound (Orion's review of PR #4819, round 3, q2).
         at = f"{P_MIN:.1%} or smaller" if chance <= P_MIN + 1e-9 else f"{chance:.1%}"
         return f"your own bet in a curiosity run gave what happened a {at} chance"
+    if str(source_kind or "") == SENTINEL_KIND:
+        return f"a sentinel's forecast gave what it saw a {chance:.1%} chance"
     return f"the act ledger's estimate for this kind of act gave what happened a {chance:.1%} chance"
 
 

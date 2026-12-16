@@ -110,7 +110,7 @@ def test_hunger_sql_picks_outcome_surprisals_over_the_bar_and_counts_what_it_ski
         assert [r["event_id"] for r in rows] == ["action_outcome:hit", "prediction_surprise:1"]
         # not_surprisal: the KL row with no key (the coalesce case) and the explicit 'kl' row; own_thought: one;
         # output_used: the held act use and the act row that names no signal.
-        assert skipped == {"not_surprisal": 2, "own_thought": 1, "output_used": 2}
+        assert skipped == {"not_surprisal": 2, "own_thought": 1, "output_used": 2, "sentinel": 0}
         assert msgs == [] and last is None
 
     with_db(run)
@@ -191,7 +191,7 @@ def test_a_stored_finding_bet_miss_is_read_by_hunger_and_a_weak_one_is_not():
         assert [r["event_id"] for r in rows] == [miss.event_id]
         assert rows[0]["surprise_nats"] == pytest.approx(math.log(20))
         assert rows[0]["source_kind"] == "finding_bet"
-        assert skipped == {"not_surprisal": 0, "own_thought": 0, "output_used": 0}
+        assert skipped == {"not_surprisal": 0, "own_thought": 0, "output_used": 0, "sentinel": 0}
 
     with_db(run)
 

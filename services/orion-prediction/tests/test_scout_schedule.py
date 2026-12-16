@@ -235,7 +235,7 @@ def test_the_census_and_the_regions_tell_what_was_found_and_never_how_it_was_pic
     region = body.json()["regions"][0]
     assert region["organ"] == "reading" and region["last_look"]["status"] == "changed"
     assert region["graded"] == {"independent": 2, "not_independent": 0, "unknown": 0, "with_an_act_to_check": 0, "of_those_traced": 0,
-                                "no_act_to_check": 2} and region["cannot_be_judged"] is False
+                                "no_act_to_check": 2, "acts_not_read": 0} and region["cannot_be_judged"] is False
     assert not re.search(r'"(reach|picked_by|score|coverage|explore)"', body.text + http.get("/scouts/census").text)
 
 
@@ -341,13 +341,13 @@ def test_a_look_with_no_act_to_check_is_counted_apart_from_a_traced_one():
     """Orion's third review of PR #5254: "independent" over nothing checked must not fill the share that opens the hunger road."""
     s, stub, clock = scouts(["a"])
     run(s, clock, 100)
-    marks = [(True, 0), (True, 2), (False, 1), (None, 3)]
+    marks = [(True, 0), (True, 2), (False, 1), (None, 3), (None, None)]               # the last: its acts could not be read
     for look_id, (independent, n) in zip(list(s.store.rows), marks):
         s.store.rows[look_id] = s.store.rows[look_id].model_copy(update={"independent": independent, "grading_json": {"acts_checked": n}})
     for look_id in list(s.store.rows)[len(marks):]:
         del s.store.rows[look_id]
     got = s.regions()
-    want = {"with_an_act_to_check": 3, "of_those_traced": 2, "no_act_to_check": 1}
+    want = {"with_an_act_to_check": 3, "of_those_traced": 2, "no_act_to_check": 1, "acts_not_read": 1}
     assert got["traced"] == want and want.items() <= got["regions"][0]["graded"].items()
 
 

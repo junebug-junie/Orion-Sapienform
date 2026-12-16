@@ -28,7 +28,7 @@ from zoneinfo import ZoneInfo
 from orion.physiology.body import EnergyHour, EnergyPrice
 from orion.physiology.need_history import Tick, bind_lookup, build_series
 from orion.physiology.relief import ActClose, ReliefEstimate, estimate_relief, untested_rows
-from orion.prime.hunger import OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_NATS
+from orion.prime.hunger import OUTCOME_SURPRISAL_KINDS, SENTINEL_COUNTS_SQL, SURPRISE_BAR_NATS
 from orion.schemas.temporal_self import sql_model_cite
 
 logger = logging.getLogger("orion-durable-runs.relief_store")
@@ -79,6 +79,7 @@ SELECT e.occurred_at, e.surprise_nats,
             AND (coalesce(e.payload_json->>'signal_id', '') = 'output_used'
                  OR (coalesce(e.payload_json->>'dispatch_kind', '') LIKE 'act:%%'
                      AND coalesce(e.payload_json->>'signal_id', '') = '')))
+   AND {SENTINEL_COUNTS_SQL}
  ORDER BY e.occurred_at
 """
 INSERT_SQL = """
@@ -109,7 +110,7 @@ async def _rows(conn: Any, sql: str, args: Mapping[str, Any]) -> list[dict]:
 
 
 async def read_inputs(pool: Any, *, lo: datetime, hi: datetime, own_kinds: Sequence[str],
-                      registered_kinds: Sequence[str]) -> dict[str, Any]:
+                      registered_kinds: Sequence[str], sentinel_road: bool = False) -> dict[str, Any]:
     """Every stored input the learner reads, in one read-only transaction. Raises on a failed read."""
     from app.physiology_store import ENERGY_PRICES_SQL, PRICE_SEED_LOOKBACK
 
@@ -126,7 +127,8 @@ async def read_inputs(pool: Any, *, lo: datetime, hi: datetime, own_kinds: Seque
             msgs = await _rows(conn, JUNIPER_SQL, {"lo": lo - timedelta(days=30), "hi": hi})
             surprises = await _rows(conn, SURPRISE_SQL, {
                 "lo": lo - timedelta(hours=24), "hi": hi, "bar": SURPRISE_BAR_NATS, "own": sorted(own_kinds),
-                "registered": sorted(registered_kinds), "outcome_kinds": sorted(OUTCOME_SURPRISAL_KINDS)})
+                "registered": sorted(registered_kinds), "outcome_kinds": sorted(OUTCOME_SURPRISAL_KINDS),
+                "sentinel_road": bool(sentinel_road)})
     return {"ticks": ticks, "closes": closes, "hours": hours, "prices": prices, "msgs": msgs, "surprises": surprises}
 
 
@@ -194,7 +196,8 @@ class ReliefLoop:
     """Once per interval: read the last 30 days, learn relief, write one batch (SHADOW: nothing reads it to decide)."""
 
     def __init__(self, *, pool_getter, families_getter, tz: str, allowance: Optional[float],
-                 interval_sec: float = 86400.0, own_kinds: Sequence[str] = (), registered_kinds: Sequence[str] = ()):
+                 interval_sec: float = 86400.0, own_kinds: Sequence[str] = (), registered_kinds: Sequence[str] = (),
+                 sentinel_road: bool = False):
         self._pool_getter = pool_getter
         self._families_getter = families_getter
         self._tz = ZoneInfo(tz)
@@ -202,6 +205,7 @@ class ReliefLoop:
         self._interval = interval_sec
         self._own = list(own_kinds)
         self._registered = list(registered_kinds)
+        self._sentinel_road = sentinel_road
         self.last: dict[str, Any] = {"at": None, "rows": 0, "survivors": 0, "error": None, "source": {}}
 
     async def run_once(self, now: Optional[datetime] = None) -> dict[str, Any]:
@@ -210,7 +214,7 @@ class ReliefLoop:
         fams = self._families_getter()
         lanes = {f: list(c.lanes) for f, c in fams.families.items()} if fams is not None else {}
         inputs = await read_inputs(self._pool_getter(), lo=lo, hi=now, own_kinds=self._own,
-                                   registered_kinds=self._registered)
+                                   registered_kinds=self._registered, sentinel_road=self._sentinel_road)
         est, source, counts = await asyncio.to_thread(compute, inputs, lo=lo, hi=now, tz=self._tz,
                                                       allowance=self._allowance, family_lanes=lanes)
         n = await write_rows(self._pool_getter(), rows_for(est, source, computed_at=now, lo=lo, hi=now))

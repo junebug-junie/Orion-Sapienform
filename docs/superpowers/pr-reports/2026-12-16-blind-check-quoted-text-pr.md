@@ -25,19 +25,19 @@ A red result now means a real label field, a label stored as JSON text where the
 ## What this does not do
 
 - It removes no text from Orion's saved turns. One turn from 2026-12-09 still holds a copy of real labels.
-- In three columns (saved turn steps, the day letter, review messages) it stops failing on quoted labels. If Orion reads a real label somewhere, the copy there will not raise the alarm. The source has to.
+- In one column, saved turn steps, it stops failing on any quoted label. If Orion reads a real label somewhere, the copy there will not raise the alarm. The source has to.
 - It changes nothing in the live database.
 
 ## Summary
 
-- Three columns count only real keys: saved turn steps, the day letter and review messages.
-- The two durable-run columns and the turn verdict count real keys, plus labels inside a string that opens as JSON. Prose that quotes a key no longer counts.
+- Saved turn steps count only real keys.
+- The two durable-run columns, the turn verdict, the day letter and review messages count real keys, plus labels inside a string that opens as JSON. Prose that quotes a key no longer counts.
 - `public.bus_tract` gets a permission file for a grant that was already live.
 - The test file for these rules now runs in CI.
 
 ## Outcome moved
 
-The old rule matched rows in six columns (full scan below). After the change: 4 live runs out of 4 passed, about 146,000 row reads each. Before it, the post-pull run at 00:40Z and two runs by hand failed.
+The old rule matched rows in six columns (full scan below). After the change: no label alarm in any live run. Four runs at about 05:00Z passed. A run at 08:35Z, after merging main, failed on one thing this pull request does not own: `memory_episode_shadow` is readable and no file on main names it (issue #5204). Before the change, the post-pull run at 00:40Z and two runs by hand failed.
 
 ## Current architecture
 
@@ -70,7 +70,9 @@ None.
 
 ```text
 pytest tests/test_orion_readonly_turn_record_arm_blind_sql.py tests/test_orion_readonly_blind_and_sky_sources_sql.py tests/test_postgres_superuser_exec_login.py
-42 passed, 2 skipped (the same cases against Postgres; CI has the database. Run by hand against live Postgres on constants: pass)
+42 passed, 2 skipped (the two Postgres cases, without a database)
+pytest tests/test_orion_readonly_turn_record_arm_blind_sql.py   with a throwaway Postgres 15
+14 passed
 ```
 
 ## Evals run
@@ -87,12 +89,28 @@ Live, read-only, athena, 2026-12-16:
 - every row of the six changed columns on readable relations, with the new rules: 0 matches
 - the new pattern in Postgres: real key, JSON text and nested JSON text found; prose and "alarm" not
 - --line, four runs: ok each time, 33 to 36 s
+Every row the old rule matched in the three text columns was read, label values masked, 2026-12-16 08:37Z:
+- orion_turn_step.step, 72 rows: 1 holds real labels tied to pairs (2026-12-09 16:23Z, issue #4914). 71 quote code, this check, or the label words alone.
+- orion_day_letter.material, 1 row: quotes the label words, tied to no pair.
+- orion_session_turn.meta, 8 rows: code diffs. No real label.
+Old rule against new rule, every row: day letter 1 -> 0, review messages 8 -> 0, durable payload 2 -> 0, durable detail 2 -> 0, turn verdict 1 -> 0.
 Not scanned in full: the 16 columns on tables over 1 GB. The check samples those.
 ```
 
 ## Review findings fixed
 
-One reviewer, no blocker. All findings taken.
+Two reviewers, no blocker. All findings taken. The second ran on 2026-12-16 at Juniper's request.
+
+- Finding (second review): the day letter and review messages were looser than they need to be.
+  - Fix: both use the stored-JSON rule.
+  - Evidence: 0 matches over every row of both, and the same tests cover them by name.
+- Finding (second review): JSON text after a form feed was missed, and two gaps were not written down.
+  - Fix: form feed may come first. The comment lists JSON encoded twice and a space before the colon.
+- Finding (second review): the Postgres cases would skip, not fail, if CI lost its database.
+  - Fix: they fail in that workflow.
+  - Evidence: run with the workflow's name and no database: 2 failed.
+- Finding (second review): the closing condition cannot be met while another grant has no file.
+  - Fix: reworded under Risks.
 
 - Finding: the report and comment did not say that one 2026-12-09 turn still holds real labels this check will no longer flag.
   - Fix: both say it now.
@@ -123,7 +141,7 @@ No restart required. The permission file changes nothing on athena, because the 
 - Concern: a real label that reaches Orion only as text in a tool result no longer fails in the saved turn steps.
 - Mitigation: the source is checked by name and by content. The 2026-12-09 leak failed there.
 
-Issues closed by this: issue #5192 and issue #4918, after a post-pull run logs `BLIND_GATE ok`. Issues opened: none.
+Issues closed by this: issue #5192 and issue #4918, after the merge, when a run of `python3 scripts/check_orion_readonly_blind_live.py` on athena reports no arm key and no `bus_tract` problem. Its output goes in a comment on both issues. The post-pull line stays red until the `memory_episode_shadow` file lands (issue #5204). Issues opened: none.
 
 ## PR link
 

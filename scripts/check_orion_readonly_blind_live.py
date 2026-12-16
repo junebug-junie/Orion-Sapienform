@@ -10,9 +10,9 @@ Issues #4190, #4085, #4123, #4278, #4279, #4280, #4302, #4303. Read-only. Checks
    rows plus a 2000-row sample of the whole table (--full: every row, no time limit). The one allowed arm is a
    self-inquiry curiosity run's ("arm": "self_inquiry"), the line's name, not a blind; ALLOWED_KEYS lists the rest
    with reasons. In Orion's own turn records (TRANSCRIPT_COLUMNS) only a structural key counts: an escaped one is
-   text Orion already read. In STORED_JSON_COLUMNS (durable run records, the turn verdict) an escaped key counts
-   only inside a string that opens as JSON. Each column runs in its own psql call, so one slow column costs only itself, and the
-   line reports how many rows were read. Values are never printed. A column the sweep could not finish fails as
+   text Orion already read. In STORED_JSON_COLUMNS (durable run records, the turn verdict, the day letter, review
+   messages) an escaped key counts only inside a string that opens as JSON. Each column runs in its own psql call,
+   so one slow column costs only itself, and the line reports how many rows were read. Values are never printed. A column the sweep could not finish fails as
    "unswept", never passes. Not covered: JSON kept in text columns; the key's path (only its name is reported).
 3. No default privilege grants new tables to orion_readonly.
 4. Every relation the GRANT_FILES name is readable (forward): the two 2026-12-02 files, the 2026-12-09 graph tables,
@@ -172,22 +172,24 @@ TRANSCRIPT_COLUMNS = frozenset({
     "orion_scope.harness_turn_trace.run_artifact",
     "orion_scope.harness_turn_trace.outcome_molecule",
     # Added 2026-12-16 (issue #5192). Orion quotes code and their own notes about this gate here, and the sweep
-    # samples rows, so the gate went red on some runs only. Read in full that day: no structural key in any of
-    # them. The cost: one 2026-12-09 turn in orion_turn_step holds real dream labels as escaped text (a copy of the
-    # leak in issue #4914). It stays readable, and this gate no longer reports it or a copy like it. A leak has to
-    # be caught at its source, as that one was (arm_column on dream_cycle.cycle_json).
-    "public.orion_turn_step.step", "public.orion_day_letter.material",
-    # Code diffs and letters sent to Orion for review.
-    "public.orion_session_turn.meta",
+    # samples rows, so the gate went red on some runs only. Read in full that day: no structural key. The
+    # stored-JSON rule below would still fail wrongly here, because tool output is often JSON. The cost: one
+    # 2026-12-09 turn holds real dream labels as escaped text (a copy of the leak in issue #4914). It stays
+    # readable, and this gate no longer reports it or a copy like it. A leak has to be caught at its source, as
+    # that one was (arm_column on dream_cycle.cycle_json).
+    "public.orion_turn_step.step",
 })
-# Columns that mix Orion's prose with records a program wrote: every kind of durable run, and the turn verdict. The
+# Columns that mix Orion's prose with records a program wrote: every kind of durable run, the turn verdict, the day
+# letter's material (orion/orion_day/gather.py) and the code diffs and letters sent to Orion for review. The
 # prose quotes the key; a record could hold a real arm as JSON text. So an escaped key counts only inside a string
 # that itself opens as JSON ({ or [, after any white space). Read in full 2026-12-16 (issue #5192): prose only.
-# Not covered: JSON text after other words or in a code fence. Can still fail wrongly: prose that opens with a
-# bracket and quotes the key, or prose inside stored JSON.
+# Not covered: JSON text after other words or in a code fence, JSON encoded twice as a bare string, and a space
+# between the key and its colon. Can still fail wrongly: prose that opens with a bracket and quotes the key, or
+# prose inside stored JSON.
 STORED_JSON_COLUMNS = frozenset({
     "public.durable_resource_events.payload", "public.substrate_durable_run_state.detail",
     "public.harness_turn_trace.verdict_molecule", "orion_scope.harness_turn_trace.verdict_molecule",
+    "public.orion_day_letter.material", "public.orion_session_turn.meta",
 })
 # Extension views PUBLIC can read; no grant file is expected to name them.
 PUBLIC_BY_EXTENSION = frozenset({"public.pg_stat_statements", "public.pg_stat_statements_info"})
@@ -223,7 +225,7 @@ KEY_RE = r'\\?"((?:[A-Za-z0-9]+_)*arms?)\\?":\s*(\\?"[^"\\]*\\?"|.)'
 KEY_RE_STRUCTURAL = r'(?<!\\)"((?:[A-Za-z0-9]+_)*arms?)":\s*("[^"]*"|.)'
 # A structural key, or one inside a string value that opens as JSON. Prose that quotes a key does not count.
 # One match per such string, so the count is a floor.
-KEY_RE_STORED_JSON = (r'(?<!\\)"(?:(?:\s|\\[nrt])*[{\[](?:[^"\\]|\\.)*\\")?((?:[A-Za-z0-9]+_)*arms?)\\*":'
+KEY_RE_STORED_JSON = (r'(?<!\\)"(?:(?:\s|\\[nrtf])*[{\[](?:[^"\\]|\\.)*\\")?((?:[A-Za-z0-9]+_)*arms?)\\*":'
                       r'\s*(\\*"[^"\\]*\\*"|.)')
 SECTION_TIMEOUT_S = 25
 HEAVY_TIMEOUT_S = 75

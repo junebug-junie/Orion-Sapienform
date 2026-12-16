@@ -91,8 +91,6 @@ def test_the_sweep_treats_the_views_as_transcripts_and_a_heavy_view_does_not_tab
         "orion_scope.harness_turn_trace.outcome_molecule",
         "public.harness_turn_trace.outcome_molecule",
         "public.orion_turn_step.step",
-        "public.orion_day_letter.material",
-        "public.orion_session_turn.meta",
     ):
         assert col in g.TRANSCRIPT_COLUMNS
     for col in (
@@ -102,6 +100,8 @@ def test_the_sweep_treats_the_views_as_transcripts_and_a_heavy_view_does_not_tab
         "orion_scope.harness_turn_trace.verdict_molecule",
         "public.harness_turn_trace.closure",
         "orion_scope.harness_turn_trace.closure",
+        "public.orion_day_letter.material",
+        "public.orion_session_turn.meta",
     ):
         assert col not in g.TRANSCRIPT_COLUMNS
     summary = g.section_sql(("public.cockpit_turn_sighting", "summary", "created_at", "table"))
@@ -130,6 +130,9 @@ def _keys_in_python(pattern: str, doc) -> list[str]:
 def _keys_in_postgres(pattern: str, doc) -> list[str]:
     uri = os.environ.get("BLIND_ARM_GUARD_TEST_POSTGRES_URI")
     if not uri:
+        # The blind-guard workflow runs this file and has a database. A skip there would hide the Postgres half.
+        if os.environ.get("GITHUB_WORKFLOW") == "orion_readonly blind-arm guard":
+            pytest.fail("the workflow lost BLIND_ARM_GUARD_TEST_POSTGRES_URI")
         pytest.skip("no throwaway Postgres")
     import psycopg2
 
@@ -160,14 +163,14 @@ def test_a_quoted_arm_in_orions_own_text_passes_and_a_real_key_still_fails(keys_
 def test_mixed_records_ignore_prose_but_not_an_arm_stored_as_json_text(keys_in):
     """Issue #5192: these columns hold program-written records too, so a label kept as JSON text must still fail."""
     g = _gate()
-    assert len(g.STORED_JSON_COLUMNS) == 4 and not g.STORED_JSON_COLUMNS & g.TRANSCRIPT_COLUMNS
+    assert len(g.STORED_JSON_COLUMNS) == 6 and not g.STORED_JSON_COLUMNS & g.TRANSCRIPT_COLUMNS
     arm = {"x": "caf\xe9", "arm": "control"}
     for name in sorted(g.STORED_JSON_COLUMNS):
         rx = _swept_with(g, *name.rsplit(".", 1))
         assert keys_in(rx, {"finding_text": 'each pair has `"arm": "dream"` on it', "n": [1]}) == []
         assert keys_in(rx, {"steps": [{"text": 'it tolerates ("arm": "self_inquiry")'}, {"alarm": 1}]}) == []
         assert keys_in(rx, {"a": arm}) == ["arm"]
-        for text in (json.dumps(arm), json.dumps(arm, indent=2), "\n\t " + json.dumps(arm),
+        for text in (json.dumps(arm), json.dumps(arm, indent=2), "\n\t\f " + json.dumps(arm),
                      json.dumps({"b": json.dumps(arm)})):
             assert keys_in(rx, {"a": text}) == ["arm"], text
         assert keys_in(rx, {"a": "prose", "b": json.dumps([{"curiosity_arm": "on"}])}) == ["curiosity_arm"]

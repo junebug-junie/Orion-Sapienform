@@ -82,12 +82,12 @@ def test_with_a_graph_user_the_client_is_built_and_a_broken_one_costs_only_the_g
     pin = re.search(r"^redis\S*==(\d+)\.(\d+)", (SERVICE / "requirements.txt").read_text(), re.M)
     assert (int(pin.group(1)), int(pin.group(2))) >= (5, 1)
     s = Settings(POSTGRES_URI="p", ORION_BUS_URL="r", EXPLORER_FALKORDB_USER="u", EXPLORER_FALKORDB_PASSWORD="w")
-    assert main.graph_client(s) is not None and main.build(s, None, None).health()["graph"] == "not read yet"
+    assert main.graph_client(s) is not None and main.build(s, None, None, None).health()["graph"] == "not read yet"
 
     def broken(_):
         raise ModuleNotFoundError("No module named 'distutils'")
     monkeypatch.setattr(main, "graph_client", broken)
-    assert main.build(s, None, None).health()["graph"] == "ModuleNotFoundError: No module named 'distutils'"
+    assert main.build(s, None, None, None).health()["graph"] == "ModuleNotFoundError: No module named 'distutils'"
 
 
 def test_a_day_that_holds_no_look_is_refused_at_the_start():

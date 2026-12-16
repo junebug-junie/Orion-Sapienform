@@ -2,7 +2,8 @@
 
 It admits nothing while Prime is OFF or has not saved for 3 ticks. Each step of a look is stored as it finishes, so a restart or OFF
 loses nothing: the look goes back in line and goes on from there. The rules are in orion/exploration/; this file only does the I/O.
-Nothing here calls a model, and nothing it makes leaves its own tables while Stage C is in shadow (findings reach Prime with issue #5158).
+Nothing here calls a model. What it finds reaches Prime through GET /exploration/findings, and what Prime answers comes back on the
+saved agenda, which is read again before every step (issue #5158). What an answer means is in orion/exploration/direction.py.
 """
 
 from __future__ import annotations
@@ -11,22 +12,25 @@ import asyncio
 import logging
 import random
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional
 from uuid import uuid4
 
 from app.proposer import Proposer, check_domain
-from app.readers import GRAPH_HOPS, Readers, domain_of
+from app.readers import GRAPH_HOPS, Readers, domain_of, openable
 from app.settings import Settings
 from app.store import DAY, Store
 from orion.exploration import candidates, findings, rules
+from orion.exploration.direction import (AgendaRead, Direction, allowed_options, allowed_starts, direction_for, look_names, next_step,
+                                         preferred_start, read_agenda, set_aside_findings)
 from orion.exploration.findings import Draft, EvidenceNotOpened, Touch
 from orion.exploration.rules import ChainLimits, Start
-from orion.exploration.trail import Trail
+from orion.exploration.trail import HUB_OVER, Trail
 from orion.refs import ref_kind
+from orion.schemas.agenda import REASON_CAP, REQUEST_REF
 from orion.schemas.exploration import HIDDEN_WORK_FIELDS as HIDDEN
-from orion.schemas.exploration import (ExplorationFindingV1, ExplorationLimitsV1, ExplorationRequestV1, ExplorationStepV1, ExplorationWorkV1,
+from orion.schemas.exploration import (ExplorationFindingV1, ExplorationLimitsV1, ExplorationOptionV1, ExplorationRequestV1, ExplorationStepV1, ExplorationWorkV1,
                                        LinkCandidateV1, WorkChainV1)
 
 logger = logging.getLogger("orion-explorer.coordinator")
@@ -40,17 +44,40 @@ END_TRIES = 3                       # a look whose end can not be stored is read
 EARLIER_WORKS = 50
 LOOKS_FOLLOWED = 5
 THINGS_CHECKED = 3
-PRESENCE_OFF, DATABASE_TIME, A_WORKER = "presence_off", "database_time", "a_worker"
+TELL_SEC = 2.0
+PRESENCE_OFF, DATABASE_TIME, A_WORKER, AGENDA_UNREAD = "presence_off", "database_time", "a_worker", "agenda_unread"
+GRAPH_THINGS = ("referent", "graph_node")
 
 PresenceNow = Callable[[], Awaitable[tuple[str, str, str]]]
+# The saved agenda as it is stored (None: no such key), and why it could not be read.
+AgendaNow = Callable[[], Awaitable[tuple[Optional[str], Optional[str]]]]
+Tell = Callable[[ExplorationFindingV1], Awaitable[None]]
+
+
+@dataclass(frozen=True)
+class Around:
+    """What the next step is chosen from."""
+
+    visits: Mapping[str, int]
+    named_at: Mapping[str, datetime]
+    opened_at: Mapping[str, datetime]
+    too_far: tuple[str, ...]
+
+
+def in_domain(ref: str, said: Direction) -> str:
+    """A named thing belongs to memory and to the graph. An answer that allows either one allows it."""
+    return "graph" if ref_kind(ref) in GRAPH_THINGS and "graph" in said.domains else domain_of(ref)
 
 
 class Coordinator:
     """Chooses, admits and runs the looks. One instance for each process; the ledger is the only memory it needs."""
 
-    def __init__(self, settings: Settings, store: Store, readers: Readers, presence: PresenceNow, *, proposer: Optional[Proposer] = None, clock_kinds: Mapping[str, str] = {}, organ_of: Mapping[str, str] = {},
+    def __init__(self, settings: Settings, store: Store, readers: Readers, presence: PresenceNow, agenda: AgendaNow, *,
+                 tell: Optional[Tell] = None, proposer: Optional[Proposer] = None, clock_kinds: Mapping[str, str] = {}, organ_of: Mapping[str, str] = {},
                  rng: Optional[random.Random] = None, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
-        self.s, self.store, self.readers, self.presence = settings, store, readers, presence
+        self.s, self.store, self.readers, self.presence, self._agenda_now = settings, store, readers, presence, agenda
+        self.agenda = AgendaRead()
+        self.tell, self.told, self.tell_error = tell, 0, None
         self.proposer = proposer
         self.clock_kinds, self.organ_of = dict(clock_kinds), organ_of
         self.rng, self.now = rng or random.SystemRandom(), now
@@ -86,6 +113,11 @@ class Coordinator:
             self._last_pass = None
             await self.store.held_back(PRESENCE_OFF if presence == "off" else "switched_off")
             return 0
+        if not (await self.read_agenda()).known:
+            # Nobody knows whether Prime said not to. Like OFF: nothing starts, and nothing in line gets older.
+            self._last_pass, self.last["idle"] = None, f"{AGENDA_UNREAD}: {self.agenda.error}"
+            await self.store.held_back(AGENDA_UNREAD)
+            return 0
         gone = min((now - self._last_pass).total_seconds(), 10 * self.s.pass_sec) if self._last_pass else 0.0
         self._last_pass = now
         left = await self.time_left(now)
@@ -93,6 +125,8 @@ class Coordinator:
         free = self.s.workers - len(self._running)
         await self.store.waited(gone, DATABASE_TIME if left < self.s.look_db_seconds else A_WORKER)
         await self.store.expire(self.s.waiting_expires_hours * 3600, now)
+        await self.store.set_aside(set_aside_findings(self.agenda.agenda))
+        await self._take_asked_looks(now)
         await self._follow_changed_looks(now)
         if left < self.s.look_db_seconds:
             self.last["idle"] = DATABASE_TIME
@@ -101,15 +135,26 @@ class Coordinator:
             await self.proposer.run(now)
         started = 0
         while free > 0 and left >= self.s.look_db_seconds:
-            # What was started goes on; then a domain past its 24 h; then what earlier work asked for; then the draw.
-            work = (await self.store.next_in_line(started=True) or await self._due(now) or await self.store.next_in_line()
-                    or await self._next_check(now) or await self._draw(now, activation))
+            # What Prime asked for; then what was started goes on; then where an answer says to look first; then a domain past its
+            # 24 h; then what earlier work asked for; then the draw.
+            await self.read_agenda()
+            work = (await self.store.next_in_line(prime=True) or await self.store.next_in_line(started=True) or await self._preferred(now)
+                    or await self._due(now) or await self.store.next_in_line() or await self._next_check(now)
+                    or await self._draw(now, activation))
             if work is None:
                 self.last["idle"] = self.last["idle"] or "everything was looked at and has not changed since"
                 break
             await self._start(work, now)
             started, free, left = started + 1, free - 1, left - self.s.look_db_seconds
         return started
+
+    async def read_agenda(self) -> AgendaRead:
+        """Read again before every step. A read that fails keeps the last one, and health says so."""
+        raw, failed = await self._agenda_now()
+        was, self.agenda = self.agenda.error, read_agenda(self.agenda, raw, self.now(), failed=failed)
+        if self.agenda.error and self.agenda.error != was:
+            logger.warning("agenda_unread known=%s err=%s", self.agenda.known, self.agenda.error)
+        return self.agenda
 
     async def time_left(self, now: datetime) -> float:
         """Database time that may be used now, less what the running looks may still take."""
@@ -184,17 +229,64 @@ class Coordinator:
             self.cost = {r["domain"]: float(r["total_mean"]) for r in await self.store.cost(now - COST_OVER)}
             self._starts_at = now
 
+    async def _take_asked_looks(self, now: datetime) -> None:
+        """The looks Prime asked for, each once: in line, or refused with the reason. The rules are the same as for any other request."""
+        agenda = self.agenda.agenda
+        asked = [k for k in (agenda.looks if agenda else ()) if k.state == "asked" and (k.due_at is None or k.due_at > now)]
+        stored = await self.store.asked_already(k.request_id for k in asked) if asked else set()
+        for k in (k for k in asked if k.request_id not in stored):
+            ref, stop = openable(k.start_ref), direction_for(agenda, look_names(k.start_ref, request_id=k.request_id)).stop
+            why_not = f"stopped before it began: {stop}" if stop else None if ref else "an explorer can not open such a record"
+            await self._open_chain(ExplorationRequestV1(start_ref=ref or k.start_ref, why=k.why), now, root_kind="prime_request", domain=k.domain,
+                                   mode="request", asked_by=REQUEST_REF + k.request_id, started_by_prime=True, why_not=why_not)
+
+    async def _preferred(self, now: datetime) -> Optional[ExplorationWorkV1]:
+        """A thing an answer says to look at first. Stored as a request, so it counts in no comparison of modes."""
+        agenda = self.agenda.agenda
+        said = [d for d in (agenda.directions if agenda else ()) if d.prefer_refs]
+        if not said:
+            return None
+        await self._load_starts(now)
+        busy = {ref for ref, kind, _ in await self.store.recent_starts(now - rules.REPEAT_WINDOW) if kind == "explorer"}
+        opened = await self.store.opened_at({r for d in said for r in d.prefer_refs}, min(d.at for d in said))
+        start = preferred_start(agenda, self.starts, opened, skip=busy)
+        if start is None:
+            return None
+        by = [d for d in said if start.ref in d.prefer_refs]
+        newest = max(by, key=lambda d: d.at)
+        # A named thing is memory's too: without the graph user a graph look would only fail.
+        domain = "memory" if start.domain == "graph" and self.readers.graph is None else start.domain
+        return await self._open_chain(ExplorationRequestV1(start_ref=start.ref, why=f"{domain}: an answer says to look here first"), now,
+                                      root_kind="thing", domain=domain, mode="request",
+                                      asked_by=f"agenda_direction:{newest.direction_id}" if newest.direction_id else None,
+                                      started_by_prime=any(d.by == "prime" for d in by))  # what Prime started never supports itself
+
+    async def _free_starts(self) -> list[Start]:
+        """The starts no answer rules out."""
+        agenda = self.agenda.agenda
+        said = [d for d in (agenda.directions if agenda else ()) if d.avoid_refs]
+        named = await self._named_at(self.readers, {r for d in said for r in d.avoid_refs}, min(d.at for d in said)) if said else {}
+        return allowed_starts(agenda, self.starts, named_at=named)
+
+    async def _named_at(self, eyes: Readers, refs: Iterable[str], since: datetime) -> dict[str, datetime]:
+        try:
+            return await eyes.named_at(refs, since)
+        except Exception as exc:  # noqa: BLE001 -- not known: what an answer rules out stays ruled out
+            logger.warning("newer_records_unread err=%s", type(exc).__name__)
+            return {}
+
     async def _due(self, now: datetime) -> Optional[ExplorationWorkV1]:
         await self._load_starts(now)
-        for due in rules.due_domains(await self.store.last_looks(now - COST_OVER), now, {s.domain for s in self.starts}):
-            work = await self._choose("due", [s for s in self.starts if s.domain == due], now)
+        free = await self._free_starts()
+        for due in rules.due_domains(await self.store.last_looks(now - COST_OVER), now, {s.domain for s in free}):
+            work = await self._choose("due", [s for s in free if s.domain == due], now)
             if work is not None:
                 return work
         return None
 
     async def _draw(self, now: datetime, activation: str) -> Optional[ExplorationWorkV1]:
         # Without the graph user every graph look fails. The daily one says so; a drawn one would only say it again.
-        pool = [s for s in self.starts if s.domain != "graph" or self.readers.graph is not None]
+        pool = [s for s in await self._free_starts() if s.domain != "graph" or self.readers.graph is not None]
         return await self._choose(rules.draw_mode(self.s.shares(activation), self.rng), pool, now)
 
     async def _choose(self, mode: str, pool: list[Start], now: datetime) -> Optional[ExplorationWorkV1]:
@@ -231,18 +323,19 @@ class Coordinator:
                                       root_kind="link_candidate", domain=check_domain(c), mode="check", asked_by=f"link_candidate:{c.candidate_id}")
 
     async def _open_chain(self, request: ExplorationRequestV1, now: datetime, *, root_kind: str, domain: str, mode: str,
-                          asked_by: Optional[str] = None) -> Optional[ExplorationWorkV1]:
-        chain = WorkChainV1(chain_id=uuid4().hex, root_ref=request.start_ref, root_kind=root_kind, limits_json=asdict(self.limits),
-                            state="open", opened_at=now)
-        return await self._admit(request, None, chain, now, domain=domain, mode=mode, asked_by=asked_by)
+                          asked_by: Optional[str] = None, started_by_prime: bool = False, why_not: Optional[str] = None) -> Optional[ExplorationWorkV1]:
+        chain = WorkChainV1(chain_id=uuid4().hex, root_ref=request.start_ref, root_kind=root_kind, started_by_prime=started_by_prime,
+                            limits_json=asdict(self.limits), state="open", opened_at=now)
+        return await self._admit(request, None, chain, now, domain=domain, mode=mode, asked_by=asked_by, why_not=why_not)
 
     async def _admit(self, request: ExplorationRequestV1, parent: Optional[ExplorationWorkV1], new: Optional[WorkChainV1], now: datetime, *,
-                     domain: str, mode: str = "request", asked_by: Optional[str] = None) -> Optional[ExplorationWorkV1]:
-        """Store the request either way: in line, or refused with its reason. It belongs to its parent's chain or starts ``new``."""
+                     domain: str, mode: str = "request", asked_by: Optional[str] = None, why_not: Optional[str] = None) -> Optional[ExplorationWorkV1]:
+        """Store the request either way: in line, or refused with its reason. It belongs to its parent's chain or starts ``new``.
+        ``why_not``: the caller turns it away already."""
         chain_id = new.chain_id if new is not None else parent.chain_id
         chain = await self.store.chain_work(chain_id) if new is None else []
         recent = [] if mode == "check" else await self.store.recent_starts(now - rules.REPEAT_WINDOW)
-        why_not = rules.why_refused(request, parent, chain, recent, now, self.limits, mode=mode, replay_passed=self.replay_passed)
+        why_not = why_not or rules.why_refused(request, parent, chain, recent, now, self.limits, mode=mode, replay_passed=self.replay_passed)
         if mode == "context_led" and not why_not:
             # Before the row exists, so the first context-led look is never readable as one. If this can not be stored: no look.
             # The end of a day: a closing time to the second would name the look that set it.
@@ -254,7 +347,7 @@ class Coordinator:
         work = ExplorationWorkV1(
             work_id=uuid4().hex, kind=request.kind, chain_id=chain_id, parent_id=parent.work_id if parent else None, domain=domain,
             start_ref=request.start_ref, mode=mode, depth=parent.depth + 1 if parent else 1, why=request.why, asked_by=asked_by,
-            limits_json=limits.model_dump(), state="refused" if why_not else "admitted", reason=why_not, requested_at=now,
+            limits_json=limits.model_dump(), state="refused" if why_not else "admitted", reason=why_not and why_not[:REASON_CAP], requested_at=now,
             admitted_at=None if why_not else now, finished_at=now if why_not else None)
         await self.store.add_work(work, new)
         if why_not:
@@ -269,6 +362,7 @@ class Coordinator:
         limits, began = ExplorationLimitsV1(**work.limits_json), time.monotonic()
         read_before, wall_before = work.db_seconds, work.wall_seconds
         trail, failed = Trail(work.start_ref), [s.ref for s in work.steps_json if s.status != "opened"]
+        request_id = await self.store.request_of(work.chain_id)
 
         def bill() -> None:
             work.db_seconds = round(read_before + eyes.seconds, 4)
@@ -279,30 +373,51 @@ class Coordinator:
             trail.add(await eyes.open(ref, domain=work.domain, limit_sec=limits.db_seconds - work.db_seconds))
             bill()
         ref: Optional[str] = work.start_ref if not work.steps_json else work.steps_json[-1].took
-        stopped = None
-        while ref and len(work.steps_json) < limits.steps:
+        stopped, told, ended_by_answer = None, Direction(), False
+        while len(work.steps_json) < limits.steps:
             bill()
             if work.db_seconds >= limits.db_seconds or work.wall_seconds >= limits.wall_seconds:
-                stopped = "database_time: this look used its own limit" if work.db_seconds >= limits.db_seconds else "wall_time"
+                if ref is not None:
+                    stopped = "database_time: this look used its own limit" if work.db_seconds >= limits.db_seconds else "wall_time"
                 break
             if (await self.presence())[0] == "off":
+                if ref is None:     # it had nowhere left to go: only what it found is still to be stored
+                    break
                 work.state, work.waiting_on = "admitted", PRESENCE_OFF
                 await self.store.save_work(work)
                 return
+            said = await self._said(work, request_id, trail)
+            if said.stop:
+                stopped, ended_by_answer = said.stop, True
+                break
+            if not work.steps_json:
+                # Work that another look asked for may wait in line while an answer rules it out. What was asked for or drawn just now may not.
+                if work.parent_id and not allowed_options([ExplorationOptionV1(ref=work.start_ref, links=0, visits=0)], said,
+                                                          named_at=(await self._around(work, trail, eyes, said)).named_at,
+                                                          domain_of=lambda r: in_domain(r, said)):
+                    stopped, ended_by_answer = "an answer rules out where it starts", True
+                    break
+            elif said != told:
+                # The answer came after this step was chosen: choose again.
+                ref = self._next(trail, said, await self._around(work, trail, eyes, said), failed)
+                work.steps_json[-1].took = ref
+            told = said
+            if ref is None:
+                break
             got = await eyes.open(ref, domain=work.domain, limit_sec=min(limits.db_seconds - work.db_seconds,
                                                                          limits.wall_seconds - work.wall_seconds))
             trail.add(got)
-            near = {r for x in trail.links for r in (x.a, x.b)} | set(trail.same_time)
-            visits = await self.store.visits(near - {work.start_ref})
-            options, hubs = trail.options(ref, visits) if got.status == "opened" else ([], 0)
+            said = told = await self._said(work, request_id, trail, read=False)     # a look at a region knows which one only now
+            around = await self._around(work, trail, eyes, said)
+            options, hubs = trail.options(ref, around.visits) if got.status == "opened" else ([], 0)
+            options = allowed_options(options, said, named_at=around.named_at, domain_of=lambda r: in_domain(r, said))
             if got.status == "opened":
                 work.opened_refs.append(ref)
             else:
                 failed.append(ref)
             step = ExplorationStepV1(n=len(work.steps_json) + 1, at=self.now(), ref=ref, status=got.status, reason=got.reason,
                                      options=options, hubs_left_out=hubs, more=got.more, db_seconds=got.db_seconds)
-            too_far = [r for r in near if work.domain == "graph" and (trail.hops(r) or 0) > GRAPH_HOPS]
-            ref = trail.next_step(visits, skip=[*failed, *too_far]) if trail.opened else None
+            ref = self._next(trail, said, around, failed) if trail.opened else None
             step.took = ref if step.n < limits.steps else None
             work.steps_json.append(step)
             bill()
@@ -310,12 +425,14 @@ class Coordinator:
         if not trail.opened:
             first = work.steps_json[0] if work.steps_json else None
             why = f"{first.status}: {first.reason}" if first and first.status != "opened" else "unavailable: it could not be read again"
-            await self._finish(work, "failed", stopped or why)
+            await self._finish(work, "stopped" if ended_by_answer else "failed", stopped or why)
             return
         made, unchecked = await self._findings(work, trail, eyes, lambda: min(
             limits.db_seconds - read_before - eyes.seconds, limits.wall_seconds - wall_before - (time.monotonic() - began)))
-        asked = self._requests(work, trail, made, await self.store.visits(
-            {r for x in trail.links for r in (x.a, x.b)} | set(trail.same_time)), failed)
+        said = await self._said(work, request_id, trail)
+        if said.stop and not ended_by_answer:
+            stopped, ended_by_answer = said.stop, True
+        asked = [] if ended_by_answer else self._requests(trail, made, said, await self._around(work, trail, eyes, said), failed)
         work.result_json = {"findings": [f.finding_id for f in made], "requests": [r.model_dump(mode="json") for r in asked],
                             "domains": sorted({domain_of(r) for r in trail.opened}), **({"unchecked": unchecked} if unchecked else {})}
         bill()
@@ -328,12 +445,36 @@ class Coordinator:
             await self._admit(r, work, None, self.now(), domain="graph" if kept else domain_of(r.start_ref), asked_by=f"finding:{r.finding_id}")
         await self._finish(work, "stopped" if stopped else "done", stopped)
 
-    def _requests(self, work: ExplorationWorkV1, trail: Trail, made: list[ExplorationFindingV1], visits: Mapping[str, int],
+    async def _said(self, work: ExplorationWorkV1, request_id: Optional[str], trail: Trail, *, read: bool = True) -> Direction:
+        """What the answers say about this look now."""
+        if read:
+            await self.read_agenda()
+        start = trail.opened.get(work.start_ref)
+        look = start.facts.get("look") if start else None
+        return direction_for(self.agenda.agenda, look_names(work.start_ref, chain_id=work.chain_id, request_id=request_id,
+                                                            region_id=look["region_id"] if look else None))
+
+    async def _around(self, work: ExplorationWorkV1, trail: Trail, eyes: Readers, said: Direction) -> Around:
+        near = {r for x in trail.links for r in (x.a, x.b)} | set(trail.same_time)
+        return Around(
+            visits=await self.store.visits(near - {work.start_ref}),
+            named_at=await self._named_at(eyes, said.avoid, min(said.avoid.values())) if said.avoid else {},
+            opened_at=await self.store.opened_at(said.prefer, min(said.prefer.values())) if said.prefer else {},
+            too_far=tuple(r for r in near if work.domain == "graph" and (trail.hops(r) or 0) > GRAPH_HOPS))
+
+    @staticmethod
+    def _next(trail: Trail, said: Direction, around: Around, skip: Iterable[str]) -> Optional[str]:
+        # Too far from the start is a limit on the draw. A thing an answer names is taken wherever it is.
+        ahead = [*skip, *(r for r in around.too_far if r not in said.prefer)]
+        return next_step(trail, around.visits, said, named_at=around.named_at, opened_at=around.opened_at, domain_of=lambda r: in_domain(r, said),
+                         skip=ahead)
+
+    def _requests(self, trail: Trail, made: list[ExplorationFindingV1], said: Direction, around: Around,
                   failed: Iterable[str]) -> list[ExplorationRequestV1]:
         """A look that found something may ask for what it had no steps left for: its best options not opened."""
         out, skip = [], list(failed)
         for _ in range(self.limits.children if made else 0):
-            ref = trail.next_step(visits, skip=skip)
+            ref = self._next(trail, said, replace(around, too_far=()), skip)
             if ref is None:
                 break
             skip.append(ref)
@@ -395,6 +536,9 @@ class Coordinator:
     async def _store_finding(self, draft: Draft, work: ExplorationWorkV1, trail: Trail,
                              opened_before: Iterable[str], made: list[ExplorationFindingV1], *, look_id: Optional[str] = None) -> None:
         earlier = await self.store.findings(self.now() - EARLIER, things=draft.things)
+        # Kept with the finding: what the graph says is a hub is in no table that the route could ask later.
+        if hubs := [r for r in draft.things if trail.degree.get(r, 0) > HUB_OVER]:
+            draft.detail["hubs"] = hubs
         try:
             row = findings.as_finding(draft, finding_id=uuid4().hex, chain_id=work.chain_id, found_at=self.now(), opened=trail.opened,
                                       earlier=earlier, earlier_opened=opened_before, work_id=work.work_id, look_id=look_id)
@@ -404,6 +548,20 @@ class Coordinator:
         if row is not None:
             await self.store.add_finding(row)
             made.append(row)
+            await self._tell(row)
+
+    async def _tell(self, row: ExplorationFindingV1) -> None:
+        """orion-mind reads the stored row sooner. A message that is lost costs the wait for its next read, and never the look."""
+        if self.tell is None:
+            return
+        try:
+            async with asyncio.timeout(TELL_SEC):
+                await self.tell(row)
+        except Exception as exc:  # noqa: BLE001
+            self.tell_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+            logger.warning("finding_not_announced finding_id=%s err=%s", row.finding_id, self.tell_error)
+            return
+        self.told, self.tell_error = self.told + 1, None
 
     # --- checking a possible link ---------------------------------------------------------------------------------------------------
 
@@ -465,8 +623,15 @@ class Coordinator:
 
     def health(self) -> dict[str, Any]:
         return {**self.last, "running": len(self._running), "starts": len(self.starts), "last_error": self.last_error,
+                "agenda": self._agenda_health(), "findings_told": self.told, "tell_error": self.tell_error,
                 "scout_looks": self.store.looks_error or "ok", "scouts_shadow": self.s.scouts_shadow, "starts_unread": self.readers.starts_unread, "graph": self.readers.graph_state(),
                 "possible_links_error": self.proposer.last_error if self.proposer else None}
+
+    def _agenda_health(self) -> dict[str, Any]:
+        """``error``: why the newest read gave nothing; the looks then go by the last one read, at ``read_at``."""
+        a = self.agenda
+        return {"known": a.known, "read_at": a.read_at, "error": a.error, "epoch": a.agenda.epoch if a.agenda else None,
+                "seq": a.agenda.seq if a.agenda else None, "directions": len(a.agenda.directions) if a.agenda else 0}
 
     async def report(self, *, hide: bool) -> dict[str, Any]:
         """GET /exploration/now."""

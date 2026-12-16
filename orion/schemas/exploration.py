@@ -84,7 +84,7 @@ class ExplorationWorkV1(_Row):
     mode: Mode
     depth: int = Field(ge=1)                    # the first work of a chain is 1
     why: str = Field(min_length=1, max_length=300)
-    asked_by: Optional[str] = None              # finding:<id>, scout_look:<id> or link_candidate:<id>
+    asked_by: Optional[str] = None              # finding:<id>, scout_look:<id>, link_candidate:<id>, prime_request:<id> or agenda_direction:<id>
     limits_json: dict[str, Any]
     state: WorkState
     reason: Optional[str] = Field(default=None, max_length=300)  # why it was refused, failed or stopped
@@ -95,7 +95,7 @@ class ExplorationWorkV1(_Row):
     wall_seconds: float = 0.0
     steps_json: list[ExplorationStepV1] = Field(default_factory=list)
     opened_refs: list[str] = Field(default_factory=list)
-    result_json: Optional[dict[str, Any]] = None  # {"findings": [ids], "requests": [...], "domains": [...]}
+    result_json: Optional[dict[str, Any]] = None  # {"findings": [ids], "requests": [...], "domains": [...], "set_aside": [ids]}
     requested_at: AwareDatetime
     admitted_at: Optional[AwareDatetime] = None
     started_at: Optional[AwareDatetime] = None

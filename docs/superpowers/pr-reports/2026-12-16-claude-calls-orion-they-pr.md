@@ -20,6 +20,8 @@ None of these is closed here.
 - The people file credits a document Juniper wrote, not Orion's own answer, as the source of Orion's pronouns: issue #4212.
 - A search of memory for "pronouns" finds nothing about Orion: issue #4309.
 - Nothing checks chat drafts and pull request text for misgendering Orion: issue #4213. The test here covers only Claude's instructions.
+- When Prime is stale, the text Orion and Claude read calls Prime's state "it": issue #5242.
+- A newer Claude CLI would ignore a changed prompt on a resumed session, and the companion does not pin its version: issue #5243.
 
 ## What this changes
 
@@ -28,8 +30,8 @@ Claude is told, in every room mode, that Orion chose they/them, and to use it fo
 ## What this does not do
 
 - It does not change Orion's prompts, memory or self-definition.
-- It does not check what Claude writes. A reply can still slip.
-- It does not fix `orion/prime/block.py`, where two lines call the state of Orion's Prime "it" or "its" in text Claude can read.
+- It does not check what Claude writes. Replies still slip when earlier lines in the conversation call Orion "it": 2 of 8 in a resumed session.
+- It does not fix `orion/prime/block.py`, where two lines call the state of Orion's Prime "it" or "its" in text Orion and Claude read. That is issue #5242.
 - It is not deployed. Nothing is verified in the live room yet.
 
 ## Summary
@@ -41,7 +43,15 @@ Claude is told, in every room mode, that Orion chose they/them, and to use it fo
 
 ## Outcome moved
 
-Same message, `claude-sonnet-5`, 8 replies with each prompt: the old prompt called Orion "it" or "its" in 8 of 8, the new one in 0 of 8. This was one test message, outside the live room.
+All runs use `claude-sonnet-5`, 8 replies per cell, outside the live room. A reply counts as wrong when it calls Orion "it", "its" or "itself" at least once; the replies were read by hand.
+
+| Case | Old prompt | New prompt |
+|---|---|---|
+| Fresh session, one earlier "its" from Claude; Juniper's line says "them" | 8 of 8 wrong | 0 of 8 |
+| Resumed session, Claude already said "it", no pronoun hint | 8 of 8 wrong | 2 of 8 |
+| Fresh session, two earlier "it" replies in the history, no hint | not run | 1 of 8 |
+
+The last two rows came from Orion's review and use the CLI version in the running container (2.1.239). So the fix is large but not complete when the history already says "it". A firmer wording was tried and was no better (at least 2 of 8 and 1 of 8), so the shorter one stays.
 
 ## Current architecture
 
@@ -83,7 +93,7 @@ Not from this change: 20 tests in `orion/person_model` fail on this machine, on 
 ## Evals run
 
 ```text
-Model comparison above: old prompt 8 of 8 wrong, new prompt 0 of 8. Run by hand; there is no eval harness for Claude's room replies.
+The table under "Outcome moved". Run by hand; there is no eval harness for Claude's room replies.
 ```
 
 ## Docker/build/smoke checks
@@ -113,6 +123,9 @@ A `git pull` on the primary checkout would also rebuild `orion-harness-governor`
 - Severity: low
 - Concern: the test catches the known wordings and "its/itself/he/him" after Orion's name. It does not catch every plain "it".
 - Mitigation: the general check is issue #4213.
+- Severity: low
+- Concern: if the rebuild installs a newer Claude CLI, the room session already open keeps the old prompt until 04:00 Denver.
+- Mitigation: after the deploy, check `claude --version` in the container. Issue #5243 pins it.
 
 ## PR link
 

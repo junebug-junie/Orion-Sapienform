@@ -156,7 +156,7 @@ An independent review subagent read it. It found no way for the coin to be biase
 
 ## Restart required
 
-Decide issue #5228 before merging: a pull of main can apply the migration and rebuild services by itself, and the test starts on deploy.
+A pull of main can apply the migration and rebuild services by itself, and the test starts on deploy. Recommended first: merge the code that reads the result (issue #5221).
 
 Each step needs Juniper's yes, in this order. The migrations and grants of PR #5220 and PR #5223 come first.
 
@@ -173,9 +173,9 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Concern: offers spend Prime's thoughts, 24 a day at most, and could crowd out promises to Juniper.
 - Mitigation: no win counts once 20 thoughts are used, at most 8 count in a day, and an older promise pulls harder. Turn it off with `ATTENTION_WIN_OFFERS_ENABLED=false` and a restart. Stop early if promises settled per week halve.
 
-- Severity: medium. Juniper decides before the test starts (issue #5228). The test starts by itself once this is deployed, so do not deploy before that.
+- Severity: medium. Decided by Juniper on 2026-12-16 (issue #5228, option A): keep the design.
 - Concern (Orion's second review): an offer adds a thought, and a thought alone can lead to an act. Over the last 14 days 33 of 206 Prime thoughts had a `make` or `ask` act within 15 minutes, and 20% of random 2-hour windows held one. So one extra ordinary thought would add about 13 points with nothing about the winner in it. Question 1 alone cannot show that the winner mattered.
-- Mitigation: the design already keeps the feature only if question 2, whether the act is about the winner, passes too. Whether that is enough is the decision.
+- Mitigation: the design already keeps the feature only if question 2, whether the act is about the winner, passes too. A pass on question 1 alone is reported as "a wake leads to acts".
 
 - Severity: medium
 - Concern (Orion's third review): an act can score as "about the winner" just by repeating the offer's own words, and the code that grades this is not written yet (issue #5221).
@@ -185,7 +185,7 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Concern: the blind is partial. Orion can read the attention log and the want ledger, and work out what was held back. Orion also read the rules during this review, so the test does not start from "never looked".
 - Mitigation: the report says so. Splitting the result by whether Orion looked cannot settle it: with about 41 wins per arm, a true 20-point rise would show only about half the time. That split decides nothing, and looking does not stop the test.
 
-Issues opened: issue #5221, issue #5225, issue #5228 (the decision above). Issues closed: none.
+Issues opened: issue #5221, issue #5225, issue #5228. Issues closed: issue #5228 (decided, option A).
 
 ## PR link
 

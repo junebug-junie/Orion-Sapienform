@@ -311,6 +311,7 @@ CURIOSITY_RUNS_DAYS = 4  # covers a nomination's whole horizon (48 h focus TTL +
 NOW_PATH = "/temporal-self/now"
 NOW_USE_PATH = "/temporal-self/now/use"
 THOUGHT_ATTENTION_PATH = "/prime/thought-attention"  # what woke the thought and what its attention line named
+THOUGHT_ATTENTION_TIMEOUT_SEC = 3.0
 NOW_ORGAN = "prime"
 NOW_SINCE_MARGIN_SEC = 120.0
 NOW_USE_TIMEOUT_SEC = 10.0
@@ -473,6 +474,9 @@ class PrimeRuntime(MindLoopRuntime):
         # The now's use POST: its own short timeout on the real client (an injected post_json, in tests, serves it).
         self._post_use = (functools.partial(_post_json, timeout=NOW_USE_TIMEOUT_SEC) if post_json is _post_json
                           else post_json)
+        # The per-thought record: shorter still, because it runs before the thought's state is saved.
+        self._post_record = (functools.partial(_post_json, timeout=THOUGHT_ATTENTION_TIMEOUT_SEC)
+                             if post_json is _post_json else post_json)
         # The day letter (Part 3): its own record, saved under dl.DAY_LETTER_KEY.
         self.day_letter = dl.PrimeDayLetterStateV1()
         self._day_letter_checked_at: Optional[datetime] = None
@@ -528,7 +532,7 @@ class PrimeRuntime(MindLoopRuntime):
         self.read_active_projects: Callable[[], list[dict[str, Any]]] = (
             lambda: _active_project_rows(_schema_dsn))
         # What this thought was woken by and what its attention line named; posted when it ends (_after_think). None: no
-        # thought reached the model, or the line is off.
+        # thought reached the model.
         self._schema_row: Optional[dict[str, Any]] = None
         self._thought_attention: Optional[dict[str, Any]] = None
         self._hunger_read_at: Optional[datetime] = None
@@ -1529,12 +1533,12 @@ class PrimeRuntime(MindLoopRuntime):
                                                     evidence_clock=inputs.evidence_clock,
                                                     contest=self._contest_on(),
                                                     stretch=bool(episode_ids(inputs.stretch))), frame)
-        if reply.kind == "model" and self._attention_schema_on():
-            need = self._thought_need
+        if reply.kind == "model":
+            need = self._thought_need  # its ref is cut at REF_CAP, so the listed refs are too: the two must compare equal
             self._thought_attention = {
                 "thought_id": self._thought_id, "thought_at": now.isoformat(), "woke_ref": need.ref if need else None,
-                "event_refs": event_ids(inputs) if inputs.event_mode else [], "did_something": None,
-                **al.line_facts(self._schema_row, inputs.attention_schema or "")}
+                "event_refs": [r[:hg.REF_CAP] for r in event_ids(inputs)] if inputs.event_mode else [],
+                "did_something": None, **al.line_facts(self._schema_row, inputs.attention_schema)}
         self._now_after_call(orion_now, reached=reply.kind == "model")
         self._stretch_after_call(inputs.stretch, reached=reply.kind == "model")
         reply.context.update(focus_pending=focus_pending, focus_unread=focus_unread,
@@ -1573,7 +1577,7 @@ class PrimeRuntime(MindLoopRuntime):
             return
         url = f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{THOUGHT_ATTENTION_PATH}"
         try:
-            await asyncio.to_thread(self._post_use, url, rec)
+            await asyncio.to_thread(self._post_record, url, rec)
         except Exception as exc:  # noqa: BLE001
             logger.warning("prime_thought_attention_unstored thought=%s err=%s: %s", rec["thought_id"],
                            type(exc).__name__, str(exc)[:160])
@@ -2006,9 +2010,12 @@ class PrimeRuntime(MindLoopRuntime):
                                shown_experience=citable,
                                evidence_clock=self._evidence_clock_on(), contest=self._contest_on())
         if self._thought_attention is not None:
-            # Before any gate clears the move: a move tried and refused is still interest, not silence.
+            # Before any gate clears the move: a move tried and refused is still interest, not silence. So is a concern
+            # that has to wait because every slot is full.
+            held = {c.concern_id for c in self.state.waiting}
+            waits = any(c.concern_id not in held for c in applied.state.waiting)
             self._thought_attention["did_something"] = bool(applied.move is not None or applied.move_refusal
-                                                            or applied.added or applied.dropped)
+                                                            or applied.added or applied.dropped or waits)
         if inputs.event_mode:
             new = set(applied.added)
             for c in applied.state.concerns:

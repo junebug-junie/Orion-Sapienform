@@ -6,6 +6,8 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 from orion.prime.attention_line import HEADER, PrimeThoughtAttentionV1
+from orion.prime.state import PrimeConcernV1, PrimeStateV1
+from test_prime_event_intake import EVENTS, _event_runtime
 from test_prime_loop import MOVE, T0, runtime
 
 LIVE_MODEL = {
@@ -29,7 +31,6 @@ def _rt(*, on=True, dsn="postgresql://x/y", read=None):
 
     rt.read_attention_schema_row = read or default_read
     rt.schema_reads = reads
-    rt._post_use = lambda url, body: {"stored": True}  # never the network
     return rt
 
 
@@ -84,21 +85,17 @@ def test_the_shipped_default_is_on():
 
 # --- what each thought was woken by and what its line named (attention winner design, patch 3) ---------------------
 
+IDLE = {"reading": "nothing needs me", "concerns": {}}
 
-def _recorded(rt, answer=None, *, fail=False):
-    posts = []
 
-    def post(url, body):
-        posts.append((url, dict(body)))
-        if fail:
-            raise ConnectionError("durable-runs down")
-        return {"stored": True}
-
-    rt._post_use = post
+def _recorded(rt, answer=None):
     if answer is not None:
         rt.llm.answer = answer
     asyncio.run(rt.tick())
-    return [b for u, b in posts if u == "http://dr:8121/prime/thought-attention"]
+    for url, body in rt.thought_records:
+        assert url == "http://dr:8121/prime/thought-attention"
+        PrimeThoughtAttentionV1.model_validate(body)
+    return [b for _, b in rt.thought_records]
 
 
 def test_each_thought_stores_the_winner_its_line_named_and_that_it_acted():
@@ -106,24 +103,69 @@ def test_each_thought_stores_the_winner_its_line_named_and_that_it_acted():
     assert rec["line_loop_id"] == "open-loop-f24f69eaa370" and rec["line_absent"] is None
     assert rec["thought_at"] == T0.isoformat() and rec["woke_ref"] is None  # a pending change woke it
     assert rec["did_something"] is True
-    PrimeThoughtAttentionV1.model_validate(rec)
 
 
 def test_a_thought_that_changes_nothing_is_stored_as_nothing_and_the_line_says_why_it_is_absent():
     rt = _rt(read=lambda: {"generated_at": T0 - timedelta(minutes=11), "self_model_json": LIVE_MODEL})
-    [rec] = _recorded(rt, {"reading": "nothing needs me", "concerns": {}})
+    [rec] = _recorded(rt, IDLE)
     assert rec["did_something"] is False and rec["line_loop_id"] is None and "11 min old" in rec["line_absent"]
 
 
-def test_an_unusable_answer_is_unknown_not_did_nothing():
+def test_an_offer_that_wakes_a_thought_is_its_woke_ref_and_is_in_its_list():
+    rt = _event_runtime(IDLE, events={**EVENTS, "wants": [*EVENTS["wants"], {
+        "want_id": "w9", "family": "attention.win", "event_ref": "orion_ask:k9", "salience": 0.95, "value_rank": 0.9, "net": 0.9,
+        "decided_at": (T0 - timedelta(hours=9)).isoformat(), "expires_at": (T0 + timedelta(hours=3)).isoformat(),
+        "label": "x"}]})
+    rt.s = SimpleNamespace(**{**vars(rt.s), "PRIME_HUNGER_NEEDS_ENABLED": True})
+    rt.state = PrimeStateV1(last_thought_at=T0 - timedelta(hours=1), seen_binding=[])
+    [rec] = _recorded(rt)
+    assert rec["woke_ref"] == "orion_ask:k9"
+    assert rec["event_refs"] == ["orion_ask:k1", "world_pulse_read_seed:s1", "orion_ask:k9"]
+    assert rec["did_something"] is False and rec["line_absent"] == "the line is off"
+
+
+def test_only_a_concern_is_still_something_and_so_is_one_that_waits_for_a_slot():
+    add = {"reading": "r", "concerns": {"add": [{"text": "afternoon heat", "arc_id": "arc1"}]}, "move": None}
+    assert _recorded(_rt(), add)[0]["did_something"] is True
+    rt = _rt()
+    rt.s = SimpleNamespace(**{**vars(rt.s), "PRIME_CONCERN_CONTEST_ENABLED": True})
+    rt.state = PrimeStateV1(concerns=[PrimeConcernV1(concern_id=f"{i:016x}", text=f"c{i}", opened_at=T0, last_evidence_at=T0)
+                                      for i in range(3)])
+    [rec] = _recorded(rt, add)
+    assert len(rt.state.waiting) == 1 and rec["did_something"] is True
+
+
+def test_a_refused_move_is_something():
+    rt = _rt()  # taking a concern on is switched off here, so the move is refused
+    [rec] = _recorded(rt, {"reading": "r", "concerns": {}, "move": {"kind": "take_on", "concern_id": "0" * 16, "why": "w"}})
+    assert rec["did_something"] is True
+
+
+def test_a_thought_that_never_concluded_is_unknown_and_one_that_never_ran_is_not_stored():
     rt = _rt()
     rt._parse_answer = lambda parsed: (None, "not an answer")
-    [rec] = _recorded(rt)
-    assert rec["did_something"] is None
-
-
-def test_a_failed_post_never_fails_the_thought_and_the_flag_off_posts_nothing():
+    assert _recorded(rt)[0]["did_something"] is None
     rt = _rt()
-    assert len(_recorded(rt, fail=True)) == 1
-    assert rt.state.last_thought_at == T0
-    assert _recorded(_rt(on=False)) == []
+
+    async def no_model(*a, **k):
+        return SimpleNamespace(kind="error", error="down", context={})
+
+    rt._ask_model = no_model
+    try:
+        asyncio.run(rt.tick())
+    except Exception:  # noqa: BLE001 -- the stub reply is only good enough to reach the hook
+        pass
+    assert rt.thought_records == []
+
+
+def test_one_record_per_thought_a_failed_post_never_fails_it_and_the_line_off_still_records_the_wake():
+    rt = _rt()
+
+    def down(url, body):
+        raise ConnectionError("durable-runs down")
+
+    rt._post_record = down
+    asyncio.run(rt.tick())
+    assert rt.state.last_thought_at == T0 and rt._thought_attention is None
+    [rec] = _recorded(_rt(on=False))
+    assert rec["line_absent"] == "the line is off" and rec["did_something"] is True

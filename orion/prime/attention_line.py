@@ -157,12 +157,14 @@ class PrimeThoughtAttentionV1(BaseModel):
         return self
 
 
-def line_facts(row: Optional[Mapping[str, Any]], line: str) -> dict[str, Optional[str]]:
-    """What the shown ``line`` named, for storage. ``row``: the row it was built from (None: no row, or a failed read).
+def line_facts(row: Optional[Mapping[str, Any]], line: Optional[str]) -> dict[str, Optional[str]]:
+    """What the shown ``line`` named, for storage (None: the line is switched off). ``row``: the row it was built from (None: no row, or a failed read).
     Reads the line first, so a stale or unreadable row can never be stored as a winner the thought did not see."""
     def absent(why: str) -> dict[str, Optional[str]]:
         return {"line_loop_id": None, "line_label": None, "line_absent": why[:300]}
 
+    if line is None:
+        return absent("the line is off")
     if line.startswith("(absent"):
         return absent(line.strip("()"))
     model = (row or {}).get("self_model_json")

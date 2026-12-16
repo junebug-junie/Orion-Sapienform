@@ -431,7 +431,11 @@ def commission(agenda: PrimeAgendaV1, look: CommissionedLookV1, now: datetime, t
     item = AgendaItemV1(item_id=new_id(), epoch=agenda.epoch, n=agenda.items_opened + 1, rev=1, thread_id=look.thread_id, kind="request",
                         request_id=look.request_id, owner="orion-explorer", refs=[look.start_ref], start_ref=look.start_ref, opened_at=now,
                         due_at=now + ttl, label=look.why)
-    return _settle(agenda, agenda.model_copy(update={"looks": [*agenda.looks, look], "items": [*agenda.items, item],
+    # A look for a thread goes by what was said about that thread. The answer that says so is stored before the look exists, often in the same
+    # thought, so it can not name it yet. A stop is about the work of that time. Where the look itself says otherwise, the newer one counts.
+    directions = [d.model_copy(update={"applies_to": [REQUEST_REF + look.request_id, *d.applies_to][:APPLIES_MAX]})
+                  if look.thread_id and d.thread_id == look.thread_id and d.action != "stop" else d for d in agenda.directions]
+    return _settle(agenda, agenda.model_copy(update={"looks": [*agenda.looks, look], "items": [*agenda.items, item], "directions": directions,
                                                      "items_opened": item.n}), now), None
 
 

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from orion.exploration.direction import direction_for, look_names
 from orion.exploration.findings import source_keys
 from orion.prime import agenda as ag
 from orion.prime import hunger as hg
@@ -476,6 +477,18 @@ def test_a_commissioned_look_from_the_question_to_its_end():
     assert ag.hear_looks(quiet, [done], T0 + H).items[0].prime_answer == "none_before_close"
     lost = ag.refresh(quiet, regions={}, held=(), now=T0 + 72 * H)
     assert (lost.looks[0].state, lost.items[0].reason) == ("expired", "no end heard in 72 h")
+
+
+def test_a_look_for_a_thread_goes_by_what_was_said_about_that_thread_before_it():
+    """The usual case is one thought: it answers the thread and asks for a look there (tests/test_prime_closed_loop_postgres.py)."""
+    a = admit(finding("a"), finding("z", ["m:9"], kind="contradiction"))
+    a, _ = say(a, "keep", thread(a, "a"), avoid_refs=["m:2"])
+    a, _ = say(a, "stop", thread(a, "a"), reason="enough for today")
+    a, _ = say(a, "keep", thread(a, "z"), avoid_refs=["m:3"])
+    named = lambda t: ag.commission(a, LOOK.model_copy(update={"thread_id": t}), T0)[0]  # noqa: E731
+    told = direction_for(named(thread(a, "a").thread_id), look_names(LOOK.start_ref, request_id="r1"))
+    assert set(told.avoid) == {"m:2"} and told.stop is None
+    assert not direction_for(named(None), look_names(LOOK.start_ref, request_id="r1")).avoid
 
 
 @pytest.mark.parametrize("action", ["narrow", "widen", "stop"])

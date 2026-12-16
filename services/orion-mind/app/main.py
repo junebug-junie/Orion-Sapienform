@@ -328,8 +328,7 @@ async def presence() -> dict:
 #
 # Two lanes, each one run at a time. With a single lane, Juniper's turn could wait up to 180 s behind a
 # background run before the GPU pool, which ranks her turn first, ever saw it (issue #5284). Her turns still go
-# one at a time: model replies come back on a channel named after the turn's correlation id
-# (app/llm_client.py), so two overlapping runs of one turn could read each other's answers.
+# one at a time among themselves, as before.
 _MIND_RUN_LOCK = asyncio.Lock()  # background
 _MIND_LIVE_LOCK = asyncio.Lock()  # Juniper's turns (engine.carries_live_turn)
 SLOT_WAIT_KEY = "slot_wait_ms"

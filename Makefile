@@ -51,7 +51,7 @@ test-actions:
 env-check:
 	@python3 scripts/sync_local_env_from_example.py --check $(ARGS)
 
-# NOTE: CLAUDE.md §17 describes a `make agent-check` target chaining
+# NOTE: the old CLAUDE.md §17 described a `make agent-check` target chaining
 # check_env_template_parity.py, check_schema_registry.py, check_bus_channels.py,
 # and this check -- confirmed 2026-07-12 that `agent-check` itself and the
 # first two of those three scripts do not exist in this repo. Not built here
@@ -283,25 +283,25 @@ check-merge-domination:
 check-concept-relation-digest-liveness:
 	@python scripts/check_concept_relation_digest_liveness.py $(if $(MAX_AGE_HOURS),--max-age-hours $(MAX_AGE_HOURS),)
 
-# Labels attention_salience_trace loops that were scored, never explicitly
-# closed by a human (Resolve/Dismiss in the Hub), and then stopped being
-# re-scored -- writes attention_loop_outcome verdict=decayed_unattended and
-# suppresses the theme out of the Hub's pending-attention panel (never out of
-# live reverie selection -- see the script's own docstring). This is the actual
+# Labels attention_salience_trace loops that were scored, never closed, and
+# then stopped being re-scored -- writes attention_loop_outcome
+# verdict=decayed_unattended, which the temporal self reads. This is the actual
 # cron entry point; run on a schedule via host crontab, same as
 # concept-relation-digest. Requires POSTGRES_URI.
 attention-loop-decay-digest:
 	@python scripts/attention_loop_decay_digest.py $(if $(DRY_RUN),--dry-run,)
 
-# Fail-safe for the above: fails if the most-overdue decay-eligible loop
-# exceeds its own min-silence threshold by more than --max-overshoot-hours
-# (default 3h), which only happens if the digest cron entry died, was dropped
-# after a host migration, or the job is crashing. Requires POSTGRES_URI.
 # Lived-name check readout and floor (PR #4671, #4784): pairs by who minted them, traced turns, typed-prompt
 # sources. Read only, as orion_readonly. Exit 1 on a floor failure. Cron-ready like the line below.
 check-lived-name-check:
 	@python3 scripts/check_lived_name_check.py $(if $(DAYS),--days $(DAYS),)
 
+# Fail-safe for attention-loop-decay-digest: fails if the most-overdue decay-eligible loop
+# exceeds its own min-silence threshold by more than --max-overshoot-hours
+# (default 3h), which only happens if the digest cron entry died, was dropped
+# after a host migration, or the job is crashing. Also fails when no chat loop
+# was traced in the last 48h: then check the trace writer, not cron. Requires
+# POSTGRES_URI.
 check-attention-loop-decay-liveness:
 	@python scripts/check_attention_loop_decay_liveness.py $(if $(MAX_OVERSHOOT_HOURS),--max-overshoot-hours $(MAX_OVERSHOOT_HOURS),)
 

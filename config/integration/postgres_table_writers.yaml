@@ -84,6 +84,7 @@ meta:
     - {table: public.substrate_feedback_control_reductions, dropped_by: services/orion-sql-db/manual_migration_retire_feedback_consolidation_rungs_drop.sql}
     - {table: public.substrate_feedback_frames, dropped_by: services/orion-sql-db/manual_migration_retire_feedback_consolidation_rungs_drop.sql}
     - {table: public.substrate_policy_decision_frames, dropped_by: services/orion-sql-db/manual_migration_retire_proposal_policy_dispatch_rungs_drop.sql}
+    - {table: public.substrate_prediction_raw_reading, dropped_by: services/orion-sql-db/manual_migration_retire_prediction_raw_reading_drop.sql}
     - {table: public.substrate_proposal_frames, dropped_by: services/orion-sql-db/manual_migration_retire_proposal_policy_dispatch_rungs_drop.sql}
     - {table: public.substrate_schema_candidates, dropped_by: services/orion-sql-db/manual_migration_retire_feedback_consolidation_rungs_drop.sql}
     - {table: public.substrate_tensor_slices, dropped_by: services/orion-sql-db/manual_migration_retire_feedback_consolidation_rungs_drop.sql}
@@ -172,6 +173,9 @@ services:
       ref: orion/core/storage/memory_cards.py
       primary_basis: most write paths (tie broken by name)
       shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT]
+        ref: orion/core/storage/memory_cards.py
       - service: orion-hub
         privileges: [INSERT, SELECT]
         ref: orion/core/storage/memory_cards.py
@@ -180,6 +184,9 @@ services:
       ref: orion/core/storage/memory_cards.py
       primary_basis: most write paths (tie broken by name)
       shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT, SELECT]
+        ref: orion/core/storage/memory_cards.py
       - service: orion-hub
         privileges: [INSERT, UPDATE, SELECT]
         ref: orion/core/storage/memory_cards.py
@@ -249,6 +256,7 @@ services:
     - public.cabinet_ambient_spike
     - public.chat_history_log
     - public.curiosity_finding_bet
+    - public.curiosity_focus_request
     - public.curiosity_offer_decisions
     - public.curiosity_run_outcomes
     - public.dev_economics_ledger_log
@@ -394,8 +402,17 @@ services:
     - name: public.episode_memory_referent
       privileges: [INSERT, SELECT]
       ref: orion/memory/episode/store.py
+    - name: public.experience_blind_window
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/experience_graph.py
+    - name: public.experience_edge
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/experience_graph.py
     - name: public.experience_shown
       privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/temporal_self_store.py
+    - name: public.experience_shown_shuffle
+      privileges: [INSERT, DELETE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
     - name: public.experience_use
       privileges: [INSERT, DELETE, SELECT]
@@ -483,6 +500,9 @@ services:
     - name: public.temporal_self_state
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
+    - name: public.working_context_snapshot
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/experience_graph.py
   orion-equilibrium-service:
     writer: false
     access: read_only
@@ -699,6 +719,9 @@ services:
       ref: orion/memory/crystallization/repository.py
       primary_basis: most write paths (tie broken by name)
       shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/crystallization/repository.py
       - service: orion-memory-crystallizer
         privileges: [INSERT, SELECT]
         ref: orion/memory/crystallization/repository.py
@@ -707,6 +730,9 @@ services:
       ref: orion/memory/crystallization/repository.py
       primary_basis: most write paths (tie broken by name)
       shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/crystallization/repository.py
       - service: orion-memory-crystallizer
         privileges: [INSERT, SELECT]
         ref: orion/memory/crystallization/repository.py
@@ -715,6 +741,9 @@ services:
       ref: orion/memory/crystallization/repository.py
       primary_basis: most write paths (tie broken by name)
       shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT]
+        ref: orion/memory/crystallization/repository.py
       - service: orion-memory-crystallizer
         privileges: [INSERT, SELECT]
         ref: orion/memory/crystallization/repository.py
@@ -723,6 +752,9 @@ services:
       ref: orion/memory/crystallization/links.py
       primary_basis: most write paths (tie broken by name)
       shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/crystallization/repository.py
       - service: orion-memory-crystallizer
         privileges: [INSERT, SELECT]
         ref: orion/memory/crystallization/repository.py
@@ -739,6 +771,9 @@ services:
       ref: orion/memory/crystallization/repository.py
       primary_basis: direct code write
       shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/crystallization/repository.py
       - service: orion-memory-crystallizer
         privileges: [INSERT, SELECT]
         ref: orion/memory/crystallization/repository.py
@@ -747,6 +782,9 @@ services:
       ref: orion/memory/crystallization/repository.py
       primary_basis: most write paths (tie broken by name)
       shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: orion/memory/crystallization/repository.py
       - service: orion-memory-crystallizer
         privileges: [INSERT, UPDATE, SELECT]
         ref: orion/memory/crystallization/repository.py
@@ -984,8 +1022,12 @@ services:
       ref: orion/substrate/policy_profiles.py
       boot_ddl: true
     - name: public.substrate_reverie_refractory
-      privileges: [INSERT, SELECT]
-      ref: services/orion-hub/scripts/attention_loops_store.py
+      privileges: [SELECT]
+      select_only:
+        why: Nothing writes it since 2026-12-15, when Hub's Cognitive Loops panel and the decay digest's
+          suppression write were removed. Nothing reads it either. Old rows are kept as history; dropping the
+          table is Juniper's call.
+      ref: services/orion-sql-db/manual_migration_substrate_reverie_refractory.sql
     - name: public.substrate_review_queue_item
       privileges: [INSERT, DELETE, SELECT]
       ref: orion/substrate/review_queue.py
@@ -1015,7 +1057,8 @@ services:
     superuser_dsn: false
     dsn_from_root_env: false
     # confirmation_loop reads Hub's attention_loop_outcome. SELECT only.
-    reads: [public.attention_loop_outcome, public.chat_history_log, public.episode_memory_referent, public.referent_alias]
+    # grammar_events: orion/memory/consolidation_grammar.py. episode_distill_run: orion/memory/episode/report.py (issue #5152).
+    reads: [public.attention_loop_outcome, public.chat_history_log, public.episode_distill_run, public.episode_memory_referent, public.grammar_events, public.referent_alias]
     tables:
     - name: public.memory_consolidation_windows
       privileges: [INSERT, UPDATE, SELECT]

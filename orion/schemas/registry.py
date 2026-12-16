@@ -146,7 +146,7 @@ from orion.schemas.curiosity_replica import (
     CuriosityReplicaRepliesViewV1,
 )
 from orion.physiology.prime_charge import PrimeChargeRefusalV1
-from orion.prime.state import PrimeConcernsViewV1
+from orion.prime.state import PrimeConcernsViewV1, PrimeStretchViewV1
 from orion.schemas.personality import (
     PERSONALITY_CHOICE_KIND,
     ChoiceOptionV1,
@@ -747,7 +747,6 @@ from orion.schemas.gpu_pool import (
 from orion.schemas.attention_salience import (
     AttentionLoopOutcomeV1,
     AttentionSalienceTraceV1,
-    PendingAttentionCardV1,
 )
 from orion.schemas.chat_stance import ChatStanceBrief
 from orion.schemas.situation import (
@@ -781,6 +780,7 @@ from orion.schemas.situation import (
 from orion.schemas.field_attention_frame import FieldAttentionFrameV1, FieldAttentionTargetV1
 from orion.schemas.field_goal import FieldGoalProvenanceV1
 from orion.schemas.field_dominance_run import FieldDominanceRunV1
+from orion.schemas.working_context import ExperienceEdgeV1, WorkingContextV1
 from orion.schemas.temporal_self import (
     ArcAttentionSummaryV1,
     ArcBindingV1,
@@ -791,6 +791,7 @@ from orion.schemas.temporal_self import (
     DayCitationCheckV1,
     ExpectationRefV1,
     ExperienceCitesV1,
+    TemporalCatchupV1,
     ExperienceUseRateV1,
     ExperienceUseResultV1,
     ExperienceUseRowV1,
@@ -1223,7 +1224,6 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "HopReadingV1": HopReadingV1,
     "AttentionSalienceTraceV1": AttentionSalienceTraceV1,
     "AttentionLoopOutcomeV1": AttentionLoopOutcomeV1,
-    "PendingAttentionCardV1": PendingAttentionCardV1,
     "ChatStanceBrief": ChatStanceBrief,
     "RequestorContextV1": RequestorContextV1,
     "PresenceCompanionV1": PresenceCompanionV1,
@@ -1613,6 +1613,9 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # Orion's now (integration design 2026-11-15, Part A patch 1): HTTP payloads of orion-durable-runs
     # GET /temporal-self/now, POST /temporal-self/now/use and GET /temporal-self/integration. No bus channel.
     "TemporalNowV1": TemporalNowV1,
+    "TemporalCatchupV1": TemporalCatchupV1,
+    "ExperienceEdgeV1": ExperienceEdgeV1,
+    "WorkingContextV1": WorkingContextV1,
     "TemporalNowItemV1": TemporalNowItemV1,
     "ExperienceCitesV1": ExperienceCitesV1,
     "ExperienceUseRowV1": ExperienceUseRowV1,
@@ -1780,6 +1783,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "CuriosityOfferPlanResultV1": CuriosityOfferPlanResultV1,
     "CuriosityOfferPlanAnswerV1": CuriosityOfferPlanAnswerV1,
     "PrimeConcernsViewV1": PrimeConcernsViewV1,
+    "PrimeStretchViewV1": PrimeStretchViewV1,
     # Curiosity replica patch 4 (answers to Prime). Also in SCHEMA_REGISTRY below.
     "CuriosityFocusRefusalRequestV1": CuriosityFocusRefusalRequestV1,
     "CuriosityFocusRefusalResultV1": CuriosityFocusRefusalResultV1,
@@ -2245,10 +2249,6 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
         model=AttentionLoopOutcomeV1,
         kind="attention.loop.outcome.v1",
     ),
-    "PendingAttentionCardV1": SchemaRegistration(
-        model=PendingAttentionCardV1,
-        kind="attention.pending.card.v1",
-    ),
     "SubstrateBrainFrameV1": SchemaRegistration(
         model=SubstrateBrainFrameV1,
         kind="substrate.brain_frame.v1",
@@ -2498,6 +2498,10 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "PrimeConcernsViewV1": SchemaRegistration(
         model=PrimeConcernsViewV1,
         kind="prime.concerns.view.v1",
+    ),
+    "PrimeStretchViewV1": SchemaRegistration(
+        model=PrimeStretchViewV1,
+        kind="prime.stretch.view.v1",
     ),
     # Curiosity replica patch 4: the focus refusal RPC (orion-mind -> Hub), the replica's replies view (Redis
     # orion:curiosity:replica:replies, read by Prime) and the refusal written next to a regulate signal (Redis

@@ -15,6 +15,7 @@ on:
       - "orion/prime/**"
       # A missed finding bet wakes Prime (orion/prime/tests/test_finding_bet_wakes_prime.py): its source, its grade, its organ.
       - "orion/temporal_self/sources.py"
+      - "orion/schemas/temporal_self.py"   # the catch-up and now shapes Prime reads
       - "orion/curiosity/finding_bet.py"
       - "config/integration/organs.yaml"
       # The concern contest's rules (design 2026-11-17 patch 2): Prime's slots are decided by them.
@@ -67,6 +68,7 @@ on:
       - "orion/prime/**"
       # A missed finding bet wakes Prime (orion/prime/tests/test_finding_bet_wakes_prime.py): its source, its grade, its organ.
       - "orion/temporal_self/sources.py"
+      - "orion/schemas/temporal_self.py"   # the catch-up and now shapes Prime reads
       - "orion/curiosity/finding_bet.py"
       - "config/integration/organs.yaml"
       # The concern contest's rules (design 2026-11-17 patch 2): Prime's slots are decided by them.

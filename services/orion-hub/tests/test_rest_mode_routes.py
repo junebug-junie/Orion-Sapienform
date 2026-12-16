@@ -67,7 +67,7 @@ def test_modal_is_wired():
     html = (HUB / "templates" / "index.html").read_text(encoding="utf-8")
     bar = html.split('id="operatorToolsBar"', 1)[1].split('id="runtimeDebugPanel"', 1)[0]
     assert 'id="restModeOpenBtn"' in bar
-    for element_id in ("restModeModalRoot", "restModeModalBackdrop", "restModeModalClose", "restModeHosts", "restModeNotice"):
+    for element_id in ("restModeModalRoot", "restModeModalBackdrop", "restModeModalClose", "restModeHosts", "restModeNotice", "restModePill"):
         assert html.count(f'id="{element_id}"') == 1, element_id
     assert '/static/js/rest-mode.js?v={{HUB_UI_ASSET_VERSION}}' in html
     assert "app.include_router(rest_mode_router)" in (HUB / "scripts" / "main.py").read_text(encoding="utf-8")

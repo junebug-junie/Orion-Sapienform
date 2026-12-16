@@ -16,8 +16,8 @@ command that finishes them. An ABORT that left services unfinished is reported
 too: its own stderr may have gone to a terminal that no longer exists (SIGHUP).
 
 It also reports a post-run step that failed, or skipped, the same way on its last STUCK_RUNS lines (Orion's review of
-#4236, question 4; round 2, questions 1-2). Such steps (READONLY_VIEW, CENSUS_VIEW, SANDBOX_SYNC, CONSULT_EXPORT, BLIND_GATE, GH_SHIM, PERMISSION_HOOK) never fail the
-run by design, so one log line each run would become wallpaper. A skip counts too, so a step that silently stops
+#4236, question 4; round 2, questions 1-2). Such steps (READONLY_VIEW, CENSUS_VIEW, SANDBOX_SYNC, CONSULT_EXPORT, BLIND_GATE, GH_SHIM, PERMISSION_HOOK,
+MIGRATION_APPLY) never fail the run by design, so one log line each run would become wallpaper. A skip counts too, so a step that silently stops
 running is reported; only the deliberate skips in EXPECTED_SKIPS do not count. The report stops by itself once the
 step logs anything else.
 
@@ -42,7 +42,7 @@ RUN = re.compile(r"^RUN base=\S* services=(?P<services>.*?)recreate=(?P<recreate
 CLOSED = re.compile(r"^DIED run=(?P<run>\S+)")
 # Post-run steps that log one "<STEP> ok|applied|failed|skipped ..." line per deploy run and never fail it.
 # SANDBOX_SYNC's detached retry appends "SANDBOX_SYNC retry <verdict> ..." later; it counts as that step's next line.
-STEP = re.compile(r"^(?P<step>READONLY_VIEW|CENSUS_VIEW|SANDBOX_SYNC|CONSULT_EXPORT|BLIND_GATE|GH_SHIM|PERMISSION_HOOK) (?:retry )?(?P<verdict>\S+)"
+STEP = re.compile(r"^(?P<step>READONLY_VIEW|CENSUS_VIEW|SANDBOX_SYNC|CONSULT_EXPORT|BLIND_GATE|GH_SHIM|PERMISSION_HOOK|MIGRATION_APPLY) (?:retry )?(?P<verdict>\S+)"
                   r"(?: reason=(?P<reason>\S+))?")
 STUCK_RUNS = 2
 BOARD_UP = re.compile(r"docker compose (?:\S+ )*?up\b")
@@ -205,7 +205,7 @@ def stuck_steps(lines, *, runs: int = STUCK_RUNS, now: float | None = None, max_
                 continue
             out.append(f"Post-pull step {step} {verdict} the same way (reason={reason or '-'}) on its last {runs} lines, "
                        f"latest {ts}: {rest[:300]}. The step never fails the run, so nothing else reports it; it "
-                       f"needs a human (docs/agent-contract/docker-deploy.md). This report clears when the next deploy run "
+                       f"needs a human (.agents/wiki/deployments.md). This report clears when the next deploy run "
                        f"logs anything else for {step}; --mark does not clear it.")
     return out
 

@@ -268,3 +268,13 @@ def test_the_session_start_report_carries_it_without_a_rebuild_log(tmp_path, cap
     monkeypatch.setattr(crl.time, "time", lambda: AT_20)
     crl.main(["--log", str(tmp_path / "missing"), "--session-start"])
     assert "s1 started a deploy of orion-hub" in json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+
+
+def test_an_applier_that_cannot_log_in_twice_is_reported() -> None:
+    # Orion's review of PR #5151, question 5.
+    f = "MIGRATION_APPLY failed reason=exit_2"
+    out = crl.stuck_steps([_step("2026-12-12T03:00:00Z", f), _step("2026-12-13T03:00:00Z", f)])
+    assert len(out) == 1 and "MIGRATION_APPLY" in out[0]
+    assert crl.stuck_steps([_step("2026-12-12T03:00:00Z", f), _step("2026-12-13T03:00:00Z", "MIGRATION_APPLY ok")]) == []
+    waiting = "MIGRATION_APPLY deferred"
+    assert crl.stuck_steps([_step("2026-12-12T03:00:00Z", waiting)] * 2) == []

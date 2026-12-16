@@ -86,7 +86,7 @@ def verdict(run: Runner, stamp: str) -> tuple[int, str]:
 def psql_cmd() -> list[str]:
     # Fixed, never from env (Orion r1 on PR #4689, q5): the apply path writes as postgres, so an override
     # would let a caller point it at another container. Tests inject apply= instead.
-    return ["docker", "exec", "-i", SQL_DB, "psql", "-X", "-U", "postgres", "-d", "conjourney"]
+    return ["docker", "exec", "-u", "postgres", "-i", SQL_DB, "psql", "-X", "-U", "postgres", "-d", "conjourney"]
 
 
 def apply_sql_file() -> None:

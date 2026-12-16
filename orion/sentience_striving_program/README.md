@@ -1270,7 +1270,7 @@ same reason.
 
 **Named, disclosed gap — not silently filled.** `habituation` was, as far as this
 investigation found, the only automatic repeat-suppression mechanism in the live scoring
-path. `substrate_reverie_refractory` (the Resolve/Dismiss flow in
+path. (The flow named next was removed 2026-12-15.) `substrate_reverie_refractory` (the Resolve/Dismiss flow in
 `services/orion-hub/scripts/attention_loops_store.py`) only suppresses a loop *after* a
 human explicitly acts on it via the pending-cards UI — it does not run automatically.
 Killing `habituation` with no replacement means a loop that keeps generating strong

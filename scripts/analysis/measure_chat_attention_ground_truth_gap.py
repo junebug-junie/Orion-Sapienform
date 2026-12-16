@@ -55,7 +55,8 @@ it does not assert any of the following without a live query backing it:
    is at or before the self-model tick that names it) -- not just that the
    id happens to look like a loop id.
 
-3. **The ground-truth outcome gap (the headline).** `attention_loop_
+3. **The ground-truth outcome gap (the headline).** (As of 2026-07-30; the
+   Hub files named here were removed 2026-12-15.) `attention_loop_
    outcome` (written only by `services/orion-hub/scripts/attention_loops_
    store.py::persist_loop_outcome`, called only from `attention_loops_
    routes.py`'s Resolve/Dismiss operator routes -- confirmed via
@@ -661,7 +662,7 @@ def render_report(
             "- **VERDICT: zero ground-truth outcomes, ever, in this window.** Neither "
             "`salience.py`'s SEED_WEIGHTS blend nor `scoring.py`'s dormant fallback has a "
             "single recorded human/automated verdict (via the operator Resolve/Dismiss "
-            "API, `services/orion-hub/scripts/attention_loops_routes.py`) confirming or "
+            "API, removed 2026-12-15) confirming or "
             "refuting that a high-salience loop was actually worth surfacing. This -- not "
             "the redundancy question in section 1/2 -- is the load-bearing open question "
             "this measurement surfaces."
@@ -694,8 +695,8 @@ def render_report(
             "- Does not validate either salience formula's real-world accuracy -- there is "
             "no ground-truth data to validate against (section 3).",
             "- Does not itself close the outcome-logging gap. The recommended next step -- "
-            "wiring the operator Resolve/Dismiss UI's real usage, or building an automatic "
-            "ground-truth proxy -- is a design/proposal-mode decision for Juniper, not "
+            "building an automatic ground-truth proxy (the operator Resolve/Dismiss UI was "
+            "removed 2026-12-15) -- is a design/proposal-mode decision for Juniper, not "
             "something this patch does.",
             "",
             "## Coverage caveats",

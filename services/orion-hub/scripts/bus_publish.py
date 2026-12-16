@@ -1,14 +1,11 @@
-"""Thin bus-publish helpers for the pending-attention surface."""
+"""Envelope builder for attention-loop outcomes (used by the memory-answer path in ask_routes.py)."""
 
 from __future__ import annotations
 
-import logging
 from uuid import uuid4
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.schemas.attention_salience import AttentionLoopOutcomeV1
-
-logger = logging.getLogger("orion-hub.bus_publish")
 
 CHANNEL_ATTENTION_LOOP_OUTCOME = "orion:attention:loop_outcome"
 
@@ -39,25 +36,3 @@ def build_loop_outcome_envelope(outcome: AttentionLoopOutcomeV1) -> BaseEnvelope
         correlation_id=str(uuid4()),
         payload=outcome.model_dump(mode="json"),
     )
-
-
-def publish_attention_loop_outcome(outcome: AttentionLoopOutcomeV1) -> None:
-    """Publish the label event. Best-effort; caller swallows failures.
-
-    Low-frequency human action, so a short-lived connection is acceptable.
-    Reads ORION_BUS_URL from hub settings (never hardcode a bus URL).
-    """
-    import anyio
-
-    from orion.core.bus.async_service import OrionBusAsync
-    from scripts.settings import settings
-
-    async def _run() -> None:
-        bus = OrionBusAsync(str(settings.ORION_BUS_URL))
-        await bus.connect()
-        try:
-            await bus.publish(CHANNEL_ATTENTION_LOOP_OUTCOME, build_loop_outcome_envelope(outcome))
-        finally:
-            await bus.close()
-
-    anyio.run(_run)

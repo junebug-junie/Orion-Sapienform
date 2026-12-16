@@ -192,8 +192,8 @@ def _rest_excuses(start: datetime | None, end: datetime, *, said_then: bool = Fa
 # selected, the winner is <= 90 s old and held >= 2 ticks, and the attended ref is one this actor
 # answers). When the act closes, Orion writes its own non-final ``acted`` verdict on that loop in
 # ``attention_loop_outcome`` (actor='orion') with the act's outcome in features_at_close. Never
-# ``resolved``/``dismissed``: those are terminal and would let acting silence Orion's own
-# attention (orion/substrate/attention/verdicts.py TERMINAL_VERDICTS is unchanged).
+# ``resolved``/``dismissed``: those are terminal: they say the loop is closed, and acting on a
+# loop does not close it (orion/substrate/attention/implicit_outcome.py TERMINAL_VERDICTS).
 #
 # Which actors answer which world source. One row, because it is the only pairing joined in the
 # data rather than asserted: Juniper's chat activity (``world:chat``, and its substrate node) wins

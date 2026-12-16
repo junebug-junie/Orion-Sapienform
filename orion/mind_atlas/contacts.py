@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from orion.mind_atlas.normalize import is_door, normalize_node
+from orion.schemas.temporal_self import reader_key_organ
 
 GRAIN_SECONDS = {"5m": 300, "1h": 3600, "6h": 21600, "1d": 86400}
 
@@ -220,7 +221,7 @@ def contacts_from_gpu(rows: list[dict], *, grain: str = "5m") -> list[Contact]:
 def contacts_from_shown(rows: list[dict], *, grain: str = "5m") -> list[Contact]:
     out: list[Contact] = []
     for row in rows:
-        organ = normalize_node(row.get("reader_organ"))
+        organ = normalize_node(reader_key_organ(str(row.get("reader_organ") or "")))
         if not organ:
             continue
         start = floor_time(_as_time(row["shown_at"]), grain)

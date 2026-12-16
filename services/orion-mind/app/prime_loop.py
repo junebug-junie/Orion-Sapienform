@@ -220,7 +220,11 @@ from orion.prime.handback import (
     turn_lines,
 )
 from orion.prime import slots
+from orion.prime.stretch import episode_ids, shown_note, split_cites
 from orion.prime.state import (
+    PRIME_STRETCH_KEY,
+    PrimeStretchViewV1,
+    stretch_view,
     MAX_RECENT_OUTCOMES,
     concern_turn_who,
     is_promise_concern,
@@ -260,7 +264,7 @@ from orion.schemas.curiosity_replica import REPLIES_KEY, CuriosityReplicaReplies
 from orion.schemas.grammar import ActV1
 from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CHOICE_KIND
 from orion.schemas.physiology_want import FundedEventWantsV1
-from orion.schemas.temporal_self import TemporalHungerInputsV1
+from orion.schemas.temporal_self import TemporalCatchupV1, TemporalHungerInputsV1
 from orion.schemas.introspect import (
     IntrospectRequestV1,
     IntrospectResultV1,
@@ -309,8 +313,10 @@ NOW_USE_PATH = "/temporal-self/now/use"
 NOW_ORGAN = "prime"
 NOW_SINCE_MARGIN_SEC = 120.0
 NOW_USE_TIMEOUT_SEC = 10.0
+CATCHUP_PATH = "/temporal-self/catch-up"  # the episodes Prime has not read yet, in order (orion/prime/stretch.py)
 HUNGER_PATH = "/temporal-self/hunger"
 LEARNING_PATH = "/learning-progress"  # orion-prediction (choice-as-EFE Step 1), read beside the hunger read
+STRETCH_LOOK_SEC = 60.0  # the look costs the database up to 0.3 s with a month unread; a tick is 15 s
 NOW_REUSE_MAX_SEC = 1800.0  # an unseen now older than this is read again rather than reused
 # A regulate act is graded this long after its signal ends: the market's last bid under it has landed.
 REGULATE_SETTLE_LAG_SEC = 120.0
@@ -435,6 +441,8 @@ def _with_outcome_line(state: PrimeStateV1, text: str) -> PrimeStateV1:
 class PrimeRuntime(MindLoopRuntime):
     identity = PRIME_IDENTITY
     state_model = PrimeStateV1
+    # 500 for the note, then ``shown_episodes:`` with up to 12 ids (the longest live id is 69 characters).
+    note_cap = 1600
 
     def __init__(
         self,
@@ -490,6 +498,17 @@ class PrimeRuntime(MindLoopRuntime):
         self._now_seen_as_of: Optional[datetime] = None
         self._now_unseen: Optional[tuple[Optional[str], datetime, dict[str, Any]]] = None
         self._now_unseen_include: str = ""
+        # The catch-up (PRIME_CATCHUP_ENABLED, orion/prime/stretch.py), in memory only: what is read is decided by the
+        # closed rows in Postgres, so losing this, or Redis, hides no episode. ``_stretch_view``: the last good read's
+        # summary for the Prime block. ``_stretch_unseen``: (read at, page) stored for a try that never reached the
+        # model, reused by the retry. ``_stretch_shown``: the page the model saw, until its close is posted.
+        # ``_stretch_note_ids``: the ids this thought was shown, for its close note.
+        self._stretch_view: Optional[PrimeStretchViewV1] = None
+        self._stretch_unseen: Optional[tuple[datetime, TemporalCatchupV1]] = None
+        self._stretch_shown: Optional[TemporalCatchupV1] = None
+        self._stretch_note_ids: list[str] = []
+        self._stretch_looked_at: Optional[datetime] = None
+        self._stretch_cites: list[str] = []  # what the thought cited, kept for the one retry of a failed close
         # Hunger (integration Part B, orion/prime/hunger.py). The durable-runs read (surprise, connection) is cached
         # for PRIME_HUNGER_READ_SEC; the needs are recomputed every tick. ``_thought_need``: the need that woke the
         # thought being built (set by _woke_note, cleared after the thought); ``_shown_needs``: what its frame showed.
@@ -660,6 +679,11 @@ class PrimeRuntime(MindLoopRuntime):
             await self.bus.redis.set(PRIME_CONCERNS_KEY, concerns_view(self.state, now=self.clock()).model_dump_json())
         except Exception as exc:  # noqa: BLE001
             logger.warning("prime_concerns_view_publish_failed err=%s", type(exc).__name__)
+        if self._stretch_view is not None:
+            try:
+                await self.bus.redis.set(PRIME_STRETCH_KEY, self._stretch_view.model_dump_json())
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("prime_stretch_view_publish_failed err=%s", type(exc).__name__)
 
     # --- loop hooks (orion/mindloop/runtime.py) ----------------------------------------------
     def _log_started(self) -> None:
@@ -700,6 +724,8 @@ class PrimeRuntime(MindLoopRuntime):
         await self._flush_concern_acts()
         if self._hunger_on():
             await self._hunger_upkeep(now, inputs)
+        if self._stretch_on():
+            await self._look_at_stretch(now)
         return inputs, now
 
     async def _open_project_concerns(self, now: datetime) -> None:
@@ -841,13 +867,90 @@ class PrimeRuntime(MindLoopRuntime):
     def _new_thought_id(self) -> str:
         # The runtime makes the id just before _ask; the now read names the thought it is for (run_ref).
         self._thought_id = new_id()
+        self._stretch_note_ids = []
         return self._thought_id
+
+    # --- the catch-up: what happened, in order (orion/prime/stretch.py) ------------------------------------------
+    def _stretch_on(self) -> bool:
+        return bool(getattr(self.s, "PRIME_CATCHUP_ENABLED", False))
+
+    async def _get_stretch(self, run_ref: Optional[str] = None) -> tuple[Optional[TemporalCatchupV1], Optional[str]]:
+        """GET /temporal-self/catch-up. (page, None) or (None, why); a failed read is never an empty stretch."""
+        url = f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{CATCHUP_PATH}"
+        if run_ref:
+            url += "?" + urllib.parse.urlencode({"run_ref": run_ref})
+        try:
+            page = TemporalCatchupV1.model_validate(await asyncio.to_thread(self.get_json, url))
+        except Exception as exc:  # noqa: BLE001 -- the stretch never fails a tick or a thought
+            why = ("the read is off (404)" if isinstance(exc, urllib.error.HTTPError) and exc.code == 404
+                   else f"{type(exc).__name__}: {str(exc)[:120]}")
+            logger.warning("prime_stretch_unread reason=%s url=%s", why, url)
+            return None, why
+        if run_ref and page.episodes and not page.shown_id:
+            return None, "the read was not stored"  # it could not be closed, so it must not be shown
+        return page, None
+
+    async def _look_at_stretch(self, now: datetime) -> None:
+        """Once a minute: how much is unread, for the Prime block. Stores nothing, wakes nothing. A failed read keeps the
+        last summary (it goes stale in the block on its own clock)."""
+        if self._stretch_looked_at is not None and (now - self._stretch_looked_at).total_seconds() < STRETCH_LOOK_SEC:
+            return
+        self._stretch_looked_at = now
+        page, _err = await self._get_stretch()
+        if page is not None:
+            self._stretch_view = stretch_view(page, now=now)
+
+    async def _read_stretch(self) -> tuple[Optional[TemporalCatchupV1], Optional[str]]:
+        """The stretch this thought shows. A page stored for a try that never reached the model is reused."""
+        clock = self.clock()
+        if self._stretch_unseen is not None:
+            read_at, page = self._stretch_unseen
+            if (clock - read_at).total_seconds() <= NOW_REUSE_MAX_SEC:
+                return page, None
+            self._stretch_unseen = None
+        page, err = await self._get_stretch(f"{PRIME_IDENTITY.thought_ref}{self._thought_id}")
+        if page is not None and page.episodes:
+            self._stretch_unseen = (clock, page)
+        return page, err
+
+    def _stretch_after_call(self, page: Optional[TemporalCatchupV1], *, reached: bool) -> None:
+        if not reached or page is None or not page.episodes:
+            return
+        self._stretch_unseen, self._stretch_shown = None, page
+        self._stretch_note_ids, self._stretch_cites = episode_ids(page), []
+        # How far behind the reading is: oldest first, so the first episode shown is the oldest unread one.
+        logger.info("prime_stretch_shown episodes=%d waiting=%d oldest_at=%s", len(page.episodes), page.remaining,
+                    page.episodes[0].at.isoformat())
+
+    async def _close_stretch(self, cites: list[str], thought_id: str) -> str:
+        """Mark the shown episodes read. Called once the model was reached; a failed post leaves them unread and
+        ``_after_think`` tries once more."""
+        page = self._stretch_shown
+        if page is None:
+            return "none"
+        use = await self._record_now_use(shown_id=page.shown_id, cites=cites, thought_id=thought_id)
+        if use != "failed":
+            self._stretch_shown = None
+        else:
+            self._stretch_cites = cites
+        return use
+
+    def _thought_close_note(self, woke: str, note: str) -> str:
+        base = super()._thought_close_note(woke, note)
+        shown = shown_note(self._stretch_note_ids)
+        # The ids go after the note's usual 500 characters, so they neither cut it nor are cut with it.
+        return f"{base[:500]} | {shown}" if shown else base[:500]
 
     def _parse_answer(self, parsed: Optional[dict[str, Any]]) -> tuple[Any, Optional[str]]:
         return parse_answer(parsed)
 
     async def _after_think(self) -> None:
         self._thought_need, self._shown_needs = None, []
+        if self._stretch_shown is not None:
+            # The model saw the stretch but the thought did not conclude (preempted, an unusable answer), or the close
+            # post failed: it was read either way.
+            await self._close_stretch(self._stretch_cites, self._thought_id or "")
+            self._stretch_shown = None
         await self._flush_concern_acts()
 
     # --- the day letter: Prime's end-of-day turn (living Prime design, Part 3) -----------------
@@ -1382,6 +1485,9 @@ class PrimeRuntime(MindLoopRuntime):
         (focus_pending, focus_unread), orion_now = await asyncio.gather(
             self._read_pending_focus(inputs), self._read_now())
         inputs.orion_now, inputs.now = orion_now, now
+        inputs.stretch_on = self._stretch_on()
+        if inputs.stretch_on:
+            inputs.stretch, inputs.stretch_error = await self._read_stretch()
         # Once per thought, never per tick: the report takes ~1.5 s to build.
         inputs.energy, inputs.energy_error = await self._read(
             f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}/physiology/report")
@@ -1415,8 +1521,10 @@ class PrimeRuntime(MindLoopRuntime):
                                                     take_on=inputs.take_on, experiences=shows_now(inputs),
                                                     needs=inputs.needs is not None,
                                                     evidence_clock=inputs.evidence_clock,
-                                                    contest=self._contest_on()), frame)
+                                                    contest=self._contest_on(),
+                                                    stretch=bool(episode_ids(inputs.stretch))), frame)
         self._now_after_call(orion_now, reached=reply.kind == "model")
+        self._stretch_after_call(inputs.stretch, reached=reply.kind == "model")
         reply.context.update(focus_pending=focus_pending, focus_unread=focus_unread,
                              now_shown_id=(orion_now or {}).get("shown_id"),
                              now_event_ids=shown_experience_ids(inputs),
@@ -1860,12 +1968,15 @@ class PrimeRuntime(MindLoopRuntime):
         receptors = reply.context.get("receptors")
         # From the cheap pending-focus read (_read_pending_focus), never the dashboard (#3366).
         focus_pending = reply.context.get("focus_pending")
+        # Two shown reads, one cite list: a cite must be in one of them, and is posted against the one that held it.
+        now_ids, stretch_ids = reply.context.get("now_event_ids"), self._stretch_note_ids
+        citable = None if now_ids is None and not stretch_ids else list(dict.fromkeys([*(now_ids or ()), *stretch_ids]))
         applied = apply_answer(self.state, answer, now=now, arc_ids=inputs.arc_ids, focus_pending=focus_pending,
                                focus_unread=reply.context.get("focus_unread"),
                                receptors=receptors, event_ids=event_ids(inputs) if inputs.event_mode else None,
                                event_wants=listed_wants(inputs.events) if inputs.event_mode else None,
                                take_on_check=self._take_on_check(now) if self._intentions_on() else None,
-                               shown_experience=reply.context.get("now_event_ids"),
+                               shown_experience=citable,
                                evidence_clock=self._evidence_clock_on(), contest=self._contest_on())
         if inputs.event_mode:
             new = set(applied.added)
@@ -1895,8 +2006,12 @@ class PrimeRuntime(MindLoopRuntime):
             await self._nominate(applied.move, thought_id=thought_id, thought_act_id=act.act_id, now=now,
                                  refs=applied.refs)
         # What the thought used from the now (never fails the thought); the server's verdict goes on the act note.
-        use = await self._record_now_use(shown_id=reply.context.get("now_shown_id"), cites=applied.experience_cites,
+        now_cites, stretch_cites = split_cites(applied.experience_cites, now_ids, stretch_ids)
+        use = await self._record_now_use(shown_id=reply.context.get("now_shown_id"), cites=now_cites,
                                          thought_id=thought_id)
+        stretch_use = await self._close_stretch(stretch_cites, thought_id)
+        if stretch_cites:
+            use = f"{use}, stretch {stretch_use}" if now_cites else f"stretch {stretch_use}"
         note = summary_note(applied, now_use=None if use == "none" else use)
         if self._hunger_on():
             # Guard 1: shown needs and nothing changed (no move sent, no concern added or dropped) -> halve them.

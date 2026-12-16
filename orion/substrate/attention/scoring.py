@@ -1,14 +1,11 @@
 from __future__ import annotations
 
-import logging
 import re
-from typing import Any, Callable
+from typing import Any
 
 from orion.schemas.attention_frame import AttentionSignalV1, OpenLoopV1, SalienceFeaturesV1
 from orion.substrate.attention.common import CURRENT_TURN_DETECTOR_ID, bounded, compact, stable_id
 from orion.substrate.attention.salience import borda_coalition_salience, compute_evidence_features
-
-logger = logging.getLogger("orion.substrate.attention.scoring")
 
 _PLAN_RE = re.compile(r"\b(plan|planning|going to|tomorrow|next|later|schedule|deadline|future)\b", re.I)
 _ANOMALY_RE = re.compile(r"\b(weird|unexpected|anomaly|regression|broken|failed|mismatch|surprise)\b", re.I)
@@ -85,27 +82,10 @@ def build_open_loops(
     direct_turn: bool,
     stale_thread_active: bool,
     max_open: int,
-    verdict_lookup: "Callable[[list[str]], set[str]] | None" = None,
 ) -> list[OpenLoopV1]:
     """Build the competing open loops for one tick.
 
-    ``verdict_lookup``, when given, is called once with the loop_ids of every
-    deduped candidate signal in play this tick (before the ``max_open`` cap --
-    see below) and must return the subset that a human has already
-    resolved/dismissed (see
-    ``orion.substrate.attention.verdicts.load_terminal_verdict_loop_ids``).
-    Those loops are excluded entirely -- not down-weighted -- so a closed loop
-    can never win ``selected_action`` again. Default ``None`` preserves prior
-    behavior exactly (chat-scoped callers do not currently pass this).
-    Never raises: any failure from the lookup is treated as "no verdicts
-    known" so a DB hiccup never blocks this tick.
-
-    Exclusion is applied to the full deduped signal pool, before truncating
-    to ``max_open`` -- not after -- so a resolved/dismissed loop that would
-    otherwise have made the cut frees its slot for the next-best candidate
-    instead of just shrinking the field by one. Callers that want this
-    backfill to matter (``attention_broadcast.py``) already pass in a signal
-    pool wider than ``max_open`` for exactly this reason.
+    Deduped signals keep their order and are cut at ``max_open``.
     """
     user_text = compact(ctx.get("user_message") or ctx.get("raw_user_text") or "", 600)
     known = known_blob(inputs, ctx)
@@ -122,15 +102,7 @@ def build_open_loops(
         (open_loop_id(s.target_text), s) for s in deduped
     ]
 
-    excluded_loop_ids: set[str] = set()
-    if verdict_lookup is not None and id_signal_pairs:
-        try:
-            excluded_loop_ids = set(verdict_lookup([lid for lid, _ in id_signal_pairs]))
-        except Exception:
-            logger.warning("attention_verdict_lookup_failed", exc_info=True)
-            excluded_loop_ids = set()
-
-    candidates = [pair for pair in id_signal_pairs if pair[0] not in excluded_loop_ids][:max_open]
+    candidates = id_signal_pairs[:max_open]
 
     built: list[tuple[str, OpenLoopV1]] = []
     features_by_loop_id: dict[str, SalienceFeaturesV1] = {}

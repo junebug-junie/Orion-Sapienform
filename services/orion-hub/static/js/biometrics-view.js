@@ -1081,7 +1081,7 @@
   };
 
   // Guarded so the module can be require()d under node:test for the pure
-  // helpers above, the same way cognitive-loop-card.js is.
+  // helpers above, the same way turn-timer.js is.
   if (typeof document !== "undefined") {
     document.addEventListener("DOMContentLoaded", wireOnce);
   }

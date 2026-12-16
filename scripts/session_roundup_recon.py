@@ -39,7 +39,7 @@ sys.path.insert(0, str(ROOT))
 from orion.session_threads import core  # noqa: E402
 from orion.schemas.consult_turn_run import CONSULT_ORION_TURN_WORKFLOW as CONSULT_WORKFLOW  # noqa: E402
 
-DEFAULT_PSQL = "docker exec -i orion-athena-sql-db psql -U postgres -d conjourney"
+DEFAULT_PSQL = "docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney"
 # The run deadline Hub uses. The recon's bounds come from it through core.recon_bounds, the function Hub's own hourly
 # recon calls, so the script and Hub cannot disagree (Orion, #4141 r2 Q2). Read in this order: --run-deadline-sec,
 # this env key, the live Hub container's env, services/orion-hub/.env, its .env_example, Hub's settings default.

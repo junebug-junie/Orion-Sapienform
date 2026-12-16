@@ -184,8 +184,8 @@ def _age(occurred_at: datetime, as_of: datetime) -> str:
 
 
 def render_now_block(now: TemporalNowV1, *, as_of: Optional[datetime] = None) -> str:
-    """One line per experience, in the server's order (one per organ before any organ's second): the cite token, the
-    code-written label, the organ, how long ago. A row the server matched to a held ref (``held_refs``, exact id) is
+    """One line per experience, in the server's order: the cite token, the code-written label, the organ, how long
+    ago. A row the server matched to a held ref (``held_refs``, exact id) is
     marked ``(about: <ref>)`` after its token. "" when the now holds nothing. No LLM."""
     as_of = as_of or datetime.now(timezone.utc)
     lines = []

@@ -427,6 +427,44 @@ def test_upgrade_or_body_cannot_carry_a_second_request(tmp_path: Path, first: by
     assert not any("kill" in line for line in fake.lines())
 
 
+def test_a_piped_exec_survives_garbage_collection(tmp_path: Path) -> None:
+    # After the caller closes its stdin, nothing but the door holds the connection's task. asyncio
+    # keeps only weak references, so a collection there used to kill a running `docker exec -i`.
+    import gc
+
+    async def script(port, fake, _door, _sock):
+        release = asyncio.Event()
+
+        async def slow_daemon(r, w):
+            head = await r.readuntil(b"\r\n\r\n")
+            await r.readexactly(16)
+            await r.read()  # the caller's stdin ended
+            release.set()
+            await asyncio.sleep(0.2)  # the command is still running
+            w.write(b"HTTP/1.1 101 UPGRADED\r\n\r\ndone" if b"/start" in head else b"")
+            await w.drain()
+            w.close()
+
+        slow = str(tmp_path / "slow.sock")
+        server = await asyncio.start_unix_server(slow_daemon, slow)
+        _door.socket_path = slow
+
+        async def collect():
+            await release.wait()
+            for _ in range(5):
+                gc.collect()
+                await asyncio.sleep(0.01)
+        collector = asyncio.create_task(collect())
+        head = (b"POST /exec/exec-of-orion-athena-thought/start HTTP/1.1\r\nHost: d\r\nConnection: Upgrade\r\n"
+                b"Upgrade: tcp\r\nContent-Type: application/json\r\nContent-Length: 16\r\n\r\n{\"Detach\":false}")
+        try:
+            return await call(port, head + b"select 1;\n", eof=True)
+        finally:
+            await collector
+            server.close()
+    assert run_door(tmp_path, script).endswith(b"done")
+
+
 def test_exec_start_streams_stdin_and_never_parses_it(tmp_path: Path) -> None:
     async def script(port, fake, _door, _sock):
         head = (b"POST /exec/exec-of-orion-athena-thought/start HTTP/1.1\r\nHost: d\r\nConnection: Upgrade\r\n"
@@ -595,14 +633,12 @@ def test_exec_start_checks_the_exec_target(tmp_path: Path) -> None:
     assert [r["reason"] for r in records(tmp_path)] == ["exec", "socket:/var/run/docker.sock", "exec_privileged"]
 
 
-def test_unknown_caller_is_refused_before_it_sends_anything(tmp_path: Path) -> None:
-    # Finding 5: the caller check runs before the head is read.
+def test_unknown_caller_is_refused_and_nothing_is_forwarded(tmp_path: Path) -> None:
+    # The head is read first, so the health path can answer loopback. After that the caller
+    # check comes before anything else, and a name that does not resolve allows nobody.
     async def script(port, fake, door, _sock):
         door.allowed_callers = ("name-that-does-not-resolve.invalid",)
-        r, w = await asyncio.open_connection("127.0.0.1", port)
-        out = await asyncio.wait_for(r.read(), 10)
-        w.close()
-        return out, fake
+        return await call(port, b"GET /containers/json HTTP/1.1\r\nHost: d\r\n\r\n"), fake
     out, fake = run_door(tmp_path, script)
     assert out.startswith(b"HTTP/1.1 403") and fake.seen == []
     assert records(tmp_path)[0]["reason"] == "caller"

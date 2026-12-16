@@ -9504,96 +9504,6 @@ let chatTurnTimer = null;
     }
   }
 
-  async function loadCognitiveLoops() {
-    const list = document.getElementById('cognitiveLoopsList');
-    const count = document.getElementById('cognitiveLoopsCount');
-    if (!list) return;
-    try {
-      const resp = await fetch(`${API_BASE_URL}/api/attention/loops?limit=50`);
-      if (!resp.ok) return;
-      const cards = await resp.json();
-      if (count) count.textContent = String(cards.length);
-      list.innerHTML = '';
-      if (!Array.isArray(cards) || cards.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'text-xs text-gray-500 italic';
-        empty.textContent = 'No cognitive loops need attention';
-        list.appendChild(empty);
-        return;
-      }
-      cards.forEach((card) => list.appendChild(renderCognitiveLoopCard(card)));
-    } catch (err) {
-      /* best-effort panel */
-    }
-  }
-
-  function renderCognitiveLoopCard(card) {
-    // Chronic-vs-resolvable branching lives in cognitive-loop-card.js (pure,
-    // unit-tested without a DOM harness) -- this function only builds DOM from
-    // that view model. Server also rejects Resolve/Dismiss on a chronic_pressure
-    // loop with 409 (see attention_loops_routes.py); this is the UI half.
-    const vm = window.OrionCognitiveLoopCard.cognitiveLoopCardViewModel(card);
-    const el = document.createElement('div');
-    el.className = `p-2 rounded border ${vm.borderClass} bg-gray-900`;
-    const header = document.createElement('div');
-    header.className = 'flex items-center justify-between gap-2';
-    const title = document.createElement('div');
-    title.className = 'text-xs font-semibold text-purple-200';
-    title.textContent = card.title;
-    header.appendChild(title);
-    if (vm.showChronicBadge) {
-      const badge = document.createElement('span');
-      badge.className = 'text-[9px] px-1.5 py-0.5 rounded-full uppercase bg-amber-900/60 text-amber-300';
-      badge.textContent = 'Sustained pressure';
-      header.appendChild(badge);
-    }
-    const why = document.createElement('div');
-    why.className = 'text-[11px] text-gray-400 mt-1';
-    why.textContent = card.why_it_matters;
-    const feats = document.createElement('div');
-    feats.className = 'text-[10px] text-gray-500 mt-1';
-    feats.textContent = (Array.isArray(card.top_contributing_features) ? card.top_contributing_features : []).join(' \u00b7 ');
-    el.appendChild(header);
-    el.appendChild(why);
-    el.appendChild(feats);
-    if (vm.chronicNoteText) {
-      const note = document.createElement('div');
-      note.className = 'text-[10px] text-amber-500/80 mt-2 italic';
-      note.textContent = vm.chronicNoteText;
-      el.appendChild(note);
-    }
-    if (vm.showActions) {
-      const actions = document.createElement('div');
-      actions.className = 'flex gap-2 mt-2';
-      const resolveBtn = document.createElement('button');
-      resolveBtn.className = 'px-2 py-0.5 text-[10px] rounded bg-green-700 text-white';
-      resolveBtn.textContent = 'Resolve';
-      resolveBtn.onclick = () => closeCognitiveLoop(card.loop_id, 'resolve');
-      const dismissBtn = document.createElement('button');
-      dismissBtn.className = 'px-2 py-0.5 text-[10px] rounded bg-gray-700 text-gray-200';
-      dismissBtn.textContent = 'Dismiss';
-      dismissBtn.onclick = () => closeCognitiveLoop(card.loop_id, 'dismiss');
-      actions.appendChild(resolveBtn);
-      actions.appendChild(dismissBtn);
-      el.appendChild(actions);
-    }
-    return el;
-  }
-
-  async function closeCognitiveLoop(loopId, verdict) {
-    if (!loopId) return;
-    try {
-      await fetch(`${API_BASE_URL}/api/attention/loops/${loopId}/${verdict}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ note: '' }),
-      });
-      loadCognitiveLoops();
-    } catch (err) {
-      /* best-effort */
-    }
-  }
-
   async function loadPendingAttention() {
     try {
       const resp = await fetch(`${API_BASE_URL}/api/attention?status=pending&limit=50`);
@@ -13130,7 +13040,6 @@ let chatTurnTimer = null;
       await loadNotifications();
       await loadOrionMessages();
       await loadPendingAttention();
-      loadCognitiveLoops();
       await loadWorldPulseLatest();
       if (notificationFilter) {
         notificationFilter.addEventListener('change', renderNotifications);

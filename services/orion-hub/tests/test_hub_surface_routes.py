@@ -117,8 +117,7 @@ def test_pick_example_run_none_when_nothing_ever_resumed():
 
 
 # --------------------------------------------------------------------------
-# Route-level: aggregation wired to a fake engine (this repo's established
-# convention, see test_attention_loops_reader.py).
+# Route-level: aggregation wired to a fake engine.
 # --------------------------------------------------------------------------
 
 

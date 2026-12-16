@@ -35,7 +35,7 @@ from orion import sql_migration_drift as d  # noqa: E402
 MIG_DIR = REPO_ROOT / "services" / "orion-sql-db"
 WRAPPER = REPO_ROOT / "scripts" / "safe_docker_build.sh"
 OLD = datetime(2026, 1, 1, tzinfo=timezone.utc)
-APPLY_PREFIX = "docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < "
+APPLY_PREFIX = "docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < "
 
 
 def _load(name: str):

@@ -15,6 +15,7 @@ Orion can already open a project and take steps on it. Three things are missing:
 - 2026-12-16: Orion may use hecate for projects up to 3 times a week, up to 3 hours each, without asking.
 - 2026-12-16: Prime decides when to choose, and one full Orion turn chooses, with a weekly backstop (section 3).
 - 2026-12-16: Projects hold at most 1 of Prime's 3 slots (issue #4913). Up to 3 projects can still be active, so they take turns in that slot.
+- 2026-12-16: The choice concern shares that one slot. When the slot is free, it goes to whichever active project, or open choice, has gone longest without holding it. One that Prime left alone counts as having held it, so it cannot block the others.
 
 ## Current architecture (read 2026-12-16)
 
@@ -168,7 +169,7 @@ No scoring formula. No automatic turning of wants into projects. No circe power 
 None block part 1. To check before later parts:
 
 - Part 2: the attention winner test runs until about the end of January and watches what Prime does. Check its rules before adding a concern kind.
-- Part 2: build the limit Juniper set, projects hold at most 1 of Prime's 3 slots (issue #4913). No code enforces it yet. Two things to settle in the build: the order in which active projects take turns, so none is starved, and whether a choice concern shares that one slot. A choice concern makes no bid, like project concerns today, so it can wait.
+- Part 2: build the limit Juniper set, projects hold at most 1 of Prime's 3 slots (issue #4913). No code enforces it yet. The choice concern shares the slot, and the one that has gone longest without it goes next. A choice concern makes no bid, like project concerns today, so it can wait.
 - Part 4, UNVERIFIED: Juniper switches hecate on from carbon-x1 with `ipmitool`. It is not installed on athena, and nobody has tried it from there. Also unknown: whether athena can switch hecate on through its management board, and whether hecate's model starts by itself after power-on.
 
 ## Recommended next patch

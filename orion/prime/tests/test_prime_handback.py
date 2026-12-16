@@ -151,7 +151,7 @@ def test_a_promise_opens_a_concern_citing_the_turn_correlation_id():
     assert "harness_turn_trace:corr-7#promises_made[0]" in concern.text
     assert folded[0].opened_concern_id == concern.concern_id
     assert folded[0].promise_refs == ["harness_turn_trace:corr-7#promises_made[0]"]
-    assert any("made a promise, now concern" in c and "corr-7" in c for c in state.pending_changes)
+    assert any("made a promise, now concern" in c.text and "corr-7" in c.text for c in state.pending_changes)
     frame = build_frame(state, FrameInputs(now=T0, turns=hb.turn_lines(turns, T0 + timedelta(minutes=5))))
     assert "from turn corr-7" in frame and "TURNS THAT HANDED BACK TO YOU" in frame
 
@@ -182,7 +182,7 @@ def test_a_turn_whose_prompt_cites_an_open_concern_and_replies_settles_it():
     (rec,) = state.concern_record
     assert rec.end == "settled" and rec.produced and "c9" in rec.note
     assert folded[0].settled_concern_ids == [cid]
-    assert any("answered my concern" in c for c in state.pending_changes)
+    assert any("answered my concern" in c.text for c in state.pending_changes)
 
 
 def test_a_reply_that_only_mentions_a_concern_settles_nothing():
@@ -238,7 +238,7 @@ def test_only_one_turn_concern_is_held_at_once_and_the_refusal_is_recorded():
     assert [w.concern_id for w in state.waiting] == [hb.turn_concern_id("t2")]
     assert hb.turn_concern_id("t2") in turns.no_bet_concern_ids
     assert "made 1 promise(s), waiting: already holding 1" in "\n".join(hb.turn_lines(turns, T0))
-    assert any("waits for a slot" in c for c in state.pending_changes)
+    assert any("waits for a slot" in c.text for c in state.pending_changes)
 
 
 def test_a_new_promise_with_every_slot_full_pushes_out_the_weakest_non_promise():
@@ -490,7 +490,7 @@ def test_live_12_08_the_chat_promise_takes_a_dead_promises_slot_in_the_hand_back
     # may still keep it (Orion's review, PR #4770 Q1).
     assert "3859e80b792dd7af" not in ids and [w.concern_id for w in state.waiting] == ["3859e80b792dd7af"]
     assert not state.concern_record
-    assert any("took the slot of a promise Hub can never carry (3859e80b792dd7af" in c and "not closed" in c
+    assert any("took the slot of a promise Hub can never carry (3859e80b792dd7af" in c.text and "not closed" in c.text
                for c in state.pending_changes)
 
 
@@ -678,7 +678,7 @@ def test_a_never_carried_promise_the_loop_guard_queued_still_gets_its_line_once(
     held = [_dead_promise("3859e80b792dd7af", "c1", evidence_h=7), _dead_promise("56c63b5affb9fd6b", "c2", evidence_h=6),
             _project()]
     new = _dead_promise("652567aaaaaaaaaa", "new", evidence_h=0)
-    state = slots.queue(PrimeStateV1(concerns=held), new)
+    state = slots.queue(PrimeStateV1(concerns=held), new, now=T0)
     for i in range(3):
         state, rep = slots.run_contest(state, T0 + timedelta(minutes=i))
         assert not rep.seated and not rep.displaced
@@ -726,7 +726,7 @@ def test_a_new_top_waiting_concern_does_not_repeat_the_project_line():
     held = [_project(evidence_h=16.2), _fresh("aaaaaaaaaaaaaaaa"), _fresh("bbbbbbbbbbbbbbbb", evidence_h=3)]
     state = PrimeStateV1(concerns=held, waiting=[_letter_thread(evidence_h=2)], last_thought_at=T0)
     state, _ = slots.run_contest(state, T0)
-    state = slots.queue(state, _letter_thread("5555555555555555", evidence_h=0))
+    state = slots.queue(state, _letter_thread("5555555555555555", evidence_h=0), now=T0)
     state, rep = slots.run_contest(state, T0 + timedelta(minutes=1))
     assert not rep.displaced
     assert len([o for o in state.recent_outcomes if "my project kept its slot" in o]) == 1
@@ -785,7 +785,7 @@ def test_a_waiting_chat_promise_still_displaces_the_project_through_seat_promise
             _dead_promise("56c63b5affb9fd6b", "c2", who="chat_juniper", evidence_h=6), _project(evidence_h=16.2)]
     chat = PrimeConcernV1(concern_id="dddddddddddddddd", text="a promise I made in a chat with Juniper (chat)",
                           event_ref="turn:chat", opened_at=T0, last_evidence_at=T0, turn_who="chat_juniper")
-    state = slots.queue(PrimeStateV1(concerns=held, last_thought_at=T0), chat)
+    state = slots.queue(PrimeStateV1(concerns=held, last_thought_at=T0), chat, now=T0)
     state, rep = slots.run_contest(state, T0)
     assert rep.displaced == [("4ae6ca29d94aff9c", "dddddddddddddddd")]
     assert state.concern_record[-1].end == "displaced"
@@ -814,7 +814,7 @@ def test_many_waiting_never_carried_promises_write_one_project_line():
             _project()]
     state = PrimeStateV1(concerns=held)
     for i in range(4):
-        state = slots.queue(state, _dead_promise(f"65256{i}aaaaaaaaaa", f"n{i}", evidence_h=0))
+        state = slots.queue(state, _dead_promise(f"65256{i}aaaaaaaaaa", f"n{i}", evidence_h=0), now=T0)
     state, rep = slots.run_contest(state, T0)
     assert not rep.seated
     assert len([o for o in state.recent_outcomes if "did not push my project out" in o]) == 1

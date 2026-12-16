@@ -59,6 +59,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from orion.prime import hunger as hg
+from orion.prime.wake import PrimeChangeV1
 from orion.prime.state import PrimeConcernV1, PrimeStateV1, wants_to_think
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "prime_hunger_inputs_live_2026-11-16.json"
@@ -171,7 +172,7 @@ def replay(data: dict[str, Any], *, policy: str, planted: Optional[str] = None,
     now = start
     while now <= end:
         while ci < len(changes) and changes[ci] <= now:
-            state = state.model_copy(update={"pending_changes": [*state.pending_changes, "a real change"]})
+            state = state.model_copy(update={"pending_changes": [*state.pending_changes, PrimeChangeV1(text="a real change")]})
             ci += 1
         while hi_ < len(held_steps) and held_steps[hi_][0] <= now:
             held = held_steps[hi_][1]

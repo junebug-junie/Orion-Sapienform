@@ -251,7 +251,8 @@ def lapse_concerns(state: PrimeStateV1, now: datetime) -> PrimeStateV1:
             state = close_concern(state, c, end="lapsed", now=now,
                                   note=f"lapsed: no question about it settled within {CONCERN_HORIZON_SEC / 3600:.0f} h")
             state = note_change(state, f"concern lapsed (held {CONCERN_HORIZON_SEC / 3600:.0f} h, no question "
-                                       f"about it settled): {c.text[:120]!r}")
+                                       f"about it settled): {c.text[:120]!r}",
+                                code="concern_lapsed", ref=f"prime_concern:{c.concern_id}", at=now)
             c = c.model_copy(update={"graded": "lapsed"})
         concerns.append(c)
     return state.model_copy(update={"concerns": concerns})
@@ -318,6 +319,12 @@ def treated_focus_gone(focus_id: str, curiosity: Optional[dict[str, Any]]) -> Op
     if ((pending.get("focus") or {}).get("focus_id")) == focus_id:
         return False
     return not any((r.get("focus") or {}).get("focus_id") == focus_id for r in curiosity["runs"])
+
+
+def run_taking(focus_id: str, runs: Iterable[dict[str, Any]]) -> Optional[str]:
+    """The curiosity run that took this question, finished or not."""
+    return next((str(r["run_id"]) for r in runs if isinstance(r, dict) and r.get("run_id") and r.get("line") == INVESTIGATE_LINE
+                 and (r.get("focus") or {}).get("focus_id") == focus_id), None)
 
 
 def organ_replies(prime_act_id: str, view: Optional[CuriosityReplicaRepliesViewV1]) -> list[CuriosityReplicaReplyV1]:

@@ -706,7 +706,7 @@ def _tending_lines(inputs: FrameInputs) -> list[str]:
 def build_frame(state: PrimeStateV1, inputs: FrameInputs) -> str:
     """The user prompt: a few thousand characters, every section marked with its freshness."""
     sections = [
-        "WHAT CHANGED SINCE YOUR LAST THOUGHT:\n" + ("\n".join(f"- {c}" for c in state.pending_changes) or "(nothing)"),
+        "WHAT CHANGED SINCE YOUR LAST THOUGHT:\n" + ("\n".join(f"- {c.text}" for c in state.pending_changes) or "(nothing)"),
         *([STRETCH_HEADER + "\n" + "\n".join(stretch_lines(inputs.stretch, inputs.stretch_error))]
           if inputs.stretch_on else []),
         *(["WHAT IS PULLING AT YOU (your needs, strongest first):\n" + "\n".join(inputs.needs)]
@@ -1055,11 +1055,12 @@ def apply_answer(
         "concerns": concerns,
         "last_reading": answer.reading[:READING_CAP],
         "pending_changes": [],
+        "pending_dropped": 0,
         "last_thought_at": now,
         "thoughts_total": state.thoughts_total + 1,
     })
     for concern in waiting[len(state.waiting):]:
-        new_state = queue(new_state, concern)
+        new_state = queue(new_state, concern, now=now)
     experience_cites, cite_warnings = shown_cites(cited, shown_experience)
     warnings.extend(cite_warnings)
     allowed = set(shown_experience or ())

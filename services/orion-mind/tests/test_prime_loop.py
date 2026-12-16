@@ -17,6 +17,7 @@ from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.curiosity.focus import PENDING_FOCUS_PATH
 from orion.introspect.transport import QUEUE_CURIOSITY_FOCUS_REQUEST_CHANNEL, RESULT_KIND
 from orion.prime import acts as pa
+from orion.prime.wake import PrimeChangeV1
 from orion.prime.state import PrimeStateV1
 from orion.schemas.introspect import IntrospectResultV1
 
@@ -451,7 +452,7 @@ def test_dropping_a_concern_closes_its_act_once_even_across_a_restart():
     rt = runtime(answer={"reading": "ok", "concerns": {"drop": [{"concern_id": "777925ef197d44b1", "why": "moved on"}]}},
                  bus=bus)
     asyncio.run(rt.load())
-    rt.state = rt.state.model_copy(update={"pending_changes": ["attention moved"]})
+    rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="attention moved")]})
     asyncio.run(rt.tick())
     closes = [a for k, a in _concern_acts(bus) if k == "act_closed"]
     assert len(closes) == 1 and closes[0]["outcome"]["value"] == 0.0 and "dropped unresolved" in closes[0]["outcome"]["note"]
@@ -470,7 +471,7 @@ def test_a_failed_close_publish_stays_in_the_outbox_and_is_retried_with_the_same
     rt = runtime(answer={"reading": "ok", "concerns": {"drop": [{"concern_id": "777925ef197d44b1", "why": "x"}]}},
                  bus=bus)
     asyncio.run(rt.load())
-    rt.state = rt.state.model_copy(update={"pending_changes": ["attention moved"]})
+    rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="attention moved")]})
     real = bus.publish
 
     async def flaky(channel, envelope):

@@ -1117,16 +1117,21 @@ def prediction_surprise(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEven
 def prime_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One Prime thought: a CLOSED ``prime``/``infer`` act (grammar_acts). Time: opened_at .. closed_at.
     Label: the act's own outcome note (what woke Prime, what changed, the move). ``surprise_nats``: the
-    act close's own. related_refs: the act and its thought ref (object_ref ``prime_thought:<id>``)."""
+    act close's own. related_refs: the act and its thought ref (object_ref ``prime_thought:<id>``).
+    ``wake_road``, ``wake_reason``, ``wake_ref``, ``wake_also``: why it woke, from the note's last part
+    (orion/prime/wake.py). A row with none (an older thought, or a permission answer no wake started) has no such key."""
+    from orion.prime.wake import split_wake
+
     if row.get("closed_at") is None:
         return None
+    note, wake = split_wake(row.get("outcome_note"))
     return _event(
         kind="prime_thought", table="grammar_acts", ref=row.get("act_id"), at=row.get("opened_at"),
         ended=row.get("closed_at"), tz_name=tz_name, correlation_id=row.get("correlation_id") or None,
         related_refs=[f"act:{row.get('act_id')}"] + ([str(row["object_ref"])] if row.get("object_ref") else []),
-        label=clip(row.get("outcome_note") or ""),
+        label=clip(note),
         payload={"outcome_value": _finite(row.get("outcome_value")), "surprise_nats": _finite(row.get("surprise_nats")),
-                 **_surprise_kind(row)},
+                 **_surprise_kind(row), **wake},
     )
 
 

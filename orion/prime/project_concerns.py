@@ -198,7 +198,7 @@ def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datet
             continue
         added.append(cid)
         blocking.add(ref)
-        state = note_change(state, f"a project of mine is waiting for a step: {text}")
+        state = note_change(state, f"a project of mine is waiting for a step: {text}", code="project_step", ref=ref, at=now)
     return state, added
 
 

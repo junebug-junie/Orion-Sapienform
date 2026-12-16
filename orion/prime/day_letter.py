@@ -288,7 +288,8 @@ def thread_concerns(state: PrimeStateV1, day: date, threads: list[str], now: dat
             waiting += 1
     if opened:
         state = note_change(state, f"my letter for {day.isoformat()} named {len([t for t in threads if t.strip()])} "
-                                   f"thread(s); I now hold {len(opened)} of them as concerns")
+                                   f"thread(s); I now hold {len(opened)} of them as concerns",
+                            code="letter_named_thread", ref=f"{LETTER_EVENT_PREFIX}{day.isoformat()}", at=now)
     return state, opened, waiting
 
 

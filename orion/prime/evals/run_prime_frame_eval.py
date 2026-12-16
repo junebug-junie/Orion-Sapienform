@@ -228,7 +228,7 @@ def run() -> list[tuple[str, bool, str]]:
                             inputs.now, base=timedelta(seconds=300))
     starved = starved.model_copy(update={"recent_outcomes": [line]})
     s_frame = build_frame(starved, _inputs(data))
-    results.append(("starved_try", line in s_frame and starved.pending_changes == ["quiet: nothing has woken me for 6 hours"]
+    results.append(("starved_try", line in s_frame and [c.text for c in starved.pending_changes] == ["quiet: nothing has woken me for 6 hours"]
                     and len(s_frame) <= FRAME_CHAR_CAP, "the no-seat line is shown, and is not a change"))
     results.append(_now_check(state, data))
     return results

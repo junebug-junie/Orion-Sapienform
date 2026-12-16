@@ -186,6 +186,7 @@ from orion.prime.acts import (
     prime_focus_id,
     Settlement,
     settle_concern,
+    run_taking,
     settle_nomination,
     thought_act,
     treated_focus_gone,
@@ -242,6 +243,7 @@ from orion.prime.state import (
     trim_record,
     wants_to_think,
 )
+from orion.prime.wake import WAKE_DATA_CAP, WAKE_MARK, wake_fields, wake_note
 from orion.prime.thought import (
     FrameInputs,
     RegulateMoveV1,
@@ -442,7 +444,8 @@ class PrimeRuntime(MindLoopRuntime):
     identity = PRIME_IDENTITY
     state_model = PrimeStateV1
     # 500 for the note, then ``shown_episodes:`` with up to 12 ids (the longest live id is 69 characters).
-    note_cap = 1600
+    # Last, the wake as data (``wake_data:``, orion/prime/wake.py), up to 2,400 more.
+    note_cap = 1600 + len(WAKE_MARK) + WAKE_DATA_CAP
 
     def __init__(
         self,
@@ -508,6 +511,7 @@ class PrimeRuntime(MindLoopRuntime):
         self._stretch_shown: Optional[TemporalCatchupV1] = None
         self._stretch_note_ids: list[str] = []
         self._stretch_looked_at: Optional[datetime] = None
+        self._wake: Optional[dict[str, Any]] = None  # why the thought being built woke, as data (set by _woke_note)
         self._stretch_cites: list[str] = []  # what the thought cited, kept for the one retry of a failed close
         # Hunger (integration Part B, orion/prime/hunger.py). The durable-runs read (surprise, connection) is cached
         # for PRIME_HUNGER_READ_SEC; the needs are recomputed every tick. ``_thought_need``: the need that woke the
@@ -854,15 +858,19 @@ class PrimeRuntime(MindLoopRuntime):
         """Why this thought woke (the act's close note). A need wake starts ``woke: need:<name> <ref>`` (the stable
         trace the roundup counts, orion/prime/hunger.py); a change wake is ``woke: <changes>`` as before."""
         self._thought_need = None
-        if self._hunger_on() and self._wake_need is not None and (
-                not self.state.pending_changes or self._wake_need.damped >= float(
-                    getattr(self.s, "PRIME_HUNGER_THRESHOLD", hg.THRESHOLD))):
+        threshold = float(getattr(self.s, "PRIME_HUNGER_THRESHOLD", hg.THRESHOLD))
+        texts = [c.text for c in self.state.pending_changes]
+        if self._hunger_on() and self._wake_need is not None and (not texts or self._wake_need.damped >= threshold):
             self._thought_need = self._wake_need
-            changes = woke_note(list(self.state.pending_changes))[len("woke: "):] if self.state.pending_changes else ""
+        self._wake = wake_fields(self.state.pending_changes, woke_need=self._thought_need,
+                                 needs=[n for n in self._needs if n.damped >= threshold] if self._hunger_on() else [],
+                                 dropped=self.state.pending_dropped)
+        if self._thought_need is not None:
+            changes = woke_note(texts)[len("woke: "):] if texts else ""
             if len(changes) > 100:
                 changes = changes[:97] + "..."
-            return hg.woke_prefix(self._wake_need) + (f" (also: {changes})" if changes else "")
-        return woke_note(list(self.state.pending_changes))
+            return hg.woke_prefix(self._thought_need) + (f" (also: {changes})" if changes else "")
+        return woke_note(texts)
 
     def _new_thought_id(self) -> str:
         # The runtime makes the id just before _ask; the now read names the thought it is for (run_ref).
@@ -939,13 +947,13 @@ class PrimeRuntime(MindLoopRuntime):
         base = super()._thought_close_note(woke, note)
         shown = shown_note(self._stretch_note_ids)
         # The ids go after the note's usual 500 characters, so they neither cut it nor are cut with it.
-        return f"{base[:500]} | {shown}" if shown else base[:500]
+        return (f"{base[:500]} | {shown}" if shown else base[:500]) + wake_note(self._wake)
 
     def _parse_answer(self, parsed: Optional[dict[str, Any]]) -> tuple[Any, Optional[str]]:
         return parse_answer(parsed)
 
     async def _after_think(self) -> None:
-        self._thought_need, self._shown_needs = None, []
+        self._thought_need, self._shown_needs, self._wake = None, [], None
         if self._stretch_shown is not None:
             # The model saw the stretch but the thought did not conclude (preempted, an unusable answer), or the close
             # post failed: it was read either way.
@@ -1215,7 +1223,8 @@ class PrimeRuntime(MindLoopRuntime):
                     turn_correlation_id or "-", len(threads), ",".join(concern_ids) or "-", no_room, note)
         tail = (f"; {len(threads)} thread(s), {len(concern_ids)} now held as concerns"
                 + (f", {no_room} waiting for a slot" if no_room else "")) if produced else ""
-        self.state = note_outcome(self.state, f"my letter for {day} (act {op.act_id}): {note}{tail}")
+        self.state = note_outcome(self.state, f"my letter for {day} (act {op.act_id}): {note}{tail}",
+                                  code="letter_written", ref=f"act:{op.act_id}" if op.act_id else None, at=now)
 
 
     # --- intentions Prime takes on (choice-as-EFE Step -1) -------------------------------------
@@ -1450,7 +1459,8 @@ class PrimeRuntime(MindLoopRuntime):
                                                note=f"carried by run {op.run_id}")
         logger.info("prime_intention_closed concern=%s act=%s outcome=%s produced=%s note=%r", op.concern_id,
                     op.act_id, outcome, produced, note)
-        self.state = note_outcome(self.state, f"what I took on (concern {op.concern_id}, act {op.act_id}): {note}")
+        self.state = note_outcome(self.state, f"what I took on (concern {op.concern_id}, act {op.act_id}): {note}",
+                                  code="taken_on_moved", ref=f"prime_concern:{op.concern_id}", at=now, detail=outcome)
 
     # --- organ replies (curiosity replica patch 4) --------------------------------------------
     def _organ_replies_on(self) -> bool:
@@ -2202,7 +2212,8 @@ class PrimeRuntime(MindLoopRuntime):
                 continue
             if rec is None or gone:
                 self.state = note_outcome(self.state, f"my {reg.direction} signal to {reg.family} (act {reg.act_id}) "
-                                                      "could not be graded: the market's record of it is gone")
+                                                      "could not be graded: the market's record of it is gone",
+                                          code="act_settled", ref=f"act:{reg.act_id}", at=now, detail="ungraded")
                 continue
             market_on = None if rec[1] else await self._market_regulation_on()
             produced, note = settle_regulation(reg, rec[1], market_on=market_on)
@@ -2216,7 +2227,8 @@ class PrimeRuntime(MindLoopRuntime):
                 continue
             logger.info("prime_regulation_settled signal=%s act=%s produced=%s note=%s",
                         reg.signal_id, reg.act_id, produced, note)
-            self.state = note_outcome(self.state, f"my {reg.direction} signal to {reg.family} (act {reg.act_id}): {note}")
+            self.state = note_outcome(self.state, f"my {reg.direction} signal to {reg.family} (act {reg.act_id}): {note}",
+                                      code="act_settled", ref=f"act:{reg.act_id}", at=now)
         self.state = self.state.model_copy(update={"open_regulations": keep, "regulation_rest_until": rest})
 
     # --- settling questions ----------------------------------------------------------------
@@ -2246,6 +2258,8 @@ class PrimeRuntime(MindLoopRuntime):
             replies, _ = await self._read_organ_replies()
         keep: list[PrimeNominationV1] = []
         for nom in self.state.open_nominations:
+            if nom.arm == "treated" and nom.run_id is None:
+                nom = nom.model_copy(update={"run_id": run_taking(nom.focus_id, runs)})
             settled = settle_nomination(arm=nom.arm, focus_id=nom.focus_id, opened_at=nom.opened_at, queued=nom.queued,
                                         queue_error=nom.queue_error, runs=runs, now=now)
             refused = organ_refusal(nom.act_id, replies) if settled is None and nom.arm == "treated" else None
@@ -2266,7 +2280,9 @@ class PrimeRuntime(MindLoopRuntime):
                                  concern_id=nom.concern_id)
             if settled is None:
                 # Past the horizon with no outcome: the ledger expires the act at 0; Prime lets go.
-                self.state = note_outcome(self.state, f"my question {nom.question[:120]!r} got no outcome before its horizon")
+                self.state = note_outcome(self.state, f"my question {nom.question[:120]!r} got no outcome before its horizon",
+                                          code="question_settled", detail="no_outcome", at=now,
+                                          ref=f"curiosity_run:{nom.run_id}" if nom.run_id else f"act:{act.act_id}")
                 continue
             turn_corr = self._run_turn_correlation(runs, settled.run_id)
             if turn_corr and self._handback_on():
@@ -2280,5 +2296,11 @@ class PrimeRuntime(MindLoopRuntime):
                                                       produced=settled.produced, now=now,
                                                       note=f"question act {act.act_id}: {settled.note}")
             tail = f"; {concern_line}" if concern_line else ""
-            self.state = note_outcome(self.state, f"my question {nom.question[:120]!r} (act {act.act_id}): {seen}{tail}")
+            self.state = note_outcome(self.state, f"my question {nom.question[:120]!r} (act {act.act_id}): {seen}{tail}",
+                                      code="question_settled", at=now, detail=(
+                                          "held_back" if nom.arm != "treated" else "refused" if refused is not None
+                                          or nom.queued is False else "answered" if settled.produced else "no_outcome"),
+                                      # Only a treated question started a run; a control's run is the comparison's.
+                                      ref=f"curiosity_run:{nom.run_id or settled.run_id}" if nom.arm == "treated" and (
+                                          nom.run_id or settled.run_id) else f"act:{act.act_id}")
         self.state = self.state.model_copy(update={"open_nominations": keep})

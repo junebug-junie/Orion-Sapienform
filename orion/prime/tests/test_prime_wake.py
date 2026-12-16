@@ -1,0 +1,94 @@
+"""Why Prime woke, as data (orion/prime/wake.py, issue #5156)."""
+
+from __future__ import annotations
+
+import ast
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+from orion.prime.state import MAX_PENDING_CHANGES, PrimeStateV1, note_change
+from orion.prime.wake import CHANGE_CODES, WAKE_DATA_CAP, WAKE_MARK, change, split_wake, wake_fields, wake_note
+from orion.temporal_self.sources import prime_thought
+
+ROOT = Path(__file__).resolve().parents[3]
+NOW = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
+
+
+def need(name, ref):
+    return SimpleNamespace(name=name, ref=ref, key=f"{name}:{ref}")
+
+
+def test_every_place_that_records_a_change_passes_a_listed_code_a_ref_and_a_time():
+    calls, used = 0, set()
+    for base in ("orion/prime", "services/orion-mind/app"):
+        for path in sorted((ROOT / base).rglob("*.py")):
+            if {"tests", "evals"} & set(path.parts):
+                continue
+            for node in ast.walk(ast.parse(path.read_text())):
+                name = getattr(getattr(node, "func", None), "id", None) or getattr(getattr(node, "func", None), "attr", None)
+                if not isinstance(node, ast.Call) or name not in ("note_change", "note_outcome"):
+                    continue
+                kw = {k.arg: k.value for k in node.keywords}
+                where = f"{path.relative_to(ROOT)}:{node.lineno}"
+                assert {"code", "ref", "at"} <= set(kw), f"{where} records a change with no code, ref or time"
+                if path.name == "state.py" and isinstance(kw["code"], ast.Name):
+                    continue  # note_outcome handing its own arguments on
+                assert isinstance(kw["code"], ast.Constant) and kw["code"].value in CHANGE_CODES, where
+                calls, used = calls + 1, used | {kw["code"].value}
+    assert calls >= 19 and used == CHANGE_CODES  # no code in the list that nothing writes
+
+
+def test_a_state_saved_with_plain_sentences_still_loads():
+    state = PrimeStateV1.model_validate({"pending_changes": ["concern faded: 'x'"]})
+    (c,) = state.pending_changes
+    assert (c.text, c.code, c.ref, c.at) == ("concern faded: 'x'", "unlisted", None, None)
+    assert PrimeStateV1.model_validate_json(state.model_dump_json()) == state
+
+
+def test_the_full_list_drops_the_oldest_and_counts_it():
+    state = PrimeStateV1()
+    assert "pending_dropped" not in state.model_dump()
+    for i in range(MAX_PENDING_CHANGES + 3):
+        state = note_change(state, f"c{i}", code="act_settled", ref=f"act:{i}", at=NOW)
+    assert len(state.pending_changes) == MAX_PENDING_CHANGES and state.pending_changes[0].text == "c3"
+    assert state.pending_dropped == 3
+
+
+def test_hunger_goes_first_then_the_oldest_change_and_the_rest_is_kept():
+    two = [change("a", code="concern_answered", ref="prime_concern:1", at=NOW, detail="curiosity"),
+           change("b", code="project_step", ref="project:2", at=NOW)]
+    s, h = need("surprise", "experience:9"), need("horizon", "prime_concern:1")
+    f = wake_fields(two, woke_need=s, needs=[s, h])
+    assert (f["wake_road"], f["wake_reason"], f["wake_ref"]) == ("hunger", "need:surprise", "experience:9")
+    assert [a["reason"] for a in f["wake_also"]] == ["concern_answered", "project_step", "need:horizon"]
+    f = wake_fields(two, needs=[h])
+    assert (f["wake_road"], f["wake_reason"], f["wake_detail"]) == ("change", "concern_answered", "curiosity")
+    assert [a["reason"] for a in f["wake_also"]] == ["project_step", "need:horizon"]
+    assert wake_fields([], needs=[]) is None and wake_note(None) == ""
+
+
+def test_a_reason_outside_the_list_is_stored_as_unlisted():
+    f = wake_fields([change("x", code="made_up", ref=None, at=NOW)])
+    assert (f["wake_road"], f["wake_reason"]) == ("change", "unlisted")
+
+
+def test_the_fields_reach_the_thoughts_temporal_self_row_and_leave_its_label():
+    fields = wake_fields([change("a", code="question_settled", ref="curiosity_run:7", at=NOW, detail="answered")], dropped=2)
+    note = "woke: my question settled | did nothing | shown_episodes: a, b" + wake_note(fields)
+    row = {"act_id": "act_1", "object_ref": "prime_thought:t", "opened_at": NOW, "closed_at": NOW, "outcome_note": note}
+    ev = prime_thought(row)
+    assert {k: v for k, v in ev.payload.items() if k.startswith("wake_")} == fields
+    assert "wake_data" not in ev.label and ev.label.startswith("woke: my question settled")
+    # A permission answer ("yes (once) curiosity") and an older thought carry no wake: they are in no count.
+    plain = prime_thought({**row, "outcome_note": "yes (once) curiosity"})
+    assert not [k for k in plain.payload if k.startswith("wake_")] and plain.label == "yes (once) curiosity"
+
+
+def test_a_long_list_is_cut_by_whole_entries_and_says_so():
+    many = [change("x", code="concern_answered", ref="prime_concern:" + "f" * 180, at=NOW) for _ in range(20)]
+    note = wake_note(wake_fields(many))
+    assert len(note) <= len(WAKE_MARK) + WAKE_DATA_CAP
+    _head, f = split_wake("n" + note)
+    assert len(f["wake_also"]) + f["wake_also_cut"] == 19 and f["wake_also_cut"] > 0
+    assert split_wake("n" + WAKE_MARK + '{"wake_road":"change"')[1] == {}  # cut somewhere on the way: no fields, no crash

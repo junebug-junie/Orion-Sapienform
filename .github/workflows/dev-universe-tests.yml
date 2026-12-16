@@ -9,7 +9,8 @@ on:
       - "scripts/claude_tmux.conf"
       - "scripts/claude_tmux_hook.sh"
       - "scripts/install_claude_tmux.sh"
-      - "scripts/hooks/dev_universe_poke.py"
+      - "scripts/hooks/dev_universe_*.py"
+      - ".claude/settings.json"
       - ".github/workflows/dev-universe-tests.yml"
   push:
     branches: [main]
@@ -20,7 +21,8 @@ on:
       - "scripts/claude_tmux.conf"
       - "scripts/claude_tmux_hook.sh"
       - "scripts/install_claude_tmux.sh"
-      - "scripts/hooks/dev_universe_poke.py"
+      - "scripts/hooks/dev_universe_*.py"
+      - ".claude/settings.json"
       - ".github/workflows/dev-universe-tests.yml"
 
 jobs:

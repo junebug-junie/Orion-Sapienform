@@ -1,17 +1,23 @@
-"""Tables named by SQL strings in a service's app, against that role's grants.
+"""What a service's SQL needs, against what its Postgres role is granted.
 
-A limited role is denied a table the registry forgot. The live drift check
-compares the registry to the database. It does not read the app. This does.
+A limited role is refused a table the registry forgot. The live drift check compares the registry to the
+database. It does not read the code. This does, and it fails before a deploy instead of after one.
 
-Scope: string literals in ``services/<service>/app``. A name built only by
-an f-string placeholder is not visible. Comments are skipped. A string counts
-as SQL when it has SELECT, INSERT, DELETE, WITH, or UPDATE ... SET.
+Scope: string literals in services/<service>/app, and in the orion/ code that app can reach (code_reach.py).
+A string counts as SQL when it has SELECT, INSERT, DELETE, WITH, or UPDATE ... SET. Known names are the
+tables in the registry and the public views that scripts/sql and services/orion-sql-db create.
+
+Not seen: a table name built only by an f-string placeholder, the second table of "FROM a, b", and SQL that
+SQLAlchemy writes from a model.
 """
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
+
+from orion.postgres.code_reach import CodeReach, Reached
 
 _PREFIX = set("fFrRbBuU")
 _SKIP_NAMES = frozenset({
@@ -26,7 +32,11 @@ _INTRO = re.compile(
 )
 _CTE = re.compile(r"(?i)\b([a-z_][a-z0-9_]*)\s+as\s*\(")
 _BRACE = re.compile(r"\{[^{}]*\}")
-_WRITE = frozenset({"INSERT", "UPDATE", "DELETE", "TRUNCATE"})
+_VERB_PRIVILEGE = {"from": "SELECT", "join": "SELECT", "into": "INSERT", "update": "UPDATE", "delete": "DELETE"}
+_CREATE_VIEW = re.compile(
+    r"(?im)^\s*create\s+(?:or\s+replace\s+)?(?:materialized\s+)?view\s+(?:if\s+not\s+exists\s+)?"
+    r"(?:(\w+)\.)?(\w+)"
+)
 
 
 def _quote_at(code: str, i: int) -> tuple[int, str] | None:
@@ -94,35 +104,6 @@ def _registry_tables(reg: dict[str, Any]) -> set[str]:
     return names
 
 
-def grants_for_service(reg: dict[str, Any], service: str) -> tuple[set[str], set[str]]:
-    """(tables the role may write, tables the role may read). Read includes writes."""
-    entry = (reg.get("services") or {}).get(service) or {}
-    write: set[str] = set()
-    read: set[str] = set()
-    for table in entry.get("tables") or []:
-        name = str(table.get("name") or "")
-        privs = set(table.get("privileges") or [])
-        if privs & _WRITE:
-            write.add(name)
-        read.add(name)
-    read.update(str(n) for n in (entry.get("reads") or []))
-    for other, other_entry in (reg.get("services") or {}).items():
-        if other == service:
-            continue
-        for table in (other_entry or {}).get("tables") or []:
-            for shared in table.get("shared_writers") or []:
-                if shared.get("service") != service:
-                    continue
-                name = str(table.get("name") or "")
-                privs = set(shared.get("privileges") or [])
-                if privs & _WRITE:
-                    write.add(name)
-                read.add(name)
-    read.discard("")
-    write.discard("")
-    return write, read
-
-
 def _qualify(schema: str | None, name: str, known: set[str]) -> str | None:
     if schema:
         qual = f"{schema}.{name}"
@@ -160,45 +141,91 @@ def _needs_update(blob: str, name: str) -> bool:
     return False
 
 
-def missing_app_grants(repo: Path, reg: dict[str, Any], service: str) -> list[str]:
-    """Lines naming a registry table the role cannot read, or cannot write when the SQL writes.
+def public_views(repo: Path) -> set[str]:
+    """Views the repo's SQL files create in schema public. The registry lists tables only."""
+    names: set[str] = set()
+    for folder in (repo / "scripts" / "sql", repo / "services" / "orion-sql-db"):
+        for path in sorted(folder.glob("*.sql")) if folder.is_dir() else []:
+            for schema, name in _CREATE_VIEW.findall(path.read_text(encoding="utf-8", errors="replace")):
+                if (schema or "public").lower() == "public":
+                    names.add(f"public.{name.lower()}")
+    return names
 
-    An insert that also updates the existing row needs UPDATE. INSERT alone is not enough.
-    Postgres checks the privilege before it notices the conflict.
+
+def statement_needs(blob: str, known: set[str]) -> set[tuple[str, str]]:
+    """(table, privilege) pairs Postgres asks for when this string runs."""
+    needs: set[tuple[str, str]] = set()
+    ctes = {name.lower() for name in _CTE.findall(blob)}
+    for kind, schema, name in _INTRO.findall(blob):
+        if name.lower() in ctes or name.lower() in _SKIP_NAMES:
+            continue
+        table = _qualify(schema.lower() or None, name.lower(), known)
+        if table is None:
+            continue
+        verb = kind.lower().split()[0]
+        needs.add((table, _VERB_PRIVILEGE[verb]))
+        # To return a row, match a conflict column, or filter on a column, the role must also read the table.
+        reads_back = r"\breturning\b|\bon\s+conflict\s*\(" if verb == "into" else r"\breturning\b|\bwhere\b"
+        if verb in ("into", "update", "delete") and re.search(f"(?i){reads_back}", blob):
+            needs.add((table, "SELECT"))
+        if _needs_update(blob, name):
+            needs.add((table, "UPDATE"))
+    return needs
+
+
+@dataclass(frozen=True)
+class Need:
+    table: str
+    privilege: str
+    at: str
+    via: tuple[str, ...] = ()
+
+    def line(self) -> str:
+        path = f" (reached from {self.via[-1]})" if self.via else ""
+        return f"{self.at}: needs {self.privilege} on {self.table}{path}"
+
+
+def service_needs(repo: Path, reg: dict[str, Any], reached: Iterable[Reached]) -> list[Need]:
+    known = _registry_tables(reg) | public_views(repo)
+    return [
+        Need(table, privilege, one.at, one.via)
+        for one in reached
+        for table, privilege in sorted({pair for blob in sql_blobs(one.code) for pair in statement_needs(blob, known)})
+    ]
+
+
+def grant_problems(repo: Path, reg: dict[str, Any], service: str, reach: CodeReach | None = None) -> list[str]:
+    """Every need the registry does not grant, and every exception in the registry that no longer applies.
+
+    Two registry keys say a need is fine without a grant:
+      reads_as_orion_readonly  tables the service reads only after SET LOCAL ROLE orion_readonly. SELECT only.
+      scan_exempt              {table, at, why}: the walk reaches the SQL at that definition, and the service does
+                               not run it as its own role. It is tied to one definition, so the same table needed
+                               anywhere else still fails.
     """
     from orion.postgres.role_sql import grants_for
 
-    known = _registry_tables(reg)
-    write, read = grants_for_service(reg, service)
-    privs = {name.lower(): {p.upper() for p in got} for name, got in grants_for(reg, service).items()}
-    app = repo / "services" / service / "app"
-    missing: set[str] = set()
-    if not app.is_dir():
-        return []
-    for path in sorted(app.rglob("*.py")):
-        try:
-            code = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+    entry = (reg.get("services") or {}).get(service) or {}
+    granted = {(t.lower(), p.upper()) for t, privs in grants_for(reg, service).items() for p in privs}
+    borrowed = {str(t).lower() for t in entry.get("reads_as_orion_readonly") or []}
+    exempt = {(str(e["table"]).lower(), str(e["at"])): e for e in entry.get("scan_exempt") or []}
+    reached = (reach or CodeReach(repo)).service(service)
+
+    problems: list[str] = []
+    used_borrowed: set[str] = set()
+    used_exempt: set[tuple[str, str]] = set()
+    for need in service_needs(repo, reg, reached):
+        if (need.table, need.privilege) in granted:
             continue
-        rel = path.relative_to(repo).as_posix()
-        for blob in sql_blobs(code):
-            ctes = {n.lower() for n in _CTE.findall(blob)}
-            for kind, schema, name in _INTRO.findall(blob):
-                if name.lower() in ctes or name.lower() in _SKIP_NAMES:
-                    continue
-                qual = _qualify(schema.lower() if schema else None, name, known)
-                if qual is None:
-                    continue
-                verb = kind.lower().split()[0]
-                if verb in ("into", "update", "delete"):
-                    if qual not in write:
-                        missing.add(f"{rel}: writes {qual} ({verb})")
-                    elif verb == "update" and "UPDATE" not in privs.get(qual, ()):
-                        missing.add(f"{rel}: updates {qual} without UPDATE")
-                    elif verb == "into" and _needs_update(blob, name) and "UPDATE" not in privs.get(qual, ()):
-                        missing.add(f"{rel}: upserts {qual} without UPDATE")
-                elif qual not in read:
-                    missing.add(f"{rel}: reads {qual}")
-                elif _needs_update(blob, name) and "UPDATE" not in privs.get(qual, ()):
-                    missing.add(f"{rel}: locks {qual} without UPDATE")
-    return sorted(missing)
+        if need.privilege == "SELECT" and need.table in borrowed:
+            used_borrowed.add(need.table)
+        elif (need.table, need.at) in exempt:
+            used_exempt.add((need.table, need.at))
+        else:
+            problems.append(need.line())
+    problems += [f"reads_as_orion_readonly lists {t}, and no code needs it" for t in borrowed - used_borrowed]
+    problems += [f"scan_exempt lists {t} at {at}, and that code does not need it" for t, at in set(exempt) - used_exempt]
+    for (table, at), one in exempt.items():
+        if not str(one.get("why") or "").strip():
+            problems.append(f"scan_exempt {table} at {at} gives no reason")
+    return sorted(problems)

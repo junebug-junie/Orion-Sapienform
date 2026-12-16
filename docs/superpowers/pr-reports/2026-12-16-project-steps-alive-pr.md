@@ -99,6 +99,7 @@ orion/dig + orion/prime + orion/temporal_self: 1649 passed
 orion-hub tests/test_intention_order.py: 52 passed (after Orion's review)
 orion/dig + orion/prime after Orion's review: 1170 passed, then 2 old tests updated and passing
 orion/dig/tests/test_project_step_pg.py in CI, Postgres 16: 1 passed
+dig project tests + orion/prime after Orion's second review: 611 passed in 24.63s
 orion-mind tests: 521 passed
 orion-durable-runs tests (before the review fixes, which touched only comments it reads): 1383 passed, 247 skipped
 11 deliberate breaks of the review fixes, in a scratch copy: each one failed a test
@@ -167,6 +168,9 @@ Orion reviewed the pull request with 13 questions. Fixed from them in commit 160
 - The insert was only tested against a fake connection.
   - Fix: a CI test on a real Postgres.
   - Evidence: `test_the_real_insert_fails_before_v5_and_round_trips_after_it`
+- Orion's second review: a missing migration looked the same as "no step was ever ordered" in `dig project steps`.
+  - Fix: `dig project steps` now says when migration v5 is not applied, and what that breaks.
+  - Evidence: `test_project_steps_says_when_migration_v5_is_missing`
 
 ## Restart required
 

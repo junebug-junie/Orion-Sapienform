@@ -1311,6 +1311,8 @@ def cmd_steps(runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:
             entry["step_id"] = row.get("step_id") or ""
             entry["project_id"] = row.get("project_id") or ""
     lines = [f"{len(rows)} project step(s)"]
+    # ``SELECT *`` names every column, so a missing key means the table is behind this code.
+    v5_missing = "plan_updated" not in rows[-1]
     for kind, entry in sorted(kinds.items(), key=lambda kv: (-kv[1]["count"], kv[0])):
         if entry["count"] == 0 and kind == STEP_NOTE_OTHER:
             continue
@@ -1329,12 +1331,16 @@ def cmd_steps(runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:
     old_rule = sum(1 for row in made if not row.get("plan_updated") and not files_unread(row.get("note")))
     lines.append(f"{unread} produced with the changed files unread (a plan-only commit would still count there)")
     lines.append(f"{old_rule} produced under the old rule, before a plan-only commit stopped counting")
+    if v5_missing:
+        lines.append("migration v5 is not applied here: a Hub with this code cannot close any step, so a finished "
+                     "step writes no row and Prime keeps sending the close until its deadline")
     if kinds.get(STEP_NOTE_UNREAD, {}).get("count"):
         lines.append("commit unread: Hub could not read the commit (packed after gc, missing, or git failed), "
                      "so those steps have no subject and no window check")
     if kinds.get(STEP_NOTE_OTHER, {}).get("count"):
         lines.append("other: a note this code does not write; read the rows")
-    return lines, {"steps": len(rows), "kinds": kinds, "files_unread": unread, "old_rule": old_rule}
+    return lines, {"steps": len(rows), "kinds": kinds, "files_unread": unread, "old_rule": old_rule,
+                   "v5_missing": v5_missing}
 
 
 # --- Postgres store (live) -------------------------------------------------------------------

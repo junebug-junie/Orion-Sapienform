@@ -944,6 +944,16 @@ def test_project_steps_tells_files_unread_from_the_old_rule() -> None:
     assert any(line.startswith("2 produced under the old rule") for line in lines)
 
 
+def test_project_steps_says_when_migration_v5_is_missing() -> None:
+    """Orion's second review of PR #5271, question 4: no row because closes fail must not look like no step ordered."""
+    old = {"project_id": "proj_a", "produced": 1, "step_id": "s1", "note": 'commit: "a"',
+           "closed_at": "2026-12-17T10:00:00+00:00"}
+    lines, full = pr.run("steps", [], _StepPsql([old]), Path("/unused"))
+    assert full["v5_missing"] is True and any("migration v5 is not applied" in line for line in lines)
+    lines, full = pr.run("steps", [], _StepPsql([{**old, "plan_updated": None}]), Path("/unused"))
+    assert full["v5_missing"] is False and not any("migration v5" in line for line in lines)
+
+
 def test_open_refuses_a_why_or_title_the_step_prompt_cannot_hold() -> None:
     assert pr.parse_open_args(["open", "t" * pr.TITLE_MAX_CHARS, "--why", "w" * pr.WHY_MAX_CHARS])
     with pytest.raises(pr.ProjectError, match="--why is 2001 characters, the most is 2000"):

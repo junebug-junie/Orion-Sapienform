@@ -310,6 +310,8 @@ CURIOSITY_RUNS_DAYS = 4  # covers a nomination's whole horizon (48 h focus TTL +
 # thought's start - 120 s). Reading from there again leaves no gap; the overlap is a few seconds.
 NOW_PATH = "/temporal-self/now"
 NOW_USE_PATH = "/temporal-self/now/use"
+THOUGHT_ATTENTION_PATH = "/prime/thought-attention"  # what woke the thought and what its attention line named
+THOUGHT_ATTENTION_TIMEOUT_SEC = 3.0
 NOW_ORGAN = "prime"
 NOW_SINCE_MARGIN_SEC = 120.0
 NOW_USE_TIMEOUT_SEC = 10.0
@@ -472,6 +474,9 @@ class PrimeRuntime(MindLoopRuntime):
         # The now's use POST: its own short timeout on the real client (an injected post_json, in tests, serves it).
         self._post_use = (functools.partial(_post_json, timeout=NOW_USE_TIMEOUT_SEC) if post_json is _post_json
                           else post_json)
+        # The per-thought record: shorter still, because it runs before the thought's state is saved.
+        self._post_record = (functools.partial(_post_json, timeout=THOUGHT_ATTENTION_TIMEOUT_SEC)
+                             if post_json is _post_json else post_json)
         # The day letter (Part 3): its own record, saved under dl.DAY_LETTER_KEY.
         self.day_letter = dl.PrimeDayLetterStateV1()
         self._day_letter_checked_at: Optional[datetime] = None
@@ -526,6 +531,10 @@ class PrimeRuntime(MindLoopRuntime):
         # Injectable so a test never opens a socket. Empty DSN reads as no projects.
         self.read_active_projects: Callable[[], list[dict[str, Any]]] = (
             lambda: _active_project_rows(_schema_dsn))
+        # What this thought was woken by and what its attention line named; posted when it ends (_after_think). None: no
+        # thought reached the model.
+        self._line_facts: dict[str, Optional[str]] = al.no_winner("the line is off")
+        self._thought_attention: Optional[dict[str, Any]] = None
         self._hunger_read_at: Optional[datetime] = None
         self._needs: list[hg.NeedV1] = []
         self._wake_need: Optional[hg.NeedV1] = None
@@ -951,6 +960,7 @@ class PrimeRuntime(MindLoopRuntime):
             # post failed: it was read either way.
             await self._close_stretch(self._stretch_cites, self._thought_id or "")
             self._stretch_shown = None
+        await self._post_thought_attention()
         await self._flush_concern_acts()
 
     # --- the day letter: Prime's end-of-day turn (living Prime design, Part 3) -----------------
@@ -1507,6 +1517,7 @@ class PrimeRuntime(MindLoopRuntime):
             inputs.no_take_on = it.no_take_on_ids(self.intentions)
         if self._personality_line_on():
             inputs.tending, inputs.tending_error = await self._read_tending(now)
+        self._line_facts = al.no_winner("the line is off")  # every thought: never the last thought's winner
         if self._attention_schema_on():
             inputs.attention_schema = await self._read_attention_schema(now)
         inputs.evidence_clock = self._evidence_clock_on()
@@ -1523,6 +1534,12 @@ class PrimeRuntime(MindLoopRuntime):
                                                     evidence_clock=inputs.evidence_clock,
                                                     contest=self._contest_on(),
                                                     stretch=bool(episode_ids(inputs.stretch))), frame)
+        if reply.kind == "model":
+            need = self._thought_need  # its ref is cut at REF_CAP, so the listed refs are too: the two must compare equal
+            self._thought_attention = {
+                "thought_id": self._thought_id, "thought_at": now.isoformat(), "woke_ref": need.ref if need else None,
+                "event_refs": [r[:hg.REF_CAP] for r in event_ids(inputs)] if inputs.event_mode and inputs.events is not None else None,
+                "did_something": None, **self._line_facts}
         self._now_after_call(orion_now, reached=reply.kind == "model")
         self._stretch_after_call(inputs.stretch, reached=reply.kind == "model")
         reply.context.update(focus_pending=focus_pending, focus_unread=focus_unread,
@@ -1541,15 +1558,30 @@ class PrimeRuntime(MindLoopRuntime):
     async def _read_attention_schema(self, now: datetime) -> str:
         """The schema line, read once per thought (never per tick). Fail-open: a failed read is an absent line that
         names why, never a failed thought and never a calm reading."""
+        row, why = None, None
         if not str(getattr(self.s, "PRIME_ATTENTION_SCHEMA_PG_DSN", "") or "").strip():
-            return al.attention_schema_line(None, now=now, read_error="PRIME_ATTENTION_SCHEMA_PG_DSN is empty")
+            why = "PRIME_ATTENTION_SCHEMA_PG_DSN is empty"
+        else:
+            try:
+                row = await asyncio.to_thread(self.read_attention_schema_row)
+            except Exception as exc:  # noqa: BLE001 -- the schema never fails a thought
+                why = f"{type(exc).__name__}: {str(exc)[:120]}"
+                logger.warning("prime_attention_schema_unread reason=%s", why)
+        self._line_facts = al.line_facts(row, now=now, read_error=why)
+        return al.attention_schema_line(row, now=now, read_error=why)
+
+    async def _post_thought_attention(self) -> None:
+        """Store what this thought was woken by and what its line named. A failure is logged, never raised: the thought
+        already happened."""
+        rec, self._thought_attention = self._thought_attention, None
+        if rec is None:
+            return
+        url = f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{THOUGHT_ATTENTION_PATH}"
         try:
-            row = await asyncio.to_thread(self.read_attention_schema_row)
-        except Exception as exc:  # noqa: BLE001 -- the schema never fails a thought
-            why = f"{type(exc).__name__}: {str(exc)[:120]}"
-            logger.warning("prime_attention_schema_unread reason=%s", why)
-            return al.attention_schema_line(None, now=now, read_error=why)
-        return al.attention_schema_line(row, now=now)
+            await asyncio.to_thread(self._post_record, url, rec)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("prime_thought_attention_unstored thought=%s err=%s: %s", rec["thought_id"],
+                           type(exc).__name__, str(exc)[:160])
 
     # --- personality (spec 2026-10-16 rev 4): the tending lines and the choice point ------------
     def _personality_line_on(self) -> bool:
@@ -1978,6 +2010,13 @@ class PrimeRuntime(MindLoopRuntime):
                                take_on_check=self._take_on_check(now) if self._intentions_on() else None,
                                shown_experience=citable,
                                evidence_clock=self._evidence_clock_on(), contest=self._contest_on())
+        if self._thought_attention is not None:
+            # Before any gate clears the move: a move tried and refused is still interest, not silence. So is a concern
+            # that has to wait because every slot is full.
+            held = {c.concern_id for c in self.state.waiting}
+            waits = any(c.concern_id not in held for c in applied.state.waiting)
+            self._thought_attention["did_something"] = bool(applied.move is not None or applied.move_refusal
+                                                            or applied.added or applied.dropped or waits)
         if inputs.event_mode:
             new = set(applied.added)
             for c in applied.state.concerns:

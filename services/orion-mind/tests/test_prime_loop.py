@@ -145,6 +145,8 @@ def runtime(*, answer, bus=None, outcome="funded", runs=(), pending=None, holdba
                       clock=lambda: clock["now"], turns=turns or JuniperTurns(),
                       **({"post_json": post_json} if post_json is not None else {}))
     rt.bids, rt.released, rt.clock_box, rt.urls = bids, released, clock, urls
+    rt.thought_records = []  # what POST /prime/thought-attention was sent; never the network
+    rt._post_record = lambda url, body: rt.thought_records.append((url, dict(body)))
     return rt
 
 

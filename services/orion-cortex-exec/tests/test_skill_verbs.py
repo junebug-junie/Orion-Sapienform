@@ -1234,6 +1234,23 @@ def test_commission_look_answers_prime_and_is_never_resolved_by_a_semantic_verb(
     assert out.metadata["skill_result"]["reason"].startswith("origin_not_allowed") and len(sent) == 1
 
 
+def test_a_commissioned_look_waits_for_no_recall_and_no_chat_stance():
+    """orion-mind waits 20 s; the recall that the plan runner makes by default may take 60 s (issue #5158)."""
+    from datetime import datetime, timezone
+
+    from app.exec_ctx import build_exec_ctx
+    from app.executor import brain_reply_context_skipped
+    from app.recall_utils import delivery_safe_recall_decision
+    from orion.exploration import commission_look as cl
+    from orion.schemas.agenda import CommissionedLookV1
+
+    req = cl.plan_request(CommissionedLookV1(request_id="r1", start_ref="referent:dock", domain="memory", why="w", thought_id="t",
+                                             asked_at=datetime(2026, 12, 16, tzinfo=timezone.utc)), act_id="act_1")
+    ctx = build_exec_ctx(payload_context=req.context, req=req, trace_id="t", parent_event_id=None, corr_id="c")
+    assert delivery_safe_recall_decision(req.args.extra["recall"], req.plan.steps, plan_verb_name=cl.SKILL)["run_recall"] is False
+    assert brain_reply_context_skipped(cl.SKILL, ctx, req.args.extra["options"])
+
+
 # --- skills.body.traverse.v1 (body car Phase 6 spec 6.2) ----------------------------------------
 
 _CHAT_ORIGIN = {"utterance_origin": "juniper", "policy_dispatch_only": False, "options_source": None,

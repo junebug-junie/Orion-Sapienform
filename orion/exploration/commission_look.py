@@ -43,13 +43,15 @@ def asked(look: CommissionedLookV1) -> dict[str, Any]:
 
 
 def plan_request(look: CommissionedLookV1, *, act_id: str) -> Any:
-    """The request orion-mind sends to orion-cortex-exec."""
+    """The request orion-mind sends to orion-cortex-exec. This verb needs no memory and no chat stance. Cortex-exec makes both for any plan
+    that does not say no, and its recall may take 60 s: longer than the 20 s orion-mind waits, so no look would reach the agenda on a slow day."""
     from orion.cognition.plan_loader import build_plan_for_verb
     from orion.schemas.cortex.schemas import PlanExecutionArgs, PlanExecutionRequest
 
     return PlanExecutionRequest(
         plan=build_plan_for_verb(SKILL, mode="brain"),
-        args=PlanExecutionArgs(request_id=look.request_id, trigger_source=PRIME_TRIGGER, extra={"mode": "brain"}),
+        args=PlanExecutionArgs(request_id=look.request_id, trigger_source=PRIME_TRIGGER, extra={
+            "mode": "brain", "recall": {"enabled": False, "required": False}, "options": {"skip_brain_reply_context": True}}),
         context={"skill_args": {"look": asked(look)}, "act_id": act_id})
 
 

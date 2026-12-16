@@ -44,6 +44,8 @@ BUDGETS = {"design": 4, "build": 7, "unknown": 5, "prime": 10}
 CONTEXT_LIMIT_TOKENS = 160_000
 # Between tool calls, say it again only after the context moved this much.
 TOOL_NUDGE_STEP_TOKENS = 20_000
+# This many replies in a row without a token count means the transcript format changed, not one odd reply.
+BLIND_REPLIES = 3
 WINDOW_DEFAULT = 200_000
 WINDOW_1M = 1_000_000
 # A typed prompt is never this long; a tool-result line often is. Skipping long user lines
@@ -101,11 +103,16 @@ def context_window(model: str | None, env: dict[str, str] | None = None, max_see
     return WINDOW_1M if isinstance(max_seen, int) and max_seen > WINDOW_DEFAULT else WINDOW_DEFAULT
 
 
+_TOKEN_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+
+
 def context_tokens(usage: Any) -> int | None:
-    if not isinstance(usage, dict):
+    """None when the reply carries no token count at all. 0 is a real answer: Claude Code writes
+    some replies with every count at zero."""
+    if not isinstance(usage, dict) or not any(isinstance(usage.get(k), (int, float)) for k in _TOKEN_KEYS):
         return None
     total = 0
-    for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
+    for k in _TOKEN_KEYS:
         v = usage.get(k)
         if isinstance(v, (int, float)):
             total += int(v)
@@ -190,6 +197,8 @@ def scan_transcript(path: Path | str, scan: dict[str, Any] | None = None) -> dic
             model = model or (msg.get("model") if isinstance(msg.get("model"), str) else None)
             if model and not model.startswith("<"):
                 scan["model"] = model
+                # Replies in a row with no token count: the context check cannot see this session.
+                scan["blind_replies"] = int(scan.get("blind_replies") or 0) + 1 if tokens is None else 0
             content = msg.get("content")
             for item in content if isinstance(content, list) else []:
                 if not isinstance(item, dict) or item.get("type") != "tool_use" or item.get("name") not in _EDIT_TOOLS:

@@ -349,16 +349,49 @@ def test_the_error_log_rotates_and_keeps_recording(tmp_path, monkeypatch):
     assert all("JSONDecodeError" in (folder / n).read_text() for n in ("hook_errors.log", "hook_errors.log.1"))
 
 
-def test_replies_without_token_counts_are_logged_once(tmp_path):
-    t = tmp_path / "s.jsonl"
+def test_a_busy_rotation_still_records_the_line(tmp_path, monkeypatch):
+    hook = _hook_module()
+    monkeypatch.setattr(hook, "ERROR_LOG_LIMIT", 10)
+    env = _env(tmp_path / "state", _dead_url())
+    hook.main(stdin=io.StringIO("not json"), env=env, stdout=io.StringIO())
+    folder = tmp_path / "state" / "budget"
+    with (folder / "hook_errors.lock").open("w") as held:  # another process is rotating
+        fcntl.flock(held, fcntl.LOCK_EX)
+        hook.main(stdin=io.StringIO("not json"), env=env, stdout=io.StringIO())
+    assert len((folder / "hook_errors.log").read_text().splitlines()) == 2
+    assert not (folder / "hook_errors.log.1").exists()
+
+
+def _reply_without_usage():
     reply = _assistant()
     del reply["message"]["usage"]
-    _write(t, [_user("one"), reply])
+    return reply
+
+
+def test_replies_without_token_counts_are_logged_once(tmp_path):
+    """Also when the session had a good count first, and then the counts stopped."""
+    t = tmp_path / "s.jsonl"
+    _write(t, [_user("one"), _assistant(tokens=50_000), _reply_without_usage(), _reply_without_usage()])
     env = _env(tmp_path / "state", _dead_url())
+    log = tmp_path / "state" / "budget" / "hook_errors.log"
+    _run_hook(_tool(t), env)
+    assert not log.exists()  # two odd replies are not a changed format
     for _ in range(2):
+        _write(t, [_reply_without_usage()])
         _run_hook(_tool(t), env)
-    lines = (tmp_path / "state" / "budget" / "hook_errors.log").read_text().splitlines()
+    lines = log.read_text().splitlines()
     assert len(lines) == 1 and "LookupError" in lines[0]
+
+
+def test_replies_with_all_zero_counts_are_not_a_blind_check(tmp_path):
+    """Claude Code writes some replies under a real model name with every count at zero."""
+    t = tmp_path / "s.jsonl"
+    zero = _assistant(tokens=0)
+    zero["message"]["usage"]["input_tokens"] = 0
+    _write(t, [_user("one")] + [zero] * 5)
+    _run_hook(_tool(t), _env(tmp_path / "state", _dead_url()))
+    assert (tmp_path / "state" / "budget" / "solo.json").exists()
+    assert not (tmp_path / "state" / "budget" / "hook_errors.log").exists()
 
 
 def test_no_work_for_orions_turns_or_for_a_tool_call_that_can_never_be_told(tmp_path):

@@ -73,7 +73,7 @@ None. `DEV_UNIVERSE_CONTEXT_WINDOW` still sets the recorded window guess and no 
 ```text
 pytest orion/dev_universe/tests tests/test_agents_wiki.py tests/scripts/test_orion_session_thread_hooks.py
   tests/test_stop_label_github_refs.py tests/scripts/test_cursor_bridge.py -q
-483 passed
+486 passed
 ```
 
 ## Evals run
@@ -137,10 +137,23 @@ From Orion's second review:
   - Fix: it leaves at once in both cases.
   - Evidence: `test_no_work_for_orions_turns_or_for_a_tool_call_that_can_never_be_told`
 
+From a subagent review of the second-round fixes:
+
+- Finding: a session outside a cc-* tmux recorded old facts when it handed off, because the hook no longer saved after its tool calls.
+  - Fix: the control plane reads the session's transcript first, continuing from the hook's saved place. The hook's file is the fallback.
+  - Evidence: `test_budget_facts_read_past_a_hook_file_that_is_old`
+- Finding: the "no token counts" line could fire on replies whose counts are all zero, and missed counts that stopped partway.
+  - Fix: it fires after three replies in a row with no count at all.
+  - Evidence: `test_replies_with_all_zero_counts_are_not_a_blind_check`, `test_replies_without_token_counts_are_logged_once`
+- Finding: two processes moving the full error log at once could lose a line.
+  - Fix: one moves it under a lock; the other only adds its line.
+  - Evidence: `test_a_busy_rotation_still_records_the_line`
+- All four tests fail on the code before these fixes.
+
 ## Restart required
 
 ```text
-The hook needs no restart. The control plane (orion-dev-universe-control) needs one to record token counts and to drop the old 60% wording. Until then the digest keeps showing the share. Restart it with the pull, after Juniper's yes.
+The hook needs no restart. The control plane (orion-dev-universe-control) needs one to record token counts, to read them fresh from the transcript, and to drop the old 60% wording. Until then the digest keeps showing the share. Restart it with the pull, after Juniper's yes.
 ```
 
 ## Risks / concerns

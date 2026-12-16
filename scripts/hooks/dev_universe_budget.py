@@ -143,10 +143,6 @@ def _check(payload: dict, env, folder: Path, sid: str, transcript: str, after_to
         st = {}
     scan = budget.scan_transcript(transcript, st.get("scan"))
     st["scan"] = scan
-    if scan.get("model") and not scan.get("context_tokens") and not st.get("no_usage_logged"):
-        # Claude answered but no token count was read: the context check is blind, so say so once.
-        st["no_usage_logged"] = True
-        log_error(LookupError("no usage"), 0, env)
     # Its handoff succeeded: keep counting (the handoff event's facts read this file), stop nudging.
     handed_off = (folder / f"{sid}.handed_off").exists()
     st["handed_off"] = handed_off
@@ -154,6 +150,10 @@ def _check(payload: dict, env, folder: Path, sid: str, transcript: str, after_to
     if _headless(scan.get("entrypoint")):
         st["skipped"] = "headless"
     else:
+        if int(scan.get("blind_replies") or 0) >= budget.BLIND_REPLIES and not st.get("no_usage_logged"):
+            # Claude keeps answering but no token count is read: the context check is blind, so say so once.
+            st["no_usage_logged"] = True
+            log_error(LookupError("no usage"), 0, env)
         seat = "prime" if env.get("ORION_DEV_UNIVERSE_SEAT") == "prime" else None
         # A prompt the control plane typed (a ping, a message, a first prompt) is not counted.
         # After a tool call the prompt is already in the transcript: none is pending.
@@ -182,6 +182,18 @@ def _check(payload: dict, env, folder: Path, sid: str, transcript: str, after_to
     return out
 
 
+def _rotate(path: Path) -> None:
+    """Past the limit, move the log to .log.1 (one old file is kept). One process at a time: the size
+    is read under the lock, and a process that finds it busy just appends."""
+    with os.fdopen(os.open(path.with_suffix(".lock"), os.O_WRONLY | os.O_CREAT, 0o600), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        if path.exists() and path.stat().st_size > ERROR_LOG_LIMIT:
+            os.replace(path, path.with_suffix(".log.1"))
+
+
 def log_error(exc: Exception, size: int, env) -> None:
     """One line per failure, so a check that did not run leaves a trace. Never raises."""
     try:
@@ -189,9 +201,8 @@ def log_error(exc: Exception, size: int, env) -> None:
         path = state / "budget" / "hook_errors.log"
         if switched_off(env, state):
             return
-        if path.exists() and path.stat().st_size > ERROR_LOG_LIMIT:
-            os.replace(path, path.with_suffix(".log.1"))  # one old file is kept
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _rotate(path)
         at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         cut = " (cut at the read limit)" if size >= STDIN_LIMIT else ""
         with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as fh:

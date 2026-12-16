@@ -19,11 +19,11 @@ Each service is getting its own limited Postgres login, so one faulty service ca
 - A deploy could replace a working container with one whose login lacked permissions. Now the deploy is refused and the old container stays up. Fixes #5057
 - A read missing from a service's list stayed invisible until the login was live. Now a test fails. Fixes #5038
 - Saving who and what a memory is about is refused, because durable-runs may not read the graph journal: issue #5079. The permission was applied on 2026-12-16 at 21:39 UTC. It stays open until a save is seen to work.
-- The body page cannot name who used the GPU cards, because durable-runs may not read one view: issue #5274. Fixed and closed: after the permission was applied, the live page names the holders of all four cards.
+- The body page cannot name who used the GPU cards, because durable-runs may not read one view: issue #5274. Fixed and closed: after the permission was applied, the live page names the holders of all four of circe's cards. Read it at `/physiology/report?sections=hosts` on port 8124 from the athena host, or at `http://orion-athena-durable-runs:8121` from another container.
 - The three core pages have not been rewritten since 10 December, because durable-runs cannot read their sources: issue #5288. The permissions are applied. It stays open until the next nightly window (08:00 to 10:00 UTC) shows no refused read.
 - The rewrite's model call also fails on some nights, for another reason: issue #4843. This does not touch that, so a page can still miss a night after the permissions are applied.
 - The saved record of a failed night does not say why it failed: issue #5300. Found in this review, not fixed here.
-- While the save was refused, 14 chat episodes were stored with memories not linked to who or what they are about: issue #5306. The permission helps new episodes only; filling in the old ones needs Juniper's yes.
+- 19 chat episodes hold memories not linked to who or what they are about: issue #5306. 14 were saved while the permission was missing, and five were saved in October before the linking step was running. The permission helps new episodes only; filling in the old ones needs Juniper's yes.
 
 ## What this changes
 
@@ -35,6 +35,7 @@ Each service is getting its own limited Postgres login, so one faulty service ca
 
 - The merge changes nothing on the live database. The 11 permissions were applied by hand before it, with Juniper's yes.
 - The check cannot see every query. The gaps are under Risks.
+- It does not keep the service's log for longer. The host's journal holds about 18 hours: issue #5309.
 
 ## Summary
 
@@ -134,6 +135,8 @@ After Juniper's yes, the 11 permissions were applied at 21:39 UTC, and both chec
 role gate: orion_durable_runs holds all 230 privileges the registry lists
 check_postgres_live_drift: ok (no missing grants, no extra grants)
 ```
+
+**Until this merges, the live drift check run from a checkout of main fails, and names these same 11 as extra grants.** That is expected. Juniper approved them on 2026-12-16, so do not revoke them to make the check pass. The commented undo block at the end of a role file is for retiring the login, not for this. Merging this clears it. No schedule for the check was found in the repo or the host's system timers (issue #4865).
 
 No image was built and nothing was deployed.
 

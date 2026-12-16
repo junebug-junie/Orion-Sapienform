@@ -953,7 +953,9 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   folds now at any hour and returns the page and its check without publishing; `dry_run=false` publishes a
   passing page. Offline from the host: `scripts/core_page_dry_run.py --page juniper|origin|lately`.
 - **Health:** `/health` -> `core_page_fold` (page:juniper's last decision, version, check; never the page
-  text) and `core_page_folds` (the same, per page slug).
+  text) and `core_page_folds` (the same, per page slug). From another container, use
+  `http://orion-athena-durable-runs:8121` in place of `http://localhost:8124`. The next tick replaces the error; the
+  host's journal keeps it longer: `journalctl CONTAINER_NAME=orion-athena-durable-runs -g core_page_fold`.
 - **Flattening guard (#3553):** before a page is published, the fold checks it against the previous
   version. A fold that drops a pinned quote of Juniper's words is rejected (`dropped_pinned_quote`). A quote
   is pinned while a record in the fold's sources holds it as her own words (a person fact, a stance, her chat

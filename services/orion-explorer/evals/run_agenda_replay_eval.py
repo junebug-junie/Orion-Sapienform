@@ -77,7 +77,7 @@ class Door(Readers):
 
     async def rows(self, sql: str, **params: Any) -> list[dict]:
         filled = re.sub(r"%\((\w+)\)s|%%", lambda m: pg.Literal(params[m[1]]).as_string(None) if m[1] else "%", sql)
-        query = self.door.check(f"SELECT coalesce(json_agg(t), '[]') FROM ({filled.strip()}) t")
+        query = self.door.check(f"SELECT coalesce(json_agg(one_row), '[]') FROM ({filled.strip()}) one_row")
         if len(query.encode()) > ARG_MAX_BYTES:     # the door takes the query as one argument. Every query here can be asked in two halves
             name, long = max(((k, v) for k, v in params.items() if isinstance(v, list)), key=lambda kv: len(kv[1]))
             if len(long) < 2:

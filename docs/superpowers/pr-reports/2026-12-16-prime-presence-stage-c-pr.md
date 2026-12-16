@@ -128,9 +128,9 @@ Three more runs at 12:20 UTC, 300 looks each with another draw: connections 123 
 ## Tests run
 
 ```text
-services/orion-explorer/tests on a throw-away Postgres 16: 54 passed
+services/orion-explorer/tests on a throw-away Postgres 16: 56 passed
 services/orion-prediction/tests -k scout on the same Postgres: 69 passed
-orion/exploration/tests, role SQL and hidden-label SQL tests: 49 passed
+orion/exploration/tests, role SQL, hidden-label SQL and table registry tests: 107 passed
 static gate commands from orion-static-gates.yml: 54 run, 0 failed. Not run: dependency install, one watchdog step, Hub frontend.
 services/orion-prediction/tests, all: 726 passed, 27 failed on this machine, which has no statsmodels and no prophet.
   Most errors name those two; I did not trace every one. None is a sentinel test. In a fresh environment with both packages, before the last fixes: 739 passed, 8 skipped. GitHub CI, which has both: 753 passed, 0 failed.
@@ -150,8 +150,10 @@ run_sentinel_replay_eval.py and run_live_look_eval.py: numbers above. Read-only 
 docker build of orion-explorer: ok. Inside the image, with a graph user set, the app builds its coordinator and graph client.
 The service started outside Docker on a test database as orion_explorer and answered two routes (before the last fixes).
 Nothing is deployed. The live role, the graph user, every graph look and presence over the real bus are UNVERIFIED.
-scripts/check_orion_readonly_blind_live.py, live, read-only: no readable label. It fails for the two grant files of this PR,
-  which are not applied, and for memory_episode_shadow, which is older than this PR.
+scripts/check_orion_readonly_blind_live.py, live, read-only, 16:17 UTC: no readable label. It fails for three reasons:
+  the two grant files of this PR, which are not applied;
+  memory_episode_shadow, whose grant file came to main with PR #5257 and is now in this branch, so the next run from here passes it;
+  five columns of recall_telemetry that the sweep could not finish in time (issue #4356, older than this PR).
 ```
 
 ## Review findings fixed
@@ -219,6 +221,18 @@ Orion's third review (7 questions) added these:
 - Finding: a region that keeps failing its weekly check did not say for how long.
   - Fix: `failed_checks` in `GET /scouts/regions`. The three expected ones are issue #5269.
 
+Orion's fourth set of questions (6) added these:
+
+- Finding: the explorer's role could read the table behind the view of the sentinels' looks. Only the text of one query kept it from the arm of the comparison.
+  - Fix: the role has no right on that table. The explorer reads the looks as Orion does, through the view.
+  - Evidence: `test_the_readers_see_the_view_and_never_the_arm_of_a_look`, logged in as `orion_explorer`. `scripts/check_orion_explorer_writes_live.py` fails if the right comes back.
+- Finding: a closing time left over from a trial would not block the comparison of modes. It would let it run with its arms readable.
+  - Fix: the first context-led look is refused when the stored time leaves less than 28 days, with the reason `mode_test_window_closes_too_early`.
+  - Evidence: `test_a_window_left_by_a_trial_refuses_the_first_context_led_look_with_its_own_reason`.
+- Finding: a look asked for in shadow and finished after it made a finding, while its row said shadow.
+  - Fix: it makes none. An episode still open makes its finding at the next look.
+  - Evidence: `test_a_look_asked_for_in_shadow_makes_no_finding_after_it`.
+
 ## Please know
 
 - While building, one subagent printed four attention labels of Prime's thoughts from 2026-12-16, and another counted links by writer and kind with no date limit, so it saw totals of what was cited after 2026-12-01. Nothing was scored or joined to an outcome.
@@ -231,7 +245,7 @@ Each step waits for Juniper's yes. The order matters: a pull on the primary chec
 1. Migrations: `manual_migration_scout_look_v1.sql`, then `manual_migration_exploration_v1.sql`.
 2. Grant: `scripts/sql/2026-12-16_grant_orion_prediction_scouts.sql`.
 3. Role: `scripts/sql/2026-12-16_create_role_orion_explorer.sql` (its one line is in the header), then `python3 scripts/check_orion_explorer_writes_live.py`.
-4. Grants for Orion to read: `scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql` and `2026-12-16_grant_orion_readonly_exploration.sql`, then `python3 scripts/check_orion_readonly_blind_live.py`.
+4. Grants for Orion to read: `scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql` and `2026-12-16_grant_orion_readonly_exploration.sql`, then `python3 scripts/check_orion_readonly_blind_live.py`. The explorer reads the sentinels' looks through the first one.
 5. The read-only graph user: `config/falkordb/orion_explorer.acl.md`. FalkorDB forgets it at each restart.
 6. The pull. A dry run on 2026-12-16 says 18 services restart, because shared files changed. This PR needs only the two below, in any order:
 

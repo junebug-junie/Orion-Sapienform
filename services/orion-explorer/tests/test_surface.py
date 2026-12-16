@@ -163,9 +163,9 @@ def test_the_role_writes_its_four_tables_and_nothing_else(roles):
         roles.execute("SET LOCAL ROLE orion_explorer")
         roles.execute("INSERT INTO work_chain VALUES ('c', 'want:w', 'thing', false, '{}', 'open', NULL, now(), NULL)")
         roles.execute("UPDATE work_chain SET state = 'closed'")
-        assert roles.execute("SELECT count(*) FROM scout_look").fetchone()[0] == 0
     for bad in ("INSERT INTO temporal_self_event (event_id, day_id, occurred_at, source_kind) VALUES ('a', 'd', now(), 'k')",
-                "SELECT * FROM temporal_self_event", "UPDATE scout_look SET reason = 'x'", "DELETE FROM work_chain", "CREATE TABLE t (a int)",
+                "SELECT * FROM temporal_self_event", "SELECT picked_by FROM scout_look", "SELECT look_id FROM orion_scope.scout_look",
+                "UPDATE scout_look SET reason = 'x'", "DELETE FROM work_chain", "CREATE TABLE t (a int)",
                 "UPDATE exploration_finding SET measure = 1", "DELETE FROM experience_blind_window",
                 "UPDATE experience_blind_window SET closes_at = now()", "TRUNCATE link_candidate"):
         with pytest.raises(psycopg.errors.InsufficientPrivilege), roles.transaction():
@@ -173,7 +173,7 @@ def test_the_role_writes_its_four_tables_and_nothing_else(roles):
             roles.execute(bad)
     # The check finds a hole wherever it is: through PUBLIC, one column, or the role it may become.
     for hole in ("GRANT UPDATE (label) ON temporal_self_event TO PUBLIC", "GRANT DELETE ON experience_edge TO orion_readonly",
-                 "GRANT CREATE ON SCHEMA public TO orion_explorer"):
+                 "GRANT CREATE ON SCHEMA public TO orion_explorer", "GRANT SELECT (reach) ON scout_look TO orion_explorer"):
         with pytest.raises(ZeroDivisionError), roles.transaction():
             roles.execute(hole)
             assert check.main(read) == 1
@@ -204,11 +204,14 @@ def test_orion_reads_the_mode_before_and_after_the_comparison_and_never_during_i
 
 
 def test_the_readers_see_the_view_and_never_the_arm_of_a_look(roles):
-    """As live: the read role, and the views before the tables. What Orion can not read is not there for an explorer either."""
+    """As live: logged in as orion_explorer, reading as orion_readonly, the views before the tables. What Orion can not read is not
+    there for an explorer either, whatever a query asks for."""
+    from psycopg.conninfo import make_conninfo
     from psycopg.rows import dict_row
     from psycopg_pool import AsyncConnectionPool
 
     from app.readers import Readers
+    from app.store import Store
 
     for ref in ("curiosity_run:shown", "curiosity_run:hidden"):
         roles.execute("INSERT INTO temporal_self_event (event_id, day_id, occurred_at, source_kind) VALUES (%s, 'd', %s, 'curiosity_run')", (ref, NOW))
@@ -218,13 +221,28 @@ def test_the_readers_see_the_view_and_never_the_arm_of_a_look(roles):
                   "surprise_nats, raw_nats, reach, picked_by, grading_json, independent) VALUES ('s', 'organ', 'chronicle:curiosity_run', 'curiosity_run', "
                   "%s, '{\"coverage\": true, \"lag_s\": 1}', %s, %s, 'changed', '{}', 5, 6, 0.5, 'explore', '{}', true)", (NOW, NOW, NOW))
 
+    roles.execute("INSERT INTO experience_blind_window VALUES (%s, now() + interval '1 hour')", (MODE_TEST_WINDOW,))
+
     async def go():
-        async with AsyncConnectionPool(conninfo=DSN, min_size=1, max_size=2, open=False, kwargs={"autocommit": True, "row_factory": dict_row}) as pool:
+        async with AsyncConnectionPool(conninfo=make_conninfo(DSN, user="orion_explorer", password="ab" * 24), min_size=1, max_size=2, open=False, kwargs={"autocommit": True, "row_factory": dict_row}) as pool:
             r = Readers(pool, role="orion_readonly", now=lambda: NOW)
             assert (await r.open("curiosity_run:shown", domain="organ")).status == "opened"
             assert (await r.open("curiosity_run:hidden", domain="organ")).status == "not_found"
             look = (await r.open("scout_look:s", domain="organ")).facts["look"]
             assert look["surprise_nats"] == 5 and look["forecast_json"] == {"lag_s": 1} and not {"reach", "picked_by"} & set(look)
+            # A later edit that asks for the arm gets nothing while the modes are compared.
+            (arm,) = await r.rows("SELECT reach, picked_by, forecast_json FROM scout_look")
+            assert arm == {"reach": None, "picked_by": None, "forecast_json": {"lag_s": 1}}
             with pytest.raises(Exception, match="permission denied"):
                 await r.rows("SELECT picked_by FROM public.scout_look")
+            store = Store(pool)
+            for sql in ("SELECT picked_by FROM public.scout_look", "SELECT picked_by FROM orion_scope.scout_look"):
+                with pytest.raises(Exception, match="permission denied"):
+                    await store._do(sql)
+            ask = dict(recent=NOW - timedelta(days=1), shadow=True)
+            assert [x["look_id"] for x in await store.changed_looks(NOW - timedelta(days=3), **ask)] == ["s"] and store.looks_error is None
+            assert (await store.sentinel_changes())["episodes"] == 1
+            assert await store.open_mode_test(NOW) is False and await store.mode_test_too_short(NOW) is False
+            roles.execute("REVOKE SELECT ON orion_scope.scout_look FROM orion_readonly")
+            assert await store.changed_looks(NOW - timedelta(days=3), **ask) == [] and "InsufficientPrivilege" in store.looks_error
     asyncio.run(go())

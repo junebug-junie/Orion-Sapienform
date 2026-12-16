@@ -244,14 +244,13 @@ class Readers:
         """No statement from here on may run longer than this."""
         self._limit_sec = min(10.0, max(0.05, sec))
 
-    async def rows(self, sql: str, *, own: bool = False, **params: Any) -> list[dict]:
-        """``own``: as this service's login, for ``scout_look``. Everything else as Orion's read role."""
+    async def rows(self, sql: str, **params: Any) -> list[dict]:
         began = time.perf_counter()
         try:
             async with self.pool.connection() as conn, conn.transaction():
                 await conn.execute("SET TRANSACTION READ ONLY")
                 await conn.execute(f"SET LOCAL statement_timeout = {max(1, int(self._limit_sec * 1000))}")
-                if self.role and not own:
+                if self.role:
                     await conn.execute(f"SET LOCAL ROLE {self.role}")
                     await conn.execute("SET LOCAL search_path = orion_scope, public")
                 return list(await (await conn.execute(sql, params or None)).fetchall())
@@ -413,7 +412,7 @@ class Readers:
 
     async def _scout_look(self, got: Opened, ident: str) -> bool:
         """A sentinel's look: what it saw, and the region it looked at."""
-        rows = await self.rows(LOOK_SQL, own=True, id=ident)
+        rows = await self.rows(LOOK_SQL, id=ident)
         if not rows:
             return False
         row = rows[0]

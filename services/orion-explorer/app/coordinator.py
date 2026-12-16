@@ -243,6 +243,12 @@ class Coordinator:
         chain = await self.store.chain_work(chain_id) if new is None else []
         recent = [] if mode == "check" else await self.store.recent_starts(now - rules.REPEAT_WINDOW)
         why_not = rules.why_refused(request, parent, chain, recent, now, self.limits, mode=mode, replay_passed=self.replay_passed)
+        if mode == "context_led" and not why_not:
+            # Before the row exists, so the first context-led look is never readable as one. If this can not be stored: no look.
+            # The end of a day: a closing time to the second would name the look that set it.
+            end = (now + MODE_TEST + DAY).astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+            if not await self.store.open_mode_test(end) and await self.store.mode_test_too_short(now + MODE_TEST):
+                why_not = rules.MODE_TEST_TOO_SHORT
         limits = ExplorationLimitsV1(steps=self.s.look_steps, db_seconds=self.s.look_db_seconds, wall_seconds=self.s.look_wall_seconds,
                                      scouts_shadow=self.s.scouts_shadow)
         work = ExplorationWorkV1(
@@ -250,10 +256,6 @@ class Coordinator:
             start_ref=request.start_ref, mode=mode, depth=parent.depth + 1 if parent else 1, why=request.why, asked_by=asked_by,
             limits_json=limits.model_dump(), state="refused" if why_not else "admitted", reason=why_not, requested_at=now,
             admitted_at=None if why_not else now, finished_at=now if why_not else None)
-        if mode == "context_led" and not why_not:
-            # Before the row exists, so the first context-led look is never readable as one. This fails: no look.
-            # The end of a day: a closing time to the second would name the look that set it.
-            await self.store.open_mode_test((now + MODE_TEST + DAY).astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0))
         await self.store.add_work(work, new)
         if why_not:
             logger.info("look_refused chain_id=%s start=%s reason=%s", chain_id, request.start_ref, why_not)
@@ -346,7 +348,9 @@ class Coordinator:
         now = self.now()
         look = trail.opened.get(work.start_ref)
         row = look.facts.get("look") if look else None
-        drafts = [findings.deviation(row, shadow=self.s.scouts_shadow) if row else None, findings.connection(trail),
+        # A look asked for in shadow makes none, also when shadow has ended since. An episode still open is followed again.
+        shadow = self.s.scouts_shadow or bool(work.limits_json.get("scouts_shadow"))
+        drafts = [findings.deviation(row, shadow=shadow) if row else None, findings.connection(trail),
                   findings.contradiction(trail), findings.gap(trail, now)]
         # What this look stored before a restart is still its own.
         made = await self.store.findings(now - EARLIER, work_id=work.work_id)

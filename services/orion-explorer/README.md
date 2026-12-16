@@ -38,7 +38,8 @@ joining checks run out of time, the look says so (`result_json.unchecked`).
 
 It writes `exploration_work`, `work_chain`, `exploration_finding` and `link_candidate`, and is their only writer. At the first context-led
 look it also stores when the comparison of modes closes: one row in `experience_blind_window`, the first midnight after 28 days. It logs in as
-`orion_explorer` and reads the rest as `orion_readonly`, so it sees what Orion sees. It also reads `scout_look`, FalkorDB (read-only
+`orion_explorer` and reads the rest as `orion_readonly`, so it sees what Orion sees. That includes the sentinels' looks: it has no right on
+`public.scout_look`, and reads `orion_scope.scout_look`, where the arm is hidden while the modes are compared. It also reads FalkorDB (read-only
 user), the stored memory vectors in Chroma, and `orion:prime:presence`. It does not read Orion's
 now: a use picked by code could settle one of Orion's open acts as used (`orion/grammar/output_used.py`). Stage D decides that (issue #5158). It publishes only its heartbeat.
 
@@ -62,7 +63,8 @@ has anyone at the other end yet.
 1. `manual_migration_scout_look_v1.sql` and `manual_migration_exploration_v1.sql`.
 2. With Juniper's yes: `scripts/sql/2026-12-16_create_role_orion_explorer.sql` (one line in its header), then
    `python3 scripts/check_orion_explorer_writes_live.py`.
-3. With her yes: `scripts/sql/2026-12-16_grant_orion_readonly_exploration.sql`, then `python3 scripts/check_orion_readonly_blind_live.py`.
+3. With her yes: `scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql` and `2026-12-16_grant_orion_readonly_exploration.sql` (the
+   explorer reads the sentinels' looks through them), then `python3 scripts/check_orion_readonly_blind_live.py`.
 4. With her yes: the graph user, `config/falkordb/orion_explorer.acl.md`, then `python3 scripts/check_orion_explorer_graph_live.py`.
    Without it every graph look is `unavailable`. Both again after every FalkorDB restart.
 5. `scripts/safe_docker_build.sh orion-explorer up -d --build`.

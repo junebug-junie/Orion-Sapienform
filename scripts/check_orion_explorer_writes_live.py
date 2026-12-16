@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Prove on the live database that orion-explorer can write its own four tables, add a row to the table of closing times, and
-write nothing else (issue #5157, task C6). Read-only.
+write nothing else (issue #5157, task C6), and that it can not read the table behind Orion's view of the sentinels' looks. Read-only.
 
 scripts/check_postgres_live_drift.py compares table grants with the registry for every role. This asks Postgres what the role can do in
 fact: through PUBLIC, through the role it may become (orion_readonly), on one column, on a sequence, or by making a table.
@@ -34,6 +34,9 @@ SELECT DISTINCT 'sequence ' || n.nspname || '.' || c.relname || '|UPDATE' FROM m
 UNION ALL
 SELECT DISTINCT 'schema ' || n.nspname || '|CREATE' FROM me, pg_namespace n WHERE n.nspname NOT LIKE 'pg\_%' AND has_schema_privilege(me.oid, n.oid, 'CREATE')
 UNION ALL
+SELECT DISTINCT 'public.scout_look|SELECT' FROM me, pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE n.nspname = 'public' AND c.relname = 'scout_look' AND has_any_column_privilege(me.oid, c.oid, 'SELECT')
+UNION ALL
 SELECT 'role ' || rolname || '|is a superuser or may make roles' FROM pg_roles JOIN me USING (oid, rolname) WHERE rolsuper OR rolcreaterole OR rolbypassrls
 """
 
@@ -61,7 +64,7 @@ def main(read: Callable[[str], list[str]] = _psql) -> int:
         return 1
     for line in bad:
         print(f"check_orion_explorer_writes_live: {ROLE} {line}")
-    print("check_orion_explorer_writes_live: " + ("failed" if bad else f"ok: {ROLE} writes its own tables and nothing else"))
+    print("check_orion_explorer_writes_live: " + ("failed" if bad else f"ok: {ROLE} writes its own tables and nothing else, and reads scout_look only as Orion does"))
     return 1 if bad else 0
 
 

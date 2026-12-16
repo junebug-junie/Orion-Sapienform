@@ -26,6 +26,9 @@ REPEAT_WINDOW = timedelta(hours=24)
 # must also store the closing time of the comparison of modes before the first context-led look.
 REPLAY_PASSED = False
 CONTEXT_LED_WAITS = "context_led_waits_for_the_replay"
+# A closing time stored before the first context-led look, by a trial, that leaves less than the whole comparison: its arms would be
+# readable while it runs. Only the database's owner can remove the row. A second comparison needs its own window name, here and in both views.
+MODE_TEST_TOO_SHORT = "mode_test_window_closes_too_early"
 
 
 @dataclass(frozen=True)
@@ -167,6 +170,6 @@ def public_work(work: Mapping[str, Any], hidden: Iterable[str], *, hide: bool) -
 
 
 __all__ = [
-    "CONTEXT_LED_WAITS", "ChainLimits", "DOMAINS", "REPLAY_PASSED", "Start", "db_time_left", "draw_mode", "due_domains",
+    "CONTEXT_LED_WAITS", "ChainLimits", "DOMAINS", "MODE_TEST_TOO_SHORT", "REPLAY_PASSED", "Start", "db_time_left", "draw_mode", "due_domains",
     "full_pass_days", "held_down", "mode_shares", "pick_start", "public_work", "waited", "why_refused",
 ]

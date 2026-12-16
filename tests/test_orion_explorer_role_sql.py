@@ -20,10 +20,10 @@ WANT |= {t["name"]: set(w["privileges"]) for s in SERVICES.values() for t in s.g
          if w["service"] == "orion-explorer"}
 
 
-def test_the_grants_are_the_registrys_and_the_one_table_it_reads():
+def test_the_grants_are_the_registrys_and_it_reads_no_other_table_as_itself():
     got = {t: set(p.split(", ")) for p, t, role in re.findall(r"^GRANT ([A-Z, ]+) ON (public\.\w+) TO (\w+);$", CODE, re.M)
            if role == "orion_explorer"}
-    assert got == {**WANT, **{t: {"SELECT"} for t in ENTRY["reads"]}}
+    assert got == WANT and "reads" not in ENTRY and "scout_look" not in CODE
     assert len(re.findall(r"^GRANT ", CODE, re.M)) == len(got) + 3      # the database, the schema, orion_readonly
     assert "GRANT orion_readonly TO orion_explorer;" in CODE and CODE.count("NOINHERIT") == 2 == CODE.count("NOSUPERUSER")
     assert ENTRY["role"] == ENTRY["current_role"] == "orion_explorer"
@@ -37,6 +37,7 @@ def test_the_live_check_expects_the_same_tables():
     rows = [f"{t}|{p}" for t, privs in mod.OWN.items() for p in privs.split(",")]
     assert mod.main(lambda _: rows) == 0
     assert mod.main(lambda _: [*rows, "public.temporal_self_event|INSERT"]) == 1
+    assert mod.main(lambda _: [*rows, "public.scout_look|SELECT"]) == 1
     assert mod.main(lambda _: rows[1:]) == 1
     assert mod.main(lambda _: 1 / 0) == 1
 

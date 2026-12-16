@@ -1,6 +1,7 @@
 """The explorers' ledger in Postgres. This service is the only writer of these four tables, and writes nothing else.
 
-Every statement here runs as the service's own login (role orion_explorer). Reading the rest of the mesh is app/readers.py.
+A statement here runs as the service's own login (role orion_explorer), except the two that read the sentinels' looks: those run as
+orion_readonly, through the views Orion reads. Reading the rest of the mesh is app/readers.py.
 """
 
 from __future__ import annotations
@@ -98,6 +99,19 @@ class Store:
             async with self.pool.connection() as conn:
                 cur = await conn.execute(sql, params)
                 return list(await cur.fetchall()) if cur.description else cur.rowcount
+        finally:
+            self.seconds += time.perf_counter() - began
+
+    async def _as_orion(self, sql: str, params: Any = None) -> list[dict]:
+        """As Orion's read role, views first. The login has no right on ``scout_look``, so no query here can read the arm while it is hidden."""
+        began = time.perf_counter()
+        try:
+            async with self.pool.connection() as conn, conn.transaction():
+                await conn.execute("SET TRANSACTION READ ONLY")
+                if self.role:
+                    await conn.execute(f"SET LOCAL ROLE {self.role}")
+                    await conn.execute("SET LOCAL search_path = orion_scope, public")
+                return list(await (await conn.execute(sql, params)).fetchall())
         finally:
             self.seconds += time.perf_counter() - began
 
@@ -228,7 +242,7 @@ FROM exploration_work WHERE finished_at > %(lo)s AND started_at IS NOT NULL AND 
         an episode still open makes its one then. Tried again after ``recent``, and no more once three failed. No table or no grant
         yet: none, and health says so."""
         try:
-            rows = await self._do(CHANGED_LOOKS, {"lo": since, "recent": recent, "shadow": shadow, "line": list(IN_LINE)})
+            rows = await self._as_orion(CHANGED_LOOKS, {"lo": since, "recent": recent, "shadow": shadow, "line": list(IN_LINE)})
         except Exception as exc:  # noqa: BLE001
             if type(exc).__name__ not in NOT_MADE_YET:
                 raise
@@ -240,7 +254,7 @@ FROM exploration_work WHERE finished_at > %(lo)s AND started_at IS NOT NULL AND 
     async def sentinel_changes(self) -> Optional[dict[str, int]]:
         """How many of the sentinels' changes became a finding, and how many closed without one: in shadow, all of them. None: unread."""
         try:
-            return dict((await self._do(SENTINEL_CHANGES))[0])
+            return dict((await self._as_orion(SENTINEL_CHANGES))[0])
         except Exception as exc:  # noqa: BLE001
             if type(exc).__name__ not in NOT_MADE_YET:
                 raise
@@ -271,6 +285,12 @@ FROM exploration_work WHERE finished_at > %(lo)s AND started_at IS NOT NULL AND 
         """Store when the comparison closes; the hidden fields are hidden from then on. The first time stays: a later look moves nothing."""
         return bool(await self._do("INSERT INTO experience_blind_window (window_id, closes_at) VALUES (%(w)s, %(at)s) ON CONFLICT DO NOTHING",
                                    {"w": MODE_TEST_WINDOW, "at": closes_at}))
+
+    async def mode_test_too_short(self, until: datetime) -> bool:
+        """The stored closing time is before ``until`` and no context-led look was ever stored: a row left over from something else."""
+        return (await self._do("SELECT EXISTS (SELECT 1 FROM experience_blind_window WHERE window_id = %(w)s AND closes_at < %(at)s) "
+                               "AND NOT EXISTS (SELECT 1 FROM exploration_work WHERE mode = 'context_led' AND state <> 'refused') AS short",
+                               {"w": MODE_TEST_WINDOW, "at": until}))[0]["short"]
 
     async def hiding(self) -> bool:
         """Whether the fields of the comparison of modes are hidden now. Cannot be read: hidden."""

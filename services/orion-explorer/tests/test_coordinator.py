@@ -162,6 +162,44 @@ def test_the_first_context_led_look_starts_the_comparison_and_hides_the_mode(db)
     play(go)
 
 
+def test_a_window_left_by_a_trial_refuses_the_first_context_led_look_with_its_own_reason(db):
+    """Run on, the comparison would have its arms readable: at once, or from the day the old window closes."""
+    async def go(co, world, clock, presence):
+        async def ask(ref):
+            return await co._open_chain(ExplorationRequestV1(start_ref=ref, why="t"), clock(), root_kind="thing", domain="intention", mode="context_led")
+        co.replay_passed = True
+        for days in (-1, 5):
+            db.execute("DELETE FROM experience_blind_window")
+            db.execute("INSERT INTO experience_blind_window VALUES (%s, %s)", (MODE_TEST_WINDOW, clock() + timedelta(days=days)))
+            assert await ask("want:a") is None
+        assert {(w.state, w.reason) for w in await all_work(co)} == {("refused", "mode_test_window_closes_too_early")}
+        assert (await co.store.counts(NOW - timedelta(days=1)))["why_not"] == {"mode_test_window_closes_too_early": 2}
+        # The owner removes the row: the comparison starts. After its 28 days context-led looks go on, with nothing left to hide.
+        db.execute("DELETE FROM experience_blind_window")
+        assert (await ask("want:b")).mode == "context_led"
+        clock.on(days=40)
+        assert (await ask("want:c")).mode == "context_led"
+    play(go)
+
+
+def test_a_look_asked_for_in_shadow_makes_no_finding_after_it(db):
+    """Its stored switch says shadow. The episode is still open, so the next look makes the finding."""
+    async def go(co, world, clock, presence):
+        add_look(db, "one")
+        look = (await co.store._do("SELECT * FROM scout_look WHERE look_id = 'one'"))[0]
+        world.add("scout_look:one", "organ:reading_turn", look=look, upstream="reading_turn")
+        world.add("organ:reading_turn")
+        await co._follow_changed_looks(clock())                     # in line, not started: the process stops here
+        co.s = co.s.model_copy(update={"scouts_shadow": False})
+        for found in ([], ["deviation"]):
+            await co.one_pass()
+            await co.settle()
+            assert [f.kind for f in await co.store.findings(NOW - timedelta(days=1))] == found
+            clock.on(hours=25)
+        assert [w.limits_json["scouts_shadow"] for w in await all_work(co)] == [True, False]
+    play(go)
+
+
 def test_a_finding_asks_for_two_more_and_the_depth_is_refused_in_the_ledger():
     """A wide web: every look finds a connection and leaves options over."""
     async def go(co, world, clock, presence):

@@ -566,8 +566,7 @@ services:
     superuser_dsn: false
     dsn_from_root_env: false
     # Every other read is SET LOCAL ROLE orion_readonly (NOINHERIT membership in the role SQL), so it sees what Orion sees.
-    reads:
-    - public.scout_look
+    # That includes the sentinels' looks, through the view orion_scope.scout_look.
     tables:
     - name: public.exploration_finding
       privileges: [INSERT, SELECT]

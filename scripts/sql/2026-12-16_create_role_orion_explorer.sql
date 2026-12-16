@@ -3,12 +3,13 @@
 --
 -- The role writes its own four tables, and may add one row to experience_blind_window: when the comparison of modes closes, stored at
 -- the first context-led look. It can not change or remove a row there. It writes nothing else. It reads the rest of the mesh as orion_readonly, which it must ask for with
--- SET LOCAL ROLE (NOINHERIT), so it sees what Orion sees and no blind column. The one other table is scout_look, read to start a
--- look from a sentinel's changed look; the code does not read its hidden columns picked_by and reach.
+-- SET LOCAL ROLE (NOINHERIT), so it sees what Orion sees and no blind column. It has no right
+-- of its own on scout_look: it reads the sentinels' looks as orion_readonly too, through orion_scope.scout_look, which hides
+-- picked_by and reach while the modes are compared.
 -- No DELETE: the ledger is not erased. No CREATE on schema public: the service makes no table at boot.
 -- tests/test_orion_explorer_role_sql.py keeps this file and config/integration/postgres_table_writers.yaml equal.
 --
--- Apply after manual_migration_exploration_v1.sql and manual_migration_scout_look_v1.sql. Idempotent: it creates the role, or resets
+-- Apply after manual_migration_exploration_v1.sql. Idempotent: it creates the role, or resets
 -- its password. The password goes in as a SCRAM verifier, never as text (see 2026-12-09_create_role_orion_exo_exploration.sql).
 -- Its only home is EXPLORER_PG_DSN in the gitignored services/orion-explorer/.env: 48 hex characters,
 -- python3 -c 'import secrets;print(secrets.token_hex(24))'. One line, from the primary checkout root:
@@ -58,12 +59,11 @@ GRANT SELECT, INSERT ON public.exploration_finding TO orion_explorer;
 GRANT SELECT, INSERT, UPDATE ON public.exploration_work TO orion_explorer;
 GRANT SELECT, INSERT, UPDATE ON public.link_candidate TO orion_explorer;
 GRANT SELECT, INSERT, UPDATE ON public.work_chain TO orion_explorer;
-GRANT SELECT ON public.scout_look TO orion_explorer;
 
 COMMIT;
 
 -- Undo (after the service is stopped):
---   REVOKE ALL ON public.experience_blind_window, public.exploration_finding, public.exploration_work, public.link_candidate, public.work_chain, public.scout_look
+--   REVOKE ALL ON public.experience_blind_window, public.exploration_finding, public.exploration_work, public.link_candidate, public.work_chain
 --     FROM orion_explorer;
 --   REVOKE orion_readonly FROM orion_explorer;
 --   REVOKE USAGE ON SCHEMA public FROM orion_explorer;

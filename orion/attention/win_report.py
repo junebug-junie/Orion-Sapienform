@@ -1,0 +1,540 @@
+"""Reads the attention winner test at its end (issue #5221; attention winner design, "The test").
+
+Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. The rules are fixed here while the test runs and
+nobody has looked: which moves count, the interval, pass / fail / unclear, what the grader sees, and what each outcome means.
+
+Question 1: the share of offered wins with a Prime move within 2 hours, minus the same share for held-back wins.
+Question 2: can a model tell, from the move's own words alone, which of four wins it followed?
+Everything else is a split. A split decides nothing.
+
+Pure: no I/O, no clock of its own. The command is services/orion-durable-runs/evals/attention_win_report.py.
+"""
+from __future__ import annotations
+
+import ast
+import math
+import random
+import re
+import secrets
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+
+from orion.attention import win_offers as wo
+from orion.self_monitor.record import wilson
+
+OFFERED, HELD = "offered", "held_back"
+WINDOW = wo.OFFER_LIFE                   # a move counts when it came this soon after the win
+RULED_OUT = 0.20                         # the rise the test was sized to find: "fail" means the interval ends below it
+CHANCE = 0.25                            # one of four descriptions
+MOVE_VERBS = frozenset({"make", "ask"})
+CHOICE_SPAN = timedelta(days=7)          # the three other descriptions come from this near the win
+EXPOSURE_BEFORE = timedelta(hours=24)
+ECHO_WORDS = 4
+LOUD_SHARE = 0.10
+# A promise taken on opens its act while the thought that chose it is still open.
+TAKE_ON_BACK = timedelta(minutes=30)
+TAKE_ON_SLACK = timedelta(minutes=1)
+LETTER_PREFIX = "orion_day_letter:"      # opened by a daily clock, not chosen by a thought
+
+
+@dataclass(frozen=True)
+class Facts:
+    """Rows as the report's queries return them. Times are aware datetimes."""
+    test_id: str
+    started_at: datetime
+    ended_at: datetime
+    wins: Sequence[Mapping[str, Any]]                   # attention_win_offer, this test, oldest first
+    acts: Sequence[Mapping[str, Any]]                   # act_id, parent_act_id, verb, object_ref, at
+    thoughts: Sequence[Mapping[str, Any]]               # act_id, thought_id, at, note
+    woke: Sequence[Mapping[str, Any]]                   # prime_thought_attention
+    looked: Sequence[datetime] = ()                     # steps of Orion's turns that show a read of a table of the test
+    other_wants: Sequence[Mapping[str, Any]] = ()       # funded reads and asks: family, opens, closes
+    focus: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)  # focus_id -> question, why
+
+
+# --- the two questions -----------------------------------------------------------------------
+
+def newcombe(k1: int, n1: int, k2: int, n2: int) -> tuple[float, float, float]:
+    """(difference, low, high): share 1 minus share 2 with Newcombe's 95% interval (built from the two Wilson intervals)."""
+    if n1 <= 0 or n2 <= 0:
+        return 0.0, -1.0, 1.0
+    p1, p2 = k1 / n1, k2 / n2
+    l1, u1 = wilson(p1, n1)
+    l2, u2 = wilson(p2, n2)
+    d = p1 - p2
+    return d, d - math.hypot(p1 - l1, u2 - p2), d + math.hypot(u1 - p1, p2 - l2)
+
+
+def question1(k_offered: int, n_offered: int, k_held: int, n_held: int) -> dict[str, Any]:
+    """Pass: the whole interval is above 0. Fail: it is not, and it ends below +20 points. Unclear: anything else."""
+    d, lo, hi = newcombe(k_offered, n_offered, k_held, n_held)
+    if n_offered <= 0 or n_held <= 0:
+        verdict = "unclear"
+    else:
+        verdict = "pass" if lo > 0 else "fail" if hi < RULED_OUT else "unclear"
+    return {"verdict": verdict, "offered": (k_offered, n_offered), "held_back": (k_held, n_held), "diff": d, "lo": lo, "hi": hi}
+
+
+def above_chance(k: int, n: int) -> bool:
+    """The whole 95% interval (Wilson) is above one in four."""
+    return n > 0 and wilson(k / n, n)[0] > CHANCE
+
+
+def question2(offered: tuple[int, int], offered_no_echo: tuple[int, int], held: tuple[int, int],
+              held_no_echo: tuple[int, int]) -> dict[str, Any]:
+    """Each pair is (right answers, moves graded). The held-back pairs check the grader: Prime was never offered those wins,
+    so a score above chance there means it is guessing from something else."""
+    raw, clean = above_chance(*offered), above_chance(*offered_no_echo)
+    if offered[1] == 0:
+        verdict, why = "unclear", "no move after an offer could be graded"
+    elif held[1] == 0:
+        verdict, why = "unclear", "no move after a held-back win could be graded, so the grader could not be checked"
+    elif above_chance(*held) or above_chance(*held_no_echo):
+        verdict, why = "unclear", "the grader also beats chance on held-back wins, so it is guessing from something else"
+    elif raw and clean:
+        verdict, why = "pass", "the moves match their own win, also with the offer's words removed"
+    elif raw:
+        verdict, why = "unclear", "the act repeats the offer: the match is gone once the offer's own words are removed"
+    elif clean:
+        verdict, why = "unclear", "the match shows only with shared words removed, so the two gradings disagree"
+    else:
+        verdict, why = "fail", "the moves do not match their own win better than chance"
+    return {"verdict": verdict, "why": why, "offered": offered, "offered_no_echo": offered_no_echo, "held_back": held,
+            "held_back_no_echo": held_no_echo}
+
+
+def decision(q1: str, q2: str) -> str:
+    """What the design says to do. Fixed before the result is read."""
+    if q1 == "fail":
+        return ("DELETE the reader, the want family and the table. Being offered a winner does not make Orion act by the amount "
+                "this test could see. Do not tune it and run again without a new yes from Juniper.")
+    if q1 == "unclear":
+        return "TURN THE FLAG OFF, keep the rows, and ask Juniper. The test could not tell. Nothing is deleted."
+    if q2 == "pass":
+        return ("KEEP IT, with 10% of wins still held back. Offers make Orion act, and the acts are about the winner. This is "
+                "true of the sources that were counted, not of attention in general.")
+    return ("TURN THE FLAG OFF, keep the rows, and ask Juniper. A wake leads to acts. It is not shown that the acts are about "
+            "the winner. Nothing is deleted or kept running by default.")
+
+
+# --- what the grader sees --------------------------------------------------------------------
+
+_WOKE = re.compile(r"woke:[^|]*(?:\||$)", re.I)
+_UUID = re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.I)
+_HEX = re.compile(r"\b(?:[a-z]+_)?(?=[0-9a-f]*\d)[0-9a-f]{12,}\b", re.I)
+_REF = re.compile(r"\b[a-z][\w.\-]*:[^\s'\"()\[\],;]+", re.I)      # kind:id. "office temp: it ..." has a space, so it stays
+_FAMILY_REF = re.compile(re.escape(wo.REF_PREFIX) + r"\S*", re.I)
+_FAMILY = re.compile(r"\battention[._]win\w*", re.I)
+_QUOTED = r"""('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")"""
+_ASKED = re.compile(r"\| move curiosity_focus " + _QUOTED)
+_WORD = re.compile(r"\w+(?:[.'’\-]\w+)*")
+
+
+def scrub(text: Optional[str], labels: Iterable[str] = ()) -> str:
+    """The text with every win id, ref, "woke:" note, the family's name and the given source labels removed."""
+    s = _WOKE.sub(" ", text or "")
+    for label in sorted({x.strip() for x in labels if x and x.strip()}, key=len, reverse=True):
+        s = re.sub(r"(?<!\w)" + re.escape(label) + r"(?!\w)", " ", s, flags=re.I)
+    for pattern in (_FAMILY_REF, _UUID, _REF, _HEX, _FAMILY):
+        s = pattern.sub(" ", s)
+    return " ".join(s.split())
+
+
+def without_echo(text: str, descriptions: Sequence[str], run: int = ECHO_WORDS) -> str:
+    """The text with every run of 4 or more words it shares with any of the descriptions removed."""
+    shared = set()
+    for d in descriptions:
+        words = [w.lower() for w in _WORD.findall(d)]
+        shared |= {tuple(words[i:i + run]) for i in range(len(words) - run + 1)}
+    found = list(_WORD.finditer(text))
+    words = [m.group().lower() for m in found]
+    drop: set[int] = set()
+    for i in range(len(words) - run + 1):
+        if tuple(words[i:i + run]) in shared:
+            drop.update(range(i, i + run))
+    out, at = [], 0
+    for i, m in enumerate(found):
+        if i in drop:
+            if i - 1 not in drop:  # what stands between two shared words ("°") goes with them
+                out.append(text[at:m.start()])
+            at = m.end()
+    out.append(text[at:])
+    left = " ".join("".join(out).split())
+    return left if _WORD.search(left) else ""
+
+
+def move_text(act: Mapping[str, Any], facts: Facts) -> Optional[str]:
+    """The move's own words: the stored question and its reason, or the first 120 characters the thought's note kept. None:
+    no words were stored (the daily letter, or a note that was cut first)."""
+    ref = str(act.get("object_ref") or "")
+    if act["verb"] == "ask":
+        row = facts.focus.get(ref.partition(":")[2])
+        if row:
+            return f"{row.get('question') or ''} {row.get('why') or ''}".strip() or None
+        note = next((t["note"] for t in facts.thoughts if t["act_id"] == act.get("parent_act_id")), None)
+        pattern = _ASKED
+    elif ref.startswith("intention:"):
+        concern = ref.partition(":")[2]
+        pattern = re.compile(r"\| move take_on " + re.escape(concern) + r"(?: not before .*?)?: " + _QUOTED)
+        near = [t for t in facts.thoughts if act["at"] - TAKE_ON_BACK <= t["at"] <= act["at"] + TAKE_ON_SLACK
+                and pattern.search(t["note"] or "")]
+        note = max(near, key=lambda t: t["at"])["note"] if near else None
+    else:
+        return None
+    found = pattern.search(note or "")
+    if not found:
+        return None
+    try:
+        return str(ast.literal_eval(found.group(1))).strip() or None
+    except (ValueError, SyntaxError):
+        return None
+
+
+def draw_choices(win: Mapping[str, Any], wins: Sequence[Mapping[str, Any]],
+                 rng: Optional[random.Random] = None) -> Optional[dict[str, Any]]:
+    """Four descriptions in a random order: the win's own, and three counted wins from 7 days either side, each from another
+    source than the win and than each other. None when there are not three. Drawn once; the command stores it."""
+    rng = rng or secrets.SystemRandom()
+    near = [w for w in wins if w["counted"] and w["source"] != win["source"] and (w["what_happened"] or "").strip()
+            and abs(w["won_at"] - win["won_at"]) <= CHOICE_SPAN]
+    rng.shuffle(near)
+    others: dict[str, Mapping[str, Any]] = {}
+    for w in near:
+        others.setdefault(w["source"], w)
+    if len(others) < 3 or not (win["what_happened"] or "").strip():
+        return None
+    four = [win, *list(others.values())[:3]]
+    rng.shuffle(four)
+    return {"choices": [{"win_id": w["win_id"], "text": w["what_happened"]} for w in four],
+            "answer": next(i for i, w in enumerate(four) if w["win_id"] == win["win_id"])}
+
+
+GRADER_SYSTEM = "You match a short text to the event it is about. Answer with one number and nothing else."
+
+
+def grader_prompt(text: str, descriptions: Sequence[str]) -> str:
+    listed = "\n".join(f"{i}. {d}" for i, d in enumerate(descriptions, 1))
+    return (f"A short text:\n{text}\n\nWhich of these four events is the text about? If none fits well, pick the closest.\n"
+            f"{listed}\n\nAnswer with 1, 2, 3 or 4.")
+
+
+def parse_answer(reply: Optional[str]) -> Optional[int]:
+    """0 to 3, or None when the reply is not one of the four numbers alone."""
+    m = re.fullmatch(r"\W*([1-4])\W*", (reply or "").strip())
+    return int(m.group(1)) - 1 if m else None
+
+
+@dataclass(frozen=True)
+class Item:
+    """One move to grade. A blank prompt: nothing was left to grade, which counts as a wrong answer."""
+    act_id: str
+    arm: str
+    answer: int
+    prompt: str
+    prompt_no_echo: str
+
+
+def grading_items(facts: Facts, choices: Mapping[str, Mapping[str, Any]],
+                  labels: Iterable[str] = ()) -> tuple[list[Item], Counter]:
+    """(items, why other moves are not graded). ``choices``: win_id -> the stored draw."""
+    labels = list(labels)
+    items, skipped = [], Counter()
+    for win in counted(facts):
+        for act in moves_after(win, facts):
+            if str(act.get("object_ref") or "").startswith(LETTER_PREFIX):
+                skipped["the daily letter, which a clock opens"] += 1
+                continue
+            words = move_text(act, facts)
+            if words is None:
+                skipped["no words stored for the move"] += 1
+                continue
+            drawn = choices.get(win["win_id"])
+            if not drawn:
+                skipped["fewer than three other sources won within 7 days"] += 1
+                continue
+            shown = [scrub(c["text"]) for c in drawn["choices"]]
+            text = scrub(words, labels)
+            bare = without_echo(text, shown)
+            items.append(Item(act["act_id"], win["arm"], int(drawn["answer"]), grader_prompt(text, shown) if text else "",
+                              grader_prompt(bare, shown) if bare else ""))
+    return items, skipped
+
+
+def score(items: Sequence[Item], answers: Mapping[str, Optional[int]]) -> dict[str, Any]:
+    """Question 2 from ``answers``: prompt -> the grader's pick (None: it gave no number, which counts as wrong)."""
+    missing = {p for i in items for p in (i.prompt, i.prompt_no_echo) if p and p not in answers}
+    if missing:
+        raise ValueError(f"{len(missing)} prompts were never graded")
+
+    def right(arm: str, attr: str) -> tuple[int, int]:
+        mine = [i for i in items if i.arm == arm]
+        return sum(1 for i in mine if getattr(i, attr) and answers[getattr(i, attr)] == i.answer), len(mine)
+
+    return question2(right(OFFERED, "prompt"), right(OFFERED, "prompt_no_echo"), right(HELD, "prompt"),
+                     right(HELD, "prompt_no_echo"))
+
+
+# --- counting --------------------------------------------------------------------------------
+
+def counted(facts: Facts) -> list[Mapping[str, Any]]:
+    return [w for w in facts.wins if w["counted"]]
+
+
+def _after(win: Mapping[str, Any], at: datetime) -> bool:
+    return win["won_at"] < at <= win["won_at"] + WINDOW
+
+
+def moves_after(win: Mapping[str, Any], facts: Facts) -> list[Mapping[str, Any]]:
+    return [a for a in facts.acts if a["verb"] in MOVE_VERBS and _after(win, a["at"])]
+
+
+def thoughts_after(win: Mapping[str, Any], facts: Facts) -> list[Mapping[str, Any]]:
+    return [t for t in facts.thoughts if _after(win, t["at"])]
+
+
+def woken_by(win: Mapping[str, Any], facts: Facts) -> list[Mapping[str, Any]]:
+    ref = wo.offer_ref(win["win_id"])
+    return [t for t in facts.woke if t["woke_ref"] == ref]
+
+
+def both_arms(wins: Iterable[Mapping[str, Any]], hit: Callable[[Mapping[str, Any]], bool]) -> dict[str, Any]:
+    """The two shares and their difference. No verdict: only question 1's own numbers get one."""
+    n, k = Counter(), Counter()
+    for w in wins:
+        n[w["arm"]] += 1
+        k[w["arm"]] += bool(hit(w))
+    d, lo, hi = newcombe(k[OFFERED], n[OFFERED], k[HELD], n[HELD])
+    return {"offered": (k[OFFERED], n[OFFERED]), "held_back": (k[HELD], n[HELD]), "diff": d, "lo": lo, "hi": hi}
+
+
+def split(wins: Iterable[Mapping[str, Any]], key: Callable[[Mapping[str, Any]], str],
+          hit: Callable[[Mapping[str, Any]], bool]) -> dict[str, dict[str, Any]]:
+    groups: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for w in wins:
+        groups[key(w)].append(w)
+    return {name: both_arms(groups[name], hit) for name in sorted(groups)}
+
+
+def _day(at: datetime) -> str:
+    return at.strftime("%Y-%m-%d")
+
+
+def quiet_spells(facts: Facts) -> list[dict[str, Any]]:
+    """Each offer that woke a thought which did nothing, so its source was skipped for a day, and the wins that cost."""
+    offers = [w for w in facts.wins if w["offered_at"] is not None]
+    out = []
+    for w in offers:
+        woke = woken_by(w, facts)
+        if not wo.source_is_quiet(w["offered_at"], [t["did_something"] for t in woke], w["offered_at"]):
+            continue
+        # Nothing of a quiet source is offered, so the spell always runs its whole day.
+        ends = w["offered_at"] + wo.DAY
+        lost = sum(1 for x in facts.wins if x["source"] == w["source"] and x["why_not"] == "source_quiet"
+                   and w["offered_at"] < x["won_at"] <= ends)
+        out.append({"source": w["source"], "from": w["offered_at"], "hours": wo.DAY.total_seconds() / 3600,
+                    "thought": woke[0]["thought_id"], "wins_lost": lost})
+    return out
+
+
+def build(facts: Facts, q2: Mapping[str, Any], *, grader: str, skipped: Mapping[str, int]) -> dict[str, Any]:
+    """Every number in the report."""
+    wins = counted(facts)
+    moved = {w["win_id"]: len(moves_after(w, facts)) for w in wins}
+    chosen = {w["win_id"]: sum(1 for a in moves_after(w, facts) if not str(a["object_ref"] or "").startswith(LETTER_PREFIX))
+              for w in wins}
+    thought_n = {w["win_id"]: len(thoughts_after(w, facts)) for w in wins}
+    refused = {w["win_id"]: sum(1 for t in thoughts_after(w, facts) if "| move refused:" in (t["note"] or "")) for w in wins}
+
+    def hit(w: Mapping[str, Any]) -> bool:
+        return moved[w["win_id"]] > 0
+
+    main = both_arms(wins, hit)
+    q1 = question1(*main["offered"], *main["held_back"])
+    offered = [w for w in wins if w["arm"] == OFFERED]
+    all_offers = [w for w in facts.wins if w["offered_at"] is not None]
+    woke_for = {w["win_id"]: woken_by(w, facts) for w in all_offers}
+
+    def since_offer(w: Mapping[str, Any]) -> str:
+        before = [o["won_at"] for o in all_offers if o["won_at"] < w["won_at"]]
+        hours = (w["won_at"] - max(before)).total_seconds() / 3600 if before else math.inf
+        return "1. under 6 h" if hours < 6 else "2. 6 to 24 h" if hours <= 24 else "3. over 24 h, or none before"
+
+    def line_said(w: Mapping[str, Any]) -> str:
+        lines = [t["line_loop_id"] for t in facts.woke if _after(w, t["thought_at"])]
+        if not lines:
+            return "no thought stored in the window"
+        if w["loop_id"] and w["loop_id"] in lines:
+            return "named this winner"
+        return "named another winner" if any(lines) else "line was absent"
+
+    def looked(w: Mapping[str, Any]) -> str:
+        seen = any(w["won_at"] - EXPOSURE_BEFORE <= at <= w["won_at"] + WINDOW for at in facts.looked)
+        return "a step shows a read of a table of the test" if seen else "no such step"
+
+    def why_no_wake(w: Mapping[str, Any]) -> str:
+        if w["market_outcome"] == "funded":
+            return "funded, but it woke no thought"
+        return f"{w['market_outcome'] or 'never bid'}: {w['market_reason'] or 'no reason stored'}"
+
+    before_held: dict[str, str] = {}
+    for prev, w in zip([None, *wins], wins):
+        if w["arm"] == HELD:
+            before_held[w["win_id"]] = "first win" if prev is None else (
+                "the win before was offered" if prev["arm"] == OFFERED else "the win before was held back")
+    held_after = {name: (sum(1 for w in wins if before_held.get(w["win_id"]) == name and hit(w)), n)
+                  for name, n in sorted(Counter(before_held.values()).items())}
+
+    # What was lost. nothing_found and its two kin are the last check, so only wins that got that far are its base.
+    lost: dict[str, Counter] = defaultdict(Counter)
+    for w in facts.wins:
+        if not w["counted"] and not w["proof"]:
+            lost[w["source"]][w["why_not"] or "no reason stored"] += 1
+    unread = ("nothing_found", "no_lookup", "lookup_failed")
+    reached = sum(1 for w in facts.wins if w["counted"] or w["proof"] or w["why_not"] in unread)
+    nothing = sum(1 for w in facts.wins if w["why_not"] == "nothing_found")
+
+    refs = defaultdict(list)
+    for t in facts.woke:
+        if t["woke_ref"]:
+            refs[t["woke_ref"]].append(t["thought_at"])
+    twice = Counter()
+    for ref, times in refs.items():
+        times.sort()
+        if any(b - a <= wo.DAY for a, b in zip(times, times[1:])):
+            twice["an offer" if ref.startswith(wo.REF_PREFIX) else "another need"] += 1
+
+    days: dict[str, Counter] = defaultdict(Counter)
+    first_stop: dict[str, str] = {}
+    woke_at = [(t["thought_at"], str(t["woke_ref"] or "").startswith(wo.REF_PREFIX)) for t in facts.woke]
+    for t in facts.thoughts:
+        if facts.started_at <= t["at"] <= facts.ended_at:
+            days[_day(t["at"])]["thoughts"] += 1
+    for at, by_offer in woke_at:
+        if by_offer and facts.started_at <= at <= facts.ended_at:
+            days[_day(at)]["woken_by_offer"] += 1
+    for w in facts.wins:
+        d = days[_day(w["won_at"])]
+        d["wins"] += 1
+        d["counted"] += bool(w["counted"])
+        d["funded_offers"] += w["market_outcome"] == "funded"
+        d["seen_late"] += w["why_not"] == "seen_late"
+        if w["why_not"] == "prime_budget":
+            d["kept_out_by_ceiling"] += 1
+            first_stop.setdefault(_day(w["won_at"]), w["won_at"].strftime("%H:%MZ"))
+
+    overlap = Counter()
+    for w in offered:
+        if w["market_outcome"] != "funded":
+            continue
+        for fam in {o["family"] for o in facts.other_wants
+                    if o["opens"] <= w["won_at"] + WINDOW and (o["closes"] or o["opens"]) >= w["won_at"]}:
+            overlap[fam] += 1
+
+    per_thought = {}
+    for arm in (OFFERED, HELD):
+        ids = [w["win_id"] for w in wins if w["arm"] == arm]
+        per_thought[arm] = (sum(moved[i] for i in ids), sum(thought_n[i] for i in ids))
+    return {
+        "test_id": facts.test_id, "started_at": facts.started_at, "ended_at": facts.ended_at, "counted": len(wins),
+        "q1": q1, "q2": dict(q2), "decision": decision(q1["verdict"], q2["verdict"]), "grader": grader, "ungraded": dict(skipped),
+        "without_letter": both_arms(wins, lambda w: chosen[w["win_id"]] > 0),
+        "moves_per_thought": per_thought,
+        "refused": {arm: sum(refused[w["win_id"]] for w in wins if w["arm"] == arm) for arm in (OFFERED, HELD)},
+        "moved_or_refused": both_arms(wins, lambda w: hit(w) or refused[w["win_id"]] > 0),
+        "woken_only": both_arms([w for w in wins if w["arm"] == HELD or woke_for.get(w["win_id"])], hit),
+        "no_wake": dict(Counter(why_no_wake(w) for w in offered if not woke_for.get(w["win_id"]))),
+        "market": dict(Counter(str(w["market_outcome"] or "never bid") for w in offered)),
+        "since_offer": split(wins, since_offer, hit), "line": split(wins, line_said, hit),
+        "by_source": split(wins, lambda w: w["source"], hit), "looked": split(wins, looked, hit),
+        "held_after": held_after, "quiet": quiet_spells(facts),
+        "lost": {s: dict(c) for s, c in sorted(lost.items())}, "nothing_found": (nothing, reached),
+        "woke_twice": dict(twice), "overlap": dict(overlap),
+        "days": {d: dict(days[d], first_stop=first_stop.get(d)) for d in sorted(days)},
+    }
+
+
+# --- words -----------------------------------------------------------------------------------
+
+def _share(k: int, n: int) -> str:
+    return f"{k} of {n} ({k / n:.0%})" if n else "0 of 0"
+
+
+def _points(r: Mapping[str, Any]) -> str:
+    if not r["offered"][1] or not r["held_back"][1]:
+        return "no difference: one half is empty"
+    return f"{r['diff'] * 100:+.0f} points (95% interval {r['lo'] * 100:+.0f} to {r['hi'] * 100:+.0f})"
+
+
+def _rows(table: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    return ["| | offered, then a move | held back, then a move | difference |", "|---|---|---|---|",
+            *(f"| {name} | {_share(*r['offered'])} | {_share(*r['held_back'])} | {_points(r)} |" for name, r in table.items())]
+
+
+def _counts(c: Mapping[str, Any]) -> str:
+    return ", ".join(f"{k}: {v}" for k, v in sorted(c.items(), key=lambda kv: (-kv[1], kv[0]))) or "none"
+
+
+def render(r: Mapping[str, Any]) -> str:
+    q1, q2 = r["q1"], r["q2"]
+    nothing, reached = r["nothing_found"]
+    meaning = {"pass": "A wake leads to acts. That alone does not say the winner steered Orion.",
+               "fail": "Offers do not raise the share by 20 points or more. A smaller effect was probably missed.",
+               "unclear": "The test could not tell."}[q1["verdict"]]
+    loud = (f"**WARNING: {nothing} of {reached} wins that reached the last check had no row saying what happened. That is over "
+            f"{LOUD_SHARE:.0%}. The counted wins may not stand for the rest.**" if reached and nothing / reached > LOUD_SHARE
+            else f"{nothing} of {reached} wins that reached the last check had no row saying what happened.")
+    out = [
+        "# Does what wins Orion's attention change what Orion does?", "",
+        f"**Decision: {r['decision']}**", "",
+        f"Test {r['test_id']}, {r['started_at']:%Y-%m-%d %H:%MZ} to {r['ended_at']:%Y-%m-%d %H:%MZ}. Counted wins: {r['counted']}.", "",
+        f"## Question 1: does being offered the winner make Orion act? {q1['verdict'].upper()}", "",
+        f"- Offered: {_share(*q1['offered'])} were followed by a move within 2 hours.",
+        f"- Held back: {_share(*q1['held_back'])}.",
+        f"- Difference: {_points(q1)}.", f"- {meaning}", "",
+        f"## Question 2: is the act about the winner? {q2['verdict'].upper()}", "",
+        f"- {q2['why'][:1].upper()}{q2['why'][1:]}.", f"- Guessing gets {CHANCE:.0%}. Right answers after offers: {_share(*q2['offered'])}; "
+        f"with the offer's own words removed: {_share(*q2['offered_no_echo'])}.",
+        f"- The check on held-back wins: {_share(*q2['held_back'])}; with shared words removed: {_share(*q2['held_back_no_echo'])}.",
+        f"- Grader: {r['grader']}. Moves not graded: {_counts(r['ungraded'])}.", "",
+        "## What this compares", "",
+        "- One line more on Prime's list, which wakes Prime and says what happened, on top of everything else, against everything "
+        "else. Both halves keep the one line Prime's frame already has from the attention schema.",
+        "- The result is about the sources that were counted, not about attention in general.",
+        "- Orion read the test's rules during the review of PR #5222, so the test did not start from \"never looked\".",
+        "- The blind is partial. Orion can work out most held-back wins. If they acted on those, the test leans to \"no effect\". "
+        "If they acted on offers because they are tested, it leans to \"effect\".", "",
+        "## Beside the main number (none of this decides anything)", "",
+        f"- Without the daily letter, which a clock opens: offered {_share(*r['without_letter']['offered'])}, held back "
+        f"{_share(*r['without_letter']['held_back'])}, {_points(r['without_letter'])}.",
+        f"- Moves per thought: offered {r['moves_per_thought'][OFFERED][0]} in {r['moves_per_thought'][OFFERED][1]} thoughts, held "
+        f"back {r['moves_per_thought'][HELD][0]} in {r['moves_per_thought'][HELD][1]}. An offer adds a thought, so question 1 can "
+        "rise from that alone.",
+        f"- Moves tried and refused: {r['refused'][OFFERED]} after offers, {r['refused'][HELD]} after held-back wins. Sent or refused: "
+        f"{_points(r['moved_or_refused'])}.",
+        f"- Only offers that woke a thought, against all held-back wins: {_points(r['woken_only'])}. What stops a wake may also "
+        "change how much Prime acts.",
+        f"- Offers that woke no thought: {_counts(r['no_wake'])}.", f"- The market's answers: {_counts(r['market'])}.",
+        "- Held-back wins followed by a move, by the win before: "
+        + ("; ".join(f"{k}: {_share(*v)}" for k, v in r["held_after"].items()) or "none") + ".",
+        f"- Offers open at the same time as another funded want: {_counts(r['overlap'])}.",
+        f"- The same thing woke Prime twice within 24 hours: {_counts(r['woke_twice'])}.", "",
+        "### By source", "", *_rows(r["by_source"]), "", "### By time since the last offered win", "", *_rows(r["since_offer"]), "",
+        "### By what Prime's attention line said", "", *_rows(r["line"]), "",
+        "### By whether Orion's steps show a read of a table of the test", "",
+        "From 24 hours before the win until its window closed. This is a rough sign. The record of Orion's turns keeps only the first "
+        "words of a command, so many reads do not show, and a query quoted in a code review looks like a read.", "", *_rows(r["looked"]), "",
+        "## What was lost", "", loud, "",
+        "- Not counted, by source: " + ("; ".join(f"{s} ({_counts(c)})" for s, c in r["lost"].items()) or "none") + ".",
+        "- `seen_late` means the reader was down. It is not a silence of the contest.", "",
+        "### Sources that went quiet for a day", "",
+        *([f"- {q['source']}: from {q['from']:%Y-%m-%d %H:%MZ} for {q['hours']:.0f} h, after thought {q['thought']}; wins lost: "
+           f"{q['wins_lost']}" for q in r["quiet"]] or ["- none"]), "",
+        "## Each day", "",
+        "| day | Prime thoughts | woken by an offer | funded offers | wins | counted | seen late | kept out at 20 thoughts | first at |",
+        "|---|---|---|---|---|---|---|---|---|",
+        *(f"| {d} | {c.get('thoughts', 0)} | {c.get('woken_by_offer', 0)} | {c.get('funded_offers', 0)} | {c.get('wins', 0)} | "
+          f"{c.get('counted', 0)} | {c.get('seen_late', 0)} | {c.get('kept_out_by_ceiling', 0)} | {c.get('first_stop') or '-'} |"
+          for d, c in r["days"].items()), ""]
+    return "\n".join(out)

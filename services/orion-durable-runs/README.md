@@ -1717,6 +1717,11 @@ Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Rea
    It must wake one within 30 minutes: an orion-mind without the `attention.win` rule also wakes on it, but at 90 minutes. So
    deploy orion-mind first. If no offer wakes Prime in 24 hours the reader stops. Fix the cause, then set a new `ATTENTION_WIN_TEST_ID` and restart.
 5. **The end:** 166 counted wins, or 45 days that count.
+6. **The result** (issue #5221). Rules: `orion/attention/win_report.py`, fixed while the test ran. Command:
+   `evals/attention_win_report.py`. `--dry-run` is safe at any time: it prints totals and reads no arm. `--final --out <dir>`
+   refuses until the test is over and its last window has closed. It then stores each win's four descriptions
+   (`question2_choices`), grades the moves with one local 27B through cortex (verb `attention_win_match`), and writes the
+   report with the decision the design requires. Before `--final`, orion-cortex-exec and orion-cortex-orch must run a build that has that verb.
 
 **Blind.** Orion reads this service's logs and `/health`, so both say only how many wins were seen today, errors by type, and
 whether the clock started or the reader stopped.

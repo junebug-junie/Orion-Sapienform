@@ -1,0 +1,323 @@
+"""Read the result of the attention winner test (issue #5221). The rules are orion/attention/win_report.py.
+
+While the test runs, check that the queries still work. Prints totals only and never reads an arm:
+
+    python -P services/orion-durable-runs/evals/attention_win_report.py --dry-run
+
+After it ended (166 counted wins, or 45 days that count), once:
+
+    ORION_BUS_URL=redis://<bus-host>:6379/0 python -P services/orion-durable-runs/evals/attention_win_report.py --final --out <dir>
+
+--final refuses while the test runs, so nobody can look early. It stores the four descriptions of each win in
+attention_win_offer.question2_choices (drawn once; a second run reads the stored draw), grades the moves with one local
+model through cortex (verb attention_win_match), and writes <dir>/report.md. Answers are kept in <dir>/grades.json, so a
+run that stopped half way goes on. Keep <dir> outside the repo.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Iterable, Optional
+from uuid import uuid4
+
+sys.path[:0] = [str(Path(__file__).resolve().parents[3]), str(Path(__file__).resolve().parents[1]),
+                str(Path(__file__).resolve().parent)]
+
+from app.attention_win_offers import GAP_ROWS_SQL, LAST_ROW_SQL, PROVEN_SQL  # noqa: E402
+from attention_win_replay import literal  # noqa: E402
+from orion.attention import win_offers as wo  # noqa: E402
+from orion.attention import win_report as wr  # noqa: E402
+from orion.attention import world_first as wf  # noqa: E402
+
+TEST_ID = "2026-12-a"                # ATTENTION_WIN_TEST_ID
+SETTLE = timedelta(hours=1)          # after the last window closes: late ledger writes
+VERB = "attention_win_match"
+GRADER_MODEL = "27B"                 # the design fixes the local 27B; the agent lane can also place a call on another model
+ASK_TIMEOUT_SEC = 180.0
+TRIES = 8
+TIMES = frozenset({"at", "won_at", "offered_at", "thought_at", "opens", "closes", "started_at", "ended_at", "last_win"})
+STATIC_LABELS = (wf.CHAT_TALKING_LABEL, wf.CHAT_QUIET_LABEL, wf.HUB_BROWSING_LABEL, wf.HUB_NOT_BROWSING_LABEL,
+                 "Room camera scene change")
+
+# The only question asked of the offer table while the test runs. It names no arm.
+TOTALS_SQL = """
+SELECT count(*) AS wins, count(*) FILTER (WHERE counted) AS counted, max(won_at) AS last_win FROM attention_win_offer
+ WHERE test_id = %(test_id)s
+"""
+WINS_SQL = """
+SELECT win_id, source, loop_id, won_at, what_happened, salience, counted, why_not, arm, proof, offered_at, market_outcome,
+       market_reason, question2_choices FROM attention_win_offer WHERE test_id = %(test_id)s ORDER BY won_at
+"""
+ACTS_SQL = """
+SELECT act_id, parent_act_id, verb, object_ref, opened_at AS at FROM grammar_acts
+ WHERE actor = 'prime' AND verb IN ('make', 'ask') AND opened_at > %(since)s AND opened_at <= %(until)s ORDER BY opened_at
+"""
+THOUGHTS_SQL = """
+SELECT act_id, split_part(object_ref, ':', 2) AS thought_id, opened_at AS at, outcome_note AS note FROM grammar_acts
+ WHERE actor = 'prime' AND object_ref LIKE 'prime_thought:%%' AND opened_at > %(since)s AND opened_at <= %(until)s
+ ORDER BY opened_at
+"""
+WOKE_SQL = """
+SELECT thought_id, thought_at, woke_ref, line_loop_id, line_label, line_absent, did_something FROM prime_thought_attention
+ WHERE thought_at > %(since)s AND thought_at <= %(until)s ORDER BY thought_at
+"""
+# A tool's arguments are stored as "<max-depth>", so this finds a read only when its "FROM <table>" is in the step's first
+# words or comes back in its result. A name alone is not a read: most steps that name these tables are code reviews.
+LOOKED_SQL = """
+SELECT recorded_at AS at FROM orion_turn_step WHERE recorded_at > %(since)s AND recorded_at <= %(until)s
+   AND (summary ~* %(names)s OR step::text ~* %(names)s) ORDER BY recorded_at
+"""
+TEST_TABLES = r"(from|join)\s+(\w+\.)?(substrate_attention_broadcast_log|want_ledger|attention_win_offer)"
+OTHER_WANTS_SQL = """
+SELECT DISTINCT ON (want_id) family, decided_at AS opens, (decision#>>'{want,window,latest}')::timestamptz AS closes FROM want_ledger
+ WHERE family IN ('hub.world_pulse_read', 'vision.ask') AND outcome = 'funded'
+   AND decided_at > %(since)s - interval '7 days' AND decided_at <= %(until)s ORDER BY want_id, decided_at
+"""
+FOCUS_SQL = """
+SELECT focus_id::text AS focus_id, question, why FROM curiosity_focus_request
+ WHERE chat_correlation_id LIKE 'prime:%%' AND created_at > %(since)s AND created_at <= %(until)s
+"""
+STORE_SQL = """
+UPDATE attention_win_offer SET question2_choices = %(choices)s::jsonb
+ WHERE win_id = %(win_id)s AND counted AND question2_choices IS NULL
+"""
+FACT_SQLS = {"acts": ACTS_SQL, "thoughts": THOUGHTS_SQL, "woke": WOKE_SQL, "looked": LOOKED_SQL, "other_wants": OTHER_WANTS_SQL,
+             "focus": FOCUS_SQL}
+
+Rows = Callable[..., Awaitable[list[dict[str, Any]]]]
+
+
+class PsqlDb:
+    """Reads in a READ ONLY transaction, through psql in the database container. ``write`` is used by --final only."""
+
+    def _run(self, text: str) -> str:
+        out = subprocess.run(["docker", "exec", "-i", "-u", "postgres", "orion-athena-sql-db", "psql", "-d", "conjourney", "-qAt",
+                              "-v", "ON_ERROR_STOP=1"], input=text, capture_output=True, text=True)
+        if out.returncode:
+            raise RuntimeError(f"psql failed: {out.stderr.strip()[:400]}")
+        return out.stdout
+
+    async def rows(self, sql: str, **p: Any) -> list[dict[str, Any]]:
+        body = (sql % {k: literal(v) for k, v in p.items()}).strip()
+        got = json.loads(self._run(f"BEGIN READ ONLY; SELECT coalesce(json_agg(q), '[]') FROM ({body}) q; COMMIT;"))
+        return [{k: datetime.fromisoformat(v) if k in TIMES and isinstance(v, str) else v for k, v in r.items()} for r in got]
+
+    async def write(self, sql: str, **p: Any) -> None:
+        self._run(sql % {k: literal(v) for k, v in p.items()})
+
+
+async def standing(rows: Rows, test_id: str, now: datetime) -> dict[str, Any]:
+    """Where the test stands, without an arm."""
+    started = (await rows(PROVEN_SQL, test_id=test_id, prefix=wo.REF_PREFIX, soon=f"{wo.PROOF_WAKE.total_seconds():.0f} seconds"))[0]["at"]
+    totals = (await rows(TOTALS_SQL, test_id=test_id))[0]
+    gaps = [(g["started_at"], g["ended_at"]) for g in await rows(GAP_ROWS_SQL)]
+    last_row = (await rows(LAST_ROW_SQL))[0]["at"]
+    if last_row is not None:
+        gaps.append((last_row, now))
+    over = started is not None and wo.trial_is_over(started_at=started, now=now, counted=totals["counted"], gaps=gaps)
+    settled = totals["last_win"] is None or now >= totals["last_win"] + wr.WINDOW + SETTLE
+    return {"started_at": started, "wins": totals["wins"], "counted": totals["counted"], "last_win": totals["last_win"],
+            "over": over, "settled": settled}
+
+
+def _span(st: dict[str, Any], now: datetime) -> dict[str, datetime]:
+    """What the facts are read over: from a day before the start, so the first win's earlier steps are in."""
+    end = min(now, st["last_win"] + wr.WINDOW) if st["last_win"] else now
+    return {"since": st["started_at"] - wo.DAY, "until": end}
+
+
+async def dry_run(rows: Rows, test_id: str, now: datetime) -> list[str]:
+    st = await standing(rows, test_id, now)
+    if st["started_at"] is None:
+        return ["the clock has not started"]
+    out = [f"clock started {st['started_at']:%Y-%m-%d %H:%MZ}; wins seen {st['wins']}; counted {st['counted']} of "
+           f"{wo.TARGET_COUNTED}; over: {st['over']}"]
+
+    async def total(sql: str, **p: Any) -> int:
+        return (await rows(f"SELECT count(*) AS n FROM ({sql.strip()}) counted_only", **p))[0]["n"]
+
+    out.append(f"query wins: {await total(WINS_SQL, test_id=test_id)} rows")  # proves the columns exist; only the count comes back
+    span = {"since": st["started_at"] - wo.DAY, "until": now}
+    for name, sql in FACT_SQLS.items():
+        extra = {"names": TEST_TABLES} if name == "looked" else {}
+        out.append(f"query {name}: {await total(sql, **span, **extra)} rows")
+    return out
+
+
+async def load_facts(rows: Rows, test_id: str, st: dict[str, Any], now: datetime) -> wr.Facts:
+    span = _span(st, now)
+    got = {name: await rows(sql, **span, **({"names": TEST_TABLES} if name == "looked" else {})) for name, sql in FACT_SQLS.items()}
+    return wr.Facts(test_id=test_id, started_at=st["started_at"], ended_at=span["until"], wins=await rows(WINS_SQL, test_id=test_id),
+                    acts=got["acts"], thoughts=got["thoughts"], woke=got["woke"], looked=[r["at"] for r in got["looked"]],
+                    other_wants=got["other_wants"], focus={r["focus_id"]: r for r in got["focus"]})
+
+
+def _as_json(v: Any) -> Any:
+    return json.loads(v) if isinstance(v, str) else v
+
+
+async def stored_choices(rows: Rows, write: Callable[..., Awaitable[None]], facts: wr.Facts) -> dict[str, Any]:
+    """win_id -> its four descriptions. Drawn and stored once; what is stored is what is used."""
+    for w in wr.counted(facts):
+        if w["question2_choices"] is None and wr.moves_after(w, facts):
+            drawn = wr.draw_choices(w, facts.wins)
+            if drawn:
+                await write(STORE_SQL, win_id=w["win_id"], choices=json.dumps(drawn, ensure_ascii=False))
+    return {w["win_id"]: _as_json(w["question2_choices"]) for w in await rows(WINS_SQL, test_id=facts.test_id)
+            if w["question2_choices"] is not None}
+
+
+# --- the grader ------------------------------------------------------------------------------
+
+Ask = Callable[[str], Awaitable[tuple[str, str]]]   # prompt -> (reply, the model that answered)
+PREFLIGHT = wr.grader_prompt("Why did the office get so warm this afternoon?", [
+    "A car stopped in the street.", "Juniper opened a page about music.", "The office was 4 degrees warmer than forecast.",
+    "The walkway camera saw a cat."])
+PREFLIGHT_ANSWER = 2
+
+
+async def ask_one(ask: Ask, prompt: str, model_part: str) -> tuple[Optional[int], str]:
+    """(pick, model). Asks again when another model answered or the reply is not a number. None: it never gave a number."""
+    model, others = "", set()
+    for _ in range(TRIES):
+        reply, answered_by = await ask(prompt)
+        if model_part.lower() not in answered_by.lower():
+            others.add(answered_by or "unnamed")
+            continue
+        model = answered_by
+        pick = wr.parse_answer(reply)
+        if pick is not None:
+            return pick, model
+    if not model:
+        raise RuntimeError(f"no answer from a model named like {model_part!r} in {TRIES} tries; answered by {sorted(others)}. "
+                           "Nothing was decided. Try again later, or name the lane's model with --grader-model.")
+    return None, model
+
+
+async def grade(ask: Ask, items: Iterable[wr.Item], kept: Path, model_part: str) -> tuple[dict[str, Optional[int]], str]:
+    """Every prompt graded by one model. Answers are kept after each one."""
+    book = json.loads(kept.read_text()) if kept.exists() else {"model": "", "answers": {}}
+    pick, model = await ask_one(ask, PREFLIGHT, model_part)
+    if pick != PREFLIGHT_ANSWER:
+        raise RuntimeError(f"the grader failed an easy question (answered {pick}); nothing was graded")
+    if book["model"] not in ("", model):
+        raise RuntimeError(f"{kept} was graded by {book['model']} and {model} answers now. One model must grade the whole set: "
+                           "move that file away and run again.")
+    book["model"] = model
+    out: dict[str, Optional[int]] = {}
+    for prompt in sorted({p for i in items for p in (i.prompt, i.prompt_no_echo) if p}):
+        key = hashlib.sha256(prompt.encode()).hexdigest()
+        if key not in book["answers"]:
+            pick, by = await ask_one(ask, prompt, model)
+            book["answers"][key] = pick
+            kept.write_text(json.dumps(book, indent=1))
+        out[prompt] = book["answers"][key]
+    return out, model
+
+
+def cortex_request(prompt: str, trace_id: str) -> Any:
+    from orion.core.bus.bus_schemas import LLMMessage
+    from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
+
+    return CortexClientRequest(
+        mode="brain", route_intent="none", verb=VERB, packs=[],
+        options={"llm_route": "agent", "execution_lane": "agent", "caller_messages_verbatim": True, "skip_brain_reply_context": True,
+                 "skip_unified_beliefs": True, "skip_autonomy_context": True, "skip_chat_stance_inputs": True, "no_write": True,
+                 "skip_spark_candidate_publish": True, "temperature": 0.0, "max_tokens": 16, "purpose": "classify",
+                 "chat_template_kwargs": {"enable_thinking": False}, "gateway_read_timeout_sec": ASK_TIMEOUT_SEC},
+        recall=RecallDirective(enabled=False),
+        context=CortexClientContext(messages=[LLMMessage(role="system", content=wr.GRADER_SYSTEM),
+                                              LLMMessage(role="user", content=prompt)],
+                                    trace_id=trace_id, metadata={"purpose": "classify"}))
+
+
+def read_reply(body: dict[str, Any]) -> tuple[str, str]:
+    """(the answer, the model that gave it) from a cortex result. Raises when the call failed."""
+    from orion.cognition.cortex_payload_extract import cortex_exec_failure_detail, gateway_chat_fields_from_cortex_payload
+
+    fields = gateway_chat_fields_from_cortex_payload(body)
+    model = str(fields["raw"].get("model") or "")
+    for step in body.get("steps") or []:
+        block = ((step or {}).get("result") or {}).get("LLMGatewayService") if isinstance(step, dict) else None
+        if isinstance(block, dict) and block.get("model_used"):
+            model = str(block["model_used"])
+    if body.get("ok") is False or (not fields["content"] and not model):
+        raise RuntimeError(f"cortex call failed: {cortex_exec_failure_detail(body) or 'no text'}")
+    return fields["content"], model
+
+
+def cortex_asker(bus: Any) -> Ask:
+    from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+
+    async def ask(prompt: str) -> tuple[str, str]:
+        corr = str(uuid4())
+        reply_to = f"orion:cortex:result:{corr}"
+        env = BaseEnvelope(kind="cortex.orch.request", source=ServiceRef(name="attention-win-report", version="1", node="athena"),
+                           correlation_id=corr, reply_to=reply_to, payload=cortex_request(prompt, corr).model_dump(mode="json"))
+        msg = await bus.rpc_request("orion:cortex:request", env, reply_channel=reply_to, timeout_sec=ASK_TIMEOUT_SEC + 10)
+        decoded = bus.codec.decode(msg.get("data"))
+        if not decoded.ok:
+            raise RuntimeError(f"cortex reply unreadable: {decoded.error}")
+        body = decoded.envelope.payload
+        return read_reply(body if isinstance(body, dict) else body.model_dump(mode="json"))
+    return ask
+
+
+async def final(rows: Rows, write: Callable[..., Awaitable[None]], ask: Ask, *, test_id: str, now: datetime, out: Path,
+                model_part: str = GRADER_MODEL) -> str:
+    """The report. Refuses, before any arm is read, unless the test is over and its last window has closed."""
+    st = await standing(rows, test_id, now)
+    if not st["over"] or not st["settled"]:
+        raise SystemExit(f"REFUSED: the test still runs ({st['counted']} of {wo.TARGET_COUNTED} counted wins, last window closed: "
+                         f"{st['settled']}). Nobody looks at the result before it ends. Use --dry-run.")
+    facts = await load_facts(rows, test_id, st, now)
+    choices = await stored_choices(rows, write, facts)
+    labels = [*STATIC_LABELS, *(str(t["line_label"]) for t in facts.woke if t["line_label"])]
+    items, skipped = wr.grading_items(facts, choices, labels)
+    out.mkdir(parents=True, exist_ok=True)
+    answers, model = await grade(ask, items, out / "grades.json", model_part) if items else ({}, "none: no move could be graded")
+    silent = sum(1 for v in answers.values() if v is None)
+    if silent:
+        model += f" ({silent} of {len(answers)} prompts got no number, counted as wrong)"
+    report = wr.render(wr.build(facts, wr.score(items, answers), grader=model, skipped=skipped))
+    (out / "report.md").write_text(report)
+    return report
+
+
+async def main(a: argparse.Namespace) -> int:
+    db, now = PsqlDb(), datetime.now(timezone.utc)
+    if a.dry_run:
+        print("\n".join(await dry_run(db.rows, a.test_id, now)))
+        return 0
+    if a.out is None:
+        raise SystemExit("--final needs --out")
+    url = os.environ.get("ORION_BUS_URL")
+    if not url:
+        raise SystemExit("--final needs ORION_BUS_URL")
+    from orion.core.bus.async_service import OrionBusAsync
+
+    bus = OrionBusAsync(url=url)
+    await bus.connect()
+    try:
+        print(await final(db.rows, db.write, cortex_asker(bus), test_id=a.test_id, now=now, out=a.out, model_part=a.grader_model))
+    finally:
+        await bus.close()
+    return 0
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dry-run", action="store_true")
+    mode.add_argument("--final", action="store_true")
+    p.add_argument("--test-id", default=TEST_ID)
+    p.add_argument("--out", type=Path)
+    p.add_argument("--grader-model", default=GRADER_MODEL, help="part of the model's name; the report prints the full name")
+    raise SystemExit(asyncio.run(main(p.parse_args())))

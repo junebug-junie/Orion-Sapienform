@@ -1,0 +1,238 @@
+"""The command that reads the attention winner test (issue #5221), on real Postgres with made-up rows: it refuses while the test
+runs, it never reads an arm before the end, and a whole made-up trial comes out with the verdict it was built to have.
+
+Set ORION_ADMISSION_TEST_DSN to a disposable database (CI provides one). The grader tests need no database."""
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1] / "evals")]
+
+import attention_win_report as rep  # noqa: E402
+from orion.attention import win_offers as wo  # noqa: E402
+from orion.attention import win_report as wr  # noqa: E402
+from test_attention_win_offers import Bench  # noqa: E402
+from test_experience_now_postgres import pytestmark as needs_db, with_db  # noqa: E402
+
+T = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+M, H = timedelta(minutes=1), timedelta(hours=1)
+MODEL = "/models/gguf/Some-27B-Q4.gguf"
+THINGS = {"node:prediction.room": ("office temperature", "the office ran two degrees warmer than forecast"),
+          "node:substrate.perception": ("office camera", "a red chair came into view of the camera"),
+          "world:hub": ("music page", "Juniper opened a page about music"),
+          "node:substrate.street": ("street car", "a white car stopped in the street"),
+          "node:substrate.strain": ("body strain", "my body went under strain from heat")}
+TABLES = """
+ALTER TABLE grammar_acts ADD COLUMN IF NOT EXISTS parent_act_id varchar;
+DROP TABLE IF EXISTS want_ledger;
+CREATE TABLE want_ledger (decision_id text, want_id text, family text, outcome text, decided_at timestamptz, decision jsonb);
+DROP TABLE IF EXISTS orion_turn_step;
+CREATE TABLE orion_turn_step (correlation_id text, step_index int, kind text, summary text, step jsonb, recorded_at timestamptz);
+DROP TABLE IF EXISTS curiosity_focus_request;
+CREATE TABLE curiosity_focus_request (focus_id uuid, question text, why text, chat_correlation_id text, created_at timestamptz);
+"""
+
+
+class Db:
+    """The command's two ports on the test pool. Keeps every statement it was sent."""
+
+    def __init__(self, bench):
+        self.b, self.sent = bench, []
+
+    async def rows(self, sql, **p):
+        self.sent.append(sql)
+        async with self.b.pool.connection() as conn:
+            return await (await conn.execute(sql, p)).fetchall()
+
+    async def write(self, sql, **p):
+        self.sent.append(sql)
+        async with self.b.pool.connection() as conn:
+            await conn.execute(sql, p)
+
+
+async def good_grader(prompt):
+    """Reads like a person would: the topic word in the text picks the description it belongs to."""
+    if prompt == rep.PREFLIGHT:
+        return "3", MODEL
+    text, _, rest = prompt.partition("\n\nWhich of these")
+    said = next((d for topic, d in THINGS.values() if topic in text), None)
+    for n in range(1, 5):
+        if said and f"{n}. {said}" in rest:
+            return str(n), MODEL
+    return "1", MODEL
+
+
+async def trial(b, wins, offered_rate=2, held_rate=10):
+    """A made-up test: one proof offer, then counted wins 6 hours apart, arms in turn. Every ``rate``-th win of an arm is
+    followed by a question about the thing that won (offered) or about something else (held back)."""
+    import temporal_self_fixture_db as fdb
+    for s in fdb.statements(TABLES):
+        await b.sql(s)
+    ins = ("INSERT INTO attention_win_offer (win_id, test_id, source, loop_id, first_row_at, won_at, what_happened, salience, counted,"
+           " arm, proof, offered_at, market_outcome, market_reason) VALUES (%s, 't', %s, %s, %s, %s, %s, 0.95, %s, %s, %s, %s, %s, 'r')")
+    await b.sql(ins, "proof", "world:hub", "l", T, T, "x", False, None, True, T, "funded")
+    await b.sql("INSERT INTO prime_thought_attention (thought_id, thought_at, woke_ref, line_absent, did_something)"
+                " VALUES ('p', %s, %s, 'x', true)", T + 5 * M, wo.offer_ref("proof"))
+    names = list(THINGS)
+    seen = {"offered": 0, "held_back": 0}
+    for i in range(wins):
+        arm, source, at = ("offered", "held_back")[i % 2], names[(i // 2 + i) % 5], T + 6 * (i + 1) * H
+        topic, happened = THINGS[source]
+        on = arm == "offered"
+        await b.sql(ins, f"win{i}", source, f"loop{i}", at - 3 * M, at, happened, True, arm, False, at + M if on else None,
+                    "funded" if on else None)
+        if on:
+            await b.sql("INSERT INTO prime_thought_attention (thought_id, thought_at, woke_ref, line_absent, did_something)"
+                        " VALUES (%s, %s, %s, 'x', true)", f"th{i}", at + 5 * M, wo.offer_ref(f"win{i}"))
+        n, seen[arm] = seen[arm], seen[arm] + 1
+        if n % (offered_rate if on else held_rate) == 0:
+            focus = f"00000000-0000-0000-0000-{i:012d}"
+            about = topic if on else THINGS[names[n % 5]][0]
+            await b.sql("INSERT INTO curiosity_focus_request VALUES (%s, %s, 'I want to know', %s, %s)", focus,
+                        f"What is going on with the {about}?", f"prime:th{i}", at + 6 * M)
+            await b.sql("INSERT INTO grammar_acts (act_id, trace_id, level, actor, verb, object_ref, opened_at)"
+                        " VALUES (%s, 't', 'act', 'prime', 'ask', %s, %s)", f"ask{i}", f"curiosity_focus:{focus}", at + 6 * M)
+    last = T + 6 * wins * H
+    await b.sql("INSERT INTO substrate_attention_broadcast_log VALUES ('x', %s, '{}')", last)
+    return last
+
+
+def run(fn):
+    async def go(pool):
+        b = Bench(pool)
+        await b.setup()
+        await fn(b, Db(b))
+    with_db(go)
+
+
+@needs_db
+def test_it_refuses_while_the_test_runs_and_reads_no_arm(tmp_path):
+    async def go(b, db):
+        last = await trial(b, 20)
+        with pytest.raises(SystemExit, match="REFUSED"):
+            await rep.final(db.rows, db.write, good_grader, test_id="t", now=last + 5 * H, out=tmp_path, model_part="27B")
+        assert db.sent and not any("arm" in s.split() or "arm," in s for s in db.sent)
+        assert list(tmp_path.iterdir()) == []
+    run(go)
+
+
+@needs_db
+def test_it_waits_for_the_last_window_to_close(tmp_path):
+    async def go(b, db):
+        last = await trial(b, wo.TARGET_COUNTED)
+        with pytest.raises(SystemExit, match="REFUSED"):
+            await rep.final(db.rows, db.write, good_grader, test_id="t", now=last + 2 * H, out=tmp_path, model_part="27B")
+    run(go)
+
+
+@needs_db
+def test_a_dry_run_gives_back_counts_only():
+    async def go(b, db):
+        last = await trial(b, 20)
+        got = []
+
+        async def rows(sql, **p):
+            out = await db.rows(sql, **p)
+            got.extend(out)
+            return out
+
+        lines = await rep.dry_run(rows, "t", last)
+        assert "counted 20 of 166; over: False" in lines[0] and "query wins: 21 rows" in lines
+        assert not any({"arm", "win_id", "source", "why_not"} & set(r) for r in got)
+        assert not any(w in " ".join(lines) for w in ("offered", "held", "node:", "win0"))
+    run(go)
+
+
+@needs_db
+def test_a_made_up_trial_that_works_passes_both_questions_and_a_second_run_changes_nothing(tmp_path):
+    async def go(b, db):
+        last = await trial(b, wo.TARGET_COUNTED)
+        kw = dict(test_id="t", now=last + 4 * H, out=tmp_path, model_part="27B")
+        text = await rep.final(db.rows, db.write, good_grader, **kw)
+        assert "**Decision: KEEP IT, with 10%" in text and "Offered: 42 of 83 (51%)" in text and "Held back: 9 of 83 (11%)" in text
+        assert "Right answers after offers: 42 of 42" in text and MODEL in text
+        drawn = await b.sql("SELECT win_id, question2_choices::text AS c FROM attention_win_offer WHERE question2_choices IS NOT NULL ORDER BY 1")
+        assert len(drawn) == 42 + 9
+
+        async def never(prompt):
+            assert prompt == rep.PREFLIGHT, "graded again"
+            return "3", MODEL
+
+        assert await rep.final(db.rows, db.write, never, **kw) == text == (tmp_path / "report.md").read_text()
+        assert drawn == await b.sql("SELECT win_id, question2_choices::text AS c FROM attention_win_offer WHERE question2_choices IS NOT NULL"
+                                    " ORDER BY 1")
+    run(go)
+
+
+@needs_db
+def test_a_made_up_trial_with_no_effect_says_delete(tmp_path):
+    async def go(b, db):
+        last = await trial(b, wo.TARGET_COUNTED, offered_rate=10, held_rate=10)
+        text = await rep.final(db.rows, db.write, good_grader, test_id="t", now=last + 4 * H, out=tmp_path, model_part="27B")
+        assert "**Decision: DELETE" in text and "Question 1: does being offered the winner make Orion act? FAIL" in text
+    run(go)
+
+
+# --- the grader, no database -----------------------------------------------------------------
+
+def item(n, prompt):
+    return wr.Item(f"a{n}", "offered", 0, prompt, "")
+
+
+def test_an_answer_from_another_model_is_asked_again_and_never_counted(tmp_path):
+    calls = []
+
+    async def ask(prompt):
+        calls.append(prompt)
+        if len(calls) % 2:
+            return "4", "qwen3.8-flash-next"
+        return ("3" if prompt == rep.PREFLIGHT else "2"), MODEL
+
+    answers, model = asyncio.run(rep.grade(ask, [item(1, "p")], tmp_path / "g.json", "27b"))
+    assert answers == {"p": 1} and model == MODEL and len(calls) == 4
+
+
+def test_no_answer_from_the_named_model_stops_the_run(tmp_path):
+    async def ask(prompt):
+        return "3", "qwen3.8-flash-next"
+
+    with pytest.raises(RuntimeError, match="qwen3.8-flash-next"):
+        asyncio.run(rep.grade(ask, [item(1, "p")], tmp_path / "g.json", "27B"))
+    assert not (tmp_path / "g.json").exists()
+
+
+def test_a_grader_that_fails_the_easy_question_grades_nothing(tmp_path):
+    async def ask(prompt):
+        return "1", MODEL
+
+    with pytest.raises(RuntimeError, match="easy question"):
+        asyncio.run(rep.grade(ask, [item(1, "p")], tmp_path / "g.json", "27B"))
+
+
+def test_a_set_half_graded_by_one_model_is_not_finished_by_another(tmp_path):
+    (tmp_path / "g.json").write_text(json.dumps({"model": "old-27B", "answers": {}}))
+    with pytest.raises(RuntimeError, match="One model must grade the whole set"):
+        asyncio.run(rep.grade(good_grader, [item(1, "p")], tmp_path / "g.json", "27B"))
+
+
+def test_a_reply_that_is_never_a_number_is_kept_as_no_answer(tmp_path):
+    async def ask(prompt):
+        return ("3" if prompt == rep.PREFLIGHT else "I cannot say"), MODEL
+
+    assert asyncio.run(rep.grade(ask, [item(1, "p")], tmp_path / "g.json", "27B"))[0] == {"p": None}
+
+
+def test_the_call_is_a_cortex_verb_on_the_agent_lane_and_a_failed_one_raises():
+    req = rep.cortex_request("the prompt", "corr")
+    assert req.verb == "attention_win_match" and req.options["llm_route"] == req.options["execution_lane"] == "agent"
+    assert req.options["caller_messages_verbatim"] is True and [m.content for m in req.context.messages] == [wr.GRADER_SYSTEM, "the prompt"]
+    ok = {"ok": True, "steps": [{"result": {"LLMGatewayService": {"content": "2", "raw": {"model": MODEL}}}}]}
+    assert rep.read_reply(ok) == ("2", MODEL)
+    with pytest.raises(RuntimeError, match="cortex call failed"):
+        rep.read_reply({"ok": False, "error": {"message": "no verb"}, "steps": []})

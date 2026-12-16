@@ -217,7 +217,8 @@ explorers and sentinels found, grouped into threads that Prime can answer. orion
   the look back to `POST /agenda/looks`. Only a look this process waits for is taken. No answer in time is not a yes and is not tried again.
 - **Accept** is also told to orion-prediction (`POST /scouts/regions/{id}/accept`), for up to 2 h until it has it.
 - **`POST /agenda/{id}/answer`** is Juniper's: `{action, reason, item_ids, with_thread_id, prefer_refs, avoid_refs, domains}`, where the id is a thread or the
-  `request_id` of a look. Other containers get 403 (`app/caller.py`); Hub comes from the host and may. 409 says why the rules refuse it.
+  `request_id` of a look. Other containers get 403 (`app/caller.py`). Hub runs on the host and reaches it at `http://127.0.0.1:6611`: the port is
+  published on 127.0.0.1 only, so nobody else arrives as the host. 409 says why the rules refuse it.
 
 **Earlier hunger reads.** When orion-durable-runs says on `orion:temporal_self:surprise` that it stored a surprise hunger counts,
 the next tick starts at once and reads hunger. The message carries ids only. Without it, the read happens at its usual time

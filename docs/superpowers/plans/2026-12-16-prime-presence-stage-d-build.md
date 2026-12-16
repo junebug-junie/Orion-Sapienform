@@ -67,7 +67,7 @@ Every bus message is a nudge about a stored record. A lost one costs time, not w
 
 - **Not:** making, grouping, expiring and showing findings. They are always on and nobody chooses them.
 - **Not:** keep, set aside, join, split, accept, steer. They are parts of the thought's answer, stored with its `thought_id`.
-- **`commission_look` is an act Orion chooses ("look" in `contracts.md`), so it belongs in cortex.** D6 first checks whether a verb with no model call has a live precedent. If yes, it goes through a verb `commission_look`. If not, it ships as a ledger act like Prime's other moves, and the PR says so and names the ticket. No new cortex machinery in this PR.
+- **`commission_look` goes through cortex,** because it is an act Orion chooses ("look" in `contracts.md`). Verbs with no model call have live precedents: `skills.body.traverse.v1` and `skills.mesh.rest.v1`. The new verb is `skills.exploration.commission_look.v1`. orion-mind asks for it from the thought's ledger act; the verb's adapter in orion-cortex-exec sends the one typed request to orion-mind, which alone writes the agenda, and returns admitted or refused with the reason. No answer in time is `outcome_unknown`, never success, and is never retried. Deploy order gains orion-cortex-exec, before orion-mind.
 
 ## Not in Stage D
 

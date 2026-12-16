@@ -13,6 +13,7 @@ Orion can already open a project and take steps on it. Three things are missing:
 
 - 2026-11-15: Orion chooses projects with no veto. At most 3 are active.
 - 2026-12-16: Orion may use hecate for projects up to 3 times a week, up to 3 hours each, without asking.
+- 2026-12-16: Prime decides when to choose, and one full Orion turn chooses, with a weekly backstop (section 3).
 
 ## Current architecture (read 2026-12-16)
 
@@ -53,7 +54,7 @@ Code checks that the fields are filled in. It does not judge them.
 | Fully organic, any turn opens a project | Most natural | This is today. It has produced one real project, and Juniper suggested that one |
 | **Prime starts it, a full turn chooses** | Right moment, with room to think | Can be crowded out of Prime's 3 slots, so it needs a backstop |
 
-**Recommended: the last one.**
+**Juniper chose the last one on 2026-12-16.**
 
 1. **Trigger.** A project slot is free and the shelf has at least one idea. Prime's tick then opens one concern, `project_choice:<n>`, through the normal `seat_or_wait` path.
 2. **Prime decides when.** Prime may take it on, leave it or drop it, like any other concern.

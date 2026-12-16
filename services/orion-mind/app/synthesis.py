@@ -14,6 +14,7 @@ from orion.mind.synthesis_v1 import (
     ClaimKindV1,
     MindEvidencePackV1,
     RecommendedEffectV1,
+    SemanticClaimV1,
     SemanticSynthesisV1,
     SuppressedMindCandidateV1,
 )
@@ -257,8 +258,8 @@ WRAPPED_ROOT_NOTE = "normalized_from_wrapped_root"
 def unwrap_semantic_root(raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     """Lift claims the model nested under ``semantic_synthesis`` back to the root.
 
-    The 9B on typed turns often returns a complete reply one level too deep. Replayed 2026-12-16, 9 of
-    18 typed messages came back in one of these shapes:
+    The 9B on typed turns often returns a complete reply one level too deep. In a replay of real
+    typed messages on 2026-12-16, 12 of the 18 with 300 characters or more came back in one of these shapes:
     ``{"semantic_synthesis": [claims]}``, ``{"semantic_synthesis": {"claims": [claims]}}``,
     ``{"mind": {"semantic_synthesis": [claims]}}``. ``claims`` defaults to [] in the contract, so every
     one validated as an empty synthesis and the claims were lost with no error.
@@ -276,8 +277,13 @@ def unwrap_semantic_root(raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         out = dict(inner)
     else:
         return raw, False
-    if "claims" in raw and _claims_list_empty(out) and not _is_bare_semantic_claim_root(out):
-        return raw, False
+    if _claims_list_empty(out) and not _is_bare_semantic_claim_root(out):
+        if "claims" in raw:
+            return raw, False
+        if holder is not raw and (not _claims_list_empty(holder) or _is_bare_semantic_claim_root(holder)):
+            # An empty wrapper with the claims beside it, all under ``mind``.
+            kept = ("claims",) if not _claims_list_empty(holder) else tuple(SemanticClaimV1.model_fields)
+            out = {k: holder[k] for k in kept if k in holder}
     notes, suppressed = _beside_the_wrapper([holder] if holder is raw else [holder, raw])
     own_suppressed = out.get("suppressed") or []
     if suppressed and isinstance(own_suppressed, list):
@@ -601,6 +607,7 @@ def run_semantic_synthesis(
         return None, "semantic_schema_invalid", telemetry
 
     unwrapped, normalized_from_wrapper = unwrap_semantic_root(raw)
+    telemetry.normalized_from_wrapped_root = normalized_from_wrapper
     if _claims_missing(unwrapped):
         # The contract defaults claims to [], so without this a reply in an unknown shape reads as
         # "the model had nothing to claim". Name the keys it did send, so a new shape can be found.

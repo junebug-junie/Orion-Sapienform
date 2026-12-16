@@ -48,7 +48,8 @@ Replay of real typed messages from the past 7 days through all three Mind steps,
 
 - No step failed, timed out or was skipped. The longest single step took 24 s against a 60 s limit, and the longest run 49 s against 180 s.
 - The 12 recovered runs filled the same stance fields as the 10 flat ones, and all 22 were authorized for use.
-- The losses match the live week: 6 of 6 over 800 characters and 6 of 13 at 300 to 800 came back empty there.
+- The losses match an earlier count of live runs: 6 of 6 over 800 characters and 6 of 13 at 300 to 800 came back empty there. That count covered an earlier 7-day window, so its totals differ by one from the 12 here.
+- The guardrails dropped 1 claim in the 22 runs (8 of 9 kept in one recovered run). Every recovered run kept at least 2.
 - Left out of the replay: recalled memories, the situation line, and waiting for a GPU seat. Live runs can take longer. Each message ran once.
 
 An earlier run with four made-up messages gave 3 of 12 and 12 of 12.
@@ -59,19 +60,20 @@ An earlier run with four made-up messages gave 3 of 12 and 12 of 12.
 
 ## Architecture touched
 
-The orion-mind semantic reader and one Hub display condition. No contract, bus, route or env change.
+The orion-mind semantic reader and one Hub display condition. One optional field added to the phase telemetry. No bus, route or env change.
 
 ## Files changed
 
 - `services/orion-mind/app/synthesis.py`: the unwrap step and the missing-claims error
 - `services/orion-mind/tests/test_wrapped_semantic_replies.py`: regression tests
 - `services/orion-mind/tests/fixtures/wrapped_semantic_replies_2026-12-16.json`: three verbatim model replies to made-up messages
+- `services/orion-mind/app/phase_telemetry.py`: the flag that marks a recovered run
 - `services/orion-mind/README.md`: the shapes and the two outcomes
 - `services/orion-hub/static/js/mind_provenance.js` and its test: the false guardrail card
 
 ## Schema / bus / API changes
 
-- Added: none. Removed: none. Renamed: none.
+- Added: `normalized_from_wrapped_root` (true or false) on the semantic phase inside the stored `mind.phase_telemetry`. Removed: none. Renamed: none.
 - Behavior changed: a reply with no claims key is now `semantic_schema_invalid`, not `semantic_synthesis_empty`. Both take the same fallback.
 - Compatibility notes: only the Hub page reads these codes.
 
@@ -82,7 +84,7 @@ The orion-mind semantic reader and one Hub display condition. No contract, bus, 
 ## Tests run
 
 ```text
-services/orion-mind: pytest tests -q -> 564 passed
+services/orion-mind: pytest tests -q -> 568 passed
 services/orion-hub: pytest tests/test_mind_provenance_normalizer.py -q -> all passed; the new test fails on the old JS
 First version of the new Mind test file against origin/main's reader -> 17 failed, 6 passed
 ```
@@ -129,7 +131,11 @@ A second review, also by hand, covered the follow-up to Orion's questions:
 - Finding: the new "no claims" card was false for older rows, where the reader had lost the claims.
   - Fix: the card says that no claims reached the guardrails, and names that case.
   - Evidence: `test_a_reply_with_no_claims_is_not_blamed_on_the_guardrails`, `test_a_row_without_the_counts_keeps_the_guardrail_card`
-- Not fixed: one claim's fields placed inside `mind` beside an empty `semantic_synthesis` list are read as empty. Never seen in a real reply.
+- Finding: claims placed inside `mind` beside an empty `semantic_synthesis` were read as empty with no error. Never seen in a real reply.
+  - Fix: they are kept.
+  - Evidence: `test_claims_beside_an_empty_wrapper_under_mind_are_kept`
+
+Orion's second round added a stored flag, `normalized_from_wrapped_root`, so that recovered runs can be counted. The Hub uses it too: an empty run from the old reader now says that claims may have been lost, and an honest empty list no longer shows the "failed open" error.
 
 ## Restart required
 
@@ -145,8 +151,8 @@ Orion Prime's loop runs inside orion-mind, so it pauses during that restart. On 
 ## Risks / concerns
 
 - Severity: medium
-- Concern: long typed messages wait about 24 seconds longer for Mind. Mind also runs one at a time, so a longer run can hold up the next one.
-- Mitigation: none in this PR. Letting chat start without waiting for Mind is step 2 of the proposal and needs its own yes.
+- Concern: long typed messages wait about 24 seconds longer for Mind. Mind also runs one at a time: on 2026-12-16 background runs kept that slot busy at least 28% of a 95-minute window, and one typed message can wait behind a run of up to 180 seconds. That was so before this PR, and longer typed runs add to it.
+- Mitigation: issue #5284 (opened by this PR) covers the waiting. Letting chat start without waiting for Mind is step 2 of the proposal and needs its own yes.
 - Concern: the live check needs a read that Orion does not have.
 - Mitigation: issue #5281 (opened by this PR) asks Juniper for a narrow view, and holds the 7-day check.
 

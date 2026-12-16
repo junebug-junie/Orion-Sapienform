@@ -342,11 +342,13 @@ console.log(JSON.stringify({{
     assert "semantic_filtered" not in out["ids"]
 
 
-def _semantic_cards(status: str, raw: int | None, filtered: int | None) -> dict:
+def _semantic_cards(status: str, raw: int | None, filtered: int | None, **telemetry: bool) -> dict:
     run = {
         "result_jsonb": {
             "brief": {
                 "machine_contract": {
+                    "mind.llm_synthesis_enabled": True,
+                    "mind.llm_synthesis_attempted": True,
                     "mind.llm_fail_open_to_deterministic": True,
                     "mind.llm_synthesis_failed_phase": "semantic_synthesis",
                     "mind.llm_synthesis_error_code": "semantic_synthesis_empty",
@@ -362,6 +364,7 @@ def _semantic_cards(status: str, raw: int | None, filtered: int | None) -> dict:
                             "raw_claim_count": raw,
                             "retained_claim_count": 0,
                             "filtered_claim_count": filtered,
+                            **telemetry,
                         }
                     ],
                 }
@@ -379,9 +382,17 @@ console.log(JSON.stringify(Object.fromEntries(cards.map(c => [c.id, c.severity])
 
 
 def test_a_reply_with_no_claims_is_not_blamed_on_the_guardrails() -> None:
-    cards = _semantic_cards("filtered", raw=0, filtered=0)
+    cards = _semantic_cards("filtered", raw=0, filtered=0, normalized_from_wrapped_root=False)
     assert cards["semantic_nothing_claimed"] == "info"
     assert "semantic_filtered" not in cards
+    assert "llm_fail_open" not in cards  # an empty list is an answer, not a failure
+
+
+def test_an_empty_row_from_the_old_reader_says_the_claims_may_be_lost() -> None:
+    cards = _semantic_cards("filtered", raw=0, filtered=0)
+    assert cards["semantic_claims_maybe_lost"] == "warning"
+    assert "semantic_nothing_claimed" not in cards and "semantic_filtered" not in cards
+    assert "llm_fail_open" in cards
 
 
 def test_a_row_without_the_counts_keeps_the_guardrail_card() -> None:

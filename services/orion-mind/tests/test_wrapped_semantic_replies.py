@@ -178,6 +178,22 @@ def test_malformed_suppressed_inside_the_wrapper_fails_as_on_a_flat_reply() -> N
     assert _run({"semantic_synthesis": inner, **_BESIDE})[:2] == _run(inner)[:2] == (None, "semantic_schema_invalid")
 
 
+@pytest.mark.parametrize("empty", [[], {}, {"claims": []}], ids=["list", "object", "empty-claims"])
+def test_claims_beside_an_empty_wrapper_under_mind_are_kept(empty: Any) -> None:
+    claims = _real_claims()
+    result, err, _ = _run({"mind": {"semantic_synthesis": empty, "claims": claims}})
+    assert err is None and len(result.claims) == len(claims)
+    result, err, _ = _run({"mind": {"semantic_synthesis": empty, **claims[0]}})
+    assert err is None and len(result.claims) == 1
+
+
+def test_the_unwrap_can_be_counted_from_the_stored_telemetry() -> None:
+    claims = _real_claims()
+    assert _run({"semantic_synthesis": claims})[2].to_dict()["normalized_from_wrapped_root"] is True
+    assert _run({"claims": claims})[2].to_dict()["normalized_from_wrapped_root"] is False
+    assert _run({"claims": []}, "ok!")[2].to_dict()["normalized_from_wrapped_root"] is False
+
+
 def test_single_claim_inside_the_wrapper_is_kept() -> None:
     result, err, _ = _run({"semantic_synthesis": _real_claims()[0]})
     assert err is None and len(result.claims) == 1

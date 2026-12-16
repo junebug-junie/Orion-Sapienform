@@ -112,6 +112,8 @@ Orion's second review led to these:
   - Fix: it now asserts the try was made and got no model.
 - Finding (third review): an older table without its key would fail with an unnamed error.
   - Fix: the route answers 503 and names the cause.
+- Finding (CI): a test already on main, `test_the_route_draws_stores_the_mark_apart_and_says_nothing`, failed by chance 1 time in 24, when a random shuffle came out sorted.
+  - Fix: the test now uses a fixed order. No running code changed.
 - Finding: Orion had no read grant for the table. A grant file is added and waits for Juniper's yes.
 
 An independent review subagent read the first commit. It found no crash, no record leaking between thoughts, and no unsafe deploy order.

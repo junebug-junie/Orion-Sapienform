@@ -99,6 +99,14 @@ class Settings(BaseSettings):
     street_rhythm_events_enabled: bool = Field(True, alias="PREDICTION_STREET_RHYTHM_EVENTS_ENABLED")
     street_rhythm_tick_sec: float = Field(60.0, ge=10, alias="PREDICTION_STREET_RHYTHM_TICK_SEC")
 
+    # Organ sentinels (app/scouts/, issue #5157): one loop forecasts how many rows each kind of chronicle event should leave in
+    # 6 hours, looks, and grades itself into scout_look. At most 60 looks a day, no model call. Prime's presence off (or not
+    # saved for 3 ticks) starts no look. false = no loop and no routes' data; every other forecast is unaffected.
+    scouts_enabled: bool = Field(True, alias="SCOUTS_ENABLED")
+    # true = shadow: a look stays in the ledger. Nothing in THIS service leaves the ledger either way; it is shown in
+    # GET /scouts/census, and the reader of scout_look (orion-explorer) makes no finding or episode while it is true.
+    scouts_shadow: bool = Field(True, alias="SCOUTS_SHADOW")
+
     # --- weather covariates (shared Open-Meteo client, orion/weather/openmeteo.py) ---
     weather_enabled: bool = Field(True, alias="PREDICTION_WEATHER_ENABLED")
     weather_refresh_sec: float = Field(3600.0, ge=300, alias="PREDICTION_WEATHER_REFRESH_SEC")

@@ -103,6 +103,8 @@ def test_the_forecast_is_stored_first_and_a_finished_look_does_not_change(db):
                 **GRADED)
     assert s.finish(done) is True and s.looks(NOW) == [done]
     assert s.finish(look(status="changed", **GRADED)) is False and s.looks(NOW) == [done]
+    (slim,) = s.region_looks(NOW)
+    assert slim["seconds"] == 0.1 and slim["calibration"] is None and not {"reach", "picked_by"} & set(slim)
     s.insert_forecast(look(look_id="c", forecast_at=NOW + timedelta(seconds=1)))
     failed = look(look_id="c", forecast_at=NOW + timedelta(seconds=1), reason="read_failed: timeout")
     assert s.finish(failed) is True and s.finish(done.model_copy(update={"look_id": "c"})) is False

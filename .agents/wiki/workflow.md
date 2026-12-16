@@ -43,6 +43,19 @@ For multi-step tasks, state a brief plan:
 
 Strong success criteria let you loop independently. Weak criteria ("make it work") require constant clarification.
 
+## Hand off a long session
+
+A session that runs too long compacts and loses detail. Hand off to a fresh one first. A hook tells you when: at 160,000 tokens of context, or at your prompt budget (4 for design, 7 for a build, 5 with no edits yet, 10 for Prime). If you see that a session is long and no note came, hand off anyway.
+
+1. Finish the step you are on, and commit.
+2. Run `scripts/universe handoff new` from your worktree's root. Fill every section of the page it prints.
+3. Run `scripts/universe handoff submit <page path>`. It starts the new session in tmux.
+4. Give Juniper the attach command: `tmux -L <cc-name> attach`.
+
+If step 2 says `control plane not running`, do not start a successor by hand: the map and the lineage would never see it. Commit, write where you are on the pull request or ticket, and tell Juniper. Starting the control plane needs her yes.
+
+A subagent or a headless run never hands off. How it works: `orion/dev_universe/README.md`.
+
 ## Search before editing
 
 Before implementation, inspect the existing shape.

@@ -1266,9 +1266,10 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   days. `&include=<id>,<id>` (at most 3): rows the reader
   shows anyway as a need's content (Prime hunger); pinned first, outside the per-organ cap, so a cite is valid.
 - `POST /prime/thought-attention` <- `PrimeThoughtAttentionV1` (`orion/prime/attention_line.py`): one row per Prime thought in
-  `prime_thought_attention`: the ref that woke it, the event wants its list showed, the winner its attention line named or
+  `prime_thought_attention`: the ref that woke it, the event wants its list showed (NULL: off or unread; empty: read and empty), the winner its attention line named or
   why it named none, and whether it did anything (NULL: the thought never concluded). Records only. Needs
   `manual_migration_prime_thought_attention_v1.sql`, then `scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql`.
+  Orion's own read: `scripts/sql/2026-12-16_grant_orion_readonly_prime_thought_attention.sql`.
 - `GET /temporal-self/hunger?organ=<id>` -> `TemporalHungerInputsV1` (integration design Part B, Prime hunger;
   drives computed in `orion/prime/hunger.py`): other organs' experiences of the last 24 h whose `surprise_nats` is
   strictly above their own kind's 30-day 90th percentile and that no organ has cited (at most 10, biggest first,

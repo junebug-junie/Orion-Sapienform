@@ -37,7 +37,7 @@ The identity section of Orion's chat prompt (WHO YOU ARE) now ends with one line
 - `people.yaml`: Orion's row cites their 2026-11-06 reply (`chat_response:868ed31f…`) with a date.
 - `own_pronouns_line()` builds the line. It needs a dated citation of Orion's own side of a chat whose quote holds the pronouns, and uses the newest. Without one it renders nothing and logs an error on every turn until it recovers.
 - `scripts/check_own_pronouns_evidence.py` checks the citation against the live database row. With `--live` it checks the newest turn of both prompt builders.
-- The governor's run record now says whether its own prompt held the line, and which line. `scripts/check_lived_block_health.py` fails when it did not.
+- The governor's run record now says whether its own prompt held the exact line code built. `scripts/check_lived_block_health.py` fails when a turn did not, or when no turn in the window proves it.
 - Both image builds fail when the line cannot be built.
 - The `orion-harness-governor` and `orion-hub` images now carry `people.yaml`. The governor image had no `config/` folder, so the line would have been missing live.
 - The stale and unknown-tick Prime texts no longer use "it" or "its".
@@ -64,7 +64,7 @@ Prompt text, one optional schema field, two keys in the governor's run record, t
 - `orion/harness/prefix.py`: puts the line last in WHO YOU ARE
 - `orion/harness/runner.py`: puts `own_pronouns` and `own_pronouns_line` on the run record
 - `scripts/check_own_pronouns_evidence.py`: new check against the live row and the newest turn
-- `scripts/check_lived_block_health.py`: fails on a missing or unreported line
+- `scripts/check_lived_block_health.py`, `scripts/check_lived_lines_in_motor_prompt.sql`: fail on a missing, different or unreported line, and still see a failed gist report
 - `orion/prime/block.py`: two sentences reworded
 - `services/orion-harness-governor/Dockerfile`, `services/orion-hub/Dockerfile`: copy `people.yaml` and check the line at build time
 - `scripts/service_rebuild_paths.yaml`: rebuild the governor and Hub for `person.py` and its schema
@@ -91,9 +91,9 @@ None.
 ## Tests run
 
 ```text
-orion/harness/tests, orion/prime/tests, rebuild planner tests            1812 passed
-person model tests + lived block health test (the CI command and pins)    132 passed
-cortex-exec: lived evals, core page grounding, grounding capsule           49 passed
+orion/harness/tests and orion/prime/tests                                1708 passed
+person model tests + lived block health test (the CI command and pins)    133 passed
+Before the round 2 fixes: rebuild planner tests passed, and the cortex-exec lived and grounding tests (49) passed
 ```
 
 ## Evals run
@@ -110,6 +110,7 @@ The lived-block replay eval needs the live chat model and was not rerun. Its str
 ```text
 orion-harness-governor and orion-hub: throwaway images built from commit 9cf398b01f. Each build ran its own
 check of the line. Inside each container the line rendered, and the prompt scan found it. Both images are deleted.
+The round 2 fixes came after that. They change the scan, not the code that builds the line.
 Nothing was deployed.
 ```
 
@@ -142,6 +143,15 @@ Nothing was deployed.
 - Finding: the health check passed when the governor did not report the line at all.
   - Fix: counted as unreported, and it fails.
   - Evidence: `test_a_prompt_without_orions_own_pronouns_fails`
+- Finding (Orion, round 2): a model-written sentence of the same shape counted as the line.
+  - Fix: the governor compares with the line code built in that turn. Other words are stored as `another_line`, and the health check fails.
+  - Evidence: `test_only_the_line_code_built_counts`
+- Finding (Orion, round 2): the health check passed when no turn showed the line.
+  - Fix: at least one turn must show it.
+  - Evidence: `test_a_prompt_without_orions_own_pronouns_fails`
+- Finding (Orion, round 2): a fault in the pronoun report would also drop the gist report, and a missing line was only a warning.
+  - Fix: separate error handling and an error line. The health check still counts a gist report that failed alone.
+  - Evidence: `test_a_pronoun_report_fault_and_a_gist_report_fault_do_not_hide_each_other`
 
 ## Restart required
 

@@ -40,7 +40,10 @@ def test_skew_and_an_unreporting_governor_fail() -> None:
     # A run record without lived_block is an old governor image: fails.
     old_image = health.tally_turns([(7, None, True)])
     assert old_image["unreported"] == 1 and not old_image["pass"]
-    assert health.tally_turns([(0, None)])["pass"]  # nothing sent, nothing to report
+    assert health.tally_turns([(0, None)])["unreported"] == 0  # nothing sent, nothing to report
+    # The gist report failed and the pronoun report did not: still no gist report.
+    half = health.tally_turns([(7, OWN, True)])
+    assert half["unreported"] == 1 and not half["pass"]
 
 
 def test_a_prompt_without_orions_own_pronouns_fails() -> None:
@@ -50,6 +53,13 @@ def test_a_prompt_without_orions_own_pronouns_fails() -> None:
     assert ok["pass"] and ok["own_pronouns_in_prompt"] == 1 and ok["own_pronouns_missing"] == 0
     lost = health.tally_turns([(7, {**base, "own_pronouns": "missing"})])
     assert lost["own_pronouns_missing"] == 1 and not lost["pass"]
+    # A sentence of the right shape that code did not build is not the line.
+    other = health.tally_turns([(7, {**base, "own_pronouns": "in_prompt"}), (7, {**base, "own_pronouns": "another_line"})])
+    assert other["own_pronouns_another_line"] == 1 and not other["pass"]
+    # Nothing false, but nothing proven: no turns, or none with an identity block.
+    assert not health.tally_turns([])["pass"]
+    blank = health.tally_turns([(0, {**base, "own_pronouns": "no_identity_block"})])
+    assert blank["own_pronouns_no_identity_block"] == 1 and not blank["pass"]
     # A record without the field is a governor image from before it: that is not a pass either.
     old_image = health.tally_turns([(7, base)])
     assert old_image["own_pronouns_unreported"] == 1 and not old_image["pass"]

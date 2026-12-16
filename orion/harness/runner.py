@@ -55,7 +55,7 @@ from orion.gpu_pool.placement import (
 from orion.harness.grammar_publish import publish_harness_step_grammar
 from orion.harness.cut_short import TEXT_TOOL_CALL_CODE, TurnFindings, build_cut_short_draft, is_cut_short_code
 from orion.harness.last_tool_fetch_cache import publish_last_tool_fetch, read_last_tool_fetch
-from orion.person_model.person import own_pronouns_report
+from orion.person_model.person import own_pronouns_line, own_pronouns_report
 from orion.substrate.relational.adapters.self_definition_ctx import lived_block_report
 from orion.harness.prompt_build import build_harness_prompt  # noqa: F401  (re-exported: governor, evals, tests)
 from orion.harness.reading_receipts import (
@@ -621,9 +621,6 @@ class HarnessRunner:
         lived_block: dict[str, Any] | None = None
         try:
             lived_block = lived_block_report(thought.grounding_capsule, prompt)
-            lived_block.update(own_pronouns_report(prompt))
-            if lived_block["own_pronouns"] == "missing":
-                logger.warning("own_pronouns_not_in_prompt corr=%s", request.correlation_id)
             log_lived = logger.warning if lived_block["skew"] else logger.info
             log_lived(
                 "lived_block_turn corr=%s sent_gists=%s capsule_gists=%s block=%s sent_full=%s full=%s skew=%s",
@@ -633,6 +630,15 @@ class HarnessRunner:
             )
         except Exception:  # noqa: BLE001 -- a report is never worth a failed turn
             logger.warning("lived_block_report_failed corr=%s", request.correlation_id, exc_info=True)
+        # Its own try: a fault here must not cost the gist and skew report above, nor the other way round.
+        try:
+            own = own_pronouns_report(prompt, own_pronouns_line())
+            lived_block = {**(lived_block or {}), **own}
+            if own["own_pronouns"] not in ("in_prompt", "no_identity_block"):
+                logger.error("own_pronouns_not_in_prompt corr=%s status=%s found=%s",
+                             request.correlation_id, own["own_pronouns"], own["own_pronouns_line"])
+        except Exception:  # noqa: BLE001 -- a report is never worth a failed turn
+            logger.error("own_pronouns_report_failed corr=%s", request.correlation_id, exc_info=True)
 
         try:
             await publish_harness_run_step(

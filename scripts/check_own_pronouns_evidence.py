@@ -91,7 +91,7 @@ def utc(stamp: str) -> datetime:
 def live_problems(hub: list[dict[str, Any]], governor: list[dict[str, Any]], line: str, since: datetime) -> list[str]:
     """What is false about the newest turn of each prompt builder: none, too old, no line, or another line."""
     if hub:
-        seen = own_pronouns_report(hub[0]["prompt"])
+        seen = own_pronouns_report(hub[0]["prompt"], line)
         hub = [{**hub[0], "status": seen["own_pronouns"], "line": seen["own_pronouns_line"]}]
     out = []
     for name, rows in (("Hub's copy of the newest prompt", hub), ("the governor's newest run record", governor)):
@@ -99,10 +99,11 @@ def live_problems(hub: list[dict[str, Any]], governor: list[dict[str, Any]], lin
             out.append(f"{name}: no turn found")
         elif utc(rows[0]["created_at"]) < since:
             out.append(f"{name}: from {rows[0]['created_at']}, before {since.isoformat()}. Wait for a new chat turn")
+        elif rows[0].get("status") == "another_line" or (rows[0].get("status") == "in_prompt"
+                                                         and rows[0].get("line") != line):
+            out.append(f"{name}: holds another line: {rows[0].get('line')}")
         elif rows[0].get("status") != "in_prompt":
             out.append(f"{name}: {rows[0].get('status') or 'no own_pronouns field (an image from before PR #5260)'}")
-        elif rows[0].get("line") != line:
-            out.append(f"{name}: holds another line: {rows[0].get('line')}")
     return out
 
 

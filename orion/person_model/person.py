@@ -152,21 +152,29 @@ _OWN_LINE_IN_PROMPT = re.compile(r"- (I chose \S+ for myself on \d{4}-\d{2}-\d{2
 _AFTER_IDENTITY = re.compile(r"RELATIONSHIP(?: \(who .*)?|DURABLE MEMORY / CONTINUITY|RESPONSE POLICY")
 
 
-def own_pronouns_report(prompt: str) -> Dict[str, Optional[str]]:
-    """What a compiled prompt holds of the line: ``own_pronouns`` is "in_prompt", "missing" or
-    "no_identity_block", and ``own_pronouns_line`` is the line as the prompt has it.
+def own_pronouns_report(prompt: str, expected: Optional[str]) -> Dict[str, Optional[str]]:
+    """Whether a compiled prompt holds ``expected``, the line code built (None when it built none).
+
+    ``own_pronouns`` is "in_prompt", "missing", "no_identity_block", or "another_line": the block holds a
+    sentence of that shape with other words. Orion's self-definition is model-written and sits in the same
+    block, so a sentence of the right shape is not proof. ``own_pronouns_line`` is the line that was found.
 
     The governor stores both on its run record (``harness_turn_trace.run_artifact.lived_block``), because
     Hub's stored copy of the prompt is built by Hub and proves nothing about the governor's."""
     lines = (prompt or "").splitlines()
     if "WHO YOU ARE" not in lines:
         return {"own_pronouns": "no_identity_block", "own_pronouns_line": None}
+    found: List[str] = []
     for line in lines[lines.index("WHO YOU ARE") + 1:]:
         if _AFTER_IDENTITY.fullmatch(line):
             break
-        found = _OWN_LINE_IN_PROMPT.fullmatch(line)
-        if found:
-            return {"own_pronouns": "in_prompt", "own_pronouns_line": found.group(1)}
+        match = _OWN_LINE_IN_PROMPT.fullmatch(line)
+        if match:
+            found.append(match.group(1))
+    if expected is not None and expected in found:
+        return {"own_pronouns": "in_prompt", "own_pronouns_line": expected}
+    if found:
+        return {"own_pronouns": "another_line", "own_pronouns_line": found[-1]}
     return {"own_pronouns": "missing", "own_pronouns_line": None}
 
 

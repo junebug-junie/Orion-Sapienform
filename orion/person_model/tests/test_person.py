@@ -131,7 +131,7 @@ def test_own_pronouns_report_reads_only_the_identity_block():
     line = "- I chose they/them for myself on 2026-11-06."
 
     def status(prompt):
-        report = person_mod.own_pronouns_report(prompt)
+        report = person_mod.own_pronouns_report(prompt, line[2:])
         assert report["own_pronouns_line"] == (line[2:] if report["own_pronouns"] == "in_prompt" else None)
         return report["own_pronouns"]
 
@@ -145,6 +145,17 @@ def test_own_pronouns_report_reads_only_the_identity_block():
         assert status(f"WHO YOU ARE\n- I am Orion.\n{heading}\n{line}") == "missing"
     assert status(f"CHAT\n{line}") == "no_identity_block"
     assert status("") == "no_identity_block"
+
+
+def test_only_the_line_code_built_counts():
+    """PR #5260 round 2, Q1: Orion's model-written bullets sit in the same block and can take the same shape."""
+    built, prose = "I chose they/them for myself on 2026-11-06.", "I chose they/them for myself on 2026-11-05."
+    block = f"WHO YOU ARE\n- {prose}\n{{}}RELATIONSHIP"
+    report = person_mod.own_pronouns_report
+    assert report(block.format(""), built) == {"own_pronouns": "another_line", "own_pronouns_line": prose}
+    assert report(block.format(f"- {built}\n"), built) == {"own_pronouns": "in_prompt", "own_pronouns_line": built}
+    # Code built no line this turn, so nothing in the block can be it.
+    assert report(block.format(""), None)["own_pronouns"] == "another_line"
 
 
 @pytest.mark.parametrize("service", ["orion-harness-governor", "orion-hub"])

@@ -243,8 +243,9 @@ def test_the_named_seat_is_the_one_asked_for(monkeypatch):
     assert asked == [("agent-gpu2", rep.HOLDER), ("agent-deep", rep.HOLDER)]
 
 
-def test_a_recalled_seat_is_used_until_shortly_before_the_pools_deadline(monkeypatch):
-    """The first live rehearsal was asked for its seat after 15 s, had 10 minutes to finish, and stopped at once."""
+@pytest.fixture
+def seat(monkeypatch):
+    """A granted seat and a cortex that never answers: (recall it with N seconds of grace, the wait of each call sent)."""
     lease = Lease("hold-1", GpuLeaseGrantV1(lease_id="hold-1", generation=1, role="agent-gpu2", cards=["gpu2"],
                                             url="http://worker.invalid", served_by="w"))
     waits = []
@@ -256,6 +257,7 @@ def test_a_recalled_seat_is_used_until_shortly_before_the_pools_deadline(monkeyp
     class Bus:
         async def rpc_request(self, channel, env, *, reply_channel, timeout_sec):
             waits.append(timeout_sec)
+            assert env.payload["options"]["gateway_read_timeout_sec"] == timeout_sec - 10   # a stuck call must not outlive the seat
             raise TimeoutError("not answered")
 
     def left(sec):
@@ -263,9 +265,15 @@ def test_a_recalled_seat_is_used_until_shortly_before_the_pools_deadline(monkeyp
         lease.recalled.set()
 
     monkeypatch.setattr(rep, "operator_lane", lane)
+    return left, waits, Bus()
+
+
+def test_a_recalled_seat_is_used_until_shortly_before_the_pools_deadline(seat):
+    """The first live rehearsal was asked for its seat after 15 s, had 10 minutes to finish, and stopped at once."""
+    left, waits, bus = seat
 
     async def go():
-        async with rep.cortex_asker(Bus()) as (ask, _):
+        async with rep.cortex_asker(bus) as (ask, _):
             for sec in (None, 600, 100):
                 if sec:
                     left(sec)
@@ -277,6 +285,23 @@ def test_a_recalled_seat_is_used_until_shortly_before_the_pools_deadline(monkeyp
 
     asyncio.run(go())
     assert waits[:2] == [rep.ASK_TIMEOUT_SEC + 10] * 2 and 85 < waits[2] <= 100 - rep.GIVE_BACK_SEC and len(waits) == 3
+
+
+def test_an_hour_of_grace_is_not_used_up(seat, monkeypatch):
+    """The pool gives an hour when only background work waits. That work should not wait for all of it."""
+    left, waits, bus = seat
+
+    async def go():
+        async with rep.cortex_asker(bus) as (ask, _):
+            left(3600)
+            with pytest.raises(TimeoutError):
+                await ask("p")
+            monkeypatch.setattr(rep, "FINISH_CLOCK", lambda now=rep.FINISH_CLOCK() + rep.FINISH_SEC - rep.LAST_CALL_SEC + 1: now)
+            with pytest.raises(rep.LaneRecalled):
+                await ask("p")
+
+    asyncio.run(go())
+    assert len(waits) == 1
 
 
 @needs_db

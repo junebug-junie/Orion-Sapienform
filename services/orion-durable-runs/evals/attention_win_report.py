@@ -48,6 +48,8 @@ GRADER_MODEL = "27B"                 # the design fixes the local 27B
 GRADER_LANE = "agent-gpu2"           # the seat the 27B runs on. Without a hold most agent calls go to another model
 HOLDER = "operator:attention-win-report"
 ASK_TIMEOUT_SEC = 180.0
+FINISH_SEC = 600.0                   # most this run uses of the pool's grace: it can be an hour, and other work waits
+FINISH_CLOCK = time.monotonic
 LAST_CALL_SEC = 60.0                 # a recalled seat takes no new question with less than this left
 GIVE_BACK_SEC = 10.0                 # and the last question ends this long before the pool's deadline
 TRIES = 8                            # failed calls, or answers from another model
@@ -303,7 +305,7 @@ def grading_words(book: Mapping[str, Any], prompts: Iterable[str], kept: str = "
             f"for {sum(r['held_sec'] for r in runs):.0f} s (gpu_pool_events lease: {leases}). Every prompt and answer is in {kept}")
 
 
-def cortex_request(prompt: str, trace_id: str, hold: Mapping[str, Any]) -> Any:
+def cortex_request(prompt: str, trace_id: str, hold: Mapping[str, Any], read_timeout_sec: float = ASK_TIMEOUT_SEC) -> Any:
     """One call under the run's GPU hold. The worker lane is background, so it never sits in front of a reply to Juniper."""
     from orion.core.bus.bus_schemas import LLMMessage
     from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
@@ -314,7 +316,7 @@ def cortex_request(prompt: str, trace_id: str, hold: Mapping[str, Any]) -> Any:
                  "caller_messages_verbatim": True, "skip_brain_reply_context": True, "skip_unified_beliefs": True,
                  "skip_autonomy_context": True, "skip_chat_stance_inputs": True, "no_write": True, "skip_spark_candidate_publish": True,
                  "temperature": 0.0, "max_tokens": 16, "purpose": "classify",
-                 "chat_template_kwargs": {"enable_thinking": False}, "gateway_read_timeout_sec": ASK_TIMEOUT_SEC},
+                 "chat_template_kwargs": {"enable_thinking": False}, "gateway_read_timeout_sec": read_timeout_sec},
         recall=RecallDirective(enabled=False),
         context=CortexClientContext(messages=[LLMMessage(role="system", content=wr.GRADER_SYSTEM),
                                               LLMMessage(role="user", content=prompt)],
@@ -342,12 +344,18 @@ async def cortex_asker(bus: Any, lane_name: str = GRADER_LANE) -> AsyncIterator[
     so no report is written and nothing is decided."""
     from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 
+    stop_at: Optional[float] = None
+
     async def ask(prompt: str) -> tuple[str, str]:
-        lane.check(min_grace_sec=LAST_CALL_SEC)  # asked to give the seat back: grade on while the pool's grace lasts
-        wait = min(ASK_TIMEOUT_SEC + 10, lane.grace_left_sec() - GIVE_BACK_SEC)
+        nonlocal stop_at
+        if stop_at is None and lane.lease.recalled.is_set():
+            stop_at = FINISH_CLOCK() + FINISH_SEC
+        left = min(lane.grace_left_sec(), float("inf") if stop_at is None else stop_at - FINISH_CLOCK())
+        lane.check(min_grace_sec=LAST_CALL_SEC if left >= LAST_CALL_SEC else None)  # recalled: grade on for a while, then stop
+        wait = min(ASK_TIMEOUT_SEC + 10, left - GIVE_BACK_SEC)
         corr = str(uuid4())
         reply_to = f"orion:cortex:result:{corr}"
-        req = cortex_request(prompt, corr, lane.ref().model_dump(mode="json"))
+        req = cortex_request(prompt, corr, lane.ref().model_dump(mode="json"), wait - 10)
         env = BaseEnvelope(kind="cortex.orch.request", source=ServiceRef(name="attention-win-report", version="1", node="athena"),
                            correlation_id=corr, reply_to=reply_to, payload=req.model_dump(mode="json"))
         msg = await bus.rpc_request("orion:cortex:request", env, reply_channel=reply_to, timeout_sec=wait)

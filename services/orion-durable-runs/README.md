@@ -1724,8 +1724,8 @@ Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Rea
    report with the decision the design requires. `grades.json` in that folder keeps every prompt, answer, call count and GPU lease.
    `--rehearse --out <dir>` runs the whole grading path on made-up moves and reads no table: run it once after that build.
    If the 27B's GPU seat never comes free, no report is written and nothing is decided: run it again. If the pool asks for the
-   seat back, grading goes on until the last minute of the pool's grace (`hold_clawback_grace_sec`, 10 minutes), then stops; run the
-   same command again for the rest. Answers are kept. To use another model, a person
+   seat back, grading goes on for at most 9 more minutes, less when the pool's own deadline is sooner. Then it stops: run the same
+   command again for the rest. Answers are kept. To use another model, a person
    names it and its seat: `--grader-model`, `--grader-lane`. The report names the model and the seat. Orion cannot read either file yet: issue #5245. Before `--final`, orion-cortex-exec and orion-cortex-orch must run a build that has that verb.
 
 **Blind.** Orion reads this service's logs and `/health`, so both say only how many wins were seen today, errors by type, and

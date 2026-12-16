@@ -101,10 +101,10 @@ def test_items_never_stored_and_ends_never_stored_are_counted_from_the_rows():
         await migrate(pool)
         redis, rec = recorder(pool)
         assert rec.health()["missed_total"] is None                                # not counted is not zero
-        redis.raw = saved(item(1), item(3))
+        redis.raw = saved(item(1), item(3), item(4, state="closed", closed_at=NOW, outcome="kept"))
         await rec.look()
         assert (rec.missed_total, rec.end_unknown_total) == (1, 0)                 # item 2
-        redis.raw = saved(item(3), opened=6)                                       # 4, 5 and 6 came and went; 1 ended unseen
+        redis.raw = saved(item(3), opened=7)                                       # 5 to 7 came and went; 1 ended unseen, 4 did not
         again = AgendaRecorder(pool, lambda: redis)                                # a restart forgets no loss
         await again.look()
         assert (again.missed_total, again.end_unknown_total) == (4, 1)

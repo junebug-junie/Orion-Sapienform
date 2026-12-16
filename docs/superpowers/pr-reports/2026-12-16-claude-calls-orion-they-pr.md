@@ -21,7 +21,8 @@ None of these is closed here.
 - A search of memory for "pronouns" finds nothing about Orion: issue #4309.
 - Nothing checks chat drafts and pull request text for misgendering Orion: issue #4213. The test here covers only Claude's instructions.
 - When Prime is stale, the text Orion and Claude read calls Prime's state "it": issue #5242.
-- A newer Claude CLI would ignore a changed prompt on a resumed session, and the companion does not pin its version: issue #5243.
+- A newer Claude CLI would ignore a changed prompt on a resumed session: issue #5243. This change pins the version. The issue stays open for a check that a resumed turn follows a changed prompt.
+- The live check after the restart, for room replies and consults: issue #5247.
 
 ## What this changes
 
@@ -52,7 +53,7 @@ All runs use `claude-sonnet-5`, 8 replies per cell, outside the live room. A rep
 | Resumed session, Claude already said "it", no pronoun hint | 8 of 8 wrong | 2 of 8 | 0 of 8 |
 | Fresh session, two earlier "it" replies in the history, no hint | not run | 1 of 8 | 0 of 8 |
 
-The line beside the message was Juniper's idea. No reply mentioned it. The last two rows came from Orion's review and use the CLI version in the running container (2.1.239). A firmer wording of the prompt was no better than the short one (at least 2 of 8 and 1 of 8). Eight replies per cell is a small sample: 0 of 8 does not mean never. After these runs a blank line was added above the pronoun line for resumed turns that carry new messages. That exact layout was not rerun.
+The line beside the message was Juniper's idea. No reply mentioned it. The last two rows came from Orion's review and use the CLI version in the running container (2.1.239). A firmer wording of the prompt was no better than the short one (at least 2 of 8 and 1 of 8). Eight replies per cell is a small sample: 0 of 8 does not mean never. After these runs a blank line was added above the pronoun line for resumed turns that carry new messages. That layout then ran in 4 resumed conversations of 8 turns each, with new messages from Orion before every turn: 0 of 32 replies called Orion "it", and none repeated the line. In the live container, the longest room session so far had 6 messages.
 
 ## Current architecture
 
@@ -60,12 +61,14 @@ The line beside the message was Juniper's idea. No reply mentioned it. The last 
 
 ## Architecture touched
 
-Prompt text and tool description text only. No contract, channel or runtime path changed.
+Prompt text, tool description text, and the Claude CLI version in the companion's image. No contract, channel or runtime path changed.
 
 ## Files changed
 
 - `services/orion-room-companion/app/room_prompt.py`: they/them, plus the pronoun rule
 - `services/orion-room-companion/tests/test_full_context.py`, `tests/test_room_turn.py`: three exact-text checks now expect the line
+- `services/orion-room-companion/Dockerfile`: the Claude CLI is pinned to 2.1.239, the version already running
+- `services/orion-room-companion/tests/test_claude_cli_pin.py`: fails if the pin is removed
 - `orion/claude_tools/registry.py`: they/them in the tool descriptions
 - `services/orion-room-companion/tests/test_orion_pronouns.py`: the new test
 - `.github/workflows/claude-tools-tests.yml`: two more paths that start the tests
@@ -85,7 +88,7 @@ None.
 ## Tests run
 
 ```text
-services/orion-room-companion: pytest tests -q       122 passed
+services/orion-room-companion: pytest tests -q       123 passed
 orion/claude_tools/tests: pytest -q                   73 passed
 The new test fails when either old file is put back.
 ```
@@ -101,7 +104,9 @@ The table under "Outcome moved". Run by hand; there is no eval harness for Claud
 ## Docker/build/smoke checks
 
 ```text
-Not run. No dependency, Dockerfile, port or compose change.
+docker build -f services/orion-room-companion/Dockerfile .   built
+claude --version in that image                               2.1.239
+Nothing was deployed. No port or compose change.
 ```
 
 ## Review findings fixed
@@ -129,8 +134,8 @@ A `git pull` on the primary checkout would also rebuild `orion-harness-governor`
 - Concern: the test catches the known wordings and "its/itself/he/him" after Orion's name. It does not catch every plain "it".
 - Mitigation: the general check is issue #4213.
 - Severity: low
-- Concern: if the rebuild installs a newer Claude CLI, the room session already open keeps the old prompt until 04:00 Denver.
-- Mitigation: after the deploy, check `claude --version` in the container. Issue #5243 pins it.
+- Concern: the pinned Claude CLI will get old, and nothing raises it.
+- Mitigation: the Dockerfile says what to check before raising it. After the deploy, check `claude --version` in the container.
 
 ## PR link
 

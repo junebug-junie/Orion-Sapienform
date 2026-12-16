@@ -356,6 +356,9 @@ def _age(now: datetime, then: datetime) -> str:
     return f"{secs // 60} min ago" if secs < 7200 else f"{secs // 3600} h ago"
 
 
+FRAME_DETAIL_MAX = 200
+
+
 def frame_lines(st: PrimeIntentionsStateV1, now: datetime) -> list[str]:
     out = []
     for o in st.open:
@@ -365,6 +368,8 @@ def frame_lines(st: PrimeIntentionsStateV1, now: datetime) -> list[str]:
             doing = f"run {o.run_id} {o.run_status or 'ordered'}"
             if o.deliver_status:
                 doing += f", reply {o.deliver_status}"
+                if o.deliver_status == "unavailable" and o.deliver_detail:
+                    doing += f" ({' '.join(o.deliver_detail.split())[:FRAME_DETAIL_MAX]})"
         else:
             doing = f"order not taken yet ({o.order_detail or 'unanswered'})"
         out.append(f"- concern {o.concern_id} ({o.source}), taken on {_age(now, o.taken_at)}: {doing}; horizon "

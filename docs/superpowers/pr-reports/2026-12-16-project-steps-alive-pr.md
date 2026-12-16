@@ -100,6 +100,8 @@ orion-hub tests/test_intention_order.py: 52 passed (after Orion's review)
 orion/dig + orion/prime after Orion's review: 1170 passed, then 2 old tests updated and passing
 orion/dig/tests/test_project_step_pg.py in CI, Postgres 16: 1 passed
 dig project tests + orion/prime after Orion's second review: 611 passed in 24.63s
+project tests + orion/prime after Orion's third review: 600 passed
+orion-hub tests/test_intention_order.py after it: 53 passed
 orion-mind tests: 521 passed
 orion-durable-runs tests (before the review fixes, which touched only comments it reads): 1383 passed, 247 skipped
 11 deliberate breaks of the review fixes, in a scratch copy: each one failed a test
@@ -117,7 +119,7 @@ There is no eval for how good a review is. The first live one is step 5 of `proj
 
 ## Docker/build/smoke checks
 
-No image was built. Migration v5, the real insert and the ledger read passed against Postgres 16 in CI (live is 15.19). A dry run of the migration applier against the live database says it would apply v5. UNVERIFIED: v5 applied live, and an actual `dig project close` inside a step turn.
+No image was built. Migration v5, the real insert and the ledger read passed in CI against Postgres 16, and that job now runs on 15 (live is 15.19). A dry run of the migration applier against the live database says it would apply v5. UNVERIFIED: v5 applied live, and an actual `dig project close` inside a step turn.
 
 ## Review findings fixed
 
@@ -171,6 +173,21 @@ Orion reviewed the pull request with 13 questions. Fixed from them in commit 160
 - Orion's second review: a missing migration looked the same as "no step was ever ordered" in `dig project steps`.
   - Fix: `dig project steps` now says when migration v5 is not applied, and what that breaks.
   - Evidence: `test_project_steps_says_when_migration_v5_is_missing`
+
+Orion's third and last review had 4 questions. Fixed from them:
+
+- A wrong SQL statement retried until the deadline, the same as a missing migration.
+  - Fix: a missing column, table or grant still retries, because a late migration then lands the row. Any other SQLSTATE class 42 error fails at once.
+  - Evidence: `test_a_missing_migration_or_grant_retries_and_a_wrong_statement_does_not`
+- Prime's frame said "reply unavailable" for a stuck step and never the reason.
+  - Fix: the line prints Hub's reason, up to 200 characters.
+  - Evidence: `test_the_frame_says_why_a_taken_on_run_could_not_be_closed`
+- A standing `stop` could be read only with SQL.
+  - Fix: `dig project steps` prints each project's newest review. Prime still chooses without seeing it. That part is a proposal on issue #5272 and waits on Juniper.
+  - Evidence: `test_project_steps_names_each_projects_newest_review`
+- The real insert ran on Postgres 16, and live is 15.
+  - Fix: that CI job now runs on Postgres 15.
+  - Evidence: the CI run on this commit
 
 ## Restart required
 

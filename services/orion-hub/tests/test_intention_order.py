@@ -986,6 +986,17 @@ def test_a_value_postgres_refuses_fails_closed():
     assert _step_close_is_programming_error(CharacterNotInRepertoireError("invalid byte sequence"))
 
 
+def test_a_missing_migration_or_grant_retries_and_a_wrong_statement_does_not():
+    """Orion's third review of PR #5271: a late migration v5 must still land the step row."""
+    from scripts.intention_order import _step_close_is_programming_error
+
+    def pg(code):
+        return type("PgError", (Exception,), {"sqlstate": code})("x")
+
+    assert [_step_close_is_programming_error(pg(c)) for c in ("42703", "42P01", "42501")] == [False] * 3
+    assert [_step_close_is_programming_error(pg(c)) for c in ("42601", "42804", "42883")] == [True] * 3
+
+
 def test_notes_only_missing_head_before_ok_is_unknown():
     """A project step brief that omits head_before_ok must not be treated as a good capture."""
     store = _project_store()

@@ -954,6 +954,20 @@ def test_project_steps_says_when_migration_v5_is_missing() -> None:
     assert full["v5_missing"] is False and not any("migration v5" in line for line in lines)
 
 
+def test_project_steps_names_each_projects_newest_review() -> None:
+    """Orion's third review of PR #5271: a standing stop had no read except SQL."""
+    def row(n, pid, verdict):
+        return {"step_id": f"s{n}", "project_id": pid, "produced": 0, "note": "review only", "plan_updated": None,
+                "closed_at": f"2026-12-{n}T10:00:00+00:00", "review_verdict": verdict}
+
+    rows = [row(17, "proj_a", "drifted"), row(18, "proj_a", "stop"), row(19, "proj_a", None), row(20, "proj_b", None)]
+    lines, full = pr.run("steps", [], _StepPsql(rows), Path("/unused"))
+    assert full["reviews"] == {"proj_a": {"verdict": "stop", "closed_at": "2026-12-18T10:00:00+00:00"}}
+    said = [line for line in lines if "your newest review" in line]
+    assert said == ["proj_a: your newest review said stop at 2026-12-18T10:00:00+00:00 "
+                    "(your own judgement, not checked)"]
+
+
 def test_open_refuses_a_why_or_title_the_step_prompt_cannot_hold() -> None:
     assert pr.parse_open_args(["open", "t" * pr.TITLE_MAX_CHARS, "--why", "w" * pr.WHY_MAX_CHARS])
     with pytest.raises(pr.ProjectError, match="--why is 2001 characters, the most is 2000"):

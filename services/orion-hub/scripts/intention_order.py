@@ -101,6 +101,10 @@ DETAIL_MAX_CHARS = 500
 DOOR = "intention"
 
 
+# undefined_column, undefined_table, insufficient_privilege
+_REPAIRED_WHILE_WAITING = frozenset({"42703", "42P01", "42501"})
+
+
 def _step_close_is_programming_error(exc: BaseException) -> bool:
     """Code/bind bugs must fail closed. Outages (pool down, git, network) stay unavailable.
 
@@ -109,8 +113,13 @@ def _step_close_is_programming_error(exc: BaseException) -> bool:
     """
     if isinstance(exc, (TypeError, ValueError, AttributeError)):
         return True
-    # SQLSTATE class 22: Postgres refused the value itself. Sending the same value again cannot help.
-    if str(getattr(exc, "sqlstate", None) or "").startswith("22"):
+    code = str(getattr(exc, "sqlstate", None) or "")
+    # A missing column, missing table or missing grant is repaired by a migration or a GRANT while the step waits,
+    # and the retry then lands the row. Prime asks at most once a minute, until the step's deadline (PR #5271).
+    if code in _REPAIRED_WHILE_WAITING:
+        return False
+    # SQLSTATE class 22: Postgres refused the value itself. Class 42: the statement is wrong. Neither heals by waiting.
+    if code.startswith(("22", "42")):
         return True
     # Match by name so tests need no asyncpg import; live Hub raises asyncpg.exceptions.DataError.
     return type(exc).__name__ in {"DataError", "InterfaceError", "InternalClientError"}

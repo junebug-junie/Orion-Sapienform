@@ -1331,6 +1331,14 @@ def cmd_steps(runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:
     old_rule = sum(1 for row in made if not row.get("plan_updated") and not files_unread(row.get("note")))
     lines.append(f"{unread} produced with the changed files unread (a plan-only commit would still count there)")
     lines.append(f"{old_rule} produced under the old rule, before a plan-only commit stopped counting")
+    reviews: dict[str, dict[str, str]] = {}
+    for row in rows:  # oldest first, so each project keeps its newest recorded review
+        if row.get("review_verdict"):
+            reviews[str(row.get("project_id") or "project id missing")] = {
+                "verdict": str(row["review_verdict"]), "closed_at": str(row.get("closed_at") or "close time missing")}
+    for pid, review in sorted(reviews.items()):
+        lines.append(f"{pid}: your newest review said {review['verdict']} at {review['closed_at']} "
+                     "(your own judgement, not checked)")
     if v5_missing:
         lines.append("migration v5 is not applied here: a Hub with this code cannot close any step, so a finished "
                      "step writes no row and Prime keeps sending the close until its deadline")
@@ -1340,7 +1348,7 @@ def cmd_steps(runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:
     if kinds.get(STEP_NOTE_OTHER, {}).get("count"):
         lines.append("other: a note this code does not write; read the rows")
     return lines, {"steps": len(rows), "kinds": kinds, "files_unread": unread, "old_rule": old_rule,
-                   "v5_missing": v5_missing}
+                   "v5_missing": v5_missing, "reviews": reviews}
 
 
 # --- Postgres store (live) -------------------------------------------------------------------

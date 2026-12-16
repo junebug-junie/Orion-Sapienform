@@ -405,3 +405,17 @@ def test_a_concern_saved_before_the_field_still_loads_and_falls_back_to_its_text
     loaded = PrimeStateV1.model_validate_json(raw)
     assert loaded.concerns[0].turn_who is None and loaded.model_dump_json() == raw
     assert "curiosity run" in turn_promise.take_on_refusal(loaded.concerns[0])
+
+
+def test_the_frame_says_why_a_taken_on_run_could_not_be_closed():
+    """Orion's third review of PR #5271: the frame said "reply unavailable" for days and never the reason."""
+    op = it.PrimeIntentionOpenV1(
+        concern_id="c1", source="project_step", event_ref="project:proj_111111111111", why="w", taken_at=T0,
+        run_id="r1", correlation_id="k1", thought_id="t1", act_id="a1", act_horizon_sec=1.0, horizon_at=T0 + timedelta(days=7), order_status="submitted",
+        run_status="completed", deliver_status="unavailable",
+        deliver_detail='step close: UndefinedColumnError:\n column "plan_updated" does not exist' + " x" * 200)
+    (line,) = it.frame_lines(it.PrimeIntentionsStateV1(open=[op]), T0)
+    assert 'reply unavailable (step close: UndefinedColumnError: column "plan_updated" does not exist' in line
+    assert "\n" not in line and len(line) < 450
+    sent = op.model_copy(update={"deliver_status": "published", "deliver_detail": "40 chars; Juniper was told"})
+    assert "Juniper was told" not in it.frame_lines(it.PrimeIntentionsStateV1(open=[sent]), T0)[0]

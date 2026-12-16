@@ -12,10 +12,12 @@ import pytest
 
 from orion.dig import __main__ as dig
 from orion.dig import project as pr
+from orion.dig import project_shelf as shelf
 from orion.schemas.orion_project import OrionProjectV1
 
 DOOR_HOST = "tcp://orion-athena-docker-door:2375"
 NOW = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
+IDEA = "idea_0123456789ab"
 
 
 def _unaligned_tuples(flags: list[str]) -> bool:
@@ -91,13 +93,13 @@ def test_open_refuses_when_disabled(dig_home: Path, monkeypatch: pytest.MonkeyPa
     _wall_ok(monkeypatch)
     monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "false")
     with pytest.raises(pr.ProjectError, match="disabled"):
-        pr.cmd_open("My title", "because", FakePsql(), dig_home, publish=lambda _e: None, now=NOW)
+        pr.cmd_open("My title", "because", FakePsql(), dig_home, idea_id=IDEA, publish=lambda _e: None, now=NOW)
 
 
 def test_open_refuses_when_wall_down(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DOCKER_HOST", "tcp://wrong:2375")
     with pytest.raises(pr.ProjectError, match="wall"):
-        pr.cmd_open("My title", "because", FakePsql(), dig_home, publish=lambda _e: None, now=NOW)
+        pr.cmd_open("My title", "because", FakePsql(), dig_home, idea_id=IDEA, publish=lambda _e: None, now=NOW)
 
 
 def test_open_refuses_a_fourth_active_project(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -107,7 +109,7 @@ def test_open_refuses_a_fourth_active_project(dig_home: Path, monkeypatch: pytes
                "opened_corr": ""}
               for i in range(3)]
     with pytest.raises(pr.ProjectError, match="3 active"):
-        pr.cmd_open("Fourth", "why", FakePsql(active), dig_home, publish=lambda _e: None, now=NOW)
+        pr.cmd_open("Fourth", "why", FakePsql(active), dig_home, idea_id=IDEA, publish=lambda _e: None, now=NOW)
 
 
 def test_open_refuses_when_disk_and_db_together_hit_cap(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -122,7 +124,7 @@ def test_open_refuses_when_disk_and_db_together_hit_cap(dig_home: Path, monkeypa
                "opened_corr": ""}
               for i in (1, 2)]
     with pytest.raises(pr.ProjectError, match="3 active"):
-        pr.cmd_open("Third", "why", FakePsql(active), dig_home, publish=lambda _e: None, now=NOW)
+        pr.cmd_open("Third", "why", FakePsql(active), dig_home, idea_id=IDEA, publish=lambda _e: None, now=NOW)
 
 
 def test_closed_project_folders_do_not_block_new_opens(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -139,14 +141,14 @@ def test_closed_project_folders_do_not_block_new_opens(dig_home: Path, monkeypat
         store.rows.append(payload)
 
     for i in range(3):
-        pr.cmd_open(f"P{i}", "why", store, dig_home, publish=capture, now=NOW)
+        pr.cmd_open(f"P{i}", "why", store, dig_home, idea_id=IDEA, publish=capture, now=NOW)
     assert len(store.rows) == 3
     for row in list(store.rows):
-        pr.cmd_close(row["project_id"], store, publish=capture, now=NOW)
+        pr.cmd_move("close", row["project_id"], "done: built", store, dig_home, publish=capture, now=NOW)
     assert all(r["status"] == "closed" for r in store.rows)
     # Folders still on disk with .git
     assert len(list((dig_home / "projects").iterdir())) == 3
-    lines, body = pr.cmd_open("Fourth", "why", store, dig_home, publish=capture, now=NOW)
+    lines, body = pr.cmd_open("Fourth", "why", store, dig_home, idea_id=IDEA, publish=capture, now=NOW)
     assert "opened" in lines[0].lower()
     assert sum(1 for r in store.rows if r["status"] == "active") == 1
     assert body["status"] == "active"
@@ -156,7 +158,7 @@ def test_open_records_opened_corr_from_turn_env(dig_home: Path, monkeypatch: pyt
     _wall_ok(monkeypatch)
     monkeypatch.setenv("ORION_TURN_CORRELATION_ID", "turn-abc-123")
     sent: list[OrionProjectV1] = []
-    pr.cmd_open("T", "why", FakePsql(), dig_home, publish=sent.append, now=NOW)
+    pr.cmd_open("T", "why", FakePsql(), dig_home, idea_id=IDEA, publish=sent.append, now=NOW)
     assert sent[0].opened_corr == "turn-abc-123"
 
 
@@ -167,7 +169,7 @@ def test_open_creates_workdir_git_init_and_publishes(dig_home: Path, monkeypatch
     def capture(ev: OrionProjectV1) -> None:
         sent.append(ev)
 
-    lines, body = pr.cmd_open('Sandbox "one"', "ship slice 1", FakePsql(), dig_home, publish=capture, now=NOW)
+    lines, body = pr.cmd_open('Sandbox "one"', "ship slice 1", FakePsql(), dig_home, idea_id=IDEA, publish=capture, now=NOW)
     assert sent and sent[0].status == "active" and sent[0].why == "ship slice 1"
     workdir = Path(sent[0].workdir)
     assert workdir.is_dir() and (workdir / ".git").is_dir()
@@ -182,7 +184,7 @@ def test_open_removes_workdir_when_publish_fails(dig_home: Path, monkeypatch: py
         raise RuntimeError("bus down")
 
     with pytest.raises(RuntimeError, match="bus down"):
-        pr.cmd_open("Broken", "why", FakePsql(), dig_home, publish=boom, now=NOW)
+        pr.cmd_open("Broken", "why", FakePsql(), dig_home, idea_id=IDEA, publish=boom, now=NOW)
     assert not (dig_home / "projects").exists() or not any((dig_home / "projects").iterdir())
 
 
@@ -208,7 +210,7 @@ def test_list_and_close_round_trip(dig_home: Path, monkeypatch: pytest.MonkeyPat
     lines, body = pr.cmd_list(store, dig_home)
     assert "proj_abc123def456" in lines[1]
     assert body["folders_without_rows"] == []  # no on-disk folder yet
-    close_lines, closed = pr.cmd_close("proj_abc123def456", store, publish=capture, now=NOW)
+    close_lines, closed = pr.cmd_move("close", "proj_abc123def456", "done: built", store, dig_home, publish=capture, now=NOW)
     assert sent[0].status == "closed" and sent[0].closed_at is not None
     assert "closed" in close_lines[0].lower()
     assert closed["status"] == "closed" and closed.get("mirror_confirmed") is True
@@ -229,7 +231,7 @@ def test_close_prints_unconfirmed_when_mirror_lags(dig_home: Path, monkeypatch: 
         "last_step_corr": "",
     }
     store = FakePsql([row])
-    lines, body = pr.cmd_close("proj_abc123def456", store, publish=lambda _e: None, now=NOW)
+    lines, body = pr.cmd_move("close", "proj_abc123def456", "done: built", store, dig_home, publish=lambda _e: None, now=NOW)
     unconfirmed = [line for line in lines if "UNCONFIRMED" in line]
     assert unconfirmed and "waited 1.6s" in unconfirmed[0]
     assert body.get("mirror_confirmed") is False
@@ -248,14 +250,14 @@ def test_close_publish_preserves_multiline_why(dig_home: Path, monkeypatch: pyte
                 return
         store.rows.append(payload)
 
-    _lines, opened = pr.cmd_open("Multiline", why, store, dig_home, publish=capture, now=NOW)
+    _lines, opened = pr.cmd_open("Multiline", why, store, dig_home, idea_id=IDEA, publish=capture, now=NOW)
     close_sent: list[OrionProjectV1] = []
 
     def on_close(ev: OrionProjectV1) -> None:
         close_sent.append(ev)
         capture(ev)
 
-    pr.cmd_close(opened["project_id"], store, publish=on_close, now=NOW)
+    pr.cmd_move("close", opened["project_id"], "done: built", store, dig_home, publish=on_close, now=NOW)
     assert close_sent and close_sent[0].why == why and close_sent[0].title == "Multiline"
 
 
@@ -301,7 +303,7 @@ def test_git_init_failure_removes_workdir(dig_home: Path, monkeypatch: pytest.Mo
 
     monkeypatch.setattr(pr, "_git_init", boom)
     with pytest.raises(pr.ProjectError, match="git init failed"):
-        pr.cmd_open("X", "why", FakePsql(), dig_home, publish=lambda _e: None, now=NOW)
+        pr.cmd_open("X", "why", FakePsql(), dig_home, idea_id=IDEA, publish=lambda _e: None, now=NOW)
     root = dig_home / "projects"
     assert not root.exists() or not any(root.iterdir())
 
@@ -322,39 +324,8 @@ def test_socket_paths_match_door_and_governor_names() -> None:
 
 
 
-def test_cli_project_open_list_close(dig_home: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
-    _wall_ok(monkeypatch)
-    monkeypatch.setenv("ORION_DIG_HOME", str(dig_home))
-    monkeypatch.setenv(pr.PROJECTS_ROOT_ENV, str(dig_home / "projects"))  # live: /mnt/orion-fcc + /projects
-    store: list[dict] = []
-    published: list[OrionProjectV1] = []
-
-    def capture(ev: OrionProjectV1) -> None:
-        published.append(ev)
-        payload = ev.model_dump(mode="json")
-        for i, row in enumerate(store):
-            if row.get("project_id") == ev.project_id:
-                store[i] = payload
-                return
-        store.append(payload)
-
-    monkeypatch.setattr(pr, "_publish_bus", capture)
-    monkeypatch.setattr("orion.dig.__main__._project_psql", lambda: FakePsql(store))
-
-    assert dig.main(["project", "open", "Alpha", "--why", "try it"]) == 0
-    pid = published[-1].project_id
-    out = capsys.readouterr().out
-    assert "opened" in out.lower()
-    capsys.readouterr()
-    assert dig.main(["project", "list"]) == 0
-    assert pid in capsys.readouterr().out
-    capsys.readouterr()
-    assert dig.main(["project", "close", pid]) == 0
-    assert capsys.readouterr().out.lower().startswith("closed")
-
-
 def test_help_lists_project() -> None:
-    assert "project open" in dig.HELP and "project list|steps|close" in dig.HELP
+    assert all(f"project {word}" in dig.HELP for word in ("idea", "scope", "open --idea", "pause|resume|close"))
 
 
 # --- Slice 2: slots, step rows, git head ------------------------------------
@@ -884,7 +855,7 @@ def test_project_steps_counts_notes_by_kind() -> None:
          "closed_at": "2026-12-12T10:00:00+00:00"},
     ]
     runner = _StepPsql(rows)
-    lines, full = pr.run("steps", [], runner, Path("/unused"))
+    lines, full = pr.cmd_steps(runner)
     assert lines[0] == "5 project step(s)"
     assert lines[1] == (
         "2 subject quoted (produced 2, newest 2026-12-10T10:00:00+00:00, step_b, proj_bbb)"
@@ -896,7 +867,7 @@ def test_project_steps_counts_notes_by_kind() -> None:
     # A missing close time does not print a question mark that looks like a clock.
     blank = _StepPsql([{"step_id": "step_x", "project_id": "proj_x", "produced": 0,
                         "note": pr.NO_TRACE_NOTE, "closed_at": ""}])
-    assert any("close time missing" in line for line in pr.run("steps", [], blank, Path("/unused"))[0])
+    assert any("close time missing" in line for line in pr.cmd_steps(blank)[0])
     # An empty commit id does not look like a name. A real close always passes the after-HEAD.
     start = datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc)
     end = datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc)
@@ -909,7 +880,7 @@ def test_project_steps_counts_notes_by_kind() -> None:
         "step_id": "step_s", "project_id": "proj_s", "produced": 1,
         "note": 'commit: "built it"', "closed_at": "2026-12-10T10:00:00+00:00",
     }])
-    quiet = pr.run("steps", [], only_subject, Path("/unused"))[0]
+    quiet = pr.cmd_steps(only_subject)[0]
     assert "0 commit unread" in quiet
     assert not any(line.startswith("commit unread: Hub could not") for line in quiet)
     assert any(line.startswith("commit unread: Hub could not read the commit") for line in lines)
@@ -918,13 +889,12 @@ def test_project_steps_counts_notes_by_kind() -> None:
     sql, flags = runner.queries[0]
     assert sql.lstrip().upper().startswith("SELECT") and "orion_project_step" in sql and "-At" in flags
 
-    assert pr.run("steps", [], _StepPsql([]), Path("/unused"))[0] == ["no project steps yet"]
-    assert pr.parse_subcommand(["steps"]) == ("steps", [])
+    assert pr.cmd_steps(_StepPsql([]))[0] == ["no project steps yet"]
     with pytest.raises(pr.ProjectError, match="takes no arguments"):
-        pr.parse_subcommand(["steps", "extra"])
+        shelf.run(["steps", "extra"], runner, Path("/unused"))
     denied = _StepPsql([], code=1, out="ERROR:  permission denied for table orion_project_step")
     with pytest.raises(pr.ProjectError, match="GRANT SELECT ON orion_project_step"):
-        pr.run("steps", [], denied, Path("/unused"))
+        pr.cmd_steps(denied)
 
 
 def test_project_steps_tells_files_unread_from_the_old_rule() -> None:
@@ -938,7 +908,7 @@ def test_project_steps_tells_files_unread_from_the_old_rule() -> None:
         {**base, "step_id": "s5", "note": 'commit: "e"', "plan_updated": True},
         {**base, "step_id": "s6", "note": "plan only", "produced": 0, "plan_updated": True},
     ]
-    lines, full = pr.run("steps", [], _StepPsql(rows), Path("/unused"))
+    lines, full = pr.cmd_steps(_StepPsql(rows))
     assert (full["files_unread"], full["old_rule"]) == (1, 2)
     assert any(line.startswith("1 produced with the changed files unread") for line in lines)
     assert any(line.startswith("2 produced under the old rule") for line in lines)
@@ -948,9 +918,9 @@ def test_project_steps_says_when_migration_v5_is_missing() -> None:
     """Orion's second review of PR #5271, question 4: no row because closes fail must not look like no step ordered."""
     old = {"project_id": "proj_a", "produced": 1, "step_id": "s1", "note": 'commit: "a"',
            "closed_at": "2026-12-17T10:00:00+00:00"}
-    lines, full = pr.run("steps", [], _StepPsql([old]), Path("/unused"))
+    lines, full = pr.cmd_steps(_StepPsql([old]))
     assert full["v5_missing"] is True and any("migration v5 is not applied" in line for line in lines)
-    lines, full = pr.run("steps", [], _StepPsql([{**old, "plan_updated": None}]), Path("/unused"))
+    lines, full = pr.cmd_steps(_StepPsql([{**old, "plan_updated": None}]))
     assert full["v5_missing"] is False and not any("migration v5" in line for line in lines)
 
 
@@ -961,19 +931,19 @@ def test_project_steps_names_each_projects_newest_review() -> None:
                 "closed_at": f"2026-12-{n}T10:00:00+00:00", "review_verdict": verdict}
 
     rows = [row(17, "proj_a", "drifted"), row(18, "proj_a", "stop"), row(19, "proj_a", None), row(20, "proj_b", None)]
-    lines, full = pr.run("steps", [], _StepPsql(rows), Path("/unused"))
+    lines, full = pr.cmd_steps(_StepPsql(rows))
     assert full["reviews"] == {"proj_a": {"verdict": "stop", "closed_at": "2026-12-18T10:00:00+00:00"}}
     said = [line for line in lines if "your newest review" in line]
     assert said == ["proj_a: your newest review said stop at 2026-12-18T10:00:00+00:00 "
                     "(your own judgement, not checked)"]
 
 
-def test_open_refuses_a_why_or_title_the_step_prompt_cannot_hold() -> None:
-    assert pr.parse_open_args(["open", "t" * pr.TITLE_MAX_CHARS, "--why", "w" * pr.WHY_MAX_CHARS])
-    with pytest.raises(pr.ProjectError, match="--why is 2001 characters, the most is 2000"):
-        pr.parse_open_args(["open", "t", "--why", "w" * 2001])
-    with pytest.raises(pr.ProjectError, match="title is 201 characters"):
-        pr.parse_open_args(["open", "t" * 201, "--why", "w"])
+def test_open_refuses_a_why_or_title_the_step_prompt_cannot_hold(dig_home: Path) -> None:
+    for command in ("idea", "open"):
+        with pytest.raises(pr.ProjectError, match="--why is 2001 characters, the most is 2000"):
+            shelf.run([command, "t", "--why", "w" * 2001], FakePsql(), dig_home)
+        with pytest.raises(pr.ProjectError, match="title is 201 characters"):
+            shelf.run([command, "t" * 201, "--why", "w"], FakePsql(), dig_home)
 
 
 def test_close_project_step_with_commit_and_window(tmp_path: Path) -> None:
@@ -1186,7 +1156,7 @@ def test_live_open_refuses_a_temp_projects_root(tmp_path: Path, monkeypatch: pyt
     _wall_ok(monkeypatch)
     monkeypatch.setenv(pr.PROJECTS_ROOT_ENV, str(tmp_path / "live" / "projects"))
     with pytest.raises(pr.ProjectError, match="not the live root"):
-        pr.cmd_open("t", "w", FakePsql(), tmp_path / "smoke-home")
+        pr.cmd_open("t", "w", FakePsql(), tmp_path / "smoke-home", idea_id=IDEA)
     assert not (tmp_path / "smoke-home" / "projects").exists()
 
 
@@ -1196,5 +1166,5 @@ def test_live_open_allows_the_live_root(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setenv(pr.PROJECTS_ROOT_ENV, str(home / "projects"))
     sent: list = []
     monkeypatch.setattr(pr, "_publish_bus", sent.append)
-    lines, body = pr.cmd_open("t", "w", FakePsql(), home)
+    lines, body = pr.cmd_open("t", "w", FakePsql(), home, idea_id=IDEA)
     assert len(sent) == 1 and body["workdir"].startswith(str(home / "projects"))

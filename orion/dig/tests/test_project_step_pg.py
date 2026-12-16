@@ -1,9 +1,11 @@
-"""The project step close against a real Postgres (PR #5271, Orion's review question 2): the real migrations v1 to v5,
-then Hub's real store and the ledger read every step's prompt is built from. Skipped without ORION_TEST_PG_URI (a
+"""Project steps and the shelf of ideas against a real Postgres. Steps (PR #5271, Orion's review question 2): the real
+migrations v1 to v5, then Hub's real store and the ledger read every step's prompt is built from. Ideas (issue #5273):
+migration v6 on top, then the reads behind `dig project ideas` and the card in the step prompt. Skipped without ORION_TEST_PG_URI (a
 throwaway database: the test creates and drops its own schema). CI: .github/workflows/orion-sql-writer-tests.yml."""
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 from pathlib import Path
@@ -12,6 +14,8 @@ from uuid import uuid4
 import pytest
 
 from orion.dig import project as pr
+from orion.dig import project_shelf as shelf
+from orion.prime.intention_sources import project_step
 
 DSN = os.getenv("ORION_TEST_PG_URI")
 pytestmark = pytest.mark.skipif(not DSN, reason="ORION_TEST_PG_URI (throwaway database) required")
@@ -78,5 +82,45 @@ def test_the_real_insert_fails_before_v5_and_round_trips_after_it() -> None:
             await pool.close()
             await admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
             await admin.close()
+
+    asyncio.run(go())
+
+
+def test_v6_keeps_old_projects_and_allows_one_project_per_idea() -> None:
+    asyncpg = pytest.importorskip("asyncpg")
+    schema = "orion_project_test_" + uuid4().hex[:10]
+    add = ("INSERT INTO orion_project (project_id, title, why, status, workdir, opened_at, active_slot, idea_id) "
+           "VALUES ($1, 'Ridge', 'w', 'active', '/x', now(), $2, $3)")
+
+    async def go() -> None:
+        conn = await asyncpg.connect(DSN)
+        await conn.execute(f'CREATE SCHEMA "{schema}"')
+        await conn.execute(f'SET search_path TO "{schema}"')
+        try:
+            await _migrate(conn, (1, 2, 3, 4, 5))
+            await conn.execute("INSERT INTO orion_project (project_id, title, why, status, workdir, opened_at, "
+                               "active_slot) VALUES ($1, 'Old', 'w', 'active', '/x', now(), 1)", PID)
+            await _migrate(conn, (6, 6))  # twice: changes nothing
+            assert await conn.fetchval("SELECT indisvalid FROM pg_index WHERE indexrelid = 'uq_orion_project_idea'::regclass")
+            for n, done in ((1, "ten hops"), (2, None)):
+                await conn.execute("INSERT INTO orion_project_idea (idea_id, title, why, written_at, done_when) "
+                                   "VALUES ($1, 'T', 'w', now() + $2 * interval '1 s', $3)", f"idea_{n}", n, done)
+            await conn.execute(add, "proj_new", 2, "idea_1")
+            with pytest.raises(asyncpg.UniqueViolationError):
+                await conn.execute(add, "proj_twin", 3, "idea_1")
+            await conn.execute(add, "proj_none", 3, None)  # two projects with no idea are no clash
+
+            ideas = [json.loads(r[0]) for r in await conn.fetch(shelf.IDEAS_SQL)]
+            assert [(i["idea_id"], i["project_id"], i["project_status"]) for i in ideas] == [
+                ("idea_1", "proj_new", "active"), ("idea_2", None, None)]
+            listed = [json.loads(r[0]) for r in await conn.fetch(pr.list_sql())]
+            assert {r["project_id"]: r["idea_id"] for r in listed} == {
+                PID: None, "proj_new": "idea_1", "proj_none": None}
+            new = await project_step.fetch(conn, "project:proj_new")
+            old = await project_step.fetch(conn, f"project:{PID}")
+            assert (new["done_when"], old["title"], old["done_when"]) == ("ten hops", "Old", None)
+        finally:
+            await conn.execute(f'DROP SCHEMA "{schema}" CASCADE')
+            await conn.close()
 
     asyncio.run(go())

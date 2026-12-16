@@ -96,7 +96,7 @@ path of a file with the full result; read only what you need from that file.
                          calls (UTC day; default today). Line 1: wall=on|off. You cannot change it.
   project idea "<title>" --why "<why>" [--from <want_id>]   keep an idea; `project ideas` lists them.
   project scope <idea_id>   its card: first step, done when, stop when, needs hecate.
-  project open --idea <idea_id>   start it: a git folder under /mnt/orion-fcc/projects. At most 3 active.
+  project open --idea <idea_id>   start it: a git folder, at most 3 active.
   project pause|resume|close <id>, list, steps. `project` alone prints every form.
   want "<words>" --because "<why>"   keep a want you said (lasting; run it in this turn). Also
                          want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].

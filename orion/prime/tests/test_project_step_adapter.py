@@ -44,6 +44,17 @@ def test_adapt_active_project_is_a_notes_only_step():
     assert src.promised_at == OPENED
 
 
+def test_the_step_prompt_repeats_the_scope_card():
+    card = {"first_step": "draw one hop", "done_when": "ten hops are drawn", "stop_when": "two weeks without one"}
+    src = project_step.adapt(f"project:{PID}", project_row(**card), why="w", now=NOW)
+    assert ("What I wrote before it started:\nThe first step I planned: draw one hop\n"
+            "It is done when: ten hops are drawn\nI stop if: two weeks without one\n") in src.prompt
+    # A project opened before the shelf existed joins to no idea: no heading over nothing.
+    for empty in ({}, dict.fromkeys(card)):
+        src = project_step.adapt(f"project:{PID}", project_row(**empty), why="w", now=NOW)
+        assert "What I wrote before it started" not in src.prompt
+
+
 def test_adapt_accepts_a_naive_opened_at_as_utc():
     naive = datetime(2026, 12, 1, 12, 0)
     src = project_step.adapt(f"project:{PID}", project_row(opened_at=naive), why="w", now=NOW)

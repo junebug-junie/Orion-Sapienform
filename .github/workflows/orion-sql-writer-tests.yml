@@ -326,7 +326,8 @@ jobs:
             exit 1
           fi
       # Project step close (PR #5271): the real orion_project migrations v1 to v5, then Hub's real asyncpg store and
-      # the ledger read. Creates and drops its own schema in a database of its own.
+      # the ledger read. Then v6 (issue #5273): the shelf of ideas, its reads and one project per idea. Creates and
+      # drops its own schema in a database of its own.
       - name: Run project step close Postgres test (must not skip)
         env:
           ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/orion_project_test

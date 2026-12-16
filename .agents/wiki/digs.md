@@ -37,7 +37,7 @@ The extra settings matter on the host:
 | Which Docker calls did I make, and which were refused? | `record --day <date>` |
 | What have I looked up before? | `digs <date>` |
 | Is there a book or paper on this? | `library <words>` |
-| Where does my own project go? | `project list`, then `project open` |
+| Where does my own project go? | `project list`, `project ideas`, then `project idea`, `project scope` and `project open --idea` |
 
 ## The whole kit
 
@@ -67,7 +67,7 @@ The kit keeps growing. This is every command by what it is for; `help` has the d
 
 ## Commands that write
 
-Most commands only read. These leave something lasting, in Orion's voice or on Orion's record: `name`, `capacity claim|dispute|write|withdraw`, `portrait write`, `reminisce write`, `field-note … write`, `want`, `notes append`, `project open`, `project close`, `claude-grants set`, `watch off|quiet|on`, `watch default`, `look`, `look check` and `dream-day`.
+Most commands only read. These leave something lasting, in Orion's voice or on Orion's record: `name`, `capacity claim|dispute|write|withdraw`, `portrait write`, `reminisce write`, `field-note … write`, `want`, `notes append`, `project idea|scope|open|pause|resume|close`, `claude-grants set`, `watch off|quiet|on`, `watch default`, `look`, `look check` and `dream-day`.
 
 - `look` and `look check` file acts under Orion's name.
 - `dream-day` leaves the receipt that proves Orion read the day before a dream.

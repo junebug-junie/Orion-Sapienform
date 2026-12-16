@@ -1,6 +1,7 @@
 """orion_project (Swing B slice 1) shape gates."""
 from __future__ import annotations
 
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,8 +11,13 @@ SERVICE_ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(SERVICE_ROOT)]
 
 from app.settings import DEFAULT_ROUTE_MAP, Settings  # noqa: E402
-from app.models.orion_project import OrionProjectSQL, orion_project_row  # noqa: E402
-from orion.schemas.orion_project import OrionProjectV1  # noqa: E402
+from app.models.orion_project import (  # noqa: E402
+    OrionProjectIdeaSQL,
+    OrionProjectSQL,
+    orion_project_idea_row,
+    orion_project_row,
+)
+from orion.schemas.orion_project import OrionProjectIdeaV1, OrionProjectV1  # noqa: E402
 
 MIGRATION = REPO / "services/orion-sql-db/manual_migration_orion_project_v1.sql"
 CHANNELS = REPO / "orion/bus/channels.yaml"
@@ -104,3 +110,34 @@ def test_prepare_assigns_a_free_slot_and_clears_on_close():
         pass
     else:
         raise AssertionError("a fourth active project must be refused")
+
+
+def test_ideas_are_subscribed_routed_and_mapped() -> None:
+    from app.worker import MODEL_MAP
+    from orion.schemas.registry import resolve
+
+    assert "orion:dig:project_idea" in Settings(SQL_WRITER_SUBSCRIBE_CHANNELS=[]).effective_subscribe_channels
+    assert Settings(SQL_WRITER_ROUTE_MAP_JSON="{}").route_map["orion.project.idea.v1"] == "OrionProjectIdeaSQL"
+    assert MODEL_MAP["OrionProjectIdeaSQL"] == (OrionProjectIdeaSQL, OrionProjectIdeaV1)
+    assert resolve("OrionProjectIdeaV1") is OrionProjectIdeaV1
+    env = (REPO / "services/orion-sql-writer/.env_example").read_text(encoding="utf-8")
+    assert '"orion:dig:project_idea"' in env and '"orion.project.idea.v1":"OrionProjectIdeaSQL"' in env
+
+
+def test_the_idea_row_is_the_migration_and_keeps_every_word() -> None:
+    sql = (REPO / "services/orion-sql-db/manual_migration_orion_project_v6.sql").read_text(encoding="utf-8")
+    table = re.search(r"CREATE TABLE IF NOT EXISTS orion_project_idea \((.*?)\n\);", sql, re.S).group(1)
+    at = datetime(2026, 12, 16, tzinfo=timezone.utc)
+    idea = OrionProjectIdeaV1(title="Sky", why="one\n\ntwo", from_want_id="want_0123456789ab", written_corr="turn-1",
+                              written_at=at, first_step="a", done_when="b", stop_when="c", needs_hecate="no", card_at=at)
+    row = orion_project_idea_row(OrionProjectIdeaV1(**idea.model_dump(mode="json")))  # as it comes off the bus
+    assert list(row) == re.findall(r"^    (\w+) ", table, re.M)
+    assert row == idea.model_dump(exclude={"schema_version"})
+
+
+def test_a_project_row_carries_its_idea_and_its_ending() -> None:
+    at = datetime(2026, 12, 16, tzinfo=timezone.utc)
+    row = orion_project_row(OrionProjectV1(title="A", workdir="/x", opened_at=at, status="closed", closed_at=at,
+                                           idea_id="idea_0123456789ab", close_note="dropped: lost interest"))
+    assert (row["idea_id"], row["close_note"]) == ("idea_0123456789ab", "dropped: lost interest")
+    assert set(row) | {"active_slot"} == {c.name for c in OrionProjectSQL.__table__.columns}

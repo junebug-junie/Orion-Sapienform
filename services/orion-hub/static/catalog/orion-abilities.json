@@ -440,13 +440,13 @@
         },
         {
           "id": "dig-project",
-          "title": "Open and close your own project folders",
-          "description": "A project is a folder under /mnt/orion-fcc/projects with its own git repo and a row in orion_project (bus mirror). Open one with a title and why (max 3 active). Open refuses while the Docker wall is down. List and close by id.",
+          "title": "Keep project ideas, and open and end your own projects",
+          "description": "An idea is a title and a why on Orion's own shelf (orion_project_idea). With a scope card (first step, done when, stop when, needs hecate) it can start: a folder under /mnt/orion-fcc/projects with its own git repo and a row in orion_project (max 3 active). Open refuses while the Docker wall is down. Pause, resume, or close as done or dropped, with a note.",
           "message": "Open a project for the work I want to keep going on for weeks, with a clear why.",
-          "hint": "(dig: `python -P -m orion.dig project open \"<title>\" --why \"<why>\"` / `project list` / `project close <id>`)",
-          "keywords": ["project", "sandbox", "orion_project", "wall", "git init"],
+          "hint": "(dig: `python -P -m orion.dig project idea \"<title>\" --why \"<why>\"` / `project ideas` / `project scope <idea_id>` / `project open --idea <idea_id>` / `project list` / `project pause|resume|close <id>`)",
+          "keywords": ["project", "idea", "shelf", "scope", "sandbox", "orion_project", "wall", "git init"],
           "covers": {"dig": ["project"]},
-          "source": "orion/dig/__main__.py:cmd_project; orion/dig/project.py"
+          "source": "orion/dig/__main__.py:cmd_project; orion/dig/project_shelf.py; orion/dig/project.py"
         },
         {
           "id": "dig-want",

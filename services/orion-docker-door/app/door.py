@@ -498,7 +498,11 @@ class Door:
     failed_since: Optional[datetime] = None
     record_writes: int = 0
     bus_publishes: int = 0
-    _fault_published_at: float = 0.0
+    # Minus infinity, not 0: monotonic time counts from boot, so 0 hid faults in a host's first minute.
+    _fault_published_at: float = float("-inf")
+    # asyncio keeps only weak references to tasks. Once a caller closes its stdin, this is the only
+    # thing that keeps its running `docker exec -i` from being garbage collected.
+    _live: set[asyncio.Task] = field(default_factory=set)
     docker_call_channel: str = "orion:record:docker_call"
     door_fault_channel: str = "orion:record:door_fault"
     publish: Optional[Callable[[str, str, dict[str, Any], Optional[str]], bool]] = None
@@ -719,11 +723,15 @@ class Door:
 
     async def handle(self, client_r: asyncio.StreamReader, client_w: asyncio.StreamWriter) -> None:
         writers = [client_w]
+        task = asyncio.current_task()
+        if task is not None:
+            self._live.add(task)
         try:
             await self._handle(client_r, client_w, writers)
         except Exception:  # noqa: BLE001 -- one bad connection must never stop the door
             logger.exception("DOCKER_DOOR handler_error")
         finally:
+            self._live.discard(task)
             for writer in writers:
                 with contextlib.suppress(Exception):
                     writer.close()

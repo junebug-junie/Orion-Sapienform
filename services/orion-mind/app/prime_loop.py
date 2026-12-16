@@ -143,6 +143,7 @@ import asyncio
 import functools
 import json
 import logging
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -186,6 +187,7 @@ from orion.prime.acts import (
     prime_focus_id,
     Settlement,
     settle_concern,
+    run_taking,
     settle_nomination,
     thought_act,
     treated_focus_gone,
@@ -209,6 +211,7 @@ from orion.prime.choice import (
 from orion.prime.tending import FRAME_PATH as PERSONALITY_FRAME_PATH, tendencies_from_frame
 from orion.prime.handback import (
     HANDBACK_CHANNEL,
+    TURN_EVENT_PREFIX,
     TURNS_KEY,
     PrimeTurnsStateV1,
     TurnSignalV1,
@@ -220,6 +223,7 @@ from orion.prime.handback import (
     turn_lines,
 )
 from orion.prime import slots
+from orion.prime import presence as pres
 from orion.prime.stretch import episode_ids, shown_note, split_cites
 from orion.prime.state import (
     PRIME_STRETCH_KEY,
@@ -242,6 +246,7 @@ from orion.prime.state import (
     trim_record,
     wants_to_think,
 )
+from orion.prime.wake import WAKE_DATA_CAP, WAKE_MARK, wake_fields, wake_note
 from orion.prime.thought import (
     FrameInputs,
     RegulateMoveV1,
@@ -287,6 +292,19 @@ from orion.schemas.intention import (
     IntentionOrderResultV1,
     IntentionOrderV1,
 )
+from orion.regulation.arousal_read import read_arousal_async
+from orion.schemas.presence import (
+    PRIME_PRESENCE_CHANNEL,
+    PRIME_PRESENCE_EVENT_KIND,
+    PRIME_PRESENCE_KEY,
+    PRIME_PRESENCE_SWITCH_KEY,
+    TEMPORAL_SURPRISE_CHANNEL,
+    PrimePresenceSwitchV1,
+    PrimePresenceV1,
+    TemporalSurpriseV1,
+    parse_presence,
+    switched_off,
+)
 from orion.self_monitor.gate import GateDecision
 
 logger = logging.getLogger("orion-mind.prime")
@@ -326,6 +344,12 @@ REGULATE_SETTLE_LAG_SEC = 120.0
 # reach it (signal_from_hop); world-pulse finalize hops do, ~300 a day, so a 15 s tick never comes near this.
 TURN_INBOX_MAX = 500
 LISTEN_BACKOFF_CAP_SEC = 10.0
+EXPERIENCE_PREFIX = "experience:"  # a Temporal Self row, as hunger names it
+# How long the saved presence is kept fresh while the loop is busy: one tick's reads and orders (each HTTP call has its own
+# timeout, the longest 45 s), and beside a thought's two possible model calls.
+BEAT_SLACK_SEC = 180.0
+CLOSE_RETRY_SEC = (1.0, 3.0)
+HEARD_WHILE_OFF_KEY = "orion:prime:presence:heard"  # turns heard while Prime was OFF, folded when it is back
 
 # Prime on the bus, in the body economy, the ledger, Redis and the logs (orion/mindloop/instance.py).
 PRIME_IDENTITY = LoopIdentity(
@@ -444,7 +468,8 @@ class PrimeRuntime(MindLoopRuntime):
     identity = PRIME_IDENTITY
     state_model = PrimeStateV1
     # 500 for the note, then ``shown_episodes:`` with up to 12 ids (the longest live id is 69 characters).
-    note_cap = 1600
+    # Last, the wake as data (``wake_data:``, orion/prime/wake.py), up to 2,400 more.
+    note_cap = 1600 + len(WAKE_MARK) + WAKE_DATA_CAP
 
     def __init__(
         self,
@@ -513,6 +538,23 @@ class PrimeRuntime(MindLoopRuntime):
         self._stretch_shown: Optional[TemporalCatchupV1] = None
         self._stretch_note_ids: list[str] = []
         self._stretch_looked_at: Optional[datetime] = None
+        self._wake_data: Optional[dict[str, Any]] = None  # why the thought being built woke, as data (set by _woke_note)
+        # Presence and activation (orion/prime/presence.py), saved under PRIME_PRESENCE_KEY. ``_thinking``: the ref of the
+        # thought under way. ``_switch_off``: the last switch value read (a failed read keeps it).
+        self.presence: Optional[PrimePresenceV1] = None
+        self._presence_lock = asyncio.Lock()
+        self._presence_sent = 0
+        self._thinking: Optional[str] = None
+        self._next_thought_id: Optional[str] = None
+        self._heard_saved = False  # HEARD_WHILE_OFF_KEY holds turns that are not folded yet
+        self._beat_until = 0.0  # time.monotonic(): until when the loop may be busy
+        self._clocks_moved = False  # the clocks moved over a pause, and the state and the presence that say so are not saved yet
+        self._switch_off: Optional[bool] = None
+        self._switch: Optional[PrimePresenceSwitchV1] = None
+        self._switch_lost = False  # the key is gone while Prime is off (said once)
+        self._surprise_listener: Optional[asyncio.Task] = None
+        self._hunger_nudged = False
+        self._hunger_due: Optional[datetime] = None  # when the read would have run with no nudge
         self._stretch_cites: list[str] = []  # what the thought cited, kept for the one retry of a failed close
         # Hunger (integration Part B, orion/prime/hunger.py). The durable-runs read (surprise, connection) is cached
         # for PRIME_HUNGER_READ_SEC; the needs are recomputed every tick. ``_thought_need``: the need that woke the
@@ -549,6 +591,8 @@ class PrimeRuntime(MindLoopRuntime):
         await super().start(connect=connect)
         if self._handback_on():
             self._listener = asyncio.create_task(self._listen_turns(), name="orion-prime-turn-handback")
+        if self._presence_on() and self._hunger_on():
+            self._surprise_listener = asyncio.create_task(self._listen_surprises(), name="orion-prime-surprise")
 
     async def stop(self) -> None:
         listening = self._listener is not None
@@ -559,31 +603,49 @@ class PrimeRuntime(MindLoopRuntime):
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
             self._listener = None
+        if self._surprise_listener is not None:
+            self._surprise_listener.cancel()
+            await asyncio.gather(self._surprise_listener, return_exceptions=True)
+            self._surprise_listener = None
         await super().stop()
         if listening and self._turn_inbox:
             # Hops heard since the last tick would otherwise be lost on every deploy: fold and save them now
             # (the loop task is cancelled above, so nothing else touches the state).
             try:
-                self._fold_turns(self.clock())
+                if self._is_off():
+                    await self._keep_heard()
+                else:
+                    self._fold_turns(self.clock())
                 await self.save()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("prime_handback_final_fold_failed err=%s", type(exc).__name__)
 
     async def _listen_turns(self) -> None:
-        """Subscribe to the cockpit hops; resubscribe with backoff on any failure (a silent socket included:
+        async def heard(data: Any) -> None:
+            ref = self._held_turn_ref(self.accept_hop(data))
+            if ref:
+                await self._event_arrived(ref)
+
+        await self._listen(HANDBACK_CHANNEL, "prime_handback", heard)
+
+    async def _listen_surprises(self) -> None:
+        await self._listen(TEMPORAL_SURPRISE_CHANNEL, "prime_surprise", self.accept_surprise)
+
+    async def _listen(self, channel: str, name: str, heard: Callable[[Any], Awaitable[None]]) -> None:
+        """Subscribe to one channel; resubscribe with backoff on any failure (a silent socket included:
         iter_messages raises on it)."""
         delay = 1.0
         while not self._stop.is_set():
             try:
-                async with self.bus.subscribe(HANDBACK_CHANNEL) as pubsub:
-                    logger.info("prime_handback_subscribed channel=%s", HANDBACK_CHANNEL)
+                async with self.bus.subscribe(channel) as pubsub:
+                    logger.info(f"{name}_subscribed channel=%s", channel)
                     delay = 1.0
                     async for msg in self.bus.iter_messages(pubsub):
-                        self.accept_hop(msg.get("data"))
+                        await heard(msg.get("data"))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
-                logger.warning("prime_handback_listen_failed err=%s retry_in=%.0fs", type(exc).__name__, delay)
+                logger.warning(f"{name}_listen_failed err=%s retry_in=%.0fs", type(exc).__name__, delay)
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=delay)
             except asyncio.TimeoutError:
@@ -591,8 +653,9 @@ class PrimeRuntime(MindLoopRuntime):
             # Capped low: a hop is only heard while subscribed, so a long backoff is lost turns.
             delay = min(delay * 2, LISTEN_BACKOFF_CAP_SEC)
 
-    def accept_hop(self, data: Any) -> None:
-        """One bus message: decode, validate as CockpitHopV1 (the channel's registered schema), cut to a signal."""
+    def accept_hop(self, data: Any) -> Optional[TurnSignalV1]:
+        """One bus message: decode, validate as CockpitHopV1 (the channel's registered schema), cut to a signal (None: not
+        one Prime folds)."""
         try:
             decoded = self.bus.codec.decode(data)
             if not decoded.ok:
@@ -604,13 +667,241 @@ class PrimeRuntime(MindLoopRuntime):
             if self._turn_hops_dropped in (1, 10, 100) or self._turn_hops_dropped % 1000 == 0:
                 logger.warning("prime_handback_hop_dropped total=%d err=%s", self._turn_hops_dropped,
                                str(exc)[:160])
-            return
+            return None
         if signal is not None:
             if len(self._turn_inbox) == self._turn_inbox.maxlen:
                 # The oldest queued hop is pushed out (counted, never silent).
                 self._turn_hops_dropped += 1
                 logger.warning("prime_handback_inbox_full dropped_total=%d", self._turn_hops_dropped)
             self._turn_inbox.append(signal)
+        return signal
+
+    def _held_turn_ref(self, signal: Optional[TurnSignalV1]) -> Optional[str]:
+        """A finished turn that is about a concern Prime holds, or that made or kept a promise, is a relevant event. Its
+        ref, else None."""
+        if signal is None or signal.stage != "finalize":
+            return None
+        held = {c.concern_id for c in self.state.concerns}
+        asked = {i for p in self.turn_record.pending if p.correlation_id == signal.correlation_id for i in p.prompt_concern_ids}
+        asked |= {i for s in self._turn_inbox if s.correlation_id == signal.correlation_id for i in s.prompt_concern_ids}
+        if not (held & asked or signal.promise_indices or signal.promises_kept):
+            return None
+        return f"{TURN_EVENT_PREFIX}{signal.correlation_id}"
+
+    async def accept_surprise(self, data: Any) -> None:
+        """The chronicle stored a surprise hunger counts: read hunger on a tick that starts now. A nudge only: the read is the
+        usual one, and without this message it happens at its usual time."""
+        try:
+            decoded = self.bus.codec.decode(data)
+            if not decoded.ok:
+                raise ValueError("undecodable")
+            msg = TemporalSurpriseV1.model_validate(decoded.envelope.payload)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("prime_surprise_dropped err=%s", str(exc)[:160])
+            return
+        self._hunger_nudged = True
+        await self._event_arrived(*[f"{EXPERIENCE_PREFIX}{i}" for i in msg.event_ids])
+
+    # --- presence (issue #5156) -------------------------------------------------------------------
+    def _presence_on(self) -> bool:
+        return bool(getattr(self.s, "PRIME_PRESENCE_ENABLED", False))
+
+    def _presence_tick_sec(self) -> float:
+        return float(self.s.PRIME_TICK_SEC)
+
+    async def _event_arrived(self, *refs: str) -> None:
+        """Relevant events: unread until a tick has read the stored record behind each. Ends the wait between ticks."""
+        if self._presence_on() and self.presence is not None:
+            for ref in refs:
+                self.presence = pres.arrived(self.presence, ref, self.clock())
+            await self._presence_step()
+        self.wake()
+
+    def _events_read(self, prefix: str, started_at: datetime) -> None:
+        if self.presence is not None:
+            self.presence = pres.read(self.presence, prefix, started_at)
+
+    async def _load_presence(self) -> None:
+        """Read what was saved. A failed read leaves presence unloaded and the next tick tries again: starting new would lose
+        a pause and the changes not stored yet."""
+        try:
+            stored = parse_presence(await self.bus.redis.get(PRIME_PRESENCE_KEY))
+            heard = await self.bus.redis.get(HEARD_WHILE_OFF_KEY)
+            self._heard_saved = bool(heard)
+            self._turn_inbox.extendleft(reversed([TurnSignalV1.model_validate(raw) for raw in json.loads(heard or "[]")]))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("prime_presence_load_failed err=%s (trying again next tick)", type(exc).__name__)
+            return
+        now = self.clock()
+        if stored is None:
+            self.presence = pres.first(now, self._presence_tick_sec())
+            return
+        self.presence, silent = pres.back_after_gap(stored, now)
+        self._presence_sent = stored.seq
+        if silent:
+            self._stop_clocks(now - silent, now)
+            logger.info("prime_presence_back silent_sec=%.0f", silent.total_seconds())
+
+    async def _forget_presence(self) -> None:
+        """The flag is off: nothing keeps the saved value true, so it goes. Left there, the flag coming back on would read as
+        one long pause."""
+        try:
+            if await self.bus.redis.get(PRIME_PRESENCE_KEY):
+                await self.bus.redis.delete(PRIME_PRESENCE_KEY)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("prime_presence_not_removed err=%s", type(exc).__name__)
+
+    def _stop_clocks(self, paused_from: datetime, now: datetime) -> None:
+        self.state = pres.stop_clocks(self.state, paused_from, now)
+        if self._intentions_on():
+            self.intentions = pres.stop_intention_clocks(self.intentions, paused_from, now)
+        if self._day_letter_on():
+            self.day_letter = dl.missed_while_off(self.day_letter, paused_from, now)
+        self._clocks_moved = True
+
+    def _is_off(self) -> bool:
+        return self._presence_on() and self.presence is not None and self.presence.presence == "off"
+
+    async def _read_switch(self) -> bool:
+        """True while Juniper's switch says OFF. An unreadable switch keeps the last value known, and a lost one does too."""
+        try:
+            raw = await self.bus.redis.get(PRIME_PRESENCE_SWITCH_KEY)
+            self._switch = PrimePresenceSwitchV1.model_validate_json(raw) if raw else None
+            off = switched_off(self._switch, self.presence)
+            if off and self._switch is None and not self._switch_lost:
+                logger.warning("prime_presence_switch_missing: Prime stays off until it is turned on in Hub")
+            self._switch_lost = off and self._switch is None
+            self._switch_off = off
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("prime_presence_switch_unread err=%s", type(exc).__name__)
+            if self._switch_off is None:
+                self._switch_off = self.presence is not None and self.presence.presence == "off"
+        return self._switch_off
+
+    async def _presence_step(self) -> None:
+        """Work out presence and activation now, save them, then say what changed. The saved value keeps every recent change,
+        so a lost message loses nothing."""
+        if not self._presence_on() or self.presence is None:
+            return
+        async with self._presence_lock:
+            off = await self._read_switch()
+            now = self.clock()
+            body = (await read_arousal_async(self.bus, enabled=True, reader="prime-presence", now=now)).level
+            before = self.presence
+            if not off and before.presence == "off":
+                self._stop_clocks(before.since, now)
+            elif before.recent and before.presence == "present":
+                # This process was too busy to save for 3 ticks, so readers took it as OFF: the rows must say so too.
+                self.presence, _ = pres.back_after_gap(before, now)
+            self.presence = pres.step(self.presence, now, off=off, thought=self._thinking, body=body,
+                                      switch=self._switch)
+            if self.presence.seq != before.seq:
+                logger.info("prime_presence presence=%s activation=%s reason=%s cause=%s body=%s", self.presence.presence,
+                            self.presence.activation, self.presence.reason, self.presence.cause_ref or "-", body)
+            saved = self.presence.model_dump_json()
+            try:
+                if self._clocks_moved:
+                    # Together: a stop between two writes would lose the pause, or count it twice.
+                    both = {PRIME_PRESENCE_KEY: saved, self.identity.state_key: self.state.model_dump_json()}
+                    if self._intentions_on():
+                        both[it.INTENTIONS_KEY] = self.intentions.model_dump_json()
+                    if self._day_letter_on():
+                        both[dl.DAY_LETTER_KEY] = self.day_letter.model_dump_json()
+                    await self.bus.redis.mset(both)
+                    self._clocks_moved = False
+                else:
+                    await self.bus.redis.set(PRIME_PRESENCE_KEY, saved)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("prime_presence_save_failed err=%s", type(exc).__name__)
+                return
+            for event in [e for e in self.presence.recent if e.seq > self._presence_sent]:
+                try:
+                    await self.bus.publish(PRIME_PRESENCE_CHANNEL, BaseEnvelope(
+                        kind=PRIME_PRESENCE_EVENT_KIND, source=self.source, payload=event.model_dump(mode="json")))
+                except Exception as exc:  # noqa: BLE001 -- the stored value holds it
+                    logger.warning("prime_presence_publish_failed seq=%d err=%s", event.seq, type(exc).__name__)
+                self._presence_sent = event.seq
+
+    async def tick(self) -> None:
+        """OFF: no thought starts and nothing is ordered, opened or let go. Turns are still heard, and are folded when presence
+        is back. A thought under way when the switch is thrown finishes."""
+        if not self._presence_on():
+            return await super().tick()
+        if self.presence is None:
+            await self._load_presence()
+            if self.presence is None:
+                return  # the switch may say OFF: nothing starts until it can be read
+        self._beat_until = time.monotonic() + BEAT_SLACK_SEC
+        beat = asyncio.create_task(self._beat(), name="orion-prime-presence-beat")
+        try:
+            await self._presence_step()
+            if self._is_off():
+                await self._keep_heard()
+                await self.save()
+                return
+            await super().tick()
+            await self._heard_is_folded()
+        finally:
+            beat.cancel()
+            await asyncio.gather(beat, return_exceptions=True)
+
+    async def _keep_heard(self) -> None:
+        kept = pres.keep_heard(list(self._turn_inbox), {c.concern_id for c in self.state.concerns}, TURN_INBOX_MAX - 100)
+        self._turn_inbox.clear()
+        self._turn_inbox.extend(kept)
+        try:
+            await self.bus.redis.set(HEARD_WHILE_OFF_KEY, json.dumps([s.model_dump(mode="json") for s in kept]))
+            self._heard_saved = True
+        except Exception as exc:  # noqa: BLE001 -- still in memory
+            logger.warning("prime_presence_heard_not_saved err=%s", type(exc).__name__)
+
+    async def _heard_is_folded(self) -> None:
+        if not self._heard_saved or self._is_off():
+            return
+        try:
+            await self.bus.redis.delete(HEARD_WHILE_OFF_KEY)
+            self._heard_saved = False
+        except Exception as exc:  # noqa: BLE001 -- tried again next tick
+            logger.warning("prime_presence_heard_not_removed err=%s", type(exc).__name__)
+
+    async def think(self, inputs: Any) -> None:
+        if not self._presence_on() or self.presence is None:
+            return await super().think(inputs)
+        await self._presence_step()
+        if self._is_off():  # switched off while the tick was reading or bidding
+            logger.info("prime_thought_not_started reason=presence_off")
+            return
+        self._next_thought_id = new_id()
+        self._thinking = f"prime_thought:{self._next_thought_id}"
+        # A 5xx is tried once more, with a new wait for a seat.
+        self._beat_until = time.monotonic() + BEAT_SLACK_SEC + 2 * (
+            self._seat_wait_sec() + float(self.s.PRIME_LLM_TIMEOUT_SEC))
+        await self._presence_step()
+        try:
+            await super().think(inputs)
+        finally:
+            self._thinking = None
+            self._beat_until = time.monotonic() + BEAT_SLACK_SEC
+
+    async def _beat(self) -> None:
+        """A tick can be slow and a thought may wait minutes for a seat, and the loop saves nothing then. Keep the saved
+        presence fresh for as long as that may take, and no longer: a loop that hangs must still read as OFF."""
+        while True:
+            await asyncio.sleep(self._presence_tick_sec())
+            if time.monotonic() < self._beat_until:
+                await self._presence_step()
+
+    async def _close(self, act: ActV1, component: str, *, produced: bool, note: str,
+                     at: Optional[datetime] = None) -> bool:
+        """A thought's close carries why it woke. A close that could not be sent is tried twice more: without it the thought
+        has no reason in the record and the count of the day comes up short."""
+        done = await super()._close(act, component, produced=produced, note=note, at=at)
+        for wait in CLOSE_RETRY_SEC if component == THOUGHT_COMPONENT else ():
+            if done:
+                break
+            await asyncio.sleep(wait)
+            done = await super()._close(act, component, produced=produced, note=note, at=at)
+        return done
 
     def _fold_turns(self, now: datetime) -> None:
         if not self._turn_inbox:
@@ -627,6 +918,13 @@ class PrimeRuntime(MindLoopRuntime):
 
     async def load(self) -> None:
         await super().load()
+        await self._load_records()
+        if self._presence_on():
+            await self._load_presence()  # last: it moves the clocks of what was just read
+        else:
+            await self._forget_presence()
+
+    async def _load_records(self) -> None:
         if self._day_letter_on():
             try:
                 raw = await self.bus.redis.get(dl.DAY_LETTER_KEY)
@@ -664,6 +962,7 @@ class PrimeRuntime(MindLoopRuntime):
         Prime's state. Written on every save, so its ``as_of`` doubles as Prime's liveness: a reader that
         finds it old knows Prime stopped."""
         await super().save()
+        await self._presence_step()
         if self._handback_on():
             try:
                 await self.bus.redis.set(TURNS_KEY, self.turn_record.model_dump_json())
@@ -716,6 +1015,7 @@ class PrimeRuntime(MindLoopRuntime):
             self.state = it.age_out(self.state, self.intentions, now)
         if self._handback_on():
             self._fold_turns(now)
+            self._events_read(TURN_EVENT_PREFIX, now)
             inputs.turns = turn_lines(self.turn_record, now)
         if self._day_letter_on():
             await self._day_letter_upkeep(now)
@@ -756,6 +1056,8 @@ class PrimeRuntime(MindLoopRuntime):
             logger.info("prime_project_concerns_opened n=%d ids=%s", len(added), ",".join(added))
 
     def _wants_to_think(self, now: datetime) -> bool:
+        if self._is_off():  # switched off while this tick was reading
+            return False
         return wants_to_think(self.state, now, refractory=timedelta(seconds=float(self.s.PRIME_REFRACTORY_SEC)),
                               need_wake=self._hunger_on() and self._wake_need is not None)
 
@@ -768,6 +1070,9 @@ class PrimeRuntime(MindLoopRuntime):
         good one for one more read interval, then drops it: surprise and connection are then unknown (no need from
         them, and the frame says so), never "calm"."""
         url = f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{HUNGER_PATH}?organ={NOW_ORGAN}"
+        if self._presence_on() and self._hunger_due is not None:
+            # When this read would have run with no nudge: durable-runs stores it beside the time it did run.
+            url += f"&due={urllib.parse.quote(self._hunger_due.isoformat())}"
         try:
             raw = await asyncio.to_thread(self.get_json, url)
             data = TemporalHungerInputsV1.model_validate(raw).model_dump(mode="python")
@@ -808,9 +1113,19 @@ class PrimeRuntime(MindLoopRuntime):
     async def _hunger_upkeep(self, now: datetime, inputs: FrameInputs) -> None:
         """Refresh the read when due, recompute the needs, decide which (if any) wakes Prime."""
         every = float(getattr(self.s, "PRIME_HUNGER_READ_SEC", 300.0))
-        if self._hunger_read_at is None or (now - self._hunger_read_at).total_seconds() >= every:
-            self._hunger_read_at = now
+        due = None if self._hunger_read_at is None else self._hunger_read_at + timedelta(seconds=every)
+        planned = due is None or now >= due
+        if self._hunger_nudged or planned:
+            # An early read is an extra one: the plan does not move, so a failed early read costs nothing, and ``due`` stays
+            # what the wait would have been with no message.
+            self._hunger_nudged = False
+            if planned:
+                self._hunger_read_at = now
+            self._hunger_due = due or now
+            asked_at = self.clock()  # not ``now``: a surprise told since the tick began is in this read too
             await self._read_hunger_inputs()
+            if self._hunger_error is None:
+                self._events_read(EXPERIENCE_PREFIX, asked_at)
             await self._read_learning()
         self.state = hg.prune(self.state, now)
         taken = it.open_ids(self.intentions) if self._intentions_on() else set()
@@ -863,19 +1178,23 @@ class PrimeRuntime(MindLoopRuntime):
         """Why this thought woke (the act's close note). A need wake starts ``woke: need:<name> <ref>`` (the stable
         trace the roundup counts, orion/prime/hunger.py); a change wake is ``woke: <changes>`` as before."""
         self._thought_need = None
-        if self._hunger_on() and self._wake_need is not None and (
-                not self.state.pending_changes or self._wake_need.damped >= float(
-                    getattr(self.s, "PRIME_HUNGER_THRESHOLD", hg.THRESHOLD))):
+        threshold = float(getattr(self.s, "PRIME_HUNGER_THRESHOLD", hg.THRESHOLD))
+        texts = [c.text for c in self.state.pending_changes]
+        if self._hunger_on() and self._wake_need is not None and (not texts or self._wake_need.damped >= threshold):
             self._thought_need = self._wake_need
-            changes = woke_note(list(self.state.pending_changes))[len("woke: "):] if self.state.pending_changes else ""
+        self._wake_data = wake_fields(self.state.pending_changes, woke_need=self._thought_need,
+                                 needs=[n for n in self._needs if n.damped >= threshold] if self._hunger_on() else [],
+                                 dropped=self.state.pending_dropped)
+        if self._thought_need is not None:
+            changes = woke_note(texts)[len("woke: "):] if texts else ""
             if len(changes) > 100:
                 changes = changes[:97] + "..."
-            return hg.woke_prefix(self._wake_need) + (f" (also: {changes})" if changes else "")
-        return woke_note(list(self.state.pending_changes))
+            return hg.woke_prefix(self._thought_need) + (f" (also: {changes})" if changes else "")
+        return woke_note(texts)
 
     def _new_thought_id(self) -> str:
         # The runtime makes the id just before _ask; the now read names the thought it is for (run_ref).
-        self._thought_id = new_id()
+        self._thought_id, self._next_thought_id = self._next_thought_id or new_id(), None
         self._stretch_note_ids = []
         return self._thought_id
 
@@ -945,16 +1264,16 @@ class PrimeRuntime(MindLoopRuntime):
         return use
 
     def _thought_close_note(self, woke: str, note: str) -> str:
-        base = super()._thought_close_note(woke, note)
+        base = super()._thought_close_note(woke, note).replace(WAKE_MARK, " | wake data: ")  # quoted text is never the mark
         shown = shown_note(self._stretch_note_ids)
         # The ids go after the note's usual 500 characters, so they neither cut it nor are cut with it.
-        return f"{base[:500]} | {shown}" if shown else base[:500]
+        return (f"{base[:500]} | {shown}" if shown else base[:500]) + wake_note(self._wake_data)
 
     def _parse_answer(self, parsed: Optional[dict[str, Any]]) -> tuple[Any, Optional[str]]:
         return parse_answer(parsed)
 
     async def _after_think(self) -> None:
-        self._thought_need, self._shown_needs = None, []
+        self._thought_need, self._shown_needs, self._wake_data = None, [], None
         if self._stretch_shown is not None:
             # The model saw the stretch but the thought did not conclude (preempted, an unusable answer), or the close
             # post failed: it was read either way.
@@ -1225,7 +1544,8 @@ class PrimeRuntime(MindLoopRuntime):
                     turn_correlation_id or "-", len(threads), ",".join(concern_ids) or "-", no_room, note)
         tail = (f"; {len(threads)} thread(s), {len(concern_ids)} now held as concerns"
                 + (f", {no_room} waiting for a slot" if no_room else "")) if produced else ""
-        self.state = note_outcome(self.state, f"my letter for {day} (act {op.act_id}): {note}{tail}")
+        self.state = note_outcome(self.state, f"my letter for {day} (act {op.act_id}): {note}{tail}",
+                                  code="letter_written", ref=f"act:{op.act_id}" if op.act_id else None, at=now)
 
 
     # --- intentions Prime takes on (choice-as-EFE Step -1) -------------------------------------
@@ -1460,7 +1780,8 @@ class PrimeRuntime(MindLoopRuntime):
                                                note=f"carried by run {op.run_id}")
         logger.info("prime_intention_closed concern=%s act=%s outcome=%s produced=%s note=%r", op.concern_id,
                     op.act_id, outcome, produced, note)
-        self.state = note_outcome(self.state, f"what I took on (concern {op.concern_id}, act {op.act_id}): {note}")
+        self.state = note_outcome(self.state, f"what I took on (concern {op.concern_id}, act {op.act_id}): {note}",
+                                  code="taken_on_moved", ref=f"prime_concern:{op.concern_id}", at=now, detail=outcome)
 
     # --- organ replies (curiosity replica patch 4) --------------------------------------------
     def _organ_replies_on(self) -> bool:
@@ -2062,7 +2383,8 @@ class PrimeRuntime(MindLoopRuntime):
                                        added_event_refs=[c.event_ref for c in self.state.concerns
                                                          if c.concern_id in added and c.event_ref])
             before = dict(self.state.needs.damp)
-            self.state = hg.after_answer(self.state, self._shown_needs, now, acted=acted, touched=touched)
+            self.state = hg.after_answer(self.state, self._shown_needs, now, acted=acted, touched=touched,
+                                         woke_ref=self._thought_need.ref if self._thought_need else None)
             # The damp keys actually halved (an answered key is not; #3552: the log used to name every shown need).
             halved = sorted(k for k, d in self.state.needs.damp.items() if before.get(k) != d)
             if halved:
@@ -2241,7 +2563,8 @@ class PrimeRuntime(MindLoopRuntime):
                 continue
             if rec is None or gone:
                 self.state = note_outcome(self.state, f"my {reg.direction} signal to {reg.family} (act {reg.act_id}) "
-                                                      "could not be graded: the market's record of it is gone")
+                                                      "could not be graded: the market's record of it is gone",
+                                          code="act_settled", ref=f"act:{reg.act_id}", at=now, detail="ungraded")
                 continue
             market_on = None if rec[1] else await self._market_regulation_on()
             produced, note = settle_regulation(reg, rec[1], market_on=market_on)
@@ -2255,7 +2578,8 @@ class PrimeRuntime(MindLoopRuntime):
                 continue
             logger.info("prime_regulation_settled signal=%s act=%s produced=%s note=%s",
                         reg.signal_id, reg.act_id, produced, note)
-            self.state = note_outcome(self.state, f"my {reg.direction} signal to {reg.family} (act {reg.act_id}): {note}")
+            self.state = note_outcome(self.state, f"my {reg.direction} signal to {reg.family} (act {reg.act_id}): {note}",
+                                      code="act_settled", ref=f"act:{reg.act_id}", at=now)
         self.state = self.state.model_copy(update={"open_regulations": keep, "regulation_rest_until": rest})
 
     # --- settling questions ----------------------------------------------------------------
@@ -2285,6 +2609,8 @@ class PrimeRuntime(MindLoopRuntime):
             replies, _ = await self._read_organ_replies()
         keep: list[PrimeNominationV1] = []
         for nom in self.state.open_nominations:
+            if nom.arm == "treated" and nom.run_id is None:
+                nom = nom.model_copy(update={"run_id": run_taking(nom.focus_id, runs)})
             settled = settle_nomination(arm=nom.arm, focus_id=nom.focus_id, opened_at=nom.opened_at, queued=nom.queued,
                                         queue_error=nom.queue_error, runs=runs, now=now)
             refused = organ_refusal(nom.act_id, replies) if settled is None and nom.arm == "treated" else None
@@ -2305,7 +2631,9 @@ class PrimeRuntime(MindLoopRuntime):
                                  concern_id=nom.concern_id)
             if settled is None:
                 # Past the horizon with no outcome: the ledger expires the act at 0; Prime lets go.
-                self.state = note_outcome(self.state, f"my question {nom.question[:120]!r} got no outcome before its horizon")
+                self.state = note_outcome(self.state, f"my question {nom.question[:120]!r} got no outcome before its horizon",
+                                          code="question_settled", detail="no_outcome", at=now,
+                                          ref=f"curiosity_run:{nom.run_id}" if nom.run_id else f"act:{act.act_id}")
                 continue
             turn_corr = self._run_turn_correlation(runs, settled.run_id)
             if turn_corr and self._handback_on():
@@ -2319,5 +2647,11 @@ class PrimeRuntime(MindLoopRuntime):
                                                       produced=settled.produced, now=now,
                                                       note=f"question act {act.act_id}: {settled.note}")
             tail = f"; {concern_line}" if concern_line else ""
-            self.state = note_outcome(self.state, f"my question {nom.question[:120]!r} (act {act.act_id}): {seen}{tail}")
+            self.state = note_outcome(self.state, f"my question {nom.question[:120]!r} (act {act.act_id}): {seen}{tail}",
+                                      code="question_settled", at=now, detail=(
+                                          "held_back" if nom.arm != "treated" else "refused" if refused is not None
+                                          or nom.queued is False else "answered" if settled.produced else "no_outcome"),
+                                      # Only a treated question started a run; a control's run is the comparison's.
+                                      ref=f"curiosity_run:{nom.run_id or settled.run_id}" if nom.arm == "treated" and (
+                                          nom.run_id or settled.run_id) else f"act:{act.act_id}")
         self.state = self.state.model_copy(update={"open_nominations": keep})

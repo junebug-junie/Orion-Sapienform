@@ -1,12 +1,14 @@
 // Rest mode modal (Operator tools): which of Orion's hosts are powered down on purpose.
-// Reads GET /api/rest-mode/state, writes POST /api/rest-mode/mark (scripts/rest_mode_routes.py).
+// Reads GET /api/rest-mode/state. POST /api/rest-mode/mark asks cortex to change the record (scripts/rest_mode_routes.py).
+// When the state says Orion is owed a message about a rest, this page claims it and sends it through unified chat.
 (function (root) {
   'use strict';
   const REFRESH_MS = 5000;
+  const JSON_HEADERS = {'Content-Type': 'application/json', 'X-Requested-With': 'orion-hub'};
   const PILL_POLL_MS = 60000; // same pace as the GPU leases pill; the open modal refreshes it faster
   // What Orion loses while the host rests. Shown before she confirms.
   const LOSES = {
-    circe: 'Orion has no model to think or chat with while circe rests (there is no small model on athena yet).',
+    circe: 'Orion has no model for ordinary chat while circe rests. A deep thinker turn can still run if hecate is awake.',
     hecate: 'Deep thinking (agent-deep) is unavailable while hecate rests.',
   };
 
@@ -55,8 +57,9 @@
     const power = powerControl ? '' : action === 'rest'
       ? `\n\nThis does not power it off. Shut ${host} down yourself within 30 minutes, or the mark lapses.`
       : `\n\nThis does not power it on. Run wake-${host} on the laptop as well.`;
+    const tell = '\n\nThe button sends Orion a chat message about it. Wait for their answer before you shut it down.';
     return action === 'rest'
-      ? `Mark ${host} as resting?\n\n${LOSES[host] || ''}${power}`
+      ? `Mark ${host} as resting?\n\n${LOSES[host] || ''}${tell}${power}`
       : `Mark ${host} as waking?${power}`;
   }
 
@@ -71,6 +74,7 @@
     if (!openButton || !modal || !list || !notice) return null;
     let timer = null;
     let busy = false;
+    let telling = false;
     let readSeq = 0;
     let drawnSeq = 0; // a read older than what is drawn is dropped, so a slow one cannot undo a fresh mark
 
@@ -120,6 +124,36 @@
       return data;
     }
 
+    // Sends the message Orion is owed, if there is one, then reports it sent. While a turn is running, or the
+    // chat is not connected, it waits for the next read. A claim that was never reported lapses after 2 minutes.
+    async function tellOrion(note) {
+      const chat = root.OrionHubChat;
+      if (note === undefined || (note && !chat)) {
+        warnOnce('Rest mode: this page and the Hub are different versions, so Orion gets no chat message about a rest. Reload the page.');
+      }
+      if (!note || telling || !chat || !chat.ready()) return;
+      telling = true;
+      try {
+        const claimed = await call('/api/rest-mode/note', {
+          method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({id: note.id}),
+        });
+        await chat.say(claimed.text, claimed.source, note.id);
+        await call('/api/rest-mode/note', {
+          method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({id: note.id, sent: true}),
+        });
+      } catch (err) { // another tab claimed it (normal), or the send failed: the next read offers it again if it is owed
+        if (err.message !== 'rest_note_not_owed') root.console.warn(`Rest mode: the message to Orion failed (${err.message}).`);
+      } finally {
+        telling = false;
+      }
+    }
+
+    let warned = false;
+    function warnOnce(words) {
+      if (!warned) root.console.warn(words);
+      warned = true;
+    }
+
     async function refresh() {
       if (busy) return;
       const seq = ++readSeq;
@@ -129,6 +163,7 @@
         drawnSeq = seq;
         render(state);
         notice.textContent = '';
+        tellOrion(state.note);
       } catch (err) {
         if (busy || seq < drawnSeq) return;
         drawnSeq = seq;
@@ -144,14 +179,14 @@
       busy = true;
       drawnSeq = ++readSeq; // a read already in flight is older than this mark
       try {
-        render(await call('/api/rest-mode/mark', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json', 'X-Requested-With': 'orion-hub'},
-          body: JSON.stringify({host, action}),
-        }));
+        const state = await call('/api/rest-mode/mark', {
+          method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({host, action}),
+        });
+        render(state);
         notice.textContent = '';
+        tellOrion(state.note);
       } catch (err) {
-        notice.textContent = `Nothing changed: ${err.message}`;
+        notice.textContent = err.message;
       } finally {
         busy = false;
       }

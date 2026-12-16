@@ -260,6 +260,9 @@ class Settings(BaseSettings):
     # Link writers, the working context and its snapshots, every 15 minutes (app/experience_graph.py). false: no new
     # links or snapshots, GET /working-context is 404; stored rows stay.
     experience_graph_enabled: bool = Field(True, alias="EXPERIENCE_GRAPH_ENABLED")
+    # Prime's presence: store each change orion-mind saves in Redis, tell Prime when the chronicle stored a surprise, and store
+    # how long each surprise waited (app/prime_presence.py, issue #5156). false: none of the three.
+    prime_presence_enabled: bool = Field(True, alias="PRIME_PRESENCE_ENABLED")
     # May the working context choose anything? Stays false until the replay has passed (scripts/replay_working_context.py).
     # Nothing reads it as a command yet, so true only logs a warning.
     working_context_steers: bool = Field(False, alias="WORKING_CONTEXT_STEERS")
@@ -390,6 +393,11 @@ class Settings(BaseSettings):
     # The most a bid waits for its want text's embedding; past it, care 0 (reason embed_failed). Cached by text.
     physiology_personality_embed_timeout_sec: float = Field(
         1.0, gt=0.0, le=10.0, alias="PHYSIOLOGY_PERSONALITY_EMBED_TIMEOUT_SEC")
+    # Attention winners offered to Prime, half held back at random (app/attention_win_offers.py; design 2026-12-15). Needs
+    # the market and the database pool. Kill: false + restart. A new test id starts a new test from its proof offer.
+    attention_win_offers_enabled: bool = Field(True, alias="ATTENTION_WIN_OFFERS_ENABLED")
+    attention_win_offers_tick_sec: float = Field(60.0, ge=10.0, le=600.0, alias="ATTENTION_WIN_OFFERS_TICK_SEC")
+    attention_win_test_id: str = Field("2026-12-a", min_length=1, max_length=60, alias="ATTENTION_WIN_TEST_ID")
     # The cooling world act (2026-11-05, ladder retirement PR 5; app/cooling_act.py). Every tick: when the
     # cabinet is warm and orion.autonomy.self_shed eligibility passes, post an event want (family
     # self_regulate.shed) and OBEY the market: funded -> the 0.5 treated/control draw, the precommitted

@@ -1,5 +1,7 @@
 # Rest mode: impact inventory, every service
 
+**2026-12-16, Juniper's decision: there is no model on athena.** Every row below that mentions a small athena model or an `athena-small` role is void. While circe rests, that work waits or is refused.
+
 Status: research, 2026-12-15. Companion to [the design](2026-12-15-orion-rest-mode-design.md). Read from code only; nothing was run live. Each group below was written by one research agent reading every service in its group.
 
 ## Summary

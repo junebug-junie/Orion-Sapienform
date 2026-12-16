@@ -99,3 +99,8 @@ def test_stance_react_with_no_override_still_defaults_to_chat():
     ctx: dict = {}
     route = _selected_route(ctx, verb_name="stance_react", step_name="llm_stance_react", mode="brain")
     assert route == "chat"
+
+
+def test_a_deep_thinker_turns_stance_keeps_its_route():
+    """Issue #5154: Hub sends this route for a deep thinker turn; exec must not fall back to chat."""
+    assert _resolve_llm_route_override({"llm_route": "deep.thinker.v1"}) == ("deep.thinker.v1", "deep.thinker.v1")

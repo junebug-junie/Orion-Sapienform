@@ -10699,7 +10699,7 @@ let chatTurnTimer = null;
   // The pool refuses with shed:host_resting while the model's machine is powered down on purpose (Rest mode).
   function restingTurnText(reason) {
     return String(reason || '').includes('host_resting')
-      ? 'Orion is resting: the machine that runs the chat model is powered down on purpose. Wake it from Operator Tools > Rest mode.'
+      ? 'Orion is resting: a machine this turn needs is powered down on purpose. Wake it from Operator Tools > Rest mode.'
       : null;
   }
 
@@ -12274,6 +12274,10 @@ let chatTurnTimer = null;
     if (outboundAttachments.length) {
       payload.attachments = outboundAttachments;
     }
+    if (opts && opts.historySource) Object.assign(payload, {chat_history_source: opts.historySource, rest_note_id: opts.noteId});
+    if (opts && opts.defaultRecall) {
+      Object.assign(payload, {recall_mode: null, recall_profile: null, recall_profile_explicit: false});
+    }
     applyOrionUnifiedPayloadFields(payload);
     const optFromOpts = opts && opts.options && typeof opts.options === 'object' ? { ...opts.options } : {};
     if (isChatQuickSend) {
@@ -12426,6 +12430,21 @@ let chatTurnTimer = null;
     if (routeComposerToClaude(text)) return;
     await submitExplicitChatText(text);
   }
+
+  // Another panel sends Orion a message (rest-mode.js): the same send as the composer, always through unified chat.
+  // historySource keeps words she did not type out of her own chat history (chat_history_log.source). Her half-typed draft and attachments stay in the composer.
+  window.OrionHubChat = {
+    ready: () => !turnInFlight && Boolean(socket) && socket.readyState === WebSocket.OPEN,
+    say: async (text, historySource, noteId) => {
+      if (!window.OrionHubChat.ready()) throw new Error('chat_not_ready');
+      const draft = chatInput ? chatInput.value : '';
+      const sent = submitExplicitChatText(text, {
+        mode: 'orion', verbs: [], attachments: [], skipRouteDownCheck: true, defaultRecall: true, historySource, noteId,
+      });
+      if (chatInput) chatInput.value = draft;
+      await sent;
+    },
+  };
 
   // --- Audio ---
   function _uint8ToBase64(bytes) {

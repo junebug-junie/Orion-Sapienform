@@ -58,6 +58,8 @@ on:
       - "services/orion-sql-db/manual_migration_experience_now_v1.sql"   # Orion's now (experience_shown/_use)
       - "services/orion-sql-db/manual_migration_experience_shown_closed_v1.sql"   # #3498: closed_at, the cursor
       - "orion/integration/coverage.py"   # NOW_READS_SQL: checked by test_experience_now_postgres.py
+      - "orion/attention/win_offers.py"   # the attention winner test (tests/test_attention_win_offers.py)
+      - "services/orion-sql-db/manual_migration_attention_win_offer_v1.sql"
       - "services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql"   # what each Prime thought was woken by
       - "services/orion-sql-db/manual_migration_temporal_self_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_presence_transition_v1.sql"
@@ -80,6 +82,9 @@ on:
       - "orion/prediction/**"
       - "services/orion-sql-db/manual_migration_self_monitor_history_v1.sql"
       - "orion/schemas/temporal_self.py"
+      - "orion/schemas/presence.py"
+      - "services/orion-sql-db/manual_migration_prime_presence_v1.sql"
+      - "scripts/sql/2026-12-16_grant_orion_*_prime_presence.sql"
       - "services/orion-sql-db/manual_migration_regulation_history.sql"
       - "services/orion-sql-db/manual_migration_regulation_gpu_shed_held_v1.sql"
       - "orion/schemas/durable_run.py"
@@ -251,6 +256,8 @@ on:
       - "services/orion-sql-db/manual_migration_experience_now_v1.sql"   # Orion's now (experience_shown/_use)
       - "services/orion-sql-db/manual_migration_experience_shown_closed_v1.sql"   # #3498: closed_at, the cursor
       - "orion/integration/coverage.py"   # NOW_READS_SQL: checked by test_experience_now_postgres.py
+      - "orion/attention/win_offers.py"   # the attention winner test (tests/test_attention_win_offers.py)
+      - "services/orion-sql-db/manual_migration_attention_win_offer_v1.sql"
       - "services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql"   # what each Prime thought was woken by
       - "services/orion-sql-db/manual_migration_temporal_self_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_presence_transition_v1.sql"
@@ -273,6 +280,9 @@ on:
       - "orion/prediction/**"
       - "services/orion-sql-db/manual_migration_self_monitor_history_v1.sql"
       - "orion/schemas/temporal_self.py"
+      - "orion/schemas/presence.py"
+      - "services/orion-sql-db/manual_migration_prime_presence_v1.sql"
+      - "scripts/sql/2026-12-16_grant_orion_*_prime_presence.sql"
 
 jobs:
   unit:

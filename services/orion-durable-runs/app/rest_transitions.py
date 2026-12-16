@@ -19,19 +19,20 @@ logger = logging.getLogger("orion-durable-runs.rest_transitions")
 
 INSERT_SQL = """
 INSERT INTO temporal_self_event (event_id, day_id, occurred_at, source_kind, source_table, source_ref,
-                                 subject_ref, label, payload_json)
+                                 correlation_id, subject_ref, label, payload_json)
 VALUES (%(event_id)s, %(day_id)s, %(occurred_at)s, 'rest_transition', 'rest_mode',
-        %(source_ref)s, %(subject_ref)s, %(label)s, %(payload)s::jsonb)
+        %(source_ref)s, %(correlation_id)s, %(subject_ref)s, %(label)s, %(payload)s::jsonb)
 ON CONFLICT (event_id) DO NOTHING
 """
 
 
 def row_of(t: RestTransitionV1, tz: ZoneInfo) -> dict:
-    payload = {"host": t.host, "from": t.from_status, "to": t.to_status, "by": t.by, "reason": t.reason}
+    payload = {"host": t.host, "from": t.from_status, "to": t.to_status, "by": t.by, "reason": t.reason,
+               "correlation_id": t.correlation_id}
     return {
         "event_id": f"rest_transition:{t.transition_id}", "day_id": t.at.astimezone(tz).date().isoformat(),
         "occurred_at": t.at.astimezone(timezone.utc), "source_ref": t.transition_id,
-        "subject_ref": f"orion:body:{t.host}", "label": f"{t.host} {t.to_status}", "payload": json.dumps(payload),
+        "correlation_id": t.correlation_id, "subject_ref": f"orion:body:{t.host}", "label": f"{t.host} {t.to_status}", "payload": json.dumps(payload),
     }
 
 

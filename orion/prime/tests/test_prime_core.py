@@ -33,7 +33,7 @@ def _snap(**kw) -> PrimeSnapshotV1:
 
 def test_first_tick_wakes_and_a_quiet_tick_after_a_thought_does_not():
     state = observe(PrimeStateV1(), _snap(), T0)
-    assert any("first wake" in c for c in state.pending_changes) and wants_to_think(state, T0, refractory=REFRACTORY)
+    assert any("first wake" in c.text for c in state.pending_changes) and wants_to_think(state, T0, refractory=REFRACTORY)
     thought = state.model_copy(update={"pending_changes": [], "last_thought_at": T0})
     again = observe(thought, _snap(), T0 + timedelta(seconds=15))
     assert again.pending_changes == [] and not wants_to_think(again, T0 + timedelta(minutes=5), refractory=REFRACTORY)
@@ -62,7 +62,7 @@ def test_a_concern_not_kept_for_a_day_fades_and_says_so():
     state = PrimeStateV1(concerns=[concern], seen_active_arc_id="arc1", seen_binding=[],
                          last_thought_at=T0)
     state = observe(state, _snap(), T0 + CONCERN_TTL + timedelta(minutes=1))
-    assert state.concerns == [] and "old worry" in state.pending_changes[-1]
+    assert state.concerns == [] and "old worry" in state.pending_changes[-1].text
 
 
 def test_the_refractory_interval_holds_even_with_changes():
@@ -245,7 +245,7 @@ def test_only_a_thought_keeping_a_concern_renews_it():
     state = PrimeStateV1(concerns=[concern], seen_active_arc_id="arc1", seen_binding=[], last_thought_at=T0)
     later = T0 + CONCERN_TTL + timedelta(hours=1)
     faded = observe(state, _snap(), later)
-    assert faded.concerns == [] and "nothing renewed it" in faded.pending_changes[-1]
+    assert faded.concerns == [] and "nothing renewed it" in faded.pending_changes[-1].text
     keep = PrimeAnswerV1.model_validate({"concerns": {"keep": ["c1", "ghost"]}})
     applied = apply_answer(state, keep, now=T0 + timedelta(hours=20), arc_ids=[], focus_pending=False)
     assert applied.state.concerns[0].last_evidence_at == T0 + timedelta(hours=20) and applied.kept == ["c1"]
@@ -334,7 +334,7 @@ def test_a_concern_held_past_its_horizon_lapses_once_and_stays_held():
     late = T0 + timedelta(seconds=pa.CONCERN_HORIZON_SEC + 60)
     lapsed = pa.lapse_concerns(state, late)
     assert lapsed.concerns[0].graded == "lapsed" and [r.end for r in lapsed.concern_record] == ["lapsed"]
-    assert any("lapsed" in c for c in lapsed.pending_changes)
+    assert any("lapsed" in c.text for c in lapsed.pending_changes)
     assert pa.lapse_concerns(lapsed, late + timedelta(hours=1)).concern_record == lapsed.concern_record
     # a not-yet-opened act (legacy concern before its first tick) never lapses
     assert pa.lapse_concerns(PrimeStateV1(concerns=[_held(act_opened_at=None)]), late).concern_record == []

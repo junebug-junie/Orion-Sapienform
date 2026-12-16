@@ -32,7 +32,7 @@ def test_an_active_project_with_no_concern_opens_one_from_its_title_and_why():
     [c] = state.concerns
     assert c.event_ref == f"project:{PID}" and c.concern_id == added[0]
     assert c.text == "Ridge map: the next ridge is unmapped"
-    assert any("Ridge map" in line for line in state.pending_changes)
+    assert any("Ridge map" in line.text for line in state.pending_changes)
     again, more = open_missing_project_concerns(state, [_row()], NOW)
     assert more == [] and len(again.concerns) == 1
     assert len(again.pending_changes) == len(state.pending_changes)

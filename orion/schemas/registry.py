@@ -105,6 +105,12 @@ from orion.schemas.memory_crystallization import ActiveMemoryPacketV1, MemoryCry
 from orion.schemas.memory_episode import MEMORY_EPISODE_CLOSED_KIND, MemoryEpisodeClosedV1
 from orion.schemas.situation_state import SITUATION_STATE_KIND, SituationStateV1
 from orion.schemas.drive_reading import DriveReadingV1
+from orion.schemas.presence import (
+    PrimePresenceEventV1,
+    PrimePresenceSwitchV1,
+    PrimePresenceV1,
+    TemporalSurpriseV1,
+)
 from orion.schemas.regulation import REGULATION_STATE_KIND, RegulationStateV1
 from orion.schemas.rest_mode import RestModeStateV1
 from orion.schemas.self_monitor import (
@@ -1742,6 +1748,11 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "RegulationStateV1": RegulationStateV1,
     # Rest mode (2026-12-15): Redis orion:mesh:rest_mode only, read by every alarm; no bus channel.
     "RestModeStateV1": RestModeStateV1,
+    # Prime's presence (issue #5156): the event goes on orion:prime:presence; the value and the switch are Redis only.
+    "PrimePresenceEventV1": PrimePresenceEventV1,
+    "PrimePresenceV1": PrimePresenceV1,
+    "PrimePresenceSwitchV1": PrimePresenceSwitchV1,
+    "TemporalSurpriseV1": TemporalSurpriseV1,
     "SettledBetV1": SettledBetV1,
     "FacultyRecordV1": FacultyRecordV1,
     "SelfMonitorStateV1": SelfMonitorStateV1,

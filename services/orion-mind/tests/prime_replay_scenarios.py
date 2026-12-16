@@ -38,6 +38,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent), str(HERE.parents[2])]
 
 import test_prime_loop as tpl  # noqa: E402
+from orion.prime.wake import PrimeChangeV1  # noqa: E402
 import test_prime_regulate_loop as trl  # noqa: E402
 
 
@@ -257,7 +258,7 @@ def scenarios() -> dict:
             asyncio.run(rt.tick())
             organ_view(rt.bus, rt.state.open_nominations[0].act_id, stance)
             rt.llm.answer = {"reading": "the organ answered", "concerns": {}, "move": None}
-            rt.state = rt.state.model_copy(update={"pending_changes": ["the organ answered"]})
+            rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="the organ answered")]})
             _ticks(rt, [6, 10])
             out[name] = _dump(rt, cap)
         finally:
@@ -288,7 +289,7 @@ def scenarios() -> dict:
         rt = _instrument(tas._rt(read=lambda: next(rows)))
         rt.llm.answer = {"reading": "watching", "concerns": {}, "move": None}
         _ticks(rt, [0])
-        rt.state = rt.state.model_copy(update={"pending_changes": ["something changed"]})
+        rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="something changed")]})
         _ticks(rt, [10])
         out["attention_schema_fresh_then_stale"] = _dump(rt, cap)
     finally:

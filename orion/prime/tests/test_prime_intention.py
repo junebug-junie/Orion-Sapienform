@@ -367,7 +367,7 @@ def test_a_queued_promise_keeps_its_turn_kind_through_waiting_and_seating():
     from orion.prime import slots
 
     concern, _ = _folded_promise_concern("orion_curiosity")
-    queued = slots.queue(PrimeStateV1(), concern)
+    queued = slots.queue(PrimeStateV1(), concern, now=T0)
     (waiting,) = queued.waiting
     assert waiting.turn_who == "curiosity"
     again = PrimeStateV1.model_validate_json(queued.model_dump_json())

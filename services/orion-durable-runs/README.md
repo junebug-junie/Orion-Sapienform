@@ -1364,6 +1364,30 @@ organs. Prime and reverie are not among them, so it does not allow the context t
 Eval: `evals/experience_now_live_read.py` (read-only live read: new-source rows, salience distributions
 per kind, Prime's now, the metric's baseline).
 
+### Prime's presence, and the surprise message (issue #5156)
+
+`app/prime_presence.py`, `PRIME_PRESENCE_ENABLED` (ships `true`):
+
+- **History.** orion-mind saves Prime's presence and its recent changes in Redis. This service stores each change once in
+  `prime_presence_event`. A message on `orion:prime:presence` makes it look at once; it also looks every minute, so a lost
+  message loses no row. Redis holds the last 200 changes; when more than that passed while this service was down,
+  some are never stored. `/health` `prime_presence.missed_total` counts them from the rows (gaps in `seq` within an `epoch`).
+  A whole run of changes lost before its first row was stored is not counted.
+- **The switch survives Redis.** Each press in Hub is stored within a minute in `prime_presence_switch` (`click`), also when
+  orion-mind is not running. When Redis comes back older than the last press, or empty, this service puts that switch back and
+  stores a `put_back` row. A newer click always wins. While this service is down too, nothing puts it back.
+- **Off time.** Off by the switch is
+  `reason = 'switched_off'`; a crash or a restart is `stopped_saving`. Count only the first as time switched off.
+- **The message.** After a chronicle commit that stored a surprise hunger counts, it sends the ids once on
+  `orion:temporal_self:surprise`. The commit never waits for it.
+- **The measurement.** `GET /temporal-self/hunger?organ=prime&due=<time>` stores the first read of each surprise in
+  `prime_surprise_read`: when it was saved, when Prime read it, and when Prime would have read it with no message.
+  `scripts/analysis/prime_surprise_wait.sql` compares the two, and holds the rule for taking the message out again.
+
+Needs `services/orion-sql-db/manual_migration_prime_presence_v1.sql`, then
+`scripts/sql/2026-12-16_grant_orion_durable_runs_prime_presence.sql`. Without them `/health` `prime_presence.last_error` says so,
+Redis keeps the last 200 changes, and nothing else is affected.
+
 ## Body: the `physiology` node (2026-10-23, body economy Patch A3, no reader yet; prices Patch B2)
 
 Organ 1 of the body economy (`docs/superpowers/specs/2026-10-23-organism-body-economy-design.md`).
@@ -1676,6 +1700,28 @@ Attention as the want competition (docs/superpowers/specs/2026-11-04-attention-a
   its `retro_sitting` row in counts only: "a game sitting: Juniper played <title> for N min, ended <time>".
 - **Replay.** `evals/event_wants_replay.py [--live --days 14]`: salience per source, the event rank vs
   the old rank, and how often Prime's frame would have had a funded event.
+
+### Attention winners offered to Prime (2026-12-16, a coin-flip test)
+
+Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Reader: `app/attention_win_offers.py`; rules:
+`orion/attention/win_offers.py`; what happened, in words: `app/attention_win_evidence.py`.
+
+1. **A win.** Every `ATTENTION_WIN_OFFERS_TICK_SEC` it reads `substrate_attention_broadcast_log`. One source holding the contest
+   for two rows in a row (at most 15 minutes apart) is a win, judged once. A win first seen more than 15 minutes late (the
+   reader was down) is stored as `seen_late` and never offered; after more than 3 hours down, older wins are not stored.
+2. **Does it count?** Only if an offer could wake Prime now: spacing, at most 8 in 24 hours, Prime's thoughts left, the source
+   not quiet, no want of its own, Prime not switched off, and a stored row saying what happened. Every win gets a row in `attention_win_offer`.
+3. **The coin.** Offered: an event want, family `attention.win`, open for 2 hours, which wakes Prime at once. Held back: only the row.
+   The arm is drawn once and stored.
+4. **The clock** starts only after a first offer, with no coin, is funded and wakes a thought (`prime_thought_attention.woke_ref`).
+   It must wake one within 30 minutes: an orion-mind without the `attention.win` rule also wakes on it, but at 90 minutes. So
+   deploy orion-mind first. If no offer wakes Prime in 24 hours the reader stops. Fix the cause, then set a new `ATTENTION_WIN_TEST_ID` and restart.
+5. **The end:** 166 counted wins, or 45 days that count.
+
+**Blind.** Orion reads this service's logs and `/health`, so both say only how many wins were seen today, errors by type, and
+whether the clock started or the reader stopped.
+Never grant `attention_win_offer` to `orion_readonly`. Kill: `ATTENTION_WIN_OFFERS_ENABLED=false` + restart.
+Replay: `evals/attention_win_replay.py --live` runs the rules and the lookups on the last 7 days (reads only).
 
 ### The cooling world act: the market decides, the pool acts (2026-11-05, ladder retirement PR 5, BINDING)
 

@@ -46,6 +46,7 @@ from orion.harness.runner import (
 )
 from orion.harness.step_stream import publish_harness_run_draft_preview
 from orion.harness.substrate_client import HarnessSubstrateClient
+from orion.llm.routes import DEEP_THINKER_ROUTE, turn_route_for_model_label
 from orion.schemas.harness_finalize import HarnessRunRequestV1, HarnessRunV1
 
 from .settings import settings
@@ -1107,15 +1108,18 @@ async def run_bus_worker(
     logger.info("starting lane=%s channel=%s", lane, channel)
 
     legacy_lock = asyncio.Lock()
+    # A deep thinker turn arrives on the chat queue but runs entirely on hecate, so it waits only
+    # for other deep thinker turns and no chat turn waits for it (issue #5154).
+    deep_thinker_lock = asyncio.Lock()
     tasks: set[asyncio.Task] = set()
     admitted_inflight: dict[str, asyncio.Task] = {}
 
-    async def dispatch(msg: dict[str, Any], admitted: bool) -> None:
+    async def dispatch(msg: dict[str, Any], admitted: bool, lock: asyncio.Lock) -> None:
         try:
             if admitted:
                 await _handle_bus_message(bus, msg)
             else:
-                async with legacy_lock:
+                async with lock:
                     await _handle_bus_message(bus, msg)
         except asyncio.CancelledError:
             raise
@@ -1146,7 +1150,8 @@ async def run_bus_worker(
                 key = f"{request.correlation_id}:{fence.lease_id}:{fence.generation}"
                 if key in admitted_inflight:
                     return
-            task = asyncio.create_task(dispatch(msg, admitted))
+            deep = turn_route_for_model_label(body.get("fcc_model_label")) == DEEP_THINKER_ROUTE
+            task = asyncio.create_task(dispatch(msg, admitted, deep_thinker_lock if deep else legacy_lock))
             tasks.add(task)
             task.add_done_callback(finished)
             if key is not None:

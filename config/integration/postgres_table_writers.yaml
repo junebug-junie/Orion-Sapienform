@@ -411,6 +411,12 @@ services:
     - name: public.experience_shown
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
+    - name: public.attention_contest_gap
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/attention_win_offers.py
+    - name: public.attention_win_offer
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-durable-runs/app/attention_win_offers.py
     - name: public.prime_thought_attention
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/prime_thought_attention.py
@@ -460,6 +466,15 @@ services:
     - name: public.personality_weight_history
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/personality_store.py
+    - name: public.prime_presence_event
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/prime_presence.py
+    - name: public.prime_presence_switch
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/prime_presence.py
+    - name: public.prime_surprise_read
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/prime_presence.py
     - name: public.referent_alias
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/memory/referents/store.py

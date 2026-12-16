@@ -31,6 +31,7 @@ from orion.schemas.gpu_pool import GPU_POOL_EVENT_CHANNEL, GPU_POOL_EVENT_KIND
 from orion.schemas.resource_admission import RESOURCE_EVENT_CHANNEL, RESOURCE_EVENT_KIND, ResourceEventV1
 from orion.schemas.memory_episode import MEMORY_EPISODE_CLOSED_KIND
 from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CHOICE_KIND
+from orion.schemas.presence import PRIME_PRESENCE_CHANNEL, PRIME_PRESENCE_EVENT_KIND
 
 from app.rhythm_routes import router as rhythm_router
 from app.settings import get_settings
@@ -63,6 +64,9 @@ dream_day: Any = None       # app.dream_day_poll.DreamDayTicker while DREAM_DAY_
 _dream_day_task: asyncio.Task | None = None
 experience_graph: Any = None  # app.experience_graph.ExperienceGraphLoop while the service is enabled
 _experience_graph_task: asyncio.Task | None = None
+presence_recorder: Any = None  # app.prime_presence.PresenceRecorder: stores each change of Prime's presence
+_presence_recorder_task: asyncio.Task | None = None
+surprise_nudge: Any = None  # app.prime_presence.SurpriseNudge: tells Prime a surprise was stored
 rhythm_measure: Any = None  # app.rhythm_measure_loop.RhythmMeasureLoop while the service is enabled
 _rhythm_measure_task: asyncio.Task | None = None
 situation: Any = None
@@ -74,6 +78,8 @@ relief_loop: Any = None     # app.relief_store.ReliefLoop while ORION_PHYSIOLOGY
 HTTP_EMBED_WAIT_SEC = 0.25  # personality care: the most an HTTP bid waits for its object text's embedding
 cooling_act: Any = None     # app.cooling_act.CoolingAct while ORION_COOLING_ACT_ENABLED (ladder retirement PR 5)
 _cooling_act_task: asyncio.Task | None = None
+attention_wins: Any = None  # app.attention_win_offers.AttentionWinOffers while ATTENTION_WIN_OFFERS_ENABLED
+_attention_wins_task: asyncio.Task | None = None
 _relief_task: asyncio.Task | None = None
 _market_refresh_task: asyncio.Task | None = None   # keeps the bid market's history warm (issue #3382)
 chronicle: Any = None
@@ -116,6 +122,10 @@ def _chassis_cfg() -> ChassisConfig:
 
 
 async def _handle_request(env: BaseEnvelope) -> None:
+    if env.kind == PRIME_PRESENCE_EVENT_KIND:
+        if presence_recorder is not None:
+            presence_recorder.nudge()  # the change itself is read from Prime's saved state
+        return
     if env.kind == CLAUDE_LIMIT_KIND:
         # The physiology node's claude constraint: keep the latest observation per kind.
         if claude_limits is not None:
@@ -705,7 +715,8 @@ def _build_chronicle():
                                             ("rhythm_measure", s.rhythm_census_emit_enabled),
                                             ("body_change_review", s.body_change_review_temporal_enabled))
                                     if not on)),
-                      cfg=cfg, now=lambda: datetime.now(timezone.utc), salience=_salience_book())
+                      cfg=cfg, now=lambda: datetime.now(timezone.utc), salience=_salience_book(),
+                      committed=surprise_nudge.committed if surprise_nudge is not None else None)
 
 
 def _salience_book():
@@ -745,11 +756,13 @@ async def lifespan(app: FastAPI):
     global runner, rpc_bus, hunter, heartbeat, _sweep_task, admission, _admission_task, _reconcile_task
     global field_notes, _field_notes_task, reminiscence, _reminiscence_task, dream_day, _dream_day_task
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
+    global attention_wins, _attention_wins_task
     global relief_loop, _relief_task
     global checkpoint_prune, _checkpoint_prune_task
     global core_pages, _core_pages_task, _market_refresh_task
     global rhythm_measure, _rhythm_measure_task
     global experience_graph, _experience_graph_task
+    global presence_recorder, _presence_recorder_task, surprise_nudge
     from app.runner import DurableRunner
 
     try:
@@ -808,6 +821,18 @@ async def lifespan(app: FastAPI):
             _experience_graph_task = asyncio.create_task(experience_graph.run_forever(_stop), name="experience-graph")
         else:
             logger.info("experience_graph_not_started reason=EXPERIENCE_GRAPH_ENABLED=false")
+        if _settings.prime_presence_enabled and _settings.orion_bus_enabled:
+            from app.prime_presence import PresenceRecorder, SurpriseNudge
+
+            async def _hunger_ids() -> list[str]:
+                body = await hunger_inputs_body("prime", reader="surprise_nudge")
+                return [s["event_id"] for s in body["surprises"]]
+
+            presence_recorder = PresenceRecorder(_checkpointer_cm, lambda: rpc_bus.redis if rpc_bus is not None else None,
+                                                 retention_days=_settings.temporal_self_event_retention_days)
+            _presence_recorder_task = asyncio.create_task(presence_recorder.run_forever(_stop), name="prime-presence")
+            surprise_nudge = SurpriseNudge(_hunger_ids, lambda: rpc_bus, lambda: ServiceRef(
+                name=_settings.service_name, version=_settings.service_version, node=_settings.node_name))
         if _settings.checkpoint_prune_mode != "off":
             from app.checkpoint_prune import PrunePoller
 
@@ -843,6 +868,16 @@ async def lifespan(app: FastAPI):
                 cooling_act = CoolingAct(settings=_settings, store=CoolingActStore.from_uri(_checkpoint_dsn()),
                                          market_getter=lambda: market, bus_getter=lambda: rpc_bus)
                 _cooling_act_task = asyncio.create_task(cooling_act.run(_stop))
+        if _settings.attention_win_offers_enabled:
+            if market is None or _checkpointer_cm is None:
+                logger.warning("attention_win_reader_not_started reason=%s", "no_market" if market is None else "no_db")
+            else:
+                from app.attention_win_offers import AttentionWinOffers
+
+                attention_wins = AttentionWinOffers(
+                    test_id=_settings.attention_win_test_id, tick_sec=_settings.attention_win_offers_tick_sec,
+                    pool_getter=lambda: _checkpointer_cm, market_getter=lambda: market)
+                _attention_wins_task = asyncio.create_task(attention_wins.run(_stop))
         if _settings.orion_core_pages_enabled:
             if rpc_bus is None and _checkpointer_cm is None:
                 logger.warning("core_page_fold_not_started reason=no_bus_no_db (nothing can record it)")
@@ -916,6 +951,8 @@ async def lifespan(app: FastAPI):
                 patterns.append(_settings.claude_limit_channel)
             if personality is not None:
                 patterns.append(PERSONALITY_CHOICE_CHANNEL)
+            if presence_recorder is not None:
+                patterns.append(PRIME_PRESENCE_CHANNEL)
             hunter = Hunter(_chassis_cfg(), handler=_handle_request, patterns=patterns)
             await hunter.start_background()
             logger.info("durable_runs_listening channel=%s", _settings.request_channel)
@@ -944,10 +981,14 @@ async def lifespan(app: FastAPI):
             _rhythm_measure_task.cancel()
         if _experience_graph_task is not None:
             _experience_graph_task.cancel()
+        if _presence_recorder_task is not None:
+            _presence_recorder_task.cancel()
         if _core_pages_task is not None:
             _core_pages_task.cancel()
         if _cooling_act_task is not None:
             _cooling_act_task.cancel()
+        if _attention_wins_task is not None:
+            _attention_wins_task.cancel()
         if _relief_task is not None:
             _relief_task.cancel()
             await asyncio.gather(_relief_task, return_exceptions=True)
@@ -1018,6 +1059,8 @@ async def health() -> dict[str, Any]:
         "physiology_market": market.health() if market is not None else None,
         # Ladder retirement PR 5: the cooling world act (counts, last tick, the open want).
         "cooling_act": cooling_act.health() if cooling_act is not None else None,
+        # Blind: wins seen today and errors by type only (app/attention_win_offers.py).
+        "attention_wins": attention_wins.health() if attention_wins is not None else None,
         # PR field notes Patch 2: the last poll (merged PRs seen, runs submitted, code records written).
         "field_note_poll": field_notes.health() if field_notes is not None else None,
         # Daily reminiscence Patch 2: the last tick's decision (episode, week, run submitted or why not).
@@ -1026,6 +1069,9 @@ async def health() -> dict[str, Any]:
         "dream_day_tick": dream_day.health() if dream_day is not None else None,
         # Layer A1: last daily clock measure (windows written, clocks skipped, agent-card load).
         "experience_graph": experience_graph.health() if experience_graph is not None else None,
+        "prime_presence": presence_recorder.health() if presence_recorder is not None else None,
+        "surprise_nudge": ({"sent": surprise_nudge.sent, "last_error": surprise_nudge.last_error}
+                           if surprise_nudge is not None else None),
         "rhythm_measure": rhythm_measure.health() if rhythm_measure is not None else None,
         # Core memory pages: the last page:juniper fold tick (decision, version, check; no text). Kept as
         # its own key so existing readers of /health see the same shape.
@@ -1652,18 +1698,34 @@ HUNGER_JUNIPER_LOOKBACK_DAYS = 30  # her usual gap between conversations: 30 day
 
 
 @app.get("/temporal-self/hunger")
-async def temporal_self_hunger(organ: str):
+async def temporal_self_hunger(organ: str, due: Optional[str] = None):
     """Inputs of Prime's needs that live in Postgres (integration design Part B; drives in orion/prime/hunger.py):
     other organs' uncited experiences of the last 24 h whose outcome surprisal is at least ln 10, at most
     HUNGER_SURPRISES_CAP picked by orion.prime.hunger.pick_surprises (shared bet primitives B0), and Juniper's
     messages to Orion of the last 30 days (``TemporalHungerInputsV1``). Read-only: no
     ``experience_shown`` row, so polling it never counts as a shown now. The physiology tick's need vector
-    (needs-not-cost Patch 1, app.needs_reader) reads the same body through ``hunger_inputs_body``."""
+    (needs-not-cost Patch 1, app.needs_reader) reads the same body through ``hunger_inputs_body``. ``due`` (Prime only):
+    when this read would have run with no message. The first read of each surprise is stored with it
+    (``prime_surprise_read``), so the wait with the message can be set beside the wait without it."""
     from orion.integration.organs import load_organs
 
     if organ not in load_organs().organs:
         raise HTTPException(422, f"unknown organ {organ!r}; registered: {', '.join(load_organs().organs)}")
-    return await hunger_inputs_body(organ)
+    body = await hunger_inputs_body(organ)
+    if organ == "prime" and presence_recorder is not None:
+        from datetime import datetime
+
+        from app.prime_presence import record_reads
+
+        try:
+            due_at = datetime.fromisoformat(due) if due else None
+        except ValueError:
+            raise HTTPException(422, "due must be an ISO time with a zone") from None
+        if due_at is not None and due_at.tzinfo is None:
+            raise HTTPException(422, "due must be an ISO time with a zone")
+        await record_reads(_checkpointer_cm, [s["event_id"] for s in body["surprises"]],
+                           read_at=datetime.fromisoformat(body["as_of"]), due_at=due_at)
+    return body
 
 
 async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:

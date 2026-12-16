@@ -29,7 +29,7 @@ test('the pill counts hosts at rest and says nothing while all are awake', () =>
 });
 
 test('the confirm says what is lost and that nothing is powered', () => {
-  assert.match(confirmText('circe', 'rest', false), /no model to think or chat with[\s\S]*does not power it off/);
+  assert.match(confirmText('circe', 'rest', false), /no model for ordinary chat[\s\S]*sends Orion a chat message[\s\S]*does not power it off/);
   assert.match(confirmText('circe', 'wake', false), /does not power it on/);
   assert.doesNotMatch(confirmText('circe', 'rest', true), /does not power/);
 });
@@ -96,6 +96,39 @@ test('click, confirm, post, render', {skip: !JSDOM && 'jsdom not installed'}, as
   assert.deepEqual([pill.hidden, pill.textContent], [false, 'rest ?'], 'unreadable never looks like all awake');
   assert.match(pill.title, /Cannot read the rest record \(bus_unavailable\)/);
   assert.match(document.getElementById('restModeNotice').textContent, /bus_unavailable/);
+  // Orion is owed a message: one claim, then one send through the chat. A running turn or a lost claim sends nothing.
+  const said = [];
+  let inTurn = true;
+  let sendFails = true;
+  globalThis.OrionHubChat = {ready: () => !inTurn, say: async (text, source, id) => {
+    if (sendFails) throw new Error('chat_not_ready');
+    said.push([text, source, id]);
+  }};
+  calls.length = 0;
+  const owed = {hosts: [host()], power_control: false, note: {id: 'circe:resting:t', host: 'circe'}, text: 'I am putting circe to rest.', source: 'hub_rest_note'};
+  const warnings = [];
+  const realWarn = console.warn;
+  console.warn = (words) => warnings.push(words);
+  reply = {ok: true, body: owed};
+  await modal.refresh();
+  await tick();
+  assert.deepEqual(calls.map(([u]) => u), ['/api/rest-mode/state'], 'not claimed while a turn is running');
+  inTurn = false;
+  await modal.refresh();
+  await tick();
+  assert.deepEqual(JSON.parse(calls.at(-1)[1].body), {id: 'circe:resting:t'}, 'a failed send is never reported as sent');
+  assert.match(warnings.at(-1), /message to Orion failed \(chat_not_ready\)/);
+  sendFails = false;
+  await modal.refresh();
+  await tick();
+  assert.deepEqual(said, [['I am putting circe to rest.', 'hub_rest_note', 'circe:resting:t']]);
+  assert.deepEqual(JSON.parse(calls.at(-1)[1].body), {id: 'circe:resting:t', sent: true});
+  globalThis.fetch = async (url) => (url.endsWith('/note') ? {ok: false, status: 409, json: async () => ({detail: 'rest_note_not_owed'})}
+    : {ok: true, json: async () => owed});
+  await modal.refresh();
+  await tick();
+  assert.equal(said.length, 1, 'another tab claimed it');
+  console.warn = realWarn;
   // Two reads overlap (slow Redis): each still draws, unless something newer already has.
   const waiting = [];
   globalThis.fetch = () => new Promise((r) => waiting.push((status) => r({ok: true, json: async () => ({hosts: [host({status, alarms_held: status === 'resting'})]})})));
@@ -110,4 +143,41 @@ test('click, confirm, post, render', {skip: !JSDOM && 'jsdom not installed'}, as
   assert.equal(pill.hidden, true, 'a late older reply never replaces a newer one');
   modal.close();
   assert.ok(document.getElementById('restModeModalRoot').classList.contains('hidden'));
+});
+
+// Between a pull (static files change at once) and the Hub restart, the new page reads a state with no `note` field.
+test('a new page on an old Hub warns once, sends nothing, and the mark still lands', {skip: !JSDOM && 'jsdom not installed'}, async () => {
+  const dom = new JSDOM(`<button id="restModeOpenBtn"></button><div id="restModeModalRoot" class="hidden">
+    <div id="restModeModalBackdrop"></div><button id="restModeModalClose"></button>
+    <div id="restModeHosts"></div><div id="restModeNotice"></div></div>`);
+  const tick = () => new Promise((r) => setImmediate(r));
+  const urls = [];
+  const said = [];
+  const warnings = [];
+  const realWarn = console.warn;
+  console.warn = (words) => warnings.push(words);
+  try {
+    Object.assign(globalThis, {
+      document: dom.window.document, confirm: () => true, setInterval: () => 1, clearInterval: () => {},
+      OrionHubChat: {ready: () => true, say: async (text) => { said.push(text); }},
+      fetch: async (url) => {
+        urls.push(url);
+        const resting = urls.includes('/api/rest-mode/mark');
+        return {ok: true, json: async () => ({hosts: [host(resting ? {status: 'resting', alarms_held: true} : {})], power_control: false})};
+      },
+    });
+    const modal = mount();
+    await tick();
+    await modal.refresh();
+    await modal.mark('circe', 'rest', false);
+    await modal.refresh();
+    await tick();
+    assert.equal(document.getElementById('restModeHosts').firstChild.dataset.tone, 'resting', 'the mark landed');
+    assert.ok(!urls.includes('/api/rest-mode/note'), 'an old Hub has no such route');
+    assert.deepEqual(said, []);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /this page and the Hub are different versions/);
+  } finally {
+    console.warn = realWarn;
+  }
 });

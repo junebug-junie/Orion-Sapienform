@@ -14,7 +14,8 @@ RPC timeout. Which lane a turn's request goes out on is decided once, Hub-side, 
 resolved model label that already picks the turn's model (`orion.hub.turn_orchestrator
 ._is_agent_compute_lane`) — not from "who called it" — so a manual Mode=Agent+Compute=Agent chat
 turn shares the agent lane with curiosity (they already share one GPU), while ordinary chat never
-waits behind either. See `orion/fcc/turn_lock.py` for why concurrent turns sharing the FCC
+waits behind either. A deep thinker turn (hecate) arrives on the chat queue but has its own lock there,
+so it and a chat turn run at the same time; two deep thinker turns run one after the other. See `orion/fcc/turn_lock.py` for why concurrent turns sharing the FCC
 sandbox checkout is already a supported, pre-existing case, not a new risk this introduces.
 
 ## Channels

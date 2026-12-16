@@ -63,6 +63,7 @@ Six writers fill `experience_edge` from stored records. None read camera records
 - `services/orion-sql-writer/app/vision_office_sessions.py`: no more cut-down copies.
 - `orion/exploration/findings.py`: two sightings of one visit are not a find.
 - Three test files, one for each.
+- `services/orion-llm-gateway/tests/test_inference_clocks.py`: test only, and not part of the sight work. A timing test failed here in CI, and on branch `feat/review-two-hours` the same day. Its timer started before the gateway's clock, so a slow runner made the wait look short. It now starts when the gateway asks for a slot.
 
 ## Schema / bus / API changes
 
@@ -91,6 +92,8 @@ services/orion-explorer tests: 56 passed
 services/orion-sql-writer office visit tests, with Postgres: 32 passed
 check_env_template_parity, check_integration_seam, check_cortex_routing, check_postgres_table_writers: ok
 git diff --check: clean
+services/orion-llm-gateway/tests/test_inference_clocks.py: 46 passed
+  with 0.15 s added before the call, the old helper fails as in CI and the new one passes
 ```
 
 An earlier full durable-runs run had one timeout in `physiology_market.py`, outside this change, on a busy host. It did not come back.

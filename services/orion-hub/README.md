@@ -5403,6 +5403,8 @@ Routes: `GET /api/projects`, `GET /api/projects/runs/{run_id}` (`scripts/project
 
 A step's own `correlation_id` is the run's id, not the turn's. The turn id is `step_correlation_id` in the run's `run.started` events; that is what `orion_turn_step` and `harness_turn_trace` are stored under. Tool arguments are cut short in that record (issue #5239).
 
+A run belongs to the project of the step row that names it. An open run has no step row, so its `quote_ref` decides, checked against the folder it works in. Hub logs `projects_run_project_mismatch` when these disagree or the `quote_ref` is missing, and the card says so when an open run matches no listed project. The card reads the newest 500 project-step runs; past that, an older step's turn shows as "could not be looked up".
+
 ## Rest mode
 
 Operator Tools has a Rest mode window: mark circe or hecate as resting, or wake them. It turns no machine off. The button asks cortex for `skills.mesh.rest.v1`; Hub does not write the record. Her page then tells Orion through unified chat, once when a rest starts and once when the machine is back (`POST /api/rest-mode/note` claims each message). While circe rests, curiosity runs and outreach wait. An urgent run that cannot start still alarms and emails, and says Orion is resting. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

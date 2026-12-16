@@ -96,7 +96,7 @@ None.
 ## Tests run
 
 ```text
-tests/test_projects_routes.py + tests/test_wants_routes.py   65 passed
+tests/test_projects_routes.py + tests/test_wants_routes.py   67 passed
 tests/test_projects_routes_pg.py (throwaway postgres:15)      2 passed
 Hub page tests, wants, memory pages, intention order        125 passed
 node --test on every Hub *.test.js                          534 passed, 0 failed
@@ -157,6 +157,13 @@ None. The card has no model output or scored behavior to measure.
 - Finding (Orion's second review): four deploy tests look like Orion's projects, and the plan line had no date.
   - Fix: a project that no turn of Orion's opened says so. The plan line says when the file last changed.
   - Evidence: `test_a_project_no_turn_opened_is_told_apart`, `projects.test.js`
+
+- Finding (Orion's third review): the mismatch log could only fire after a step closed, so an open run on the wrong card went unseen.
+  - Fix: an open run is also checked against the folder it works in. One with no project note still lands on its own card, and one that matches no listed project is said on the card.
+  - Evidence: `test_an_open_run_is_checked_against_the_folder_it_works_in`
+- Finding (Orion's third review): past 500 runs the card would say "not recorded" about a run it never read.
+  - Fix: it says it could not look it up.
+  - Evidence: `test_a_cut_list_of_runs_makes_a_missing_run_unknown_not_none`
 
 Also found while testing: Hub's Python 3.10 refuses times with one or two decimals, which Postgres does write. They are now read.
 

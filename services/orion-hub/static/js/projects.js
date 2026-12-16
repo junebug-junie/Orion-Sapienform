@@ -14,6 +14,7 @@
   const NOTE_TEXT = {
     orion_project_step_unavailable: "The project steps table is not set up, so steps are not shown.",
     durable_runs_unavailable: "The run tables could not be read, so this card cannot say whether a step is running.",
+    open_run_without_project: "A project step is open, but it matches no project listed here.",
     orion_turn_step_unavailable: "The table of recorded turn steps is not set up.",
     harness_turn_trace_unavailable: "The table of closing replies is not set up.",
   };

@@ -344,6 +344,30 @@ def test_a_step_row_decides_which_project_its_run_belongs_to(root, caplog):
     assert "projects_run_project_mismatch" in caplog.text
 
 
+def test_an_open_run_is_checked_against_the_folder_it_works_in(root, caplog):
+    other = "proj_222222222222"
+    one = [_project(workdir=str(root))]
+    body = _list(projects=one, runs=[_run(workdir=str(root))])
+    assert body["projects"][0]["open_run"] and body["notes"] == [] and "mismatch" not in caplog.text
+    # No quote_ref: the folder still puts it on its own card.
+    assert _list(projects=one, runs=[_run(quote_ref=None, workdir=str(root))])["projects"][0]["open_run"]
+    assert "projects_run_project_mismatch" in caplog.text
+    caplog.clear()
+    body = _list(projects=one, runs=[_run(quote_ref="orion_project:" + other, workdir=str(root))])
+    assert "projects_run_project_mismatch" in caplog.text
+    assert body["projects"][0]["open_run"] is None and body["notes"] == ["open_run_without_project"]
+
+
+def test_a_cut_list_of_runs_makes_a_missing_run_unknown_not_none(root, monkeypatch):
+    def card():
+        return _list(projects=[_project(workdir=str(root))], steps=[_step()],
+                     runs=[_run(terminal="completed")])["projects"][0]
+
+    assert (card()["steps"][0]["turn_link"], card()["unclosed_known"]) == ("none", True)
+    monkeypatch.setattr(pr, "MAX_RUNS", 1)
+    assert (card()["steps"][0]["turn_link"], card()["unclosed_known"]) == ("unknown", False)
+
+
 def test_a_project_no_turn_opened_is_told_apart(root):
     seen = [_list(projects=[_project(workdir=str(root), **over)])["projects"][0]["opened_in_turn"]
             for over in ({"opened_corr": "turn-1"}, {"opened_corr": ""}, {})]

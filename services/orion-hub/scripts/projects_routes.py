@@ -50,7 +50,7 @@ router = APIRouter(prefix="/api/projects", tags=["projects"])
 
 MAX_PROJECTS = 50
 MAX_STEPS = 50  # closed steps listed per project; the counts cover all of them
-MAX_RUNS = 500
+MAX_RUNS = 500  # newest project-step runs, all projects together; when cut, a missing run is "unknown", never "none"
 MAX_FILES = 20
 MAX_TURNS = 3  # tries of one step, newest kept
 MAX_TURN_STEPS = 200
@@ -94,6 +94,7 @@ WITH r AS MATERIALIZED (
 )
 SELECT r.run_id, r.control, r.terminal, r.created_at, r.updated_at,
        r.request->>'correlation_id' AS correlation_id, r.request->'brief'->>'quote_ref' AS quote_ref,
+       r.request->'brief'->>'workdir' AS workdir,
        r.request->'brief'->>'head_before' AS head_before, r.request->'brief'->>'head_before_ok' AS head_before_ok,
        r.request->'brief'->>'timeout_sec' AS timeout_sec,
        e.event AS last_event, e.generated_at AS last_event_at, e.error,
@@ -460,13 +461,16 @@ def _step_card(step: dict[str, Any], folder: Optional[str], run: Optional[dict[s
 
 
 def _project_of(run: dict[str, Any], owner: dict[Any, str]) -> str:
-    """The project a run belongs to. A step row that names the run wins over the run's own quote_ref, so the card
-    never tells the state of one run beside the turn of another."""
+    """The project a run belongs to: the step row that names it, else its quote_ref, else the folder it works in.
+
+    An open run has no step row yet, so the folder is what its quote_ref is checked against."""
     quoted = str(run.get("quote_ref") or "").removeprefix(QUOTE_PREFIX)
-    stepped = owner.get(run.get("correlation_id"))
-    if stepped and stepped != quoted:
-        logger.warning("projects_run_project_mismatch run=%s step_project=%s quoted=%s", run.get("run_id"), stepped, quoted)
-    return stepped or quoted
+    folder = Path(str(run.get("workdir") or "")).name
+    stepped = owner.get(run.get("correlation_id")) or ""
+    if len({stepped, quoted, folder} - {""}) > 1 or not quoted:
+        logger.warning("projects_run_project_mismatch run=%s step_project=%s quoted=%s folder=%s",
+                       run.get("run_id"), stepped, quoted, folder)
+    return stepped or quoted or folder
 
 
 def _unclosed(run: dict[str, Any], closed_corrs: set[Any], now: datetime) -> bool:
@@ -477,19 +481,24 @@ def _unclosed(run: dict[str, Any], closed_corrs: set[Any], now: datetime) -> boo
 
 
 def build_cards(projects: list[dict[str, Any]], steps: Optional[list[dict[str, Any]]],
-                runs: Optional[list[dict[str, Any]]], prime: dict[str, Any], now: datetime) -> list[dict[str, Any]]:
-    """Rows -> one card per project. Reads the project folders, so call it in a thread."""
+                runs: Optional[list[dict[str, Any]]], prime: dict[str, Any], now: datetime,
+                notes: list[str]) -> list[dict[str, Any]]:
+    """Rows -> one card per project. Reads the project folders, so call it in a thread. Adds to notes."""
     cards = []
     steps_on = project_steps_enabled()
     by_corr = {r.get("correlation_id"): r for r in runs or []}
     owner = {s["correlation_id"]: s.get("project_id") for s in steps or [] if s.get("correlation_id")}
     run_project = {r.get("run_id"): _project_of(r, owner) for r in runs or []}
+    listed = {p.get("project_id") for p in projects}
+    if any(not r.get("terminal") and run_project[r.get("run_id")] not in listed for r in runs or []):
+        notes.append("open_run_without_project")
+    runs_whole = runs is not None and len(runs) < MAX_RUNS
     for p in projects:
         pid = str(p.get("project_id") or "")
         mine = None if steps is None else [s for s in steps if s.get("project_id") == pid]
         my_runs = None if runs is None else [r for r in runs if run_project[r.get("run_id")] == pid]
         folder, problem = _folder_of(p)
-        step_cards = [_step_card(s, folder, by_corr.get(s.get("correlation_id")), runs is not None) for s in mine or []]
+        step_cards = [_step_card(s, folder, by_corr.get(s.get("correlation_id")), runs_whole) for s in mine or []]
         review = next((s for s in step_cards if s["review_verdict"]), None)
         closed_corrs = {s.get("correlation_id") for s in mine or []}
         active = p.get("status") == "active"
@@ -513,7 +522,7 @@ def build_cards(projects: list[dict[str, Any]], steps: Optional[list[dict[str, A
             # be read or are cut: its step may be in the part not read.
             "unclosed_runs": [_run_card(r, now) for r in my_runs or [] if _unclosed(r, closed_corrs, now)][:MAX_STEPS]
             if whole else [],
-            "unclosed_known": whole and my_runs is not None,
+            "unclosed_known": whole and runs_whole,
             "steps": step_cards,
         })
     return cards
@@ -550,7 +559,7 @@ async def list_projects(request: Request) -> dict[str, Any]:
                         move = await _optional(conn, notes, "orion_turn_step_unavailable", _LAST_MOVE_SQL, r["turn_id"])
                         r["last_move_at"] = move[0]["at"] if move else None
         prime = await _read_prime(now) if projects else parse_prime(None, None, None, now)
-        cards = await asyncio.to_thread(build_cards, projects, steps, runs, prime, now)
+        cards = await asyncio.to_thread(build_cards, projects, steps, runs, prime, now, notes)
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001

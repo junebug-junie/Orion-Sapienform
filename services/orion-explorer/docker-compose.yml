@@ -1,0 +1,54 @@
+services:
+  explorer:
+    logging:
+      driver: journald
+      options:
+        tag: "{{.Name}}"
+    build:
+      context: ../..
+      dockerfile: services/orion-explorer/Dockerfile
+    container_name: ${PROJECT}-explorer
+    restart: unless-stopped
+    networks:
+      - app-net
+    ports:
+      - "${EXPLORER_PORT:-8133}:8133"
+    environment:
+      - PROJECT=${PROJECT}
+      - SERVICE_NAME=${SERVICE_NAME:-orion-explorer}
+      - SERVICE_VERSION=${SERVICE_VERSION:-0.1.0}
+      - NODE_NAME=${NODE_NAME:-athena}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - ORION_BUS_URL=${ORION_BUS_URL}
+      - ORION_BUS_ENABLED=${ORION_BUS_ENABLED:-true}
+      - HEARTBEAT_INTERVAL_SEC=${HEARTBEAT_INTERVAL_SEC:-10}
+      # Own role orion_explorer. Not the root .env POSTGRES_URI (that URL is the superuser).
+      - POSTGRES_URI=${EXPLORER_PG_DSN}
+      - EXPLORER_ENABLED=${EXPLORER_ENABLED:-true}
+      - SCOUTS_SHADOW=${SCOUTS_SHADOW:-true}
+      - EXPLORER_CANDIDATES_ENABLED=${EXPLORER_CANDIDATES_ENABLED:-true}
+      - EXPLORER_PASS_SEC=${EXPLORER_PASS_SEC:-15}
+      - EXPLORER_WORKERS=${EXPLORER_WORKERS:-1}
+      - EXPLORER_DB_SECONDS_PER_DAY=${EXPLORER_DB_SECONDS_PER_DAY:-600}
+      - EXPLORER_LOOK_STEPS=${EXPLORER_LOOK_STEPS:-6}
+      - EXPLORER_LOOK_DB_SECONDS=${EXPLORER_LOOK_DB_SECONDS:-30}
+      - EXPLORER_LOOK_WALL_SECONDS=${EXPLORER_LOOK_WALL_SECONDS:-300}
+      - EXPLORER_SHARES_RESTING=${EXPLORER_SHARES_RESTING:-40/40/20}
+      - EXPLORER_SHARES_AROUSED=${EXPLORER_SHARES_AROUSED:-70/15/15}
+      - EXPLORER_WAITING_EXPIRES_HOURS=${EXPLORER_WAITING_EXPIRES_HOURS:-72}
+      - EXPLORER_NOW_URL=${EXPLORER_NOW_URL:-http://orion-athena-durable-runs:8121}
+      - EXPLORER_FALKORDB_URI=${EXPLORER_FALKORDB_URI:-redis://orion-athena-falkordb:6379}
+      - EXPLORER_FALKORDB_GRAPH=${EXPLORER_FALKORDB_GRAPH:-orion_substrate}
+      - EXPLORER_FALKORDB_USER=${EXPLORER_FALKORDB_USER:-}
+      - EXPLORER_FALKORDB_PASSWORD=${EXPLORER_FALKORDB_PASSWORD:-}
+      - EXPLORER_CHROMA_URL=${EXPLORER_CHROMA_URL:-http://orion-athena-vector-db:8000}
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8133/health', timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+networks:
+  app-net:
+    external: true

@@ -112,7 +112,8 @@ BLIND_WINDOWS = (("public.experience_shown_shuffle.shuffled", "orion_scope.exper
 # The comparison of modes (issue #5157) hides columns, not rows, and only while it runs: (the table never readable, the view,
 # the column, its window). No closing time stored: the test has not started and the column is open.
 MODE_WINDOWS = (("public.scout_look", "orion_scope.scout_look", "picked_by", "exploration_mode"),
-                ("public.scout_look", "orion_scope.scout_look", "reach", "exploration_mode"))
+                ("public.scout_look", "orion_scope.scout_look", "reach", "exploration_mode"),
+                ("public.exploration_work", "orion_scope.exploration_work", "mode", "exploration_mode"))
 
 
 def mode_window_sql(view: str, column: str, window: str) -> str:

@@ -1,0 +1,97 @@
+name: orion-explorer tests
+
+on:
+  pull_request:
+    paths:
+      - "services/orion-explorer/**"
+      - "orion/exploration/**"
+      - "orion/schemas/exploration.py"
+      - "orion/schemas/scout.py"
+      - "orion/schemas/presence.py"
+      - "orion/schemas/registry.py"
+      - "orion/graph/falkor_client.py"
+      - "orion/substrate/neighborhood*.py"
+      - "orion/dig/wants.py"
+      - "orion/dig/project.py"
+      - "orion/refs.py"
+      - "orion/temporal_self/now.py"
+      - "config/integration/organs.yaml"
+      - "config/integration/postgres_table_writers.yaml"
+      - "config/rhythm/clocks.yaml"
+      - "scripts/check_orion_explorer_writes_live.py"
+      - "scripts/sql/2026-12-16_create_role_orion_explorer.sql"
+      - "scripts/sql/2026-12-16_grant_orion_readonly_exploration.sql"
+      - "scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql"
+      - "services/orion-sql-db/manual_migration_exploration_v1.sql"
+      - "services/orion-sql-db/manual_migration_scout_look_v1.sql"
+      - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"
+      - "services/orion-sql-db/manual_migration_temporal_self_event_v1.sql"
+      - "tests/test_orion_explorer_role_sql.py"
+      - ".github/workflows/orion-explorer-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "services/orion-explorer/**"
+      - "orion/exploration/**"
+      - "orion/schemas/exploration.py"
+      - "orion/schemas/scout.py"
+      - "orion/schemas/presence.py"
+      - "orion/schemas/registry.py"
+      - "orion/graph/falkor_client.py"
+      - "orion/substrate/neighborhood*.py"
+      - "orion/dig/wants.py"
+      - "orion/dig/project.py"
+      - "orion/refs.py"
+      - "orion/temporal_self/now.py"
+      - "config/integration/organs.yaml"
+      - "config/integration/postgres_table_writers.yaml"
+      - "config/rhythm/clocks.yaml"
+      - "scripts/check_orion_explorer_writes_live.py"
+      - "scripts/sql/2026-12-16_create_role_orion_explorer.sql"
+      - "scripts/sql/2026-12-16_grant_orion_readonly_exploration.sql"
+      - "scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql"
+      - "services/orion-sql-db/manual_migration_exploration_v1.sql"
+      - "services/orion-sql-db/manual_migration_scout_look_v1.sql"
+      - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"
+      - "services/orion-sql-db/manual_migration_temporal_self_event_v1.sql"
+      - "tests/test_orion_explorer_role_sql.py"
+      - ".github/workflows/orion-explorer-tests.yml"
+
+jobs:
+  explorer:
+    name: explorer — rules, ledger, readers and the role on a real Postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: explorertest
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      ORION_EXPLORER_TEST_DSN: postgresql://postgres:postgres@127.0.0.1:5432/explorertest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-explorer/requirements.txt
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r services/orion-explorer/requirements.txt pytest
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-explorer/requirements.txt
+      - name: The rules and the finding tests
+        run: PYTHONPATH=. python -m pytest orion/exploration/tests tests/test_orion_explorer_role_sql.py -q -p no:cacheprovider
+      - name: The service
+        run: cd services/orion-explorer && PYTHONPATH=../..:. python -m pytest tests -q -p no:cacheprovider
+      - name: "Planted eval (a planted bridge and a planted convergence are found, shuffled time is not)"
+        run: cd services/orion-explorer && PYTHONPATH=../..:. python evals/run_planted_eval.py

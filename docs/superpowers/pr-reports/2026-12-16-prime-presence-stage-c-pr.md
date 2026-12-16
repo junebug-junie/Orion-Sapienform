@@ -264,7 +264,7 @@ To stop it later: `EXPLORER_ENABLED=false` and `SCOUTS_ENABLED=false`, or Prime'
 - Concern: graph looks stop after each FalkorDB restart.
 - Mitigation: they are stored as unavailable, and `/health` says it. Issue #5267.
 
-Issues opened: issue #5252, issue #5253, issue #5266, issue #5267, issue #5268. Issues closed: none.
+Issues opened: issue #5252, issue #5253, issue #5266, issue #5267, issue #5268, issue #5269. Issues closed: none.
 
 ## PR link
 

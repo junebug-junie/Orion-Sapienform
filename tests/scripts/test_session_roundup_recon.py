@@ -32,7 +32,11 @@ def _fake(threads, turns, seats=None):
 
 
 def test_recon_exits_1_on_an_overdue_message_and_0_when_answered(monkeypatch, capsys):
-    old = (datetime.now(timezone.utc) - timedelta(hours=7)).isoformat()
+    # Half an hour past the bound of the shipped deadline; pinned, so a local .env cannot change the result.
+    deadline = recon.HUB_SETTINGS_DEFAULT_SEC
+    monkeypatch.setattr(recon, "hub_run_deadline", lambda: (deadline, "Hub settings default"))
+    overdue_after = recon.core.recon_bounds(deadline)[0]
+    old = (datetime.now(timezone.utc) - timedelta(seconds=overdue_after + 1800)).isoformat()
     threads = [{"thread_id": "t1", "status": "held", "status_reason": None, "pr_number": 4106,
                 "last_roundup_id": None, "updated_at": old}]
     turns = [{"thread_id": "t1", "seq": 1, "speaker": "session", "created_at": old, "meta": None}]
@@ -69,8 +73,14 @@ def test_run_deadline_source_order():
     assert source.startswith("services/orion-hub/") or source == "Hub settings default"
 
 
+def test_the_live_hub_container_is_never_read_from_a_test():
+    # The default reader was bound at import, so the fixture above did nothing and tests read the live Hub.
+    _, source = recon.hub_run_deadline({})
+    assert "container" not in source
+
+
 def test_recon_uses_hubs_bounds_and_prints_them(monkeypatch, capsys):
-    # A message 6.2 h old: overdue at the 6 h floor (deadline 3 h), not with Hub's 5 h deadline (6.5 h bound).
+    # A message 6.2 h old: overdue at the 6 h floor (deadline 3 h), not with the 18000 s deadline given below (6.5 h bound).
     old = (datetime.now(timezone.utc) - timedelta(hours=6.2)).isoformat()
     threads = [{"thread_id": "t1", "status": "held", "status_reason": None, "pr_number": 1,
                 "last_roundup_id": None, "updated_at": old}]

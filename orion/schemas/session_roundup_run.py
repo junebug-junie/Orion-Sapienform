@@ -75,7 +75,8 @@ class SessionRoundupBriefV1(BaseModel):
     session_id: str = Field(min_length=1, max_length=128)
     # What recall searches for: the threads' titles, not the whole prompt.
     retrieval_query: Optional[str] = Field(default=None, max_length=1000)
-    # The step's budget per attempt (the attempt timer and Hub's turn limit derive from it). Up to 2 h: Hub
-    # gives Orion up to an hour of tool-loop time per review, plus warm-up and the finalize reserve (4320 s).
-    # Raising this cap is consumer-first: deploy orion-durable-runs before Hub sends a brief above 3600.
+    # The step's budget per attempt (the attempt timer and Hub's turn limit derive from it). Hub gives
+    # Orion the whole 2 h per review attempt (7200 s, 2026-12-16): about 108 min of tool-loop time, the rest is
+    # warm-up and the finalize reserve. Raising this cap is consumer-first: deploy orion-durable-runs before Hub
+    # sends a brief above 7200.
     timeout_sec: float = Field(ge=60.0, le=7200.0)

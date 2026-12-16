@@ -302,3 +302,105 @@ console.log(JSON.stringify({{
     assert out["has_phase_table"] is True
     assert out["has_fallback_row"] is True
     assert out["has_orch_http"] is False
+
+
+def test_schema_invalid_semantic_is_a_failure_not_a_guardrail_filter() -> None:
+    out = _run_node(
+        f"""
+const fs = require('fs');
+const src = fs.readFileSync({json.dumps(str(MIND_PROVENANCE_JS))}, 'utf8');
+eval(src);
+const run = {{
+  result_jsonb: {{
+    diagnostics: ["semantic_schema_invalid"],
+    brief: {{
+      machine_contract: {{
+        "mind.llm_fail_open_to_deterministic": true,
+        "mind.llm_synthesis_failed_phase": "semantic_synthesis",
+        "mind.llm_synthesis_error_code": "semantic_schema_invalid",
+        "mind.semantic_claim_count": 0,
+        "mind.phase_telemetry": [{{
+          phase_name: "semantic_synthesis",
+          route: "quick",
+          ok: false,
+          parse_ok: true,
+          validation_ok: false,
+          status: "schema_invalid",
+          error: "semantic_schema_invalid:claims_missing:root_keys=semantic_claims",
+        }}],
+      }},
+    }},
+  }},
+}};
+const callouts = OrionMindProvenance.normalizeMindDerailments(run);
+console.log(JSON.stringify({{
+  ids: callouts.map(c => c.id),
+}}));
+"""
+    )
+    assert "semantic_failed" in out["ids"]
+    assert "semantic_filtered" not in out["ids"]
+
+
+def _semantic_cards(status: str, raw: int | None, filtered: int | None, **telemetry: bool) -> dict:
+    run = {
+        "result_jsonb": {
+            "brief": {
+                "machine_contract": {
+                    "mind.llm_synthesis_enabled": True,
+                    "mind.llm_synthesis_attempted": True,
+                    "mind.llm_fail_open_to_deterministic": True,
+                    "mind.llm_synthesis_failed_phase": "semantic_synthesis",
+                    "mind.llm_synthesis_error_code": "semantic_synthesis_empty",
+                    "mind.semantic_claim_count": 0,
+                    "mind.phase_telemetry": [
+                        {
+                            "phase_name": "semantic_synthesis",
+                            "ok": True,
+                            "parse_ok": True,
+                            "validation_ok": False,
+                            "status": status,
+                            "error": "semantic_synthesis_empty",
+                            "raw_claim_count": raw,
+                            "retained_claim_count": 0,
+                            "filtered_claim_count": filtered,
+                            **telemetry,
+                        }
+                    ],
+                }
+            }
+        }
+    }
+    return _run_node(
+        f"""
+const fs = require('fs');
+eval(fs.readFileSync({json.dumps(str(MIND_PROVENANCE_JS))}, 'utf8'));
+const cards = OrionMindProvenance.normalizeMindDerailments({json.dumps(run)});
+console.log(JSON.stringify(Object.fromEntries(cards.map(c => [c.id, c.severity]))));
+"""
+    )
+
+
+def test_a_reply_with_no_claims_is_not_blamed_on_the_guardrails() -> None:
+    cards = _semantic_cards("filtered", raw=0, filtered=0, normalized_from_wrapped_root=False)
+    assert cards["semantic_nothing_claimed"] == "info"
+    assert "semantic_filtered" not in cards
+    assert "llm_fail_open" not in cards  # an empty list is an answer, not a failure
+
+
+def test_an_empty_row_from_the_old_reader_says_the_claims_may_be_lost() -> None:
+    cards = _semantic_cards("filtered", raw=0, filtered=0)
+    assert cards["semantic_claims_maybe_lost"] == "warning"
+    assert "semantic_nothing_claimed" not in cards and "semantic_filtered" not in cards
+    assert "llm_fail_open" in cards
+
+
+def test_a_row_without_the_counts_keeps_the_guardrail_card() -> None:
+    cards = _semantic_cards("filtered", raw=None, filtered=None)
+    assert "semantic_filtered" in cards and "semantic_nothing_claimed" not in cards
+
+
+def test_claims_the_guardrails_removed_still_show_the_guardrail_card() -> None:
+    cards = _semantic_cards("filtered", raw=2, filtered=2)
+    assert cards["semantic_filtered"] == "warning"
+    assert "semantic_nothing_claimed" not in cards

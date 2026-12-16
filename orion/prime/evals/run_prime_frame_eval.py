@@ -31,6 +31,7 @@ would send to the model and checks it is something a mind could act on honestly:
                covers that.
 * starved_try  -- after a try that never reached the model, the next frame says so in Prime's own outcome
                lines, and that line is not a change (it cannot wake Prime by itself).
+* processes    -- the most that WHAT YOUR PROCESSES ARE DOING can show stays under PROCESSES_CHAR_CAP, and says how much is left out;
 * now          -- (integration patch 3) a full now (NOW_MAX_ITEMS items, 24 since #4752, TemporalNowV1-valid, labels at the 200-char cap) adds
                the WHAT YOUR ORGANS LIVED section with every item's [experience:<id>], the frame stays under
                NOW_FRAME_CHAR_CAP, the dashboard's runs are not in the frame, and apply_answer keeps only shown cites, at most 3;
@@ -47,8 +48,9 @@ from __future__ import annotations
 import json
 import re
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import get_args
 
 from orion.curiosity.focus import FocusRow, format_focus_section
 from orion.prime.acts import settle_nomination
@@ -61,6 +63,8 @@ FRAME_CHAR_CAP = 12000
 # 3.5k tokens. Live 24 h nows rendered 5.6k chars mean, 6.2k max for the whole section (2026-12-09 measurement, PR
 # report), so a real frame stays near 8.5k.
 NOW_FRAME_CHAR_CAP = 14000
+# WHAT YOUR PROCESSES ARE DOING (issue #5158) comes on top of that frame, with every part of it full: about 3k tokens more.
+PROCESSES_CHAR_CAP = 9000
 
 
 def _inputs(data: dict, **errors) -> FrameInputs:
@@ -271,8 +275,43 @@ def _now_check(state: PrimeStateV1, data: dict) -> tuple[str, bool, str]:
                        f"cite in reply template={in_template}")
 
 
+def _processes_check() -> tuple[str, bool, str]:
+    """More of everything than the section shows: it stays bounded, and says how many are left out."""
+    from orion.prime import agenda as ag
+    from orion.prime.processes import HEADER, ITEMS_SHOWN, LOOKS_SHOWN, THREADS_SHOWN, ProcessInputs, process_lines
+    from orion.schemas.agenda import LOOKS_OPEN_MAX, AgendaFindingV1, CommissionedLookV1
+    from orion.schemas.exploration import Domain
+
+    now, domains = datetime(2026, 12, 16, 12, tzinfo=timezone.utc), get_args(Domain)
+    ref = lambda kind, n: f"{kind}:{n:032x}"  # noqa: E731
+    held = [ref("curiosity_run", t) for t in range(2 * THREADS_SHOWN)]
+    agenda = ag.new_agenda(now)
+    for n in range(len(held) * 2 * ITEMS_SHOWN):
+        about = held[n % len(held)]
+        agenda = ag.admit(agenda, [AgendaFindingV1(
+            finding_id=f"{n:032x}", kind="connection", things=[about, ref("experience", n)], evidence_refs=[ref("experience", n)], source_keys=[ref("experience", n)],
+            upstream=ref("experience", n), linked_refs=[], hub_things=[], chain_id=f"{n:032x}", started_by_prime=False, names_prime_act=None, measure=1.0,
+            found_at=now, label="x" * 300, start_ref=about, domain="memory")], held=held, now=now)
+    for n in range(LOOKS_OPEN_MAX):
+        agenda, why = ag.commission(agenda, CommissionedLookV1(request_id=f"{n:032x}", start_ref=ref("graph_node", n), domain="graph", why="y" * 300,
+                                                               asked_at=now, thought_id="t"), now)
+        assert why is None, why
+    states = ["running", "requested", "done", "failed", "refused"]
+    looks = [{"work_id": f"{n:032x}", "domain": domains[n % len(domains)], "start_ref": ref("graph_node", n), "state": states[n % len(states)],
+              "reason": "r" * 300 if states[n % len(states)] in ("failed", "refused") else None, "steps": 2, "steps_max": 6, "found": 0} for n in range(60)]
+    warm = [ref("graph_node", n) for n in range(50)]
+    census = {d: {"regions": 22, "looked_at": 10, "counts": {"steady": 6, "changed": 2, "not_calibrated": 2}, "unavailable": ["one", "two"]}
+              for d in domains}
+    lines, shown = process_lines(ProcessInputs(agenda=agenda, warm=warm, labels={w: "z" * 300 for w in warm}, looks=looks, census={"regions_unread": None, **census},
+                                               regions=[], body=[{"series_id": f"series_{n}", "rows": 9, "nats": 0.1} for n in range(40)]), now)
+    size = len("\n".join([HEADER, *lines]))
+    ok = size <= PROCESSES_CHAR_CAP and len(shown.threads) == THREADS_SHOWN < len(agenda.threads) and len(shown.requests) == LOOKS_SHOWN
+    return "processes", ok, (f"{size} chars (cap {PROCESSES_CHAR_CAP}); {len(shown.threads)} of {len(agenda.threads)} threads, "
+                             f"{len(shown.requests)} of {LOOKS_OPEN_MAX} looks Prime asked for")
+
+
 def main() -> int:
-    results = run()
+    results = [*run(), _processes_check()]
     for name, ok, detail in results:
         print(f"{'PASS' if ok else 'FAIL'} {name}: {detail}")
     return 0 if all(ok for _, ok, _ in results) else 1

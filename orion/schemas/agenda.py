@@ -41,6 +41,7 @@ LOOKS_OPEN_MAX = 5          # looks Prime asked for that have not ended
 DIRECTIONS_MAX = 100        # [directions]
 REFUSALS_MAX = 50           # [refused]
 SPLITS_MAX = 20             # [splits] splits one thread remembers
+LOOKED_AT_MAX = 2000        # [looked_at] ids each of ``joined`` and ``left_off`` remembers
 FINDINGS_PAGE_MAX = 500     # entries of one GET /exploration/findings
 THINGS_MAX = 20
 LINKED_MAX = 60             # refs one stored link away
@@ -64,7 +65,8 @@ LookState = Literal["asked", "admitted", "refused", "done", "expired"]
 # ``changed``, ``stable``: the newest look at the region that could be graded. ``unread``: it could not be read, so nobody knows.
 RegionStatus = Literal["changed", "stable", "unread"]
 # Why a finding adds no support to its thread.
-NoSupport = Literal["started_by_prime", "names_prime_act", "grading_unread", "not_independent", "nothing_checked", "set_aside",
+# ``grading_unknown``: its record was not read, or does not say. Judged again when the record is there.
+NoSupport = Literal["started_by_prime", "names_prime_act", "grading_unknown", "not_independent", "nothing_checked", "set_aside",
                     "accepted", "expired"]
 
 
@@ -262,7 +264,8 @@ class AgendaThreadV1(_Row):
     ripe_reason: Optional[RipeReason] = None
     ripe_at: Optional[AwareDatetime] = None
     taken_up_at: Optional[AwareDatetime] = None             # when the last thought was shown it
-    due_at: Optional[AwareDatetime] = None                  # kept by Prime: it stays this long with no open item
+    kept_at: Optional[AwareDatetime] = None                 # when Prime or Juniper last kept it
+    due_at: Optional[AwareDatetime] = None                  # kept: it stays this long with no open item
     state: ThreadState = "forming"
     no_join: list[AgendaSplitV1] = Field(default_factory=list, max_length=SPLITS_MAX)
     opened_at: AwareDatetime
@@ -306,6 +309,11 @@ class PrimeAgendaV1(_Row):
     directions: list[AgendaDirectionV1] = Field(default_factory=list, max_length=DIRECTIONS_MAX)
     refused: list[AgendaRefusalV1] = Field(default_factory=list, max_length=REFUSALS_MAX)
     read_up_to: Optional[AwareDatetime] = None              # the newest finding looked at
+    # Findings of the last 72 h that were looked at, by id, with when they were found. ``joined``: on the agenda once, so never new
+    # again, also when a cap took the item. ``left_off``: may join later. ``forgot_up_to``: the cap dropped ids found up to then.
+    joined: dict[str, AwareDatetime] = Field(default_factory=dict)
+    left_off: dict[str, AwareDatetime] = Field(default_factory=dict)
+    forgot_up_to: Optional[AwareDatetime] = None
     dropped: dict[str, int] = Field(default_factory=dict)   # cap -> how many it dropped, ever
 
 
@@ -322,7 +330,7 @@ __all__ = [
     "AgendaAnswerV1", "AgendaDirectionV1", "AgendaFindingV1", "AgendaFindingsPageV1", "AgendaItemV1", "AgendaRefusalV1",
     "AgendaSplitV1", "AgendaSupportV1", "AgendaThreadV1", "APPLIES_MAX", "AnswerAction", "CHAIN_REF", "CLOSED_ITEMS_MAX", "CORE_MAX",
     "CommissionedLookReportV1", "CommissionedLookV1", "DIRECTIONS_MAX", "EXPLORATION_FINDING_CHANNEL", "EXPLORATION_FINDING_KIND",
-    "ExplorationFindingStoredV1", "FINDINGS_PAGE_MAX", "LABEL_CAP", "LINKED_MAX", "LOOKS_MAX", "LOOKS_OPEN_MAX", "NoSupport", "OPEN_ITEMS_MAX",
+    "ExplorationFindingStoredV1", "FINDINGS_PAGE_MAX", "LABEL_CAP", "LINKED_MAX", "LOOKED_AT_MAX", "LOOKS_MAX", "LOOKS_OPEN_MAX", "NoSupport", "OPEN_ITEMS_MAX",
     "PRIME_AGENDA_CHANNEL", "PRIME_AGENDA_KEY", "PRIME_AGENDA_KIND", "PrimeAgendaChangedV1", "PrimeAgendaV1", "REASON_CAP",
     "REFUSALS_MAX", "REQUEST_REF", "RegionStatus", "RipeReason", "SOURCE_KEYS_MAX", "SPLITS_MAX", "SUPPORTS_MAX", "SUPPORT_KEYS_MAX", "TARGETS_MAX", "THINGS_MAX",
     "THREADS_MAX", "THREAD_REF",

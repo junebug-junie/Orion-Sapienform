@@ -131,11 +131,17 @@ def allowed_options(options: Sequence[ExplorationOptionV1], direction: Direction
 def preferred_start(agenda: Optional[PrimeAgendaV1], starts: Sequence[Start], opened_at: Mapping[str, datetime], *,
                     skip: Collection[str] = ()) -> Optional[Start]:
     """A start an answer says to look at first and no look has opened since, newest answer first. It was not drawn: the caller stores it as a
-    request, so the comparison of modes does not count it."""
-    if agenda is None:
-        return None
-    by_ref = {s.ref: s for s in allowed_starts(agenda, starts, named_at={}) if s.ref not in skip}
-    return next((by_ref[r] for r in _pending(_combine(agenda.directions), opened_at) if r in by_ref), None)
+    request, so the comparison of modes does not count it. ``opened_at`` holds failed openings too, or one that can not be read is chosen for ever.
+    Only a newer answer about the same looks, or about looks from that start, takes the wish back."""
+    said = sorted(agenda.directions if agenda else (), key=lambda d: d.at, reverse=True)
+    by_ref = {s.ref: s for s in starts if s.ref not in skip}
+    for n, d in enumerate(said):
+        for ref in d.prefer_refs:
+            about = {*d.applies_to, ref}
+            if (ref in by_ref and ref in _pending(_combine([d]), opened_at) and direction_for(agenda, {ref}).allows(by_ref[ref].domain)
+                    and not any(ref in later.avoid_refs and about & set(later.applies_to) for later in said[:n])):
+                return by_ref[ref]
+    return None
 
 
 def allowed_starts(agenda: Optional[PrimeAgendaV1], starts: Sequence[Start], *, named_at: Mapping[str, Optional[datetime]]) -> list[Start]:

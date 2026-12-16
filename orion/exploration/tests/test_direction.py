@@ -127,6 +127,10 @@ def test_the_choice_of_a_start():
     assert [s.ref for s in dr.allowed_starts(agenda(said(domains=["graph"])), starts, named_at={})] == ["referent:dock", "memory:1"]
     newest = agenda(said(prefer_refs=["memory:1"]), said(at=T0 + H, prefer_refs=["referent:dock"]))
     assert dr.preferred_start(newest, starts, {}).ref == "referent:dock"
+    wish = said(about=["want:a"], prefer_refs=["memory:1"])
+    for other, keeps in ((said(at=T0 + H, about=["want:b"], avoid_refs=["memory:1"]), True), (said(at=T0 + H, about=["want:a"], avoid_refs=["memory:1"]), False),
+                         (said(at=T0 + H, about=["memory:1"], avoid_refs=["memory:1"]), False), (said(at=T0 - H, about=["memory:1"], avoid_refs=["memory:1"]), True)):
+        assert (dr.preferred_start(agenda(wish, other), starts, {}) is not None) == keeps
     assert dr.preferred_start(None, starts, {}) is None and dr.allowed_starts(None, starts, named_at={}) == starts
 
 

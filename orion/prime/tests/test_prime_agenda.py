@@ -80,7 +80,32 @@ def test_the_same_page_read_again_changes_nothing_and_an_answered_one_does_not_c
         a = ag.refresh(a, regions={}, held=HELD, now=T0 + hours * H)
         new = finding(f"n{hours}", found_at=T0 + hours * H)
         a = ag.admit(a, [*page, new], held=HELD, now=T0 + hours * H)
-        assert [i.finding_id for i in a.items].count("a") == 1 and item(a, "a").outcome == "set_aside"
+        assert all(i.outcome == "set_aside" for i in a.items if i.finding_id == "a")
+        assert a.items_opened == 1 + (1, 47, 71).index(hours) + 1
+
+
+def test_a_finding_stored_late_is_still_new():
+    a = admit(finding("x", found_at=T0 + H), now=T0 + H)
+    a = ag.admit(a, [finding("x", found_at=T0 + H), finding("late", found_at=T0 + H / 2), finding("tie", found_at=T0 + H)], held=HELD, now=T0 + 2 * H)
+    assert {i.finding_id for i in a.items} == {"x", "late", "tie"}
+
+
+def test_what_was_found_before_a_long_pause_is_not_lost():
+    a = admit(finding("a"))
+    a = ag.admit(a, [finding("b", found_at=T0 + H)], held=HELD, now=T0 + 200 * H)
+    assert item(a, "b").state == "open"
+
+
+def test_a_cap_never_makes_an_old_finding_new(monkeypatch):
+    page = [finding(f"f{n}", [f"t:{n}"], kind="contradiction", found_at=T0 + n * timedelta(minutes=1)) for n in range(OPEN_ITEMS_MAX + CLOSED_ITEMS_MAX + 40)]
+    a = admit(*page, now=T0 + 12 * H)
+    assert a.dropped["closed_items"] == 40
+    again = ag.admit(a, page, held=HELD, now=T0 + 13 * H)
+    assert (again.seq, again.items_opened) == (a.seq, len(page))
+    monkeypatch.setattr(ag, "LOOKED_AT_MAX", 10)
+    short = ag.refresh(a, regions={}, held=HELD, now=T0 + 13 * H)
+    assert len(short.joined) == 10 and short.dropped["looked_at"] == len(page) - 10
+    assert ag.admit(short, page, held=HELD, now=T0 + 14 * H).items_opened == len(page)
 
 
 # --- threads
@@ -130,13 +155,20 @@ def test_two_findings_with_one_source_are_one_support_and_two_sources_ripen():
 
 @pytest.mark.parametrize("kw, why", [
     (dict(started_by_prime=True), "started_by_prime"), (dict(kind="deviation", names_prime_act=True), "names_prime_act"),
-    (dict(kind="deviation", independent=False), "not_independent"), (dict(kind="deviation", independent=None), "not_independent"),
-    (dict(kind="deviation", acts_checked=0), "nothing_checked"), (dict(kind="deviation", acts_checked=None), "grading_unread"),
-    (dict(kind="deviation", names_prime_act=None), "grading_unread"), (dict(kind="deviation"), None), ({}, None)])
+    (dict(kind="deviation", independent=False), "not_independent"), (dict(kind="deviation", independent=None), "grading_unknown"),
+    (dict(kind="deviation", acts_checked=0), "nothing_checked"), (dict(kind="deviation", acts_checked=None), "grading_unknown"),
+    (dict(kind="deviation", names_prime_act=None), "grading_unknown"), (dict(kind="deviation"), None), ({}, None)])
 def test_what_adds_no_support(kw, why):
     a = admit(finding("a"), finding("b", ["want:charger"], **kw))
     assert thread(a, "b").supports[1].no_support == why
     assert thread(a, "b").state == ("forming" if why else "ripe")
+
+
+def test_a_grading_record_that_was_missing_counts_once_it_is_there():
+    a = admit(finding("a"), finding("b", kind="deviation", names_prime_act=None))
+    assert thread(a, "b").state == "forming"
+    a = ag.admit(a, [finding("a"), finding("b", kind="deviation")], held=HELD, now=T0 + H)
+    assert thread(a, "b").ripe_reason == "thread:support"
 
 
 def test_one_constant_decides_whether_a_change_with_nothing_to_check_may_wake_prime(monkeypatch):
@@ -169,6 +201,9 @@ def test_a_contradiction_ripens_only_when_a_side_bears_on_something_held():
     assert thread(admit(finding("c", ["want:charger"], started_by_prime=True, **c)), "c").state == "forming"
     later = ag.refresh(admit(finding("c", ["m:1", "m:2"], **c)), regions={}, held={"m:2"}, now=T0 + H)
     assert thread(later, "c").state == "ripe"  # Orion came to hold it afterwards
+    quiet = admit(finding("c", ["m:1", "m:2"], **c))
+    kept, _ = say(quiet, "keep", quiet.threads[0], by="juniper")
+    assert thread(ag.refresh(kept, regions={}, held={"m:2"}, now=T0 + H), "c").state == "ripe"
 
 
 def test_a_thread_taken_up_is_ripe_again_only_on_something_new():
@@ -181,6 +216,10 @@ def test_a_thread_taken_up_is_ripe_again_only_on_something_new():
     assert thread(same, "c").state == "taken_up"  # the same source again
     new = ag.admit(a, [finding("d", found_at=T0 + 2 * H)], held=HELD, now=T0 + 2 * H)
     assert thread(new, "d").ripe_reason == "thread:support"
+    # One that shows two seen supports were one, and then a source of its own: the number is 2 as before, and it is still new.
+    one = ag.admit(a, [finding("m", source_keys=["rec:a", "rec:b"], found_at=T0 + 2 * H)], held=HELD, now=T0 + 2 * H)
+    assert (thread(one, "a").support_count, thread(one, "a").state) == (1, "taken_up")
+    assert thread(ag.admit(one, [finding("d", found_at=T0 + 3 * H)], held=HELD, now=T0 + 3 * H), "a").state == "ripe"
     against = ag.admit(a, [finding("e", kind="contradiction", source_keys=["rec:a"], found_at=T0 + 2 * H)], held=HELD, now=T0 + 2 * H)
     assert thread(against, "e").ripe_reason == "thread:contradiction"
 
@@ -252,6 +291,10 @@ def test_a_ripe_thread_raises_gathering_until_none_is_left():
     assert presence.step(held, T0 + 3 * H, off=False, thought=None, body="idle", ripe=["thread:a"]).reason == "body_clear"
     down = presence.step(up, T0 + 2 * H, off=False, thought=None, body="idle")
     assert (down.activation, down.reason) == ("low_activity", "threads_settled")
+    ended = presence.step(presence.step(up, T0 + 2 * H, off=False, thought="prime_thought:1", body="idle", ripe=["thread:a"]),
+                          T0 + 3 * H, off=False, thought=None, body="idle", ripe=["thread:b"])
+    assert (ended.reason, ended.cause_ref) == ("thought_ended", "thread:b")
+    assert presence.step(ended, T0 + 4 * H, off=False, thought=None, body="idle").reason == "threads_settled"
 
 
 # --- expiry
@@ -282,6 +325,12 @@ def test_clocks_stop_while_presence_is_off():
     assert item(ag.stop_agenda_clocks(late, T0, T0 + 5 * H), "a").due_at == T0 - 8 * H  # over before the pause: it stays over
     a, _ = say(a, "keep", a.threads[0])
     assert ag.stop_agenda_clocks(a, T0 + 10 * H, T0 + 110 * H).threads[0].due_at == T0 + 172 * H
+    # An answer of Juniper's while Prime is OFF: it ends nothing by time, and a keep starts its own 72 h then.
+    two = ag.admit(a, [finding("z", ["z:1"], kind="contradiction", found_at=T0 + H)], held=(), now=T0 + H)
+    off, _ = say(two, "keep", thread(two, "z"), by="juniper", now=T0 + 80 * H)
+    assert thread(off, "a").state != "closed"
+    back = ag.stop_agenda_clocks(off, T0 + 10 * H, T0 + 90 * H)
+    assert (thread(back, "a").due_at, thread(back, "z").due_at) == (T0 + 152 * H, T0 + 162 * H)
     b, _ = ag.commission(a, LOOK, T0)
     assert ag.stop_agenda_clocks(b, T0 + 10 * H, T0 + 110 * H).looks[0].due_at == T0 + 172 * H
 
@@ -365,6 +414,20 @@ def test_answers_touch_only_what_the_frame_showed_and_a_refused_one_is_kept():
     assert not refused and open_to_all.items[0].prime_answer is None and open_to_all.items[0].direction.by == "juniper"
 
 
+def test_a_join_answers_only_the_items_it_was_shown():
+    a = admit(finding("a", ["m:1"], kind="contradiction"), finding("b", ["m:2"], kind="contradiction"), finding("new", ["m:2"], kind="contradiction"))
+    seen = dict(shown_threads=[t.thread_id for t in a.threads], shown_items=[item(a, "a").item_id, item(a, "b").item_id])
+    done, refused = say(a, "join", thread(a, "a"), with_thread_id=thread(a, "b").thread_id, shown=seen)
+    assert not refused and item(done, "new").thread_id == item(done, "a").thread_id and item(done, "new").prime_answer is None
+    assert item(done, "b").prime_answer == "join"
+
+
+def test_a_split_leaves_something_live_on_the_side_that_stays():
+    a = admit(finding("a"), finding("b"))
+    a, _ = say(a, "set_aside", a.threads[0], item_ids=[item(a, "a").item_id], reason="x")
+    assert "each side" in say(a, "split", a.threads[0], item_ids=[item(a, "b").item_id])[1][0].why
+
+
 def test_answers_that_make_no_sense_change_nothing():
     a = admit(finding("a"), finding("b"))
     t, ids = a.threads[0], [i.item_id for i in a.items]
@@ -400,6 +463,8 @@ def test_a_commissioned_look_from_the_question_to_its_end():
     a, why = ag.commission(ag.new_agenda(T0), LOOK, T0)
     assert why is None and a.items[0].owner == "orion-explorer" and a.looks[0].due_at == T0 + 72 * H
     assert ag.commission(a, LOOK, T0)[1] and ag.commission(a, LOOK.model_copy(update={"request_id": "r2"}), T0)[1]
+    assert ag.commission(ag.new_agenda(T0), LOOK.model_copy(update={"prefer_refs": ["x:1"], "avoid_refs": ["x:1"]}), T0)[1]
+    assert ag.commission(ag.new_agenda(T0), LOOK.model_copy(update={"thread_id": "gone"}), T0)[1] == "that thread is not open any more"
     a = ag.hear_looks(a, [CommissionedLookReportV1(request_id="r1", state="admitted", work_id="w", chain_id="c9", at=T0)], T0)
     a, refused = say(a, "stop", reason="enough", applies_to=["prime_request:r1"])
     assert not refused and a.directions[-1].applies_to == ["work_chain:c9", "prime_request:r1"]

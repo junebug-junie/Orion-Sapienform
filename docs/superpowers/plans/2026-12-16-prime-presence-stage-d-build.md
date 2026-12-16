@@ -80,7 +80,7 @@ Every bus message is a nudge about a stored record. A lost one costs time, not w
 
 **Added to the shapes above,** because a rule needs it:
 
-- `GET /exploration/findings` also returns `regions` (how every region that ever made a deviation is now: `changed`, `stable`, `unread`) and `looks` (what became of the looks Prime asked for). Null means it could not be read. Each finding may say `chain_closed`. orion-mind asks for the last 72 h each time, not only for what is new: a finding left off can join later only if it is read again.
+- `GET /exploration/findings` also returns `regions` (how every region that ever made a deviation is now: `changed`, `stable`, `unread`) and `looks` (what became of the looks Prime asked for). Null means it could not be read. Each finding may say `chain_closed`. orion-mind asks from the earlier of `read_up_to` and 72 h ago, not only for what is new: a finding left off can join later only if it is read again.
 - A direction names what it is about (`applies_to`: the start, the region, `work_chain:<id>`, `prime_request:<id>`) and the findings it set aside. A stop names only the work, never the start.
 - An item has `epoch` and `n`, so the recorder can count one it never stored. Refused answers have their own list, so nothing can obey one.
 
@@ -102,7 +102,8 @@ Every bus message is a nudge about a stored record. A lost one costs time, not w
 | Source kinds (`TemporalSourceKind`). D4 adds `exploration_finding`; D0 does not | one value | orion-mind `app/prime_loop.py`: `TemporalCatchupV1` (ignores fields), `TemporalHungerInputsV1` (forbids) | refuses an unknown kind | the catch-up page, or the hunger read, fails |
 | | | orion-thought `app/temporal_self_cue.py`; orion-hub `scripts/curiosity_now.py`, `scripts/retro_commentary.py`; orion-durable-runs `app/dream_day_store.py` (all through `coerce_temporal_now`) | forbids, one item at a time | that one item is left out |
 | | | orion-durable-runs (it writes the rows, and reads them as `TemporalSelfEventV1`) | forbids | not possible: the writer is the new image |
-| | | orion-attention-runtime `app/goal_now.py`, `orion/dig/project_now.py`, `orion/prime/thought.py`, orion-hub `scripts/inner_sky_routes.py`, `scripts/mind_atlas_routes.py`, orion-prediction `app/scouts/reads.py` | read plain rows | no change |
+| | | orion-attention-runtime `app/goal_now.py`, `orion/dig/project_now.py`, `orion/prime/thought.py`, orion-hub `scripts/inner_sky_routes.py` (events) and `scripts/mind_atlas_routes.py`, orion-prediction `app/scouts/reads.py` | read plain rows | no change |
+| | | orion-hub `scripts/inner_sky_routes.py` (explain) and `dig sky`, through `orion/sky_trail/refs.py` | refuses an unknown kind | 404 for that one row |
 | | | orion-explorer `app/readers.py` (`CHRONICLE_KINDS` is every kind but `SKIP_KINDS`) | reads plain rows | no change |
 | Finding rows (`ExplorationFindingV1`, table `exploration_finding`) | nothing | orion-explorer `app/store.py`, `app/coordinator.py` | ignores | no change |
 | Finding message, agenda key and message (`orion/schemas/agenda.py`) | all new | orion-mind (message); orion-explorer, orion-durable-runs (key and message) | ignores | no old image reads them |

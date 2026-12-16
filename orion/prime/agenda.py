@@ -17,8 +17,8 @@ from orion.exploration.findings import CONVERGE_WINDOW, one_source
 from orion.prime.hunger import BUDGET_WINDOW
 from orion.prime.presence import BODY_HOLDS_DOWN
 from orion.prime.state import PrimeStateV1, new_id
-from orion.schemas.agenda import (APPLIES_MAX, CHAIN_REF, CLOSED_ITEMS_MAX, CORE_MAX, DIRECTIONS_MAX, LOOKS_MAX, LOOKS_OPEN_MAX,
-                                  OPEN_ITEMS_MAX, REASON_CAP, REFUSALS_MAX, REQUEST_REF, SPLITS_MAX, SUPPORT_KEYS_MAX, SUPPORTS_MAX,
+from orion.schemas.agenda import (APPLIES_MAX, CHAIN_REF, CLOSED_ITEMS_MAX, CORE_MAX, DIRECTIONS_MAX, LOOKED_AT_MAX, LOOKS_MAX,
+                                  LOOKS_OPEN_MAX, OPEN_ITEMS_MAX, REASON_CAP, REFUSALS_MAX, REQUEST_REF, SPLITS_MAX, SUPPORT_KEYS_MAX, SUPPORTS_MAX,
                                   THREADS_MAX, AgendaAnswerV1, AgendaDirectionV1, AgendaFindingV1, AgendaItemV1, AgendaRefusalV1,
                                   AgendaSplitV1, AgendaSupportV1, AgendaThreadV1, CommissionedLookReportV1, CommissionedLookV1,
                                   NoSupport, PrimeAgendaV1)
@@ -50,10 +50,10 @@ def no_support(f: AgendaFindingV1) -> Optional[NoSupport]:
         return "names_prime_act"
     if f.kind != "deviation":
         return None
-    if f.independent is not True:
+    if f.independent is False:
         return "not_independent"
-    if f.names_prime_act is None or f.acts_checked is None:
-        return "grading_unread"
+    if f.independent is None or f.names_prime_act is None or f.acts_checked is None:
+        return "grading_unknown"
     return "nothing_checked" if f.acts_checked == 0 and not UNCHECKED_MAY_WAKE_PRIME else None
 
 
@@ -65,11 +65,19 @@ def hunger_grading(independent: Optional[bool], acts_checked: Optional[int]) -> 
     return {"independent": independent}
 
 
-def support_count(supports: Iterable[AgendaSupportV1]) -> int:
-    """How many supports share no source. Findings joined through a third one's sources are one support too."""
+def _by_source(supports: Iterable[AgendaSupportV1]) -> list[list[AgendaSupportV1]]:
+    """The supports that count, one group for each source. Findings joined through a third one's sources are one group too."""
     counted = [s for s in supports if s.no_support is None]
-    return len(set(one_source([f"finding:{s.finding_id}" for s in counted],
-                              [(f"finding:{s.finding_id}", k) for s in counted for k in s.keys]).values()))
+    name = one_source([f"finding:{s.finding_id}" for s in counted], [(f"finding:{s.finding_id}", k) for s in counted for k in s.keys])
+    groups: dict[str, list[AgendaSupportV1]] = {}
+    for s in counted:
+        groups.setdefault(name[f"finding:{s.finding_id}"], []).append(s)
+    return list(groups.values())
+
+
+def support_count(supports: Iterable[AgendaSupportV1]) -> int:
+    """How many supports share no source."""
+    return len(_by_source(supports))
 
 
 # --- joining the agenda -----------------------------------------------------------------------------------------------------
@@ -98,20 +106,26 @@ def _home(threads: Sequence[AgendaThreadV1], f: AgendaFindingV1) -> Optional[Age
 
 def admit(agenda: PrimeAgendaV1, findings: Iterable[AgendaFindingV1], *, held: Collection[str], now: datetime,
           ttl: timedelta = ITEM_TTL) -> PrimeAgendaV1:
-    """Findings join the agenda and its threads. ``findings``: everything found in the last ``LOOK_BACK``, and everything after
-    ``read_up_to``. Only with the older ones can a finding that was left off join when a new one touches the same thing.
+    """Findings join the agenda and its threads. ``findings``: everything found since the earlier of ``read_up_to`` and ``LOOK_BACK`` ago.
+    Only with the older ones can a finding that was left off join when a new one touches the same thing, one that was stored late be
+    seen, and a grading record that was missing be read.
     ``held``: the refs Orion holds now. When the working context could not be read, pass Prime's own concerns and questions, not nothing."""
     old, findings = agenda, sorted(findings, key=lambda f: (f.found_at, f.finding_id))
     items, threads, opened = list(agenda.items), list(agenda.threads), agenda.items_opened
     closed_chain = {f.finding_id for f in findings if f.chain_closed}
     items = [_bump(i, prime_answer="none_before_close") if i.finding_id in closed_chain and i.state == "open" and i.prime_answer is None
              else i for i in items]
-    known, up_to, held = {i.finding_id for i in items}, agenda.read_up_to, set(held)
-    new = [f for f in findings if f.finding_id not in known and (up_to is None or f.found_at > up_to)]
-    news = {f.finding_id for f in new}
+    graded = {f.finding_id: no_support(f) for f in findings}
+    threads = [t.model_copy(update={"supports": [s.model_copy(update={"no_support": graded[s.finding_id]})
+                                                 if s.no_support == "grading_unknown" and s.finding_id in graded else s for s in t.supports]})
+               for t in threads]
+    joined, left_off, up_to, held = dict(agenda.joined), dict(agenda.left_off), agenda.read_up_to, set(held)
+    known = {i.finding_id for i in items} | set(joined)
+    from_ = max((x for x in (now - LOOK_BACK, agenda.forgot_up_to) if x), default=now - LOOK_BACK)
+    new = [f for f in findings if f.finding_id not in known and f.finding_id not in left_off
+           and (up_to is None or f.found_at > min(up_to, from_))]
     touched = {t for f in new for t in _things(f)}
-    again = [f for f in findings if f.finding_id not in known and f.finding_id not in news and f.found_at > now - LOOK_BACK
-             and (touched & _things(f) or _answers_or_contradicts(f))]
+    again = [f for f in findings if f.finding_id in left_off and touched & _things(f)]
     waiting = sorted(new + again, key=lambda f: (f.found_at, f.finding_id))
     moved = True
     while moved:  # one that joins can be the open finding another one was waiting for
@@ -123,6 +137,8 @@ def admit(agenda: PrimeAgendaV1, findings: Iterable[AgendaFindingV1], *, held: C
                 continue
             waiting.remove(f)
             moved, opened = True, opened + 1
+            joined[f.finding_id] = f.found_at
+            left_off.pop(f.finding_id, None)
             home = _home(threads, f)
             item = AgendaItemV1(
                 item_id=new_id(), epoch=agenda.epoch, n=opened, rev=1, kind="finding", finding_id=f.finding_id, request_id=f.request_id,
@@ -139,10 +155,11 @@ def admit(agenda: PrimeAgendaV1, findings: Iterable[AgendaFindingV1], *, held: C
             else:
                 threads[threads.index(home)] = home.model_copy(update={"item_ids": [*home.item_ids, item.item_id],
                                                                        "supports": [*home.supports, support], "as_of": now})
+    left_off |= {f.finding_id: f.found_at for f in waiting}
     if findings:
         up_to = max([f.found_at for f in findings] + ([up_to] if up_to else []))
-    return _settle(old, agenda.model_copy(update={"items": items, "threads": threads, "items_opened": opened, "read_up_to": up_to}),
-                   now, held)
+    return _settle(old, agenda.model_copy(update={"items": items, "threads": threads, "items_opened": opened, "read_up_to": up_to,
+                                                 "joined": joined, "left_off": left_off}), now, held)
 
 
 # --- ripe, taken up, expired --------------------------------------------------------------------------------------------------
@@ -159,19 +176,19 @@ def _judge(t: AgendaThreadV1, items: Mapping[str, AgendaItemV1], held: Collectio
     mine, supports = {items[x].finding_id: items[x] for x in t.item_ids if x in items}, []
     for s in t.supports:
         i = mine.get(s.finding_id)
-        if s.kind == "contradiction" and not s.bears_on and i is not None and i.state == "open":
+        if s.kind == "contradiction" and not s.bears_on and i is not None and _answerable(i):
             s = s.model_copy(update={"bears_on": sorted(set(held) & {*i.refs, *i.linked_refs})[:10]})
         supports.append(s)
-    count = support_count(supports)
+    groups = _by_source(supports)
     against = [s for s in supports if s.kind == "contradiction" and s.no_support is None and s.bears_on]
     ready = []
-    if count >= SUPPORTS_TO_RIPEN and count > support_count(s for s in supports if s.seen):
+    if len(groups) >= SUPPORTS_TO_RIPEN and any(not any(s.seen for s in g) for g in groups):  # a source Prime has seen nothing of
         ready.append("thread:support")
     if any(not s.seen for s in against):
         ready.append("thread:contradiction")
     reason = t.ripe_reason if t.ripe_reason in ready else (ready[0] if ready else None)
     out = t.model_copy(update={
-        "supports": supports, "support_count": count, "contradiction": against[-1].finding_id if against else None,
+        "supports": supports, "support_count": len(groups), "contradiction": against[-1].finding_id if against else None,
         "ripe_reason": reason, "ripe_at": (t.ripe_at or now) if reason else None,
         "state": "ripe" if reason else "taken_up" if t.taken_up_at else "forming"})
     return out if out == t else out.model_copy(update={"as_of": now})
@@ -221,7 +238,7 @@ def refresh(agenda: PrimeAgendaV1, *, regions: Optional[Mapping[str, str]], held
     looks = [k.model_copy(update={"state": "expired", "ended_at": now, "reason": f"no end heard in {hours}"})
              if k.request_id in gone and k.state in ("asked", "admitted") else k for k in agenda.looks]
     threads = [_out(t, gone, "expired") for t in agenda.threads]
-    return _settle(agenda, agenda.model_copy(update={"items": items, "looks": looks, "threads": threads}), now, held)
+    return _settle(agenda, agenda.model_copy(update={"items": items, "looks": looks, "threads": threads}), now, held, expire=True)
 
 
 def stop_agenda_clocks(agenda: PrimeAgendaV1, paused_from: datetime, now: datetime) -> PrimeAgendaV1:
@@ -237,7 +254,7 @@ def stop_agenda_clocks(agenda: PrimeAgendaV1, paused_from: datetime, now: dateti
 
     return _settle(agenda, agenda.model_copy(update={
         "items": [item(i) for i in agenda.items],
-        "threads": [t.model_copy(update={"due_at": on(t.due_at, t.opened_at)}) for t in agenda.threads],
+        "threads": [t.model_copy(update={"due_at": on(t.due_at, t.kept_at or t.opened_at)}) for t in agenda.threads],
         "looks": [k.model_copy(update={"due_at": on(k.due_at, k.asked_at)}) for k in agenda.looks]}), now, tidy=False)
 
 
@@ -273,7 +290,7 @@ def _answerable(i: AgendaItemV1) -> bool:
 
 
 def _why_not(a: AgendaAnswerV1, t: Optional[AgendaThreadV1], other: Optional[AgendaThreadV1], targets: Sequence[AgendaItemV1],
-             shown_threads: Optional[Collection[str]], shown_items: Optional[Collection[str]]) -> Optional[str]:
+             others: Sequence[AgendaItemV1], shown_threads: Optional[Collection[str]], shown_items: Optional[Collection[str]]) -> Optional[str]:
     if shown_threads is not None and not {x for x in (a.thread_id, a.with_thread_id) if x} <= set(shown_threads):
         return "a thread it was not shown"
     if shown_items is not None and not {*a.item_ids, *(i.item_id for i in targets if i.kind == "request")} <= set(shown_items):
@@ -294,7 +311,7 @@ def _why_not(a: AgendaAnswerV1, t: Optional[AgendaThreadV1], other: Optional[Age
         return "only a region that changed can be accepted as normal"
     if a.action == "join":
         return "the thread to join it with is not open" if other is None or other.state == "closed" else may_join(t, other)
-    if a.action == "split" and (not a.item_ids or not set(t.item_ids) - {i.item_id for i in targets}):
+    if a.action == "split" and (not a.item_ids or not others):
         return "a split leaves at least one finding on each side"
     return None
 
@@ -332,12 +349,14 @@ def answer(agenda: PrimeAgendaV1, answers: Iterable[AgendaAnswerV1], *, shown_th
                 targets = [i for i in targets if i.region_id]
         else:
             targets = [i for i in items.values() if i.kind == "request" and i.state == "open" and REQUEST_REF + i.request_id in a.applies_to]
-        why = _why_not(a, t, other, targets, shown_threads, shown_items)
+        others = [i for i in mine if i not in targets] if a.thread_id else []
+        why = _why_not(a, t, other, targets, others, shown_threads, shown_items)
         if why:
             refused.append(AgendaRefusalV1(answer=a, why=why[:REASON_CAP], at=now))
             continue
         if a.action == "join":
-            targets = [*targets, *(i for x in other.item_ids if (i := items.get(x)) and _answerable(i))]
+            targets = [*targets, *(i for x in other.item_ids if (i := items.get(x)) and _answerable(i)
+                                   and (shown_items is None or i.item_id in shown_items))]
         said = _direction(a, targets)
         ended = {"keep": ("answered", "kept"), "set_aside": ("answered", "set_aside"), "accept": ("answered", "accepted")}.get(a.action)
         for i in targets:
@@ -349,7 +368,7 @@ def answer(agenda: PrimeAgendaV1, answers: Iterable[AgendaAnswerV1], *, shown_th
             items[i.item_id] = _bump(i, **upd)
         ids = {i.finding_id for i in targets}
         if a.action == "keep":
-            threads[t.thread_id] = t.model_copy(update={"due_at": now + ttl})
+            threads[t.thread_id] = t.model_copy(update={"kept_at": now, "due_at": now + ttl})
         elif a.action in ("set_aside", "accept"):
             threads[t.thread_id] = _out(t, ids, "set_aside" if a.action == "set_aside" else "accepted")
         elif a.action == "join":
@@ -360,6 +379,7 @@ def answer(agenda: PrimeAgendaV1, answers: Iterable[AgendaAnswerV1], *, shown_th
                 "core_refs": list(dict.fromkeys([*t.core_refs, *other.core_refs])), "item_ids": [*t.item_ids, *other.item_ids],
                 "supports": sorted([*t.supports, *other.supports], key=lambda s: s.added_at), "opened_at": min(t.opened_at, other.opened_at),
                 "taken_up_at": max((x for x in (t.taken_up_at, other.taken_up_at) if x), default=None),
+                "kept_at": max((x for x in (t.kept_at, other.kept_at) if x), default=None),
                 "due_at": max((x for x in (t.due_at, other.due_at) if x), default=None), "no_join": [*t.no_join, *other.no_join]})
             threads[other.thread_id] = other.model_copy(update={"state": "closed", "closed_at": now, "item_ids": [], "ripe_reason": None,
                                                                 "ripe_at": None})
@@ -370,7 +390,7 @@ def answer(agenda: PrimeAgendaV1, answers: Iterable[AgendaAnswerV1], *, shown_th
         elif a.action == "split":
             away, stay = list(targets), [items[x] for x in t.item_ids if x in items and x not in a.item_ids]
             parts = [[s for s in t.supports if (s.finding_id in ids) == goes] for goes in (True, False)]
-            rest = {"taken_up_at": t.taken_up_at, "due_at": t.due_at, "opened_at": t.opened_at, "as_of": now}
+            rest = {"taken_up_at": t.taken_up_at, "kept_at": t.kept_at, "due_at": t.due_at, "opened_at": t.opened_at, "as_of": now}
             fresh = new_id()
             for i in away:
                 items[i.item_id] = items[i.item_id].model_copy(update={"thread_id": fresh})
@@ -396,6 +416,10 @@ def commission(agenda: PrimeAgendaV1, look: CommissionedLookV1, now: datetime, t
     running = [k for k in agenda.looks if k.state in ("asked", "admitted")]
     if any(k.request_id == look.request_id for k in agenda.looks):
         return agenda, "that request is on the agenda already"
+    if both := set(look.prefer_refs) & set(look.avoid_refs):
+        return agenda, f"it both prefers and avoids {sorted(both)[0]}"
+    if look.thread_id and not any(t.thread_id == look.thread_id and t.state != "closed" for t in agenda.threads):
+        return agenda, "that thread is not open any more"
     if any(k.start_ref == look.start_ref for k in running):
         return agenda, "a look from there is asked for already"
     if len(running) >= LOOKS_OPEN_MAX:
@@ -433,8 +457,9 @@ def hear_looks(agenda: PrimeAgendaV1, reports: Iterable[CommissionedLookReportV1
 # --- caps ------------------------------------------------------------------------------------------------------------------------
 
 
-def _tidy(agenda: PrimeAgendaV1, now: datetime, held: Collection[str]) -> PrimeAgendaV1:
-    """Ripeness, threads nothing is left in, and the caps. Everything a cap takes is counted."""
+def _tidy(agenda: PrimeAgendaV1, now: datetime, held: Collection[str], expire: bool = False) -> PrimeAgendaV1:
+    """Ripeness, threads nothing is left in, and the caps. Everything a cap takes is counted. Only ``refresh`` lets a kept thread run out:
+    an answer can come in while presence is OFF, before the clocks have been moved."""
     dropped = dict(agenda.dropped)
 
     def cut(name: str, rows: list, cap: int) -> list:
@@ -469,7 +494,8 @@ def _tidy(agenda: PrimeAgendaV1, now: datetime, held: Collection[str]) -> PrimeA
     kept = []
     for t in threads:
         mine = [items[x] for x in t.item_ids if x in items]
-        alive = any(i.state == "open" for i in mine) or (t.due_at is not None and t.due_at > now and any(i.outcome == "kept" for i in mine))
+        alive = any(i.state == "open" for i in mine) or (
+            any(i.outcome == "kept" for i in mine) and not (expire and t.due_at is not None and t.due_at <= now))
         t = _judge(t, items, held, now)
         if t.state != "closed" and not alive:
             t = t.model_copy(update={"state": "closed", "closed_at": now, "ripe_reason": None, "ripe_at": None, "as_of": now})
@@ -477,23 +503,27 @@ def _tidy(agenda: PrimeAgendaV1, now: datetime, held: Collection[str]) -> PrimeA
             kept.append(t.model_copy(update={"item_ids": [i.item_id for i in mine], "no_join": cut("splits", list(t.no_join), SPLITS_MAX)}))
     open_threads = {t.thread_id for t in kept if t.state != "closed"}
 
-    def stays(i: AgendaItemV1) -> bool:  # as long as its finding could be read again, so it can not come back as a new one
-        return i.state == "open" or i.thread_id in open_threads or now < max(i.closed_at + CLOSED_KEPT, i.opened_at + LOOK_BACK)
-
-    rows = [i for i in items.values() if stays(i)]
+    rows = [i for i in items.values() if i.state == "open" or i.thread_id in open_threads or now - i.closed_at < CLOSED_KEPT]
     rows = [i if i.state == "open" or i.thread_id in open_threads or not i.linked_refs else i.model_copy(update={"linked_refs": []}) for i in rows]
     done = sorted((i for i in rows if i.state != "open"), key=lambda i: (i.thread_id in open_threads, i.closed_at))
     lost = {i.item_id for i in done[:max(0, len(done) - CLOSED_ITEMS_MAX)]}
     cut("closed_items", done, CLOSED_ITEMS_MAX)
+    forgot, looked = agenda.forgot_up_to, {}
+    for name in ("joined", "left_off"):  # a finding older than this is not new any more: ``admit`` needs no id for it
+        ids = sorted(((at, f) for f, at in getattr(agenda, name).items() if at > now - LOOK_BACK))
+        if len(ids) > LOOKED_AT_MAX:
+            forgot = max(x for x in (forgot, ids[-LOOKED_AT_MAX - 1][0]) if x)
+        looked[name] = {f: at for at, f in cut("looked_at", ids, LOOKED_AT_MAX)}
     looks = sorted(agenda.looks, key=lambda k: (k.state in ("asked", "admitted"), k.asked_at))
     return agenda.model_copy(update={
         "threads": kept, "items": [i for i in rows if i.item_id not in lost], "looks": cut("looks", looks, LOOKS_MAX),
         "directions": cut("directions", list(agenda.directions), DIRECTIONS_MAX), "refused": cut("refused", list(agenda.refused), REFUSALS_MAX),
-        "dropped": dropped})
+        **looked, "forgot_up_to": forgot, "dropped": dropped})
 
 
-def _settle(old: PrimeAgendaV1, new: PrimeAgendaV1, now: datetime, held: Collection[str] = (), *, tidy: bool = True) -> PrimeAgendaV1:
-    new = _tidy(new, now, held) if tidy else new
+def _settle(old: PrimeAgendaV1, new: PrimeAgendaV1, now: datetime, held: Collection[str] = (), *, tidy: bool = True,
+            expire: bool = False) -> PrimeAgendaV1:
+    new = _tidy(new, now, held, expire) if tidy else new
     same = new.model_copy(update={"as_of": old.as_of, "seq": old.seq}) == old
     return new.model_copy(update={"as_of": now, "seq": old.seq + (0 if same else 1)})
 

@@ -88,7 +88,7 @@ def step(s: PrimePresenceV1, now: datetime, *, off: bool, thought: Optional[str]
     if act == "wake":
         why, cause = "thought_started", thought
     elif s.activation == "wake":
-        why, cause = "thought_ended", s.cause_ref
+        why, cause = "thought_ended", ripe[0] if act == "gathering" and not s.unread else s.cause_ref
     elif act == "gathering":
         why = "body_clear" if s.reason in ("body_holds_down", "body_unread") else "event_arrived" if s.unread else "thread_ripe"
         cause = s.unread[0].ref if s.unread else ripe[0]

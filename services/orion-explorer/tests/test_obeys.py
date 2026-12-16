@@ -260,6 +260,18 @@ def test_a_look_prime_asked_for_goes_first_and_its_name_goes_with_what_it_finds(
     play(go)
 
 
+def test_a_look_prime_asked_for_goes_before_one_that_was_cut_and_is_older():
+    async def go(co, world, clock, presence):
+        for ref in ("memory_episode:cut", "memory_episode:a"):
+            world.add(ref)
+        cut = await co._open_chain(ExplorationRequestV1(start_ref="memory_episode:cut", why="t"), NOW - H, root_kind="thing", domain="memory", mode="request")
+        await co.store._do("UPDATE exploration_work SET started_at = %(t)s WHERE work_id = %(w)s", {"t": NOW - H, "w": cut.work_id})
+        put(world, looks=[asked(start="memory_episode:a")])
+        await run(co, clock, 2)
+        assert world.read == ["memory_episode:a", "memory_episode:cut"]
+    play(go)
+
+
 def test_a_look_that_can_not_be_made_is_refused_with_the_reason_and_asked_once():
     async def go(co, world, clock, presence):
         a_line(world, 1)

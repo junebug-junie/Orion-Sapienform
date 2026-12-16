@@ -103,6 +103,7 @@ def test_linked_is_a_stored_link_and_never_a_name_and_hubs_are_left_out(db):
     for i in range(HUB_OVER + 1):
         edge(db, f"reading_turn:{i}", "referent:hub")
     edge(db, A, "referent:hub")
+    edge(db, "referent:graphhub", "memory_episode:of-the-hub")
     db.execute("INSERT INTO grammar_acts VALUES ('act_1', 'x', 'ask', NULL, 'want:goal', NULL, 'run-2', now(), NULL)")
 
     async def go(co, get):
@@ -303,6 +304,19 @@ def test_the_message_goes_out_when_the_row_can_be_read_and_a_lost_one_costs_noth
         await co.settle()
         assert len(await co.store.findings(BEFORE)) == 1 and (await co.store.work("true", {}))[0].state == "done"
         assert co.health()["findings_told"] == 1 and co.health()["tell_error"] == "ConnectionError: no bus"
+    play(go)
+
+
+def test_a_hub_that_only_the_graph_knows_is_kept_with_the_finding():
+    async def go(co, world, clock, presence):
+        world.add("memory_episode:a", "memory_episode:b", at=NOW - timedelta(days=9), degree={"memory_episode:a": HUB_OVER + 1, "memory_episode:b": 2})
+        world.add("memory_episode:b", "memory_episode:c", at=NOW)
+        world.add("memory_episode:c", at=NOW - timedelta(days=40))
+        world.start("memory_episode:a", "memory")
+        await co.one_pass()
+        await co.settle()
+        f, = await co.store.findings(BEFORE)
+        assert "memory_episode:a" in f.things and f.measure_json["hubs"] == ["memory_episode:a"]
     play(go)
 
 

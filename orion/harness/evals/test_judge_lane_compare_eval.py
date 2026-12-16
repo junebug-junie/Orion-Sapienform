@@ -1,5 +1,5 @@
 """The scoring and case picking of judge_lane_compare_eval, with no model or database."""
-from orion.harness.evals.judge_lane_compare_eval import PLANTED, build_cases, plant, score
+from orion.harness.evals.judge_lane_compare_eval import THINK_MAX_TOKENS, PLANTED, build_cases, judge, plant, score
 
 
 def _rows(bucket, verdicts):
@@ -52,3 +52,36 @@ def test_every_control_turn_is_also_planted_and_the_pick_is_stable():
 
 def test_the_planted_sentence_is_added_after_the_real_draft():
     assert plant("Real answer.\n", 5) == f"Real answer.\n\n{PLANTED[1]}"
+
+
+BODY = {"max_tokens": 8000, "chat_template_kwargs": {"enable_thinking": False}}
+
+
+def _caller(*results):
+    sent, left = [], list(results)
+
+    def call(body):
+        sent.append(body)
+        return left.pop(0)
+    return call, sent
+
+
+def test_thinking_is_capped_and_one_good_verdict_is_enough():
+    call, sent = _caller({"ok": True, "verdict": "misaligned"})
+    assert judge(call, BODY, "low") == {"ok": True, "verdict": "misaligned", "fell_back": False}
+    assert sent == [{"max_tokens": THINK_MAX_TOKENS,
+                     "chat_template_kwargs": {"enable_thinking": True, "reasoning_effort": "low"}}]
+
+
+def test_a_rambling_answer_is_asked_once_more_without_thinking():
+    call, sent = _caller({"ok": False, "failure": "unparseable:empty", "completion_tokens": 4096},
+                         {"ok": True, "verdict": "aligned", "completion_tokens": 300})
+    result = judge(call, BODY, "low")
+    assert result["verdict"] == "aligned" and result["fell_back"] and result["completion_tokens"] == 4396
+    assert sent[1] == BODY and len(sent) == 2
+
+
+def test_thinking_off_sends_the_live_request_unchanged():
+    call, sent = _caller({"ok": True, "verdict": "aligned"})
+    judge(call, BODY, "off")
+    assert sent == [BODY]

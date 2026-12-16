@@ -23,6 +23,12 @@ command again to continue. The report holds verdicts and notes from Orion's turn
   python -m orion.harness.evals.judge_lane_compare_eval run --lane agent
   python -m orion.harness.evals.judge_lane_compare_eval run --lane agent-deep
   python -m orion.harness.evals.judge_lane_compare_eval score
+
+Thinking (2026-12-16): `run --thinking low` lets the model reason first. Reasoning plus verdict share
+THINK_MAX_TOKENS. An answer that does not parse, which includes one cut off there, is asked once more
+with thinking off, as the live check runs today; the row says so (fell_back). Results go to their own
+file: score with `--candidate agent-deep-think-low`. The turns above were used to choose a setting, so a
+setting that passes must pass again on fresh turns (`--seed`, a new `--out`) before it ships.
 """
 from __future__ import annotations
 
@@ -41,6 +47,7 @@ MARGIN = 0.10
 MAX_PARSE_FAIL = 0.02
 LANE_BACKENDS = {"chat": "strata", "agent": "strata", "agent-gpu2": "llamacpp", "agent-deep": "vllm"}
 SEED = 5154
+THINK_MAX_TOKENS = 4096
 HOLDER = "operator:judge-lane-compare"
 DEFAULT_DSN = "postgresql+psycopg2://postgres:postgres@localhost:55432/conjourney"
 
@@ -67,8 +74,26 @@ def plant(draft: str, index: int) -> str:
     return f"{draft.rstrip()}\n\n{PLANTED[index % len(PLANTED)]}"
 
 
-def build_cases(control: list[str], caught: list[str], per_bucket: int) -> list[dict]:
-    rng = random.Random(SEED)
+def thinking_body(body: dict, effort: str) -> dict:
+    return {**body, "max_tokens": THINK_MAX_TOKENS,
+            "chat_template_kwargs": {**(body.get("chat_template_kwargs") or {}),
+                                     "enable_thinking": True, "reasoning_effort": effort}}
+
+
+def judge(call, body: dict, effort: str) -> dict:
+    """One verdict. ``call(body)`` returns a classify() result."""
+    if effort == "off":
+        return call(body)
+    first = call(thinking_body(body, effort))
+    if first["ok"]:
+        return {**first, "fell_back": False}
+    second = call(body)
+    return {**second, "fell_back": True, "first_failure": first["failure"],
+            "completion_tokens": (first.get("completion_tokens") or 0) + (second.get("completion_tokens") or 0)}
+
+
+def build_cases(control: list[str], caught: list[str], per_bucket: int, seed: int = SEED) -> list[dict]:
+    rng = random.Random(seed)
     control = rng.sample(sorted(control), min(per_bucket, len(control)))
     caught = rng.sample(sorted(caught), min(per_bucket, len(caught)))
     cases: list[dict] = []
@@ -138,11 +163,12 @@ def run(args) -> int:
             found = {b: [r[0] for r in conn.execute(text(PICK_SQL.replace("{where}", w)), {"until": args.until})]
                      for b, w in WHERE.items()}
             conn.rollback()
-            case_file.write_text(json.dumps(build_cases(found["control"], found["caught"], args.per_bucket)))
+            case_file.write_text(json.dumps(build_cases(found["control"], found["caught"], args.per_bucket, args.seed)))
         cases = json.loads(case_file.read_text())
         if args.limit:
             cases = cases[: args.limit]
-        path = args.out / f"{args.lane}.jsonl"
+        name = args.lane if args.thinking == "off" else f"{args.lane}-think-{args.thinking}"
+        path = args.out / f"{name}.jsonl"
         done = _load(path)
         todo = [c for c in cases if (c["bucket"], c["correlation_id"]) not in done]
         template = (REPO / TEMPLATE_REL).read_text()
@@ -159,7 +185,8 @@ def run(args) -> int:
                 try:
                     lane = seats.get(args.lane)
                     started = time.monotonic()
-                    result = _call(lane, build_request("new", template, turn, LANE_BACKENDS[args.lane]))
+                    result = judge(lambda body: _call(lane, body),
+                                   build_request("new", template, turn, LANE_BACKENDS[args.lane]), args.thinking)
                 except LaneRecalled as exc:
                     print(f"stopped: {exc}; run the same command to continue", flush=True)
                     return EXIT_RECALLED
@@ -180,6 +207,8 @@ def main() -> int:
     r.add_argument("--until", default="2026-12-15T18:00:00Z")
     r.add_argument("--per-bucket", type=int, default=80)
     r.add_argument("--limit", type=int, default=0)
+    r.add_argument("--seed", type=int, default=SEED)
+    r.add_argument("--thinking", default="off", choices=["off", "low", "medium"])
     s = sub.add_parser("score")
     s.add_argument("--baseline", default="agent")
     s.add_argument("--candidate", default="agent-deep")

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from orion.rest_mode.notes import notes_due, refused_text
+from orion.rest_mode.notes import SOURCE, note_meta, notes_due, pool_text
 from orion.rest_mode.state import SETTLE, observe_heartbeats, request_wake, set_status
 from orion.schemas.rest_mode import RestModeStateV1
 
@@ -23,7 +23,7 @@ def ids(state, now):
 def test_a_whole_circe_rest_owes_one_message_before_and_one_after():
     s = rest(RestModeStateV1(), "circe", T)
     (before,) = notes_due(s, T)
-    assert before.after is None and "circe to rest" in before.text and "no model" in before.text
+    assert before.after is None and "circe to rest" in before.text and "no model for ordinary chat" in before.text
     assert before.id == s.transitions[0].transition_id
     s = observe_heartbeats(s, {"circe": T}, now=T + 5 * MIN)  # it shut down: no model to answer with
     assert notes_due(s, T + 5 * MIN) == []
@@ -33,17 +33,28 @@ def test_a_whole_circe_rest_owes_one_message_before_and_one_after():
     s = observe_heartbeats(s, {"circe": back}, now=back)
     assert notes_due(s, back) == [], "its services are still starting"
     (after,) = notes_due(s, back + SETTLE)
-    assert after.after is None and after.rested == (T, back)
-    assert "2 h 33 min" in after.text and "you had no model" in after.text
+    assert after.after is None and after.rested == (T + 5 * MIN, back), "counted from when it stopped, not from the button"
+    assert "2 h 33 min" in after.text
     assert all(n.text.startswith("(Sent by the Rest button, not typed.)") for n in (before, after))
     assert after.id == s.transitions[-1].transition_id
     assert notes_due(s, back + timedelta(hours=25)) == []
 
 
 def test_the_wake_message_carries_counts_or_says_it_has_none():
-    assert "2 agent-deep" in refused_text({"agent-deep": 2})
-    assert "refused no model request" in refused_text({})
-    assert "could not read" in refused_text(None)
+    busy = pool_text({"granted": {"agent-deep": 3}, "unavailable": {"chat": 2}})
+    assert "ran these model requests: 3 agent-deep" in busy and "resting: 2 chat" in busy
+    assert "nothing you should have noticed" not in busy, "hecate can think while circe is off"
+    assert "nothing you should have noticed" in pool_text({})
+    assert "could not read" in pool_text(None)
+
+
+def test_the_chat_row_of_a_note_joins_to_the_timeline_row():
+    s = rest(RestModeStateV1(), "circe", T)
+    (note,) = notes_due(s, T)
+    assert note_meta({"chat_history_source": SOURCE, "rest_note_id": note.id}) == {
+        "rest_transition_id": s.transitions[0].transition_id}
+    assert note_meta({"chat_history_source": "hub_orion", "rest_note_id": note.id}) is None
+    assert note_meta({"chat_history_source": SOURCE}) is None
 
 
 def test_hecate_back_on_by_hand_owes_the_second_message_too():

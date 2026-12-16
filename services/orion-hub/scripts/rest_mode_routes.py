@@ -21,7 +21,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from orion.rest_mode.act import SKILL
-from orion.rest_mode.notes import SOURCE, RestNote, notes_due, refused_text
+from orion.rest_mode.notes import SOURCE, RestNote, notes_due, pool_text
 from orion.rest_mode.state import RESTABLE_HOSTS, resting_hosts
 from orion.rest_mode.store import RestReader, parse
 from orion.schemas.cortex.contracts import CortexChatRequest
@@ -40,10 +40,11 @@ NOTE_KEY = "orion:hub:rest_note:"
 NOTE_CLAIM_SEC = 120  # a claim whose page never reports back lapses, and the note is offered again
 NOTE_SENT_SEC = 30 * 86400
 SENT = "sent"
-REFUSED_SQL = """
-SELECT work_class, count(DISTINCT lease_id) AS n FROM gpu_pool_events
-WHERE event = 'unavailable' AND reason = 'shed:host_resting' AND generated_at BETWEEN :began AND :ended
-GROUP BY work_class
+POOL_SQL = """
+SELECT event, work_class, count(DISTINCT lease_id) AS n FROM gpu_pool_events
+WHERE (event = 'granted' OR (event = 'unavailable' AND reason = 'shed:host_resting'))
+  AND generated_at BETWEEN :began AND :ended
+GROUP BY event, work_class
 """
 
 _rest = RestReader()
@@ -162,22 +163,25 @@ def _text(raw: Any) -> str:
     return raw.decode() if isinstance(raw, bytes) else str(raw or "")
 
 
-def _read_refused(began: datetime, ended: datetime) -> dict[str, int]:
+def _read_pool(began: datetime, ended: datetime) -> dict[str, dict[str, int]]:
     from sqlalchemy import text
 
     from .pg_engine import get_engine
 
     with get_engine().connect() as conn:
         conn.execute(text("SET LOCAL statement_timeout = '5s'"))
-        return {str(r.work_class): int(r.n) for r in conn.execute(text(REFUSED_SQL), {"began": began, "ended": ended})}
+        out: dict[str, dict[str, int]] = {}
+        for r in conn.execute(text(POOL_SQL), {"began": began, "ended": ended}):
+            out.setdefault(str(r.event), {})[str(r.work_class)] = int(r.n)
+        return out
 
 
-async def _refused(began: datetime, ended: datetime) -> dict[str, int] | None:
-    """Model requests refused during a rest, by kind. None when the pool's events cannot be read."""
+async def _pool_work(began: datetime, ended: datetime) -> dict[str, dict[str, int]] | None:
+    """Model requests that ran and that were refused while a host was off, by kind. None when the pool's events cannot be read."""
     try:
-        return await asyncio.to_thread(_read_refused, began, ended)
+        return await asyncio.to_thread(_read_pool, began, ended)
     except Exception:  # noqa: BLE001 - the note goes out and says the count is missing
-        logger.warning("rest_mode_refused_unreadable", exc_info=True)
+        logger.warning("rest_mode_pool_work_unreadable", exc_info=True)
         return None
 
 
@@ -207,5 +211,5 @@ async def rest_mode_claim_note(body: NoteBody, request: Request,
     except Exception as exc:
         raise HTTPException(503, f"rest_note_unreadable:{type(exc).__name__}") from exc
     logger.info("rest_mode_note_claimed id=%s", note.id)
-    text = note.text if note.rested is None else f"{note.text} {refused_text(await _refused(*note.rested))}"
+    text = note.text if note.rested is None else f"{note.text} {pool_text(await _pool_work(*note.rested))}"
     return {"id": note.id, "text": text, "source": SOURCE}

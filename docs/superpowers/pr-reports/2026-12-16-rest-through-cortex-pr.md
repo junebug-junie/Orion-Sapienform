@@ -23,8 +23,8 @@ Rest mode: let circe and hecate be turned off on purpose without the mesh callin
 
 - The Rest and Wake buttons go through cortex, as verb `skills.mesh.rest.v1`. The record, Orion's timeline row and `cognition_traces` carry the same trace id.
 - When Juniper presses Rest, her Hub page sends Orion a chat message through unified chat. It says the button sent it, and it is stored apart from her typed chat (source `hub_rest_note`). Orion can answer before she shuts the machine down.
-- When the machine is back and settled (about 10 minutes), her page sends a second message: how long the rest was, how many model requests were refused because of it, and whether Orion wants to pick anything up. If the machine never shut down, the message says so.
-- The small model on athena is removed from the design. Juniper's decision, 2026-12-16: no athena GPU can hold the context. While circe rests, Orion does not think or chat.
+- When the machine is back and settled (about 10 minutes), her page sends a second message: how long the rest was, which model requests ran and were refused while it was off, and whether Orion wants to pick anything up. If the machine never shut down, the message says so.
+- The small model on athena is removed from the design. Juniper's decision, 2026-12-16: no athena GPU can hold the context. While circe rests, ordinary chat has no model. A deep thinker turn can still run if hecate is awake (PR #5176, merged, not deployed when this was written).
 
 ## What this does not do
 
@@ -78,7 +78,7 @@ None.
 ## Tests run
 
 ```text
-orion/rest_mode/tests + test_body_skill_classification.py: 46 passed
+orion/rest_mode/tests + test_body_skill_classification.py: 47 passed
 orion-hub rest mode + body move: 55 passed
 rest-mode.test.js: 4 passed
 orion-cortex-exec tests/test_skill_verbs.py: 56 passed
@@ -124,8 +124,17 @@ Orion's first review:
   - Fix: own chat source, and the text says the button sent it.
   - Evidence: `test_one_page_claims_the_message_and_only_once`, `rest-mode.test.js`
 - Finding: "what did you notice" with no facts invites an invented experience.
-  - Fix: the wake message carries refused-request counts, or says it could not read them. For circe it says there is nothing Orion should have noticed.
+  - Fix: the wake message carries what the GPU pool ran and refused while the machine was off, or says it could not read that.
   - Evidence: `test_a_real_rest_owes_its_wake_message_with_the_refused_counts`
+- Finding (round 2): "you had no model" is false, because PR #5176 lets a whole turn run on hecate.
+  - Fix: the message says there is nothing to notice only when the pool ran nothing. The page and the spec are corrected.
+  - Evidence: `test_the_wake_message_carries_counts_or_says_it_has_none`
+- Finding (round 2): the chat row had no id to join to the rest.
+  - Fix: `client_meta.rest_transition_id`.
+  - Evidence: `test_the_chat_row_of_a_note_joins_to_the_timeline_row`
+- Finding (round 2): a promise Orion makes in their answer was not tracked.
+  - Fix: the promise ledger accepts these turns.
+  - Evidence: `test_a_promise_made_in_answer_to_a_rest_note_is_tracked`
 - Finding: a lost first message also silenced the wake message.
   - Fix: a real rest owes its wake message either way.
   - Evidence: same test
@@ -154,7 +163,7 @@ Hub's page files change as soon as the primary checkout is pulled. Until Hub res
 - Severity: low
 - Concern: the bus gap in issue #4359.
 - Mitigation: none here.
-- Issues opened: issue #5233. Issues closed: none.
+- Issues opened: issue #5233 (live proof) and issue #5235 (a failed hecate turn is excused while circe rests). Issues closed: none.
 
 ## PR link
 

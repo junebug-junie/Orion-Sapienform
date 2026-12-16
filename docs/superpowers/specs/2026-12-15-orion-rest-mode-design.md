@@ -2,7 +2,7 @@
 
 Status: Patch 1 is live (2026-12-15). Patch 2 is built as described under "As built: Patch 2". Power control is not built.
 
-**Decision, Juniper, 2026-12-16: there is no model on athena.** No athena GPU can hold the context most of Orion's work needs, so a small model cannot stand in. While circe rests, Orion does not think or chat. That is what the rest is. Everything this design said about a small athena model is removed.
+**Decision, Juniper, 2026-12-16: there is no model on athena.** No athena GPU can hold the context most of Orion's work needs, so a small model cannot stand in. While circe rests, ordinary chat has no model. If hecate is awake, a deep thinker turn can still run there (PR #5176). With both resting, Orion does not think or chat. Everything this design said about a small athena model is removed.
 
 Juniper's ask (2026-12-14): a mode that keeps Orion alive on athena only, with minimal cognition and the vision inference athena can carry, and fully powers off circe and hecate. It needs its own status so nothing reads it as a failure. It must reach metacog error notes, surprise/prediction error and every other downstream reader. A new modal in Hub Operator Tools switches in and out. It includes shutting down circe and hecate, and the wake words `wake-circe` and `wake-hecate`.
 
@@ -79,7 +79,7 @@ Work that needs a model is refused as `host_resting` or waits in its queue. It d
 `resting` (not failed, not down): equilibrium service status, downtime transition ok->resting, biometrics Rule A suppression, field-digester suppression, mesh-guardian skip, metacog gates skip with reason `lane_resting`, self-signal close_reason `resting`, act-ledger close as `outcome_unreported` (no surprisal), Prime hunger ignores, durable runs `waiting_resource` with reason `host_resting`, Hub turn disposition `resting` shown as a calm grey pill.
 
 ## Proposal-mode block
-- Capability change: circe and hecate can rest and be woken; Orion does not think or chat while circe rests.
+- Capability change: circe and hecate can rest and be woken; ordinary chat has no model while circe rests, and nothing can think while both rest.
 - Data touched: one Redis key, one event channel, one temporal_self source; no table drops.
 - Privacy boundary: unchanged (no new data leaves the mesh).
 - Proving trace: rest_mode event with correlation id -> host PowerState Off read from BMC -> equilibrium shows `resting`, zero ok->down transitions, zero metacog chat_turn triggers with lane reasons during the window.
@@ -176,11 +176,11 @@ Each patch gets Juniper's yes on its design first. If one grows past about 20 fi
 1. Juniper presses the button. Hub asks cortex for `skills.mesh.rest.v1` (`orion/rest_mode/act.py`). The verb accepts only a request marked as hers, and Hub refuses the button to Orion's own sandbox. The verb writes the record with the cortex trace id on it. The id also lands on Orion's timeline row.
 2. Hub no longer writes the record. If cortex is down the button says so and nothing changes. A test allows two writers only: the verb, and the heartbeat check in orion-equilibrium-service.
 3. Her open Hub page then sends Orion a chat message through unified chat (`orion/rest_mode/notes.py` has the words). She did not type it, so the text opens with "(Sent by the Rest button, not typed.)" and the turn is stored with source `hub_rest_note`, not with her typed chat. Orion answers it like any other message, so they can say what they want to finish. circe still serves until she shuts it down.
-4. When the machine is back and its services had 10 minutes to start, the next open Hub page sends a second message: how long the rest was, how many model requests the GPU pool refused because of it, and whether Orion wants to pick anything up. For circe it says Orion had no model, so there is nothing they should have noticed. It goes out whether she pressed Wake or turned the machine on by hand. It is sent even if the first one was not. If the machine never shut down, the message says the rest did not happen, but only if the first one was sent. A wake that timed out sends nothing: that is a fault, and the alarms are back.
+4. When the machine is back and its services had 10 minutes to start, the next open Hub page sends a second message: how long the rest was, which model requests the GPU pool ran and refused while it was off, and whether Orion wants to pick anything up. Only when the pool ran nothing does it say there is nothing they should have noticed. It goes out whether she pressed Wake or turned the machine on by hand. It is sent even if the first one was not. If the machine never shut down, the message says the rest did not happen, but only if the first one was sent. A wake that timed out sends nothing: that is a fault, and the alarms are back.
 
 Each message is claimed in Redis (`orion:hub:rest_note:*`) for 2 minutes, so two tabs cannot both send it. After the send the page reports it, and that is kept 30 days. A page that dies in between lets the claim lapse, and the message is offered again. If it died after the send but before the report, Orion gets the message twice. While a turn is running, or while the page is not connected, it waits.
 
-**Where the trace is:** the same id is on `cognition_traces` (verb `skills.mesh.rest.v1`), on `temporal_self_event.correlation_id` (kind `rest_transition`), and in the Redis record. `grammar_acts` gets no row.
+**Where the trace is:** the same id is on `cognition_traces` (verb `skills.mesh.rest.v1`), on `temporal_self_event.correlation_id` (kind `rest_transition`), and in the Redis record. `grammar_acts` gets no row for the button. The chat row of a message carries `client_meta.rest_transition_id`; `temporal_self_event.event_id` is `rest_transition:` plus that id. A promise Orion makes in their answer opens a promise act as usual. The answer opens no "will she reply" act, because she is about to shut a machine down.
 
 **No time limit:** once a machine has gone quiet, its rest ends only when its heartbeats return or a wake times out. A machine left off for a week stays `resting` for a week. The pill shows it.
 

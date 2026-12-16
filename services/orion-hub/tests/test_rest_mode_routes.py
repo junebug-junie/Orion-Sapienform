@@ -145,9 +145,10 @@ def test_a_real_rest_owes_its_wake_message_with_the_refused_counts(hub, monkeypa
     note = client.get("/api/rest-mode/state").json()["note"]
     assert note["id"] == state.transitions[-1].transition_id
     asked = []
-    monkeypatch.setattr(mod, "_read_refused", lambda began, ended: asked.append((began, ended)) or {"agent-deep": 2})
+    monkeypatch.setattr(mod, "_read_pool",
+                        lambda began, ended: asked.append((began, ended)) or {"unavailable": {"agent-deep": 2}})
     claim = client.post("/api/rest-mode/note", json={"id": note["id"]}, headers=PAGE).json()
-    assert "2 agent-deep" in claim["text"] and asked == [(state.transitions[0].at, state.transitions[-1].at)]
+    assert "2 agent-deep" in claim["text"] and asked == [(now - timedelta(minutes=110), state.transitions[-1].at)]
 
 
 def test_it_stayed_on_is_owed_only_after_the_first_message_went_out(hub):

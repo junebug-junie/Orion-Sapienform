@@ -8,7 +8,7 @@
   const PILL_POLL_MS = 60000; // same pace as the GPU leases pill; the open modal refreshes it faster
   // What Orion loses while the host rests. Shown before she confirms.
   const LOSES = {
-    circe: 'Orion has no model to think or chat with while circe rests.',
+    circe: 'Orion has no model for ordinary chat while circe rests. A deep thinker turn can still run if hecate is awake.',
     hecate: 'Deep thinking (agent-deep) is unavailable while hecate rests.',
   };
 
@@ -137,7 +137,7 @@
         const claimed = await call('/api/rest-mode/note', {
           method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({id: note.id}),
         });
-        await chat.say(claimed.text, claimed.source);
+        await chat.say(claimed.text, claimed.source, note.id);
         await call('/api/rest-mode/note', {
           method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({id: note.id, sent: true}),
         });

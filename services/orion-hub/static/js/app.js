@@ -12274,7 +12274,7 @@ let chatTurnTimer = null;
     if (outboundAttachments.length) {
       payload.attachments = outboundAttachments;
     }
-    if (opts && opts.historySource) payload.chat_history_source = opts.historySource;
+    if (opts && opts.historySource) Object.assign(payload, {chat_history_source: opts.historySource, rest_note_id: opts.noteId});
     if (opts && opts.defaultRecall) {
       Object.assign(payload, {recall_mode: null, recall_profile: null, recall_profile_explicit: false});
     }
@@ -12435,11 +12435,11 @@ let chatTurnTimer = null;
   // historySource keeps words she did not type out of her own chat history (chat_history_log.source). Her half-typed draft and attachments stay in the composer.
   window.OrionHubChat = {
     ready: () => !turnInFlight && Boolean(socket) && socket.readyState === WebSocket.OPEN,
-    say: async (text, historySource) => {
+    say: async (text, historySource, noteId) => {
       if (!window.OrionHubChat.ready()) throw new Error('chat_not_ready');
       const draft = chatInput ? chatInput.value : '';
       const sent = submitExplicitChatText(text, {
-        mode: 'orion', verbs: [], attachments: [], skipRouteDownCheck: true, defaultRecall: true, historySource,
+        mode: 'orion', verbs: [], attachments: [], skipRouteDownCheck: true, defaultRecall: true, historySource, noteId,
       });
       if (chatInput) chatInput.value = draft;
       await sent;

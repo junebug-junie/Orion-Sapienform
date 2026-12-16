@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Mapping, Optional
+from typing import Any, Mapping, Optional
 
 from orion.rest_mode.state import LLM_HOST, RESTABLE_HOSTS, rest_windows, resting_hosts
 from orion.schemas.rest_mode import RestModeStateV1, RestTransitionV1
@@ -27,9 +27,18 @@ REST_NOTE_WITHIN = timedelta(minutes=10)  # later than this, "I am about to shut
 WAKE_NOTE_WITHIN = timedelta(hours=24)  # the Hub page may have been closed overnight
 
 LOST = {
-    "circe": "While it is off you have no model to think or chat with.",
+    "circe": "While it is off you have no model for ordinary chat. A deep thinker turn may still run if hecate is awake.",
     "hecate": "While it is off you cannot use deep thinking. Chat still works.",
 }
+
+
+def note_meta(payload: Mapping[str, Any]) -> Optional[dict[str, str]]:
+    """client_meta for the chat row of a rest note, None for any other turn. The id joins the row to the timeline:
+    temporal_self_event.event_id = "rest_transition:" + rest_transition_id."""
+    note_id = payload.get("rest_note_id")
+    if payload.get("chat_history_source") != SOURCE or not isinstance(note_id, str) or not note_id:
+        return None
+    return {"rest_transition_id": note_id[:120]}
 
 
 @dataclass(frozen=True)
@@ -38,7 +47,7 @@ class RestNote:
     host: str
     text: str
     after: Optional[str] = None  # the note that must have been sent before this one
-    rested: Optional[tuple[datetime, datetime]] = None  # a wake note's rest: the sender adds refused_text for it
+    rested: Optional[tuple[datetime, datetime]] = None  # a wake note's time off: the sender adds pool_text for it
 
 
 def rest_text(host: str) -> str:
@@ -50,19 +59,23 @@ def rest_text(host: str) -> str:
 def wake_text(host: str, rested: timedelta) -> str:
     minutes = max(1, round(rested.total_seconds() / 60))
     span = f"{minutes} min" if minutes < 60 else f"{minutes // 60} h {minutes % 60} min"
-    gap = " While it was off you had no model, so there is nothing you should have noticed." if host == LLM_HOST else ""
-    return f"{PRESSED}{host} is awake again after {span} of rest.{gap}"
+    return f"{PRESSED}{host} is awake again after {span} of rest."
 
 
-def refused_text(refused: Optional[Mapping[str, int]]) -> str:
-    """The facts a wake note carries. None: they could not be read, and it says that."""
-    if refused is None:
-        what = "I could not read how much work was refused in that time."
-    elif refused:
-        kinds = ", ".join(f"{n} {kind}" for kind, n in sorted(refused.items()))
-        what = f"Model requests the GPU pool refused in that time because a machine was resting: {kinds}."
+def pool_text(pool: Optional[Mapping[str, Mapping[str, int]]]) -> str:
+    """The facts a wake note carries: what the GPU pool ran ("granted") and refused ("unavailable") while the host was
+    off, by kind. It claims a blank only when nothing ran. None: the counts could not be read, and it says that."""
+    def kinds(event: str) -> str:
+        return ", ".join(f"{n} {kind}" for kind, n in sorted((pool or {}).get(event, {}).items()))
+
+    if pool is None:
+        what = "The Hub could not read how much model work ran or was refused while it was off."
     else:
-        what = "The GPU pool refused no model request because of it in that time."
+        ran, refused = kinds("granted"), kinds("unavailable")
+        what = (f"While it was off the GPU pool ran these model requests: {ran}." if ran else
+                "While it was off the GPU pool ran no model request, so there is nothing you should have noticed.")
+        what += (f" It refused these because a machine was resting: {refused}." if refused else
+                 " It refused none because of the rest.")
     return f"{what} Is there anything you want to pick up now? Nothing is a fine answer."
 
 
@@ -98,7 +111,7 @@ def notes_due(state: RestModeStateV1, now: datetime) -> list[RestNote]:
               and host not in resting_hosts(state, now) and now - entry.since <= WAKE_NOTE_WITHIN):
             wake_id = RestTransitionV1(host=host, from_status="resting", to_status="awake", at=ended, by="heartbeat").transition_id
             if entry.quiet_at is not None:
-                out.append(RestNote(wake_id, host, wake_text(host, ended - began), rested=(began, ended)))
+                out.append(RestNote(wake_id, host, wake_text(host, ended - began), rested=(entry.quiet_at, ended)))
             else:
                 out.append(RestNote(wake_id, host, stayed_on_text(host), after=rest_id))
     return out

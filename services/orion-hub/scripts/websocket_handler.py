@@ -44,6 +44,7 @@ from scripts.social_room import (
 )
 from scripts import social_room_inspection_cache
 from scripts.cortex_chat_display import hub_effective_chat_text
+from orion.rest_mode.notes import note_meta as rest_note_meta
 from scripts.outreach_provenance import reply_stamp_for_session
 from scripts.utils import split_sentences
 from scripts.turn_cancel import cancel_in_flight_turn, run_awaitable_cancel_on_ws_disconnect
@@ -1460,7 +1461,8 @@ async def websocket_endpoint(websocket: WebSocket):
             # the turn. Skipped when this turn will not be written anyway.
             reply_stamp: Dict[str, Any] = {}
             if bus and not no_write:
-                reply_stamp = await reply_stamp_for_session(session_id)
+                # A rest note (orion/rest_mode/notes.py) was sent by a button: it answers no outreach.
+                reply_stamp = rest_note_meta(data) or await reply_stamp_for_session(session_id)
             # Deterministic chat claim for a named PR: do not enter the unified FCC turn.
             if client_mode in ("orion", "agent"):
                 from scripts.pr_review_claim_chat import handle_pr_review_claim_chat

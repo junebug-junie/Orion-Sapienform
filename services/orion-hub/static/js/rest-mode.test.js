@@ -29,7 +29,7 @@ test('the pill counts hosts at rest and says nothing while all are awake', () =>
 });
 
 test('the confirm says what is lost and that nothing is powered', () => {
-  assert.match(confirmText('circe', 'rest', false), /no model to think or chat with[\s\S]*sends Orion a chat message[\s\S]*does not power it off/);
+  assert.match(confirmText('circe', 'rest', false), /no model for ordinary chat[\s\S]*sends Orion a chat message[\s\S]*does not power it off/);
   assert.match(confirmText('circe', 'wake', false), /does not power it on/);
   assert.doesNotMatch(confirmText('circe', 'rest', true), /does not power/);
 });
@@ -100,9 +100,9 @@ test('click, confirm, post, render', {skip: !JSDOM && 'jsdom not installed'}, as
   const said = [];
   let inTurn = true;
   let sendFails = true;
-  globalThis.OrionHubChat = {ready: () => !inTurn, say: async (text, source) => {
+  globalThis.OrionHubChat = {ready: () => !inTurn, say: async (text, source, id) => {
     if (sendFails) throw new Error('chat_not_ready');
-    said.push([text, source]);
+    said.push([text, source, id]);
   }};
   calls.length = 0;
   const owed = {hosts: [host()], power_control: false, note: {id: 'circe:resting:t', host: 'circe'}, text: 'I am putting circe to rest.', source: 'hub_rest_note'};
@@ -121,7 +121,7 @@ test('click, confirm, post, render', {skip: !JSDOM && 'jsdom not installed'}, as
   sendFails = false;
   await modal.refresh();
   await tick();
-  assert.deepEqual(said, [['I am putting circe to rest.', 'hub_rest_note']]);
+  assert.deepEqual(said, [['I am putting circe to rest.', 'hub_rest_note', 'circe:resting:t']]);
   assert.deepEqual(JSON.parse(calls.at(-1)[1].body), {id: 'circe:resting:t', sent: true});
   globalThis.fetch = async (url) => (url.endsWith('/note') ? {ok: false, status: 409, json: async () => ({detail: 'rest_note_not_owed'})}
     : {ok: true, json: async () => owed});

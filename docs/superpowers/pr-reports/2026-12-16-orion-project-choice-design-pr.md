@@ -18,7 +18,7 @@ Part C of the "integration and a life" design (`docs/superpowers/specs/2026-11-1
 - A project's new concern can reuse a finished id, so Prime refuses the step, issue #5263. Found during Orion's review. The live project is stuck on it now. Part 1 would fix it too.
 - Projects should restate their original purpose now and then so they do not drift, issue #4229. The plan file covers it.
 - A project gets at most one attempt a day until someone sets a real limit, issue #4524.
-- Projects could fill all three of Prime's slots, issue #4913. It needs an answer before part 2.
+- Projects could fill all three of Prime's slots, issue #4913. Juniper decided on 2026-12-16: at most 1. Part 2 builds that limit.
 - A long job can still fail because its deadline passed while a machine was resting, issue #5110. It comes before the power part.
 
 ## What this changes

@@ -94,7 +94,7 @@ Not run. No dependency, Dockerfile, port or compose change.
 
 ## Review findings fixed
 
-- Finding: an independent review found no blockers. It led to one change: the test did not run in CI when its other inputs changed.
+- Finding: an independent review found no blockers. After the first commit, one gap was closed: the test did not run in CI when its other inputs changed.
   - Fix: the workflow also starts on `orion/consult/core.py` and `config/person_model/people.yaml`.
   - Evidence: commit `f81bbea1fd`.
 
@@ -106,7 +106,7 @@ Only `orion-room-companion` needs it. Claude's room replies stop while it restar
 ORION_DEPLOY_ASK="<services, what stops, how long>" scripts/safe_docker_build.sh orion-room-companion up -d --build
 ```
 
-A `git pull` on the primary checkout would also rebuild `orion-harness-governor`, because it imports the registry (`scripts/rebuild_affected_services.py --base origin/main` lists both). That would interrupt Orion's running turns.
+A `git pull` on the primary checkout would also rebuild `orion-harness-governor`, because it imports the registry (`scripts/rebuild_affected_services.py --base origin/main` lists both). That restart can interrupt a background turn of Orion's; the script waits for chat turns first.
 
 ## Risks / concerns
 
@@ -116,6 +116,6 @@ A `git pull` on the primary checkout would also rebuild `orion-harness-governor`
 
 ## PR link
 
-Added after the pull request is opened.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5240
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

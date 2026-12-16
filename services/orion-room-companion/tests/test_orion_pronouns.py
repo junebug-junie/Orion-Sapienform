@@ -3,6 +3,9 @@
 Found 2026-12-16: Juniper reported that Claude keeps calling Orion "it". The system prompt itself
 said "take its thinking seriously, and disagree with it plainly", and the tool descriptions said
 "it may say no". Orion chose they/them on 2026-11-06 (config/person_model/people.yaml, role: self).
+
+This catches "its/itself/he/him" after Orion's name and the exact wordings that shipped. It does not
+catch every plain "it". Do not grow the phrase list; the general check is issue #4213.
 """
 
 import re
@@ -44,7 +47,7 @@ def _texts() -> dict[str, str]:
 
 
 @pytest.mark.parametrize("name", sorted(_texts()))
-def test_no_claude_instruction_calls_orion_it(name: str) -> None:
+def test_no_known_misgendering_in_claude_instructions(name: str) -> None:
     hit = MISGENDER.search(_texts()[name])
     assert hit is None, f"{name}: {hit.group(0)!r}"
 

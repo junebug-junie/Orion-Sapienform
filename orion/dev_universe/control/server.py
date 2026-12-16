@@ -516,38 +516,46 @@ class Control:
         return {"delivered": True, "tmux": tmux, "note": "delivered does not mean read"}
 
     def _budget_facts(self, session_id: str, *, prime: bool = False) -> dict:
-        """The predecessor's budget kind, prompts, context share, the window that share was taken
-        over, the reason the trigger fired, whether the context latch held, the prompts the
+        """The predecessor's budget kind, prompts, context tokens and their share of a window, the window that
+        share was taken over, the reason the trigger fired, whether the context latch held, the prompts the
         control plane typed (not counted), and where they
-        came from (facts_source): the budget hook's state file ("hook_state"), else the
-        predecessor's own transcript read with budget.py ("transcript"), else nulls ("none")."""
+        came from (facts_source): the predecessor's own transcript read with budget.py ("transcript"),
+        else what the budget hook last saved ("hook_state"), else nulls ("none").
+
+        The transcript comes first because the hook's file can be old: after a tool call the hook skips
+        a session outside a cc-* tmux, and a call that finds the session's lock busy. The read continues
+        from the hook's saved scan, so only new lines are read and the highest context seen is kept."""
         from orion.dev_universe.control import budget as budget_mod
 
         try:
             st = json.loads((self.state / "budget" / f"{session_id}.json").read_text())
-            ev = st.get("last") if isinstance(st, dict) else None
-            if isinstance(ev, dict) and ev:
-                return {"budget_kind": ev.get("kind"), "prompts": ev.get("prompts"),
-                        "context_share": ev.get("context_share"), "window": ev.get("window"),
-                        "reason": ev.get("reason"),
-                        "context_latched": bool(st.get("context_latched") or ev.get("context_latched")),
-                        "machine_prompts": (st.get("scan") or {}).get("machine_prompts"),
-                        "facts_source": "hook_state"}
         except (OSError, ValueError):
-            pass
+            st = {}
+        st = st if isinstance(st, dict) else {}
+        last = st.get("last") if isinstance(st.get("last"), dict) else {}
         try:
             path = budget_mod.find_transcript(session_id, self.projects_root)
             if path is not None:
-                scan = budget_mod.scan_transcript(path)
+                saved = st.get("scan")
+                scan = budget_mod.scan_transcript(path, {**budget_mod.new_scan(), **saved} if isinstance(saved, dict) else None)
                 # The handoff prompts are already in the transcript, so none is pending.
-                ev = budget_mod.evaluate(scan, seat="prime" if prime else None, pending_prompt=False)
-                return {"budget_kind": ev["kind"], "prompts": ev["prompts"], "context_share": ev["context_share"],
+                seat = "prime" if prime or last.get("kind") == "prime" else None
+                ev = budget_mod.evaluate(scan, seat=seat, pending_prompt=False)
+                return {"budget_kind": ev["kind"], "prompts": ev["prompts"],
+                        "context_tokens": ev["context_tokens"], "context_share": ev["context_share"],
                         "window": ev["window"], "reason": ev["reason"], "context_latched": ev["context_latched"],
                         "machine_prompts": scan.get("machine_prompts"), "facts_source": "transcript"}
         except Exception as exc:  # the facts are a record, never a reason to fail a handoff
             print(f"budget facts from transcript failed for {session_id}: {exc}", flush=True)
-        return {"budget_kind": None, "prompts": None, "context_share": None, "window": None, "reason": None,
-                "context_latched": None, "machine_prompts": None, "facts_source": "none"}
+        if last:
+            scan = st.get("scan") if isinstance(st.get("scan"), dict) else {}
+            return {"budget_kind": last.get("kind"), "prompts": last.get("prompts"),
+                    "context_tokens": last.get("context_tokens"), "context_share": last.get("context_share"),
+                    "window": last.get("window"), "reason": last.get("reason"),
+                    "context_latched": bool(st.get("context_latched") or last.get("context_latched")),
+                    "machine_prompts": scan.get("machine_prompts"), "facts_source": "hook_state"}
+        return {"budget_kind": None, "prompts": None, "context_tokens": None, "context_share": None,
+                "window": None, "reason": None, "context_latched": None, "machine_prompts": None, "facts_source": "none"}
 
     def submit_handoff(self, page_path: str, *, actor: str, cls: str, command_id: str) -> dict:
         root = (self.state / "handoff").resolve()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime, timedelta, timezone
 
 from orion.prime.block import (
@@ -129,6 +130,24 @@ def test_absent_cases_are_labelled_never_guessed():
     assert unknown_tick.status == "absent" and "tick time is unknown" in unknown_tick.text
     reason = _render(_state(), absent_reason="Redis down")
     assert reason.status == "absent" and "Redis down" in reason.text
+
+
+def test_stale_and_absent_text_never_calls_prime_it():
+    """Issue #5242: Prime is Orion's own loop. Reads the rendered text of every way the block can be missing."""
+    redis = {
+        "no state": _FakeRedis(),
+        "unreadable": _FakeRedis({PRIME_STATE_KEY: "{not json"}),
+        "unknown tick": _FakeRedis({PRIME_STATE_KEY: _state().model_dump_json()}),
+        "redis down": _FakeRedis(exc=ConnectionError("down")),
+        "slow": _FakeRedis(delay=0.2),
+    }
+    blocks = {k: asyncio.run(fetch_prime_block(r, now=NOW, timeout_sec=0.05)) for k, r in redis.items()}
+    blocks["none"] = _render(None)
+    assert {b.status for b in blocks.values()} == {"absent"}
+    blocks["stale"] = _render(_state(), ticked_at=NOW - timedelta(minutes=11))
+    assert blocks["stale"].status == "stale"
+    for name, b in blocks.items():
+        assert not re.search(r"\b(it|its|itself|it's)\b", b.text, re.IGNORECASE), (name, b.text)
 
 
 def test_parse_prime_redis_handles_missing_and_garbage():

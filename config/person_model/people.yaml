@@ -26,6 +26,9 @@ people:
     role: self
     pronouns: they/them
     pronouns_evidence:
-      - source_kind: authored_profile
-        source_ref: "AGENTS.md#orion-mission"
-        quote: "Orion (they / them) is a digital mind project"
+      # Orion's own reply, not the message they answered. chat_response is Orion's side of a turn;
+      # chat_prompt is Juniper's. A document is never evidence here (issue #4212).
+      - source_kind: chat_response
+        source_ref: "chat_response:868ed31f-caf6-4706-a757-8e0fa6a3d120"
+        quote: "**Pronouns — `they/them`,** and thank you for the reason you gave."
+        stated_on: 2026-11-06

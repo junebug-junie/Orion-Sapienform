@@ -65,11 +65,11 @@ def test_handoff_eval_reports_rework_per_kind(tmp_path):
     text = out.getvalue()
     lines = text.splitlines()
     assert sum(1 for line in lines if " prompts=" in line) == 4
-    assert "build prompts=7 context=0.31 successor=s1 before_first_edit=2" in text
-    assert "design prompts=4 context=0.2 successor=s3 before_first_edit=none" in text
+    assert "build prompts=7 context_tokens=None share=0.31 of None successor=s1 before_first_edit=2" in text
+    assert "design prompts=4 context_tokens=None share=0.2 of None successor=s3 before_first_edit=none" in text
     assert "successor=s5-gone before_first_edit=no transcript" in text
     summary = json.loads(text[text.index("{"):])
-    assert summary["build"] == {"handoffs": 2, "with_transcript": 2, "mean_prompts": 6.5, "mean_context_share": 0.465,
+    assert summary["build"] == {"handoffs": 2, "with_transcript": 2, "mean_prompts": 6.5, "with_context_tokens": 0, "mean_context_share": 0.465,
                                 "mean_before_first_edit": 1.0, "median_before_first_edit": 1.0, "never_edited": 0}
     assert summary["design"]["handoffs"] == 2 and summary["design"]["never_edited"] == 1
     assert summary["design"]["mean_before_first_edit"] is None
@@ -80,3 +80,26 @@ def test_handoff_eval_is_read_only_and_handles_an_empty_log(tmp_path):
     assert _eval().main(["--state", str(tmp_path / "none"), "--projects", str(tmp_path)], out=out) == 0
     assert "no handoff with a bound successor" in out.getvalue() and json.loads(out.getvalue().split("\n", 1)[1]) == {}
     assert not (tmp_path / "none").exists()
+
+
+def test_untold_compactions_counts_only_automatic_ones_with_no_note_first(tmp_path):
+    folder = tmp_path / "-mnt-scripts-Orion-Sapienform-foo"
+    folder.mkdir()
+
+    def compact(at, trigger="auto"):
+        return {"type": "system", "subtype": "compact_boundary", "timestamp": at, "entrypoint": "cli",
+                "compactMetadata": {"trigger": trigger}}
+
+    note = {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": ["[Claude universe handoff] x"]}}
+    quoted = {"type": "user", "message": {"content": "[Claude universe handoff] pasted, not a note"}}
+    sessions = {
+        "told": [note, compact("2026-12-16T02:00:00Z")],
+        "untold": [compact("2026-12-15T02:00:00Z"), quoted, compact("2026-12-16T02:00:00Z"), note, compact("2026-12-16T03:00:00Z")],
+        "by_hand": [compact("2026-12-16T02:00:00Z", "manual")],
+        "headless": [{"type": "user", "entrypoint": "sdk-cli"}, compact("2026-12-16T02:00:00Z")],
+    }
+    for name, recs in sessions.items():
+        (folder / f"{name}.jsonl").write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in recs))
+    out = io.StringIO()
+    assert _eval().main(["--projects", str(tmp_path), "--compactions-since", "2026-12-16T00:00:00Z"], out=out) == 0
+    assert json.loads(out.getvalue()) == {"compactions": 3, "sessions": 2, "untold": 1, "untold_sessions": 1}

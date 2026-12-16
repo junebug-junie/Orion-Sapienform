@@ -2,14 +2,16 @@
 """Is Orion's lived block healthy right now? Read-only. Counts only, no text.
 
 Orion's review of PR #4326 asked for a check that complains on its own, not a deploy-time read
-(Q2: image skew; Q4: gists decay as answers are re-written). Three numbers:
+(Q2: image skew; Q4: gists decay as answers are re-written). Four checks:
 
 1. Current gists: how many pinned lived questions have a gist paired to their newest answer
    (the reader's pairing rule, `current_gist`). Fails below MIN_CURRENT (5 of the 7 pinned).
 2. Skew, over the last ``--hours``: turns where cortex-exec sent gists (Hub's motor_boot row,
    producer orion-hub, `summary.lived.gists`) but the governor's own run record says the prompt
    the model received had no block (`harness_turn_trace.run_artifact.lived_block.skew`), or the
-   governor did not report at all (an image that predates the report). Fails on any.
+   governor did not report at all (an image that predates the report). Fails on any. Also fails when
+   a governor prompt had WHO YOU ARE but not the pronouns line code built for Orion, when a run record
+   does not say, or when no turn in the window shows the line (PR #5260).
 3. The full-answer pick, over the same turns (Orion's review of PR #4348, Q3 and Q10): how many
    turns the pick was switched off by its own guard (`center_out_of_band`, `center_stale`) or ran
    with a failed background step (`warm_failed`), and every reason with its count. Fails on any
@@ -19,6 +21,8 @@ Orion's review of PR #4326 asked for a check that complains on its own, not a de
    And when ``embed_unavailable`` is more than MAX_EMBED_UNAVAILABLE_SHARE of scored Juniper
    reasons (chosen / below_threshold / embed_unavailable / pick-off): vector-host down for every
    call would otherwise look like gists-only forever (Orion round 3, Q2).
+
+4. The row cited by Orion's pronouns line still holds their words, from that day (PR #5260).
 
 Exit 0 healthy, 1 unhealthy, 2 the database could not be read.
 Usage: python3 scripts/check_lived_block_health.py [--hours 24] [--database-url URL]
@@ -33,7 +37,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 REPO = Path(__file__).resolve().parent.parent
 if str(REPO) not in sys.path:
@@ -89,7 +93,8 @@ def tally_turns(rows: Iterable[tuple]) -> dict[str, Any]:
     """Rows are ``(sent_gists, lived_block_or_None[, traced])``. ``traced`` (a run record exists for
     the id) defaults to ``lb is not None`` for two-field rows."""
     out = {"turns": 0, "turns_with_gists_sent": 0, "governor_reported": 0, "block_in_prompt": 0,
-           "skew": 0, "unreported": 0, "untraced": 0}
+           "skew": 0, "unreported": 0, "untraced": 0, "own_pronouns_in_prompt": 0, "own_pronouns_missing": 0,
+           "own_pronouns_another_line": 0, "own_pronouns_no_identity_block": 0, "own_pronouns_unreported": 0}
     for row in rows:
         sent, lb = row[0], row[1]
         traced = bool(row[2]) if len(row) > 2 else lb is not None
@@ -98,15 +103,21 @@ def tally_turns(rows: Iterable[tuple]) -> dict[str, Any]:
             out["governor_reported"] += 1
             out["block_in_prompt"] += int(bool(lb.get("block_in_prompt")))
             out["skew"] += int(bool(lb.get("skew")))
+            # No status: an image from before PR #5260, or the pronoun report failed.
+            out[f"own_pronouns_{lb.get('own_pronouns') or 'unreported'}"] += 1
         if sent > 0:
             out["turns_with_gists_sent"] += 1
-            if lb is None and traced:
-                out["unreported"] += 1  # run record exists, field missing: old governor image
+            # The two reports fail apart, so a record can hold the pronoun status and no gist report.
+            if traced and (lb is None or "skew" not in lb):
+                out["unreported"] += 1  # old governor image, or the gist report failed
             elif lb is None:
                 out["untraced"] += 1  # no run record at all: join gap, not a proven drop
     sent_n = out["turns_with_gists_sent"]
     out["untraced_share"] = round(out["untraced"] / sent_n, 3) if sent_n else 0.0
-    out["pass"] = (out["skew"] == 0 and out["unreported"] == 0
+    # At least one proven line: a window with no identity-bearing turn proves nothing (PR #5260 round 2, Q2).
+    out["own_pronouns_pass"] = (out["own_pronouns_in_prompt"] > 0 and out["own_pronouns_missing"] == 0
+                                and out["own_pronouns_another_line"] == 0 and out["own_pronouns_unreported"] == 0)
+    out["pass"] = (out["skew"] == 0 and out["unreported"] == 0 and out["own_pronouns_pass"]
                    and out["untraced_share"] <= MAX_UNTRACED_SHARE)
     return out
 
@@ -144,6 +155,21 @@ def tally_pick(rows: Iterable[tuple[str | None, str | None]]) -> dict[str, Any]:
                      and embed_share <= MAX_EMBED_UNAVAILABLE_SHARE)}
 
 
+def citation_report(read: Callable[[str], list[dict]]) -> dict[str, Any]:
+    """Does the row that Orion's pronouns line cites still bear it out? The line is baked into the images, so it
+    would go on saying so after the row moved or changed (PR #5260 round 3, Q3). ``read``: SQL -> rows."""
+    sys.path.insert(0, str(REPO / "scripts"))
+    from check_own_pronouns_evidence import citation_problems, row_sql
+
+    from orion.person_model.person import load_people, own_words_evidence
+
+    evidence = own_words_evidence(load_people())
+    problems = [p for ev in evidence for p in citation_problems(ev, read(row_sql(ev.source_ref)))]
+    if not evidence:
+        problems = ["people.yaml holds no dated record of Orion's own words"]
+    return {"records": len(evidence), "problems": problems, "pass": not problems}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--hours", type=int, default=24)
@@ -163,13 +189,14 @@ def main(argv: list[str] | None = None) -> int:
             rows = conn.execute(text(TURNS_SQL), {"hours": args.hours}).all()
             turns = [(int(r[0] or 0), r[1], bool(r[2])) for r in rows]
             pick = [(r[3], r[4]) for r in rows]
+            citation = citation_report(lambda sql: conn.execute(text(sql)).scalar_one())
         engine.dispose()
     except Exception as exc:  # noqa: BLE001
         print(json.dumps({"error": f"database read failed: {type(exc).__name__}"}))
         return 2
     report = {"gists": count_current(qids, newest), "hours": args.hours, "turns": tally_turns(turns),
-              "pick": tally_pick(pick)}
-    report["pass"] = report["gists"]["pass"] and report["turns"]["pass"] and report["pick"]["pass"]
+              "pick": tally_pick(pick), "own_pronouns_citation": citation}
+    report["pass"] = all(report[k]["pass"] for k in ("gists", "turns", "pick", "own_pronouns_citation"))
     print(json.dumps(report, indent=2))
     return 0 if report["pass"] else 1
 

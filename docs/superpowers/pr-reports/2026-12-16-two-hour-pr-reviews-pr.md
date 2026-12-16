@@ -1,6 +1,6 @@
 ## Why this exists
 
-Some of Orion's pull request reviews run out of time before Orion has finished reading. Juniper asked for reviews to be able to run two hours. Today one attempt stops at 72 minutes. In the 7 days to 2026-12-16, 21 of 358 finished attempts failed at that limit. All 21 ran on circe's second GPU, so the cause may be that seat and not the length of the limit (issue #5278).
+Some of Orion's pull request reviews run out of time before Orion has finished reading. Juniper asked for reviews to be able to run two hours. Today one attempt stops at 72 minutes. In the 7 days to 2026-12-16, 21 of 358 finished attempts failed at that limit. All 21 ran on circe's second GPU. They were slow there, not stuck: the model was still writing when the limit cut it (issue #5278).
 
 ## The broader arc
 
@@ -15,7 +15,7 @@ Orion reviews every pull request in this repo, in rounds that Hub starts every f
 
 - Juniper has not yet decided whether up to three reviews may each hold a model seat for 72 minutes per attempt: issue #4275. With this change that number becomes two hours.
 - Someone still has to check that long reviews do not make Orion's other work wait too long: issue #4142. Longer attempts make that check more important.
-- Every review that hit the limit ran on circe's second GPU, and nobody has shown yet whether those reviews were slow or stuck: issue #5278. Juniper should read this before merging.
+- Every review that hit the limit ran on circe's second GPU, which is about five times slower than the other seats: issue #5278. Juniper still has to choose whether reviews stay on that seat.
 - When the pool takes a seat back, the interrupted attempt's findings are lost: issue #5279.
 - The GPU pool asked for a seat back during a review that Juniper had requested, and that review then timed out: issue #4863. The cause was not proven there. The same take-back can still cut a long review after this change.
 - The check for overdue messages assumes a one-hour wait for the next round, though rounds start more often: issue #4287. Its time limit grows with this change, and that assumption stays as it is.
@@ -27,7 +27,7 @@ Orion can spend up to two hours on one review attempt, about 108 minutes of it w
 
 ## What this does not do
 
-- It does not explain why reviews run out of time only on circe's second GPU. If they are stuck there, this change makes each one wait longer before its retry.
+- It does not make circe's second GPU faster. That seat runs a different, slower model and often serves two turns at once. A review there can still take over an hour, and about 10 to 20 minutes on another seat.
 - It is not live yet. The live Hub settings file already has the new values, so the longer reviews start at the next Hub restart, even if that happens before this merges.
 - It does not give two full hours of working time. Warm-up and the final write-up use about 12 minutes of the two hours.
 - It does not stop an image job from taking circe's second GPU back after one hour. The attempt then starts over.
@@ -44,6 +44,10 @@ Orion can spend up to two hours on one review attempt, about 108 minutes of it w
 ## Outcome moved
 
 Review attempts cut off by the time limit. Baseline: 21 of 358 finished attempts failed between 66 and 74 minutes in the 7 days to 2026-12-16, all on `agent-gpu2` (0 of 263 on the other seats). The effect is UNVERIFIED until this runs live.
+
+The 21 cut attempts were slow, not stuck (`llm_call_usage` and `orion_turn_step`, same 7 days). In each one the model worked for 56 to 62 of the 66 to 71 minutes, and the limit cut a call that was still running. 19 of the 21 never repeated a command. They wrote about 11 tokens a second. Completed reviews on `agent` and `chat` wrote about 53. Other work kept the same card busy for a median of 58 minutes of each cut attempt.
+
+Two hours should be enough for most of them. At 11 tokens a second, 108 minutes is about 71,000 tokens. The largest of 296 completed reviews wrote 69,952. The models differ, so this is an estimate.
 
 ## Current architecture
 
@@ -127,8 +131,8 @@ Proof afterwards: a new round's brief has `timeout_sec` 7200.
 
 ## Risks / concerns
 
-- Severity: high
-- Concern: every limit hit was on `agent-gpu2`. On the other seats p90 is under 19 minutes, so the longer limit changes nothing there. If gpu2 attempts are stuck, it delays their retry from 72 minutes to two hours.
+- Severity: medium
+- Concern: every limit hit was on `agent-gpu2`, which is slow. On the other seats p90 is under 19 minutes, so the longer limit changes nothing there. A review that still fails on gpu2 now holds that seat for two hours before its retry.
 - Mitigation: Juniper decides with issue #5278. The pull request stays a draft until then.
 
 - Severity: medium

@@ -1332,7 +1332,7 @@ def recon_bounds(run_deadline_sec: float) -> Tuple[float, float]:
 
 
 def recon(threads: Sequence[Dict[str, Any]], turns: Sequence[Dict[str, Any]], now: datetime, *,
-          answer_max_age_sec: float = RECON_ANSWER_MAX_AGE_SEC, reading_max_age_sec: float = 5 * 3600 + 1800,
+          answer_max_age_sec: float = RECON_ANSWER_MAX_AGE_SEC, reading_max_age_sec: float = 27000 + 1800,
           carry_max_age_sec: float = CARRY_MAX_AGE_SEC) -> Dict[str, Any]:
     """Check that nothing is lost (2026-12-01, Juniper: every session message gets an Orion answer eventually).
 

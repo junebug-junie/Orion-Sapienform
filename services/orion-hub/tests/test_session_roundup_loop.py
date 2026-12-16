@@ -213,8 +213,8 @@ def test_lifecycle_message_roundup_questions_reply_second_roundup(mode, monkeypa
         [sub] = w.durable.submits
         assert sub["run_id"] == rid1 and sub["thread_ids"] == [tid] and sub["resource"] == "llm.route.agent"
         assert sub["priority"] == "system" and sub["session_id"] == f"orion_{rid1}"
-        assert sub["deadline_at"] == core.bucket_start(w.clock.now, 3600) + timedelta(seconds=18000)
-        assert sub["timeout_sec"] == 4320.0   # up to an hour of tool-loop time per review (2026-12-01)
+        assert sub["deadline_at"] == core.bucket_start(w.clock.now, 3600) + timedelta(seconds=27000)
+        assert sub["timeout_sec"] == 7200.0   # a two-hour review (2026-12-16)
         assert SPEC.strip() in sub["prompt"] and f"## thread:{tid}" in sub["prompt"] and "Please read the spec." in sub["prompt"]
         assert "Hub received this message" not in sub["prompt"]   # Hub's receipt is not shown to Orion
         assert (await state(w, tid))[0]["status"] == "reading"
@@ -798,7 +798,7 @@ def test_a_run_that_never_ends_does_not_block_later_rounds(mode, monkeypatch):
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
         w.durable.runs[rid] = {"status": "paused"}
-        w.clock.advance(hours=5)
+        w.clock.advance(hours=7, minutes=30)
         assert (await w.loop.tick())["for"] == "orion_run:paused"   # inside deadline + grace: wait
         w.clock.advance(minutes=40)
         tick = await w.loop.tick()
@@ -821,7 +821,7 @@ def test_a_run_that_never_ends_does_not_block_later_rounds(mode, monkeypatch):
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
         w.durable.runs[rid] = {"status": "waiting_resource"}
-        w.clock.advance(hours=5, minutes=40)
+        w.clock.advance(hours=8, minutes=10)
         tick = await w.loop.tick()
         assert tick["why"] == "orion_run_overdue:waiting_resource" and tick["strike"] is False
         thread, _ = await state(w, tid)
@@ -1951,10 +1951,23 @@ def test_the_prompt_tells_orion_roughly_how_much_working_time_it_has(mode, monke
         await send_pr(w)
         w.clock.to_next_hour()
         await w.loop.tick()
-        # 4320 - 30 grace - 360 warm-up - 330 finalize reserve = 3600 s.
-        assert w.loop.work_minutes() == 60
-        assert "you have about 60 minutes of working time" in w.durable.submits[-1]["prompt"]
+        # 7200 - 30 grace - 360 warm-up - 330 finalize reserve = 6480 s.
+        assert w.loop.work_minutes() == 108
+        assert "you have about 108 minutes of working time" in w.durable.submits[-1]["prompt"]
     run(mode, monkeypatch, scenario)
+
+
+def test_the_shipped_review_limits_fit_each_other():
+    """The default attempt is a brief durable-runs accepts, and three attempts fit in the run deadline."""
+    from app.settings import Settings
+    from orion.schemas.session_roundup_run import SessionRoundupBriefV1
+
+    attempt = Settings.model_fields["HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC"].default
+    deadline = Settings.model_fields["HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC"].default
+    brief = SessionRoundupBriefV1(roundup="session_roundup.orion_turn", roundup_id="r", thread_ids=["t"],
+                                  prompt="p", session_id="s", timeout_sec=attempt)
+    assert brief.timeout_sec == 7200.0
+    assert 3 * attempt < deadline
 
 
 class FakeDiffReader:
@@ -2046,7 +2059,7 @@ def test_an_overdue_message_gets_one_hub_line_from_the_recon(mode, monkeypatch):
     async def scenario(w):
         tid = (await send_pr(w))["thread"]["thread_id"]
         w.durable.down = True   # no round can run: the message waits
-        w.clock.advance(hours=7)
+        w.clock.advance(hours=9, minutes=30)
         await w.loop.tick()
         assert w.loop.status()["recon"]["alert"] is True
         w.clock.advance(hours=2)   # the next hourly recon: still overdue, no second line
@@ -2116,7 +2129,7 @@ def test_an_overdue_round_whose_run_is_not_final_after_the_cancel_keeps_its_seat
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
         w.durable.runs[rid] = {"status": "running"}
-        w.clock.advance(hours=5, minutes=40)
+        w.clock.advance(hours=8, minutes=10)
         caplog.set_level("INFO", logger=srl.logger.name)
         tick = await w.loop.tick()
         assert tick["why"] == "orion_run_overdue:running"
@@ -2147,7 +2160,7 @@ def test_a_draining_round_stops_counting_after_the_drain_cap(mode, monkeypatch):
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
         w.durable.runs[rid] = {"status": "running"}
-        w.clock.advance(hours=5, minutes=40)
+        w.clock.advance(hours=8, minutes=10)
         assert not (await w.loop.tick()).get("started_rounds")   # cancel failed: the seat is counted
         w.clock.advance(seconds=srl.DRAIN_MAX_SEC)
         tick = await w.loop.tick()
@@ -2166,12 +2179,12 @@ def test_an_overdue_run_whose_cancel_lands_is_not_drained(mode, monkeypatch):
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
         w.durable.runs[rid] = {"status": "waiting_resource"}
-        w.clock.advance(hours=5, minutes=40)
+        w.clock.advance(hours=8, minutes=10)
         tick = await w.loop.tick()
         assert w.durable.cancels == [rid] and tick["started_rounds"] and not w.loop._draining
         rid2 = tick["started_rounds"][0]
         w.durable.runs[rid2] = {"status": "running"}
-        w.clock.advance(hours=5, minutes=40)
+        w.clock.advance(hours=8, minutes=10)
         tick = await w.loop.tick()
         assert w.durable.runs[rid2]["status"] == "cancelled" and tick["started_rounds"] and not w.loop._draining
 
@@ -2197,7 +2210,7 @@ def test_a_seatless_run_whose_cancel_failed_stays_counted_until_a_cancel_lands(m
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
         w.durable.runs[rid] = {"status": "waiting_resource"}
-        w.clock.advance(hours=5, minutes=40)
+        w.clock.advance(hours=8, minutes=10)
         tick = await w.loop.tick()
         assert tick["why"] == "orion_run_overdue:waiting_resource" and rid in w.loop._draining
         assert not tick.get("started_rounds") and tick["in_flight"] == 1
@@ -2227,7 +2240,7 @@ def test_a_draining_run_durable_runs_cannot_find_stays_counted_until_the_cap(mod
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
         w.durable.runs[rid] = {"status": "running"}
-        w.clock.advance(hours=5, minutes=40)
+        w.clock.advance(hours=8, minutes=10)
         await w.loop.tick()
         assert rid in w.loop._draining
         del w.durable.runs[rid]
@@ -2257,7 +2270,7 @@ def test_an_overdue_run_missing_right_after_its_cancel_is_drained(mode, monkeypa
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
         w.durable.runs[rid] = {"status": "running"}
-        w.clock.advance(hours=5, minutes=40)
+        w.clock.advance(hours=8, minutes=10)
         tick = await w.loop.tick()
         assert rid in w.loop._draining and not tick.get("started_rounds")
 

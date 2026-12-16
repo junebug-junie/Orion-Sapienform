@@ -392,6 +392,12 @@ def test_step_migration_is_auto_apply_allowlisted() -> None:
     assert drift.auto_apply_refusals(v4, existing_tables={"orion_project", "orion_project_step"}) == []
     assert "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_orion_project_step_correlation" in v4
     assert "VALIDATE CONSTRAINT orion_project_active_slot_ck" in v4
+    v5 = (repo / "services/orion-sql-db/manual_migration_orion_project_v5.sql").read_text()
+    assert drift.auto_apply_refusals(v5, existing_tables={"orion_project", "orion_project_step"}) == []
+    # Every column the store writes past v3 is in v5, and Hub is the service that must wait for it.
+    for column in pr._STEP_COLS.split(", ")[8:]:
+        assert f"ADD COLUMN IF NOT EXISTS {column} " in v5
+    assert v5.startswith("-- ORION-MIGRATION-REQUIRED-BY: orion-hub\n")
 
 
 class _FakeCursor:
@@ -505,7 +511,7 @@ def test_step_close_from_heads_and_record() -> None:
     store = pr.MemoryStore()
     store.insert(_active_row("proj_111111111111"))
     step = pr.close_project_step(store, "proj_111111111111", "corr-1", "aaa111", "bbb222")
-    assert step.produced == 1 and step.artifact == "bbb222" and step.note is None
+    assert step.produced == 1 and step.artifact == "bbb222" and step.note == "(files unread)"
     assert store.rows[0].last_step_corr == "corr-1"
     assert store.steps[0].step_id.startswith("step_")
     quiet = pr.close_project_step(store, "proj_111111111111", "corr-2", "bbb222", "bbb222")
@@ -825,6 +831,12 @@ def test_every_note_the_closer_writes_has_a_census_kind() -> None:
     }
     for kind, (_produced, _artifact, note) in closes.items():
         assert pr.step_note_kind(note) == kind, note
+    for kind, changed in (("plan only", {"PLAN.md": True}), ("commit changed no files", {})):
+        assert pr.step_note_kind(pr.judge_step("a", "b", changed=changed).note) == kind
+    for kind, (produced, _artifact, note) in closes.items():
+        if produced:  # the same kinds when the changed files could not be read
+            assert pr.step_note_kind(note + pr.FILES_UNREAD_SUFFIX) == kind and pr.files_unread(note + pr.FILES_UNREAD_SUFFIX)
+    assert not pr.files_unread(pr.commit_subject_note("fix (files unread)"))
     # A subject that itself ends like the suffix or holds quotes is still a quoted subject.
     assert pr.step_note_kind(pr.commit_subject_note('say "hi" (window unchecked)')) == "subject quoted"
     assert pr.step_note_kind(None).startswith("empty")
@@ -847,6 +859,8 @@ def test_project_steps_readme_names_every_census_kind() -> None:
         "commit outside the window",
         "before head unread",
         "no lasting trace",
+        "plan only",
+        "commit changed no files",
         "empty note",
         "other",
     ):
@@ -913,6 +927,55 @@ def test_project_steps_counts_notes_by_kind() -> None:
         pr.run("steps", [], denied, Path("/unused"))
 
 
+def test_project_steps_tells_files_unread_from_the_old_rule() -> None:
+    """Orion's review of PR #5271, questions 10 and 11: an empty plan_updated must say which of the two it is."""
+    base = {"project_id": "proj_a", "produced": 1, "closed_at": "2026-12-17T10:00:00+00:00"}
+    rows = [
+        {**base, "step_id": "s1", "note": 'commit: "a"'},  # no such column: the table before migration v5
+        {**base, "step_id": "s2", "note": 'commit: "b"', "plan_updated": None},
+        {**base, "step_id": "s3", "note": 'commit: "c"' + pr.FILES_UNREAD_SUFFIX, "plan_updated": None},
+        {**base, "step_id": "s4", "note": 'commit: "d"', "plan_updated": False},
+        {**base, "step_id": "s5", "note": 'commit: "e"', "plan_updated": True},
+        {**base, "step_id": "s6", "note": "plan only", "produced": 0, "plan_updated": True},
+    ]
+    lines, full = pr.run("steps", [], _StepPsql(rows), Path("/unused"))
+    assert (full["files_unread"], full["old_rule"]) == (1, 2)
+    assert any(line.startswith("1 produced with the changed files unread") for line in lines)
+    assert any(line.startswith("2 produced under the old rule") for line in lines)
+
+
+def test_project_steps_says_when_migration_v5_is_missing() -> None:
+    """Orion's second review of PR #5271, question 4: no row because closes fail must not look like no step ordered."""
+    old = {"project_id": "proj_a", "produced": 1, "step_id": "s1", "note": 'commit: "a"',
+           "closed_at": "2026-12-17T10:00:00+00:00"}
+    lines, full = pr.run("steps", [], _StepPsql([old]), Path("/unused"))
+    assert full["v5_missing"] is True and any("migration v5 is not applied" in line for line in lines)
+    lines, full = pr.run("steps", [], _StepPsql([{**old, "plan_updated": None}]), Path("/unused"))
+    assert full["v5_missing"] is False and not any("migration v5" in line for line in lines)
+
+
+def test_project_steps_names_each_projects_newest_review() -> None:
+    """Orion's third review of PR #5271: a standing stop had no read except SQL."""
+    def row(n, pid, verdict):
+        return {"step_id": f"s{n}", "project_id": pid, "produced": 0, "note": "review only", "plan_updated": None,
+                "closed_at": f"2026-12-{n}T10:00:00+00:00", "review_verdict": verdict}
+
+    rows = [row(17, "proj_a", "drifted"), row(18, "proj_a", "stop"), row(19, "proj_a", None), row(20, "proj_b", None)]
+    lines, full = pr.run("steps", [], _StepPsql(rows), Path("/unused"))
+    assert full["reviews"] == {"proj_a": {"verdict": "stop", "closed_at": "2026-12-18T10:00:00+00:00"}}
+    said = [line for line in lines if "your newest review" in line]
+    assert said == ["proj_a: your newest review said stop at 2026-12-18T10:00:00+00:00 "
+                    "(your own judgement, not checked)"]
+
+
+def test_open_refuses_a_why_or_title_the_step_prompt_cannot_hold() -> None:
+    assert pr.parse_open_args(["open", "t" * pr.TITLE_MAX_CHARS, "--why", "w" * pr.WHY_MAX_CHARS])
+    with pytest.raises(pr.ProjectError, match="--why is 2001 characters, the most is 2000"):
+        pr.parse_open_args(["open", "t", "--why", "w" * 2001])
+    with pytest.raises(pr.ProjectError, match="title is 201 characters"):
+        pr.parse_open_args(["open", "t" * 201, "--why", "w"])
+
+
 def test_close_project_step_with_commit_and_window(tmp_path: Path) -> None:
     store = pr.MemoryStore()
     store.insert(_active_row("proj_111111111111"))
@@ -923,11 +986,11 @@ def test_close_project_step_with_commit_and_window(tmp_path: Path) -> None:
     step = pr.close_project_step(store, "proj_111111111111", "corr-a", "aaa111", "bbb222",
                                  workdir=str(tmp_path), commit_info=info,
                                  window_start=start, window_end=end)
-    assert step.produced == 1 and step.note == 'commit: "built the guessing game"'
+    assert step.produced == 1 and step.note == 'commit: "built the guessing game" (files unread)'  # made-up commits
 
     # Without a commit read or a window, the old head-compare verdict still closes the step.
     plain = pr.close_project_step(store, "proj_111111111111", "corr-b", "bbb222", "ccc333")
-    assert plain.produced == 1 and plain.note is None
+    assert plain.produced == 1 and plain.note == "(files unread)"
 
 
 def test_psql_insert_locks_counts_and_refuses_full_slots() -> None:
@@ -1035,7 +1098,9 @@ def test_asyncpg_store_writes_on_the_pool_and_treats_a_unique_violation_as_the_r
                 self.existing = {
                     "step_id": args[0], "project_id": args[1], "correlation_id": args[2],
                     "produced": args[3], "artifact": args[4], "note": args[5],
-                    "closed_at": args[6], "workdir": args[7],
+                    "closed_at": args[6], "workdir": args[7], "plan_updated": args[8],
+                    "review_verdict": args[9], "review_quote": args[10], "review_commits": args[11],
+                    "review_refused": args[12],
                 }
 
     class _Pool:
@@ -1060,7 +1125,12 @@ def test_asyncpg_store_writes_on_the_pool_and_treats_a_unique_violation_as_the_r
     store = pr.AsyncpgProjectStore(_Pool(conn))
     step = asyncio.run(store.record_step(
         "proj_111111111111", "corr-9", 1, artifact="abc1234",
-        workdir="/mnt/orion-fcc/projects/proj_111111111111"))
+        workdir="/mnt/orion-fcc/projects/proj_111111111111", plan_updated=False,
+        review=pr.StepReview(verdict="drifted", quote="map the ridge", commits=("c" * 40,))))
+    assert conn.existing["review_commits"] == ["c" * 40]
+    read_back = asyncio.run(store.step_by_correlation("corr-9"))
+    assert read_back.plan_updated is False and read_back.review_verdict == "drifted"
+    assert read_back.review_quote == "map the ridge" and read_back.review_commits == ("c" * 40,)
     assert step.artifact == "abc1234"
     assert any("INSERT INTO orion_project_step" in sql for sql in conn.executed)
     assert isinstance(conn.existing["closed_at"], datetime)

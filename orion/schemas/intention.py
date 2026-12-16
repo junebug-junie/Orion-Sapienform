@@ -153,7 +153,8 @@ class IntentionCarryBriefV1(_Model):
     # ``head_before`` omitted. Omitted when unset, same deploy rule as ``workdir``. Close must not
     # treat a missing flag as a failed read: only an explicit False is unread.
     head_before_ok: Optional[bool] = None
-    # Which input the step prompt was handed: cited now items, or the step-ledger fallback.
+    # Which input the step prompt was handed: cited now items (the step ledger is shown as
+    # well), or only the step ledger.
     # Omitted when neither (``none``), same deploy rule as ``workdir``: an older durable-runs
     # 422s on an unknown key. Deploy durable-runs before Hub sends ``now_cites`` or ``ledger``.
     lived_source: Optional[Literal["now_cites", "ledger"]] = None

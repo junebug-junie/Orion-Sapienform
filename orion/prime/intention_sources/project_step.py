@@ -12,7 +12,7 @@ After the carry turn, Hub or Prime (not this module) compares git HEAD before an
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional, Union
 
@@ -22,7 +22,9 @@ from orion.schemas.intention import IntentionSourceV1, aware
 
 PREFIX = PROJECT_EVENT_PREFIX
 SOURCE = "project_step"
-HORIZON_SEC = 7 * 24 * 3600  # one week from opened_at
+# One week from when the step is ORDERED. Counted from the project's opened_at, every project stopped getting
+# steps a week after it opened (issue #5258). The project itself has no end date.
+HORIZON_SEC = 7 * 24 * 3600
 
 
 FETCH_SQL = """
@@ -37,7 +39,13 @@ def project_id(event_ref: str) -> str:
 
 
 def horizon_from(opened_at: datetime) -> datetime:
+    """How long Prime may hold the concern without taking it on (from the concern's own opening)."""
     return opened_at + timedelta(seconds=HORIZON_SEC)
+
+
+def order_horizon(ordered_at: datetime) -> datetime:
+    """The step's deadline, from the moment it is ordered."""
+    return aware(ordered_at) + timedelta(seconds=HORIZON_SEC)
 
 
 def take_on_refusal(_concern: Any) -> Optional[str]:
@@ -69,8 +77,9 @@ def _opened(value: Any) -> Optional[datetime]:
     return None
 
 
-def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str) -> Union[IntentionSourceV1, str]:
-    """The carry turn's source, or a plain sentence Prime is shown."""
+def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
+          now: Optional[datetime] = None) -> Union[IntentionSourceV1, str]:
+    """The carry turn's source, or a plain sentence Prime is shown. ``now``: when the step is ordered."""
     pid = project_id(event_ref)
     if not pid:
         return f"not a project concern: {event_ref!r}"
@@ -107,17 +116,18 @@ def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str) -> Union[I
     )
     return IntentionSourceV1(
         source=SOURCE,
-        horizon_at=horizon_from(opened),
+        horizon_at=order_horizon(now or datetime.now(timezone.utc)),
         prompt=prompt,
         route="notes_only",
         workdir=workdir,
         quote_ref=f"orion_project:{pid}"[:300],
         retrieval_query=title[:1000],
+        # The project's age, not the step's: it ranks the run in the body economy (#3640). Unchanged by #5258.
         promised_at=opened,
     )
 
 
 __all__ = [
-    "FETCH_SQL", "HORIZON_SEC", "PREFIX", "SOURCE", "adapt", "fetch", "horizon_from", "project_id",
-    "take_on_refusal",
+    "FETCH_SQL", "HORIZON_SEC", "PREFIX", "SOURCE", "adapt", "fetch", "horizon_from", "order_horizon",
+    "project_id", "take_on_refusal",
 ]

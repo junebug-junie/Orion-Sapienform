@@ -123,7 +123,7 @@ No restart required.
 - Concern: live behaviour after a recall is UNVERIFIED.
 - Mitigation: the rehearsal of issue #5250, before the test ends.
 
-Issues opened: none. Issues closed: none.
+Issues opened: issue #5304 (a gateway timing test that fails when CI is slow; it failed once on this PR, which changes no gateway code). Issues closed: none.
 
 ## PR link
 

@@ -14,7 +14,9 @@ from orion.mind.synthesis_v1 import (
     ClaimKindV1,
     MindEvidencePackV1,
     RecommendedEffectV1,
+    SemanticClaimV1,
     SemanticSynthesisV1,
+    SuppressedMindCandidateV1,
 )
 
 # Read from the contract's Literal types so the prompt, the coercion, and the schema can never drift.
@@ -246,6 +248,128 @@ def try_wrap_claims_array_root(raw: list[Any]) -> tuple[dict[str, Any] | None, b
         "diagnostics": {"notes": ["normalized_from_claims_array_root"]},
     }
     return out, True
+
+
+_WRAPPER_KEY = "semantic_synthesis"
+_WRAPPER_PARENT_KEY = "mind"
+WRAPPED_ROOT_NOTE = "normalized_from_wrapped_root"
+
+
+def unwrap_semantic_root(raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Lift claims the model nested under ``semantic_synthesis`` back to the root.
+
+    The 9B on typed turns often returns a complete reply one level too deep. In a replay of real
+    typed messages on 2026-12-16, 12 of the 18 with 300 characters or more came back in one of these shapes:
+    ``{"semantic_synthesis": [claims]}``, ``{"semantic_synthesis": {"claims": [claims]}}``,
+    ``{"mind": {"semantic_synthesis": [claims]}}``. ``claims`` defaults to [] in the contract, so every
+    one validated as an empty synthesis and the claims were lost with no error.
+
+    Only the nesting changes: the lifted reply then takes the same validation as an unwrapped one."""
+    if not _claims_list_empty(raw) or _is_bare_semantic_claim_root(raw):
+        return raw, False
+    holder = raw
+    if _WRAPPER_KEY not in holder and isinstance(raw.get(_WRAPPER_PARENT_KEY), dict):
+        holder = raw[_WRAPPER_PARENT_KEY]
+    inner = holder.get(_WRAPPER_KEY)
+    if isinstance(inner, list):
+        out = {"claims": inner}
+    elif isinstance(inner, dict):
+        out = dict(inner)
+    else:
+        return raw, False
+    if _claims_list_empty(out) and not _is_bare_semantic_claim_root(out):
+        if "claims" in raw:
+            return raw, False
+        if holder is not raw and (not _claims_list_empty(holder) or _is_bare_semantic_claim_root(holder)):
+            # An empty wrapper with the claims beside it, all under ``mind``.
+            kept = ("claims",) if not _claims_list_empty(holder) else tuple(SemanticClaimV1.model_fields)
+            out = {k: holder[k] for k in kept if k in holder}
+    notes, suppressed = _beside_the_wrapper([holder] if holder is raw else [holder, raw])
+    own_suppressed = out.get("suppressed") or []
+    if suppressed and isinstance(own_suppressed, list):
+        out["suppressed"] = [*own_suppressed, *(s for s in suppressed if s not in own_suppressed)]
+    diagnostics = out.get("diagnostics")
+    if diagnostics is None or isinstance(diagnostics, dict):
+        diagnostics = dict(diagnostics or {})
+        own_notes = diagnostics.get("notes")
+        if own_notes is None or isinstance(own_notes, list):
+            own_notes = own_notes or []
+            diagnostics["notes"] = [*own_notes, *(n for n in notes if n not in own_notes), WRAPPED_ROOT_NOTE]
+        out["diagnostics"] = diagnostics
+    return out, True
+
+
+def _beside_the_wrapper(levels: list[dict[str, Any]]) -> tuple[list[str], list[dict[str, Any]]]:
+    """Notes and suppressed candidates the model wrote next to the wrapper instead of inside it.
+
+    Only well-formed ones that can be sent and stored: a malformed sibling must not sink the claims
+    it sits beside."""
+    notes: list[str] = []
+    suppressed: list[dict[str, Any]] = []
+    for level in levels:
+        diagnostics = level.get("diagnostics")
+        found = diagnostics.get("notes") if isinstance(diagnostics, dict) else None
+        if isinstance(found, list):
+            notes.extend(n for n in found if isinstance(n, str) and _storable(n))
+        candidates = level.get("suppressed")
+        for item in candidates if isinstance(candidates, list) else []:
+            try:
+                SuppressedMindCandidateV1.model_validate(item)
+            except ValidationError:
+                continue
+            if _storable(item):
+                suppressed.append(item)
+    return notes, suppressed
+
+
+_NUL_IN_JSON = json.dumps(chr(0))[1:-1]
+
+
+def _storable(value: Any) -> bool:
+    """False for half an emoji escape (the JSON response cannot encode it) or a NUL (Postgres refuses it)."""
+    text = json.dumps(value, ensure_ascii=False)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return _NUL_IN_JSON not in text
+
+
+def _claims_missing(raw: dict[str, Any]) -> bool:
+    """No ``claims`` key at all, which is not the same as ``"claims": []`` (nothing to claim)."""
+    return "claims" not in raw and not _is_bare_semantic_claim_root(raw)
+
+
+_KNOWN_ROOT_KEYS = frozenset({"claims", "suppressed", "diagnostics", _WRAPPER_KEY, _WRAPPER_PARENT_KEY})
+
+
+def _has_unread_claims(raw: dict[str, Any], unwrapped: dict[str, Any]) -> bool:
+    """Zero claims read, but the reply holds claim-shaped items under a key this reader does not know."""
+    if not _claims_list_empty(unwrapped) or _is_bare_semantic_claim_root(unwrapped):
+        return False
+    levels = [raw]
+    for level in levels:  # grows: raw, then ``mind``, then the wrapper inside either
+        levels.extend(level[k] for k in (_WRAPPER_PARENT_KEY, _WRAPPER_KEY) if isinstance(level.get(k), dict))
+    return any(
+        isinstance(item, dict) and _is_bare_semantic_claim_root(item)
+        for level in levels
+        for key, value in level.items()
+        if key not in _KNOWN_ROOT_KEYS and isinstance(value, list)
+        for item in value
+    )
+
+
+def _root_keys_for_error(raw: dict[str, Any]) -> str:
+    """The keys the model sent, one level into a known wrapper. ASCII only: a lone surrogate or a NUL
+    in a key would break the JSON response or the stored row."""
+    names: list[str] = []
+    for key, value in list(raw.items())[:5]:
+        name = ascii(str(key))[1:-1][:40]
+        if key in (_WRAPPER_KEY, _WRAPPER_PARENT_KEY) and isinstance(value, dict) and value:
+            names.extend(f"{name}>{ascii(str(k))[1:-1][:40]}" for k in list(value)[:5])
+        else:
+            names.append(name)
+    return ",".join(names) or "none"
 
 
 def coerce_semantic_llm_root(raw: Any) -> tuple[dict[str, Any] | None, bool, str | None]:
@@ -501,8 +625,18 @@ def run_semantic_synthesis(
             telemetry.error = "semantic_schema_invalid:not_object"
         return None, "semantic_schema_invalid", telemetry
 
-    synthesis, normalized_from_shape = _validate_semantic_raw(raw)
-    normalized_from_shape = normalized_from_shape or normalized_from_root
+    unwrapped, normalized_from_wrapper = unwrap_semantic_root(raw)
+    telemetry.normalized_from_wrapped_root = normalized_from_wrapper
+    if _claims_missing(unwrapped) or _has_unread_claims(raw, unwrapped):
+        # The contract defaults claims to [], so without this a reply in an unknown shape reads as
+        # "the model had nothing to claim". Name the keys it did send, so a new shape can be found.
+        telemetry.validation_ok = False
+        telemetry.status = "schema_invalid"
+        telemetry.error = f"semantic_schema_invalid:claims_missing:root_keys={_root_keys_for_error(raw)}"
+        return None, "semantic_schema_invalid", telemetry
+
+    synthesis, normalized_from_shape = _validate_semantic_raw(unwrapped)
+    normalized_from_shape = normalized_from_shape or normalized_from_root or normalized_from_wrapper
     if synthesis is None:
         telemetry.validation_ok = False
         telemetry.ok = False

@@ -21,6 +21,8 @@ Each service is getting its own limited Postgres login, so one faulty service ca
 - Saving who and what a memory is about is refused, because durable-runs may not read the graph journal: issue #5079. The permission is in the file here. It stays open until it is applied and shown to work.
 - The body page cannot name who used the GPU cards, because durable-runs may not read one view: issue #5274. Same state as above.
 - The three core pages have not been rewritten since 10 December, because durable-runs cannot read their sources: issue #5288. Same state as above.
+- The rewrite's model call also fails on some nights, for another reason: issue #4843. This does not touch that, so a page can still miss a night after the permissions are applied.
+- The saved record of a failed night does not say why it failed: issue #5300. Found in this review, not fixed here.
 
 ## What this changes
 
@@ -153,6 +155,8 @@ First review:
   - Fix: corrected.
 
 Comparing what the scan finds before and after these fixes: nothing was lost. Two real needs were new, and both were already granted (TRUNCATE on `referent_projection` for memory-consolidation, UPDATE on `rhythm_clock_measure` for durable-runs).
+
+Orion's first review. Three small changes came from it: the gate's message says to run the command on the database host, a test checks that the one live `scan_exempt` is true, and issue #4843 is named above.
 
 Second review. It found no privilege that is needed and not granted:
 

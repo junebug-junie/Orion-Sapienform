@@ -342,6 +342,7 @@ services:
     - table: public.substrate_reduction_cursor
       at: orion/body_atlas/sources.py:SQL_REDUCERS
       why: the body atlas runs its queries through ReadOnlyPsql, which logs in as orion_readonly
+        (tests/test_sql_grant_scan.py checks that)
     tables:
     - name: public.physiology_need_relief
       privileges: [INSERT, SELECT]

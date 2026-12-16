@@ -304,3 +304,12 @@ def test_an_exemption_covers_one_table_at_one_definition_and_must_be_needed_and_
         "scan_exempt public.t_shared at orion/b.py:again gives no reason"]
     assert _problems(tmp_path, files, scan_exempt=[one], reads=["public.t_shared"]) == [
         "scan_exempt lists public.t_shared at orion/a.py:read, and that code does not need it"]
+
+
+def test_the_body_atlas_exemption_is_true() -> None:
+    """The one live scan_exempt says these queries do not run as the service's role."""
+    from orion.body_atlas.sources import default_live_readers
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    runner = default_live_readers(None).sql
+    assert isinstance(runner, ReadOnlyPsql) and runner.role == "orion_readonly"

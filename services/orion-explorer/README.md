@@ -61,7 +61,8 @@ has anyone at the other end yet.
    `python3 scripts/check_orion_explorer_writes_live.py`.
 3. With her yes: `scripts/sql/2026-12-16_grant_orion_readonly_exploration.sql`, then `python3 scripts/check_orion_readonly_blind_live.py`.
 4. With her yes: the graph user, `config/falkordb/orion_explorer.acl.md`. Without it every graph look is `unavailable`.
-5. Deploy through `scripts/safe_docker_build.sh orion-explorer`.
+5. Deploy orion-durable-runs first: it must know the organ `exploration` before that organ reads the now, or the reads would count
+   in the shuffle test. Then `scripts/safe_docker_build.sh orion-explorer`.
 
 To stop it: `EXPLORER_ENABLED=false` (no look starts, the routes answer), or Prime's own switch.
 

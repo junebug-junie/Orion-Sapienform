@@ -1,0 +1,183 @@
+"""`dig mind-now` and `dig thread <id>` (orion/dig/mind.py, issue #5158): what is there, and "could not read" where a source fails."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import urllib.error
+
+import pytest
+
+from orion.dig import __main__ as dig
+from orion.dig import mind
+from orion.prime.tests.agenda_world import DOCK, T0, WORDS, busy, upstream
+
+PRESENCE = {"presence": "present", "activation": "low_activity", "reason": "thought_ended", "cause_ref": None, "body": "idle",
+            "since": "2026-12-16T20:33:06Z", "as_of": "2026-12-16T22:52:59Z", "unread": []}
+AGENDA = busy()
+THREAD = AGENDA.threads[0].thread_id
+
+
+def table(rows):
+    out = io.StringIO()
+    if rows:
+        w = csv.DictWriter(out, list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    return out.getvalue()
+
+
+class Psql:
+    """Answers each query by the table it names; ``fail`` names the ones that do not answer."""
+
+    role = "orion_readonly"
+
+    def __init__(self, *fail, stored=()):
+        self.fail, self.stored, self.asked = fail, list(stored), []
+
+    def run(self, sql, flags):
+        self.asked.append(sql)
+        source = next(t for t in ("prime_agenda_item", "orion_scope.exploration_work", "orion_scope.scout_look", "exploration_finding", "temporal_self_event")
+                      if f"FROM {t}" in sql)
+        if source in self.fail:
+            return f'psql:<stdin>:2: ERROR:  permission denied for table {source.split(".")[-1]}', 3
+        if source == "orion_scope.exploration_work" and "GROUP BY" in sql:
+            return table([{"kind": "explorer", "state": "done", "n": 12, "running": 0, "last": "2026-12-16T22:00:00Z"}]), 0
+        if source == "orion_scope.exploration_work":
+            return table([{"kind": "explorer", "domain": "memory", "start_ref": DOCK, "state": "running", "waiting_on": ""}]), 0
+        if source == "orion_scope.scout_look":
+            return table([{"status": "inconclusive", "n": 9, "regions": 9, "last": "2026-12-16T21:00:00Z"}]), 0
+        if source == "exploration_finding":
+            return table([{"finding_id": f"f{n}", "kind": "connection", "things": "[]", "evidence_refs": json.dumps([f"rec:f{n}", DOCK]), "upstream": "u",
+                           "measure": 1, "found_at": T0} for n in (1, 2, 3)]), 0
+        if source == "prime_agenda_item":
+            return table(self.stored), 0
+        return table([{"ref": k, "words": v} for k, v in WORDS.items()]), 0
+
+
+def get(path):
+    return {"/presence": PRESENCE, "/agenda": upstream(AGENDA)}[path]
+
+
+def refused(code, detail):
+    def ask(path):
+        raise urllib.error.HTTPError("u", code, "no", {}, io.BytesIO(json.dumps({"detail": detail}).encode()))
+    return ask
+
+
+@pytest.fixture
+def out(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    return dig.Out("t")
+
+
+def test_mind_now_prints_every_part(out):
+    psql = Psql()
+    text = dig.cmd_mind_now(out, psql, get)
+    assert "COULD NOT READ" not in text
+    assert "Prime: present, low_activity, since 2026-12-16 20:33Z (thought_ended)." in text
+    assert "Explorers, looks asked for in the last 24 h: 12 done." in text and "now running: memory, from referent 11111111" in text
+    assert "Sentinels, looks in the last 24 h: 9 inconclusive." in text
+    assert "Agenda: 2 open thread(s), 1 ready. Findings started 3 of at most 8 thoughts in 24 h." in text
+    assert f"thread {THREAD}: Ready: findings from 2 separate sources point at it." in text
+    assert "“the dock”" in text and "7 open findings" in text and "refused, nothing can be opened from there" in text
+    assert json.loads(open(text.rsplit(": ", 1)[1], encoding="utf-8").read())["agenda"]["threads"][0]["findings"]
+
+
+def test_how_a_look_was_picked_is_never_asked_for(out):
+    """The modes and picks are being compared: neither the command nor its file may carry them."""
+    psql = Psql()
+    dig.cmd_mind_now(out, psql, get)
+    dig.cmd_thread(THREAD, out, psql, get)
+    asked = " ".join(psql.asked)
+    for column in ("mode", "why", "asked_by", "picked_by", "reach", "*,", "SELECT *"):
+        assert column not in asked
+
+
+@pytest.mark.parametrize("fail, said, still", [
+    ("orion_scope.exploration_work", "COULD NOT READ the explorers' looks: needs GRANT SELECT", "Sentinels, looks"),
+    ("orion_scope.scout_look", "COULD NOT READ the sentinels' looks: needs GRANT SELECT", "Explorers, looks"),
+    ("temporal_self_event", "COULD NOT READ the names of the records", "Agenda: 2 open thread(s)")])
+def test_a_part_that_fails_says_so_and_the_rest_is_there(out, fail, said, still):
+    text = dig.cmd_mind_now(out, Psql(fail), get)
+    assert text.startswith(said) and still in text
+
+
+@pytest.mark.parametrize("ask, why", [
+    (refused(404, "Not Found"), "this version of orion-mind has no agenda yet"),
+    (refused(503, "agenda_unread: the saved agenda does not parse"), "agenda_unread: the saved agenda does not parse"),
+    (refused(404, "the agenda is off (PRIME_EXPLORER_URL is empty)"), "the agenda is off"),
+    (lambda path: {"agenda": {}}, "an agenda dig does not understand"),
+    (lambda path: {**upstream(AGENDA), "agenda": {"epoch": "x"}}, "an agenda dig does not understand")])
+def test_an_agenda_that_cannot_be_read_is_never_an_empty_one(out, ask, why):
+    text = dig.cmd_mind_now(out, Psql(), ask)
+    assert "COULD NOT READ the agenda: " in text and why in text and "open thread(s)" not in text
+
+
+def test_findings_that_stopped_coming_in_are_said(out):
+    old = lambda path: PRESENCE if path == "/presence" else upstream(AGENDA, findings_error="orion-explorer did not answer")  # noqa: E731
+    assert "COULD NOT READ the newest findings (orion-explorer did not answer); last read 2026-12-16 17:00Z" in dig.cmd_mind_now(out, Psql(), old)
+
+
+def test_nothing_readable_is_an_error_and_not_a_page(out):
+    def down(path):
+        raise OSError("no route")
+    with pytest.raises(dig.DigError, match="nothing could be read"):
+        dig.cmd_mind_now(out, Psql("orion_scope.exploration_work", "orion_scope.scout_look"), down)
+
+
+def test_a_thread_shows_evidence_shared_sources_and_answers(out):
+    text = dig.cmd_thread(f"thread:{THREAD}", out, Psql(), get)
+    assert "About: “the dock”, “The car did not charge on Saturday night”. 2 separate source(s)." in text
+    assert text.count("shared with 1 other(s) here, so they count once") == 2
+    assert "does not count: it comes from a look Prime asked for" in text
+    assert "evidence: rec:f1" in text and f"evidence: {DOCK} “the dock”" in text
+    assert text.count("the finding's own record is not there") == 1      # f4
+    assert "refused: Prime, join it with another thread: the thread to join it with is not open" in text
+    answered = dig.cmd_thread(AGENDA.threads[1].thread_id, out, Psql(), get)
+    assert 'Prime said: keep it, because "the runs stopped after the update" (2026-12-16 13:00Z)' in answered
+
+
+def test_evidence_that_cannot_be_read_is_not_missing_evidence(out):
+    text = dig.cmd_thread(THREAD, out, Psql("exploration_finding"), get)
+    assert text.startswith("COULD NOT READ the evidence: needs GRANT SELECT ON exploration_finding") and "not there" not in text
+
+
+STORED = [{"finding_id": "f1", "label": f"{DOCK} has been silent", "state": "answered", "outcome": "set_aside", "reason": "", "opened_at": "2026-12-01 10:00:00+00",
+           "closed_at": "2026-12-01 11:00:00+00", "direction": json.dumps({"by": "juniper", "action": "set_aside", "reason": "old news"}), "prime_answer": ""}]
+
+
+def test_a_thread_that_left_the_live_agenda_is_read_from_the_stored_items(out):
+    text = dig.cmd_thread("gone-1", out, Psql(stored=STORED), get)
+    assert "from the stored items: it is no longer on the live agenda" in text and "Which findings shared a source is not stored." in text
+    assert "“the dock” has been silent" in text and 'set aside 2026-12-01 11:00Z; Juniper said: set it aside, because "old news"' in text
+
+
+def test_no_such_thread_is_said_only_when_both_places_were_read(out):
+    with pytest.raises(dig.DigError, match="no thread gone-1: not on the live agenda, and no stored item has it"):
+        dig.cmd_thread("gone-1", out, Psql(), get)
+    with pytest.raises(dig.DigError, match="It may be there"):
+        dig.cmd_thread("gone-1", out, Psql(), refused(503, "agenda_unread"))
+    with pytest.raises(dig.DigError, match="needs GRANT SELECT ON prime_agenda_item TO orion_readonly.*does not say that there is no such thread"):
+        dig.cmd_thread("gone-1", out, Psql("prime_agenda_item"), get)
+    psql = Psql()
+    with pytest.raises(dig.DigError, match="not a thread id"):
+        dig.cmd_thread("x' OR 1=1", out, psql, get)
+    assert psql.asked == []
+
+
+def test_the_address_is_the_one_of_the_container_network(monkeypatch):
+    monkeypatch.delenv("ORION_DIG_MIND_URL", raising=False)
+    assert mind.mind_url() == "http://orion-athena-mind:6611"
+    monkeypatch.setenv("ORION_DIG_MIND_URL", "http://m:1/")
+    assert mind.mind_url() == "http://m:1"
+
+
+def test_the_commands_are_wired(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    monkeypatch.setattr(dig, "cmd_mind_now", lambda out: "NOW")
+    monkeypatch.setattr(dig, "cmd_thread", lambda tid, out: f"ONE {tid}")
+    assert dig.main(["mind-now"]) == 0 and dig.main(["thread", "t1"]) == 0
+    assert capsys.readouterr().out == "NOW\nONE t1\n"
+    assert "mind-now" in dig.HELP and "thread <id>" in dig.HELP

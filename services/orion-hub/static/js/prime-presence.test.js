@@ -29,9 +29,10 @@ test('click, confirm, post, draw; a failed read never looks like on', async () =
   const button = {textContent: '', title: '', disabled: false, addEventListener: (n, fn) => { listeners[n] = fn; }};
   const calls = [];
   let reply = {ok: true, body: state()};
+  let said = null;
   Object.assign(globalThis, {
     document: {hidden: false, getElementById: () => button, addEventListener: () => {}},
-    confirm: () => true, alert: () => {}, setInterval: () => 0,
+    confirm: () => true, prompt: () => said, alert: () => {}, setInterval: () => 0,
     fetch: async (url, options) => { calls.push([url, options]); return {ok: reply.ok, status: 503, json: async () => reply.body}; },
   });
   const ui = mount();
@@ -39,9 +40,12 @@ test('click, confirm, post, draw; a failed read never looks like on', async () =
   assert.equal(button.textContent, 'Prime: resting');
   reply = {ok: true, body: state({presence: 'off', switched_off: true})};
   await listeners.click();
+  assert.equal(calls.length, 1);  // Cancel sends nothing
+  said = ' a quiet evening ';
+  await listeners.click();
   const [url, options] = calls.at(-1);
   assert.equal(url, '/api/prime-presence/switch');
-  assert.deepEqual([options.headers['X-Requested-With'], options.body], ['orion-hub', '{"off":true}']);
+  assert.deepEqual([options.headers['X-Requested-With'], options.body], ['orion-hub', '{"off":true,"why":"a quiet evening"}']);
   assert.equal(button.textContent, 'Prime: off');
   reply = {ok: false, body: {detail: 'bus_unavailable'}};
   await ui.refresh();

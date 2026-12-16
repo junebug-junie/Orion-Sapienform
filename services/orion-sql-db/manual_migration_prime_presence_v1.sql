@@ -2,8 +2,10 @@
 -- Prime's presence, and how long a stored surprise waits for Prime to read it (issue #5156, tasks B4 and B5).
 -- Design: docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md (step 2).
 --
--- prime_presence_event: one row for each change of presence (off, present) or activation (low_activity, gathering, wake,
---   deep_work). seq counts up by one, so a missing row shows. A measurement, not an experience: not in Temporal Self.
+-- prime_presence_event: one row for each change of presence (off, present) or activation (low_activity, gathering, wake).
+--   seq counts up by one; orion-durable-runs warns and counts in /health when Prime no longer held a change it had not stored.
+--   body: the arousal level read then, "unknown" when there was no usable reading. switched_by, switched_why: what wrote
+--   the switch. No CHECK on activation and reason: their lists grow, and orion/schemas/presence.py refuses any other value. A measurement, not an experience: not in Temporal Self.
 -- prime_surprise_read: the first time Prime's hunger read was given a surprise. saved_at is when the chronicle stored it,
 --   read_at when Prime read it, due_at when Prime would have read it with no message (never before read_at).
 --
@@ -14,12 +16,15 @@
 -- Additive and idempotent.
 CREATE TABLE IF NOT EXISTS prime_presence_event (
     event_id text PRIMARY KEY,
-    seq bigint NOT NULL,
+    seq bigint NOT NULL CHECK (seq >= 1),
     at timestamptz NOT NULL,
-    presence text NOT NULL,
+    presence text NOT NULL CHECK (presence IN ('off', 'present')),
     activation text NOT NULL,
     reason text NOT NULL,
     cause_ref text,
+    body text,
+    switched_by text,
+    switched_why text,
     stored_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_prime_presence_event_at ON prime_presence_event (at);
@@ -28,5 +33,6 @@ CREATE TABLE IF NOT EXISTS prime_surprise_read (
     event_id text PRIMARY KEY,
     saved_at timestamptz NOT NULL,
     read_at timestamptz NOT NULL,
-    due_at timestamptz NOT NULL
+    due_at timestamptz NOT NULL,
+    CHECK (due_at >= read_at)
 );

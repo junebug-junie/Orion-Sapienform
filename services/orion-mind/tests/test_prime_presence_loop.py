@@ -128,6 +128,27 @@ def test_an_unreadable_switch_keeps_the_last_answer():
     assert saved(rt).presence == "off" and not rt.llm.calls
 
 
+def test_a_lost_switch_does_not_turn_prime_back_on():
+    rt = made()
+    switch(rt, True)
+
+    async def go():
+        await rt.load()
+        await rt.tick()
+        del rt.bus.redis.kv[PRIME_PRESENCE_SWITCH_KEY]
+        await rt.tick()
+        again = made()                                     # and not after a restart either
+        again.bus.redis.kv.update(rt.bus.redis.kv)
+        await again.load()
+        await again.tick()
+        assert saved(again).presence == "off" and not again.llm.calls
+        switch(again, False)
+        await again.tick()
+        assert saved(again).presence == "present"
+    asyncio.run(go())
+    assert saved(rt).presence == "off" and not rt.llm.calls
+
+
 def surprise(*ids):
     return BaseEnvelope(kind=TEMPORAL_SURPRISE_KIND, source=ServiceRef(name="orion-durable-runs"),
                         payload=TemporalSurpriseV1(event_ids=list(ids), committed_at=T0).model_dump(mode="json")).model_dump(mode="json")

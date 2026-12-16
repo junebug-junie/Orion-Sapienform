@@ -59,7 +59,7 @@ def change(text: str, *, code: str, ref: Optional[str], at: datetime, detail: Op
 
 
 def _entry(code: str, ref: Optional[str], detail: Optional[str] = None) -> dict[str, Any]:
-    return {"reason": code, "ref": ref, **({"detail": detail} if detail else {})}
+    return {"reason": code[:60], "ref": ref[:REF_CAP] if ref else None, **({"detail": detail[:60]} if detail else {})}
 
 
 def wake_fields(changes: Sequence[PrimeChangeV1], *, woke_need: Any = None, needs: Sequence[Any] = (),
@@ -93,14 +93,16 @@ def wake_note(fields: Optional[dict[str, Any]]) -> str:
         text = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
         if len(text) <= WAKE_DATA_CAP:
             return WAKE_MARK + text
-    return ""
+    return WAKE_MARK + json.dumps({"wake_road": fields["wake_road"], "wake_reason": fields["wake_reason"], "wake_ref": None,
+                                   "wake_also": [], "wake_also_cut": len(also)}, separators=(",", ":"))
 
 
 WAKE_KEYS = ("wake_road", "wake_reason", "wake_ref", "wake_detail", "wake_also", "wake_also_cut", "wake_dropped")
+UNREADABLE = {"wake_unreadable": True}  # the note held wake data that does not read. No key at all: the thought had no wake data
 
 
 def split_wake(note: Optional[str]) -> tuple[str, dict[str, Any]]:
-    """(the note without its wake data, the fields). A note with none, or one that does not parse, gives no fields."""
+    """(the note without its wake data, the fields). A note with none gives no fields; one that does not parse says so."""
     text = str(note or "")
     head, mark, tail = text.rpartition(WAKE_MARK)
     if not mark:
@@ -108,9 +110,9 @@ def split_wake(note: Optional[str]) -> tuple[str, dict[str, Any]]:
     try:
         data = json.loads(tail)
     except ValueError:
-        return head, {}
+        return head, dict(UNREADABLE)
     if not isinstance(data, dict) or data.get("wake_road") not in WakeRoad.__args__:  # type: ignore[attr-defined]
-        return head, {}
+        return head, dict(UNREADABLE)
     return head, {k: data[k] for k in WAKE_KEYS if k in data}
 
 

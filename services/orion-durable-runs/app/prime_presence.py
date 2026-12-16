@@ -26,10 +26,12 @@ PRUNE_EVERY = timedelta(hours=24)
 MAX_IDS = 20  # TemporalSurpriseV1.event_ids
 
 INSERT_EVENT_SQL = """
-INSERT INTO prime_presence_event (event_id, seq, at, presence, activation, reason, cause_ref)
-VALUES (%(event_id)s, %(seq)s, %(at)s, %(presence)s, %(activation)s, %(reason)s, %(cause_ref)s)
+INSERT INTO prime_presence_event (event_id, seq, at, presence, activation, reason, cause_ref, body, switched_by, switched_why)
+VALUES (%(event_id)s, %(seq)s, %(at)s, %(presence)s, %(activation)s, %(reason)s, %(cause_ref)s, %(body)s, %(switched_by)s,
+        %(switched_why)s)
 ON CONFLICT DO NOTHING
 """
+LAST_STORED_SQL = "SELECT seq FROM prime_presence_event ORDER BY stored_at DESC, seq DESC LIMIT 1"
 INSERT_READ_SQL = """
 INSERT INTO prime_surprise_read (event_id, saved_at, read_at, due_at)
 SELECT e.event_id, e.ingested_at, %(read_at)s, greatest(%(due_at)s, %(read_at)s)
@@ -47,6 +49,7 @@ class PresenceRecorder:
         self._stored_seq: dict[str, None] = {}  # ids this process already stored, oldest first
         self._pruned_at: Optional[datetime] = None
         self.stored_total = 0
+        self.missed_total = 0  # changes Prime no longer held when this service looked again: never stored
         self.last_error: Optional[str] = None
 
     def nudge(self) -> None:
@@ -65,6 +68,12 @@ class PresenceRecorder:
             todo = [e for e in (state.recent if state else []) if e.event_id not in self._stored_seq]
             if todo or self._pruned_at is None or now - self._pruned_at >= PRUNE_EVERY:
                 async with self.pool.connection() as conn:
+                    if todo:
+                        last = await (await conn.execute(LAST_STORED_SQL)).fetchone()
+                        missed = todo[0].seq - 1 - (last["seq"] if last else 0)
+                        if missed > 0:
+                            self.missed_total += missed
+                            logger.warning("prime_presence_changes_missed count=%d before_seq=%d", missed, todo[0].seq)
                     for e in todo:
                         new += (await conn.execute(INSERT_EVENT_SQL, e.model_dump(exclude={"schema_version"}))).rowcount
                     if self._pruned_at is None or now - self._pruned_at >= PRUNE_EVERY:
@@ -96,7 +105,8 @@ class PresenceRecorder:
                     w.cancel()
 
     def health(self) -> dict[str, Any]:
-        return {"look_sec": self.look_sec, "stored_total": self.stored_total, "last_error": self.last_error}
+        return {"look_sec": self.look_sec, "stored_total": self.stored_total, "missed_total": self.missed_total,
+                "last_error": self.last_error}
 
 
 class SurpriseNudge:

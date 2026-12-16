@@ -12,7 +12,8 @@ from typing import Optional
 from orion.prime.handback import TurnSignalV1
 from orion.prime.intention import PrimeIntentionsStateV1
 from orion.prime.state import PrimeStateV1, new_id
-from orion.schemas.presence import (RECENT_MAX, Activation, Presence, PresenceReason, PrimePresenceEventV1, PrimePresenceV1,
+from orion.schemas.presence import (RECENT_MAX, Activation, Presence, PresenceReason, PrimePresenceEventV1,
+                                    PrimePresenceSwitchV1, PrimePresenceV1,
                                     UnreadEventV1, stale_after)
 
 UNREAD_MAX = 50
@@ -20,8 +21,7 @@ BODY_HOLDS_DOWN = frozenset({"strained", "unknown"})  # a missing reading is not
 
 
 def activation_of(*, thinking: bool, gathering: bool, body: str) -> Activation:
-    """WAKE wins over all. A strained or unread body holds everything else at low_activity. (DEEP WORK needs an
-    investigation Prime commissioned; nothing can commission one yet.)"""
+    """WAKE wins over all. A strained or unread body holds everything else at low_activity."""
     if thinking:
         return "wake"
     if gathering and body not in BODY_HOLDS_DOWN:
@@ -34,9 +34,9 @@ def first(now: datetime, tick_sec: float) -> PrimePresenceV1:
 
 
 def _change(s: PrimePresenceV1, at: datetime, presence: Presence, activation: Activation, reason: PresenceReason,
-            cause: Optional[str]) -> PrimePresenceV1:
+            cause: Optional[str], **extra: Optional[str]) -> PrimePresenceV1:
     event = PrimePresenceEventV1(event_id=f"presence:{new_id()}", seq=s.seq + 1, at=at, presence=presence,
-                                 activation=activation, reason=reason, cause_ref=(cause or "")[:300] or None)
+                                 activation=activation, reason=reason, cause_ref=(cause or "")[:300] or None, **extra)
     return s.model_copy(update={"presence": presence, "activation": activation, "reason": reason, "cause_ref": event.cause_ref,
                                 "since": at, "seq": event.seq, "recent": [*s.recent, event][-RECENT_MAX:]})
 
@@ -65,16 +65,19 @@ def read(s: PrimePresenceV1, prefix: str, started_at: datetime) -> PrimePresence
     return s.model_copy(update={"unread": [u for u in s.unread if not (u.ref.startswith(prefix) and u.at <= started_at)]})
 
 
-def step(s: PrimePresenceV1, now: datetime, *, off: bool, thought: Optional[str], body: str) -> PrimePresenceV1:
-    """The value now. ``thought``: the ref of the thought under way. A thought never changes presence."""
+def step(s: PrimePresenceV1, now: datetime, *, off: bool, thought: Optional[str], body: str,
+         switch: Optional[PrimePresenceSwitchV1] = None) -> PrimePresenceV1:
+    """The value now. ``thought``: the ref of the thought under way. A thought never changes presence. ``switch``: what the
+    switch holds, so the row of a switch says what wrote it and why."""
+    who = {"switched_by": switch.by, "switched_why": switch.why} if switch is not None else {}
     s = s.model_copy(update={"as_of": now})
     if off:
         if s.presence == "off":
             return s
-        return _change(s, now, "off", "low_activity", "switched_off", None)
+        return _change(s, now, "off", "low_activity", "switched_off", None, body=body, **who)
     act = activation_of(thinking=thought is not None, gathering=bool(s.unread), body=body)
     if s.presence == "off":
-        return _change(s, now, "present", act, "switched_on", None)
+        return _change(s, now, "present", act, "switched_on", None, body=body, **who)
     if act == s.activation:
         return s
     if act == "wake":
@@ -82,10 +85,11 @@ def step(s: PrimePresenceV1, now: datetime, *, off: bool, thought: Optional[str]
     elif s.activation == "wake":
         why, cause = "thought_ended", s.cause_ref
     elif act == "gathering":
-        why, cause = ("body_clear" if s.reason == "body_holds_down" else "event_arrived"), s.unread[0].ref
+        why, cause = ("body_clear" if s.reason in ("body_holds_down", "body_unread") else "event_arrived"), s.unread[0].ref
     else:
-        why, cause = ("body_holds_down" if s.unread else "events_read"), s.cause_ref
-    return _change(s, now, "present", act, why, cause)
+        held = "body_unread" if body == "unknown" else "body_holds_down"
+        why, cause = (held if s.unread else "events_read"), s.cause_ref
+    return _change(s, now, "present", act, why, cause, body=body)
 
 
 def off_since(s: PrimePresenceV1) -> Optional[datetime]:

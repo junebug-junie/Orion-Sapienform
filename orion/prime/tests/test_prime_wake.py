@@ -91,4 +91,42 @@ def test_a_long_list_is_cut_by_whole_entries_and_says_so():
     assert len(note) <= len(WAKE_MARK) + WAKE_DATA_CAP
     _head, f = split_wake("n" + note)
     assert len(f["wake_also"]) + f["wake_also_cut"] == 19 and f["wake_also_cut"] > 0
-    assert split_wake("n" + WAKE_MARK + '{"wake_road":"change"')[1] == {}  # cut somewhere on the way: no fields, no crash
+
+
+def test_a_reason_that_was_lost_never_looks_like_no_reason():
+    for tail in ('{"wake_road":"change"', '{"wake_road":"made_up"}', "[]"):  # cut on the way, or a road nobody knows
+        assert split_wake("n" + WAKE_MARK + tail) == ("n", {"wake_unreadable": True})
+    assert split_wake("woke: an older thought") == ("woke: an older thought", {})
+    row = {"act_id": "a", "opened_at": NOW, "closed_at": NOW, "outcome_note": "woke: x" + WAKE_MARK + '{"wake_ro'}
+    assert prime_thought(row).payload["wake_unreadable"] is True
+    nasty = wake_fields([], woke_need=need("surprise", "\x00" * 5000))  # each of these is six characters in JSON
+    assert split_wake("n" + wake_note(nasty))[1]["wake_reason"] == "need:surprise"
+    f = split_wake("n" + wake_note({"wake_road": "hunger", "wake_reason": "need:surprise", "wake_ref": "x" * 9000, "wake_also": [1]}))[1]
+    assert (f["wake_road"], f["wake_reason"], f["wake_also_cut"]) == ("hunger", "need:surprise", 1)
+
+
+def test_the_other_readers_of_a_close_note_read_it_the_same_with_and_without_wake_data():
+    from orion.dig.organs import wake_reason
+    from orion.grammar.promise_acts import is_void_note, promise_close_kind
+    from orion.prime.evals.run_prime_hunger_replay import PULL_SQL, _held_after
+    from orion.prime.evals.run_prime_report import thoughts
+    from orion.refs import _render_act
+    from orion.self_monitor.adapters import act_outcome
+    from orion.self_monitor.replay import _outcome_word
+
+    tail = wake_note(wake_fields([change("a", code="question_settled", ref="curiosity_run:7", at=NOW)], dropped=3))
+    notes = ["woke: need:surprise experience:9 | concerns +1 -0 kept 2", "woke: a concern faded | did nothing", "quiet: nothing",
+             "preempted by a turn", "failed: no seat", "raised: x", "abandoned", "no_planner_decisions", "the worker died",
+             "void:host_resting x"]
+    for note in notes:
+        for value in (0.0, 1.0):
+            row = {"act_id": "a", "verb": "infer", "closed_at": NOW, "outcome_source": "producer", "outcome_value": value}
+            bare, full = {**row, "outcome_note": note}, {**row, "outcome_note": note + tail}
+            for read in (act_outcome, _outcome_word, lambda r: thoughts([r]), lambda r: wake_reason(r["outcome_note"]),
+                         lambda r: _held_after(r["outcome_note"], 4), lambda r: is_void_note(r["outcome_note"]),
+                         lambda r: promise_close_kind("producer", r["outcome_note"], True)):
+                assert read(full) == read(bare), note
+            shown = _render_act(full)
+            assert [x for x in shown if not x.startswith("why it woke")] == _render_act(bare)
+            assert "why it woke: change, question_settled (curiosity_run:7); 0 other reasons waited, 3 were dropped for room" in shown
+    assert f"'{WAKE_MARK}'" in PULL_SQL["thoughts"]  # the replay takes the note before it

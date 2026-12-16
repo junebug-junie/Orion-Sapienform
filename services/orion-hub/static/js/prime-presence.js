@@ -4,7 +4,7 @@
   'use strict';
 
   const POLL_MS = 15000;
-  const ACTIVITY = {low_activity: 'resting', gathering: 'has a reason to look', wake: 'thinking', deep_work: 'working on something long'};
+  const ACTIVITY = {low_activity: 'resting', gathering: 'has a reason to look', wake: 'thinking'};
 
   function describe(s) {
     const silent = s.reason === 'stale' || s.reason === 'not_stored';  // no word from Prime: it may not be running, or not saving
@@ -26,7 +26,8 @@
   function confirmText(off) {
     return off
       ? 'Turn Prime off?\n\nPrime starts no new thought until you turn it back on. A thought under way finishes. '
-        + 'Nothing is lost: concerns and unread episodes wait, and their time limits stop. Orion still talks with you.'
+        + 'Nothing is lost: concerns and unread episodes wait, and their time limits stop. Orion still talks with you.\n\n'
+        + 'Why? You can leave this empty. Orion can read it.'
       : 'Turn Prime back on?\n\nPrime carries on from where it stopped.';
   }
 
@@ -71,14 +72,18 @@
     async function click() {
       if (busy || !state) return;
       const off = describe(state).off;
-      if (!root.confirm(confirmText(off))) return;
+      let why = null;
+      if (off) {
+        why = root.prompt(confirmText(true), '');
+        if (why === null) return;  // Cancel
+      } else if (!root.confirm(confirmText(false))) return;
       busy = true;
       let failed = false;
       try {
         draw(await call('/api/prime-presence/switch', {
           method: 'POST',
           headers: {'Content-Type': 'application/json', 'X-Requested-With': 'orion-hub'},
-          body: JSON.stringify({off}),
+          body: JSON.stringify(why && why.trim() ? {off, why: why.trim().slice(0, 300)} : {off}),
         }));
       } catch (err) {
         failed = true;

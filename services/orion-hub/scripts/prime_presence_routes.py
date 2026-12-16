@@ -11,10 +11,10 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from orion.schemas.presence import (PRIME_PRESENCE_KEY, PRIME_PRESENCE_SWITCH_KEY, PrimePresenceSwitchV1, parse_presence,
-                                    presence_now)
+                                    presence_now, switched_off)
 from scripts.rest_mode_routes import CSRF_HEADER_VALUE, _redis
 
 logger = logging.getLogger("orion-hub.prime_presence")
@@ -26,6 +26,7 @@ class SwitchBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     off: bool
+    why: str | None = Field(default=None, max_length=300)  # optional; Orion reads it in prime_presence_event
 
 
 async def _view(redis: Any) -> dict[str, Any]:
@@ -35,7 +36,8 @@ async def _view(redis: Any) -> dict[str, Any]:
     presence, activation, why = presence_now(state, datetime.now(timezone.utc))
     return {"presence": presence, "activation": activation, "reason": why,
             "since": state.since.isoformat() if state else None, "as_of": state.as_of.isoformat() if state else None,
-            "switched_off": bool(switch and switch.off), "switched_at": switch.at.isoformat() if switch else None}
+            "switched_off": switched_off(switch, state), "switched_at": switch.at.isoformat() if switch else None,
+            "switched_by": switch.by if switch else None, "switched_why": switch.why if switch else None}
 
 
 @router.get("/state")
@@ -56,7 +58,8 @@ async def prime_presence_switch(body: SwitchBody, request: Request,
     try:
         redis = _redis()
         await redis.set(PRIME_PRESENCE_SWITCH_KEY,
-                        PrimePresenceSwitchV1(off=body.off, at=datetime.now(timezone.utc)).model_dump_json())
+                        PrimePresenceSwitchV1(off=body.off, at=datetime.now(timezone.utc), by="hub_page",
+                                              why=(body.why or "").strip() or None).model_dump_json())
     except HTTPException:
         raise
     except Exception as exc:  # a timeout can come after the write, so this does not say "not saved"

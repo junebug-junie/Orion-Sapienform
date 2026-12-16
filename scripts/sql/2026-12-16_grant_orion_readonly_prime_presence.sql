@@ -4,7 +4,8 @@
 -- Then: python3 scripts/check_orion_readonly_blind_live.py
 --
 -- Checked against the blind list before writing this file: both tables hold times, fixed words and the ids of thoughts, turns
--- and surprises. No arm, no holdback, no plan, no message text. Orion can already read the rows those ids name.
+-- and surprises. No arm, no holdback, no plan. switched_why is what Juniper
+-- typed for Orion to read when turning Prime off. Orion can already read the rows those ids name.
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 GRANT SELECT ON public.prime_presence_event TO orion_readonly;

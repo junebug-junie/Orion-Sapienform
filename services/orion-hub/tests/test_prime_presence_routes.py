@@ -7,7 +7,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from orion.prime.presence import first
+from orion.prime.presence import first, step
 from orion.schemas.presence import PRIME_PRESENCE_KEY, PRIME_PRESENCE_SWITCH_KEY, PrimePresenceSwitchV1
 from scripts import prime_presence_routes as mod
 
@@ -44,6 +44,15 @@ def test_off_and_on_write_only_the_switch(hub):
     assert PrimePresenceSwitchV1.model_validate_json(redis.kv[PRIME_PRESENCE_SWITCH_KEY]).off is True
     assert redis.kv[PRIME_PRESENCE_KEY] == before
     assert client.post("/api/prime-presence/switch", json={"off": False}, headers=PAGE).json()["switched_off"] is False
+
+
+def test_the_switch_says_the_door_and_the_reason_and_a_lost_one_still_reads_off(hub):
+    client, redis = hub
+    out = client.post("/api/prime-presence/switch", json={"off": True, "why": " a quiet evening "}, headers=PAGE).json()
+    assert (out["switched_by"], out["switched_why"]) == ("hub_page", "a quiet evening")
+    now = datetime.now(timezone.utc)
+    redis.kv = {PRIME_PRESENCE_KEY: step(first(now, 15), now, off=True, thought=None, body="idle").model_dump_json()}
+    assert client.get("/api/prime-presence/state").json()["switched_off"] is True
 
 
 def test_another_page_cannot_turn_prime_off(hub):

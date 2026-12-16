@@ -303,6 +303,7 @@ from orion.schemas.presence import (
     PrimePresenceV1,
     TemporalSurpriseV1,
     parse_presence,
+    switched_off,
 )
 from orion.self_monitor.gate import GateDecision
 
@@ -544,6 +545,8 @@ class PrimeRuntime(MindLoopRuntime):
         self._beat_until = 0.0  # time.monotonic(): until when the loop may be busy
         self._clocks_moved = False  # the clocks moved over a pause, and the state and the presence that say so are not saved yet
         self._switch_off: Optional[bool] = None
+        self._switch: Optional[PrimePresenceSwitchV1] = None
+        self._switch_lost = False  # the key is gone while Prime is off (said once)
         self._surprise_listener: Optional[asyncio.Task] = None
         self._hunger_nudged = False
         self._hunger_due: Optional[datetime] = None  # when the read would have run with no nudge
@@ -749,10 +752,15 @@ class PrimeRuntime(MindLoopRuntime):
         return self._presence_on() and self.presence is not None and self.presence.presence == "off"
 
     async def _read_switch(self) -> bool:
-        """True while Juniper's switch says OFF. An unreadable switch keeps the last value known."""
+        """True while Juniper's switch says OFF. An unreadable switch keeps the last value known, and a lost one does too."""
         try:
             raw = await self.bus.redis.get(PRIME_PRESENCE_SWITCH_KEY)
-            self._switch_off = PrimePresenceSwitchV1.model_validate_json(raw).off if raw else False
+            self._switch = PrimePresenceSwitchV1.model_validate_json(raw) if raw else None
+            off = switched_off(self._switch, self.presence)
+            if off and self._switch is None and not self._switch_lost:
+                logger.warning("prime_presence_switch_missing: Prime stays off until it is turned on in Hub")
+            self._switch_lost = off and self._switch is None
+            self._switch_off = off
         except Exception as exc:  # noqa: BLE001
             logger.warning("prime_presence_switch_unread err=%s", type(exc).__name__)
             if self._switch_off is None:
@@ -774,7 +782,8 @@ class PrimeRuntime(MindLoopRuntime):
             elif before.recent and before.presence == "present":
                 # This process was too busy to save for 3 ticks, so readers took it as OFF: the rows must say so too.
                 self.presence, _ = pres.back_after_gap(before, now)
-            self.presence = pres.step(self.presence, now, off=off, thought=self._thinking, body=body)
+            self.presence = pres.step(self.presence, now, off=off, thought=self._thinking, body=body,
+                                      switch=self._switch)
             if self.presence.seq != before.seq:
                 logger.info("prime_presence presence=%s activation=%s reason=%s cause=%s body=%s", self.presence.presence,
                             self.presence.activation, self.presence.reason, self.presence.cause_ref or "-", body)

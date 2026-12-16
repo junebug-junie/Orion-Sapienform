@@ -1365,7 +1365,9 @@ per kind, Prime's now, the metric's baseline).
 
 - **History.** orion-mind saves Prime's presence and its recent changes in Redis. This service stores each change once in
   `prime_presence_event`. A message on `orion:prime:presence` makes it look at once; it also looks every minute, so a lost
-  message loses no row. `seq` counts up by one, so a missing row shows.
+  message loses no row. Redis holds the last 200 changes; when more than that passed while this service was down, `/health`
+  `prime_presence.missed_total` counts them and the log says `prime_presence_changes_missed`. Off by the switch is
+  `reason = 'switched_off'`; a crash or a restart is `stopped_saving`. Count only the first as time switched off.
 - **The message.** After a chronicle commit that stored a surprise hunger counts, it sends the ids once on
   `orion:temporal_self:surprise`. The commit never waits for it.
 - **The measurement.** `GET /temporal-self/hunger?organ=prime&due=<time>` stores the first read of each surprise in

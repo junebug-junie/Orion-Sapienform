@@ -24,12 +24,13 @@ STALE_TICKS = 3
 RECENT_MAX = 200
 
 Presence = Literal["off", "present"]
-Activation = Literal["low_activity", "gathering", "wake", "deep_work"]
+# The design also names DEEP WORK. It is added, readers first, with the investigation that can produce it: nothing can today.
+Activation = Literal["low_activity", "gathering", "wake"]
 PresenceReason = Literal[
     "first_start", "switched_off", "switched_on",
     "stopped_saving", "saving_again",       # no save for STALE_TICKS; both rows are written when Prime is back
     "event_arrived", "events_read", "thought_started", "thought_ended",
-    "body_holds_down", "body_clear",
+    "body_holds_down", "body_unread", "body_clear",  # strained, and no reading at all, are two different reasons
 ]
 
 
@@ -46,6 +47,9 @@ class PrimePresenceEventV1(BaseModel):
     activation: Activation
     reason: PresenceReason
     cause_ref: Optional[str] = Field(default=None, max_length=300)  # the stored record behind it
+    body: Optional[str] = Field(default=None, max_length=20)  # the arousal level read then; "unknown": no usable reading
+    switched_by: Optional[str] = Field(default=None, max_length=40)  # switched_off, switched_on: what wrote the switch
+    switched_why: Optional[str] = Field(default=None, max_length=300)
 
 
 class UnreadEventV1(BaseModel):
@@ -76,13 +80,14 @@ class PrimePresenceV1(BaseModel):
 
 
 class PrimePresenceSwitchV1(BaseModel):
-    """The OFF switch Juniper holds (PRIME_PRESENCE_SWITCH_KEY). No key: never switched off."""
+    """The OFF switch Juniper holds (PRIME_PRESENCE_SWITCH_KEY). Read it through ``switched_off``."""
 
     model_config = ConfigDict(extra="ignore")
 
     off: bool
     at: AwareDatetime
-    by: str = Field(default="juniper", max_length=40)
+    by: str = Field(default="unknown", max_length=40)  # the door it came through. Hub has no login, so never a person
+    why: Optional[str] = Field(default=None, max_length=300)
 
 
 class TemporalSurpriseV1(BaseModel):
@@ -109,6 +114,13 @@ def presence_now(state: Optional[PrimePresenceV1], now: datetime) -> tuple[Prese
     return state.presence, state.activation, state.reason
 
 
+def switched_off(switch: Optional[PrimePresenceSwitchV1], state: Optional[PrimePresenceV1]) -> bool:
+    """Turning Prime on writes off=false, so a missing key was lost, not cleared: Prime then stays as the switch last left it."""
+    if switch is not None:
+        return switch.off
+    return state is not None and state.presence == "off" and state.reason == "switched_off"
+
+
 def parse_presence(raw: object) -> Optional[PrimePresenceV1]:
     if not raw:
         return None
@@ -122,5 +134,5 @@ __all__ = [
     "Activation", "PRIME_PRESENCE_CHANNEL", "PRIME_PRESENCE_EVENT_KIND", "PRIME_PRESENCE_KEY", "PRIME_PRESENCE_SWITCH_KEY",
     "Presence", "PresenceReason", "PrimePresenceEventV1", "PrimePresenceSwitchV1", "PrimePresenceV1", "RECENT_MAX",
     "STALE_TICKS", "TEMPORAL_SURPRISE_CHANNEL", "TEMPORAL_SURPRISE_KIND", "TemporalSurpriseV1", "UnreadEventV1",
-    "parse_presence", "presence_now", "stale_after",
+    "parse_presence", "presence_now", "stale_after", "switched_off",
 ]

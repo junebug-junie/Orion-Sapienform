@@ -97,7 +97,7 @@ Prime's loop ticks every 15 s. It kept the changes that wake it as sentences, an
 1. Provenance: `orion/prime/presence.py`, from Prime's own tick, the thought it runs, stored events it has not read, the switch and `orion:regulation:latest`.
 2. Independence: `wake` is the same fact as an open Prime thought. Never put it in one model with Prime's thought count. `gathering` is the same fact as a counted surprise that waits. Strained arousal is an input.
 3. Theory: a state machine, not a quantity. Each state is defined by what happened. No claim about a feeling.
-4. Live data: none exists yet, UNVERIFIED. Rest is `low_activity`, and it is reached whenever no thought runs and no event waits. From the last 14 days: 234 thoughts, so about 35 rows a day.
+4. Live data: none exists yet, UNVERIFIED. Rest is `low_activity`, and it is reached whenever no thought runs and no event waits. From the last 14 days: 234 thoughts, so about 35 rows a day. The body read `strained` for 21 hours of the last 14 days and `unknown` for 1 hour.
 5. Existing mechanism: `orion:prime:concerns` has only a time. Extended by a new key, not copied.
 6. Reversibility: one flag. Nothing reads it to decide anything except the switch.
 
@@ -105,9 +105,9 @@ Prime's loop ticks every 15 s. It kept the changes that wake it as sentences, an
 1. Provenance: `temporal_self_event.ingested_at`, and the time of the hunger read that returned it.
 2. Independence: each row is compared only with its own planned read. An early read does not move the plan.
 3. Theory: a fixed 300 s plan makes a waiting time spread evenly from 0 to 300 s. A message should cut it to one step.
-4. Live data: none yet, UNVERIFIED. 53 counted surprises in 28 days. The share hunger passes to Prime is smaller.
+4. Live data: none yet, UNVERIFIED. 53 act outcomes at or over the bar in 28 days, all since 2026-12-02; hunger holds out 2 of them (`output_used`). 8 came in the last 7 days, so expect about 15 rows in two weeks, and the rule waits for 20.
 5. Existing mechanism: none.
-6. Reversibility: the rule is written in `scripts/analysis/prime_surprise_wait.sql` before any row exists. After two weeks the message stays only if the median wait is at least a minute shorter than planned and at least half the rows were read early. If not, it is removed.
+6. Reversibility: the rule is written in `scripts/analysis/prime_surprise_wait.sql` before any row exists. After two weeks, and not before 20 rows, the message stays only if the median wait is at least a minute shorter than planned and at least half the rows were read early. If not, it is removed.
 
 ## Tests run
 
@@ -172,6 +172,31 @@ Two review passes, 18 findings, all answered.
   - Fix: `/health` says it, the paths are added, and there is a rollback script.
 - Found by me before review: a field with the same name as the shared loop's wake signal would have stopped Prime after one step.
   - Evidence: `test_the_real_loop_keeps_ticking_after_a_thought_and_a_message_ends_its_wait`.
+
+Orion's first review (16 questions) added these:
+
+- Finding: a lost switch key turned Prime back on with no record.
+  - Fix: turning on writes a value, so a missing key keeps the last answer, also after a restart. Hub shows the same.
+  - Evidence: `test_a_lost_switch_does_not_turn_prime_back_on`.
+- Finding: the stored row of a switch had no who and no why, and Hub wrote "juniper" for anyone.
+  - Fix: `switched_by` (the door: Hub has no login) and `switched_why` (typed in Hub, may be empty).
+  - Evidence: `test_the_row_of_a_switch_says_what_wrote_it_and_why`.
+- Finding: no reading of the body looked like a strained body.
+  - Fix: its own reason (`body_unread`), and each row stores the level read.
+  - Evidence: `test_no_reading_of_the_body_is_not_written_as_a_strained_body`.
+- Finding: changes lost while orion-durable-runs was down for long were not reported.
+  - Fix: counted in `/health` (`missed_total`) and logged.
+  - Evidence: `test_changes_prime_no_longer_holds_are_counted_as_missed`.
+- Finding: a reason that was lost looked like no reason, and wake data could change how an act is graded.
+  - Fix: `wake_unreadable`; the act grader, the act reader and the hunger replay take the note without its wake data.
+  - Evidence: `test_a_reason_that_was_lost_never_looks_like_no_reason`, `test_the_other_readers_of_a_close_note_read_it_the_same_with_and_without_wake_data`.
+- Finding: the rule for the message could be run on too few rows.
+  - Fix: it waits for 20 rows, and leaves out surprises stored while Prime was off.
+- Finding: a rollback left the saved presence, so the next upgrade would read the rollback as one long pause.
+  - Fix: the rollback step removes it, keeps the old state 7 days, and warns when the switch is off.
+  - Evidence: `test_a_rollback_takes_the_presence_away_and_says_when_the_switch_is_off`.
+- Finding: `deep_work` was a name nothing could produce.
+  - Fix: removed until an investigation can produce it.
 
 ## Restart required
 

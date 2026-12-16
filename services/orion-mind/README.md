@@ -168,17 +168,22 @@ from a fixed list, the stored record behind it and a time. A thought's act note 
 else that waited). Hunger goes before a change; the oldest change is the reason. The 24 a day are the `hunger` rows plus
 the `change` rows. A permission answer has no `wake_road`. A call that records a change with no listed code fails
 `orion/prime/tests/test_prime_wake.py`; a reason outside the list is stored as `unlisted`.
+`wake_dropped` counts changes the list of 20 had no room for. `wake_unreadable` means wake data was there and did not read;
+a row with no `wake_` key had none.
 
 **Presence and activation (`orion/prime/presence.py`, `PRIME_PRESENCE_ENABLED`, ships on).** Presence is `off` or `present`.
 Activation is `low_activity`, `gathering` (a relevant event whose stored record no tick has read yet), `wake` (a thought is
-under way) or `deep_work` (not reachable yet). A thought never changes presence. While the body reads `strained` or
-`unknown`, activation stays at `low_activity`, except for a thought. The value is saved to Redis
+under way). DEEP WORK of the design is not in the code until an investigation can produce it. A thought never changes presence. While the body reads `strained` or
+`unknown`, activation stays at `low_activity`, except for a thought. The reason says which: `body_holds_down` is strained,
+`body_unread` is no usable reading, and each stored change carries the level read (`body`). The value is saved to Redis
 `orion:prime:presence:latest` on every save, and every 15 s while a thought waits or runs, for no longer than one thought may
 take. **A reader must use `orion/schemas/presence.py` `presence_now`: no save for 3 ticks (45 s) means off.**
 `GET /presence` answers that way. Each change goes out on `orion:prime:presence` and is stored by orion-durable-runs in
 `prime_presence_event`.
 
-**The OFF switch** is Juniper's: the Prime button in Hub's Operator Tools (Redis `orion:prime:presence:switch`). Off: a thought
+**The OFF switch** is Juniper's: the Prime button in Hub's Operator Tools (Redis `orion:prime:presence:switch`). The stored
+change says what wrote it (`switched_by`; Hub has no login, so it names the door, not the person) and the reason typed
+(`switched_why`). A lost switch key does not turn Prime back on. Off: a thought
 under way finishes, then Prime starts no thought, orders nothing and lets nothing expire. Turns are still heard; they wait in
 `orion:prime:presence:heard` (400 at most) and are taken in when Prime is back.
 Permission answers for Claude's tools go on. Back on: the time limits of concerns and of work Prime took on move forward by

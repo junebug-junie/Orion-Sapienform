@@ -69,6 +69,7 @@ from typing import Any, Mapping, NamedTuple, Optional, Union
 from orion.grammar.body_act_build import TRAVERSE_ACTOR, TRAVERSE_VERB
 from orion.grammar.camera_ask_acts import is_juniper_card
 from orion.grammar.promise_acts import is_shadow_signal, is_void_note
+from orion.prime.wake import split_wake
 from orion.schemas.self_monitor import SettledBetV1
 
 Row = Mapping[str, Any]
@@ -164,7 +165,7 @@ def act_outcome(row: Row) -> Optional[str]:
     (censored: the outcome was never observable, so it is no grade at all). Also read by the body economy's
     weights (source (d), ``orion/physiology/weights.py``), so both organs grade an act alike."""
     source = (row.get("outcome_source") or "").strip()
-    note = (row.get("outcome_note") or "").strip()
+    note = split_wake(row.get("outcome_note"))[0].strip()
     if is_void_note(note):
         return None
     value = _float(row.get("outcome_value"))

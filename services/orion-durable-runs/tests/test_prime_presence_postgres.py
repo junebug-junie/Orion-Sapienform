@@ -64,6 +64,28 @@ def test_each_change_is_one_row_even_when_every_message_is_lost():
     with_db(scenario)
 
 
+def test_changes_prime_no_longer_holds_are_counted_as_missed():
+    async def scenario(pool):
+        await migrate(pool)
+        redis = Redis()
+        rec = PresenceRecorder(pool, lambda: redis, now=lambda: NOW)
+        s = pres.first(NOW, 15)
+        redis.raw = s.model_dump_json()
+        assert await rec.look() == 1 and rec.missed_total == 0
+        for i in range(120):                                                      # 240 changes while this service was down
+            s = pres.step(s, NOW, off=False, thought="prime_thought:a", body="idle")
+            s = pres.step(s, NOW, off=False, thought=None, body="idle")
+        redis.raw = s.model_dump_json()
+        back = PresenceRecorder(pool, lambda: redis, now=lambda: NOW)
+        assert await back.look() == 200 and back.health()["missed_total"] == 40
+        assert await back.look() == 0 and back.missed_total == 40
+        redis.raw = pres.first(NOW, 15).model_dump_json()                          # Redis lost it: the count starts at 1 again
+        assert await back.look() == 1 and back.missed_total == 40
+        (row,) = await rows(pool, "SELECT count(*) n, count(*) FILTER (WHERE body = 'idle') b FROM prime_presence_event")
+        assert (row["n"], row["b"]) == (202, 200)
+    with_db(scenario)
+
+
 def test_old_rows_go():
     async def scenario(pool):
         await migrate(pool)

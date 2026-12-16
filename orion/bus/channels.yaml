@@ -4323,7 +4323,7 @@ channels:
     consumer_services: ["orion-durable-runs"]
     stability: "experimental"
     since: "2026-12-16"
-    description: "Prime's presence (off, present) or activation (low_activity, gathering, wake, deep_work) changed. A nudge: the value and its recent changes are in Redis orion:prime:presence:latest, and orion-durable-runs stores each change in prime_presence_event (it also looks once a minute). A reader must take a value not saved for 3 ticks as off (orion/schemas/presence.py presence_now). orion-prediction and orion-explorer become consumers in stages C and D (issues #5157, #5158)."
+    description: "Prime's presence (off, present) or activation (low_activity, gathering, wake) changed. A nudge: the value and its recent changes are in Redis orion:prime:presence:latest, and orion-durable-runs stores each change in prime_presence_event (it also looks once a minute). A reader must take a value not saved for 3 ticks as off (orion/schemas/presence.py presence_now). orion-prediction and orion-explorer become consumers in stages C and D (issues #5157, #5158)."
 
   - name: "orion:temporal_self:surprise"
     kind: "event"

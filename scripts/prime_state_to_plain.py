@@ -4,6 +4,10 @@
 An older image refuses the records in ``pending_changes``, starts empty, and its first save wipes the concerns Prime holds.
 Stop orion-mind first, run this with --apply, then start the older image. Without --apply it only prints.
 
+It also removes the saved presence: left there, the next new image would take the whole rollback for one long pause and move
+every time limit by it. It keeps the switch and the turns heard while off: the next new image takes both up. An older image
+does not know the switch, so this says when the switch is off. The old value is kept for 7 days.
+
     python3 scripts/prime_state_to_plain.py --redis-url redis://<host>:6379/0 [--apply]
 """
 from __future__ import annotations
@@ -15,6 +19,9 @@ import time
 from typing import Any
 
 KEY = "orion:prime:state"
+PRESENCE_KEY = "orion:prime:presence:latest"
+SWITCH_KEY = "orion:prime:presence:switch"
+KEEP_SEC = 7 * 86400
 
 
 def plain(state: dict[str, Any]) -> dict[str, Any]:
@@ -37,6 +44,9 @@ def main() -> int:
         print("no saved state: nothing to do")
         return 0
     new = json.dumps(plain(json.loads(raw)))
+    if json.loads(r.get(SWITCH_KEY) or "{}").get("off"):
+        print("WARNING: Prime is switched off. The older image does not know the switch: Prime will think again when it starts.",
+              file=sys.stderr)
     if not args.apply:
         print(new)
         return 0
@@ -44,9 +54,10 @@ def main() -> int:
     if r.get(KEY) != raw:
         print("Prime's state is still changing: stop orion-mind first", file=sys.stderr)
         return 1
-    r.set(KEY + ":before_plain", raw)
+    r.set(KEY + ":before_plain", raw, ex=KEEP_SEC)
     r.set(KEY, new)
-    print(f"written; the old value is in {KEY}:before_plain")
+    r.delete(PRESENCE_KEY)
+    print(f"written; the old value is in {KEY}:before_plain for 7 days")
     return 0
 
 

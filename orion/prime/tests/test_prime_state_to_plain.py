@@ -6,6 +6,7 @@ import json
 from datetime import datetime, timezone
 
 from orion.prime.state import PrimeConcernV1, PrimeNominationV1, PrimeStateV1, note_change
+from scripts import prime_state_to_plain as mod
 from scripts.prime_state_to_plain import plain
 
 T0 = datetime(2026, 12, 16, tzinfo=timezone.utc)
@@ -22,3 +23,22 @@ def test_records_become_sentences_and_nothing_else_changes():
     assert old["pending_changes"] == ["a concern faded"] and "pending_dropped" not in old
     assert "run_id" not in old["open_nominations"][0] and old["concerns"] == new["concerns"]
     PrimeStateV1.model_validate(old)
+
+
+def test_a_rollback_takes_the_presence_away_and_says_when_the_switch_is_off(monkeypatch, capsys):
+    kv, kept = {mod.KEY: '{"pending_changes": []}', mod.PRESENCE_KEY: "{}", mod.SWITCH_KEY: '{"off": true}'}, {}
+
+    class R:
+        get = staticmethod(kv.get)
+        delete = staticmethod(lambda k: kv.pop(k, None))
+
+        @staticmethod
+        def set(k, v, ex=None):
+            kv[k], kept[k] = v, ex
+
+    import redis
+    monkeypatch.setattr(redis.Redis, "from_url", staticmethod(lambda *a, **k: R))
+    monkeypatch.setattr(mod.time, "sleep", lambda s: None)
+    monkeypatch.setattr("sys.argv", ["x", "--redis-url", "redis://nowhere", "--apply"])
+    assert mod.main() == 0 and "switched off" in capsys.readouterr().err
+    assert mod.PRESENCE_KEY not in kv and mod.SWITCH_KEY in kv and kept[mod.KEY + ":before_plain"] == mod.KEEP_SEC

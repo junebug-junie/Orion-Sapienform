@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from orion.prime import presence as pres
 from orion.prime.state import PrimeConcernV1, PrimeStateV1
-from orion.schemas.presence import RECENT_MAX, STALE_TICKS, parse_presence, presence_now
+from orion.schemas.presence import (RECENT_MAX, STALE_TICKS, PrimePresenceSwitchV1, parse_presence, presence_now,
+                                    switched_off)
 
 T0 = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
 TICK = 15.0
@@ -58,6 +61,32 @@ def test_off_holds_during_a_thought_and_comes_back():
     assert go(s, 35, off=True).seq == s.seq                # nothing new: no row
     s = go(s, 60)
     assert (s.presence, s.reason) == ("present", "switched_on")
+
+
+def test_no_reading_of_the_body_is_not_written_as_a_strained_body():
+    for body, why in (("unknown", "body_unread"), ("strained", "body_holds_down")):
+        s = pres.step(pres.arrived(pres.first(T0, TICK), "experience:1", at(1)), at(2), off=False, thought=None, body="idle")
+        s = pres.step(s, at(3), off=False, thought=None, body=body)
+        assert (s.activation, s.reason, s.recent[-1].body) == ("low_activity", why, body)
+        s = pres.step(s, at(4), off=False, thought=None, body="idle")
+        assert (s.activation, s.reason) == ("gathering", "body_clear")
+
+
+def test_the_row_of_a_switch_says_what_wrote_it_and_why():
+    sw = PrimePresenceSwitchV1(off=True, at=T0, by="hub_page", why="a quiet evening")
+    s = pres.step(pres.first(T0, TICK), at(1), off=True, thought=None, body="idle", switch=sw)
+    assert (s.recent[-1].switched_by, s.recent[-1].switched_why) == ("hub_page", "a quiet evening")
+    assert switched_off(None, s) and not switched_off(sw.model_copy(update={"off": False}), s)
+    back, _ = pres.back_after_gap(pres.first(T0, TICK), at(9000))
+    assert not switched_off(None, back) and not switched_off(None, None)   # a crash is never a switch
+
+
+def test_both_services_ship_the_same_flag():
+    root = Path(__file__).resolve().parents[3] / "services"
+    for service in ("orion-mind", "orion-durable-runs"):
+        assert "\nPRIME_PRESENCE_ENABLED=true\n" in (root / service / ".env_example").read_text()
+        assert re.search(r"(?i)prime_presence_enabled: bool = Field\((default=)?True", (root / service / "app/settings.py").read_text())
+        assert "${PRIME_PRESENCE_ENABLED:-true}" in (root / service / "docker-compose.yml").read_text()
 
 
 def test_three_ticks_without_a_save_read_as_off():

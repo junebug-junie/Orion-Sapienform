@@ -1,0 +1,260 @@
+"""Prime's frame section WHAT YOUR PROCESSES ARE DOING (issue #5158, task D5): what the explorers and sentinels did, what has gathered, and what
+waits for an answer. Pure: the reads are in services/orion-mind/app/process_reads.py.
+
+Design: docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md, section 9. Every number is counted from rows read for this thought. A part
+with nothing in it says so. A part that could not be read says that, and is never counted as steady, calm or empty.
+
+``shown`` is what the section really printed: an answer may touch only those threads and findings, and a look may start only from those refs.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, Mapping, Optional, Sequence
+
+from orion.prime.agenda import ripe_threads
+from orion.schemas.agenda import AgendaItemV1, AgendaThreadV1, PrimeAgendaV1
+
+HEADER = "WHAT YOUR PROCESSES ARE DOING"
+WINDOW_HOURS = 6
+WARM_SHOWN, LOOKS_SHOWN, THREADS_SHOWN, ITEMS_SHOWN, REFS_SHOWN, REGIONS_SHOWN = 6, 4, 6, 3, 3, 5
+LABEL_SHOWN = 160
+LONG_CHANGED = timedelta(hours=24)
+
+RIPE_WORDS = {"thread:support": "ready for you: two sources that do not depend on each other", "thread:contradiction": "ready for you: it speaks against something you hold",
+              "thread:investigation_closed": "ready for you: its investigation is over"}
+NO_SUPPORT_WORDS = {
+    "started_by_prime": "from a look you asked for", "names_prime_act": "your own act explains it", "grading_unknown": "not graded yet",
+    "not_independent": "its cause was found", "nothing_checked": "no act to check it against", "set_aside": "set aside",
+    "accepted": "accepted as normal", "expired": "too old"}
+
+
+@dataclass
+class ProcessInputs:
+    """What was read for one thought. ``*_error``: that read failed, and why."""
+
+    agenda: Optional[PrimeAgendaV1] = None
+    agenda_error: Optional[str] = None
+    findings_error: Optional[str] = None            # orion-explorer's findings were not read the last time
+    woke_thread: Optional[str] = None               # the thread that started this thought
+    warm: Optional[Sequence[str]] = None            # refs of the working context, warmest first
+    warm_error: Optional[str] = None
+    labels: Mapping[str, str] = field(default_factory=dict)   # ref -> words, only for a ref that opened now
+    labels_error: Optional[str] = None
+    looks: Optional[Sequence[Mapping[str, Any]]] = None       # exploration_work rows: in line, running, or ended since the last thought
+    looks_error: Optional[str] = None
+    census: Optional[Mapping[str, Any]] = None      # orion-prediction GET /scouts/census
+    census_error: Optional[str] = None
+    regions: Optional[Sequence[Mapping[str, Any]]] = None     # GET /scouts/regions
+    regions_error: Optional[str] = None
+    body: Optional[Sequence[Mapping[str, Any]]] = None        # one row a sensor series of the last 7 days
+    body_error: Optional[str] = None
+
+
+@dataclass
+class Shown:
+    threads: set[str] = field(default_factory=set)
+    items: set[str] = field(default_factory=set)
+    refs: set[str] = field(default_factory=set)
+    requests: set[str] = field(default_factory=set)
+    at: Optional[datetime] = None
+
+
+def _cut(text: Any, cap: int = LABEL_SHOWN) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= cap else text[:cap - 3] + "..."
+
+
+def _age(now: datetime, at: datetime) -> str:
+    hours = max(0.0, (now - at).total_seconds()) / 3600
+    return f"{hours * 60:.0f} min" if hours < 2 else f"{hours:.0f} h" if hours < 48 else f"{hours / 24:.0f} days"
+
+
+def _count(n: int, one: str, many: Optional[str] = None) -> str:
+    return f"{n} {one if n == 1 else many or one + 's'}"
+
+
+def _named(ref: str, inputs: ProcessInputs, shown: Shown) -> str:
+    """A ref to copy, with its words when it opened."""
+    shown.refs.add(ref)
+    words = _cut(inputs.labels.get(ref), 90)
+    return f"{words} [{ref}]" if words else f"[{ref}]"
+
+
+def _warm_lines(inputs: ProcessInputs, shown: Shown) -> list[str]:
+    if inputs.warm is None:
+        return [f"WARM NOW: could not be read ({inputs.warm_error or 'not read'})"]
+    if not inputs.warm:
+        return ["WARM NOW: nothing"]
+    if inputs.labels_error:
+        return [f"WARM NOW: {_count(len(inputs.warm), 'thing')} in the working context, and they could not be opened ({inputs.labels_error})"]
+    opened = [r for r in inputs.warm if r in inputs.labels]
+    words = ", ".join(_named(r, inputs, shown) for r in opened[:WARM_SHOWN]) or "nothing that could be opened"
+    gone = len(inputs.warm) - len(opened)
+    return [f"WARM NOW: {words}" + (f" ({gone} more could not be opened here)" if gone else "")]
+
+
+def _found(row: Mapping[str, Any]) -> str:
+    n = row.get("found")
+    return "what it found was not stored" if n is None else f"found {n}" if n else "found nothing"
+
+
+def _look_lines(inputs: ProcessInputs, now: datetime, shown: Shown) -> list[str]:
+    asked = list(inputs.agenda.looks) if inputs.agenda else []
+    mine = {k.work_id: k.request_id for k in asked if k.work_id}
+
+    def whose(row: Mapping[str, Any]) -> str:
+        rid = mine.get(row["work_id"])
+        if rid:
+            shown.requests.add(rid)
+        return f", the look you asked for (request_id {rid})" if rid else ""
+
+    under, next_, ended = [], [], []
+    rows = inputs.looks or []
+    for row in rows:
+        start = _named(str(row["start_ref"]), inputs, shown)
+        if row["state"] == "running":
+            under.append(f"  {row['domain']} explorer: from {start}, step {row['steps'] + 1} of {row['steps_max'] or '?'}{whose(row)}")
+        elif row["state"] in ("requested", "admitted"):
+            next_.append(f"  {row['domain']} explorer: {start}{whose(row)}")
+        elif row["state"] != "refused":
+            how = _found(row) if row["state"] == "done" else f"{row['state']}: {_cut(row['reason'], 90)}"
+            ended.append((row["state"] == "done" and bool(row.get("found")) or row["work_id"] in mine,
+                          f"  {row['domain']} explorer: from {start}. {how}{whose(row)}"))
+    # A look orion-explorer has not taken yet has no row there.
+    for k in asked:
+        if k.state == "asked" or (k.state == "admitted" and k.work_id not in {r["work_id"] for r in rows}):
+            shown.requests.add(k.request_id)
+            next_.append(f"  the look you asked for (request_id {k.request_id}): from {_named(k.start_ref, inputs, shown)}, "
+                         + ("no explorer has taken it yet" if k.state == "asked" else "taken by an explorer"))
+        elif k.state in ("refused", "expired") and k.ended_at and now - k.ended_at < timedelta(hours=24):
+            ended.append((True, f"  the look you asked for from {_named(k.start_ref, inputs, shown)} was {k.state}: {_cut(k.reason, 120)}"))
+
+    def part(title: str, lines: list[str], none: str) -> list[str]:
+        if inputs.looks is None:
+            return [f"{title}: could not be read ({inputs.looks_error or 'not read'})", *lines]
+        more = len(lines) - LOOKS_SHOWN
+        return [title, *(lines[:LOOKS_SHOWN] or [f"  {none}"]), *([f"  ({more} more)"] if more > 0 else [])]
+
+    refused = sum(r["state"] == "refused" for r in rows)
+    empty = sum(r["state"] == "done" and r.get("found") == 0 for r in rows)
+    ended.sort(key=lambda x: not x[0])   # what found something, or was asked for, first
+    tally = f" ({_count(len(ended), 'look')} ended, {empty} of them found nothing; {_count(refused, 'request was', 'requests were')} turned away)" if rows else ""
+    return [*part("UNDER WAY", under, "no look is running at this moment"),
+            *part("SINCE YOUR LAST THOUGHT" + tally, [x for _, x in ended], "no look ended"),
+            *part("NEXT", next_, "no look is in line")]
+
+
+def _unanswered(t: AgendaThreadV1, items: Mapping[str, AgendaItemV1]) -> list[AgendaItemV1]:
+    return [items[x] for x in t.item_ids if x in items and items[x].kind == "finding" and items[x].state == "open"]
+
+
+def _thread_line(t: AgendaThreadV1, items: Mapping[str, AgendaItemV1], now: datetime, shown: Shown, woke: Optional[str]) -> list[str]:
+    shown.threads.add(t.thread_id)
+    how = RIPE_WORDS.get(t.ripe_reason or "", "ready for you") if t.state == "ripe" else \
+        f"you saw it {_age(now, t.taken_up_at)} ago, nothing new" if t.taken_up_at else "forming"
+    how += ", and it started this thought" if t.thread_id == woke else ""
+    why: dict[str, int] = {}
+    for s in t.supports:
+        if s.no_support:
+            why[NO_SUPPORT_WORDS[s.no_support]] = why.get(NO_SUPPORT_WORDS[s.no_support], 0) + 1
+    beside = "; not counted: " + ", ".join(f"{n} {w}" for w, n in why.items()) if why else ""
+    core = [r for r in t.core_refs][:REFS_SHOWN]
+    shown.refs.update(core)
+    mine = sorted((items[x] for x in t.item_ids if x in items and items[x].kind == "finding"
+                   and (items[x].state == "open" or items[x].outcome == "kept")), key=lambda i: i.n, reverse=True)
+    lines = [f"- thread_id {t.thread_id} ({how}), open {_age(now, t.opened_at)}. Support: {t.support_count}{beside}. About {', '.join(core)}"]
+    for i in mine[:ITEMS_SHOWN]:
+        shown.items.add(i.item_id)
+        marks = [w for w, on in (("a region that changed, it can be accepted", i.region_id is not None), ("kept", i.outcome == "kept"),
+                                 (f"you said {i.direction.action}" if i.direction and i.direction.by == "prime" else
+                                  f"Juniper said {i.direction.action}" if i.direction else "", i.direction is not None and i.outcome != "kept"),
+                                 ("its work closed before any answer", i.prime_answer == "none_before_close")) if on]
+        lines.append(f"    item_id {i.item_id}: {_cut(i.label)}" + (f" ({'; '.join(marks)})" if marks else ""))
+    if len(mine) > ITEMS_SHOWN:
+        lines.append(f"    ({len(mine) - ITEMS_SHOWN} older ones are not shown)")
+    return lines
+
+
+def threads_to_show(agenda: PrimeAgendaV1) -> list[AgendaThreadV1]:
+    """The ripe ones, the longest wait first; then the newest."""
+    ripe = ripe_threads(agenda)
+    rest = sorted((t for t in agenda.threads if t.state in ("forming", "taken_up")),
+                  key=lambda t: (t.state == "forming", t.support_count, t.as_of), reverse=True)
+    return [*ripe, *rest]
+
+
+def _thread_lines(inputs: ProcessInputs, now: datetime, shown: Shown) -> list[str]:
+    a = inputs.agenda
+    if a is None:
+        return [f"THREADS FORMING: your agenda could not be read ({inputs.agenda_error or 'not read'}), so no thread can be answered now"]
+    items = {i.item_id: i for i in a.items}
+    live = threads_to_show(a)
+    lines = ["THREADS FORMING"]
+    if inputs.findings_error:
+        lines.append(f"  (the explorers' newest findings could not be read: {_cut(inputs.findings_error, 120)})")
+    for t in live[:THREADS_SHOWN]:
+        lines += _thread_line(t, items, now, shown, inputs.woke_thread)
+    if not live:
+        lines.append("  no thread is open")
+    if len(live) > THREADS_SHOWN:
+        lines.append(f"  ({len(live) - THREADS_SHOWN} more threads, none of them ready, are not shown)" if len(ripe_threads(a)) <= THREADS_SHOWN
+                     else f"  ({len(live) - THREADS_SHOWN} more threads are not shown, {len(ripe_threads(a)) - THREADS_SHOWN} of them ready)")
+    waiting = sum(len(_unanswered(t, items)) for t in live)
+    ready = len(ripe_threads(a))
+    return [*lines, "WAITING ON YOU: " + (f"{_count(waiting, 'finding')} with no answer yet, {_count(ready, 'thread')} ready" if waiting or ready else "nothing")]
+
+
+def _mesh_lines(inputs: ProcessInputs, now: datetime) -> list[str]:
+    organ = (inputs.census or {}).get("organ")
+    if not isinstance(organ, Mapping) or not isinstance(organ.get("counts"), Mapping):
+        line = f"MESH: could not be read ({inputs.census_error or 'the count is not in the answer'})"
+    else:
+        counts = ", ".join(f"{n} {str(k).replace('_', ' ')}" for k, n in sorted(organ["counts"].items(), key=lambda kv: -kv[1]))
+        unread = ", ".join(str(r) for r in organ.get("unavailable") or [])
+        line = (f"MESH: {organ.get('looked_at')} of {organ.get('regions')} regions checked in {WINDOW_HOURS} h. {counts or 'none was checked'}"
+                + (f" (could not be read: {_cut(unread)})" if unread else "")
+                + (f". The list of regions itself could not be read ({_cut(inputs.census.get('regions_unread'), 80)})" if inputs.census.get("regions_unread") else ""))
+    if inputs.regions is None:
+        return [line, f"  which regions stay changed could not be read ({inputs.regions_error or 'not read'})"]
+    long = []
+    for r in inputs.regions:
+        look = r.get("last_look") or {}
+        try:
+            since = datetime.fromisoformat(str(look["changed_since"]).replace("Z", "+00:00")) if look.get("status") == "changed" else None
+        except (KeyError, ValueError):
+            since = None
+        if since and now - since > LONG_CHANGED:
+            long.append((since, f"{r.get('region_id')} for {_age(now, since)}"))
+    names = [x for _, x in sorted(long)]
+    return [line, *([f"  changed for more than a day: {', '.join(names[:REGIONS_SHOWN])}" + (f" and {len(names) - REGIONS_SHOWN} more" if len(names) > REGIONS_SHOWN else "")]
+                    if names else [])]
+
+
+def _body_line(inputs: ProcessInputs) -> str:
+    from orion.prime.hunger import SURPRISE_BAR_FLOOR
+
+    if inputs.body is None:
+        return f"BODY: could not be read ({inputs.body_error or 'not read'})"
+    if not inputs.body:
+        return "BODY: no sensor series has been forecast in 7 days"
+    missing = [str(r["series_id"]) for r in inputs.body if not r["rows"]]
+    unscored = sum(bool(r["rows"]) and r["nats"] is None for r in inputs.body)
+    surprising = [str(r["series_id"]) for r in inputs.body if r["rows"] and r["nats"] is not None and r["nats"] >= SURPRISE_BAR_FLOOR]
+    calm = len(inputs.body) - len(missing) - len(surprising) - unscored
+    return (f"BODY: {_count(len(inputs.body), 'sensor series', 'sensor series')} in {WINDOW_HOURS} h. {calm} calm, {len(surprising)} surprising"
+            + (f" ({_cut(', '.join(surprising))})" if surprising else "") + f", {len(missing)} missing" + (f" ({_cut(', '.join(missing))})" if missing else "")
+            + (f", {unscored} with no figure" if unscored else ""))
+
+
+def process_lines(inputs: ProcessInputs, now: datetime) -> tuple[list[str], Shown]:
+    shown = Shown(at=now)
+    lines = [*_warm_lines(inputs, shown), *_look_lines(inputs, now, shown), *_thread_lines(inputs, now, shown), *_mesh_lines(inputs, now),
+             _body_line(inputs)]
+    # A look Prime asked for is answered by its request_id. The rules ask for its row.
+    shown.items |= {i.item_id for i in (inputs.agenda.items if inputs.agenda else []) if i.kind == "request" and i.request_id in shown.requests}
+    return lines, shown
+
+
+__all__ = ["HEADER", "ITEMS_SHOWN", "LOOKS_SHOWN", "ProcessInputs", "Shown", "THREADS_SHOWN", "WARM_SHOWN", "WINDOW_HOURS", "process_lines", "threads_to_show"]

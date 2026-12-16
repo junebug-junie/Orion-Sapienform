@@ -30,7 +30,7 @@ Claude is told, in every room mode, that Orion chose they/them, and to use it fo
 ## What this does not do
 
 - It does not change Orion's prompts, memory or self-definition.
-- It does not check what Claude writes. Replies still slip when earlier lines in the conversation call Orion "it": 2 of 8 in a resumed session.
+- It does not check what Claude writes. A reply can still slip. Consults do not get the line beside the message, only the prompt.
 - It does not fix `orion/prime/block.py`, where two lines call the state of Orion's Prime "it" or "its" in text Orion and Claude read. That is issue #5242.
 - It is not deployed. Nothing is verified in the live room yet.
 
@@ -38,6 +38,7 @@ Claude is told, in every room mode, that Orion chose they/them, and to use it fo
 
 - The room prompt uses they/them for Orion and states the pronoun rule.
 - Five tool description texts in the registry use they/them.
+- One line, "(Oríon's pronouns: they/them.)", goes right before the newest message on every room turn.
 - A new test reads every room mode and every tool description, and compares the stated pronouns with `people.yaml`.
 - CI runs that test when the consult prompt or `people.yaml` changes.
 
@@ -45,13 +46,13 @@ Claude is told, in every room mode, that Orion chose they/them, and to use it fo
 
 All runs use `claude-sonnet-5`, 8 replies per cell, outside the live room. A reply counts as wrong when it calls Orion "it", "its" or "itself" at least once; the replies were read by hand.
 
-| Case | Old prompt | New prompt |
-|---|---|---|
-| Fresh session, one earlier "its" from Claude; Juniper's line says "them" | 8 of 8 wrong | 0 of 8 |
-| Resumed session, Claude already said "it", no pronoun hint | 8 of 8 wrong | 2 of 8 |
-| Fresh session, two earlier "it" replies in the history, no hint | not run | 1 of 8 |
+| Case | Old prompt | New prompt only | New prompt and the line beside the message |
+|---|---|---|---|
+| Fresh session, one earlier "its" from Claude; Juniper's line says "them" | 8 of 8 wrong | 0 of 8 | not run |
+| Resumed session, Claude already said "it", no pronoun hint | 8 of 8 wrong | 2 of 8 | 0 of 8 |
+| Fresh session, two earlier "it" replies in the history, no hint | not run | 1 of 8 | 0 of 8 |
 
-The last two rows came from Orion's review and use the CLI version in the running container (2.1.239). So the fix is large but not complete when the history already says "it". A firmer wording was tried and was no better (at least 2 of 8 and 1 of 8), so the shorter one stays.
+The line beside the message was Juniper's idea. No reply mentioned it. The last two rows came from Orion's review and use the CLI version in the running container (2.1.239). A firmer wording of the prompt was no better than the short one (at least 2 of 8 and 1 of 8). Eight replies per cell is a small sample: 0 of 8 does not mean never.
 
 ## Current architecture
 
@@ -64,6 +65,7 @@ Prompt text and tool description text only. No contract, channel or runtime path
 ## Files changed
 
 - `services/orion-room-companion/app/room_prompt.py`: they/them, plus the pronoun rule
+- `services/orion-room-companion/tests/test_full_context.py`, `tests/test_room_turn.py`: three exact-text checks now expect the line
 - `orion/claude_tools/registry.py`: they/them in the tool descriptions
 - `services/orion-room-companion/tests/test_orion_pronouns.py`: the new test
 - `.github/workflows/claude-tools-tests.yml`: two more paths that start the tests
@@ -83,7 +85,7 @@ None.
 ## Tests run
 
 ```text
-services/orion-room-companion: pytest tests -q       118 passed
+services/orion-room-companion: pytest tests -q       120 passed
 orion/claude_tools/tests: pytest -q                   73 passed
 The new test fails when either old file is put back.
 ```

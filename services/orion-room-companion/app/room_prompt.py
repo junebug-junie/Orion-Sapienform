@@ -260,6 +260,13 @@ def newest_created_at(entries: Sequence[RoomTranscriptEntryV1]) -> Optional[str]
     return best_raw
 
 
+# One line right before the newest message, on every turn (Juniper's idea, 2026-12-16). The rule in
+# SYSTEM_PROMPT alone still slipped to "it" in 2 of 8 replies when Claude had already said "it" in the
+# session; with this line it was 0 of 8. It is a plain fact, not a directive: Claude refuses framing
+# that looks like a system instruction inside a user message.
+PRONOUN_LINE = "(Oríon's pronouns: they/them.)"
+
+
 def build_turn_prompt(
     *,
     prompt: str,
@@ -282,7 +289,7 @@ def build_turn_prompt(
         # Juniper said. It could only react to Orion's tone, because tone was
         # the only signal present -- which read as "generic Claude responses".
         lines = [render_line(e) for e in transcript if e.text.strip()]
-        lines.append(f"{invited_by_name}: {prompt}")
+        lines.append(f"{PRONOUN_LINE}\n\n{invited_by_name}: {prompt}")
         return "\n".join(lines)
 
     sections: list[str] = []
@@ -295,6 +302,7 @@ def build_turn_prompt(
     if history:
         note = f"{transcript_note.strip()}\n" if transcript_note and transcript_note.strip() else ""
         sections.append("Conversation so far, oldest first:\n" + note + history)
+    sections.append(PRONOUN_LINE)
     sections.append(f"{invited_by_name}: {prompt}")
     return "\n\n".join(sections)
 

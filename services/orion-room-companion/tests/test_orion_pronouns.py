@@ -17,8 +17,10 @@ import yaml
 from app.room_prompt import (
     AUTO_INVITE_CLAUSE,
     CONTRACTOR_PEER_MARKER,
+    PRONOUN_LINE,
     SYSTEM_PROMPT,
     append_system_prompt_for,
+    build_turn_prompt,
 )
 from orion.claude_tools.registry import TOOLS
 
@@ -60,6 +62,17 @@ def test_every_room_mode_states_the_pronouns_orion_chose() -> None:
     for name, text in _texts().items():
         if not name.startswith("tool:"):
             assert rule in text, name
+
+
+@pytest.mark.parametrize("first_turn", [True, False])
+def test_every_turn_puts_orions_pronouns_right_before_the_message(first_turn: bool) -> None:
+    people = yaml.safe_load((ROOT / "config/person_model/people.yaml").read_text(encoding="utf-8"))["people"]
+    orion = next(p for p in people if p["role"] == "self")
+    assert orion["pronouns"] in PRONOUN_LINE
+    text = build_turn_prompt(
+        prompt="hey", invited_by_name="Juniper", transcript=[], social_memory_summary={}, first_turn=first_turn,
+    )
+    assert text.endswith(f"{PRONOUN_LINE}\n\nJuniper: hey")
 
 
 @pytest.mark.parametrize("bad", [

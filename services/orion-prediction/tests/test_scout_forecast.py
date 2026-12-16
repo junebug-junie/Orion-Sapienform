@@ -37,7 +37,8 @@ class Ledger:
         self.rows[look.look_id] = look
 
     def history(self):
-        return [x.model_dump() | {"calibration": x.forecast_json.get("calibration")}
+        return [x.model_dump() | {"calibration": x.forecast_json.get("calibration"),
+                                  "back_at": datetime.fromisoformat(b) if (b := x.opened_json.get("back_at")) else None}
                 for x in sorted(self.rows.values(), key=lambda x: x.forecast_at)]
 
 
@@ -108,9 +109,9 @@ def passed(at=NOW - timedelta(days=1)):
                 calibration={"at": at.isoformat(), "passed": True, "why": [], "take_back": False})
 
 
-def look(events, history=None, baseline=None, *, now=NOW, looks_24h=60, store=None, **kw):
+def look(events, history=None, baseline=None, *, now=NOW, looks_a_day=60, store=None, **kw):
     s = OrganSentinel(store or Ledger(), Chronicle(events, now=now, **kw), WHO, now=lambda: now, rng=np.random.default_rng(1))
-    return s.look(KIND, [passed(now - H)] if history is None else list(history), baseline, looks_24h=looks_24h, reach=1.0, picked_by="reach")
+    return s.look(KIND, [passed(now - H)] if history is None else list(history), baseline, looks_a_day=looks_a_day, reach=1.0, picked_by="reach")
 
 
 def test_the_forecast_is_stored_before_the_read_and_stays_when_the_read_throws():
@@ -191,6 +192,47 @@ def test_a_dead_organ_is_still_changed_after_30_days_and_not_after_it_is_accepte
     assert after.status == "inconclusive" and after.reason == "too_little_history" and after.changed_since is None
 
 
+def test_one_silence_stays_one_change_until_a_row_comes():
+    """The limit in hours moves with the window, so a look near it could call the same silence quiet again and then changed again."""
+    moved = 0
+    for seed in range(12):
+        events, store = bursty(NOW, seed=seed), Ledger()
+        last = events[-1][0]
+        visible = look(events, now=last + 8 * H).silence_visible_h
+        seen = []
+        for step in range(40):
+            at = last + (visible - 2 + step * 0.6) * H
+            got = look(events, [passed(last), *store.history()], now=at, store=store)
+            seen.append(got.status)
+            alone = look(events, [passed(last)], now=at)
+            moved += got.status == "changed" and alone.status == "stable"
+        first = seen.index("changed")
+        assert set(seen[first:]) == {"changed"} and len(episodes(store.history())) == 1
+        assert got.changed_since == last
+    assert moved                                                    # a look by itself would have closed some of them
+
+
+def test_an_outage_ends_at_the_row_that_broke_it():
+    died, back = NOW - 20 * H, NOW - 5 * H
+    events = [e for e in steady(NOW) if not died <= e[0] < back]
+    store = Ledger()
+    assert look([e for e in events if e[0] < back], now=back - H, store=store).status == "changed"
+    after = look(events, [passed(back - 2 * H), *store.history()], store=store)
+    (e,) = episodes(store.history())
+    assert after.status == "stable" and e.until == min(o for o, _ in events if o >= back) > after.window_start
+    later = look([e for e in steady(NOW + 30 * H) if not died <= e[0] < back], [passed(NOW), *store.history()], now=NOW + 30 * H)
+    assert later.forecast_json["forecast"]["empty_hours"] == 0
+
+
+def test_a_fit_that_breaks_is_a_stored_look_and_not_a_region_picked_for_ever(monkeypatch):
+    def broken(*a):
+        raise ValueError("no fit")
+    monkeypatch.setattr(fc, "fit", broken)
+    store = Ledger()
+    got = look(steady(NOW), store=store)
+    assert got.status == "unavailable" and got.reason == "forecast_failed: ValueError: no fit" and store.rows[got.look_id] == got
+
+
 def test_the_hours_of_an_outage_stay_out_of_the_history_after_it_ends():
     """Ten silent days that were an episode do not teach the forecast that silence is normal."""
     gap = (NOW - timedelta(days=12), NOW - timedelta(days=2))
@@ -202,7 +244,7 @@ def test_the_hours_of_an_outage_stay_out_of_the_history_after_it_ends():
     assert knows.silence_visible_h < 8 < blind.silence_visible_h
 
 
-def test_the_charge_is_ln_of_the_looks_in_24_hours_and_the_two_tests_double_the_p():
+def test_the_charge_is_ln_of_the_looks_a_day_and_the_two_tests_double_the_p():
     f = fc.Forecast(0.1, 0.5, 60, 672, (20.0,) * 4, 5.0, 112, 112)
     g = fc.grade(f, 0, 6, 60)
     assert g.raw_nats == pytest.approx(-math.log(2 * 0.1 * 0.5 ** 5)) and g.p_count is None

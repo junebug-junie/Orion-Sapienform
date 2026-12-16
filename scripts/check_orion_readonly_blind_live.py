@@ -48,7 +48,10 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                ROOT / "scripts/sql/2026-12-11_grant_orion_readonly_whole_body_structure.sql",
                ROOT / "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql",
                # The experience graph, the working context, and the view that hides the shuffle mark (issue #5155).
-               ROOT / "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql")
+               ROOT / "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql",
+               # The sentinels' looks and the explorers' ledger, with the arm of the mode comparison hidden (issue #5157).
+               ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql",
+               ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_exploration.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
@@ -113,6 +116,7 @@ BLIND_WINDOWS = (("public.experience_shown_shuffle.shuffled", "orion_scope.exper
 # the column, its window). No closing time stored: the test has not started and the column is open.
 MODE_WINDOWS = (("public.scout_look", "orion_scope.scout_look", "picked_by", "exploration_mode"),
                 ("public.scout_look", "orion_scope.scout_look", "reach", "exploration_mode"),
+                ("public.scout_look", "orion_scope.scout_look", "forecast_json->'coverage'", "exploration_mode"),
                 ("public.exploration_work", "orion_scope.exploration_work", "mode", "exploration_mode"))
 
 

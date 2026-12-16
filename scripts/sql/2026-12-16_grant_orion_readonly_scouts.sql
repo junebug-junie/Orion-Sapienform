@@ -5,17 +5,19 @@
 -- Then: python3 scripts/check_orion_readonly_blind_live.py
 --
 -- Checked against the blind list before writing this file: the forecast, the read and the grade hold counts, times, kinds and
--- act ids Orion can read today. Two columns are an evaluation arm and what gives it away: picked_by and reach.
+-- act ids Orion can read today. Two columns are an evaluation arm and what gives it away: picked_by and
+-- reach. forecast_json.coverage gives it away too: a look that was due is always in the arm 'reach'.
 --   * Before the comparison of modes starts there is nothing to hide, so they are open.
 --   * It starts when orion-explorer runs the first context-led look and stores its closing time (window 'exploration_mode').
---     Until that time has passed the view shows both as null, on past rows too.
+--     Until that time has passed the view shows both as null and leaves that key out, on past rows too.
 --   * Then they open by themselves, on every row. Nobody has to change a grant.
 -- public.scout_look is NEVER granted to orion_readonly.
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 CREATE SCHEMA IF NOT EXISTS orion_scope;
 CREATE OR REPLACE VIEW orion_scope.scout_look AS
-  SELECT l.look_id, l.scout, l.region_id, l.upstream, l.silence_visible_h, l.changed_since, l.window_start, l.forecast_json,
+  SELECT l.look_id, l.scout, l.region_id, l.upstream, l.silence_visible_h, l.changed_since, l.window_start,
+         CASE WHEN h.hidden THEN l.forecast_json - 'coverage' ELSE l.forecast_json END AS forecast_json,
          l.forecast_at, l.read_at, l.status, l.surprise_nats, l.raw_nats,
          CASE WHEN h.hidden THEN NULL ELSE l.reach END AS reach,
          CASE WHEN h.hidden THEN NULL ELSE l.picked_by END AS picked_by,

@@ -124,8 +124,9 @@ def _path_to_rows(act: Mapping[str, Any], rows: list[Mapping[str, Any]], organ: 
         return (None, "its target cannot be read") if aim is None else (aim == organ, f"it regulated {aim}")
     if act["verb"] == "ask" and not run:
         return (False, "no run took it") if act["focus_found"] else (None, "its question has no stored row")
-    if run and not all(r["names_work"] for r in rows):
-        return None, f"it started {run}, and these rows do not name the work behind them"
+    aimed = organ is not None and who.aim(act) == organ          # a look Orion chose starts no run, and still works on its organ
+    if (run or aimed) and not all(r["names_work"] for r in rows):
+        return None, f"it {f'started {run}' if run else f'aimed at {organ}'}, and these rows do not name the work behind them"
     return False, "no counted row names it"
 
 

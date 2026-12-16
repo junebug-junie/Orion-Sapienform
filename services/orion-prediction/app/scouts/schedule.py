@@ -113,19 +113,29 @@ class Scouts:
         self._kinds: set[str] = set()
         self._oldest: Optional[datetime] = None
         self._kinds_at: Optional[datetime] = None
+        self._looked_at: Optional[datetime] = None
+        self.kinds_error: Optional[str] = None                   # why the list of regions is not fresh, for health and the census
         self._lock = threading.Lock()                            # two looks at once would both pass the cap
 
-    def _regions(self, now: datetime) -> dict[str, tuple[list[dict[str, Any]], Optional[ScoutRegionBaselineV1]]]:
-        """Every kind on the list, with its looks and what was accepted. A kind once looked at stays until it is accepted as ended."""
+    def _all(self, now: datetime) -> dict[str, tuple[list[dict[str, Any]], Optional[ScoutRegionBaselineV1]]]:
+        """Every kind on the list, with its looks and what was accepted. A kind once looked at stays. When the list cannot be read
+        the known regions go on: their looks say ``unavailable``, and a chronicle nobody can read never looks like calm."""
         if self._kinds_at is None or now - self._kinds_at >= KINDS_EVERY:
-            self._kinds, self._oldest = self.reader.kinds()
-            self._kinds_at = now
+            try:
+                self._kinds, self._oldest = self.reader.kinds()
+                self._kinds_at, self.kinds_error = now, None
+            except Exception as exc:  # noqa: BLE001 -- tried again at the next step
+                self.kinds_error = f"{type(exc).__name__}: {exc}"[:300]
+                logger.warning("scout_kinds_unread %s", self.kinds_error)
         looks: dict[str, list[dict[str, Any]]] = {sn.region_id(k): [] for k in self._kinds}
         for x in self.store.region_looks(now - LEDGER):
             looks.setdefault(x["region_id"], []).append(x)
         accepted = self.store.baselines()
-        return {r: (xs, accepted.get(r)) for r, xs in sorted(looks.items())
-                if not (r in accepted and accepted[r].ended_at is not None)}
+        return {r: (xs, accepted.get(r)) for r, xs in sorted(looks.items())}
+
+    def _regions(self, now: datetime) -> dict[str, tuple[list[dict[str, Any]], Optional[ScoutRegionBaselineV1]]]:
+        """Those that nobody accepted as ended."""
+        return {r: (xs, b) for r, (xs, b) in self._all(now).items() if b is None or b.ended_at is None}
 
     def step(self, present: bool) -> Optional[ScoutLookV1]:
         """Called about once a minute. Presence off: no look is started."""
@@ -133,28 +143,31 @@ class Scouts:
             return None
         with self._lock:
             now = self.now()
-            regions = self._regions(now)
-            times = sorted(x["forecast_at"] for xs, _ in regions.values() for x in xs)
+            if self._looked_at is not None and now - self._looked_at < INTERVAL:
+                return None
+            known = self._all(now)
+            times = sorted(x["forecast_at"] for xs, _ in known.values() for x in xs)   # an ended region's looks were made too
             today = sum(t > now - timedelta(hours=DAY_H) for t in times)
             if today >= LOOKS_A_DAY or (times and now - times[-1] < INTERVAL):
                 return None
-            kinds = {r.removeprefix(sn.REGION_PREFIX): v for r, v in regions.items()}
+            kinds = {r.removeprefix(sn.REGION_PREFIX): (xs, b) for r, (xs, b) in known.items() if b is None or b.ended_at is None}
             chosen = pick([region_of(k, xs, b, now) for k, (xs, b) in kinds.items()], self.rng) if kinds else None
             if chosen is None:
                 return None
             xs, baseline = kinds[chosen.kind]
-            look = self.sentinel.look(chosen.kind, xs, baseline, looks_24h=today + 1, reach=REACH, picked_by=chosen.picked_by,
+            look = self.sentinel.look(chosen.kind, xs, baseline, looks_a_day=LOOKS_A_DAY, reach=REACH, picked_by=chosen.picked_by,
                                       coverage=chosen.coverage)
+            self._looked_at = look.forecast_at
             logger.info("scout_look region=%s status=%s reason=%s surprise=%s independent=%s", look.region_id, look.status,
                         look.reason, look.surprise_nats, look.independent)
             return look
 
     def accept(self, region: str, by: str, ended: bool) -> Optional[ScoutRegionBaselineV1]:
-        """What the region does now is its new normal: its history starts again on the day the change began. Or it has ended. None:
-        no such region."""
+        """What the region does now is its new normal: its history starts again on the day the change began. Or it has ended. An
+        ended one can be accepted again, and is looked at from then on. None: no such region."""
         now = self.now()
         with self._lock:
-            found = self._regions(now).get(region)
+            found = self._all(now).get(region)
             if found is None:
                 return None
             past = sn.episodes(sn.since_accepted(*found))
@@ -173,7 +186,7 @@ class Scouts:
         found: dict[str, list[str]] = {}
         for r, x in newest.items():
             found.setdefault(verdict(x), []).append(r)
-        return {"hours": hours, "as_of": now, "organ": {
+        return {"hours": hours, "as_of": now, "regions_unread": self.kinds_error, "organ": {
             "regions": len(regions), "looked_at": len(newest), "counts": dict(Counter(verdict(x) for x in newest.values())),
             "changed": [{"region_id": r, "changed_since": newest[r]["changed_since"], "independent": newest[r]["independent"]}
                         for r in found.get("changed", ())],
@@ -199,7 +212,7 @@ class Scouts:
         # Read again every hour: the dates hold only while nothing deletes the oldest row.
         dates = {"oldest_row": self._oldest, "first_calibration_check": self._oldest + timedelta(days=42),
                  "first_hunger_replay": self._oldest + timedelta(days=56)} if self._oldest else {}
-        return {"as_of": now, "regions": out, **dates}
+        return {"as_of": now, "regions_unread": self.kinds_error, "regions": out, **dates}
 
 
 __all__ = ["EXPLORE", "INTERVAL", "LOOKS_A_DAY", "Pick", "Region", "Scouts", "expected_surprise", "pick", "region_of", "verdict"]

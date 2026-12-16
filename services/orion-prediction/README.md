@@ -487,9 +487,9 @@ About every 24 minutes the loop makes one look, at most 60 a day:
    is judged by its length in whole hours. A count is judged only when the 6 h window holds rows, by time of day.
 3. **Read** (`reads.py`), one bounded SQL as `orion_readonly`. The window ends before now by the time in which 95 % of that kind's rows
    arrive, and later rows are left out of the past too.
-4. **Grade**. `stable`, `changed` (one in ten, after the charge `ln(looks in 24 h)`), `unavailable` (the read failed, never
+4. **Grade**. `stable`, `changed` (one in ten, after the charge `ln(60)`, the looks a day), `unavailable` (the read failed, never
    `stable`), or `inconclusive` with its reason. `quiet_too_early` on a stable look means silent now, but not yet long enough to
-   tell: `silence_visible_h` says how long that takes.
+   tell: `silence_visible_h` says how long that takes. A silence that has changed stays `changed` until a row comes.
 5. **Say whose doing it was** (`grading.py`). `independent` is true, false or unknown: false when an act Prime or Juniper decided on
    has a stored path to what was graded, unknown when it cannot be traced.
 
@@ -500,7 +500,8 @@ About every 24 minutes the loop makes one look, at most 60 a day:
 - **Shadow**. A look never leaves `scout_look`. `SCOUTS_SHADOW` is for its reader, orion-explorer: no finding while it is true.
 - **Endpoints**. `GET /scouts/census?hours=6`, `GET /scouts/regions` (never reach, the arm or a score: they are hidden while the
   comparison of modes runs), `POST /scouts/regions/{id}/accept` with `{"accepted_by": "...", "ended": false}`: what the region does
-  now is its new normal, or it has ended. `/health` `scouts` holds the last look.
+  now is its new normal, or it has ended (an ended region can be accepted again). `regions_unread` says why the list of regions is
+  old. `/health` `scouts` holds the last look.
 - **Kill switch** `SCOUTS_ENABLED=false`. Tables: `services/orion-sql-db/manual_migration_scout_look_v1.sql`, then
   `scripts/sql/2026-12-16_grant_orion_prediction_scouts.sql` and `scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql`.
 - **Eval** (reads only): `PREDICTION_PG_DSN=... python evals/run_sentinel_replay_eval.py` says how many past windows the fitted

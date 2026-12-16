@@ -87,6 +87,18 @@ def test_rows_that_name_no_work_are_unknown_next_to_a_run_prime_started():
     assert record([blind], [lost], kind="vision_percept", table="vision_events")[1] is None
 
 
+def test_a_look_orion_chose_at_the_same_organ_is_unknown_when_the_rows_name_no_work():
+    """It starts no run, so nothing can say which of the camera's rows it made. A silence already counts it."""
+    chose = act(actor="orion.look", verb="look", object_ref=None, focus_found=False, offered_run_id=None)
+    kind = dict(kind="vision_percept", table="vision_events")
+    blind = row(source_kind="vision_percept", source_table="vision_events", names_work=False)
+    assert WHO.aim(chose) == WHO.by_kind["vision_percept"]
+    got, independent = record([blind], [chose], **kind)
+    assert independent is None and "aimed at" in got["reason"]
+    assert record([], [chose], test="silence", **kind)[1] is False
+    assert record([row()], [chose])[1] is True                                    # another organ's rows
+
+
 def test_a_source_with_no_writer_on_record_is_unknown():
     got, independent = record([row(source_table="who_knows")], [])
     assert independent is None and "who_knows" in got["reason"]

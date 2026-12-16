@@ -88,7 +88,39 @@ def test_every_region_is_looked_at_within_24_hours_and_never_more_than_60_looks_
     for i, at in enumerate(times):
         assert sum(at - 24 * H < t <= at for t in times[:i + 1]) <= 60
     assert len(times) > 6 * 50 and any(not kw["coverage"] for _, _, kw in stub.calls)
-    assert stub.calls[-1][2]["looks_24h"] > 50                                   # the charge counts this look too
+    assert {kw["looks_a_day"] for _, _, kw in stub.calls} == {60}                # the first look after a pause pays the whole charge
+
+
+def test_a_chronicle_that_cannot_be_read_is_looked_at_and_never_goes_quiet():
+    s, stub, clock = scouts(["a", "b"])
+    run(s, clock, 2)
+    n = len(stub.calls)
+
+    def gone():
+        raise PermissionError("permission denied for view temporal_self_event")
+    s.reader.kinds = gone
+    run(s, clock, 30)
+    assert {k for k, _, _ in stub.calls[n:]} == {"a", "b"} and "PermissionError" in s.kinds_error
+    assert s.census(24)["regions_unread"] == s.kinds_error and s.census(24)["organ"]["regions"] == 2
+    # The same after a restart, from the ledger alone. With no ledger either, the routes still answer and say why.
+    again = sc.Scouts(s.store, s.reader, stub, now=lambda: clock["now"], rng=np.random.default_rng(1))
+    clock["now"] += H
+    assert again.step(True) is not None
+    s.store.rows.clear()
+    empty = sc.Scouts(s.store, s.reader, stub, now=lambda: clock["now"])
+    assert empty.step(True) is None and empty.census(6)["regions_unread"] and empty.regions()["regions"] == []
+
+
+def test_an_ended_region_is_left_alone_until_someone_accepts_it_again():
+    s, stub, clock = scouts(["a", "b"])
+    run(s, clock, 3)
+    s.accept("chronicle:a", "juniper", ended=True)
+    n = len(stub.calls)
+    run(s, clock, 30)
+    assert {k for k, _, _ in stub.calls[n:]} == {"b"}
+    assert s.accept("chronicle:a", "juniper", ended=False).history_from == clock["now"]
+    run(s, clock, 25)
+    assert "a" in {k for k, _, _ in stub.calls[n:]}
 
 
 def test_one_scored_pick_in_five_explores_and_ignores_reach():

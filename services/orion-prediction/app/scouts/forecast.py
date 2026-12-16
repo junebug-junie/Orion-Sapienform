@@ -11,8 +11,8 @@ Two forecasts, both from the latest 28 days of hours outside any changed episode
 * Count, only for a window that is not empty: a zero-truncated negative binomial, its mean by time of day (four windows a day)
   and one spread for all of them. A Poisson would call ordinary bursts odd all day: the live spread is up to 42 times the mean.
 
-A look makes both tests, so it takes the smaller p and doubles it. Surprise is -ln p in nats, less ln(looks in the last 24 h):
-Bonferroni, in nats.
+A look makes both tests, so it takes the smaller p and doubles it. Surprise is -ln p in nats, less ln(looks a day): Bonferroni, in
+nats. It is always the planned 60 and never the looks made so far, which after a pause would let the first looks through for nothing.
 """
 
 from __future__ import annotations
@@ -156,21 +156,21 @@ class Grade:
     p_count: Optional[float]      # None: the window is empty, so the count was not tested
 
 
-def charge(looks_24h: int) -> float:
-    return math.log(max(1, looks_24h))
+def charge(looks_a_day: int) -> float:
+    return math.log(max(1, looks_a_day))
 
 
-def grade(f: Forecast, rows: int, silent_h: int, looks_24h: int) -> Grade:
+def grade(f: Forecast, rows: int, silent_h: int, looks_a_day: int) -> Grade:
     silence, pc = f.log_silence(silent_h), f.p_count(rows) if rows > 0 else None
     by_count = pc is not None and math.log(pc) < silence
     raw = max(0.0, -(math.log(pc) if by_count else silence) - math.log(TESTS))
-    surprise = raw - charge(looks_24h)
+    surprise = raw - charge(looks_a_day)
     return Grade(raw, surprise, surprise >= BAR, "count" if by_count else "silence", pc)
 
 
-def silence_visible_h(f: Forecast, looks_24h: int) -> int:
+def silence_visible_h(f: Forecast, looks_a_day: int) -> int:
     """The first length of silence, in whole hours, that would be ``changed``."""
-    need = math.log(TESTS) + charge(looks_24h) + BAR
+    need = math.log(TESTS) + charge(looks_a_day) + BAR
     if -math.log(f.p_empty) >= need:
         return 1
     return 1 + math.ceil(round((need + math.log(f.p_empty)) / -math.log(f.p_stay), 9))
@@ -232,9 +232,9 @@ def check(f: Forecast, totals: np.ndarray, slots: np.ndarray, null: NullSets) ->
     return why
 
 
-def episodes_allowed(looks_28d: int, looks_24h: int) -> int:
+def episodes_allowed(looks_28d: int, looks_a_day: int) -> int:
     """How many closed episodes a right forecast would give 99 times in 100: each look crosses with chance 1 / (10 * looks a day)."""
-    return int(poisson.ppf(0.99, looks_28d / (math.exp(BAR) * max(1, looks_24h))))
+    return int(poisson.ppf(0.99, looks_28d / (math.exp(BAR) * max(1, looks_a_day))))
 
 
 def calibrate(counts: np.ndarray, left_out: np.ndarray, rng: np.random.Generator, sets: int = NULL_SETS

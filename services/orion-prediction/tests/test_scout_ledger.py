@@ -99,12 +99,13 @@ def test_the_forecast_is_stored_first_and_a_finished_look_does_not_change(db):
     assert s.looks(NOW)[0] == look()
     with pytest.raises(ValueError):
         s.insert_forecast(look(look_id="b", status="stable", **GRADED))
-    done = look(status="stable", independent=True, opened_json={"refs": ["temporal_self_event:x"], "rows": 1, "seconds": 0.1},
+    done = look(status="stable", independent=True, opened_json={"refs": ["temporal_self_event:x"], "rows": 1, "seconds": 0.1,
+                             "back_at": NOW.isoformat()},
                 **GRADED)
     assert s.finish(done) is True and s.looks(NOW) == [done]
     assert s.finish(look(status="changed", **GRADED)) is False and s.looks(NOW) == [done]
     (slim,) = s.region_looks(NOW)
-    assert slim["seconds"] == 0.1 and slim["calibration"] is None and not {"reach", "picked_by"} & set(slim)
+    assert slim["seconds"] == 0.1 and slim["back_at"] == NOW and slim["calibration"] is None and not {"reach", "picked_by"} & set(slim)
     s.insert_forecast(look(look_id="c", forecast_at=NOW + timedelta(seconds=1)))
     failed = look(look_id="c", forecast_at=NOW + timedelta(seconds=1), reason="read_failed: timeout")
     assert s.finish(failed) is True and s.finish(done.model_copy(update={"look_id": "c"})) is False
@@ -122,18 +123,19 @@ def test_the_newest_acceptance_of_a_region_counts(db):
 @needs_pg
 def test_orion_reads_the_arm_before_the_comparison_never_during_it_and_again_after(db):
     """Before the first context-led look there is nothing to hide. While it runs, past rows are hidden too."""
-    ScoutStore(db).insert_forecast(look())
+    ScoutStore(db).insert_forecast(look(forecast_json={"k": 1, "coverage": True}))
 
     def as_orion(sql):
         with db.pool.connection() as conn, conn.transaction():
             conn.execute("SET LOCAL ROLE orion_readonly")
             return conn.execute(sql).fetchall()
 
-    seen = "SELECT reach, picked_by, status, region_id FROM orion_scope.scout_look"
-    open_ = [{"reach": 1.0, "picked_by": "explore", "status": "unavailable", "region_id": "organ:reading_turn"}]
+    seen = "SELECT reach, picked_by, status, region_id, forecast_json FROM orion_scope.scout_look"
+    open_ = [{"reach": 1.0, "picked_by": "explore", "status": "unavailable", "region_id": "organ:reading_turn",
+              "forecast_json": {"k": 1, "coverage": True}}]
     assert as_orion(seen) == open_
     db._all("INSERT INTO experience_blind_window VALUES (%s, now() + interval '28 days')", (MODE_TEST_WINDOW,))
-    assert as_orion(seen) == [{**open_[0], "reach": None, "picked_by": None}]
+    assert as_orion(seen) == [{**open_[0], "reach": None, "picked_by": None, "forecast_json": {"k": 1}}]
     db._all("UPDATE experience_blind_window SET closes_at = now() - interval '1 second'")
     assert as_orion(seen) == open_
     with pytest.raises(Exception, match="permission denied"):

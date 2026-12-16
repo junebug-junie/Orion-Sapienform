@@ -21,6 +21,7 @@ LookStatus = Literal["stable", "changed", "unavailable", "inconclusive"]
 # Why a look has no surprise, or that a stable one is only quiet so far.
 NOT_READ_YET = "not_read_yet"                  # stored before the read; a look that never got further keeps it
 READ_FAILED = "read_failed"                    # with the error after a colon
+FORECAST_FAILED = "forecast_failed"            # the same: what was read could not be turned into a forecast
 TOO_LITTLE_HISTORY = "too_little_history"
 CALIBRATION_NOT_RUN = "calibration_not_run"
 NOT_CALIBRATED = "not_calibrated"
@@ -92,6 +93,6 @@ class ScoutRegionBaselineV1(BaseModel):
 
 
 __all__ = [
-    "CALIBRATION_NOT_RUN", "LookStatus", "MODE_TEST_HIDDEN", "MODE_TEST_WINDOW", "NOT_CALIBRATED", "NOT_READ_YET",
+    "CALIBRATION_NOT_RUN", "FORECAST_FAILED", "LookStatus", "MODE_TEST_HIDDEN", "MODE_TEST_WINDOW", "NOT_CALIBRATED", "NOT_READ_YET",
     "QUIET_TOO_EARLY", "READ_FAILED", "ScoutLookV1", "ScoutRegionBaselineV1", "TOO_LITTLE_HISTORY", "TRUNCATED",
 ]

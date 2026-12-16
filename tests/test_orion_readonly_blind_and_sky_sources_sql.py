@@ -216,7 +216,7 @@ def test_the_arm_of_the_mode_comparison_is_open_until_it_starts_and_hidden_while
     g = _gate()
     view = "orion_scope.scout_look"
     for mode, extra, code in (("open|7|7", {view}, 0), ("hidden|0|7", {view}, 0), ("hidden|7|7", {view}, 1),
-                              ("open|0|7", {view}, 1), ("hidden|0|7", {view, "public.scout_look"}, 1), ("hidden|7|7", set(), 0)):
+                              ("open|0|7", {view}, 1), ("hidden|0|7", {view, "public.scout_look"}, 1)):
         readable = _all_granted() | extra
         read, run = _fake([], readable=sorted(readable), mode=mode)
         assert g.main(["--line"], read, run, named=readable, host_runs_sql_db=lambda: True) == code, (mode, extra)

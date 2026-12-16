@@ -22,7 +22,7 @@ import numpy as np
 from app.scouts import forecast as fc
 from app.scouts import grading as gr
 from app.scouts.reads import MAX_ROWS, WINDOW, History, utc_now
-from orion.schemas.scout import (CALIBRATION_NOT_RUN, NOT_CALIBRATED, NOT_READ_YET, QUIET_TOO_EARLY, READ_FAILED,
+from orion.schemas.scout import (CALIBRATION_NOT_RUN, FORECAST_FAILED, NOT_CALIBRATED, NOT_READ_YET, QUIET_TOO_EARLY, READ_FAILED,
                                  TOO_LITTLE_HISTORY, TRUNCATED, ScoutLookV1, ScoutRegionBaselineV1)
 
 logger = logging.getLogger("orion-prediction.scouts")
@@ -47,14 +47,16 @@ class Episode:
 
 
 def episodes(looks: Iterable[dict[str, Any]]) -> list[Episode]:
-    """One region's, oldest look first. A look that graded nothing neither opens nor closes one."""
+    """One region's, oldest look first. A look that graded nothing neither opens nor closes one. A silence ends at the row that broke it
+    (``back_at``), not at the start of the window that row was seen in: the empty hours between are the outage's too."""
     out: list[Episode] = []
     for look in looks:
         is_open = bool(out) and out[-1].until is None
         if look["status"] == "changed" and not is_open:
             out.append(Episode(look["changed_since"] or look["window_start"], None, look["independent"]))
         elif look["status"] == "stable" and is_open:
-            out[-1] = Episode(out[-1].since, max(look["window_start"], out[-1].since), out[-1].independent)
+            until = max(x for x in (look["window_start"], look.get("back_at"), out[-1].since) if x)
+            out[-1] = Episode(out[-1].since, until, out[-1].independent)
     return out
 
 
@@ -69,7 +71,7 @@ def calibration(looks: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
 
 
 def check_region(h: History, baseline: Optional[ScoutRegionBaselineV1], looks: list[dict[str, Any]], now: datetime,
-                 looks_24h: int, rng: np.random.Generator) -> Optional[dict[str, Any]]:
+                 looks_a_day: int, rng: np.random.Generator) -> Optional[dict[str, Any]]:
     """The weekly check, or None when there are not yet 42 days. Closed episodes: their windows are left out of the test, and they
     are counted. Too many with no cause on record is a failure, and then the history takes their hours back (``take_back``)."""
     past = episodes(looks)
@@ -79,7 +81,7 @@ def check_region(h: History, baseline: Optional[ScoutRegionBaselineV1], looks: l
     month = now - timedelta(days=28)
     graded = sum(x["status"] in ("stable", "changed") and x["forecast_at"] >= month for x in looks)
     unexplained = sum(e.independent is not False and e.since >= month for e in past)
-    allowed = fc.episodes_allowed(graded, looks_24h)
+    allowed = fc.episodes_allowed(graded, looks_a_day)
     if many := unexplained > allowed:
         why.append(f"{unexplained} episodes with no cause in 28 days; forecast at most {allowed}")
     return {"at": now.isoformat(), "passed": not why, "why": why, "take_back": many}
@@ -113,50 +115,59 @@ class OrganSentinel:
         self.store, self.reader, self.now, self.rng = store, reader, now, rng or np.random.default_rng()
         self.who, self._habits, self._habits_at = who, gr.ActHabits(), None
 
-    def look(self, kind: str, history: list[dict[str, Any]], baseline: Optional[ScoutRegionBaselineV1], *, looks_24h: int,
+    def look(self, kind: str, history: list[dict[str, Any]], baseline: Optional[ScoutRegionBaselineV1], *, looks_a_day: int,
              reach: float, picked_by: str, coverage: bool = False) -> ScoutLookV1:
-        """One look. ``history``: this region's looks, oldest first. ``looks_24h``: every sentinel look of the last 24 h with this
-        one, the charge. Raises only when the ledger itself cannot be written."""
+        """One look. ``history``: this region's looks, oldest first. ``looks_a_day``: the charge. Raises only when the
+        ledger itself cannot be written: a look that broke before its read is stored as one, or its region would be picked for ever."""
         history = since_accepted(history, baseline)
         past = episodes(history)
         was_open = past[-1] if past and past[-1].until is None else None
         base = dict(look_id=uuid.uuid4().hex, scout="organ", region_id=region_id(kind), reach=reach, picked_by=picked_by,
                     changed_since=was_open.since if was_open else None, status="unavailable", reason=NOT_READ_YET)
         started = monotonic()
+        h = None
         try:
             h = self.reader.history(kind, self.now())
-        except Exception as exc:  # noqa: BLE001 -- a read that failed is the result of the look
+            f, stated = self._forecast(h, history, past, baseline, looks_a_day)
+        except Exception as exc:  # noqa: BLE001 -- a read or a fit that failed is the result of the look
             look = ScoutLookV1(**base, upstream=kind, forecast_at=self.now(),
                                forecast_json={"observable": _observable(kind), "forecast": None, "coverage": coverage})
             self.store.insert_forecast(look)
-            look = look.model_copy(update={"reason": _failed(exc)})
+            look = look.model_copy(update={"reason": _failed(exc, READ_FAILED if h is None else FORECAST_FAILED)})
             self.store.finish(look)
             return look
-        checked = calibration(history)
-        if not was_open and (checked is None or self.now() - datetime.fromisoformat(checked["at"]) >= CHECK_EVERY):
-            checked = check_region(h, baseline, history, self.now(), looks_24h, self.rng) or checked
-        out = [e for e in past if e.until is None or e.independent is False] if checked and checked["take_back"] else past
-        left, start_h = hours_left_out(h, baseline, out)
-        f = fc.fit(h.counts, left, start_h)
-        stated = {"observable": _observable(kind), "window_end": h.window_end.isoformat(), "lag_s": round(h.lag_s, 1),
-                  "looks_24h": looks_24h, "last_row": h.last.isoformat() if h.last else None, "coverage": coverage,
-                  "expected_effects": {}, "calibration": checked, "forecast": f.to_json() if f else None}
-        if f:
-            stated["count_90"] = list(f.count_range())
-        look = ScoutLookV1(**base, upstream=h.source_table or kind, window_start=h.window_start, forecast_json=stated,
-                           silence_visible_h=fc.silence_visible_h(f, looks_24h) if f else None, forecast_at=self.now())
+        look = ScoutLookV1(**base, upstream=h.source_table or kind, window_start=h.window_start,
+                           forecast_json=stated | {"coverage": coverage},
+                           silence_visible_h=fc.silence_visible_h(f, looks_a_day) if f else None, forecast_at=self.now())
         self.store.insert_forecast(look)
         try:
             rows = self.reader.window(h)
         except Exception as exc:  # noqa: BLE001
             look = look.model_copy(update={"reason": _failed(exc)})
         else:
-            look = self._grade(look, h, f, rows, was_open, looks_24h, monotonic() - started)
+            look = self._grade(look, h, f, rows, was_open, looks_a_day, monotonic() - started)
         self.store.finish(look)
         return look
 
+    def _forecast(self, h: History, looks: list[dict[str, Any]], past: list[Episode], baseline: Optional[ScoutRegionBaselineV1],
+                  looks_a_day: int) -> tuple[Optional[fc.Forecast], dict[str, Any]]:
+        """What the region should do, and all that is stored of it. Once a week the region is checked first."""
+        checked = calibration(looks)
+        is_open = bool(past) and past[-1].until is None
+        if not is_open and (checked is None or self.now() - datetime.fromisoformat(checked["at"]) >= CHECK_EVERY):
+            checked = check_region(h, baseline, looks, self.now(), looks_a_day, self.rng) or checked
+        out = [e for e in past if e.until is None or e.independent is False] if checked and checked["take_back"] else past
+        left, start_h = hours_left_out(h, baseline, out)
+        f = fc.fit(h.counts, left, start_h)
+        stated = {"observable": _observable(h.kind), "window_end": h.window_end.isoformat(), "lag_s": round(h.lag_s, 1),
+                  "looks_a_day": looks_a_day, "last_row": h.last.isoformat() if h.last else None,
+                  "expected_effects": {}, "calibration": checked, "forecast": f.to_json() if f else None}
+        if f:
+            stated["count_90"] = list(f.count_range())
+        return f, stated
+
     def _grade(self, look: ScoutLookV1, h: History, f: Optional[fc.Forecast], rows: list[dict[str, Any]],
-               was_open: Optional[Episode], looks_24h: int, seconds: float) -> ScoutLookV1:
+               was_open: Optional[Episode], looks_a_day: int, seconds: float) -> ScoutLookV1:
         last = rows[-1]["occurred_at"] if rows else h.last
         silent_h = max(0, math.floor((h.window_end - last).total_seconds() / 3600)) if last else 0
         seen = look.model_dump() | {
@@ -168,14 +179,18 @@ class OrganSentinel:
                else None if checked["passed"] else NOT_CALIBRATED)
         if why:
             return ScoutLookV1(**seen | {"status": "inconclusive", "reason": why})
-        g = fc.grade(f.expecting(sum(look.forecast_json["expected_effects"].values())), len(rows), silent_h, looks_24h)
-        early = not rows and not g.changed
+        g = fc.grade(f.expecting(sum(look.forecast_json["expected_effects"].values())), len(rows), silent_h, looks_a_day)
+        # One silence is one change: until a row comes it stays changed, also when the forecast of this hour would allow it.
+        changed = g.changed or (was_open is not None and last <= was_open.since)
+        if was_open and not changed and h.last is not None and h.last <= was_open.since:
+            seen["opened_json"]["back_at"] = next(r["occurred_at"] for r in rows if r["occurred_at"] > was_open.since).isoformat()
+        early = not rows and not changed
         grading, independent = self._trace(look, h, rows, g.test, last, seen["read_at"])
         return ScoutLookV1(**seen | {
-            "status": "changed" if g.changed else "stable", "reason": QUIET_TOO_EARLY if early else None,
+            "status": "changed" if changed else "stable", "reason": QUIET_TOO_EARLY if early else None,
             "raw_nats": g.raw_nats, "surprise_nats": g.surprise_nats,
             "grading_json": grading, "independent": independent,
-            "changed_since": was_open.since if was_open else (last if g.test == "silence" else h.window_start) if g.changed
+            "changed_since": was_open.since if was_open else (last if g.test == "silence" else h.window_start) if changed
             else None})
 
     def habits(self) -> gr.ActHabits:
@@ -206,8 +221,8 @@ def _observable(kind: str) -> str:
     return f"rows of {kind} in {int(WINDOW / timedelta(hours=1))} h, and whole hours since the last one"
 
 
-def _failed(exc: Exception) -> str:
-    return f"{READ_FAILED}: {type(exc).__name__}: {exc}"[:300]
+def _failed(exc: Exception, what: str = READ_FAILED) -> str:
+    return f"{what}: {type(exc).__name__}: {exc}"[:300]
 
 
 __all__ = ["Episode", "OrganSentinel", "REGION_PREFIX", "calibration", "check_region", "episodes", "hours_left_out", "region_id", "since_accepted"]

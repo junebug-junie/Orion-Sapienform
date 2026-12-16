@@ -70,13 +70,16 @@ def test_a_missing_role_refuses_and_a_present_role_passes(tmp_path: Path) -> Non
     sql.mkdir(parents=True)
     (sql / "2026-12-11_create_role_orion_gpu_pool.sql").write_text("-- role\n", encoding="utf-8")
     files = role_sql_files(tmp_path, "orion_gpu_pool")
-    missing = role_present_verdict("orion-gpu-pool", "orion_gpu_pool", files, False)
+    missing = role_present_verdict("orion-gpu-pool", "orion_gpu_pool", files, None)
     assert missing.code == 1
     assert "not in pg_roles" in missing.line
     assert "2026-12-11_create_role_orion_gpu_pool.sql" in missing.line
     assert "secret" not in missing.line
     present = role_present_verdict("orion-gpu-pool", "orion_gpu_pool", files, True)
     assert present.code == 0
+    switched_off = role_present_verdict("orion-gpu-pool", "orion_gpu_pool", files, False)
+    assert switched_off.code == 1
+    assert "switched off" in switched_off.line and "stays up" in switched_off.line
     unknown = unknown_verdict("orion-gpu-pool", "could not connect")
     assert unknown.code == 2
     assert "UNKNOWN" in unknown.line
@@ -126,7 +129,7 @@ class _Cursor:
 
     def execute(self, sql: str, args: tuple) -> None:
         if "FROM pg_roles WHERE rolname" in sql:
-            self.rows = [(1,)]
+            self.rows = [(True,)]
         elif "has_table_privilege" in sql:
             self.rows = [(t, p, True, t != self.lacks) for t, p in zip(args[1], args[2])]
         elif "has_schema_privilege" in sql:

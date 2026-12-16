@@ -273,9 +273,10 @@ fi
 # The migration gate only reads services/orion-sql-db/*.sql and only confirms
 # tables, columns, indexes, and sequences. A REQUIRED-BY header on
 # scripts/sql/*_create_role_*.sql would not hold this `up`: CREATE ROLE is
-# none of those objects, and the file needs a password so it must not be
-# auto-applied. This check reads pg_roles and the service .env. It runs before
-# compose, so a refusal leaves the running container up.
+# none of those objects, and the file is a hand-applied production write. This
+# check reads the service .env and the live role: that it can log in, and that it
+# holds every privilege the registry lists. It runs before compose, so a refusal
+# leaves the running container up.
 if [ "$_GATE_UP" = "1" ] && [ -f "scripts/check_service_role_ready.py" ]; then
     if [ "${ORION_ALLOW_ROLE_NOT_READY:-}" = "1" ]; then
         echo "safe_docker_build.sh: ORION_ALLOW_ROLE_NOT_READY=1 -- SKIPPING the role gate for $SERVICE." >&2

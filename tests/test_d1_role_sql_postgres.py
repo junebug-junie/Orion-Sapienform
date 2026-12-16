@@ -174,6 +174,9 @@ def test_the_file_makes_the_role_then_repairs_grants_without_touching_the_passwo
     assert repaired.returncode == 0, repaired.stderr
     assert "grants only" in repaired.stderr
     assert server.stored(role) == (verifier, False, False, False)
+    code, err = gate()
+    assert code == 1 and "login is switched off" in err
+    server.q(f"ALTER ROLE {role} LOGIN")
     assert gate() == (0, "")
 
 

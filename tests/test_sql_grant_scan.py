@@ -5,6 +5,7 @@ a memory for three days (issue #5152), because the old scan read app/ only (issu
 """
 from __future__ import annotations
 
+import ast
 import copy
 import sys
 from pathlib import Path
@@ -17,11 +18,11 @@ sys.path.insert(0, str(REPO))
 
 from orion.postgres.code_reach import CodeReach  # noqa: E402
 from orion.postgres.sql_grant_scan import (  # noqa: E402
-    _needs_update,
     grant_problems,
     public_views,
     service_needs,
     sql_blobs,
+    statement_needs,
 )
 
 REG = yaml.safe_load((REPO / "config/integration/postgres_table_writers.yaml").read_text(encoding="utf-8"))
@@ -103,9 +104,10 @@ def test_a_public_view_is_a_known_name() -> None:
 
 def test_an_upsert_longer_than_900_characters_still_needs_update() -> None:
     store = (REPO / "services/orion-durable-runs/app/personality_store.py").read_text(encoding="utf-8")
-    blob = next(b for b in sql_blobs(store) if "INSERT INTO personality_disposition" in b and "DO UPDATE" in b)
+    blob = next(b for b in sql_blobs([ast.parse(store)]) if "INSERT INTO personality_disposition" in b and "DO UPDATE" in b)
     assert blob.lower().index("on conflict") - blob.lower().index("personality_disposition") > 900
-    assert _needs_update(blob, "personality_disposition")
+    table = "public.personality_disposition"
+    assert (table, "UPDATE") in statement_needs(blob, {table})
 
 
 # ---- small made-up services ----
@@ -162,6 +164,34 @@ def test_shared_sql_is_found_however_it_is_imported(tmp_path: Path, app: str) ->
     assert "(reached from services/svc/app/" in problems[0]
 
 
+@pytest.mark.parametrize("app", [
+    "def f(c):\n    from orion.a import read\n    read(c)\ndef g(c):\n    from orion.b import read\n    read(c)\n",
+    "def f(c):\n    from orion import a as m\n    m.read(c)\ndef g(c):\n    from orion import b as m\n    m.read(c)\n",
+    "from orion import a, b\nADAPTERS = [a, b]\n",
+    "import orion.a, orion.b\nADAPTERS = (orion.a, orion.b)\n",
+    "from orion.registry import ADAPTERS\ndef f(c): ADAPTERS['x'].read(c)\n",
+    "from orion.routes import router\napp.include_router(router)\n",
+])
+def test_a_name_imported_twice_a_module_used_as_a_value_and_a_registered_function_count(tmp_path: Path, app: str) -> None:
+    files = {
+        "orion/a.py": READ,
+        "orion/b.py": READ.replace("t_shared", "t_other"),
+        "orion/registry.py": "from orion import a, b\nADAPTERS = {'x': a, 'y': b}\n",
+        "orion/routes.py": ("from orion.a import read\nfrom orion.b import read as other\nrouter = Router()\n"
+                            "@router.get('/x')\nasync def x(c): read(c); other(c)\n"),
+        "services/svc/app/main.py": app,
+    }
+    assert [p.split(" (")[0] for p in _problems(tmp_path, files)] == [
+        "orion/a.py:read: needs SELECT on public.t_shared", "orion/b.py:read: needs SELECT on public.t_other"]
+
+
+def test_a_decorator_that_only_wraps_does_not_make_a_function_count(tmp_path: Path) -> None:
+    assert _problems(tmp_path, {
+        "orion/a.py": READ + "@functools.lru_cache(maxsize=1)\ndef unused(c):\n    c.execute('SELECT a FROM t_other')\n",
+        "services/svc/app/main.py": "from orion.a import read\ndef f(c): read(c)\n",
+    }, reads=["public.t_shared"]) == []
+
+
 def test_code_the_service_does_not_use_needs_no_grant(tmp_path: Path) -> None:
     assert _problems(tmp_path, {
         "orion/db/store.py": READ + "def unused(c):\n    c.execute('SELECT a FROM t_other')\n"
@@ -198,20 +228,61 @@ def test_a_method_counts_when_its_name_is_used_and_a_class_with_a_base_counts_wh
     ("SELECT a FROM t_own FOR UPDATE", {"SELECT", "UPDATE"}),
     ("UPDATE t_own SET a = 1 WHERE a = 2", {"UPDATE", "SELECT"}),
     ("DELETE FROM t_own WHERE a = 2", {"DELETE", "SELECT"}),
+    ("UPDATE public.t_own SET a = 1", {"UPDATE"}),
+    ("UPDATE t_own o SET a = 1 WHERE o.a = 2", {"UPDATE", "SELECT"}),
+    ('DELETE FROM "public"."t_own"', {"DELETE"}),
+    ('SELECT a FROM "t_own"', {"SELECT"}),
+    ("TRUNCATE t_own", {"TRUNCATE"}),
+    ("TRUNCATE TABLE ONLY public.t_own", {"TRUNCATE"}),
+    ("SELECT a FROM t_own FOR NO KEY UPDATE", {"SELECT", "UPDATE"}),
+    ("SELECT a FROM t_own WHERE a = 1 FOR SHARE SKIP LOCKED", {"SELECT", "UPDATE"}),
+    ("SELECT (SELECT max(a) FROM unknown) FROM t_own FOR UPDATE", {"SELECT", "UPDATE"}),
+    ("SELECT a FROM unknown WHERE EXISTS (SELECT 1 FROM t_own) FOR UPDATE", {"SELECT"}),
+    ("SELECT a FROM unknown u JOIN t_own o USING (a) FOR UPDATE", {"SELECT", "UPDATE"}),
+    ("SELECT a FROM unknown u JOIN t_own o USING (a) FOR UPDATE OF o", {"SELECT", "UPDATE"}),
+    ("SELECT a FROM unknown u JOIN t_own o USING (a) FOR UPDATE OF u", {"SELECT"}),
+    ("SELECT a FROM unknown, t_own", {"SELECT"}),
+    ("SELECT a FROM unknown AS u, public.t_own o WHERE u.a = o.a", {"SELECT"}),
+    ("DELETE FROM unknown USING t_own WHERE true", {"SELECT"}),
     ("WITH t_own AS (SELECT 1) SELECT * FROM t_own", set()),
+    ("WITH t_own (a) AS MATERIALIZED (SELECT 1) SELECT * FROM t_own", set()),
+    ("WITH t_own AS (SELECT 1) SELECT * FROM public.t_own", {"SELECT"}),
 ])
 def test_each_statement_asks_for_exactly_what_postgres_asks_for(tmp_path: Path, sql: str, want: set[str]) -> None:
-    problems = _problems(tmp_path, {"services/svc/app/main.py": f'Q = """{sql}"""\n'})
+    problems = _problems(tmp_path, {"services/svc/app/main.py": f'Q = """{sql} """\n'})
     assert {p.split("needs ")[1].split(" on ")[0] for p in problems} == want
 
 
+@pytest.mark.parametrize("code", [
+    'Q = "SELECT a\\n" "FROM t_own"',
+    'Q = "SELECT a\\nFROM t_own"',
+    "X = 'it\\'s'\nQ = 'SELECT a FROM t_own'",
+    'Q = f"SELECT {cols} FROM t_own WHERE a = {a}"',
+    'Q = "SELECT {cols} FROM t_own".format(cols=1)',
+    'Q = "SELECT a " + "FROM t_own"',
+    'Q = "SELECT a FROM " + name + where("SELECT b FROM t_own")',
+    "Q = f'''SELECT a FROM unknown {extra('SELECT b FROM t_own')}'''",
+    "def f(c):\n    return c.x('SELECT a FROM t_own')  # it's fine",
+])
+def test_sql_is_found_however_the_string_is_written(tmp_path: Path, code: str) -> None:
+    assert _problems(tmp_path, {"services/svc/app/main.py": code + "\n"}) == [
+        "services/svc/app/main.py: needs SELECT on public.t_own"]
+
+
+def test_prose_in_a_docstring_is_not_sql(tmp_path: Path) -> None:
+    code = 'def f():\n    """Select the newest row from t_own."""\n    # and delete from t_other\n'
+    assert _problems(tmp_path, {"services/svc/app/main.py": code}) == []
+
+
 def test_reads_as_orion_readonly_excuses_a_read_and_never_a_write(tmp_path: Path) -> None:
-    files = {"services/svc/app/main.py": "Q = 'SELECT a FROM t_shared'\nW = 'INSERT INTO t_own (a) VALUES (1)'\n"}
-    problems = _problems(tmp_path, files, reads_as_orion_readonly=["public.t_shared", "public.t_own", "public.t_other"])
-    assert problems == [
-        "reads_as_orion_readonly lists public.t_other, and no code needs it",
-        "reads_as_orion_readonly lists public.t_own, and no code needs it",
-        "services/svc/app/main.py: needs INSERT on public.t_own",
+    main, other = "services/svc/app/main.py", "services/svc/app/other.py"
+    files = {main: "Q = 'SELECT a FROM t_shared'\nW = 'INSERT INTO t_own (a) VALUES (1)'\n",
+             other: "Q = 'SELECT a FROM t_shared'\n"}
+    borrowed = [{"at": main, "tables": ["public.t_shared", "public.t_own"]}]
+    assert _problems(tmp_path, files, reads_as_orion_readonly=borrowed) == [
+        f"reads_as_orion_readonly lists public.t_own at {main}, and that code does not need it",
+        f"{main}: needs INSERT on public.t_own",
+        f"{other}: needs SELECT on public.t_shared",
     ]
 
 

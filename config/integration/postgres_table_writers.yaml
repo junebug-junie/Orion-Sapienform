@@ -25,8 +25,9 @@
 #                         each table, with the exact privilege, that the SQL in services/<svc>/app and in the
 #                         orion/ code it reaches needs must be granted here (orion/postgres/sql_grant_scan.py).
 #                         Other services' reads stay hints.
-#     reads_as_orion_readonly  tables it reads only after SET LOCAL ROLE orion_readonly. Its own role gets no
-#                         grant; the scan accepts a SELECT on them, and fails when nothing needs an entry.
+#     reads_as_orion_readonly  [{at, tables}]: tables the code at that definition reads only after SET LOCAL ROLE
+#                         orion_readonly. The service's own role gets no grant, and the scan accepts a SELECT
+#                         there. An entry that stops being needed fails.
 #     scan_exempt         [{table, at, why}]: the scan reaches the SQL at that definition (file:name), and the
 #                         service does not run it as its own role. An entry that stops being needed fails.
 #     dsn_env_keys        the env keys that hold its Postgres DSN (in its .env_example or compose file).
@@ -584,21 +585,38 @@ services:
     # Every other read is SET LOCAL ROLE orion_readonly (NOINHERIT membership in the role SQL), so it sees what Orion sees.
     # That includes the sentinels' looks, through the view orion_scope.scout_look.
     reads_as_orion_readonly:
-    - public.chat_history_log
-    - public.episode_memory
-    - public.episode_memory_referent
-    - public.experience_edge
-    - public.gpu_pool_events
-    - public.grammar_acts
-    - public.harness_turn_trace
-    - public.orion_energy_attribution_hourly
-    - public.orion_project
-    - public.orion_project_step
-    - public.orion_want_event
-    - public.reverie_question
-    - public.rhythm_clock_measure
-    - public.scout_look
-    - public.temporal_self_event
+    - at: services/orion-explorer/app/readers.py
+      tables:
+      - public.episode_memory
+      - public.episode_memory_referent
+      - public.experience_edge
+      - public.gpu_pool_events
+      - public.grammar_acts
+      - public.orion_energy_attribution_hourly
+      - public.orion_project
+      - public.orion_project_step
+      - public.orion_want_event
+      - public.reverie_question
+      - public.rhythm_clock_measure
+      - public.scout_look
+      - public.temporal_self_event
+    - at: services/orion-explorer/app/store.py
+      tables:
+      - public.scout_look
+    - at: orion/dig/project.py:_PROJECT_SELECT
+      tables:
+      - public.orion_project
+    - at: orion/dig/wants.py:_HEADS
+      tables:
+      - public.orion_want_event
+    - at: orion/dig/wants.py:_superseded
+      tables:
+      - public.orion_want_event
+    - at: orion/dig/wants.py:show_sql
+      tables:
+      - public.chat_history_log
+      - public.harness_turn_trace
+      - public.orion_want_event
     tables:
     - name: public.exploration_finding
       privileges: [INSERT, SELECT]

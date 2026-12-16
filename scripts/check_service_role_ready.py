@@ -6,14 +6,14 @@ refusal leaves the running container up.
 
 The migration gate cannot see these files. It reads services/orion-sql-db/*.sql
 and confirms tables, columns, indexes, and sequences. CREATE ROLE is none of
-those, and the file needs a password, so it must not be auto-applied.
+those, and the file is a hand-applied production write, so it must not be auto-applied.
 
 A service with no scripts/sql/*_create_role_<role>.sql is not checked.
 
-Exit 0: nothing to check, or the role exists, the DSN has a password, and the role holds every
+Exit 0: nothing to check, or the role can log in, the DSN has a password, and the role holds every
         privilege the registry lists for the service (tables, views, schemas, the sequences behind
         serial columns it inserts into, and membership in another role).
-Exit 1: the password is missing, the role is not in pg_roles, or a privilege is missing.
+Exit 1: the password is missing, the role is not in pg_roles or may not log in, or a privilege is missing.
 Exit 2: the database could not be read. No answer is not ready.
 """
 from __future__ import annotations
@@ -70,11 +70,13 @@ def open_connection():
     return conn
 
 
-def role_exists(conn, role: str) -> bool:
+def role_can_login(conn, role: str) -> bool | None:
+    """None when there is no such role."""
     cur = conn.cursor()
     try:
-        cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,))
-        return cur.fetchone() is not None
+        cur.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = %s", (role,))
+        row = cur.fetchone()
+        return None if row is None else bool(row[0])
     finally:
         cur.close()
 
@@ -170,7 +172,8 @@ def run(service: str, repo: Path, *, connect=None) -> int:
     try:
         conn = (connect or open_connection)()
         try:
-            present = role_exists(conn, role)
+            can_login = role_can_login(conn, role)
+            present = can_login is not None
             ledger = None
             grants = missing_privileges(conn, reg, service, role) if present else ([], 0)
             if present and service in CHECKPOINT_SCHEMA:
@@ -181,7 +184,7 @@ def run(service: str, repo: Path, *, connect=None) -> int:
         verdict = unknown_verdict(service, " ".join(str(exc).split()) or type(exc).__name__)
         print(verdict.line, file=sys.stderr)
         return verdict.code
-    verdict = role_present_verdict(service, role, files, present)
+    verdict = role_present_verdict(service, role, files, can_login)
     print(verdict.line, file=sys.stderr if verdict.code else sys.stdout)
     if verdict.code:
         return verdict.code

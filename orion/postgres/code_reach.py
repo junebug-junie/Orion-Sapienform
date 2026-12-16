@@ -7,8 +7,13 @@ follows imports to the function, class or constant that name means, then to the 
 
 A method counts when its class is reached and some reached code uses its name as an attribute (`x.save`), on any
 object. Methods Python or a base class may call by themselves always count: dunders, and every method of a class
-with a base. Not seen: a name built at run time (getattr, importlib, an entry point). A script block under
-`if __name__ == "__main__"` in orion/ is left out, because importing the file does not run it.
+with a base. So does a decorated function, once anything else in its file is reached: a decorator such as
+`@router.get` hands it to something that calls it. A module used as a value (in a list, passed to a call) counts
+whole. A name imported twice in one file means both.
+
+Not seen: a name built at run time (getattr, importlib, an entry point), and a module imported only for what its
+import does. A script block under `if __name__ == "__main__"` in orion/ is left out, because importing the file
+does not run it.
 """
 from __future__ import annotations
 
@@ -20,6 +25,10 @@ from typing import Iterable, Iterator
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 #: The key for a module's own top-level statements that define nothing (a call, a loop). They run on import.
 TOP = "<module>"
+#: Decorators that only wrap a function. Any other may register it with something that calls it later.
+_PLAIN_DECORATORS = frozenset({
+    "lru_cache", "cache", "wraps", "singledispatch", "contextmanager", "asynccontextmanager", "overload",
+})
 
 
 @dataclass(frozen=True)
@@ -27,13 +36,20 @@ class Reached:
     """One definition a service can run. `at` is file:name. `via` is how the walk got there, nearest first."""
 
     at: str
-    code: str
+    nodes: tuple[ast.AST, ...]
     via: tuple[str, ...]
 
 
 def _is_script_guard(node: ast.AST) -> bool:
     return (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
             and isinstance(node.test.left, ast.Name) and node.test.left.id == "__name__")
+
+
+def _registered(node: ast.AST) -> bool:
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    called = [d.func if isinstance(d, ast.Call) else d for d in node.decorator_list]
+    return any(getattr(d, "attr", getattr(d, "id", None)) not in _PLAIN_DECORATORS for d in called)
 
 
 def _split_class(node: ast.ClassDef) -> tuple[list[ast.AST], dict[str, ast.AST]]:
@@ -50,17 +66,16 @@ def _split_class(node: ast.ClassDef) -> tuple[list[ast.AST], dict[str, ast.AST]]
 class _Module:
     def __init__(self, path: Path, root: Path) -> None:
         self.path = path
-        self.code = path.read_text(encoding="utf-8")
-        self.lines = self.code.splitlines()
-        self.tree = ast.parse(self.code)
+        self.tree = ast.parse(path.read_text(encoding="utf-8"))
         self.defs: dict[str, list[ast.AST]] = {}
-        self.imports: dict[str, tuple[str, str | None]] = {}
+        self.imports: dict[str, set[tuple[str, str | None]]] = {}
         self.stars: list[str] = []
         package = list(path.relative_to(root).with_suffix("").parts[:-1])
         for node in ast.walk(self.tree):
             if isinstance(node, ast.Import):
                 for a in node.names:
-                    self.imports[a.asname or a.name.split(".")[0]] = (a.name if a.asname else a.name.split(".")[0], None)
+                    head = a.name.split(".")[0]
+                    self.imports.setdefault(a.asname or head, set()).add((a.name if a.asname else head, None))
             elif isinstance(node, ast.ImportFrom):
                 module = node.module or ""
                 if node.level:
@@ -69,8 +84,10 @@ class _Module:
                     if a.name == "*":
                         self.stars.append(module)
                     else:
-                        self.imports[a.asname or a.name] = (module, a.name)
+                        self.imports.setdefault(a.asname or a.name, set()).add((module, a.name))
         self._collect(self.tree.body)
+        #: What reaching anything in this file also reaches.
+        self.on_import = [n for n, nodes in self.defs.items() if n == TOP or any(_registered(x) for x in nodes)]
 
     def _collect(self, body: Iterable[ast.stmt]) -> None:
         for node in body:
@@ -89,9 +106,6 @@ class _Module:
                     self._collect(handler.body)
             elif not isinstance(node, (ast.Import, ast.ImportFrom)):
                 self.defs.setdefault(TOP, []).append(node)
-
-    def source(self, nodes: Iterable[ast.AST]) -> str:
-        return "\n\n".join("\n".join(self.lines[n.lineno - 1:n.end_lineno]) for n in nodes)
 
 
 class CodeReach:
@@ -118,42 +132,61 @@ class CodeReach:
         return None
 
     def _resolve(self, module: _Module | None, name: str, service_root: Path,
-                 seen: set[tuple[Path, str]] | None = None) -> tuple[_Module, str] | None:
-        """The module that really defines `name`, through re-exports and star imports."""
+                 seen: set[tuple[Path, str]] | None = None) -> Iterator[tuple[_Module, str]]:
+        """Each definition `name` can mean, through re-exports and star imports. A module means all it defines."""
         seen = set() if seen is None else seen
-        while module is not None and (module.path, name) not in seen:
-            seen.add((module.path, name))
-            if name in module.defs:
-                return module, name
-            if name in module.imports:
-                source, original = module.imports[name]
-                if original is None:
-                    return None
-                module, name = self._find(source, service_root), original
-                continue
+        if module is None or (module.path, name) in seen:
+            return
+        seen.add((module.path, name))
+        if name in module.defs:
+            yield module, name
+        for source, original in sorted(module.imports.get(name, ()), key=str):
+            whole = self._find(".".join(p for p in (source, original) if p), service_root)
+            if whole is not None:
+                yield from ((whole, each) for each in whole.defs)
+            elif original is not None:
+                yield from self._resolve(self._find(source, service_root), original, service_root, seen)
+        if name not in module.defs and name not in module.imports:
             for star in module.stars:
-                found = self._resolve(self._find(star, service_root), name, service_root, seen)
-                if found:
-                    return found
-            return None
-        return None
+                yield from self._resolve(self._find(star, service_root), name, service_root, seen)
+
+    def _dotted(self, module: _Module, node: ast.Attribute, service_root: Path) -> tuple[bool, list[tuple[_Module, str]]]:
+        """(whether `a.b.c` starts at an imported module, what it names). `a` alone is then not a use of all of it."""
+        parts: list[str] = []
+        value: ast.AST = node
+        while isinstance(value, ast.Attribute):
+            parts.insert(0, value.attr)
+            value = value.value
+        if not isinstance(value, ast.Name):
+            return False, []
+        inside, found = False, []
+        for source, original in sorted(module.imports.get(value.id, ()), key=str):
+            path = [p for p in (source, original) if p]
+            # The longest prefix that is a module, then the name after it. The rest are attributes of that object.
+            for cut in range(len(parts), -1, -1):
+                target = self._find(".".join([*path, *parts[:cut]]), service_root)
+                if target is None:
+                    continue
+                inside = True
+                if cut == len(parts):
+                    found += [(target, each) for each in target.defs]
+                else:
+                    found += self._resolve(target, parts[cut], service_root)
+                break
+        return inside, found
 
     def _uses(self, module: _Module, nodes: Iterable[ast.AST], service_root: Path) -> Iterator[tuple[_Module, str]]:
-        for node in (x for top in nodes for x in ast.walk(top)):
-            found = None
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-                found = self._resolve(module, node.id, service_root)
-            elif isinstance(node, ast.Attribute):
-                parts, value = [node.attr], node.value
-                while isinstance(value, ast.Attribute):
-                    parts.append(value.attr)
-                    value = value.value
-                if isinstance(value, ast.Name) and value.id in module.imports:
-                    source, original = module.imports[value.id]
-                    dotted = ".".join(p for p in (source, original, *reversed(parts[1:])) if p)
-                    found = self._resolve(self._find(dotted, service_root), node.attr, service_root)
-            if found:
-                yield found
+        queue = list(nodes)
+        while queue:
+            node = queue.pop()
+            if isinstance(node, ast.Attribute):
+                inside, found = self._dotted(module, node, service_root)
+                if inside:
+                    yield from found
+                    continue
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                yield from self._resolve(module, node.id, service_root)
+            queue += ast.iter_child_nodes(node)
 
     def service(self, service: str) -> list[Reached]:
         """Every app/ file whole, then every orion/ definition those files can reach."""
@@ -197,7 +230,7 @@ class CodeReach:
             while back is not None:
                 via.append(label(back))
                 back = came_from[back]
-            out.append(Reached(label(key), module.code if name == "" else module.source(nodes), tuple(via)))
+            out.append(Reached(label(key), tuple(nodes), tuple(via)))
             for attr in {x.attr for n in nodes for x in ast.walk(n) if isinstance(x, ast.Attribute)} - used:
                 used.add(attr)
                 for owner, full, body, source in waiting.pop(attr, []):
@@ -205,7 +238,6 @@ class CodeReach:
             for target, found in self._uses(module, nodes, service_root):
                 if target.path.is_relative_to(service_root):
                     continue  # app/ files are in whole already
-                for each in (found, TOP):
-                    if each in target.defs:
-                        add(target, each, target.defs[each], key)
+                for each in (found, *target.on_import):
+                    add(target, each, target.defs[each], key)
         return sorted(out, key=lambda r: r.at)

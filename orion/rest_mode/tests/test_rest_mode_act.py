@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -70,10 +71,13 @@ def test_only_the_verb_and_the_heartbeat_check_write_the_rest_record():
             if "tests" in path.parts or path.name in ("store.py", "state.py") and path.parent.name == "rest_mode":
                 continue
             text = path.read_text(encoding="utf-8", errors="ignore")
+            rel = path.relative_to(ROOT).as_posix()
+            # The key has one spelling, in the schema. Anyone else must import the name, so the checks below see them.
+            assert "orion:mesh:rest_mode" not in re.sub(r'""".*?"""|#[^\n]*', "", text, flags=re.S) or rel == "orion/schemas/rest_mode.py", rel
             if "rest_mode" not in text and "REST_MODE_REDIS_KEY" not in text:
                 continue
-            if ("rest_store.update(" in text or ".set(REST_MODE_REDIS_KEY" in text
+            if ("rest_store.update(" in text or re.search(r"\.(set|setex|getset|delete|unlink)\(\s*REST_MODE_REDIS_KEY", text)
                     or any("import" in line and "orion.rest_mode.store" in line and "update" in line
                            for line in text.splitlines())):
-                writers.add(path.relative_to(ROOT).as_posix())
+                writers.add(rel)
     assert writers == {"orion/rest_mode/act.py", "services/orion-equilibrium-service/app/service.py"}

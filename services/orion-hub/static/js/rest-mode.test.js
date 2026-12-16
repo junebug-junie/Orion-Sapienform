@@ -29,7 +29,7 @@ test('the pill counts hosts at rest and says nothing while all are awake', () =>
 });
 
 test('the confirm says what is lost and that nothing is powered', () => {
-  assert.match(confirmText('circe', 'rest', false), /no model to think or chat with[\s\S]*Orion gets a chat message[\s\S]*does not power it off/);
+  assert.match(confirmText('circe', 'rest', false), /no model to think or chat with[\s\S]*sends Orion a chat message[\s\S]*does not power it off/);
   assert.match(confirmText('circe', 'wake', false), /does not power it on/);
   assert.doesNotMatch(confirmText('circe', 'rest', true), /does not power/);
 });
@@ -99,9 +99,16 @@ test('click, confirm, post, render', {skip: !JSDOM && 'jsdom not installed'}, as
   // Orion is owed a message: one claim, then one send through the chat. A running turn or a lost claim sends nothing.
   const said = [];
   let inTurn = true;
-  globalThis.OrionHubChat = {ready: () => !inTurn, say: async (text) => { said.push(text); }};
+  let sendFails = true;
+  globalThis.OrionHubChat = {ready: () => !inTurn, say: async (text, source) => {
+    if (sendFails) throw new Error('chat_not_ready');
+    said.push([text, source]);
+  }};
   calls.length = 0;
-  const owed = {hosts: [host()], power_control: false, note: {id: 'circe:resting:t', host: 'circe'}, text: 'I am putting circe to rest.'};
+  const owed = {hosts: [host()], power_control: false, note: {id: 'circe:resting:t', host: 'circe'}, text: 'I am putting circe to rest.', source: 'hub_rest_note'};
+  const warnings = [];
+  const realWarn = console.warn;
+  console.warn = (words) => warnings.push(words);
   reply = {ok: true, body: owed};
   await modal.refresh();
   await tick();
@@ -109,13 +116,19 @@ test('click, confirm, post, render', {skip: !JSDOM && 'jsdom not installed'}, as
   inTurn = false;
   await modal.refresh();
   await tick();
-  assert.deepEqual(said, ['I am putting circe to rest.']);
-  assert.deepEqual(JSON.parse(calls.at(-1)[1].body), {id: 'circe:resting:t'});
+  assert.deepEqual(JSON.parse(calls.at(-1)[1].body), {id: 'circe:resting:t'}, 'a failed send is never reported as sent');
+  assert.match(warnings.at(-1), /message to Orion failed \(chat_not_ready\)/);
+  sendFails = false;
+  await modal.refresh();
+  await tick();
+  assert.deepEqual(said, [['I am putting circe to rest.', 'hub_rest_note']]);
+  assert.deepEqual(JSON.parse(calls.at(-1)[1].body), {id: 'circe:resting:t', sent: true});
   globalThis.fetch = async (url) => (url.endsWith('/note') ? {ok: false, status: 409, json: async () => ({detail: 'rest_note_not_owed'})}
     : {ok: true, json: async () => owed});
   await modal.refresh();
   await tick();
   assert.equal(said.length, 1, 'another tab claimed it');
+  console.warn = realWarn;
   // Two reads overlap (slow Redis): each still draws, unless something newer already has.
   const waiting = [];
   globalThis.fetch = () => new Promise((r) => waiting.push((status) => r({ok: true, json: async () => ({hosts: [host({status, alarms_held: status === 'resting'})]})})));

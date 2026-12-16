@@ -3,14 +3,15 @@
 - ``GET /api/rest-mode/state``: each host's status, the last changes, and the message Orion is owed (``note``).
 - ``POST /api/rest-mode/mark``: mark a host as resting, or as waking. The Hub does not write the record: it asks cortex
   for ``skills.mesh.rest.v1``, so the act has a trace.
-- ``POST /api/rest-mode/note``: claim that message. The page that gets it sends it through unified chat as Juniper's own
-  message. One claim per note, so two open tabs cannot both send it.
+- ``POST /api/rest-mode/note``: claim that message. The page that gets it sends it through unified chat, then reports
+  ``sent``. One claim per note, so two open tabs cannot both send it. A claim with no report lapses after 2 minutes.
 
 It powers nothing off or on, and the reply says so (``power_control: false``).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -20,7 +21,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from orion.rest_mode.act import SKILL
-from orion.rest_mode.notes import RestNote, notes_due
+from orion.rest_mode.notes import SOURCE, RestNote, notes_due, refused_text
 from orion.rest_mode.state import RESTABLE_HOSTS, resting_hosts
 from orion.rest_mode.store import RestReader, parse
 from orion.schemas.cortex.contracts import CortexChatRequest
@@ -36,7 +37,14 @@ router = APIRouter(prefix="/api/rest-mode", tags=["rest-mode"])
 CSRF_HEADER_VALUE = "orion-hub"  # same guard as /api/gpu-pool/control: only Hub's own page can send it
 RPC_TIMEOUT_SEC = 25.0  # the verb's own limit is 15 s
 NOTE_KEY = "orion:hub:rest_note:"
-NOTE_TTL_SEC = 30 * 86400  # a wake note looks for the claim of the rest it ends
+NOTE_CLAIM_SEC = 120  # a claim whose page never reports back lapses, and the note is offered again
+NOTE_SENT_SEC = 30 * 86400
+SENT = "sent"
+REFUSED_SQL = """
+SELECT work_class, count(DISTINCT lease_id) AS n FROM gpu_pool_events
+WHERE event = 'unavailable' AND reason = 'shed:host_resting' AND generated_at BETWEEN :began AND :ended
+GROUP BY work_class
+"""
 
 _rest = RestReader()
 
@@ -144,16 +152,40 @@ async def _note_owed(state: RestModeStateV1, redis: Any) -> RestNote | None:
     for note in notes_due(state, datetime.now(timezone.utc)):
         if await redis.exists(NOTE_KEY + note.id):
             continue
-        if note.after and not await redis.exists(NOTE_KEY + note.after):
+        if note.after and _text(await redis.get(NOTE_KEY + note.after)) != SENT:
             continue
         return note
     return None
+
+
+def _text(raw: Any) -> str:
+    return raw.decode() if isinstance(raw, bytes) else str(raw or "")
+
+
+def _read_refused(began: datetime, ended: datetime) -> dict[str, int]:
+    from sqlalchemy import text
+
+    from .pg_engine import get_engine
+
+    with get_engine().connect() as conn:
+        conn.execute(text("SET LOCAL statement_timeout = '5s'"))
+        return {str(r.work_class): int(r.n) for r in conn.execute(text(REFUSED_SQL), {"began": began, "ended": ended})}
+
+
+async def _refused(began: datetime, ended: datetime) -> dict[str, int] | None:
+    """Model requests refused during a rest, by kind. None when the pool's events cannot be read."""
+    try:
+        return await asyncio.to_thread(_read_refused, began, ended)
+    except Exception:  # noqa: BLE001 - the note goes out and says the count is missing
+        logger.warning("rest_mode_refused_unreadable", exc_info=True)
+        return None
 
 
 class NoteBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str = Field(min_length=1, max_length=120)
+    sent: bool = False  # false: claim it. true: the page sent it
 
 
 @router.post("/note")
@@ -162,12 +194,18 @@ async def rest_mode_claim_note(body: NoteBody, request: Request,
     _only_her_page(request, x_requested_with)
     try:
         redis = _redis()
+        if body.sent:
+            # xx: only a claimed note can be reported, so nothing else can write under this prefix.
+            kept = bool(await redis.set(NOTE_KEY + body.id, SENT, xx=True, ex=NOTE_SENT_SEC))
+            logger.info("rest_mode_note_sent id=%s kept=%s", body.id, kept)
+            return {"id": body.id, "sent": kept}
         note = await _note_owed(parse(await redis.get(REST_MODE_REDIS_KEY)), redis)
-        if note is None or note.id != body.id or not await redis.set(NOTE_KEY + note.id, "1", nx=True, ex=NOTE_TTL_SEC):
+        if note is None or note.id != body.id or not await redis.set(NOTE_KEY + note.id, "claimed", nx=True, ex=NOTE_CLAIM_SEC):
             raise HTTPException(409, "rest_note_not_owed")
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(503, f"rest_note_unreadable:{type(exc).__name__}") from exc
     logger.info("rest_mode_note_claimed id=%s", note.id)
-    return {"id": note.id, "text": note.text}
+    text = note.text if note.rested is None else f"{note.text} {refused_text(await _refused(*note.rested))}"
+    return {"id": note.id, "text": text, "source": SOURCE}

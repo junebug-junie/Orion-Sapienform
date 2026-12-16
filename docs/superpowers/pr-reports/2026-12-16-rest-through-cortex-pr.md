@@ -15,14 +15,15 @@ Rest mode: let circe and hecate be turned off on purpose without the mesh callin
 ## Related tickets
 
 - Something that publishes straight on the bus can still claim to be Juniper. That gap stays open: issue #4359.
+- One live button press through cortex, and proof that Orion was told, is owed after the deploy: issue #5233.
 - The live proof with circe at rest is still owed: issue #5135.
 - Power control needs its own groundwork first: issue #5110.
 
 ## What this changes
 
-- The Rest and Wake buttons go through cortex, as verb `skills.mesh.rest.v1`. The record and Orion's timeline row carry the trace id.
-- When Juniper presses Rest, her Hub page sends Orion a chat message from her through unified chat. Orion can answer before she shuts the machine down.
-- When the machine is back and settled (about 10 minutes), her page sends a second message: how long the rest was, and what did Orion notice. If the machine never shut down, the message says so.
+- The Rest and Wake buttons go through cortex, as verb `skills.mesh.rest.v1`. The record, Orion's timeline row and `cognition_traces` carry the same trace id.
+- When Juniper presses Rest, her Hub page sends Orion a chat message through unified chat. It says the button sent it, and it is stored apart from her typed chat (source `hub_rest_note`). Orion can answer before she shuts the machine down.
+- When the machine is back and settled (about 10 minutes), her page sends a second message: how long the rest was, how many model requests were refused because of it, and whether Orion wants to pick anything up. If the machine never shut down, the message says so.
 - The small model on athena is removed from the design. Juniper's decision, 2026-12-16: no athena GPU can hold the context. While circe rests, Orion does not think or chat.
 
 ## What this does not do
@@ -36,7 +37,7 @@ Rest mode: let circe and hecate be turned off on purpose without the mesh callin
 
 - New verb `skills.mesh.rest.v1`: accepts only a chat request marked as Juniper's, writes the rest record, returns `marked`, `unchanged`, `refused` or `failed`.
 - Hub no longer writes the record. No cortex: 503, nothing changed. No answer, or a failed write: 504, "may or may not have changed".
-- `orion/rest_mode/notes.py` decides when a message is owed. `POST /api/rest-mode/note` claims it once in Redis, so two tabs cannot both send it.
+- `orion/rest_mode/notes.py` decides when a message is owed. `POST /api/rest-mode/note` claims it for 2 minutes, and the page reports it once sent. A lost send is offered again.
 - `window.OrionHubChat` lets the rest page send through the same path as the chat box. It keeps a half-typed draft.
 - Both routes now refuse Orion's own sandbox (a caller inside a Docker network).
 
@@ -64,7 +65,7 @@ orion-hub, orion-cortex-exec, orion-durable-runs, and the shared packages `orion
 
 ## Schema / bus / API changes
 
-- Added: `RestTransitionV1.correlation_id` (optional); `correlation_id` in the rest rows of `temporal_self_event`; `note` in `GET /api/rest-mode/state`; `POST /api/rest-mode/note`; Redis keys `orion:hub:rest_note:*` (30 days).
+- Added: `RestTransitionV1.correlation_id` (optional); `correlation_id` filled on the rest rows of `temporal_self_event` (column and payload); `chat_history_log.source` value `hub_rest_note`; `note` in `GET /api/rest-mode/state`; `POST /api/rest-mode/note`; Redis keys `orion:hub:rest_note:*` (2 minutes claimed, 30 days sent).
 - Removed: none
 - Renamed: none
 - Behavior changed: `POST /api/rest-mode/mark` goes through cortex and refuses Docker callers.
@@ -77,8 +78,8 @@ None.
 ## Tests run
 
 ```text
-orion/rest_mode/tests + test_body_skill_classification.py: 45 passed
-orion-hub rest mode + body move: 54 passed
+orion/rest_mode/tests + test_body_skill_classification.py: 46 passed
+orion-hub rest mode + body move: 55 passed
 rest-mode.test.js: 4 passed
 orion-cortex-exec tests/test_skill_verbs.py: 56 passed
 orion-durable-runs tests/test_rest_transitions.py: 2 passed
@@ -102,7 +103,7 @@ A real browser loaded the live Hub page with this branch's two scripts, a fake c
   - Fix: both routes refuse callers inside a Docker network.
   - Evidence: `test_orions_own_sandbox_cannot_press_the_button_as_juniper`
 - Finding: a message could be claimed and then lost while the page was not connected.
-  - Fix: the page claims only when the chat socket is open and no turn runs. A page closed between the claim and the send can still lose one; the spec says so.
+  - Fix: the page claims only when the chat socket is open and no turn runs. After Orion's review, a claim with no report lapses after 2 minutes and is offered again.
   - Evidence: `rest-mode.test.js`
 - Finding: a rest that never happened left Orion expecting word that never came.
   - Fix: a short "did not go to rest after all" message, and no promise in the first one.
@@ -115,7 +116,25 @@ A real browser loaded the live Hub page with this branch's two scripts, a fake c
   - Evidence: `test_a_circe_that_never_woke_cannot_answer`
 - Finding: the message took its recall setting from the Hub mode in use.
   - Fix: it uses Orion mode's default recall.
-  - Evidence: code only, no test asserts it.
+  - Evidence: a real browser check showed `recall_profile` unset. No automated test asserts it.
+
+Orion's first review:
+
+- Finding: the messages would be filed as words Juniper typed.
+  - Fix: own chat source, and the text says the button sent it.
+  - Evidence: `test_one_page_claims_the_message_and_only_once`, `rest-mode.test.js`
+- Finding: "what did you notice" with no facts invites an invented experience.
+  - Fix: the wake message carries refused-request counts, or says it could not read them. For circe it says there is nothing Orion should have noticed.
+  - Evidence: `test_a_real_rest_owes_its_wake_message_with_the_refused_counts`
+- Finding: a lost first message also silenced the wake message.
+  - Fix: a real rest owes its wake message either way.
+  - Evidence: same test
+- Finding: the page could fail silently after a partial deploy.
+  - Fix: one console warning. A tab opened before the pull still runs the old script and says nothing.
+  - Evidence: `rest-mode.test.js` prints it
+- Finding: the writer census missed a hand-written key.
+  - Fix: the key may be spelled only in the schema file.
+  - Evidence: `test_only_the_verb_and_the_heartbeat_check_write_the_rest_record`
 
 ## Restart required
 
@@ -135,7 +154,7 @@ Hub's page files change as soon as the primary checkout is pulled. Until Hub res
 - Severity: low
 - Concern: the bus gap in issue #4359.
 - Mitigation: none here.
-- Issues opened: none. Issues closed: none.
+- Issues opened: issue #5233. Issues closed: none.
 
 ## PR link
 

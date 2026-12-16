@@ -57,7 +57,7 @@
     const power = powerControl ? '' : action === 'rest'
       ? `\n\nThis does not power it off. Shut ${host} down yourself within 30 minutes, or the mark lapses.`
       : `\n\nThis does not power it on. Run wake-${host} on the laptop as well.`;
-    const tell = '\n\nOrion gets a chat message about it from you. Wait for their answer before you shut it down.';
+    const tell = '\n\nThe button sends Orion a chat message about it. Wait for their answer before you shut it down.';
     return action === 'rest'
       ? `Mark ${host} as resting?\n\n${LOSES[host] || ''}${tell}${power}`
       : `Mark ${host} as waking?${power}`;
@@ -124,21 +124,34 @@
       return data;
     }
 
-    // Sends the message Orion is owed, if there is one. While a turn is running, or the
-    // chat is not connected, it waits for the next read: a claimed message is not offered again.
+    // Sends the message Orion is owed, if there is one, then reports it sent. While a turn is running, or the
+    // chat is not connected, it waits for the next read. A claim that was never reported lapses after 2 minutes.
     async function tellOrion(note) {
       const chat = root.OrionHubChat;
+      if (note === undefined || (note && !chat)) {
+        warnOnce('Rest mode: this page and the Hub are different versions, so Orion gets no chat message about a rest. Reload the page.');
+      }
       if (!note || telling || !chat || !chat.ready()) return;
       telling = true;
       try {
         const claimed = await call('/api/rest-mode/note', {
           method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({id: note.id}),
         });
-        await chat.say(claimed.text);
-      } catch (_) { /* another tab claimed it, or the Hub is away: the next read asks again if it is still owed */
+        await chat.say(claimed.text, claimed.source);
+        await call('/api/rest-mode/note', {
+          method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({id: note.id, sent: true}),
+        });
+      } catch (err) { // another tab claimed it (normal), or the send failed: the next read offers it again if it is owed
+        if (err.message !== 'rest_note_not_owed') root.console.warn(`Rest mode: the message to Orion failed (${err.message}).`);
       } finally {
         telling = false;
       }
+    }
+
+    let warned = false;
+    function warnOnce(words) {
+      if (!warned) root.console.warn(words);
+      warned = true;
     }
 
     async function refresh() {

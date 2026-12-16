@@ -28,10 +28,13 @@ class FakeRedis(RecordRedis):
     async def exists(self, key):
         return int(key in self.keys)
 
-    async def set(self, key, value, nx=False, ex=None):
-        if nx and key in self.keys:
+    async def get(self, key):
+        return self.keys.get(key) if key.startswith(mod.NOTE_KEY) else await super().get(key)
+
+    async def set(self, key, value, nx=False, xx=False, ex=None):
+        if (nx and key in self.keys) or (xx and key not in self.keys):
             return None
-        self.keys[key] = ex
+        self.keys[key], self.ttl = value, ex
         return True
 
 
@@ -94,6 +97,7 @@ def test_the_button_goes_through_cortex_and_the_record_keeps_the_trace(hub, cort
     client, redis = hub
     client.post("/api/rest-mode/mark", json={"host": "hecate", "action": "rest"}, headers=PAGE)
     (request, corr), = cortex.asked
+    assert request.recall == {"enabled": False, "required": False}
     assert request.verb == "skills.mesh.rest.v1" and str(UUID(corr)) == corr
     assert parse(redis.raw).transitions[0].correlation_id == corr
 
@@ -118,22 +122,45 @@ def test_one_page_claims_the_message_and_only_once(hub):
     claim = lambda **kw: client.post("/api/rest-mode/note", json={"id": note["id"]}, **kw)  # noqa: E731
     assert claim().status_code == 403
     assert client.post("/api/rest-mode/note", json={"id": "circe:awake:x"}, headers=PAGE).status_code == 409
-    assert "putting circe to rest" in claim(headers=PAGE).json()["text"]
+    got = claim(headers=PAGE).json()
+    assert "putting circe to rest" in got["text"] and got["source"] == "hub_rest_note" and redis.ttl == 120
     assert claim(headers=PAGE).status_code == 409
+    redis.keys.clear()  # the page died before it sent: the claim lapses and the note is offered again
+    assert claim(headers=PAGE).status_code == 200
+    report = {"id": note["id"], "sent": True}
+    assert client.post("/api/rest-mode/note", json=report, headers=PAGE).json()["sent"] is True
+    assert redis.ttl == 30 * 86400
+    bogus = {"id": "never:claimed:x", "sent": True}
+    assert client.post("/api/rest-mode/note", json=bogus, headers=PAGE).json()["sent"] is False
     assert client.get("/api/rest-mode/state").json()["note"] is None
 
 
-def test_the_wake_message_is_owed_only_after_the_rest_message_went_out(hub):
+def test_a_real_rest_owes_its_wake_message_with_the_refused_counts(hub, monkeypatch):
     client, redis = hub
     now = datetime.now(timezone.utc)
     state = set_status(RestModeStateV1(), "hecate", "resting", now=now - timedelta(hours=2), by="juniper")
     state = observe_heartbeats(state, {}, now=now - timedelta(minutes=110))
     state = observe_heartbeats(state, {"hecate": now - timedelta(minutes=15)}, now=now - timedelta(minutes=15))
     redis.raw = state.model_dump_json()
-    assert client.get("/api/rest-mode/state").json()["note"] is None
-    redis.keys[mod.NOTE_KEY + state.transitions[0].transition_id] = 1
     note = client.get("/api/rest-mode/state").json()["note"]
     assert note["id"] == state.transitions[-1].transition_id
+    asked = []
+    monkeypatch.setattr(mod, "_read_refused", lambda began, ended: asked.append((began, ended)) or {"agent-deep": 2})
+    claim = client.post("/api/rest-mode/note", json={"id": note["id"]}, headers=PAGE).json()
+    assert "2 agent-deep" in claim["text"] and asked == [(state.transitions[0].at, state.transitions[-1].at)]
+
+
+def test_it_stayed_on_is_owed_only_after_the_first_message_went_out(hub):
+    client, redis = hub
+    now = datetime.now(timezone.utc)
+    state = set_status(RestModeStateV1(), "hecate", "resting", now=now - timedelta(minutes=40), by="juniper")
+    state = observe_heartbeats(state, {"hecate": now}, now=now)
+    redis.raw = state.model_dump_json()
+    key = mod.NOTE_KEY + state.transitions[0].transition_id
+    redis.keys[key] = "claimed"
+    assert client.get("/api/rest-mode/state").json()["note"] is None
+    redis.keys[key] = b"sent"
+    assert client.get("/api/rest-mode/state").json()["note"]["id"] == state.transitions[-1].transition_id
 
 
 def test_orions_own_sandbox_cannot_press_the_button_as_juniper(cortex):

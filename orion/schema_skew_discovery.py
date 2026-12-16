@@ -100,6 +100,11 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "app/prime_loop.py writes Redis orion:prime:state every tick; hub's room_claude_context reads it "
         "back via orion.prime.block.parse_prime_redis for the Claude invite's concern count",
     ),
+    "orion.prime.attention_line:PrimeThoughtAttentionV1": (
+        "orion-mind",
+        "app/prime_loop.py posts one per Prime thought as plain JSON to POST /prime/thought-attention on "
+        "orion-durable-runs, which validates and stores it (app/prime_thought_attention.py)",
+    ),
     "orion.memory_graph.dto:SuggestDraftV1": (
         "orion-memory-consolidation",
         "validates the LLM draft, insert_pending_draft() stores it; hub routes validate it back",

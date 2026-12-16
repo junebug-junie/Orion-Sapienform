@@ -1460,8 +1460,8 @@ async def websocket_endpoint(websocket: WebSocket):
             # timeout inside the helper: a DB failure costs the stamp, never
             # the turn. Skipped when this turn will not be written anyway.
             reply_stamp: Dict[str, Any] = {}
+            # A rest note (orion/rest_mode/notes.py) was sent by a button: it answers no outreach.
             if bus and not no_write:
-                # A rest note (orion/rest_mode/notes.py) was sent by a button: it answers no outreach.
                 reply_stamp = rest_note_meta(data) or await reply_stamp_for_session(session_id)
             # Deterministic chat claim for a named PR: do not enter the unified FCC turn.
             if client_mode in ("orion", "agent"):

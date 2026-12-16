@@ -98,6 +98,6 @@ def test_reply_stamp_is_computed_before_the_lane_split_and_reaches_both_lanes() 
     assert run_call < unified < source.index("continue", unified)
     # Gated the same way the history publish is, so a no_write turn never
     # spends a lookup it cannot use.
-    assert "if bus and not no_write:\n                reply_stamp = await reply_stamp_for_session(session_id)" in source
+    assert "if bus and not no_write:\n                reply_stamp = rest_note_meta(data) or await reply_stamp_for_session(session_id)" in source
     # Exactly one legacy dict is stamped and every later publish derives from it.
     assert source.count("enriched_client_meta = dict(turn_client_meta)") == 1

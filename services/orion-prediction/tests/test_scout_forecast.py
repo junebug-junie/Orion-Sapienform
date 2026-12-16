@@ -11,13 +11,15 @@ import numpy as np
 import pytest
 
 from app.scouts import forecast as fc
+from app.scouts.grading import Provenance
 from app.scouts.reads import WINDOW, History
 from app.scouts.sentinel import OrganSentinel, episodes
 from orion.schemas.scout import NOT_READ_YET, ScoutRegionBaselineV1
 
 NOW = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
 H = timedelta(hours=1)
-KIND = "fixture_kind"
+KIND = "reading_turn"               # any kind the registries know; the rows are made up
+WHO = Provenance()
 
 
 class Ledger:
@@ -42,8 +44,9 @@ class Ledger:
 class Chronicle:
     """What ChronicleReader answers, from a list of (occurred, ingested)."""
 
-    def __init__(self, events, *, now=NOW, table="fixture_table", broken=None, **row):
+    def __init__(self, events, *, now=NOW, table="grammar_acts", broken=None, acts=(), **row):
         self.events, self.now, self.table, self.broken, self.row = sorted(events), now, table, broken, row
+        self._acts = list(acts)
 
     def history(self, kind, now):
         if self.broken == "history":
@@ -59,9 +62,20 @@ class Chronicle:
         if self.broken == "window":
             raise ConnectionError("gone")
         return [{"event_id": str(n), "occurred_at": o, "source_kind": KIND, "source_table": self.table, "source_ref": str(n),
-                 "correlation_id": None, "related_refs": [], "act_id": None, "run_id": None} | self.row
+                 "correlation_id": None, "related_refs": ["act:x"], "act_id": None, "run_id": None, "names_work": True} | self.row
                 for n, (o, i) in enumerate(self.events)
                 if h.window_start <= o < h.window_end and (i - o).total_seconds() <= h.lag_s]
+
+    def acts(self, since, until):
+        if self.broken == "acts":
+            raise TimeoutError("statement timeout")
+        return [a for a in self._acts if a["opened_at"] <= until and (a["closed_at"] or NOW + H * 999) >= since]
+
+    def naming(self, wanted, since):
+        return []
+
+    def named_kinds(self, since):
+        return {KIND}
 
 
 def steady(until, *, days=60, per_hour=4, start=None):
@@ -95,7 +109,7 @@ def passed(at=NOW - timedelta(days=1)):
 
 
 def look(events, history=None, baseline=None, *, now=NOW, looks_24h=60, store=None, **kw):
-    s = OrganSentinel(store or Ledger(), Chronicle(events, now=now, **kw), now=lambda: now, rng=np.random.default_rng(1))
+    s = OrganSentinel(store or Ledger(), Chronicle(events, now=now, **kw), WHO, now=lambda: now, rng=np.random.default_rng(1))
     return s.look(KIND, [passed(now - H)] if history is None else list(history), baseline, looks_24h=looks_24h, reach=1.0, picked_by="reach")
 
 

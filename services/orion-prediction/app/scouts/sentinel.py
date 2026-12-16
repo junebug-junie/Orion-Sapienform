@@ -20,6 +20,7 @@ from typing import Any, Callable, Iterable, Optional
 import numpy as np
 
 from app.scouts import forecast as fc
+from app.scouts import grading as gr
 from app.scouts.reads import MAX_ROWS, WINDOW, History, utc_now
 from orion.schemas.scout import (CALIBRATION_NOT_RUN, NOT_CALIBRATED, NOT_READ_YET, QUIET_TOO_EARLY, READ_FAILED,
                                  TOO_LITTLE_HISTORY, TRUNCATED, ScoutLookV1, ScoutRegionBaselineV1)
@@ -28,6 +29,7 @@ logger = logging.getLogger("orion-prediction.scouts")
 
 REGION_PREFIX = "chronicle:"      # region_id = chronicle:<source_kind>
 CHECK_EVERY = timedelta(days=7)
+HABITS_EVERY = timedelta(days=1)
 MAX_REFS = 100                    # row ids kept on a look; ``rows`` says how many were read
 
 
@@ -106,9 +108,10 @@ def hours_left_out(h: History, baseline: Optional[ScoutRegionBaselineV1], out: I
 
 
 class OrganSentinel:
-    def __init__(self, store: Any, reader: Any, *, now: Callable[[], datetime] = utc_now,
+    def __init__(self, store: Any, reader: Any, who: gr.Provenance, *, now: Callable[[], datetime] = utc_now,
                  rng: Optional[np.random.Generator] = None):
         self.store, self.reader, self.now, self.rng = store, reader, now, rng or np.random.default_rng()
+        self.who, self._habits, self._habits_at = who, gr.ActHabits(), None
 
     def look(self, kind: str, history: list[dict[str, Any]], baseline: Optional[ScoutRegionBaselineV1], *, looks_24h: int,
              reach: float, picked_by: str, coverage: bool = False) -> ScoutLookV1:
@@ -167,11 +170,36 @@ class OrganSentinel:
             return ScoutLookV1(**seen | {"status": "inconclusive", "reason": why})
         g = fc.grade(f.expecting(sum(look.forecast_json["expected_effects"].values())), len(rows), silent_h, looks_24h)
         early = not rows and not g.changed
+        grading, independent = self._trace(look, h, rows, g.test, last, seen["read_at"])
         return ScoutLookV1(**seen | {
             "status": "changed" if g.changed else "stable", "reason": QUIET_TOO_EARLY if early else None,
             "raw_nats": g.raw_nats, "surprise_nats": g.surprise_nats,
+            "grading_json": grading, "independent": independent,
             "changed_since": was_open.since if was_open else (last if g.test == "silence" else h.window_start) if g.changed
             else None})
+
+    def habits(self) -> gr.ActHabits:
+        """How long each kind of act goes on writing, and what: measured again once a day, over the stored 90 days at most."""
+        now = self.now()
+        if self._habits_at is None or now - self._habits_at >= HABITS_EVERY:
+            since = now - timedelta(days=90)
+            acts = self.reader.acts(since, now)
+            wanted = sorted({n for a in acts for n in (a["id"], gr.run_of(a)) if n})
+            self._habits = gr.habits(acts, self.reader.naming(wanted, since), self.reader.named_kinds(now - timedelta(days=28)))
+            self._habits_at = now
+        return self._habits
+
+    def _trace(self, look: ScoutLookV1, h: History, rows: list[dict[str, Any]], test: str, last: datetime, read_at: datetime
+               ) -> tuple[dict[str, Any], Optional[bool]]:
+        stated = {"observable": look.forecast_json["observable"], "window_start": h.window_start.isoformat(),
+                  "window_end": h.window_end.isoformat(), "stored_at": look.forecast_at.isoformat()}
+        start, end = (last, read_at) if test == "silence" else (h.window_start, h.window_end)
+        try:
+            seen, acts = self.habits(), self.reader.acts(start - gr.ACTS_BACK, end)
+        except Exception as exc:  # noqa: BLE001 -- the grade stands; whose doing it was is unknown
+            return {"forecast": stated, "reason": f"the acts could not be read: {type(exc).__name__}: {exc}"[:300]}, None
+        return gr.grading_record(kind=h.kind, source_table=h.source_table, rows=rows, test=test, forecast=stated, start=start,
+                                 end=end, acts=acts, seen=seen, who=self.who, expected=look.forecast_json["expected_effects"])
 
 
 def _observable(kind: str) -> str:

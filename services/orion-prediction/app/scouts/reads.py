@@ -1,4 +1,4 @@
-"""What a sentinel reads of the chronicle (issue #5157, task C2). Every read is one bounded SQL statement, as orion_readonly, in a
+"""What a sentinel reads of the chronicle (issue #5157, tasks C2 and C4). Every read is one bounded SQL statement, as orion_readonly, in a
 read-only transaction on its own connection. Never a label: the text of an event is nobody's input here.
 
 Late rows are left out everywhere. A kind's lag is the time within which 95% of its rows arrive. The graded window ends that long
@@ -41,13 +41,47 @@ WHERE source_kind = %(kind)s AND occurred_at < %(start)s
   AND ingested_at - occurred_at <= make_interval(secs => %(lag_s)s)
 GROUP BY 1
 """
-WINDOW_SQL = """
+# A row names the work behind it, or (a run's own row) is named by the run's act.
+NAMES_WORK = """(coalesce(correlation_id, '') <> '' OR coalesce(cardinality(related_refs), 0) > 0
+  OR payload_json->>'act_id' IS NOT NULL OR payload_json->>'run_id' IS NOT NULL
+  OR source_ref IN (SELECT substr(object_ref, 13) FROM orion_scope.grammar_acts WHERE object_ref LIKE 'durable_run:%%'))"""
+WINDOW_SQL = f"""
 SELECT event_id, occurred_at, source_kind, source_table, source_ref, correlation_id, related_refs,
-       payload_json->>'act_id' AS act_id, payload_json->>'run_id' AS run_id
+       payload_json->>'act_id' AS act_id, payload_json->>'run_id' AS run_id, {NAMES_WORK} AS names_work
 FROM orion_scope.temporal_self_event
 WHERE source_kind = %(kind)s AND occurred_at >= %(start)s AND occurred_at < %(end)s
   AND ingested_at - occurred_at <= make_interval(secs => %(lag_s)s)
 ORDER BY occurred_at LIMIT %(limit)s
+"""
+# The particular acts: what Prime asked for, took on or regulated, what Juniper asked curiosity, and Orion's own chosen looks. Every
+# other act on the ledger is routine, so the 28 days of history already hold it. A control arm was never sent: it moved nothing.
+ACTS_SQL = """
+SELECT a.act_id AS id, a.actor, a.verb, a.object_ref, a.opened_at, a.closed_at, f.focus_id IS NOT NULL AS focus_found,
+       f.offered_run_id
+FROM orion_scope.grammar_acts a
+LEFT JOIN public.curiosity_focus_request f ON a.object_ref = 'curiosity_focus:' || f.focus_id::text
+WHERE a.opened_at <= %(until)s AND coalesce(a.closed_at, 'infinity') >= %(since)s
+  AND coalesce(a.test_before, '') <> 'holdback:control'
+  AND ((a.actor = 'prime' AND (a.verb IN ('ask', 'regulate') OR (a.verb = 'make' AND a.object_ref LIKE 'intention:%%')))
+       OR a.actor IN ('orion.look', 'orion.watch_choice'))
+UNION ALL
+SELECT 'curiosity_focus:' || focus_id::text, 'juniper', 'ask', 'curiosity_focus:' || focus_id::text, offered_at,
+       outcome_stamped_at, true, offered_run_id
+FROM public.curiosity_focus_request
+WHERE origin = 'juniper' AND offered_at <= %(until)s AND coalesce(outcome_stamped_at, 'infinity') >= %(since)s
+ORDER BY 5
+"""
+NAMING_SQL = """
+SELECT source_kind, ingested_at, source_ref, correlation_id, related_refs, payload_json->>'act_id' AS act_id,
+       payload_json->>'run_id' AS run_id
+FROM orion_scope.temporal_self_event
+WHERE ingested_at >= %(since)s AND (source_ref = ANY(%(names)s) OR correlation_id = ANY(%(names)s)
+  OR payload_json->>'act_id' = ANY(%(names)s) OR payload_json->>'run_id' = ANY(%(names)s)
+  OR EXISTS (SELECT 1 FROM unnest(related_refs) r WHERE r = ANY(%(names)s) OR substr(r, strpos(r, ':') + 1) = ANY(%(names)s)))
+"""
+NAMED_KINDS_SQL = f"""
+SELECT source_kind FROM orion_scope.temporal_self_event WHERE occurred_at >= %(since)s
+GROUP BY 1 HAVING bool_and({NAMES_WORK})
 """
 
 
@@ -112,6 +146,17 @@ class ChronicleReader:
         """At most MAX_ROWS + 1 rows: one more than a look may grade says it was cut."""
         return self.query(WINDOW_SQL, {"kind": h.kind, "start": h.window_start, "end": h.window_end, "lag_s": h.lag_s,
                                        "limit": MAX_ROWS + 1})
+
+    def acts(self, since: datetime, until: datetime) -> list[dict[str, Any]]:
+        return self.query(ACTS_SQL, {"since": since, "until": until})
+
+    def naming(self, names: list[str], since: datetime) -> list[dict[str, Any]]:
+        """The rows that name one of these acts or runs."""
+        return self.query(NAMING_SQL, {"names": names, "since": since}) if names else []
+
+    def named_kinds(self, since: datetime) -> set[str]:
+        """The kinds whose every row names the work behind it. Of any other, "no row names this act" proves nothing."""
+        return {r["source_kind"] for r in self.query(NAMED_KINDS_SQL, {"since": since})}
 
 
 def utc_now() -> datetime:

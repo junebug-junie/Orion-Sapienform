@@ -274,7 +274,7 @@ async def grade(ask: Ask, items: Iterable[wr.Item], kept: Path, model_part: str,
         for prompt in prompts_of(items):
             if _key(prompt) not in book["answers"]:
                 pick, _ = await ask_one(counted_ask, prompt, model)
-                book["answers"][_key(prompt)] = {"prompt": prompt, "pick": pick}
+                book["answers"][_key(prompt)] = {"prompt": prompt, "pick": pick, "at": datetime.now(timezone.utc).isoformat()}
                 keep()
     finally:
         keep()

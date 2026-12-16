@@ -315,6 +315,7 @@ def test_the_record_says_a_recall_came_and_what_was_still_graded(seat, tmp_path)
     run_ = book["runs"][0]
     assert len(book["answers"]) == 3 and (run_["calls"], run_["failed"]) == (4, 0)
     assert run_["seat"]["recall"]["calls_after"] == 2 and run_["seat"]["recall"]["recall_by"]
+    assert all(datetime.fromisoformat(a["at"]).tzinfo for a in book["answers"].values())   # to compare with gpu_pool_events
     assert "asked for the seat back in 1 runs; 2 calls" in rep.grading_words(book, list(picks(book)))
 
 

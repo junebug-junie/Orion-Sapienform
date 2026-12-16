@@ -456,6 +456,21 @@ class StepRow:
     # so call sites cannot reintroduce ISO-string binds.
     closed_at: Optional[datetime] = None
     workdir: Optional[str] = None
+    # Migration v5. None on a row closed before it, and whenever the changed names could not be read.
+    plan_updated: Optional[bool] = None
+    review_verdict: Optional[str] = None
+    review_quote: Optional[str] = None
+    review_commits: Optional[tuple[str, ...]] = None
+    review_refused: Optional[str] = None  # why a due review was not recorded
+
+
+@dataclass(frozen=True)
+class StepReview:
+    """One review: either a checked verdict with its quote and commits, or why it was refused."""
+    verdict: Optional[str] = None
+    quote: Optional[str] = None
+    commits: Optional[tuple[str, ...]] = None
+    refused: Optional[str] = None
 
 
 class ProjectStore(Protocol):
@@ -466,9 +481,11 @@ class ProjectStore(Protocol):
     def set_last_step_corr(self, project_id: str, correlation_id: str) -> None: ...
     def record_step(self, project_id: str, correlation_id: str, produced: int,
                     artifact: Optional[str] = None, note: Optional[str] = None,
-                    workdir: Optional[str] = None) -> StepRow: ...
+                    workdir: Optional[str] = None, plan_updated: Optional[bool] = None,
+                    review: Optional[StepReview] = None) -> StepRow: ...
     def step_by_correlation(self, correlation_id: str) -> Optional[StepRow]: ...
     def last_artifact(self, project_id: str) -> Optional[str]: ...
+    def why_and_closed_steps(self, project_id: str) -> Optional[tuple[str, int]]: ...
 
 
 class MemoryStore:
@@ -511,13 +528,14 @@ class MemoryStore:
 
     def record_step(self, project_id: str, correlation_id: str, produced: int,
                     artifact: Optional[str] = None, note: Optional[str] = None,
-                    workdir: Optional[str] = None) -> StepRow:
+                    workdir: Optional[str] = None, plan_updated: Optional[bool] = None,
+                    review: Optional[StepReview] = None) -> StepRow:
         if not any(r.project_id == project_id for r in self.rows):
             raise ProjectError(f"no project {project_id}")
         prior = self.step_by_correlation(correlation_id)
         if prior is not None:
             return prior
-        step = _new_step_row(project_id, correlation_id, produced, artifact, note, workdir)
+        step = _new_step_row(project_id, correlation_id, produced, artifact, note, workdir, plan_updated, review)
         self.steps.append(step)
         self.set_last_step_corr(project_id, correlation_id)
         return step
@@ -530,6 +548,12 @@ class MemoryStore:
         arts = [s.artifact for s in self.steps
                 if s.project_id == project_id and s.produced == 1 and s.artifact]
         return arts[-1] if arts else None
+
+    def why_and_closed_steps(self, project_id: str) -> Optional[tuple[str, int]]:
+        for r in self.rows:
+            if r.project_id == project_id:
+                return r.why, sum(1 for s in self.steps if s.project_id == project_id)
+        return None
 
 
 def _now() -> str:
@@ -584,7 +608,8 @@ def _assign_slot(active_n: int, used: set[Optional[int]]) -> int:
 
 def _new_step_row(project_id: str, correlation_id: str, produced: int,
                   artifact: Optional[str], note: Optional[str],
-                  workdir: Optional[str] = None) -> StepRow:
+                  workdir: Optional[str] = None, plan_updated: Optional[bool] = None,
+                  review: Optional[StepReview] = None) -> StepRow:
     if produced not in (0, 1):
         raise ProjectError(f"produced must be 0 or 1, got {produced!r}")
     artifact_s = (artifact or "").strip() or None
@@ -596,6 +621,7 @@ def _new_step_row(project_id: str, correlation_id: str, produced: int,
     if produced == 0 and not note_s:
         note_s = NO_TRACE_NOTE
     folder = (workdir or "").strip() or None
+    review = review or StepReview()
     return StepRow(
         step_id=f"step_{secrets.token_hex(8)}",
         project_id=project_id,
@@ -605,6 +631,11 @@ def _new_step_row(project_id: str, correlation_id: str, produced: int,
         note=note_s,
         closed_at=_now_dt(),
         workdir=folder,
+        plan_updated=plan_updated,
+        review_verdict=review.verdict,
+        review_quote=review.quote,
+        review_commits=review.commits,
+        review_refused=review.refused,
     )
 
 
@@ -908,6 +939,27 @@ def _loose_obj_path(git_dir: Path, sha: str) -> Path:
     return _objects_dir(git_dir) / sha[:2] / sha[2:]
 
 
+def read_loose_object(git_dir: Path, sha: str) -> Optional[bytes]:
+    """One whole loose object (header included), or None when it is packed, missing, too big or broken.
+
+    Never runs git. Reading packs by hand is out of scope, and a pack read through git would load
+    config from a folder Orion can rewrite, so unread is the honest answer.
+    """
+    try:
+        path = _loose_obj_path(git_dir, sha)
+        if not path.is_file() or path.stat().st_size > _COMMIT_OBJ_MAX:
+            return None
+        with path.open("rb") as fh:
+            data = fh.read(_COMMIT_OBJ_MAX + 1)
+        # max_length bounds the inflate; a small compressed object that blows past the
+        # ceiling is not parsed in pieces — it is unread (same rule as _PACKED_REFS_MAX).
+        deco = zlib.decompressobj()
+        raw = deco.decompress(data, _COMMIT_OBJ_MAX)
+        return raw if deco.eof else None
+    except (OSError, zlib.error, MemoryError):
+        return None
+
+
 def read_commit_info(folder: str, sha: str, *,
                      run: Callable[..., Any] = subprocess.run) -> Optional[dict[str, Any]]:
     """``{"subject": str, "committer_at": datetime | None}`` for one commit, or None when unread.
@@ -926,26 +978,8 @@ def read_commit_info(folder: str, sha: str, *,
     except OSError:
         return None
     if git_dir is not None:
-        raw = None
-        try:
-            path = _loose_obj_path(git_dir, sha)
-            if path.is_file() and path.stat().st_size <= _COMMIT_OBJ_MAX:
-                with path.open("rb") as fh:
-                    data = fh.read(_COMMIT_OBJ_MAX + 1)
-                # max_length bounds the inflate; a small compressed object that blows past the
-                # ceiling is not parsed in pieces — it is unread (same rule as _PACKED_REFS_MAX).
-                deco = zlib.decompressobj()
-                raw = deco.decompress(data, _COMMIT_OBJ_MAX)
-                if not deco.eof:
-                    raw = None
-        except (OSError, zlib.error, MemoryError):
-            raw = None
-        if raw is not None:
-            return _parse_commit_object(raw)
-        # No loose object: it may live in a pack. Reading packs by hand is out of scope;
-        # the folder has .git, so hardened git stays off (a pack read needs git cat-file,
-        # and a rewritten folder could point that anywhere). Unread is the honest answer.
-        return None
+        raw = read_loose_object(git_dir, sha)
+        return _parse_commit_object(raw) if raw is not None else None
     if not exists:
         return None
     # Not a checkout readable from files: hardened git, same posture as _head_from_git.
@@ -1089,12 +1123,59 @@ def step_close_from_commit(before_head: Optional[str], after_head: Optional[str]
     return produced, artifact, note
 
 
+# --- the plan and the review: which files a step changed ----------------------------------------
+
+PLAN_FILE = "PLAN.md"
+REVIEW_FILE = "REVIEW.json"
+_PLANNING_FILES = frozenset({PLAN_FILE, REVIEW_FILE})
+PLAN_ONLY_NOTE = "plan only"
+NO_FILES_NOTE = "commit changed no files"
+
+
+@dataclass(frozen=True)
+class StepVerdict:
+    produced: int
+    artifact: Optional[str]
+    note: Optional[str]
+    plan_updated: Optional[bool] = None
+
+
+def judge_step(before_head: Optional[str], after_head: Optional[str], *, before_known: bool = True,
+               commit_info: Optional[dict[str, Any]] = None,
+               window_start: Optional[datetime] = None, window_end: Optional[datetime] = None,
+               changed: Optional[Mapping[str, bool]] = None) -> StepVerdict:
+    """The one close rule, for every writer of a step row.
+
+    First the HEAD and window rules. Then, for a credited commit, the names it changed
+    (``project_plan.changed_names``: top-level name -> is it a file there now). Only the plan or the
+    review changed: produced 0, note ``plan only``. Nothing changed: produced 0. Other files changed:
+    produced 1, and ``plan_updated`` says whether the plan moved with them. ``changed=None`` means the
+    names could not be read: the HEAD verdict stands and ``plan_updated`` stays None.
+    """
+    if commit_info is not None or (window_start is not None and window_end is not None):
+        produced, artifact, note = step_close_from_commit(
+            before_head, after_head, commit_info, before_known=before_known,
+            window_start=window_start, window_end=window_end)
+    else:
+        produced, artifact, note = step_close_from_heads(before_head, after_head, before_known=before_known)
+    if produced != 1 or changed is None:
+        return StepVerdict(produced, artifact, note)
+    if not changed:
+        return StepVerdict(0, None, NO_FILES_NOTE)
+    plan_updated = bool(changed.get(PLAN_FILE, False))
+    if set(changed) <= _PLANNING_FILES:
+        return StepVerdict(0, None, PLAN_ONLY_NOTE, plan_updated)
+    return StepVerdict(produced, artifact, note, plan_updated)
+
+
 def close_project_step(store: ProjectStore, project_id: str, correlation_id: str,
                        before_head: Optional[str], after_head: Optional[str],
                        *, before_known: bool = True, workdir: Optional[str] = None,
                        commit_info: Optional[dict[str, Any]] = None,
                        window_start: Optional[datetime] = None,
-                       window_end: Optional[datetime] = None) -> StepRow:
+                       window_end: Optional[datetime] = None,
+                       changed: Optional[Mapping[str, bool]] = None,
+                       review: Optional[StepReview] = None) -> StepRow:
     """Write one ``orion_project_step`` from HEAD before the turn and HEAD after.
 
     Hub's deliver path calls this when an ``intention.carry`` whose source is ``project_step``
@@ -1105,14 +1186,10 @@ def close_project_step(store: ProjectStore, project_id: str, correlation_id: str
     inside that window (#4707 subject-as-note, #4714 window credit). Without them the close
     keeps its old head-compare verdict — the caller says why they were unavailable.
     """
-    if commit_info is not None or (window_start is not None and window_end is not None):
-        produced, artifact, note = step_close_from_commit(
-            before_head, after_head, commit_info, before_known=before_known,
-            window_start=window_start, window_end=window_end)
-    else:
-        produced, artifact, note = step_close_from_heads(
-            before_head, after_head, before_known=before_known)
-    return store.record_step(project_id, correlation_id, produced, artifact, note, workdir=workdir)
+    verdict = judge_step(before_head, after_head, before_known=before_known, commit_info=commit_info,
+                         window_start=window_start, window_end=window_end, changed=changed)
+    return store.record_step(project_id, correlation_id, verdict.produced, verdict.artifact, verdict.note,
+                             workdir=workdir, plan_updated=verdict.plan_updated, review=review)
 
 
 # --- which note is landing (Orion r2 on PR #4776, q4) -------------------------------------------
@@ -1130,6 +1207,8 @@ CENSUS_KINDS = (
     "commit outside the window",
     "before head unread",
     "no lasting trace",
+    "plan only",
+    "commit changed no files",
     "empty note",
 )
 _STEPS_SQL = (
@@ -1151,6 +1230,8 @@ def step_note_kind(note: Optional[str]) -> str:
         return "before head unread"
     if text == NO_TRACE_NOTE:
         return "no lasting trace"
+    if text in (PLAN_ONLY_NOTE, NO_FILES_NOTE):
+        return text
     unchecked = text.endswith(WINDOW_UNCHECKED_SUFFIX)
     body = text[:-len(WINDOW_UNCHECKED_SUFFIX)] if unchecked else text
     if body == NO_SUBJECT_NOTE:
@@ -1233,13 +1314,17 @@ _CLOSE_SQL = (
     "WHERE project_id = %s AND status <> 'closed'"
 )
 _LAST_STEP_SQL = "UPDATE orion_project SET last_step_corr = %s WHERE project_id = %s"
+_STEP_COLS = (
+    "step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir, "
+    "plan_updated, review_verdict, review_quote, review_commits, review_refused"
+)
 _INSERT_STEP_SQL = (
     "INSERT INTO orion_project_step "
-    "(step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir) "
-    "VALUES (%s, %s, %s, %s, %s, %s, %s::timestamptz, %s)"
+    f"({_STEP_COLS}) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s::timestamptz, %s, %s, %s, %s, %s, %s)"
 )
 _STEP_BY_CORR_SQL = (
-    "SELECT step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir "
+    f"SELECT {_STEP_COLS} "
     "FROM orion_project_step WHERE correlation_id = %s ORDER BY closed_at DESC LIMIT 1"
 )
 _LAST_ARTIFACT_SQL = (
@@ -1248,19 +1333,23 @@ _LAST_ARTIFACT_SQL = (
     "ORDER BY closed_at DESC LIMIT 1"
 )
 _PROJECT_EXISTS_SQL = "SELECT 1 FROM orion_project WHERE project_id = %s"
+_WHY_AND_STEPS_SQL = (
+    "SELECT p.why, (SELECT count(*) FROM orion_project_step s WHERE s.project_id = p.project_id) AS closed_steps "
+    "FROM orion_project p WHERE p.project_id = %s"
+)
+
+
+def _step_params(step: StepRow) -> tuple[Any, ...]:
+    """The insert's values, in ``_STEP_COLS`` order."""
+    return (step.step_id, step.project_id, step.correlation_id, step.produced, step.artifact, step.note,
+            _require_aware(step.closed_at), step.workdir, step.plan_updated, step.review_verdict,
+            step.review_quote, list(step.review_commits) if step.review_commits is not None else None,
+            step.review_refused)
 
 
 def _step_from_tuple(r: Any) -> StepRow:
-    workdir = None
-    if len(r) > 7 and r[7] is not None:
-        workdir = str(r[7])
-    return StepRow(
-        step_id=str(r[0]), project_id=str(r[1]), correlation_id=str(r[2]), produced=int(r[3]),
-        artifact=str(r[4]) if r[4] is not None else None,
-        note=str(r[5]) if r[5] is not None else None,
-        closed_at=_closed_at_from_db(r[6]),
-        workdir=workdir,
-    )
+    """A positional row in ``_STEP_COLS`` order. A shorter row leaves the later fields None."""
+    return _step_from_row(dict(zip(_STEP_COLS.split(", "), r)))
 
 
 def is_unique_violation(exc: BaseException) -> bool:
@@ -1388,19 +1477,16 @@ class PsqlStore:
 
     def record_step(self, project_id: str, correlation_id: str, produced: int,
                     artifact: Optional[str] = None, note: Optional[str] = None,
-                    workdir: Optional[str] = None) -> StepRow:
-        step = _new_step_row(project_id, correlation_id, produced, artifact, note, workdir)
+                    workdir: Optional[str] = None, plan_updated: Optional[bool] = None,
+                    review: Optional[StepReview] = None) -> StepRow:
+        step = _new_step_row(project_id, correlation_id, produced, artifact, note, workdir, plan_updated, review)
 
         def _do(conn: Any) -> StepRow:
             with conn.cursor() as cur:
                 cur.execute(_PROJECT_EXISTS_SQL, (project_id,))
                 if cur.fetchone() is None:
                     raise ProjectError(f"no project {project_id}")
-                cur.execute(
-                    _INSERT_STEP_SQL,
-                    (step.step_id, step.project_id, step.correlation_id, step.produced,
-                     step.artifact, step.note, step.closed_at, step.workdir),
-                )
+                cur.execute(_INSERT_STEP_SQL, _step_params(step))
                 cur.execute(_LAST_STEP_SQL, (correlation_id, project_id))
             return step
         try:
@@ -1430,12 +1516,21 @@ class PsqlStore:
                 return str(row[0]) if row and row[0] is not None else None
         return self._run(_do)
 
+    def why_and_closed_steps(self, project_id: str) -> Optional[tuple[str, int]]:
+        def _do(conn: Any) -> Optional[tuple[str, int]]:
+            with conn.cursor() as cur:
+                cur.execute(_WHY_AND_STEPS_SQL, (project_id,))
+                row = cur.fetchone()
+                return (str(row[0] or ""), int(row[1])) if row else None
+        return self._run(_do)
+
 
 def _step_from_row(row: Any) -> StepRow:
     if isinstance(row, Mapping):
         workdir = row.get("workdir")
         artifact = row.get("artifact")
         note = row.get("note")
+        commits = row.get("review_commits")
         return StepRow(
             step_id=str(row.get("step_id")),
             project_id=str(row.get("project_id")),
@@ -1445,17 +1540,22 @@ def _step_from_row(row: Any) -> StepRow:
             note=str(note) if note is not None else None,
             closed_at=_closed_at_from_db(row.get("closed_at")),
             workdir=str(workdir) if workdir is not None else None,
+            plan_updated=row.get("plan_updated"),
+            review_verdict=row.get("review_verdict"),
+            review_quote=row.get("review_quote"),
+            review_commits=tuple(commits) if commits is not None else None,
+            review_refused=row.get("review_refused"),
         )
     return _step_from_tuple(row)
 
 
 _INSERT_STEP_ASYNC = (
     "INSERT INTO orion_project_step "
-    "(step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir) "
-    "VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8)"
+    f"({_STEP_COLS}) "
+    "VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8, $9, $10, $11, $12, $13)"
 )
 _STEP_BY_CORR_ASYNC = (
-    "SELECT step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir "
+    f"SELECT {_STEP_COLS} "
     "FROM orion_project_step WHERE correlation_id = $1 ORDER BY closed_at DESC LIMIT 1"
 )
 _LAST_ARTIFACT_ASYNC = (
@@ -1464,6 +1564,7 @@ _LAST_ARTIFACT_ASYNC = (
     "ORDER BY closed_at DESC LIMIT 1"
 )
 _PROJECT_EXISTS_ASYNC = "SELECT 1 FROM orion_project WHERE project_id = $1"
+_WHY_AND_STEPS_ASYNC = _WHY_AND_STEPS_SQL.replace("%s", "$1")
 _LAST_STEP_ASYNC = "UPDATE orion_project SET last_step_corr = $1 WHERE project_id = $2"
 
 
@@ -1493,22 +1594,23 @@ class AsyncpgProjectStore:
             value = row.get("artifact") if isinstance(row, Mapping) else row[0]
             return str(value) if value is not None else None
 
+    async def why_and_closed_steps(self, project_id: str) -> Optional[tuple[str, int]]:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(_WHY_AND_STEPS_ASYNC, project_id)
+            return (str(row["why"] or ""), int(row["closed_steps"])) if row else None
+
     async def record_step(self, project_id: str, correlation_id: str, produced: int,
                           artifact: Optional[str] = None, note: Optional[str] = None,
-                          workdir: Optional[str] = None) -> StepRow:
-        step = _new_step_row(project_id, correlation_id, produced, artifact, note, workdir)
+                          workdir: Optional[str] = None, plan_updated: Optional[bool] = None,
+                          review: Optional[StepReview] = None) -> StepRow:
+        step = _new_step_row(project_id, correlation_id, produced, artifact, note, workdir, plan_updated, review)
         try:
             async with self._pool.acquire() as conn:
                 async with conn.transaction():
                     found = await conn.fetchval(_PROJECT_EXISTS_ASYNC, project_id)
                     if not found:
                         raise ProjectError(f"no project {project_id}")
-                    await conn.execute(
-                        _INSERT_STEP_ASYNC,
-                        step.step_id, step.project_id, step.correlation_id, step.produced,
-                        step.artifact, step.note,
-                        _require_aware(step.closed_at), step.workdir,
-                    )
+                    await conn.execute(_INSERT_STEP_ASYNC, *_step_params(step))
                     await conn.execute(_LAST_STEP_ASYNC, correlation_id, project_id)
             return step
         except ProjectError:

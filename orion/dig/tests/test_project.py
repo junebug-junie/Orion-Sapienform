@@ -392,6 +392,12 @@ def test_step_migration_is_auto_apply_allowlisted() -> None:
     assert drift.auto_apply_refusals(v4, existing_tables={"orion_project", "orion_project_step"}) == []
     assert "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_orion_project_step_correlation" in v4
     assert "VALIDATE CONSTRAINT orion_project_active_slot_ck" in v4
+    v5 = (repo / "services/orion-sql-db/manual_migration_orion_project_v5.sql").read_text()
+    assert drift.auto_apply_refusals(v5, existing_tables={"orion_project", "orion_project_step"}) == []
+    # Every column the store writes past v3 is in v5, and Hub is the service that must wait for it.
+    for column in pr._STEP_COLS.split(", ")[8:]:
+        assert f"ADD COLUMN IF NOT EXISTS {column} " in v5
+    assert v5.startswith("-- ORION-MIGRATION-REQUIRED-BY: orion-hub\n")
 
 
 class _FakeCursor:
@@ -825,6 +831,8 @@ def test_every_note_the_closer_writes_has_a_census_kind() -> None:
     }
     for kind, (_produced, _artifact, note) in closes.items():
         assert pr.step_note_kind(note) == kind, note
+    for kind, changed in (("plan only", {"PLAN.md": True}), ("commit changed no files", {})):
+        assert pr.step_note_kind(pr.judge_step("a", "b", changed=changed).note) == kind
     # A subject that itself ends like the suffix or holds quotes is still a quoted subject.
     assert pr.step_note_kind(pr.commit_subject_note('say "hi" (window unchecked)')) == "subject quoted"
     assert pr.step_note_kind(None).startswith("empty")
@@ -847,6 +855,8 @@ def test_project_steps_readme_names_every_census_kind() -> None:
         "commit outside the window",
         "before head unread",
         "no lasting trace",
+        "plan only",
+        "commit changed no files",
         "empty note",
         "other",
     ):
@@ -1035,7 +1045,9 @@ def test_asyncpg_store_writes_on_the_pool_and_treats_a_unique_violation_as_the_r
                 self.existing = {
                     "step_id": args[0], "project_id": args[1], "correlation_id": args[2],
                     "produced": args[3], "artifact": args[4], "note": args[5],
-                    "closed_at": args[6], "workdir": args[7],
+                    "closed_at": args[6], "workdir": args[7], "plan_updated": args[8],
+                    "review_verdict": args[9], "review_quote": args[10], "review_commits": args[11],
+                    "review_refused": args[12],
                 }
 
     class _Pool:
@@ -1060,7 +1072,12 @@ def test_asyncpg_store_writes_on_the_pool_and_treats_a_unique_violation_as_the_r
     store = pr.AsyncpgProjectStore(_Pool(conn))
     step = asyncio.run(store.record_step(
         "proj_111111111111", "corr-9", 1, artifact="abc1234",
-        workdir="/mnt/orion-fcc/projects/proj_111111111111"))
+        workdir="/mnt/orion-fcc/projects/proj_111111111111", plan_updated=False,
+        review=pr.StepReview(verdict="drifted", quote="map the ridge", commits=("c" * 40,))))
+    assert conn.existing["review_commits"] == ["c" * 40]
+    read_back = asyncio.run(store.step_by_correlation("corr-9"))
+    assert read_back.plan_updated is False and read_back.review_verdict == "drifted"
+    assert read_back.review_quote == "map the ridge" and read_back.review_commits == ("c" * 40,)
     assert step.artifact == "abc1234"
     assert any("INSERT INTO orion_project_step" in sql for sql in conn.executed)
     assert isinstance(conn.existing["closed_at"], datetime)

@@ -27,6 +27,25 @@ ROW = {"promised_at": PROMISED, "promises_made": [{"offer": False, "quote": QUOT
        "prompt": "have a look at the PRs", "response": f"Accepted, lightly. {QUOTE}."}
 
 
+class Record:
+    """Like asyncpg's: reads by name, iterates its VALUES, and is not a ``Mapping``."""
+
+    def __init__(self, data):
+        self._data = dict(data)
+
+    def __getitem__(self, key):
+        return self._data[key]
+
+    def __iter__(self):
+        return iter(self._data.values())
+
+    def keys(self):
+        return self._data.keys()
+
+    def get(self, key, default=None):
+        return self._data.get(key, default)
+
+
 class Conn:
     def __init__(self, row, delivered=False):
         self.row, self.delivered, self.calls = row, delivered, []
@@ -41,7 +60,7 @@ class Conn:
 
     async def fetch(self, sql, *args):
         self.calls.append(("fetch", sql, args))
-        return list(getattr(self, "ledger_rows", None) or [])
+        return [Record(r) for r in getattr(self, "ledger_rows", None) or []]
 
     def transaction(self):
         conn = self
@@ -716,8 +735,8 @@ def test_order_appends_the_step_ledger_when_the_now_cites_nothing(monkeypatch, t
 
     d = desk(row=row, durable_runs_url="http://durable.test:8124", now_reader=fake_now)
     d.conn.ledger_rows = [{
-        "title": "Ridge", "why": "map the ridge", "produced": 1,
-        "artifact": "abc1234", "note": "left a map",
+        "produced": 1, "artifact": "abc1234def56789", "note": "left a map",
+        "closed_at": datetime(2026, 11, 11, 9, 30, tzinfo=timezone.utc), "closed_steps": 1,
     }]
     d._head_reader = lambda path: None
     res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
@@ -725,12 +744,12 @@ def test_order_appends_the_step_ledger_when_the_now_cites_nothing(monkeypatch, t
     prompt = d.durable.submitted[0]["brief"]["prompt"]
     assert "Already lived (projects now): none." in prompt
     assert "Already lived (project ledger):" in prompt
-    assert "Ridge — map the ridge" in prompt and "produced 1" in prompt
-    assert "artifact abc1234" in prompt and "left a map" in prompt
+    # The title and the why are already in the prompt, so the line spends its room on the step (issue #5000).
+    assert "- step closed 2026-11-11 09:30Z; produced 1; artifact abc1234def56; left a map" in prompt
     assert d.durable.submitted[0]["brief"]["lived_source"] == "ledger"
 
 
-def test_order_skips_the_ledger_when_the_now_already_cited_the_project(monkeypatch, tmp_path):
+def test_order_shows_the_ledger_even_when_the_now_cited_the_project(monkeypatch, tmp_path):
     monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
     monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))
     folder = tmp_path / PID
@@ -744,14 +763,119 @@ def test_order_skips_the_ledger_when_the_now_already_cited_the_project(monkeypat
                 "lived": ["Ridge: commit abc"], "use_status": 200}
 
     d = desk(row=row, durable_runs_url="http://durable.test:8124", now_reader=fake_now)
+    d.conn.ledger_rows = [{"produced": 1, "artifact": "abc1234", "note": "left a map", "closed_steps": 1}]
     d._head_reader = lambda path: None
     res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
     assert res.status == "submitted"
     prompt = d.durable.submitted[0]["brief"]["prompt"]
     assert "Ridge: commit abc" in prompt
-    assert "Already lived (project ledger):" not in prompt
+    assert "Already lived (project ledger):" in prompt and "left a map" in prompt
     assert d.durable.submitted[0]["brief"]["lived_source"] == "now_cites"
-    assert not any(call[0] == "fetch" for call in d.conn.calls)
+
+
+def _project_prompt(monkeypatch, tmp_path, *, ledger_rows=(), plan=None, why="map the ridge well"):
+    monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))
+    folder = tmp_path / PID
+    folder.mkdir(exist_ok=True)
+    if plan is not None:
+        (folder / "PLAN.md").write_text(plan)
+    row = {"project_id": PID, "title": "Ridge", "why": why, "status": "active", "workdir": str(folder),
+           "opened_at": datetime(2026, 11, 12, tzinfo=timezone.utc), "closed_at": None, "last_step_corr": None}
+    d = desk(row=row)
+    d.conn.ledger_rows = list(ledger_rows)
+    d._head_reader = lambda path: None
+    res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
+    assert res.status == "submitted", res.detail
+    return d.durable.submitted[0]["brief"]["prompt"]
+
+
+def _closed(n, **kw):
+    return {"produced": 1, "artifact": "abc1234", "note": "left a map", "closed_steps": n, **kw}
+
+
+def test_step_prompt_shows_the_plan_or_says_there_is_none(monkeypatch, tmp_path):
+    prompt = _project_prompt(monkeypatch, tmp_path)
+    assert "has no PLAN.md yet" in prompt and "also do one piece of the work" in prompt
+    prompt = _project_prompt(monkeypatch, tmp_path, plan="Next step: draw the north face")
+    assert "Next step: draw the north face" in prompt and "has no PLAN.md" not in prompt
+    assert "The plan is behind" not in prompt and "REVIEW.json" not in prompt
+
+
+def test_step_prompt_says_the_plan_is_behind_from_the_newest_step_that_knows(monkeypatch, tmp_path):
+    behind = [_closed(3, plan_updated=None), _closed(3, plan_updated=False), _closed(3, plan_updated=True)]
+    prompt = _project_prompt(monkeypatch, tmp_path, plan="Next: x", ledger_rows=behind)
+    assert "The plan is behind" in prompt and "plan not updated" in prompt
+    caught_up = [_closed(3, plan_updated=True), _closed(3, plan_updated=False)]
+    assert "The plan is behind" not in _project_prompt(monkeypatch, tmp_path, ledger_rows=caught_up)
+
+
+def test_every_5th_step_prompt_asks_for_a_review(monkeypatch, tmp_path):
+    assert "REVIEW.json" not in _project_prompt(monkeypatch, tmp_path, ledger_rows=[_closed(3)])
+    prompt = _project_prompt(monkeypatch, tmp_path, ledger_rows=[_closed(4)])
+    assert '"step": 5' in prompt and f"dig project close {PID}" in prompt
+
+
+def test_a_huge_plan_never_breaks_the_brief_limit(monkeypatch, tmp_path):
+    prompt = _project_prompt(monkeypatch, tmp_path, plan="x" * 50000, why="w" * 12000, ledger_rows=[_closed(4)])
+    assert len(prompt) <= 20000 and "only its start is above" in prompt and '"step": 5' in prompt
+
+
+def test_a_refused_steps_window_end_survives_the_ledger_line():
+    from orion.dig.project import out_of_window_note
+    from scripts.intention_order import _ledger_line, already_lived_block
+
+    at = datetime(2026, 11, 11, 9, 30, tzinfo=timezone.utc)
+    note = out_of_window_note("a" * 40, at, at + timedelta(hours=1), at + timedelta(hours=2))
+    line = _ledger_line({"produced": 0, "note": note, "closed_at": at, "review_refused": "the quote is not in the why"})
+    assert note in already_lived_block({"lived": [], "ledger": {"lines": [line]}})
+
+
+def test_delivery_judges_real_commits_and_stores_the_review(tmp_path):
+    """Real git folder, real delivery path: plan-only closes 0, work without the plan is marked, step 5 is reviewed."""
+    import subprocess
+
+    folder = tmp_path / PID
+    folder.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                               "-C", str(folder), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(**files):
+        for key, text in files.items():
+            (folder / key.replace("__", ".")).write_text(text)
+        git("add", "-A")
+        git("commit", "-q", "-m", "step")
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q")
+    store = _project_store()
+    before = None
+
+    def close(corr):
+        run = _carry(workdir=str(folder), head_before=before, head_before_ok=True)
+        d = desk(run=run)
+        d._project_store = store
+        res = asyncio.run(d.deliver(_notes_req().model_copy(update={"correlation_id": corr})))
+        assert res.status == "already_delivered", res.detail
+        return store.steps[-1], res
+
+    before_sha = commit(PLAN__md="Next: draw")
+    step, res = close("c1")
+    assert (step.produced, step.note, step.plan_updated) == (0, "plan only", True)
+    assert res.step_produced is False and "plan only" in res.detail
+    before, _ = before_sha, commit(map__py="1")
+    step, _res = close("c2")
+    assert (step.produced, step.plan_updated, step.review_verdict, step.review_refused) == (1, False, None, None)
+    store.record_step(PID, "c3", 0, note="no lasting trace")
+    store.record_step(PID, "c4", 0, note="no lasting trace")
+    before = git("rev-parse", "HEAD")
+    review = {"step": 5, "verdict": "drifted", "quote": "map the ridge well", "commits": [before]}
+    commit(map__py="2", PLAN__md="Next: north", REVIEW__json=json.dumps(review))
+    step, _res = close("c5")
+    assert (step.produced, step.plan_updated) == (1, True)
+    assert (step.review_verdict, step.review_quote, step.review_commits) == ("drifted", "map the ridge well", (before,))
 
 
 def test_notes_only_missing_head_before_ok_is_unknown():

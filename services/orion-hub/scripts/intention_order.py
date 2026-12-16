@@ -31,8 +31,13 @@ HEAD before the order and HEAD after the run, and answers ``already_delivered`` 
 the proof. A missing ``head_before_ok`` is an unread before-HEAD, not a successful capture. An after-HEAD git error
 does not close the step as "no lasting trace". Before that order, Hub reads ``GET /temporal-self/now?organ=projects``
 and records the use. The now often cites nothing for this project (the organ's own steps are filtered, and only
-``project_step`` emits ``project:<id>``). When that cite list is empty, Hub appends the last 1–3
+``project_step`` emits ``project:<id>``). So Hub always adds the last 1–3
 ``orion_project_step`` rows as "Already lived (project ledger):". A failed now read never refuses the order.
+Hub also reads PLAN.md from the project folder (orion/dig/project_plan.py) and shows it, or says plainly that there is
+none. Every 5th step is told to start with a review and leave REVIEW.json. At delivery Hub compares the file names in
+the commits before and after: a step that changed only the plan closes produced=0 ("plan only"), and a step that
+changed work but not the plan is marked, so the next prompt says the plan is behind. A due review is stored only when
+its quote is in the project's why and its commits can be read; otherwise the row says why it was refused.
 ``next_letter`` is still refused.
 """
 
@@ -52,13 +57,20 @@ from orion.dig.project import (
     AsyncpgProjectStore,
     ProjectError,
     close_project_step,
+    judge_step,
     git_head,
     git_head_status,
     projects_root,
     read_commit_info,
     resolve_before_head,
-    step_close_from_commit,
-    step_close_from_heads,
+)
+from orion.dig.project_plan import (
+    changed_names,
+    plan_block,
+    read_plan,
+    read_review,
+    review_block,
+    review_due,
 )
 from orion.dig.project_now import read_project_now
 from orion.prime.intention import MIN_RUN_ROOM_SEC, adapter_for, carry_prompt
@@ -116,14 +128,17 @@ FAILED_RUN = frozenset({"failed", "cancelled", "abandoned"})
 # thread. Every other reason (quiet hours, the cap, recent chat, the economy, strain ...) only means "not now".
 CONTENT_REFUSALS = frozenset({"orion_passed", "named_ungrounded_signal", "empty_generation", "no_why_juniper"})
 _QUOTE_PREFIX = "orion_project:"
-# Last closed steps for one project, when the now cited nothing about it. Title and why come from
-# orion_project; produced, artifact, and note come from the step row.
-# ORDER BY closed_at DESC LIMIT 3: the newest step is always first. salience is null and
-# is not a rank, so anything older than the third row is left out. That is the ledger fallback.
+# IntentionCarryBriefV1.prompt allows 20000 characters. The plan may use what the rest of the prompt leaves.
+PROMPT_ROOM = 19500
+# A refused step's note with its window is about 200 characters; 180 cut the window's end off (issue #5000).
+LEDGER_LINE_MAX = 320
+# The last closed steps of one project, for every step's prompt. Title and why are already in the prompt, so the
+# line holds only what the step did. ORDER BY closed_at DESC LIMIT 3: the newest is always first.
+# closed_steps counts all of them (the window runs before LIMIT): it says when a review is due.
 _LEDGER_SQL = """
-SELECT p.title, p.why, s.produced, s.artifact, s.note
+SELECT s.produced, s.artifact, s.note, s.closed_at, s.plan_updated, s.review_verdict, s.review_refused,
+       count(*) OVER () AS closed_steps
 FROM orion_project_step s
-JOIN orion_project p ON p.project_id = s.project_id
 WHERE s.project_id = $1
 ORDER BY s.closed_at DESC
 LIMIT 3
@@ -162,21 +177,34 @@ def captured_before_ok(facts: Mapping[str, Any]) -> bool:
 def _ledger_line(row: Any) -> str:
     if not isinstance(row, Mapping):
         return ""
-    title = " ".join(str(row.get("title") or "").split()) or "project"
-    why = " ".join(str(row.get("why") or "").split())
-    head = f"{title} — {why}" if why else title
+    closed = _parse_ts(row.get("closed_at"))
     try:
         produced = int(row.get("produced") or 0)
     except (TypeError, ValueError):
         produced = 0
     artifact = " ".join(str(row.get("artifact") or "").split())
     note = " ".join(str(row.get("note") or "").split())
-    bits = [head, f"produced {produced}"]
+    bits = [f"step closed {closed:%Y-%m-%d %H:%MZ}" if closed else "step closed at an unread time",
+            f"produced {produced}"]
     if artifact:
-        bits.append(f"artifact {artifact}")
+        bits.append(f"artifact {artifact[:12]}")
+    if row.get("plan_updated") is False:
+        bits.append("plan not updated")
+    if row.get("review_verdict"):
+        bits.append(f"review: {row.get('review_verdict')}")
+    elif row.get("review_refused"):
+        bits.append(f"review not recorded: {' '.join(str(row.get('review_refused')).split())[:90]}")
     if note:
         bits.append(note)
     return "; ".join(bits)
+
+
+def _plan_is_behind(rows: Any) -> bool:
+    """The newest step whose changed files were read changed work but not the plan."""
+    for row in rows or []:
+        if isinstance(row.get("plan_updated"), bool):
+            return not row["plan_updated"]
+    return False
 
 
 def lived_source_name(summary: Optional[dict]) -> Optional[str]:
@@ -224,7 +252,7 @@ def already_lived_block(summary: Optional[dict]) -> str:
     for raw in ledger.get("lines") or []:
         text = " ".join(str(raw).split())
         if text:
-            ledger_lines.append(text[:180])
+            ledger_lines.append(text[:LEDGER_LINE_MAX])
     if not ledger_lines:
         return now_part
     body = "\n".join(f"- {line}" for line in ledger_lines[:3])
@@ -334,14 +362,16 @@ class IntentionDesk:
         lived = self._read_project_now(order, src)
         if src.source == "project_step":
             warn_projects_root_mismatch()
-            cites = lived.get("cites") if isinstance(lived, dict) else None
-            if not cites:
-                # The now call above still ran (integration gate). Its cite list is empty because this
-                # organ's own steps are not shown back, and almost nothing else emits project:<id>.
-                pid = _project_id_from_quote(src.quote_ref) or project_step_adapter.project_id(order.event_ref)
-                ledger = await self._project_ledger(pid)
-                base = lived if isinstance(lived, dict) else {"lived": [], "unread": True}
-                lived = {**base, "ledger": ledger}
+            # Always, not only when the now cites nothing: the now hides this organ's own steps.
+            pid = _project_id_from_quote(src.quote_ref) or project_step_adapter.project_id(order.event_ref)
+            ledger = await self._project_ledger(pid)
+            base = lived if isinstance(lived, dict) else {"lived": [], "unread": True}
+            lived = {**base, "ledger": ledger}
+            closed = ledger.get("closed_steps")
+            step = review_due(closed) if closed is not None else None
+            src = with_project_context(
+                order, src, lived, plan=read_plan(src.workdir), behind=bool(ledger.get("plan_behind")),
+                review=review_block(step, pid) if step is not None else "")
         request = build_carry_request(
             order, src, head_before=head_before, head_before_ok=head_ok, lived=lived)
         try:
@@ -491,23 +521,34 @@ class IntentionDesk:
                                   commit_info: Optional[dict[str, Any]] = None,
                                   window: tuple[Optional[datetime], Optional[datetime]] = (None, None),
                                   ) -> Any:
-        credited = commit_info is not None or all(window)
+        changed = changed_names(workdir, before, after) if before_known else None
+        facts = await self._why_and_closed_steps(project_id)
+        step = review_due(facts[1]) if facts else None
+        review = read_review(workdir, facts[0], step) if facts and step is not None else None
+        if review is not None:
+            logger.info("project_step_review project=%s step=%s verdict=%s refused=%s",
+                        project_id, step, review.verdict, review.refused)
         if self._project_store is not None:
             return close_project_step(
                 self._project_store, project_id, correlation_id, before, after,
                 before_known=before_known, workdir=workdir,
-                commit_info=commit_info, window_start=window[0], window_end=window[1])
-        if credited:
-            produced, artifact, note = step_close_from_commit(
-                before, after, commit_info, before_known=before_known,
-                window_start=window[0], window_end=window[1])
-        else:
-            produced, artifact, note = step_close_from_heads(before, after, before_known=before_known)
+                commit_info=commit_info, window_start=window[0], window_end=window[1],
+                changed=changed, review=review)
+        verdict = judge_step(before, after, before_known=before_known, commit_info=commit_info,
+                             window_start=window[0], window_end=window[1], changed=changed)
         return await self._pool_store().record_step(
-            project_id, correlation_id, produced, artifact, note, workdir=workdir)
+            project_id, correlation_id, verdict.produced, verdict.artifact, verdict.note, workdir=workdir,
+            plan_updated=verdict.plan_updated, review=review)
+
+    async def _why_and_closed_steps(self, project_id: str) -> Optional[tuple[str, int]]:
+        if self._project_store is not None:
+            return self._project_store.why_and_closed_steps(project_id)
+        return await self._pool_store().why_and_closed_steps(project_id)
 
     async def _project_ledger(self, project_id: str) -> dict[str, Any]:
-        """Last 1–3 closed steps for the prompt. Never refuses the order."""
+        """Last 1–3 closed steps for the prompt, how many ever closed, and whether the plan is behind.
+
+        Never refuses the order. ``closed_steps`` is absent when the read failed: no review is asked then."""
         pid = (project_id or "").strip()
         if not pid:
             return {"lines": [], "unread": True}
@@ -520,14 +561,17 @@ class IntentionDesk:
         except Exception as exc:  # noqa: BLE001 -- the step still runs; the prompt says the ledger was unread
             logger.info("project_ledger_unread project=%s err=%s", pid, type(exc).__name__)
             return {"lines": [], "unread": True}
+        # An asyncpg Record is not a Mapping: handed over as it is, every line came out empty.
+        rows = [dict(row) for row in rows or []]
         lines: list[str] = []
-        for row in rows or []:
+        for row in rows:
             text = _ledger_line(row)
             if text:
                 lines.append(text)
             if len(lines) >= 3:
                 break
-        return {"lines": lines, "unread": False}
+        return {"lines": lines, "unread": False, "plan_behind": _plan_is_behind(rows),
+                "closed_steps": int(rows[0].get("closed_steps") or 0) if rows else 0}
 
     async def _deliver_locked(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
         if req.route == "notes_only":
@@ -651,9 +695,7 @@ class IntentionDesk:
                 detail += f" note={note_s!r}"
             detail += "; no chat ping"
         else:
-            detail = "project step closed produced=0 (no lasting trace)"
-            if note_s and note_s != "no lasting trace":
-                detail += f" note={note_s!r}"
+            detail = f"project step closed produced=0 ({note_s or 'no lasting trace'})"
             detail += "; no chat ping"
         return self._deliver_result(req, "already_delivered", stored=True, pinged=False, step_produced=produced,
                                     detail=detail)
@@ -684,6 +726,14 @@ class IntentionDesk:
             return False, f"ping_error:{type(exc).__name__}"
         finally:
             await outreach.economy_done(door=DOOR, key=req.concern_id, sent=sent)
+
+
+def with_project_context(order: IntentionOrderV1, src: IntentionSourceV1, lived: Optional[dict], *,
+                         plan: tuple[str, str], behind: bool, review: str) -> IntentionSourceV1:
+    """The step's prompt plus the plan and, when due, the review. The plan takes only the room the rest leaves."""
+    rest = len(carry_prompt(order.concern_id, f"{src.prompt}{already_lived_block(lived)}{review}"))
+    return src.model_copy(update={
+        "prompt": f"{src.prompt}{plan_block(*plan, behind=behind, room=PROMPT_ROOM - rest)}{review}"})
 
 
 def build_carry_request(order: IntentionOrderV1, src: IntentionSourceV1, *,

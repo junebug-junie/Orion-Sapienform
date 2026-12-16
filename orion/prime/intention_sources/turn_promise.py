@@ -96,8 +96,10 @@ def _cut(text: Any, cap: int) -> str:
     return text if len(text) <= cap else text[:cap - 3].rstrip() + "..."
 
 
-def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str) -> Union[IntentionSourceV1, str]:
-    """The carry turn's source, or why there is none (a plain sentence Prime is shown)."""
+def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
+          now: Optional[datetime] = None) -> Union[IntentionSourceV1, str]:
+    """The carry turn's source, or why there is none (a plain sentence Prime is shown). ``now`` is not used: this
+    deadline runs from the promise."""
     corr = correlation_id(event_ref)
     if row is None:
         return f"no turn trace for {corr}: the promise cannot be read"

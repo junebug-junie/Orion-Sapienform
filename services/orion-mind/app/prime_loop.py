@@ -1046,12 +1046,21 @@ class PrimeRuntime(MindLoopRuntime):
             return
         open_refs: set[str] = set()
         attempted: set[str] = set()
+        used: set[str] = set()
         if self._intentions_on():
+            finished = project_concerns.finished_ids(self.intentions)
+            open_ids = it.open_ids(self.intentions)
+            used = set(finished) | open_ids
+            # Before the opener, so the replacement opens on this same tick (issue #5263).
+            self.state, ended = project_concerns.end_reused_id_concerns(
+                self.state, now, finished=finished, open_ids=open_ids)
+            if ended:
+                logger.info("prime_project_concerns_reused_id_ended n=%d ids=%s", len(ended), ",".join(ended))
             open_refs = project_concerns.open_intention_project_refs(self.intentions, self.state)
             # intentions.done, source project_step, closed today. No new column.
             attempted = project_concerns.project_ids_attempted_today(self.intentions, rows or [], now)
         self.state, added = project_concerns.open_missing_project_concerns(
-            self.state, rows or [], now, open_event_refs=open_refs, attempted_today=attempted)
+            self.state, rows or [], now, open_event_refs=open_refs, attempted_today=attempted, used_ids=used)
         if added:
             logger.info("prime_project_concerns_opened n=%d ids=%s", len(added), ",".join(added))
 
@@ -1569,6 +1578,8 @@ class PrimeRuntime(MindLoopRuntime):
             return
         horizon = it.horizon_for(concern)
         not_before, _ = it.parse_not_before(move.not_before, now, horizon)
+        # The act must outlive the run it orders: a project step's deadline counts from the order, not the concern.
+        horizon = it.order_horizon_for(concern, not_before or now)
         hsec = it.act_horizon_sec(horizon, now)
         act = it.make_act(concern.concern_id, source=adapter.SOURCE, horizon_sec=hsec)
         if not await self._open(act, it.INTENTION_COMPONENT, at=now):

@@ -145,7 +145,7 @@ jobs:
       packages: read
     services:
       postgres:
-        image: ghcr.io/junebug-junie/postgres:16  # private GHCR copy of postgres:16; Docker Hub and ECR Public both rate-limit shared runner IPs
+        image: ghcr.io/junebug-junie/postgres:15  # private GHCR copy of postgres:15 (live is 15); Docker Hub and ECR Public both rate-limit shared runner IPs
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
@@ -179,6 +179,7 @@ jobs:
           python -m pip install -r services/orion-substrate-runtime/requirements.txt
           python -m pip install -r requirements-dev.txt
           python -m pip install pytest-asyncio jinja2 jsonschema  # promise_acts_mutations runs the promise gate tests
+          python -m pip install "asyncpg==0.29.0"  # orion-hub's version: test_project_step_pg.py
       - uses: ./.github/actions/save-orion-pip-cache
         if: github.event_name != 'pull_request'
         with:
@@ -322,6 +323,25 @@ jobs:
             services/orion-sql-writer/tests/test_orion_want_pg.py | tee orion_want_pg.out
           if grep -q "SKIPPED" orion_want_pg.out; then
             echo "Orion's wants Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi
+      # Project step close (PR #5271): the real orion_project migrations v1 to v5, then Hub's real asyncpg store and
+      # the ledger read. Creates and drops its own schema in a database of its own.
+      - name: Run project step close Postgres test (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/orion_project_test
+        run: |
+          set -o pipefail
+          python - <<'PY'
+          import psycopg2
+          conn = psycopg2.connect("postgresql://postgres:postgres@localhost:5432/conjourney")
+          conn.autocommit = True
+          conn.cursor().execute("CREATE DATABASE orion_project_test")
+          PY
+          PYTHONPATH=. python -m pytest -q -rs -p no:cacheprovider \
+            orion/dig/tests/test_project_step_pg.py | tee orion_project_pg.out
+          if grep -q "SKIPPED" orion_project_pg.out; then
+            echo "project step close Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
             exit 1
           fi
       # Act downstream use (body economy weight source (a)): act -> output -> cited arc -> decision.

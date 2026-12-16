@@ -1,10 +1,8 @@
-# PR description template (CLAUDE.md section 18)
-
-Moved verbatim out of `CLAUDE.md` (which loads every turn). Read on demand.
+# PR description template
 
 Every implementation ends with a Markdown PR report.
 
-Write the plain-language brief first. Follow `docs/agent-contract/pull-request-brief.md`, then use this shape:
+Write the plain-language brief first. Follow `.agents/wiki/pull-request-brief.md`, then use this shape:
 
 ```markdown
 ## Why this exists
@@ -65,7 +63,7 @@ Services, contracts, config paths, and runtime seams changed.
 - Removed keys:
 - Renamed keys:
 - `.env_example` updated:
-- local `.env` synced with `python scripts/sync_local_env_from_example.py`:
+- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys <service>`, and `--check` exits 0:
 - skipped keys requiring operator action:
 
 ## Tests run

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Before editing or running: read docs/agent-contract/docker-deploy.md (deploy gates, migration auto-apply, chat drain, sandbox sync, locks, kill switches) and CLAUDE.md section 8.
+# Before editing or running: read .agents/wiki/deployments.md (deploy gates, migration auto-apply, chat drain, sandbox sync, locks, kill switches).
 # Rebuild only docker-compose services affected by recent git changes.
 #
 # Intended for post-merge (git pull) opt-in automation and manual operator use.

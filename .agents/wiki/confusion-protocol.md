@@ -1,6 +1,4 @@
-# Confusion protocol (CLAUDE.md section 15)
-
-Moved verbatim out of `CLAUDE.md` (which loads every turn). Read on demand.
+# Confusion protocol
 
 Stop and ask Juniper when there is high-stakes ambiguity.
 

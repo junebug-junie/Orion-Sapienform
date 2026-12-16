@@ -1,5 +1,5 @@
 #!/bin/sh
-# Before editing or running: read docs/agent-contract/docker-deploy.md (deploy gates, migration gate, chat drain, sandbox sync, kill switches) and CLAUDE.md section 8.
+# Before editing or running: read .agents/wiki/deployments.md (deploy gates, migration gate, chat drain, sandbox sync, kill switches).
 # safe_docker_build.sh — wrapper around `docker compose` that requires live
 # deployments to run from the clean, synchronized primary `main` checkout.
 #

@@ -1,8 +1,8 @@
-# Old section 21 text (superseded by "How to talk to Juniper" at the top of CLAUDE.md)
+# Writing examples for Juniper
 
-Kept for the worked example and history.
+The rules are in [juniper.md](juniper.md). This page keeps the older, longer text for its worked example.
 
-## 21. Juniper-facing response style
+## Juniper-facing response style
 
 Be direct, speak plainly.
 

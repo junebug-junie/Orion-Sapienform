@@ -390,7 +390,7 @@ ops problem someone hides from them.
 
 ## How we keep it honest
 
-This project has a rule list (see [CLAUDE.md](CLAUDE.md)). The core of it:
+This project has a rule list ([.agents/rules.md](.agents/rules.md)) and a [wiki](.agents/wiki/README.md) behind it. The core of it:
 
 - **Running code is the only proof.** A setting being on, or a container starting, proves nothing.
   A claim needs a stored row, a log line, a trace, or a test. Anything unchecked is labeled `UNVERIFIED`.
@@ -426,7 +426,7 @@ This project has a rule list (see [CLAUDE.md](CLAUDE.md)). The core of it:
 | `config/` | GPU pool, model profiles, cameras, the organ registry. |
 | `docs/` | Designs and architecture notes. Designs live in `docs/superpowers/specs/`. |
 | `firmware/` | Code for the cabinet sensor boards. |
-| [CLAUDE.md](CLAUDE.md) | The rules every coding agent here follows. |
+| [.agents/](.agents/wiki/README.md) | The rules every coding agent here follows, and the wiki with the detail. `CLAUDE.md` and `AGENTS.md` link to the rules. |
 
 This README names the parts we think are unusual. Many more run; `services/` lists them all.
 

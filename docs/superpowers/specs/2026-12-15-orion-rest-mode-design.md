@@ -79,7 +79,7 @@ Work that needs a model is refused as `host_resting` or waits in its queue. It d
 `resting` (not failed, not down): equilibrium service status, downtime transition ok->resting, biometrics Rule A suppression, field-digester suppression, mesh-guardian skip, metacog gates skip with reason `lane_resting`, self-signal close_reason `resting`, act-ledger close as `outcome_unreported` (no surprisal), Prime hunger ignores, durable runs `waiting_resource` with reason `host_resting`, Hub turn disposition `resting` shown as a calm grey pill.
 
 ## Proposal-mode block
-- Capability change: Orion can be put on a small body and woken; Orion does not think or chat while circe rests.
+- Capability change: circe and hecate can rest and be woken; Orion does not think or chat while circe rests.
 - Data touched: one Redis key, one event channel, one temporal_self source; no table drops.
 - Privacy boundary: unchanged (no new data leaves the mesh).
 - Proving trace: rest_mode event with correlation id -> host PowerState Off read from BMC -> equilibrium shows `resting`, zero ok->down transitions, zero metacog chat_turn triggers with lane reasons during the window.
@@ -105,7 +105,7 @@ No model on athena. No automatic entry into rest mode (Juniper or Orion's explic
 - Live: enter rest from Hub; BMC shows Off for circe and hecate; equilibrium shows `resting`; then wake-circe and wake-hecate bring both back and the state returns to awake.
 
 ## Recommended next patch
-Patch 1 (no power actions): the live fact + helper + new status in equilibrium, biometrics, field-digester, mesh-guardian, metacog gates, self-signal, act-ledger/hunger, plus the Hub modal in read-only + "mark resting" form. Patch 2: BMC/WoL power actions and wake words.
+Patch 1 (no power actions): the live fact + helper + new status in equilibrium, biometrics, field-digester, mesh-guardian, metacog gates, self-signal, act-ledger/hunger, plus the Hub modal in read-only + "mark resting" form. Patch 2: the cortex path and telling Orion. Patch 3: BMC/WoL power actions and wake words.
 
 ## Going to rest and waking run through cortex (2026-12-15; built without the power steps, see "As built: Patch 2")
 
@@ -173,12 +173,16 @@ Each patch gets Juniper's yes on its design first. If one grows past about 20 fi
 
 ## As built: Patch 2 (through cortex, and Orion is told)
 
-1. Juniper presses the button. Hub asks cortex for `skills.mesh.rest.v1` (`orion/rest_mode/act.py`). The verb accepts only her, and writes the record with the cortex trace id on it. The id also lands on Orion's timeline row.
+1. Juniper presses the button. Hub asks cortex for `skills.mesh.rest.v1` (`orion/rest_mode/act.py`). The verb accepts only a request marked as hers, and Hub refuses the button to Orion's own sandbox. The verb writes the record with the cortex trace id on it. The id also lands on Orion's timeline row.
 2. Hub no longer writes the record. If cortex is down the button says so and nothing changes. A test allows two writers only: the verb, and the heartbeat check in orion-equilibrium-service.
 3. Her open Hub page then sends Orion a chat message from her, through unified chat (`orion/rest_mode/notes.py` has the words). Orion answers it like any other message, so they can say what they want to finish. circe still serves until she shuts it down.
-4. When the machine is back and its services had 10 minutes to start, the next open Hub page sends a second message: how long the rest was, and what did Orion notice. It goes out whether she pressed Wake or turned the machine on by hand. It is sent only if the first one was.
+4. When the machine is back and its services had 10 minutes to start, the next open Hub page sends a second message: how long the rest was, and what did Orion notice. It goes out whether she pressed Wake or turned the machine on by hand. It is sent only if the first one was claimed. If the machine never shut down, the message says the rest did not happen. A wake that timed out sends nothing: that is a fault, and the alarms are back.
 
-Each message is claimed once in Redis (`orion:hub:rest_note:*`), so two tabs cannot both send it. While a turn is running the page waits.
+Each message is claimed once in Redis (`orion:hub:rest_note:*`), so two tabs cannot both send it. While a turn is running, or while the page is not connected, it waits. A page closed in the moment between the claim and the send loses that message.
+
+**Deploy order:** orion-equilibrium-service and orion-durable-runs first (an old one drops the trace id from the record and the timeline row), then orion-cortex-orch and orion-cortex-exec on every lane (they load the verb), then orion-hub. Hub's page files change as soon as the primary checkout is pulled, so until Hub restarts the button works the old way and sends no message.
+
+**Known gap:** something that publishes straight on the bus can still claim to be Juniper (issue #4359).
 
 **Changed from the proposal**
 - No durable run and no ledger act yet. The act is one short write, and there is nothing to grade until a machine is really powered off. Both belong to the power patch.
@@ -191,7 +195,7 @@ Marking a machine as resting turns nothing off. Patch 1 only makes the mesh read
 
 ### Changes from the proposal
 - **One record, no event channel.** Redis key `orion:mesh:rest_mode` (`orion/schemas/rest_mode.py`, `orion/rest_mode/`). It keeps its last transitions; orion-durable-runs copies them into `temporal_self_event`.
-- **Statuses are `awake | resting | waking`.** No `entering`: that belongs to the power sequence in Patch 2.
+- **Statuses are `awake | resting | waking`.** No `entering`: that belongs to the power sequence in Patch 3.
 - **No `ORION_REST_MODE_ENABLED` flag.** Deleting the key, or the Wake button, is the off switch.
 - **The record cannot hide a live machine.** orion-equilibrium-service ends a rest when the machine's heartbeats keep coming. Unknown, unreadable or older than 60 s reads as awake.
 - **The GPU pool is the main gate.** Work only a resting machine could do is refused as `shed:host_resting`. The `shed:` prefix already means "on purpose, not a failure" to its readers. Retryable holds keep their place in the queue.

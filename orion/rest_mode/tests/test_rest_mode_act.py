@@ -59,7 +59,7 @@ def test_a_write_that_fails_says_so():
         raise RuntimeError("bus not connected")
 
     out = asyncio.run(act.mark(args={"host": "circe", "action": "rest"}, origin=JUNIPER, redis_of=gone, correlation_id="c"))
-    assert (out["status"], out["reason"]) == ("failed", "not_written:RuntimeError")
+    assert (out["status"], out["reason"]) == ("failed", "write_failed:RuntimeError")
 
 
 def test_only_the_verb_and_the_heartbeat_check_write_the_rest_record():

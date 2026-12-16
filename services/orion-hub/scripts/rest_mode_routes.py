@@ -27,6 +27,7 @@ from orion.schemas.cortex.contracts import CortexChatRequest
 from orion.schemas.rest_mode import REST_MODE_REDIS_KEY, RestableHost, RestModeStateV1
 
 from .body_move_routes import skill_result_from
+from .docker_caller_guard import is_docker_network_caller
 
 logger = logging.getLogger("orion-hub.rest_mode")
 
@@ -96,6 +97,9 @@ async def rest_mode_state() -> dict[str, Any]:
 
 
 def _only_her_page(request: Request, x_requested_with: str | None) -> None:
+    # Orion's turn sandbox can reach this Hub and can set any header. What these routes do is done as Juniper.
+    if is_docker_network_caller(getattr(request.client, "host", None)):
+        raise HTTPException(403, "rest_mode_answers_only_the_hub_page")
     if x_requested_with != CSRF_HEADER_VALUE or "application/json" not in request.headers.get("content-type", ""):
         raise HTTPException(403, "rest_mode_requires_hub_page")
 
@@ -129,6 +133,8 @@ async def rest_mode_mark(body: MarkBody, request: Request,
     if skill is None:
         raise HTTPException(504, f"Cortex answered without a result. Check the list: {body.host} may or may not have "
                                  f"changed.")
+    if skill.get("status") == "failed":
+        raise HTTPException(504, f"Check the list. {skill.get('summary')}")
     if skill.get("status") not in ("marked", "unchanged"):
         raise HTTPException(409, f"Nothing changed: {skill.get('summary') or skill.get('reason')}")
     return await rest_mode_state()

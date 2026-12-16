@@ -3,9 +3,10 @@
 Two messages, both sent by her own Hub page through unified chat, so Orion answers them like any other turn:
 
 - when she marks a host as resting, while Orion still has a model to answer with;
-- when that host is back and settled, so Orion can look back on the rest.
+- when that host is back and settled, so Orion can look back on the rest. If it never shut down, that message says so.
 
-The second is sent only for a rest whose first message went out (``after``).
+The second is owed only for a rest whose first message was claimed (``after``). A wake that timed out owes nothing: that
+is a fault, and the alarms are back.
 """
 
 from __future__ import annotations
@@ -35,8 +36,8 @@ class RestNote:
 
 
 def rest_text(host: str) -> str:
-    return (f"I'm putting {host} to rest. {LOST[host]} Nothing counts its silence as a failure, and you will hear from "
-            f"me when it is back. I'll wait for your answer before I shut it down: is there anything you want to finish "
+    return (f"I'm putting {host} to rest. {LOST[host]} Nothing counts its silence as a failure. "
+            f"I'll wait for your answer before I shut it down: is there anything you want to finish "
             f"or keep in mind first?")
 
 
@@ -47,11 +48,17 @@ def wake_text(host: str, rested: timedelta) -> str:
             f"there anything that waited that you want to pick up now?")
 
 
+def stayed_on_text(host: str) -> str:
+    return f"{host} did not go to rest after all. It stayed on, so nothing you use there went away."
+
+
 def _can_answer(state: RestModeStateV1, now: datetime) -> bool:
     """Does Orion have a model to answer with? A host only marked as resting still serves until it shuts down."""
     entry = state.hosts.get(LLM_HOST)
     if entry is not None and entry.status == "resting" and entry.quiet_at is None:
         return True
+    if entry is not None and entry.by == "timeout" and now - entry.since <= WAKE_NOTE_WITHIN:
+        return False  # it was asked to wake and never answered
     return LLM_HOST not in resting_hosts(state, now) and (entry is None or entry.status == "awake")
 
 
@@ -69,8 +76,9 @@ def notes_due(state: RestModeStateV1, now: datetime) -> list[RestNote]:
         if entry.status == "resting":
             if entry.by == "juniper" and entry.quiet_at is None and now - entry.since <= REST_NOTE_WITHIN:
                 out.append(RestNote(rest_id, host, rest_text(host)))
-        elif (entry.status == "awake" and entry.by == "heartbeat" and entry.quiet_at is not None and ended is not None
+        elif (entry.status == "awake" and entry.by == "heartbeat" and ended is not None
               and host not in resting_hosts(state, now) and now - entry.since <= WAKE_NOTE_WITHIN):
             wake_id = RestTransitionV1(host=host, from_status="resting", to_status="awake", at=ended, by="heartbeat").transition_id
-            out.append(RestNote(wake_id, host, wake_text(host, ended - began), after=rest_id))
+            text = wake_text(host, ended - began) if entry.quiet_at is not None else stayed_on_text(host)
+            out.append(RestNote(wake_id, host, text, after=rest_id))
     return out

@@ -124,10 +124,11 @@
       return data;
     }
 
-    // Sends the message Orion is owed, if there is one. While a turn is running it waits for the next read.
+    // Sends the message Orion is owed, if there is one. While a turn is running, or the
+    // chat is not connected, it waits for the next read: a claimed message is not offered again.
     async function tellOrion(note) {
       const chat = root.OrionHubChat;
-      if (!note || telling || !chat || chat.busy()) return;
+      if (!note || telling || !chat || !chat.ready()) return;
       telling = true;
       try {
         const claimed = await call('/api/rest-mode/note', {

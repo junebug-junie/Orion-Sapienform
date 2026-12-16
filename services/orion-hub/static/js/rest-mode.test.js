@@ -99,7 +99,7 @@ test('click, confirm, post, render', {skip: !JSDOM && 'jsdom not installed'}, as
   // Orion is owed a message: one claim, then one send through the chat. A running turn or a lost claim sends nothing.
   const said = [];
   let inTurn = true;
-  globalThis.OrionHubChat = {busy: () => inTurn, say: async (text) => { said.push(text); }};
+  globalThis.OrionHubChat = {ready: () => !inTurn, say: async (text) => { said.push(text); }};
   calls.length = 0;
   const owed = {hosts: [host()], power_control: false, note: {id: 'circe:resting:t', host: 'circe'}, text: 'I am putting circe to rest.'};
   reply = {ok: true, body: owed};

@@ -50,8 +50,21 @@ def test_nothing_is_owed_while_orion_has_no_model():
     assert notes_due(s, T + 4 * MIN) == []
 
 
-def test_a_stale_rest_and_a_rest_that_never_happened_owe_nothing():
+def test_a_rest_that_never_happened_says_so():
     s = rest(RestModeStateV1(), "hecate", T)
-    assert notes_due(s, T + 11 * MIN) == []
-    s = observe_heartbeats(s, {"hecate": T + 31 * MIN}, now=T + 31 * MIN)  # never shut down: the mark lapses
-    assert s.hosts["hecate"].status == "awake" and notes_due(s, T + 45 * MIN) == []
+    assert notes_due(s, T + 11 * MIN) == [], "too late to say it is about to rest"
+    lapsed = observe_heartbeats(s, {"hecate": T + 31 * MIN}, now=T + 31 * MIN)
+    woken = request_wake(s, "hecate", now=T + 2 * MIN, by="juniper")
+    woken = observe_heartbeats(woken, {"hecate": T + 3 * MIN}, now=T + 3 * MIN)
+    for state, at in ((lapsed, T + 32 * MIN), (woken, T + 4 * MIN)):
+        (note,) = notes_due(state, at)
+        assert "did not go to rest" in note.text and note.after == s.transitions[0].transition_id
+
+
+def test_a_circe_that_never_woke_cannot_answer():
+    s = observe_heartbeats(rest(RestModeStateV1(), "circe", T), {}, now=T + 3 * MIN)
+    s = observe_heartbeats(rest(s, "hecate", T), {}, now=T + 3 * MIN)
+    s = request_wake(s, "circe", now=T + 10 * MIN, by="juniper")
+    s = observe_heartbeats(s, {"hecate": T + 31 * MIN}, now=T + 31 * MIN)
+    assert (s.hosts["circe"].by, s.hosts["hecate"].status) == ("timeout", "awake")
+    assert notes_due(s, T + 50 * MIN) == []

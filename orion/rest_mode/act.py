@@ -27,7 +27,7 @@ def _result(status: str, reason: str, summary: str, **extra: Any) -> dict[str, A
 
 async def mark(*, args: Mapping[str, Any], origin: Optional[Mapping[str, Any]],
                redis_of: Optional[Callable[[], Any]], correlation_id: str, now: Optional[datetime] = None) -> dict[str, Any]:
-    """status: marked, unchanged (it already was), refused (nothing was written) or failed (the write raised)."""
+    """status: marked, unchanged (it already was), refused (nothing was written) or failed (the write raised, so it may or may not have landed)."""
     why_not = origin_refusal(origin)
     if why_not:
         return _result("refused", "origin_not_allowed", f"Only Juniper can ask for a rest or a wake ({why_not}).")
@@ -53,8 +53,8 @@ async def mark(*, args: Mapping[str, Any], origin: Optional[Mapping[str, Any]],
     try:
         state = await update(redis_of(), change)  # redis_of raises while the bus is not connected
     except Exception as exc:  # noqa: BLE001 - a verb answers; it never leaves its caller with a traceback
-        return _result("failed", f"not_written:{type(exc).__name__}", f"The rest record was not written "
-                       f"({type(exc).__name__}).", host=host, action=action)
+        return _result("failed", f"write_failed:{type(exc).__name__}", f"Writing the rest record "
+                       f"failed ({type(exc).__name__}); {host} may or may not have changed.", host=host, action=action)
     status = status_of(state, host)
     return _result("marked" if changed else "unchanged", "ok", f"{host} is {status}.", host=host, action=action,
                    host_status=status)

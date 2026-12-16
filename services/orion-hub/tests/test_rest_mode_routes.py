@@ -65,7 +65,7 @@ def cortex(monkeypatch):
 def hub(cortex):
     app = FastAPI()
     app.include_router(mod.router)
-    return TestClient(app), cortex.redis
+    return TestClient(app, client=("192.168.1.20", 5000)), cortex.redis
 
 
 def _status(view):
@@ -98,7 +98,7 @@ def test_no_cortex_or_no_answer_is_never_shown_as_marked(hub, cortex, monkeypatc
     cortex.error, cortex.answers = None, False
     assert ask().status_code == 504
     redis.raw, cortex.answers = "{broken", True
-    assert ask().status_code == 409 and "not written" in ask().json()["detail"]
+    assert ask().status_code == 504 and "may or may not" in ask().json()["detail"]
     monkeypatch.setattr(mod, "_cortex_client", lambda: None)
     assert ask().status_code == 503
 
@@ -128,6 +128,13 @@ def test_the_wake_message_is_owed_only_after_the_rest_message_went_out(hub):
     assert note["id"] == state.transitions[-1].transition_id
 
 
+def test_orions_own_sandbox_cannot_press_the_button_as_juniper(hub, cortex):
+    client = TestClient(hub[0].app, client=("172.18.0.9", 5000))
+    for path, body in (("mark", {"host": "circe", "action": "rest"}), ("note", {"id": "x"})):
+        assert client.post(f"/api/rest-mode/{path}", json=body, headers=PAGE).status_code == 403
+    assert cortex.asked == []
+
+
 def test_refuses_other_pages_and_athena(hub):
     client, redis = hub
     assert client.post("/api/rest-mode/mark", json={"host": "circe", "action": "rest"}).status_code == 403
@@ -149,5 +156,5 @@ def test_modal_is_wired():
         assert html.count(f'id="{element_id}"') == 1, element_id
     assert '/static/js/rest-mode.js?v={{HUB_UI_ASSET_VERSION}}' in html
     app_js = (HUB / "static" / "js" / "app.js").read_text(encoding="utf-8")
-    assert "window.OrionHubChat = {" in app_js and "submitExplicitChatText(text, {mode: 'orion'" in app_js
+    assert "window.OrionHubChat = {" in app_js and "mode: 'orion', verbs: [], attachments: []" in app_js
     assert "app.include_router(rest_mode_router)" in (HUB / "scripts" / "main.py").read_text(encoding="utf-8")

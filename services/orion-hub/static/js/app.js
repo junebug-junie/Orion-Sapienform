@@ -12274,6 +12274,9 @@ let chatTurnTimer = null;
     if (outboundAttachments.length) {
       payload.attachments = outboundAttachments;
     }
+    if (opts && opts.defaultRecall) {
+      Object.assign(payload, {recall_mode: null, recall_profile: null, recall_profile_explicit: false});
+    }
     applyOrionUnifiedPayloadFields(payload);
     const optFromOpts = opts && opts.options && typeof opts.options === 'object' ? { ...opts.options } : {};
     if (isChatQuickSend) {
@@ -12430,10 +12433,12 @@ let chatTurnTimer = null;
   // Another panel says something to Orion as Juniper (rest-mode.js): the same send as the composer, always through
   // unified chat. Her half-typed draft and attachments stay in the composer.
   window.OrionHubChat = {
-    busy: () => turnInFlight,
+    ready: () => !turnInFlight && Boolean(socket) && socket.readyState === WebSocket.OPEN,
     say: async (text) => {
       const draft = chatInput ? chatInput.value : '';
-      const sent = submitExplicitChatText(text, {mode: 'orion', verbs: [], attachments: [], skipRouteDownCheck: true});
+      const sent = submitExplicitChatText(text, {
+        mode: 'orion', verbs: [], attachments: [], skipRouteDownCheck: true, defaultRecall: true,
+      });
       if (chatInput) chatInput.value = draft;
       await sent;
     },

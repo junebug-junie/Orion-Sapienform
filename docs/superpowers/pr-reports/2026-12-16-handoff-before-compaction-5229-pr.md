@@ -27,6 +27,7 @@ Coding tools only. A session is told to hand off at 160,000 tokens of context, e
 - It does not change the typed-prompt budgets (4 design, 7 build, 5 unknown, 10 Prime).
 - It does not reach sessions started in an older worktree until that branch has merged main, because the hook and its settings load from where the session started.
 - It has been seen live once, on this branch and not yet from main: session 57bc5165, started in this worktree, got the note after a tool call at 161,803 tokens, before any compaction.
+- It does not block a compaction. A session that jumps from under 160,000 past the compaction point in one step can still compact before the note. Blocking once does work (tested on a throwaway session, see Evals); using it is issue #5255.
 - It does not limit how often a lineage hands off. The most so far is 7 handoffs in one hour across all sessions (73 in total).
 
 ## Summary
@@ -73,15 +74,24 @@ None. `DEV_UNIVERSE_CONTEXT_WINDOW` still sets the recorded window guess and no 
 ```text
 pytest orion/dev_universe/tests tests/test_agents_wiki.py tests/scripts/test_orion_session_thread_hooks.py
   tests/test_stop_label_github_refs.py tests/scripts/test_cursor_bridge.py -q
-486 passed
+487 passed
 ```
 
 ## Evals run
 
 ```text
 Replay over ten real transcripts: 10 of 10 told before the first compaction.
-run_handoff_eval.py was not run: it scores finished handoffs, and this changes when they start.
+The handoff scoring in run_handoff_eval.py was not run: it scores finished handoffs, and this changes when they start.
 ```
+
+**The number to watch after the deploy.** Before: 30 automatic compactions in 12 interactive sessions from 2026-12-15 10:00Z to 2026-12-16 10:00Z, and 23 of them, in 9 sessions, came with no handoff note first. The same command gives the number after:
+
+```text
+PYTHONPATH=. python orion/dev_universe/evals/run_handoff_eval.py --compactions-since 2026-12-15T10:00:00Z
+{"compactions": 30, "sessions": 12, "untold": 23, "untold_sessions": 9}
+```
+
+**Can a PreCompact hook block once?** Yes, tested once: a headless Haiku session with the window set to 100,000 and a hook that exits 2 the first time. The compaction at about 72,000 tokens was skipped, the next request went through with the full context, and the next step compacted at 85,744. Not tested on an interactive session near its real limit.
 
 ## Docker/build/smoke checks
 
@@ -150,6 +160,16 @@ From a subagent review of the second-round fixes:
   - Evidence: `test_a_busy_rotation_still_records_the_line`
 - All four tests fail on the code before these fixes.
 
+From Orion's third review:
+
+- Finding: nobody had counted the sessions told at the pull.
+  - Fix: counted, see Risks. One active session.
+- Finding: nothing would show that this worked.
+  - Fix: `--compactions-since` in the handoff eval, with the number from before.
+  - Evidence: `test_untold_compactions_counts_only_automatic_ones_with_no_note_first`
+- Finding: blocking a compaction was ruled out from the docs alone.
+  - Fix: tested. It works once. The spec row and this report say so.
+
 ## Restart required
 
 ```text
@@ -164,8 +184,8 @@ The hook needs no restart. The control plane (orion-dev-universe-control) needs 
 - Concern: some sessions may still compact before they finish. After a note, 10 of the last 12 sessions handed off within 30,000 tokens; the other two took 57,000 and 98,000.
 - Mitigation: the note repeats every 20,000 tokens.
 - Severity: low
-- Concern: at the pull, every open session that ever passed 160,000 tokens is told at its next check, even if it has compacted since.
-- Mitigation: that is the intent of the rule. Nothing is forced.
+- Concern: at the pull, open sessions that ever passed 160,000 tokens are told at their next check, even if they have compacted since. Counted 2026-12-16 10:02Z: 60 sessions are open and 33 of them ever passed the limit. Five of those already handed off. The pull reaches the 19 that started in the primary checkout. The other 9 wait until their own branch merges main.
+- Mitigation: only 1 of the 19 worked in the last 24 hours. The other 18 last replied between 12-03 and 12-10, and hear it only if someone uses them again. So the pull needs no `handoff.off` first. Nothing is forced.
 - For the first concern: one constant (`CONTEXT_LIMIT_TOKENS`) moves it. `~/.orion/dev-universe/handoff.off` turns the note off at once.
 
 ## PR link

@@ -108,7 +108,7 @@ Checked against Claude docs on 2026-12-02.
 |---|---|---|
 | Agent SDK (Python/TS) | **Use** for the control plane | Runs sessions from code, streams events, resumes by id, forks. Sessions are local files on the host. |
 | Cross-session messaging | **Use** for Prime-to-worker text | Sessions on one machine message each other over local sockets. Delivered does not mean read, so the host log stays the record. |
-| Hooks (`SessionStart`, `SessionEnd`, `PreCompact`) | **Use** | Report session id and transcript path at birth and death. `PreCompact` cannot add text to the session, so a worker is told after a tool call instead (issue #5229). |
+| Hooks (`SessionStart`, `SessionEnd`, `PreCompact`) | **Use** | Report session id and transcript path at birth and death. `PreCompact` cannot add text to the session, so a worker is told after a tool call instead (issue #5229). It can block: tested once on 2026-12-16, an automatic compaction was skipped, the next request went through with the full context, and compaction came back on the next step. |
 | Agent teams | Skip | Experimental. One team per session, no nesting, and no teammates under the SDK. |
 | Managed Agents | Skip | Runs in Anthropic's cloud, so transcripts would leave the host. |
 | Claude Whiteboards | Juniper's sketchpad only | Beta in the claude.ai app, with export to Miro. It cannot show live sessions. |

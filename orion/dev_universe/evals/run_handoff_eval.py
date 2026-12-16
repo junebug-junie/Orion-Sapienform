@@ -15,6 +15,9 @@ The last number is the rework number that tunes the budgets: a successor that ne
 prompts before it can edit again lost context in the handoff.
 
     PYTHONPATH=. python orion/dev_universe/evals/run_handoff_eval.py [--state DIR] [--projects DIR]
+
+With --compactions-since 2026-12-16T00:00:00Z it prints one line instead: how many automatic
+compactions interactive sessions had since then, and how many came with no handoff note first.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ import argparse
 import json
 import statistics
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -30,10 +34,12 @@ REPO = Path(__file__).resolve().parents[3]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from orion.dev_universe.control.budget import counts_as_prompt, find_transcript  # noqa: E402
+from orion.dev_universe.control.budget import PROJECTS_ROOT, counts_as_prompt, find_transcript  # noqa: E402
 from orion.dev_universe.control.handoff import spawn_bindings  # noqa: E402
 from orion.dev_universe.control.log import EventLog  # noqa: E402
 from orion.dev_universe.snapshot import _EDIT_TOOLS  # noqa: E402
+
+NOTE = b"[Claude universe handoff]"
 
 
 def prompts_before_first_edit(transcript: Path) -> int | None:
@@ -101,12 +107,54 @@ def summary(items: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def untold_compactions(projects: Path | str | None, since: str) -> dict[str, int]:
+    """Automatic compactions at or after `since` (an ISO time, UTC) in interactive sessions, and how many
+    had no handoff note earlier in the same transcript. The number issue #5229 is about."""
+    root = Path(projects) if projects is not None else PROJECTS_ROOT
+    got = {"compactions": 0, "sessions": 0, "untold": 0, "untold_sessions": 0}
+    cut = datetime.fromisoformat(since.replace("Z", "+00:00"))
+    cut = cut if cut.tzinfo else cut.replace(tzinfo=timezone.utc)
+    for path in root.glob("*Orion-Sapienform*/*.jsonl"):
+        if path.stat().st_mtime < cut.timestamp():
+            continue
+        told, headless, hits = False, False, []
+        with path.open("rb") as fh:
+            for raw in fh:
+                if not any(k in raw for k in (b"compact_boundary", NOTE, b'"entrypoint":"sdk')):
+                    continue
+                try:
+                    obj = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                headless = headless or str(obj.get("entrypoint") or "").startswith("sdk")
+                att = obj.get("attachment")
+                if isinstance(att, dict) and att.get("type") == "hook_additional_context" and NOTE in raw:
+                    told = True
+                meta = obj.get("compactMetadata")
+                if obj.get("subtype") == "compact_boundary" and isinstance(meta, dict) and meta.get("trigger") == "auto":
+                    if datetime.fromisoformat(str(obj.get("timestamp")).replace("Z", "+00:00")) >= cut:
+                        hits.append(told)
+        if hits and not headless:
+            got["compactions"] += len(hits)
+            got["sessions"] += 1
+            got["untold"] += hits.count(False)
+            got["untold_sessions"] += 1 if False in hits else 0
+    return got
+
+
 def main(argv: list[str] | None = None, out=None) -> int:
     out = out or sys.stdout
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--state", default=None, help="the dev-universe state folder (default ~/.orion/dev-universe)")
     ap.add_argument("--projects", default=None, help="Claude Code projects folder (default ~/.claude/projects)")
+    ap.add_argument("--compactions-since", metavar="ISO_TIME",
+                    help="only count automatic compactions since then, and how many came with no handoff note first")
     args = ap.parse_args(argv)
+    if args.compactions_since:
+        print(json.dumps(untold_compactions(args.projects, args.compactions_since)), file=out)
+        return 0
     items = rows(args.state, args.projects)
     for r in items:
         bfe = r["before_first_edit"] if r["before_first_edit"] is not None else ("none" if r["transcript"] else "no transcript")

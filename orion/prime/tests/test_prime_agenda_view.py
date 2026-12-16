@@ -66,6 +66,11 @@ def test_the_answers_a_thread_takes_are_the_ones_the_rules_take():
             said = AgendaAnswerV1(action=action, at=T0 + 2 * H, by="juniper", thread_id=t["thread_id"], reason="because", **extra)
             _, refused = ag.answer(a, [said], shown_threads=None, shown_items=None, now=T0 + 2 * H)
             assert not refused, (action, refused[0].why)
+    for k in av.view(a)["looks"]:
+        for action in ("narrow", "widen", "stop"):
+            said = AgendaAnswerV1(action=action, at=T0 + 2 * H, by="juniper", reason="because", domains=["memory"] if action == "narrow" else [],
+                                  applies_to=[f"prime_request:{k['request_id']}"])
+            assert (not ag.answer(a, [said], shown_threads=None, shown_items=None, now=T0 + 2 * H)[1]) == (action in k["can"])
 
 
 def test_looks_refusals_ends_and_drops_are_told():
@@ -89,6 +94,10 @@ def test_a_label_gets_words_also_for_the_record_that_joins_and_for_a_ref_that_wa
 
 
 def test_every_ref_the_view_prints_is_asked_for():
+    joins = "curiosity_run:only-in-the-label"     # a hub: it is in no finding's own refs
+    a = ag.admit(ag.new_agenda(T0), [finding("x", [DOCK], f"{DOCK} and want:a are joined through {joins}")], held={DOCK}, now=T0)
+    assert joins in av.refs_of(a)
+    assert av.refs_of(a, a.threads[0].thread_id) == av.refs_of(a) and av.refs_of(a, "another") == []
     asked = av.refs_of(busy())
     assert {DOCK, NIGHT, TALK, CHARGER, REGION} <= set(asked) and len(asked) == len(set(asked))
     assert all("0123456789abcdef0" not in f["label"] for f in rows(av.view(long_one())).values())
@@ -96,6 +105,7 @@ def test_every_ref_the_view_prints_is_asked_for():
 
 def test_the_words_query_keeps_a_hostile_ref_inside_its_quotes():
     sql = av.words_sql(["referent:x'); DROP TABLE a; --", "memory_episode:not-a-uuid", "chat_turn:a" + chr(92), "want:b" + chr(10)])
+    assert "regexp_replace(words, '[[:space:]]+'" in sql, "a line break in a memory would break the reader of psql's output"
     assert "'referent:x''); DROP TABLE a; --'" in sql and chr(92) not in sql and "want:b" not in sql
     assert "FROM episode_memory WHERE" not in sql, "a bad uuid would fail the whole read"
     assert av.words_sql([]) is None

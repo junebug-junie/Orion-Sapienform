@@ -89,6 +89,51 @@ def test_an_agenda_that_cannot_be_read_is_an_error_with_its_reason(hub, reply, c
     assert got.status_code == code and said in got.json()["detail"]
 
 
+def test_regions_and_names_that_were_not_read_reach_the_page(hub, monkeypatch):
+    client, mind = hub
+    mind.reply = (200, upstream(busy(), regions_read=False))
+    monkeypatch.setattr(mod.agenda_view, "WORDS_REFS_MAX", 2)
+    got = client.get("/api/prime-agenda/state").json()
+    assert got["regions_read"] is False and got["words_error"].startswith("only 2 of ")
+
+
+def test_the_words_are_read_in_a_read_only_transaction_with_a_time_limit(monkeypatch):
+    from scripts import pg_engine
+
+    said = []
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        begin = connect = __enter__
+
+        def execute(self, statement):
+            said.append(str(statement))
+
+        def execution_options(self, **kw):
+            said.append(kw)
+            return self
+
+        def exec_driver_sql(self, sql):
+            said.append(sql)
+            return self
+
+        def mappings(self):
+            return [{"ref": DOCK, "words": "topic:the-dock"}]
+
+    monkeypatch.setenv("POSTGRES_URI", "postgresql://nowhere/x")
+    monkeypatch.setattr(pg_engine, "module_engine", lambda owner, uri: Conn())
+    assert mod._read_words([DOCK, "want:100%s"]) == {DOCK: "the dock"}
+    assert said[:3] == ["SET TRANSACTION READ ONLY", "SET LOCAL statement_timeout = 2000", {"no_parameters": True}] and "want:100%s" in said[3]
+    monkeypatch.delenv("POSTGRES_URI")
+    with pytest.raises(RuntimeError):     # never {} for a database that was not asked
+        mod._read_words([DOCK])
+
+
 def test_without_the_words_the_agenda_is_still_there_and_says_so(hub, monkeypatch):
     client, _ = hub
     def down(refs):
@@ -150,5 +195,5 @@ if __name__ == "__main__":     # writes the fixture anew
     from orion.schemas.agenda import PrimeAgendaV1
     agenda = PrimeAgendaV1.model_validate(upstream(busy())["agenda"])
     state = {"on": True, "wakes": True, "wakes_used": 3, "wakes_budget": 8, "findings_read_at": busy().as_of.isoformat(), "findings_error": None,
-             **agenda_view.view(agenda, WORDS), "words_error": None}
+             "regions_read": True, **agenda_view.view(agenda, WORDS), "words_error": None}
     FIXTURE.write_text(json.dumps(jsonable_encoder(state), indent=1, ensure_ascii=False) + "\n", encoding="utf-8")

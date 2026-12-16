@@ -27,15 +27,18 @@ DEFAULT_MIND_URL = "http://orion-athena-mind:6611"     # its port on the contain
 HTTP_TIMEOUT_SEC = 8.0
 THREAD_ID = re.compile(r"(?:thread:)?([A-Za-z0-9_-]{1,80})")
 EVIDENCE_SHOWN = 4
+THREADS_SHOWN = 8
+LOOKS_SHOWN = 5
+OFF = "the agenda is off"   # how orion-mind's 404 starts when PRIME_EXPLORER_URL is empty
 LINE = 260
 csv.field_size_limit(10_000_000)
 
-WORK_SQL = """SELECT kind, state, count(*) AS n, count(*) FILTER (WHERE state = 'running') AS running,
+WORK_SQL = """SELECT kind, state, count(*) AS n,
        to_char(max(coalesce(finished_at, started_at, requested_at)) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS last
   FROM orion_scope.exploration_work
- WHERE requested_at > now() - interval '24 hours' OR state IN ('queued', 'waiting', 'running') GROUP BY kind, state ORDER BY kind, n DESC"""
+ WHERE requested_at > now() - interval '24 hours' OR state IN ('requested', 'admitted', 'running') GROUP BY kind, state ORDER BY kind, n DESC"""
 NOW_SQL = """SELECT kind, domain, start_ref, state, waiting_on FROM orion_scope.exploration_work
- WHERE finished_at IS NULL AND state NOT IN ('done', 'refused', 'failed', 'stopped') ORDER BY requested_at DESC LIMIT 5"""
+ WHERE state IN ('requested', 'admitted', 'running') ORDER BY requested_at DESC LIMIT 5"""
 SENTINEL_SQL = """SELECT status, count(*) AS n, count(DISTINCT region_id) AS regions,
        to_char(max(read_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS last
   FROM orion_scope.scout_look WHERE forecast_at > now() - interval '24 hours' GROUP BY status ORDER BY n DESC"""
@@ -45,6 +48,10 @@ Rows = Callable[[str], list[Mapping[str, str]]]
 
 
 class MindError(Exception):
+    pass
+
+
+class AgendaOff(MindError):
     pass
 
 
@@ -66,6 +73,8 @@ def ask_mind(path: str, get: Optional[Get] = None) -> dict[str, Any]:
             why = str(json.loads(exc.read()).get("detail") or "")
         except (ValueError, AttributeError, OSError):
             why = ""
+        if why.startswith(OFF):
+            raise AgendaOff(why) from exc
         if why == "Not Found":
             why = "this version of orion-mind has no agenda yet"
         raise MindError(f"orion-mind: {why or f'HTTP {exc.code}'}") from exc
@@ -79,7 +88,7 @@ def ask_mind(path: str, get: Optional[Get] = None) -> dict[str, Any]:
 def ask_agenda(get: Optional[Get] = None) -> tuple[PrimeAgendaV1, dict[str, Any]]:
     said = ask_mind("/agenda", get)
     try:
-        for key in ("wakes", "wakes_used_24h", "wakes_budget", "findings_read_at", "findings_error"):
+        for key in ("wakes", "wakes_used_24h", "wakes_budget", "findings_read_at", "findings_error", "regions_read"):
             said[key]
         return PrimeAgendaV1.model_validate(said["agenda"]), said
     except (KeyError, ValueError) as exc:
@@ -87,9 +96,12 @@ def ask_agenda(get: Optional[Get] = None) -> tuple[PrimeAgendaV1, dict[str, Any]
 
 
 def _words(refs: Iterable[str], rows: Rows, unread: list[str]) -> dict[str, str]:
+    refs = list(dict.fromkeys(refs))
     sql = av.words_sql(refs)
     if sql is None:
         return {}
+    if len(refs) > av.WORDS_REFS_MAX:
+        unread.append(f"the names of {len(refs) - av.WORDS_REFS_MAX} records, so ids stand in for them: too many for one read")
     try:
         return av.words_of(rows(sql))
     except RuntimeError as exc:
@@ -136,10 +148,12 @@ def mind_now(rows: Rows, get: Optional[Get] = None) -> tuple[list[str], dict[str
         unread.append(f"Prime's state: {exc if isinstance(exc, MindError) else 'orion-mind sent a reply without ' + str(exc)}")
     try:
         work = full["explorers"] = rows(WORK_SQL)
-        lines.append("Explorers, looks asked for in the last 24 h: " + (", ".join(f"{w['n']} {w['state']}" for w in work) if work else "none") + "."
-                     + (f" Last one {_clock(max(w['last'] for w in work))}." if work else ""))
-        now = full["explorers_now"] = rows(NOW_SQL) if work else []
-        lines += [_cut(f"  now {n['state']}: {n['domain']}, from {av.plain(n['start_ref'])}" + (f", waits on {n['waiting_on']}" if n["waiting_on"] else "")) for n in now]
+        for kind in dict.fromkeys(["explorer", *(w["kind"] for w in work)]):
+            mine = [w for w in work if w["kind"] == kind]
+            lines.append(f"{kind.capitalize()}s, looks asked for in the last 24 h or still open: " + (", ".join(f"{w['n']} {w['state']}" for w in mine) or "none") + "."
+                         + (f" Last one {_clock(max(w['last'] for w in mine))}." if mine else ""))
+        now = full["explorers_now"] = rows(NOW_SQL)
+        lines += [_cut(f"  now {n['state']}: {n['domain']}, from {av.plain(n['start_ref'])}" + (f", waits for {n['waiting_on'].replace('_', ' ')}" if n["waiting_on"] else "")) for n in now]
     except RuntimeError as exc:
         unread.append(f"the explorers' looks: {exc}")
     try:
@@ -156,17 +170,25 @@ def mind_now(rows: Rows, get: Optional[Get] = None) -> tuple[list[str], dict[str
                      f"{said['wakes_budget']} thoughts in 24 h" + ("." if said["wakes"] else "; at the moment a ready thread starts none (switched off)."))
         if said["findings_error"]:
             unread.append(f"the newest findings ({said['findings_error']}); last read {_clock(said['findings_read_at']) or 'never since orion-mind started'}")
-        for t in v["threads"]:
-            lines.append(f"thread {t['thread_id']}: {t['why']}")
-            lines += [_cut(f"  - {f['label']}") for f in t["findings"][:2]]
-            if len(t["findings"]) > 2:
-                lines.append(f"  - and {len(t['findings']) - 2} more")
-        for k in v["looks"]:
+        elif not said["regions_read"]:
+            unread.append("whether the changes the sentinels found are still there; those findings wait until it can be read")
+        for k in v["looks"][:LOOKS_SHOWN]:
             lines.append(_cut(f"look Prime asked for: {k['why']} (from {k['start']}): {k['became']}" + (f", {k['reason']}" if k["reason"] else "")))
+        if len(v["looks"]) > LOOKS_SHOWN:
+            lines.append(f"and {len(v['looks']) - LOOKS_SHOWN} more looks in the file.")
         if v["refused"]:
             lines.append(f"{len(v['refused'])} answer(s) were refused; the file says why.")
         if v["dropped"]:
             lines.append("Dropped because the agenda was full: " + ", ".join(f"{d['n']} {d['what']}" for d in v["dropped"]) + ".")
+        for t in v["threads"][:THREADS_SHOWN]:     # last, so that a full agenda cuts none of the lines above
+            lines.append(f"thread {t['thread_id']}: {t['why']}")
+            more = f" (and {len(t['findings']) - 1} more findings)" if len(t["findings"]) > 1 else ""
+            lines += [_cut(f"  - {t['findings'][0]['label']}") + more] if t["findings"] else []
+        if len(v["threads"]) > THREADS_SHOWN:
+            lines.append(f"and {len(v['threads']) - THREADS_SHOWN} more threads in the file.")
+    except AgendaOff:
+        full["agenda"] = None
+        lines.append("Agenda: switched off. orion-mind has no address for the explorers (PRIME_EXPLORER_URL is empty), so it reads no findings.")
     except MindError as exc:
         unread.append(f"the agenda: {exc}")
     if not full:
@@ -217,7 +239,7 @@ def thread(thread_id: str, rows: Rows, get: Optional[Get] = None) -> tuple[list[
     items = {i.item_id: i for i in agenda.items}
     finding_ids = [items[i].finding_id for i in live.item_ids if i in items and items[i].finding_id]
     found = _evidence(finding_ids, rows, unread)
-    words = _words([*av.refs_of(agenda), *(r for f in (found or {}).values() for r in f["evidence_refs"])], rows, unread)
+    words = _words([*av.refs_of(agenda, tid), *(r for f in (found or {}).values() for r in f["evidence_refs"])], rows, unread)
     t = av.thread_view(live, items, words)
     lines = [f"thread {tid}: {t['why']}",
              f"Opened {_clock(t['opened_at'])}. " + (f"Prime last saw it {_clock(t['seen_by_prime_at'])}." if t["seen_by_prime_at"] else "Prime has not seen it yet."),
@@ -237,7 +259,7 @@ def thread(thread_id: str, rows: Rows, get: Optional[Get] = None) -> tuple[list[
 
 def _stored(tid: str, rows: Rows, unread: list[str]) -> tuple[list[str], dict[str, Any]]:
     try:
-        items = rows("SELECT finding_id, label, state, outcome, reason, opened_at, closed_at, direction, prime_answer FROM prime_agenda_item "
+        items = rows("SELECT finding_id, regexp_replace(label, '[[:space:]]+', ' ', 'g') AS label, state, outcome, opened_at, closed_at, direction, prime_answer FROM prime_agenda_item "
                      f"WHERE thread_id = '{tid}' AND kind = 'finding' ORDER BY opened_at")
     except RuntimeError as exc:
         where = f"COULD NOT READ {unread[0]}" if unread else "it is not on the live agenda"

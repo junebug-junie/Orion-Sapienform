@@ -17,8 +17,8 @@
     join: {label: 'Join', help: 'These two threads are about the same thing. They become one.', join: true},
     split: {label: 'Split', help: 'Tick the findings that are about something else. They get their own thread.', pick: true},
     narrow: {label: 'Look at less', help: 'Keep looking, but leave something out, or look only at some kinds of records.', where: true, domains: true},
-    widen: {label: 'Look wider', help: 'Take in more. With no kind of record ticked, an earlier limit is lifted.', where: true, domains: true},
-    stop: {label: 'Stop looking', help: 'Ends the looks that are running on this. It needs a reason.', reason: true},
+    widen: {label: 'Look wider', help: 'Take in more. What was left out before stays out, until you choose "look here first" for it.', where: true, domains: true},
+    stop: {label: 'Stop looking', help: 'Ends the looks that are still running on this. If none is running, nothing changes. It needs a reason.', reason: true},
   };
 
   function ago(iso, nowMs) {
@@ -40,7 +40,10 @@
     if (s.findings_error) {
       warnings.push(`The newest findings could not be read (${s.findings_error}). ${s.findings_read_at
         ? `What you see here is from ${ago(s.findings_read_at, nowMs)}.` : 'None has been read since Prime\'s service started.'}`);
-    } else if (s.findings_read_at) lines.push(`Findings were last read ${ago(s.findings_read_at, nowMs)}.`);
+    } else {
+      if (s.findings_read_at) lines.push(`Findings were last read ${ago(s.findings_read_at, nowMs)}.`);
+      if (!s.regions_read) warnings.push('It could not be read whether the changes the sentinels found are still there. Those findings wait until it can.');
+    }
     if (s.words_error) warnings.push(`The names of some records could not be read (${s.words_error}), so you see what kind they are and the start of their id.`);
     return {lines, warnings};
   }
@@ -72,7 +75,8 @@
     return notes;
   }
 
-  // The body of the POST. `target` is a thread or a look. Findings are always named, so one that joined after she looked is not answered by this.
+  // The body of the POST. `target` is a thread or a look. What closes or moves findings names them, so one that joined after she looked is
+  // not answered by it. The other answers are about the whole thread, with the looks Prime asked for on it, so they name none.
   function answerBody(action, target, form) {
     const body = {action};
     const open = (target.findings || []).filter((f) => f.can_answer);
@@ -109,7 +113,6 @@
     let timer = null;
     let sending = false;
     let readSeq = 0;
-    let drawnSeq = 0;
     let answering = null;  // the open answer form: {key, action}. The list is not redrawn under it.
     let state = null;
 
@@ -119,6 +122,7 @@
       if (text !== undefined) node.textContent = text;
       return node;
     }
+    const say = (text) => { notice.textContent = `${new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}: ${text}`; };
     const small = (text, tone) => make('div', `text-[11px] ${tone || 'text-gray-400'}`, text);
 
     function section(title, about) {
@@ -193,9 +197,10 @@
           refs.push([thing.ref, choice]);
           box.append(row);
         });
+        if (about.length > 20) box.append(small(`${about.length - 20} more things are not listed here.`, 'text-gray-500'));
       }
       if (a.domains) {
-        box.append(small('Only these kinds of records (none ticked: no limit):', 'text-gray-500'));
+        box.append(small(`Only these kinds of records (none ticked: an earlier limit ${action === 'widen' ? 'is lifted' : 'stays'}):`, 'text-gray-500'));
         Object.entries(DOMAINS).forEach(([name, words]) => domains.push([name, tick(words, box)]));
       }
       const reason = make('textarea', 'w-full rounded border border-gray-700 bg-gray-900 px-2 py-1 text-[11px] text-gray-200');
@@ -215,24 +220,35 @@
         said.textContent = missing(action, filled);
         if (said.textContent || sending) return;
         sending = true;
-        send.disabled = true;
+        readSeq += 1;  // a read that is under way shows the list from before this answer
+        const held = [...body.querySelectorAll('button, textarea, input, select')].filter((n) => !n.disabled);
+        held.forEach((n) => { n.disabled = true; });
+        said.textContent = 'Sending...';
+        let done = null;
+        let failed = null;
         try {
-          const done = await call(`/api/prime-agenda/${encodeURIComponent(key)}/answer`, {
+          done = await call(`/api/prime-agenda/${encodeURIComponent(key)}/answer`, {
             method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(answerBody(action, target, filled)),
           });
-          close();
-          notice.textContent = done.saved === false
-            ? 'Your answer was taken, but it is not saved yet. Prime\'s service tries again by itself. If it restarts first, the answer is lost.'
-            : 'Your answer was taken.';
-          sending = false;
-          await refresh(true);
         } catch (err) {
-          said.textContent = `Not taken: ${err.message}`;
-          if (err.status === 504) said.textContent = err.message;
-        } finally {
-          sending = false;
-          send.disabled = false;
+          failed = err;
         }
+        sending = false;
+        held.forEach((n) => { n.disabled = false; });
+        // The window can be closed by now, so the outcome is also said above the list.
+        if (!failed) {
+          say(done.saved === false
+            ? `"${a.label}" was taken, but it is not saved yet. Prime's service tries again by itself. If it restarts first, the answer is lost.`
+            : `"${a.label}" was taken.`);
+        } else if (failed.status && failed.status !== 504) {
+          said.textContent = `Not taken: ${failed.message} Cancel shows the list as it is now.`;
+          say(`"${a.label}" was not taken: ${failed.message}`);
+          return;
+        } else {  // nobody knows, so she needs the list as it is now
+          say(failed.status ? failed.message : 'Hub gave no reply, so it is not known whether your answer was taken. Look at the list before you try again.');
+        }
+        close();
+        await refresh();
       }, true);
       row.append(send, button('Cancel', () => { close(); refresh(); }));
       box.append(reason, said, row);
@@ -349,7 +365,7 @@
       return data;
     }
 
-    async function refresh(keepNotice) {
+    async function refresh() {
       if (answering || sending) return;
       const seq = ++readSeq;
       let next = null;
@@ -359,9 +375,7 @@
       } catch (err) {
         failed = err;
       }
-      if (answering || sending || seq < drawnSeq) return;
-      drawnSeq = seq;
-      if (keepNotice !== true) notice.textContent = '';
+      if (answering || sending || seq !== readSeq) return;
       if (next) { render(next); return; }
       // What could not be read must not look like an empty list, nor keep showing an old one.
       state = null;

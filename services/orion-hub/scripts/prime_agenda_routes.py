@@ -83,7 +83,8 @@ def _read_words(refs: list[str]) -> dict[str, str]:
     with module_engine("prime_agenda", uri).connect() as conn, conn.begin():
         conn.execute(text("SET TRANSACTION READ ONLY"))
         conn.execute(text(f"SET LOCAL statement_timeout = {WORDS_TIMEOUT_MS}"))
-        return agenda_view.words_of(conn.exec_driver_sql(sql).mappings())
+        # no_parameters: a "%" in a ref is a character, not a place for a value
+        return agenda_view.words_of(conn.execution_options(no_parameters=True).exec_driver_sql(sql).mappings())
 
 
 @router.get("/state")
@@ -104,12 +105,13 @@ async def prime_agenda_state(request: Request) -> dict[str, Any]:
         body = resp.json()
         agenda = PrimeAgendaV1.model_validate(body["agenda"])
         out = {"on": True, "wakes": bool(body["wakes"]), "wakes_used": int(body["wakes_used_24h"]), "wakes_budget": int(body["wakes_budget"]),
-               "findings_read_at": body["findings_read_at"], "findings_error": body["findings_error"]}
+               "findings_read_at": body["findings_read_at"], "findings_error": body["findings_error"], "regions_read": bool(body["regions_read"])}
     except (KeyError, TypeError, ValueError) as exc:
         raise HTTPException(502, f"Hub does not understand the agenda Prime's service sent ({type(exc).__name__}).") from exc
-    words, words_error = {}, None
+    refs = agenda_view.refs_of(agenda)
+    words, words_error = {}, f"only {agenda_view.WORDS_REFS_MAX} of {len(refs)} were asked for" if len(refs) > agenda_view.WORDS_REFS_MAX else None
     try:
-        words = await asyncio.to_thread(_read_words, agenda_view.refs_of(agenda))
+        words = await asyncio.to_thread(_read_words, refs)
     except Exception as exc:  # noqa: BLE001 -- the agenda is still true; its records show as a kind and an id
         logger.warning("prime_agenda_words_unread err=%s", type(exc).__name__)
         words_error = type(exc).__name__

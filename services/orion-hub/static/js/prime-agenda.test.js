@@ -18,6 +18,7 @@ test('the thoughts used, a switched-off wake and stale findings each have their 
   assert.match(summary({...STATE, wakes: false}, NOW).lines.join(' '), /switched off/);
   const stale = summary({...STATE, findings_error: 'no answer', words_error: 'TimeoutError'}, NOW);
   assert.match(stale.warnings.join(' '), /could not be read \(no answer\)\. What you see here is from 60 min ago.*names of some records/);
+  assert.match(summary({...STATE, regions_read: false}, NOW).warnings[0], /could not be read whether the changes/);
   assert.match(summary({...STATE, findings_error: 'no answer', findings_read_at: null}, NOW).warnings[0], /None has been read since/);
 });
 
@@ -109,18 +110,50 @@ test('read, answer, refusal, unreadable', {skip: !JSDOM && 'jsdom not installed'
   click(form().querySelector('button'));
   await settle();
   assert.match(form().textContent, /Not taken: it was answered a moment ago/);
+  assert.match(el('primeAgendaNotice').textContent, /"Set aside" was not taken: it was answered/);
   assert.equal(form().querySelector('textarea').value, 'old news');
 
   // Taken but not saved is said.
+  // While it is on its way nothing else can be pressed, and a read that began before it does not draw the old list.
   posted = {ok: true, body: {answered: true, saved: false}};
+  let arrive = null;
+  const direct = globalThis.fetch;
+  globalThis.fetch = (url, options = {}) => (options.method === 'POST' ? new Promise((ok) => { arrive = () => ok(direct(url, options)); }) : direct(url, options));
   click(form().querySelector('button'));
   await settle();
+  assert.equal(action('keep').disabled, true);
+  assert.ok([...form().querySelectorAll('button')].every((b) => b.disabled), 'Cancel too');
+  arrive();
+  await settle();
+  globalThis.fetch = direct;
   const sent = calls.filter((c) => c.options.method === 'POST').pop();
   assert.equal(sent.url, `/api/prime-agenda/${READY.thread_id}/answer`);
   assert.equal(sent.options.headers['X-Requested-With'], 'orion-hub');
   assert.deepEqual(JSON.parse(sent.options.body), {action: 'set_aside', item_ids: READY.findings.map((f) => f.item_id), reason: 'old news'});
   assert.match(el('primeAgendaNotice').textContent, /not saved yet/);
   assert.equal(form(), null);
+
+  // Nobody knows whether it was taken: the form goes, and the list is read again.
+  click(action('keep'));
+  posted = {ok: false, status: 504, body: {detail: 'No reply came back.'}};
+  const reads = calls.length;
+  click(form().querySelector('button'));
+  await settle();
+  assert.equal(form(), null);
+  assert.equal(calls.length, reads + 2, 'the answer, then the list');
+  assert.match(el('primeAgendaNotice').textContent, /No reply came back/);
+
+  // Of two reads that overlap, only the newest is drawn.
+  const replies = [];
+  globalThis.fetch = () => new Promise((ok) => replies.push((b) => ok({ok: true, status: 200, json: async () => b})));
+  const both = [panel.refresh(), panel.refresh()];
+  replies[0]({on: false});
+  await settle();
+  assert.doesNotMatch(body(), /switched off/);
+  replies[1](labelled);
+  await Promise.all(both);
+  assert.match(body(), /Open threads \(2\)/);
+  globalThis.fetch = direct;
 
   // Unreadable, switched off and empty are three different pages.
   read = {ok: false, status: 503, body: {detail: 'agenda_unread'}};

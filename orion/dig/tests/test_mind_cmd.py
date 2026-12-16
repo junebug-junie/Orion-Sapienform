@@ -5,13 +5,14 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import urllib.error
 
 import pytest
 
 from orion.dig import __main__ as dig
 from orion.dig import mind
-from orion.prime.tests.agenda_world import DOCK, T0, WORDS, busy, upstream
+from orion.prime.tests.agenda_world import DOCK, T0, WORDS, busy, long_one, upstream
 
 PRESENCE = {"presence": "present", "activation": "low_activity", "reason": "thought_ended", "cause_ref": None, "body": "idle",
             "since": "2026-12-16T20:33:06Z", "as_of": "2026-12-16T22:52:59Z", "unread": []}
@@ -43,7 +44,7 @@ class Psql:
         if source in self.fail:
             return f'psql:<stdin>:2: ERROR:  permission denied for table {source.split(".")[-1]}', 3
         if source == "orion_scope.exploration_work" and "GROUP BY" in sql:
-            return table([{"kind": "explorer", "state": "done", "n": 12, "running": 0, "last": "2026-12-16T22:00:00Z"}]), 0
+            return table([{"kind": "explorer", "state": "done", "n": 12, "last": "2026-12-16T22:00:00Z"}]), 0
         if source == "orion_scope.exploration_work":
             return table([{"kind": "explorer", "domain": "memory", "start_ref": DOCK, "state": "running", "waiting_on": ""}]), 0
         if source == "orion_scope.scout_look":
@@ -77,7 +78,7 @@ def test_mind_now_prints_every_part(out):
     text = dig.cmd_mind_now(out, psql, get)
     assert "COULD NOT READ" not in text
     assert "Prime: present, low_activity, since 2026-12-16 20:33Z (thought_ended)." in text
-    assert "Explorers, looks asked for in the last 24 h: 12 done." in text and "now running: memory, from referent 11111111" in text
+    assert "Explorers, looks asked for in the last 24 h or still open: 12 done." in text and "now running: memory, from referent 11111111" in text
     assert "Sentinels, looks in the last 24 h: 9 inconclusive." in text
     assert "Agenda: 2 open thread(s), 1 ready. Findings started 3 of at most 8 thoughts in 24 h." in text
     assert f"thread {THREAD}: Ready: findings from 2 separate sources point at it." in text
@@ -107,7 +108,6 @@ def test_a_part_that_fails_says_so_and_the_rest_is_there(out, fail, said, still)
 @pytest.mark.parametrize("ask, why", [
     (refused(404, "Not Found"), "this version of orion-mind has no agenda yet"),
     (refused(503, "agenda_unread: the saved agenda does not parse"), "agenda_unread: the saved agenda does not parse"),
-    (refused(404, "the agenda is off (PRIME_EXPLORER_URL is empty)"), "the agenda is off"),
     (lambda path: {"agenda": {}}, "an agenda dig does not understand"),
     (lambda path: {**upstream(AGENDA), "agenda": {"epoch": "x"}}, "an agenda dig does not understand")])
 def test_an_agenda_that_cannot_be_read_is_never_an_empty_one(out, ask, why):
@@ -118,6 +118,40 @@ def test_an_agenda_that_cannot_be_read_is_never_an_empty_one(out, ask, why):
 def test_findings_that_stopped_coming_in_are_said(out):
     old = lambda path: PRESENCE if path == "/presence" else upstream(AGENDA, findings_error="orion-explorer did not answer")  # noqa: E731
     assert "COULD NOT READ the newest findings (orion-explorer did not answer); last read 2026-12-16 17:00Z" in dig.cmd_mind_now(out, Psql(), old)
+
+
+def test_regions_that_could_not_be_read_are_said(out):
+    half = lambda path: PRESENCE if path == "/presence" else upstream(AGENDA, regions_read=False)  # noqa: E731
+    assert "COULD NOT READ whether the changes the sentinels found are still there" in dig.cmd_mind_now(out, Psql(), half)
+
+
+def test_switched_off_is_not_unread_and_not_empty(out):
+    off = refused(404, "the agenda is off (PRIME_EXPLORER_URL is empty)")
+    text = dig.cmd_mind_now(out, Psql(), lambda path: PRESENCE if path == "/presence" else off(path))
+    assert "Agenda: switched off." in text and "COULD NOT READ" not in text and "open thread(s)" not in text
+
+
+def test_the_states_asked_for_are_the_ones_the_explorer_stores():
+    from typing import get_args
+
+    from orion.schemas.exploration import ExplorationWorkV1
+    states = set(get_args(ExplorationWorkV1.model_fields["state"].annotation))
+    for sql in (mind.WORK_SQL, mind.NOW_SQL):
+        asked = set(re.findall(r"'(\w+)'", sql.split("state IN (")[1].split(")")[0]))
+        assert asked == states - {"done", "refused", "failed", "stopped"}
+
+
+def test_a_full_agenda_still_says_what_was_dropped_and_refused(out):
+    """The threads come last and are capped, so the page never loses the lines about the agenda itself."""
+    long = long_one().model_copy(update={"dropped": {"open_items": 3}, "refused": AGENDA.refused, "looks": AGENDA.looks})
+    text = dig.cmd_mind_now(out, Psql(), lambda path: PRESENCE if path == "/presence" else upstream(long))
+    assert "41 open thread(s), 1 ready" in text and "Dropped because the agenda was full: 3 open findings." in text and "answer(s) were refused" in text
+    assert "and 33 more threads in the file." in text and "the rest is in the file)" not in text
+
+
+def test_names_over_the_limit_are_said(out, monkeypatch):
+    monkeypatch.setattr(mind.av, "WORDS_REFS_MAX", 2)
+    assert "too many for one read" in dig.cmd_mind_now(out, Psql(), get)
 
 
 def test_nothing_readable_is_an_error_and_not_a_page(out):

@@ -18,7 +18,7 @@ from orion.prime.agenda import SUPPORTS_TO_RIPEN, ripe_threads, support_groups
 from orion.schemas.agenda import AgendaDirectionV1, AgendaItemV1, AgendaThreadV1, CommissionedLookV1, PrimeAgendaV1
 
 WORDS_CAP = 110
-WORDS_REFS_MAX = 600    # refs asked for in one read
+WORDS_REFS_MAX = 3000   # refs asked for in one read
 REF_IN_LABEL = re.compile(r"(?<![\w:])[a-z][a-z_]*:[^\s“”]+")
 
 READY = {
@@ -80,11 +80,12 @@ def say(label: str, refs: Iterable[str], words: Mapping[str, str] = {}) -> str:
     return f"{label} {plain(whole, words)} ..." if cut else label
 
 
-def refs_of(agenda: PrimeAgendaV1) -> list[str]:
-    """Every ref ``view`` can print."""
-    out = [r for t in agenda.threads if t.state != "closed" for r in t.core_refs]
-    out += [r for k in agenda.looks for r in (k.start_ref, *k.prefer_refs, *k.avoid_refs)]
-    for i in sorted(agenda.items, key=lambda i: (i.state == "open", i.opened_at), reverse=True):
+def refs_of(agenda: PrimeAgendaV1, thread_id: Optional[str] = None) -> list[str]:
+    """Every ref ``view`` can print, or ``thread_view`` for one thread."""
+    of = lambda x: thread_id is None or x.thread_id == thread_id  # noqa: E731
+    out = [r for t in agenda.threads if of(t) and (thread_id or t.state != "closed") for r in t.core_refs]
+    out += [r for k in agenda.looks if of(k) for r in (k.start_ref, *k.prefer_refs, *k.avoid_refs)]
+    for i in sorted(filter(of, agenda.items), key=lambda i: (i.state == "open", i.opened_at), reverse=True):
         out += [*i.refs, *named_in(i.label), *(i.direction.prefer_refs + i.direction.avoid_refs if i.direction else [])]
     return list(dict.fromkeys(out))
 
@@ -118,7 +119,8 @@ FROM temporal_self_event WHERE event_id = ANY({array(refs, 'text')})"""]
     if turns := ids("chat_turn"):
         parts.append(f"SELECT 'chat_turn:' || correlation_id, 'chat: ' || left(prompt, 200), 0 FROM chat_history_log WHERE correlation_id = ANY({array(turns, 'text')}) "
                      "AND btrim(coalesce(prompt, '')) <> ''")
-    return "SELECT DISTINCT ON (ref) ref, words FROM (" + " UNION ALL ".join(parts) + ") w ORDER BY ref, rank"
+    # One line for each record: psql's own notes are told from rows by how a line starts.
+    return "SELECT DISTINCT ON (ref) ref, regexp_replace(words, '[[:space:]]+', ' ', 'g') AS words FROM (" + " UNION ALL ".join(parts) + ") w ORDER BY ref, rank"
 
 
 def words_of(rows: Iterable[Mapping[str, Any]]) -> dict[str, str]:

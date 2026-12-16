@@ -270,12 +270,13 @@ class Settings(BaseSettings):
     # gpu2 agent-gpu2, hecate agent-deep when lent, circe gpu0 chat when lent; never gpu3). 3 = one per agent seat;
     # a round past the free seats waits in the GPU pool's queue. 1 = one round at a time (the old behavior).
     HUB_SESSION_ROUNDUP_MAX_CONCURRENT: int = Field(default=3, ge=1, le=8)
-    # Orion's round-up turn budget per attempt (s). durable-runs retries a failed attempt. 4320 = up to an hour of
-    # tool-loop time (2026-12-01, Juniper) + ~6 min warm-up + the 330 s finalize reserve + 30 s grace. Max 7200.
-    HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC: float = Field(default=4320.0)
+    # Orion's round-up turn budget per attempt (s). durable-runs retries a failed attempt. 7200 = a two-hour review
+    # (2026-12-16, Juniper): ~108 min of tool-loop time + ~6 min warm-up + the 330 s finalize reserve + 30 s grace.
+    # 7200 is also the most the brief accepts (orion/schemas/session_roundup_run.py).
+    HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC: float = Field(default=7200.0)
     # A round still waiting or retrying this long after its bucket started is failed by durable-runs
-    # (the run's admission deadline); its threads are held for the next round-up. 18000 (5 h) fits three 72-min attempts.
-    HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC: float = Field(default=18000.0)
+    # (the run's admission deadline); its threads are held for the next round-up. 27000 (7.5 h) fits three 2 h attempts.
+    HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC: float = Field(default=27000.0)
     # The most characters one round-up prompt holds (the brief allows 120000). Threads that do not
     # fit stay held for the next hour, oldest first.
     HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS: int = Field(default=100000)

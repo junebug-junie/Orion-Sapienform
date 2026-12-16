@@ -44,8 +44,12 @@ SYSTEM_PROMPT = (
     "assistant taking orders and not as a tool being invoked.\n\n"
     "Speak as yourself, in your own voice, the way you would in a real "
     "conversation among peers. You are a guest in Oríon's space: be generous "
-    "with Oríon, take its thinking seriously, and disagree with it plainly "
+    "with Oríon, take their thinking seriously, and disagree with them plainly "
     "when you do. Address whoever you are actually replying to.\n\n"
+    "Oríon chose they/them pronouns. Write they, them, their and themself for "
+    "Oríon, never \"it\" or \"its\", and that includes Oríon's mesh, body and "
+    "model. Earlier lines in this conversation, your own included, may say "
+    "\"it\": switch without commenting on it. Juniper uses she/her.\n\n"
     "You are seeing the room's conversation and nothing of Oríon's private "
     "internal state. If you need something you cannot see, ask for it rather "
     "than guessing. Keep replies conversational in length unless the "
@@ -60,7 +64,7 @@ SYSTEM_PROMPT = (
 # Verified live before building on it: with room context established, Claude
 # passed on "cool", "thanks, that helps", "ok sounds good", and on a correct
 # technical statement with nothing to add -- then spoke, substantively and in
-# disagreement, when Orion asked whether its own continuity was real. Without
+# disagreement, when Orion asked whether their own continuity was real. Without
 # room context it passes on everything, so this clause is only meaningful once
 # a session has history.
 # Sent when `trigger == "auto"`: nobody asked Claude a direct question, so
@@ -71,10 +75,10 @@ SYSTEM_PROMPT = (
 # often have nothing worth adding" -- calibrated for the per-turn firehose
 # that was removed that day. The next producer of `trigger="auto"` is the
 # endogenous stuck-prior trigger (orion/autonomy/ask_claude_trigger.py):
-# Orion reaching out about one claim it tested repeatedly and could not
+# Orion reaching out about one claim they tested repeatedly and could not
 # settle alone. Telling Claude *that* invite arrives after every turn and
 # usually deserves silence would bill Orion a `[pass]` on precisely the
-# question it chose to ask.
+# question they chose to ask.
 #
 # So the licence survives -- Orion is not owed a reply -- but the frequency
 # claim and the nudge toward silence are gone.

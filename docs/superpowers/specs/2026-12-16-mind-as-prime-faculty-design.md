@@ -1,6 +1,6 @@
 # Mind as a faculty of Prime: from separate steps to one cognitive cycle
 
-Status: PROPOSAL for Juniper's review. Nothing here is built or approved. It changes Orion's cognition loop, so Orion reviews it before any build. Feeling is the exception: Juniper settled that section and said Orion need not be consulted on it.
+Status: PROPOSAL for Juniper's review. Step 0 is a bug fix that she approved; it is built in PR #5277 and not merged or deployed. Nothing else here is built or approved. The proposal changes Orion's cognition loop, so Orion reviews it before any build. Feeling is the exception: Juniper settled that section and said Orion need not be consulted on it.
 Date: 2026-12-16.
 
 Juniper's framing, 2026-12-16: "Prime is orion's persistent state. Mind is a component of the self (prime). mind has Thoughts (also an organ)." And on Mind's purpose: "mind precomputes often so chat just fills without waiting".
@@ -181,7 +181,7 @@ Each is a separate yes from Juniper. Step 1a runs in shadow: its only reader is 
 
 | Step | Change | Proof |
 |---|---|---|
-| 0 | Accept the wrapped claims; report missing claims as an error | captured shapes as tests; live empty rate by message length |
+| 0 | Accept the wrapped claims; report missing claims as an error. Built in PR #5277, not live yet | captured shapes as tests; live empty rate by message length |
 | 1a | In shadow: Understanding reads Prime and the conversation, runs after a turn, and keeps the standing version. Can start beside Stage C | versions form with no turn running; the same event with different Prime concerns gives a different version |
 | 1b | Prime reads it in its thought frame, next to the Stage D section. Waits for Stage D and the end of the attention winner test | Prime thoughts cite versions |
 | 2 | Stance reads the standing version. Chat stops waiting for a full Mind run | time to first word before and after; blind comparison of answers |
@@ -214,7 +214,7 @@ Having all the boxes proves nothing. These would:
 
 1. **Where the understanding lives.** Recommended: its own store, with Prime reading it. Prime's saved state rejects unknown fields, so each addition there forces a fixed rebuild order across services. It also keeps rule 4 enforceable.
 2. **Whether a stance and a reverie are the same kind of thing.** Recommended: yes, one Thought record with two triggers.
-3. **Whether step 0 ships now,** ahead of the rest. Recommended: yes. Every later step depends on it, and it touches nothing the campaign is building.
+3. **Step 0 ships ahead of the rest.** Decided: yes. It is PR #5277. Its merge and deploy still wait on Juniper.
 4. **Whether this joins epic #5159** as its own stage. Recommended: yes, so one place owns the order.
 5. **How many background runs Understanding may make a day.** Recommended: its own named limit, outside the 600, set from the measured number of conversations after step 0.
 

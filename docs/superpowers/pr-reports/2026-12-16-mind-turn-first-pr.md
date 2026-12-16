@@ -113,7 +113,7 @@ A review in a subagent, by hand because the review skill was not available there
 - If the caller gives up first (210 s), the run is not stored, so the longest waits appear only in the log line. Stored waits read low (issue #5295).
 - Turns in a third-party room carry no Juniper mark, so they stay in the background lane.
 
-Orion's first review asked 11 questions. It led to the reply-channel fix here, and to issues #5295, #5296, #5297 and #5298. The reply-channel fix had no separate subagent review.
+Orion's first review asked 11 questions. It led to the reply-channel fix here, and to issues #5295, #5297 and #5298. The reply-channel fix had no separate subagent review.
 
 ## Restart required
 
@@ -123,7 +123,13 @@ After merge, and only with Juniper's yes:
 scripts/safe_docker_build.sh orion-mind up -d --build
 ```
 
-Prime pauses for about 7 seconds, plus stopping the old container. A Mind run in progress is cut. The image running now has no health field for that, so check the log first.
+Prime pauses for about 7 seconds, plus stopping the old container. A Mind run in progress is cut. The image running now has no health field for that, so check its log just before:
+
+```bash
+docker logs -t orion-mind 2>&1 | grep -E "mind_llm_run_start|POST /v1/mind/run" | tail -1
+```
+
+If the last line is a `mind_llm_run_start` less than 180 seconds old, a run is in progress: wait. If it is older, or the last line is a `POST`, nothing is running.
 
 ## Risks / concerns
 

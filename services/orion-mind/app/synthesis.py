@@ -248,6 +248,55 @@ def try_wrap_claims_array_root(raw: list[Any]) -> tuple[dict[str, Any] | None, b
     return out, True
 
 
+_WRAPPER_KEY = "semantic_synthesis"
+_WRAPPER_PARENT_KEY = "mind"
+WRAPPED_ROOT_NOTE = "normalized_from_wrapped_root"
+
+
+def unwrap_semantic_root(raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Lift claims the model nested under ``semantic_synthesis`` back to the root.
+
+    The 9B on typed turns often returns a complete reply one level too deep. Replayed 2026-12-16, 9 of
+    18 typed messages came back in one of these shapes:
+    ``{"semantic_synthesis": [claims]}``, ``{"semantic_synthesis": {"claims": [claims]}}``,
+    ``{"mind": {"semantic_synthesis": [claims]}}``. ``claims`` defaults to [] in the contract, so every
+    one validated as an empty synthesis and the claims were lost with no error.
+
+    Only the nesting changes: the lifted reply then takes the same validation as an unwrapped one."""
+    if not _claims_list_empty(raw):
+        return raw, False
+    holder = raw
+    if _WRAPPER_KEY not in holder and isinstance(raw.get(_WRAPPER_PARENT_KEY), dict):
+        holder = raw[_WRAPPER_PARENT_KEY]
+    inner = holder.get(_WRAPPER_KEY)
+    if isinstance(inner, list):
+        out = {k: v for k, v in holder.items() if k != _WRAPPER_KEY}
+        out["claims"] = inner
+    elif isinstance(inner, dict):
+        out = dict(inner)
+    else:
+        return raw, False
+    if "claims" in raw and _claims_list_empty(out) and not _is_bare_semantic_claim_root(out):
+        return raw, False
+    diagnostics = out.get("diagnostics")
+    if diagnostics is None or isinstance(diagnostics, dict):
+        diagnostics = dict(diagnostics or {})
+        notes = diagnostics.get("notes")
+        if notes is None or isinstance(notes, list):
+            diagnostics["notes"] = [*(notes or []), WRAPPED_ROOT_NOTE]
+        out["diagnostics"] = diagnostics
+    return out, True
+
+
+def _claims_missing(raw: dict[str, Any]) -> bool:
+    """No ``claims`` key at all, which is not the same as ``"claims": []`` (nothing to claim)."""
+    return "claims" not in raw and not _is_bare_semantic_claim_root(raw)
+
+
+def _root_keys_for_error(raw: dict[str, Any]) -> str:
+    return ",".join(str(k)[:40] for k in list(raw)[:5]) or "none"
+
+
 def coerce_semantic_llm_root(raw: Any) -> tuple[dict[str, Any] | None, bool, str | None]:
     """Normalize common non-object LLM JSON roots before schema validation.
 
@@ -501,8 +550,17 @@ def run_semantic_synthesis(
             telemetry.error = "semantic_schema_invalid:not_object"
         return None, "semantic_schema_invalid", telemetry
 
-    synthesis, normalized_from_shape = _validate_semantic_raw(raw)
-    normalized_from_shape = normalized_from_shape or normalized_from_root
+    unwrapped, normalized_from_wrapper = unwrap_semantic_root(raw)
+    if _claims_missing(unwrapped):
+        # The contract defaults claims to [], so without this a reply in an unknown shape reads as
+        # "the model had nothing to claim". Name the keys it did send, so a new shape can be found.
+        telemetry.validation_ok = False
+        telemetry.status = "schema_invalid"
+        telemetry.error = f"semantic_schema_invalid:claims_missing:root_keys={_root_keys_for_error(raw)}"
+        return None, "semantic_schema_invalid", telemetry
+
+    synthesis, normalized_from_shape = _validate_semantic_raw(unwrapped)
+    normalized_from_shape = normalized_from_shape or normalized_from_root or normalized_from_wrapper
     if synthesis is None:
         telemetry.validation_ok = False
         telemetry.ok = False

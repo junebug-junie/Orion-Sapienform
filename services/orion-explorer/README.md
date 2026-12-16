@@ -50,9 +50,11 @@ has anyone at the other end yet.
 
 ## Routes (port 8133)
 
-- `GET /health`: presence, what runs, the last error, and which sources cannot be read.
+- `GET /health`: presence, what runs, the last error, and which sources cannot be read. `graph` is how the newest graph read ended:
+  `failing since ...` after a FalkorDB restart took the login away (issue #5267). `scouts_shadow`: whether sentinel findings are held.
 - `GET /exploration/now`: what is in line and why it waits, the last 24 h by outcome, what a look costs by domain, and how long one
-  visit to everything takes at this pace.
+  visit to everything takes at this pace. `sentinel_changes` counts the sentinels' changes, and how many closed without a finding
+  (in shadow: all of them).
 - `GET /exploration/chain/{id}`: one chain, every step of every look, and its findings.
 
 ## First start, in order
@@ -61,8 +63,11 @@ has anyone at the other end yet.
 2. With Juniper's yes: `scripts/sql/2026-12-16_create_role_orion_explorer.sql` (one line in its header), then
    `python3 scripts/check_orion_explorer_writes_live.py`.
 3. With her yes: `scripts/sql/2026-12-16_grant_orion_readonly_exploration.sql`, then `python3 scripts/check_orion_readonly_blind_live.py`.
-4. With her yes: the graph user, `config/falkordb/orion_explorer.acl.md`. Without it every graph look is `unavailable`.
+4. With her yes: the graph user, `config/falkordb/orion_explorer.acl.md`, then `python3 scripts/check_orion_explorer_graph_live.py`.
+   Without it every graph look is `unavailable`. Both again after every FalkorDB restart.
 5. `scripts/safe_docker_build.sh orion-explorer up -d --build`.
+
+When shadow ended is in the ledger: each look stores the switch it was asked for under, `exploration_work.limits_json->>'scouts_shadow'`.
 
 To stop it: `EXPLORER_ENABLED=false` (no look starts, the routes answer), or Prime's own switch.
 
@@ -83,6 +88,6 @@ PYTHONPATH=../..:. python evals/run_live_look_eval.py --help # cost and findings
 - 300 looks made 127 connections, 14 gaps and 13 bridges. 108 looks opened records of two domains or more.
 - A random pair of named things that no record joins has a bridge in 0.24% of cases, so a bridge still says something.
 - **Convergence cannot fire yet.** No thing has links from two organs (0 of 12,039): memory, reading and curiosity each name their own
-  things. It needs the confirmed links of task C11, and their writer (issue #5113).
+  things. It needs the confirmed links of task C11, and their writer (issue #5252).
 - Of 40 possible links proposed, 1 was confirmed and 39 rejected: the same words are not evidence.
 - Graph looks have not been measured: there is no read-only user yet.

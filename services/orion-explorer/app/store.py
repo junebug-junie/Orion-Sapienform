@@ -74,6 +74,15 @@ WHERE l.status = 'changed' AND l.forecast_at > %(lo)s AND f.lately = 0 AND f.fai
                              AND p.region_id = l.region_id AND p.changed_since IS NOT DISTINCT FROM l.changed_since) END
 ORDER BY l.region_id, l.changed_since, l.forecast_at
 """
+# An episode is one region and one changed_since. Closed: the region has had a stable look since.
+SENTINEL_CHANGES = """
+SELECT count(*) AS episodes, count(*) FILTER (WHERE found) AS with_a_finding, count(*) FILTER (WHERE NOT found AND NOT closed) AS open_without_one,
+       count(*) FILTER (WHERE NOT found AND closed) AS closed_without_one
+  FROM (SELECT EXISTS (SELECT 1 FROM exploration_finding x WHERE x.kind = 'deviation' AND x.look_id = ANY(e.looks)) AS found,
+               EXISTS (SELECT 1 FROM scout_look n WHERE n.region_id = e.region_id AND n.status = 'stable' AND n.forecast_at > e.newest) AS closed
+          FROM (SELECT region_id, changed_since, array_agg(look_id) AS looks, max(forecast_at) AS newest
+                  FROM scout_look WHERE status = 'changed' GROUP BY 1, 2) e) t
+"""
 NOT_MADE_YET = {"UndefinedTable", "InsufficientPrivilege"}   # scout_look before its migration or its grant
 
 
@@ -227,6 +236,15 @@ FROM exploration_work WHERE finished_at > %(lo)s AND started_at IS NOT NULL AND 
             return []
         self.looks_error = None
         return rows
+
+    async def sentinel_changes(self) -> Optional[dict[str, int]]:
+        """How many of the sentinels' changes became a finding, and how many closed without one: in shadow, all of them. None: unread."""
+        try:
+            return dict((await self._do(SENTINEL_CHANGES))[0])
+        except Exception as exc:  # noqa: BLE001
+            if type(exc).__name__ not in NOT_MADE_YET:
+                raise
+            return None
 
     # --- findings and possible links -------------------------------------------------------------------------------------------
 

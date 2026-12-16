@@ -67,7 +67,7 @@ class ScoutStore:
         return self.db._all(
             "SELECT look_id, region_id, forecast_at, window_start, status, reason, changed_since, surprise_nats, silence_visible_h, "
             "independent, (opened_json->>'seconds')::float8 AS seconds, (opened_json->>'back_at')::timestamptz AS back_at, "
-            "nullif(forecast_json->'calibration', 'null') AS calibration "
+            "(grading_json->>'acts_checked')::int AS acts_checked, nullif(forecast_json->'calibration', 'null') AS calibration "
             "FROM scout_look WHERE scout = 'organ' AND forecast_at >= %s ORDER BY forecast_at", (since,))
 
     def looks(self, since: datetime) -> list[ScoutLookV1]:

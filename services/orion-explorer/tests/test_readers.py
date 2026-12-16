@@ -173,3 +173,23 @@ def test_readers_never_take_a_stored_ref_as_sql(db):
         assert got.status in ("not_found", "unavailable")
         assert (await r.rows("SELECT to_regclass('experience_edge') IS NOT NULL AS there"))[0]["there"]
     run(go)
+
+
+def test_health_says_the_graph_login_is_gone_and_since_when(monkeypatch):
+    """FalkorDB forgets the user at a restart (issue #5267). A client that was built is no proof of a login."""
+    from orion.substrate import neighborhood_backends
+
+    class NoRows(Readers):
+        async def rows(self, sql, **kw):
+            return []
+
+    def refused(*_):
+        raise PermissionError("invalid username-password pair")
+    r = NoRows(None, graph=object(), now=lambda: NOW.replace(microsecond=0))
+    assert r.graph_state() == "not read yet"
+    monkeypatch.setattr(neighborhood_backends, "read_falkor_neighborhood", refused)
+    got = asyncio.run(r.fresh().open("referent:referent-1", domain="graph"))
+    assert got.status == "unavailable"
+    assert r.graph_state() == f"failing since {NOW.replace(microsecond=0).isoformat()}: PermissionError: invalid username-password pair"
+    r.graph_read.update(error=None, since=None)
+    assert r.graph_state() == "ok"

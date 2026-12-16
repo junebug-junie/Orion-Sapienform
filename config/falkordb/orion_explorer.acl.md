@@ -30,7 +30,8 @@ add an ACL file on its data volume.
 
 ## To check
 
-As the new user, the first must answer a number and the other three must be refused:
+`python3 scripts/check_orion_explorer_graph_live.py`, after step 2 and after every FalkorDB restart. It asks FalkorDB what the user may do
+and runs nothing. By hand, as the new user, the first must answer a number and the other three must be refused:
 
 ```text
 GRAPH.RO_QUERY orion_substrate "MATCH (n) RETURN count(n)"

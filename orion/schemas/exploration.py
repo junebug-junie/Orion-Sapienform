@@ -69,6 +69,7 @@ class ExplorationLimitsV1(_Row):
     steps: int = 6
     db_seconds: float = 30.0
     wall_seconds: float = 300.0
+    scouts_shadow: Optional[bool] = None    # SCOUTS_SHADOW when the look was asked for: the first false row is when shadow ended
 
 
 class ExplorationWorkV1(_Row):

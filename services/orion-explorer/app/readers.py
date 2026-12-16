@@ -223,11 +223,22 @@ class Readers:
         self.seconds = 0.0          # every second spent reading
         self._limit_sec = 10.0
         self.starts_unread: dict[str, str] = {}     # domain -> why its starts could not be listed
-        self.graph_error: Optional[str] = None      # why there is no graph, for health
+        self.graph_error: Optional[str] = None      # why there is no graph client, for health
+        self.graph_read: dict[str, Any] = {}        # how the newest graph read ended: one dict for every worker's eyes
 
     def fresh(self) -> "Readers":
         """The same eyes with their own clock: one for each piece of work, so two workers never share a bill."""
-        return Readers(self.pool, graph=self.graph, role=self.role, skip_writers=self.skip, now=self.now)
+        eyes = Readers(self.pool, graph=self.graph, role=self.role, skip_writers=self.skip, now=self.now)
+        eyes.graph_read = self.graph_read
+        return eyes
+
+    def graph_state(self) -> str:
+        """For health. A client that was built proves no login: FalkorDB forgets the user when it restarts (issue #5267)."""
+        if self.graph is None:
+            return self.graph_error or "no graph client"
+        if not self.graph_read:
+            return "not read yet"
+        return "ok" if self.graph_read["error"] is None else f"failing since {self.graph_read['since']}: {self.graph_read['error']}"
 
     def limit(self, sec: float) -> None:
         """No statement from here on may run longer than this."""
@@ -417,6 +428,16 @@ class Readers:
         """The thing's neighborhood in the concept graph. No graph user: unavailable, never "no neighbours"."""
         if self.graph is None:
             raise RuntimeError("the read-only graph user is not set")
+        try:
+            found = await self._neighbours(got, node_id)
+        except BaseException as exc:     # also the timeout that cancels it
+            since = self.graph_read.get("since") if self.graph_read.get("error") else None
+            self.graph_read.update(error=f"{type(exc).__name__}: {exc}"[:200], since=since or self.now().isoformat(timespec="seconds"))
+            raise
+        self.graph_read.update(error=None, since=None)
+        return found
+
+    async def _neighbours(self, got: Opened, node_id: str) -> bool:
         from types import SimpleNamespace
 
         from orion.substrate.neighborhood import NeighborhoodRequestV1

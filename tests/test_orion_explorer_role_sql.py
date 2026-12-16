@@ -41,6 +41,17 @@ def test_the_live_check_expects_the_same_tables():
     assert mod.main(lambda _: 1 / 0) == 1
 
 
+def test_the_graph_login_check_fails_when_the_login_is_gone_or_too_strong():
+    spec = importlib.util.spec_from_file_location("graph_login", REPO / "scripts/check_orion_explorer_graph_live.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    allowed = {command for command, yes in mod.ASKED if yes}
+    no = "User orion_explorer has no permissions to run the 'x' command"
+    assert mod.main(lambda command: "OK" if command in allowed else no) == 0
+    assert mod.main(lambda command: "ERR User 'orion_explorer' not found") == 1
+    assert mod.main(lambda command: "OK") == mod.main(lambda command: no) == mod.main(lambda command: 1 / 0) == 1
+
+
 def test_the_example_names_the_role_with_no_password():
     env = (REPO / "services/orion-explorer/.env_example").read_text()
     assert "EXPLORER_PG_DSN=postgresql://orion_explorer:@orion-athena-sql-db:5432/conjourney" in env

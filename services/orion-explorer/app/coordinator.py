@@ -243,7 +243,8 @@ class Coordinator:
         chain = await self.store.chain_work(chain_id) if new is None else []
         recent = [] if mode == "check" else await self.store.recent_starts(now - rules.REPEAT_WINDOW)
         why_not = rules.why_refused(request, parent, chain, recent, now, self.limits, mode=mode, replay_passed=self.replay_passed)
-        limits = ExplorationLimitsV1(steps=self.s.look_steps, db_seconds=self.s.look_db_seconds, wall_seconds=self.s.look_wall_seconds)
+        limits = ExplorationLimitsV1(steps=self.s.look_steps, db_seconds=self.s.look_db_seconds, wall_seconds=self.s.look_wall_seconds,
+                                     scouts_shadow=self.s.scouts_shadow)
         work = ExplorationWorkV1(
             work_id=uuid4().hex, kind=request.kind, chain_id=chain_id, parent_id=parent.work_id if parent else None, domain=domain,
             start_ref=request.start_ref, mode=mode, depth=parent.depth + 1 if parent else 1, why=request.why, asked_by=asked_by,
@@ -460,7 +461,7 @@ class Coordinator:
 
     def health(self) -> dict[str, Any]:
         return {**self.last, "running": len(self._running), "starts": len(self.starts), "last_error": self.last_error,
-                "scout_looks": self.store.looks_error or "ok", "scouts_shadow": self.s.scouts_shadow, "starts_unread": self.readers.starts_unread, "graph": "ok" if self.readers.graph else self.readers.graph_error,
+                "scout_looks": self.store.looks_error or "ok", "scouts_shadow": self.s.scouts_shadow, "starts_unread": self.readers.starts_unread, "graph": self.readers.graph_state(),
                 "possible_links_error": self.proposer.last_error if self.proposer else None}
 
     async def report(self, *, hide: bool) -> dict[str, Any]:
@@ -471,7 +472,7 @@ class Coordinator:
         things = {d: sum(s.domain == d for s in self.starts) for d in rules.DOMAINS}
         pace = {r["domain"]: r["looks"] / max(1.0, (now - r["since"]) / DAY) for r in cost}
         return {
-            "state": self.health(), "last_24h": await self.store.counts(now - DAY), "in_line": [rules.public_work(w.model_dump(mode="json"), HIDDEN, hide=hide) for w in lined],
+            "state": self.health(), "last_24h": await self.store.counts(now - DAY), "sentinel_changes": await self.store.sentinel_changes(), "in_line": [rules.public_work(w.model_dump(mode="json"), HIDDEN, hide=hide) for w in lined],
             "cost_of_a_look": cost, "things": things,
             # How long one visit to everything takes at the pace measured over the same days.
             "full_pass_days": {d: rules.full_pass_days(n, pace.get(d, 0.0)) for d, n in things.items()}, "db_seconds_per_day": self.s.db_seconds_per_day, "fields_hidden": list(HIDDEN) if hide else [],

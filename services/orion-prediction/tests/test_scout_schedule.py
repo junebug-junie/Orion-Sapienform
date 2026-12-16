@@ -28,7 +28,7 @@ class Store(Ledger):
         self.accepted = {}
 
     def region_looks(self, since):
-        return [x | {"seconds": x["opened_json"].get("seconds")} for x in self.history() if x["forecast_at"] >= since]
+        return [x | {"seconds": x["opened_json"].get("seconds"), "acts_checked": (x["grading_json"] or {}).get("acts_checked")} for x in self.history() if x["forecast_at"] >= since]
 
     def baselines(self):
         return self.accepted
@@ -234,7 +234,8 @@ def test_the_census_and_the_regions_tell_what_was_found_and_never_how_it_was_pic
     body = http.get("/scouts/regions")
     region = body.json()["regions"][0]
     assert region["organ"] == "reading" and region["last_look"]["status"] == "changed"
-    assert region["graded"] == {"independent": 2, "not_independent": 0, "unknown": 0} and region["cannot_be_judged"] is False
+    assert region["graded"] == {"independent": 2, "not_independent": 0, "unknown": 0, "with_an_act_to_check": 0, "of_those_traced": 0,
+                                "no_act_to_check": 2} and region["cannot_be_judged"] is False
     assert not re.search(r'"(reach|picked_by|score|coverage|explore)"', body.text + http.get("/scouts/census").text)
 
 
@@ -285,3 +286,25 @@ def test_a_retired_kind_is_never_looked_at_and_the_list_is_the_clock_registrys()
     assert [r["region_id"] for r in got["regions"]] == ["chronicle:reading_turn"] and got["retired"] == ["expectation_verdict", "reverie_chain"]
     text = (Path(__file__).resolve().parents[3] / "config/rhythm/clocks.yaml").read_text()
     assert set(re.findall(r'temporal_kind:(\w+): "retired', text)) == set(WHO.retired)
+
+
+def test_a_look_with_no_act_to_check_is_counted_apart_from_a_traced_one():
+    """Orion's third review of PR #5254: "independent" over nothing checked must not fill the share that opens the hunger road."""
+    s, stub, clock = scouts(["a"])
+    run(s, clock, 100)
+    marks = [(True, 0), (True, 2), (False, 1), (None, 3)]
+    for look_id, (independent, n) in zip(list(s.store.rows), marks):
+        s.store.rows[look_id] = s.store.rows[look_id].model_copy(update={"independent": independent, "grading_json": {"acts_checked": n}})
+    for look_id in list(s.store.rows)[len(marks):]:
+        del s.store.rows[look_id]
+    got = s.regions()
+    want = {"with_an_act_to_check": 3, "of_those_traced": 2, "no_act_to_check": 1}
+    assert got["traced"] == want and want.items() <= got["regions"][0]["graded"].items()
+
+
+def test_a_region_that_keeps_failing_its_check_says_how_often_and_since_when():
+    def look(at, passed):
+        return {"calibration": {"at": at, "passed": passed}}
+    assert sc.failed_checks([look("w1", False), look("w1", False), look("w2", False), {"calibration": None}]) == {"in_a_row": 2, "since": "w1"}
+    assert sc.failed_checks([look("w1", False), look("w2", True), look("w3", False)]) == {"in_a_row": 1, "since": "w3"}
+    assert sc.failed_checks([look("w1", False), look("w2", True)]) == sc.failed_checks([]) == {"in_a_row": 0, "since": None}

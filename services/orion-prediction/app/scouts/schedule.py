@@ -103,6 +103,23 @@ def verdict(look: dict[str, Any]) -> str:
     return NOT_CALIBRATED if look["reason"] == NOT_CALIBRATED else look["status"]
 
 
+def traced(graded: list[dict[str, Any]]) -> dict[str, int]:
+    """Two shares that must not be added up: where a particular act overlapped, how many looks were traced; and where none did,
+    ``independent`` only says that there was nothing to check."""
+    none = sum(x.get("acts_checked") == 0 for x in graded)
+    return {"with_an_act_to_check": len(graded) - none,
+            "of_those_traced": sum(x["independent"] is not None and x.get("acts_checked") != 0 for x in graded), "no_act_to_check": none}
+
+
+def failed_checks(looks: list[dict[str, Any]]) -> dict[str, Any]:
+    """Weekly checks this region has failed in a row up to now, and since when: a region that stays dark says for how long."""
+    run: list[str] = []
+    for x in looks:
+        if done := x.get("calibration"):
+            run = [] if done["passed"] else run if done["at"] in run else [*run, done["at"]]
+    return {"in_a_row": len(run), "since": run[0] if run else None}
+
+
 class Scouts:
     """The organ sentinels of one process. ``step`` makes at most one look."""
 
@@ -194,26 +211,27 @@ class Scouts:
             "unavailable": found.get("unavailable", []), "not_calibrated": found.get(NOT_CALIBRATED, [])}}
 
     def regions(self) -> dict[str, Any]:
-        now, out = self.now(), []
+        now, out, every = self.now(), [], []
         for r, (xs, b) in self._regions(now).items():
             own = sn.since_accepted(xs, b)
             graded = [x for x in own if x["status"] in ("stable", "changed")]
+            every += graded
             independent = sum(x["independent"] is True for x in graded)
             last = xs[-1] if xs else None
             out.append({
                 "region_id": r, "organ": self.sentinel.who.by_kind.get(r.removeprefix(sn.REGION_PREFIX)),
                 "last_look": {k: last[k] for k in ("look_id", "forecast_at", "status", "reason", "changed_since", "surprise_nats",
                                                    "silence_visible_h", "independent")} if last else None,
-                "calibration": sn.calibration(own), "looks": len(own),
+                "calibration": sn.calibration(own), "failed_checks": failed_checks(own), "looks": len(own),
                 "unavailable": sum(x["status"] == "unavailable" for x in own),
                 "graded": {"independent": independent, "not_independent": sum(x["independent"] is False for x in graded),
-                           "unknown": sum(x["independent"] is None for x in graded)},
+                           "unknown": sum(x["independent"] is None for x in graded), **traced(graded)},
                 "cannot_be_judged": bool(graded) and independent < CANNOT_JUDGE * len(graded),
                 "accepted": b.model_dump() if b else None})
         # Read again every hour: the dates hold only while nothing deletes the oldest row.
         dates = {"oldest_row": self._oldest, "first_calibration_check": self._oldest + timedelta(days=42),
                  "first_hunger_replay": self._oldest + timedelta(days=56)} if self._oldest else {}
-        return {"as_of": now, "regions_unread": self.kinds_error, "regions": out, "retired": sorted(self.sentinel.who.retired), **dates}
+        return {"as_of": now, "regions_unread": self.kinds_error, "regions": out, "traced": traced(every), "retired": sorted(self.sentinel.who.retired), **dates}
 
 
 __all__ = ["EXPLORE", "INTERVAL", "LOOKS_A_DAY", "Pick", "Region", "Scouts", "expected_surprise", "pick", "region_of", "verdict"]

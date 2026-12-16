@@ -101,9 +101,9 @@ Prime's loop and curiosity runs look only when something wakes them. Stage A sto
 1. Provenance: `services/orion-prediction/app/scouts/forecast.py`, from row counts in `temporal_self_event`, read as Orion reads it.
 2. Independence: it shares its rows with any count of the same events. Never put both in one model. Each look stores which of Orion's own acts could have moved it, and says "unknown" when the rows name no work.
 3. Theory: surprise as minus the log of the probability, less a charge for looking often (a Bonferroni charge).
-4. Live data, read-only, 08:22 UTC: 19 regions with a forecast that still write (24 kinds clear the bar; 2 are retired and 3 are too young), 99.1 to 100% ordinary over 2,128 windows, so it can rest. That is flattering: the same 28 days were used to fit it. 6 windows crossed the line against about 3.5 expected: 3 are one chat evening (11-27), 1 is an outage of orion-prediction (11-24), 2 are unexplained. In 192 windows with only earlier data, none crossed. The 21 crossings in the design were not reproduced. The count moves with the hour it is run: at 12:20 UTC it was 4 of 2,128. The volume of Orion's own acts was ordinary in the unexplained windows. **The weekly check, tried on the days it was fitted on** (flattering): 16 of 19 regions pass; `field_dominance_run`, `prediction_surprise` and `visual_run` fail.
+4. Live data, read-only, 08:22 UTC: 19 regions with a forecast that still write (24 kinds clear the bar; 2 are retired and 3 are too young), 99.1 to 100% ordinary over 2,128 windows, so it can rest. That is flattering: the same 28 days were used to fit it. 6 windows crossed the line against about 3.5 expected: 3 are one chat evening (11-27), 1 is an outage of orion-prediction (11-24), 2 are unexplained. In 192 windows with only earlier data, none crossed. The 21 crossings in the design were not reproduced. The count moves with the hour it is run: at 12:20 UTC it was 4 of 2,128. Acts Orion opened in the two windows that stay unexplained: 11-19 had 27 against a median of 49 (lowest 6% of the windows around it); 12-11 had 91 against 65 (one window in five had as many). Volume alone is no cause on record, so both stay unexplained. **The weekly check, tried on the days it was fitted on** (flattering): 16 of 19 regions pass; `field_dominance_run`, `prediction_surprise` and `visual_run` fail (issue #5269).
 5. Existing mechanism: orion-prediction had no forecast of rows by organ.
-   **Whose doing it was**, over the last 28 windows of all 24 kinds (11:37 UTC, 672 windows): independent 446 (66%), not independent 39 (6%), unknown 187 (28%). So 72% were traced, and at least half is the bar. In 213 of the independent windows no particular act overlapped at all; of the other 459, 273 (59%) were traced. Whether hunger may count a look with no act to check is a decision for Stage D (issue #5158). `presence_transition` was independent in 2 of 28: that region cannot be judged. The unknowns are mostly rows that do not name the work behind them, in windows where Prime had something under way.
+   **Whose doing it was**, over the last 28 windows of all 24 kinds (11:37 UTC, 672 windows): independent 446 (66%), not independent 39 (6%), unknown 187 (28%). **Read it as two shares.** In 213 windows no particular act overlapped, so "independent" there only means nothing to check. Of the 459 with an act to check, 273 (59%) were traced. Measured again at 13:51 UTC: 190, and 287 of 482 (60%). The bar of one half should be taken on the second share only (issue #5158). `presence_transition` was independent in 2 of 28: that region cannot be judged. The unknowns are mostly rows that do not name the work behind them, in windows where Prime had something under way.
 6. Reversibility: one flag, two tables, no reader but orion-explorer, which makes nothing of it in shadow.
 
 **The six findings.** Never turned into one unit, and each compared only with its own kind. They share the same links, so they are not independent of each other; each names its source. Live, read-only, 300 looks at 08:57 UTC, ledger in a throw-away database:
@@ -128,8 +128,8 @@ Three more runs at 12:20 UTC, 300 looks each with another draw: connections 123 
 ## Tests run
 
 ```text
-services/orion-explorer/tests on a throw-away Postgres 16: 53 passed
-services/orion-prediction/tests -k scout on the same Postgres: 67 passed
+services/orion-explorer/tests on a throw-away Postgres 16: 54 passed
+services/orion-prediction/tests -k scout on the same Postgres: 69 passed
 orion/exploration/tests, role SQL and hidden-label SQL tests: 49 passed
 static gate commands from orion-static-gates.yml: 54 run, 0 failed. Not run: dependency install, one watchdog step, Hub frontend.
 services/orion-prediction/tests, all: 726 passed, 27 failed on this machine, which has no statsmodels and no prophet.
@@ -204,6 +204,20 @@ Orion's second review (7 questions) added these:
 - Finding: the check for hidden labels asked Postgres about rights, and never tried a read.
   - Fix: it now really selects each hidden column as Orion's role. `--columns` prints the error.
   - Evidence: `test_a_hidden_column_is_really_tried_and_not_only_asked_about`.
+
+Orion's third review (7 questions) added these:
+
+- Finding: `/health` said the graph was "ok" whenever a login was configured, also after FalkorDB had forgotten it.
+  - Fix: it says how the newest graph read ended, and since when it fails. `scripts/check_orion_explorer_graph_live.py` asks FalkorDB about the login.
+  - Evidence: `test_health_says_the_graph_login_is_gone_and_since_when`, `test_the_graph_login_check_fails_when_the_login_is_gone_or_too_strong`.
+- Finding: looks with no act to check were added to the traced share.
+  - Fix: `GET /scouts/regions` shows the two apart.
+  - Evidence: `test_a_look_with_no_act_to_check_is_counted_apart_from_a_traced_one`.
+- Finding: no record of when shadow ended, and no count of the changes that closed without a finding.
+  - Fix: each look stores the switch it was asked for under. `GET /exploration/now` counts those changes.
+  - Evidence: `test_the_end_of_shadow_brings_back_no_episode_that_had_closed`.
+- Finding: a region that keeps failing its weekly check did not say for how long.
+  - Fix: `failed_checks` in `GET /scouts/regions`. The three expected ones are issue #5269.
 
 ## Please know
 

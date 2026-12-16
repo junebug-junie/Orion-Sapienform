@@ -606,10 +606,14 @@ def test_the_end_of_shadow_brings_back_no_episode_that_had_closed(db):
                 await co.settle()
             return [f.look_id for f in await co.store.findings(NOW - timedelta(days=1))]
         assert await passes() == [] and len(await all_work(co)) == 1
+        assert await co.store.sentinel_changes() == {"episodes": 1, "with_a_finding": 0, "open_without_one": 0, "closed_without_one": 1}
         clock.on(hours=25)
         co.s = co.s.model_copy(update={"scouts_shadow": False})
         assert co.health()["scouts_shadow"] is False
         assert await passes() == [] and len(await all_work(co)) == 1
         add_look(db, "new", changed_since=clock(), forecast_at=clock(), read_at=clock())
         assert await passes() == ["new"]
+        assert (await co.report(hide=False))["sentinel_changes"] == {"episodes": 2, "with_a_finding": 1, "open_without_one": 0, "closed_without_one": 1}
+        # The ledger itself says when shadow ended: each look carries the switch it was asked for under.
+        assert [w.limits_json["scouts_shadow"] for w in await all_work(co)] == [True, False]
     play(go)

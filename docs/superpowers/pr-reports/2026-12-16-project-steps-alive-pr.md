@@ -119,7 +119,7 @@ There is no eval for how good a review is. The first live one is step 5 of `proj
 
 ## Docker/build/smoke checks
 
-No image was built. Migration v5, the real insert and the ledger read passed in CI against Postgres 16, and that job now runs on 15 (live is 15.19). A dry run of the migration applier against the live database says it would apply v5. UNVERIFIED: v5 applied live, and an actual `dig project close` inside a step turn.
+No image was built. Migration v5, the real insert and the ledger read passed in CI against Postgres 16 and then Postgres 15 (live is 15.19). A dry run of the migration applier against the live database says it would apply v5. UNVERIFIED: v5 applied live, and an actual `dig project close` inside a step turn.
 
 ## Review findings fixed
 
@@ -187,7 +187,7 @@ Orion's third and last review had 4 questions. Fixed from them:
   - Evidence: `test_project_steps_names_each_projects_newest_review`
 - The real insert ran on Postgres 16, and live is 15.
   - Fix: that CI job now runs on Postgres 15.
-  - Evidence: the CI run on this commit
+  - Evidence: the CI run on commit fb474016ec passed on Postgres 15
 
 ## Restart required
 

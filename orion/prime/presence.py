@@ -1,0 +1,111 @@
+"""Presence (OFF, PRESENT) and activation, worked out from what Prime's loop knows (issue #5156). Pure: no reads, no clock.
+
+``step`` is called on every save, when an event arrives, and at both ends of a thought. It changes the stored value only when
+something changed, and adds one event for each change.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import Optional
+
+from orion.prime.state import PrimeStateV1, new_id
+from orion.schemas.presence import (RECENT_MAX, Activation, Presence, PresenceReason, PrimePresenceEventV1, PrimePresenceV1,
+                                    UnreadEventV1, stale_after)
+
+UNREAD_MAX = 50
+BODY_HOLDS_DOWN = frozenset({"strained", "unknown"})  # a missing reading is not calm
+
+
+def activation_of(*, thinking: bool, gathering: bool, body: str) -> Activation:
+    """WAKE wins over all. A strained or unread body holds everything else at low_activity. (DEEP WORK needs an
+    investigation Prime commissioned; nothing can commission one yet.)"""
+    if thinking:
+        return "wake"
+    if gathering and body not in BODY_HOLDS_DOWN:
+        return "gathering"
+    return "low_activity"
+
+
+def first(now: datetime, tick_sec: float) -> PrimePresenceV1:
+    return _change(PrimePresenceV1(since=now, as_of=now, tick_sec=tick_sec), now, "present", "low_activity", "first_start", None)
+
+
+def _change(s: PrimePresenceV1, at: datetime, presence: Presence, activation: Activation, reason: PresenceReason,
+            cause: Optional[str]) -> PrimePresenceV1:
+    event = PrimePresenceEventV1(event_id=f"presence:{new_id()}", seq=s.seq + 1, at=at, presence=presence,
+                                 activation=activation, reason=reason, cause_ref=(cause or "")[:300] or None)
+    return s.model_copy(update={"presence": presence, "activation": activation, "reason": reason, "cause_ref": event.cause_ref,
+                                "since": at, "seq": event.seq, "recent": [*s.recent, event][-RECENT_MAX:]})
+
+
+def back_after_gap(s: PrimePresenceV1, now: datetime) -> tuple[PrimePresenceV1, timedelta]:
+    """Prime starts again. If it had not saved for 3 ticks, every reader took presence as OFF from that moment, so both ends
+    are written now. Returns how long it was silent past that moment (zero when it was not)."""
+    off_at = stale_after(s)
+    if now <= off_at:
+        return s, timedelta(0)
+    if s.presence == "off":  # already OFF by the switch: the silence changed nothing for a reader
+        return s, timedelta(0)
+    s = _change(s, off_at, "off", "low_activity", "stopped_saving", None)
+    return _change(s, now, "present", "low_activity", "saving_again", None), now - off_at
+
+
+def arrived(s: PrimePresenceV1, ref: str, now: datetime) -> PrimePresenceV1:
+    """A relevant event: unread until a tick has read the stored record behind it."""
+    if any(u.ref == ref for u in s.unread):
+        return s
+    return s.model_copy(update={"unread": [*s.unread, UnreadEventV1(ref=ref[:300], at=now)][-UNREAD_MAX:]})
+
+
+def read(s: PrimePresenceV1, prefix: str, started_at: datetime) -> PrimePresenceV1:
+    """A read of the records behind ``prefix`` events that began at ``started_at`` worked. One that came later stays unread."""
+    return s.model_copy(update={"unread": [u for u in s.unread if not (u.ref.startswith(prefix) and u.at <= started_at)]})
+
+
+def step(s: PrimePresenceV1, now: datetime, *, off: bool, thought: Optional[str], body: str) -> PrimePresenceV1:
+    """The value now. ``thought``: the ref of the thought under way. A thought never changes presence."""
+    s = s.model_copy(update={"as_of": now})
+    if off:
+        if s.presence == "off":
+            return s
+        return _change(s, now, "off", "low_activity", "switched_off", None)
+    act = activation_of(thinking=thought is not None, gathering=bool(s.unread), body=body)
+    if s.presence == "off":
+        return _change(s, now, "present", act, "switched_on", None)
+    if act == s.activation:
+        return s
+    if act == "wake":
+        why, cause = "thought_started", thought
+    elif s.activation == "wake":
+        why, cause = "thought_ended", s.cause_ref
+    elif act == "gathering":
+        why, cause = ("body_clear" if s.reason == "body_holds_down" else "event_arrived"), s.unread[0].ref
+    else:
+        why, cause = ("body_holds_down" if s.unread else "events_read"), s.cause_ref
+    return _change(s, now, "present", act, why, cause)
+
+
+def off_since(s: PrimePresenceV1) -> Optional[datetime]:
+    return s.since if s.presence == "off" else None
+
+
+def stop_clocks(state: PrimeStateV1, paused_from: datetime, now: datetime) -> PrimeStateV1:
+    """Expiry clocks stop while presence is OFF: every time a held or waiting concern expires by moves forward by the pause.
+    A time that falls inside the pause (a turn heard then) moves to now."""
+    pause = now - paused_from
+    if pause <= timedelta(0):
+        return state
+
+    def on(t: Optional[datetime]) -> Optional[datetime]:
+        return None if t is None else (t + pause if t <= paused_from else max(t, now))
+
+    def moved(c):
+        return c.model_copy(update={k: on(getattr(c, k)) for k in ("opened_at", "last_evidence_at", "act_opened_at")})
+
+    return state.model_copy(update={"concerns": [moved(c) for c in state.concerns],
+                                    "waiting": [moved(c) for c in state.waiting]})
+
+
+__all__ = ["BODY_HOLDS_DOWN", "UNREAD_MAX", "activation_of", "arrived", "back_after_gap", "first", "off_since", "read", "step",
+           "stop_clocks"]

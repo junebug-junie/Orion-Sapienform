@@ -189,8 +189,10 @@ def _needs_body(a: TemporalSelfArcV1) -> bool:
 
 class Chronicler:
     def __init__(self, *, store: Any, reader: Any, cfg: ChronicleConfig, now: Callable[[], datetime],
-                 salience: Optional[SalienceBook] = None) -> None:
+                 salience: Optional[SalienceBook] = None,
+                 committed: Optional[Callable[[list[TemporalSelfEventV1], datetime], None]] = None) -> None:
         self._store = store
+        self._committed = committed  # told what a window stored, after its commit (app/prime_presence.py)
         self._salience = salience
         self._reader = reader
         self._cfg = cfg
@@ -351,6 +353,8 @@ class Chronicler:
             state=s, watermark=hi, frame=frame, events=events, late_events=late, arcs=list(arcs.values()),
             days=days, now=now, origin=self._origin, expected_prev=self._stored_watermark, state_gz=state_gz,
             salience=salience, revisions=revisions))
+        if self._committed is not None:
+            self._committed(events + late, now)
         if self._salience is not None:
             self._salience.commit(pending, now)
         self._state, self._watermark, self._stored_watermark = s, hi, hi

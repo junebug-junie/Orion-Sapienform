@@ -5,7 +5,7 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import ServiceRef
@@ -296,6 +296,25 @@ async def health() -> dict:
         "version": settings.SERVICE_VERSION,
         "node": settings.NODE_NAME,
     }
+
+
+@app.get("/presence")
+async def presence() -> dict:
+    """Prime's presence and activation as any process must read them: nothing stored, or no save for 3 ticks, is OFF."""
+    from datetime import datetime, timezone
+
+    from orion.schemas.presence import PRIME_PRESENCE_KEY, parse_presence, presence_now
+
+    if prime_bus is None:
+        raise HTTPException(503, "prime_not_running")
+    try:
+        state = parse_presence(await prime_bus.redis.get(PRIME_PRESENCE_KEY))
+    except Exception as exc:
+        raise HTTPException(503, f"presence_unreadable:{type(exc).__name__}") from exc
+    value, activation, why = presence_now(state, datetime.now(timezone.utc))
+    return {"presence": value, "activation": activation, "reason": why,
+            "cause_ref": state.cause_ref if state else None, "since": state.since if state else None,
+            "as_of": state.as_of if state else None, "unread": [u.ref for u in state.unread] if state else []}
 
 
 # run_mind is synchronous and waits minutes on model calls. Called on the event loop it froze the

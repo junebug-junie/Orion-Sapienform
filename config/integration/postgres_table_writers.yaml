@@ -457,6 +457,12 @@ services:
     - name: public.personality_weight_history
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/personality_store.py
+    - name: public.prime_presence_event
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/prime_presence.py
+    - name: public.prime_surprise_read
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/prime_presence.py
     - name: public.referent_alias
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/memory/referents/store.py

@@ -229,6 +229,10 @@ class Settings(BaseSettings):
     # durable-runs GET /temporal-self/catch-up. Never wakes Prime. false = no read, no close, no frame section, no
     # block line; unread episodes stay unread. The design said default off; shipped ON (Juniper, 2026-12-15).
     PRIME_CATCHUP_ENABLED: bool = Field(default=True, alias="PRIME_CATCHUP_ENABLED")
+    # Presence (OFF, PRESENT) and activation, saved for other processes to read (orion/prime/presence.py, issue #5156), and
+    # the early hunger read when orion-durable-runs says it stored a surprise. This is not Juniper's OFF switch: that is
+    # the Redis key orion:prime:presence:switch, set from Hub. false = nothing saved, the switch is not read, no early read.
+    PRIME_PRESENCE_ENABLED: bool = Field(default=True, alias="PRIME_PRESENCE_ENABLED")
     # Prime hunger (integration design Part B, orion/prime/hunger.py): needs with content (a concern near its horizon,
     # an uncited surprise, Juniper's silence past her usual gap) wake Prime when the strongest damped need reaches
     # PRIME_HUNGER_THRESHOLD, at most PRIME_HUNGER_DAILY_BUDGET thoughts in any 24 h (past that only a change wakes).

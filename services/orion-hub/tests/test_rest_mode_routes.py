@@ -61,11 +61,19 @@ def cortex(monkeypatch):
     return fake
 
 
+def caller(app, ip):
+    """A client with a chosen address (CI's Starlette has no ``TestClient(client=...)``)."""
+    async def from_ip(scope, receive, send):
+        await app({**scope, "client": (ip, 5000)} if scope["type"] == "http" else scope, receive, send)
+
+    return TestClient(from_ip)
+
+
 @pytest.fixture
 def hub(cortex):
     app = FastAPI()
     app.include_router(mod.router)
-    return TestClient(app, client=("192.168.1.20", 5000)), cortex.redis
+    return caller(app, "192.168.1.20"), cortex.redis
 
 
 def _status(view):
@@ -128,8 +136,10 @@ def test_the_wake_message_is_owed_only_after_the_rest_message_went_out(hub):
     assert note["id"] == state.transitions[-1].transition_id
 
 
-def test_orions_own_sandbox_cannot_press_the_button_as_juniper(hub, cortex):
-    client = TestClient(hub[0].app, client=("172.18.0.9", 5000))
+def test_orions_own_sandbox_cannot_press_the_button_as_juniper(cortex):
+    app = FastAPI()
+    app.include_router(mod.router)
+    client = caller(app, "172.18.0.9")
     for path, body in (("mark", {"host": "circe", "action": "rest"}), ("note", {"id": "x"})):
         assert client.post(f"/api/rest-mode/{path}", json=body, headers=PAGE).status_code == 403
     assert cortex.asked == []

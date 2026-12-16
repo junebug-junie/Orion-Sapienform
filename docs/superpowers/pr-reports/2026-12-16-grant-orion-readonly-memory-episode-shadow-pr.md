@@ -76,8 +76,9 @@ No eval harness for grant files. The live check below stands in for one.
 
 ```text
 Live, read-only, athena, 2026-12-16 about 10:10Z:
-- main (1dd861f061): LABELS clean, then FAIL orion_readonly can read public.memory_episode_shadow, but no grant file names it. exit 1
+- main (1dd861f061, before this file): LABELS clean, then FAIL orion_readonly can read public.memory_episode_shadow, but no grant file names it. exit 1
 - this branch: ok columns=188 rows_read=214037, exit 0
+- this branch with main 47e9bb1815 merged in, 10:44Z: ok columns=188 rows_read=214232, exit 0
 Content of the table, every row (299 episodes, 1,739 turns): no experiment arm key, and no chat text. The text columns hold fixed codes.
 ```
 
@@ -90,7 +91,13 @@ One independent reviewer, no blocker.
   - Evidence: second comment line of the file.
 - Finding: 27 turns from 2026-10-02 to 2026-10-08 do not say who opened them.
   - Fix: the comment says so, and that the service reads a missing value as `juniper`.
-  - Evidence: last comment line before `BEGIN`.
+  - Evidence: last comment lines before `BEGIN`.
+
+Orion's review, round 1:
+
+- Finding: the file did not say that each turn id leads to the full chat text, or what the access is for.
+  - Fix: it says both now, and gives the evidence for reading a missing label as `juniper`.
+  - Evidence: 27 of 27 unlabeled turns have a `chat_history_log` row, as do 800 of 800 juniper turns and 0 of 912 orion turns.
 
 ## Restart required
 
@@ -102,9 +109,11 @@ No restart required.
 
 - Severity: low
 - Concern: if the table is re-created, the access is lost and this check stays green.
-- Mitigation: add the file to `GRANT_FILES` in the check script, if Juniper wants it.
+- Mitigation: add the file to `GRANT_FILES` in the check script. Juniper has been asked. The general fix, for 117 relations, is in issue #4040.
+- Gap: the check does not see column-by-column permissions (issue #5261).
+- Gap: the check skips two statistics views for a wrong reason (issue #5262).
 
-Issues closed by this: issue #5204. Issues opened: none.
+Issues closed by this: issue #5204. Issues opened: issue #5261, issue #5262.
 
 ## PR link
 

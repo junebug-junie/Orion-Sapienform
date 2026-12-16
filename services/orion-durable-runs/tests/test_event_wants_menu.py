@@ -390,3 +390,19 @@ def test_the_payload_leaves_care_promoted_out_unless_asked():
     asked = menu_payload(menu, include_care=True)
     assert asked["wants"][0]["care_promoted"] is True
     assert FundedEventWantsV1.model_validate(plain).wants[0].care_promoted is False
+
+
+def test_an_open_attention_win_is_always_in_the_list_with_20_other_wants_open():
+    """Prime reads the top 8 by net, and a win Prime never sees cannot wake Prime (attention winner design, check 9)."""
+    from app.event_wants_menu import WIN_LABELS_SQL, WIN_TABLE_SQL
+
+    others = [_row(f"o{i}", f"world_pulse_read_seed:s{i}", net=2.0 + i) for i in range(20)]
+    win = _row("w", "attention_win:1", net=0.9, family="attention.win", latest=NOW + timedelta(hours=1))
+    pool = _Pool({LATEST_EVENT_DECISIONS_SQL: [*others, win], WIN_TABLE_SQL: [{"present": True}],
+                  WIN_LABELS_SQL: [{"win_id": "1", "what_happened": "the office ran 2 C warm"}]})
+    menu = asyncio.run(read_menu(pool, FAMS, now=NOW, hours=24, limit=8))
+    assert len(menu.wants) == 8 and menu.wants[-1].want_id == "w" and menu.wants[-1].label == "the office ran 2 C warm"
+    assert [w.want_id for w in menu.wants[:7]] == [f"o{i}" for i in range(19, 12, -1)]
+    expired = _row("w", "attention_win:1", net=9.0, family="attention.win", latest=NOW - timedelta(minutes=1))
+    menu = menu_from_rows([*others, expired], labels={}, gone=set(), families=FAMS, now=NOW, limit=8)
+    assert all(w.family != "attention.win" for w in menu.wants)

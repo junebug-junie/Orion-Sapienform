@@ -67,7 +67,7 @@ only, the daily budget is not spent. Anti-swamp guards, all here:
    and ignored the reading want that woke it halved nothing; live, every new reading (a new ref, so guard 5 cannot
    hold it) woke Prime again, about 1 an hour. Why not per ref: every reading is a new ref, so per-ref halving would
    not hold the next one either. Per family: an ignored reading damps the next readings, not an office visit, and
-   not a held concern's own horizon. At the default threshold (= ``EVENT_DRIVE_CAP``; ``PRIME_HUNGER_THRESHOLD`` can
+   not a held concern's own horizon. The ``attention.win`` family is never halved (``after_answer`` says why). At the default threshold (= ``EVENT_DRIVE_CAP``; ``PRIME_HUNGER_THRESHOLD`` can
    lower it) an event need never exceeds the threshold, so any halving holds that family until it fully recovers: at
    most one event wake per family per recovery window. Any thought that shows a family and changes nothing halves it
    again and restarts its window (the same rule as every other need). The
@@ -111,6 +111,7 @@ HORIZON_START = 0.5  # the horizon drive counts from half the horizon
 PRIME_NEED_EVENT_PREFIX = "prime_need:"
 EVENT_DAMP_PREFIX = "horizon:event:"  # guard 1's key for an unheld event want's horizon need, per family
 EVENT_DRIVE_CAP = 0.5  # an unheld funded event want is offered once, at three quarters of its window
+ATTENTION_WIN_FAMILY = "attention.win"  # what just won Orion's attention (orion/attention/win_offers.py): wakes Prime at once
 EVENT_WAKE_SALIENCE = 0.9  # only the top tenth of an event's own source may wake Prime (curiosity wants' band)
 SURPRISE_BAR_NATS = math.log(10.0)  # the outcome had a stated chance of 10% or less (B0, Juniper 11-26)
 # What the bar is compared against: a stated chance of exactly 10% scores ln 10 to the last bit only by luck of the
@@ -222,6 +223,14 @@ def event_horizon_needs(state: PrimeStateV1, now: datetime,
             continue
         if w.get("family") == "prime" or ref.startswith(PRIME_NEED_EVENT_PREFIX):
             continue  # Prime's own thought bid is never an event for Prime (a self-feeding loop)
+        if w.get("family") == ATTENTION_WIN_FAMILY:
+            # At once, not at three quarters of its life: attention that waits 90 minutes is late. Same pull as any event,
+            # so a promise past three quarters of its life still goes first. Guard 5 stops a second wake.
+            if now < end:
+                label = " ".join(str(w.get("label") or "").split())[:200] or "what it was is not recorded"
+                out.append(("horizon", EVENT_DRIVE_CAP, f"this just won your attention: {label} [event_id {ref}]",
+                            ref[:REF_CAP], (end - start).total_seconds(), None, event_damp_key(ATTENTION_WIN_FAMILY)))
+            continue
         salience = w.get("salience")
         if not isinstance(salience, (int, float)) or salience < EVENT_WAKE_SALIENCE:
             continue  # an ordinary event waits in the frame for the next thought; it does not wake Prime
@@ -580,7 +589,9 @@ def after_answer(state: PrimeStateV1, shown: Sequence[NeedV1], now: datetime, *,
     hit = set(touched)
     answered = {n.damp_key for n in shown if n.ref in hit}
     damp = dict(state.needs.damp)
-    seen: set[str] = set(answered)
+    # An ignored win quiets its own SOURCE for a day, before the coin flip (win_offers.source_is_quiet). Halving here is per
+    # family, so one ignored room win would silence every other source, after the coin.
+    seen: set[str] = answered | {event_damp_key(ATTENTION_WIN_FAMILY)}
     for n in shown:
         k = n.damp_key
         if k in seen:

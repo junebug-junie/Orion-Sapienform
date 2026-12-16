@@ -27,8 +27,12 @@ HUNGER_FROM: tuple[str, ...] = ("last_close", "want_opened")
 # Refusing anything else stops an unread typo (e.g. `prioirty:`) from sitting inert for months.
 KNOWN_FAMILY_KEYS = frozenset({
     "tier", "priority", "bids", "prior_weight", "deferrable_window_s", "lanes",
-    "placement", "fixed_cost", "note", "receptors", "weighted", "hunger_from",
+    "placement", "fixed_cost", "note", "receptors", "weighted", "hunger_from", "event_rank",
 })
+# What an event want of the family is ranked by. history: its percentile among the family's past event wants (the rule
+# since attention patch 1). salience: its own salience, always -- for a family whose events are all already in their
+# source's top tenth, where a rank among them is close to a random number (attention winner design, step 3).
+EVENT_RANK = ("history", "salience")
 
 
 @dataclass(frozen=True)
@@ -51,6 +55,8 @@ class FamilyConfig:
     weighted: bool = True
     # HUNGER_FROM: where this family's hunger clock starts.
     hunger_from: str = "last_close"
+    # EVENT_RANK: what an event want of this family is ranked by.
+    event_rank: str = "history"
 
     @property
     def bids(self) -> bool:
@@ -115,13 +121,16 @@ def parse_families(doc: Any) -> FamiliesConfig:
         hunger_from = body.get("hunger_from", "last_close")
         if hunger_from not in HUNGER_FROM:
             raise ValueError(f"{name}: hunger_from must be one of {list(HUNGER_FROM)}")
+        event_rank = body.get("event_rank", "history")
+        if event_rank not in EVENT_RANK:
+            raise ValueError(f"{name}: event_rank must be one of {list(EVENT_RANK)}")
         if tier != 0 and window <= 0:
             raise ValueError(f"{name}: a bidding family needs deferrable_window_s > 0 (its hunger clock)")
         out[name] = FamilyConfig(family=name, tier=int(tier), prior_weight=prior, deferrable_window_s=window,
                                  lanes=tuple(lanes), placement=placement,
                                  fixed_cost={k: float(v) for k, v in fixed.items()}, note=str(body.get("note") or ""),
                                  receptors=tuple(dict.fromkeys(str(r) for r in receptors)), weighted=weighted,
-                                 hunger_from=hunger_from)
+                                 hunger_from=hunger_from, event_rank=event_rank)
     return FamiliesConfig(families=out)
 
 

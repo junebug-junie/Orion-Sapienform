@@ -564,3 +564,33 @@ def test_learning_series_are_damped_apart():
     needs = {n.ref: n for n in hg.compute_needs(st, T, None, learning=both)}
     assert needs["learning:athena.cabinet_temp_c:better"].damped < 0.5
     assert needs["learning:office.temp_c:worse"].damped == needs["learning:office.temp_c:worse"].drive
+
+
+# --- what just won Orion's attention (attention winner design, patch 3) -------------------------------------------
+
+
+def win_want(**kw):
+    return {"want_id": "w", "family": "attention.win", "event_ref": "attention_win:1", "decided_at": T.isoformat(),
+            "expires_at": (T + timedelta(hours=2)).isoformat(), "label": "the office ran 2.1 C warmer than forecast",
+            "salience": 0.9, **kw}
+
+
+def test_a_funded_attention_win_wakes_prime_at_once_and_only_once():
+    events = {"wants": [win_want()]}
+    [n] = hg.compute_needs(PrimeStateV1(), T, None, events=events)
+    assert n.drive == 0.5 and n.ref == "attention_win:1" and "the office ran 2.1 C warmer" in n.content
+    assert hg.pick_wake([n], PrimeStateV1(), T) is not None
+    fired = hg.note_thought(PrimeStateV1(), T, n)
+    later = T + timedelta(minutes=30)
+    assert hg.pick_wake(hg.compute_needs(fired, later, None, events=events), fired, later) is None
+    assert hg.compute_needs(PrimeStateV1(), T + timedelta(hours=2), None, events=events) == []
+
+
+def test_an_ignored_win_never_halves_the_family_so_another_source_can_still_wake_prime():
+    [n] = hg.compute_needs(PrimeStateV1(), T, None, events={"wants": [win_want()]})
+    s = hg.after_answer(hg.note_thought(PrimeStateV1(), T, n), [n], T, acted=False)
+    assert s.needs.damp == {}
+    at = T + timedelta(hours=3)
+    nxt = {"wants": [win_want(event_ref="attention_win:2", decided_at=at.isoformat(),
+                              expires_at=(at + timedelta(hours=2)).isoformat())]}
+    assert hg.pick_wake(hg.compute_needs(s, at, None, events=nxt), s, at).ref == "attention_win:2"

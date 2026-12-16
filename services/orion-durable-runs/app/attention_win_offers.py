@@ -1,0 +1,189 @@
+"""Offers Orion's attention winners to Prime, and holds back a random half (attention winner design, patch 3).
+
+Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md; rules: orion/attention/win_offers.py.
+Every ATTENTION_WIN_OFFERS_TICK_SEC: read the broadcast log, judge each new win once, store it, flip the coin for a win that
+counts, and bid for the offered ones. Off = today's behaviour.
+
+BLIND. Orion reads this service's logs and /health, so neither may hold a win id, a source, an arm, or whether a win
+counted: only how many wins were seen today, and errors by type (tests/test_attention_win_offers.py checks it).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Optional
+
+from app import attention_win_evidence as ev
+from orion.attention import win_offers as wo
+from orion.physiology.appetite import no_slot_cost
+from orion.physiology.event_wants import event_want
+from orion.schemas.grammar import ActCostV2
+
+logger = logging.getLogger("orion.durable_runs.attention_win")
+
+LOOK_BACK = timedelta(hours=3)
+FRESH = timedelta(minutes=15)  # a win first seen later than this (the reader was down) is let go: its moment has passed
+REBID = timedelta(minutes=5)
+BID_TIMEOUT_SEC = 10.0
+ROOM_CAMERA = "node:substrate.perception"
+
+TICKS_SQL = """
+SELECT generated_at, projection_json#>'{frame,debug,world_first}' AS contest, projection_json->>'selected_open_loop_id' AS loop_id
+  FROM substrate_attention_broadcast_log WHERE generated_at > %(since)s AND generated_at <= %(now)s ORDER BY generated_at
+"""
+GAPS_SQL = """
+INSERT INTO attention_contest_gap (started_at, ended_at)
+SELECT prev, generated_at FROM (
+  SELECT generated_at, lag(generated_at) OVER (ORDER BY generated_at) AS prev FROM substrate_attention_broadcast_log) g
+ WHERE generated_at - prev > %(over)s ON CONFLICT (started_at) DO NOTHING
+"""
+ROWS_SQL = """
+SELECT win_id, source, won_at, counted, proof, arm, offered_at, last_bid_at, market_outcome, salience
+  FROM attention_win_offer WHERE test_id = %(test_id)s ORDER BY won_at
+"""
+PROVEN_SQL = """
+SELECT min(t.thought_at) AS at FROM attention_win_offer o JOIN prime_thought_attention t ON t.woke_ref = %(prefix)s || o.win_id
+ WHERE o.test_id = %(test_id)s AND o.proof AND o.market_outcome = 'funded'
+"""
+GAP_ROWS_SQL = "SELECT started_at, ended_at FROM attention_contest_gap"
+# Prime's thoughts only: claude_tools rows also carry actor prime.
+THOUGHTS_SQL = """
+SELECT count(DISTINCT act_id) AS n FROM grammar_acts
+ WHERE actor = 'prime' AND object_ref LIKE 'prime_thought:%%' AND opened_at > %(since)s AND opened_at <= %(now)s
+"""
+LAST_OFFER_SQL = """
+SELECT win_id, offered_at FROM attention_win_offer
+ WHERE source = %(source)s AND offered_at IS NOT NULL ORDER BY offered_at DESC LIMIT 1
+"""
+WOKE_SQL = "SELECT did_something FROM prime_thought_attention WHERE woke_ref = %(ref)s"
+OFFICE_WANT_SQL = """
+SELECT 1 FROM vision_office_session s
+ WHERE s.stream_id = 'cam0' AND s.started_at <= %(won)s AND coalesce(s.ended_at, %(won)s) >= %(first)s
+   AND EXISTS (SELECT 1 FROM want_ledger w WHERE w.decided_at > %(won)s - interval '1 day'
+                AND w.decision->'want'->>'event_ref' = 'office_session:' || s.session_id) LIMIT 1
+"""
+INSERT_SQL = """
+INSERT INTO attention_win_offer (win_id, test_id, source, loop_id, first_row_at, won_at, what_happened, evidence_ref, evidence,
+                                 salience, counted, why_not, arm, proof)
+VALUES (%(win_id)s, %(test_id)s, %(source)s, %(loop_id)s, %(first_row_at)s, %(won_at)s, %(what_happened)s, %(evidence_ref)s,
+        %(evidence)s::jsonb, %(salience)s, %(counted)s, %(why_not)s, %(arm)s, %(proof)s)
+ON CONFLICT (win_id) DO NOTHING
+"""
+BID_SQL = """
+UPDATE attention_win_offer SET offered_at = coalesce(offered_at, %(now)s), last_bid_at = %(now)s,
+       market_outcome = %(outcome)s, market_reason = %(reason)s WHERE win_id = %(win_id)s
+"""
+
+
+class AttentionWinOffers:
+    """``pool_getter``/``market_getter`` return the process's database pool and Market (or None)."""
+
+    def __init__(self, *, test_id: str, tick_sec: float, pool_getter: Callable[[], Any], market_getter: Callable[[], Any],
+                 clock: Optional[Callable[[], datetime]] = None, draw: Callable[[], str] = wo.draw_arm) -> None:
+        self._test_id, self._tick_sec = test_id, float(tick_sec)
+        self._pool, self._market = pool_getter, market_getter
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._draw = draw
+        self._day, self._seen_today = "", 0
+        self._errors: dict[str, int] = {}
+        self._last_tick: Optional[datetime] = None
+        self._state = "starting"
+
+    def health(self) -> dict[str, Any]:
+        return {"enabled": True, "last_tick_at": self._last_tick.isoformat() if self._last_tick else None,
+                "wins_seen_today": self._seen_today, "errors": dict(self._errors), "stopped": self._state in ("failed", "over")}
+
+    async def run(self, stop: asyncio.Event) -> None:
+        logger.info("attention_win_reader_started")
+        while not stop.is_set():
+            try:
+                await self.tick()
+            except Exception as exc:  # noqa: BLE001 -- a tick never kills the loop. Type only: the text can hold a win id.
+                self._error("tick", exc)
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=self._tick_sec)
+            except asyncio.TimeoutError:
+                continue
+
+    def _error(self, where: str, exc: BaseException) -> None:
+        key = f"{where}:{type(exc).__name__}"
+        self._errors[key] = self._errors.get(key, 0) + 1
+        logger.warning("attention_win_error where=%s type=%s", where, type(exc).__name__)
+
+    async def tick(self) -> str:
+        now = self._clock()
+        self._roll_day(now)
+        async with self._pool().connection() as conn:
+            async def rows(sql: str, **p: Any) -> list[Any]:
+                return await (await conn.execute(sql, p)).fetchall()
+
+            await conn.execute(GAPS_SQL, {"over": wo.LOST_DAY_GAP})
+            stored = await rows(ROWS_SQL, test_id=self._test_id)
+            proven_at = (await rows(PROVEN_SQL, test_id=self._test_id, prefix=wo.REF_PREFIX))[0]["at"]
+            first_proof = min((r["won_at"] for r in stored if r["proof"]), default=None)
+            self._state = wo.proof_state(first_proof_at=first_proof, proven_at=proven_at, now=now)
+            if self._state == "running" and wo.trial_is_over(
+                    started_at=proven_at, now=now, counted=sum(1 for r in stored if r["counted"]),
+                    gaps=[(g["started_at"], g["ended_at"]) for g in await rows(GAP_ROWS_SQL)]):
+                self._state = "over"
+            if self._state in ("proving", "running"):
+                known = {r["win_id"] for r in stored}
+                ticks = [wo.tick_from_row(r["generated_at"], r["contest"], r["loop_id"])
+                         for r in await rows(TICKS_SQL, since=now - LOOK_BACK, now=now)]
+                for win in wo.find_wins(ticks):
+                    if win.win_id not in known and now - win.won_at <= FRESH:
+                        await self._judge(conn, rows, win, stored, now)
+                        self._seen_today += 1
+                stored = await rows(ROWS_SQL, test_id=self._test_id)
+            for r in stored:  # an offer already drawn is still bid for, whatever the state became
+                if (r["arm"] == "offered" or r["proof"]) and r["market_outcome"] != "funded" \
+                        and now < r["won_at"] + wo.OFFER_LIFE and (r["last_bid_at"] is None or now - r["last_bid_at"] >= REBID):
+                    await self._bid(conn, r, now)
+        self._last_tick = now
+        return self._state
+
+    def _roll_day(self, now: datetime) -> None:
+        day = now.strftime("%Y-%m-%d")
+        if day != self._day:
+            if self._day:
+                logger.info("attention_win_day day=%s wins_seen=%d", self._day, self._seen_today)
+            self._day, self._seen_today = day, 0
+
+    async def _judge(self, conn: Any, rows: Any, win: wo.Win, stored: list[Any], now: datetime) -> None:
+        found = None if win.source in wo.OWN_PATH else await ev.find(conn, win.source, win.won_at)
+        thoughts = (await rows(THOUGHTS_SQL, since=now - wo.DAY, now=now))[0]["n"]
+        last = await rows(LAST_OFFER_SQL, source=win.source)
+        woke = [r["did_something"] for r in await rows(WOKE_SQL, ref=wo.offer_ref(last[0]["win_id"]))] if last else []
+        own = win.source == ROOM_CAMERA and bool(await rows(OFFICE_WANT_SQL, won=win.won_at, first=win.first_at))
+        why = wo.why_not_counted(
+            win, [wo.Prior(r["source"], r["won_at"]) for r in stored if r["counted"] or r["proof"]],
+            prime_thoughts_24h=thoughts, quiet=wo.source_is_quiet(last[0]["offered_at"] if last else None, woke, now),
+            has_own_want=own, what_happened=found.text if found else None)
+        proof = why is None and self._state == "proving"
+        counted = why is None and not proof
+        row = {"win_id": win.win_id, "test_id": self._test_id, "source": win.source, "loop_id": win.loop_id,
+               "first_row_at": win.first_at, "won_at": win.won_at, "what_happened": found.text if found else None,
+               "evidence_ref": found.ref if found else None, "evidence": json.dumps(found.evidence if found else {}),
+               "salience": win.salience, "counted": counted, "why_not": "proof_offer" if proof else why,
+               "arm": self._draw() if counted else None, "proof": proof}
+        await conn.execute(INSERT_SQL, row)  # the first write wins: a restart never draws again
+        stored.append({**row, "offered_at": None, "last_bid_at": None, "market_outcome": None})
+
+    async def _bid(self, conn: Any, r: Any, now: datetime) -> None:
+        market = self._market()
+        outcome, reason = "no_answer", "no_market"
+        if market is not None:
+            want = event_want(source="attention_win", key=r["win_id"], family=wo.FAMILY, producer=wo.PRODUCER, verb="infer",
+                              tier=2, event_ref=wo.offer_ref(r["win_id"]), salience=r["salience"], opened_at=r["won_at"],
+                              latest=r["won_at"] + wo.OFFER_LIFE, cost=ActCostV2(**no_slot_cost()))
+            try:
+                d = await asyncio.wait_for(market.bid(want, now), BID_TIMEOUT_SEC)
+                outcome, reason = d.outcome, d.reason
+            except Exception as exc:  # noqa: BLE001 -- no answer, never "funded"; tried again in 5 minutes
+                self._error("bid", exc)
+                reason = type(exc).__name__
+            finally:
+                market.release(want.want_id)  # an offer holds no lane
+        await conn.execute(BID_SQL, {"win_id": r["win_id"], "now": now, "outcome": outcome, "reason": reason})

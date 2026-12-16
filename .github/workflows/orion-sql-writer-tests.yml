@@ -179,6 +179,7 @@ jobs:
           python -m pip install -r services/orion-substrate-runtime/requirements.txt
           python -m pip install -r requirements-dev.txt
           python -m pip install pytest-asyncio jinja2 jsonschema  # promise_acts_mutations runs the promise gate tests
+          python -m pip install "asyncpg==0.29.0"  # orion-hub's version: test_project_step_pg.py
       - uses: ./.github/actions/save-orion-pip-cache
         if: github.event_name != 'pull_request'
         with:
@@ -331,7 +332,6 @@ jobs:
           ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/orion_project_test
         run: |
           set -o pipefail
-          python -m pip install "asyncpg==0.29.0"  # the version orion-hub runs
           python - <<'PY'
           import psycopg2
           conn = psycopg2.connect("postgresql://postgres:postgres@localhost:5432/conjourney")

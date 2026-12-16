@@ -6,7 +6,7 @@ Steps were also blind. No step was shown a plan, and the list of earlier steps n
 
 ## The broader arc
 
-Orion picks their own projects and works on them, at times with hecate's power. Design: PR #5259 (open, waiting on Juniper), file `docs/superpowers/specs/2026-12-16-orion-project-choice-and-hecate-sessions-design.md`. This is part 1 of 4: keep a project alive once it exists. Juniper approved building part 1 on 2026-12-16. Parts 2 to 4 are not approved.
+Orion picks their own projects and works on them, at times with hecate's power. Design: PR #5259 (merged), file `docs/superpowers/specs/2026-12-16-orion-project-choice-and-hecate-sessions-design.md`. This is part 1 of 4: keep a project alive once it exists. Juniper approved building part 1 on 2026-12-16. Part 2 is approved and starts after this merges (issue #5273). Parts 3 and 4 are not approved.
 
 ## What came before
 
@@ -21,6 +21,7 @@ Orion picks their own projects and works on them, at times with hecate's power. 
 - The live proof of both fixes is owed after the deploy: issue #5270.
 - A project should restate why it exists, on a cadence, and may always stop. This builds the cadence. The ticket's own check (two weeks unattended, then a cold Orion continues) is not proven, so it stays open: issue #4229.
 - Two places cut off a refused step's note. This fixes the one in the step prompt, not the experience label: issue #5000.
+- A project whose steps keep producing nothing is not flagged anywhere. Found in Orion's review, not built here: issue #5272.
 - After git packs a project folder, Hub cannot read its commits. This patch leans on those reads more than before: issue #4839.
 
 ## What this changes
@@ -34,8 +35,8 @@ Orion picks their own projects and works on them, at times with hecate's power. 
 ## What this does not do
 
 - Orion cannot pick a project or use hecate with this. Those are parts 2 to 4.
-- It does not check that a review's verdict is right. It checks that the quote is in the project's own words and that the commits exist.
-- A `stop` verdict closes nothing by itself. Orion still runs `project close`.
+- It does not check that a review's verdict is right. It checks that the quote is in the project's own words and that the commits exist. The next prompt says the verdict is Orion's own and unchecked.
+- A `stop` verdict closes nothing by itself. Orion still runs `project close`. Until then every step reminds them.
 - Nothing here has run on the live system.
 
 ## Summary
@@ -67,6 +68,7 @@ orion-hub and orion-mind, the shared packages `orion/dig` and `orion/prime`, and
 - `services/orion-hub/scripts/intention_order.py`: plan, earlier steps and review in the prompt; the close
 - `services/orion-sql-db/manual_migration_orion_project_v5.sql`: the columns
 - `orion/schemas/intention.py`, `config/integration/organs.yaml`, `orion/dig/README.md`: comments and docs
+- `.github/workflows/orion-sql-writer-tests.yml`, `orion/dig/tests/test_project_step_pg.py`: the real migrations and insert against Postgres in CI
 - tests beside each
 
 ## Schema / bus / API changes
@@ -94,7 +96,9 @@ None.
 
 ```text
 orion/dig + orion/prime + orion/temporal_self: 1649 passed
-orion-hub tests/test_intention_order.py: 50 passed
+orion-hub tests/test_intention_order.py: 52 passed (after Orion's review)
+orion/dig + orion/prime after Orion's review: 1170 passed, then 2 old tests updated and passing
+orion/dig/tests/test_project_step_pg.py in CI, Postgres 16: 1 passed
 orion-mind tests: 521 passed
 orion-durable-runs tests (before the review fixes, which touched only comments it reads): 1383 passed, 247 skipped
 11 deliberate breaks of the review fixes, in a scratch copy: each one failed a test
@@ -112,7 +116,7 @@ There is no eval for how good a review is. The first live one is step 5 of `proj
 
 ## Docker/build/smoke checks
 
-None. No image was built. UNVERIFIED: migration v5 and the real inserts on a real Postgres, and an actual `dig project close` inside a step turn.
+No image was built. Migration v5, the real insert and the ledger read passed against Postgres 16 in CI (live is 15.19). A dry run of the migration applier against the live database says it would apply v5. UNVERIFIED: v5 applied live, and an actual `dig project close` inside a step turn.
 
 ## Review findings fixed
 
@@ -146,6 +150,24 @@ A subagent reviewed the branch against origin/main. The code review skill was no
   - Fix: corrected.
   - Evidence: the diff
 
+Orion reviewed the pull request with 13 questions. Fixed from them in commit 160088bf96:
+
+- An unchecked verdict read like a checked one.
+  - Fix: the ledger line says "your own judgement, not checked".
+  - Evidence: `test_a_verdict_is_shown_as_unchecked_and_a_stop_is_repeated_until_it_is_settled`
+- A `stop` that nobody acted on was forgotten after three rows.
+  - Fix: every step repeats it until the project is closed or a newer review says something else.
+  - Evidence: the same test
+- A step whose changed files could not be read looked like a row from before the migration.
+  - Fix: the note ends in `(files unread)`, Hub logs `project_step_files_unread`, and `dig project steps` counts both groups.
+  - Evidence: `test_project_steps_tells_files_unread_from_the_old_rule`, `test_unread_changed_files_are_logged_and_marked_on_the_row`
+- A project could open with a why too long for any step.
+  - Fix: `dig project open` refuses a title over 200 or a why over 2000 characters.
+  - Evidence: `test_open_refuses_a_why_or_title_the_step_prompt_cannot_hold`
+- The insert was only tested against a fake connection.
+  - Fix: a CI test on a real Postgres.
+  - Evidence: `test_the_real_insert_fails_before_v5_and_round_trips_after_it`
+
 ## Restart required
 
 Only after the merge, and only with Juniper's yes. Migration v5 goes first.
@@ -158,9 +180,9 @@ A `git pull` on the primary checkout applies the migration, then rebuilds every 
 - Concern: the live path is UNVERIFIED.
 - Mitigation: issue #5270 says what to check. `proj_cd9565849021` has 3 closed steps, so the second step after the deploy is the first review.
 - Severity: low
-- Concern: after git packs a folder (about 6700 loose objects, or a `git gc`), changed names are unread. The step then closes by the old rule, with `plan_updated` empty, and reviews are refused.
+- Concern: after git packs a folder (about 6700 loose objects, or a `git gc`), changed names are unread. The step then closes by the old rule, with `plan_updated` empty and a note that says so, and reviews are refused.
 - Mitigation: issue #4839. Not seen live so far.
-- Issues opened: issue #5270. Issues closed by the merge: issue #5258 and issue #5263.
+- Issues opened: issue #5270 and issue #5272. Issues closed by the merge: issue #5258 and issue #5263.
 
 ## PR link
 

@@ -32,7 +32,7 @@ The check after a deploy can pass again. Orion can read exactly what they could 
 
 ## Outcome moved
 
-`scripts/check_orion_readonly_blind_live.py` goes from exit 1 on main to exit 0 on this branch.
+`scripts/check_orion_readonly_blind_live.py` goes from exit 1 on main to exit 0 on this branch. This unblocks no deploy: the check only writes a log line, and that line is reported at session start after two identical failures in a row. No CI job runs it.
 
 ## Current architecture
 
@@ -97,7 +97,15 @@ Orion's review, round 1:
 
 - Finding: the file did not say that each turn id leads to the full chat text, or what the access is for.
   - Fix: it says both now, and gives the evidence for reading a missing label as `juniper`.
-  - Evidence: 27 of 27 unlabeled turns have a `chat_history_log` row, as do 800 of 800 juniper turns and 0 of 912 orion turns.
+  - Evidence: 27 of 27 unlabeled turns have a prompt in `chat_history_log`, as do 800 of 800 juniper turns and 0 of 912 orion turns.
+
+Orion's review, round 2:
+
+- Finding: the comment said orion turns have no `chat_history_log` row. False: they do, under `id`. What they lack is a prompt.
+  - Fix: the comment names the prompt, and which column to join on.
+  - Evidence: joined on `id`, 1,739 of 1,739 turns match. Joined on `correlation_id`, 0 of the 912 orion turns do.
+- Finding: this table shows only turns that reached an episode, not the missed ones.
+  - Fix: the comment says so.
 
 ## Restart required
 

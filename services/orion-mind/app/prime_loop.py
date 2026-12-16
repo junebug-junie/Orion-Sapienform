@@ -533,7 +533,7 @@ class PrimeRuntime(MindLoopRuntime):
             lambda: _active_project_rows(_schema_dsn))
         # What this thought was woken by and what its attention line named; posted when it ends (_after_think). None: no
         # thought reached the model.
-        self._schema_row: Optional[dict[str, Any]] = None
+        self._line_facts: dict[str, Optional[str]] = al.no_winner("the line is off")
         self._thought_attention: Optional[dict[str, Any]] = None
         self._hunger_read_at: Optional[datetime] = None
         self._needs: list[hg.NeedV1] = []
@@ -1537,8 +1537,8 @@ class PrimeRuntime(MindLoopRuntime):
             need = self._thought_need  # its ref is cut at REF_CAP, so the listed refs are too: the two must compare equal
             self._thought_attention = {
                 "thought_id": self._thought_id, "thought_at": now.isoformat(), "woke_ref": need.ref if need else None,
-                "event_refs": [r[:hg.REF_CAP] for r in event_ids(inputs)] if inputs.event_mode else [],
-                "did_something": None, **al.line_facts(self._schema_row, inputs.attention_schema)}
+                "event_refs": [r[:hg.REF_CAP] for r in event_ids(inputs)] if inputs.event_mode and inputs.events is not None else None,
+                "did_something": None, **self._line_facts}
         self._now_after_call(orion_now, reached=reply.kind == "model")
         self._stretch_after_call(inputs.stretch, reached=reply.kind == "model")
         reply.context.update(focus_pending=focus_pending, focus_unread=focus_unread,
@@ -1557,17 +1557,17 @@ class PrimeRuntime(MindLoopRuntime):
     async def _read_attention_schema(self, now: datetime) -> str:
         """The schema line, read once per thought (never per tick). Fail-open: a failed read is an absent line that
         names why, never a failed thought and never a calm reading."""
-        self._schema_row = None
+        row, why = None, None
         if not str(getattr(self.s, "PRIME_ATTENTION_SCHEMA_PG_DSN", "") or "").strip():
-            return al.attention_schema_line(None, now=now, read_error="PRIME_ATTENTION_SCHEMA_PG_DSN is empty")
-        try:
-            row = await asyncio.to_thread(self.read_attention_schema_row)
-        except Exception as exc:  # noqa: BLE001 -- the schema never fails a thought
-            why = f"{type(exc).__name__}: {str(exc)[:120]}"
-            logger.warning("prime_attention_schema_unread reason=%s", why)
-            return al.attention_schema_line(None, now=now, read_error=why)
-        self._schema_row = row
-        return al.attention_schema_line(row, now=now)
+            why = "PRIME_ATTENTION_SCHEMA_PG_DSN is empty"
+        else:
+            try:
+                row = await asyncio.to_thread(self.read_attention_schema_row)
+            except Exception as exc:  # noqa: BLE001 -- the schema never fails a thought
+                why = f"{type(exc).__name__}: {str(exc)[:120]}"
+                logger.warning("prime_attention_schema_unread reason=%s", why)
+        self._line_facts = al.line_facts(row, now=now, read_error=why)
+        return al.attention_schema_line(row, now=now, read_error=why)
 
     async def _post_thought_attention(self) -> None:
         """Store what this thought was woken by and what its line named. A failure is logged, never raised: the thought

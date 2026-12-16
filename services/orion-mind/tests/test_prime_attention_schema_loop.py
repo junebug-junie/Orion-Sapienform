@@ -169,3 +169,43 @@ def test_one_record_per_thought_a_failed_post_never_fails_it_and_the_line_off_st
     assert rt.state.last_thought_at == T0 and rt._thought_attention is None
     [rec] = _recorded(_rt(on=False))
     assert rec["line_absent"] == "the line is off" and rec["did_something"] is True
+
+
+def test_an_event_list_that_was_off_or_unread_is_unknown_and_not_empty():
+    assert _recorded(_rt())[0]["event_refs"] is None                                            # event mode is off
+    assert _recorded(_event_runtime(IDLE, events={**EVENTS, "wants": []}))[0]["event_refs"] == []   # read, and empty
+
+
+def test_a_hung_store_costs_one_short_wait_and_neither_the_thought_nor_its_state(monkeypatch, caplog):
+    """The real post against a server that accepts and never answers."""
+    import functools
+    import socket
+    import time
+
+    from app import prime_loop as pl
+
+    assert pl.THOUGHT_ATTENTION_TIMEOUT_SEC == 3.0
+    with socket.create_server(("127.0.0.1", 0)) as srv:
+        rt = _rt()
+        rt.s = SimpleNamespace(**{**vars(rt.s), "PRIME_DURABLE_RUNS_URL": f"http://127.0.0.1:{srv.getsockname()[1]}"})
+        real, took = functools.partial(pl._post_json, timeout=0.3), []
+
+        def post(url, body):
+            began = time.monotonic()
+            try:
+                return real(url, body)
+            finally:
+                took.append(time.monotonic() - began)
+
+        rt._post_record = post
+        saves, save = [], rt.save
+
+        async def saved():
+            saves.append(rt.state.thoughts_total)
+            await save()
+
+        rt.save = saved
+        asyncio.run(rt.tick())
+    assert len(took) == 1 and 0.2 < took[0] < 2.0
+    assert "prime_thought_attention_unstored" in caplog.text
+    assert rt.state.thoughts_total == 1 and saves[-1] == 1

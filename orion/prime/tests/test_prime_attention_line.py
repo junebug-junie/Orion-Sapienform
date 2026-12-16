@@ -117,7 +117,7 @@ def test_line_facts_store_the_winner_the_line_named():
     from orion.prime.attention_line import line_facts
 
     r = row({"broadcast_selected_open_loop_id": "open-loop-1", "broadcast_selected_description": "Room camera scene change"})
-    assert line_facts(r, attention_schema_line(r, now=NOW)) == {
+    assert line_facts(r, now=NOW) == {
         "line_loop_id": "open-loop-1", "line_label": "Room camera scene change", "line_absent": None}
 
 
@@ -130,8 +130,9 @@ def test_line_facts_say_why_there_was_no_winner_and_never_store_an_unseen_one():
              (row({**won, "attention_reason": "field_salience_only"}), "only field salience"),
              (row({**won, "attention_reason": "?"}), "no attention data")]
     for r, why in cases:
-        facts = line_facts(r, attention_schema_line(r, now=NOW))
+        facts = line_facts(r, now=NOW)
         assert facts["line_loop_id"] is None and why in facts["line_absent"]
+    assert "boom" in line_facts(None, now=NOW, read_error="boom")["line_absent"]
 
 
 def test_a_record_names_a_winner_or_a_reason_never_both_or_neither():

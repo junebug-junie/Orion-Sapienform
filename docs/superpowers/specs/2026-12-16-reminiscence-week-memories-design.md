@@ -28,7 +28,7 @@ Most of these memories were written down months after the week they describe. Th
 
 1. **Juniper: build this?** Recommendation: yes, live before the night of 2026-12-26.
 2. **Do the grants hold live?** The builder checks this first. No new grant is expected.
-3. **How many memories in a week are high stakes?** Not measured. Stakes no longer decides the order, so nothing depends on the answer.
+3. **How many memories with no `occurred_at` cite a chat that still exists?** Not measured. Orion counted 134 with no date, all from chat. The builder reports how many get a day from their chat.
 
 Answered by Orion on 2026-12-16:
 
@@ -37,6 +37,8 @@ Answered by Orion on 2026-12-16:
 | Do you want this? | Yes |
 | What comes first? | My own thoughts. High stakes is a mark on the line, not the order |
 | Should a line say it was written later? | Yes, with the actual date, and the date must travel into the citation |
+
+Measured by Orion on 2026-12-16, not re-run here: 705 memories in the target weeks, 34 to 129 a week. High stakes is 9% to 39% of a week. None is about a day before 2026-07-23. In the whole table 1,904 are active, 67 rejected and 10 superseded.
 
 ## Proposed schema / API changes
 
@@ -51,12 +53,14 @@ No table, bus, env or ledger-shape change.
 `dig days <start> <end> memories`
 
 - **Opening it is Orion's choice.** A week can be finished without it. The nightly prompt says so.
-- **Which memories.** Those whose `occurred_at` falls in the window, in Denver days. The window starts no earlier than 2026-07-23.
-- **Status.** Show active, faded, done, expired and superseded. Mark each one that is no longer active, and name the memory that replaced it when there is one. Leave out rejected and retired ones.
-- **Order by voice.** `orion_thought`, `orion_self_knowledge`, `orion_read`, `worked_out_together`, `juniper_said`. Oldest first inside each.
+- **Which day a memory belongs to.** Its `occurred_at`, as a Denver day. If that is empty, the day of the earliest chat it cites, and the line says "dated from its chat". If neither exists, it belongs to no week.
+- **Which memories.** Those whose day falls in the window. The window starts no earlier than 2026-07-23.
+- **Status.** `status` decides. Show active, faded, done and expired. Show a superseded one only if it was true then and changed later, and name the memory that replaced it. Leave out rejected, retired and corrected ones. Corrected means superseded with `confirmation_state = 'corrected'` or `invalid_reason = 'correction'`: it was never true.
+- **Order by voice.** `orion_thought`, `orion_self_knowledge`, `orion_read`, `worked_out_together`, `juniper_said`. Oldest first inside each, then by id. `voice` decides; `purpose` and `stakes` do not.
 - **Each line.** The id, the day it is about, the day it was written down, the voice, a high-stakes mark if it has one, the statement, and the chat it came from. The chat is printed as the same `chat:<id>` that `dig days` prints, found by joining on `correlation_id`.
-- **Cuts are said.** Print whole lines only. Then say how many memories are not shown and name the file that holds them all.
-- **What was left out is said.** The footer counts memories that are rejected, retired, or about a day before 2026-07-23.
+- **Counts come first.** The header gives the number of memories for each voice, so a cut at the end never hides a whole voice.
+- **Cuts are said.** The dig kit's limit applies: 40 lines and 4,000 characters, header and footer included. Orion measured up to 129 memories in one of these weeks, so large weeks will be cut. Each statement is shortened on its line and whole in the file. Print whole lines only. Then say how many memories are not shown and name the file that holds them all.
+- **What was left out is said.** The footer always prints four counts, also when they are 0: rejected or retired, corrected, about a day before 2026-07-23, and no day at all. The last one covers all memories, because those have no week. So 0 means the rule ran and found none.
 - **Failures are said.** A failed read prints UNREAD. It never prints "none".
 
 Nothing hides a memory that repeats a journal entry or disagrees with one. Both show. The chat id lets Orion compare them. Code does not detect disagreement.
@@ -65,6 +69,8 @@ Nothing hides a memory that repeats a journal entry or disagrees with one. Both 
 
 A sentence cites a memory as `[memory episode_memory:<id>]`.
 
+- `memory` joins the fixed list of labels (`LABELS`) and the labels that must carry an id (`NEEDS_REF`). `episode_memory:` becomes its own id kind in `ref_kind`, `KIND_LABELS`, `resolve` and `MUTABLE_KINDS`. The error text in `parse_note` and the rule in `note_rule` name it.
+- The `lived_record_possible` gate applies to it. A week that ended before 2026-07-23 cannot use the label.
 - A memory id is refused under `lived_record`, `now`, `code_then` and `pr_text`. It may back `memory` or `reflection`.
 - In the two pages about the week itself (`what_it_was`, `what_it_was_like`), the memory must be about a day inside that week, and not before 2026-07-23.
 - `what_it_was_like` still needs one `lived_record` or `pr_text` sentence. A memory alone does not satisfy it.
@@ -88,9 +94,13 @@ Code looks up the date. Orion does not type it. If a rewrite copies the stored l
 | What happened to the memory later | What the page shows |
 |---|---|
 | Still stands, faded, done or expired | Holds |
-| Replaced by a newer memory | Holds, and says it was replaced and by which id |
+| Replaced because things changed (`invalid_reason = 'update'`) | Holds, and says it changed later, when, and which memory replaced it |
+| Corrected: it was never true | STALE, and names the memory that corrected it |
+| Superseded with no reason recorded | STALE, and says the reason is not recorded |
 | Rejected or retired | STALE, with the reason |
 | Database cannot be read | UNREAD, as for journals and chats today |
+
+`status` says that a memory was replaced. `invalid_reason` and `confirmation_state` say why. `invalidated_by` names the newer memory; when it is empty, the newer row is the one whose `supersedes_memory_id` points back to this one. `invalid_at` says when.
 
 A memory id is fixed when the row is written, and it is not reused for another memory. No code found on 2026-12-16 deletes rows from `episode_memory`.
 
@@ -133,13 +143,16 @@ This is not a new producer of Orion's experience, so the integration gate does n
 Tests:
 
 - A memory about the week shows, and can be cited under `memory`. The same id under `lived_record` is refused.
-- A memory about another week, or one that is rejected or retired, does not show. The footer counts the rejected and retired ones.
+- A memory about another week, or one that is rejected or retired, does not show. The footer counts the rejected, retired and corrected ones.
 - A memory about Denver 23:30 on the last day is in the week. One at 00:30 the next day is not.
 - Orion's own thoughts come first. High stakes does not change the order.
 - A long list is cut on whole lines, says how many are left, and names the file.
 - A failed read says UNREAD, in both the count line and the list.
 - The stored text holds the date from the database, even when the note was typed with a different one.
-- A replaced memory still holds and says so. A rejected one reads STALE.
+- A memory that changed later still holds and says so. A corrected one, a rejected one, and one superseded with no reason read STALE.
+- A memory with no `occurred_at` lands in the week of its earliest cited chat and says so. One with no chat is counted as having no day.
+- The four left-out counts print when they are 0.
+- `memory` is refused for a week that ended before 2026-07-23.
 - The stored page loads with the ledger model as it was before this change.
 - All five pages can be saved without opening the memories.
 - The chat id on a memory line can be cited as `chat:<id>`.

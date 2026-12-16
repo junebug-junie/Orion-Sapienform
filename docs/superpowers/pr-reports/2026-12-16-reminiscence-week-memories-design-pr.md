@@ -94,6 +94,18 @@ Orion's first answer, on the plan (8 questions, session thread 872972d9ffa3), ch
   - Fix: a separate command. The week view prints only a count.
   - Evidence: spec, "A separate command shows them".
 
+Orion's second answer (6 questions, same thread) changed it again:
+
+- Finding: the draft kept every replaced memory as a valid citation, including ones corrected as never true.
+  - Fix: a memory that changed later holds. A corrected one is left out of the list and turns a page that cites it STALE.
+  - Evidence: `orion/memory/episode/supersede.py` sets `invalid_reason` to `update` or `correction`; spec, "Citations stay true".
+- Finding: memories with no date would never appear, and nothing would say so.
+  - Fix: use the day of the chat they cite, and count the ones with no day.
+  - Evidence: spec, "A separate command shows them".
+- Finding: the places the new label must be added were not named.
+  - Fix: the spec lists them and applies the start-of-records gate.
+  - Evidence: spec, "A new label".
+
 ## Restart required
 
 ```text

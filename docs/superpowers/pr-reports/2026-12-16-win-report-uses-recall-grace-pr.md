@@ -81,7 +81,7 @@ services/orion-durable-runs/tests/test_attention_win_report.py: 13 passed, 8 ski
 ## Evals run
 
 ```text
-None with this code. The rehearsal of issue #5250 is queued with the code of PR #5241.
+The rehearsal of issue #5250 is queued with this branch's code since 2026-12-16 22:48Z. No result yet.
 ```
 
 ## Docker/build/smoke checks
@@ -111,6 +111,12 @@ Round 1 changed four things:
 - A new test runs real answers through a recall. Before, no test call ever answered.
 - The helper's text says that `chat` and `post` do not use the grace.
 
+Round 2 changed three more:
+
+- The queued rehearsal ran the old code. It was withdrawn and queued again from this branch.
+- Seeing the new path work on a real recall has its own issue.
+- Each grade now has a time, so it can be compared with the pool's records.
+
 ## Restart required
 
 ```text
@@ -121,9 +127,9 @@ No restart required.
 
 - Severity: low
 - Concern: live behaviour after a recall is UNVERIFIED.
-- Mitigation: the rehearsal of issue #5250, before the test ends.
+- Mitigation: issue #5305. The rehearsal of issue #5250 proves it only if a recall comes while it grades.
 
-Issues opened: issue #5304 (a gateway timing test that fails when CI is slow; it failed once on this PR, which changes no gateway code). Issues closed: none.
+Issues opened: issue #5305 (see the new path work on a real recall) and issue #5304 (a gateway timing test that fails when CI is slow; it failed once on this PR, which changes no gateway code). Issues closed: none.
 
 ## PR link
 

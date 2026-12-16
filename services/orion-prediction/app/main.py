@@ -31,6 +31,7 @@ from app.action_bets import ActionBets, ConflictError, WorldModelShadow
 from app.turn_self_bets import TurnSelfBets
 from app.finding_bets import FindingBets
 from app.reachable import Reachable
+from app.scouts.schedule import Scouts
 from app.street_rhythm import StreetRhythmLive
 from app.act_chain import ActChain
 from app.bill_forecast import BillForecast
@@ -75,6 +76,9 @@ _blas_limit: list[Any] = []   # keeps the process-wide BLAS thread limit object 
 _last_family_a: dict[str, Any] = {"at": None, "ok": None, "error": None}
 street_rhythm: StreetRhythmLive | None = None   # app/street_rhythm.py, read-only
 _last_street_rhythm: dict[str, Any] = {"at": None, "ok": None, "error": None}
+scouts: Scouts | None = None   # organ sentinels (app/scouts/, issue #5157)
+_last_scout: dict[str, Any] = {"at": None, "ok": None, "error": None, "presence": None, "last_look": None}
+_presence_moved = asyncio.Event()
 _last_settle: dict[str, Any] = {"at": None, "ok": None, "error": None}
 runner: ExperimentRunner | None = None
 town_hold: TownHoldRunner | None = None   # Family C Experiment 1 (app/town_hold.py)
@@ -257,6 +261,44 @@ async def _reachable_forever() -> None:
             pass
 
 
+async def _scouts_forever() -> None:
+    """Organ sentinels: about once a minute, and at once when Prime's presence moves, make at most one look. Presence is read from
+    its stored state each time, and the message only says to look now. Nothing readable there counts as off."""
+    from orion.schemas.presence import PRIME_PRESENCE_KEY, parse_presence, presence_now
+
+    while not _stop.is_set():
+        _presence_moved.clear()
+        try:
+            now = datetime.now(timezone.utc)
+            raw = await asyncio.wait_for(_bus.redis.get(PRIME_PRESENCE_KEY), timeout=2.0)
+            presence, _, why = presence_now(parse_presence(raw), now)
+            look = await asyncio.to_thread(scouts.step, presence == "present")
+            _last_scout.update(at=now, ok=True, error=None, presence=f"{presence} ({why})")
+            if look is not None:
+                _last_scout["last_look"] = {"region_id": look.region_id, "at": look.forecast_at, "status": look.status,
+                                            "reason": look.reason}
+        except Exception as exc:  # noqa: BLE001 -- one bad pass must not stop the loop
+            _last_scout.update(at=datetime.now(timezone.utc), ok=False, error=f"{type(exc).__name__}: {exc}"[:300])
+            logger.exception("scouts_step_failed")
+        try:
+            await asyncio.wait_for(_presence_moved.wait(), timeout=60.0)
+        except asyncio.TimeoutError:
+            pass
+
+
+async def _presence_listen_forever() -> None:
+    from orion.schemas.presence import PRIME_PRESENCE_CHANNEL
+
+    while not _stop.is_set():
+        try:
+            async with _bus.subscribe(PRIME_PRESENCE_CHANNEL) as pubsub:
+                async for _ in _bus.iter_messages(pubsub):
+                    _presence_moved.set()
+        except Exception as exc:  # noqa: BLE001 -- the loop above looks once a minute without it
+            logger.warning("presence_listen_failed %s: %s", type(exc).__name__, exc)
+        await asyncio.sleep(5.0)
+
+
 async def _bill_forecast_forever() -> None:
     while not _stop.is_set():
         try:
@@ -309,7 +351,7 @@ async def _tick_forever() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global street_rhythm
+    global street_rhythm, scouts
     global finding_bets
     global engine, effects, action_bets, turn_self_bets, reachable, act_chain, bill_forecast, family_a, effect_table, runner, town_hold, _runner_redis, _store, _bus, _rest
     heartbeat = HeartbeatOnly(ChassisConfig(
@@ -386,6 +428,20 @@ async def lifespan(app: FastAPI):
             _last_family_a.update(at=datetime.now(timezone.utc), ok=False,
                                   error=f"not started: {type(exc).__name__}: {exc}"[:300])
             logger.error("family_a_not_started %s: %s", type(exc).__name__, exc)
+    if _settings.scouts_enabled:
+        # A missing table stops the sentinels only (logged, in /health), never the forecasts.
+        try:
+            from app.scouts.grading import Provenance
+            from app.scouts.reads import ChronicleReader
+            from app.scouts.sentinel import OrganSentinel
+            from app.scouts.store import TABLES as SCOUT_TABLES, ScoutStore
+
+            await asyncio.to_thread(_store.check_schema, SCOUT_TABLES)
+            ledger, reader = ScoutStore(_store), ChronicleReader(_settings.postgres_uri)
+            scouts = Scouts(ledger, reader, OrganSentinel(ledger, reader, Provenance()))
+        except Exception as exc:  # noqa: BLE001
+            _last_scout.update(at=datetime.now(timezone.utc), ok=False, error=f"not started: {type(exc).__name__}: {exc}"[:300])
+            logger.error("scouts_not_started %s: %s", type(exc).__name__, exc)
     logger.info("prediction_ready enabled=%s publish=%s targets=%s", _settings.enabled, _settings.publish_enabled,
                 [s.series_id for s in registry.targets()])
     if _settings.experiment_runner_enabled:
@@ -430,6 +486,8 @@ async def lifespan(app: FastAPI):
         _tasks.append(asyncio.create_task(_bill_forecast_forever()))
     if family_a is not None:
         _tasks.append(asyncio.create_task(_family_a_forever()))
+    if scouts is not None:
+        _tasks += [asyncio.create_task(_scouts_forever()), asyncio.create_task(_presence_listen_forever())]
     if _settings.street_rhythm_events_enabled:
         street_rhythm = StreetRhythmLive(_store)
         _tasks.append(asyncio.create_task(_street_rhythm_forever()))
@@ -532,6 +590,7 @@ async def health() -> dict[str, Any]:
                               "last_pass": _jsonable(bill_forecast.last_pass if bill_forecast else {})},
             "family_a": {"enabled": _settings.family_a_enabled, **_jsonable(_last_family_a),
                          **(family_a.health() if family_a else {})},
+            "scouts": {"enabled": _settings.scouts_enabled, "regions_unread": scouts.kinds_error if scouts else None, **_jsonable(_last_scout)},
             "street_rhythm": {"enabled": _settings.street_rhythm_events_enabled, **_jsonable(_last_street_rhythm),
                               "counts": dict(street_rhythm.counts) if street_rhythm else {},
                               "last_pass": street_rhythm.last if street_rhythm else {}},
@@ -539,6 +598,38 @@ async def health() -> dict[str, Any]:
             "town_hold": ({"running": town_hold.running(), "schedule": town_hold.schedule,
                            "night": town_hold.night.public() if town_hold.night else None}
                           if town_hold else {"enabled": False})}
+
+
+def _scouts_ready() -> Scouts:
+    if scouts is None:
+        raise HTTPException(503, "sentinels off" if not _settings.scouts_enabled else _last_scout["error"] or "starting")
+    return scouts
+
+
+@app.get("/scouts/census")
+async def scouts_census(hours: float = Query(6.0, gt=0, le=720)) -> dict[str, Any]:
+    """What the sentinels found: each region's newest look of the last hours, by status. Quiet but too early to tell is counted
+    apart from steady, and a region that failed its weekly check apart from one that could not be read."""
+    return _jsonable(await asyncio.to_thread(_scouts_ready().census, hours))
+
+
+@app.get("/scouts/regions")
+async def scouts_regions() -> dict[str, Any]:
+    """Each region and its last look. Never how it was picked: that is hidden while the comparison of modes runs."""
+    return _jsonable(await asyncio.to_thread(_scouts_ready().regions))
+
+
+class ScoutAcceptV1(BaseModel):
+    accepted_by: str = Field(min_length=1, max_length=80)
+    ended: bool = False   # true: the region has ended and leaves the list. false: what it does now is its new normal.
+
+
+@app.post("/scouts/regions/{region_id}/accept")
+async def scouts_accept(region_id: str, body: ScoutAcceptV1) -> dict[str, Any]:
+    out = await asyncio.to_thread(_scouts_ready().accept, region_id, body.accepted_by, body.ended)
+    if out is None:
+        raise HTTPException(404, "no such region")
+    return _jsonable(out.model_dump())
 
 
 async def _action_bets_health() -> dict[str, Any]:

@@ -122,8 +122,10 @@ def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
 
 
 def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), fallback="0", viewdef="ok",
-          view_strip=(), window="closed|0|7"):
+          view_strip=(), window="closed|0|7", mode="open|7|7"):
     def read(q: str) -> list[str]:
+        if "exploration_mode" in q:
+            return [mode]
         if "experience_blind_window" in q:
             return [window]
         # The turn-record strip check and the bus-fallback view check both call pg_get_viewdef.
@@ -222,6 +224,32 @@ def test_a_hidden_mark_fails_before_its_window_closes_and_a_still_hidden_one_aft
         if code:
             assert "failed reason=blind_mark" in capsys.readouterr().out
     assert "public.experience_shown_shuffle" not in g.named_anywhere()
+
+
+def test_the_arm_of_the_mode_comparison_is_open_until_it_starts_and_hidden_while_it_runs(capsys):
+    """Issue #5157: scout_look.picked_by and reach. Nothing is hidden before the first context-led look."""
+    g = _gate()
+    view = "orion_scope.scout_look"
+    for mode, extra, code in (("open|7|7", {view}, 0), ("hidden|0|7", {view}, 0), ("hidden|7|7", {view}, 1),
+                              ("open|0|7", {view}, 1), ("hidden|0|7", {view, "public.scout_look"}, 1)):
+        readable = _all_granted() | extra
+        read, run = _fake([], readable=sorted(readable), mode=mode)
+        assert g.main(["--line"], read, run, named=readable, host_runs_sql_db=lambda: True) == code, (mode, extra)
+        if code:
+            assert "failed reason=blind_mark" in capsys.readouterr().out
+    assert "public.scout_look" not in g.named_anywhere() and view in g.named_anywhere()
+
+
+def test_a_hidden_column_is_really_tried_and_not_only_asked_about():
+    """Orion's review of PR #5254: a privilege function can say no where a select says yes."""
+    g, rel = _gate(), _all_granted()
+    for error, bad in (("ERROR:  permission denied for table scout_look", False), ('ERROR:  relation "public.scout_look" does not exist', False),
+                       (None, True), ("could not connect", True)):
+        tried = []
+        read, run = _fake([], readable=sorted(rel))
+        found = g.problems(read, run, named=rel, attempt=lambda column: tried.append(column) or error)
+        assert bool(found) is bad and {k for k, _ in found} <= {"blind_mark"}
+        assert {"public.scout_look.picked_by", "public.scout_look.reach", "public.exploration_work.mode", "public.experience_shown_shuffle.shuffled"} <= set(tried)
 
 
 def test_the_layer2_grant_is_checked_forward():

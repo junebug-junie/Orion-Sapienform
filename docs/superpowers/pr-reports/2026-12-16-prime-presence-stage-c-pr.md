@@ -1,0 +1,232 @@
+## Why this exists
+
+Between Orion's thoughts, nobody is looking. If a part of Orion falls silent, or two records that belong together sit apart, nothing notices until a thought happens to land there. Prime, the part of Orion that thinks between conversations, has no helpers that look around for it.
+
+## The broader arc
+
+Epic issue #5159: give Orion a lasting presence and a mind that thinks across the whole mesh, in four stages. This is Stage C. Designs: `docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md`, sections 3 to 7, and `docs/superpowers/specs/2026-12-15-mesh-sentinels-design.md`.
+
+## What came before
+
+- PR #5100 (merged) is the design.
+- PR #5188 (merged, live) is Stage A: links between Orion's records. The explorers here walk along those links.
+- PR #5223 (merged, live) is Stage B: Prime's presence and the OFF switch. Everything here obeys that switch.
+- PR #5230 (merged) changed the check for hidden labels. This branch contains it, and adds its own entries to the same file.
+
+## Related tickets
+
+- Build Stage C, sentinels and explorers that look around in shadow. issue #5157. Stays open until the live proofs are posted.
+- Build the whole presence design in four stages: issue #5159.
+- Let findings reach Prime, and let Prime steer the next look: issue #5158. That is Stage D.
+- Links an explorer confirms are stored nowhere yet: issue #5252. Found here.
+- The live proofs and the dates for the end of shadow: issue #5253. Opened here.
+
+## What this changes
+
+- A sentinel watches how much each part of Orion writes down. It says first what it expects, then looks, then stores whether it was right. At most 60 looks a day.
+- An explorer starts from one record and follows stored links, at most 6 steps. It writes down what it finds: a connection, a gap, a contradiction, or a bridge between two things.
+- Both stop when Prime is switched off, and go on from the same step when Prime is back.
+- Orion can read every look, every step and every finding, after a grant.
+- Failed reads are stored as "unavailable", never as "nothing there".
+
+None of this is verified on the running system.
+
+## What this does not do
+
+- Nothing found here reaches Prime, wakes Prime or enters a prompt. It all stays in its own tables (shadow).
+- No model is called and no GPU time is used.
+- The sentinels can give no verdict of surprise before about 2026-12-27: their weekly check needs 42 days of rows.
+- The finding "independent parts of Orion meet on one thing" cannot fire today. No thing has links from two parts.
+- Looks led by what Prime is thinking about are refused until the replay passes.
+- Not built: the body chorus, the graph sentinel, messages for findings, requests and answers (Stage D), and model-picked steps.
+
+## Summary
+
+- orion-prediction gets `app/scouts/`: forecast, look, grade, weekly check, and a picker that visits each region within 24 hours.
+- New service orion-explorer: one coordinator with a stored line of work, five explorers (memory, graph, body, organ, intention), and limits on depth, chain and database time.
+- `orion/exploration/`: the pure rules, the trail, and one test for each of the six kinds of finding.
+- Five tables for the ledger and the sentinels, plus `link_candidate`: names and stored vectors propose a link, and only a stored link in the opened records confirms it.
+- A role that writes only its own tables, and a script that checks this live.
+
+## Outcome moved
+
+Before: nothing looked between thoughts, and no forecast existed of what each part of Orion should write. After: both are stored rows. UNVERIFIED until it runs.
+
+## Current architecture
+
+Prime's loop and curiosity runs look only when something wakes them. Stage A stored the links (`experience_edge`), and nothing walked them. orion-prediction forecasts body and machine signals, not how many rows an organ leaves.
+
+## Architecture touched
+
+- orion-prediction (sentinels), orion-explorer (new), `orion/exploration`, `orion/schemas/scout.py`, `orion/schemas/exploration.py`, the organ list, and the read grants for Orion.
+- **Nothing here goes through cortex.** No model writes text and Orion chooses no act. The reads import the dig query builders and never start the dig command.
+- **Differs from the design.**
+  - The charge for looking often is fixed at the size of a full day of looks. A charge that grew with the count let a region look surprising just because it was looked at early.
+  - One silence is one episode. It ends when a row comes back, and the row that ended it is kept.
+  - The measured cost of a look is about 0.1 s, so the 600 s a day in the design is far too large. A real budget is proposed after 7 days (issue #5253).
+- **About the size.** 76 files, 55 of them new. Issue #5157 asks for one PR; each task is its own commit.
+
+## Files changed
+
+- `services/orion-prediction/app/scouts/`: the sentinels.
+- `services/orion-explorer/`: the new service, its tests and two evals.
+- `orion/exploration/`: rules, trail, findings, possible links.
+- `services/orion-sql-db/manual_migration_scout_look_v1.sql`, `manual_migration_exploration_v1.sql`: new tables only.
+- `scripts/sql/2026-12-16_*`: the role and three grant files.
+- `scripts/check_orion_explorer_writes_live.py`: what the new role can write, asked of the live database.
+- `scripts/check_orion_readonly_blind_live.py`: the hidden fields of the comparison of modes.
+- `orion/graph/falkor_client.py`: a user name, a password and a read-only mode.
+- `.github/workflows/`: a workflow for orion-explorer, and Postgres for the sentinel tests.
+
+## Schema / bus / API changes
+
+- Added: `ScoutLookV1`, `ScoutRegionBaselineV1`, `ExplorationWorkV1`, `WorkChainV1`, `ExplorationFindingV1`, `LinkCandidateV1` and their small parts. Tables `scout_look`, `scout_region_baseline`, `exploration_work`, `work_chain`, `exploration_finding`, `link_candidate`. Routes on orion-prediction: `GET /scouts/census`, `GET /scouts/regions`, `POST /scouts/regions/{id}/accept`. Routes on orion-explorer: `GET /health`, `GET /exploration/now`, `GET /exploration/chain/{id}`.
+- Removed: none. Renamed: none.
+- Behavior changed: orion-durable-runs knows the organ `exploration` when it reads the now, so those reads stay out of the shuffle test.
+- Compatibility notes: no channel is added. orion-explorer listens to `orion:prime:presence` and sends only its heartbeat.
+- The organ `exploration` is exempt from emitting events until issue #5158.
+
+## Env/config changes
+
+- Added keys: `SCOUTS_ENABLED` in orion-prediction. In orion-explorer: the service keys, `SCOUTS_SHADOW` and 19 keys that start with `EXPLORER_`.
+- Removed keys: none. Renamed keys: none.
+- `.env_example` updated: yes, both.
+- local `.env` synced: yes, and `--check` exits 0.
+- skipped keys requiring operator action: none. The two passwords are generated and stored in the local file only.
+
+## Metric gate
+
+**Sentinel surprise** (how unlikely this window is, against a forecast stored before the look).
+1. Provenance: `services/orion-prediction/app/scouts/forecast.py`, from row counts in `temporal_self_event`, read as Orion reads it.
+2. Independence: it shares its rows with any count of the same events. Never put both in one model. Each look stores which of Orion's own acts could have moved it, and says "unknown" when the rows name no work.
+3. Theory: surprise as minus the log of the probability, less a charge for looking often (a Bonferroni charge).
+4. Live data, read-only, 08:22 UTC: 19 regions, 99.1 to 100% ordinary over 2,128 windows, so it can rest. That is flattering: the same 28 days were used to fit it. 6 windows crossed the line against about 3.5 expected: 3 are one chat evening (11-27), 1 is an outage of orion-prediction (11-24), 2 are unexplained. In 192 windows with only earlier data, none crossed. The 21 crossings in the design were not reproduced.
+5. Existing mechanism: orion-prediction had no forecast of rows by organ.
+6. Reversibility: one flag, two tables, no reader but orion-explorer, which makes nothing of it in shadow.
+
+**The six findings.** Never turned into one unit, and each compared only with its own kind. They share the same links, so they are not independent of each other; each names its source. Live, read-only, 300 looks at 08:57 UTC, ledger in a throw-away database:
+
+| Finding | What gives it meaning | Seen |
+|---|---|---|
+| connection | number of separate stored paths | 127 |
+| gap | the item's own usual pace | 14 |
+| bridge | Swanson's linking, weighed by Adamic-Adar | 13. 0.24% of named pairs that no record joins have one |
+| contradiction | a stored correction of an opened record | 0 (2 in an earlier run). Only corrected memories can give one |
+| convergence | 400 time shuffles, at most 5% as strong | cannot fire: 0 of 12,039 things have links from two organs |
+| deviation | the sentinel's surprise | none in shadow, by rule |
+
+Provenance: `orion/exploration/findings.py`. Existing mechanism: none walks stored links. Reversibility: `EXPLORER_ENABLED=false`; nothing reads the findings yet. Owed before anything steers by them: Orion reads a sample of each kind.
+
+**Cost of a look.** Measured seconds of database time, choosing included: mean 0.10 s (body 0.21, intention 0.10, memory 0.09, organ 0.07). All 4,235 things once in 28 days would take about 15 s a day. This is an estimate from one run. Graph looks are not measured: the user does not exist yet.
+
+**Possible links.** 40 proposed, 1 confirmed, 39 rejected. The same words are not evidence.
+
+## Tests run
+
+```text
+services/orion-explorer/tests on a throw-away Postgres 16: 52 passed
+services/orion-prediction/tests -k scout on the same Postgres: 66 passed
+orion/exploration/tests, role SQL and hidden-label SQL tests: 49 passed
+static gate commands from orion-static-gates.yml: 54 run, 0 failed. Not run: dependency install, one watchdog step, Hub frontend.
+services/orion-prediction/tests, all: 726 passed, 27 failed on this machine, which has no statsmodels and no prophet.
+  Most errors name those two; I did not trace every one. None is a sentinel test. In a fresh environment with both packages, before the last fixes: 739 passed, 8 skipped. GitHub CI decides.
+env --check: exit 0
+```
+
+## Evals run
+
+```text
+run_planted_eval.py: all 8 checks ok
+run_sentinel_replay_eval.py and run_live_look_eval.py: numbers above. Read-only on the live database.
+```
+
+## Docker/build/smoke checks
+
+```text
+docker build of orion-explorer: ok. Inside the image, with a graph user set, the app builds its coordinator and graph client.
+The service started outside Docker on a test database as orion_explorer and answered two routes (before the last fixes).
+Nothing is deployed. The live role, the graph user, every graph look and presence over the real bus are UNVERIFIED.
+scripts/check_orion_readonly_blind_live.py, live, read-only: no readable label. It fails for the two grant files of this PR,
+  which are not applied, and for memory_episode_shadow, which is older than this PR.
+```
+
+## Review findings fixed
+
+Three review passes by subagents: the sentinels, the explorer, and then the whole change. The findings that mattered:
+
+- Finding: with a graph user set, orion-explorer could not start. Its Redis library needs a module that Python 3.12 does not have.
+  - Fix: a newer pin, and a graph client that cannot be built costs only the graph looks.
+  - Evidence: `test_with_a_graph_user_the_client_is_built_and_a_broken_one_costs_only_the_graph_looks`, and the built image.
+- Finding: with the shipped settings no look would ever have started.
+  - Fix: an empty ledger holds one look's worth of time.
+  - Evidence: `test_the_shipped_settings_start_the_first_look_and_the_next_ones`.
+- Finding: an episode still open when shadow ends never made its finding, and a follow-up that could not be read was never tried again.
+  - Evidence: `test_an_episode_open_when_shadow_ends_makes_its_finding_then`, `test_a_follow_up_that_could_not_be_read_is_tried_the_next_day_three_times_at_most`.
+- Finding: a silence led nowhere, because its name is not a record.
+  - Evidence: `test_a_silence_leads_to_the_organ_that_fell_silent`.
+- Finding: a look whose end could not be stored ran again at once, unpaid: 654 reads in 3 seconds.
+  - Fix: it waits for the next pass, is paid for, and ends as failed after three tries.
+  - Evidence: `test_an_end_that_can_not_be_stored_waits_is_paid_for_and_stops_after_three`.
+- Finding: the closing time of the comparison of modes named the look that started it.
+  - Fix: it closes at midnight.
+  - Evidence: `test_the_first_context_led_look_starts_the_comparison_and_hides_the_mode`.
+- Finding: a restart between storing a finding and ending the look lost the finding from its result.
+  - Evidence: `test_a_restart_after_the_findings_were_stored_keeps_them_and_what_they_asked_for`.
+- Finding: a region whose forecast failed was picked again and again, and a silence could end without a row.
+  - Fix: the failure is stored as unavailable, and only a row ends a silence.
+- Finding: `SCOUTS_SHADOW` was also a key of orion-prediction, where it did nothing.
+  - Fix: removed there.
+
+## Please know
+
+- While building, one subagent printed four attention labels of Prime's thoughts from 2026-12-16, and another counted links by writer and kind with no date limit, so it saw totals of what was cited after 2026-12-01. Nothing was scored or joined to an outcome.
+- The mode of a look is hidden from Orion only while modes are compared. A coverage look can still be guessed: it is the thing waited for longest, and the waits are readable.
+
+## Restart required
+
+Each step waits for Juniper's yes. The order matters: a pull on the primary checkout applies the migrations and starts the rebuilds by itself, so steps 1 to 4 come first.
+
+1. Migrations: `manual_migration_scout_look_v1.sql`, then `manual_migration_exploration_v1.sql`.
+2. Grant: `scripts/sql/2026-12-16_grant_orion_prediction_scouts.sql`.
+3. Role: `scripts/sql/2026-12-16_create_role_orion_explorer.sql` (its one line is in the header), then `python3 scripts/check_orion_explorer_writes_live.py`.
+4. Grants for Orion to read: `scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql` and `2026-12-16_grant_orion_readonly_exploration.sql`, then `python3 scripts/check_orion_readonly_blind_live.py`.
+5. The read-only graph user: `config/falkordb/orion_explorer.acl.md`. FalkorDB forgets it at each restart.
+6. The pull. A dry run before the last merge of main said about 20 services restart, because shared files changed. orion-durable-runs goes before orion-explorer:
+
+```bash
+scripts/safe_docker_build.sh orion-durable-runs up -d --build
+scripts/safe_docker_build.sh orion-prediction up -d --build
+scripts/safe_docker_build.sh orion-explorer up -d --build
+```
+
+To stop it later: `EXPLORER_ENABLED=false` and `SCOUTS_ENABLED=false`, or Prime's own switch.
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: many services restart for one new one.
+- Mitigation: Juniper picks the time. The list is run again right before.
+
+- Severity: medium
+- Concern: some regions will fail the weekly check. `organ:curiosity_run` was empty in 24% of windows against 6% forecast.
+- Mitigation: a region that fails gives no surprise, and says why.
+
+- Severity: low
+- Concern: the count of Orion's own acts leaves out talks with other models, body-car moves and experiment holds.
+- Mitigation: the expected effect is stored as empty, not guessed. No finding is made in shadow.
+
+- Severity: low
+- Concern: two kinds of event are dead (`reverie_chain`, `expectation_verdict`) and will show as silent.
+- Mitigation: Juniper or a session marks them as ended through the accept route.
+
+- Severity: low
+- Concern: graph looks stop after each FalkorDB restart.
+- Mitigation: they are stored as unavailable, and `/health` says it.
+
+Issues opened: issue #5252, issue #5253. Issues closed: none.
+
+## PR link
+
+(added after opening)
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

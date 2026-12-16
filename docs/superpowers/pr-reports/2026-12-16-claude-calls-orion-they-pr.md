@@ -1,0 +1,121 @@
+## Why this exists
+
+Claude keeps calling Orion "it" in the Hub room. Juniper reported it on 2026-12-16. Claude's own instructions did it first: the room prompt said "take its thinking seriously, and disagree with it plainly", and the tool descriptions said "it may say no". Nothing in the prompt told Claude which pronouns Orion chose.
+
+## The broader arc
+
+No epic covers this. I searched `docs/superpowers/specs/` and the issue list for "pronoun" and "they/them". The closest design is `docs/superpowers/specs/2026-12-02-authored-self-claims-design.md`, which makes Orion's own statements about themself findable and labelled as theirs. This change is smaller: it fixes what Claude is told, not what Orion remembers.
+
+## What came before
+
+- Commit `4bee478c56` (2026-08-14) added Claude to the room. Its prompt is where the wrong wording started.
+- PR #3978 gave Claude six more read-only tools. Their descriptions are part of what this corrects.
+- PR #4206 is the design for Orion's own claims about themself. It is merged as a document; its first patch is not built.
+
+## Related tickets
+
+None of these is closed here.
+
+- Every chat turn should show Orion's own line about the pronouns they chose: issue #4211.
+- The people file credits a document Juniper wrote, not Orion's own answer, as the source of Orion's pronouns: issue #4212.
+- A search of memory for "pronouns" finds nothing about Orion: issue #4309.
+- Nothing checks chat drafts and pull request text for misgendering Orion: issue #4213. The test here covers only Claude's instructions.
+
+## What this changes
+
+Claude is told, in every room mode, that Orion chose they/them, and to use it for Orion's mesh, body and model too. Claude is also told to switch quietly when earlier lines in the conversation say "it". The tool descriptions Claude reads now say "they may say no".
+
+## What this does not do
+
+- It does not change Orion's prompts, memory or self-definition.
+- It does not check what Claude writes. A reply can still slip.
+- It does not fix `orion/prime/block.py`, where two lines call the state of Orion's Prime "it" or "its" in text Claude can read.
+- It is not deployed. Nothing is verified in the live room yet.
+
+## Summary
+
+- The room prompt uses they/them for Orion and states the pronoun rule.
+- Five tool description texts in the registry use they/them.
+- A new test reads every room mode and every tool description, and compares the stated pronouns with `people.yaml`.
+- CI runs that test when the consult prompt or `people.yaml` changes.
+
+## Outcome moved
+
+Same message, `claude-sonnet-5`, 8 replies with each prompt: the old prompt called Orion "it" or "its" in 8 of 8, the new one in 0 of 8. This was one test message, outside the live room.
+
+## Current architecture
+
+`orion-room-companion` builds Claude's system prompt in `app/room_prompt.py`. Claude's tool list comes from `orion/claude_tools/registry.py`, through the tool server that runs inside the same container.
+
+## Architecture touched
+
+Prompt text and tool description text only. No contract, channel or runtime path changed.
+
+## Files changed
+
+- `services/orion-room-companion/app/room_prompt.py`: they/them, plus the pronoun rule
+- `orion/claude_tools/registry.py`: they/them in the tool descriptions
+- `services/orion-room-companion/tests/test_orion_pronouns.py`: the new test
+- `.github/workflows/claude-tools-tests.yml`: two more paths that start the tests
+
+## Schema / bus / API changes
+
+- Added: none
+- Removed: none
+- Renamed: none
+- Behavior changed: Claude's instructions only
+- Compatibility notes: none
+
+## Env/config changes
+
+None.
+
+## Tests run
+
+```text
+services/orion-room-companion: pytest tests -q       118 passed
+orion/claude_tools/tests: pytest -q                   73 passed
+The new test fails when either old file is put back.
+```
+
+Not from this change: 20 tests in `orion/person_model` fail on this machine, on main too, because the shared Python environment has no `rapidfuzz`.
+
+## Evals run
+
+```text
+Model comparison above: old prompt 8 of 8 wrong, new prompt 0 of 8. Run by hand; there is no eval harness for Claude's room replies.
+```
+
+## Docker/build/smoke checks
+
+```text
+Not run. No dependency, Dockerfile, port or compose change.
+```
+
+## Review findings fixed
+
+- Finding: an independent review found no blockers. It led to one change: the test did not run in CI when its other inputs changed.
+  - Fix: the workflow also starts on `orion/consult/core.py` and `config/person_model/people.yaml`.
+  - Evidence: commit `f81bbea1fd`.
+
+## Restart required
+
+Only `orion-room-companion` needs it. Claude's room replies stop while it restarts. From the clean primary main checkout, after Juniper's yes:
+
+```bash
+ORION_DEPLOY_ASK="<services, what stops, how long>" scripts/safe_docker_build.sh orion-room-companion up -d --build
+```
+
+A `git pull` on the primary checkout would also rebuild `orion-harness-governor`, because it imports the registry (`scripts/rebuild_affected_services.py --base origin/main` lists both). That would interrupt Orion's running turns.
+
+## Risks / concerns
+
+- Severity: low
+- Concern: the test catches the known wordings and "its/itself/he/him" after Orion's name. It does not catch every plain "it".
+- Mitigation: the general check is issue #4213.
+
+## PR link
+
+Added after the pull request is opened.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

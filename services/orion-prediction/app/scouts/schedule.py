@@ -104,11 +104,13 @@ def verdict(look: dict[str, Any]) -> str:
 
 
 def traced(graded: list[dict[str, Any]]) -> dict[str, int]:
-    """Two shares that must not be added up: where a particular act overlapped, how many looks were traced; and where none did,
-    ``independent`` only says that there was nothing to check."""
-    none = sum(x.get("acts_checked") == 0 for x in graded)
-    return {"with_an_act_to_check": len(graded) - none,
-            "of_those_traced": sum(x["independent"] is not None and x.get("acts_checked") != 0 for x in graded), "no_act_to_check": none}
+    """What the half mark of the hunger road counts (mesh sentinels design, "A dark hunger road is not a pass"): only looks with an act
+    to check, and how many of those were traced. Apart from them: where no act overlapped, ``independent`` only says that there was
+    nothing to check; and where the acts could not be read, nobody knows how many there were."""
+    checked = [x for x in graded if (x.get("acts_checked") or 0) > 0]
+    return {"with_an_act_to_check": len(checked), "of_those_traced": sum(x["independent"] is not None for x in checked),
+            "no_act_to_check": sum(x.get("acts_checked") == 0 for x in graded),
+            "acts_not_read": sum(x.get("acts_checked") is None for x in graded)}
 
 
 def failed_checks(looks: list[dict[str, Any]]) -> dict[str, Any]:

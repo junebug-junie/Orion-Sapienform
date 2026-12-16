@@ -357,6 +357,9 @@ def answer(agenda: PrimeAgendaV1, answers: Iterable[AgendaAnswerV1], *, shown_th
         if a.action == "join":
             targets = [*targets, *(i for x in other.item_ids if (i := items.get(x)) and _answerable(i)
                                    and (shown_items is None or i.item_id in shown_items))]
+        if a.action in STEERS and a.thread_id and not a.item_ids:
+            # The looks Prime asked for about this thread are its work too. First, so that a long list never cuts them.
+            targets = [*(i for i in items.values() if i.kind == "request" and i.state == "open" and i.thread_id == a.thread_id), *targets]
         said = _direction(a, targets)
         ended = {"keep": ("answered", "kept"), "set_aside": ("answered", "set_aside"), "accept": ("answered", "accepted")}.get(a.action)
         for i in targets:

@@ -478,6 +478,20 @@ def test_a_commissioned_look_from_the_question_to_its_end():
     assert (lost.looks[0].state, lost.items[0].reason) == ("expired", "no end heard in 72 h")
 
 
+@pytest.mark.parametrize("action", ["narrow", "widen", "stop"])
+def test_a_steer_of_a_thread_is_also_about_the_look_prime_asked_for_there(action):
+    a = admit(finding("a"), finding("z", ["m:9"], kind="contradiction"))
+    for rid, t in (("mine", thread(a, "a")), ("other", thread(a, "z"))):
+        a, why = ag.commission(a, CommissionedLookV1(request_id=rid, start_ref=f"s:{rid}", domain="memory", why="w", asked_at=T0, thought_id="th",
+                                                     thread_id=t.thread_id), T0)
+        assert why is None
+    a, refused = say(a, action, thread(a, "a"), reason="enough", avoid_refs=["m:2"])
+    assert not refused and "prime_request:mine" in a.directions[-1].applies_to and "prime_request:other" not in a.directions[-1].applies_to
+    request = next(i for i in a.items if i.request_id == "mine")
+    assert request.prime_answer == action and request.state == "open"
+    assert "prime_request:mine" not in say(a, "keep", thread(a, "a"))[0].items[0].direction.applies_to
+
+
 def test_only_so_many_looks_at_once():
     a = ag.new_agenda(T0)
     for n in range(LOOKS_OPEN_MAX):

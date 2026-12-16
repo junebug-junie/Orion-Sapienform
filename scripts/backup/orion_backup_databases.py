@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Nightly backups for the live database backends (Postgres, FalkorDB, Chroma,
-Convex).
+"""Nightly backups for the live database backends (Postgres, FalkorDB, Chroma)
+and Orion's own files on /mnt/orion-fcc.
 
 Reuses the same shape as orion_backup_mnt_scripts.py (staged snapshot dir,
 atomic rename on success, retention, status/manifest JSON, failure notify)
@@ -29,12 +29,15 @@ from typing import Any, Callable
 from scripts.backup.orion_backup_mnt_scripts import (
     DEFAULT_MAX_AGE_DAYS,
     DEFAULT_MIN_KEEP,
+    DEFAULT_NOTIFY_URL,
     _update_latest_symlink,
     _utc_iso,
     _write_json_atomic,
     acquire_lock,
     cleanup_incomplete_snapshots,
+    parse_snapshot_age_utc,
     prune_successful_snapshots,
+    send_crash_notification,
     snapshot_timestamp,
 )
 
@@ -62,6 +65,26 @@ DEFAULT_SUBPROCESS_TIMEOUT_SEC = 300
 # to 4h in the same change -- same coupling as 2026-08-18.
 POSTGRES_DUMP_TIMEOUT_SEC = 7200
 
+ORION_FILES_ROOT = Path("/mnt/orion-fcc")
+# Folders on Orion's own disk that hold the only copy of something Orion made
+# (issue #4475). Every folder that exists today is required: if one vanished and
+# the night still passed, retention would age out the last copies that held it.
+# body/ is optional only because nothing has written it yet. Repo clones, worktrees,
+# scratch and tmp on the same disk are left out: code work is pushed to GitHub, and
+# the clones are large. So is past/, which holds repo exports that can be rebuilt
+# and expire after a day.
+ORION_FILES_REQUIRED = (
+    "projects", "attachments", "dig", "docs", "look", "notes",
+    "reference-library", "self", "state",
+)
+ORION_FILES_OPTIONAL = ("body",)
+
+
+FILE_COUNTS_NAME = "file-counts.json"
+BASELINE_COPIES = 3
+# Below this share of free space, a failed run still deletes aged-out copies.
+MIN_FREE_FRACTION = 0.2
+
 
 @dataclass(frozen=True)
 class TargetOutcome:
@@ -70,6 +93,11 @@ class TargetOutcome:
     snapshot_path: str | None
     error_summary: str | None
     retention_actions: list[str]
+    # When the newest good copy was taken. Set on failure only: it is what tells
+    # the reader of the alert how much would be lost today.
+    last_good_utc: str | None = None
+    # A kept copy can still carry a problem, such as a file that changed mid-read.
+    warnings: list[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +154,17 @@ def _chmod_tree_owner_only(root: Path) -> None:
 
 # --- per-target capture -----------------------------------------------------
 
+def _postgres_exec(container: str, pg_user: str) -> list[str]:
+    """docker exec as the OS user that matches the database user.
+
+    Since 2026-12-12 the container's pg_hba.conf has `local all postgres peer`:
+    a local login as postgres is accepted only from the postgres OS user. Plain
+    `docker exec` runs as root and is refused ("Peer authentication failed"),
+    which failed this backup on 2026-12-12 through 2026-12-15.
+    """
+    return ["docker", "exec", "-u", pg_user, container]
+
+
 def _terminate_stale_pg_dump_backends(*, container: str, pg_user: str, log: list[str]) -> None:
     """Best-effort: terminate any pg_dump/pg_dumpall backend still alive inside
     the container, from this run or a prior one.
@@ -152,7 +191,7 @@ def _terminate_stale_pg_dump_backends(*, container: str, pg_user: str, log: list
     manual admin dump if one happened to be running.
     """
     cmd = [
-        "docker", "exec", container, "psql", "-U", pg_user, "-d", "postgres", "-tAc",
+        *_postgres_exec(container, pg_user), "psql", "-U", pg_user, "-d", "postgres", "-tAc",
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
         "WHERE application_name IN ('pg_dump', 'pg_dumpall') AND pid <> pg_backend_pid();",
     ]
@@ -212,7 +251,7 @@ def capture_postgres(dest_dir: Path, *, container: str, pg_user: str, log: list[
     _terminate_stale_pg_dump_backends(container=container, pg_user=pg_user, log=log)
     dest_dir.mkdir(parents=True)
     dest_file = dest_dir / "pg_dumpall.sql.zst"
-    cmd = ["docker", "exec", container, "pg_dumpall", "-U", pg_user]
+    cmd = [*_postgres_exec(container, pg_user), "pg_dumpall", "-U", pg_user]
     # -i is load-bearing, not decoration: without it Docker never forwards
     # stdin to the in-container zstd, which then reads an empty stream, writes
     # a 13-byte empty frame, and exits 0 while pg_dumpall's client dies of
@@ -256,7 +295,7 @@ def capture_postgres(dest_dir: Path, *, container: str, pg_user: str, log: list[
                 _, comp_err = comp.communicate(timeout=POSTGRES_DUMP_TIMEOUT_SEC)
                 remaining = POSTGRES_DUMP_TIMEOUT_SEC - (time.monotonic() - dump_started)
                 dump.wait(timeout=max(1, round(remaining)))
-        except BaseException:
+        except BaseException as exc:
             # Not just TimeoutExpired: if starting the compressor raises
             # (FileNotFoundError, or OSError on fork), pg_dumpall is already
             # running and would be left behind entirely. Killing the local
@@ -268,7 +307,13 @@ def capture_postgres(dest_dir: Path, *, container: str, pg_user: str, log: list[
                 if proc is not None:
                     proc.kill()
             _terminate_stale_pg_dump_backends(container=container, pg_user=pg_user, log=log)
+            partial = dest_file.stat().st_size if dest_file.exists() else 0
             dest_file.unlink(missing_ok=True)
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise RuntimeError(
+                    f"postgres dump hit its {POSTGRES_DUMP_TIMEOUT_SEC} s limit after writing {partial} compressed "
+                    "bytes; if it was still growing, raise POSTGRES_DUMP_TIMEOUT_SEC"
+                ) from exc
             raise
         dump_err_file.seek(0)
         dump_err = dump_err_file.read()
@@ -398,6 +443,86 @@ class Target:
     min_keep: int = DEFAULT_MIN_KEEP
 
 
+def _tar_folders(dest_dir: Path, name: str, *, root: Path, folders: list[str], log: list[str]) -> None:
+    """GNU tar exits 1 for "file changed as we read it" and still writes a whole
+    archive, so 1 is logged as a warning and kept; 2 is a real error."""
+    dest_dir.mkdir(parents=True)
+    proc = _run(
+        ["tar", "-C", str(root), "-czf", str(dest_dir / name), "--", *folders], log=log, timeout=1800
+    )
+    stderr = proc.stderr.decode(errors="replace")[:500]
+    if proc.returncode == 1:
+        log.append(f"WARNING: files changed while being copied: {stderr}")
+    elif proc.returncode != 0:
+        raise RuntimeError(f"tar failed ({proc.returncode}): {stderr}")
+
+
+def _warn_if_emptied(dest_dir: Path, *, root: Path, folders: list[str], log: list[str]) -> None:
+    """Warn when a folder holds less than half the files it had in a recent copy.
+
+    A wiped folder still exists, so the missing-folder check cannot see it. It compares
+    with the highest count in the last BASELINE_COPIES copies, so one wipe warns on that
+    many nights, not only the first. The archive is already written when this runs, so
+    nothing here may raise: a failed check must not cost the night its copy.
+    """
+    try:
+        counts = {name: sum(1 for p in (root / name).rglob("*") if p.is_file()) for name in folders}
+        before: dict[str, int] = {}
+        for path in sorted(dest_dir.parent.glob(f"[0-9]*/{FILE_COUNTS_NAME}"))[-BASELINE_COPIES:]:
+            try:
+                for name, count in json.loads(path.read_text()).items():
+                    before[name] = max(before.get(name, 0), int(count))
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                log.append(f"WARNING: could not read the file counts in {path.parent.name}: {exc}")
+        for name, count in sorted(before.items()):
+            if counts.get(name, 0) * 2 < count:
+                log.append(f"WARNING: {name}/ has {counts.get(name, 0)} files; a recent copy had {count}")
+        (dest_dir / FILE_COUNTS_NAME).write_text(json.dumps(counts, sort_keys=True) + "\n")
+    except OSError as exc:
+        log.append(f"WARNING: the emptied-folder check failed: {exc}")
+
+
+def capture_orion_files(
+    dest_dir: Path,
+    *,
+    root: Path = ORION_FILES_ROOT,
+    required: tuple[str, ...] = ORION_FILES_REQUIRED,
+    optional: tuple[str, ...] = ORION_FILES_OPTIONAL,
+    require_mount: bool = True,
+    log: list[str],
+) -> None:
+    """One tar.gz of Orion's own folders, owners and modes kept.
+
+    A live copy: Orion may write while tar reads. An unmounted disk or a missing required folder fails
+    the target, so neither can be stored as a good empty backup.
+    """
+    if require_mount and not root.is_mount():
+        raise RuntimeError(f"{root} is not mounted")
+    missing = [name for name in required if not (root / name).is_dir()]
+    if missing:
+        raise RuntimeError(f"not found under {root}: {', '.join(missing)}")
+    present = [name for name in optional if (root / name).is_dir()]
+    absent = sorted(set(optional) - set(present))
+    if absent:
+        log.append(f"not present, skipped: {', '.join(absent)}")
+    _tar_folders(dest_dir, "orion-files.tar.gz", root=root, folders=[*required, *present], log=log)
+    _warn_if_emptied(dest_dir, root=root, folders=[*required, *present], log=log)
+
+
+def capture_orion_memory(dest_dir: Path, *, claude_home: Path, log: list[str]) -> None:
+    """Orion's own memory notes: projects/*/memory under the governor's .claude.
+
+    They live in a Docker volume that nothing else copies. Session transcripts
+    beside them (4.5 GB) and login files are left out.
+    """
+    folders = sorted(
+        str(p.relative_to(claude_home)) for p in claude_home.glob("projects/*/memory") if any(p.iterdir())
+    )
+    if not folders:
+        raise RuntimeError(f"no memory notes found under {claude_home}/projects")
+    _tar_folders(dest_dir, "orion-memory.tar.gz", root=claude_home, folders=folders, log=log)
+
+
 def default_targets() -> list[Target]:
     return [
         Target(
@@ -424,6 +549,15 @@ def default_targets() -> list[Target]:
                 log=log,
             ),
         ),
+        Target("orion-files", lambda dest, log: capture_orion_files(dest, log=log)),
+        Target(
+            "orion-memory",
+            lambda dest, log: capture_orion_memory(
+                dest,
+                claude_home=container_mount_source("orion-athena-harness-governor", "/root/.claude", log=log),
+                log=log,
+            ),
+        ),
         # "convex" (orion-ai-town-backend-1) removed 2026-07-29: ai-town moved
         # to atlas (docs/superpowers/specs/2026-07-29-aitown-atlas-migration-runbook.md).
         # This tool assumes every target's container lives on the same host
@@ -436,6 +570,21 @@ def default_targets() -> list[Target]:
         # target, not a re-point at atlas. See "Known gaps" in
         # scripts/backup/README.md.
     ]
+
+
+def _last_good_utc(snapshots_dir: Path) -> str | None:
+    """Capture time of the newest completed snapshot. Reads the folders, not the
+    `latest` link, which can be stale or missing while good copies remain."""
+    if not snapshots_dir.is_dir():
+        return None
+    times = [parse_snapshot_age_utc(p.name) for p in snapshots_dir.iterdir() if p.is_dir()]
+    newest = max((t for t in times if t), default=None)
+    return _utc_iso(newest) if newest else None
+
+
+def _disk_is_tight(path: Path) -> bool:
+    usage = shutil.disk_usage(path)
+    return usage.free < usage.total * MIN_FREE_FRACTION
 
 
 def run_target_backup(
@@ -469,17 +618,22 @@ def run_target_backup(
         error_summary = str(exc)
         if incomplete.exists():
             shutil.rmtree(incomplete, ignore_errors=True)
-    # Retention runs whether or not the capture succeeded -- see the same
-    # comment in orion_backup_mnt_scripts.run_backup. A failed postgres dump
-    # does not make yesterday's aged-out snapshot worth keeping, and the space
-    # it holds is the space the next attempt needs.
+    # After a failed capture, old copies are deleted only if the disk is short of
+    # space. A failed night writes nothing, so keeping them costs nothing, and while
+    # no new copy can be written each one is a restore point that will not come back
+    # (2026-12-12..15 deleted four postgres copies this way). On a nearly full disk
+    # the old rule stands: the 2026-08-30..09-02 outage was a full disk that a failed
+    # run never freed. min_keep is the floor in both cases.
     try:
-        retention_actions = prune_successful_snapshots(
-            snapshots_dir,
-            keep=target.keep_successful,
-            max_age_days=target.max_age_days,
-            min_keep=target.min_keep,
-        )
+        if status == "failure" and not _disk_is_tight(storage_warm):
+            retention_actions = []
+        else:
+            retention_actions = prune_successful_snapshots(
+                snapshots_dir,
+                keep=target.keep_successful,
+                max_age_days=target.max_age_days,
+                min_keep=target.min_keep,
+            )
     except Exception as exc:  # noqa: BLE001 - must not mask the capture error
         retention_actions = []
         # Still a failed target: retention breaking is how the disk fills up,
@@ -497,6 +651,8 @@ def run_target_backup(
             snapshot_path=snapshot_path,
             error_summary=error_summary,
             retention_actions=retention_actions,
+            last_good_utc=_last_good_utc(snapshots_dir) if status == "failure" else None,
+            warnings=[line for line in log if line.startswith("WARNING")] or None,
         ),
         log,
     )
@@ -512,18 +668,32 @@ def send_backup_notification(
         return {"attempted": False, "ok": False, "reason": "notify_url_not_configured"}
     target_names = ", ".join(t["name"] for t in outcome.targets)
     if outcome.status == "failure":
-        failed_summary = "; ".join(
-            f"{t['name']}: {t['error_summary']}" for t in outcome.targets if t["status"] == "failure"
-        )
-        message = f"Database backup failed on {outcome.node_name} (run_id={outcome.run_id}): {failed_summary}"
+        # What broke and how old the newest good copy is come first; the tool's own
+        # error text is quoted last and labelled, so a name inside it (a login, a
+        # path) doesn't read as something this message is reporting about.
+        failed = [t for t in outcome.targets if t["status"] == "failure"]
+        worked = [t["name"] for t in outcome.targets if t["status"] != "failure"]
+        lines = [f"Nightly backup on {outcome.node_name}: {', '.join(t['name'] for t in failed)} FAILED."]
+        lines.append(f"Backed up fine: {', '.join(worked) or 'nothing'}.")
+        for t in failed:
+            lines.append(f"Newest good {t['name']} copy: {t.get('last_good_utc') or 'none found'}.")
+        for t in failed:
+            lines.append(f"Error from {t['name']}: {(t['error_summary'] or 'none recorded').strip()}")
+        lines.append(f"Run: {outcome.run_id}")
         reason = "db_backup_failed"
         severity = "critical"
         require_ack = True
     else:
-        message = f"Database backup completed on {outcome.node_name} (run_id={outcome.run_id}): {target_names}"
-        reason = "db_backup_succeeded"
-        severity = "info"
-        require_ack = False
+        lines = [f"Nightly backup completed on {outcome.node_name} (run_id={outcome.run_id}): {target_names}"]
+        # A warning can be a container left stopped or a half-empty folder. Notify shows
+        # nothing to anyone for an info success, so it has to ask for a look.
+        warned = any(t.get("warnings") for t in outcome.targets)
+        reason = "db_backup_succeeded_with_warnings" if warned else "db_backup_succeeded"
+        severity = "warning" if warned else "info"
+        require_ack = warned
+    for t in outcome.targets:
+        lines.extend(f"{t['name']}: {w}" for w in t.get("warnings") or [])
+    message = "\n".join(lines)
     payload = {
         "source_service": "orion-backup",
         "reason": reason,
@@ -605,17 +775,26 @@ def main(argv: list[str] | None = None) -> int:
         "--only", nargs="*", default=None, help="Restrict to these target names (default: all)"
     )
     args = parser.parse_args(argv)
+    # An explicit empty value still means "don't notify".
+    if args.notify_url is None and not args.no_require_mount:
+        args.notify_url = DEFAULT_NOTIFY_URL
     targets = default_targets()
     if args.only:
         targets = [t for t in targets if t.name in args.only]
-    outcome = run_backup(
-        storage_warm=args.storage_warm,
-        node_name=args.node_name,
-        targets=targets,
-        notify_url=args.notify_url,
-        notify_token=args.notify_token,
-        require_mount=not args.no_require_mount,
-    )
+    try:
+        outcome = run_backup(
+            storage_warm=args.storage_warm,
+            node_name=args.node_name,
+            targets=targets,
+            notify_url=args.notify_url,
+            notify_token=args.notify_token,
+            require_mount=not args.no_require_mount,
+        )
+    except Exception as exc:  # noqa: BLE001 - alert, then fail exactly as before
+        send_crash_notification(
+            "database", exc, node_name=args.node_name, notify_url=args.notify_url, notify_token=args.notify_token
+        )
+        raise
     print(json.dumps(asdict(outcome), sort_keys=True))
     return 0 if outcome.status == "success" else 1
 

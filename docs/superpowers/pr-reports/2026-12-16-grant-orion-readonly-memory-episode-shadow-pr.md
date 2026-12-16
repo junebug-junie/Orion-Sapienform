@@ -101,11 +101,17 @@ Orion's review, round 1:
 
 Orion's review, round 2:
 
-- Finding: the comment said orion turns have no `chat_history_log` row. False: they do, under `id`. What they lack is a prompt.
-  - Fix: the comment names the prompt, and which column to join on.
-  - Evidence: joined on `id`, 1,739 of 1,739 turns match. Joined on `correlation_id`, 0 of the 912 orion turns do.
+- Finding: the comment said orion turns have no `chat_history_log` row. False: they do. What they lack is a prompt.
+  - Fix: the comment names the prompt.
+  - Evidence: joined on `correlation_id`, 1,739 of 1,739 turns match, 912 of 912 orion turns among them. 0 of those 912 have a prompt.
 - Finding: this table shows only turns that reached an episode, not the missed ones.
   - Fix: the comment says so.
+
+Orion's review, round 3:
+
+- Finding: the round 2 fix claimed that `id` and `correlation_id` differ for orion turns. False.
+  - Fix: that claim is gone from the file and this report.
+  - Evidence: the two columns are equal on all 1,806 rows.
 
 ## Restart required
 

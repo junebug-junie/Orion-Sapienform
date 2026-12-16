@@ -1,7 +1,8 @@
 """`dig project`: Orion opens project sandboxes behind the Docker wall (Swing B slice 1).
 
 Slice 2 records whether a step lasted: active slots, ``orion_project_step``, and
-``close_project_step``. Open, list, and close still publish ``OrionProjectV1``.
+``close_project_step``. Open, pause, resume and close publish ``OrionProjectV1``.
+The commands Orion types, and the shelf of ideas, are in ``orion/dig/project_shelf.py``.
 """
 from __future__ import annotations
 
@@ -23,7 +24,12 @@ from uuid import uuid4
 logger = logging.getLogger(__name__)
 
 from orion.dig.record import SOCKET_PATHS, _is_socket
-from orion.schemas.orion_project import ORION_PROJECT_CHANNEL, ORION_PROJECT_KIND, OrionProjectV1
+from orion.schemas.orion_project import (
+    CLOSE_NOTE_MAX_CHARS,
+    ORION_PROJECT_CHANNEL,
+    ORION_PROJECT_KIND,
+    OrionProjectV1,
+)
 
 DOCKER_DOOR_HOST = "tcp://orion-athena-docker-door:2375"
 MAX_ACTIVE = 3
@@ -34,9 +40,6 @@ ACTIVE_SLOT_LOCK = 4462002
 NO_TRACE_NOTE = "no lasting trace"
 PROJECTS_ROOT_ENV = "ORION_PROJECTS_ROOT"
 DEFAULT_PROJECTS_ROOT = "/mnt/orion-fcc/projects"
-# Every step's prompt repeats both. A why too long for that prompt would open a project that never gets a step.
-TITLE_MAX_CHARS = 200
-WHY_MAX_CHARS = 2000
 ENABLED_ENV = "ORION_DIG_PROJECT_ENABLED"
 PROJECT_ID_RE = re.compile(r"proj_[0-9a-f]{12}")
 GRANT_HINT = "scripts/sql/2026-12-05_grant_orion_readonly_orion_project.sql"
@@ -44,10 +47,8 @@ PUBLISH_TIMEOUT_SEC = 30.0
 MIRROR_RETRY_AT_SEC = (0.0, 0.4, 0.8, 1.6)
 _PROJECT_SELECT = (
     "SELECT project_id, title, why, status, workdir, opened_at, closed_at, "
-    "last_step_corr, opened_corr FROM orion_project"
+    "last_step_corr, opened_corr, idea_id, close_note FROM orion_project"
 )
-USAGE_OPEN = 'usage: project open "<title>" --why "<why>"'
-USAGE = f"{USAGE_OPEN}\n       project list\n       project steps\n       project close <project_id>"
 
 
 class ProjectError(ValueError):
@@ -94,44 +95,6 @@ def check_project_id(project_id: str) -> str:
     if not PROJECT_ID_RE.fullmatch(value):
         raise ProjectError(f"project id must match proj_<12 hex>, got {project_id!r}")
     return value
-
-
-def parse_open_args(args: list[str]) -> tuple[str, str]:
-    if not args or args[0] != "open":
-        raise ProjectError(f"unknown or malformed: {args!r}. {USAGE}")
-    rest = args[1:]
-    if not rest:
-        raise ProjectError(USAGE_OPEN)
-    try:
-        why_idx = rest.index("--why")
-    except ValueError as exc:
-        raise ProjectError(USAGE_OPEN) from exc
-    title = " ".join(rest[:why_idx]).strip()
-    why = " ".join(rest[why_idx + 1:]).strip()
-    if not title:
-        raise ProjectError("project title is required")
-    if not why:
-        raise ProjectError("--why is required (Orion's words for why this project exists)")
-    for name, text, cap in (("title", title, TITLE_MAX_CHARS), ("--why", why, WHY_MAX_CHARS)):
-        if len(text) > cap:
-            raise ProjectError(f"refused: {name} is {len(text)} characters, the most is {cap}. "
-                               "Every step's prompt repeats it; put the detail in PLAN.md")
-    return title, why
-
-
-def parse_subcommand(args: list[str]) -> tuple[str, list[str]]:
-    if not args:
-        raise ProjectError(USAGE)
-    cmd, tail = args[0], args[1:]
-    if cmd not in ("open", "list", "steps", "close"):
-        raise ProjectError(f"unknown project command {cmd!r}. {USAGE}")
-    if cmd in ("list", "steps") and tail:
-        raise ProjectError(f"project {cmd} takes no arguments")
-    if cmd == "close" and len(tail) != 1:
-        raise ProjectError("usage: project close <project_id>")
-    if cmd == "open":
-        parse_open_args(["open", *tail])
-    return cmd, tail
 
 
 def _psql_rows(runner: PsqlRunner, sql: str) -> list[dict[str, str]]:
@@ -226,7 +189,7 @@ def _git_init(workdir: Path) -> None:
     subprocess.run(["git", "init"], cwd=workdir, check=True, capture_output=True, text=True)
 
 
-def _publish_bus(project: OrionProjectV1) -> None:
+def send_on_bus(kind: str, channel: str, payload: dict[str, Any]) -> None:
     from orion.core.bus.async_service import OrionBusAsync
     from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 
@@ -239,16 +202,39 @@ def _publish_bus(project: OrionProjectV1) -> None:
         await bus.connect()
         try:
             envelope = BaseEnvelope(
-                kind=ORION_PROJECT_KIND,
+                kind=kind,
                 source=ServiceRef(name="orion-harness-governor"),
                 correlation_id=uuid4(),
-                payload=project.model_dump(mode="json"),
+                payload=payload,
             )
-            await bus.publish(ORION_PROJECT_CHANNEL, envelope)
+            await bus.publish(channel, envelope)
         finally:
             await bus.close()
 
     asyncio.run(asyncio.wait_for(go(), timeout=PUBLISH_TIMEOUT_SEC))
+
+
+def _publish_bus(project: OrionProjectV1) -> None:
+    send_on_bus(ORION_PROJECT_KIND, ORION_PROJECT_CHANNEL, project.model_dump(mode="json"))
+
+
+def wait_for_row(runner: PsqlRunner, sql: str, landed: Callable[[dict[str, str]], bool]) -> bool:
+    """Read back until the mirrored row shows the write. A bus publish is not the row landing: sql-writer lag
+    was p95 ~0.05 s and at most ~1.5 s live."""
+    import time
+
+    start = time.monotonic()
+    for at_sec in MIRROR_RETRY_AT_SEC:
+        wait = at_sec - (time.monotonic() - start)
+        if wait > 0:
+            time.sleep(wait)
+        try:
+            rows = _psql_rows(runner, sql)
+        except RuntimeError:
+            rows = []
+        if rows and landed(rows[0]):
+            return True
+    return False
 
 
 def _publish(project: OrionProjectV1, publish: Optional[PublishFn]) -> None:
@@ -278,21 +264,15 @@ def assert_workdir_under_root(workdir: Path, root: Path) -> None:
         ) from exc
 
 
-def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *,
-             publish: Optional[PublishFn] = None, now: Optional[datetime] = None,
-             socket_paths: Optional[Iterable[str]] = None) -> tuple[list[str], dict[str, Any]]:
+def check_can_open(runner: PsqlRunner, dig_home: Path, *, publish: Optional[PublishFn] = None,
+                   socket_paths: Optional[Iterable[str]] = None) -> Path:
+    """Every refusal of an open that does not depend on what is opened. Returns the projects root."""
     if not enabled():
         raise ProjectError(f"project open is disabled ({ENABLED_ENV}=false)")
     if not wall_up(socket_paths):
         raise ProjectError("wall is not up: refuse project open while a Docker socket exists here "
                            f"or DOCKER_HOST is not {DOCKER_DOOR_HOST}")
-    n_active, contributing = effective_active_count(runner, dig_home)
-    if n_active >= MAX_ACTIVE:
-        ids = ", ".join(sorted(contributing)[:MAX_ACTIVE]) or "?"
-        raise ProjectError(
-            f"refuse: {n_active} active project(s) (max {MAX_ACTIVE}): {ids}"
-        )
-    opened_at = now or datetime.now(timezone.utc)
+    _check_room(runner, dig_home)
     root = projects_root(dig_home)
     if publish is None and root.resolve() != projects_root().resolve():
         # The live bus mirror writes the live orion_project table. A temp dig home (smoke runs on
@@ -301,10 +281,29 @@ def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *,
             f"refused: projects root {root} is not the live root {projects_root()} "
             f"({PROJECTS_ROOT_ENV}); a live open must use the live folder"
         )
+    return root
+
+
+def _check_room(runner: PsqlRunner, dig_home: Path) -> None:
+    n_active, contributing = effective_active_count(runner, dig_home)
+    if n_active >= MAX_ACTIVE:
+        ids = ", ".join(sorted(contributing)[:MAX_ACTIVE]) or "?"
+        raise ProjectError(
+            f"refuse: {n_active} active project(s) (max {MAX_ACTIVE}): {ids}. "
+            "Pause or close one first (project pause|close)"
+        )
+
+
+def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *, idea_id: str,
+             publish: Optional[PublishFn] = None, now: Optional[datetime] = None,
+             socket_paths: Optional[Iterable[str]] = None) -> tuple[list[str], dict[str, Any]]:
+    """Folder, git init and the project row, for an idea whose card is complete (project_shelf checks that)."""
+    root = check_can_open(runner, dig_home, publish=publish, socket_paths=socket_paths)
+    opened_at = now or datetime.now(timezone.utc)
     root.mkdir(parents=True, exist_ok=True)
     opened_corr = turn_correlation_id()
     project = OrionProjectV1(
-        title=title, why=why, workdir="", opened_at=opened_at, opened_corr=opened_corr,
+        title=title, why=why, workdir="", opened_at=opened_at, opened_corr=opened_corr, idea_id=idea_id,
     )
     workdir = root / project.project_id
     if workdir.exists():
@@ -328,6 +327,11 @@ def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *,
     lines = [f"opened {project.project_id}: {title}",
              f"workdir: {workdir}",
              f"why: {why}"]
+    body["mirror_confirmed"] = wait_for_row(runner, fetch_sql(project.project_id),
+                                            lambda row: row.get("status") == "active")
+    if not body["mirror_confirmed"]:
+        lines.append(f"UNCONFIRMED: no project row after {MIRROR_RETRY_AT_SEC[-1]:.1f}s. The folder exists and counts "
+                     "as active. Check `project list` before you open it again")
     return lines, body
 
 
@@ -348,7 +352,9 @@ def cmd_list(runner: PsqlRunner, dig_home: Optional[Path] = None) -> tuple[list[
         }
     lines = [f"{len(rows)} project(s)"] if rows else ["0 project row(s)"]
     for row in rows:
-        lines.append(f"{row.get('status') or '?'} {row.get('project_id')}: {row.get('title') or '?'}")
+        note = " ".join((row.get("close_note") or "").split())
+        lines.append(f"{row.get('status') or '?'} {row.get('project_id')}: {row.get('title') or '?'}"
+                     + (f" ({note if len(note) <= 160 else note[:159] + '…'})" if note else ""))
     for pid in orphans_disk:
         lines.append(f"folder-without-row {pid}")
     for pid in orphans_row:
@@ -363,11 +369,23 @@ def cmd_list(runner: PsqlRunner, dig_home: Optional[Path] = None) -> tuple[list[
     }
 
 
-def cmd_close(project_id: str, runner: PsqlRunner, *, publish: Optional[PublishFn] = None,
-              now: Optional[datetime] = None) -> tuple[list[str], dict[str, Any]]:
+# How each command moves a project: the new status, the statuses it may come from, the word it prints.
+_MOVES: dict[str, tuple[str, tuple[str, ...], str]] = {
+    "close": ("closed", ("active", "paused"), "closed"),
+    "pause": ("paused", ("active",), "paused"),
+    "resume": ("active", ("paused",), "resumed"),
+}
+
+
+def cmd_move(move: str, project_id: str, close_note: Optional[str], runner: PsqlRunner, dig_home: Path, *,
+             publish: Optional[PublishFn] = None, now: Optional[datetime] = None) -> tuple[list[str], dict[str, Any]]:
+    """Close, pause or resume one project. ``close_note`` is Orion's reason; a resume clears it."""
+    status, allowed, word = _MOVES[move]
     if not enabled():
-        raise ProjectError(f"project close is disabled ({ENABLED_ENV}=false)")
+        raise ProjectError(f"project {move} is disabled ({ENABLED_ENV}=false)")
     pid = check_project_id(project_id)
+    if close_note is not None and len(close_note) > CLOSE_NOTE_MAX_CHARS:
+        raise ProjectError(f"refused: --note is {len(close_note)} characters, the most is {CLOSE_NOTE_MAX_CHARS}")
     try:
         rows = _psql_rows(runner, fetch_sql(pid))
     except RuntimeError as exc:
@@ -375,66 +393,40 @@ def cmd_close(project_id: str, runner: PsqlRunner, *, publish: Optional[PublishF
     if not rows:
         raise ProjectError(f"no project {pid}")
     row = rows[0]
-    if row.get("status") == "closed":
-        raise ProjectError(f"project {pid} is already closed")
-    # Preserve title/why from this read for publish; mirror upsert must not mangle multiline text.
-    safe_title = row.get("title") or ""
-    safe_why = row.get("why") or ""
-    closed_at = now or datetime.now(timezone.utc)
+    if row.get("status") == status:
+        raise ProjectError(f"project {pid} is already {status}")
+    if row.get("status") not in allowed:
+        raise ProjectError(f"project {pid} is {row.get('status') or '?'}; project {move} needs {' or '.join(allowed)}")
+    if move == "resume":
+        _check_room(runner, dig_home)
+        if not Path(row.get("workdir") or "").is_dir():
+            raise ProjectError(f"project {pid} has no folder at {row.get('workdir') or '(none)'}; not resumed")
+    at = now or datetime.now(timezone.utc)
+    # sql-writer writes every column of this row, so a field left out here is blanked. title and why go out as read:
+    # the mirror upsert must not mangle multiline text.
     project = OrionProjectV1(
         project_id=pid,
-        title=safe_title,
-        why=safe_why,
-        status="closed",
+        title=row.get("title") or "",
+        why=row.get("why") or "",
+        status=status,
         workdir=row.get("workdir") or "",
-        opened_at=datetime.fromisoformat(str(row.get("opened_at") or closed_at.isoformat()).replace("Z", "+00:00")),
-        closed_at=closed_at,
+        opened_at=datetime.fromisoformat(str(row.get("opened_at") or at.isoformat()).replace("Z", "+00:00")),
+        closed_at=at if status == "closed" else None,
         last_step_corr=row.get("last_step_corr") or "",
         opened_corr=row.get("opened_corr") or "",
+        idea_id=row.get("idea_id") or None,
+        close_note=close_note,
     )
     _publish(project, publish)
     body = project.model_dump(mode="json")
-    lines = [f"closed {pid}: {project.title}"]
-    # Bus publish is not the same as the Postgres mirror landing. Live docker_call
-    # mirror lag was p95 ~0.05s / max ~1.5s — retry briefly before UNCONFIRMED.
-    import time
-
-    confirmed = False
-    start = time.monotonic()
-    for at_sec in MIRROR_RETRY_AT_SEC:
-        wait = at_sec - (time.monotonic() - start)
-        if wait > 0:
-            time.sleep(wait)
-        try:
-            after = _psql_rows(runner, fetch_sql(pid))
-        except RuntimeError:
-            after = []
-        if after and after[0].get("status") == "closed":
-            confirmed = True
-            break
-    max_wait = MIRROR_RETRY_AT_SEC[-1]
-    if not confirmed:
-        lines.append(
-            "UNCONFIRMED: Postgres mirror still shows active (or missing); sql-writer may lag "
-            f"(waited {max_wait:.1f}s)"
-        )
-        body["mirror_confirmed"] = False
-    else:
-        body["mirror_confirmed"] = True
+    lines = [f"{word} {pid}: {project.title}"]
+    if close_note:
+        lines.append(close_note)
+    body["mirror_confirmed"] = wait_for_row(runner, fetch_sql(pid), lambda r: r.get("status") == status)
+    if not body["mirror_confirmed"]:
+        lines.append(f"UNCONFIRMED: Postgres mirror does not show {status} yet; sql-writer may lag, or refused it "
+                     f"(waited {MIRROR_RETRY_AT_SEC[-1]:.1f}s). Check `project list`")
     return lines, body
-
-
-def run(cmd: str, tail: list[str], runner: PsqlRunner, dig_home: Path, **kwargs: Any) -> tuple[list[str], dict[str, Any]]:
-    if cmd == "open":
-        title, why = parse_open_args(["open", *tail])
-        return cmd_open(title, why, runner, dig_home, **kwargs)
-    if cmd == "list":
-        return cmd_list(runner, dig_home)
-    if cmd == "steps":
-        return cmd_steps(runner)
-    if cmd == "close":
-        return cmd_close(tail[0], runner, **kwargs)
-    raise ProjectError(USAGE)
 
 
 # --- Slice 2: active slots and project steps -------------------------------------

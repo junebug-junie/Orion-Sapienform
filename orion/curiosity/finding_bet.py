@@ -72,7 +72,7 @@ CURIOSITY_LANE_TABLES = frozenset({
 })
 INTENTION_LANE_TABLES = frozenset({
     # orion/dig/project.py and sql-writer's orion.project.v1 route
-    "orion_project", "orion_project_step",
+    "orion_project", "orion_project_idea", "orion_project_step",
     # Prime's intentions and concerns are acts on the act ledger (intention_close reads grammar_acts)
     "grammar_acts", "substrate_action_outcomes",
 })

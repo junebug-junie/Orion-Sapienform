@@ -4409,7 +4409,19 @@ channels:
     consumer_services: ["orion-sql-writer"]
     stability: "experimental"
     since: "2026-12-05"
-    description: "One Orion project row on open or close (folder under /mnt/orion-fcc/projects/<id>/). Bus mirror; list reads Postgres as orion_readonly."
+    description: "One Orion project row on open, pause, resume or close (folder under /mnt/orion-fcc/projects/<id>/). Bus mirror; list reads Postgres as orion_readonly."
+
+  # Orion's shelf of project ideas (project choice part 2, issue #5273). dig project idea|scope|open publishes the
+  # whole row; sql-writer mirrors it to orion_project_idea.
+  - name: "orion:dig:project_idea"
+    kind: "event"
+    schema_id: "OrionProjectIdeaV1"
+    message_kind: "orion.project.idea.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-16"
+    description: "One idea of Orion's that is not a project yet: title, why, the want it came from, and its scope card once written. dig project ideas and Hub's project step prompt read Postgres."
 
   # Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md). dig want
   # publishes one event per spoke / changed / dropped; sql-writer appends it to orion_want_event.

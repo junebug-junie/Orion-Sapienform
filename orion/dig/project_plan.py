@@ -167,7 +167,7 @@ def review_block(step: int, project_id: str) -> str:
         f"{QUOTE_MIN_CHARS} characters. commits are the hashes of the commits you looked at, 1 to {REVIEW_COMMITS_MAX}.\n"
         f"A commit that changes only {REVIEW_FILE} or {PLAN_FILE} does not count as a step.\n"
         "Stopping is always allowed, and it is not a failure. The verdict alone closes nothing: to stop, also run "
-        f"`python -P -m orion.dig project close {project_id}` in this turn. "
+        f"`python -P -m orion.dig project close {project_id} --as done|dropped --note '<how it ended>'` in this turn. "
         "If the project goes on, do the step's work after the review."
     )
 
@@ -176,7 +176,8 @@ def stop_block(project_id: str) -> str:
     """Said in every step while the newest recorded review is ``stop`` and the project is still open."""
     return ("\n\nYour last recorded review of this project said stop, and the project is still open. The verdict is "
             "yours, and changing your mind is fine. In this step, do one of two things: close it "
-            f"(`python -P -m orion.dig project close {project_id}`), or write in {PLAN_FILE} why it goes on.")
+            f"(`python -P -m orion.dig project close {project_id} --as done|dropped --note '<how it ended>'`), "
+            f"or write in {PLAN_FILE} why it goes on.")
 
 
 def _full_commit(folder: str, git_dir: Path, sha: str) -> Optional[str]:

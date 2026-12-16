@@ -90,6 +90,7 @@ from app.models import (
     WantLedgerSQL,
     OrionDockerCallSQL,
     OrionHostReachCensusSQL,
+    OrionProjectIdeaSQL,
     OrionProjectSQL,
     OrionWantEventSQL,
     OrionTurnStepSQL,
@@ -158,10 +159,10 @@ from app.models.orion_record import (
     orion_host_reach_census_row,
     orion_turn_step_row,
 )
-from app.models.orion_project import orion_project_row, prepare_project_write
+from app.models.orion_project import orion_project_idea_row, orion_project_row, prepare_project_write
 from app.models.orion_want import orion_want_event_row
 from orion.schemas.docker_door import DockerDoorCallV1, HostReachCensusV1
-from orion.schemas.orion_project import OrionProjectV1
+from orion.schemas.orion_project import OrionProjectIdeaV1, OrionProjectV1
 from orion.schemas.orion_want import OrionWantEventV1
 from orion.schemas.harness_finalize import HarnessRunStepV1
 from orion.schemas.physiology_want import WantDecisionV1
@@ -633,6 +634,7 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "OrionTurnStepSQL": (OrionTurnStepSQL, HarnessRunStepV1),
     "OrionHostReachCensusSQL": (OrionHostReachCensusSQL, HostReachCensusV1),
     "OrionProjectSQL": (OrionProjectSQL, OrionProjectV1),
+    "OrionProjectIdeaSQL": (OrionProjectIdeaSQL, OrionProjectIdeaV1),
     "OrionWantEventSQL": (OrionWantEventSQL, OrionWantEventV1),
     "ClaudeToolCallLogSQL": (ClaudeToolCallLogSQL, ClaudeToolCallV1),
     "LlmCallUsageSQL": (LlmCallUsageSQL, LlmCallUsageV1),
@@ -2444,6 +2446,7 @@ async def _write(
                 orion_turn_step_row(obj) if sql_model_cls is OrionTurnStepSQL else
                 orion_host_reach_census_row(obj) if sql_model_cls is OrionHostReachCensusSQL else
                 orion_project_row(obj) if sql_model_cls is OrionProjectSQL else
+                orion_project_idea_row(obj) if sql_model_cls is OrionProjectIdeaSQL else
                 orion_want_event_row(obj) if sql_model_cls is OrionWantEventSQL else
                 obj.model_dump() if hasattr(obj, "model_dump") else obj.dict())
         # Cockpit markers (step_index < 0) are not durable audit rows.

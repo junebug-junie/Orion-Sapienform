@@ -34,11 +34,37 @@ class OrionProjectSQL(Base):
     last_step_corr = Column(String, nullable=False, default="")
     opened_corr = Column(String, nullable=False, default="")
     active_slot = Column(SmallInteger, nullable=True)
+    idea_id = Column(String, nullable=True)
+    close_note = Column(Text, nullable=True)
 
     __table_args__ = (
         Index("idx_orion_project_status", "status"),
         Index("idx_orion_project_opened", "opened_at"),
+        Index("uq_orion_project_idea", "idea_id", unique=True, postgresql_where=text("idea_id IS NOT NULL")),
     )
+
+
+class OrionProjectIdeaSQL(Base):
+    """One idea on Orion's shelf (manual_migration_orion_project_v6.sql). A scope card rewrites the whole row."""
+
+    __tablename__ = "orion_project_idea"
+
+    idea_id = Column(String, primary_key=True)
+    title = Column(Text, nullable=False)
+    why = Column(Text, nullable=False)
+    from_want_id = Column(String, nullable=True)
+    written_corr = Column(String, nullable=False, default="")
+    written_at = Column(DateTime(timezone=True), nullable=False)
+    first_step = Column(Text, nullable=True)
+    done_when = Column(Text, nullable=True)
+    stop_when = Column(Text, nullable=True)
+    needs_hecate = Column(Text, nullable=True)
+    card_at = Column(DateTime(timezone=True), nullable=True)
+
+
+def orion_project_idea_row(idea) -> dict:
+    """Column dict for one idea: its words exactly as published, its times as datetimes."""
+    return {c.name: getattr(idea, c.name) for c in OrionProjectIdeaSQL.__table__.columns}
 
 
 def prepare_project_write(sess, data: dict) -> dict:
@@ -95,4 +121,6 @@ def orion_project_row(project) -> dict:
         closed_at=project.closed_at if hasattr(project, "closed_at") else as_json.get("closed_at"),
         last_step_corr=as_json.get("last_step_corr") or "",
         opened_corr=as_json.get("opened_corr") or "",
+        idea_id=as_json.get("idea_id") or None,
+        close_note=as_json.get("close_note") or None,
     )

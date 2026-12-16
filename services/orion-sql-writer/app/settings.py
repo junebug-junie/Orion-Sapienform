@@ -91,6 +91,7 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "harness.run.step.v1": "OrionTurnStepSQL",
     "host.reach.census.v1": "OrionHostReachCensusSQL",
     "orion.project.v1": "OrionProjectSQL",
+    "orion.project.idea.v1": "OrionProjectIdeaSQL",
     # Orion's wants (issue #4693): dig want, insert-only orion_want_event.
     "orion.want.v1": "OrionWantEventSQL",
     # Per-call token ledger (2026-10-29): one row per LLM call (llm-gateway, harness relay).
@@ -1207,6 +1208,8 @@ class Settings(BaseSettings):
             channels.append("orion:record:host_reach_census")
         if "orion:dig:project" not in channels:
             channels.append("orion:dig:project")
+        if "orion:dig:project_idea" not in channels:
+            channels.append("orion:dig:project_idea")
         # Same guarantee, same reason (body car Phase 4: physical_body.* are code-default routes;
         # without the channels the Pi outbox never gets a stored ack and republishes forever).
         for body_channel in ("orion:physical_body:outcome", "orion:physical_body:state"):

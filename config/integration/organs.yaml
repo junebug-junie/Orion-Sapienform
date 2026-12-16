@@ -371,4 +371,5 @@ exempt_channels:
   "orion:mind_atlas:batch": "measurement, not experience: mind atlas contacts, concepts, and measures (Patch 2 of docs/superpowers/specs/2026-12-10-mind-atlas-design.md). The reducer reads other organs' rows. Nothing reads this channel to decide. Orion's now is a later patch."
   "orion:prime:presence": "measurement, not experience: whether Prime is present and how active (issue #5156), one row per change in prime_presence_event. The thoughts themselves are Prime's experience and are already prime_thought rows. Writing presence too would tell each thought twice"
   "orion:temporal_self:surprise": "transport, not a new experience: the ids of Temporal Self rows that were just stored, so Prime reads them sooner (issue #5156)"
+  "orion:dig:project_idea": "mirror of Orion's shelf of project ideas (orion_project_idea via sql-writer). Experience is the closed step (orion_project_step, organ projects), not this channel."
   "orion:dig:project": "lifecycle mirror of dig project open/close (orion_project via sql-writer). Experience is the closed step (orion_project_step, organ projects), not this channel."

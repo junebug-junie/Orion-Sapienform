@@ -289,6 +289,7 @@ services:
     - public.orion_energy_hourly
     - public.orion_metacog
     - public.orion_project
+    - public.orion_project_idea
     - public.orion_project_step
     - public.orion_want_event
     - public.physiology_state
@@ -1557,6 +1558,10 @@ services:
       - service: orion-mind
         privileges: [INSERT, UPDATE, SELECT]
         ref: orion/dig/project.py
+    - name: public.orion_project_idea
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/orion_project.py
+      primary_basis: only writer
     - name: public.orion_turn_step
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/orion_record.py

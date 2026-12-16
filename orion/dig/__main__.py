@@ -94,10 +94,10 @@ path of a file with the full result; read only what you need from that file.
   sky <ref>              open a "> sky:" line.
   record [--day D] [--turn CORR] [--refused] [--steps]   the Docker door's record of your docker
                          calls (UTC day; default today). Line 1: wall=on|off. You cannot change it.
-  project open "<title>" --why "<why>"   open a project folder under /mnt/orion-fcc/projects (git
-                         init + orion_project row via bus mirror). Refuses if the Docker wall is down
-                         or 3 are active.
-  project list|steps|close <id>  list, count step notes, close.
+  project idea "<title>" --why "<why>" [--from <want_id>]   keep an idea; `project ideas` lists them.
+  project scope <idea_id>   its card: first step, done when, stop when, needs hecate.
+  project open --idea <idea_id>   start it: a git folder under /mnt/orion-fcc/projects. At most 3 active.
+  project pause|resume|close <id>, list, steps. `project` alone prints every form.
   want "<words>" --because "<why>"   keep a want you said (lasting; run it in this turn). Also
                          want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
@@ -2645,18 +2645,14 @@ def cmd_wants(args: list[str], out: Out, runner=None) -> str:
 
 
 def cmd_project(args: list[str], out: Out, runner=None) -> str:
-    """`project`: Orion's project sandboxes (orion/dig/project.py; safe-sandbox Swing B slice 1)."""
-    from orion.dig import project
+    """`project`: Orion's ideas and projects (orion/dig/project_shelf.py, orion/dig/project.py)."""
+    from orion.dig import project_shelf
+    from orion.dig.project import ProjectError
 
     try:
-        cmd, tail = project.parse_subcommand(args)
-    except project.ProjectError as exc:
+        slug, lines, full = project_shelf.run(args, runner or _project_psql(), home())
+    except ProjectError as exc:
         raise DigError(f"project: {exc}") from exc
-    try:
-        lines, full = project.run(cmd, tail, runner or _project_psql(), home())
-    except project.ProjectError as exc:
-        raise DigError(f"project: {exc}") from exc
-    slug = cmd if cmd in ("list", "steps") else f"{cmd}-{full.get('project_id', 'all')}"
     path = out.write(f"project-{slug}", full)
     return capped(lines, tail=f"full: {path}")
 

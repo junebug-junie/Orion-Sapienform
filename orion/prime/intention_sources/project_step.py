@@ -28,9 +28,10 @@ HORIZON_SEC = 7 * 24 * 3600
 
 
 FETCH_SQL = """
-SELECT project_id, title, why, status, workdir, opened_at, closed_at, last_step_corr
-FROM orion_project
-WHERE project_id = $1
+SELECT p.project_id, p.title, p.why, p.status, p.workdir, p.opened_at, p.closed_at, p.last_step_corr,
+       i.first_step, i.done_when, i.stop_when
+FROM orion_project p LEFT JOIN orion_project_idea i ON i.idea_id = p.idea_id
+WHERE p.project_id = $1
 """
 
 
@@ -77,6 +78,13 @@ def _opened(value: Any) -> Optional[datetime]:
     return None
 
 
+def _card_text(row: dict[str, Any]) -> str:
+    """The scope card Orion wrote before the project started. Empty for a project that has none."""
+    said = (("The first step I planned", "first_step"), ("It is done when", "done_when"), ("I stop if", "stop_when"))
+    lines = [f"{label}: {text}" for label, key in said if (text := str(row.get(key) or "").strip())]
+    return "What I wrote before it started:\n" + "\n".join(lines) + "\n" if lines else ""
+
+
 def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
           now: Optional[datetime] = None) -> Union[IntentionSourceV1, str]:
     """The carry turn's source, or a plain sentence Prime is shown. ``now``: when the step is ordered."""
@@ -108,6 +116,7 @@ def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
         "I am taking one step on a project of mine. Nobody asked me to now: I chose to take it on.\n\n"
         f"Project {title} ({pid}).\n"
         f"Why this project exists: {why_text or '(no why recorded)'}\n"
+        f"{_card_text(row)}"
         f"The folder for this step is {workdir}. This is a project step in that folder. "
         "Work only in that folder.\n\n"
         f"Why I took this step now: {why.strip() or '(no why)'}\n\n"

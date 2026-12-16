@@ -139,7 +139,9 @@ Verified only when all three hold:
 - Card idle levels come from the day before. After a day asleep, an act on hecate still has no cost, and its basis says `no_idle_floor`. The hourly row still has the total, but cannot split it. Unchanged by this PR.
 - The PDU is polled every 60 s, so a short act sees a reading up to a minute old.
 
-Issues closed: issue #5232. Issues opened: issue #5236 (a machine that stops reporting keeps its last watts in the hourly totals) and issue #5237 (the body map has no organ for `orion/grammar/`).
+Issues closed: issue #5232. Orion could not read the three energy tables. Juniper approved read access on 2026-12-16. `scripts/sql/2026-12-16_grant_orion_readonly_energy_tables.sql` was applied that day: named columns, read-only.
+
+Issues opened: issue #5236 (a machine that stops reporting keeps its last watts in the hourly totals) and issue #5237 (the body map has no organ for `orion/grammar/`).
 
 ## PR link
 

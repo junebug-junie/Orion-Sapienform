@@ -53,6 +53,7 @@ from typing import Any, Callable, Mapping, Optional
 from fastapi import APIRouter
 
 from orion.dig.project import (
+    LEDGER_SQL,
     PROJECTS_ROOT_ENV,
     AsyncpgProjectStore,
     ProjectError,
@@ -72,6 +73,7 @@ from orion.dig.project_plan import (
     read_review,
     review_block,
     review_due,
+    stop_block,
 )
 from orion.dig.project_now import read_project_now
 from orion.prime.intention import MIN_RUN_ROOM_SEC, adapter_for, carry_prompt
@@ -136,17 +138,6 @@ _QUOTE_PREFIX = "orion_project:"
 PROMPT_ROOM = 19500
 # A refused step's note with its window is about 200 characters; 180 cut the window's end off (issue #5000).
 LEDGER_LINE_MAX = 320
-# The last closed steps of one project, for every step's prompt. Title and why are already in the prompt, so the
-# line holds only what the step did. ORDER BY closed_at DESC LIMIT 3: the newest is always first.
-# closed_steps counts all of them (the window runs before LIMIT): it says when a review is due.
-_LEDGER_SQL = """
-SELECT s.produced, s.artifact, s.note, s.closed_at, s.plan_updated, s.review_verdict, s.review_refused,
-       count(*) OVER () AS closed_steps
-FROM orion_project_step s
-WHERE s.project_id = $1
-ORDER BY s.closed_at DESC
-LIMIT 3
-"""
 
 
 def _project_id_from_quote(quote_ref: Any) -> str:
@@ -195,7 +186,7 @@ def _ledger_line(row: Any) -> str:
     if row.get("plan_updated") is False:
         bits.append("plan not updated")
     if row.get("review_verdict"):
-        bits.append(f"review: {row.get('review_verdict')}")
+        bits.append(f"your review said {row.get('review_verdict')} (your own judgement, not checked)")
     elif row.get("review_refused"):
         bits.append(f"review not recorded: {' '.join(str(row.get('review_refused')).split())[:90]}")
     if note:
@@ -375,9 +366,12 @@ class IntentionDesk:
             step = review_due(closed) if closed is not None else None
             # What this prompt really asked (0 = no review), so the close never marks a step for skipping one.
             self._carry_facts.setdefault(order.run_id, {})["review_step"] = step or 0
+            review = stop_block(pid) if ledger.get("last_verdict") == "stop" else ""
+            if step is not None:
+                review += review_block(step, pid)
             src = with_project_context(
                 order, src, lived, plan=read_plan(src.workdir), behind=bool(ledger.get("plan_behind")),
-                review=review_block(step, pid) if step is not None else "")
+                review=review)
         try:
             request = build_carry_request(
                 order, src, head_before=head_before, head_before_ok=head_ok, lived=lived)
@@ -534,6 +528,9 @@ class IntentionDesk:
         """``review_asked``: the review step the prompt asked for, 0 for none, None when Hub restarted since
         the order and cannot tell. Then the count of closed steps decides, and a refusal says it is unsure."""
         changed = changed_names(workdir, before, after) if before_known else None
+        if changed is None and before_known and after and after != (before or ""):
+            logger.warning("project_step_files_unread project=%s before=%s after=%s (packed, missing or too big): "
+                           "a plan-only commit would be credited", project_id, before, after)
         review, step = None, review_asked
         if review_asked != 0:
             facts = await self._why_and_closed_steps(project_id)
@@ -575,7 +572,7 @@ class IntentionDesk:
             return {"lines": [], "unread": True}
         try:
             async with pool.acquire() as conn:
-                rows = await conn.fetch(_LEDGER_SQL, pid)
+                rows = await conn.fetch(LEDGER_SQL, pid)
         except Exception as exc:  # noqa: BLE001 -- the step still runs; the prompt says the ledger was unread
             logger.info("project_ledger_unread project=%s err=%s", pid, type(exc).__name__)
             return {"lines": [], "unread": True}
@@ -589,7 +586,8 @@ class IntentionDesk:
             if len(lines) >= 3:
                 break
         return {"lines": lines, "unread": False, "plan_behind": _plan_is_behind(rows),
-                "closed_steps": int(rows[0].get("closed_steps") or 0) if rows else 0}
+                "closed_steps": int(rows[0].get("closed_steps") or 0) if rows else 0,
+                "last_verdict": rows[0].get("last_verdict") if rows else None}
 
     async def _deliver_locked(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
         if req.route == "notes_only":

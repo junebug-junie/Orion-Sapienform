@@ -71,7 +71,7 @@ MAKE_BASIS = (
     "its reply on the source's route (chat_thread: a chat_history_log row in the originating session; read from "
     "Hub POST /api/intention/deliver). 0 when the run failed or was cancelled, Hub refused the order, the reply "
     "could not be stored, Prime let the concern go, or the concern's horizon passed (turn promises: promise time + "
-    "72 h; project steps: 7 days after the order). horizon = that deadline + 3600 s"
+    "72 h; project steps: 7 days after the order). A project step is 1 only when its step row closed produced 1. horizon = that deadline + 3600 s"
 )
 
 IntentionOutcome = Literal["carried", "not_carried", "let_go", "expired"]

@@ -509,7 +509,7 @@ def test_notes_only_credits_a_commit_inside_the_run_window_with_its_subject(monk
     step = store.steps[-1]
     assert step.produced == 1 and step.artifact == "bbb2222"
     # The subject is quoted and labeled as the commit's words, in the row and in Prime's close.
-    assert step.note == 'commit: "vision game: three round kinds"'
+    assert step.note == 'commit: "vision game: three round kinds" (files unread)'  # the commits here are made up
     assert 'commit: "vision game: three round kinds"' in (res.detail or "")
 
 
@@ -666,7 +666,7 @@ def test_a_step_after_a_refused_commit_is_credited_with_its_own_commit_only(monk
     res, step_b = _deliver_step(store, _next_day_run(head_before=None, head_before_ok=False), "ccc3333", "corr-b")
     assert res.step_produced is True
     assert step_b.produced == 1 and step_b.artifact == "ccc3333"
-    assert step_b.note == 'commit: "step B\'s own work"'
+    assert step_b.note == 'commit: "step B\'s own work" (files unread)'
     assert [s.artifact for s in store.steps if s.produced == 1] == ["aaa1111", "ccc3333"]
 
 
@@ -814,6 +814,29 @@ def test_every_5th_step_prompt_asks_for_a_review(monkeypatch, tmp_path):
     assert "REVIEW.json" not in _project_prompt(monkeypatch, tmp_path, ledger_rows=[_closed(3)])
     prompt = _project_prompt(monkeypatch, tmp_path, ledger_rows=[_closed(4)])
     assert '"step": 5' in prompt and f"dig project close {PID}" in prompt
+
+
+def test_a_verdict_is_shown_as_unchecked_and_a_stop_is_repeated_until_it_is_settled(monkeypatch, tmp_path):
+    """PR #5271 review, questions 6 and 7: the ledger line must not read as fact, and a stop must not be lost."""
+    prompt = _project_prompt(monkeypatch, tmp_path, ledger_rows=[
+        _closed(5, review_verdict="on_purpose", last_verdict="on_purpose")])
+    assert "your review said on_purpose (your own judgement, not checked)" in prompt
+    assert "Your last recorded review" not in prompt
+    # The stop is older than the three rows shown.
+    prompt = _project_prompt(monkeypatch, tmp_path, plan="p" * 50000, ledger_rows=[_closed(9, last_verdict="stop")])
+    assert "said stop, and the project is still open" in prompt and "why it goes on" in prompt
+    assert '"step": 10' in prompt and len(prompt) <= 20000
+
+
+def test_unread_changed_files_are_logged_and_marked_on_the_row(tmp_path, caplog):
+    store = _project_store()
+    d = desk(run=_carry(workdir=str(tmp_path)))  # no commits to read in this folder
+    d._project_store = store
+    d._head_reader = lambda path: "bbb2222"
+    with caplog.at_level("WARNING"):
+        assert asyncio.run(d.deliver(_notes_req())).step_produced is True
+    assert store.steps[-1].note.endswith("(files unread)") and store.steps[-1].plan_updated is None
+    assert "project_step_files_unread" in caplog.text
 
 
 def test_a_huge_plan_never_breaks_the_brief_limit(monkeypatch, tmp_path):

@@ -324,6 +324,26 @@ jobs:
             echo "Orion's wants Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
             exit 1
           fi
+      # Project step close (PR #5271): the real orion_project migrations v1 to v5, then Hub's real asyncpg store and
+      # the ledger read. Creates and drops its own schema in a database of its own.
+      - name: Run project step close Postgres test (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/orion_project_test
+        run: |
+          set -o pipefail
+          python -m pip install "asyncpg==0.29.0"  # the version orion-hub runs
+          python - <<'PY'
+          import psycopg2
+          conn = psycopg2.connect("postgresql://postgres:postgres@localhost:5432/conjourney")
+          conn.autocommit = True
+          conn.cursor().execute("CREATE DATABASE orion_project_test")
+          PY
+          PYTHONPATH=. python -m pytest -q -rs -p no:cacheprovider \
+            orion/dig/tests/test_project_step_pg.py | tee orion_project_pg.out
+          if grep -q "SKIPPED" orion_project_pg.out; then
+            echo "project step close Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi
       # Act downstream use (body economy weight source (a)): act -> output -> cited arc -> decision.
       # Drops and recreates narrowed source tables, so it gets its own database.
       - name: Run act downstream use Postgres tests (must not skip)

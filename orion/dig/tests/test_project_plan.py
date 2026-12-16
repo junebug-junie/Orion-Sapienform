@@ -121,7 +121,7 @@ def test_close_rule_for_plan_and_work() -> None:
     assert close({"REVIEW.json": True}) == (0, None, "review only", None)
     assert close({"PLAN.md": False}) == (0, None, "plan only", None)
     assert close({}) == (0, None, "commit changed no files", None)
-    assert close(None) == (1, "b", None, None)  # names unread: as before
+    assert close(None) == (1, "b", "(files unread)", None)  # names unread: credited as before, and the row says so
     # No credited commit: the names never turn it into one.
     assert pr.judge_step("a", "a", changed={"x.py": True}) == pr.StepVerdict(0, None, "no lasting trace")
 

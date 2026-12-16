@@ -511,7 +511,7 @@ def test_step_close_from_heads_and_record() -> None:
     store = pr.MemoryStore()
     store.insert(_active_row("proj_111111111111"))
     step = pr.close_project_step(store, "proj_111111111111", "corr-1", "aaa111", "bbb222")
-    assert step.produced == 1 and step.artifact == "bbb222" and step.note is None
+    assert step.produced == 1 and step.artifact == "bbb222" and step.note == "(files unread)"
     assert store.rows[0].last_step_corr == "corr-1"
     assert store.steps[0].step_id.startswith("step_")
     quiet = pr.close_project_step(store, "proj_111111111111", "corr-2", "bbb222", "bbb222")
@@ -833,6 +833,10 @@ def test_every_note_the_closer_writes_has_a_census_kind() -> None:
         assert pr.step_note_kind(note) == kind, note
     for kind, changed in (("plan only", {"PLAN.md": True}), ("commit changed no files", {})):
         assert pr.step_note_kind(pr.judge_step("a", "b", changed=changed).note) == kind
+    for kind, (produced, _artifact, note) in closes.items():
+        if produced:  # the same kinds when the changed files could not be read
+            assert pr.step_note_kind(note + pr.FILES_UNREAD_SUFFIX) == kind and pr.files_unread(note + pr.FILES_UNREAD_SUFFIX)
+    assert not pr.files_unread(pr.commit_subject_note("fix (files unread)"))
     # A subject that itself ends like the suffix or holds quotes is still a quoted subject.
     assert pr.step_note_kind(pr.commit_subject_note('say "hi" (window unchecked)')) == "subject quoted"
     assert pr.step_note_kind(None).startswith("empty")
@@ -923,6 +927,31 @@ def test_project_steps_counts_notes_by_kind() -> None:
         pr.run("steps", [], denied, Path("/unused"))
 
 
+def test_project_steps_tells_files_unread_from_the_old_rule() -> None:
+    """Orion's review of PR #5271, questions 10 and 11: an empty plan_updated must say which of the two it is."""
+    base = {"project_id": "proj_a", "produced": 1, "closed_at": "2026-12-17T10:00:00+00:00"}
+    rows = [
+        {**base, "step_id": "s1", "note": 'commit: "a"'},  # no such column: the table before migration v5
+        {**base, "step_id": "s2", "note": 'commit: "b"', "plan_updated": None},
+        {**base, "step_id": "s3", "note": 'commit: "c"' + pr.FILES_UNREAD_SUFFIX, "plan_updated": None},
+        {**base, "step_id": "s4", "note": 'commit: "d"', "plan_updated": False},
+        {**base, "step_id": "s5", "note": 'commit: "e"', "plan_updated": True},
+        {**base, "step_id": "s6", "note": "plan only", "produced": 0, "plan_updated": True},
+    ]
+    lines, full = pr.run("steps", [], _StepPsql(rows), Path("/unused"))
+    assert (full["files_unread"], full["old_rule"]) == (1, 2)
+    assert any(line.startswith("1 produced with the changed files unread") for line in lines)
+    assert any(line.startswith("2 produced under the old rule") for line in lines)
+
+
+def test_open_refuses_a_why_or_title_the_step_prompt_cannot_hold() -> None:
+    assert pr.parse_open_args(["open", "t" * pr.TITLE_MAX_CHARS, "--why", "w" * pr.WHY_MAX_CHARS])
+    with pytest.raises(pr.ProjectError, match="--why is 2001 characters, the most is 2000"):
+        pr.parse_open_args(["open", "t", "--why", "w" * 2001])
+    with pytest.raises(pr.ProjectError, match="title is 201 characters"):
+        pr.parse_open_args(["open", "t" * 201, "--why", "w"])
+
+
 def test_close_project_step_with_commit_and_window(tmp_path: Path) -> None:
     store = pr.MemoryStore()
     store.insert(_active_row("proj_111111111111"))
@@ -933,11 +962,11 @@ def test_close_project_step_with_commit_and_window(tmp_path: Path) -> None:
     step = pr.close_project_step(store, "proj_111111111111", "corr-a", "aaa111", "bbb222",
                                  workdir=str(tmp_path), commit_info=info,
                                  window_start=start, window_end=end)
-    assert step.produced == 1 and step.note == 'commit: "built the guessing game"'
+    assert step.produced == 1 and step.note == 'commit: "built the guessing game" (files unread)'  # made-up commits
 
     # Without a commit read or a window, the old head-compare verdict still closes the step.
     plain = pr.close_project_step(store, "proj_111111111111", "corr-b", "bbb222", "ccc333")
-    assert plain.produced == 1 and plain.note is None
+    assert plain.produced == 1 and plain.note == "(files unread)"
 
 
 def test_psql_insert_locks_counts_and_refuses_full_slots() -> None:

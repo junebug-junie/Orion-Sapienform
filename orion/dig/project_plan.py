@@ -172,6 +172,13 @@ def review_block(step: int, project_id: str) -> str:
     )
 
 
+def stop_block(project_id: str) -> str:
+    """Said in every step while the newest recorded review is ``stop`` and the project is still open."""
+    return ("\n\nYour last recorded review of this project said stop, and the project is still open. The verdict is "
+            "yours, and changing your mind is fine. In this step, do one of two things: close it "
+            f"(`python -P -m orion.dig project close {project_id}`), or write in {PLAN_FILE} why it goes on.")
+
+
 def _full_commit(folder: str, git_dir: Path, sha: str) -> Optional[str]:
     """The full id of a commit that can be read in this folder, from a full or a short hash."""
     if not _SHORT_SHA_RE.fullmatch(sha):
@@ -227,5 +234,5 @@ def read_review(folder: str, why: str, step: int) -> StepReview:
 
 __all__ = [
     "PLAN_MAX_BYTES", "REVIEW_EVERY", "VERDICTS", "changed_names", "plan_block", "read_plan", "read_review",
-    "review_block", "review_due",
+    "review_block", "review_due", "stop_block",
 ]

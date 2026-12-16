@@ -34,6 +34,9 @@ ACTIVE_SLOT_LOCK = 4462002
 NO_TRACE_NOTE = "no lasting trace"
 PROJECTS_ROOT_ENV = "ORION_PROJECTS_ROOT"
 DEFAULT_PROJECTS_ROOT = "/mnt/orion-fcc/projects"
+# Every step's prompt repeats both. A why too long for that prompt would open a project that never gets a step.
+TITLE_MAX_CHARS = 200
+WHY_MAX_CHARS = 2000
 ENABLED_ENV = "ORION_DIG_PROJECT_ENABLED"
 PROJECT_ID_RE = re.compile(r"proj_[0-9a-f]{12}")
 GRANT_HINT = "scripts/sql/2026-12-05_grant_orion_readonly_orion_project.sql"
@@ -109,6 +112,10 @@ def parse_open_args(args: list[str]) -> tuple[str, str]:
         raise ProjectError("project title is required")
     if not why:
         raise ProjectError("--why is required (Orion's words for why this project exists)")
+    for name, text, cap in (("title", title, TITLE_MAX_CHARS), ("--why", why, WHY_MAX_CHARS)):
+        if len(text) > cap:
+            raise ProjectError(f"refused: {name} is {len(text)} characters, the most is {cap}. "
+                               "Every step's prompt repeats it; put the detail in PLAN.md")
     return title, why
 
 
@@ -925,6 +932,8 @@ _COMMIT_SUBJECT_MAX = 500
 _UNTRUSTED_NOTE = "commit unread (packed, missing, or git failed): credited on head change alone"
 NO_SUBJECT_NOTE = "commit read, no subject line"
 WINDOW_UNCHECKED_SUFFIX = " (window unchecked: credited on head change alone)"
+# Which files the commit changed could not be read, so the plan-only rule was not applied.
+FILES_UNREAD_SUFFIX = " (files unread)"
 # The subject is typed by whoever made the commit (a coding session, Juniper), not by Orion.
 # The note quotes it and says where it came from, so it never reads as Orion's own account.
 COMMIT_NOTE_PREFIX = "commit: "
@@ -1172,7 +1181,8 @@ def judge_step(before_head: Optional[str], after_head: Optional[str], *, before_
     review changed: produced 0, note ``plan only``, or ``review only`` when the plan did not change; then
     ``plan_updated`` is True or None, never False, because no work ran ahead of the plan. Nothing changed: produced 0. Other files changed:
     produced 1, and ``plan_updated`` says whether the plan moved with them. ``changed=None`` means the
-    names could not be read: the HEAD verdict stands and ``plan_updated`` stays None.
+    names could not be read: the HEAD verdict stands, ``plan_updated`` stays None and the note says so. A
+    produced 1 row with neither was closed before this rule existed.
     """
     if commit_info is not None or (window_start is not None and window_end is not None):
         produced, artifact, note = step_close_from_commit(
@@ -1180,8 +1190,10 @@ def judge_step(before_head: Optional[str], after_head: Optional[str], *, before_
             window_start=window_start, window_end=window_end)
     else:
         produced, artifact, note = step_close_from_heads(before_head, after_head, before_known=before_known)
-    if produced != 1 or changed is None:
+    if produced != 1:
         return StepVerdict(produced, artifact, note)
+    if changed is None:
+        return StepVerdict(produced, artifact, f"{note or ''}{FILES_UNREAD_SUFFIX}".strip())
     if not changed:
         return StepVerdict(0, None, NO_FILES_NOTE)
     plan_updated = bool(changed.get(PLAN_FILE, False))
@@ -1235,15 +1247,19 @@ CENSUS_KINDS = (
     "commit changed no files",
     "empty note",
 )
-_STEPS_SQL = (
-    "SELECT row_to_json(t) FROM (SELECT step_id, project_id, produced, note, closed_at "
-    "FROM orion_project_step ORDER BY closed_at) t"
-)
+# The whole row, so the read also works on a table that has no plan_updated yet (migration v5).
+_STEPS_SQL = "SELECT row_to_json(t) FROM (SELECT * FROM orion_project_step ORDER BY closed_at) t"
+
+
+def files_unread(note: Optional[str]) -> bool:
+    return (note or "").rstrip().endswith(FILES_UNREAD_SUFFIX.strip())
 
 
 def step_note_kind(note: Optional[str]) -> str:
     """Which close rule wrote this note. ``other`` means a note this code does not write."""
     text = (note or "").strip()
+    if files_unread(text):
+        text = text[:-len(FILES_UNREAD_SUFFIX.strip())].rstrip()
     if not text:
         return "empty note"
     if text.startswith(OUT_OF_WINDOW_NOTE + ":"):
@@ -1308,12 +1324,17 @@ def cmd_steps(runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:
             f"{entry['count']} {kind} (produced {entry['produced']}, "
             f"newest {newest}, {step}, {project})"
         )
+    made = [row for row in rows if str(row.get("produced")) == "1"]
+    unread = sum(1 for row in made if files_unread(row.get("note")))
+    old_rule = sum(1 for row in made if not row.get("plan_updated") and not files_unread(row.get("note")))
+    lines.append(f"{unread} produced with the changed files unread (a plan-only commit would still count there)")
+    lines.append(f"{old_rule} produced under the old rule, before a plan-only commit stopped counting")
     if kinds.get(STEP_NOTE_UNREAD, {}).get("count"):
         lines.append("commit unread: Hub could not read the commit (packed after gc, missing, or git failed), "
                      "so those steps have no subject and no window check")
     if kinds.get(STEP_NOTE_OTHER, {}).get("count"):
         lines.append("other: a note this code does not write; read the rows")
-    return lines, {"steps": len(rows), "kinds": kinds}
+    return lines, {"steps": len(rows), "kinds": kinds, "files_unread": unread, "old_rule": old_rule}
 
 
 # --- Postgres store (live) -------------------------------------------------------------------
@@ -1361,6 +1382,22 @@ _WHY_AND_STEPS_SQL = (
     "SELECT p.why, (SELECT count(*) FROM orion_project_step s WHERE s.project_id = p.project_id) AS closed_steps "
     "FROM orion_project p WHERE p.project_id = %s"
 )
+
+
+# The last closed steps of one project, for every step's prompt (Hub). Title and why are already in the prompt, so
+# a row holds only what the step did. The newest is always first. closed_steps counts all of them (the window runs
+# before LIMIT): it says when a review is due. last_verdict is the newest recorded review, however old.
+LEDGER_SQL = """
+SELECT s.produced, s.artifact, s.note, s.closed_at, s.plan_updated, s.review_verdict, s.review_refused,
+       count(*) OVER () AS closed_steps,
+       (SELECT r.review_verdict FROM orion_project_step r
+        WHERE r.project_id = $1 AND r.review_verdict IS NOT NULL
+        ORDER BY r.closed_at DESC LIMIT 1) AS last_verdict
+FROM orion_project_step s
+WHERE s.project_id = $1
+ORDER BY s.closed_at DESC
+LIMIT 3
+"""
 
 
 def _step_params(step: StepRow) -> tuple[Any, ...]:

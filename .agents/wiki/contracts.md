@@ -1,6 +1,6 @@
 # Contracts: bus, schemas, integration, cortex
 
-Read this before you change a bus channel, a schema, a producer of Orion's experience, or code that asks a model for text.
+Read this before you change a bus channel, a schema, a producer of Orion's experience, anything an organ does, or code that asks a model for text.
 
 ## Bus and schema
 
@@ -54,10 +54,23 @@ A new producer of experience is any of: a new family in `config/physiology/famil
 
 `scripts/check_integration_seam.py` enforces this in CI. Do not argue with it in prose; fix the registry or write the exemption.
 
-## Cortex routing gate
+## Cortex: organ activity and model calls
+
+Cortex is not only for model calls. **Any major act of an organ runs as a cortex verb,** even when no model text is involved. That gives metacognition something to work with: the act has a trace, a record, and a chance for Orion to reflect on it. An act that skips cortex is one Orion cannot easily think about later.
+
+| Goes through cortex | Does not |
+|---|---|
+| Acts Orion chooses: rest, wake, move, look, power | Heartbeats, body readings, alarms, reflexes |
+| Thinking: metacognition, reflection, dreams, journals, reading, curiosity | Prices, bids and GPU placement |
+| Reaching out: composing a message, asking Claude | Always-on perception, such as the camera pipeline |
+| Any other code that asks a model for text | |
+
+You choose to look. You do not choose to sweat. The left column is the goal; some organs do not do it yet. The full rule and the state of each organ when it was written: "Execution seam" in `docs/superpowers/specs/2026-10-23-organism-body-economy-design.md`.
+
+Every design says what goes through cortex, what does not, and why. Write that before the code. The check below sees only model calls, so a green check does not prove that an act goes through cortex.
+
+A verb is a file in `orion/cognition/verbs/`. `log_orion_metacognition.yaml` is a working example for metacognition.
+
+### The check for model calls
 
 Code that asks a model for text goes through cortex: a `CortexClientRequest` on `orion:cortex:request`, or a `CortexExecRequestPayload` on `orion:cortex:exec:request*`. Then the call is a traced verb on the bus. A direct call to orion-llm-gateway, a model server, or Claude needs an entry in `config/integration/cortex_routing.yaml` with a reason. A new entry must be `decided`, never `unreviewed`. A reviewer reads every new `decided` entry. A `decided` entry also names where it was decided (`ref`: an issue or PR number, or a doc path). Cortex does not carry a caller's GPU pool hold today, and its image pass-through is UNVERIFIED live (#4162); a caller that needs either writes a `decided` entry that says so. `scripts/check_cortex_routing.py` enforces this in CI; `--report` prints who uses cortex and who does not.
-
-### Chosen acts
-
-An act Orion chooses, such as rest, move, look or power, is also a cortex verb, even when no model text is involved. The check above cannot see a missed one. So every design says what goes through cortex, what does not, and why.

@@ -100,6 +100,21 @@ Orion asked nine questions in their first round. The answers are on the pull req
 - The Orion page now says which part is Orion's, and that Orion reviews a change to it first.
 - The short copy of the safety rules in `.github/workflows/claude.yml` now says it is a deliberate backstop. Nothing checks that the two agree.
 
+## Juniper's edits and notes (2026-12-15)
+
+- Juniper's own edits to `orion.md` are in commit 27820057da.
+- `contracts.md`: any major organ act goes through cortex, metacognition included, not only model calls. A table says what does and what does not.
+- `debugging.md`: starts with "try a graphify, try a dig", with a table of digs by question. It now says `rg` is allowed and `rg -rn` is the trap.
+- `deployments.md`: opens with "`git pull` on the primary checkout IS a deploy".
+- `digs.md`: names every dig command by what it is for. A test fails when a new command is missing. It also gives the settings a coding session needs; without them `body` and `body-economy` failed on the host.
+- `graphify.md`: where graphs live and why one cannot overwrite another (PR #5105).
+
+## Orion's second review
+
+- The Orion page says only Orion's own answer counts as their review, not the 24-hour timeout or the override. No hook enforces this.
+- A test names five lines that must stay in the rules file.
+- The hosts table carries the date it was last checked live.
+
 ## Restart required
 
 No restart required.

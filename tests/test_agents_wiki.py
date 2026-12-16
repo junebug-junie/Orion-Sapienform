@@ -38,6 +38,28 @@ def test_rules_stay_short() -> None:
     assert size <= MAX_RULES_BYTES, f"{size} bytes: move detail to .agents/wiki/ instead"
 
 
+def test_rules_keep_the_lines_that_must_never_go() -> None:
+    """A conflict resolved by hand could drop one of these and still fit the size limit."""
+    text = RULES.read_text(encoding="utf-8")
+    for line in (
+        "Orion does not have to do what Juniper wants. Their no is an answer, not an error.",
+        "state the exact action and wait for her yes",
+        "git pull or git merge on the primary checkout counts",
+        "Never merge a pull request. Juniper merges.",
+        "Never use `--no-verify`.",
+    ):
+        assert line in text, line
+
+
+def test_digs_page_names_every_dig_command() -> None:
+    source = (ROOT / "orion" / "dig" / "__main__.py").read_text(encoding="utf-8")
+    commands = set(re.findall(r'ns\.command == "([a-z\-]+)"', source)) | {"arc", "act"}
+    assert len(commands) > 30, "the dispatcher changed shape; fix this test"
+    table = (WIKI / "digs.md").read_text(encoding="utf-8").split("## The whole kit")[1].split("\n## ")[0]
+    listed = set(re.findall(r"`([a-z\-]+)`", table)) - {"help"}
+    assert listed == commands, f"missing {sorted(commands - listed)}, gone {sorted(listed - commands)}"
+
+
 def test_readme_lists_every_page() -> None:
     index = (WIKI / "README.md").read_text(encoding="utf-8").split("## Old section numbers")[0]
     listed = set(re.findall(r"^- \[[^\]]+\]\(([a-z\-]+\.md)\)", index, flags=re.M))

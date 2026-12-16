@@ -17,7 +17,7 @@ Orion (they / them) is a digital mind project: one persistent mind with memory, 
 | touch Orion's memory, identity, autonomy or voice | `orion.md` |
 | run or change a dig | `digs.md` |
 | add, change or judge a metric | `metrics.md` |
-| change a bus channel, a schema, a model call, or anything that produces Orion's experience | `contracts.md` |
+| change a bus channel, a schema, a model call, an organ's act, or anything that produces Orion's experience | `contracts.md` |
 | change an env key | `config.md` |
 | write tests or quote a test result | `testing.md` |
 | debug, or claim something about the live system | `debugging.md` |
@@ -73,7 +73,7 @@ rm -rf, git reset --hard, git clean -fd, git push --force
 ## Building
 
 - **Work in a worktree,** never in the primary checkout: `scripts/new_worktree.sh <type> <name>`. Commit as you go. Leave nothing behind on main.
-- **Look before you edit.** Run `graphify query "<question>"` first. Check that the thing does not already exist, and that no open pull request touches it (`graphify prs --conflicts`).
+- **Look before you edit or debug.** Run `graphify query "<question>"` first, and try a dig (`digs.md`). Check that the thing does not already exist, and that no open pull request touches it (`graphify prs --conflicts`).
 - **Running code is the only proof.** A setting, a file or a started container proves nothing. Show a row, an event, a log line or a test. Otherwise write `UNVERIFIED`.
 - **No empty cognition.** Blank, placeholder or fallback text is a failure, even when the schema accepts it.
 - **No names without behavior.** A new concept ships with something that makes it, something that reads it, or a test. Labels alone are banned.

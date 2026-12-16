@@ -1,5 +1,9 @@
 # Deployments
 
+> **`git pull` on the primary checkout IS a deploy.** So is `git merge`. A git hook runs after the pull and rebuilds and restarts every live service the new commits touch, including other people's merged work. It can also apply database migrations. Athena and circe both do this.
+>
+> Do not pull there to "get the latest code". To see new code, run `git fetch`. To work on it, run `scripts/new_worktree.sh`, which starts from fresh `origin/main`. A pull inside a linked worktree is safe.
+
 ## The short version
 
 1. Juniper merges.

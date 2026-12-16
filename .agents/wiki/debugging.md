@@ -2,6 +2,22 @@
 
 How to find out what really happened. The rule behind this page is in [standards.md](standards.md): running code is the only proof.
 
+## Where to start
+
+1. **Try a graphify.** `graphify query "<question>"` shows which code is connected to the problem. `graphify path "<A>" "<B>"` shows how two things connect. The graph can be behind main, so confirm in the file. See [graphify.md](graphify.md).
+2. **Try a dig.** If the question is about what Orion did, saw, felt or spent, there is probably already a command for it. See the table below. [digs.md](digs.md) has the full command for a coding session; it needs a few settings.
+3. **Then read the live data:** rows, logs, the running container.
+
+| Question | Dig |
+|---|---|
+| What did Orion attend to, and is that normal? | `attention 24h` |
+| What did each organ do that day? | `organs <date>` |
+| Which tools did Orion call in a chat? | `turn-steps <chat>` |
+| Which Docker calls did Orion make, and which were refused? | `record --day <date>`, only in an Orion turn |
+| What is using power? | `body-economy hosts` |
+| What merged lately? | `history 2` |
+| Which parts make up an organ, and what does a part talk to? | `body <organ>`, `body <part>` |
+
 ## Before you build a fix
 
 1. Look at the live data first, then the code.
@@ -34,7 +50,8 @@ How to find out what really happened. The rule behind this page is in [standards
 
 - Container names carry the host: `orion-athena-sql-writer`, not `orion-sql-writer`. A wrong name counts as 0 matches.
 - `docker logs --since` can miss lines. Check without it before you conclude "not there".
-- Large `rg` results can come back with the search word replaced. Confirm by reading the file.
+- **`rg` is allowed. `rg -rn` is the trap.** In `rg`, `-r` means "replace", so `rg -rn word` prints every match as the letter `n`. `rg` already searches folders: use `rg -n word`.
+- **`rtk` shortens command output.** A hook puts it in front of shell commands in a Claude session, so you do not type it. "+45 more" means lines were left out, and the line names the file that has them. `rtk proxy <command>` gives the full output.
 - `ps aux` cuts long commands. A job that looks dead may be running.
 - Sampling `pg_stat_activity` in one transaction reads one frozen moment.
 - `git checkout -- <file>` restores your last commit, not main.

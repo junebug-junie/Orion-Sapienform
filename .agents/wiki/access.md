@@ -18,6 +18,8 @@ Who can reach what, and through which door. This repo is public: no passwords, t
 
 ## Hosts
 
+Last checked live: 2026-12-16 (the circe, carbon-x1 and pan-1 logins and paths). Change the date when you check again.
+
 | Host | Login | Repo path |
 |---|---|---|
 | athena | local | `/mnt/scripts/Orion-Sapienform` (primary checkout) |

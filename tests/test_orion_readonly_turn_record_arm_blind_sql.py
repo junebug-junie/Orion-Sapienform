@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -89,8 +90,6 @@ def test_the_sweep_treats_the_views_as_transcripts_and_a_heavy_view_does_not_tab
         "orion_scope.harness_turn_trace.run_artifact",
         "orion_scope.harness_turn_trace.outcome_molecule",
         "public.harness_turn_trace.outcome_molecule",
-        "public.harness_turn_trace.verdict_molecule",
-        "orion_scope.harness_turn_trace.verdict_molecule",
         "public.orion_turn_step.step",
         "public.orion_day_letter.material",
         "public.orion_session_turn.meta",
@@ -99,6 +98,8 @@ def test_the_sweep_treats_the_views_as_transcripts_and_a_heavy_view_does_not_tab
     for col in (
         "public.cockpit_turn_sighting.summary",
         "orion_scope.cockpit_turn_sighting.summary",
+        "public.harness_turn_trace.verdict_molecule",
+        "orion_scope.harness_turn_trace.verdict_molecule",
         "public.harness_turn_trace.closure",
         "orion_scope.harness_turn_trace.closure",
     ):
@@ -122,46 +123,62 @@ def test_the_sweep_treats_the_views_as_transcripts_and_a_heavy_view_does_not_tab
     assert not qualified.search("strip_arm_keys(other)")
 
 
-def test_a_quoted_arm_in_orions_own_text_passes_and_a_real_key_still_fails():
+def _keys_in_python(pattern: str, doc) -> list[str]:
+    return [m.group(1) for m in re.finditer(pattern, json.dumps(doc))]
+
+
+def _keys_in_postgres(pattern: str, doc) -> list[str]:
+    uri = os.environ.get("BLIND_ARM_GUARD_TEST_POSTGRES_URI")
+    if not uri:
+        pytest.skip("no throwaway Postgres")
+    import psycopg2
+
+    with psycopg2.connect(uri) as conn, conn.cursor() as cur:
+        cur.execute("SELECT m[1] FROM regexp_matches(%s::jsonb::text, %s, 'g') m", (json.dumps(doc), pattern))
+        return [r[0] for r in cur.fetchall()]
+
+
+def _swept_with(g, rel: str, col: str) -> str:
+    """The pattern this column is really swept with."""
+    return re.search(r"regexp_matches\(s\.t, '(.*)', 'g'\)", g.section_sql((rel, col, "", "table"))).group(1)
+
+
+@pytest.mark.parametrize("keys_in", [_keys_in_python, _keys_in_postgres])
+def test_a_quoted_arm_in_orions_own_text_passes_and_a_real_key_still_fails(keys_in):
     """Issue #5192: the gate went red now and then because Orion had quoted source code or the gate itself."""
     g = _gate()
-    quoted = json.dumps({"type": "user", "content": 'the code says {"arm": "control"}'})
-    real = json.dumps({"type": "user", "content": {"arm": "control"}})
+    quoted = {"type": "user", "content": 'the code says {"arm": "control"}'}
     for rel, col in (("public.orion_turn_step", "step"), ("public.orion_day_letter", "material"),
-                     ("orion_scope.harness_turn_trace", "verdict_molecule")):
-        sql = g.section_sql((rel, col, "", "table"))
-        # The pattern this column is really swept with. Python's re reads it the same way Postgres does.
-        rx = re.compile(re.search(r"regexp_matches\(s\.t, '(.*)', 'g'\)", sql).group(1))
-        assert not rx.search(quoted), (rel, col)
-        assert [m.group(1) for m in rx.finditer(real)] == ["arm"], (rel, col)
-    strict = re.compile(g.KEY_RE)
-    assert strict.search(quoted), "every other column still fails on JSON stored as a string"
+                     ("public.orion_session_turn", "meta")):
+        rx = _swept_with(g, rel, col)
+        assert keys_in(rx, quoted) == [], (rel, col)
+        assert keys_in(rx, {"content": {"arm": "control"}}) == ["arm"], (rel, col)
+    assert keys_in(_swept_with(g, "public.t", "doc"), quoted) == ["arm"], "every other column stays strict"
 
 
-def test_a_run_record_ignores_prose_but_not_an_arm_stored_as_json_text():
-    """Issue #5192: every kind of run is in these columns, so a label kept as JSON text must still fail."""
+@pytest.mark.parametrize("keys_in", [_keys_in_python, _keys_in_postgres])
+def test_mixed_records_ignore_prose_but_not_an_arm_stored_as_json_text(keys_in):
+    """Issue #5192: these columns hold program-written records too, so a label kept as JSON text must still fail."""
     g = _gate()
-    for rel, col in (("public.durable_resource_events", "payload"), ("public.substrate_durable_run_state", "detail")):
-        sql = g.section_sql((rel, col, "", "table"))
-        rx = re.compile(re.search(r"regexp_matches\(s\.t, '(.*)', 'g'\)", sql).group(1))
-
-        def keys(doc):
-            return [m.group(1) for m in rx.finditer(json.dumps(doc))]
-
-        assert keys({"finding_text": 'each pair has `"arm": "dream"` on it', "n": [1]}) == []
-        assert keys({"steps": [{"text": 'it tolerates ("arm": "self_inquiry")'}, {"alarm": 1}]}) == []
-        assert keys({"a": {"arm": "control"}}) == ["arm"]
-        assert keys({"a": json.dumps({"x": 1, "arm": "control"})}) == ["arm"]
-        assert keys({"a": "prose", "b": json.dumps([{"curiosity_arm": "on"}])}) == ["curiosity_arm"]
-        assert keys({"a": json.dumps({"b": json.dumps({"arm": "on"})})}) == ["arm"]
+    assert len(g.STORED_JSON_COLUMNS) == 4 and not g.STORED_JSON_COLUMNS & g.TRANSCRIPT_COLUMNS
+    arm = {"x": "caf\xe9", "arm": "control"}
+    for name in sorted(g.STORED_JSON_COLUMNS):
+        rx = _swept_with(g, *name.rsplit(".", 1))
+        assert keys_in(rx, {"finding_text": 'each pair has `"arm": "dream"` on it', "n": [1]}) == []
+        assert keys_in(rx, {"steps": [{"text": 'it tolerates ("arm": "self_inquiry")'}, {"alarm": 1}]}) == []
+        assert keys_in(rx, {"a": arm}) == ["arm"]
+        for text in (json.dumps(arm), json.dumps(arm, indent=2), "\n\t " + json.dumps(arm),
+                     json.dumps({"b": json.dumps(arm)})):
+            assert keys_in(rx, {"a": text}) == ["arm"], text
+        assert keys_in(rx, {"a": "prose", "b": json.dumps([{"curiosity_arm": "on"}])}) == ["curiosity_arm"]
 
 
-def test_the_bus_tract_grant_is_written_down():
+def test_the_bus_tract_grant_is_written_down_and_checked_forward():
     """Issue #4918: the grant was live with no file naming it."""
     g = _gate()
     path = ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_bus_tract.sql"
     assert g.granted_relations(path.read_text()) == ["public.bus_tract"]
-    assert "public.bus_tract" in g.named_anywhere()
+    assert path in g.GRANT_FILES
 
 
 def test_a_regranted_public_table_fails_the_gate_without_a_content_sample():

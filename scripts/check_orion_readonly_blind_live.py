@@ -10,8 +10,8 @@ Issues #4190, #4085, #4123, #4278, #4279, #4280, #4302, #4303. Read-only. Checks
    rows plus a 2000-row sample of the whole table (--full: every row, no time limit). The one allowed arm is a
    self-inquiry curiosity run's ("arm": "self_inquiry"), the line's name, not a blind; ALLOWED_KEYS lists the rest
    with reasons. In Orion's own turn records (TRANSCRIPT_COLUMNS) only a structural key counts: an escaped one is
-   text Orion already read. In the durable run records (RUN_RECORD_COLUMNS) an escaped key counts only inside a
-   string that opens as JSON. Each column runs in its own psql call, so one slow column costs only itself, and the
+   text Orion already read. In STORED_JSON_COLUMNS (durable run records, the turn verdict) an escaped key counts
+   only inside a string that opens as JSON. Each column runs in its own psql call, so one slow column costs only itself, and the
    line reports how many rows were read. Values are never printed. A column the sweep could not finish fails as
    "unswept", never passes. Not covered: JSON kept in text columns; the key's path (only its name is reported).
 3. No default privilege grants new tables to orion_readonly.
@@ -49,7 +49,9 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                ROOT / "scripts/sql/2026-12-11_grant_orion_readonly_whole_body_structure.sql",
                ROOT / "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql",
                # The experience graph, the working context, and the view that hides the shuffle mark (issue #5155).
-               ROOT / "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql")
+               ROOT / "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql",
+               # Was live with no file (issue #4918). Forward, so a re-create that drops it fails here.
+               ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_bus_tract.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
@@ -171,17 +173,22 @@ TRANSCRIPT_COLUMNS = frozenset({
     "orion_scope.harness_turn_trace.outcome_molecule",
     # Added 2026-12-16 (issue #5192). Orion quotes code and their own notes about this gate here, and the sweep
     # samples rows, so the gate went red on some runs only. Read in full that day: no structural key in any of
-    # them. An escaped key here is a copy of something Orion already read, so a leak is caught at its source: the
-    # 2026-12-09 dream-label leak (issue #4914) failed as arm_column on dream_cycle.cycle_json.
+    # them. The cost: one 2026-12-09 turn in orion_turn_step holds real dream labels as escaped text (a copy of the
+    # leak in issue #4914). It stays readable, and this gate no longer reports it or a copy like it. A leak has to
+    # be caught at its source, as that one was (arm_column on dream_cycle.cycle_json).
     "public.orion_turn_step.step", "public.orion_day_letter.material",
     # Code diffs and letters sent to Orion for review.
     "public.orion_session_turn.meta",
+})
+# Columns that mix Orion's prose with records a program wrote: every kind of durable run, and the turn verdict. The
+# prose quotes the key; a record could hold a real arm as JSON text. So an escaped key counts only inside a string
+# that itself opens as JSON ({ or [, after any white space). Read in full 2026-12-16 (issue #5192): prose only.
+# Not covered: JSON text after other words or in a code fence. Can still fail wrongly: prose that opens with a
+# bracket and quotes the key, or prose inside stored JSON.
+STORED_JSON_COLUMNS = frozenset({
+    "public.durable_resource_events.payload", "public.substrate_durable_run_state.detail",
     "public.harness_turn_trace.verdict_molecule", "orion_scope.harness_turn_trace.verdict_molecule",
 })
-# Records of every kind of durable run. Orion's letters and review rounds are in them, and quote the key in prose; other
-# runs could store a real arm as JSON text. So an escaped key counts only inside a string that itself opens as JSON
-# ({ or [). Read in full 2026-12-16 (issue #5192): one row each, prose only.
-RUN_RECORD_COLUMNS = frozenset({"public.durable_resource_events.payload", "public.substrate_durable_run_state.detail"})
 # Extension views PUBLIC can read; no grant file is expected to name them.
 PUBLIC_BY_EXTENSION = frozenset({"public.pg_stat_statements", "public.pg_stat_statements_info"})
 # These tables stay closed. The stripped view is the read. A re-grant fails here even when the
@@ -216,7 +223,7 @@ KEY_RE = r'\\?"((?:[A-Za-z0-9]+_)*arms?)\\?":\s*(\\?"[^"\\]*\\?"|.)'
 KEY_RE_STRUCTURAL = r'(?<!\\)"((?:[A-Za-z0-9]+_)*arms?)":\s*("[^"]*"|.)'
 # A structural key, or one inside a string value that opens as JSON. Prose that quotes a key does not count.
 # One match per such string, so the count is a floor.
-KEY_RE_STORED_JSON = (r'(?<!\\)"(?:\s*[{\[](?:[^"\\]|\\.)*\\")?((?:[A-Za-z0-9]+_)*arms?)\\*":'
+KEY_RE_STORED_JSON = (r'(?<!\\)"(?:(?:\s|\\[nrt])*[{\[](?:[^"\\]|\\.)*\\")?((?:[A-Za-z0-9]+_)*arms?)\\*":'
                       r'\s*(\\*"[^"\\]*\\*"|.)')
 SECTION_TIMEOUT_S = 25
 HEAVY_TIMEOUT_S = 75
@@ -274,7 +281,7 @@ def section_sql(col: tuple[str, ...], *, full: bool = False) -> str:
         src = f"{recent} UNION ALL {whole}"
     full_name = f"{rel}.{name}"
     rx = (KEY_RE_STRUCTURAL if full_name in TRANSCRIPT_COLUMNS
-          else KEY_RE_STORED_JSON if full_name in RUN_RECORD_COLUMNS else KEY_RE)
+          else KEY_RE_STORED_JSON if full_name in STORED_JSON_COLUMNS else KEY_RE)
     timeout = "0" if full else f"'{(HEAVY_TIMEOUT_S if heavy else SECTION_TIMEOUT_S) - 5}s'"
     return (f"SET statement_timeout = {timeout};\n"
             f"WITH s AS ({src}) SELECT '#rows', count(*) FROM s UNION ALL "

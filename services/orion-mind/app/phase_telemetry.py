@@ -23,6 +23,9 @@ class MindPhaseTelemetry:
     token_usage: dict[str, Any] = field(default_factory=dict)
     skipped: bool = False
     skip_reason: str | None = None
+    # Semantic phase only: were the claims lifted out of a wrapper? None = no reply to read. The Hub also
+    # reads its absence: a row without it was stored by the reader that lost wrapped claims.
+    normalized_from_wrapped_root: bool | None = None
     raw_claim_count: int | None = None
     normalized_claim_count: int | None = None
     schema_valid_claim_count: int | None = None

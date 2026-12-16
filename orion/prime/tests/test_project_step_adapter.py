@@ -12,6 +12,7 @@ from orion.schemas.intention import IntentionSourceV1
 
 PID = "proj_aaaaaaaaaaaa"
 OPENED = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc)  # 30 days later
 WORKDIR = f"/mnt/orion-fcc/projects/{PID}"
 
 
@@ -29,13 +30,13 @@ def project_row(**kw):
 
 
 def test_adapt_active_project_is_a_notes_only_step():
-    src = project_step.adapt(f"project:{PID}", project_row(), why="the next ridge is unmapped")
+    src = project_step.adapt(f"project:{PID}", project_row(), why="the next ridge is unmapped", now=NOW)
     assert isinstance(src, IntentionSourceV1)
     assert src.source == "project_step"
     assert src.route == "notes_only"
     assert src.workdir == WORKDIR
     assert src.quote_ref == f"orion_project:{PID}"
-    assert src.horizon_at == OPENED + timedelta(seconds=project_step.HORIZON_SEC)
+    assert src.horizon_at == NOW + timedelta(seconds=project_step.HORIZON_SEC)
     assert "Sky trail map" in src.prompt
     assert "lasting map of hops" in src.prompt
     assert WORKDIR in src.prompt
@@ -45,9 +46,9 @@ def test_adapt_active_project_is_a_notes_only_step():
 
 def test_adapt_accepts_a_naive_opened_at_as_utc():
     naive = datetime(2026, 12, 1, 12, 0)
-    src = project_step.adapt(f"project:{PID}", project_row(opened_at=naive), why="w")
+    src = project_step.adapt(f"project:{PID}", project_row(opened_at=naive), why="w", now=NOW)
     assert isinstance(src, IntentionSourceV1)
-    assert src.horizon_at == naive.replace(tzinfo=timezone.utc) + timedelta(seconds=project_step.HORIZON_SEC)
+    assert src.promised_at == naive.replace(tzinfo=timezone.utc)
 
 
 @pytest.mark.parametrize("row,words", [
@@ -84,3 +85,22 @@ def test_adapt_refuses_when_the_kill_switch_is_off(monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv(project_step.ENABLED_ENV, "off")
     out = project_step.adapt(f"project:{PID}", project_row(), why="w")
     assert isinstance(out, str) and "off" in out
+
+
+def test_the_deadline_counts_from_the_order_and_the_act_outlives_it():
+    """Issue #5258: counted from the project's opened_at, a project older than 7 days got no step."""
+    from orion.prime.intention import PrimeIntentionsStateV1, act_horizon_sec, make_act, order_horizon_for, take_on
+
+    concern = PrimeConcernV1(concern_id="aabbccddeeff0011", text="t", event_ref=f"project:{PID}",
+                             opened_at=NOW - timedelta(hours=20), last_evidence_at=NOW)
+    start = NOW + timedelta(days=2)  # not_before
+    deadline = order_horizon_for(concern, start)
+    assert deadline == start + timedelta(days=7)
+    hsec = act_horizon_sec(deadline, NOW)
+    assert NOW + timedelta(seconds=hsec) > deadline
+    st = take_on(PrimeIntentionsStateV1(), concern, why="w", thought_id="t1",
+                 act=make_act(concern.concern_id, source="project_step", horizon_sec=hsec), horizon_sec=hsec,
+                 not_before=start, now=NOW)
+    assert st.open[0].horizon_at == deadline
+    promise = concern.model_copy(update={"event_ref": "turn:abc"})
+    assert order_horizon_for(promise, start) == promise.opened_at + timedelta(hours=72)

@@ -17,7 +17,7 @@ Orion reviews every pull request in this repo, in rounds that Hub starts every f
 - Someone still has to check that long reviews do not make Orion's other work wait too long: issue #4142. Longer attempts make that check more important.
 - The GPU pool asked for a seat back during a review that Juniper had requested, and that review then timed out: issue #4863. The cause was not proven there. The same take-back can still cut a long review after this change.
 - The check for overdue messages assumes a one-hour wait for the next round, though rounds start more often: issue #4287. Its time limit grows with this change, and that assumption stays as it is.
-- Copying settings into the live file from an unmerged branch makes them go live at the next restart: issue #4739. That is why the live file is not changed yet.
+- Copying settings into the live file from an unmerged branch makes them go live at the next restart: issue #4739. That applies here, and Juniper agreed to it.
 
 ## What this changes
 
@@ -25,7 +25,7 @@ Orion can spend up to two hours on one review attempt, about 108 minutes of it w
 
 ## What this does not do
 
-- It is not live. It takes effect after the live Hub settings are changed and Hub restarts, and both wait for Juniper's yes.
+- It is not live yet. The live Hub settings file already has the new values, so the longer reviews start at the next Hub restart, even if that happens before this merges.
 - It does not give two full hours of working time. Warm-up and the final write-up use about 12 minutes of the two hours.
 - It does not stop an image job from taking circe's second GPU back after one hour. The attempt then starts over.
 - It does not make reviews longer when Orion needs less time. Half of completed rounds finish within 12 minutes of getting a seat.
@@ -73,8 +73,8 @@ orion-hub settings and round-up defaults, the orion-durable-runs act horizon, an
 - Removed keys: none
 - Renamed keys: none
 - `.env_example` updated: yes
-- local `.env` synced: NO, on purpose (issue #4739). The live `services/orion-hub/.env` still has 4320 and 18000, so `sync_local_env_from_example.py --check` fails for orion-hub until the step below is done.
-- skipped keys requiring operator action: `HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC`, `HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC`
+- local `.env` synced: yes, 2026-12-16 17:26 UTC, with Juniper's yes: `sync_local_env_from_example.py --force-keys HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC,HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC orion-hub`. Backup: `~/.orion/env-backups/orion-hub.env.20261216T172643Z`. Hub was not restarted.
+- skipped keys requiring operator action: none
 
 ## Tests run
 
@@ -103,25 +103,20 @@ None run. Nothing was built or restarted.
 
 ## Review findings fixed
 
-A subagent review found no timer that cuts a 7200 s attempt in normal running. Its three findings were not fixed here:
+A subagent review found no timer that cuts a 7200 s attempt in normal running. Its three findings:
 
 - Finding: an image job can take circe's second GPU back after 3600 s (`background_drain_grace_sec`, `orion/gpu_pool/config.py:66`), and the attempt replays.
   - Fix: none here. Raising it to 7200 s is a separate change, and images could then wait up to two hours.
   - Evidence: four round-ups lost that seat with `recall_grace_exceeded` in the 14 days to 2026-12-16. Why each seat was recalled was not checked.
-- Finding: the live `.env` still holds the old values.
-  - Fix: after merge, with the Hub restart (below).
+- Finding: the live `.env` still held the old values.
+  - Fix: both keys were changed on 2026-12-16.
+  - Evidence: the file now has 7200 and 27000.
 - Finding: a coding session that waits for Orion's answer stops waiting after 14400 s (`scripts/hooks/wait_for_orion_answer.py:133`).
   - Fix: accepted. The keep-up cron picks up answers that arrive later.
 
 ## Restart required
 
-After merge, and only with Juniper's explicit yes. From the primary checkout, on merged main:
-
-```bash
-python3 scripts/sync_local_env_from_example.py --force-keys HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC,HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC orion-hub
-```
-
-Then redeploy orion-hub, following `.agents/wiki/deployments.md`. orion-durable-runs does not need a restart for this: its running code already extends the act horizon to the run's own deadline plus 600 s.
+After merge, and only with Juniper's explicit yes: redeploy orion-hub, following `.agents/wiki/deployments.md`. The live settings are already in place. orion-durable-runs does not need a restart for this: its running code already extends the act horizon to the run's own deadline plus 600 s.
 
 Proof afterwards: a new round's brief has `timeout_sec` 7200.
 

@@ -4320,10 +4320,10 @@ channels:
     schema_id: "PrimePresenceEventV1"
     message_kind: "prime.presence.event.v1"
     producer_services: ["orion-mind"]
-    consumer_services: ["orion-durable-runs", "orion-prediction"]
+    consumer_services: ["orion-durable-runs", "orion-prediction", "orion-explorer"]
     stability: "experimental"
     since: "2026-12-16"
-    description: "Prime's presence (off, present) or activation (low_activity, gathering, wake) changed. A nudge: the value and its recent changes are in Redis orion:prime:presence:latest, and orion-durable-runs stores each change in prime_presence_event (it also looks once a minute). A reader must take a value not saved for 3 ticks as off (orion/schemas/presence.py presence_now). orion-prediction starts no sentinel look while it is off (issue #5157). orion-explorer becomes a consumer in stages C and D (issues #5157, #5158)."
+    description: "Prime's presence (off, present) or activation (low_activity, gathering, wake) changed. A nudge: the value and its recent changes are in Redis orion:prime:presence:latest, and orion-durable-runs stores each change in prime_presence_event (it also looks once a minute). A reader must take a value not saved for 3 ticks as off (orion/schemas/presence.py presence_now). orion-prediction starts no sentinel look and orion-explorer no explorer look while it is off (issue #5157)."
 
   - name: "orion:temporal_self:surprise"
     kind: "event"

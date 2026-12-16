@@ -1,0 +1,111 @@
+## Why this exists
+
+The check that runs after every deploy is red for a reason that is not a problem. Orion may read the table `memory_episode_shadow`, and Juniper said yes to that, but no file on main says so. An alarm that is always red hides the next real one.
+
+## The broader arc
+
+Safe sandbox and mesh least privilege: each login can read only what it should, and something notices when that changes. Design: `docs/superpowers/specs/2026-12-03-orion-safe-sandbox-and-mesh-least-privilege-design.md`.
+
+## What came before
+
+- PR #5200 brought missed chat turns back into memory. Orion could not recount them in review, because they could not read this table.
+- PR #5230 stopped the same check from going red on quoted text. This missing file is the one problem left.
+
+## Related tickets
+
+- Orion could not check which chat turns reached an episode, because their read login could not read the table: issue #5204. The access is live since 2026-12-16. It stayed open until this file merges.
+
+## What this changes
+
+The check after a deploy can pass again. Orion can read exactly what they could before, because the access is already live.
+
+## What this does not do
+
+- It changes nothing in the live database.
+- It does not make the check notice if this access is lost later, for example when someone re-creates the table. That needs one more line in the check script. Juniper approved only this file.
+
+## Summary
+
+- Adds one SQL file that writes down a live read permission.
+- Its comments say what the table holds, that the grant is already applied, and how to undo it.
+- Fixes #5204
+
+## Outcome moved
+
+`scripts/check_orion_readonly_blind_live.py` goes from exit 1 on main to exit 0 on this branch.
+
+## Current architecture
+
+The check fails when `orion_readonly` can read a relation that no SQL file in the repo grants. The grant was applied live with the file only on a local branch.
+
+## Architecture touched
+
+None. One SQL file.
+
+## Files changed
+
+- `scripts/sql/2026-12-16_grant_orion_readonly_memory_episode_shadow.sql`: the grant
+- `docs/superpowers/pr-reports/2026-12-16-grant-orion-readonly-memory-episode-shadow-pr.md`: this report
+
+## Schema / bus / API changes
+
+- Added: none
+- Removed: none
+- Renamed: none
+- Behavior changed: none
+- Compatibility notes: none
+
+## Env/config changes
+
+None.
+
+## Tests run
+
+```text
+pytest tests/test_orion_readonly_turn_record_arm_blind_sql.py tests/test_orion_readonly_blind_and_sky_sources_sql.py tests/test_postgres_superuser_exec_login.py
+43 passed, 2 skipped (the two Postgres cases, without a database)
+```
+
+## Evals run
+
+```text
+No eval harness for grant files. The live check below stands in for one.
+```
+
+## Docker/build/smoke checks
+
+```text
+Live, read-only, athena, 2026-12-16 about 10:10Z:
+- main (1dd861f061): LABELS clean, then FAIL orion_readonly can read public.memory_episode_shadow, but no grant file names it. exit 1
+- this branch: ok columns=188 rows_read=214037, exit 0
+Content of the table, every row (299 episodes, 1,739 turns): no experiment arm key, and no chat text. The text columns hold fixed codes.
+```
+
+## Review findings fixed
+
+One independent reviewer, no blocker.
+
+- Finding: the file did not say the grant is already live.
+  - Fix: it does now.
+  - Evidence: second comment line of the file.
+- Finding: 27 turns from 2026-10-02 to 2026-10-08 do not say who opened them.
+  - Fix: the comment says so, and that the service reads a missing value as `juniper`.
+  - Evidence: last comment line before `BEGIN`.
+
+## Restart required
+
+```text
+No restart required.
+```
+
+## Risks / concerns
+
+- Severity: low
+- Concern: if the table is re-created, the access is lost and this check stays green.
+- Mitigation: add the file to `GRANT_FILES` in the check script, if Juniper wants it.
+
+Issues closed by this: issue #5204. Issues opened: none.
+
+## PR link
+
+Added after the pull request is open.

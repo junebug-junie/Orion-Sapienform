@@ -1983,6 +1983,7 @@ async def _build_room_perception_context(
         percept = await asyncio.to_thread(
             fetch_latest_percept,
             stream_ids=cfg.perception_stream_ids or [cfg.perception_stream_id],
+            fresh_sec=cfg.perception_max_age_seconds,
         )
     except Exception as exc:  # noqa: BLE001 -- provider contract is fail-open
         diagnostics.provider_status["perception"] = "error"
@@ -2006,6 +2007,13 @@ async def _build_room_perception_context(
     age = percept_age_seconds(percept.get("observed_at"))
     if age is None or age > cfg.perception_max_age_seconds:
         diagnostics.provider_status["perception"] = "stale"
+        # The read worked and the scene was too old. Without this line that looks
+        # the same in the prompt as a failed read (Orion, PR #5160 round 2).
+        logger.warning(
+            "situation_room_percept_stale age_sec=%s max_age_sec=%s",
+            None if age is None else int(age),
+            cfg.perception_max_age_seconds,
+        )
         # observed_at is carried even when stale so a debug surface can say how
         # old, but scene_summary is NOT -- a stale summary in the payload is a
         # stale summary one refactor away from reaching a prompt.

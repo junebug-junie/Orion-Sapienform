@@ -250,8 +250,8 @@ class MindLLMClient:
             await bus.connect()
             try:
                 corr = context.envelope_correlation_id() if context else uuid4()
-                # One channel per call, never per turn: the first message on it is taken as the answer, so a late
-                # reply to an earlier call of the same turn must have nowhere to land.
+                # One channel per call, never per turn: the first message on it is taken as the answer, so two calls
+                # must never listen on the same one. The turn's id stays on the envelope.
                 reply_channel = f"{settings.MIND_LLM_REPLY_PREFIX}:{uuid4()}"
                 intake_channel = settings.MIND_LLM_INTAKE_CHANNEL
                 logger.info(

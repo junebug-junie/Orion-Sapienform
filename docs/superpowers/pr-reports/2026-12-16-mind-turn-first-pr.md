@@ -31,13 +31,15 @@ It also adds the file behind a small read-only view, so Orion can see how their 
 - It does not change the order of background runs, including Orion's own investigations (issue #5297).
 - It is not deployed. The effect on live turns is UNVERIFIED.
 
-Each call Mind makes to a model now gets its own reply address. Before, all calls in one turn shared one, so a late answer to one step could have been read as the answer to the next. No case of that was found in the records.
+Each call Mind makes to a model now gets its own reply address. Before, all calls in one turn shared one. This is a safeguard, not a fix for something that was happening: Mind stops a run when a step times out, so no later step was listening for the late answer.
 
 ## Summary
 
 - Two lanes in `orion-mind`: Juniper's turns, and everything else. Each still does one run at a time.
 - `slot_wait_ms` is stored in the run's `timing_ms_by_phase`, and logged as `mind_run_slot lane=... waited_ms=...`.
 - `/health` has `mind_runs_in_progress` for each lane.
+
+After the deploy, `slot_wait_ms` near zero does not mean nothing waits. The wait for a GPU seat is separate: `gpu_pool_events.waited_ms`, joined on `turn_correlation_id`, where `event = 'granted'` and `holder = 'orion-mind'`. In the last 8 days that was 185 seat grants on Juniper's turns, all on the small model: usually 0.17 s, at most 4 s.
 
 ## Outcome moved
 
@@ -113,7 +115,7 @@ A review in a subagent, by hand because the review skill was not available there
 - If the caller gives up first (210 s), the run is not stored, so the longest waits appear only in the log line. Stored waits read low (issue #5295).
 - Turns in a third-party room carry no Juniper mark, so they stay in the background lane.
 
-Orion's first review asked 11 questions. It led to the reply-channel fix here, and to issues #5295, #5297 and #5298. The reply-channel fix had no separate subagent review.
+Orion's first review asked 11 questions. It led to the reply-channel safeguard here, and to issues #5295, #5297 and #5298. The safeguard had no separate subagent review.
 
 ## Restart required
 
@@ -129,7 +131,7 @@ Prime pauses for about 7 seconds, plus stopping the old container. A Mind run in
 docker logs -t orion-mind 2>&1 | grep -E "mind_llm_run_start|POST /v1/mind/run" | tail -1
 ```
 
-If the last line is a `mind_llm_run_start` less than 180 seconds old, a run is in progress: wait. If it is older, or the last line is a `POST`, nothing is running.
+If the last line is a `mind_llm_run_start` less than 240 seconds old, treat a run as in progress: wait. A run's own limit is 180 seconds and one took 179.97, so this leaves a minute to spare. If it is older, or the last line is a `POST`, nothing is running.
 
 ## Risks / concerns
 

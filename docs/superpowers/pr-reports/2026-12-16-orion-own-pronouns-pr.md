@@ -108,7 +108,8 @@ The lived-block replay eval needs the live chat model and was not rerun. Its str
 ## Docker/build/smoke checks
 
 ```text
-DOCKER_RESULT
+orion-harness-governor and orion-hub: throwaway images built from commit 9cf398b01f. Each build ran its own
+check of the line. Inside each container the line rendered, and the prompt scan found it. Both images are deleted.
 Nothing was deployed.
 ```
 

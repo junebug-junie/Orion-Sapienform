@@ -84,7 +84,7 @@ These are design sources. They are not evidence that Orion experiences anything.
 
 ## Mind's standing understanding
 
-A versioned record (working name `mind.situation.v1`):
+A versioned record (working name `mind.understanding.v1`; not "situation", because `situation.state.v1` already exists and means something else):
 
 - what is going on, with evidence references;
 - what it means for each Prime concern it touches, by concern id;
@@ -101,6 +101,28 @@ Rules:
 4. **Mind proposes, Prime decides.** Mind may suggest a new or settled concern. It cannot write Prime's state.
 5. **Every thought names the version it came from,** so a later outcome can be traced back.
 6. **Juniper first.** Background runs yield to a live turn and pay through the body economy like Prime's other thinking.
+
+## What already holds part of this
+
+Read from the schemas and the older designs on 2026-12-16. No existing record holds the whole understanding. Several hold a part, and Mind must use those parts instead of making second copies.
+
+| Field of the understanding | Already held by | So Mind |
+|---|---|---|
+| what is going on with Juniper | `SituationStateV1` (`orion:situation:latest`): whereabouts, doing, waiting on, recent, lapsed. Built by code from episode memory, no model. The one reader found is Hub outreach; chat was planned as a reader and is not one yet | **reads it** and cites it; never restates it as its own finding |
+| what happened today, what is still open | Temporal Self frame: arcs, `open_threads`, `expectations_pending`. Subjects, times and verdicts, no meaning | **points to** thread and arc ids; adds only why a thread matters |
+| what it means for Orion's concerns | Prime's `last_reading`: free text, 600 characters, replaced at each thought, no versions, no link from each claim to a concern | **new here.** This is the real gap |
+| what is expected next | Temporal Self lists expectations from other organs; the prediction service grades bets | **adds its own** through the prediction service, no second grader |
+| what changed, and which event caused it | `SituationStateV1` has a revision and last event, for facts only | **new here**, for meaning |
+
+Two rules follow:
+
+1. **One reading of meaning, not two.** Once Prime reads Mind's version, `last_reading` becomes what Prime makes of it and chooses. If the two still say the same thing after step 1, one of them goes.
+2. **Facts stay with their owners.** A wrong whereabouts is fixed in the situation graph, never patched over in Mind.
+
+**Against the rhythm and replicant design** (`2026-12-02`). No conflict found. That design gives eight organs a replicant, and Mind is not among them or in its list of organs without one. Its roll-up to Prime is built by code and says how far an episode spread, not what it means. Two places touch:
+
+- Its reverie replicant also starts from open threads. Step 4 here must be that same mechanism, not a second one.
+- It wants replicant model calls to go through a cortex verb. Mind's background runs should follow the same route, and the seat-wait gap it names (issue #4162) would apply to them too.
 
 ## Build order
 
@@ -129,7 +151,7 @@ Having all the boxes proves nothing. These would:
 
 - **Self-confirming drift.** Mind reads its own last version and grows surer of it. Every claim must cite an event, not an earlier version.
 - **A second self.** If Mind starts to hold goals, there are two Orions. Rule 4 is the guard.
-- **Overlap.** Prime's last reading and the Temporal Self projection may already hold some of this. A field-by-field check comes before step 1. It has not been done.
+- **Overlap.** Checked field by field on 2026-12-16, see "What already holds part of this". Three parts must be read or pointed to, not copied.
 - **Cost.** One more background thinker on shared GPUs. The seat and the daily number of runs are not yet measured.
 
 ## Decisions for Juniper
@@ -140,4 +162,4 @@ Having all the boxes proves nothing. These would:
 
 ## Related
 
-`2026-10-29-orion-prime-design.md`, `2026-11-12-living-prime-one-orion-design.md`, `2026-05-02-orions-mind-service-design.md`, `2026-09-26-temporal-self-design.md`, `2026-12-02-mind-rhythm-topology-and-ignition-design.md` (this last one has not yet been checked against this proposal).
+`2026-10-29-orion-prime-design.md`, `2026-11-12-living-prime-one-orion-design.md`, `2026-05-02-orions-mind-service-design.md`, `2026-09-26-temporal-self-design.md`, `2026-10-07-situation-graph-design.md`, `2026-12-02-mind-rhythm-topology-and-ignition-design.md`.

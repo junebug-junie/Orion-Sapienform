@@ -18,7 +18,7 @@ from typing import Any, Callable, Optional
 from app import attention_win_evidence as ev
 from orion.attention import win_offers as wo
 from orion.physiology.appetite import no_slot_cost
-from orion.physiology.event_wants import event_want
+from orion.physiology.event_wants import event_want, event_want_id
 from orion.schemas.grammar import ActCostV2
 
 logger = logging.getLogger("orion.durable_runs.attention_win")
@@ -40,12 +40,13 @@ SELECT prev, generated_at FROM (
  WHERE generated_at - prev > %(over)s ON CONFLICT (started_at) DO NOTHING
 """
 ROWS_SQL = """
-SELECT win_id, source, won_at, counted, proof, arm, offered_at, last_bid_at, market_outcome, salience
-  FROM attention_win_offer WHERE test_id = %(test_id)s ORDER BY won_at
+SELECT win_id, test_id, source, won_at, counted, proof, arm, offered_at, last_bid_at, market_outcome, salience
+  FROM attention_win_offer WHERE test_id = %(test_id)s OR won_at > %(since)s ORDER BY won_at
 """
 PROVEN_SQL = """
 SELECT min(t.thought_at) AS at FROM attention_win_offer o JOIN prime_thought_attention t ON t.woke_ref = %(prefix)s || o.win_id
  WHERE o.test_id = %(test_id)s AND o.proof AND o.market_outcome = 'funded'
+   AND t.thought_at >= o.offered_at AND t.thought_at <= o.offered_at + %(soon)s
 """
 GAP_ROWS_SQL = "SELECT started_at, ended_at FROM attention_contest_gap"
 # Prime's thoughts only: claude_tools rows also carry actor prime.
@@ -57,6 +58,8 @@ LAST_OFFER_SQL = """
 SELECT win_id, offered_at FROM attention_win_offer
  WHERE source = %(source)s AND offered_at IS NOT NULL ORDER BY offered_at DESC LIMIT 1
 """
+LEDGER_SQL = "SELECT 1 FROM want_ledger WHERE want_id = %(want_id)s AND outcome = 'funded' LIMIT 1"
+LAST_ROW_SQL = "SELECT max(generated_at) AS at FROM substrate_attention_broadcast_log"
 WOKE_SQL = "SELECT did_something FROM prime_thought_attention WHERE woke_ref = %(ref)s"
 OFFICE_WANT_SQL = """
 SELECT 1 FROM vision_office_session s
@@ -77,6 +80,10 @@ UPDATE attention_win_offer SET offered_at = coalesce(offered_at, %(now)s), last_
 """
 
 
+def want_id(win_id: str) -> str:
+    return event_want_id("attention_win", win_id)
+
+
 class AttentionWinOffers:
     """``pool_getter``/``market_getter`` return the process's database pool and Market (or None)."""
 
@@ -93,7 +100,8 @@ class AttentionWinOffers:
 
     def health(self) -> dict[str, Any]:
         return {"enabled": True, "last_tick_at": self._last_tick.isoformat() if self._last_tick else None,
-                "wins_seen_today": self._seen_today, "errors": dict(self._errors), "stopped": self._state in ("failed", "over")}
+                "wins_seen_today": self._seen_today, "errors": dict(self._errors),
+                "clock_started": self._state in ("running", "over"), "stopped": self._state in ("failed", "over")}
 
     async def run(self, stop: asyncio.Event) -> None:
         logger.info("attention_win_reader_started")
@@ -120,26 +128,39 @@ class AttentionWinOffers:
                 return await (await conn.execute(sql, p)).fetchall()
 
             await conn.execute(GAPS_SQL, {"over": wo.LOST_DAY_GAP})
-            stored = await rows(ROWS_SQL, test_id=self._test_id)
-            proven_at = (await rows(PROVEN_SQL, test_id=self._test_id, prefix=wo.REF_PREFIX))[0]["at"]
-            first_proof = min((r["won_at"] for r in stored if r["proof"]), default=None)
-            self._state = wo.proof_state(first_proof_at=first_proof, proven_at=proven_at, now=now)
-            if self._state == "running" and wo.trial_is_over(
-                    started_at=proven_at, now=now, counted=sum(1 for r in stored if r["counted"]),
-                    gaps=[(g["started_at"], g["ended_at"]) for g in await rows(GAP_ROWS_SQL)]):
-                self._state = "over"
+            # Wins of an earlier test in the last day too: a new test id must not judge one again or crowd its offer.
+            stored = await rows(ROWS_SQL, test_id=self._test_id, since=now - wo.DAY)
+            mine = [r for r in stored if r["test_id"] == self._test_id]
+            proven_at = (await rows(PROVEN_SQL, test_id=self._test_id, prefix=wo.REF_PREFIX, soon=wo.PROOF_WAKE))[0]["at"]
+            first_proof = min((r["won_at"] for r in mine if r["proof"]), default=None)
+            state = wo.proof_state(first_proof_at=first_proof, proven_at=proven_at, now=now)
+            if state == "running":
+                gaps = [(g["started_at"], g["ended_at"]) for g in await rows(GAP_ROWS_SQL)]
+                last_row = (await rows(LAST_ROW_SQL))[0]["at"]
+                if last_row is not None:
+                    gaps.append((last_row, now))  # a silence still going on
+                if wo.trial_is_over(started_at=proven_at, now=now, counted=sum(1 for r in mine if r["counted"]), gaps=gaps):
+                    state = "over"
+            if state in ("failed", "over") and state != self._state:
+                logger.warning("attention_win_reader_stopped state=%s", state)
+            self._state = state
             if self._state in ("proving", "running"):
                 known = {r["win_id"] for r in stored}
                 ticks = [wo.tick_from_row(r["generated_at"], r["contest"], r["loop_id"])
                          for r in await rows(TICKS_SQL, since=now - LOOK_BACK, now=now)]
                 for win in wo.find_wins(ticks):
                     if win.win_id not in known and now - win.won_at <= FRESH:
-                        await self._judge(conn, rows, win, stored, now)
-                        self._seen_today += 1
-                stored = await rows(ROWS_SQL, test_id=self._test_id)
+                        try:
+                            await self._judge(conn, rows, win, stored, now)
+                            self._seen_today += 1
+                        except Exception as exc:  # noqa: BLE001 -- nothing stored: tried again next tick, others go on
+                            self._error("judge", exc)
+                stored = await rows(ROWS_SQL, test_id=self._test_id, since=now - wo.DAY)
             for r in stored:  # an offer already drawn is still bid for, whatever the state became
-                if (r["arm"] == "offered" or r["proof"]) and r["market_outcome"] != "funded" \
-                        and now < r["won_at"] + wo.OFFER_LIFE and (r["last_bid_at"] is None or now - r["last_bid_at"] >= REBID):
+                if (r["arm"] == "offered" or r["proof"]) and now < r["won_at"] + wo.OFFER_LIFE \
+                        and (r["last_bid_at"] is None or now - r["last_bid_at"] >= REBID) \
+                        and not (r["market_outcome"] == "funded" and await rows(LEDGER_SQL, want_id=want_id(r["win_id"]))):
+                    # Funded but not in the ledger: the decision was lost on its way, so Prime's list never had it.
                     await self._bid(conn, r, now)
         self._last_tick = now
         return self._state
@@ -152,7 +173,12 @@ class AttentionWinOffers:
             self._day, self._seen_today = day, 0
 
     async def _judge(self, conn: Any, rows: Any, win: wo.Win, stored: list[Any], now: datetime) -> None:
-        found = None if win.source in wo.OWN_PATH else await ev.find(conn, win.source, win.won_at)
+        failed = False
+        try:
+            found = None if win.source in wo.OWN_PATH else await ev.find(conn, win.source, win.won_at)
+        except Exception as exc:  # noqa: BLE001 -- a broken lookup costs this win, not the reader
+            self._error("lookup", exc)
+            found, failed = None, True
         thoughts = (await rows(THOUGHTS_SQL, since=now - wo.DAY, now=now))[0]["n"]
         last = await rows(LAST_OFFER_SQL, source=win.source)
         woke = [r["did_something"] for r in await rows(WOKE_SQL, ref=wo.offer_ref(last[0]["win_id"]))] if last else []
@@ -161,6 +187,8 @@ class AttentionWinOffers:
             win, [wo.Prior(r["source"], r["won_at"]) for r in stored if r["counted"] or r["proof"]],
             prime_thoughts_24h=thoughts, quiet=wo.source_is_quiet(last[0]["offered_at"] if last else None, woke, now),
             has_own_want=own, what_happened=found.text if found else None)
+        if failed and why == "nothing_found":
+            why = "lookup_failed"
         proof = why is None and self._state == "proving"
         counted = why is None and not proof
         row = {"win_id": win.win_id, "test_id": self._test_id, "source": win.source, "loop_id": win.loop_id,

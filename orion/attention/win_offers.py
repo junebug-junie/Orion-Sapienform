@@ -31,6 +31,8 @@ DAY = timedelta(hours=24)
 MAX_COUNTED_PER_DAY = 8
 PRIME_THOUGHTS_CEILING = 20              # of Prime's 24 in 24 hours (orion/prime/hunger.py DAILY_BUDGET)
 PROOF_WINDOW = timedelta(hours=24)
+# A proof offer must wake Prime this soon. orion-mind without the attention.win rule wakes on it too, but at 90 minutes.
+PROOF_WAKE = timedelta(minutes=30)
 TARGET_COUNTED = 166
 MAX_DAYS = 45
 LOST_DAY_GAP = timedelta(hours=6)        # a day with a longer contest gap does not count toward MAX_DAYS
@@ -112,6 +114,8 @@ def why_not_counted(win: Win, priors: Sequence[Prior], *, prime_thoughts_24h: Op
         return "day_full"
     if prime_thoughts_24h is None:
         return "prime_budget_unknown"
+    if prime_thoughts_24h == 0:
+        return "prime_silent"  # it thinks 8 to 24 times a day: none means the loop is down, and nothing could wake it
     if prime_thoughts_24h >= PRIME_THOUGHTS_CEILING:
         return "prime_budget"
     if quiet:
@@ -160,12 +164,14 @@ def trial_is_over(*, started_at: datetime, now: datetime, counted: int,
     if days < MAX_DAYS:
         return False
 
-    def lost(d: int) -> bool:
-        lo, hi = started_at + d * DAY, started_at + (d + 1) * DAY
-        return any(min(e, hi) - max(s, lo) > LOST_DAY_GAP for s, e in gaps)
+    def silent(d: int, gap: tuple[datetime, datetime]) -> timedelta:
+        return min(gap[1], started_at + (d + 1) * DAY) - max(gap[0], started_at + d * DAY)
 
-    return sum(1 for d in range(days) if not lost(d)) >= MAX_DAYS
-
-
-def contest_gaps(ticks: Sequence[Tick], *, over: timedelta = LOST_DAY_GAP) -> list[tuple[datetime, datetime]]:
-    return [(a.at, b.at) for a, b in zip(ticks, ticks[1:]) if b.at - a.at > over]
+    lost: set[int] = set()
+    for g in gaps:
+        if g[1] - g[0] <= LOST_DAY_GAP:
+            continue
+        over = {d for d in range(days) if silent(d, g) > LOST_DAY_GAP}
+        most = max(range(days), key=lambda d: silent(d, g))  # 7 h split over two days still costs one day
+        lost |= over or ({most} if silent(most, g) > timedelta(0) else set())
+    return days - len(lost) >= MAX_DAYS

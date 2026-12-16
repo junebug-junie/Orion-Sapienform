@@ -32,7 +32,8 @@ BLIND_COLUMNS: dict[str, frozenset[str]] = {
     "attention_loop_outcome": frozenset({"features_at_close.arm"}),
     "dream_day": frozenset({"material"}),
     "prediction_intervention": frozenset({"arm"}),
-    "attention_win_offer": frozenset({"arm", "counted", "why_not", "proof"}),
+    "attention_win_offer": frozenset({"arm", "counted", "why_not", "proof", "offered_at", "last_bid_at", "market_outcome",
+                                      "market_reason"}),  # the last four are empty for a held-back win
     "substrate_world_action_episodes": frozenset({"arm", "settlement_state"}),
 }
 HIDDEN_GAP = "hidden: experiment blind ({cols} on {table})"

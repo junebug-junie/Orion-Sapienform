@@ -27,7 +27,7 @@ CREATE TABLE substrate_attention_broadcast_log (log_id text, generated_at timest
 CREATE TABLE prediction_forecast (forecast_id bigserial, series_id text, role text, score_status text, horizon_min int,
   point float, actual float, abs_error float, in_80 boolean, quantiles jsonb, target_ts timestamptz, scored_at timestamptz);
 CREATE TABLE vision_office_session (session_id text, stream_id text, started_at timestamptz, ended_at timestamptz);
-CREATE TABLE want_ledger (decision_id text, decided_at timestamptz, decision jsonb);
+CREATE TABLE want_ledger (decision_id text, want_id text, outcome text, decided_at timestamptz, decision jsonb);
 CREATE TABLE vision_scene_inventory (stream_id text, observed_at timestamptz, believed_labels jsonb);
 CREATE TABLE vision_events (event_id text, event_type text, narrative text, created_at timestamptz, stream_id text);
 """
@@ -36,10 +36,12 @@ ROOM, BODY, CAM = "node:prediction.room", "node:prediction.body", "node:substrat
 
 class Market:
     def __init__(self, outcome="funded"):
-        self.outcome, self.bids, self.released = outcome, [], []
+        self.outcome, self.bids, self.released, self.ledger = outcome, [], [], None
 
     async def bid(self, want, now):
         self.bids.append(want)
+        if self.ledger is not None:
+            await self.ledger(want, now)
         return SimpleNamespace(outcome=self.outcome, reason="net_positive")
 
     def release(self, want_id):
@@ -51,6 +53,7 @@ class Bench:
         self.pool, self.now, self.market = pool, T, Market()
         self.arms, self.draws = list(arms), 0
         self.kw = {"test_id": "t", **kw}
+        self.market.ledger = self.ledger
         self.reader = self.new_reader()
 
     def new_reader(self):
@@ -64,6 +67,14 @@ class Bench:
         async with self.pool.connection() as conn:
             cur = await conn.execute(sql, params or None)
             return await cur.fetchall() if cur.description else []
+
+    async def ledger(self, want, now):
+        await self.sql("INSERT INTO want_ledger VALUES ('d', %s, %s, %s, '{}')", want.want_id, self.market.outcome, now)
+
+    async def act(self, at, actor="prime", ref="prime_thought:x"):
+        self.acts = getattr(self, "acts", 0) + 1
+        await self.sql("INSERT INTO grammar_acts (act_id, trace_id, level, actor, verb, object_ref, opened_at)"
+                       " VALUES (%s, 't', 'act', %s, 'infer', %s, %s)", f"a{self.acts}", actor, ref, at)
 
     async def setup(self):
         import temporal_self_fixture_db as fdb
@@ -87,6 +98,7 @@ class Bench:
                     "INSERT INTO prediction_forecast (series_id, role, score_status, horizon_min, point, actual, abs_error, in_80,"
                     " quantiles, target_ts, scored_at) VALUES (%s, 'champion', 'scored', %s, 20, %s, %s, false, %s::jsonb, %s, %s)",
                     ev.SERIES[source], h, 20 + miss, miss, '{"0.1": 19.5, "0.9": 20.5}', at - 5 * M, at - 4 * M)
+        await self.act(at - H)  # Prime is alive
         self.now = at + 2 * M
 
     async def prove(self):
@@ -162,9 +174,8 @@ def test_a_counted_win_gets_one_coin_and_a_restart_never_draws_again():
 def test_no_coin_is_flipped_for_a_win_that_could_not_wake_prime():
     async def go(b):
         await b.prove()
-        for i in range(20):
-            await b.sql("INSERT INTO grammar_acts (act_id, trace_id, level, actor, verb, object_ref, opened_at)"
-                        " VALUES (%s, 't', 'act', 'prime', 'infer', %s, %s)", f"a{i}", f"prime_thought:{i}", T + 2 * H)
+        for _ in range(20):
+            await b.act(T + 2 * H)
         await b.win(T + 3 * H, source=BODY)
         await b.reader.tick()
         await b.sql("DELETE FROM grammar_acts")
@@ -172,6 +183,13 @@ def test_no_coin_is_flipped_for_a_win_that_could_not_wake_prime():
         await b.reader.tick()
         assert [r["why_not"] for r in await b.rows()] == ["proof_offer", "prime_budget", "nothing_found"]
         assert b.draws == 0 and b.market.bids == []
+        # Other acts of actor prime, and thoughts more than a day old, do not use the budget.
+        for _ in range(20):
+            await b.act(T + 6 * H, ref="claude_tool:x")
+            await b.act(T - 20 * H)
+        await b.win(T + 8 * H, source=BODY)
+        await b.reader.tick()
+        assert (await b.rows())[-1]["counted"] is True
     run(go)
 
 
@@ -195,7 +213,7 @@ def test_a_room_camera_win_during_an_office_visit_that_made_its_own_want_is_skip
         at = T + 3 * H
         await b.sql("INSERT INTO vision_events VALUES ('e', 'visual_observation', 'A person sits at the desk.', %s, 'cam0')", at - M)
         await b.sql("INSERT INTO vision_office_session VALUES ('s1', 'cam0', %s, NULL)", at - 20 * M)
-        await b.sql("INSERT INTO want_ledger VALUES ('d', %s, %s::jsonb)", at - 15 * M,
+        await b.sql("INSERT INTO want_ledger VALUES ('d', 'o', 'funded', %s, %s::jsonb)", at - 15 * M,
                     json.dumps({"want": {"event_ref": "office_session:s1"}}))
         await b.win(at, source=CAM)
         await b.reader.tick()
@@ -257,3 +275,90 @@ def test_the_logs_and_health_hold_no_win_id_source_arm_or_counted_decision(caplo
                                                 "why_not", "quiet", "attention_win:"]
         assert [h for h in hidden if h in seen] == []
     run(go, arms=("offered", "held_back"))
+
+
+def test_only_a_funded_proof_offer_that_woke_prime_soon_starts_the_clock():
+    """orion-mind without the attention.win rule also wakes on a win, at 90 minutes: that must not start the clock."""
+    async def go(b):
+        b.market.outcome = "deferred"
+        await b.win(T)
+        await b.reader.tick()
+        [r] = await b.rows()
+        await b.thought(r["win_id"], did=True)
+        assert await b.reader.tick() == "proving"                    # not funded
+        await b.sql("UPDATE attention_win_offer SET market_outcome = 'funded'")
+        await b.sql("UPDATE prime_thought_attention SET thought_at = %s", r["offered_at"] + 90 * M)
+        assert await b.reader.tick() == "proving"                    # too late: the old rule woke it
+        await b.sql("UPDATE prime_thought_attention SET thought_at = %s", r["offered_at"] + 5 * M)
+        await b.sql("UPDATE attention_win_offer SET proof = false")
+        assert await b.reader.tick() == "proving"                    # not a proof offer
+        await b.sql("UPDATE attention_win_offer SET proof = true")
+        assert await b.reader.tick() == "running"
+    run(go)
+
+
+def test_the_proof_offer_keeps_its_distance_too_and_a_new_test_id_does_not_judge_a_win_again():
+    async def go(b):
+        await b.prove()
+        await b.win(T + 1 * H, source=BODY)
+        await b.reader.tick()
+        assert (await b.rows())[1]["why_not"] == "within_2h"
+        b.kw["test_id"] = "t2"
+        again = b.new_reader()
+        await again.tick()
+        assert len(await b.rows()) == 2 and again.health()["wins_seen_today"] == 0
+    run(go)
+
+
+def test_a_broken_lookup_costs_one_win_and_not_the_reader():
+    async def go(b):
+        await b.sql("DROP TABLE vision_events")
+        await b.win(T, source=CAM)
+        await b.reader.tick()
+        await b.win(T + 3 * H)
+        await b.reader.tick()
+        assert [r["why_not"] for r in await b.rows()] == ["lookup_failed", "proof_offer"] and len(b.market.bids) == 1
+        assert b.reader.health()["errors"] == {"lookup:UndefinedTable": 1}
+    run(go)
+
+
+def test_a_bid_that_fails_is_never_stored_as_funded_and_a_lost_decision_is_bid_again():
+    async def go(b):
+        async def boom(want, now):
+            raise TimeoutError
+        real, b.market.bid = b.market.bid, boom
+        await b.win(T)
+        await b.reader.tick()
+        assert (await b.rows())[0]["market_outcome"] == "no_answer"
+        b.market.bid, b.market.ledger = real, None   # decided funded, but the ledger row is lost on its way
+        b.now = T + 10 * M
+        await b.reader.tick()
+        b.market.ledger = b.ledger
+        b.now = T + 16 * M
+        await b.reader.tick()
+        b.now = T + 22 * M
+        await b.reader.tick()
+        assert len(b.market.bids) == 2
+    run(go)
+
+
+def test_a_forecast_scored_after_the_win_is_not_what_happened():
+    async def go(b):
+        await b.win(T)
+        await b.sql("UPDATE prediction_forecast SET scored_at = %s", T + M)
+        await b.reader.tick()
+        assert (await b.rows())[0]["why_not"] == "nothing_found"
+    run(go)
+
+
+def test_the_reader_stops_after_45_days_that_count_and_a_silence_still_going_on_is_not_a_day():
+    async def go(b):
+        await b.prove()
+        b.now = T + timedelta(days=45, hours=1)
+        await b.sql("INSERT INTO substrate_attention_broadcast_log VALUES ('x', %s, '{}'::jsonb)", b.now - 2 * M)
+        await b.sql("DELETE FROM attention_contest_gap")
+        await b.sql("DELETE FROM substrate_attention_broadcast_log WHERE generated_at < %s", b.now - H)
+        assert await b.reader.tick() == "over" and b.reader.health()["stopped"] is True
+        await b.sql("UPDATE substrate_attention_broadcast_log SET generated_at = %s", b.now - 8 * H)
+        assert await b.reader.tick() == "running"
+    run(go)

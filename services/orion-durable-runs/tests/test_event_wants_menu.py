@@ -403,6 +403,11 @@ def test_an_open_attention_win_is_always_in_the_list_with_20_other_wants_open():
     menu = asyncio.run(read_menu(pool, FAMS, now=NOW, hours=24, limit=8))
     assert len(menu.wants) == 8 and menu.wants[-1].want_id == "w" and menu.wants[-1].label == "the office ran 2 C warm"
     assert [w.want_id for w in menu.wants[:7]] == [f"o{i}" for i in range(19, 12, -1)]
+    # No table yet (the migration comes first, but Prime's whole read must not fail): the offer shows with no label.
+    pool.by_sql[WIN_TABLE_SQL] = [{"present": False}]
+    pool.seen.clear()
+    assert asyncio.run(read_menu(pool, FAMS, now=NOW, hours=24, limit=8)).wants[-1].label == ""
+    assert "to_regclass('attention_win_offer')" in WIN_TABLE_SQL and all(s != WIN_LABELS_SQL for s, _ in pool.seen)
     expired = _row("w", "attention_win:1", net=9.0, family="attention.win", latest=NOW - timedelta(minutes=1))
     menu = menu_from_rows([*others, expired], labels={}, gone=set(), families=FAMS, now=NOW, limit=8)
     assert all(w.family != "attention.win" for w in menu.wants)

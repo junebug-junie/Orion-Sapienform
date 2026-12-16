@@ -594,3 +594,20 @@ def test_an_ignored_win_never_halves_the_family_so_another_source_can_still_wake
     nxt = {"wants": [win_want(event_ref="attention_win:2", decided_at=at.isoformat(),
                               expires_at=(at + timedelta(hours=2)).isoformat())]}
     assert hg.pick_wake(hg.compute_needs(s, at, None, events=nxt), s, at).ref == "attention_win:2"
+
+
+def test_a_thought_a_win_woke_leaves_prime_s_other_needs_as_they_were():
+    """Else ignoring an offer would quiet a surprise that still wakes Prime in the held-back arm."""
+    [win] = hg.compute_needs(PrimeStateV1(), T, None, events={"wants": [win_want()]})
+    other = win.model_copy(update={"name": "surprise", "ref": "experience:x", "damp_as": None, "drive": 0.92})
+    s = hg.note_thought(PrimeStateV1(), T, win)
+    assert hg.after_answer(s, [win, other], T, acted=False, woke_ref=win.ref).needs.damp == {}
+    assert list(hg.after_answer(s, [win, other], T, acted=False, woke_ref=other.ref).needs.damp) == ["surprise"]
+
+
+def test_a_win_taken_up_and_then_dropped_does_not_wake_prime_again():
+    events = {"wants": [win_want()]}
+    [n] = hg.compute_needs(PrimeStateV1(), T, None, events=events)
+    s = hg.track_troughs(hg.note_thought(PrimeStateV1(), T, n), [])  # held as a concern: its line is gone
+    at = T + timedelta(minutes=40)
+    assert hg.pick_wake(hg.compute_needs(s, at, None, events=events), s, at) is None

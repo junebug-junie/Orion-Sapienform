@@ -112,6 +112,7 @@ PRIME_NEED_EVENT_PREFIX = "prime_need:"
 EVENT_DAMP_PREFIX = "horizon:event:"  # guard 1's key for an unheld event want's horizon need, per family
 EVENT_DRIVE_CAP = 0.5  # an unheld funded event want is offered once, at three quarters of its window
 ATTENTION_WIN_FAMILY = "attention.win"  # what just won Orion's attention (orion/attention/win_offers.py): wakes Prime at once
+ATTENTION_WIN_REF = "attention_win:"
 EVENT_WAKE_SALIENCE = 0.9  # only the top tenth of an event's own source may wake Prime (curiosity wants' band)
 SURPRISE_BAR_NATS = math.log(10.0)  # the outcome had a stated chance of 10% or less (B0, Juniper 11-26)
 # What the bar is compared against: a stated chance of exactly 10% scores ln 10 to the last bit only by luck of the
@@ -536,6 +537,8 @@ def track_troughs(state: PrimeStateV1, needs_now: Sequence[NeedV1], *, events_re
             d = now_drive[key]
         elif name == "horizon" and ref.startswith("prime_concern:"):
             d = 0.0
+        elif name == "horizon" and ref.startswith(ATTENTION_WIN_REF):
+            d = f.drive  # never: its line leaves when Prime takes it up, and an offer wakes Prime once
         elif name == "horizon":
             d = 0.0 if events_read else f.drive
         elif name == "connection":
@@ -579,12 +582,16 @@ def note_thought(state: PrimeStateV1, now: datetime, fired: Optional[NeedV1]) ->
 
 
 def after_answer(state: PrimeStateV1, shown: Sequence[NeedV1], now: datetime, *, acted: bool,
-                 touched: Iterable[str] = ()) -> PrimeStateV1:
+                 touched: Iterable[str] = (), woke_ref: Optional[str] = None) -> PrimeStateV1:
     """Guard 1: a thought that was shown needs and changed nothing halves each shown need (by damp key,
     ``NeedV1.damp_key``), except needs whose ref is in ``touched`` (the thought answered that one). A damp key with
     any answered need is not halved. Kept concerns answer ``horizon`` (evidence clock off; with it on the runtime
     passes no kept ids); they never shield an event want's key (#3552)."""
     if acted or not shown:
+        return state
+    if str(woke_ref or "").startswith(ATTENTION_WIN_REF):
+        # An attention win is an experiment with a held-back arm: a thought it woke must leave Prime's other needs as they
+        # were, or ignoring an offer would quiet a surprise that still wakes Prime in the held-back arm.
         return state
     hit = set(touched)
     answered = {n.damp_key for n in shown if n.ref in hit}

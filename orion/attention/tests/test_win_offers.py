@@ -51,6 +51,7 @@ def test_spacing_caps_and_every_reason_a_win_does_not_count():
     assert why(priors=[prior("x", 1.9)]) == "within_2h" and why(priors=[prior("x", 2)]) is None
     assert why(priors=[prior(str(i), 2 + i) for i in range(8)]) == "day_full"
     assert why(prime_thoughts_24h=20) == "prime_budget" and why(prime_thoughts_24h=19) is None
+    assert why(prime_thoughts_24h=0) == "prime_silent"
     assert why(prime_thoughts_24h=None) == "prime_budget_unknown"
     assert why(quiet=True) == "source_quiet" and why(has_own_want=True) == "has_own_want"
     assert why(what_happened=" ") == "nothing_found" and why(a_win(salience=None)) == "no_salience"
@@ -85,6 +86,8 @@ def test_the_clock_starts_only_after_a_proven_offer():
     (10, 45, [(3 * 24 + 1, 3 * 24 + 8)], False),    # one lost day: day 46 is the 45th that counts
     (10, 46, [(3 * 24 + 1, 3 * 24 + 8)], True),
     (10, 45, [(3 * 24 + 1, 3 * 24 + 7)], True),     # exactly 6 h is not over 6 h
+    (10, 45, [(4 * 24 - 3, 4 * 24 + 4)], False),    # 7 h split over two days still costs one
+    (10, 46, [(4 * 24 - 3, 4 * 24 + 4)], True),
 ])
 def test_the_trial_ends_at_166_wins_or_45_days_that_count(counted, days, gaps, over):
     start = T - timedelta(days=days)

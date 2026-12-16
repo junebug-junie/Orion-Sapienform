@@ -2061,7 +2061,8 @@ class PrimeRuntime(MindLoopRuntime):
                                        added_event_refs=[c.event_ref for c in self.state.concerns
                                                          if c.concern_id in added and c.event_ref])
             before = dict(self.state.needs.damp)
-            self.state = hg.after_answer(self.state, self._shown_needs, now, acted=acted, touched=touched)
+            self.state = hg.after_answer(self.state, self._shown_needs, now, acted=acted, touched=touched,
+                                         woke_ref=self._thought_need.ref if self._thought_need else None)
             # The damp keys actually halved (an answered key is not; #3552: the log used to name every shown need).
             halved = sorted(k for k, d in self.state.needs.damp.items() if before.get(k) != d)
             if halved:

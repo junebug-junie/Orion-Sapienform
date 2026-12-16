@@ -145,6 +145,57 @@ def test_the_sources_go_back_through_what_fed_what_and_the_page_does_not_change_
     page(go)
 
 
+def test_the_sources_do_not_depend_on_what_else_is_on_the_page(db):
+    chain = [f"memory_episode:{n}" for n in range(12)]
+    for a, b in zip(chain, chain[1:]):
+        edge(db, a, b, by="chat", kind="cites")
+
+    async def go(co, get):
+        await found(co, 1, [chain[0], A], evidence=[chain[0]])
+        alone = (await get()).findings[0].source_keys
+        await found(co, 2, [chain[4], A], evidence=[chain[4]], upstream="v")
+        assert (await get()).findings[0].source_keys == alone and set(alone) == {"u", *chain[:agenda_page.FED_HOPS + 1]}
+    page(go)
+
+
+def test_a_row_the_page_can_not_hold_is_never_stored_and_one_that_is_there_is_named(db, caplog):
+    from fastapi import HTTPException
+
+    row = ExplorationFindingV1(finding_id="f", kind="gap", things=["want:a"], evidence_refs=["want:a"], measure=2, measure_json={}, work_id="w",
+                               chain_id="c", upstream="u", found_at=NOW)
+    agenda_page.check_readable(row)
+    for bad in ({"measure": float("inf")}, {"things": ["want:" + "x" * 500]}):
+        with pytest.raises(ValueError):
+            agenda_page.check_readable(row.model_copy(update=bad))
+
+    async def go(co, get):
+        await found(co, 1, ["want:" + "x" * 500], evidence=["want:a"])
+        with pytest.raises(HTTPException) as err:
+            await get()
+        assert err.value.status_code == 503 and "finding f1 does not fit" in caplog.text
+    page(go)
+
+
+def test_a_look_that_does_not_fit_the_page_costs_the_looks_and_not_the_findings(db):
+    async def go(co, get):
+        await found(co, 1, [A, B])
+        await found(co, 2, [], asked_by="prime_request:" + "r" * 900, at=NOW + LATER, make=False)
+        got = await get()
+        assert got.looks is None and len(got.findings) == 1
+    page(go)
+
+
+def test_a_full_page_that_ends_in_ties_still_fits(db):
+    async def go(co, get):
+        await found(co, 0, [A, B])
+        db.execute("INSERT INTO exploration_finding SELECT (jsonb_populate_record(f, jsonb_build_object('finding_id', 'g' || n, "
+                   "'found_at', f.found_at + least(n, 499) * interval '1 second'))).* FROM exploration_finding f, generate_series(1, 510) n")
+        one = await get(limit=500)
+        two = await get(since=one.findings[-1].found_at, limit=500)
+        assert one.more is True and two.more is False and len(one.findings) + len(two.findings) == 511
+    page(go)
+
+
 def test_a_read_that_fails_is_a_503_or_a_null_and_never_an_empty_list(db):
     from fastapi import HTTPException
 

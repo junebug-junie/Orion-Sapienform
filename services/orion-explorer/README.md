@@ -40,7 +40,7 @@ start. The rules are in `orion/exploration/direction.py`.
   (`exploration_work.result_json->'set_aside'`), because the agenda forgets. The place itself stays held down like any place just visited.
 
 When the agenda can not be read, the last one that was read stays in force and `/health` says so (`agenda.error`, `agenda.read_at`). Until one
-was read (`agenda.known` false) no look starts. A key that was never written means that there is no answer yet.
+was read (`agenda.known` false) no look starts. A look Prime asked for that can not be stored shows as `asked_look_error`, and the others go on. A key that was never written means that there is no answer yet.
 
 | Finding | Test | Measure |
 |---|---|---|

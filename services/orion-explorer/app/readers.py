@@ -28,6 +28,7 @@ from orion.schemas.temporal_self import TemporalSourceKind
 
 NEIGHBOURS = 100
 SIBLINGS = 20
+NAMED_SEC = 2.0     # the most one read of newer records may take: it goes through every event since an answer
 HISTORY = timedelta(days=28)
 # Never opened and never offered. dream_hypothesis: its id is the dream experiment's join key and stays blind
 # (orion/dig/organs.py BLIND_KINDS). exploration_finding: what the explorers themselves found (issue #5158). They never start from it and
@@ -154,12 +155,14 @@ WHERE from_ref = ANY(%(refs)s) AND kind IN ('cites', 'caused') AND NOT (written_
 
 # The newest record after %(lo)s that names each thing.
 NAMED_SQL = """
-SELECT r AS ref, greatest(
-  (SELECT max(e.observed_at) FROM experience_edge e WHERE e.to_ref = r AND e.observed_at > %(lo)s AND NOT (e.written_by = ANY(%(skip)s))
-      AND NOT (split_part(e.from_ref, ':', 1) = ANY(%(no)s))),
-  (SELECT max(t.occurred_at) FROM temporal_self_event t WHERE t.occurred_at > %(lo)s AND (t.subject_ref = r OR r = ANY(t.related_refs))
-      AND t.event_id <> r AND NOT (t.source_kind = ANY(%(no)s)))) AS at
-FROM unnest(%(refs)s::text[]) r
+SELECT ref, max(at) AS at FROM (
+  SELECT e.to_ref AS ref, e.observed_at AS at FROM experience_edge e WHERE e.to_ref = ANY(%(refs)s) AND e.observed_at > %(lo)s
+     AND NOT (e.written_by = ANY(%(skip)s)) AND NOT (split_part(e.from_ref, ':', 1) = ANY(%(no)s))
+  UNION ALL
+  SELECT r, t.occurred_at FROM temporal_self_event t CROSS JOIN LATERAL unnest(array_prepend(t.subject_ref, t.related_refs)) r
+   WHERE t.occurred_at > %(lo)s AND (t.subject_ref = ANY(%(refs)s) OR t.related_refs && %(refs)s::text[]) AND NOT (t.source_kind = ANY(%(no)s))
+     AND r = ANY(%(refs)s) AND r <> t.event_id) x
+GROUP BY ref
 """
 
 GRAPH_DEGREE = "MATCH (n:SubstrateNode)-[e]-() WHERE n.node_id IN $ids RETURN n.node_id AS id, count(e) AS n"
@@ -513,8 +516,13 @@ class Readers:
     async def named_at(self, refs: Iterable[str], since: datetime) -> dict[str, datetime]:
         """The newest record after ``since`` that names each of these. One that no such record names is left out."""
         refs = sorted(set(refs))
-        rows = await self.rows(NAMED_SQL, refs=refs, lo=since, skip=self.skip, no=sorted(NO_NEWS)) if refs else []
-        return {r["ref"]: r["at"] for r in rows if r["at"] is not None}
+        if not refs:
+            return {}
+        was, self._limit_sec = self._limit_sec, min(self._limit_sec, NAMED_SEC)
+        try:
+            return {r["ref"]: r["at"] for r in await self.rows(NAMED_SQL, refs=refs, lo=since, skip=self.skip, no=sorted(NO_NEWS))}
+        finally:
+            self._limit_sec = was
 
     async def joined(self, a: str, c: str) -> bool:
         return (await self.rows(BOTH_NAMED_SQL, a=a, c=c, skip=self.skip))[0]["joined"]

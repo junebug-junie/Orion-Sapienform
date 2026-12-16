@@ -80,7 +80,7 @@ class World(Readers):
         self.touch: dict[str, tuple[list, list]] = {}
         self.agenda: dict = {"raw": None, "failed": None}       # the saved agenda, and why it can not be read
         self.named: dict[str, datetime] = {}                    # the newest record that names a thing
-        self.base = self
+        self.base, self.named_reads = self, 0
 
     def fresh(self) -> "World":
         one = World(cost=self.cost)
@@ -106,6 +106,8 @@ class World(Readers):
         return list(self.begin)
 
     async def named_at(self, refs, since):
+        self.seconds += self.cost
+        self.base.named_reads += 1
         return {r: at for r in refs if (at := self.named.get(r)) is not None and at > since}
 
     async def joined(self, a, c):

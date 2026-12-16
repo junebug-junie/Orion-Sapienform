@@ -13,6 +13,7 @@ What joins two findings is a stored link and never a name:
 from __future__ import annotations
 
 import logging
+import math
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -22,7 +23,7 @@ from app.readers import FED_BY_SQL, SIBLINGS, SKIP_KINDS, Readers, openable
 from orion.exploration.findings import source_keys
 from orion.exploration.trail import HUB_OVER
 from orion.refs import ref_kind
-from orion.schemas.agenda import (LABEL_CAP, LINKED_MAX, REASON_CAP, REQUEST_REF, SOURCE_KEYS_MAX, AgendaFindingsPageV1, AgendaFindingV1,
+from orion.schemas.agenda import (FINDINGS_PAGE_MAX, LABEL_CAP, LINKED_MAX, REASON_CAP, REQUEST_REF, SOURCE_KEYS_MAX, AgendaFindingsPageV1, AgendaFindingV1,
                                   CommissionedLookReportV1)
 from orion.schemas.exploration import ExplorationFindingV1
 
@@ -30,6 +31,7 @@ logger = logging.getLogger("orion-explorer.agenda_page")
 
 PRIME_ACTOR = "prime"           # orion/prime/acts.py ACTOR: whose acts in a grading record are Prime's
 SURPRISE_KIND = "surprisal"     # a sentinel's nats are the surprisal of what it saw under the forecast it stored first
+ROOM_FOR_TIES = 20              # a page ends with every finding of its last instant, and still fits FINDINGS_PAGE_MAX
 FED_HOPS = 5                    # how far back what fed a record is followed
 EXPIRED = "expired:"            # app/store.py EXPIRE: how the reason of work that waited too long begins
 
@@ -147,12 +149,12 @@ async def read_sources(eyes: Readers, evidence: Iterable[str], looks: Iterable[M
 
 
 def keys_of(f: ExplorationFindingV1, fed: Mapping[str, Sequence[str]]) -> list[str]:
-    """Only what lies behind this finding's own evidence, so the answer does not depend on what else is on the page."""
+    """Only what lies behind this finding's own evidence, ``FED_HOPS`` back, so the answer does not depend on what else is on the page."""
     pairs, ahead, seen = [], list(f.evidence_refs), set()
-    while ahead:
-        made = ahead.pop()
-        if made not in seen:
-            seen.add(made)
+    for _ in range(FED_HOPS):
+        now, ahead = [r for r in dict.fromkeys(ahead) if r not in seen], []
+        seen |= set(now)
+        for made in now:
             pairs += [(made, source) for source in fed.get(made, ())]
             ahead += fed.get(made, ())
     return source_keys(f.evidence_refs, pairs, f.upstream, cap=SOURCE_KEYS_MAX)
@@ -208,6 +210,14 @@ def as_agenda_finding(row: Mapping[str, Any], links: Links, fed: Mapping[str, Se
     return AgendaFindingV1(**out)
 
 
+def check_readable(f: ExplorationFindingV1) -> None:
+    """ValueError for a finding that the page could not hold. Asked before it is stored: one such row would stop every page it is on."""
+    if not math.isfinite(f.measure):
+        raise ValueError(f"its measure is {f.measure}")
+    as_agenda_finding({**f.model_dump(), "started_by_prime": False, "chain_closed": False, "start_ref": f.things[0], "domain": "memory",
+                       "chain_asked_by": None}, Links(), {}, {}, {})
+
+
 def look_report(row: Mapping[str, Any]) -> CommissionedLookReportV1:
     """A look that failed or was stopped has ended, and says how."""
     state, reason = row["state"], row["reason"]
@@ -229,19 +239,34 @@ async def _or_none(what: str, read: Any) -> Any:
         return None
 
 
+async def _looks(eyes: Readers, since: datetime) -> list[CommissionedLookReportV1]:
+    return [look_report(r) for r in await eyes.rows(ASKED_SQL, p=REQUEST_REF, since=since)]
+
+
 async def findings_page(eyes: Readers, since: datetime, limit: int) -> AgendaFindingsPageV1:
+    return (await page_and_links(eyes, since, limit))[0]
+
+
+async def page_and_links(eyes: Readers, since: datetime, limit: int) -> tuple[AgendaFindingsPageV1, Links]:
+    limit = min(limit, FINDINGS_PAGE_MAX - ROOM_FOR_TIES)
     rows = sorted(await eyes.rows(PAGE_SQL, since=since, n=limit), key=lambda r: (r["found_at"], r["finding_id"]))
     more = len(rows) >= limit and (await eyes.rows(MORE_SQL, last=rows[-1]["found_at"]))[0]["more"]
     states = await _or_none("regions", eyes.rows(REGIONS_SQL))
     regions = None if states is None else {r["region_id"]: r["status"] or "unread" for r in states}
-    asked = await _or_none("looks", eyes.rows(ASKED_SQL, p=REQUEST_REF, since=since))
+    asked = await _or_none("looks", _looks(eyes, since))
     look_ids = sorted({r["look_id"] for r in rows if r["kind"] == "deviation" and r["look_id"]})
     looks = {r["look_id"]: r for r in await eyes.rows(GRADED_SQL, ids=look_ids)} if look_ids else {}
     links = await read_links(eyes, (t for r in rows for t in r["things"]),
                              [(r["things"][0], looks[r["look_id"]]) for r in rows if r["kind"] == "deviation" and r["look_id"] in looks])
     fed = await read_sources(eyes, (e for r in rows for e in r["evidence_refs"]), looks.values())
-    return AgendaFindingsPageV1(findings=[as_agenda_finding(r, links, fed, looks, regions or {}) for r in rows], more=more, regions=regions,
-                                looks=None if asked is None else [look_report(r) for r in asked])
+    found = []
+    for r in rows:
+        try:
+            found.append(as_agenda_finding(r, links, fed, looks, regions or {}))
+        except ValueError as exc:       # never left out in silence: the log names the row that is in the way
+            raise ValueError(f"finding {r['finding_id']} does not fit the page: {str(exc)[:300]}") from exc
+    return AgendaFindingsPageV1(findings=found, more=more, regions=regions, looks=asked), links
 
 
-__all__ = ["Links", "as_agenda_finding", "findings_page", "label_of", "look_report", "names_prime_act", "read_links", "read_sources"]
+__all__ = ["Links", "as_agenda_finding", "check_readable", "findings_page", "label_of", "look_report", "names_prime_act", "page_and_links",
+           "read_links", "read_sources"]

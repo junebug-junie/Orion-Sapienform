@@ -172,8 +172,54 @@ def test_a_ruled_out_start_is_not_drawn_until_a_newer_record_names_it():
         await run(co, clock, 2)
         assert await all_work(co) == []
         world.named["memory_episode:m0"] = NOW + timedelta(minutes=5)
+        clock.on(minutes=5)
         await run(co, clock)
         assert [w.start_ref for w in await all_work(co)] == ["memory_episode:m0"]
+    play(go)
+
+
+def test_waiting_for_a_newer_record_does_not_use_up_the_database_time():
+    async def go(co, world, clock, presence):
+        a_line(world, 1)
+        put(world, said(avoid_refs=["memory_episode:m0"]))
+        for _ in range(60):             # 15 minutes of passes with nothing to do
+            await co.one_pass()
+            clock.on(seconds=15)
+        assert world.named_reads == 3 and world.seconds == 3 * world.cost
+    play(go)
+
+
+def test_an_answer_that_allows_only_memory_starts_a_named_thing_there():
+    async def go(co, world, clock, presence):
+        for ref in ("referent:wished", "referent:drawn", "referent:out"):
+            world.add(ref)
+            world.start(ref, "graph")
+        put(world, said(about=["referent:wished"], domains=["memory"], prefer_refs=["referent:wished"]), said(about=["referent:drawn"], domains=["memory"]),
+            said(about=["referent:out"], domains=["organ"]))
+        for _ in range(4):
+            await run(co, clock)
+            clock.on(hours=25)
+        got = [(w.start_ref, w.domain) for w in await all_work(co)]
+        assert got[0] == ("referent:wished", "memory") and ("referent:drawn", "memory") in got and "referent:out" not in dict(got)
+    play(go)
+
+
+def test_a_wish_that_was_met_is_not_looked_up_again():
+    async def go(co, world, clock, presence):
+        a_line(world, 1)
+        put(world, said(about=["want:other"], prefer_refs=["memory_episode:m0", "memory_episode:no-start"]))
+        asked_for, real = [], co.store.opened_at
+
+        async def opened_at(refs, since):
+            asked_for.append(sorted(refs))
+            return await real(refs, since)
+        co.store.opened_at = opened_at
+        await run(co, clock)
+        clock.on(hours=25)
+        await run(co, clock, 5)
+        clock.on(hours=25)
+        await run(co, clock, 5)
+        assert asked_for == [["memory_episode:m0"]] * 2     # before the look, and once after it
     play(go)
 
 
@@ -281,6 +327,26 @@ def test_a_look_that_can_not_be_made_is_refused_with_the_reason_and_asked_once()
         await run(co, clock, 3)
         assert [(k.request_id, k.state, k.reason.split(":")[0]) for k in (await the_page(co)).looks] == [
             ("r1", "refused", "repeat"), ("r2", "refused", "an explorer can not open such a record"), ("r3", "refused", "stopped before it began")]
+    play(go)
+
+
+def test_a_look_that_can_not_be_stored_holds_up_no_other_and_a_nul_is_left_out():
+    async def go(co, world, clock, presence):
+        for ref in ("memory_episode:a", "memory_episode:b"):
+            world.add(ref)
+        real = co.store.add_work
+
+        async def add_work(work, chain=None):
+            if work.asked_by == "prime_request:bad":
+                raise ValueError("no")
+            await real(work, chain)
+        co.store.add_work = add_work
+        written_out = chr(92) + "u0000"         # the six characters, which are not a NUL
+        put(world, looks=[asked("bad", "memory_episode:b"), asked("r1", "memory_episode:a", why="the" + chr(0) + " dock " + written_out)])
+        await run(co, clock)
+        w, = await all_work(co)
+        assert (w.asked_by, w.state, w.why) == ("prime_request:r1", "done", "the dock " + written_out)
+        assert co.health()["asked_look_error"] == "bad: ValueError: no"
     play(go)
 
 

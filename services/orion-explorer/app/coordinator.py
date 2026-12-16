@@ -11,12 +11,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
 import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional
 from uuid import uuid4
 
+from app.agenda_page import check_readable
 from app.proposer import Proposer, check_domain
 from app.readers import GRAPH_HOPS, Readers, domain_of, openable
 from app.settings import Settings
@@ -45,6 +47,8 @@ EARLIER_WORKS = 50
 LOOKS_FOLLOWED = 5
 THINGS_CHECKED = 3
 TELL_SEC = 2.0
+NAMED_KEPT = timedelta(minutes=5)   # how long "no newer record names it" is believed before it is read again, in database time
+NUL = re.compile(r"(?<!\\)((?:\\\\)*)\\u0000")    # the one character a text column can not hold, as JSON writes it
 PRESENCE_OFF, DATABASE_TIME, A_WORKER, AGENDA_UNREAD = "presence_off", "database_time", "a_worker", "agenda_unread"
 GRAPH_THINGS = ("referent", "graph_node")
 
@@ -77,6 +81,8 @@ class Coordinator:
                  rng: Optional[random.Random] = None, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self.s, self.store, self.readers, self.presence, self._agenda_now = settings, store, readers, presence, agenda
         self.agenda = AgendaRead()
+        self._named: dict[tuple[frozenset[str], datetime], tuple[datetime, dict[str, datetime]]] = {}
+        self._opened: dict[str, datetime] = {}
         self.tell, self.told, self.tell_error = tell, 0, None
         self.proposer = proposer
         self.clock_kinds, self.organ_of = dict(clock_kinds), organ_of
@@ -93,6 +99,7 @@ class Coordinator:
         self._unstored: dict[str, tuple[int, float]] = {}     # work -> how often its end was not stored, and its whole bill so far
         self.last: dict[str, Any] = {"presence": None}
         self.last_error: Optional[str] = None
+        self.asked_error: Optional[str] = None      # a look Prime asked for that could not be stored
 
     def nudge(self) -> None:
         self._nudge.set()
@@ -151,6 +158,7 @@ class Coordinator:
     async def read_agenda(self) -> AgendaRead:
         """Read again before every step. A read that fails keeps the last one, and health says so."""
         raw, failed = await self._agenda_now()
+        raw = NUL.sub(r"\1", raw) if raw else raw
         was, self.agenda = self.agenda.error, read_agenda(self.agenda, raw, self.now(), failed=failed)
         if self.agenda.error and self.agenda.error != was:
             logger.warning("agenda_unread known=%s err=%s", self.agenda.known, self.agenda.error)
@@ -233,12 +241,17 @@ class Coordinator:
         """The looks Prime asked for, each once: in line, or refused with the reason. The rules are the same as for any other request."""
         agenda = self.agenda.agenda
         asked = [k for k in (agenda.looks if agenda else ()) if k.state == "asked" and (k.due_at is None or k.due_at > now)]
+        self.asked_error = None
         stored = await self.store.asked_already(k.request_id for k in asked) if asked else set()
         for k in (k for k in asked if k.request_id not in stored):
             ref, stop = openable(k.start_ref), direction_for(agenda, look_names(k.start_ref, request_id=k.request_id)).stop
             why_not = f"stopped before it began: {stop}" if stop else None if ref else "an explorer can not open such a record"
-            await self._open_chain(ExplorationRequestV1(start_ref=ref or k.start_ref, why=k.why), now, root_kind="prime_request", domain=k.domain,
-                                   mode="request", asked_by=REQUEST_REF + k.request_id, started_by_prime=True, why_not=why_not)
+            try:
+                await self._open_chain(ExplorationRequestV1(start_ref=ref or k.start_ref, why=k.why), now, root_kind="prime_request", domain=k.domain,
+                                       mode="request", asked_by=REQUEST_REF + k.request_id, started_by_prime=True, why_not=why_not)
+            except Exception as exc:  # noqa: BLE001 -- one look that can not be stored holds up no other. It is tried again until it is due.
+                self.asked_error = f"{k.request_id}: {type(exc).__name__}: {str(exc)[:200]}"
+                logger.warning("asked_look_not_stored request_id=%s", self.asked_error)
 
     async def _preferred(self, now: datetime) -> Optional[ExplorationWorkV1]:
         """A thing an answer says to look at first. Stored as a request, so it counts in no comparison of modes."""
@@ -248,8 +261,10 @@ class Coordinator:
             return None
         await self._load_starts(now)
         busy = {ref for ref, kind, _ in await self.store.recent_starts(now - rules.REPEAT_WINDOW) if kind == "explorer"}
-        opened = await self.store.opened_at({r for d in said for r in d.prefer_refs}, min(d.at for d in said))
-        start = preferred_start(agenda, self.starts, opened, skip=busy)
+        free = [s for s in self._in_said_domain() if s.ref not in busy]
+        wished = {r: d.at for d in sorted(said, key=lambda d: d.at) for r in d.prefer_refs}
+        opened = await self._opened_at({s.ref: wished[s.ref] for s in free if s.ref in wished})
+        start = preferred_start(agenda, free, opened)
         if start is None:
             return None
         by = [d for d in said if start.ref in d.prefer_refs]
@@ -266,14 +281,34 @@ class Coordinator:
         agenda = self.agenda.agenda
         said = [d for d in (agenda.directions if agenda else ()) if d.avoid_refs]
         named = await self._named_at(self.readers, {r for d in said for r in d.avoid_refs}, min(d.at for d in said)) if said else {}
-        return allowed_starts(agenda, self.starts, named_at=named)
+        return allowed_starts(agenda, self._in_said_domain(), named_at=named)
+
+    def _in_said_domain(self) -> list[Start]:
+        """A named thing starts in the graph, and belongs to memory too: an answer that allows only memory starts it there."""
+        agenda = self.agenda.agenda
+        limited = {name for d in (agenda.directions if agenda else ()) if d.domains for name in d.applies_to}
+        return [replace(s, domain=in_domain(s.ref, direction_for(agenda, look_names(s.ref))))
+                if s.ref in limited and s.domain == "graph" and ref_kind(s.ref) in GRAPH_THINGS else s for s in self.starts]
 
     async def _named_at(self, eyes: Readers, refs: Iterable[str], since: datetime) -> dict[str, datetime]:
-        try:
-            return await eyes.named_at(refs, since)
-        except Exception as exc:  # noqa: BLE001 -- not known: what an answer rules out stays ruled out
-            logger.warning("newer_records_unread err=%s", type(exc).__name__)
-            return {}
+        """Kept for NAMED_KEPT, a read that failed too. Until then what an answer rules out stays ruled out."""
+        now, key = self.now(), (frozenset(refs), since)
+        self._named = {k: v for k, v in self._named.items() if now - v[0] < NAMED_KEPT}
+        if key not in self._named:
+            got: dict[str, datetime] = {}
+            try:
+                got = await eyes.named_at(*key)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("newer_records_unread err=%s", type(exc).__name__)
+            self._named[key] = now, got
+        return self._named[key][1]
+
+    async def _opened_at(self, wished: Mapping[str, datetime]) -> dict[str, datetime]:
+        """``wished``: ref -> when an answer said to look there. One that was opened since is not asked for again."""
+        ask = {r: at for r, at in wished.items() if (was := self._opened.get(r)) is None or was <= at}
+        if ask:
+            self._opened |= await self.store.opened_at(ask, min(ask.values()))
+        return {r: self._opened[r] for r in wished if r in self._opened}
 
     async def _due(self, now: datetime) -> Optional[ExplorationWorkV1]:
         await self._load_starts(now)
@@ -459,7 +494,7 @@ class Coordinator:
         return Around(
             visits=await self.store.visits(near - {work.start_ref}),
             named_at=await self._named_at(eyes, said.avoid, min(said.avoid.values())) if said.avoid else {},
-            opened_at=await self.store.opened_at(said.prefer, min(said.prefer.values())) if said.prefer else {},
+            opened_at=await self._opened_at(said.prefer),
             too_far=tuple(r for r in near if work.domain == "graph" and (trail.hops(r) or 0) > GRAPH_HOPS))
 
     @staticmethod
@@ -546,6 +581,11 @@ class Coordinator:
             logger.warning("finding_refused work_id=%s why=%s", work.work_id, exc)
             return
         if row is not None:
+            try:
+                check_readable(row)
+            except ValueError as exc:
+                logger.warning("finding_refused work_id=%s why=%s", work.work_id, str(exc)[:500])
+                return
             await self.store.add_finding(row)
             made.append(row)
             await self._tell(row)
@@ -624,6 +664,7 @@ class Coordinator:
     def health(self) -> dict[str, Any]:
         return {**self.last, "running": len(self._running), "starts": len(self.starts), "last_error": self.last_error,
                 "agenda": self._agenda_health(), "findings_told": self.told, "tell_error": self.tell_error,
+                "asked_look_error": self.asked_error,
                 "scout_looks": self.store.looks_error or "ok", "scouts_shadow": self.s.scouts_shadow, "starts_unread": self.readers.starts_unread, "graph": self.readers.graph_state(),
                 "possible_links_error": self.proposer.last_error if self.proposer else None}
 

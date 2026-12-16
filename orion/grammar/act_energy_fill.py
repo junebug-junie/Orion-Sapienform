@@ -139,11 +139,13 @@ _HOST_WINDOW_CONTAINERS_SQL = text(
 
 # Wall watts athena reads from the PDU for a host whose own rows carry none (hecate: outlets 19 + 25,
 # services/orion-biometrics PDU_PROXY_OUTLETS). They land only in the cluster row, about every 15 s.
+# Only values marked measurements_proxied count: the cluster row repeats a silent host's last own value
+# for as long as it stays silent, and that replay must not read as power.
 # The PDU itself is polled every 60 s, so a repeated value is up to a minute old.
 _PROXY_CHASSIS_SQL = text(
     "SELECT observed_at, (measurements_by_node->CAST(:node AS text)->>'chassis_watts')::float FROM orion_biometrics_cluster "
     "WHERE observed_at >= :since AND observed_at <= :until "
-    "AND jsonb_typeof(measurements_by_node->CAST(:node AS text)->'chassis_watts') = 'number' ORDER BY observed_at"
+    "AND measurements_proxied->CAST(:node AS text) @> '[\"chassis_watts\"]'::jsonb ORDER BY observed_at"
 )
 
 # A floor: one quantile of one key over [since, until). percentile_cont interpolates linearly,

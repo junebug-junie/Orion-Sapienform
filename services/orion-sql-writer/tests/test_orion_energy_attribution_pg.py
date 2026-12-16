@@ -46,7 +46,7 @@ def pg(monkeypatch):
             conn.execute(text(f"DROP TABLE IF EXISTS {table}"))
         conn.execute(text('CREATE TABLE orion_biometrics_summary (id VARCHAR PRIMARY KEY, "timestamp" VARCHAR NOT NULL, '
                           "node VARCHAR, measurements JSONB)"))
-        conn.execute(text("CREATE TABLE orion_biometrics_cluster (observed_at TIMESTAMPTZ PRIMARY KEY, measurements_by_node JSONB)"))
+        conn.execute(text("CREATE TABLE orion_biometrics_cluster (observed_at TIMESTAMPTZ PRIMARY KEY, measurements_by_node JSONB, measurements_proxied JSONB)"))
         conn.execute(text("CREATE TABLE gpu_pool_events (event_id VARCHAR PRIMARY KEY, generated_at TIMESTAMPTZ NOT NULL, "
                           "event VARCHAR NOT NULL, lease_id VARCHAR, cards JSON, turn_correlation_id VARCHAR, "
                           "held_ms DOUBLE PRECISION, holder VARCHAR, detail JSON, work_class VARCHAR)"))
@@ -189,11 +189,12 @@ def test_a_host_with_no_chassis_reading_is_skipped_and_one_failing_host_does_not
     assert "circe" not in seen
 
 
-def _cluster(conn, at, by_node):
+def _cluster(conn, at, by_node, proxied=True):
     from sqlalchemy import text
 
-    conn.execute(text("INSERT INTO orion_biometrics_cluster VALUES (:t, CAST(:m AS jsonb))"),
-                 {"t": at, "m": json.dumps(by_node)})
+    conn.execute(text("INSERT INTO orion_biometrics_cluster VALUES (:t, CAST(:m AS jsonb), CAST(:p AS jsonb))"),
+                 {"t": at, "m": json.dumps(by_node),
+                  "p": json.dumps({n: ["chassis_watts", "pdu_watts"] if proxied else ["pdu_watts"] for n in by_node})})
 
 
 @pytest.mark.parametrize("awake", [True, False])
@@ -239,3 +240,18 @@ def test_the_hosts_own_meter_wins_over_the_pdu_reading(pg):
             _cluster(conn, H0 + timedelta(seconds=15 * i), {"circe": {"chassis_watts": 5000.0}})
         series = fill.read_host_series(conn, "circe", H0, H0 + timedelta(hours=1))
     assert {w for _, w in series.chassis} == {900.0}
+
+
+def test_a_silent_hosts_replayed_value_is_not_power(pg):
+    """The cluster row keeps repeating a stopped reporter's last own value. It is not marked proxied, so
+    the hour stays unknown (no row), as before."""
+    from sqlalchemy import text
+
+    from app.orion_energy_attribution import run_one_attribution
+
+    with pg.begin() as conn:
+        for i in range(0, 240):
+            _cluster(conn, H0 + timedelta(seconds=15 * i), {"circe": {"chassis_watts": 1127.0}}, proxied=False)
+    run_one_attribution(pg, now=NOW)
+    with pg.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM orion_energy_attribution_hourly")).scalar() == 0

@@ -79,7 +79,7 @@ CREATE TABLE world_pulse_read_seed (seed_id TEXT PRIMARY KEY, status TEXT NOT NU
 CREATE TABLE reading_durable_turn (seed_id TEXT NOT NULL, stage INTEGER NOT NULL, attempt INTEGER NOT NULL,
     run_id TEXT NOT NULL UNIQUE, request_json JSONB NOT NULL, consumed_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (seed_id, stage, attempt));
-CREATE TABLE orion_biometrics_cluster (observed_at TIMESTAMPTZ PRIMARY KEY, measurements_by_node JSONB);
+CREATE TABLE orion_biometrics_cluster (observed_at TIMESTAMPTZ PRIMARY KEY, measurements_by_node JSONB, measurements_proxied JSONB);
 CREATE TABLE orion_biometrics_summary (id VARCHAR PRIMARY KEY, "timestamp" VARCHAR NOT NULL, node VARCHAR,
     measurements JSONB);
 CREATE TABLE energy_cost_accrued (interval_start TIMESTAMPTZ NOT NULL, marginal_usd_per_kwh DOUBLE PRECISION,

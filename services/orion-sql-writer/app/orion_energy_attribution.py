@@ -43,7 +43,7 @@ _HAS_CHASSIS_SQL = text(
     "AND measurements ? 'chassis_watts' LIMIT 1) UNION ALL "
     "(SELECT 1 FROM orion_biometrics_cluster WHERE observed_at >= CAST(:since || '+00' AS timestamptz) "
     "AND observed_at < CAST(:until || '+00' AS timestamptz) "
-    "AND jsonb_typeof(measurements_by_node->CAST(:node AS text)->'chassis_watts') = 'number' LIMIT 1) LIMIT 1"
+    "AND measurements_proxied->CAST(:node AS text) @> '[\"chassis_watts\"]'::jsonb LIMIT 1) LIMIT 1"
 )
 
 _LATEST_SQL = text("SELECT MAX(hour_start) FROM orion_energy_attribution_hourly WHERE host = :host")

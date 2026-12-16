@@ -361,7 +361,8 @@ def test_report_sql_on_postgres():
            generated_at timestamptz NOT NULL, event varchar NOT NULL, lease_id varchar, holder varchar, work_class varchar,
            priority varchar, role varchar, cards json, turn_correlation_id varchar, attempt integer,
            waited_ms double precision, held_ms double precision, reason varchar, detail json)""",
-        "CREATE TABLE orion_energy_hourly (hour_start timestamptz, source varchar, kwh double precision, PRIMARY KEY (hour_start, source))",
+        "CREATE TABLE orion_energy_hourly (hour_start timestamptz, source varchar, kwh double precision, covered_sec double precision, PRIMARY KEY (hour_start, source))",
+        "CREATE TABLE orion_biometrics_cluster (observed_at timestamptz, measurements_by_node jsonb, measurements_proxied jsonb)",
         # services/orion-sql-writer/app/models/orion_energy_attribution_hourly.py
         """CREATE TABLE orion_energy_attribution_hourly (hour_start timestamptz, host varchar, rest_w double precision,
            rest_wh double precision, above_rest_wh double precision, sponsored_wh double precision,
@@ -422,7 +423,17 @@ def test_report_sql_on_postgres():
                     await conn.execute("INSERT INTO gpu_pool_events (event_id, generated_at, event, lease_id, holder, priority, "
                                        "role, held_ms, reason) VALUES ('c9r', %s, 'released', 'c9', 'cortex-exec', 'background', "
                                        "'agent', 2000.0, 'ok')", (now - timedelta(minutes=19),))
-                    await conn.execute("INSERT INTO orion_energy_hourly VALUES (%s, 'athena', 1.5)", (now - timedelta(hours=3),))
+                    await conn.execute("INSERT INTO orion_energy_hourly VALUES (%s, 'athena', 1.5, 3600)", (now - timedelta(hours=3),))
+                    # hecate (issue #5232): no wall watts in its own row, the PDU reading in the cluster row.
+                    # circe's cluster value is its own (not marked proxied) and must never be used.
+                    await conn.execute("INSERT INTO orion_energy_hourly VALUES (%s, 'hecate', 0.12, 3600)", (now - timedelta(hours=3),))
+                    await conn.execute("INSERT INTO orion_biometrics_summary (\"timestamp\", node, measurements) VALUES (%s, 'hecate', %s)",
+                                       ((now - timedelta(seconds=25)).strftime("%Y-%m-%d %H:%M:%S.%f+00"),
+                                        json.dumps({"gpu_count": 2, "gpu_watts_total": 115, "cpu_watts_total": 80})))
+                    for ago, w in ((30, 445.0), (600, 96.0)):
+                        await conn.execute("INSERT INTO orion_biometrics_cluster VALUES (%s, %s, %s)", (
+                            now - timedelta(seconds=ago), json.dumps({"hecate": {"chassis_watts": w}, "circe": {"chassis_watts": 5000.0}}),
+                            json.dumps({"hecate": ["chassis_watts", "pdu_watts"], "circe": ["pdu_watts"]})))
                     for h in (2, 3):
                         await conn.execute("INSERT INTO orion_energy_attribution_hourly VALUES (%s, 'circe', 541, 541, "
                                            "600, 0, 10, 500, 590, 3600, 0, 'fixture', now())",
@@ -488,6 +499,10 @@ def test_report_sql_on_postgres():
                 assert rep.claude.window_tokens.cache_write == 3 and rep.claude.usd_est == 0.5
                 assert next(c for c in rep.vram if c.card == "gpu0").headroom_mb == 32668.0
                 assert rep.services.down[0].name == "orion-kev/kev"
+                hec = next(h for h in rep.hosts if h.host == "hecate")
+                assert (hec.chassis_w_now, hec.above_rest_w, hec.other_w) == (445.0, 349.0, 250.0)
+                assert [d.chassis_w_avg for d in hec.daily] == [120.0]
+                assert "not fitted on hecate" in hec.overhead_basis
                 circe = next(h for h in rep.hosts if h.host == "circe")
                 assert (circe.chassis_w_now, circe.chassis_w_rest, circe.other_w) == (1150.0, 541.0, 580.0)
                 assert (circe.gpu_w_rest, circe.cpu_w_rest, circe.other_w_rest) == (190.0, 45.0, 306.0)

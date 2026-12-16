@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -295,6 +296,8 @@ async def health() -> dict:
         "service": settings.SERVICE_NAME,
         "version": settings.SERVICE_VERSION,
         "node": settings.NODE_NAME,
+        # A restart cuts a run in progress: its turn goes on without Mind. Read this before a deploy.
+        "mind_runs_in_progress": {"live": _MIND_LIVE_LOCK.locked(), "background": _MIND_RUN_LOCK.locked()},
     }
 
 
@@ -320,10 +323,15 @@ async def presence() -> dict:
 # run_mind is synchronous and waits minutes on model calls. Called on the event loop it froze the
 # whole service for that time: /health timed out (container "unhealthy"), Prime's ticks and the
 # consent responder for Claude's tools stalled (an ask that arrived mid-run waited out its 40 s and
-# read as no). It runs in a worker thread now. One run at a time, as before: the old freeze also
-# serialized runs, and the LLM lanes behind them are sized for that. JUNIPER_TURNS is thread-safe and
+# read as no). It runs in a worker thread now. JUNIPER_TURNS is thread-safe and
 # Prime's loop already reads it for exactly this case (app/prime_loop.py "Juniper first").
-_MIND_RUN_LOCK = asyncio.Lock()
+#
+# Two lanes, each one run at a time. With a single lane, Juniper's turn could wait up to 180 s behind a
+# background run before the GPU pool, which ranks her turn first, ever saw it (issue #5284). Her turns still go
+# one at a time among themselves, as before.
+_MIND_RUN_LOCK = asyncio.Lock()  # background
+_MIND_LIVE_LOCK = asyncio.Lock()  # Juniper's turns (engine.carries_live_turn)
+SLOT_WAIT_KEY = "slot_wait_ms"
 
 
 def _run_mind_sync(body: MindRunRequestV1) -> MindRunResultV1:
@@ -343,11 +351,17 @@ def _run_mind_sync(body: MindRunRequestV1) -> MindRunResultV1:
 async def mind_run(body: MindRunRequestV1) -> MindRunResultV1:
     # The lock is released when the THREAD ends, not when this awaiter does: a cancelled request
     # must not let the next run start beside a thread that is still calling models.
-    await _MIND_RUN_LOCK.acquire()
+    lane, lock = ("live", _MIND_LIVE_LOCK) if carries_live_turn(body) else ("background", _MIND_RUN_LOCK)
+    asked = time.monotonic()
+    await lock.acquire()
+    waited_ms = (time.monotonic() - asked) * 1000.0
     try:
+        logger.info("mind_run_slot lane=%s waited_ms=%.0f correlation_id=%s", lane, waited_ms, body.correlation_id)
         fut = asyncio.ensure_future(asyncio.to_thread(_run_mind_sync, body))
     except BaseException:
-        _MIND_RUN_LOCK.release()
+        lock.release()
         raise
-    fut.add_done_callback(lambda _f: _MIND_RUN_LOCK.release())
-    return await asyncio.shield(fut)
+    fut.add_done_callback(lambda _f: lock.release())
+    result = await asyncio.shield(fut)
+    result.timing_ms_by_phase[SLOT_WAIT_KEY] = waited_ms  # stored with the run, beside the phase times
+    return result

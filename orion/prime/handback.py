@@ -450,7 +450,8 @@ def fold_turn_signals(
                                              note=f"answered in {words} turn {corr}")
                 if line:
                     settled.append(cid)
-                    state = note_change(state, f"a {words} turn ({corr}) answered my concern: {line}")
+                    state = note_change(state, f"a {words} turn ({corr}) answered my concern: {line}",
+                                        code="concern_answered", ref=f"prime_concern:{cid}", at=now, detail=start.who)
         refs = promise_refs(corr, sig.promise_indices)
         opened: Optional[str] = None
         refused: Optional[str] = None
@@ -477,20 +478,22 @@ def fold_turn_signals(
                                          turn_who=start.who)
                 no_bet = [*no_bet, concern.concern_id][-MAX_NO_BET_IDS:]
                 if bound is not None:
-                    state = queue(state, concern)
+                    state = queue(state, concern, now=now)
                     refused = f"waiting: {bound}"
                 else:
                     state, seated, why = seat_promise(state, concern, now, taken_on=taken_on, contest=contest)
                     if seated:
                         state = note_change(state, f"a {words} turn ({corr}) made a promise, now concern "
-                                                   f"{concern.concern_id}")
+                                                   f"{concern.concern_id}", code="promise_made",
+                                            ref=f"prime_concern:{concern.concern_id}", at=now, detail=start.who)
                         opened = concern.concern_id
                         opened_at.append(now)
                     else:
                         refused = why
                 if refused is not None:
                     state = note_change(state, f"a {words} turn ({corr}) made a promise; it waits for a slot as "
-                                               f"concern {concern.concern_id} ({refused})")
+                                               f"concern {concern.concern_id} ({refused})", code="promise_made",
+                                        ref=f"prime_concern:{concern.concern_id}", at=now, detail=start.who)
         turn = PrimeTurnV1(correlation_id=corr, who=start.who, gist=gist, started_at=start.started_at,
                            finished_at=sig.at, verdict=sig.verdict, promise_refs=refs,
                            promises_kept=list(sig.promises_kept), opened_concern_id=opened, thread_refused=refused,

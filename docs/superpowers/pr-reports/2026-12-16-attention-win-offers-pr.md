@@ -148,13 +148,17 @@ An independent review subagent read it. It found no way for the coin to be biase
   - Fix: it is stored as `no_lookup`.
 - Finding (Orion's third review): an open offer took the place of the lowest want on Prime's list of 8, and nothing recorded which. Replayed over 7 days, 8 or more wants were open 55% of the time.
   - Fix: the offer is now one line more, after the ordinary 8. The rest of the list is the same as for a held-back win, and a test checks that.
+- Finding (own check, after merging main): PR #5223 gave Prime an OFF switch. A coin flipped while Prime is off would offer a win to nobody.
+  - Fix: such a win does not count, and is stored as `prime_off`. If Prime is switched off after the coin, the win still counts, which can only hide an effect.
 - Finding (CI): the reader's timer was missing from `config/rhythm/clocks.yaml`. Added as an exemption.
 - Finding: nine deliberate breaks passed unnoticed.
   - Evidence: those nine and five more were repeated, and all 14 now fail a test.
 
 ## Restart required
 
-Each step needs Juniper's yes, in this order. PR #5220's migration and grant come first.
+Decide issue #5228 before merging: a pull of main can apply the migration and rebuild services by itself, and the test starts on deploy.
+
+Each step needs Juniper's yes, in this order. The migrations and grants of PR #5220 and PR #5223 come first.
 
 ```bash
 docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < services/orion-sql-db/manual_migration_attention_win_offer_v1.sql

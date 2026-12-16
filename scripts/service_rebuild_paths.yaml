@@ -114,6 +114,13 @@ service_rebuild_only:
 start_before:
   orion-docker-door:
     - orion-harness-governor
+  # They read Prime's saved state (orion/prime/state.py) and refuse a shape they do not know, so the writer starts last.
+  orion-hub:
+    - orion-mind
+  orion-durable-runs:
+    - orion-mind
+  orion-harness-governor:
+    - orion-mind
 
 # Single files at repo root with no runtime docker effect.
 skip_exact:

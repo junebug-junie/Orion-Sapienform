@@ -24,6 +24,10 @@ def why(win=None, priors=(), **kw):
     return wo.why_not_counted(win or a_win(), list(priors), **{**base, **kw})
 
 
+def test_a_win_while_prime_is_switched_off_does_not_count():
+    assert why() is None and why(prime_off=True) == "prime_off"
+
+
 def test_a_win_is_two_rows_in_a_row_judged_once_and_the_same_on_a_replay():
     t = ticks((0, "a"), (4, "a"), (8, "a"), (12, None), (16, "a"), (20, "b"), (24, "b"))
     wins = wo.find_wins(t)

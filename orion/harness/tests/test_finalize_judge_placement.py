@@ -19,7 +19,7 @@ from orion.harness.finalize import (
 )
 from orion.harness.tests.fixtures import make_appraisal, make_reflection, make_repair_overlay, make_thought
 from orion.llm.routes import CORTEX_OVERRIDE_SYSTEM_ROUTES, normalize_llm_route
-from orion.llm.routes import AGENT_ROUTE_FCC_MODEL_LABEL
+from orion.llm.routes import AGENT_ROUTE_FCC_MODEL_LABEL, DEEP_THINKER_FCC_MODEL_LABEL, DEEP_THINKER_ROUTE
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -60,6 +60,20 @@ def test_no_hold_keeps_the_owner_rule(label, lane):
     ctx = _judge_ctx(fcc_model_label=label)
     assert ctx["llm_route"] == ctx["llm_lane"] == lane
     assert "gpu_lease" not in ctx
+
+
+def test_a_deep_thinker_turn_is_judged_on_hecate():
+    ctx = _judge_ctx(fcc_model_label=DEEP_THINKER_FCC_MODEL_LABEL)
+    assert (ctx["llm_route"], ctx["llm_lane"]) == (DEEP_THINKER_ROUTE, "agent")
+    assert "gpu_lease" not in ctx
+    assert CFG.classes[CFG.routes[DEEP_THINKER_ROUTE].work_class].roles == ["agent-deep"]
+
+
+def test_only_deep_thinker_turns_are_judged_on_hecate():
+    # Only deep thinker turns asked for hecate; every other turn keeps the judge it had.
+    assert "agent-deep" not in CFG.classes["judge"].roles
+    held = _judge_ctx(gpu_lease=_hold("agent-deep"), fcc_model_label=DEEP_THINKER_FCC_MODEL_LABEL)
+    assert held["llm_route"] == FINALIZE_JUDGE_ROUTE and "gpu_lease" not in held
 
 
 def test_repair_keeps_the_hold_whatever_its_role():

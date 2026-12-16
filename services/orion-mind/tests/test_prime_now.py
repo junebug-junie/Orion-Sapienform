@@ -17,6 +17,7 @@ from datetime import timedelta
 import pytest
 
 from app.prime_loop import PrimeRuntime
+from orion.prime.wake import PrimeChangeV1
 from orion.prime.state import PrimeStateV1
 from test_prime_loop import MOVE, NO_SEAT, T0, SeqLLM, runtime
 
@@ -231,7 +232,7 @@ def test_the_next_read_starts_where_the_seen_now_ended_and_a_failed_read_skips_n
     rt = runtime(answer=answer(), now_page=page)
     asyncio.run(rt.tick())
     rt.clock_box["now"] = T0 + timedelta(hours=1)
-    rt.state = rt.state.model_copy(update={"pending_changes": ["again"]})
+    rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="again")]})
     asyncio.run(rt.tick())
     q = urllib.parse.parse_qs(urllib.parse.urlsplit(_now_gets(rt)[-1]).query)
     assert q["since"] == [page["as_of"]]
@@ -241,7 +242,7 @@ def test_the_next_read_starts_where_the_seen_now_ended_and_a_failed_read_skips_n
     rt2.state = PrimeStateV1(pending_changes=["x"], last_thought_at=T0 - timedelta(hours=1))
     asyncio.run(rt2.tick())
     rt2.clock_box["now"] = T0 + timedelta(hours=1)
-    rt2.state = rt2.state.model_copy(update={"pending_changes": ["again"]})
+    rt2.state = rt2.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="again")]})
     asyncio.run(rt2.tick())
     for url in _now_gets(rt2):
         assert urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["since"] == [(T0 - timedelta(hours=3)).isoformat()]

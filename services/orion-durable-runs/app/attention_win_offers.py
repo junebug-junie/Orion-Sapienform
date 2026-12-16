@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
 from app import attention_win_evidence as ev
+from app.prime_presence import LAST_SWITCH_SQL
 from orion.attention import win_offers as wo
 from orion.physiology.appetite import no_slot_cost
 from orion.physiology.event_wants import event_want, event_want_id
@@ -186,11 +187,12 @@ class AttentionWinOffers:
         thoughts = (await rows(THOUGHTS_SQL, since=now - wo.DAY, now=now))[0]["n"]
         last = await rows(LAST_OFFER_SQL, source=win.source)
         woke = [r["did_something"] for r in await rows(WOKE_SQL, ref=wo.offer_ref(last[0]["win_id"]))] if last else []
+        switch = await rows(LAST_SWITCH_SQL)  # Hub's OFF switch for Prime. No row: never switched, so on
         own = win.source == ROOM_CAMERA and bool(await rows(OFFICE_WANT_SQL, won=win.won_at, first=win.first_at))
         why = wo.why_not_counted(
             win, [wo.Prior(r["source"], r["won_at"]) for r in stored if r["counted"] or r["proof"]],
             prime_thoughts_24h=thoughts, quiet=wo.source_is_quiet(last[0]["offered_at"] if last else None, woke, now),
-            has_own_want=own, what_happened=found.text if found else None)
+            has_own_want=own, what_happened=found.text if found else None, prime_off=bool(switch and switch[0]["off"]))
         if why == "nothing_found":  # say which: the lookup broke, or a new or renamed source has none
             why = "lookup_failed" if failed else why if win.source in ev.KNOWN else "no_lookup"
         if late:

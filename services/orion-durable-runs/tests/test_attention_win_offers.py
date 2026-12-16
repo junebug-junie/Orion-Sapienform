@@ -21,7 +21,8 @@ from orion.attention import win_offers as wo  # noqa: E402
 
 T = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
 M, H = timedelta(minutes=1), timedelta(hours=1)
-MIGRATIONS = ["manual_migration_prime_thought_attention_v1.sql", "manual_migration_attention_win_offer_v1.sql"]
+MIGRATIONS = ["manual_migration_prime_thought_attention_v1.sql", "manual_migration_attention_win_offer_v1.sql",
+              "manual_migration_prime_presence_v1.sql"]
 SOURCES = """
 CREATE TABLE substrate_attention_broadcast_log (log_id text, generated_at timestamptz, projection_json jsonb);
 CREATE TABLE prediction_forecast (forecast_id bigserial, series_id text, role text, score_status text, horizon_min int,
@@ -384,4 +385,23 @@ def test_a_source_with_no_lookup_is_named_as_that_and_not_as_nothing_found():
         await b.reader.tick()
         assert (await b.rows())[0]["why_not"] == "no_lookup" and b.market.bids == []
         assert "node:substrate.street" in ev.KNOWN and "world:hub" in ev.KNOWN
+    run(go)
+
+
+def test_no_coin_while_prime_is_switched_off_and_the_newest_click_decides():
+    """Prime's OFF switch (PR #5223): a coin flipped then would offer a win to nobody."""
+    async def go(b):
+        async def click(at, off):
+            await b.sql("INSERT INTO prime_presence_switch (kind, at, off, switched_at, switched_by) VALUES ('click', %s, %s, %s, 'hub')",
+                        at, off, at)
+        await b.prove()
+        await click(T + H, True)
+        await b.win(T + 7 * H)
+        await b.reader.tick()
+        r = (await b.rows())[-1]
+        assert (r["why_not"], r["counted"], r["arm"]) == ("prime_off", False, None) and b.draws == 0 and b.market.bids == []
+        await click(T + 8 * H, False)
+        await b.win(T + 14 * H)
+        await b.reader.tick()
+        assert (await b.rows())[-1]["counted"] and b.draws == 1
     run(go)

@@ -148,7 +148,7 @@ def apply_plan(state: PrimeStateV1, day: date, plan: list[DreamDayPlanItemV1], n
         if len(concerns) >= MAX_CONCERNS:
             # No room: it waits for a slot (orion/prime/slots.py, the concern contest), never forgotten.
             if cid not in known_ids(state):
-                state = queue(state, new)
+                state = queue(state, new, now=now)
             skipped.append("new: no room, waiting for a slot")
             continue
         concerns.append(new)
@@ -160,5 +160,6 @@ def apply_plan(state: PrimeStateV1, day: date, plan: list[DreamDayPlanItemV1], n
     if dropped or opened:
         state = note_outcome(state, (
             f"my dream on {day.isoformat()} looked at my concerns: dropped {len(dropped)}, opened {len(opened)}, "
-            f"kept {kept} (a dream's keep renews nothing)" + (f"; {len(skipped)} skipped" if skipped else "")))
+            f"kept {kept} (a dream's keep renews nothing)" + (f"; {len(skipped)} skipped" if skipped else "")),
+            code="dream_reviewed_concerns", ref=f"{DREAM_EVENT_PREFIX}{day.isoformat()}", at=now)
     return state, done

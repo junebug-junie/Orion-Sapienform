@@ -2408,7 +2408,8 @@ def _default_llm_route_for_step(*, verb_name: Optional[str], step_name: Optional
     - harness_finalize_reflect / orion_response_repair: fallback AGENT only when
       the caller did not stamp `llm_route`. Live harness finalize always stamps
       owner lane via `orion.harness.finalize.resolve_finalize_llm_lane` (chat for
-      chat-owned Hub turns, agent for agent FCC label, lease lane when admitted).
+      chat-owned Hub turns, agent for agent FCC label, deep.thinker.v1 for the deep
+      thinker label, lease lane when admitted).
       `_resolve_llm_route_override` wins over this default.
     - stance_react (orion-thought's ThoughtClient.react, the real
       stance-evaluation step of every unified turn): DEEP lane ("chat" /

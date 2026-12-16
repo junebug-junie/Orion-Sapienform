@@ -59,6 +59,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from orion.prime import hunger as hg
+from orion.prime.wake import PrimeChangeV1
 from orion.prime.state import PrimeConcernV1, PrimeStateV1, wants_to_think
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "prime_hunger_inputs_live_2026-11-16.json"
@@ -75,7 +76,7 @@ _KEPT = re.compile(r"concerns \+(\d+) -(\d+) kept (\d+)")
 
 PULL_SQL = {
     "thoughts": """
-SELECT coalesce(json_agg(json_build_object('at', opened_at, 'note', left(outcome_note, 300)) ORDER BY opened_at), '[]')
+SELECT coalesce(json_agg(json_build_object('at', opened_at, 'note', left(split_part(outcome_note, ' | wake_data: ', 1), 300)) ORDER BY opened_at), '[]')
 FROM grammar_acts WHERE actor = 'prime' AND verb = 'infer' AND opened_at > %(lo)s AND opened_at <= %(hi)s""",
     "surprises": """
 SELECT coalesce(json_agg(x ORDER BY x.at), '[]') FROM (
@@ -171,7 +172,7 @@ def replay(data: dict[str, Any], *, policy: str, planted: Optional[str] = None,
     now = start
     while now <= end:
         while ci < len(changes) and changes[ci] <= now:
-            state = state.model_copy(update={"pending_changes": [*state.pending_changes, "a real change"]})
+            state = state.model_copy(update={"pending_changes": [*state.pending_changes, PrimeChangeV1(text="a real change")]})
             ci += 1
         while hi_ < len(held_steps) and held_steps[hi_][0] <= now:
             held = held_steps[hi_][1]

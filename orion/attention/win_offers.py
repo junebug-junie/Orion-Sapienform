@@ -99,7 +99,7 @@ def find_wins(ticks: Iterable[Tick]) -> list[Win]:
 
 
 def why_not_counted(win: Win, priors: Sequence[Prior], *, prime_thoughts_24h: Optional[int], quiet: bool,
-                    has_own_want: bool, what_happened: Optional[str]) -> Optional[str]:
+                    has_own_want: bool, what_happened: Optional[str], prime_off: bool = False) -> Optional[str]:
     """None: the win counts, so the coin is flipped. Else the first reason it does not. Runs before the coin."""
     past = [p for p in priors if p.won_at <= win.won_at]
     if win.source in OWN_PATH:
@@ -112,6 +112,8 @@ def why_not_counted(win: Win, priors: Sequence[Prior], *, prime_thoughts_24h: Op
         return "within_2h"
     if sum(1 for p in past if win.won_at - p.won_at < DAY) >= MAX_COUNTED_PER_DAY:
         return "day_full"
+    if prime_off:
+        return "prime_off"  # switched off in Hub (PR #5223): nothing can wake it
     if prime_thoughts_24h is None:
         return "prime_budget_unknown"
     if prime_thoughts_24h == 0:

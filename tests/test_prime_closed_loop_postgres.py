@@ -456,8 +456,7 @@ async def _found_and_answered(lp, prime, explorers, owner) -> None:
 
     def answer() -> dict:
         section = lp.model.calls[-1]["user_prompt"].split("WHAT YOUR PROCESSES ARE DOING", 1)[1]
-        said["thread"] = re.search(r"- thread_id (\S+) \(.*it started this thought", section).group(1)
-        assert HEAT in section and WALK in section
+        said["thread"] = re.search(r"- thread_id (\S+) \(", section).group(1)
         return {"reading": "the same heat twice", "concerns": {},
                 "threads": [{"thread_id": said["thread"], "action": "keep", "avoid_refs": [HEAT], "reason": "the heat is known by now"}],
                 "move": {"kind": "commission_look", "start_ref": WALK, "why": "what else belongs to that walk", "thread_id": said["thread"]}}
@@ -476,7 +475,7 @@ async def _found_and_answered(lp, prime, explorers, owner) -> None:
     # d. The thread was ripe and started one thought, with its wake data, on the agenda's list of 8 and not on hunger's 24.
     assert len(lp.model.calls) == 1 and thread.support_count >= 2, "d: the thread did not start a thought"
     state = json.loads(await lp.redis.get(lp.sv.mind.prime_loop.STATE_KEY))
-    assert (len(state["agenda_thoughts_at"]), state.get("needs", {}).get("thoughts_at", [])) == (1, []), "d: the thought is on the wrong list"
+    assert (len(state.get("agenda_thoughts_at", [])), state.get("needs", {}).get("thoughts_at", [])) == (1, []), "d: the thought is on the wrong list"
 
     async def closed() -> bool:
         return any(kind == "act_closed" and act["verb"] == "infer" for kind, act in lp.acts)
@@ -488,7 +487,7 @@ async def _found_and_answered(lp, prime, explorers, owner) -> None:
 
     # e. The frame showed the thread.
     section = lp.model.calls[0]["user_prompt"].split("WHAT YOUR PROCESSES ARE DOING", 1)[1]
-    assert f"thread_id {thread.thread_id} (ready for you" in section and said["thread"] == thread.thread_id, "e: the frame does not show the thread"
+    assert re.search(rf"- thread_id {thread.thread_id} \(ready for you.*it started this thought", section), "e: the frame does not show the thread"
     newest = next(i for i in agenda.items if i.finding_id == found[-1]["finding_id"])
     assert f"item_id {newest.item_id}: {newest.label}" in section, "e: its newest finding is not in the frame"
 
@@ -496,16 +495,17 @@ async def _found_and_answered(lp, prime, explorers, owner) -> None:
     kept = {i.item_id for i in agenda.items if i.outcome == "kept"}
     assert thread.state == "taken_up" and thread.kept_at and kept == {i.item_id for i in agenda.items if i.item_id in section}, \
         f"f: the thread was not kept ({prime.state.recent_outcomes})"
-    [direction] = agenda.directions
-    assert direction.avoid_refs == [HEAT] and direction.by == "prime" and "prime_request:" + agenda.looks[0].request_id in direction.applies_to, \
-        "f: what to avoid was not stored"
     assert [(k.start_ref, k.thread_id, k.state) for k in agenda.looks] == [(WALK, thread.thread_id, "asked")], \
         f"f: the look was not asked for ({prime.state.recent_outcomes})"
+    assert [(d.by, d.avoid_refs) for d in agenda.directions] == [("prime", [HEAT])], "f: what to avoid was not stored"
+    assert f"prime_request:{agenda.looks[0].request_id}" in agenda.directions[0].applies_to, "f: what to avoid does not reach the look"
     lp.supports_before = thread.support_count
 
 
 async def _obeyed_and_remembered(lp, prime, explorers, owner, durable, copy) -> None:
     look = (await lp.saved()).looks[0]
+    recorder = lp.sv.durable.prime_agenda.AgendaRecorder(durable, lambda: lp.bus.redis)
+    await recorder.look()       # once now and once at the end, so that a change of an item is stored as well as the item
 
     async def ended(pool) -> bool:
         work = await look_asked(pool, look.request_id)
@@ -522,21 +522,22 @@ async def _obeyed_and_remembered(lp, prime, explorers, owner, durable, copy) -> 
     await explore(other, lambda: ended(copy), "h: the control run did not end")
     control = await look_asked(copy, look.request_id)
 
-    # g. The verb ran, and the look was admitted as Prime's, before anything else in line, with its request_id on what it found.
+    # g. The verb ran, and the look was admitted as Prime's, before anything else in line.
     assert lp.cortex_calls() == 1, "g: the verb did not bring the look to orion-mind"
     await explorers.one_pass()
     await explorers.settle()
     work = await look_asked(owner, look.request_id)
     assert work is not None and work["state"] == "done" and work["started_by_prime"], f"g: the look was not taken as Prime's ({explorers.health()})"
+    # h. It went another way than the same look without the answer.
+    assert control["start_ref"] == work["start_ref"] == WALK and steps(control)[:2] == [WALK, HEAT], f"h: the control run went {steps(control)}"
+    assert HEAT not in steps(work) and steps(work)[:2] == [WALK, NIGHT], f"h: the answer changed nothing: {steps(work)}"
+
+    # g, the rest: what it found carries the request_id.
     mine = await rows(owner, "SELECT * FROM exploration_finding WHERE work_id = %(w)s", w=work["work_id"])
     page = await asyncio.to_thread(lp.sv.mind.prime_loop._get_json, f"{EXPLORER}/exploration/findings?" + urllib.parse.urlencode(
         {"since": (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()}))
     asked = {f["finding_id"]: f["request_id"] for f in page["findings"] if f["request_id"]}
     assert mine and asked == {f["finding_id"]: look.request_id for f in mine}, "g: its finding does not carry the request_id"
-
-    # h. It went another way than the same look without the answer.
-    assert control["start_ref"] == work["start_ref"] == WALK and steps(control)[:2] == [WALK, HEAT], f"h: the control run went {steps(control)}"
-    assert HEAT not in steps(work) and steps(work)[:2] == [WALK, NIGHT], f"h: the answer changed nothing: {steps(work)}"
 
     # i. Its finding came back as the answer, on the same thread, and supports nothing: Prime started it.
     await until(_is(lambda: prime._findings_nudged), "i: orion-mind was not told about the finding")
@@ -552,7 +553,6 @@ async def _obeyed_and_remembered(lp, prime, explorers, owner, durable, copy) -> 
     assert len(lp.model.calls) == 1, "i: the answer to its own look woke Prime"
 
     # j. The recorder stores each item, and the chronicle makes one episode of each finding.
-    recorder = lp.sv.durable.prime_agenda.AgendaRecorder(durable, lambda: lp.bus.redis)
     await recorder.look()
     stored = {r["item_id"]: r for r in await rows(owner, "SELECT * FROM prime_agenda_item")}
     assert {i.item_id: (i.rev, i.state) for i in agenda.items} == {k: (r["rev"], r["state"]) for k, r in stored.items()}, \

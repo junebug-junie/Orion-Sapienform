@@ -322,9 +322,12 @@ concern record), so a restart resumes. Rolling the image back to before step 3 n
 first (the older code refuses unknown keys and would start empty):
 `redis-cli -u redis://100.92.216.81:6379/0 GET orion:prime:state | python3 -c "import json,sys;d=json.load(sys.stdin);[d.pop(k,None) for k in ('open_regulations','regulation_rest_until')];print(json.dumps(d))" | redis-cli -u redis://100.92.216.81:6379/0 -x SET orion:prime:state`.
 
-**Juniper first.** `main.mind_run` marks a positively-marked Juniper turn (`engine.carries_live_turn`). `mind_run` runs
-the synchronous `run_mind` on the event loop, so Prime's tick cannot run during a turn at all (the `active()` check
-keeps that true if `run_mind` ever moves to a thread). A thought whose model call overlapped a turn is discarded
+**Juniper first.** `main.mind_run` marks a positively-marked Juniper turn (`engine.carries_live_turn`). Her
+turns have their own lane: a background Mind run (world-pulse reading, curiosity, PR round-ups) no longer makes them
+wait (issue #5284). Each lane does one run at a time. Every run logs `mind_run_slot lane= waited_ms=` and stores the
+wait as `slot_wait_ms` in `timing_ms_by_phase`. `/health` shows `mind_runs_in_progress` per lane: read it before a
+restart, because a run in progress is cut and its turn goes on without Mind. `run_mind` runs in a worker thread, so
+Prime's tick goes on during a turn, and the `active()` check keeps Prime from bidding. A thought whose model call overlapped a turn is discarded
 (`preempted`), and the `background` route keeps a Prime call from starting while Juniper's call holds the slot.
 NOT done: cancelling a model call already generating on the chat lane (the bus RPC has no cancel);
 `PRIME_MAX_TOKENS` bounds that delay (live smoke: ~220 tokens, 3-7 s on the 8B metacog model; lane 0 UNVERIFIED).

@@ -983,6 +983,10 @@ HUNGER_JUNIPER_TIMES_CAP = 2000
 HUNGER_PROMPT_CAP = 240
 
 
+def _without_unsaid(out: dict[str, Any], *names: str) -> dict[str, Any]:
+    return {k: v for k, v in out.items() if v is not None or k not in names}
+
+
 class HungerSurpriseV1(_Forbid):
     """One experience of another organ that no organ has cited (``experience_use``), whose ``surprise_nats`` is an
     outcome surprisal (orion.prime.hunger.is_outcome_surprisal) of at least ln 10 (shared bet primitives B0)."""
@@ -993,6 +997,14 @@ class HungerSurpriseV1(_Forbid):
     label: str = Field(default="", max_length=NOW_LABEL_MAX)
     occurred_at: AwareDatetime
     surprise_nats: float = Field(ge=0.0)
+    # Only on an ``exploration_finding`` row, a change a sentinel found (issue #5158): what its grading record said. Left out of every other
+    # row, so an orion-mind built before these fields still reads the answer (this model refuses a field it does not know).
+    independent: bool | None = None
+    acts_checked: int | None = Field(default=None, ge=0)
+
+    @model_serializer(mode="wrap")
+    def _leave_out_what_is_not_said(self, handler: Any) -> Any:
+        return _without_unsaid(handler(self), "independent", "acts_checked")
 
 
 class HungerJuniperV1(_Forbid):
@@ -1012,3 +1024,10 @@ class TemporalHungerInputsV1(_Forbid):
     as_of: AwareDatetime
     surprises: list[HungerSurpriseV1] = Field(default_factory=list, max_length=HUNGER_SURPRISES_CAP)
     juniper: HungerJuniperV1 = Field(default_factory=HungerJuniperV1)
+    # What orion-durable-runs' own SENTINEL_HUNGER_ROAD says. None: it did not say, which is not open. orion-mind counts a sentinel's row only
+    # when this and its own setting are both true. Sent only while the road is open, for the same reason as above.
+    sentinel_road: bool | None = None
+
+    @model_serializer(mode="wrap")
+    def _leave_out_what_is_not_said(self, handler: Any) -> Any:
+        return _without_unsaid(handler(self), "sentinel_road")

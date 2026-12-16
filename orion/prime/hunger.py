@@ -366,9 +366,20 @@ def chance_words(source_kind: Any, chance: float) -> str:
     return f"the act ledger's estimate for this kind of act gave what happened a {chance:.1%} chance"
 
 
-def surprise_needs(inputs: Optional[dict[str, Any]]) -> list[tuple[NeedName, float, str, str, float]]:
+def sentinel_counts(row: dict[str, Any], inputs: Optional[dict[str, Any]], *, road: bool) -> bool:
+    """May this change, found by a sentinel, make Prime hungry? Only with the road open on both sides (orion-mind's setting and the one
+    orion-durable-runs reports) and a grading record that calls it independent by the one rule the threads use too."""
+    from orion.prime.agenda import hunger_grading  # it reads this module's budget window
+
+    return (road and (inputs or {}).get("sentinel_road") is True
+            and hunger_grading(row.get("independent"), row.get("acts_checked"))["independent"] is True)
+
+
+def surprise_needs(inputs: Optional[dict[str, Any]], *, sentinel_road: bool = False) -> list[tuple[NeedName, float, str, str, float]]:
     out = []
     for s in (inputs or {}).get("surprises") or []:
+        if s.get("source_kind") == "exploration_finding" and not sentinel_counts(s, inputs, road=sentinel_road):
+            continue
         drive = surprise_drive(float(s.get("surprise_nats") or 0.0))
         if drive <= 0.0:
             continue
@@ -480,13 +491,13 @@ def damp_factor(needs: PrimeNeedsStateV1, key: str, now: datetime) -> float:
 def compute_needs(state: PrimeStateV1, now: datetime, inputs: Optional[dict[str, Any]], *,
                   taken_on: Iterable[str] = (), horizon_of: Optional[Any] = None,
                   events: Optional[dict[str, Any]] = None, evidence_clock: bool = False,
-                  learning: Optional[dict[str, Any]] = None) -> list[NeedV1]:
+                  learning: Optional[dict[str, Any]] = None, sentinel_road: bool = False) -> list[NeedV1]:
     """Every need with drive above 0, strongest (damped) first. ``inputs``: the durable-runs hunger read
     (TemporalHungerInputsV1 as a dict; None = unread). ``events``: the funded event wants Prime read this tick.
-    ``learning``: the orion-prediction GET /learning-progress read (None = unread)."""
+    ``learning``: the orion-prediction GET /learning-progress read (None = unread). ``sentinel_road``: SENTINEL_HUNGER_ROAD."""
     raw = [*horizon_needs(state, now, taken_on=taken_on, horizon_of=horizon_of, evidence_clock=evidence_clock),
            *event_horizon_needs(state, now, events),
-           *surprise_needs(inputs), *connection_needs(inputs, now), *learning_needs(learning)]
+           *surprise_needs(inputs, sentinel_road=sentinel_road), *connection_needs(inputs, now), *learning_needs(learning)]
     out = []
     for name, drive, content, ref, recover, *extra in raw:
         drive = _clamp(drive)

@@ -10,8 +10,9 @@ Issues #4190, #4085, #4123, #4278, #4279, #4280, #4302, #4303. Read-only. Checks
    rows plus a 2000-row sample of the whole table (--full: every row, no time limit). The one allowed arm is a
    self-inquiry curiosity run's ("arm": "self_inquiry"), the line's name, not a blind; ALLOWED_KEYS lists the rest
    with reasons. In Orion's own turn records (TRANSCRIPT_COLUMNS) only a structural key counts: an escaped one is
-   text Orion already read. Each column runs in its own psql call, so one slow column costs only itself, and the
-   line reports how many rows were read. Values are never printed. A column the sweep could not finish fails as
+   text Orion already read. In STORED_JSON_COLUMNS (durable run records, the turn verdict, the day letter, review
+   messages) an escaped key counts only inside a string that opens as JSON. Each column runs in its own psql call,
+   so one slow column costs only itself, and the line reports how many rows were read. Values are never printed. A column the sweep could not finish fails as
    "unswept", never passes. Not covered: JSON kept in text columns; the key's path (only its name is reported).
 3. No default privilege grants new tables to orion_readonly.
 4. Every relation the GRANT_FILES name is readable (forward): the two 2026-12-02 files, the 2026-12-09 graph tables,
@@ -22,9 +23,11 @@ Issues #4190, #4085, #4123, #4278, #4279, #4280, #4302, #4303. Read-only. Checks
    residue, and the next re-create of that table silently cuts Orion off.
 
 Exit 0: all clear. Exit 1: prints each problem and the apply commands. Exit 2: could not read the database.
+--columns adds one line per swept column (rule, rows read, result) and a "LABELS" line that says whether any label was
+readable, apart from the grant problems that also make the run fail.
 --line prints one line for the post-pull log: "ok", "failed reason=<first problem kind> ...", or "skipped
 reason=no_sql_db_on_this_host" on a host whose deploy list has no orion-sql-db (a missing container on athena fails).
-Run: python3 scripts/check_orion_readonly_blind_live.py [--line] [--full]
+Run: python3 scripts/check_orion_readonly_blind_live.py [--line] [--full] [--columns]
 """
 
 from __future__ import annotations
@@ -48,7 +51,9 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                ROOT / "scripts/sql/2026-12-11_grant_orion_readonly_whole_body_structure.sql",
                ROOT / "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql",
                # The experience graph, the working context, and the view that hides the shuffle mark (issue #5155).
-               ROOT / "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql")
+               ROOT / "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql",
+               # Was live with no file (issue #4918). Forward, so a re-create that drops it fails here.
+               ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_bus_tract.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
@@ -161,14 +166,32 @@ ALLOWED_KEYS = {
 TRANSCRIPT_COLUMNS = frozenset({
     # The public names stay so a re-opened table grant still uses the structural rule. The view names are what
     # the sweep sees after scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql (issue #4958).
-    # Only columns that were already transcripts. summary, verdict_molecule, and closure stay on the full
-    # sweep: an escaped arm-shaped key there still fails. The day letter and the turn step stay off too.
+    # summary and closure stay on the full sweep: an escaped arm-shaped key there still fails.
     "public.cockpit_turn_sighting.raw",
     "orion_scope.cockpit_turn_sighting.raw",
     "public.cognition_traces.steps", "public.grammar_events.event_json",
     "public.harness_turn_trace.outcome_molecule", "public.harness_turn_trace.run_artifact",
     "orion_scope.harness_turn_trace.run_artifact",
     "orion_scope.harness_turn_trace.outcome_molecule",
+    # Added 2026-12-16 (issue #5192). Orion quotes code and their own notes about this gate here, and the sweep
+    # samples rows, so the gate went red on some runs only. Read in full that day: no structural key. The
+    # stored-JSON rule below would still fail wrongly here, because tool output is often JSON. The cost: one
+    # 2026-12-09 turn holds real dream labels as escaped text (a copy of the leak in issue #4914). It stays
+    # readable, and this gate no longer reports it or a copy like it. A leak has to be caught at its source, as
+    # that one was (arm_column on dream_cycle.cycle_json).
+    "public.orion_turn_step.step",
+})
+# Columns that mix Orion's prose with records a program wrote: every kind of durable run, the turn verdict, the day
+# letter's material (orion/orion_day/gather.py) and the code diffs and letters sent to Orion for review. The
+# prose quotes the key; a record could hold a real arm as JSON text. So an escaped key counts only inside a string
+# that itself opens as JSON ({ or [, after any white space). Read in full 2026-12-16 (issue #5192): prose only.
+# Not covered: JSON text after other words or in a code fence, JSON encoded twice as a bare string, and a space
+# between the key and its colon. Can still fail wrongly: prose that opens with a bracket and quotes the key, or
+# prose inside stored JSON.
+STORED_JSON_COLUMNS = frozenset({
+    "public.durable_resource_events.payload", "public.substrate_durable_run_state.detail",
+    "public.harness_turn_trace.verdict_molecule", "orion_scope.harness_turn_trace.verdict_molecule",
+    "public.orion_day_letter.material", "public.orion_session_turn.meta",
 })
 # Extension views PUBLIC can read; no grant file is expected to name them.
 PUBLIC_BY_EXTENSION = frozenset({"public.pg_stat_statements", "public.pg_stat_statements_info"})
@@ -202,6 +225,13 @@ _IDENT = re.compile(r"^[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?$")
 KEY_RE = r'\\?"((?:[A-Za-z0-9]+_)*arms?)\\?":\s*(\\?"[^"\\]*\\?"|.)'
 # Structural keys only (Postgres ARE lookbehind: no backslash before the opening quote).
 KEY_RE_STRUCTURAL = r'(?<!\\)"((?:[A-Za-z0-9]+_)*arms?)":\s*("[^"]*"|.)'
+# A structural key, or one inside a string value that opens as JSON. Prose that quotes a key does not count.
+# One match per such string, so the count is a floor.
+KEY_RE_STORED_JSON = (r'(?<!\\)"(?:(?:\s|\\[nrtf])*[{\[](?:[^"\\]|\\.)*\\")?((?:[A-Za-z0-9]+_)*arms?)\\*":'
+                      r'\s*(\\*"[^"\\]*\\*"|.)')
+# Problems that mean a label was readable, or that the check cannot say. The rest are about grants.
+LABEL_KINDS = frozenset({"arm_column", "arm_key", "table_reopened", "view_unstripped", "fallback_text", "fallback_view",
+                         "blind_mark", "unswept"})
 SECTION_TIMEOUT_S = 25
 HEAVY_TIMEOUT_S = 75
 FULL_SECTION_TIMEOUT_S = 7200
@@ -227,6 +257,15 @@ def named_anywhere(root: Path = ROOT) -> set[str]:
     """Every relation some grant file or migration in the repo grants to orion_readonly."""
     files = sorted(root.glob("scripts/sql/*.sql")) + sorted(root.glob("services/*/*.sql"))
     return {r for f in files for r in granted_relations(f.read_text(errors="ignore"))}
+
+
+def rule_for(full_name: str) -> tuple[str, str]:
+    """(rule name, pattern) a column is swept with."""
+    if full_name in TRANSCRIPT_COLUMNS:
+        return "real-keys-only", KEY_RE_STRUCTURAL
+    if full_name in STORED_JSON_COLUMNS:
+        return "stored-json", KEY_RE_STORED_JSON
+    return "strict", KEY_RE
 
 
 def section_sql(col: tuple[str, ...], *, full: bool = False) -> str:
@@ -256,7 +295,7 @@ def section_sql(col: tuple[str, ...], *, full: bool = False) -> str:
         whole = (f"(SELECT {name}::text AS t FROM {rel} TABLESAMPLE SYSTEM (1) ORDER BY random() LIMIT 2000)"
                  if kind == "table" else f"(SELECT {name}::text AS t FROM {rel} LIMIT 2000)")
         src = f"{recent} UNION ALL {whole}"
-    rx = KEY_RE_STRUCTURAL if f"{rel}.{name}" in TRANSCRIPT_COLUMNS else KEY_RE
+    rx = rule_for(f"{rel}.{name}")[1]
     timeout = "0" if full else f"'{(HEAVY_TIMEOUT_S if heavy else SECTION_TIMEOUT_S) - 5}s'"
     return (f"SET statement_timeout = {timeout};\n"
             f"WITH s AS ({src}) SELECT '#rows', count(*) FROM s UNION ALL "
@@ -275,9 +314,10 @@ def _run_section(sql: str, *, full: bool = False) -> tuple[bool, list[str]]:
 
 
 def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, list[str]]] = _run_section,
-          *, full: bool = False, workers: int = 6) -> tuple[list[str], list[str], int]:
+          *, full: bool = False, workers: int = 6, detail: list[str] | None = None) -> tuple[list[str], list[str], int]:
     """(findings "rel.col key K (n matches)", unswept "rel.col", rows read). One psql call per column, a few at a time,
-    so one slow column costs only itself: what the others found is kept."""
+    so one slow column costs only itself: what the others found is kept. detail collects one line per column."""
+    detail = [] if detail is None else detail
     def one(col):
         return col, run_section(section_sql(col, full=full), full=full)
 
@@ -289,13 +329,20 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
             name = f"{col[0]}.{col[1]}"
             if not ok:
                 unswept.append(name)
+                detail.append(f"{name} rule={rule_for(name)[0]} rows=unknown unswept")
                 continue
+            rows, keys = 0, []
             for line in lines:
                 key, n = line.rsplit("|", 1)
                 if key == "#rows":
-                    rows_read += int(n or 0)
-                elif (name, key) not in ALLOWED_KEYS:
+                    rows += int(n or 0)
+                elif (name, key) in ALLOWED_KEYS:
+                    keys.append(f"{key}:{n}(allowed)")
+                else:
+                    keys.append(f"{key}:{n}")
                     found.append(f"{name} key {key} ({n} matches)")
+            rows_read += rows
+            detail.append(f"{name} rule={rule_for(name)[0]} rows={rows} keys={','.join(keys) or 'none'}")
     return found, sorted(unswept), rows_read
 
 
@@ -309,9 +356,10 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     """[(kind, text)], most serious kind first."""
     out: list[tuple[str, str]] = [("arm_column", f"orion_readonly can read {c}") for c in read(ARM_COLUMNS_SQL)]
     cols = [tuple((r.split("|") + ["", "", "", "", ""])[:5]) for r in read(JSON_COLS_SQL)]
-    found, unswept, rows_read = sweep(cols, run_section, full=full) if cols else ([], [], 0)
+    detail: list[str] = []
+    found, unswept, rows_read = sweep(cols, run_section, full=full, detail=detail) if cols else ([], [], 0)
     if stats is not None:
-        stats.update(columns=len(cols), rows=rows_read)
+        stats.update(columns=len(cols), rows=rows_read, detail=detail)
     out += [("arm_key", f"orion_readonly can read an arm key: {f}") for f in found]
     if read(DEFAULT_ACL_SQL) != ["0"]:
         out.append(("default_grant", "a default privilege grants every new public table to orion_readonly"))
@@ -386,6 +434,14 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
         print(f"ok{cover}" if not found
               else f"failed reason={found[0][0]} problems={len(found)} first={found[0][1][:160]}{cover}")
         return 1 if found else 0
+    if "--columns" in args:
+        for text in stats.get("detail", []):
+            print(f"COLUMN {text}")
+        # No columns swept is not a clean answer either.
+        bad = [t for kind, t in found if kind in LABEL_KINDS]
+        clean = not bad and stats.get("columns", 0) > 0
+        print(f"LABELS {'clean' if clean else 'NOT clean'}: {len(bad)} label problems, "
+              f"{stats.get('columns', 0)} columns, {stats.get('rows', 0)} rows read")
     if not found:
         print("ok orion_readonly: no arm column or arm key readable, no default grant, every grant written down "
               f"({stats.get('columns', 0)} JSON columns, {stats.get('rows', 0)} rows read)")

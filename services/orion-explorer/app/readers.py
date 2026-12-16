@@ -223,6 +223,7 @@ class Readers:
         self.seconds = 0.0          # every second spent reading
         self._limit_sec = 10.0
         self.starts_unread: dict[str, str] = {}     # domain -> why its starts could not be listed
+        self.graph_error: Optional[str] = None      # why there is no graph, for health
 
     def fresh(self) -> "Readers":
         """The same eyes with their own clock: one for each piece of work, so two workers never share a bill."""
@@ -406,7 +407,8 @@ class Readers:
             return False
         row = rows[0]
         got.facts.update(at=row["forecast_at"], look=row, upstream=row["upstream"])
-        self._link(got, row["region_id"])
+        # A silence has no rows to follow: the way on is the organ that fell silent, and what it did last.
+        self._link(got, row["region_id"].replace("chronicle:", "organ:", 1))
         for raw in (row["opened_json"] or {}).get("refs") or []:
             self._link(got, raw)
         return True

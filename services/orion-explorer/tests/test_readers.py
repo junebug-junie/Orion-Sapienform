@@ -73,6 +73,19 @@ def test_a_read_that_fails_is_unavailable_with_its_reason(db):
     run(go)
 
 
+def test_a_silence_leads_to_the_organ_that_fell_silent(db):
+    event(db, "reading_turn:last", "reading_turn", at=NOW - timedelta(days=1))
+    db.execute("INSERT INTO scout_look (look_id, scout, region_id, upstream, changed_since, forecast_json, forecast_at, read_at, status, opened_json, "
+               "surprise_nats, raw_nats, reach, picked_by, grading_json, independent) VALUES ('s', 'organ', 'chronicle:reading_turn', 'reading_turn', "
+               "%s, '{}', %s, %s, 'changed', '{\"refs\": []}', 5, 6, 0.5, 'explore', '{}', true)", (NOW, NOW, NOW))
+
+    async def go(r):
+        got = await r.open("scout_look:s", domain="organ")
+        assert (got.status, [x.b for x in got.links]) == ("opened", ["organ:reading_turn"])
+        assert [x.b for x in (await r.open("organ:reading_turn", domain="organ")).links] == ["reading_turn:last"]
+    run(go)
+
+
 def test_no_read_can_write(db):
     async def go(r):
         with pytest.raises(Exception, match="read-only"):

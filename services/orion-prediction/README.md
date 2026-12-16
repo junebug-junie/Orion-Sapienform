@@ -497,7 +497,7 @@ About every 24 minutes the loop makes one look, at most 60 a day:
   2026-12-27). Before that, and after a failed check, a look is `inconclusive` (`calibration_not_run`, `not_calibrated`) and has no
   surprise. The result travels in `forecast_json.calibration`.
 - **Prime's presence**. Off, or not saved for 3 ticks (`orion:prime:presence:latest`): no look starts.
-- **Shadow**. A look never leaves `scout_look`. `SCOUTS_SHADOW` is for its reader, orion-explorer: no finding while it is true.
+- **Shadow**. A look never leaves `scout_look`. Its reader, orion-explorer, has the switch (`SCOUTS_SHADOW`, there): no finding while true.
 - **Endpoints**. `GET /scouts/census?hours=6`, `GET /scouts/regions` (never reach, the arm or a score: they are hidden while the
   comparison of modes runs), `POST /scouts/regions/{id}/accept` with `{"accepted_by": "...", "ended": false}`: what the region does
   now is its new normal, or it has ended (an ended region can be accepted again). `regions_unread` says why the list of regions is

@@ -1,7 +1,7 @@
 """One look at one kind of chronicle row: forecast, store it, read, grade, finish (issue #5157, tasks C2 and C3).
 
 Design: docs/superpowers/specs/2026-12-15-mesh-sentinels-design.md ("How one look works"). Plain code, no model. Nothing here
-leaves the ledger: orion-explorer turns a ``changed`` look into a finding, and does not while SCOUTS_SHADOW is true.
+leaves the ledger: orion-explorer turns a ``changed`` look into a finding, and does not while its SCOUTS_SHADOW is true.
 
 Once a week a region is checked against its own forecast. The result travels in ``forecast_json.calibration``, from each look to the
 next, so it needs no table. A region that failed, or was never checked, has no surprise and so no finding.

@@ -103,9 +103,6 @@ class Settings(BaseSettings):
     # 6 hours, looks, and grades itself into scout_look. At most 60 looks a day, no model call. Prime's presence off (or not
     # saved for 3 ticks) starts no look. false = no loop and no routes' data; every other forecast is unaffected.
     scouts_enabled: bool = Field(True, alias="SCOUTS_ENABLED")
-    # true = shadow: a look stays in the ledger. Nothing in THIS service leaves the ledger either way; it is shown in
-    # GET /scouts/census, and the reader of scout_look (orion-explorer) makes no finding or episode while it is true.
-    scouts_shadow: bool = Field(True, alias="SCOUTS_SHADOW")
 
     # --- weather covariates (shared Open-Meteo client, orion/weather/openmeteo.py) ---
     weather_enabled: bool = Field(True, alias="PREDICTION_WEATHER_ENABLED")

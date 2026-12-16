@@ -224,7 +224,7 @@ def test_the_census_and_the_regions_tell_what_was_found_and_never_how_it_was_pic
     clock["now"] += H / 2
     assert s.step(True).status == "stable"
     got = http.get("/scouts/census?hours=6").json()
-    assert got["shadow"] is True and got["organ"]["counts"] == {"steady": 1} and got["organ"]["looked_at"] == 1
+    assert got["organ"]["counts"] == {"steady": 1} and got["organ"]["looked_at"] == 1
     clock["now"] += 7 * H
     while (look := s.step(True)) is None:
         clock["now"] += H / 4
@@ -269,7 +269,7 @@ def test_off_means_503_and_the_forecasts_go_on(monkeypatch):
 
 
 def test_a_look_never_leaves_the_ledger():
-    """SCOUTS_SHADOW: no finding and no episode is made here, whatever a look found. No bus, no model, two tables."""
+    """No finding and no episode is made here, whatever a look found. No bus, no model, two tables."""
     text = "\n".join(p.read_text() for p in (Path(sc.__file__).parent).glob("*.py"))
     assert set(re.findall(r"(?:INSERT INTO|UPDATE|DELETE FROM) (\w+)", text)) == {"scout_look", "scout_region_baseline"}
     assert not re.search(r"publish\(|httpx|requests|llm", text, re.I)

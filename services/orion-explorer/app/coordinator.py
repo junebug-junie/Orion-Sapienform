@@ -37,6 +37,7 @@ COST_OVER = timedelta(days=7)
 EARLIER = timedelta(days=28)
 VISITS_OVER = timedelta(days=90)
 MODE_TEST = timedelta(days=28)      # the comparison of modes: from its first context-led look, whatever the result
+END_TRIES = 3                       # a look whose end can not be stored is read again this often, then stored as failed without its steps
 EARLIER_WORKS = 50
 LOOKS_FOLLOWED = 5
 THINGS_CHECKED = 3
@@ -64,6 +65,7 @@ class Coordinator:
         self._last_pass: Optional[datetime] = None
         self._checked_last = False
         self._nudge = asyncio.Event()
+        self._unstored: dict[str, tuple[int, float]] = {}     # work -> how often its end was not stored, and its whole bill so far
         self.last: dict[str, Any] = {"presence": None}
         self.last_error: Optional[str] = None
 
@@ -121,6 +123,7 @@ class Coordinator:
         # The bill for choosing goes on the look that was chosen.
         work.pick_seconds = round(work.pick_seconds + self.store.seconds + self.readers.seconds, 4)
         self.store.seconds = self.readers.seconds = 0.0
+        work.db_seconds = max(work.db_seconds, self._unstored.get(work.work_id, (0, 0.0))[1])
         work.state, work.waiting_on = "running", None
         work.started_at = work.started_at or now
         await self.store.save_work(work)
@@ -131,20 +134,40 @@ class Coordinator:
             await self.now_reader.look_starts(work.work_id, work.start_ref, now)
         task = asyncio.create_task(self._run(work), name=f"look-{work.work_id}")
         self._running[work.work_id] = (work, task)
-        task.add_done_callback(lambda t: (self._running.pop(work.work_id) if self._running.get(work.work_id, (0, 0))[1] is t else None,
-                                          self._nudge.set()))
 
-    async def _run(self, work: ExplorationWorkV1) -> None:
+        def ended(t: asyncio.Task) -> None:
+            if self._running.get(work.work_id, (0, 0))[1] is t:
+                self._running.pop(work.work_id)
+            # One whose end was not stored waits for the next pass: at once would read it again without a pause.
+            if not t.cancelled() and t.result():
+                self._nudge.set()
+        task.add_done_callback(ended)
+
+    async def _run(self, work: ExplorationWorkV1) -> bool:
+        """False: how it ended is not stored."""
+        eyes, before = self.readers.fresh(), work.db_seconds
         try:
-            await (self._check if work.mode == "check" else self._explore)(work)
+            await (self._check if work.mode == "check" else self._explore)(work, eyes)
         except asyncio.CancelledError:
             raise       # the process is stopping: the row stays running, and the next start puts it back in line
         except Exception as exc:  # noqa: BLE001 -- a look that broke says so
             logger.exception("look_broke work_id=%s", work.work_id)
+            work.db_seconds = round(before + eyes.seconds, 4)
+            why = f"{type(exc).__name__}: {str(exc)[:200]}"
             try:
-                await self._finish(work, "failed", f"{type(exc).__name__}: {str(exc)[:200]}")
+                await self._finish(work, "failed", why)
             except Exception as again:  # noqa: BLE001 -- its row still says running: the next pass puts it back in line
-                logger.warning("look_end_not_stored work_id=%s err=%s", work.work_id, type(again).__name__)
+                tries = self._unstored.get(work.work_id, (0, 0.0))[0] + 1
+                self._unstored[work.work_id] = (tries, work.db_seconds)
+                logger.warning("look_end_not_stored work_id=%s tries=%d err=%s", work.work_id, tries, type(again).__name__)
+                if tries < END_TRIES:
+                    return False
+                try:
+                    await self.store.give_up(work.work_id, work.chain_id, self.now(), f"its end could not be stored: {why}"[:300], work.db_seconds)
+                except Exception:  # noqa: BLE001 -- nothing can be stored now
+                    return False
+        self._unstored.pop(work.work_id, None)
+        return True
 
     async def _finish(self, work: ExplorationWorkV1, state: str, reason: Optional[str] = None) -> None:
         now = self.now()
@@ -167,7 +190,7 @@ class Coordinator:
 
     async def _due(self, now: datetime) -> Optional[ExplorationWorkV1]:
         await self._load_starts(now)
-        for due in rules.due_domains(await self.store.last_looks(), now, {s.domain for s in self.starts}):
+        for due in rules.due_domains(await self.store.last_looks(now - COST_OVER), now, {s.domain for s in self.starts}):
             work = await self._choose("due", [s for s in self.starts if s.domain == due], now)
             if work is not None:
                 return work
@@ -187,8 +210,10 @@ class Coordinator:
                                       now, root_kind="thing", domain=start.domain, mode=mode)
 
     async def _follow_changed_looks(self, now: datetime) -> None:
-        """A sentinel asks for a follow-up by storing a changed look. One chain for each episode of a region."""
-        for row in (await self.store.changed_looks(now - 3 * DAY))[:LOOKS_FOLLOWED]:
+        """A sentinel asks for a follow-up by storing a changed look. One chain for each episode of a region, and after shadow one finding:
+        an episode still open then is followed once more. One that could not be read is tried again the next day."""
+        got = await self.store.changed_looks(now - 3 * DAY, recent=now - rules.REPEAT_WINDOW, shadow=self.s.scouts_shadow)
+        for row in got[:LOOKS_FOLLOWED]:
             ref = f"scout_look:{row['look_id']}"
             await self._open_chain(ExplorationRequestV1(start_ref=ref, why=f"{row['region_id']} changed"), now, root_kind="scout_look",
                                    domain="organ", mode="request", asked_by=ref)
@@ -230,7 +255,8 @@ class Coordinator:
             admitted_at=None if why_not else now, finished_at=now if why_not else None)
         if mode == "context_led" and not why_not:
             # Before the row exists, so the first context-led look is never readable as one. This fails: no look.
-            await self.store.open_mode_test(now + MODE_TEST)
+            # The end of a day: a closing time to the second would name the look that set it.
+            await self.store.open_mode_test((now + MODE_TEST + DAY).astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0))
         await self.store.add_work(work, new)
         if why_not:
             logger.info("look_refused chain_id=%s start=%s reason=%s", chain_id, request.start_ref, why_not)
@@ -240,8 +266,8 @@ class Coordinator:
 
     # --- one look ---------------------------------------------------------------------------------------------------------------
 
-    async def _explore(self, work: ExplorationWorkV1) -> None:
-        eyes, limits, began = self.readers.fresh(), ExplorationLimitsV1(**work.limits_json), time.monotonic()
+    async def _explore(self, work: ExplorationWorkV1, eyes: Readers) -> None:
+        limits, began = ExplorationLimitsV1(**work.limits_json), time.monotonic()
         read_before, wall_before = work.db_seconds, work.wall_seconds
         trail, failed = Trail(work.start_ref), [s.ref for s in work.steps_json if s.status != "opened"]
 
@@ -296,7 +322,9 @@ class Coordinator:
         bill()
         # The requests are in the stored result before the look ends, and in line before the chain can close.
         await self.store.save_work(work)
-        for r in asked:
+        # After a restart some may be in line already.
+        stored = {w.start_ref for w in await self.store.chain_work(work.chain_id) if w.parent_id == work.work_id}
+        for r in (r for r in asked if r.start_ref not in stored):
             kept = work.domain == "graph" and ref_kind(r.start_ref) in ("referent", "graph_node")
             await self._admit(r, work, None, self.now(), domain="graph" if kept else domain_of(r.start_ref), asked_by=f"finding:{r.finding_id}")
         await self._finish(work, "stopped" if stopped else "done", stopped)
@@ -323,7 +351,8 @@ class Coordinator:
         row = look.facts.get("look") if look else None
         drafts = [findings.deviation(row, shadow=self.s.scouts_shadow) if row else None, findings.connection(trail),
                   findings.contradiction(trail), findings.gap(trail, now)]
-        made: list[ExplorationFindingV1] = []
+        # What this look stored before a restart is still its own.
+        made = await self.store.findings(now - EARLIER, work_id=work.work_id)
         for d in filter(None, drafts):
             if not d.upstream:
                 d.upstream = str(trail.opened[d.evidence[0]].facts.get("upstream") or d.evidence[0])
@@ -348,7 +377,9 @@ class Coordinator:
                         await self._store_finding(d, work, trail, opened_before, made)
                         break
                 for thing in [t for t in f.things if findings.is_subject(t)][:THINGS_CHECKED]:
-                    d = findings.convergence(thing, await ask(self._touches, eyes, thing, now), set(trail.opened) | opened_before, now)
+                    touches = await ask(self._touches, eyes, thing, now)
+                    # 400 shuffles take up to a second: not on the loop that answers /health.
+                    d = await asyncio.to_thread(findings.convergence, thing, touches, set(trail.opened) | opened_before, now)
                     if d is not None:
                         await self._store_finding(d, work, trail, opened_before, made)
         except Exception as exc:  # noqa: BLE001 -- what was found stays, and the look says what it could not check
@@ -375,9 +406,9 @@ class Coordinator:
 
     # --- checking a possible link ---------------------------------------------------------------------------------------------------
 
-    async def _check(self, work: ExplorationWorkV1) -> None:
+    async def _check(self, work: ExplorationWorkV1, eyes: Readers) -> None:
         """Open both records. Confirmed only by what they hold; the link itself is stored by the experience graph's writer, not here."""
-        eyes, began, now = self.readers.fresh(), time.monotonic(), self.now()
+        began, now = time.monotonic(), self.now()
         got = await self.store.candidates("candidate_id = %(id)s", {"id": str(work.asked_by).split(":", 1)[1]})
         if not got:
             await self._finish(work, "failed", "the possible link is gone")
@@ -390,7 +421,7 @@ class Coordinator:
             work.steps_json.append(ExplorationStepV1(n=n, at=self.now(), ref=ref, status=o.status, reason=o.reason, more=o.more,
                                                      db_seconds=o.db_seconds, took=c.b_ref if n == 1 else None))
             work.opened_refs += [ref] if o.status == "opened" else []
-        work.db_seconds, work.wall_seconds = round(eyes.seconds, 4), round(time.monotonic() - began, 2)
+        work.db_seconds, work.wall_seconds = round(work.db_seconds + eyes.seconds, 4), round(time.monotonic() - began, 2)
         if any(o.status == "unavailable" for o in opened):
             # Not checked: it stays open and is tried again later.
             await self._finish(work, "failed", "unavailable: a record could not be read")
@@ -433,7 +464,7 @@ class Coordinator:
 
     def health(self) -> dict[str, Any]:
         return {**self.last, "running": len(self._running), "starts": len(self.starts), "last_error": self.last_error,
-                "scout_looks": self.store.looks_error or "ok", "starts_unread": self.readers.starts_unread, "graph": "ok" if self.readers.graph else "no read-only graph user",
+                "scout_looks": self.store.looks_error or "ok", "starts_unread": self.readers.starts_unread, "graph": "ok" if self.readers.graph else self.readers.graph_error,
                 "now": self.now_reader.health() if self.now_reader else None,
                 "possible_links_error": self.proposer.last_error if self.proposer else None}
 

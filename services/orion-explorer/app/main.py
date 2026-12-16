@@ -66,7 +66,14 @@ def graph_client(s: Settings) -> Any:
 
 
 def build(s: Settings, pool: Any, presence: Any) -> Coordinator:
-    store, readers = Store(pool), Readers(pool, graph=graph_client(s))
+    graph, graph_error = None, "no read-only graph user"
+    try:
+        graph, graph_error = graph_client(s), None if s.falkordb_user else graph_error
+    except Exception as exc:  # noqa: BLE001 -- it costs the graph looks, which say so, and nothing else
+        graph_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+        logger.error("graph_client_not_built %s", graph_error)
+    store, readers = Store(pool), Readers(pool, graph=graph)
+    readers.graph_error = graph_error
     clocks = {c.id: c.source.temporal_source_kind for c in load_clock_registry().clocks.values() if c.source.temporal_source_kind}
     return Coordinator(s, store, readers, presence, now_reader=NowReader(s.now_url), clock_kinds=clocks, organ_of=load_organs().organ_of,
                        proposer=Proposer(store, readers, s.chroma_url) if s.candidates_enabled else None)
@@ -96,7 +103,7 @@ async def lifespan(_: FastAPI):
         hunter = Hunter(cfg, handler=told, patterns=[PRIME_PRESENCE_CHANNEL])
         await hunter.start_background()
     logger.info("orion_explorer_started workers=%d db_seconds_per_day=%.0f graph=%s", s.workers, s.db_seconds_per_day,
-                "read-only user" if s.falkordb_user else "no user: graph reads are unavailable")
+                coordinator.readers.graph_error or "read-only user")
     try:
         yield
     finally:

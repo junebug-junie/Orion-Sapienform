@@ -278,7 +278,7 @@ None. Version 3.1 asked which organ counts may wake Prime through hunger. The mo
 
 ## Proposed schema / API changes
 
-All behind `SCOUTS_ENABLED` on orion-prediction, default on in shadow mode (`SCOUTS_SHADOW=true`): looks are stored, nothing goes to the chronicle, nothing wakes Prime. Shadow ends only after the live checks in Acceptance pass.
+All behind `SCOUTS_ENABLED` on orion-prediction, default on in shadow mode (`SCOUTS_SHADOW=true`, a key of orion-explorer, which reads the looks): looks are stored, nothing goes to the chronicle, nothing wakes Prime. Shadow ends only after the live checks in Acceptance pass.
 
 **Table `scout_look`** (migration, auto-apply allowlist shape: create table if not exists, no data change):
 

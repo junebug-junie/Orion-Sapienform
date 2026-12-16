@@ -590,8 +590,7 @@ async def health() -> dict[str, Any]:
                               "last_pass": _jsonable(bill_forecast.last_pass if bill_forecast else {})},
             "family_a": {"enabled": _settings.family_a_enabled, **_jsonable(_last_family_a),
                          **(family_a.health() if family_a else {})},
-            "scouts": {"enabled": _settings.scouts_enabled, "shadow": _settings.scouts_shadow,
-                       "regions_unread": scouts.kinds_error if scouts else None, **_jsonable(_last_scout)},
+            "scouts": {"enabled": _settings.scouts_enabled, "regions_unread": scouts.kinds_error if scouts else None, **_jsonable(_last_scout)},
             "street_rhythm": {"enabled": _settings.street_rhythm_events_enabled, **_jsonable(_last_street_rhythm),
                               "counts": dict(street_rhythm.counts) if street_rhythm else {},
                               "last_pass": street_rhythm.last if street_rhythm else {}},
@@ -611,7 +610,7 @@ def _scouts_ready() -> Scouts:
 async def scouts_census(hours: float = Query(6.0, gt=0, le=720)) -> dict[str, Any]:
     """What the sentinels found: each region's newest look of the last hours, by status. Quiet but too early to tell is counted
     apart from steady, and a region that failed its weekly check apart from one that could not be read."""
-    return {"shadow": _settings.scouts_shadow, **_jsonable(await asyncio.to_thread(_scouts_ready().census, hours))}
+    return _jsonable(await asyncio.to_thread(_scouts_ready().census, hours))
 
 
 @app.get("/scouts/regions")

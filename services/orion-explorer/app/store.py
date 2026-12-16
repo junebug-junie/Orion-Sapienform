@@ -58,11 +58,18 @@ WHERE state = 'admitted' AND waited_seconds > %(sec)s RETURNING chain_id
 """
 # The blinded columns picked_by and reach are not read: the service has no use for them.
 CHANGED_LOOKS = """
-SELECT DISTINCT ON (region_id, changed_since) look_id, region_id FROM scout_look l
-WHERE status = 'changed' AND forecast_at > %(lo)s
-  AND NOT EXISTS (SELECT 1 FROM work_chain c JOIN scout_look p ON c.root_ref = 'scout_look:' || p.look_id
-                   WHERE p.region_id = l.region_id AND p.changed_since IS NOT DISTINCT FROM l.changed_since)
-ORDER BY region_id, changed_since, forecast_at
+SELECT DISTINCT ON (l.region_id, l.changed_since) l.look_id, l.region_id FROM scout_look l
+CROSS JOIN LATERAL (
+  SELECT count(*) FILTER (WHERE w.state IN ('done', 'stopped')) AS followed, count(*) FILTER (WHERE w.state = 'failed') AS failed,
+         count(*) FILTER (WHERE w.state = ANY(%(line)s) OR w.requested_at > %(recent)s) AS lately
+    FROM scout_look p JOIN work_chain c ON c.root_ref = 'scout_look:' || p.look_id
+    JOIN exploration_work w ON w.chain_id = c.chain_id AND w.start_ref = c.root_ref
+   WHERE p.region_id = l.region_id AND p.changed_since IS NOT DISTINCT FROM l.changed_since) f
+WHERE l.status = 'changed' AND l.forecast_at > %(lo)s AND f.lately = 0 AND f.failed < 3
+  AND CASE WHEN %(shadow)s THEN f.followed = 0
+           ELSE NOT EXISTS (SELECT 1 FROM exploration_finding x JOIN scout_look p ON p.look_id = x.look_id WHERE x.kind = 'deviation'
+                             AND p.region_id = l.region_id AND p.changed_since IS NOT DISTINCT FROM l.changed_since) END
+ORDER BY l.region_id, l.changed_since, l.forecast_at
 """
 NOT_MADE_YET = {"UndefinedTable", "InsufficientPrivilege"}   # scout_look before its migration or its grant
 
@@ -103,6 +110,12 @@ class Store:
 
     async def save_work(self, work: ExplorationWorkV1) -> None:
         await self._do(SAVE_WORK, self._params(work))
+
+    async def give_up(self, work_id: str, chain_id: str, at: datetime, reason: str, db_seconds: float) -> None:
+        """The end of a look whose row can not be stored whole: without its steps and its result."""
+        await self._do("UPDATE exploration_work SET state = 'failed', reason = %(why)s, finished_at = %(at)s, db_seconds = %(sec)s "
+                       "WHERE work_id = %(w)s", {"w": work_id, "at": at, "why": reason.replace("\x00", ""), "sec": db_seconds})
+        await self.close_chain(chain_id, at)
 
     async def add_finding(self, finding: ExplorationFindingV1) -> None:
         await self._do(INSERT_FINDING, self._params(finding))
@@ -166,10 +179,11 @@ class Store:
                               "AND state <> 'refused' AND mode <> 'check'", {"lo": since})
         return [(r["start_ref"], r["kind"], r["requested_at"]) for r in rows]
 
-    async def last_looks(self) -> dict[str, datetime]:
-        """When each domain was last looked at from a start the coordinator chose. A request or a check is not that."""
+    async def last_looks(self, since: datetime) -> dict[str, datetime]:
+        """When each domain was last looked at from a start the coordinator chose. A request or a check is not that. None since: due."""
         rows = await self._do("SELECT domain, max(requested_at) AS at FROM exploration_work "
-                              "WHERE mode IN ('due', 'coverage', 'wandering', 'context_led') AND state <> 'refused' GROUP BY domain")
+                              "WHERE requested_at > %(lo)s AND mode IN ('due', 'coverage', 'wandering', 'context_led') AND state <> 'refused' "
+                              "GROUP BY domain", {"lo": since})
         return {r["domain"]: r["at"] for r in rows}
 
     async def visited(self, since: datetime) -> dict[str, datetime]:
@@ -197,10 +211,12 @@ SELECT domain, count(*) AS looks, count(*) FILTER (WHERE state = 'stopped') AS s
 FROM exploration_work WHERE finished_at > %(lo)s AND started_at IS NOT NULL AND state IN ('done', 'stopped', 'failed') AND mode <> 'check' GROUP BY domain ORDER BY domain
 """, {"lo": since})
 
-    async def changed_looks(self, since: datetime) -> list[dict]:
-        """The first changed look of each episode that no chain started from yet. No table or no grant yet: none, and health says so."""
+    async def changed_looks(self, since: datetime, *, recent: datetime, shadow: bool) -> list[dict]:
+        """The first changed look of each episode that still needs a follow-up. In shadow: none ended yet. After it: no finding yet, so
+        an episode still open makes its one then. Tried again after ``recent``, and no more once three failed. No table or no grant
+        yet: none, and health says so."""
         try:
-            rows = await self._do(CHANGED_LOOKS, {"lo": since})
+            rows = await self._do(CHANGED_LOOKS, {"lo": since, "recent": recent, "shadow": shadow, "line": list(IN_LINE)})
         except Exception as exc:  # noqa: BLE001
             if type(exc).__name__ not in NOT_MADE_YET:
                 raise
@@ -211,12 +227,13 @@ FROM exploration_work WHERE finished_at > %(lo)s AND started_at IS NOT NULL AND 
 
     # --- findings and possible links -------------------------------------------------------------------------------------------
 
-    async def findings(self, since: datetime, *, limit: int = 200, things: Optional[Sequence[str]] = None) -> list[ExplorationFindingV1]:
-        """The newest ``limit``; with ``things``, every one about any of them."""
+    async def findings(self, since: datetime, *, limit: int = 200, things: Optional[Sequence[str]] = None,
+                       work_id: Optional[str] = None) -> list[ExplorationFindingV1]:
+        """The newest ``limit``; with ``things``, every one about any of them; with ``work_id``, only that look's."""
         which = f"LIMIT {int(limit)}" if things is None else ""
         rows = await self._do(f"SELECT {', '.join(cols('exploration_finding'))} FROM exploration_finding WHERE found_at > %(lo)s "
-                              f"AND (%(t)s::text[] IS NULL OR things && %(t)s::text[]) ORDER BY found_at DESC {which}",
-                              {"lo": since, "t": None if things is None else list(things)})
+                              f"AND (%(t)s::text[] IS NULL OR things && %(t)s::text[]) AND (%(w)s::text IS NULL OR work_id = %(w)s) ORDER BY found_at DESC {which}",
+                              {"lo": since, "w": work_id, "t": None if things is None else list(things)})
         return [ExplorationFindingV1.model_validate(r) for r in rows]
 
     async def candidates(self, where: str, params: dict[str, Any], *, limit: int = 100) -> list[LinkCandidateV1]:

@@ -103,6 +103,24 @@ def test_without_the_read_only_graph_user_there_is_no_graph_client():
     assert main.graph_client(Settings(POSTGRES_URI="p", ORION_BUS_URL="r")) is None
 
 
+def test_with_a_graph_user_the_client_is_built_and_a_broken_one_costs_only_the_graph_looks(monkeypatch):
+    """The pinned redis must hold a graph module that Python 3.12 can import."""
+    pin = re.search(r"^redis\S*==(\d+)\.(\d+)", (SERVICE / "requirements.txt").read_text(), re.M)
+    assert (int(pin.group(1)), int(pin.group(2))) >= (5, 1)
+    s = Settings(POSTGRES_URI="p", ORION_BUS_URL="r", EXPLORER_FALKORDB_USER="u", EXPLORER_FALKORDB_PASSWORD="w")
+    assert main.graph_client(s) is not None and main.build(s, None, None).health()["graph"] == "ok"
+
+    def broken(_):
+        raise ModuleNotFoundError("No module named 'distutils'")
+    monkeypatch.setattr(main, "graph_client", broken)
+    assert main.build(s, None, None).health()["graph"] == "ModuleNotFoundError: No module named 'distutils'"
+
+
+def test_a_day_that_holds_no_look_is_refused_at_the_start():
+    with pytest.raises(ValueError, match="no look would ever start"):
+        Settings(POSTGRES_URI="p", ORION_BUS_URL="r", EXPLORER_DB_SECONDS_PER_DAY=29)
+
+
 def test_the_routes_show_one_chain_and_hide_the_mode_while_it_is_compared(db, monkeypatch):
     from fastapi import HTTPException
 

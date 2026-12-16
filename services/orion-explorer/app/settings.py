@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from orion.exploration.rules import mode_shares
@@ -62,6 +62,12 @@ class Settings(BaseSettings):
     def _shares(cls, text: str) -> str:
         mode_shares(parse_shares(text))
         return text
+
+    @model_validator(mode="after")
+    def _a_day_holds_one_look(self) -> "Settings":
+        if self.db_seconds_per_day < self.look_db_seconds:
+            raise ValueError("EXPLORER_DB_SECONDS_PER_DAY is less than one look may take: no look would ever start")
+        return self
 
     def shares(self, activation: str) -> dict[str, float]:
         return parse_shares(self.shares_resting if activation == "low_activity" else self.shares_aroused)

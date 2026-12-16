@@ -149,12 +149,12 @@ def test_the_first_context_led_look_starts_the_comparison_and_hides_the_mode(db)
         clock.at = datetime.now(timezone.utc)
         assert await ask("want:a") is None and window() == [] and await co.store.hiding() is False     # refused: nothing starts
         co.replay_passed = True
-        first = clock()
+        end = (clock() + timedelta(days=29)).replace(hour=0, minute=0, second=0, microsecond=0)     # at least 28 days, and no time of a look
         assert (await ask("want:b")).mode == "context_led"
-        assert window() == [(MODE_TEST_WINDOW, first + timedelta(days=28))] and await co.store.hiding() is True
+        assert window() == [(MODE_TEST_WINDOW, end)] and await co.store.hiding() is True
         clock.on(days=3)
         await ask("want:c")
-        assert window()[0][1] == first + timedelta(days=28)      # the end does not move
+        assert window()[0][1] == end      # the end does not move
         db.execute("DROP TABLE experience_blind_window")
         with pytest.raises(Exception, match="experience_blind_window"):
             await ask("want:d")
@@ -480,4 +480,109 @@ def test_a_graph_look_asks_for_graph_looks_and_a_new_chain_is_stored_whole(db):
         with pytest.raises(Exception, match="exploration_work"):
             await co._open_chain(ExplorationRequestV1(start_ref="want:w", why="t"), clock(), root_kind="scout_look", domain="organ", mode="request")
         assert db.execute("SELECT count(*) FROM work_chain WHERE root_kind = 'scout_look'").fetchone()[0] == 0
+    play(go)
+
+
+def test_an_episode_open_when_shadow_ends_makes_its_finding_then(db):
+    async def go(co, world, clock, presence):
+        add_look(db, "one")
+        look = (await co.store._do("SELECT * FROM scout_look WHERE look_id = 'one'"))[0]
+        world.add("scout_look:one", "organ:reading_turn", look=look, upstream="reading_turn")
+        world.add("organ:reading_turn")
+
+        async def passes(n=2):
+            for _ in range(n):
+                clock.on(minutes=1)
+                await co.one_pass()
+                await co.settle()
+            return [f.kind for f in await co.store.findings(NOW - timedelta(days=1))]
+        assert await passes() == [] and len(await all_work(co)) == 1
+        clock.on(hours=25)
+        assert await passes() == [] and len(await all_work(co)) == 1        # still in shadow: followed once
+        co.s = co.s.model_copy(update={"scouts_shadow": False})
+        assert await passes() == ["deviation"] and len(await all_work(co)) == 2
+        clock.on(hours=25)
+        assert await passes() == ["deviation"] and len(await all_work(co)) == 2
+    play(go)
+
+
+def test_a_follow_up_that_could_not_be_read_is_tried_the_next_day_three_times_at_most(db):
+    async def go(co, world, clock, presence):
+        add_look(db, "one")
+        world.add("scout_look:one", status="unavailable")
+        for day in range(6):
+            db.execute("UPDATE scout_look SET forecast_at = %s", (clock(),))         # the episode goes on
+            for _ in range(2):
+                clock.on(minutes=1)
+                await co.one_pass()
+                await co.settle()
+            assert [w.state for w in await all_work(co)] == ["failed"] * min(day + 1, 3)
+            clock.on(hours=25)
+    play(go, SCOUTS_SHADOW=False)
+
+
+def test_an_end_that_can_not_be_stored_waits_is_paid_for_and_stops_after_three():
+    async def go(co, world, clock, presence):
+        a_line(world, 2)
+        real = co.store.save_work
+
+        async def never_the_end(work):
+            if work.finished_at or work.result_json:
+                raise ValueError("a value the table refuses")
+            await real(work)
+        co.store.save_work = never_the_end
+        bill = []
+        for n in range(1, 4):
+            co._nudge.clear()
+            assert await co.one_pass() == 1
+            await co.settle()
+            assert co._nudge.is_set() is (n == 3)                # not at once: the next pass
+            bill.append(len(world.read))
+            clock.on(minutes=1)
+        row = (await all_work(co))[0]
+        assert (row.state, len(await all_work(co))) == ("failed", 1) and row.reason.startswith("its end could not be stored")
+        assert row.db_seconds == pytest.approx(0.5 * len(world.read)) and bill == sorted(bill) and not co._unstored
+        assert (await co.store._do("SELECT state FROM work_chain"))[0]["state"] == "closed"
+    play(go)
+
+
+def test_a_look_that_breaks_has_paid_for_what_it_read():
+    async def go(co, world, clock, presence):
+        a_line(world, 2)
+
+        async def broken(*_):
+            raise RuntimeError("a fault")
+        co._findings = broken
+        await co.one_pass()
+        await co.settle()
+        row = (await all_work(co))[0]
+        assert (row.state, row.reason, row.db_seconds) == ("failed", "RuntimeError: a fault", 1.0)
+    play(go)
+
+
+def test_a_restart_after_the_findings_were_stored_keeps_them_and_what_they_asked_for():
+    async def go(co, world, clock, presence):
+        for i in range(60):
+            world.add(f"memory_episode:m{i}", *[f"memory_episode:m{j}" for j in (3 * i + 1, 3 * i + 2, 3 * i + 3) if j < 60],
+                      at=NOW - timedelta(days=i))
+        world.start("memory_episode:m0", "memory")
+        real = co.store.save_work
+
+        async def stopped(work):
+            if work.result_json:
+                raise asyncio.CancelledError
+            await real(work)
+        co.store.save_work = stopped
+        await co.one_pass()
+        await asyncio.gather(*(t for _, t in co._running.values()), return_exceptions=True)
+        co.store.save_work = real
+        found = await co.store.findings(NOW - timedelta(days=1))
+        assert found and (await all_work(co))[0].result_json is None
+        co._running.clear()
+        clock.on(minutes=1)
+        await co.one_pass()
+        await co.settle()
+        rows = await all_work(co)
+        assert set(rows[0].result_json["findings"]) == {f.finding_id for f in await co.store.findings(NOW - timedelta(days=1))} >= {found[0].finding_id}
+        assert sum(w.parent_id == rows[0].work_id for w in rows) == 2
     play(go)

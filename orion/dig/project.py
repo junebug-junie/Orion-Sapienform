@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import secrets
+import stat
 import subprocess
 import zlib
 from dataclasses import dataclass, replace
@@ -606,6 +607,14 @@ def _assign_slot(active_n: int, used: set[Optional[int]]) -> int:
     return free[0]
 
 
+def _storable(text: Optional[str]) -> Optional[str]:
+    """Text Postgres will take. A refusal quotes a file Orion wrote: a NUL or half a surrogate pair in it would
+    fail the insert, and Prime would send the same delivery again until the deadline."""
+    if text is None:
+        return None
+    return text.replace(chr(0), "").encode("utf-8", errors="replace").decode("utf-8")[:300]
+
+
 def _new_step_row(project_id: str, correlation_id: str, produced: int,
                   artifact: Optional[str], note: Optional[str],
                   workdir: Optional[str] = None, plan_updated: Optional[bool] = None,
@@ -635,7 +644,7 @@ def _new_step_row(project_id: str, correlation_id: str, produced: int,
         review_verdict=review.verdict,
         review_quote=review.quote,
         review_commits=review.commits,
-        review_refused=review.refused,
+        review_refused=_storable(review.refused),
     )
 
 
@@ -687,13 +696,24 @@ def _git_hardened_env() -> dict[str, str]:
 
 
 def _read_text_capped(path: Path, limit: int) -> Optional[str]:
+    """The file's text, or None when it is unread, too big, or not a plain file.
+
+    O_NONBLOCK: Orion writes these folders, and opening a named pipe would otherwise hang Hub's event loop.
+    """
     try:
-        if path.stat().st_size > limit:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except (OSError, ValueError):
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             return None
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
-            return fh.read(limit)
+        with os.fdopen(os.dup(fd), "rb") as fh:
+            return fh.read(limit).decode("utf-8", errors="replace")
     except OSError:
         return None
+    finally:
+        os.close(fd)
 
 
 def _git_dir_of(workdir: Path) -> Optional[Path]:
@@ -725,7 +745,7 @@ def _git_dir_of(workdir: Path) -> Optional[Path]:
         target = pointer.parent / target
     try:
         target = target.resolve()
-    except OSError:
+    except (OSError, ValueError, RuntimeError):  # a NUL in the path, or a loop of links
         return None
     try:
         return target if target.is_dir() else None
@@ -930,7 +950,7 @@ def _objects_dir(git_dir: Path) -> Path:
             target = target.resolve()
             if target.is_dir():
                 return target / "objects"
-        except OSError:
+        except (OSError, ValueError, RuntimeError):
             pass
     return git_dir / "objects"
 
@@ -1037,8 +1057,8 @@ def _epoch_to_dt(value: Any) -> Optional[datetime]:
 
 # --- run-window credit (#4714) -----------------------------------------------------------------
 
-# Short on purpose. The carry prompt cuts the ledger line at 180 characters (issue #5000),
-# so the sha and the clock have to sit in front of the window.
+# Short on purpose. The carry prompt cuts the ledger line (LEDGER_LINE_MAX in Hub's intention_order.py),
+# and the experience label is cut at 300 characters (issue #5000), so the sha and the clock have to sit in front of the window.
 OUT_OF_WINDOW_NOTE = "outside"
 
 
@@ -1129,6 +1149,7 @@ PLAN_FILE = "PLAN.md"
 REVIEW_FILE = "REVIEW.json"
 _PLANNING_FILES = frozenset({PLAN_FILE, REVIEW_FILE})
 PLAN_ONLY_NOTE = "plan only"
+REVIEW_ONLY_NOTE = "review only"
 NO_FILES_NOTE = "commit changed no files"
 
 
@@ -1148,7 +1169,8 @@ def judge_step(before_head: Optional[str], after_head: Optional[str], *, before_
 
     First the HEAD and window rules. Then, for a credited commit, the names it changed
     (``project_plan.changed_names``: top-level name -> is it a file there now). Only the plan or the
-    review changed: produced 0, note ``plan only``. Nothing changed: produced 0. Other files changed:
+    review changed: produced 0, note ``plan only``, or ``review only`` when the plan did not change; then
+    ``plan_updated`` is True or None, never False, because no work ran ahead of the plan. Nothing changed: produced 0. Other files changed:
     produced 1, and ``plan_updated`` says whether the plan moved with them. ``changed=None`` means the
     names could not be read: the HEAD verdict stands and ``plan_updated`` stays None.
     """
@@ -1164,7 +1186,8 @@ def judge_step(before_head: Optional[str], after_head: Optional[str], *, before_
         return StepVerdict(0, None, NO_FILES_NOTE)
     plan_updated = bool(changed.get(PLAN_FILE, False))
     if set(changed) <= _PLANNING_FILES:
-        return StepVerdict(0, None, PLAN_ONLY_NOTE, plan_updated)
+        note = PLAN_ONLY_NOTE if PLAN_FILE in changed else REVIEW_ONLY_NOTE
+        return StepVerdict(0, None, note, plan_updated or None)
     return StepVerdict(produced, artifact, note, plan_updated)
 
 
@@ -1208,6 +1231,7 @@ CENSUS_KINDS = (
     "before head unread",
     "no lasting trace",
     "plan only",
+    "review only",
     "commit changed no files",
     "empty note",
 )
@@ -1230,7 +1254,7 @@ def step_note_kind(note: Optional[str]) -> str:
         return "before head unread"
     if text == NO_TRACE_NOTE:
         return "no lasting trace"
-    if text in (PLAN_ONLY_NOTE, NO_FILES_NOTE):
+    if text in (PLAN_ONLY_NOTE, REVIEW_ONLY_NOTE, NO_FILES_NOTE):
         return text
     unchecked = text.endswith(WINDOW_UNCHECKED_SUFFIX)
     body = text[:-len(WINDOW_UNCHECKED_SUFFIX)] if unchecked else text

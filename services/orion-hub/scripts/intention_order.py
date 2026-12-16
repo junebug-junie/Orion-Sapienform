@@ -36,7 +36,7 @@ and records the use. The now often cites nothing for this project (the organ's o
 Hub also reads PLAN.md from the project folder (orion/dig/project_plan.py) and shows it, or says plainly that there is
 none. Every 5th step is told to start with a review and leave REVIEW.json. At delivery Hub compares the file names in
 the commits before and after: a step that changed only the plan closes produced=0 ("plan only"), and a step that
-changed work but not the plan is marked, so the next prompt says the plan is behind. A due review is stored only when
+changed work but not the plan is marked, so the next prompt says the plan is behind. A review the prompt asked for is stored only when
 its quote is in the project's why and its commits can be read; otherwise the row says why it was refused.
 ``next_letter`` is still refused.
 """
@@ -56,6 +56,7 @@ from orion.dig.project import (
     PROJECTS_ROOT_ENV,
     AsyncpgProjectStore,
     ProjectError,
+    StepReview,
     close_project_step,
     judge_step,
     git_head,
@@ -105,6 +106,9 @@ def _step_close_is_programming_error(exc: BaseException) -> bool:
     (PR #4526 Q1): unavailable would re-order until the concern horizon.
     """
     if isinstance(exc, (TypeError, ValueError, AttributeError)):
+        return True
+    # SQLSTATE class 22: Postgres refused the value itself. Sending the same value again cannot help.
+    if str(getattr(exc, "sqlstate", None) or "").startswith("22"):
         return True
     # Match by name so tests need no asyncpg import; live Hub raises asyncpg.exceptions.DataError.
     return type(exc).__name__ in {"DataError", "InterfaceError", "InternalClientError"}
@@ -208,8 +212,8 @@ def _plan_is_behind(rows: Any) -> bool:
 
 
 def lived_source_name(summary: Optional[dict]) -> Optional[str]:
-    """``now_cites`` when the now cited this project, ``ledger`` when the prompt used the
-    step table instead, or None (``none``) when neither was handed. None is omitted on the brief.
+    """``now_cites`` when the now cited this project (the step table is shown as well), ``ledger`` when
+    only the step table had something, or None (``none``) when neither was handed. None is omitted on the brief.
     """
     if not isinstance(summary, dict):
         return None
@@ -228,7 +232,7 @@ def lived_source_name(summary: Optional[dict]) -> Optional[str]:
 
 
 def already_lived_block(summary: Optional[dict]) -> str:
-    """Lines for the carry prompt from a projects-now read, plus the step ledger when cites were empty."""
+    """Lines for the carry prompt from a projects-now read, plus the step ledger."""
     if not isinstance(summary, dict):
         return ""
     lines: list[str] = []
@@ -369,11 +373,17 @@ class IntentionDesk:
             lived = {**base, "ledger": ledger}
             closed = ledger.get("closed_steps")
             step = review_due(closed) if closed is not None else None
+            # What this prompt really asked (0 = no review), so the close never marks a step for skipping one.
+            self._carry_facts.setdefault(order.run_id, {})["review_step"] = step or 0
             src = with_project_context(
                 order, src, lived, plan=read_plan(src.workdir), behind=bool(ledger.get("plan_behind")),
                 review=review_block(step, pid) if step is not None else "")
-        request = build_carry_request(
-            order, src, head_before=head_before, head_before_ok=head_ok, lived=lived)
+        try:
+            request = build_carry_request(
+                order, src, head_before=head_before, head_before_ok=head_ok, lived=lived)
+        except ValueError as exc:
+            # The contract refuses it (a project's why of 17000 characters, say). The same order would fail again.
+            return self._result(order, "refused", detail=f"the order does not fit its contract: {exc}")
         try:
             status, body = await self.durable.submit(request.model_dump(mode="json"))
         except DurableUnavailable as exc:
@@ -520,11 +530,19 @@ class IntentionDesk:
                                   before_known: bool, workdir: str,
                                   commit_info: Optional[dict[str, Any]] = None,
                                   window: tuple[Optional[datetime], Optional[datetime]] = (None, None),
-                                  ) -> Any:
+                                  review_asked: Optional[int] = None) -> Any:
+        """``review_asked``: the review step the prompt asked for, 0 for none, None when Hub restarted since
+        the order and cannot tell. Then the count of closed steps decides, and a refusal says it is unsure."""
         changed = changed_names(workdir, before, after) if before_known else None
-        facts = await self._why_and_closed_steps(project_id)
-        step = review_due(facts[1]) if facts else None
-        review = read_review(workdir, facts[0], step) if facts and step is not None else None
+        review, step = None, review_asked
+        if review_asked != 0:
+            facts = await self._why_and_closed_steps(project_id)
+            if facts and review_asked is None:
+                step = review_due(facts[1])
+            if facts and step:
+                review = read_review(workdir, facts[0], step)
+                if review.refused and review_asked is None:
+                    review = StepReview(refused=f"may not have been asked (Hub restarted): {review.refused}")
         if review is not None:
             logger.info("project_step_review project=%s step=%s verdict=%s refused=%s",
                         project_id, step, review.verdict, review.refused)
@@ -672,7 +690,8 @@ class IntentionDesk:
                 window = self._run_window(run)
                 existing = await self._record_closed_step(
                     pid, req.correlation_id, before, after, before_known=before_known,
-                    workdir=workdir, commit_info=commit_info, window=window)
+                    workdir=workdir, commit_info=commit_info, window=window,
+                    review_asked=facts.get("review_step"))
         except ProjectError as exc:
             if str(exc) == "postgres_pool_unavailable":
                 return self._deliver_result(req, "unavailable", detail=str(exc))

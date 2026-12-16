@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -116,6 +117,9 @@ def test_close_rule_for_plan_and_work() -> None:
     assert close({"PLAN.md": False, "x.py": True}) == (1, "b", None, False)  # the plan was deleted
     assert close({"PLAN.md": True}) == (0, None, "plan only", True)
     assert close({"PLAN.md": True, "REVIEW.json": True}) == (0, None, "plan only", True)
+    # Nothing ran ahead of the plan, so the next prompt must not call it behind.
+    assert close({"REVIEW.json": True}) == (0, None, "review only", None)
+    assert close({"PLAN.md": False}) == (0, None, "plan only", None)
     assert close({}) == (0, None, "commit changed no files", None)
     assert close(None) == (1, "b", None, None)  # names unread: as before
     # No credited commit: the names never turn it into one.
@@ -152,13 +156,45 @@ def test_review_is_stored_only_with_a_real_quote_and_real_commits(repo: Path) ->
         ({"commits": ["../../x"]}, "could not be read"),
         ({"verdict": "fine"}, "not one of"),
         ({"verdict": ["stop"]}, "not one of"),
-        ({"step": 4}, "for step 4, not step 5"),  # the last review, left in the folder
+        ({"step": 4}, "for step '4', not step 5"),  # the last review, left in the folder
     ):
         got = _review(repo, **{"commits": [sha], **over})
         assert got.verdict is None and got.quote is None and got.commits is None
         assert words in (got.refused or ""), over
+    _review(repo, commits=[sha])
+    (repo / "REVIEW.json").write_bytes(b"\xef\xbb\xbf" + (repo / "REVIEW.json").read_bytes())  # a byte-order mark
+    assert pp.read_review(str(repo), WHY, 5).verdict == "on_purpose"
     (repo / "REVIEW.json").write_text("verdict: stop")
     assert "not JSON" in (pp.read_review(str(repo), WHY, 5).refused or "")
+
+
+@pytest.mark.parametrize("field", ["step", "verdict", "commits"])
+def test_a_refusal_can_always_be_stored(repo: Path, field: str) -> None:
+    """A NUL or half a surrogate pair fails the insert, and Prime re-sent such a step until its deadline."""
+    sha = _commit(repo, a__py="1")
+    for bad in ("5" + chr(0), chr(0xD800)):
+        got = _review(repo, **{"commits": [sha], field: [bad] if field == "commits" else bad})
+        row = pr._new_step_row("proj_a", "corr", 0, None, None, review=got)
+        assert row.review_refused and chr(0) not in row.review_refused
+        row.review_refused.encode("utf-8")
+    raw = pr._new_step_row("proj_a", "corr", 0, None, None,
+                           review=pr.StepReview(refused="a" + chr(0) + "b" + chr(0xD800)))
+    assert raw.review_refused == "ab?"
+
+
+def test_a_pipe_or_a_bad_path_in_git_metadata_never_hangs_or_raises(repo: Path) -> None:
+    first = _commit(repo, a__py="1")
+    second = _commit(repo, a__py="2")
+    common = repo / ".git" / "commondir"
+    common.write_bytes(b"x\x00y")
+    assert pp.changed_names(str(repo), first, second) == {"a.py": True}
+    common.unlink()
+    os.mkfifo(common)
+    code = "import sys; from orion.dig import project_plan as pp; print(pp.changed_names(*sys.argv[1:]))"
+    # In a child process with a timeout: a blocking open would hang this whole run.
+    done = subprocess.run([sys.executable, "-c", code, str(repo), first, second], capture_output=True, text=True,
+                          timeout=60, env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[3])})
+    assert done.stdout.strip() == "{'a.py': True}", done.stderr
 
 
 def test_review_block_names_the_step_the_verdicts_and_how_to_stop() -> None:

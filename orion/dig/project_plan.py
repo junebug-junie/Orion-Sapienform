@@ -30,6 +30,7 @@ from orion.dig.project import (
 PLAN_MAX_BYTES = 8000
 REVIEW_MAX_BYTES = 8000
 REVIEW_EVERY = 5
+_BYTE_ORDER_MARK = chr(0xFEFF)
 VERDICTS = ("on_purpose", "drifted", "stop")
 QUOTE_MIN_CHARS = 12
 REVIEW_COMMITS_MAX = 20
@@ -57,7 +58,8 @@ def _read_plain_file(folder: str, name: str, cap: int) -> tuple[str, str]:
     finally:
         os.close(fd)
     # errors="ignore" only bites on a character cut in half by the cap; a NUL cannot be stored in Postgres JSON.
-    text = data[:cap].decode("utf-8", errors="ignore" if len(data) > cap else "replace").replace("\x00", "").strip()
+    text = data[:cap].decode("utf-8", errors="ignore" if len(data) > cap else "replace")
+    text = text.replace("\x00", "").lstrip(_BYTE_ORDER_MARK).strip()
     if len(data) > cap:
         return "too_long", text
     return ("ok", text) if text else ("empty", "")
@@ -163,6 +165,7 @@ def review_block(step: int, project_id: str) -> str:
         f"{example}\n"
         f"verdict is one of {', '.join(VERDICTS)}. quote is copied exactly from why this project exists, at least "
         f"{QUOTE_MIN_CHARS} characters. commits are the hashes of the commits you looked at, 1 to {REVIEW_COMMITS_MAX}.\n"
+        f"A commit that changes only {REVIEW_FILE} or {PLAN_FILE} does not count as a step.\n"
         "Stopping is always allowed, and it is not a failure. The verdict alone closes nothing: to stop, also run "
         f"`python -P -m orion.dig project close {project_id}` in this turn. "
         "If the project goes on, do the step's work after the review."
@@ -196,7 +199,7 @@ def read_review(folder: str, why: str, step: int) -> StepReview:
     if not isinstance(data, dict):
         return StepReview(refused=f"{REVIEW_FILE} is not a JSON object")
     if str(data.get("step")) != str(step):
-        return StepReview(refused=f"{REVIEW_FILE} is for step {str(data.get('step'))[:20]}, not step {step}")
+        return StepReview(refused=f"{REVIEW_FILE} is for step {str(data.get('step'))[:20]!r}, not step {step}")
     verdict = data.get("verdict")
     if verdict not in VERDICTS:
         return StepReview(refused=f"verdict {str(verdict)[:40]!r} is not one of {', '.join(VERDICTS)}")
@@ -217,7 +220,7 @@ def read_review(folder: str, why: str, step: int) -> StepReview:
     for raw in named:
         full = _full_commit(folder, git_dir, str(raw).strip().lower())
         if full is None:
-            return StepReview(refused=f"commit {str(raw)[:64]!r} could not be read in the folder")
+            return StepReview(refused=f"commit {str(raw)[:64]!r} could not be read in the folder (missing, or packed by git)")
         commits.append(full)
     return StepReview(verdict=verdict, quote=quote, commits=tuple(dict.fromkeys(commits)))
 

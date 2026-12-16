@@ -853,10 +853,11 @@ def test_delivery_judges_real_commits_and_stores_the_review(tmp_path):
     store = _project_store()
     before = None
 
-    def close(corr):
+    def close(corr, asked=0):
         run = _carry(workdir=str(folder), head_before=before, head_before_ok=True)
         d = desk(run=run)
         d._project_store = store
+        d._carry_facts[intention_run_id(CID)] = {"review_step": asked}
         res = asyncio.run(d.deliver(_notes_req().model_copy(update={"correlation_id": corr})))
         assert res.status == "already_delivered", res.detail
         return store.steps[-1], res
@@ -873,9 +874,93 @@ def test_delivery_judges_real_commits_and_stores_the_review(tmp_path):
     before = git("rev-parse", "HEAD")
     review = {"step": 5, "verdict": "drifted", "quote": "map the ridge well", "commits": [before]}
     commit(map__py="2", PLAN__md="Next: north", REVIEW__json=json.dumps(review))
-    step, _res = close("c5")
+    step, _res = close("c5", asked=5)
     assert (step.produced, step.plan_updated) == (1, True)
     assert (step.review_verdict, step.review_quote, step.review_commits) == ("drifted", "map the ridge well", (before,))
+
+
+def _step_5(tmp_path, *, asked):
+    """Closes step 5 with no REVIEW.json in the folder. ``asked``: what Hub remembers of the prompt."""
+    store = _project_store()
+    for n in range(4):
+        store.record_step(PID, f"old{n}", 0, note="no lasting trace")
+    d = desk(run=_carry(workdir=str(tmp_path)))
+    d._project_store = store
+    d._head_reader = lambda path: "bbb2222"
+    if asked is not None:
+        d._carry_facts[intention_run_id(CID)] = {"review_step": asked}
+    assert asyncio.run(d.deliver(_notes_req())).status == "already_delivered"
+    return store.steps[-1]
+
+
+def test_a_step_is_never_marked_for_skipping_a_review_it_was_not_asked_for(tmp_path):
+    assert _step_5(tmp_path, asked=0).review_refused is None
+    assert _step_5(tmp_path, asked=5).review_refused == "REVIEW.json missing"
+    assert _step_5(tmp_path, asked=None).review_refused == (
+        "may not have been asked (Hub restarted): REVIEW.json missing")
+
+
+def _project_desk(monkeypatch, tmp_path, why="map the ridge"):
+    monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))
+    folder = tmp_path / PID
+    folder.mkdir(exist_ok=True)
+    return desk(row={"project_id": PID, "title": "Ridge", "why": why, "status": "active", "workdir": str(folder),
+                     "opened_at": NOW, "closed_at": None, "last_step_corr": None})
+
+
+def test_order_remembers_whether_it_asked_for_a_review(monkeypatch, tmp_path):
+    for closed, step in ((4, 5), (3, 0), (None, 0)):
+        d = _project_desk(monkeypatch, tmp_path)
+        if closed is not None:
+            d.conn.ledger_rows = [_closed(closed)]
+        else:
+            async def down(*_a):
+                raise RuntimeError("down")
+            d.conn.fetch = down
+        assert asyncio.run(d.order(order(event_ref=f"project:{PID}"))).status == "submitted"
+        assert d._carry_facts[intention_run_id(CID)]["review_step"] == step
+
+
+def test_a_why_too_long_for_the_contract_is_refused_not_raised(monkeypatch, tmp_path):
+    d = _project_desk(monkeypatch, tmp_path, why="w" * 19500)
+    res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
+    assert res.status == "refused" and "contract" in res.detail and d.durable.submitted == []
+
+
+def test_the_pool_close_stores_the_plan_and_the_review(monkeypatch, tmp_path):
+    """Live Hub closes through the asyncpg pool, not a project store: every new column reaches that insert."""
+    from orion.dig.project import _STEP_COLS, StepReview
+
+    class StepConn(Conn):
+        async def fetchrow(self, sql, *args):
+            return {"why": "map the ridge well", "closed_steps": 4} if "closed_steps" in sql else None
+
+        async def fetchval(self, sql, *args):
+            return 1
+
+    conn = StepConn(None)
+    d = desk(run=_carry(workdir=str(tmp_path)))
+    d._pool_provider = lambda: Pool(conn)
+    d._head_reader = lambda path: "bbb2222"
+    d._carry_facts[intention_run_id(CID)] = {"review_step": 5}
+    _patch_desk_global(monkeypatch, "changed_names", lambda *_a: {"map.py": True})
+    _patch_desk_global(monkeypatch, "read_review", lambda folder, why, step: StepReview(
+        "drifted", f"{why}/{step}", ("c" * 40,)))
+    assert asyncio.run(d.deliver(_notes_req())).step_produced is True
+    [args] = [call[2] for call in conn.calls if call[0] == "execute" and "INSERT INTO orion_project_step" in call[1]]
+    row = dict(zip(_STEP_COLS.split(", "), args))
+    assert (row["produced"], row["plan_updated"], row["review_verdict"], row["review_quote"], row["review_commits"],
+            row["review_refused"]) == (1, False, "drifted", "map the ridge well/5", ["c" * 40], None)
+
+
+def test_a_value_postgres_refuses_fails_closed():
+    from scripts.intention_order import _step_close_is_programming_error
+
+    class CharacterNotInRepertoireError(Exception):
+        sqlstate = "22021"
+
+    assert _step_close_is_programming_error(CharacterNotInRepertoireError("invalid byte sequence"))
 
 
 def test_notes_only_missing_head_before_ok_is_unknown():

@@ -88,7 +88,7 @@ A versioned record (working name `mind.understanding.v1`; not "situation", becau
 
 - what is going on, with evidence references;
 - what it means for each Prime concern it touches, by concern id;
-- what is unresolved;
+- which open threads it bears on, by reference (it keeps no list of its own);
 - what Mind expects next, in a form that can be checked;
 - what changed from the previous version, and which event caused it;
 - when it was formed, and from which Prime state.
@@ -116,7 +116,7 @@ Read from the schemas and the older designs on 2026-12-16. No existing record ho
 
 Two rules follow:
 
-1. **One reading of meaning, not two.** Once Prime reads Mind's version, `last_reading` becomes what Prime makes of it and chooses. If the two still say the same thing after step 1, one of them goes.
+1. **One reading of meaning, not two.** Once Prime reads Mind's version, `last_reading` becomes what Prime makes of it and chooses. If the two still say the same thing after step 1b, one of them goes.
 2. **Facts stay with their owners.** A wrong whereabouts is fixed in the situation graph, never patched over in Mind.
 
 **Against the rhythm and replicant design** (`2026-12-02`). No conflict found. That design gives eight organs a replicant, and Mind is not among them or in its list of organs without one. Its roll-up to Prime is built by code and says how far an episode spread, not what it means. Two places touch:
@@ -124,19 +124,38 @@ Two rules follow:
 - Its reverie replicant also starts from open threads. Step 4 here must be that same mechanism, not a second one.
 - It wants replicant model calls to go through a cortex verb. Mind's background runs should follow the same route, and the seat-wait gap it names (issue #4162) would apply to them too.
 
+## How this fits the Prime campaign already under way
+
+The active campaign is epic #5159, from the design in PR #5100 (`2026-12-15-prime-presence-mesh-design.md`). Stages A and B are live, Stage C is being built, Stage D is not started. The first version of this proposal missed it. This proposal is an addition to that campaign, not a second one beside it.
+
+**What the campaign does not cover.** Its Prime design never mentions Mind or the stance step. It builds what Orion is in the middle of, what processes find, and how findings reach Prime. It does not build what it all means, or how a chat turn starts from that meaning. That gap is this proposal.
+
+| This proposal wanted | The campaign already owns it | So |
+|---|---|---|
+| a list of what is live right now | the working context (Stage A stores it): references with a strength, no text | Mind does not rank what matters. It may read the warm list only after the context passes its replay test, because until then the context may steer nothing |
+| a list of what is unresolved | agenda threads (Stage D) | Mind keeps no list of its own. It points to threads, and may offer one |
+| reveries that start from what is unresolved | agenda threads, and later the replicants | step 4 waits for Stage D and starts from its threads |
+| a wake when a turn ends | turn signals and presence (Stage B, live) | use those. With presence OFF, no Mind run starts |
+| a limit on background model calls | the 600 ceiling covers replicants, explorers and investigations. Mind is in neither list | Mind's background runs need a named limit from Juniper before step 1a |
+
+**A running test limits when Prime may read Mind.** The attention winner test started on 2026-12-16 at 07:03 UTC and runs until 166 counted wins or 45 days, so to 2027-01-30 at the latest. It counts how often Prime moves after an offer. New text in Prime's frame would change how often Prime moves in both arms halfway through. The coin flip keeps the comparison fair, but the result would mix two different Primes. So Prime does not read Mind until that test ends. Stage D also adds a section to Prime's frame, so it has the same problem; that is for the campaign to settle.
+
 ## Build order
 
-Each step has something that reads its output. Each is a separate yes from Juniper.
+Each is a separate yes from Juniper. Step 1a runs in shadow: its only reader is the check on its own quality, and step 1b or 2 is the reader it is built for. If neither is approved, it is removed.
 
 | Step | Change | Proof |
 |---|---|---|
 | 0 | Accept the wrapped claims; report missing claims as an error | captured shapes as tests; live empty rate by message length |
-| 1 | Mind reads Prime and the conversation, runs after a turn, and keeps the standing version. Prime reads it in its thought frame | versions form with no turn running; Prime thoughts cite them |
+| 1a | In shadow: Mind reads Prime and the conversation, runs after a turn, and keeps the standing version. Can start beside Stage C | versions form with no turn running; the same event with different Prime concerns gives a different version |
+| 1b | Prime reads it in its thought frame, next to the Stage D section. Waits for Stage D and the end of the attention winner test | Prime thoughts cite versions |
 | 2 | Stance reads the standing version. Mind leaves the waiting path of chat | time to first word before and after; blind comparison of answers |
 | 3 | Expectations are checked through the existing prediction service | better than "nothing changes", with a significance test |
-| 4 | Reveries start from what is unresolved, and their results revise the version | a later version traces back to a reverie |
+| 4 | Reveries start from Stage D's agenda threads, and their results revise the version. Waits for Stage D | a later version traces back to a reverie |
 
-Step 1 wakes on the end of a turn only. Findings, sightings and body changes come later, one at a time.
+Step 2 does not need step 1b: chat can read the standing version while Prime does not yet. Whether a changed stance can reach the attention winner test through Prime's hand-back must be checked before step 2 ships.
+
+Step 1a wakes on the end of a turn only. Findings, sightings and body changes come later, one at a time.
 
 ## How we would know it is a cognitive system
 
@@ -158,8 +177,10 @@ Having all the boxes proves nothing. These would:
 
 1. **Where the understanding lives.** Recommended: Mind's own store, with Prime reading it. Prime's saved state rejects unknown fields, so each addition there forces a fixed rebuild order across services. It also keeps rule 4 enforceable.
 2. **Whether a stance and a reverie are the same kind of thing.** Recommended: yes, one Thought record with two triggers.
-3. **Whether step 0 ships now,** ahead of the rest. Recommended: yes. Every later step depends on it.
+3. **Whether step 0 ships now,** ahead of the rest. Recommended: yes. Every later step depends on it, and it touches nothing the campaign is building.
+4. **Whether this joins epic #5159** as its own stage. Recommended: yes, so one place owns the order.
+5. **How many background runs Mind may make a day.** Recommended: its own named limit, outside the 600, set from the measured number of conversations after step 0.
 
 ## Related
 
-`2026-10-29-orion-prime-design.md`, `2026-11-12-living-prime-one-orion-design.md`, `2026-05-02-orions-mind-service-design.md`, `2026-09-26-temporal-self-design.md`, `2026-10-07-situation-graph-design.md`, `2026-12-02-mind-rhythm-topology-and-ignition-design.md`.
+`2026-12-15-prime-presence-mesh-design.md` (epic #5159), `2026-12-15-attention-winner-steers-design.md`, `2026-10-29-orion-prime-design.md`, `2026-11-12-living-prime-one-orion-design.md`, `2026-05-02-orions-mind-service-design.md`, `2026-09-26-temporal-self-design.md`, `2026-10-07-situation-graph-design.md`, `2026-12-02-mind-rhythm-topology-and-ignition-design.md`.

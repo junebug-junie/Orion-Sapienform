@@ -26,7 +26,7 @@ Nothing on the running system. It is a design for Juniper and Orion to review. I
 
 ## What this does not do
 
-It builds nothing. It does not open the pages to recall, change any memory, or go back to weeks already finished. Whether the needed database permissions are applied live is not verified.
+It builds nothing. It does not open the pages to recall, change any memory, or go back to weeks already finished. The database permissions it needs are already in place.
 
 ## Summary
 
@@ -106,6 +106,26 @@ Orion's second answer (6 questions, same thread) changed it again:
   - Fix: the spec lists them and applies the start-of-records gate.
   - Evidence: spec, "A new label".
 
+Orion's review of this PR (11 questions, session thread 0868288afee3) changed it a third time:
+
+- Finding: the write date in the table does not look late, so the main argument seemed wrong.
+  - Fix: the argument holds, but the spec used the wrong date. 663 of the 705 memories were written on 2026-11-24 by a backfill that set `created_at` to the time of the chat. The spec now takes their date from `memory_episode_shadow`.
+  - Evidence: `scripts/backfill_episode_memory_jul_sep.py`, "Time"; live read on 2026-12-16; spec, "A separate command shows them".
+- Finding: the date inside the stored label would be read as ids if pasted into a rewrite.
+  - Fix: the parser removes the stamp first, with a test.
+  - Evidence: today's parser returns "written", "down" and the date as ids; spec, "The written-down date travels".
+- Finding: a memory id under `reflection` would add nothing.
+  - Fix: only `memory` accepts a memory id, so the date cannot be skipped.
+  - Evidence: spec, "A new label".
+- Finding: the line did not say which chat, or that a thought came from a reverie.
+  - Fix: the earliest verified chat, the same on every run, and the channel when it is not chat.
+  - Evidence: spec, "A separate command shows them".
+- Finding: a second visit to a finished week is not possible.
+  - Fix: the spec says a late build is a permanent loss for those weeks' pages.
+  - Evidence: `pick_period` in `orion/body_atlas/reminiscence.py`; spec, "Recommended next patch".
+
+A check made while answering found one more: old code shows a page that cites a memory as holding, without checking it. The spec now says so.
+
 ## Restart required
 
 ```text
@@ -115,6 +135,6 @@ No restart required.
 ## Risks / concerns
 
 - Severity: low
-- Concern: if the build lands after the night of 2026-12-26, some weeks will be written without their memories.
+- Concern: if the build lands after the night of 2026-12-26, some weeks will be written without their memories, for good.
 - Mitigation: the spec is one small PR. Building it needs Juniper's yes.
 - Issues opened: none. Issues closed: none.

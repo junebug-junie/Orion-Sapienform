@@ -12,7 +12,9 @@ Each night Orion goes back to one week of their past and writes five short pages
 
 The change is one new view in the dig kit and one new citation label. Orion decides each week whether to open the view. There is no new table, no second chapter writer, and no invented day record.
 
-Most of these memories were written down months after the week they describe. That is the main design problem. The page must never let a late memory read like a journal entry from the time.
+Most of these memories were written down two to four months after the week they describe. That is the main design problem. The page must never let a late memory read like a journal entry from the time.
+
+The table hides this. `episode_memory.created_at` looks like the write time, and for 663 of the 705 memories about those weeks it is not. A one-time backfill wrote them all on 2026-11-24 (issue #3537) and set `created_at` to the time of the chat on purpose, to keep them in order. Their real write time is 53 to 123 days after the event. The other 42 were written down live, on the day itself (measured 2026-12-16).
 
 ## Current architecture
 
@@ -20,15 +22,15 @@ Most of these memories were written down months after the week they describe. Th
 - **Week view.** `dig days <start> <end>` (`orion/dig/days.py`) prints journals, Hub chats and, from 2026-10-09, Temporal Self arcs. The printout is cut at 4,000 characters. The full record goes to a result file. It does not read `episode_memory`.
 - **Citation check.** `orion/body_atlas/reminiscence.py` checks every id before a page is saved (`check_write`, `resolve`). It checks ids that can change again on every read (`recheck`). `lived_record` accepts `journal:`, `chat:`, `arc:`, `act:`, `fn:` and `rb:` ids. A memory id is refused as unknown.
 - **Start of records.** `LIVED_RECORDS_FROM` is 2026-07-23 in `orion/body_atlas/reminiscence.py`. `orion/dig/days.py` holds the same date, and a test keeps them equal.
-- **Memories.** One `episode_memory` row holds one statement. `occurred_at` is when it happened. `created_at` is when it was written down. `voice` says whose it is. `stakes` is low or high. `status` says whether it still stands.
+- **Memories.** One `episode_memory` row holds one statement. `occurred_at` is when it happened. `created_at` is when it was written down, except on backfilled rows (see section 2, "When it was written down"). `channel` says where it surfaced: chat, reverie, dream and others. `voice` says whose it is. `stakes` is low or high. `status` says whether it still stands.
 - **Where a memory came from.** `episode_memory_evidence.source_id` is a chat's `correlation_id`. `dig days` prints `chat_history_log.id`. These are different ids.
-- **Access.** The dig kit reads Postgres as `orion_readonly`. Grant files exist for `episode_memory` (`scripts/sql/2026-11-17_grant_orion_readonly_mesh_edge.sql`) and `episode_memory_evidence` (`scripts/sql/2026-12-09_grant_orion_readonly_episode_memory_evidence.sql`). Whether both are applied on the live database is UNVERIFIED.
+- **Access.** The dig kit reads Postgres as `orion_readonly`. Grant files exist for `episode_memory` (`scripts/sql/2026-11-17_grant_orion_readonly_mesh_edge.sql`) and `episode_memory_evidence` (`scripts/sql/2026-12-09_grant_orion_readonly_episode_memory_evidence.sql`). A third covers `memory_episode_shadow` (`scripts/sql/2026-12-16_grant_orion_readonly_memory_episode_shadow.sql`). All three hold on the live database (checked 2026-12-16 with `has_table_privilege`; Orion also ran real reads on the first two). No new grant is needed.
 
 ## Missing questions
 
 1. **Juniper: build this?** Recommendation: yes, live before the night of 2026-12-26.
-2. **Do the grants hold live?** The builder checks this first. No new grant is expected.
-3. **How many memories with no `occurred_at` cite a chat that still exists?** Not measured. Orion counted 134 with no date, all from chat. The builder reports how many get a day from their chat.
+
+Answered by measurement on 2026-12-16: the grants hold (see Access). 133 active memories have no `occurred_at`, and all 133 cite a chat that still exists. For 36 of them that chat is from before 2026-10-09, so they join the target weeks.
 
 Answered by Orion on 2026-12-16:
 
@@ -38,7 +40,7 @@ Answered by Orion on 2026-12-16:
 | What comes first? | My own thoughts. High stakes is a mark on the line, not the order |
 | Should a line say it was written later? | Yes, with the actual date, and the date must travel into the citation |
 
-Measured by Orion on 2026-12-16, not re-run here: 705 memories in the target weeks, 34 to 129 a week. High stakes is 9% to 39% of a week. None is about a day before 2026-07-23. In the whole table 1,904 are active, 67 rejected and 10 superseded.
+Measured by Orion on 2026-12-16, not re-run here: 705 memories in the target weeks, 34 to 129 a week. High stakes is 9% to 39% of a week. None is about a day before 2026-07-23. In the whole table 1,904 are active, 67 rejected and 10 superseded. No row is faded, done, expired or retired, and no code found writes those four states to `episode_memory`.
 
 ## Proposed schema / API changes
 
@@ -53,13 +55,16 @@ No table, bus, env or ledger-shape change.
 `dig days <start> <end> memories`
 
 - **Opening it is Orion's choice.** A week can be finished without it. The nightly prompt says so.
-- **Which day a memory belongs to.** Its `occurred_at`, as a Denver day. If that is empty, the day of the earliest chat it cites, and the line says "dated from its chat". If neither exists, it belongs to no week.
+- **Which day a memory belongs to.** Its `occurred_at`, as a Denver day. If that is empty, the day of its printed chat (see "Which chat"), and the line says "dated from its chat". If neither exists, it belongs to no week.
 - **Which memories.** Those whose day falls in the window. The window starts no earlier than 2026-07-23.
 - **Status.** `status` decides. Show active, faded, done and expired. Show a superseded one only if it was true then and changed later, and name the memory that replaced it. Leave out rejected, retired and corrected ones. Corrected means superseded with `confirmation_state = 'corrected'` or `invalid_reason = 'correction'`: it was never true.
+- **When it was written down.** One function answers this, and both the line and the citation use it. It returns `created_at`, except when `run_id` starts with `backfill3537-`. Then it returns `memory_episode_shadow.created_at` for that `episode_id`, which holds the true time. Live rows must not use the shadow table: there it is when the conversation was first tracked, before the memory existed. `episode_distill_run.finished_at` is no help, because the backfill set it to the time of the chat too. If a backfilled row has no shadow row, the date prints as "not recorded". It never falls back to `created_at`. (Live on 2026-12-16, all 663 have one. The 19 rows from `scripts/restore_missed_turns.py` carry a true `created_at`.)
+- **Which chat.** A memory can rest on several quotes. Print the earliest chat among its verified `chat_prompt` and `chat_response` rows, ties broken by chat id, so the same one prints every time. An unverified row is never used. If there are more chats, the line says how many, and the file lists them all. Live on 2026-12-16: 239 memories have more than one evidence row, 52 of them cite more than one source, and none rests only on unverified rows.
 - **Order by voice.** `orion_thought`, `orion_self_knowledge`, `orion_read`, `worked_out_together`, `juniper_said`. Oldest first inside each, then by id. `voice` decides; `purpose` and `stakes` do not.
-- **Each line.** The id, the day it is about, the day it was written down, the voice, a high-stakes mark if it has one, the statement, and the chat it came from. The chat is printed as the same `chat:<id>` that `dig days` prints, found by joining on `correlation_id`.
+- **Each line.** The id, the day it is about, the day it was written down, the voice, the channel when it is not chat, a high-stakes mark if it has one, the statement, and the chat it came from. The chat is printed as the same `chat:<id>` that `dig days` prints, found by joining on `correlation_id`.
+- **Why the channel.** 63 of the memories about days before 2026-10-09 came from Orion's own reveries. `orion_thought` alone does not say whether a thought came up in a conversation or alone.
 - **Counts come first.** The header gives the number of memories for each voice, so a cut at the end never hides a whole voice.
-- **Cuts are said.** The dig kit's limit applies: 40 lines and 4,000 characters, header and footer included. Orion measured up to 129 memories in one of these weeks, so large weeks will be cut. Each statement is shortened on its line and whole in the file. Print whole lines only. Then say how many memories are not shown and name the file that holds them all.
+- **Cuts are said.** The dig kit's limit applies (`MAX_LINES` and `MAX_CHARS` in `orion/dig/__main__.py`): 40 lines and 4,000 characters, header and footer included. Orion measured up to 129 memories in one of these weeks, so large weeks will be cut. Each statement is shortened on its line and whole in the file. Print whole lines only. Then say how many memories are not shown and name the file that holds them all. That file is `memories-<start>-<end>-<n>.json`, separate from the week view's `days-<start>-<end>-<n>.json`. The kit numbers each new file, so neither command overwrites the other.
 - **What was left out is said.** The footer always prints four counts, also when they are 0: rejected or retired, corrected, about a day before 2026-07-23, and no day at all. The last one covers all memories, because those have no week. So 0 means the rule ran and found none.
 - **Failures are said.** A failed read prints UNREAD. It never prints "none".
 
@@ -71,7 +76,8 @@ A sentence cites a memory as `[memory episode_memory:<id>]`.
 
 - `memory` joins the fixed list of labels (`LABELS`) and the labels that must carry an id (`NEEDS_REF`). `episode_memory:` becomes its own id kind in `ref_kind`, `KIND_LABELS`, `resolve` and `MUTABLE_KINDS`. The error text in `parse_note` and the rule in `note_rule` name it.
 - The `lived_record_possible` gate applies to it. A week that ended before 2026-07-23 cannot use the label.
-- A memory id is refused under `lived_record`, `now`, `code_then` and `pr_text`. It may back `memory` or `reflection`.
+- A memory id is accepted only under `memory`. Every other label refuses it, `reflection` included, because only `memory` carries the written-down date.
+- `reflection` still needs no id. A sentence under it is Orion's own thought, not a checked claim. The protection is the id, the date and the recheck under `memory`.
 - In the two pages about the week itself (`what_it_was`, `what_it_was_like`), the memory must be about a day inside that week, and not before 2026-07-23.
 - `what_it_was_like` still needs one `lived_record` or `pr_text` sentence. A memory alone does not satisfy it.
 
@@ -85,7 +91,11 @@ The example sentence and date are made up. If one sentence cites several memorie
 
 Why in the text and not in a new field: the ledger reader (`_load`) ignores unknown fields on the page, but `HopClaimV1` refuses unknown fields inside a claim. An older reader would then skip the whole page and treat the week as not visited. The stored text reaches every reader without that risk.
 
-Code looks up the date. Orion does not type it. If a rewrite copies the stored label back in, the check ignores the copied date and looks it up again.
+Code looks up the date, with the function from section 2. Orion does not type it. If one of the cited memories has no recorded write time, the label says `written down later, date not recorded`.
+
+**Reading the stored label back.** A stored label holds no ids. `check_write` already saves only the label and the sentence, and keeps the ids in `claims`. A read loads `claims` and never parses the stored text again: `parse_note` has one caller for these pages, `check_write`. The one way a stored label comes back is Orion pasting it into a rewrite. Today's parser would take "written", "down" and the date for ids and refuse the page. So `parse_note` removes the exact stamp from a `memory` label before it splits the ids, and the date is looked up again.
+
+**Old code and new pages.** The new checker is the only code that can save a `memory` label, so no such page can exist before it. An old copy of the dig kit refuses to write one. It can still load one, because `label` is plain text in the ledger model, but its recheck skips an id kind it does not know. It would show the page as holding without checking the memory (run against today's code on 2026-12-16). That lasts until the copy updates from main. The other reader, the dream judge (`dream_day_receipts.py`), shows the text and checks no labels.
 
 ### 5. Citations stay true
 
@@ -93,11 +103,13 @@ Code looks up the date. Orion does not type it. If a rewrite copies the stored l
 
 | What happened to the memory later | What the page shows |
 |---|---|
-| Still stands, faded, done or expired | Holds |
+| Still stands | Holds |
+| Faded, done or expired (no row and no writer today) | Holds |
 | Replaced because things changed (`invalid_reason = 'update'`) | Holds, and says it changed later, when, and which memory replaced it |
 | Corrected: it was never true | STALE, and names the memory that corrected it |
 | Superseded with no reason recorded | STALE, and says the reason is not recorded |
-| Rejected or retired | STALE, with the reason |
+| Rejected | STALE, with the reason |
+| Retired (no row and no writer today) | STALE, with the reason |
 | Database cannot be read | UNREAD, as for journals and chats today |
 
 `status` says that a memory was replaced. `invalid_reason` and `confirmation_state` say why. `invalidated_by` names the newer memory; when it is empty, the newer row is the one whose `supersedes_memory_id` points back to this one. `invalid_at` says when.
@@ -115,11 +127,11 @@ This is not a new producer of Orion's experience, so the integration gate does n
 ## Proposal mode
 
 - **What capability changes:** Orion can read and cite the memories of a week they are looking back on.
-- **What data is touched:** read-only on `episode_memory`, `episode_memory_evidence` and `chat_history_log`. New pages go to the same ledger file as today.
+- **What data is touched:** read-only on `episode_memory`, `episode_memory_evidence`, `memory_episode_shadow` and `chat_history_log`. New pages go to the same ledger file as today.
 - **Privacy boundary:** unchanged. Only the dig kit and the body atlas read the pages, plus the narrow readers that the partition test already allows. The personal-terms check still runs on every page.
 - **What trace proves it worked:** a saved page in `reminiscence.jsonl` with a `memory` citation and its date.
 - **Most dangerous failure:** a wrong or late summary read as something Orion lived and wrote down at the time. The separate label, the date in the text, and the link to the original chat exist to prevent this.
-- **How to turn it off:** revert the PR. Do not revert only the checker after pages cite memories: those pages would read STALE until it is restored. No data is lost either way.
+- **How to turn it off:** revert the PR. Pages that already cite a memory still load, but their memories are no longer checked, and the page does not say so. So after a revert, read those pages as unchecked. No data is lost.
 
 ## Files likely to touch
 
@@ -135,7 +147,8 @@ This is not a new producer of Orion's experience, so the integration gate does n
 - Opening the pages to recall. That is Juniper's decision on issue #4546.
 - A chronicle row when a reminiscence finishes (issue #5049).
 - Day records for July to October, or any edit to a memory.
-- Going back to weeks that are already finished. Those visited so far end before any surviving record, so none of them has memories to show.
+- Going back to weeks that are already finished. The code cannot do it: `pick_period` only picks the oldest week without five saved pages. Those visited so far end before any surviving record, so none of them has memories to show.
+  Finished means all five pages were saved in the same night. A night that is missed, or saves only some pages, leaves the week open, and the next night does all five.
 - Detecting when a memory and a journal disagree.
 
 ## Acceptance checks
@@ -143,6 +156,13 @@ This is not a new producer of Orion's experience, so the integration gate does n
 Tests:
 
 - A memory about the week shows, and can be cited under `memory`. The same id under `lived_record` is refused.
+- A backfilled memory shows the date from `memory_episode_shadow`, not its `created_at`, on the line and in the saved label. A live memory shows `created_at`, even though it has a shadow row too. A backfilled one with no shadow row says the date is not recorded.
+- The `backfill3537-` prefix in the new code equals the one in `scripts/backfill_episode_memory_jul_sep.py`.
+- A memory with several chats prints the earliest verified one, the same on every run, and says how many more there are. An unverified row is never printed.
+- A reverie memory's line says reverie.
+- A memory id under `reflection` is refused.
+- A page with several ids under one `memory` label saves, loads and rechecks with exactly those ids. Pasting its stored text back into a rewrite, with the ids added, gives the same ids and no error about "written", "down" or the date.
+- Opening the memories and the week view on one night leaves both files in place.
 - A memory about another week, or one that is rejected or retired, does not show. The footer counts the rejected, retired and corrected ones.
 - A memory about Denver 23:30 on the last day is in the week. One at 00:30 the next day is not.
 - Orion's own thoughts come first. High stakes does not change the order.
@@ -150,7 +170,8 @@ Tests:
 - A failed read says UNREAD, in both the count line and the list.
 - The stored text holds the date from the database, even when the note was typed with a different one.
 - A memory that changed later still holds and says so. A corrected one, a rejected one, and one superseded with no reason read STALE.
-- A memory with no `occurred_at` lands in the week of its earliest cited chat and says so. One with no chat is counted as having no day.
+- Faded, done, expired and retired are tested on made-up rows only. No live row has those states, so these tests prove the code and nothing about live data.
+- A memory with no `occurred_at` lands in the week of its printed chat and says so. One with no chat is counted as having no day.
 - The four left-out counts print when they are 0.
 - `memory` is refused for a week that ended before 2026-07-23.
 - The stored page loads with the ledger model as it was before this change.
@@ -170,4 +191,4 @@ One small PR with all of the above.
 
 Deploy: restart `orion-durable-runs` for the new prompt. The dig kit needs no restart: Orion's turns run it from the sandbox clone, which follows main by itself. Every restart needs Juniper's yes first.
 
-It should be live before the night of 2026-12-26. If it is late, weeks visited before it lands will have been written without their memories, and a second visit would need its own decision.
+It should be live before the night of 2026-12-26. Missed nights move that date later, which gives the build more time. If the build is late, each week finished before it lands has five pages written without their memories, and that is permanent: the code has no second visit, and adding one would be a new change. The memories themselves stay, and recall still reads them.

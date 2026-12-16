@@ -18,7 +18,9 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve
 import attention_win_report as rep  # noqa: E402
 from orion.attention import win_offers as wo  # noqa: E402
 from orion.attention import win_report as wr  # noqa: E402
-from orion.evals.leased_llm import LaneUnavailable  # noqa: E402
+from orion.evals.leased_llm import LaneUnavailable, OperatorLane  # noqa: E402
+from orion.gpu_pool.client import Lease  # noqa: E402
+from orion.schemas.gpu_pool import GpuLeaseGrantV1  # noqa: E402
 from test_attention_win_offers import Bench  # noqa: E402
 from test_experience_now_postgres import pytestmark as needs_db, with_db  # noqa: E402
 
@@ -241,6 +243,42 @@ def test_the_named_seat_is_the_one_asked_for(monkeypatch):
     assert asked == [("agent-gpu2", rep.HOLDER), ("agent-deep", rep.HOLDER)]
 
 
+def test_a_recalled_seat_is_used_until_shortly_before_the_pools_deadline(monkeypatch):
+    """The first live rehearsal was asked for its seat after 15 s, had 10 minutes to finish, and stopped at once."""
+    lease = Lease("hold-1", GpuLeaseGrantV1(lease_id="hold-1", generation=1, role="agent-gpu2", cards=["gpu2"],
+                                            url="http://worker.invalid", served_by="w"))
+    waits = []
+
+    @asynccontextmanager
+    async def lane(name, **kw):
+        yield OperatorLane(lane=name, route="operator_agent_gpu2", holder=kw["holder"], gateway="", lease=lease)
+
+    class Bus:
+        async def rpc_request(self, channel, env, *, reply_channel, timeout_sec):
+            waits.append(timeout_sec)
+            raise TimeoutError("not answered")
+
+    def left(sec):
+        lease.recall_by = datetime.now(timezone.utc) + timedelta(seconds=sec)
+        lease.recalled.set()
+
+    monkeypatch.setattr(rep, "operator_lane", lane)
+
+    async def go():
+        async with rep.cortex_asker(Bus()) as (ask, _):
+            for sec in (None, 600, 100):
+                if sec:
+                    left(sec)
+                with pytest.raises(TimeoutError):
+                    await ask("p")
+            left(rep.LAST_CALL_SEC - 1)
+            with pytest.raises(rep.LaneRecalled):
+                await ask("p")
+
+    asyncio.run(go())
+    assert waits[:2] == [rep.ASK_TIMEOUT_SEC + 10] * 2 and 85 < waits[2] <= 100 - rep.GIVE_BACK_SEC and len(waits) == 3
+
+
 @needs_db
 def test_a_made_up_trial_with_no_effect_says_delete(tmp_path):
     async def go(b, db):
@@ -350,9 +388,9 @@ def test_a_failed_call_is_tried_again_and_a_recalled_seat_stops_the_run_and_keep
     with pytest.raises(rep.LaneRecalled):
         asyncio.run(rep.grade(ask, [item(1, "p"), item(2, "q")], tmp_path / "g.json", "27B"))
     book = json.loads((tmp_path / "g.json").read_text())
-    assert picks(book) == {"p": 1} and (book["runs"][0]["calls"], book["runs"][0]["failed"]) == (4, 2)
+    assert picks(book) == {"p": 1} and (book["runs"][0]["calls"], book["runs"][0]["failed"]) == (3, 1)
     again = asyncio.run(rep.grade(answer, [item(1, "p"), item(2, "q")], tmp_path / "g.json", "27B"))
-    assert picks(again) == {"p": 1, "q": 3} and [r["calls"] for r in again["runs"]] == [4, 2]
+    assert picks(again) == {"p": 1, "q": 3} and [r["calls"] for r in again["runs"]] == [3, 2]
 
 
 def test_a_grader_that_fails_the_easy_question_grades_nothing(tmp_path):

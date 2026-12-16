@@ -20,7 +20,8 @@ What that means:
   the hold (pool verb ``attach``). There is no direct-URL path and no fallback to one.
 * When an owner needs the seat, the pool recalls the hold. The next call (or a call the gateway
   refuses because the hold is gone) raises ``LaneRecalled``. The eval writes a partial report and
-  exits. Nothing resumes on its own (Juniper, answer 6).
+  exits. Nothing resumes on its own (Juniper, answer 6). A run of short calls can use the pool's
+  grace first: ``check(min_grace_sec=...)``.
 * The hold is released on every exit path: normal end, exception, Ctrl+C (the pool's heartbeat TTL
   ends it if the process is killed; it is not retryable, so it never re-queues for nobody).
 
@@ -35,6 +36,7 @@ import os
 import threading
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Iterator, Optional
 
 import httpx
@@ -148,10 +150,24 @@ class OperatorLane:
                 "role": self.role, "priority": OPERATOR_PRIORITY, "calls": self.calls,
                 "recalled": self.recalled_reason}
 
-    def check(self) -> None:
-        """Raise LaneRecalled once the pool has asked for the seat back (or lost the hold)."""
+    def grace_left_sec(self) -> float:
+        """Seconds until the pool ends this hold: no limit before a recall, 0 for a lost hold or a recall with no time."""
+        if self.lease.lost.is_set():
+            return 0.0
+        if not self.lease.recalled.is_set():
+            return float("inf")
+        if self.lease.recall_by is None:
+            return 0.0
+        return max(0.0, (self.lease.recall_by - datetime.now(timezone.utc)).total_seconds())
+
+    def check(self, min_grace_sec: Optional[float] = None) -> None:
+        """Raise LaneRecalled once the pool has asked for the seat back (or lost the hold). A run of short calls may pass
+        ``min_grace_sec``: it then keeps a recalled seat while that much of the pool's own grace is left."""
         if self.recalled_reason is None and self.lease.recalled.is_set():
-            self.recalled_reason = "lost" if self.lease.lost.is_set() else "recalled"
+            if self.lease.lost.is_set():
+                self.recalled_reason = "lost"
+            elif min_grace_sec is None or self.grace_left_sec() < min_grace_sec:
+                self.recalled_reason = "recalled"
         if self.recalled_reason is not None:
             self.lease.release_outcome = "cancelled"
             self.lease.release_detail = f"operator_lane_{self.recalled_reason}"

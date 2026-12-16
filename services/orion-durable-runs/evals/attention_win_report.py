@@ -48,6 +48,8 @@ GRADER_MODEL = "27B"                 # the design fixes the local 27B
 GRADER_LANE = "agent-gpu2"           # the seat the 27B runs on. Without a hold most agent calls go to another model
 HOLDER = "operator:attention-win-report"
 ASK_TIMEOUT_SEC = 180.0
+LAST_CALL_SEC = 60.0                 # a recalled seat takes no new question with less than this left
+GIVE_BACK_SEC = 10.0                 # and the last question ends this long before the pool's deadline
 TRIES = 8                            # failed calls, or answers from another model
 NOT_A_NUMBER_TRIES = 3
 RETRY_SEC = 15.0
@@ -248,6 +250,9 @@ async def grade(ask: Ask, items: Iterable[wr.Item], kept: Path, model_part: str,
         this["calls"] += 1
         try:
             return await ask(prompt)
+        except LaneRecalled:
+            this["calls"] -= 1  # the seat was gone before the question was sent
+            raise
         except Exception:
             this["failed"] += 1
             raise
@@ -338,13 +343,14 @@ async def cortex_asker(bus: Any, lane_name: str = GRADER_LANE) -> AsyncIterator[
     from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 
     async def ask(prompt: str) -> tuple[str, str]:
-        lane.check()
+        lane.check(min_grace_sec=LAST_CALL_SEC)  # asked to give the seat back: grade on while the pool's grace lasts
+        wait = min(ASK_TIMEOUT_SEC + 10, lane.grace_left_sec() - GIVE_BACK_SEC)
         corr = str(uuid4())
         reply_to = f"orion:cortex:result:{corr}"
         req = cortex_request(prompt, corr, lane.ref().model_dump(mode="json"))
         env = BaseEnvelope(kind="cortex.orch.request", source=ServiceRef(name="attention-win-report", version="1", node="athena"),
                            correlation_id=corr, reply_to=reply_to, payload=req.model_dump(mode="json"))
-        msg = await bus.rpc_request("orion:cortex:request", env, reply_channel=reply_to, timeout_sec=ASK_TIMEOUT_SEC + 10)
+        msg = await bus.rpc_request("orion:cortex:request", env, reply_channel=reply_to, timeout_sec=wait)
         decoded = bus.codec.decode(msg.get("data"))
         if not decoded.ok:
             raise RuntimeError(f"cortex reply unreadable: {decoded.error}")

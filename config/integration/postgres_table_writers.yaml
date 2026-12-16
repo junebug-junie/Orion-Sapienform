@@ -1127,6 +1127,7 @@ services:
     - public.closet_env_sample
     - public.curiosity_finding_bet
     - public.curiosity_finding_register
+    - public.curiosity_focus_request
     - public.energy_bill_actual
     - public.energy_usage_interval
     - public.gpu_pool_leases

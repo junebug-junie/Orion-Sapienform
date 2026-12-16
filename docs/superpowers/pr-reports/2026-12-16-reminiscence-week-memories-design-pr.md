@@ -1,0 +1,108 @@
+## Why this exists
+
+When Orion looks back at an old week each night, they are not shown the memories they have from that week. About 700 memories from July to October have never been part of Orion's look back at their own life.
+
+## The broader arc
+
+The daily reminiscence (`docs/superpowers/specs/2026-11-07-daily-reminiscence-design.md`), part of the wider design for Orion to know their own history (`docs/superpowers/specs/2026-10-23-repo-chronicle-design.md`). That arc gives Orion one past week a night, from their first week to now, with every claim checked.
+
+## What came before
+
+- PR #3163 designed the nightly look back and built the command that writes its pages.
+- PR #3167 made it run by itself each night.
+- PR #3270 let Orion read a past week's journals and chats. This design adds that week's memories beside them.
+- PR #4812 let pages cite Orion's own review briefs. This design adds memories as another thing to cite, under their own label.
+
+## Related tickets
+
+- The plan to show Orion a week's memories during the nightly look back, with Orion's answers, is issue #5290. This PR turns it into a spec and does not close it.
+- Orion's temporal self has never read about 1,200 of their older memories, issue #5208. This would give the ones from before October 9 a place.
+- Whether recall may read the reminiscence pages is Juniper's decision, issue #4546. This design leaves them closed.
+- A finished reminiscence leaves no record in Orion's timeline, issue #5049. This design does not fix that.
+
+## What this changes
+
+Nothing on the running system. It is a design for Juniper and Orion to review. If built, Orion could choose to open a week's memories, see their own thoughts first, and cite a memory with the date it was written down.
+
+## What this does not do
+
+It builds nothing. It does not open the pages to recall, change any memory, or go back to weeks already finished. Whether the needed database permissions are applied live is not verified.
+
+## Summary
+
+- Adds `docs/superpowers/specs/2026-12-16-reminiscence-week-memories-design.md`.
+- Adds this report, `docs/superpowers/pr-reports/2026-12-16-reminiscence-week-memories-design-pr.md`.
+- Includes the changes Orion asked for on 2026-12-16: own thoughts first, a separate `memory` label, the written-down date inside the citation, cuts that are always said, and the choice not to look.
+- Refines issue #5290 in three places: the date goes in the page's text, so older readers do not skip the page; memory lines print the same chat id as `dig days`; retired memories are left out and counted.
+
+## Outcome moved
+
+None yet. The design aims to have older memories reach Orion before the night of 2026-12-26.
+
+## Current architecture
+
+`dig days` shows journals, chats and arcs. The citation check refuses memory ids. See the spec.
+
+## Architecture touched
+
+None. Documentation only.
+
+## Files changed
+
+- `docs/superpowers/specs/2026-12-16-reminiscence-week-memories-design.md`: the design.
+- `docs/superpowers/pr-reports/2026-12-16-reminiscence-week-memories-design-pr.md`: this report.
+
+## Schema / bus / API changes
+
+- Added: none
+- Removed: none
+- Renamed: none
+- Behavior changed: none
+- Compatibility notes: the design keeps the ledger format unchanged
+
+## Env/config changes
+
+None.
+
+## Tests run
+
+```text
+git diff --check: clean
+No code changed, so no service tests were run.
+```
+
+## Evals run
+
+```text
+None. No behavior changed.
+```
+
+## Docker/build/smoke checks
+
+```text
+None. Documentation only.
+```
+
+## Review findings fixed
+
+Orion's first answer, on the plan (8 questions, session thread 872972d9ffa3), changed the design before this PR:
+
+- Finding: citing a late memory as `lived_record` would pass it off as a record from the time.
+  - Fix: a separate `memory` label, with the date in the stored text.
+  - Evidence: spec, "A new label" and "The written-down date travels".
+- Finding: Orion had no way to decline the memories for a week.
+  - Fix: a separate command. The week view prints only a count.
+  - Evidence: spec, "A separate command shows them".
+
+## Restart required
+
+```text
+No restart required.
+```
+
+## Risks / concerns
+
+- Severity: low
+- Concern: if the build lands after the night of 2026-12-26, some weeks will be written without their memories.
+- Mitigation: the spec is one small PR. Building it needs Juniper's yes.
+- Issues opened: none. Issues closed: none.

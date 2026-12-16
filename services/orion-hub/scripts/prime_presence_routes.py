@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from orion.schemas.presence import (PRIME_PRESENCE_KEY, PRIME_PRESENCE_SWITCH_KEY, PrimePresenceSwitchV1, parse_presence,
                                     presence_now, switched_off)
+from scripts.dev_universe_routes import client_allowed
 from scripts.rest_mode_routes import CSRF_HEADER_VALUE, _redis
 
 logger = logging.getLogger("orion-hub.prime_presence")
@@ -55,16 +56,19 @@ async def prime_presence_switch(body: SwitchBody, request: Request,
                                 x_requested_with: str | None = Header(default=None)) -> dict[str, Any]:
     if x_requested_with != CSRF_HEADER_VALUE or "application/json" not in request.headers.get("content-type", ""):
         raise HTTPException(403, "prime_presence_requires_hub_page")
+    client = request.client.host if request.client else None
+    if not client_allowed(client):  # a container or the LAN can reach Hub's port: only the tailnet and this host may switch
+        raise HTTPException(403, "prime_presence_tailnet_only")
     try:
         redis = _redis()
         await redis.set(PRIME_PRESENCE_SWITCH_KEY,
-                        PrimePresenceSwitchV1(off=body.off, at=datetime.now(timezone.utc), by="hub_page",
+                        PrimePresenceSwitchV1(off=body.off, at=datetime.now(timezone.utc), by=f"hub_page {client}"[:40],
                                               why=(body.why or "").strip() or None).model_dump_json())
     except HTTPException:
         raise
     except Exception as exc:  # a timeout can come after the write, so this does not say "not saved"
         raise HTTPException(503, f"prime_presence_write_unconfirmed:{type(exc).__name__}") from exc
-    logger.info("prime_presence_switch off=%s", body.off)
+    logger.info("prime_presence_switch off=%s client=%s", body.off, client)
     try:
         return await _view(redis)
     except Exception as exc:

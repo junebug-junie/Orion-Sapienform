@@ -5393,7 +5393,7 @@ Apply `manual_migration_reading_resonance.sql` before deploying the consumers. N
 
 ## Prime's OFF switch
 
-Operator Tools has a Prime button. It says what Prime is doing (resting, has a reason to look, thinking, off, not there), and a click turns Prime off or on after a confirm. Turning off asks for a reason, which may be empty; Orion can read it. Hub has no login: anyone who can open Hub can press it. Hub writes only the switch (Redis `orion:prime:presence:switch`); Prime reads it within 15 seconds. Routes: `GET /api/prime-presence/state`, `POST /api/prime-presence/switch`.
+Operator Tools has a Prime button. It says what Prime is doing (resting, has a reason to look, thinking, off, not there), and a click turns Prime off or on after a confirm. Turning off asks for a reason, which may be empty; Orion can read it. Hub has no login: the switch takes only tailnet addresses and this host, and stores the address. Hub writes only the switch (Redis `orion:prime:presence:switch`); Prime reads it within 15 seconds. Routes: `GET /api/prime-presence/state`, `POST /api/prime-presence/switch`.
 
 ## Rest mode
 

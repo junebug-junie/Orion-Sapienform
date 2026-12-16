@@ -1361,12 +1361,16 @@ per kind, Prime's now, the metric's baseline).
 
 ### Prime's presence, and the surprise message (issue #5156)
 
-`app/prime_presence.py`, `PRIME_PRESENCE_ENABLED` (ships `true`). Three things:
+`app/prime_presence.py`, `PRIME_PRESENCE_ENABLED` (ships `true`):
 
 - **History.** orion-mind saves Prime's presence and its recent changes in Redis. This service stores each change once in
   `prime_presence_event`. A message on `orion:prime:presence` makes it look at once; it also looks every minute, so a lost
-  message loses no row. Redis holds the last 200 changes; when more than that passed while this service was down, `/health`
-  `prime_presence.missed_total` counts them and the log says `prime_presence_changes_missed`. Off by the switch is
+  message loses no row. Redis holds the last 200 changes; when more than that passed while this service was down,
+  some are never stored. `/health` `prime_presence.missed_total` counts them from the rows (gaps in `seq` within an `epoch`).
+  A whole run of changes lost before its first row was stored is not counted.
+- **The switch survives Redis.** When Redis comes back older than the last switch Prime obeyed, or empty, this service puts that
+  switch back (`switch_put_back_at` in `/health`). A newer click in Hub always wins.
+- **Off time.** Off by the switch is
   `reason = 'switched_off'`; a crash or a restart is `stopped_saving`. Count only the first as time switched off.
 - **The message.** After a chronicle commit that stored a surprise hunger counts, it sends the ids once on
   `orion:temporal_self:surprise`. The commit never waits for it.

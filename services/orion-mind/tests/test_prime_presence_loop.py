@@ -128,6 +128,36 @@ def test_an_unreadable_switch_keeps_the_last_answer():
     assert saved(rt).presence == "off" and not rt.llm.calls
 
 
+def test_days_whose_letter_came_due_while_off_are_told_to_the_next_letter():
+    from orion.prime import day_letter as dl
+    rt = made()
+    rt.s.PRIME_DAY_LETTER_ENABLED = True
+    rt._day_letter_upkeep = lambda now: asyncio.sleep(0)
+    y = dl.yesterday(T0)
+    rt.day_letter = dl.finish(rt.day_letter, dl.PrimeDayLetterDoneV1(letter_date=y, outcome="written", closed_at=T0))
+    rt.bus.redis.kv[dl.DAY_LETTER_KEY] = rt.day_letter.model_dump_json()
+    switch(rt, True)
+
+    async def go():
+        await rt.load()
+        await rt.tick()
+        switch(rt, False)
+        rt.clock_box["now"] = T0 + timedelta(days=3)
+        await rt.tick()
+    asyncio.run(go())
+    stored = dl.PrimeDayLetterStateV1.model_validate_json(rt.bus.redis.kv[dl.DAY_LETTER_KEY])
+    missed = dl.missed_for(stored, y + timedelta(days=3))          # that day is yesterday now: Prime still writes it
+    assert [m.letter_date for m in missed] == [y + timedelta(days=1), y + timedelta(days=2)]
+    assert "Prime was off" in missed[0].reason and not dl.handled(stored, y + timedelta(days=3))
+
+
+def test_a_close_note_that_quotes_the_mark_keeps_its_text():
+    rt = made()
+    rt._wake_data = {"wake_road": "change", "wake_reason": "first_wake", "wake_ref": None, "wake_also": []}
+    note = rt._thought_close_note("woke: I read ' | wake_data: 1' in a note", "did nothing")
+    assert note.count(" | wake_data: ") == 1 and "did nothing" in note.split(" | wake_data: ")[0]
+
+
 def test_a_lost_switch_does_not_turn_prime_back_on():
     rt = made()
     switch(rt, True)

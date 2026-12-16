@@ -313,7 +313,7 @@ async def presence() -> dict:
         raise HTTPException(503, f"presence_unreadable:{type(exc).__name__}") from exc
     value, activation, why = presence_now(state, datetime.now(timezone.utc))
     return {"presence": value, "activation": activation, "reason": why,
-            "cause_ref": state.cause_ref if state else None, "since": state.since if state else None,
+            "cause_ref": state.cause_ref if state else None, "body": state.body if state else None, "since": state.since if state else None,
             "as_of": state.as_of if state else None, "unread": [u.ref for u in state.unread] if state else []}
 
 

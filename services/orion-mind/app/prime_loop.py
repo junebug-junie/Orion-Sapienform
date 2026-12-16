@@ -746,6 +746,8 @@ class PrimeRuntime(MindLoopRuntime):
         self.state = pres.stop_clocks(self.state, paused_from, now)
         if self._intentions_on():
             self.intentions = pres.stop_intention_clocks(self.intentions, paused_from, now)
+        if self._day_letter_on():
+            self.day_letter = dl.missed_while_off(self.day_letter, paused_from, now)
         self._clocks_moved = True
 
     def _is_off(self) -> bool:
@@ -794,6 +796,8 @@ class PrimeRuntime(MindLoopRuntime):
                     both = {PRIME_PRESENCE_KEY: saved, self.identity.state_key: self.state.model_dump_json()}
                     if self._intentions_on():
                         both[it.INTENTIONS_KEY] = self.intentions.model_dump_json()
+                    if self._day_letter_on():
+                        both[dl.DAY_LETTER_KEY] = self.day_letter.model_dump_json()
                     await self.bus.redis.mset(both)
                     self._clocks_moved = False
                 else:
@@ -1251,7 +1255,7 @@ class PrimeRuntime(MindLoopRuntime):
         return use
 
     def _thought_close_note(self, woke: str, note: str) -> str:
-        base = super()._thought_close_note(woke, note)
+        base = super()._thought_close_note(woke, note).replace(WAKE_MARK, " | wake data: ")  # quoted text is never the mark
         shown = shown_note(self._stretch_note_ids)
         # The ids go after the note's usual 500 characters, so they neither cut it nor are cut with it.
         return (f"{base[:500]} | {shown}" if shown else base[:500]) + wake_note(self._wake_data)

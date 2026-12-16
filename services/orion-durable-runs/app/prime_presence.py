@@ -13,8 +13,8 @@ from typing import Any, Callable, Iterable, Optional
 
 from orion.core.bus.bus_schemas import BaseEnvelope
 from orion.prime.hunger import SURPRISE_BAR_FLOOR
-from orion.schemas.presence import (PRIME_PRESENCE_KEY, TEMPORAL_SURPRISE_CHANNEL, TEMPORAL_SURPRISE_KIND, TemporalSurpriseV1,
-                                    parse_presence, presence_now)
+from orion.schemas.presence import (PRIME_PRESENCE_KEY, PRIME_PRESENCE_SWITCH_KEY, TEMPORAL_SURPRISE_CHANNEL, TEMPORAL_SURPRISE_KIND,
+                                    PrimePresenceSwitchV1, TemporalSurpriseV1, parse_presence, presence_now)
 from orion.temporal_self.now import stored_payload_surprise
 
 logger = logging.getLogger("orion-durable-runs.prime_presence")
@@ -26,12 +26,23 @@ PRUNE_EVERY = timedelta(hours=24)
 MAX_IDS = 20  # TemporalSurpriseV1.event_ids
 
 INSERT_EVENT_SQL = """
-INSERT INTO prime_presence_event (event_id, seq, at, presence, activation, reason, cause_ref, body, switched_by, switched_why)
-VALUES (%(event_id)s, %(seq)s, %(at)s, %(presence)s, %(activation)s, %(reason)s, %(cause_ref)s, %(body)s, %(switched_by)s,
-        %(switched_why)s)
+INSERT INTO prime_presence_event (event_id, epoch, seq, at, presence, activation, reason, cause_ref, body, switched_by,
+                                  switched_why, switched_at)
+VALUES (%(event_id)s, %(epoch)s, %(seq)s, %(at)s, %(presence)s, %(activation)s, %(reason)s, %(cause_ref)s, %(body)s, %(switched_by)s,
+        %(switched_why)s, %(switched_at)s)
 ON CONFLICT DO NOTHING
 """
-LAST_STORED_SQL = "SELECT seq FROM prime_presence_event ORDER BY stored_at DESC, seq DESC LIMIT 1"
+# Counted from the rows, so a restart of this service forgets nothing and a new epoch (seq starts at 1 again) hides nothing.
+MISSED_SQL = """
+SELECT coalesce(sum(n), 0)::bigint AS n
+FROM (SELECT max(seq) - min(seq) + 1 - count(*) AS n FROM prime_presence_event GROUP BY epoch) e
+"""
+LAST_SWITCH_SQL = """
+SELECT presence, switched_by, switched_why, switched_at FROM prime_presence_event
+WHERE switched_at IS NOT NULL ORDER BY switched_at DESC, at DESC LIMIT 1
+"""
+# Only if the key is still what was read: a click in Hub at the same moment wins.
+PUT_SWITCH_BACK_LUA = "if redis.call('get', KEYS[1]) == (ARGV[1] ~= '' and ARGV[1]) then redis.call('set', KEYS[1], ARGV[2]) return 1 end return 0"
 INSERT_READ_SQL = """
 INSERT INTO prime_surprise_read (event_id, saved_at, read_at, due_at)
 SELECT e.event_id, e.ingested_at, %(read_at)s, greatest(%(due_at)s, %(read_at)s)
@@ -50,6 +61,7 @@ class PresenceRecorder:
         self._pruned_at: Optional[datetime] = None
         self.stored_total = 0
         self.missed_total = 0  # changes Prime no longer held when this service looked again: never stored
+        self.switch_put_back_at: Optional[datetime] = None
         self.last_error: Optional[str] = None
 
     def nudge(self) -> None:
@@ -68,14 +80,12 @@ class PresenceRecorder:
             todo = [e for e in (state.recent if state else []) if e.event_id not in self._stored_seq]
             if todo or self._pruned_at is None or now - self._pruned_at >= PRUNE_EVERY:
                 async with self.pool.connection() as conn:
-                    if todo:
-                        last = await (await conn.execute(LAST_STORED_SQL)).fetchone()
-                        missed = todo[0].seq - 1 - (last["seq"] if last else 0)
-                        if missed > 0:
-                            self.missed_total += missed
-                            logger.warning("prime_presence_changes_missed count=%d before_seq=%d", missed, todo[0].seq)
                     for e in todo:
                         new += (await conn.execute(INSERT_EVENT_SQL, e.model_dump(exclude={"schema_version"}))).rowcount
+                    missed = int((await (await conn.execute(MISSED_SQL)).fetchone())["n"])
+                    if missed > self.missed_total:
+                        logger.warning("prime_presence_changes_missed total=%d", missed)
+                    self.missed_total = missed
                     if self._pruned_at is None or now - self._pruned_at >= PRUNE_EVERY:
                         if self.retention_days > 0:
                             cut = {"cut": now - timedelta(days=self.retention_days)}
@@ -83,6 +93,7 @@ class PresenceRecorder:
                             await conn.execute("DELETE FROM prime_surprise_read WHERE read_at < %(cut)s", cut)
                         self._pruned_at = now
                 self._stored_seq = dict.fromkeys(e.event_id for e in state.recent) if state else {}
+            await self._switch_is_the_last_one(redis, now)
         except Exception as exc:  # noqa: BLE001 -- said in health and once in the log; Redis still holds the changes
             why = f"{type(exc).__name__}: {str(exc)[:200]}"
             if why != self.last_error:
@@ -92,6 +103,23 @@ class PresenceRecorder:
         self.last_error = None
         self.stored_total += new
         return new
+
+    async def _switch_is_the_last_one(self, redis: Any, now: datetime) -> None:
+        """Redis can come back from an older snapshot, or empty: the switch in it is then older than the last one Prime
+        obeyed, which is stored here. Put that one back (issue #5227)."""
+        async with self.pool.connection() as conn:
+            row = await (await conn.execute(LAST_SWITCH_SQL)).fetchone()
+        if row is None:
+            return
+        raw = await asyncio.wait_for(redis.get(PRIME_PRESENCE_SWITCH_KEY), timeout=2.0)
+        if raw and PrimePresenceSwitchV1.model_validate_json(raw).at >= row["switched_at"]:
+            return
+        last = PrimePresenceSwitchV1(off=row["presence"] == "off", at=row["switched_at"], by=row["switched_by"] or "unknown",
+                                     why=row["switched_why"])
+        if await asyncio.wait_for(redis.eval(PUT_SWITCH_BACK_LUA, 1, PRIME_PRESENCE_SWITCH_KEY, raw or "", last.model_dump_json()),
+                                  timeout=2.0):
+            self.switch_put_back_at = now
+            logger.warning("prime_presence_switch_put_back off=%s switched_at=%s", last.off, last.at.isoformat())
 
     async def run_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
@@ -106,7 +134,7 @@ class PresenceRecorder:
 
     def health(self) -> dict[str, Any]:
         return {"look_sec": self.look_sec, "stored_total": self.stored_total, "missed_total": self.missed_total,
-                "last_error": self.last_error}
+                "switch_put_back_at": self.switch_put_back_at, "last_error": self.last_error}
 
 
 class SurpriseNudge:

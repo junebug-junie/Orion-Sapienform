@@ -175,20 +175,22 @@ a row with no `wake_` key had none.
 Activation is `low_activity`, `gathering` (a relevant event whose stored record no tick has read yet), `wake` (a thought is
 under way). DEEP WORK of the design is not in the code until an investigation can produce it. A thought never changes presence. While the body reads `strained` or
 `unknown`, activation stays at `low_activity`, except for a thought. The reason says which: `body_holds_down` is strained,
-`body_unread` is no usable reading, and each stored change carries the level read (`body`). The value is saved to Redis
+`body_unread` is no usable reading, and each stored change carries the level read (`body`).
+A reading that stops (`body_unread`) or comes back (`body_read`) is stored even when nothing else moved. The value is saved to Redis
 `orion:prime:presence:latest` on every save, and every 15 s while a thought waits or runs, for no longer than one thought may
 take. **A reader must use `orion/schemas/presence.py` `presence_now`: no save for 3 ticks (45 s) means off.**
 `GET /presence` answers that way. Each change goes out on `orion:prime:presence` and is stored by orion-durable-runs in
 `prime_presence_event`.
 
 **The OFF switch** is Juniper's: the Prime button in Hub's Operator Tools (Redis `orion:prime:presence:switch`). The stored
-change says what wrote it (`switched_by`; Hub has no login, so it names the door, not the person) and the reason typed
+change says what wrote it (`switched_by`: the door and the client address; Hub has no login) and the reason typed
 (`switched_why`). A lost switch key does not turn Prime back on. Off: a thought
 under way finishes, then Prime starts no thought, orders nothing and lets nothing expire. Turns are still heard; they wait in
 `orion:prime:presence:heard` (400 at most) and are taken in when Prime is back.
 Permission answers for Claude's tools go on. Back on: the time limits of concerns and of work Prime took on move forward by
 the pause. The age of a question sent to curiosity does not move: its run goes on in Hub. The day letter's deadline does not
-move either: a letter whose deadline passes while Prime is off is missed.
+move either: a letter whose deadline passes while Prime is off is missed. Back on, each day that got no letter is recorded, and
+the next letter names it.
 
 **Deploy and roll back.** orion-hub, orion-durable-runs and orion-harness-governor read Prime's saved state and refuse a shape
 they do not know. Rebuild those three before orion-mind (`scripts/service_rebuild_paths.yaml` does). To go back to an

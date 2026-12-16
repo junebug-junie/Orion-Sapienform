@@ -20,6 +20,8 @@ Epic issue #5159: give Orion a lasting presence and a mind that thinks across th
 - Build the whole presence design in four stages: issue #5159.
 - The database service that keeps Orion's records stops answering for 7 to 14 seconds at times: issue #5219. Not fixed here. This change adds one small read of Redis a minute to that service, and one short write when Prime changes state.
 
+Fixes #5227 (found in review: a Redis loss could undo the OFF switch).
+
 ## What this changes
 
 - Juniper gets a Prime button in Hub. It says whether Prime is resting, has a reason to look, is thinking, or is off. A click turns Prime off or on.
@@ -112,11 +114,12 @@ Prime's loop ticks every 15 s. It kept the changes that wake it as sentences, an
 ## Tests run
 
 ```text
-services/orion-mind/tests: 504 passed
-orion/prime/tests and the dream tests: 247 passed, then 8 more for the rollback step
-services/orion-durable-runs/tests/test_prime_presence_postgres.py, test_prime_surprise_nudge.py (real Postgres): 9 passed
+services/orion-mind/tests: 507 passed
+orion/prime/tests: 528 passed; the dream, act reader and self-monitor tests: 525 passed, 14 skipped
+services/orion-durable-runs/tests/test_prime_presence_postgres.py, test_prime_surprise_nudge.py (real Postgres): 11 passed
+the step that puts a switch back, on a real Redis of my own: shown by hand, all four cases
 other durable-runs suites this touches (experience now, chronicle, hunger SQL, roles) on the same Postgres: passed
-services/orion-hub/tests/test_prime_presence_routes.py: 5 passed; prime-presence.test.js: 3 passed
+services/orion-hub/tests/test_prime_presence_routes.py: 6 passed; prime-presence.test.js: 3 passed
 wider contract and registry tests: 3261 passed, 27 failed. 25 fail the same way alone on main's code or only fail when run together.
   2 were mine (the metric definition lock) and are fixed.
 the old state code refuses the new state and loads the state that scripts/prime_state_to_plain.py writes: shown by hand
@@ -195,6 +198,18 @@ Orion's first review (16 questions) added these:
 - Finding: a rollback left the saved presence, so the next upgrade would read the rollback as one long pause.
   - Fix: the rollback step removes it, keeps the old state 7 days, and warns when the switch is off.
   - Evidence: `test_a_rollback_takes_the_presence_away_and_says_when_the_switch_is_off`.
+- Finding (round 2): Redis coming back from an older snapshot, or empty, could undo the OFF switch (issue #5227).
+  - Fix: orion-durable-runs puts the last switch Prime obeyed back. A newer click wins.
+  - Evidence: `test_an_older_or_lost_switch_is_put_back_to_the_last_one_prime_obeyed`.
+- Finding (round 2): any container could press the switch.
+  - Fix: only tailnet addresses and this host; the address is stored.
+  - Evidence: `test_another_page_cannot_turn_prime_off`.
+- Finding (round 2): a body reading that died while Prime rested wrote nothing, and a restarted count hid gaps.
+  - Fix: its own rows (`body_unread`, `body_read`); an `epoch` for each run of `seq`; missed changes are counted from the rows.
+  - Evidence: `test_a_body_reading_that_stops_or_comes_back_is_a_row_even_when_prime_rests`, `test_changes_prime_no_longer_holds_are_counted_as_missed`.
+- Finding (round 2): letters that came due while Prime was off for days were recorded nowhere.
+  - Fix: each day is recorded, and the next letter names it.
+  - Evidence: `test_days_whose_letter_came_due_while_off_are_told_to_the_next_letter`.
 - Finding: `deep_work` was a name nothing could produce.
   - Fix: removed until an investigation can produce it.
 

@@ -30,12 +30,12 @@ def activation_of(*, thinking: bool, gathering: bool, body: str) -> Activation:
 
 
 def first(now: datetime, tick_sec: float) -> PrimePresenceV1:
-    return _change(PrimePresenceV1(since=now, as_of=now, tick_sec=tick_sec), now, "present", "low_activity", "first_start", None)
+    return _change(PrimePresenceV1(since=now, as_of=now, tick_sec=tick_sec, epoch=new_id()), now, "present", "low_activity", "first_start", None)
 
 
 def _change(s: PrimePresenceV1, at: datetime, presence: Presence, activation: Activation, reason: PresenceReason,
-            cause: Optional[str], **extra: Optional[str]) -> PrimePresenceV1:
-    event = PrimePresenceEventV1(event_id=f"presence:{new_id()}", seq=s.seq + 1, at=at, presence=presence,
+            cause: Optional[str], **extra: object) -> PrimePresenceV1:
+    event = PrimePresenceEventV1(event_id=f"presence:{new_id()}", epoch=s.epoch, seq=s.seq + 1, at=at, presence=presence,
                                  activation=activation, reason=reason, cause_ref=(cause or "")[:300] or None, **extra)
     return s.model_copy(update={"presence": presence, "activation": activation, "reason": reason, "cause_ref": event.cause_ref,
                                 "since": at, "seq": event.seq, "recent": [*s.recent, event][-RECENT_MAX:]})
@@ -69,8 +69,8 @@ def step(s: PrimePresenceV1, now: datetime, *, off: bool, thought: Optional[str]
          switch: Optional[PrimePresenceSwitchV1] = None) -> PrimePresenceV1:
     """The value now. ``thought``: the ref of the thought under way. A thought never changes presence. ``switch``: what the
     switch holds, so the row of a switch says what wrote it and why."""
-    who = {"switched_by": switch.by, "switched_why": switch.why} if switch is not None else {}
-    s = s.model_copy(update={"as_of": now})
+    who = {"switched_by": switch.by, "switched_why": switch.why, "switched_at": switch.at} if switch is not None else {}
+    had_body, s = s.body != "unknown", s.model_copy(update={"as_of": now, "body": body})
     if off:
         if s.presence == "off":
             return s
@@ -79,7 +79,10 @@ def step(s: PrimePresenceV1, now: datetime, *, off: bool, thought: Optional[str]
     if s.presence == "off":
         return _change(s, now, "present", act, "switched_on", None, body=body, **who)
     if act == s.activation:
-        return s
+        if had_body == (body != "unknown"):
+            return s
+        # A reading that stops or comes back is written even when nothing else moved: a dead reading must not look like calm.
+        return _change(s, now, "present", act, "body_unread" if had_body else "body_read", s.cause_ref, body=body)
     if act == "wake":
         why, cause = "thought_started", thought
     elif s.activation == "wake":

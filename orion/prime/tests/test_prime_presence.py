@@ -72,10 +72,18 @@ def test_no_reading_of_the_body_is_not_written_as_a_strained_body():
         assert (s.activation, s.reason) == ("gathering", "body_clear")
 
 
+def test_a_body_reading_that_stops_or_comes_back_is_a_row_even_when_prime_rests():
+    s = pres.first(T0, TICK)
+    for sec, body in ((1, "idle"), (2, "strained"), (3, "unknown"), (4, "unknown"), (5, "idle"), (6, "engaged")):
+        s = go(s, sec, body=body)
+    assert [(e.reason, e.at, e.body) for e in s.recent[1:]] == [("body_unread", at(3), "unknown"), ("body_read", at(5), "idle")]
+    assert s.body == "engaged" and len({e.epoch for e in s.recent}) == 1 and pres.first(T0, TICK).epoch != s.epoch
+
+
 def test_the_row_of_a_switch_says_what_wrote_it_and_why():
     sw = PrimePresenceSwitchV1(off=True, at=T0, by="hub_page", why="a quiet evening")
     s = pres.step(pres.first(T0, TICK), at(1), off=True, thought=None, body="idle", switch=sw)
-    assert (s.recent[-1].switched_by, s.recent[-1].switched_why) == ("hub_page", "a quiet evening")
+    assert (s.recent[-1].switched_by, s.recent[-1].switched_why, s.recent[-1].switched_at) == ("hub_page", "a quiet evening", T0)
     assert switched_off(None, s) and not switched_off(sw.model_copy(update={"off": False}), s)
     back, _ = pres.back_after_gap(pres.first(T0, TICK), at(9000))
     assert not switched_off(None, back) and not switched_off(None, None)   # a crash is never a switch

@@ -30,17 +30,19 @@ PresenceReason = Literal[
     "first_start", "switched_off", "switched_on",
     "stopped_saving", "saving_again",       # no save for STALE_TICKS; both rows are written when Prime is back
     "event_arrived", "events_read", "thought_started", "thought_ended",
-    "body_holds_down", "body_unread", "body_clear",  # strained, and no reading at all, are two different reasons
+    "body_holds_down", "body_clear",        # strained, and no longer strained
+    "body_unread", "body_read",             # no usable reading of the body, and one again: written even when nothing else moved
 ]
 
 
 class PrimePresenceEventV1(BaseModel):
-    """One change of presence or activation. ``seq`` counts up by one, so a missing row shows."""
+    """One change of presence or activation. ``seq`` counts up by one within its epoch, so a missing row can be counted."""
 
     model_config = ConfigDict(extra="ignore")
 
     schema_version: Literal["prime.presence.event.v1"] = PRIME_PRESENCE_EVENT_KIND
     event_id: str = Field(min_length=1, max_length=80)
+    epoch: str = Field(min_length=1, max_length=40)  # one run of ``seq``: a new one starts when the saved value was lost
     seq: int = Field(ge=1)
     at: AwareDatetime
     presence: Presence
@@ -50,6 +52,7 @@ class PrimePresenceEventV1(BaseModel):
     body: Optional[str] = Field(default=None, max_length=20)  # the arousal level read then; "unknown": no usable reading
     switched_by: Optional[str] = Field(default=None, max_length=40)  # switched_off, switched_on: what wrote the switch
     switched_why: Optional[str] = Field(default=None, max_length=300)
+    switched_at: Optional[AwareDatetime] = None  # when the switch was written (``at`` is when Prime read it)
 
 
 class UnreadEventV1(BaseModel):
@@ -74,7 +77,9 @@ class PrimePresenceV1(BaseModel):
     since: AwareDatetime
     as_of: AwareDatetime                    # the last save
     tick_sec: float = Field(gt=0)
+    epoch: str = Field(min_length=1, max_length=40)
     seq: int = Field(default=0, ge=0)
+    body: Optional[str] = Field(default=None, max_length=20)  # the arousal level at the last save
     unread: list[UnreadEventV1] = Field(default_factory=list)
     recent: list[PrimePresenceEventV1] = Field(default_factory=list)
 

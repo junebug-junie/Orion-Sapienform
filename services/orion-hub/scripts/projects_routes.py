@@ -34,7 +34,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, HTTPException, Request
 
 from orion.dig.project import (
-    ProjectError, assert_workdir_under_root, enabled as project_steps_enabled, projects_root, read_commit_info,
+    PLAN_FILE, ProjectError, assert_workdir_under_root, enabled as project_steps_enabled, projects_root, read_commit_info,
 )
 from orion.dig.project_plan import changed_names, read_plan
 from orion.prime.block import DEFAULT_STALE_AFTER, PRIME_STATE_KEY
@@ -240,7 +240,11 @@ def _folder_of(project: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
 
 def _plan(folder: str) -> dict[str, Any]:
     status, text = read_plan(folder)
-    return {"status": status, "next_step": next_step_of(text) if text else None, "text": text or None}
+    try:
+        changed = datetime.fromtimestamp(Path(folder, PLAN_FILE).lstat().st_mtime, timezone.utc) if text else None
+    except OSError:
+        changed = None
+    return {"status": status, "changed_at": _iso(changed), "next_step": next_step_of(text) if text else None, "text": text or None}
 
 
 def _commit(folder: str, artifact: str, run: Optional[dict[str, Any]]) -> dict[str, Any]:
@@ -314,7 +318,8 @@ def _open_run_state(run: dict[str, Any], now: datetime) -> dict[str, Any]:
     taken = f"Orion took the next step on at {_say(run.get('created_at'))}"
     control = str(run.get("control") or "")
     if control:
-        return _state("held_up", f"{taken}, and the run is now marked {control}.", run.get("created_at"))
+        said = {"paused": "It is paused.", "cancelled": "It was cancelled and is closing."}
+        return _state("held_up", f"{taken}. {said.get(control, f'It is marked {control}.')}", run.get("created_at"))
     if event == "run.started" and started:
         limit = _seconds(run.get("timeout_sec"))
         move = _dt(run.get("last_move_at"))
@@ -331,8 +336,8 @@ def _open_run_state(run: dict[str, Any], now: datetime) -> dict[str, Any]:
     # A pause is followed at once by run.waiting_resource, so the last event alone never shows it.
     paused = _dt(run.get("preempted_at"))
     if paused and event in ("run.preempted", "run.waiting_resource") and (not started or paused > started):
-        return _state("queued", f"{taken}. It was paused at {_say(paused)} for a more urgent run. It kept its place in "
-                                "line and will try again when a GPU is free.", paused)
+        return _state("queued", f"{taken}. It was paused at {_say(paused)} for a more urgent run, and has "
+                                "waited for a GPU since then.", paused)
     if started:
         return _state("queued", f"{taken}. One try started at {_say(started)} and did not finish; it waits to go on.",
                       run.get("created_at"))
@@ -454,6 +459,16 @@ def _step_card(step: dict[str, Any], folder: Optional[str], run: Optional[dict[s
     }
 
 
+def _project_of(run: dict[str, Any], owner: dict[Any, str]) -> str:
+    """The project a run belongs to. A step row that names the run wins over the run's own quote_ref, so the card
+    never tells the state of one run beside the turn of another."""
+    quoted = str(run.get("quote_ref") or "").removeprefix(QUOTE_PREFIX)
+    stepped = owner.get(run.get("correlation_id"))
+    if stepped and stepped != quoted:
+        logger.warning("projects_run_project_mismatch run=%s step_project=%s quoted=%s", run.get("run_id"), stepped, quoted)
+    return stepped or quoted
+
+
 def _unclosed(run: dict[str, Any], closed_corrs: set[Any], now: datetime) -> bool:
     if not run.get("terminal") or run.get("correlation_id") in closed_corrs:
         return False
@@ -467,10 +482,12 @@ def build_cards(projects: list[dict[str, Any]], steps: Optional[list[dict[str, A
     cards = []
     steps_on = project_steps_enabled()
     by_corr = {r.get("correlation_id"): r for r in runs or []}
+    owner = {s["correlation_id"]: s.get("project_id") for s in steps or [] if s.get("correlation_id")}
+    run_project = {r.get("run_id"): _project_of(r, owner) for r in runs or []}
     for p in projects:
         pid = str(p.get("project_id") or "")
         mine = None if steps is None else [s for s in steps if s.get("project_id") == pid]
-        my_runs = None if runs is None else [r for r in runs if r.get("quote_ref") == QUOTE_PREFIX + pid]
+        my_runs = None if runs is None else [r for r in runs if run_project[r.get("run_id")] == pid]
         folder, problem = _folder_of(p)
         step_cards = [_step_card(s, folder, by_corr.get(s.get("correlation_id")), runs is not None) for s in mine or []]
         review = next((s for s in step_cards if s["review_verdict"]), None)
@@ -481,6 +498,8 @@ def build_cards(projects: list[dict[str, Any]], steps: Optional[list[dict[str, A
         cards.append({
             "project_id": pid, "title": p.get("title"), "why": p.get("why"), "status": p.get("status"),
             "opened_at": _iso(p.get("opened_at")), "closed_at": _iso(p.get("closed_at")),
+            # False: no turn of Orion's is stored as opening it (the deploy tests look like this). None: not known.
+            "opened_in_turn": bool(p["opened_corr"]) if "opened_corr" in p else None,
             "state": state_line(p, steps=mine, runs=my_runs, prime=prime, folder_problem=problem, now=now,
                                 steps_on=steps_on),
             "step_count": None if mine is None else n_all,

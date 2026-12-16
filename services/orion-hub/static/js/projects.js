@@ -65,7 +65,7 @@
     if (!plan) return "";
     if (plan.status === "missing" || plan.status === "empty") return "Next step: no plan yet.";
     if (plan.status !== "ok" && plan.status !== "too_long") return "Next step: PLAN.md is there, but it could not be read.";
-    if (plan.next_step) return "Next step, from Orion's plan: " + plan.next_step;
+    if (plan.next_step) return "Next step, from Orion's plan" + (plan.changed_at ? " (last changed " + when(plan.changed_at) + ")" : "") + ": " + plan.next_step;
     return "Next step: the plan has no “next step” part" +
       (plan.status === "too_long" ? " in the part read here (it is too long to show whole)." : ".");
   }
@@ -131,7 +131,7 @@
       const steps = t.steps || [];
       const cut = (t.readable || 0) - steps.length;
       add(part, "text-gray-400", "What they did: " + steps.length + " of " + t.recorded + " recorded steps" + (body.running && i === 0 ? " so far" : "") + ". " +
-        (t.recorded - t.readable) + " hold no text (start-up, waiting, thinking)." + (cut > 0 ? " The earliest " + cut + " are left out." : ""));
+        (t.recorded - t.readable) + " are not shown: start-up and progress marks, and messages stored without their words." + (cut > 0 ? " The earliest " + cut + " are left out." : ""));
       const list = el(doc, "ol", "space-y-1 max-h-96 overflow-y-auto pr-1");
       list.setAttribute("data-turn-list", "1");
       steps.forEach(function (s) {
@@ -205,6 +205,7 @@
     else line(endedLine(p), "text-gray-300", "data-state");
     line("Why: " + (p.why || "no reason was recorded"));
     line("Opened " + when(p.opened_at) + ". " + (active ? countsLine(p) : ""), "text-gray-400");
+    if (p.opened_in_turn === false) line("No turn of Orion's is recorded as opening this project, so it may be a test.", "text-amber-300");
     const steps = p.steps || [];
     if (active) {
       if (steps.length) line("Last step, " + when(steps[0].closed_at) + ". " + madeLine(steps[0]));

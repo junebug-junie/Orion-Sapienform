@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -86,7 +87,8 @@ def test_a_step_past_its_time_limit_is_stuck_not_running():
 
 def test_a_paused_run_is_neither_running_nor_stuck():
     got = _line(runs=[_run(control="paused", started_at=NOW - timedelta(hours=5))])
-    assert got["code"] == "held_up" and got["text"].endswith("and the run is now marked paused.")
+    assert got["code"] == "held_up" and got["text"].endswith("It is paused.")
+    assert _line(runs=[_run(control="cancelled")])["text"].endswith("It was cancelled and is closing.")
 
 
 @pytest.mark.parametrize("event, started, code, words", [
@@ -107,7 +109,7 @@ def test_an_open_run_that_is_not_working_says_why(event, started, code, words):
 def test_a_run_paused_for_an_urgent_one_says_so(event, started):
     got = _line(runs=[_run(last_event=event, started_at=started, preempted_at=NOW - timedelta(minutes=2))])
     assert got["code"] == "queued"
-    assert "It was paused at 2026-12-16 19:58 UTC for a more urgent run. It kept its place in line" in got["text"]
+    assert "It was paused at 2026-12-16 19:58 UTC for a more urgent run, and has waited for a GPU since then." in got["text"]
 
 
 def test_an_old_pause_is_not_told_once_the_run_started_again():
@@ -324,12 +326,28 @@ def test_a_card_holds_the_plan_the_commit_the_files_and_the_review(root, monkeyp
     (card,) = body["projects"]
     assert body["ok"] and body["active"] == 1 and body["notes"] == [] and body["steps_cap"] == pr.MAX_STEPS
     assert (card["step_count"], card["produced_count"]) == (7, 6)
+    assert datetime.fromisoformat(card["plan"].pop("changed_at")).year >= 2026
     assert card["plan"] == {"status": "ok", "next_step": "add the owl lane", "text": "## Next step\nadd the owl lane"}
     first, second = card["steps"]
     assert first["commit_subject"] == HOSTILE and first["files"] == ["PLAN.md", "README"]
     assert (first["turn_link"], first["run_id"]) == ("linked", RUN)
     assert (second["turn_link"], second["run_id"], second["produced"]) == ("none", None, False)
     assert card["review"] == {"verdict": "drifted", "quote": "map the ridge well", "at": "2026-12-14T01:00:00+00:00"}
+
+
+def test_a_step_row_decides_which_project_its_run_belongs_to(root, caplog):
+    # The run's own quote_ref names another project. State and turn must still come from the same run.
+    other = "orion_project:proj_222222222222"
+    two = [_project(workdir=str(root)), _project(project_id="proj_222222222222", workdir=str(root))]
+    mine, theirs = _list(projects=two, steps=[_step(correlation_id="corr-2")], runs=[_run(quote_ref=other)])["projects"]
+    assert mine["open_run"]["run_id"] == mine["steps"][0]["run_id"] == RUN and theirs["open_run"] is None
+    assert "projects_run_project_mismatch" in caplog.text
+
+
+def test_a_project_no_turn_opened_is_told_apart(root):
+    seen = [_list(projects=[_project(workdir=str(root), **over)])["projects"][0]["opened_in_turn"]
+            for over in ({"opened_corr": "turn-1"}, {"opened_corr": ""}, {})]
+    assert seen == [True, False, None]
 
 
 def test_files_are_unknown_when_the_head_before_the_step_was_not_read(root):
@@ -512,7 +530,7 @@ const {page, textOf, openKey, tick} = require(__DOM__);
     got = json.loads(proc.stdout)
     assert got["status"] == "1 active project, 1 ended. A step is running now."
     assert "Now: A step is running since 2026-12-16 19:51 UTC." in got["closed"] and HOSTILE in got["closed"]
-    assert "Next step, from Orion's plan: add the owl lane" in got["closed"]
+    assert re.search(r"Next step, from Orion's plan \(last changed [0-9: -]+ UTC\): add the owl lane", got["closed"])
     assert got["urls"] == ["/api/projects", "/api/projects/runs/intention-bbbbbbbbbbbbbbbb"]
     assert "Files and folders changed (top level): PLAN.md, README" in got["open"]
     assert "Orion's closing reply" in got["open"] and "4 of 9 recorded steps" in got["open"]

@@ -30,14 +30,16 @@ NOW = datetime(2026, 12, 16, 20, 0, tzinfo=timezone.utc)
 PID = "proj_111111111111"
 DONE, OPEN, OTHER = "intention-" + "a" * 16, "intention-" + "b" * 16, "intention-" + "c" * 16
 
-# Owned by orion-durable-runs (app/resource_store.py) and the harness; only the columns the card reads.
-TABLES = """
-CREATE TABLE durable_admission_runs (run_id text PRIMARY KEY, request jsonb, created_at timestamptz, control text,
-                                     terminal text, updated_at timestamptz);
-CREATE TABLE durable_resource_events (entry_id text PRIMARY KEY, run_id text, event text, generated_at timestamptz,
-                                      payload jsonb);
-CREATE TABLE harness_turn_trace (correlation_id varchar PRIMARY KEY, run_artifact jsonb, updated_at timestamp)
-"""
+# The run tables come from their real migration. harness_turn_trace has none (orion-sql-writer's model makes it), so
+# this copy holds the columns the card reads and the test below checks them against that model.
+TRACE_COLUMNS = {"correlation_id": "varchar PRIMARY KEY", "run_artifact": "jsonb", "updated_at": "timestamp"}
+
+
+def test_the_turn_trace_copy_matches_the_real_model() -> None:
+    model = (REPO_ROOT / "services/orion-sql-writer/app/models/harness_turn_trace.py").read_text()
+    real = dict(re.findall(r"^    (\w+) = Column\((\w+)", model, re.MULTILINE))
+    assert {c: real.get(c) for c in TRACE_COLUMNS} == {
+        "correlation_id": "String", "run_artifact": "_JSONB", "updated_at": "DateTime"}
 
 
 async def _run_sql(conn, name: str) -> None:
@@ -99,8 +101,8 @@ def test_each_step_finds_its_own_turn_before_and_after_migration_v5(monkeypatch)
             async with pool.acquire() as conn:
                 await _run_sql(conn, "manual_migration_orion_project_v5.sql")
                 await _run_sql(conn, "manual_migration_orion_record_v1.sql")
-                for stmt in TABLES.split(";"):
-                    await conn.execute(stmt)
+                await _run_sql(conn, "manual_migration_durable_resource_admission_v1.sql")
+                await conn.execute(f"CREATE TABLE harness_turn_trace ({', '.join(f'{c} {t}' for c, t in TRACE_COLUMNS.items())})")
                 await conn.execute("UPDATE orion_project_step SET review_verdict = 'stop' WHERE step_id = 'step_001'")
                 await _run(conn, DONE, "corr-0", "completed")
                 await _run(conn, OPEN, "corr-new", None)

@@ -96,13 +96,13 @@ None.
 ## Tests run
 
 ```text
-tests/test_projects_routes.py + tests/test_wants_routes.py   63 passed
-tests/test_projects_routes_pg.py (throwaway postgres:15)      1 passed
+tests/test_projects_routes.py + tests/test_wants_routes.py   65 passed
+tests/test_projects_routes_pg.py (throwaway postgres:15)      2 passed
 Hub page tests, wants, memory pages, intention order        125 passed
-node --test on every Hub *.test.js                          533 passed, 0 failed
+node --test on every Hub *.test.js                          534 passed, 0 failed
 ```
 
-Ten breaks were made on purpose: the pause for an urgent run, the two joins, the event list, the used-concern check, the unread-tables check, the folder check, the git guard, the lost-arguments text and the unread commit before a step. Each one turned a test red. The git guard's test did not at first; it was fixed.
+Eleven breaks were made on purpose: the pause for an urgent run, which project a run belongs to, the two joins, the event list, the used-concern check, the unread-tables check, the folder check, the git guard, the lost-arguments text and the unread commit before a step. Each one turned a test red. The git guard's test did not at first; it was fixed.
 
 Static gates run by hand and green: blocking routes, env parity, sentience instruments, chat route, integration seam, cortex routing, hostname refs, personal terms.
 
@@ -140,11 +140,23 @@ None. The card has no model output or scored behavior to measure.
   - Evidence: tests for each.
 
 - Finding (Orion's first review): a run paused for a more urgent one read as a try that "did not finish".
-  - Fix: the card says it was paused, when, and that it kept its place in line. It compares the pause with the last start, because `run.waiting_resource` or `run.retrying` followed every one of the 19 pauses on record. The last event alone would not show it.
+  - Fix: the card says it was paused, and since when it waits for a GPU. It compares the pause with the last start, because `run.waiting_resource` or `run.retrying` followed every one of the 19 pauses on record. The last event alone would not show it.
   - Evidence: `test_a_run_paused_for_an_urgent_one_says_so`, and the same case on a real Postgres. No project step has been paused yet, so it is UNVERIFIED on a live one.
 - Finding (Orion's first review): the "Started" text was built from a split word.
   - Fix: two whole strings.
   - Evidence: `projects.test.js`
+
+- Finding (Orion's second review): a project's runs were matched by one id and a step's turn by another, so the two could disagree.
+  - Fix: one rule. A step row that names a run decides its project; the run's own note is used only before a step exists. A disagreement is logged as `projects_run_project_mismatch`.
+  - Evidence: `test_a_step_row_decides_which_project_its_run_belongs_to`
+- Finding (Orion's second review): the Postgres test used a hand-made copy of the run tables.
+  - Fix: it applies their real migration. The turn record has no migration that creates it, so its three columns are checked against the real model.
+  - Evidence: `test_projects_routes_pg.py`
+- Finding (Orion's second review): unclear or wrong words. "Marked cancelled" was a raw stored value, "thinking" was a guess, and a promise to try again went further than the facts.
+  - Fix: all three now say only what is stored.
+- Finding (Orion's second review): four deploy tests look like Orion's projects, and the plan line had no date.
+  - Fix: a project that no turn of Orion's opened says so. The plan line says when the file last changed.
+  - Evidence: `test_a_project_no_turn_opened_is_told_apart`, `projects.test.js`
 
 Also found while testing: Hub's Python 3.10 refuses times with one or two decimals, which Postgres does write. They are now read.
 

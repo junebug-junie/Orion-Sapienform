@@ -35,6 +35,7 @@ test("the plan line: none, unreadable, no such part, and the step", () => {
   assert.match(api.planLine({ status: "ok", text: "x" }), /no “next step” part\.$/);
   assert.match(api.planLine({ status: "too_long", text: "x" }), /too long to show whole/);
   assert.equal(api.planLine({ status: "ok", next_step: "add sound" }), "Next step, from Orion's plan: add sound");
+  assert.equal(api.planLine({ status: "ok", next_step: "add sound", changed_at: "2026-12-16T20:27:00Z" }), "Next step, from Orion's plan (last changed 2026-12-16 20:27 UTC): add sound");
   assert.equal(api.planLine(null), "");
 });
 
@@ -54,6 +55,13 @@ test("hostile text stays text, and a review is called Orion's own judgement", ()
       steps: [step({ note: HOSTILE, commit_subject: HOSTILE, files: [HOSTILE], review_refused: HOSTILE })] }));
   assert.ok(textOf(card).split(HOSTILE).length > 9);  // the fake page throws on innerHTML
   assert.match(textOf(card), /drifted from its purpose\. Orion's own judgement, not checked\./);
+});
+
+test("a project no turn of Orion's opened says so, and only that one", () => {
+  const p = page({});
+  const show = (over) => textOf(api.renderProject(p.doc, { isOpen: () => false, setOpen() {}, loadTurn() {} }, project(over)));
+  assert.match(show({ opened_in_turn: false, status: "closed" }), /No turn of Orion's is recorded as opening this project/);
+  assert.doesNotMatch(show({ opened_in_turn: true }) + show({ opened_in_turn: null }), /No turn of Orion's/);
 });
 
 test("a step's turn loads only when the step is opened, once", async () => {
@@ -166,7 +174,7 @@ test("turn texts: no turn, nothing recorded, cut lists, missing tables, several 
   assert.match(show(bare), /No closing reply is stored[\s\S]*No step of this turn was recorded\./);
   const cut = turn();
   cut.turns[0].reply.chars = 9000;
-  assert.match(show(cut), /The first 5 of 9000 characters\.[\s\S]*4 hold no text[\s\S]*The earliest 4 are left out\./);
+  assert.match(show(cut), /The first 5 of 9000 characters\.[\s\S]*4 are not shown[\s\S]*The earliest 4 are left out\./);
   const two = turn({ more_turns: true });
   two.turns.push(Object.assign({}, two.turns[0], { reply: null }));
   assert.match(show(two), /Only the newest 3 tries[\s\S]*Try 2 of those shown, started [\s\S]*Try 1 of those shown, started /);

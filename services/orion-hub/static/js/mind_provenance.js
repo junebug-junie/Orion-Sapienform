@@ -347,7 +347,22 @@
     }
 
     // A reply that never passed the schema had no claims for the guardrails to remove.
-    if (
+    // Nor did one that held no claims: the filter counts say which of the two happened.
+    const nothingClaimed =
+      semTelemetry?.status === "filtered" &&
+      semTelemetry.raw_claim_count === 0 &&
+      !(semTelemetry.filtered_claim_count > 0);
+    if (nothingClaimed) {
+      push({
+        id: "semantic_nothing_claimed",
+        severity: "info",
+        stage: "semantic_synthesis",
+        title: "The model returned no claims.",
+        explanation: "The guardrails removed nothing. This is normal for a very short message.",
+        next_action: "None for a short message. For a long one, inspect the semantic route and its JSON output.",
+        evidence: { raw_claim_count: 0, filtered_claim_count: semTelemetry.filtered_claim_count ?? null },
+      });
+    } else if (
       semTelemetry?.status !== "schema_invalid" &&
       ((semTelemetry && semTelemetry.validation_ok === false) ||
         (Number(mc["mind.semantic_claim_count"]) === 0 && (semTelemetry || prov.llm_attempted)))

@@ -108,6 +108,59 @@ def test_unwrapping_keeps_the_notes_the_reply_already_had() -> None:
     assert result.diagnostics.notes == ["from the model", WRAPPED_ROOT_NOTE]
 
 
+_SUPPRESSED = {"label": "chit-chat", "source_kind": "current_turn", "reason": "too_generic"}
+_BESIDE = {"diagnostics": {"notes": ["said beside it"]}, "suppressed": [_SUPPRESSED]}
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        lambda claims: {"semantic_synthesis": claims, **_BESIDE},
+        lambda claims: {"semantic_synthesis": {"claims": claims}, **_BESIDE},
+        lambda claims: {"mind": {"semantic_synthesis": claims, **_BESIDE}},
+        lambda claims: {"mind": {"semantic_synthesis": claims}, **_BESIDE},
+        lambda claims: {"mind": {"semantic_synthesis": {"claims": claims}}, **_BESIDE},
+    ],
+    ids=["list", "object", "inside-mind", "beside-mind", "object-beside-mind"],
+)
+def test_notes_and_suppressed_beside_the_wrapper_are_kept(wrap: Any) -> None:
+    from app.synthesis import WRAPPED_ROOT_NOTE
+
+    claims = _real_claims()
+    result, err, _ = _run(wrap(claims))
+    assert err is None and len(result.claims) == len(claims)
+    assert result.diagnostics.notes == ["said beside it", WRAPPED_ROOT_NOTE]
+    assert [s.label for s in result.suppressed] == ["chit-chat"]
+
+
+def test_inner_and_outer_fields_are_joined_not_replaced() -> None:
+    from app.synthesis import WRAPPED_ROOT_NOTE
+
+    inner = {"claims": _real_claims(), "diagnostics": {"notes": ["inside"]}, "suppressed": [{**_SUPPRESSED, "label": "in"}]}
+    result, err, _ = _run({"semantic_synthesis": inner, **_BESIDE})
+    assert err is None
+    assert result.diagnostics.notes == ["inside", "said beside it", WRAPPED_ROOT_NOTE]
+    assert [s.label for s in result.suppressed] == ["in", "chit-chat"]
+
+
+@pytest.mark.parametrize(
+    "junk",
+    [
+        {"diagnostics": "fine"},
+        {"diagnostics": {"notes": "fine"}},
+        {"diagnostics": {"notes": [1, None]}},
+        {"suppressed": "none"},
+        {"suppressed": ["x", {"label": "no reason given"}]},
+        {"schema_version": "something.else"},
+    ],
+)
+def test_junk_beside_the_wrapper_does_not_sink_the_claims(junk: dict[str, Any]) -> None:
+    claims = _real_claims()
+    result, err, _ = _run({"semantic_synthesis": claims, **junk})
+    assert err is None and len(result.claims) == len(claims)
+    assert result.suppressed == []
+
+
 def test_single_claim_inside_the_wrapper_is_kept() -> None:
     result, err, _ = _run({"semantic_synthesis": _real_claims()[0]})
     assert err is None and len(result.claims) == 1

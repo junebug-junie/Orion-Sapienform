@@ -15,6 +15,7 @@ from orion.mind.synthesis_v1 import (
     MindEvidencePackV1,
     RecommendedEffectV1,
     SemanticSynthesisV1,
+    SuppressedMindCandidateV1,
 )
 
 # Read from the contract's Literal types so the prompt, the coercion, and the schema can never drift.
@@ -270,22 +271,45 @@ def unwrap_semantic_root(raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         holder = raw[_WRAPPER_PARENT_KEY]
     inner = holder.get(_WRAPPER_KEY)
     if isinstance(inner, list):
-        out = {k: v for k, v in holder.items() if k != _WRAPPER_KEY}
-        out["claims"] = inner
+        out = {"claims": inner}
     elif isinstance(inner, dict):
         out = dict(inner)
     else:
         return raw, False
     if "claims" in raw and _claims_list_empty(out) and not _is_bare_semantic_claim_root(out):
         return raw, False
+    notes, suppressed = _beside_the_wrapper([holder] if holder is raw else [holder, raw])
+    if suppressed and isinstance(out.get("suppressed") or [], list):
+        out["suppressed"] = [*(out.get("suppressed") or []), *suppressed]
     diagnostics = out.get("diagnostics")
     if diagnostics is None or isinstance(diagnostics, dict):
         diagnostics = dict(diagnostics or {})
-        notes = diagnostics.get("notes")
-        if notes is None or isinstance(notes, list):
-            diagnostics["notes"] = [*(notes or []), WRAPPED_ROOT_NOTE]
+        own_notes = diagnostics.get("notes")
+        if own_notes is None or isinstance(own_notes, list):
+            diagnostics["notes"] = [*(own_notes or []), *notes, WRAPPED_ROOT_NOTE]
         out["diagnostics"] = diagnostics
     return out, True
+
+
+def _beside_the_wrapper(levels: list[dict[str, Any]]) -> tuple[list[str], list[dict[str, Any]]]:
+    """Notes and suppressed candidates the model wrote next to the wrapper instead of inside it.
+
+    Only well-formed ones: a malformed sibling must not sink the claims it sits beside."""
+    notes: list[str] = []
+    suppressed: list[dict[str, Any]] = []
+    for level in levels:
+        diagnostics = level.get("diagnostics")
+        found = diagnostics.get("notes") if isinstance(diagnostics, dict) else None
+        if isinstance(found, list):
+            notes.extend(n for n in found if isinstance(n, str))
+        candidates = level.get("suppressed")
+        for item in candidates if isinstance(candidates, list) else []:
+            try:
+                SuppressedMindCandidateV1.model_validate(item)
+            except ValidationError:
+                continue
+            suppressed.append(item)
+    return notes, suppressed
 
 
 def _claims_missing(raw: dict[str, Any]) -> bool:

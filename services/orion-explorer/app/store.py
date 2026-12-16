@@ -67,7 +67,10 @@ CROSS JOIN LATERAL (
    WHERE p.region_id = l.region_id AND p.changed_since IS NOT DISTINCT FROM l.changed_since) f
 WHERE l.status = 'changed' AND l.forecast_at > %(lo)s AND f.lately = 0 AND f.failed < 3
   AND CASE WHEN %(shadow)s THEN f.followed = 0
-           ELSE NOT EXISTS (SELECT 1 FROM exploration_finding x JOIN scout_look p ON p.look_id = x.look_id WHERE x.kind = 'deviation'
+           -- Once followed (in shadow, then), an episode that has closed stays as it is: the end of shadow brings back no old one.
+           ELSE (f.followed = 0 OR NOT EXISTS (SELECT 1 FROM scout_look n WHERE n.region_id = l.region_id AND n.status = 'stable'
+                                                AND n.forecast_at > l.forecast_at))
+            AND NOT EXISTS (SELECT 1 FROM exploration_finding x JOIN scout_look p ON p.look_id = x.look_id WHERE x.kind = 'deviation'
                              AND p.region_id = l.region_id AND p.changed_since IS NOT DISTINCT FROM l.changed_since) END
 ORDER BY l.region_id, l.changed_since, l.forecast_at
 """

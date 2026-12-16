@@ -240,6 +240,18 @@ def test_the_arm_of_the_mode_comparison_is_open_until_it_starts_and_hidden_while
     assert "public.scout_look" not in g.named_anywhere() and view in g.named_anywhere()
 
 
+def test_a_hidden_column_is_really_tried_and_not_only_asked_about():
+    """Orion's review of PR #5254: a privilege function can say no where a select says yes."""
+    g, rel = _gate(), _all_granted()
+    for error, bad in (("ERROR:  permission denied for table scout_look", False), ('ERROR:  relation "public.scout_look" does not exist', False),
+                       (None, True), ("could not connect", True)):
+        tried = []
+        read, run = _fake([], readable=sorted(rel))
+        found = g.problems(read, run, named=rel, attempt=lambda column: tried.append(column) or error)
+        assert bool(found) is bad and {k for k, _ in found} <= {"blind_mark"}
+        assert {"public.scout_look.picked_by", "public.scout_look.reach", "public.exploration_work.mode", "public.experience_shown_shuffle.shuffled"} <= set(tried)
+
+
 def test_the_layer2_grant_is_checked_forward():
     """An unapplied read grant on the hourly table fails the live gate instead of staying quiet."""
     g = _gate()

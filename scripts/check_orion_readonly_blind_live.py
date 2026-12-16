@@ -367,9 +367,19 @@ def _psql(query: str) -> list[str]:
     return [line.strip() for line in out.stdout.splitlines() if line.strip()]
 
 
+def _attempt(column: str) -> str | None:
+    """Really try to read one "schema.table.column" as orion_readonly. None: it was read. Else the error. No value leaves psql: it counts."""
+    rel, name = column.split(".", 2)[:2], column.split(".", 2)[2]
+    out = subprocess.run(PSQL + ["-At", "-v", "ON_ERROR_STOP=1", "-c", "SET ROLE orion_readonly", "-c",
+                                 f"SELECT count({name}) FROM {'.'.join(rel)}"], capture_output=True, text=True, timeout=120)
+    return None if out.returncode == 0 else (out.stderr.strip().splitlines() or ["no error text"])[0][:200]
+
+
 def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[..., tuple[bool, list[str]]] = _run_section,
-             named: set[str] | None = None, *, full: bool = False, stats: dict | None = None) -> list[tuple[str, str]]:
+             named: set[str] | None = None, *, full: bool = False, stats: dict | None = None,
+             attempt: Callable[[str], str | None] | None = None) -> list[tuple[str, str]]:
     """[(kind, text)], most serious kind first."""
+    attempt = attempt or (_attempt if read is _psql else lambda _column: "permission denied")
     out: list[tuple[str, str]] = [("arm_column", f"orion_readonly can read {c}") for c in read(ARM_COLUMNS_SQL)]
     cols = [tuple((r.split("|") + ["", "", "", "", ""])[:5]) for r in read(JSON_COLS_SQL)]
     detail: list[str] = []
@@ -426,6 +436,14 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
                 out.append(("blind_mark", f"{view}.{column} shows {shown} values while the comparison of modes runs"))
             elif state == "open" and shown != stored:
                 out.append(("blind_mark", f"{view}.{column} is hidden though no comparison runs ({shown} of {stored})"))
+    # The privilege functions above are asked about a right. This asks for the rows (Orion's review of PR #5254).
+    for column in sorted({h for h, _, _ in BLIND_WINDOWS} | {f"{t}.{c}" for t, _, c, _ in MODE_WINDOWS}):
+        error = attempt(column)
+        detail.append(f"{column} real select as orion_readonly: {'READ' if error is None else error}")
+        if error is None:
+            out.append(("blind_mark", f"a real select as orion_readonly reads {column}"))
+        elif "permission denied" not in error and "does not exist" not in error:
+            out.append(("blind_mark", f"a real select of {column} gave no clear answer: {error}"))
     # A column the sweep could not finish is not a pass (two same failures in a row reach session start).
     out += [("unswept", f"the content sweep could not finish {u}") for u in unswept]
     return out

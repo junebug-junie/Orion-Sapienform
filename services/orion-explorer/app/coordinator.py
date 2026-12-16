@@ -460,7 +460,7 @@ class Coordinator:
 
     def health(self) -> dict[str, Any]:
         return {**self.last, "running": len(self._running), "starts": len(self.starts), "last_error": self.last_error,
-                "scout_looks": self.store.looks_error or "ok", "starts_unread": self.readers.starts_unread, "graph": "ok" if self.readers.graph else self.readers.graph_error,
+                "scout_looks": self.store.looks_error or "ok", "scouts_shadow": self.s.scouts_shadow, "starts_unread": self.readers.starts_unread, "graph": "ok" if self.readers.graph else self.readers.graph_error,
                 "possible_links_error": self.proposer.last_error if self.proposer else None}
 
     async def report(self, *, hide: bool) -> dict[str, Any]:

@@ -101,8 +101,8 @@ async def lifespan(_: FastAPI):
             coordinator.nudge()
         hunter = Hunter(cfg, handler=told, patterns=[PRIME_PRESENCE_CHANNEL])
         await hunter.start_background()
-    logger.info("orion_explorer_started workers=%d db_seconds_per_day=%.0f graph=%s", s.workers, s.db_seconds_per_day,
-                coordinator.readers.graph_error or "read-only user")
+    logger.info("orion_explorer_started workers=%d db_seconds_per_day=%.0f scouts_shadow=%s graph=%s", s.workers, s.db_seconds_per_day,
+                s.scouts_shadow, coordinator.readers.graph_error or "read-only user")
     try:
         yield
     finally:

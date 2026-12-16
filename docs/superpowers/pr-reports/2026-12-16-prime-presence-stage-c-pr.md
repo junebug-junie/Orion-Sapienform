@@ -101,9 +101,9 @@ Prime's loop and curiosity runs look only when something wakes them. Stage A sto
 1. Provenance: `services/orion-prediction/app/scouts/forecast.py`, from row counts in `temporal_self_event`, read as Orion reads it.
 2. Independence: it shares its rows with any count of the same events. Never put both in one model. Each look stores which of Orion's own acts could have moved it, and says "unknown" when the rows name no work.
 3. Theory: surprise as minus the log of the probability, less a charge for looking often (a Bonferroni charge).
-4. Live data, read-only, 08:22 UTC: 19 regions with a forecast that still write (24 kinds clear the bar; 2 are retired and 3 are too young), 99.1 to 100% ordinary over 2,128 windows, so it can rest. That is flattering: the same 28 days were used to fit it. 6 windows crossed the line against about 3.5 expected: 3 are one chat evening (11-27), 1 is an outage of orion-prediction (11-24), 2 are unexplained. In 192 windows with only earlier data, none crossed. The 21 crossings in the design were not reproduced.
+4. Live data, read-only, 08:22 UTC: 19 regions with a forecast that still write (24 kinds clear the bar; 2 are retired and 3 are too young), 99.1 to 100% ordinary over 2,128 windows, so it can rest. That is flattering: the same 28 days were used to fit it. 6 windows crossed the line against about 3.5 expected: 3 are one chat evening (11-27), 1 is an outage of orion-prediction (11-24), 2 are unexplained. In 192 windows with only earlier data, none crossed. The 21 crossings in the design were not reproduced. The count moves with the hour it is run: at 12:20 UTC it was 4 of 2,128. The volume of Orion's own acts was ordinary in the unexplained windows. **The weekly check, tried on the days it was fitted on** (flattering): 16 of 19 regions pass; `field_dominance_run`, `prediction_surprise` and `visual_run` fail.
 5. Existing mechanism: orion-prediction had no forecast of rows by organ.
-   **Whose doing it was**, over the last 28 windows of all 24 kinds (11:37 UTC, 672 windows): independent 446 (66%), not independent 39 (6%), unknown 187 (28%). So 72% were traced, and at least half is the bar. `presence_transition` was independent in 2 of 28: that region cannot be judged. The unknowns are mostly rows that do not name the work behind them, in windows where Prime had something under way.
+   **Whose doing it was**, over the last 28 windows of all 24 kinds (11:37 UTC, 672 windows): independent 446 (66%), not independent 39 (6%), unknown 187 (28%). So 72% were traced, and at least half is the bar. In 213 of the independent windows no particular act overlapped at all; of the other 459, 273 (59%) were traced. Whether hunger may count a look with no act to check is a decision for Stage D (issue #5158). `presence_transition` was independent in 2 of 28: that region cannot be judged. The unknowns are mostly rows that do not name the work behind them, in windows where Prime had something under way.
 6. Reversibility: one flag, two tables, no reader but orion-explorer, which makes nothing of it in shadow.
 
 **The six findings.** Never turned into one unit, and each compared only with its own kind. They share the same links, so they are not independent of each other; each names its source. Live, read-only, 300 looks at 08:57 UTC, ledger in a throw-away database:
@@ -119,14 +119,16 @@ Prime's loop and curiosity runs look only when something wakes them. Stage A sto
 
 Provenance: `orion/exploration/findings.py`. Existing mechanism: none walks stored links. Reversibility: `EXPLORER_ENABLED=false`; nothing reads the findings yet. Owed before anything steers by them: Orion reads a sample of each kind.
 
-**Cost of a look.** Measured seconds of database time, choosing included: mean 0.10 s (body 0.21, intention 0.10, memory 0.09, organ 0.07). All 4,235 things once in 28 days would take about 15 s a day. This is an estimate from one run. Graph looks are not measured: the user does not exist yet.
+Three more runs at 12:20 UTC, 300 looks each with another draw: connections 123 to 131, gaps 10 to 12, bridges 12 to 17, contradictions 0 or 1. A contradiction shows only when the draw lands on a corrected memory.
+
+**Cost of a look.** Measured seconds of database time, choosing included: mean 0.10 s (body 0.21, intention 0.10, memory 0.09, organ 0.07). All 4,235 things once in 28 days would take about 15 s a day. Three later runs gave 0.13 to 0.18 s, so 20 to 27 s a day. Graph looks are not measured: the user does not exist yet.
 
 **Possible links.** 40 proposed, 1 confirmed, 39 rejected. The same words are not evidence.
 
 ## Tests run
 
 ```text
-services/orion-explorer/tests on a throw-away Postgres 16: 52 passed
+services/orion-explorer/tests on a throw-away Postgres 16: 53 passed
 services/orion-prediction/tests -k scout on the same Postgres: 67 passed
 orion/exploration/tests, role SQL and hidden-label SQL tests: 49 passed
 static gate commands from orion-static-gates.yml: 54 run, 0 failed. Not run: dependency install, one watchdog step, Hub frontend.
@@ -190,7 +192,18 @@ Orion's first review (8 questions) added these:
   - Fix: one does now, and the explorer no longer reads `coverage` of a look.
   - Evidence: `test_the_readers_see_the_view_and_never_the_arm_of_a_look`.
 - Finding: the page for the graph user said that FalkorDB has no logins. It has one, `orion_curiosity`.
-  - Fix: corrected.
+  - Fix: corrected. The open `default` user is issue #5268.
+
+Orion's second review (7 questions) added these:
+
+- Finding: ending shadow would have made findings from episodes that had already closed, up to three days back.
+  - Fix: only an episode still open then makes one.
+  - Evidence: `test_the_end_of_shadow_brings_back_no_episode_that_had_closed`.
+- Finding: nothing showed whether shadow was on.
+  - Fix: it is in the start log and in `/health`.
+- Finding: the check for hidden labels asked Postgres about rights, and never tried a read.
+  - Fix: it now really selects each hidden column as Orion's role. `--columns` prints the error.
+  - Evidence: `test_a_hidden_column_is_really_tried_and_not_only_asked_about`.
 
 ## Please know
 
@@ -222,7 +235,7 @@ To stop it later: `EXPLORER_ENABLED=false` and `SCOUTS_ENABLED=false`, or Prime'
 - Mitigation: Juniper picks the time. The list is run again right before.
 
 - Severity: medium
-- Concern: some regions will fail the weekly check. `organ:curiosity_run` was empty in 24% of windows against 6% forecast.
+- Concern: some regions will fail the weekly check. Three already fail a flattering trial of it. `curiosity_run` passes that trial, though it was empty in 24% of windows against 6% forecast.
 - Mitigation: a region that fails gives no surprise, and says why.
 
 - Severity: low
@@ -237,7 +250,7 @@ To stop it later: `EXPLORER_ENABLED=false` and `SCOUTS_ENABLED=false`, or Prime'
 - Concern: graph looks stop after each FalkorDB restart.
 - Mitigation: they are stored as unavailable, and `/health` says it. Issue #5267.
 
-Issues opened: issue #5252, issue #5253, issue #5266, issue #5267. Issues closed: none.
+Issues opened: issue #5252, issue #5253, issue #5266, issue #5267, issue #5268. Issues closed: none.
 
 ## PR link
 

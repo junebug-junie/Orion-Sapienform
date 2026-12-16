@@ -586,3 +586,30 @@ def test_a_restart_after_the_findings_were_stored_keeps_them_and_what_they_asked
         assert set(rows[0].result_json["findings"]) == {f.finding_id for f in await co.store.findings(NOW - timedelta(days=1))} >= {found[0].finding_id}
         assert sum(w.parent_id == rows[0].work_id for w in rows) == 2
     play(go)
+
+
+def test_the_end_of_shadow_brings_back_no_episode_that_had_closed(db):
+    add_look(db, "old")
+    add_look(db, "calm", changed_since=None, status="stable", surprise_nats=0.0, forecast_at=NOW + timedelta(hours=8), read_at=NOW + timedelta(hours=8))
+
+    async def go(co, world, clock, presence):
+        for look_id in ("old", "new"):
+            world.add(f"scout_look:{look_id}", "organ:reading_turn", upstream="reading_turn",
+                      look={"look_id": look_id, "status": "changed", "surprise_nats": 5.0, "independent": True, "region_id": "organ:reading_turn",
+                            "upstream": "reading_turn"})
+        world.add("organ:reading_turn")
+
+        async def passes():
+            for _ in range(2):
+                clock.on(minutes=1)
+                await co.one_pass()
+                await co.settle()
+            return [f.look_id for f in await co.store.findings(NOW - timedelta(days=1))]
+        assert await passes() == [] and len(await all_work(co)) == 1
+        clock.on(hours=25)
+        co.s = co.s.model_copy(update={"scouts_shadow": False})
+        assert co.health()["scouts_shadow"] is False
+        assert await passes() == [] and len(await all_work(co)) == 1
+        add_look(db, "new", changed_since=clock(), forecast_at=clock(), read_at=clock())
+        assert await passes() == ["new"]
+    play(go)

@@ -1359,6 +1359,23 @@ organs. Prime and reverie are not among them, so it does not allow the context t
 Eval: `evals/experience_now_live_read.py` (read-only live read: new-source rows, salience distributions
 per kind, Prime's now, the metric's baseline).
 
+### Prime's presence, and the surprise message (issue #5156)
+
+`app/prime_presence.py`, `PRIME_PRESENCE_ENABLED` (ships `true`). Three things:
+
+- **History.** orion-mind saves Prime's presence and its recent changes in Redis. This service stores each change once in
+  `prime_presence_event`. A message on `orion:prime:presence` makes it look at once; it also looks every minute, so a lost
+  message loses no row. `seq` counts up by one, so a missing row shows.
+- **The message.** After a chronicle commit that stored a surprise hunger counts, it sends the ids once on
+  `orion:temporal_self:surprise`. The commit never waits for it.
+- **The measurement.** `GET /temporal-self/hunger?organ=prime&due=<time>` stores the first read of each surprise in
+  `prime_surprise_read`: when it was saved, when Prime read it, and when Prime would have read it with no message.
+  `scripts/analysis/prime_surprise_wait.sql` compares the two, and holds the rule for taking the message out again.
+
+Needs `services/orion-sql-db/manual_migration_prime_presence_v1.sql`, then
+`scripts/sql/2026-12-16_grant_orion_durable_runs_prime_presence.sql`. Without them `/health` `prime_presence.last_error` says so,
+Redis keeps the last 200 changes, and nothing else is affected.
+
 ## Body: the `physiology` node (2026-10-23, body economy Patch A3, no reader yet; prices Patch B2)
 
 Organ 1 of the body economy (`docs/superpowers/specs/2026-10-23-organism-body-economy-design.md`).

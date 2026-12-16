@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 from datetime import timedelta
 from pathlib import Path
 
@@ -18,6 +19,9 @@ from test_prime_loop import T0, runtime
 
 ANSWER = {"reading": "quiet", "concerns": {"keep": [], "drop": [], "add": []}, "move": None}
 HUNGER = "http://dr:8121/temporal-self/hunger?organ=prime"
+
+
+HEARD_WHILE_OFF_KEY = "orion:prime:presence:heard"
 
 
 def calm(now):
@@ -196,24 +200,221 @@ def test_only_a_finished_turn_about_something_prime_holds_is_an_event():
     assert rt._held_turn_ref(end.model_copy(update={"correlation_id": "other", "promise_indices": [0]}))
 
 
-def test_a_long_thought_keeps_the_saved_presence_fresh_but_not_for_ever():
+def test_the_beat_keeps_presence_fresh_while_the_loop_is_busy_but_not_for_ever():
     rt = made()
-    rt.s.PRIME_TICK_SEC, rt.s.PRIME_SEAT_WAIT_SEC, rt.s.PRIME_LLM_TIMEOUT_SEC = 0.01, 0.0, 0.01
+    rt.s.PRIME_TICK_SEC = 0.01
     beats = []
 
     async def go():
         await rt.load()
-        step = rt._presence_step
 
         async def counted():
             beats.append(1)
-            await step()
         rt._presence_step = counted
-        module = type(rt)._beat.__globals__            # another test file may have loaded the module again
-        old, module["BEAT_SLACK_SEC"] = module["BEAT_SLACK_SEC"], 0.04
-        try:
-            await asyncio.wait_for(rt._beat(), timeout=5)   # ends by itself: a hung loop must go stale
-        finally:
-            module["BEAT_SLACK_SEC"] = old
+        rt._beat_until = time.monotonic() + 0.06
+        beat = asyncio.create_task(rt._beat())
+        await asyncio.sleep(0.2)                        # past the limit a hung loop must go stale
+        beat.cancel()
     asyncio.run(go())
-    assert 3 <= len(beats) <= 8
+    assert 2 <= len(beats) <= 8
+
+
+def test_a_thoughts_limit_covers_two_tries():
+    rt = made()
+    seen = []
+
+    async def go():
+        await rt.load()
+        real = rt._ask_model
+
+        async def asked(*a):
+            seen.append(rt._beat_until - time.monotonic())
+            return await real(*a)
+        rt._ask_model = asked
+        await rt.tick()
+    asyncio.run(go())
+    assert seen[0] > 2 * (rt._seat_wait_sec() + float(rt.s.PRIME_LLM_TIMEOUT_SEC))
+
+
+def test_off_pressed_while_the_tick_reads_or_bids_starts_no_thought():
+    for at in ("_upkeep", "bid"):
+        rt = made()
+        assert hasattr(rt, at)
+        real = getattr(rt, at)
+
+        async def pressed(*a, _real=real, _rt=rt, **kw):
+            switch(_rt, True)
+            return await _real(*a, **kw)
+        setattr(rt, at, pressed)
+
+        async def go():
+            await rt.load()
+            await rt.tick()
+        asyncio.run(go())
+        assert not rt.llm.calls and not rt.bus.acts(), at
+        assert saved(rt).presence == "off" and "thought_started" not in told(rt)
+
+
+def taken(rt, now):
+    from orion.prime.intention import PrimeIntentionOpenV1, PrimeIntentionsStateV1
+    op = PrimeIntentionOpenV1(concern_id="c1", event_ref="turn_promise:t:0", source="turn_promise", why="w", thought_id="t",
+                              act_id="a", act_horizon_sec=72000, taken_at=now, horizon_at=now + timedelta(hours=20),
+                              run_id="r", correlation_id="c")
+    return PrimeIntentionsStateV1(open=[op])
+
+
+def test_back_on_the_moved_clocks_are_saved_with_the_presence_that_says_so():
+    """Off 30 h, back on, and the process stops before its first tick is done: the pause must not be lost."""
+    rt = made()
+    rt.s.PRIME_INTENTION_TAKE_ON_ENABLED = True
+    old = T0 - timedelta(hours=1)
+    rt.state = rt.state.model_copy(update={"concerns": [PrimeConcernV1(
+        concern_id="c1", text="held", opened_at=old, last_evidence_at=old)]})
+    rt.intentions = taken(rt, T0)
+    switch(rt, True)
+
+    async def go():
+        await rt.load()
+        await rt.tick()
+        switch(rt, False)
+        rt.clock_box["now"] = T0 + timedelta(hours=30)
+
+        async def killed():
+            raise asyncio.CancelledError
+        rt._upkeep = killed
+        try:
+            await rt.tick()
+        except asyncio.CancelledError:
+            pass
+    asyncio.run(go())
+    again = made()
+    again.s.PRIME_INTENTION_TAKE_ON_ENABLED = True
+    again.bus.redis.kv = rt.bus.redis.kv
+    again.clock_box["now"] = T0 + timedelta(hours=30, seconds=15)
+    asyncio.run(again.load())
+    assert again.state.concerns[0].last_evidence_at == old + timedelta(hours=30)
+    assert again.intentions.open[0].horizon_at == T0 + timedelta(hours=50)
+
+
+def test_turns_heard_while_off_wait_through_a_restart_and_are_folded_once_back():
+    rt = made()
+    rt.s.PRIME_TURN_HANDBACK_ENABLED = True
+    switch(rt, True)
+
+    async def off():
+        await rt.load()
+        rt._turn_inbox.append(TurnSignalV1(correlation_id="t1", stage="ingress", at=T0, who="curiosity"))
+        rt._turn_inbox.append(TurnSignalV1(correlation_id="t1", stage="finalize", at=T0))
+        await rt.tick()
+        assert len(rt._turn_inbox) == 2
+    asyncio.run(off())
+    again = made()
+    again.s.PRIME_TURN_HANDBACK_ENABLED = True
+    again.bus.redis.kv = rt.bus.redis.kv
+    assert again._handback_on()
+
+    async def on():
+        await again.load()
+        assert len(again._turn_inbox) == 2
+        switch(again, False)
+        await again.tick()
+        assert not again._turn_inbox and HEARD_WHILE_OFF_KEY not in again.bus.redis.kv
+    asyncio.run(on())
+
+
+def test_a_failed_presence_read_is_tried_again_and_starts_nothing_new():
+    rt = made()
+    switch(rt, True)
+
+    async def go():
+        await rt.load()
+        await rt.tick()
+        before = saved(rt)
+        rt.presence = None
+        real = rt.bus.redis.get
+
+        async def down(key):
+            if key == PRIME_PRESENCE_KEY:
+                raise ConnectionError("down")
+            return await real(key)
+        rt.bus.redis.get = down
+        await rt.load()
+        await rt.tick()
+        assert saved(rt) == before and not rt.llm.calls
+        rt.bus.redis.get = real
+        await rt.tick()
+        assert saved(rt).seq == before.seq and saved(rt).since == before.since
+    asyncio.run(go())
+
+
+def test_the_flag_off_takes_the_saved_value_away():
+    rt = made()
+    asyncio.run(rt.load())
+    rt.s.PRIME_PRESENCE_ENABLED = False
+
+    async def go():
+        await rt.load()
+        await rt.tick()
+    asyncio.run(go())
+    assert PRIME_PRESENCE_KEY not in rt.bus.redis.kv and rt.llm.calls
+
+
+def test_a_failed_early_read_costs_nothing_and_the_plan_does_not_move():
+    rt = hunger_rt()
+    ok = rt.get_json
+
+    async def go():
+        await rt.load()
+        await rt.tick()
+        rt.clock_box["now"] = T0 + timedelta(seconds=285)
+        rt.get_json = lambda url: (_ for _ in ()).throw(TimeoutError()) if url.startswith(HUNGER) else ok(url)
+        await rt.accept_surprise(surprise("prediction_surprise:9"))
+        await rt.tick()
+        assert rt._hunger_error and rt.urls.count(HUNGER) == 1
+        rt.get_json = ok
+        rt.clock_box["now"] = T0 + timedelta(seconds=300)
+        await rt.tick()
+        assert rt.urls.count(HUNGER) == 2 and rt._hunger_due == T0 + timedelta(seconds=300)
+        assert saved(rt).activation == "low_activity"
+    asyncio.run(go())
+
+
+def test_a_surprise_told_after_the_tick_began_is_read_by_that_ticks_read():
+    rt = hunger_rt()
+
+    async def go():
+        await rt.load()
+        real = rt._hunger_upkeep
+
+        async def later(now, inputs):
+            rt.clock_box["now"] = now + timedelta(seconds=5)
+            await rt.accept_surprise(surprise("prediction_surprise:9"))
+            await real(now, inputs)
+        rt._hunger_upkeep = later
+        await rt.tick()
+        assert not saved(rt).unread and rt.urls.count(HUNGER) == 1
+    asyncio.run(go())
+
+
+def test_a_thoughts_close_that_was_not_sent_is_tried_again():
+    rt = made()
+    module = type(rt)._close.__globals__
+    old, module["CLOSE_RETRY_SEC"] = module["CLOSE_RETRY_SEC"], (0, 0)
+    real, failed = rt.bus.publish, []
+
+    async def flaky(channel, env):
+        if getattr(env, "payload", None) and "wake_data" in str(env.payload) and not failed:
+            failed.append(1)
+            raise ConnectionError("down")
+        await real(channel, env)
+    rt.bus.publish = flaky
+
+    async def go():
+        await rt.load()
+        await rt.tick()
+    try:
+        asyncio.run(go())
+    finally:
+        module["CLOSE_RETRY_SEC"] = old
+    closed = [a for k, a in rt.bus.acts() if k == "act_closed"]
+    assert failed and "wake_data" in str(closed[-1])

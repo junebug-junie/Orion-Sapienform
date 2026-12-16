@@ -7,15 +7,18 @@
   const ACTIVITY = {low_activity: 'resting', gathering: 'has a reason to look', wake: 'thinking', deep_work: 'working on something long'};
 
   function describe(s) {
+    const silent = s.reason === 'stale' || s.reason === 'not_stored';  // no word from Prime: it may not be running, or not saving
+    if (s.switched_off && silent) {
+      return {label: 'Prime: off, not confirmed', title: 'You turned Prime off, but Hub has no word from Prime, so it may not have stopped. Click to turn Prime back on.', off: false};
+    }
     if (s.switched_off) {
       return s.presence === 'off'
         ? {label: 'Prime: off', title: 'You turned Prime off. Click to turn Prime back on.', off: false}
         : {label: 'Prime: turning off', title: 'Prime finishes the thought under way, then stops. Click to turn Prime back on.', off: false};
     }
     if (s.presence === 'off') {
-      const why = s.reason === 'stale' || s.reason === 'not_stored'
-        ? 'Prime is not running, or has not saved for 45 seconds.' : 'Prime is coming back on.';
-      return {label: 'Prime: not there', title: `${why} Click to turn Prime off as well.`, off: true};
+      const why = silent ? 'Hub has had no word from Prime for 45 seconds, or never had any.' : 'Prime is coming back on.';
+      return {label: silent ? 'Prime: no word' : 'Prime: coming back', title: `${why} Click to turn Prime off as well.`, off: true};
     }
     return {label: `Prime: ${ACTIVITY[s.activation] || s.activation}`, title: 'Prime is here. Click to turn Prime off.', off: true};
   }
@@ -70,6 +73,7 @@
       const off = describe(state).off;
       if (!root.confirm(confirmText(off))) return;
       busy = true;
+      let failed = false;
       try {
         draw(await call('/api/prime-presence/switch', {
           method: 'POST',
@@ -77,10 +81,12 @@
           body: JSON.stringify({off}),
         }));
       } catch (err) {
-        root.alert(`Nothing changed: ${err.message}`);
+        failed = true;
+        root.alert(`Hub cannot say whether that was saved: ${err.message}. The button shows what the switch says now.`);
       } finally {
         busy = false;
       }
+      if (failed) await refresh();
     }
 
     button.addEventListener('click', click);

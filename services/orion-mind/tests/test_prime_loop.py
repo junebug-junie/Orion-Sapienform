@@ -44,6 +44,12 @@ class Redis:
     async def set(self, key, value):
         self.kv[key] = value
 
+    async def mset(self, values):
+        self.kv.update(values)
+
+    async def delete(self, key):
+        self.kv.pop(key, None)
+
 
 class Codec:
     def decode(self, data):

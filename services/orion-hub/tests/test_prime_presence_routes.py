@@ -61,6 +61,17 @@ def test_a_stale_state_is_off_and_an_unreadable_switch_is_an_error(hub):
     assert client.get("/api/prime-presence/state").status_code == 503
 
 
+def test_a_saved_switch_that_cannot_be_read_back_is_not_called_unsaved(hub, monkeypatch):
+    client, redis = hub
+
+    async def down(key):
+        raise TimeoutError
+    monkeypatch.setattr(redis, "get", down)
+    out = client.post("/api/prime-presence/switch", json={"off": True}, headers=PAGE)
+    assert out.status_code == 503 and "saved_but_not_read_back" in out.json()["detail"]
+    assert PRIME_PRESENCE_SWITCH_KEY in redis.kv
+
+
 def test_the_button_is_wired():
     html = (HUB / "templates" / "index.html").read_text(encoding="utf-8")
     bar = html.split('id="operatorToolsBar"', 1)[1].split('id="runtimeDebugPanel"', 1)[0]

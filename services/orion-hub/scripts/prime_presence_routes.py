@@ -57,10 +57,12 @@ async def prime_presence_switch(body: SwitchBody, request: Request,
         redis = _redis()
         await redis.set(PRIME_PRESENCE_SWITCH_KEY,
                         PrimePresenceSwitchV1(off=body.off, at=datetime.now(timezone.utc)).model_dump_json())
-        view = await _view(redis)
     except HTTPException:
         raise
-    except Exception as exc:
-        raise HTTPException(503, f"prime_presence_not_written:{type(exc).__name__}") from exc
+    except Exception as exc:  # a timeout can come after the write, so this does not say "not saved"
+        raise HTTPException(503, f"prime_presence_write_unconfirmed:{type(exc).__name__}") from exc
     logger.info("prime_presence_switch off=%s", body.off)
-    return view
+    try:
+        return await _view(redis)
+    except Exception as exc:
+        raise HTTPException(503, f"prime_presence_saved_but_not_read_back:{type(exc).__name__}") from exc

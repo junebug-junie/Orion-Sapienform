@@ -76,7 +76,7 @@ def test_old_rows_go():
 
 def test_the_first_read_of_a_surprise_is_stored_beside_the_read_that_was_planned():
     async def scenario(pool):
-        await record_reads(pool, ["p:1"], read_at=NOW, due_at=None)               # no table yet: the read must not fail
+        await record_reads(pool, ["p:1"], read_at=NOW, due_at=NOW)                # no table yet: the read must not fail
         await migrate(pool)
         async with pool.connection() as conn:
             for i, ago in (("old", 600), ("p:1", 20), ("p:2", 20)):
@@ -84,7 +84,9 @@ def test_the_first_read_of_a_surprise_is_stored_beside_the_read_that_was_planned
                     "INSERT INTO temporal_self_event (event_id, day_id, occurred_at, source_kind, source_table, source_ref,"
                     " related_refs, label, payload_json, ingested_at) VALUES (%s, 'd', %s, 'prediction_surprise', 't', %s,"
                     " '{}', 'x', '{}'::jsonb, %s)", (i, NOW, i, NOW - timedelta(seconds=ago)))
-        await record_reads(pool, ["old"], read_at=NOW - timedelta(seconds=60), due_at=None)
+        at = NOW - timedelta(seconds=60)
+        await record_reads(pool, ["p:1"], read_at=at, due_at=None)                # an older orion-mind: says nothing
+        await record_reads(pool, ["old"], read_at=at, due_at=at)
         await record_reads(pool, ["p:1"], read_at=NOW, due_at=NOW + timedelta(seconds=200))   # told early
         await record_reads(pool, ["p:1", "p:2"], read_at=NOW + timedelta(seconds=5), due_at=NOW)  # the usual read
         got = {r["event_id"]: r for r in await rows(pool, "SELECT * FROM prime_surprise_read")}

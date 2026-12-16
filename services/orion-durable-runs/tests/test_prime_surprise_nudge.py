@@ -6,7 +6,7 @@ import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from app.prime_presence import SurpriseNudge
+from app.prime_presence import PresenceRecorder, SurpriseNudge, record_reads
 from orion.core.bus.bus_schemas import ServiceRef
 from orion.prime.hunger import SURPRISE_BAR_FLOOR
 from orion.schemas.presence import TEMPORAL_SURPRISE_CHANNEL, TemporalSurpriseV1
@@ -40,7 +40,8 @@ def run(events, counted, bus):
     async def go():
         n = SurpriseNudge(ids, lambda: bus, lambda: ServiceRef(name="orion-durable-runs"))
         n.committed(events, NOW)
-        await asyncio.gather(*n._tasks)
+        if n._task:
+            await n._task
         return n
     return asyncio.run(go()), reads
 
@@ -63,3 +64,49 @@ def test_a_failed_read_or_a_dead_bus_never_reaches_the_chronicle():
     for counted, bus in ((RuntimeError("db"), Bus()), (["a"], Bus(fail=True)), (["a"], None)):
         n, _ = run([event("a", SURPRISE_BAR_FLOOR + 1)], counted, bus)
         assert n.sent == 0
+
+
+def test_a_catch_up_of_many_windows_is_one_read_and_an_id_is_sent_once():
+    bus, high, reads = Bus(), SURPRISE_BAR_FLOOR + 1, []
+
+    async def ids():
+        reads.append(1)
+        await asyncio.sleep(0)
+        return ["a", "b"]
+
+    async def go():
+        n = SurpriseNudge(ids, lambda: bus, lambda: ServiceRef(name="orion-durable-runs"))
+        for _ in range(40):
+            n.committed([event("a", high)], NOW)
+        n.committed([event("b", high)], NOW)
+        await n._task
+        n.committed([event("a", high)], NOW)     # a chronicle reset commits old rows again
+        assert n._task.done() and not n._pending
+    asyncio.run(go())
+    assert len(reads) == 1 and len(bus.sent) == 1
+
+
+def test_storing_the_wait_never_holds_primes_read():
+    class Hangs:
+        def connection(self):
+            return self
+
+        async def __aenter__(self):
+            await asyncio.sleep(60)
+
+        async def __aexit__(self, *a):
+            return False
+
+    async def go():
+        t = asyncio.get_running_loop().time()
+        await record_reads(Hangs(), ["a"], read_at=NOW, due_at=NOW)
+        return asyncio.get_running_loop().time() - t
+    assert asyncio.run(go()) < 3
+
+
+def test_a_saved_presence_this_version_cannot_read_is_an_error_in_health():
+    class R:
+        async def get(self, key):
+            return '{"presence": "new_word"}'
+    rec = PresenceRecorder(None, lambda: R())
+    assert asyncio.run(rec.look()) == 0 and "does not know" in rec.health()["last_error"]

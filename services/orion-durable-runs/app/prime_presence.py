@@ -20,6 +20,8 @@ from orion.temporal_self.now import stored_payload_surprise
 logger = logging.getLogger("orion-durable-runs.prime_presence")
 
 LOOK_SEC = 60.0
+RECORD_TIMEOUT_SEC = 1.0  # Prime gives its hunger read 4 s
+SENT_KEPT = 2000
 PRUNE_EVERY = timedelta(hours=24)
 MAX_IDS = 20  # TemporalSurpriseV1.event_ids
 
@@ -56,7 +58,10 @@ class PresenceRecorder:
         try:
             if redis is None:
                 raise RuntimeError("no redis")
-            state = parse_presence(await asyncio.wait_for(redis.get(PRIME_PRESENCE_KEY), timeout=2.0))
+            raw = await asyncio.wait_for(redis.get(PRIME_PRESENCE_KEY), timeout=2.0)
+            state = parse_presence(raw)
+            if raw and state is None:
+                raise ValueError("the saved presence is a shape this version does not know")
             todo = [e for e in (state.recent if state else []) if e.event_id not in self._stored_seq]
             if todo or self._pruned_at is None or now - self._pruned_at >= PRUNE_EVERY:
                 async with self.pool.connection() as conn:
@@ -95,21 +100,29 @@ class PresenceRecorder:
 
 
 class SurpriseNudge:
-    """Once for each chronicle commit that stored a surprise hunger counts, tell Prime. The rows are already committed."""
+    """After a chronicle commit that stored a surprise hunger counts, tell Prime. The rows are already committed. One worker:
+    a catch-up commits many windows in a row, and that must not start a hunger read for each. An id is sent once."""
 
     def __init__(self, hunger_ids: Callable[[], Any], bus_getter: Callable[[], Any], source: Callable[[], Any]) -> None:
         self.hunger_ids, self.bus_getter, self.source = hunger_ids, bus_getter, source
         self.sent = 0
         self.last_error: Optional[str] = None
-        self._tasks: set[asyncio.Task] = set()
+        self._pending: dict[str, datetime] = {}
+        self._sent_ids: dict[str, None] = {}
+        self._task: Optional[asyncio.Task] = None
 
     def committed(self, events: Iterable[Any], now: datetime) -> None:
         """Called by the chronicle after its commit. Never waits and never raises into it."""
-        ids = [e.event_id for e in events if (stored_payload_surprise(e.payload) or 0.0) >= SURPRISE_BAR_FLOOR]
-        if ids:
-            task = asyncio.create_task(self.tell(ids, now), name="prime-surprise-nudge")
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
+        for e in events:
+            if e.event_id not in self._sent_ids and (stored_payload_surprise(e.payload) or 0.0) >= SURPRISE_BAR_FLOOR:
+                self._pending[e.event_id] = now
+        if self._pending and (self._task is None or self._task.done()):
+            self._task = asyncio.create_task(self._work(), name="prime-surprise-nudge")
+
+    async def _work(self) -> None:
+        while self._pending:
+            batch, self._pending = self._pending, {}
+            await self.tell(list(batch), max(batch.values()))
 
     async def tell(self, ids: list[str], now: datetime) -> bool:
         """Only what hunger itself would give Prime (another organ's, not cited, an outcome surprise)."""
@@ -128,17 +141,24 @@ class SurpriseNudge:
             return False
         self.sent += 1
         self.last_error = None
+        self._sent_ids.update(dict.fromkeys(ids))
+        while len(self._sent_ids) > SENT_KEPT:
+            self._sent_ids.pop(next(iter(self._sent_ids)))
         logger.info("prime_surprise_sent ids=%s", ",".join(ids))
         return True
 
 
 async def record_reads(pool: Any, ids: list[str], *, read_at: datetime, due_at: Optional[datetime]) -> None:
-    """Prime's hunger read was given these surprises. The first time for each is stored. Never fails the read."""
-    if not ids:
+    """Prime's hunger read was given these surprises. The first time for each is stored. Never fails the read, and holds it
+    for at most a second. No ``due_at`` (an older orion-mind): not stored, it can say nothing about the message."""
+    if not ids or due_at is None:
         return
-    try:
+
+    async def store() -> None:
         async with pool.connection() as conn:
-            await conn.execute(INSERT_READ_SQL, {"ids": ids, "read_at": read_at, "due_at": due_at or read_at})
+            await conn.execute(INSERT_READ_SQL, {"ids": ids, "read_at": read_at, "due_at": due_at})
+    try:
+        await asyncio.wait_for(store(), timeout=RECORD_TIMEOUT_SEC)
     except Exception as exc:  # noqa: BLE001
         logger.warning("prime_surprise_read_not_stored err=%s: %s", type(exc).__name__, str(exc)[:200])
 

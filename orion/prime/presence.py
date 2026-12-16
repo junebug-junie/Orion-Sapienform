@@ -9,6 +9,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Optional
 
+from orion.prime.handback import TurnSignalV1
+from orion.prime.intention import PrimeIntentionsStateV1
 from orion.prime.state import PrimeStateV1, new_id
 from orion.schemas.presence import (RECENT_MAX, Activation, Presence, PresenceReason, PrimePresenceEventV1, PrimePresenceV1,
                                     UnreadEventV1, stale_after)
@@ -92,7 +94,8 @@ def off_since(s: PrimePresenceV1) -> Optional[datetime]:
 
 def stop_clocks(state: PrimeStateV1, paused_from: datetime, now: datetime) -> PrimeStateV1:
     """Expiry clocks stop while presence is OFF: every time a held or waiting concern expires by moves forward by the pause.
-    A time that falls inside the pause (a turn heard then) moves to now."""
+    A time inside the pause moves to now. Not moved: a question's age (its run goes on in Hub while Prime is off) and a day
+    letter's deadline (Hub's run has the same one)."""
     pause = now - paused_from
     if pause <= timedelta(0):
         return state
@@ -107,5 +110,31 @@ def stop_clocks(state: PrimeStateV1, paused_from: datetime, now: datetime) -> Pr
                                     "waiting": [moved(c) for c in state.waiting]})
 
 
-__all__ = ["BODY_HOLDS_DOWN", "UNREAD_MAX", "activation_of", "arrived", "back_after_gap", "first", "off_since", "read", "step",
+def stop_intention_clocks(intentions: PrimeIntentionsStateV1, paused_from: datetime, now: datetime) -> PrimeIntentionsStateV1:
+    """The same for what Prime took on: "not before" and the horizon move forward by the pause."""
+    pause = now - paused_from
+    if pause <= timedelta(0):
+        return intentions
+    return intentions.model_copy(update={"open": [o.model_copy(update={
+        "not_before": o.not_before + pause if o.not_before else None, "horizon_at": o.horizon_at + pause})
+        for o in intentions.open]})
+
+
+def keep_heard(inbox: list[TurnSignalV1], held_ids: set[str], cap: int) -> list[TurnSignalV1]:
+    """Turns heard while Prime is OFF wait to be folded until it is back. Over ``cap``, the oldest turns that made or kept no
+    promise and are about nothing Prime holds go first."""
+    if len(inbox) <= cap:
+        return inbox
+    matters = {s.correlation_id for s in inbox if s.promise_indices or s.promises_kept or held_ids & set(s.prompt_concern_ids)}
+    spare = len(inbox) - cap
+    out = []
+    for s in inbox:
+        if spare > 0 and s.correlation_id not in matters:
+            spare -= 1
+            continue
+        out.append(s)
+    return out[-cap:]
+
+
+__all__ = ["keep_heard", "stop_intention_clocks", "BODY_HOLDS_DOWN", "UNREAD_MAX", "activation_of", "arrived", "back_after_gap", "first", "off_since", "read", "step",
            "stop_clocks"]

@@ -12,8 +12,11 @@ test('the button says what Prime is doing and what a click does', () => {
   assert.deepEqual([off.label, off.off], ['Prime: off', false]);
   assert.equal(describe(state({switched_off: true, activation: 'wake'})).label, 'Prime: turning off');
   const gone = describe(state({presence: 'off', reason: 'stale'}));
-  assert.equal(gone.label, 'Prime: not there');
-  assert.match(gone.title, /not running/);
+  assert.equal(gone.label, 'Prime: no word');
+  for (const reason of ['stale', 'not_stored']) {
+    const asked = describe(state({presence: 'off', reason, switched_off: true}));
+    assert.deepEqual([asked.label, asked.off], ['Prime: off, not confirmed', false]);  // it may still be thinking
+  }
 });
 
 test('the confirm says what stops and what does not', () => {

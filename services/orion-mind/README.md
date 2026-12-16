@@ -162,6 +162,30 @@ latest beat to Redis `orion:prime:stretch` (`PrimeStretchViewV1`), which the Pri
 `[stretch:<id>]` line. Reading never wakes Prime and adds no field to its saved state. A failed read closes nothing and the
 frame says the stretch was not read. Design: `docs/superpowers/specs/2026-12-11-prime-wake-nod-design.md`, patch 1.
 
+**Why a thought woke, as data (`orion/prime/wake.py`, issue #5156).** Each waiting change is a record: its sentence, a code
+from a fixed list, the stored record behind it and a time. A thought's act note ends with `wake_data: {...}`, and the
+`prime_thought` experience carries it as `wake_road` (`hunger` or `change`), `wake_reason`, `wake_ref` and `wake_also` (everything
+else that waited). Hunger goes before a change; the oldest change is the reason. The 24 a day are the `hunger` rows plus
+the `change` rows. A permission answer has no `wake_road`. A call that records a change with no listed code fails
+`orion/prime/tests/test_prime_wake.py`; a reason outside the list is stored as `unlisted`.
+
+**Presence and activation (`orion/prime/presence.py`, `PRIME_PRESENCE_ENABLED`, ships on).** Presence is `off` or `present`.
+Activation is `low_activity`, `gathering` (a relevant event whose stored record no tick has read yet), `wake` (a thought is
+under way) or `deep_work` (not reachable yet). A thought never changes presence. While the body reads `strained` or
+`unknown`, activation stays at `low_activity`, except for a thought. The value is saved to Redis
+`orion:prime:presence:latest` on every save, and every 15 s while a thought waits or runs, for no longer than one thought may
+take. **A reader must use `orion/schemas/presence.py` `presence_now`: no save for 3 ticks (45 s) means off.**
+`GET /presence` answers that way. Each change goes out on `orion:prime:presence` and is stored by orion-durable-runs in
+`prime_presence_event`.
+
+**The OFF switch** is Juniper's: the Prime button in Hub's Operator Tools (Redis `orion:prime:presence:switch`). Off: a thought
+under way finishes, then Prime starts no thought, orders nothing and lets nothing expire. Turns are still heard and kept.
+Permission answers for Claude's tools go on. Back on: every time a concern would expire by moves forward by the pause.
+
+**Earlier hunger reads.** When orion-durable-runs says on `orion:temporal_self:surprise` that it stored a surprise hunger counts,
+the next tick starts at once and reads hunger. The message carries ids only. Without it, the read happens at its usual time
+(`PRIME_HUNGER_READ_SEC`).
+
 **Orion's now (integration patch 3).** Each thought reads durable-runs `GET /temporal-self/now?organ=prime&since=<last
 thought - 120 s>` into the frame section WHAT YOUR ORGANS LIVED SINCE YOUR LAST THOUGHT (at most 24 experiences of other
 organs, a seat for every organ since #4752, each with `[experience:<id>]`, salience, refs). Prime cites what it used with `refs: [{"kind": "experience",

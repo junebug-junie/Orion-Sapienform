@@ -61,9 +61,11 @@ def is_subject(ref: str) -> bool:
 
 
 def _one_place(a: str, middle: str, b: str) -> bool:
-    """Both records are parts of the one thing between them: two memories of one talk, two steps of one project."""
-    kind, part = ref_kind(middle), {"project": "project_step", "want": "orion_want"}
-    return kind == "chat_turn" or (kind in part and ref_kind(a) == ref_kind(b) == part[kind])
+    """Both records are parts of the one thing between them: two memories of one talk, two steps of one project, two sightings in
+    one visit. A sighting and a memory that names its visit are not: that joins seeing to something else."""
+    kind = ref_kind(middle)
+    parts = {"project": {"project_step"}, "want": {"orion_want"}, "office_session": {"vision_percept", "presence_transition"}}
+    return kind == "chat_turn" or (kind in parts and {ref_kind(a), ref_kind(b)} <= parts[kind])
 
 
 def connection(trail: Trail) -> Optional[Draft]:

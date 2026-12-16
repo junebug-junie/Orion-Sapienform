@@ -126,6 +126,8 @@ def build_spans(rows: Iterable[Mapping[str, Any]], now: Optional[datetime] = Non
             out.append(cur)
             cur, left_at = None, None
         if to_state == "present":
+            if cur is None and frm == "recent":
+                continue   # back from the grace period: this visit opened before the rows given
             if cur is None:
                 cur = Span(session_id=f"{r.get('presence_id')}-{ref}", stream_id=str(r.get("presence_id")),
                            started_at=t, last_seen_at=t, refs=[ref])

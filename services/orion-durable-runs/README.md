@@ -1335,7 +1335,9 @@ thing joined to another by an exact stored id. Kinds: `cites`, `caused`, `about`
 | `sight` | `vision_office_session`, closed visits only | room sighting -> about -> the visit it was seen in; visit -> cites -> who came and went |
 
 `sight` links no furniture and no names. Nearly every room sighting names the same door, chair, desk and table. A sighting
-outside a visit gets no link.
+outside a visit gets no link, and so does a stored visit that is a cut-down copy of another. The links also enter reads the planned
+replay of the working context rebuilds (`scripts/replay_working_context.py`): decide whether `written_by = 'sight'` counts there
+before it is graded, not after.
 
 A match that rests only on a name is never a link. Reading concepts stay inside the reading organ for that reason. The
 first pass of each writer reads 180 days and marks those rows `backfill:<writer>`; rows from later records are `earned`.

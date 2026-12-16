@@ -127,33 +127,39 @@ def test_a_room_sighting_is_linked_to_the_visit_it_was_seen_in():
         await seed(pool)
         at = lambda m: NOW - timedelta(minutes=m)  # noqa: E731
 
-        async def visit(sid, start, end, *, status="closed", evidence=()):
+        async def visit(sid, start, end, *, stream="cam0", closed=None, evidence=()):
             await run_sql(pool, (
                 "INSERT INTO vision_office_session (session_id, stream_id, status, started_at, last_seen_at, ended_at, closed_at,"
-                " evidence_refs) VALUES (%s, 'cam0', %s, %s, %s, %s, %s, %s::jsonb)",
-                (sid, status, at(start), at(end), at(end), at(end - 10) if status == "closed" else None, json.dumps(list(evidence)))))
+                " evidence_refs) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb)",
+                (sid, stream, "open" if closed is None else "closed", at(start), at(end), at(end),
+                 None if closed is None else at(closed), json.dumps(list(evidence)))))
 
         async def seen(vid, m, stream="cam0"):
             await event(pool, f"vision_percept:{vid}", at(m), entities=["chair", "desk", "door", "table"])
             await run_sql(pool, ("INSERT INTO vision_events (event_id, event_type, entities, created_at, stream_id) VALUES"
                                  " (%s, 'visual_observation', '[\"chair\"]', %s, %s)", (vid, at(m), stream)))
 
-        await visit("long", 120, 60, evidence=["vision_presence_transition:came", "vision_presence_transition:never-stored", "thumb:x"])
-        await visit("inner", 90, 60)
-        await visit("still-here", 20, 15, status="open")
-        await event(pool, "presence_transition:came", at(120))
-        for vid, m, stream in (("early", 100, "cam0"), ("both", 70, "cam0"), ("empty-room", 40, "cam0"), ("street", 100, "walkway"),
-                               ("open", 18, "cam0")):
+        came = ["vision_presence_transition:came", "vision_presence_transition:never-stored", "thumb:x"]
+        await visit("long", 1620, 1560, closed=1550, evidence=came)
+        await visit("still-here", 20, 15)
+        # Another camera, and an open visit, neither of which makes "long" a copy.
+        await visit("other-room", 1630, 1500, stream="cam9", closed=1490)
+        await visit("never-closed", 1640, 1500)
+        await event(pool, "presence_transition:came", at(1620))
+        for vid, m, stream in (("early", 1600, "cam0"), ("late", 1570, "cam0"), ("empty-room", 1540, "cam0"),
+                               ("street", 1600, "walkway"), ("open", 18, "cam0")):
             await seen(vid, m, stream)
-        report = await G.write_links(pool, NOW)
-        assert report["sight"] == {"read": 3, "stored": 3, "refused": 0}
+        assert (await G.write_links(pool, NOW))["sight"] == {"read": 3, "stored": 3, "refused": 0}
+        want = {("vision_percept:early", "about", "office_session:long"), ("vision_percept:late", "about", "office_session:long"),
+                ("office_session:long", "cites", "presence_transition:came")}
         got = {k: r for k, r in (await edges(pool)).items() if r["written_by"] == "sight"}
-        assert set(got) == {("vision_percept:early", "about", "office_session:long"),
-                            ("vision_percept:both", "about", "office_session:inner"),
-                            ("office_session:long", "cites", "presence_transition:came")}
+        assert set(got) == want
         # Known only once the visit closed, never at the moment of the sighting.
-        assert got[("vision_percept:early", "about", "office_session:long")]["observed_at"] == at(50)
-        assert (await G.write_links(pool, NOW))["sight"]["stored"] == 0
+        assert {r["observed_at"] for r in got.values()} == {at(1550)}
+        # A day later a cut-down copy of the same visit is stored. It began inside the real one, so it links nothing.
+        await visit("copy", 1590, 1560, closed=100, evidence=came)
+        assert (await G.write_links(pool, NOW))["sight"] == {"read": 3, "stored": 0, "refused": 0}
+        assert {k for k, r in (await edges(pool)).items() if r["written_by"] == "sight"} == want
     with_db(go)
 
 

@@ -158,19 +158,19 @@ FROM dream_day d CROSS JOIN LATERAL unnest(d.memory_ids) m
 WHERE d.created_at > %(lo)s AND d.created_at <= %(hi)s
 """),
     # What the room camera saw belongs to the visit it was seen in: the same camera, between the visit's first and last
-    # sighting. Old visits overlap, so a sighting goes to the one that began last. What a sighting names is left out on
-    # purpose: door, chair, desk and table are in nearly all of them, so a link to one would say nothing.
+    # sighting. A stored visit that began inside an earlier one is a cut-down copy of it, stored a day late (until 2026-12-16
+    # orion-sql-writer made these), so it links nothing. What a sighting names is left out on purpose: door, chair, desk and
+    # table are in nearly all of them, so a link to one would say nothing.
     LinkWriter("sight", """
 SELECT p.event_id AS from_ref, 'office_session:' || s.session_id AS to_ref, 'about' AS kind,
   'vision_office_session:' || s.session_id AS evidence_ref, s.closed_at AS observed_at
 FROM vision_office_session s
 JOIN temporal_self_event p ON p.source_kind = 'vision_percept'
-  AND p.occurred_at >= s.started_at AND p.occurred_at <= coalesce(s.ended_at, s.last_seen_at)
+  AND p.occurred_at >= s.started_at AND p.occurred_at <= s.ended_at
 JOIN vision_events v ON v.event_id = p.source_ref AND v.stream_id = s.stream_id
 WHERE s.status = 'closed' AND s.closed_at > %(lo)s AND s.closed_at <= %(hi)s
   AND NOT EXISTS (SELECT 1 FROM vision_office_session n WHERE n.stream_id = s.stream_id AND n.status = 'closed'
-    AND n.started_at <= p.occurred_at AND coalesce(n.ended_at, n.last_seen_at) >= p.occurred_at
-    AND (n.started_at, n.session_id) > (s.started_at, s.session_id))
+    AND n.started_at < s.started_at AND n.ended_at > s.started_at)
 UNION ALL
 SELECT 'office_session:' || s.session_id, t.event_id, 'cites', 'vision_office_session:' || s.session_id, s.closed_at
 FROM vision_office_session s
@@ -179,6 +179,8 @@ CROSS JOIN LATERAL jsonb_array_elements_text(
 JOIN temporal_self_event t ON x LIKE 'vision_presence_transition:%%'
   AND t.event_id = 'presence_transition:' || split_part(x, ':', 2)
 WHERE s.status = 'closed' AND s.closed_at > %(lo)s AND s.closed_at <= %(hi)s
+  AND NOT EXISTS (SELECT 1 FROM vision_office_session n WHERE n.stream_id = s.stream_id AND n.status = 'closed'
+    AND n.started_at < s.started_at AND n.ended_at > s.started_at)
 """),
 )
 

@@ -63,6 +63,11 @@ def test_open_visit_dark_camera_and_producer_restart():
 
 def test_a_stretch_opened_before_the_rows_given_is_not_a_visit():
     assert vos.build_spans([tr("recent", 0, "present", 1), tr("absent", 100, "recent", 2)]) == []
+    # Lost and seen again: the visit opened earlier. Until 2026-12-16 this stored a cut-down copy of it, a day late.
+    whole = [tr("present", 0, "absent", 1), tr("recent", 50, "present", 2), tr("present", 60, "recent", 3),
+             tr("recent", 90, "present", 4), tr("absent", 200, "recent", 5)]
+    assert len(vos.build_spans(whole)) == 1
+    assert [vos.build_spans(whole[n:]) for n in range(1, 5)] == [[], [], [], []]
     # A keepalive with no open visit opens nothing (its start is unknown).
     assert vos.build_spans([tr("present", 0, "present", 1), tr("recent", 50, "present", 2)]) == []
 

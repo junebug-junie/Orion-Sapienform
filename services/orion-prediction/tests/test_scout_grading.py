@@ -46,6 +46,15 @@ def test_the_same_kind_is_independent_in_one_window_and_not_in_another():
                             "path": "temporal_self_event:e2 names run1", "expected_effect": "none"}]
 
 
+def test_a_finished_record_is_one_the_chronicles_guard_calls_complete():
+    """orion/temporal_self/sentinel_guard.py lists the parts by name: a part renamed here must not refuse every finding there."""
+    from orion.temporal_self.sentinel_guard import GRADING_PARTS, refusal
+
+    got, independent = record([row()], [act()])
+    assert set(GRADING_PARTS) == set(got) - {"forecast"}
+    assert refusal("exploration_finding", {"independent": True}, {"independent": independent, "grading_json": got}) is None
+
+
 @pytest.mark.parametrize("named", [dict(source_ref="run1"), dict(correlation_id="run1"), dict(related_refs=["durable_run:run1"]),
                                    dict(act_id="act_1"), dict(run_id="run1")])
 def test_every_column_that_can_name_the_work_is_read(named):

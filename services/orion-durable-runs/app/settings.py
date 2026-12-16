@@ -266,6 +266,9 @@ class Settings(BaseSettings):
     # Copy each changed item of Prime's work agenda from Redis to prime_agenda_item (app/prime_agenda.py, issue #5158). false: no new
     # rows, and no finding reaches the chronicle.
     prime_agenda_recorder_enabled: bool = Field(True, alias="PRIME_AGENDA_RECORDER_ENABLED")
+    # May an unusual change the sentinels saw count as a surprise need of Prime's (orion/prime/hunger.py sentinel_counts)? Off until
+    # Juniper opens it. orion-mind has the same setting, and counts such a row only when both are true.
+    sentinel_hunger_road: bool = Field(False, alias="SENTINEL_HUNGER_ROAD")
     # May the working context choose anything? Stays false until the replay has passed (scripts/replay_working_context.py).
     # Nothing reads it as a command yet, so true only logs a warning.
     working_context_steers: bool = Field(False, alias="WORKING_CONTEXT_STEERS")

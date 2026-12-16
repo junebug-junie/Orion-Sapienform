@@ -432,6 +432,7 @@ class Chronicler:
     def health(self) -> dict:
         now = self._now().astimezone(timezone.utc)
         return dict(self.summary(now, windows=self.windows), steps=self.steps, windows_total=self.windows,
-                    late_total=self.late_total, moved_total=self.moved_total,
+                    late_total=self.late_total, moved_total=self.moved_total, events_refused=dict(list(self._store.refused.items())[-5:]),
+                    events_refused_total=len(self._store.refused),
                     revision_candidates_total=self.revision_candidates_total, days_closed=self.days_closed[-7:], reset_reason=self.reset_reason,
                     origin=self._origin.isoformat() if self._origin else None, last_retention=self.last_retention)

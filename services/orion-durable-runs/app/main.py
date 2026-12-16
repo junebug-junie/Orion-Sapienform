@@ -530,7 +530,7 @@ def _build_relief_loop():
     return ReliefLoop(pool_getter=lambda: _checkpointer_cm, families_getter=lambda: fams,
                       tz=s.orion_situation_timezone, allowance=s.physiology_energy_activity_allowance_usd,
                       interval_sec=s.physiology_relief_interval_sec, own_kinds=list(registry.kinds_of("prime")),
-                      registered_kinds=sorted(registry.organ_of))
+                      registered_kinds=sorted(registry.organ_of), sentinel_road=s.sentinel_hunger_road)
 
 
 def _build_physiology():
@@ -1763,15 +1763,15 @@ async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
     rows, skipped, msgs, last_event = await _now_read(store.hunger_inputs(
         lo=as_of - timedelta(hours=HUNGER_SURPRISE_LOOKBACK_HOURS), as_of=as_of,
         own_kinds=registry.kinds_of(organ), bar=SURPRISE_BAR_FLOOR, outcome_kinds=OUTCOME_SURPRISAL_KINDS,
-        juniper_lo=as_of - timedelta(days=HUNGER_JUNIPER_LOOKBACK_DAYS)))
+        juniper_lo=as_of - timedelta(days=HUNGER_JUNIPER_LOOKBACK_DAYS), sentinel_road=_settings.sentinel_hunger_road))
     scan_truncated = len(rows) >= HUNGER_SCAN_LIMIT  # the read stopped at the scan limit: smaller rows were not seen
     rows = [r for r in rows if r["source_kind"] in registry.organ_of]
     surprises = pick_surprises(rows, HUNGER_SURPRISES_CAP)
     logger.info("temporal_self_hunger organ=%s reader=%s surprise_candidates=%d picked=%d cap_full=%s scan_truncated=%s "
-                "skipped_not_surprisal=%d skipped_own_thought=%d skipped_output_used=%d", organ, reader, len(rows),
+                "skipped_not_surprisal=%d skipped_own_thought=%d skipped_output_used=%d skipped_sentinel=%d", organ, reader, len(rows),
                 len(surprises),
                 len(rows) > HUNGER_SURPRISES_CAP, scan_truncated, skipped["not_surprisal"], skipped["own_thought"],
-                skipped.get("output_used", 0))
+                skipped.get("output_used", 0), skipped.get("sentinel", 0))
     msgs = msgs[-HUNGER_JUNIPER_TIMES_CAP:]
     last = msgs[-1] if msgs else None
     body = TemporalHungerInputsV1(
@@ -1786,6 +1786,7 @@ async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
                  "last_chat_id": str(last["id"]) if last else None,
                  "last_prompt": " ".join(str((last or {}).get("prompt") or "").split())[:HUNGER_PROMPT_CAP],
                  "last_event_id": last_event},
+        sentinel_hunger_road=_settings.sentinel_hunger_road,
     )
     return body.model_dump(mode="json")
 

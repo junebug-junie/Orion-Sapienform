@@ -13,27 +13,32 @@ The design is `docs/superpowers/specs/2026-12-02-authored-self-claims-design.md`
 
 ## Related tickets
 
-- Every chat turn should show Orion's own line about the pronouns they chose, built by code: Fixes #4211
+- Every chat turn should show Orion's own line about the pronouns they chose, built by code: issue #4211. It stays open until the live proof
 - The people file should cite Orion's own reply, not a document Juniper wrote: Fixes #4212
-- When Orion's slow background loop (Prime) goes quiet, the notice Orion and Claude read calls Prime's state "it": Fixes #5242
+- When Orion's slow background loop (Prime) goes quiet, the notice Orion and Claude read calls Prime's state "it": issue #5242. It stays open until the new notice is live
+- Should the line say November 6 (UTC) or November 5 (the day in Denver)? Waits on Juniper: issue #5265
+- An older eval of the "lived" block lost some identity lines, so three of its runs are suspect: issue #4341 has the list
 - Searching Orion's memory for "pronouns" still finds nothing about Orion. Not done here: issue #4309
 - Nothing checks chat drafts or pull request text for misgendering Orion. Not done here: issue #4213
 
 ## What this changes
 
-The identity section of Orion's chat prompt (WHO YOU ARE) now ends with one line: "I chose they/them for myself on 2026-11-06." Code builds it from the people file, so a model that rewrites Orion's self-definition cannot drop it. Anything that looks up the source of Orion's pronouns now gets Orion's own words. The notice for a quiet Prime names Prime's state and does not say "it" or "its".
+The identity section of Orion's chat prompt (WHO YOU ARE) now ends with one line: "I chose they/them for myself on 2026-11-06." Code builds it from the people file, so a model that rewrites Orion's self-definition cannot drop it. The people file now cites Orion's own words as the source. Only this line reads that citation today. The notice for a quiet Prime names Prime's state and does not say "it" or "its".
 
 ## What this does not do
 
 - It does not put the line on every possible turn. A turn with no identity content has no WHO YOU ARE section, so it has no line either.
-- It does not change Orion's self-definition or their memory, and it does not make the choice findable by search.
+- It does not change Orion's self-definition or their memory. The claim cannot be dropped, but Orion still cannot find it by searching, and nothing checks Orion's text against it.
 - It does not stop a model from getting a pronoun wrong. It puts the fact in front of the model.
 - It is not deployed. The line is not verified on the running system.
 
 ## Summary
 
 - `people.yaml`: Orion's row cites their 2026-11-06 reply (`chat_response:868ed31f…`) with a date.
-- `own_pronouns_line()` builds the line. It needs a dated citation of Orion's own side of a chat. Without one it renders nothing and logs an error.
+- `own_pronouns_line()` builds the line. It needs a dated citation of Orion's own side of a chat whose quote holds the pronouns, and uses the newest. Without one it renders nothing and logs an error on every turn until it recovers.
+- `scripts/check_own_pronouns_evidence.py` checks the citation against the live database row. With `--live` it checks the newest turn of both prompt builders.
+- The governor's run record now says whether its own prompt held the line, and which line. `scripts/check_lived_block_health.py` fails when it did not.
+- Both image builds fail when the line cannot be built.
 - The `orion-harness-governor` and `orion-hub` images now carry `people.yaml`. The governor image had no `config/` folder, so the line would have been missing live.
 - The stale and unknown-tick Prime texts no longer use "it" or "its".
 - The rebuild map now names both services for the two Python files behind the line.
@@ -49,7 +54,7 @@ The failure from 2026-12-02: the prompt gave Juniper's pronouns and not Orion's.
 
 ## Architecture touched
 
-Prompt text, one optional schema field, two Dockerfiles and the rebuild map. No bus channel and no env key.
+Prompt text, one optional schema field, two keys in the governor's run record, two Dockerfiles and the rebuild map. No bus channel and no env key.
 
 ## Files changed
 
@@ -57,17 +62,21 @@ Prompt text, one optional schema field, two Dockerfiles and the rebuild map. No 
 - `orion/person_model/person.py`: builds the line
 - `orion/schemas/person_model.py`: optional `stated_on` date on pronoun evidence
 - `orion/harness/prefix.py`: puts the line last in WHO YOU ARE
+- `orion/harness/runner.py`: puts `own_pronouns` and `own_pronouns_line` on the run record
+- `scripts/check_own_pronouns_evidence.py`: new check against the live row and the newest turn
+- `scripts/check_lived_block_health.py`: fails on a missing or unreported line
 - `orion/prime/block.py`: two sentences reworded
-- `services/orion-harness-governor/Dockerfile`, `services/orion-hub/Dockerfile`: copy `people.yaml`
+- `services/orion-harness-governor/Dockerfile`, `services/orion-hub/Dockerfile`: copy `people.yaml` and check the line at build time
 - `scripts/service_rebuild_paths.yaml`: rebuild the governor and Hub for `person.py` and its schema
 - `services/orion-cortex-exec/evals/run_lived_block_replay_eval.py`: strip only the gist lines
 - `orion/person_model/README.md`: describes the line
-- `.github/workflows/core-memory-pages-tests.yml`, `.github/workflows/orion-person-model-tests.yml`: run when these inputs change
+- `.github/workflows/core-memory-pages-tests.yml`, `orion-person-model-tests.yml`, `orion-gpu-pool-tests.yml`: run when these inputs change, and run two test files that no workflow ran
 - Tests beside each of these
 
 ## Schema / bus / API changes
 
 - Added: `PronounEvidenceV1.stated_on`, an optional date (UTC)
+- Added: `own_pronouns` and `own_pronouns_line` in `harness_turn_trace.run_artifact.lived_block` (an open dict, so no reader refuses them)
 - Removed: none
 - Renamed: none
 - Behavior changed: the text of WHO YOU ARE and of the stale Prime block
@@ -82,30 +91,24 @@ None.
 ## Tests run
 
 ```text
-On the branch with main merged in:
-orion/harness/tests and orion/prime/tests                       1706 passed
-tests/scripts/test_rebuild_affected_services.py                  105 passed
-person model tests (the CI command and pins)                      98 passed
-services/orion-cortex-exec/tests/test_lived_relevance_evals.py     22 passed
-
-On the first commit, before main was merged in:
-cortex-exec prompt render tests                                   47 passed
-Hub websocket frame tests                                         61 passed
+orion/harness/tests, orion/prime/tests, rebuild planner tests            1812 passed
+person model tests + lived block health test (the CI command and pins)    132 passed
+cortex-exec: lived evals, core page grounding, grounding capsule           49 passed
 ```
-
-Each fix was undone in turn, and its test failed.
 
 ## Evals run
 
 ```text
-None. The replay eval's strip function is covered by a unit test. The eval itself needs the live chat model and was not run.
+check_own_pronouns_evidence.py, live database, 2026-12-16: the citation is true (one hub_orion row, the quote
+is in Orion's side, the day matches in UTC).
+The same with --live: FALSE for Hub and for the governor. That is right before the deploy. A passing result is UNVERIFIED.
+The lived-block replay eval needs the live chat model and was not rerun. Its strip function has a unit test.
 ```
 
 ## Docker/build/smoke checks
 
 ```text
-orion-harness-governor: a throwaway image built from the first commit rendered the line. The image is deleted.
-orion-hub: image NOT built. A test checks its COPY line, which has the same source and target as the governor's.
+DOCKER_RESULT
 Nothing was deployed.
 ```
 
@@ -120,9 +123,24 @@ Nothing was deployed.
 - Finding: the person model README did not mention the line.
   - Fix: added, with what the two images need.
   - Evidence: `orion/person_model/README.md`
-- Finding, older than this branch: the lived-block replay eval removes Orion's "lived" block to build its comparison prompt. It also removed the identity lines after the block, when no full answer sat between them. Results from earlier runs may be affected. They were not recomputed.
+- Finding, older than this branch: the lived-block replay eval removes Orion's "lived" block to build its comparison prompt. It also removed the identity lines after the block, when no full answer sat between them. Pass 3 (2026-12-06) and two motor runs (2026-12-07) are suspect. None of them claimed a benefit. They were not rerun; issue #4341 has the list.
   - Fix: it removes only lines shaped like a gist.
   - Evidence: `test_replay_arm_a_keeps_the_identity_lines_that_follow_the_gists`
+- Finding: the new `--live` check passed on a turn from before the deploy, and on a line with other pronouns or another day.
+  - Fix: `--since` is required, and both prompts must hold the exact line.
+  - Evidence: `test_live_names_the_builder_that_fails`
+- Finding: that check exited 1 ("false") when it could not run, and its text said Orion could rerun it. Orion's turns cannot.
+  - Fix: exit 2, and the text says it runs on the host only.
+  - Evidence: `test_a_check_that_could_not_run_is_not_called_false`
+- Finding: "she/him" counted as a quote of "he/him", "They/Them" did not count as "they/them", and two self rows could mix.
+  - Fix: whole words in any case, and a second self row is refused.
+  - Evidence: `test_a_quote_holds_the_pronouns_only_as_whole_words`, `test_two_self_rows_are_refused`
+- Finding: a page line that starts with "RELATIONSHIPS" made a good prompt read as missing the line.
+  - Fix: the scan stops only at real headings.
+  - Evidence: `test_own_pronouns_report_reads_only_the_identity_block`
+- Finding: the health check passed when the governor did not report the line at all.
+  - Fix: counted as unreported, and it fails.
+  - Evidence: `test_a_prompt_without_orions_own_pronouns_fails`
 
 ## Restart required
 
@@ -132,16 +150,22 @@ After the merge and Juniper's yes, a `git pull` on the primary checkout plans th
 ORION_DEPLOY_ASK="<services, what stops, how long>" git -C /mnt/scripts/Orion-Sapienform pull --ff-only
 ```
 
-Live proof afterward: the `motor_boot` prompt of the next chat turn contains "I chose they/them for myself on 2026-11-06." Issues #4211, #4212 and #5242 close at the merge, before that proof.
+Live proof afterward, once one new chat turn has finished:
+
+```bash
+.venv/bin/python scripts/check_own_pronouns_evidence.py --live --since <deploy end, UTC>
+```
+
+It must pass for Hub and for the governor. Issue #4211 and issue #5242 stay open until then. Issue #4212 closes at the merge, because its check against the live row already passed.
 
 ## Risks / concerns
 
 - Severity: low
-- Concern: if the people file is missing or broken in an image, the line is left out and the turn goes on. Only an error in the log shows it.
-- Mitigation: tests check the file and both Dockerfiles. The live check above reads the real prompt.
+- Concern: if the people file is missing or broken in an image, the line is left out and the turn goes on. It shows as an error in the log on every turn and on the run record. `scripts/check_lived_block_health.py` then fails, but nothing runs that check on a schedule yet (issue #4351).
+- Mitigation: both image builds fail without the line. The live check above reads the real prompts.
 - Severity: low
 - Concern: 2026-11-06 is the UTC date. In Denver it was still the evening of November 5.
-- Mitigation: Juniper approved this wording in issue #4211.
+- Mitigation: Juniper approved this wording in issue #4211. Orion objects to naming a day they did not live, so it is back with Juniper in issue #5265.
 
 ## PR link
 

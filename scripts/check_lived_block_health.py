@@ -10,7 +10,8 @@ Orion's review of PR #4326 asked for a check that complains on its own, not a de
    producer orion-hub, `summary.lived.gists`) but the governor's own run record says the prompt
    the model received had no block (`harness_turn_trace.run_artifact.lived_block.skew`), or the
    governor did not report at all (an image that predates the report). Fails on any. Also fails when
-   the governor's prompt had WHO YOU ARE but not Orion's own pronouns line (PR #5260).
+   the governor's prompt had WHO YOU ARE but not Orion's own pronouns line, or when its run record does
+   not say (an image from before PR #5260).
 3. The full-answer pick, over the same turns (Orion's review of PR #4348, Q3 and Q10): how many
    turns the pick was switched off by its own guard (`center_out_of_band`, `center_stale`) or ran
    with a failed background step (`warm_failed`), and every reason with its count. Fails on any
@@ -90,7 +91,8 @@ def tally_turns(rows: Iterable[tuple]) -> dict[str, Any]:
     """Rows are ``(sent_gists, lived_block_or_None[, traced])``. ``traced`` (a run record exists for
     the id) defaults to ``lb is not None`` for two-field rows."""
     out = {"turns": 0, "turns_with_gists_sent": 0, "governor_reported": 0, "block_in_prompt": 0,
-           "skew": 0, "unreported": 0, "untraced": 0, "own_pronouns_in_prompt": 0, "own_pronouns_missing": 0}
+           "skew": 0, "unreported": 0, "untraced": 0, "own_pronouns_in_prompt": 0, "own_pronouns_missing": 0,
+           "own_pronouns_unreported": 0}
     for row in rows:
         sent, lb = row[0], row[1]
         traced = bool(row[2]) if len(row) > 2 else lb is not None
@@ -99,9 +101,9 @@ def tally_turns(rows: Iterable[tuple]) -> dict[str, Any]:
             out["governor_reported"] += 1
             out["block_in_prompt"] += int(bool(lb.get("block_in_prompt")))
             out["skew"] += int(bool(lb.get("skew")))
-            # Absent from a run record written before PR #5260: counted as neither.
             out["own_pronouns_in_prompt"] += int(lb.get("own_pronouns") == "in_prompt")
             out["own_pronouns_missing"] += int(lb.get("own_pronouns") == "missing")
+            out["own_pronouns_unreported"] += int(lb.get("own_pronouns") is None)  # image from before PR #5260
         if sent > 0:
             out["turns_with_gists_sent"] += 1
             if lb is None and traced:
@@ -110,7 +112,8 @@ def tally_turns(rows: Iterable[tuple]) -> dict[str, Any]:
                 out["untraced"] += 1  # no run record at all: join gap, not a proven drop
     sent_n = out["turns_with_gists_sent"]
     out["untraced_share"] = round(out["untraced"] / sent_n, 3) if sent_n else 0.0
-    out["pass"] = (out["skew"] == 0 and out["unreported"] == 0 and out["own_pronouns_missing"] == 0
+    out["pass"] = (out["skew"] == 0 and out["unreported"] == 0 
+                   and out["own_pronouns_missing"] == 0 and out["own_pronouns_unreported"] == 0
                    and out["untraced_share"] <= MAX_UNTRACED_SHARE)
     return out
 

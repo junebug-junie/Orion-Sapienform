@@ -87,17 +87,17 @@ async def test_the_run_record_says_whether_orions_own_pronouns_reached_the_promp
     from orion.harness import prefix
     from orion.harness.tests.test_core_page_relationship_block import make_grounding_capsule
 
-    async def run() -> str:
+    async def run() -> tuple:
         thought = make_thought()
         thought = thought.model_copy(update={"grounding_capsule": make_grounding_capsule()})
         request = HarnessRunRequestV1(correlation_id="c-own", thought_event=thought, user_message="hi",
                                       permissions=ContextExecPermissionV1(), answer_contract=AnswerContract())
         result = await HarnessRunner(AsyncMock(), fcc_runner=_mock_fcc_runner).run(request)
-        return result.lived_block["own_pronouns"]
+        return result.lived_block["own_pronouns"], result.lived_block["own_pronouns_line"]
 
-    assert await run() == "in_prompt"
+    assert await run() == ("in_prompt", prefix.own_pronouns_line())
     monkeypatch.setattr(prefix, "own_pronouns_line", lambda: None)
-    assert await run() == "missing"
+    assert await run() == ("missing", None)
 
 
 @pytest.mark.asyncio

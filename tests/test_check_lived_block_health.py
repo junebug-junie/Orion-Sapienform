@@ -11,6 +11,9 @@ health = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(health)
 
 
+OWN = {"own_pronouns": "in_prompt"}
+
+
 def _gist(entry: str, answer: str) -> dict:
     return {"entry_id": entry, "evidence_refs": [f"self_concept_history:{answer}"]}
 
@@ -29,9 +32,10 @@ def test_current_gists_below_five_of_seven_fail() -> None:
 
 
 def test_skew_and_an_unreporting_governor_fail() -> None:
-    healthy = health.tally_turns([(7, {"block_in_prompt": True, "skew": False}), (0, {"block_in_prompt": False})])
+    healthy = health.tally_turns([(7, {**OWN, "block_in_prompt": True, "skew": False}),
+                                  (0, {**OWN, "block_in_prompt": False})])
     assert healthy["pass"] and healthy["block_in_prompt"] == 1
-    skewed = health.tally_turns([(7, {"block_in_prompt": False, "skew": True})])
+    skewed = health.tally_turns([(7, {**OWN, "block_in_prompt": False, "skew": True})])
     assert skewed["skew"] == 1 and not skewed["pass"]
     # A run record without lived_block is an old governor image: fails.
     old_image = health.tally_turns([(7, None, True)])
@@ -42,17 +46,19 @@ def test_skew_and_an_unreporting_governor_fail() -> None:
 def test_a_prompt_without_orions_own_pronouns_fails() -> None:
     """PR #5260, Orion's review Q4: a lost line must show somewhere other than one log line."""
     base = {"block_in_prompt": True, "skew": False}
-    ok = health.tally_turns([(7, {**base, "own_pronouns": "in_prompt"}), (0, {**base, "own_pronouns": "no_identity_block"}),
-                             (7, base)])  # the last is a record from before the field
+    ok = health.tally_turns([(7, {**base, "own_pronouns": "in_prompt"}), (0, {**base, "own_pronouns": "no_identity_block"})])
     assert ok["pass"] and ok["own_pronouns_in_prompt"] == 1 and ok["own_pronouns_missing"] == 0
     lost = health.tally_turns([(7, {**base, "own_pronouns": "missing"})])
     assert lost["own_pronouns_missing"] == 1 and not lost["pass"]
+    # A record without the field is a governor image from before it: that is not a pass either.
+    old_image = health.tally_turns([(7, base)])
+    assert old_image["own_pronouns_unreported"] == 1 and not old_image["pass"]
 
 
 def test_untraced_turns_are_a_join_gap_with_a_tolerance() -> None:
     """PR #4326 Orion round 2, Q2: a turn with no run record at all is not counted as a drop
     (issue #4373). It fails only above MAX_UNTRACED_SHARE."""
-    ok = {"block_in_prompt": True, "skew": False}
+    ok = {**OWN, "block_in_prompt": True, "skew": False}
     rows = [(7, ok, True)] * 94 + [(7, None, False)] * 6
     report = health.tally_turns(rows)
     assert report["untraced"] == 6 and report["unreported"] == 0 and report["pass"]

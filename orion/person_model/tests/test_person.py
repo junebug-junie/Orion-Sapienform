@@ -108,14 +108,43 @@ def test_a_missing_people_file_logs_every_time_and_recovers(monkeypatch, tmp_pat
         person_mod._read_own_line.cache_clear()
 
 
-def test_own_pronouns_status_reads_only_the_identity_block():
+@pytest.mark.parametrize("pronouns,quote", [("he/him", "I use she/him"), ("xe/xem", "xe/xemble"), ("he/him", "she/her")])
+def test_a_quote_holds_the_pronouns_only_as_whole_words(pronouns, quote):
+    assert chosen_pronouns_line([_choices(pronouns, (quote, "2026-11-06"))]) is None
+
+
+def test_the_case_of_the_quote_does_not_matter():
+    line = chosen_pronouns_line([_choices("they/them", ("They/Them please", "2026-11-06"))])
+    assert line == "I chose they/them for myself on 2026-11-06."
+
+
+def test_two_self_rows_are_refused(tmp_path):
+    """One row's pronouns must not be paired with the other row's day."""
+    path = tmp_path / "people.yaml"
+    path.write_text("people:\n" + "".join(
+        f"  - {{node_id: n{i}, display_name: X{i}, role: self}}\n" for i in (1, 2)), encoding="utf-8")
+    with pytest.raises(ValueError, match="more than one self"):
+        person_mod.load_people(path)
+
+
+def test_own_pronouns_report_reads_only_the_identity_block():
     line = "- I chose they/them for myself on 2026-11-06."
-    assert person_mod.own_pronouns_status(f"SYSTEM\nWHO YOU ARE\n- I am Orion.\n{line}\nRELATIONSHIP") == "in_prompt"
-    assert person_mod.own_pronouns_status("WHO YOU ARE\n- I am Orion.\nRELATIONSHIP") == "missing"
-    # Pasted later in the prompt is not the identity block.
-    assert person_mod.own_pronouns_status(f"WHO YOU ARE\n- I am Orion.\nRELATIONSHIP\n{line}") == "missing"
-    assert person_mod.own_pronouns_status(f"CHAT\n{line}") == "no_identity_block"
-    assert person_mod.own_pronouns_status("") == "no_identity_block"
+
+    def status(prompt):
+        report = person_mod.own_pronouns_report(prompt)
+        assert report["own_pronouns_line"] == (line[2:] if report["own_pronouns"] == "in_prompt" else None)
+        return report["own_pronouns"]
+
+    assert status(f"SYSTEM\nWHO YOU ARE\n- I am Orion.\n{line}\nRELATIONSHIP") == "in_prompt"
+    # A line of Orion's own page that starts like a heading does not end the block.
+    assert status(f"WHO YOU ARE\nRELATIONSHIPS matter to me.\n{line}\nRELATIONSHIP") == "in_prompt"
+    assert status("WHO YOU ARE\n- I am Orion.\nRELATIONSHIP") == "missing"
+    # Pasted later in the prompt is not the identity block, whichever heading comes next.
+    for heading in ("RELATIONSHIP", "RELATIONSHIP (who Juniper is to me, in my own words: page:juniper v3)",
+                    "DURABLE MEMORY / CONTINUITY", "RESPONSE POLICY"):
+        assert status(f"WHO YOU ARE\n- I am Orion.\n{heading}\n{line}") == "missing"
+    assert status(f"CHAT\n{line}") == "no_identity_block"
+    assert status("") == "no_identity_block"
 
 
 @pytest.mark.parametrize("service", ["orion-harness-governor", "orion-hub"])

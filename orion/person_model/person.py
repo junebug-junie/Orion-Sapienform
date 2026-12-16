@@ -81,8 +81,9 @@ def load_people(path: Path | str = DEFAULT_PEOPLE_PATH) -> List[PersonRefV1]:
     for p in people:
         if p.pronouns and not p.pronouns_evidence:
             raise ValueError(f"{p.node_id}: pronouns are stated-only and need pronouns_evidence")
-    if sum(1 for p in people if p.role == "interlocutor") > 1:
-        raise ValueError(f"{path}: more than one interlocutor")
+    for role in ("interlocutor", "self"):
+        if sum(1 for p in people if p.role == role) > 1:
+            raise ValueError(f"{path}: more than one {role}")
     return people
 
 
@@ -100,11 +101,14 @@ OWN_WORDS_KIND = "chat_response"
 def own_words_evidence(people: Iterable[PersonRefV1]) -> List[PronounEvidenceV1]:
     """The self row's dated records of choosing the pronouns the row states now, newest first.
 
-    A record whose quote does not hold those pronouns is about an earlier choice, so it is left out."""
+    A record whose quote does not hold those pronouns is about an earlier choice, so it is left out. The
+    match is on whole words in any case ("she/her" does not hold "he/him"). It cannot read a negation
+    ("not they/them any more"): whoever adds a record to the file reads the quote."""
     return sorted(
         (ev for p in people if p.role == "self" and p.pronouns for ev in p.pronouns_evidence
          if ev.source_kind == OWN_WORDS_KIND and ev.source_ref.startswith(f"{OWN_WORDS_KIND}:")
-         and ev.stated_on is not None and p.pronouns in ev.quote),
+         and ev.stated_on is not None
+         and re.search(rf"(?<![\w/]){re.escape(p.pronouns)}(?!\w)", ev.quote, re.IGNORECASE)),
         key=lambda ev: ev.stated_on, reverse=True)
 
 
@@ -142,23 +146,28 @@ def own_pronouns_line() -> Optional[str]:
         return None
 
 
-_OWN_LINE_IN_PROMPT = re.compile(r"- I chose \S+ for myself on \d{4}-\d{2}-\d{2}\.")
+_OWN_LINE_IN_PROMPT = re.compile(r"- (I chose \S+ for myself on \d{4}-\d{2}-\d{2}\.)")
+# The headings that can follow WHO YOU ARE (orion/harness/prefix.py). Matched whole: a line of Orion's own
+# origin page may also start with the word "RELATIONSHIPS".
+_AFTER_IDENTITY = re.compile(r"RELATIONSHIP(?: \(who .*)?|DURABLE MEMORY / CONTINUITY|RESPONSE POLICY")
 
 
-def own_pronouns_status(prompt: str) -> str:
-    """What a compiled prompt holds of the line: "in_prompt", "missing", or "no_identity_block".
+def own_pronouns_report(prompt: str) -> Dict[str, Optional[str]]:
+    """What a compiled prompt holds of the line: ``own_pronouns`` is "in_prompt", "missing" or
+    "no_identity_block", and ``own_pronouns_line`` is the line as the prompt has it.
 
-    The governor stores this on its run record (``harness_turn_trace.run_artifact.lived_block``), because
+    The governor stores both on its run record (``harness_turn_trace.run_artifact.lived_block``), because
     Hub's stored copy of the prompt is built by Hub and proves nothing about the governor's."""
     lines = (prompt or "").splitlines()
     if "WHO YOU ARE" not in lines:
-        return "no_identity_block"
+        return {"own_pronouns": "no_identity_block", "own_pronouns_line": None}
     for line in lines[lines.index("WHO YOU ARE") + 1:]:
-        if line.startswith("RELATIONSHIP"):
+        if _AFTER_IDENTITY.fullmatch(line):
             break
-        if _OWN_LINE_IN_PROMPT.fullmatch(line):
-            return "in_prompt"
-    return "missing"
+        found = _OWN_LINE_IN_PROMPT.fullmatch(line)
+        if found:
+            return {"own_pronouns": "in_prompt", "own_pronouns_line": found.group(1)}
+    return {"own_pronouns": "missing", "own_pronouns_line": None}
 
 
 def by_node_id(people: Iterable[PersonRefV1]) -> Dict[str, PersonRefV1]:

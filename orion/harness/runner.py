@@ -55,7 +55,7 @@ from orion.gpu_pool.placement import (
 from orion.harness.grammar_publish import publish_harness_step_grammar
 from orion.harness.cut_short import TEXT_TOOL_CALL_CODE, TurnFindings, build_cut_short_draft, is_cut_short_code
 from orion.harness.last_tool_fetch_cache import publish_last_tool_fetch, read_last_tool_fetch
-from orion.person_model.person import own_pronouns_status
+from orion.person_model.person import own_pronouns_report
 from orion.substrate.relational.adapters.self_definition_ctx import lived_block_report
 from orion.harness.prompt_build import build_harness_prompt  # noqa: F401  (re-exported: governor, evals, tests)
 from orion.harness.reading_receipts import (
@@ -621,7 +621,7 @@ class HarnessRunner:
         lived_block: dict[str, Any] | None = None
         try:
             lived_block = lived_block_report(thought.grounding_capsule, prompt)
-            lived_block["own_pronouns"] = own_pronouns_status(prompt)
+            lived_block.update(own_pronouns_report(prompt))
             if lived_block["own_pronouns"] == "missing":
                 logger.warning("own_pronouns_not_in_prompt corr=%s", request.correlation_id)
             log_lived = logger.warning if lived_block["skew"] else logger.info

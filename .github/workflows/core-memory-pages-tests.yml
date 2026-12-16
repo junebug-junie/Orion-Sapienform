@@ -12,6 +12,8 @@ on:
       - "orion/harness/prefix.py"
       - "orion/person_model/person.py"
       - "config/person_model/people.yaml"
+      - "services/orion-cortex-exec/evals/run_lived_block_replay_eval.py"
+      - "services/orion-cortex-exec/tests/test_lived_relevance_evals.py"
       - "orion/harness/tests/test_core_page_relationship_block.py"
       - "orion/schemas/thought.py"
       - "orion/schemas/self_concept_history.py"
@@ -46,6 +48,8 @@ on:
       - "orion/harness/prefix.py"
       - "orion/person_model/person.py"
       - "config/person_model/people.yaml"
+      - "services/orion-cortex-exec/evals/run_lived_block_replay_eval.py"
+      - "services/orion-cortex-exec/tests/test_lived_relevance_evals.py"
       - "orion/harness/tests/test_core_page_relationship_block.py"
       - "orion/schemas/thought.py"
       - "orion/schemas/self_concept_history.py"
@@ -131,7 +135,7 @@ jobs:
           python -m pip install -r requirements-dev.txt
       - name: Grounding capsule carries the page; flag off and read failure fall back
         working-directory: services/orion-cortex-exec
-        run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_core_page_grounding.py tests/test_grounding_capsule_assembly.py
+        run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_core_page_grounding.py tests/test_grounding_capsule_assembly.py tests/test_lived_relevance_evals.py
 
   equilibrium:
     name: metacog upstream keeps only the page version (orion-equilibrium-service)

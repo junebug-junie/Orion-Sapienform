@@ -67,6 +67,7 @@ from pydantic import (AwareDatetime, BaseModel, ConfigDict, Field, GetJsonSchema
 # Tries that never reached the model: the loop library's, re-exported here so Prime's callers and tests keep
 # their imports (moved to orion/mindloop/backoff.py on 2026-11-04, unchanged).
 from orion.prime.sitting import PrimeSittingSeenV1
+from orion.prime.wake import PrimeChangeV1, change
 from orion.mindloop.backoff import (  # noqa: F401 -- re-exports
     GATEWAY_NO_SEAT_ERRORS,
     GATEWAY_UPSTREAM_5XX,
@@ -294,6 +295,22 @@ class PrimeNominationV1(BaseModel):
     queue_error: Optional[str] = None
     # Consecutive settle reads that found this treated focus neither pending nor taken by a run.
     gone_reads: int = 0
+    # Treated only: the curiosity run that took this question (issue #5156), stored as soon as a settle read sees it.
+    # Left out of the saved state when None (same rollback rule as the concern's event_family).
+    run_id: Optional[str] = Field(default=None, max_length=200)
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, core_schema: Any, handler: GetJsonSchemaHandler) -> Any:
+        if handler.mode == "serialization":
+            return handler({k: v for k, v in core_schema.items() if k != "serialization"})
+        return handler(core_schema)
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_run(self, handler: SerializerFunctionWrapHandler) -> Any:
+        out = handler(self)
+        if out.get("run_id", 0) is None:
+            del out["run_id"]
+        return out
 
 
 class PrimeRegulationOpenV1(BaseModel):
@@ -357,7 +374,11 @@ class PrimeStateV1(BaseModel):
     schema_version: Literal["prime.state.v1"] = "prime.state.v1"
     concerns: list[PrimeConcernV1] = Field(default_factory=list)
     open_nominations: list[PrimeNominationV1] = Field(default_factory=list)
-    pending_changes: list[str] = Field(default_factory=list)
+    # Records since issue #5156 (orion/prime/wake.py); a saved plain sentence still loads. A state that HAS records
+    # cannot be read by an image built before them: rebuild Hub, durable-runs and harness-governor before orion-mind.
+    pending_changes: list[PrimeChangeV1] = Field(default_factory=list)
+    # Changes pushed off the full list since the last thought. Left out of the saved state while 0.
+    pending_dropped: int = Field(default=0, ge=0)
     recent_outcomes: list[str] = Field(default_factory=list)
     concern_record: list[PrimeConcernRecordV1] = Field(default_factory=list)
     # Regulate signals not yet graded (step 3). Default keeps older persisted state loading.
@@ -414,6 +435,8 @@ class PrimeStateV1(BaseModel):
             out.pop("waiting", None)
         if not self.sittings:
             out.pop("sittings", None)
+        if not self.pending_dropped:
+            out.pop("pending_dropped", None)
         return out
 
 
@@ -504,13 +527,19 @@ def _push(items: list[str], text: str, cap: int) -> list[str]:
     return out[-cap:]
 
 
-def note_change(state: PrimeStateV1, text: str) -> PrimeStateV1:
-    return state.model_copy(update={"pending_changes": _push(state.pending_changes, text, MAX_PENDING_CHANGES)})
+def note_change(state: PrimeStateV1, text: str, *, code: str, ref: Optional[str], at: datetime,
+                detail: Optional[str] = None) -> PrimeStateV1:
+    """Something Prime should think about. ``code``: one of orion/prime/wake.py CHANGE_CODES (a test reads every call);
+    ``ref``: the record that caused it."""
+    waiting = [*state.pending_changes, change(text, code=code, ref=ref, at=at, detail=detail)]
+    over = max(0, len(waiting) - MAX_PENDING_CHANGES)
+    return state.model_copy(update={"pending_changes": waiting[over:], "pending_dropped": state.pending_dropped + over})
 
 
-def note_outcome(state: PrimeStateV1, text: str) -> PrimeStateV1:
+def note_outcome(state: PrimeStateV1, text: str, *, code: str, ref: Optional[str], at: datetime,
+                 detail: Optional[str] = None) -> PrimeStateV1:
     """An own act settled: something to think about, and a line for the next frames."""
-    state = note_change(state, text)
+    state = note_change(state, text, code=code, ref=ref, at=at, detail=detail)
     return state.model_copy(update={"recent_outcomes": _push(state.recent_outcomes, text, MAX_RECENT_OUTCOMES)})
 
 
@@ -555,7 +584,7 @@ def track_record(state: PrimeStateV1) -> str:
 def observe(state: PrimeStateV1, snap: PrimeSnapshotV1, now: datetime) -> PrimeStateV1:
     """One tick: record what moved since the last one. Unknown reads change nothing."""
     if state.last_thought_at is None and not state.pending_changes:
-        state = note_change(state, "first wake: I have not thought yet")
+        state = note_change(state, "first wake: I have not thought yet", code="first_wake", ref=None, at=now)
 
     if snap.body_ok and snap.binding is not None and snap.binding != state.seen_binding:
         # Kept only as a record of the last binding set Prime saw (persisted state field). The frame's BODY
@@ -567,7 +596,8 @@ def observe(state: PrimeStateV1, snap: PrimeSnapshotV1, now: datetime) -> PrimeS
         ttl = concern_ttl(concern)
         if now - concern.last_evidence_at > ttl:
             words = _ttl_words(ttl)
-            state = note_change(state, f"concern faded, nothing renewed it for {words}: {concern.text!r}")
+            state = note_change(state, f"concern faded, nothing renewed it for {words}: {concern.text!r}",
+                                code="concern_faded", ref=f"prime_concern:{concern.concern_id}", at=now)
             state = close_concern(state, concern, end="faded", now=now, note=f"faded: nothing renewed it for {words}")
         else:
             kept.append(concern)

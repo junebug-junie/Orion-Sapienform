@@ -5391,6 +5391,10 @@ Hub freezes recent completed readings with retrieved worldview, memory, graph an
 
 Apply `manual_migration_reading_resonance.sql` before deploying the consumers. No runtime dependency or compose change is needed: Hub's compose already loads its env file. See [implementation report](../../docs/superpowers/pr-reports/2026-11-11-reading-resonance-runtime-pr.md) for tests, quality limitations, metric provenance and deferred rollout checks.
 
+## Prime's OFF switch
+
+Operator Tools has a Prime button. It says what Prime is doing (resting, has a reason to look, thinking, off, not there), and a click turns Prime off or on after a confirm. Turning off asks for a reason, which may be empty; Orion can read it. Hub has no login: the switch takes only tailnet addresses and this host, and stores the address. Hub writes only the switch (Redis `orion:prime:presence:switch`); Prime reads it within 15 seconds. Routes: `GET /api/prime-presence/state`, `POST /api/prime-presence/switch`.
+
 ## Rest mode
 
 Operator Tools has a Rest mode window: mark circe or hecate as resting, or wake them. It turns no machine off. While circe rests, curiosity runs and outreach wait. An urgent run that cannot start still alarms and emails, and says Orion is resting. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

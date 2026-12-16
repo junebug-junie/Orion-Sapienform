@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 from app.prime_loop import STATE_KEY
 from orion.prime import hunger as hg
+from orion.prime.wake import PrimeChangeV1
 from orion.prime.state import PrimeConcernV1, PrimeStateV1
 from test_prime_loop import T0, runtime
 
@@ -136,13 +137,13 @@ def test_the_read_is_cached_between_ticks():
 
 def test_a_change_wake_without_a_need_bids_as_a_clock_want_and_the_mixed_trace_parses():
     rt = hungry(runtime(answer=IDLE))
-    rt.state = held(10).model_copy(update={"pending_changes": ["an act of mine settled"]})
+    rt.state = held(10).model_copy(update={"pending_changes": [PrimeChangeV1(text="an act of mine settled")]})
     asyncio.run(rt.tick())
     [want] = rt.bids
     assert want.salience is None and want.event_ref is None
     assert closed_note(rt).startswith("woke: an act of mine settled")
     mixed = hungry(runtime(answer=IDLE))
-    mixed.state = held(19).model_copy(update={"pending_changes": ["an act of mine settled"]})
+    mixed.state = held(19).model_copy(update={"pending_changes": [PrimeChangeV1(text="an act of mine settled")]})
     asyncio.run(mixed.tick())
     note = closed_note(mixed)
     assert note.startswith(f"woke: need:horizon prime_concern:{CID} (also: an act of mine settled) |")

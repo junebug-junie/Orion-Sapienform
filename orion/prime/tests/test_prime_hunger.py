@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from orion.prime import hunger as hg
+from orion.prime.wake import PrimeChangeV1
 from orion.prime.state import (CONCERN_TTL, PROMISE_CONCERN_TTL, PrimeConcernV1, PrimeNeedsStateV1, PrimeStateV1,
                                observe, PrimeSnapshotV1, wants_to_think)
 
@@ -257,7 +258,7 @@ def test_guard4_the_daily_budget_holds_need_wakes_but_never_a_change():
     needs = hg.compute_needs(state, T, None)
     assert needs and needs[0].damped >= hg.THRESHOLD
     assert hg.budget_spent(state.needs, T) and hg.pick_wake(needs, state, T) is None
-    changed = state.model_copy(update={"pending_changes": ["an act of mine settled"]})
+    changed = state.model_copy(update={"pending_changes": [PrimeChangeV1(text="an act of mine settled")]})
     assert wants_to_think(changed, T, refractory=REFRACTORY)
     # The window slides: an hour later the oldest thoughts are out of it.
     later = T + timedelta(hours=1)

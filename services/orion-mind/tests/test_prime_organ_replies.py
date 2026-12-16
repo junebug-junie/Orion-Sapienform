@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 from datetime import timedelta
 
+from orion.prime.wake import PrimeChangeV1
 from orion.prime.acts import organ_refusal
 from orion.schemas.curiosity_replica import REPLIES_KEY, CuriosityReplicaRepliesViewV1, CuriosityReplicaReplyV1
 from test_prime_loop import MOVE, SETTINGS, T0, runtime
@@ -65,7 +66,7 @@ def test_the_frame_shows_organ_replies_with_reasons_only_while_answering_is_on()
     asyncio.run(rt.tick())
     [nom] = rt.state.open_nominations
     put_view(rt.bus, nom.act_id, stance="challenge")
-    rt.state = rt.state.model_copy(update={"pending_changes": ["something moved"], "last_thought_at": T0})
+    rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="something moved")], "last_thought_at": T0})
     rt.clock_box["now"] = T0 + timedelta(minutes=10)
     rt.llm.answer = {"reading": "ok"}
     asyncio.run(rt.tick())
@@ -89,7 +90,7 @@ def test_an_old_reply_is_not_shown_and_a_refusal_reads_as_not_shown_to_the_run()
     asyncio.run(rt.tick())
     assert "(no challenge or refusal from an organ in the last 48 h)" in rt.llm.calls[0]["user_prompt"]
     put_view(rt.bus, "act_somebody", at=T0 - timedelta(hours=2))
-    rt.state = rt.state.model_copy(update={"pending_changes": ["x"], "last_thought_at": T0 - timedelta(hours=1)})
+    rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="x")], "last_thought_at": T0 - timedelta(hours=1)})
     rt.clock_box["now"] = T0 + timedelta(minutes=5)
     asyncio.run(rt.tick())
     assert "refused it: the question was not shown to the run" in rt.llm.calls[-1]["user_prompt"]

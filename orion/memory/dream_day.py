@@ -110,7 +110,7 @@ RESOLVE_SQL: dict[str, str] = {
         "|| left(coalesce(c.response, ''), 1000) FROM chat_history_log c WHERE c.id = e.source_ref) END), "
         f"{EXPERIENCE_DETAIL_CHARS}) AS detail FROM temporal_self_event e WHERE e.event_id = ANY(%s)"),
     "act": "SELECT act_id AS id, actor || ' ' || verb || ' ' || coalesce(object_ref, '') "
-           "|| coalesce(': ' || outcome_note, '') AS text, '' AS detail FROM grammar_acts WHERE act_id = ANY(%s)",
+           "|| coalesce(': ' || split_part(outcome_note, ' | wake_data: ', 1), '') AS text, '' AS detail FROM grammar_acts WHERE act_id = ANY(%s)",
     "dream_cycle": "SELECT cycle_id AS id, 'sleep ' || coalesce(trigger, '') || ' ' || status || ', '"
                    " || coalesce(hypothesis_count, 0) || ' links: ' || coalesce(cycle_json->>'note', '') AS text, "
                    "'started ' || " + _DENVER_AT.format(col="started_at") + " || '; ' || coalesce(no_link_count, 0) "

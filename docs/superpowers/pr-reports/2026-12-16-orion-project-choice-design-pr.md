@@ -59,8 +59,18 @@ Orion's second review (6 questions) changed it again:
 - Finding: wake time, sessions on a hecate Juniper turned on, plan-less steps and the backstop count were unclear.
   - Fix: each now has a rule.
 
+Orion's third review (3 questions) changed it again:
+
+- Finding: the heat gate allows work when its sensor is silent, so the session's heat rule would switch off then.
+  - Fix: a session never starts without a fresh reading, and a running one ends after 15 minutes without one.
+- Finding: nothing told "Juniper woke hecate" apart from "the session woke it".
+  - Fix: `woken_by` has three values, and only `session` may shut hecate down. Check 9 tests this.
+- Finding: the new concern id left the one-attempt-a-day check with open questions.
+  - Fix: the id names its project, so the stored record does not change. Replacing the stuck concern costs no attempt.
+  - Evidence: a read-only replay on live state. It also showed that today's id list hands out a second finished id, `4ae6ca29d94aff9c`, so the live project would not free itself.
+
 ## Tests
 
-None run. This is a document only.
+No test suite was run, because this is a document only. One read-only replay of the concern functions ran on Prime's live state on 2026-12-16 at 12:06Z.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

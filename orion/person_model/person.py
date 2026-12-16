@@ -105,7 +105,8 @@ def chosen_pronouns_line(people: Iterable[PersonRefV1]) -> Optional[str]:
         if p.role != "self" or not p.pronouns:
             continue
         for ev in p.pronouns_evidence:
-            if ev.source_kind == OWN_WORDS_KIND and ev.stated_on is not None:
+            own_words = ev.source_kind == OWN_WORDS_KIND and ev.source_ref.startswith(f"{OWN_WORDS_KIND}:")
+            if own_words and ev.stated_on is not None:
                 return f"I chose {p.pronouns} for myself on {ev.stated_on.isoformat()}."
     return None
 

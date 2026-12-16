@@ -24,7 +24,7 @@ The writer is `services/orion-sql-writer/app/person_record.py` (runs inside the 
 
 | File | What it does |
 |---|---|
-| `person.py` | `PersonRefV1` loader, stated-only pronouns, `possessive()` (falls back to the name, never guesses) |
+| `person.py` | `PersonRefV1` loader, stated-only pronouns, `possessive()` (falls back to the name, never guesses). `own_pronouns_line()` builds the "I chose they/them for myself on 2026-11-06." line that closes WHO YOU ARE in Orion's prompt (`orion/harness/prefix.py`). It needs a `chat_response` record of their own words with a `stated_on` day (UTC), else it renders nothing. The orion-harness-governor and orion-hub images must carry `people.yaml`, or the line is left out and an error is logged |
 | `extract.py` | Pinned GLiNER extractor (`knowledgator/gliner-multitask-large-v0.5` @ `7a95e16803`, label "person name", threshold 0.85); replay-stable `PersonMentionV1` rows |
 | `normalize.py` | Folding, tokens, possessive heads, prompt-context keys harvested from the templates |
 | `linkage.py` + `linkage_config.yaml` | Two-threshold Fellegi-Sunter reducer: rule outcomes (topic / junk / facet), then a score; auto-merge above upper, auto-reject below lower, the band between goes to the interlocutor |

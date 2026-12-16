@@ -35,6 +35,7 @@ import asyncio
 import json
 import math
 import os
+import re
 import statistics
 import sys
 from pathlib import Path
@@ -106,6 +107,11 @@ ARM_RETRIES = 3
 ARM_BACKOFF_SEC = (5.0, 10.0, 15.0)
 
 
+# One gist line as ``lived_gist_lines`` writes it: "- alive (2026-12-03): ...", "- alive: ...", or with the
+# code-cut note in the brackets. Orion's identity bullets follow the gists with no line between, and also start "- ".
+_GIST_LINE = re.compile(r"- [a-z0-9_.-]+(?: \([^)]*\))?: ")
+
+
 def strip_old_lived_lines(prompt: str) -> tuple[str, int]:
     """Remove old lived marker lines and the new gist/full lived block from a stored motor prompt.
 
@@ -134,7 +140,7 @@ def strip_old_lived_lines(prompt: str) -> tuple[str, int]:
         if ln == LIVED_GISTS_HEADER:
             removed += 1
             i += 1
-            while i < len(lines) and lines[i].startswith("- "):
+            while i < len(lines) and _GIST_LINE.match(lines[i]):
                 removed += 1
                 i += 1
             continue

@@ -82,6 +82,24 @@ def test_replay_arms_strip_old_lines_and_insert_before_the_authored_bullets() ->
     assert replay.FORCE_FACT_HEADER in forced and "I care about continuity." in forced
 
 
+def test_replay_arm_a_keeps_the_identity_lines_that_follow_the_gists() -> None:
+    """Most turns have no full answer, so Orion's identity and pronoun lines follow the gists directly.
+    The strip took them too, and arm A lost more than the lived block."""
+    from orion.substrate.relational.adapters.self_definition_ctx import lived_gist_lines
+
+    gists = [
+        {"question_id": "lived.alive", "gist": "short gist about being alive.", "written_at": "2026-12-03T00:00:00+00:00"},
+        {"question_id": "lived.care", "gist": "a cut answer about care.", "written_at": "2026-12-03", "code_cut": True},
+        {"question_id": "lived.becoming", "gist": "no date on this one.", "written_at": None},
+    ]
+    block = lived_gist_lines(gists)
+    assert len(block) == 4
+    own = ["- Orion is an ongoing presence.", "- I chose they/them for myself on 2026-11-06."]
+    clean, n = replay.strip_old_lived_lines("\n".join(["WHO YOU ARE", *block, *own, "RELATIONSHIP", "rel"]))
+    assert clean.split("\n") == ["WHO YOU ARE", *own, "RELATIONSHIP", "rel"]
+    assert n == len(block)
+
+
 def test_replay_request_validates_against_the_cortex_contract() -> None:
     req = replay.build_request("prompt", "hi", corr="c1")
     assert req.verb == replay.REPLY_VERB and req.recall.enabled is False

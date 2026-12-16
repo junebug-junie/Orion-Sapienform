@@ -59,6 +59,11 @@ orion_data_readers:
     - orion-recall  # services/orion-recall/app/profiles.py opens these YAMLs itself
   orion/core/storage/sql/graphiti_projection.sql:
     - orion-graphiti-adapter
+  # A .py module, listed for its service names only (added to what the import graph finds): the governor
+  # validates people.yaml with it on the way to Orion's own pronouns line, past orion_import_hops.
+  orion/schemas/person_model.py:
+    - orion-harness-governor
+    - orion-hub
   orion/core/storage/sql/memory_cards.sql:
     - orion.core.storage.memory_cards
     - orion-recall
@@ -159,6 +164,9 @@ orion_package_extra_services:
   # (2026-10-29, whole-body atlas); without this a sandbox change left the harness stale.
   evals: [orion-harness-governor]
   self_inventory.py: [orion-harness-governor]
+  # person.py builds Orion's own pronouns line in WHO YOU ARE (issue #4211). Its path into the images is
+  # orion.harness.prefix and then one package further, which is past orion_import_hops.
+  person_model: [orion-harness-governor, orion-hub]
 
 # Per-host positive allowlists live beside exclude_services.txt:
 #   mesh-utilities/common/include_services_<host>.txt

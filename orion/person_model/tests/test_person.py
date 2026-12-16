@@ -48,12 +48,29 @@ def test_own_pronouns_line_comes_from_the_real_file():
     assert own_pronouns_line() == "I chose they/them for myself on 2026-11-06."
 
 
-@pytest.mark.parametrize("kind,stated_on", [("authored_profile", "2026-11-06"), ("chat_prompt", "2026-11-06"),
-                                            ("chat_response", None)])
-def test_no_i_chose_line_without_a_dated_record_of_own_words(kind, stated_on):
-    row = PersonRefV1(node_id="n1", display_name="X", role="self", pronouns="they/them", pronouns_evidence=[
-        {"source_kind": kind, "source_ref": "r", "quote": "q", "stated_on": stated_on}])
-    assert chosen_pronouns_line([row]) is None
+def _self_row(kind, ref, stated_on):
+    return PersonRefV1(node_id="n1", display_name="X", role="self", pronouns="they/them", pronouns_evidence=[
+        {"source_kind": kind, "source_ref": ref, "quote": "q", "stated_on": stated_on}])
+
+
+def test_i_chose_line_from_a_dated_record_of_own_words():
+    """The control for the refusals below: the same row with every part right does render."""
+    row = _self_row("chat_response", "chat_response:c1", "2026-11-06")
+    assert chosen_pronouns_line([row]) == "I chose they/them for myself on 2026-11-06."
+
+
+@pytest.mark.parametrize("kind,ref,stated_on", [
+    ("authored_profile", "AGENTS.md#orion-mission", "2026-11-06"),
+    ("chat_prompt", "chat_prompt:c1", "2026-11-06"),
+    ("chat_response", "chat_response:c1", None),
+    # The label says own words, but the citation points at somebody else's.
+    ("chat_response", "AGENTS.md#orion-mission", "2026-11-06"),
+    ("chat_response", "chat_prompt:c1", "2026-11-06"),
+    # The citation is right, but the label is not.
+    ("chat_prompt", "chat_response:c1", "2026-11-06"),
+])
+def test_no_i_chose_line_without_a_dated_record_of_own_words(kind, ref, stated_on):
+    assert chosen_pronouns_line([_self_row(kind, ref, stated_on)]) is None
 
 
 def test_missing_people_file_leaves_the_line_out_and_logs(monkeypatch, tmp_path, caplog):

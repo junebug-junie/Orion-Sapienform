@@ -120,6 +120,9 @@ No image built. The page was rendered by a test, not opened in a browser.
 - Finding (Orion, round 3): the printed "loops scanned" was every loop ever recorded, so it could only grow.
   - Fix: the line now counts the last 7 days and labels the lifetime number "ever". Below 6 new loops it prints a WARN line.
   - Evidence: live, 8 loops in 7 days against 453 ever. Complete weeks from 09-14 to 12-06 had 8 to 67 new loops.
+- Finding (CI): the prediction job fails on every branch, because a fresh install takes cmdstanpy 2.0.0 (issue #5201).
+  - Fix: pinned `cmdstanpy==1.3.2` in `services/orion-prediction/requirements.txt`, the same line as on PR #5188.
+  - Evidence: the prediction CI job on this PR. It needs no deploy: the running service already has 1.3.2.
 
 ## Restart required
 

@@ -1,6 +1,6 @@
 ## Why this exists
 
-Some of Orion's pull request reviews run out of time before Orion has finished reading. Juniper asked for reviews to be able to run two hours. Today one attempt stops at 72 minutes. In the 7 days to 2026-12-16, 23 of about 410 attempts ended between 66 and 74 minutes, which is where that limit sits.
+Some of Orion's pull request reviews run out of time before Orion has finished reading. Juniper asked for reviews to be able to run two hours. Today one attempt stops at 72 minutes. In the 7 days to 2026-12-16, 21 of 358 finished attempts failed at that limit. All 21 ran on circe's second GPU, so the cause may be that seat and not the length of the limit (issue #5278).
 
 ## The broader arc
 
@@ -15,6 +15,8 @@ Orion reviews every pull request in this repo, in rounds that Hub starts every f
 
 - Juniper has not yet decided whether up to three reviews may each hold a model seat for 72 minutes per attempt: issue #4275. With this change that number becomes two hours.
 - Someone still has to check that long reviews do not make Orion's other work wait too long: issue #4142. Longer attempts make that check more important.
+- Every review that hit the limit ran on circe's second GPU, and nobody has shown yet whether those reviews were slow or stuck: issue #5278. Juniper should read this before merging.
+- When the pool takes a seat back, the interrupted attempt's findings are lost: issue #5279.
 - The GPU pool asked for a seat back during a review that Juniper had requested, and that review then timed out: issue #4863. The cause was not proven there. The same take-back can still cut a long review after this change.
 - The check for overdue messages assumes a one-hour wait for the next round, though rounds start more often: issue #4287. Its time limit grows with this change, and that assumption stays as it is.
 - Copying settings into the live file from an unmerged branch makes them go live at the next restart: issue #4739. That applies here, and Juniper agreed to it.
@@ -25,6 +27,7 @@ Orion can spend up to two hours on one review attempt, about 108 minutes of it w
 
 ## What this does not do
 
+- It does not explain why reviews run out of time only on circe's second GPU. If they are stuck there, this change makes each one wait longer before its retry.
 - It is not live yet. The live Hub settings file already has the new values, so the longer reviews start at the next Hub restart, even if that happens before this merges.
 - It does not give two full hours of working time. Warm-up and the final write-up use about 12 minutes of the two hours.
 - It does not stop an image job from taking circe's second GPU back after one hour. The attempt then starts over.
@@ -40,7 +43,7 @@ Orion can spend up to two hours on one review attempt, about 108 minutes of it w
 
 ## Outcome moved
 
-Review attempts cut off by the time limit. Baseline: 23 of about 410 attempts ended between 66 and 74 minutes in the 7 days to 2026-12-16. The effect is UNVERIFIED until this runs live.
+Review attempts cut off by the time limit. Baseline: 21 of 358 finished attempts failed between 66 and 74 minutes in the 7 days to 2026-12-16, all on `agent-gpu2` (0 of 263 on the other seats). The effect is UNVERIFIED until this runs live.
 
 ## Current architecture
 
@@ -124,6 +127,10 @@ Proof afterwards: a new round's brief has `timeout_sec` 7200.
 
 ## Risks / concerns
 
+- Severity: high
+- Concern: every limit hit was on `agent-gpu2`. On the other seats p90 is under 19 minutes, so the longer limit changes nothing there. If gpu2 attempts are stuck, it delays their retry from 72 minutes to two hours.
+- Mitigation: Juniper decides with issue #5278. The pull request stays a draft until then.
+
 - Severity: medium
 - Concern: three reviews at once can each hold a seat for two hours per attempt, so Orion's other work may wait longer.
 - Mitigation: issue #4142 compares the waits, and issue #4275 is Juniper's decision. To roll back, set the two keys to 4320 and 18000 in the live file and restart Hub.
@@ -132,6 +139,6 @@ Proof afterwards: a new round's brief has `timeout_sec` 7200.
 - Concern: problems are noticed later. A stuck round is flagged after 8 hours instead of 5.5, and an unanswered message counts as overdue after 9 hours instead of 6.5.
 - Mitigation: none needed for correctness; its messages are held and go into a later round.
 
-Issues opened: none. Issues closed: none.
+Issues opened: issue #5278, issue #5279. Issues closed: none.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -555,7 +555,7 @@ def test_default_command_refuses_when_the_db_container_is_not_on_this_host(world
 
 def test_default_prefix_passes_lock_timeout_and_writes_the_database_it_reads():
     cmd = ap.default_psql({"ORION_PG_USER": "u", "ORION_PG_DB": "otherdb"})
-    assert cmd[:5] == ["docker", "exec", "-i", "-e", f"PGOPTIONS={ap.PGOPTIONS}"]
+    assert cmd[:7] == ["docker", "exec", "-u", "postgres", "-i", "-e", f"PGOPTIONS={ap.PGOPTIONS}"]
     assert cmd[-4:] == ["-U", "u", "-d", "otherdb"]
     assert ap.default_psql({})[-4:] == ["-U", "postgres", "-d", "conjourney"]
     assert "lock_timeout=10s" in ap.PGOPTIONS

@@ -429,7 +429,7 @@ if [ "$LIST_ONLY" != "1" ] && [ -z "$ONLY_SERVICES" ]; then
         elif [ -n "$COMMON_DIR" ] && [ -x "$COMMON_DIR/../.venv/bin/python" ]; then
             CHECK_PY="$COMMON_DIR/../.venv/bin/python"
         fi
-        RAW_APPLY="docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 <"
+        RAW_APPLY="docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 <"
         APPLIER="$REPO_ROOT/scripts/apply_post_pull_migrations.py"
         if [ -f "$APPLIER" ]; then
             APPLY_ARGS="--defer-if-backup"
@@ -443,8 +443,18 @@ if [ "$LIST_ONLY" != "1" ] && [ -z "$ONLY_SERVICES" ]; then
             (cd "$REPO_ROOT" && "$CHECK_PY" "$APPLIER" $APPLY_ARGS $MIGRATIONS </dev/null 2>&1)
             APPLY_RC=$?
             set -e
+            # One line per run, so an applier that cannot log in is reported at session start
+            # (scripts/check_rebuild_log.py). 3 = waiting for a backup; DEFERRED-APPLY logs that pass.
+            if [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
+                case "$APPLY_RC" in
+                    0) rebuild_log "MIGRATION_APPLY ok" ;;
+                    3) rebuild_log "MIGRATION_APPLY deferred" ;;
+                    *) rebuild_log "MIGRATION_APPLY failed reason=exit_$APPLY_RC" ;;
+                esac
+            fi
         else
             APPLIER=""
+            rebuild_log "MIGRATION_APPLY failed reason=helper_missing"
         fi
         REPORT_RC=1
         if [ -f "$CHECKER" ]; then

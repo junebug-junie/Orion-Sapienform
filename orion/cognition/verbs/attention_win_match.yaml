@@ -1,0 +1,45 @@
+name: attention_win_match
+label: Attention win match
+description: >
+  One short match call for the report that ends the attention winner test (issue #5221). The caller sends its own
+  system and user messages (options.caller_messages_verbatim): the words of one of Orion's moves and four descriptions
+  of things that won attention. The answer is one number. Agent lane, named by the caller. No recall, no identity
+  injection. Only services/orion-durable-runs/evals/attention_win_report.py calls it, once, after the test ends.
+
+category: ExecutiveControl
+priority: low
+
+interruptible: true
+can_interrupt_others: false
+
+requires_gpu: true
+requires_memory: false
+recall_enabled: false
+
+timeout_ms: 180000
+max_recursion_depth: 0
+
+services:
+  - LLMGatewayService
+
+prompt_template: attention_win_match.j2
+
+plan:
+  - name: llm_attention_win_match
+    description: Single match completion. Messages come from the caller.
+    order: 0
+    prompt_template: attention_win_match.j2
+    services:
+      - LLMGatewayService
+    requires_gpu: true
+    requires_memory: false
+
+safety_rules: []
+
+# An evaluation of Orion on the agent lane, like the self-sense eval. Not family attention.win: a bid there would sit
+# among the offers the report counts.
+physiology:
+  tier: 2
+  family: durable.self_sense_eval
+  lanes: [agent]
+  deferrable_window_s: 21600

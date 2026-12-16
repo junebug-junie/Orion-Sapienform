@@ -70,7 +70,7 @@ def test_run_deadline_source_order():
 
 
 def test_recon_uses_hubs_bounds_and_prints_them(monkeypatch, capsys):
-    # A message 6.2 h old: overdue at the 6 h floor (deadline 3 h), not with Hub's 5 h deadline (6.5 h bound).
+    # A message 6.2 h old: overdue at the 6 h floor (deadline 3 h), not with the 18000 s deadline given below (6.5 h bound).
     old = (datetime.now(timezone.utc) - timedelta(hours=6.2)).isoformat()
     threads = [{"thread_id": "t1", "status": "held", "status_reason": None, "pr_number": 1,
                 "last_roundup_id": None, "updated_at": old}]

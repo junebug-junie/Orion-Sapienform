@@ -3,16 +3,16 @@
 Between Prime's thoughts, explorers follow what is already joined in Orion's records and write down what they find. One look is at
 most 6 steps. Nothing here calls a model, so it takes no GPU time and no cortex route.
 
-Design: `docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md`, sections 3 to 7. Issue #5157, tasks C6 to C12.
+Design: `docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md`, sections 3 to 9. Issue #5157, tasks C6 to C12, and issue #5158, tasks D2 and D7.
 
-**It runs in shadow.** Findings stay in this service's tables, which Orion can read. Nothing reaches Prime's frame, the agenda, hunger
-or Temporal Self before issue #5158.
+What it finds is stored here and read by orion-mind, which keeps Prime's work agenda. What Prime answers comes back on that agenda, and
+the next step goes by it. A sentinel's change still makes no finding while `SCOUTS_SHADOW=true`.
 
 ## What happens, in order
 
 1. Every 15 s, and at once when Prime's presence changes, the coordinator reads that presence. OFF, or not saved for 3 ticks: nothing
    starts. A look that is running stores its step and waits. It goes on from there when Prime is back, and time in line does not count.
-2. With Prime present it takes one look, in this order: one that was cut; a domain not looked at for 24 h (memory, graph, body, organ,
+2. With Prime present it takes one look, in this order: one Prime asked for; one that was cut; a thing an answer says to look at first; a domain not looked at for 24 h (memory, graph, body, organ,
    intention); the oldest request in line; every second time, a possible link to check; else a drawn mode, *coverage* (longest wait
    for each second it costs) or *wandering* (any thing). *Context-led* is refused until the working context passes its replay.
 3. The look opens its start. Each next step is the thing joined to the start by the most separate stored links. Ties go to the least
@@ -21,6 +21,26 @@ or Temporal Self before issue #5158.
    no start twice in 24 h. A refused request is stored with its reason.
 5. Names in new records (every 5 min) and the nearest stored vectors (once a day) propose possible links. A look opens both records.
    Only a stored link between them, or to one same thing, confirms it.
+
+## What Prime's answers do
+
+The saved agenda (Redis `orion:prime:agenda`, written only by orion-mind) is read again before every step, and before each choice of a
+start. The rules are in `orion/exploration/direction.py`.
+
+- **Not here.** The thing is out of the options of every later look from that start, until a newer record names it. A thought of Prime's
+  or a finding is no such record.
+- **Here first.** It is taken first, once. A start chosen this way is stored as a request with `asked_by = agenda_direction:<id>`. Its
+  chain is marked `started_by_prime` when the answer was Prime's, so what it finds can not support itself.
+- **Only these domains.** A named thing belongs to memory and to the graph.
+- **Stop.** The look ends as `stopped` with Prime's reason. It keeps what it found and asks for nothing more. What its chain has in line
+  ends at its first step.
+- **A look Prime asked for** is stored once, as `asked_by = prime_request:<id>` in a chain marked `started_by_prime`. The same rules turn it
+  away as any other request: the same start is not looked at twice in 24 h. Its end is in `looks` of the findings route.
+- **Set aside.** What only that finding rests on no longer counts as visited when two options tie. It is stored on the work that found it
+  (`exploration_work.result_json->'set_aside'`), because the agenda forgets. The place itself stays held down like any place just visited.
+
+When the agenda can not be read, the last one that was read stays in force and `/health` says so (`agenda.error`, `agenda.read_at`). Until one
+was read (`agenda.known` false) no look starts. A key that was never written means that there is no answer yet.
 
 | Finding | Test | Measure |
 |---|---|---|
@@ -41,13 +61,13 @@ look it also stores when the comparison of modes closes: one row in `experience_
 `orion_explorer` and reads the rest as `orion_readonly`, so it sees what Orion sees. That includes the sentinels' looks: it has no right on
 `public.scout_look`, and reads `orion_scope.scout_look`, where the arm is hidden while the modes are compared. It also reads FalkorDB (read-only
 user), the stored memory vectors in Chroma, and `orion:prime:presence`. It does not read Orion's
-now: a use picked by code could settle one of Orion's open acts as used (`orion/grammar/output_used.py`). Stage D decides that (issue #5158). It publishes only its heartbeat.
+now: a use picked by code could settle one of Orion's open acts as used (`orion/grammar/output_used.py`). Issue #5266 holds that question. It also reads `orion:prime:agenda`. It publishes
+its heartbeat, and `orion:exploration:finding` after a finding is stored: ids only, and a lost one costs orion-mind the wait for its next read.
 
 `exploration_work.mode` is hidden from Orion, in the view and in the routes, only while the comparison of modes runs (window
 `exploration_mode` in `experience_blind_window`). Before and after, everything is open. Logs never hold it.
 
-Not built here: the finding, request and answer channels (issue #5158) and `POST /exploration/work/{id}/steps` (step 7b): neither
-has anyone at the other end yet.
+Not built here: `POST /exploration/work/{id}/steps` (step 7b). It has nobody at the other end yet.
 
 ## Routes (port 8133)
 
@@ -56,6 +76,9 @@ has anyone at the other end yet.
 - `GET /exploration/now`: what is in line and why it waits, the last 24 h by outcome, what a look costs by domain, and how long one
   visit to everything takes at this pace. `sentinel_changes` counts the sentinels' changes, and how many closed without a finding
   (in shadow: all of them).
+- `GET /exploration/findings?since=<iso with a zone>&limit=<1 to 500, default 200>`: what was found after `since`, oldest first, as
+  `AgendaFindingsPageV1` (`orion/schemas/agenda.py`). `more`: ask again with the last `found_at`. `regions` and `looks` are null when they
+  could not be read. If a finding's links or sources can not be read the answer is 503, never an empty list.
 - `GET /exploration/chain/{id}`: one chain, every step of every look, and its findings.
 
 ## First start, in order
@@ -79,6 +102,7 @@ To stop it: `EXPLORER_ENABLED=false` (no look starts, the routes answer), or Pri
 cd services/orion-explorer
 ORION_EXPLORER_TEST_DSN=postgresql://...a disposable database with "test" in its name... PYTHONPATH=../..:. python -m pytest tests -q
 PYTHONPATH=../..:. python evals/run_planted_eval.py          # planted bridge and convergence, shuffled time; no database
+PYTHONPATH=../..:. python evals/run_agenda_replay_eval.py    # the stored findings through the agenda's rules; reads the live rows, writes nothing
 PYTHONPATH=../..:. python evals/run_live_look_eval.py --help # cost and findings on the real records, ledger in a throw-away database
 ```
 

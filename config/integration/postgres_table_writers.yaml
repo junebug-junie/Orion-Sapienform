@@ -27,7 +27,10 @@
 #                         Other services' reads stay hints.
 #     reads_as_orion_readonly  [{at, tables}]: tables the code at that definition reads only after SET LOCAL ROLE
 #                         orion_readonly. The service's own role gets no grant, and the scan accepts a SELECT
-#                         there. An entry that stops being needed fails.
+#                         there. An entry that stops being needed fails. public.<name> is the name the SQL
+#                         asks for, not where it lands: the code also sets search_path = orion_scope, public,
+#                         so a view of that name answers first. A live check must resolve it the same way
+#                         (issue #4040).
 #     scan_exempt         [{table, at, why}]: the scan reaches the SQL at that definition (file:name), and the
 #                         service does not run it as its own role. It excuses a SELECT, never a write. An entry
 #                         that stops being needed fails.

@@ -23,6 +23,7 @@ Each service is getting its own limited Postgres login, so one faulty service ca
 - The three core pages have not been rewritten since 10 December, because durable-runs cannot read their sources: issue #5288. The permissions are applied. It stays open until the next nightly window (08:00 to 10:00 UTC) shows no refused read.
 - The rewrite's model call also fails on some nights, for another reason: issue #4843. This does not touch that, so a page can still miss a night after the permissions are applied.
 - The saved record of a failed night does not say why it failed: issue #5300. Found in this review, not fixed here.
+- While the save was refused, 14 chat episodes were stored with memories not linked to who or what they are about: issue #5306. The permission helps new episodes only; filling in the old ones needs Juniper's yes.
 
 ## What this changes
 

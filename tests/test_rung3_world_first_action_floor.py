@@ -41,11 +41,6 @@ NOW = datetime(2026, 10, 9, 12, 0, tzinfo=timezone.utc)
 ROUTE = EVENT_BODY
 
 
-@pytest.fixture(autouse=True)
-def _no_db(monkeypatch):
-    monkeypatch.setattr(ab, "load_terminal_verdict_loop_ids", lambda ids, now=None: set())
-
-
 def _route_node(age_sec: float):
     return SimpleNamespace(
         node_id=ROUTE, label="execution", node_kind="concept",

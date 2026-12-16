@@ -134,7 +134,7 @@ def build_pending_card(
 
 
 # "acted" (2026-10-01): Orion's own non-final verdict from the world-action settle path; never
-# terminal (orion/substrate/attention/verdicts.py TERMINAL_VERDICTS is unchanged).
+# terminal (orion/substrate/attention/implicit_outcome.py TERMINAL_VERDICTS).
 _VALID_VERDICTS = {"resolved", "dismissed", "decayed_unattended", "acted"}
 
 
@@ -263,15 +263,8 @@ def load_pending_loops(limit: int = 50) -> list[tuple[OpenLoopV1, datetime, int,
     i.e. "this specific piece of evidence was already judged, nothing new has
     arrived since." A row that legitimately postdates the verdict (fresh
     activity after a close) still surfaces normally -- this is a real reopen,
-    not the same stale evidence again. Related to but NOT the same exclusion as
-    `orion/substrate/attention/verdicts.py::load_terminal_verdict_loop_ids`
-    (used by the live reverie coalition) -- that one deliberately keeps
-    decayed_unattended eligible to keep competing (a different question: loop
-    re-selection, where a quiet loop should still get to win again if it's
-    still genuinely salient). This one answers "is this specific trace ROW
-    stale review-panel evidence", where decayed_unattended correctly belongs
-    in the exclusion -- the panel shouldn't keep showing a row the digest
-    already judged abandoned.
+    not the same stale evidence again. The attention contest
+    reads no verdicts (2026-12-15); this filter only decides what the panel shows.
     """
     try:
         from sqlalchemy import text

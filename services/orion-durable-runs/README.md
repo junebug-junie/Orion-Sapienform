@@ -1368,8 +1368,9 @@ per kind, Prime's now, the metric's baseline).
   message loses no row. Redis holds the last 200 changes; when more than that passed while this service was down,
   some are never stored. `/health` `prime_presence.missed_total` counts them from the rows (gaps in `seq` within an `epoch`).
   A whole run of changes lost before its first row was stored is not counted.
-- **The switch survives Redis.** When Redis comes back older than the last switch Prime obeyed, or empty, this service puts that
-  switch back (`switch_put_back_at` in `/health`). A newer click in Hub always wins.
+- **The switch survives Redis.** Each press in Hub is stored within a minute in `prime_presence_switch` (`click`), also when
+  orion-mind is not running. When Redis comes back older than the last press, or empty, this service puts that switch back and
+  stores a `put_back` row. A newer click always wins. While this service is down too, nothing puts it back.
 - **Off time.** Off by the switch is
   `reason = 'switched_off'`; a crash or a restart is `stopped_saving`. Count only the first as time switched off.
 - **The message.** After a chronicle commit that stored a surprise hunger counts, it sends the ids once on

@@ -176,7 +176,7 @@ Activation is `low_activity`, `gathering` (a relevant event whose stored record 
 under way). DEEP WORK of the design is not in the code until an investigation can produce it. A thought never changes presence. While the body reads `strained` or
 `unknown`, activation stays at `low_activity`, except for a thought. The reason says which: `body_holds_down` is strained,
 `body_unread` is no usable reading, and each stored change carries the level read (`body`).
-A reading that stops (`body_unread`) or comes back (`body_read`) is stored even when nothing else moved. The value is saved to Redis
+A reading that stops (`body_unread`) or comes back (`body_read`) is stored even when nothing else moved, but not while Prime is off: the row of coming back on carries the level. The value is saved to Redis
 `orion:prime:presence:latest` on every save, and every 15 s while a thought waits or runs, for no longer than one thought may
 take. **A reader must use `orion/schemas/presence.py` `presence_now`: no save for 3 ticks (45 s) means off.**
 `GET /presence` answers that way. Each change goes out on `orion:prime:presence` and is stored by orion-durable-runs in

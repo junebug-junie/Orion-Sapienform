@@ -79,7 +79,7 @@ Prime's loop ticks every 15 s. It kept the changes that wake it as sentences, an
 
 ## Schema / bus / API changes
 
-- Added: `PrimePresenceV1`, `PrimePresenceEventV1`, `PrimePresenceSwitchV1`, `TemporalSurpriseV1`; channels `orion:prime:presence` and `orion:temporal_self:surprise`; tables `prime_presence_event` and `prime_surprise_read`; `GET /presence` on orion-mind; `GET /api/prime-presence/state` and `POST /api/prime-presence/switch` on Hub; `due=` on `GET /temporal-self/hunger`.
+- Added: `PrimePresenceV1`, `PrimePresenceEventV1`, `PrimePresenceSwitchV1`, `TemporalSurpriseV1`; channels `orion:prime:presence` and `orion:temporal_self:surprise`; tables `prime_presence_event`, `prime_presence_switch` and `prime_surprise_read`; `GET /presence` on orion-mind; `GET /api/prime-presence/state` and `POST /api/prime-presence/switch` on Hub; `due=` on `GET /temporal-self/hunger`.
 - Removed: none. Renamed: none.
 - Behavior changed: `PrimeStateV1.pending_changes` holds records. Old saved sentences still load.
 - Compatibility notes: an orion-hub, orion-durable-runs or orion-harness-governor from before this change refuses the new state. They are rebuilt first.
@@ -99,7 +99,7 @@ Prime's loop ticks every 15 s. It kept the changes that wake it as sentences, an
 1. Provenance: `orion/prime/presence.py`, from Prime's own tick, the thought it runs, stored events it has not read, the switch and `orion:regulation:latest`.
 2. Independence: `wake` is the same fact as an open Prime thought. Never put it in one model with Prime's thought count. `gathering` is the same fact as a counted surprise that waits. Strained arousal is an input.
 3. Theory: a state machine, not a quantity. Each state is defined by what happened. No claim about a feeling.
-4. Live data: none exists yet, UNVERIFIED. Rest is `low_activity`, and it is reached whenever no thought runs and no event waits. From the last 14 days: 234 thoughts, so about 35 rows a day. The body read `strained` for 21 hours of the last 14 days and `unknown` for 1 hour.
+4. Live data: none exists yet, UNVERIFIED. Rest is `low_activity`, and it is reached whenever no thought runs and no event waits. From the last 14 days: 234 thoughts, so about 35 rows a day. The body read `strained` for 21 hours of the last 14 days and `unknown` for 1 hour. The long stretches of `idle` are real: orion-durable-runs stored a body reading at least every 4 minutes all through the three longest.
 5. Existing mechanism: `orion:prime:concerns` has only a time. Extended by a new key, not copied.
 6. Reversibility: one flag. Nothing reads it to decide anything except the switch.
 
@@ -109,7 +109,7 @@ Prime's loop ticks every 15 s. It kept the changes that wake it as sentences, an
 3. Theory: a fixed 300 s plan makes a waiting time spread evenly from 0 to 300 s. A message should cut it to one step.
 4. Live data: none yet, UNVERIFIED. 53 act outcomes at or over the bar in 28 days, all since 2026-12-02; hunger holds out 2 of them (`output_used`). 8 came in the last 7 days, so expect about 15 rows in two weeks, and the rule waits for 20.
 5. Existing mechanism: none.
-6. Reversibility: the rule is written in `scripts/analysis/prime_surprise_wait.sql` before any row exists. After two weeks, and not before 20 rows, the message stays only if the median wait is at least a minute shorter than planned and at least half the rows were read early. If not, it is removed.
+6. Reversibility: the rule is written in `scripts/analysis/prime_surprise_wait.sql` before any row exists. After two weeks, and not before 20 rows, the message stays only if the median saving per surprise is at least a minute and at least half the rows were read early. A read later than planned is stored as late. If not, it is removed.
 
 ## Tests run
 
@@ -199,9 +199,12 @@ Orion's first review (16 questions) added these:
   - Fix: the rollback step removes it, keeps the old state 7 days, and warns when the switch is off.
   - Evidence: `test_a_rollback_takes_the_presence_away_and_says_when_the_switch_is_off`.
 - Finding (round 2): Redis coming back from an older snapshot, or empty, could undo the OFF switch (issue #5227).
-  - Fix: orion-durable-runs puts the last switch Prime obeyed back. A newer click wins.
-  - Evidence: `test_an_older_or_lost_switch_is_put_back_to_the_last_one_prime_obeyed`.
-- Finding (round 2): any container could press the switch.
+  - Fix: each click is stored, also one Prime never obeyed (round 3), and orion-durable-runs puts the last one back with a row of its own. A newer click wins.
+  - Evidence: `test_an_older_or_lost_switch_is_put_back_also_when_prime_never_obeyed_it`.
+- Finding (round 3): the wait table stored a late read as on time.
+  - Fix: the real planned time is stored, and the rule compares each surprise with itself.
+  - Evidence: `test_the_first_read_of_a_surprise_is_stored_beside_the_read_that_was_planned`.
+- Finding (rounds 2 and 3): any container could press the switch and read the typed reason.
   - Fix: only tailnet addresses and this host; the address is stored.
   - Evidence: `test_another_page_cannot_turn_prime_off`.
 - Finding (round 2): a body reading that died while Prime rested wrote nothing, and a restarted count hid gaps.

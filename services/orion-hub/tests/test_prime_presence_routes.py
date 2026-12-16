@@ -70,7 +70,7 @@ def test_another_page_cannot_turn_prime_off(hub):
     for host in ("172.18.0.7", "192.168.1.20"):  # a container that knows the header, and the LAN
         other = caller(client.hub, host)
         assert other.post("/api/prime-presence/switch", json={"off": True}, headers=PAGE).status_code == 403
-        assert other.get("/api/prime-presence/state").status_code == 200
+        assert other.get("/api/prime-presence/state").status_code == 403
     assert not redis.kv
 
 

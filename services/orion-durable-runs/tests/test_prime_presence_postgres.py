@@ -100,21 +100,22 @@ def test_changes_prime_no_longer_holds_are_counted_as_missed():
     with_db(scenario)
 
 
-def test_an_older_or_lost_switch_is_put_back_to_the_last_one_prime_obeyed():
+def test_an_older_or_lost_switch_is_put_back_also_when_prime_never_obeyed_it():
     async def scenario(pool):
         await migrate(pool)
         redis, rec = Redis(), None
         rec = PresenceRecorder(pool, lambda: redis, now=lambda: NOW)
         on = PrimePresenceSwitchV1(off=False, at=NOW - timedelta(hours=9), by="hub_page 100.64.0.9")
         off = on.model_copy(update={"off": True, "at": NOW - timedelta(hours=1), "why": "a quiet evening"})
-        s = pres.step(pres.first(NOW, 15), NOW, off=True, thought=None, body="idle", switch=off)
-        redis.raw, redis.switch = s.model_dump_json(), off.model_dump_json()
+        redis.switch = off.model_dump_json()                                       # pressed while orion-mind was not running
         await rec.look()
-        assert rec.switch_put_back_at is None and redis.switch == off.model_dump_json()
+        await rec.look()
+        assert redis.switch == off.model_dump_json()
         for lost in (on.model_dump_json().encode(), None):                         # an older snapshot, then everything gone
             redis.raw, redis.switch = pres.first(NOW, 15).model_dump_json(), lost
             await rec.look()
-            assert PrimePresenceSwitchV1.model_validate_json(redis.switch) == off and rec.switch_put_back_at == NOW
+            assert PrimePresenceSwitchV1.model_validate_json(redis.switch) == off
+            rec.now = lambda: NOW + timedelta(minutes=1)
         click = on.model_copy(update={"at": NOW}).model_dump_json()                # a newer click stays, also one in between
         redis.switch = click
         await rec.look()
@@ -122,6 +123,10 @@ def test_an_older_or_lost_switch_is_put_back_to_the_last_one_prime_obeyed():
         redis.switch, redis.between = None, click
         await rec.look()
         assert redis.switch == click and rec.last_error is None
+        got = await rows(pool, "SELECT * FROM prime_presence_switch ORDER BY at, kind")
+        assert [(r["kind"], r["off"], r["switched_at"]) for r in got] == [
+            ("click", True, off.at), ("click", False, NOW), ("put_back", True, off.at), ("put_back", True, off.at)]
+        assert (got[0]["switched_by"], got[0]["switched_why"]) == ("hub_page 100.64.0.9", "a quiet evening")
     with_db(scenario)
 
 
@@ -152,7 +157,7 @@ def test_the_first_read_of_a_surprise_is_stored_beside_the_read_that_was_planned
         await record_reads(pool, ["p:1", "p:2"], read_at=NOW + timedelta(seconds=5), due_at=NOW)  # the usual read
         got = {r["event_id"]: r for r in await rows(pool, "SELECT * FROM prime_surprise_read")}
         assert got["p:1"]["read_at"] == NOW and got["p:1"]["due_at"] == NOW + timedelta(seconds=200)
-        assert got["p:2"]["due_at"] == got["p:2"]["read_at"]                        # never planned before it ran
+        assert got["p:2"]["due_at"] == NOW                                         # 5 s later than planned, and stored so
         (out,) = await rows(pool, (REPO_ROOT / "scripts/analysis/prime_surprise_wait.sql").read_text().replace("%", "%%"))
-        assert (out["surprises"], out["read_early"]) == (2, 1) and out["median_wait_s"] < out["median_planned_wait_s"]
+        assert (out["surprises"], out["read_early"], out["late_over_a_minute"]) == (2, 1, 0) and float(out["median_saved_s"]) == 97.5
     with_db(scenario)

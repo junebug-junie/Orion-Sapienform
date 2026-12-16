@@ -6,6 +6,7 @@
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 GRANT SELECT, INSERT, DELETE ON public.prime_presence_event TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.prime_presence_switch TO orion_durable_runs;
 GRANT SELECT, INSERT, DELETE ON public.prime_surprise_read TO orion_durable_runs;
 COMMIT;
--- Undo: REVOKE ALL ON public.prime_presence_event, public.prime_surprise_read FROM orion_durable_runs;
+-- Undo: REVOKE ALL ON public.prime_presence_event, public.prime_presence_switch, public.prime_surprise_read FROM orion_durable_runs;

@@ -8,7 +8,10 @@
 --   body: the arousal level read then, "unknown" when there was no usable reading. switched_by, switched_why: what wrote
 --   the switch; switched_at: when. No CHECK on activation and reason: their lists grow, and orion/schemas/presence.py refuses any other value. A measurement, not an experience: not in Temporal Self.
 -- prime_surprise_read: the first time Prime's hunger read was given a surprise. saved_at is when the chronicle stored it,
---   read_at when Prime read it, due_at when Prime would have read it with no message (never before read_at).
+--   read_at when Prime read it, due_at when Prime would have read it with no message. A due_at before read_at: Prime read later
+--   than planned.
+-- prime_presence_switch: every time the OFF switch was written in Hub (click), whether or not Prime was running to obey it,
+--   and every time orion-durable-runs put it back after Redis lost it (put_back; switched_at names the click). Kept for good.
 --
 -- Apply BEFORE deploying orion-durable-runs, and then its role grants
 -- (scripts/sql/2026-12-16_grant_orion_durable_runs_prime_presence.sql):
@@ -36,6 +39,15 @@ CREATE TABLE IF NOT EXISTS prime_surprise_read (
     event_id text PRIMARY KEY,
     saved_at timestamptz NOT NULL,
     read_at timestamptz NOT NULL,
-    due_at timestamptz NOT NULL,
-    CHECK (due_at >= read_at)
+    due_at timestamptz NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS prime_presence_switch (
+    kind text NOT NULL CHECK (kind IN ('click', 'put_back')),
+    at timestamptz NOT NULL,
+    off boolean NOT NULL,
+    switched_at timestamptz NOT NULL,
+    switched_by text NOT NULL,
+    switched_why text,
+    PRIMARY KEY (kind, at)
 );

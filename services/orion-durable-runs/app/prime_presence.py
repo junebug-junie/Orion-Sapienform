@@ -37,15 +37,20 @@ MISSED_SQL = """
 SELECT coalesce(sum(n), 0)::bigint AS n
 FROM (SELECT max(seq) - min(seq) + 1 - count(*) AS n FROM prime_presence_event GROUP BY epoch) e
 """
+# What the switch was asked, stored here whether Prime obeyed or was not running. A put-back is a row of its own.
+INSERT_SWITCH_SQL = """
+INSERT INTO prime_presence_switch (kind, at, off, switched_at, switched_by, switched_why)
+VALUES (%(kind)s, %(at)s, %(off)s, %(switched_at)s, %(by)s, %(why)s) ON CONFLICT DO NOTHING
+"""
 LAST_SWITCH_SQL = """
-SELECT presence, switched_by, switched_why, switched_at FROM prime_presence_event
-WHERE switched_at IS NOT NULL ORDER BY switched_at DESC, at DESC LIMIT 1
+SELECT off, switched_by, switched_why, switched_at FROM prime_presence_switch
+WHERE kind = 'click' ORDER BY switched_at DESC LIMIT 1
 """
 # Only if the key is still what was read: a click in Hub at the same moment wins.
 PUT_SWITCH_BACK_LUA = "if redis.call('get', KEYS[1]) == (ARGV[1] ~= '' and ARGV[1]) then redis.call('set', KEYS[1], ARGV[2]) return 1 end return 0"
 INSERT_READ_SQL = """
 INSERT INTO prime_surprise_read (event_id, saved_at, read_at, due_at)
-SELECT e.event_id, e.ingested_at, %(read_at)s, greatest(%(due_at)s, %(read_at)s)
+SELECT e.event_id, e.ingested_at, %(read_at)s, %(due_at)s
 FROM temporal_self_event e WHERE e.event_id = ANY(%(ids)s)
 ON CONFLICT DO NOTHING
 """
@@ -61,7 +66,6 @@ class PresenceRecorder:
         self._pruned_at: Optional[datetime] = None
         self.stored_total = 0
         self.missed_total = 0  # changes Prime no longer held when this service looked again: never stored
-        self.switch_put_back_at: Optional[datetime] = None
         self.last_error: Optional[str] = None
 
     def nudge(self) -> None:
@@ -105,21 +109,25 @@ class PresenceRecorder:
         return new
 
     async def _switch_is_the_last_one(self, redis: Any, now: datetime) -> None:
-        """Redis can come back from an older snapshot, or empty: the switch in it is then older than the last one Prime
-        obeyed, which is stored here. Put that one back (issue #5227)."""
+        """Store each new switch. Redis can come back from an older snapshot, or empty: the switch in it is then older than the
+        last one stored. Put that one back (issue #5227)."""
+        raw = await asyncio.wait_for(redis.get(PRIME_PRESENCE_SWITCH_KEY), timeout=2.0)
+        found = PrimePresenceSwitchV1.model_validate_json(raw) if raw else None
         async with self.pool.connection() as conn:
             row = await (await conn.execute(LAST_SWITCH_SQL)).fetchone()
-        if row is None:
-            return
-        raw = await asyncio.wait_for(redis.get(PRIME_PRESENCE_SWITCH_KEY), timeout=2.0)
-        if raw and PrimePresenceSwitchV1.model_validate_json(raw).at >= row["switched_at"]:
-            return
-        last = PrimePresenceSwitchV1(off=row["presence"] == "off", at=row["switched_at"], by=row["switched_by"] or "unknown",
-                                     why=row["switched_why"])
-        if await asyncio.wait_for(redis.eval(PUT_SWITCH_BACK_LUA, 1, PRIME_PRESENCE_SWITCH_KEY, raw or "", last.model_dump_json()),
-                                  timeout=2.0):
-            self.switch_put_back_at = now
-            logger.warning("prime_presence_switch_put_back off=%s switched_at=%s", last.off, last.at.isoformat())
+            if found is not None and (row is None or found.at >= row["switched_at"]):
+                if row is None or found.at > row["switched_at"]:
+                    await conn.execute(INSERT_SWITCH_SQL, {"kind": "click", "at": found.at, "off": found.off,
+                                                           "switched_at": found.at, "by": found.by, "why": found.why})
+                return
+            if row is None:
+                return
+            last = PrimePresenceSwitchV1(off=row["off"], at=row["switched_at"], by=row["switched_by"], why=row["switched_why"])
+            if await asyncio.wait_for(redis.eval(PUT_SWITCH_BACK_LUA, 1, PRIME_PRESENCE_SWITCH_KEY, raw or "",
+                                                 last.model_dump_json()), timeout=2.0):
+                logger.warning("prime_presence_switch_put_back off=%s switched_at=%s", last.off, last.at.isoformat())
+                await conn.execute(INSERT_SWITCH_SQL, {"kind": "put_back", "at": now, "off": last.off,
+                                                       "switched_at": last.at, "by": last.by, "why": last.why})
 
     async def run_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
@@ -134,7 +142,7 @@ class PresenceRecorder:
 
     def health(self) -> dict[str, Any]:
         return {"look_sec": self.look_sec, "stored_total": self.stored_total, "missed_total": self.missed_total,
-                "switch_put_back_at": self.switch_put_back_at, "last_error": self.last_error}
+                "last_error": self.last_error}
 
 
 class SurpriseNudge:

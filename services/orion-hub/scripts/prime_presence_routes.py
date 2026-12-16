@@ -30,6 +30,14 @@ class SwitchBody(BaseModel):
     why: str | None = Field(default=None, max_length=300)  # optional; Orion reads it in prime_presence_event
 
 
+def _client(request: Request) -> str:
+    """A container or the LAN can reach Hub's port: only the tailnet and this host may read or write the switch."""
+    client = request.client.host if request.client else None
+    if not client_allowed(client):
+        raise HTTPException(403, "prime_presence_tailnet_only")
+    return str(client)
+
+
 async def _view(redis: Any) -> dict[str, Any]:
     state = parse_presence(await redis.get(PRIME_PRESENCE_KEY))
     raw = await redis.get(PRIME_PRESENCE_SWITCH_KEY)
@@ -42,7 +50,8 @@ async def _view(redis: Any) -> dict[str, Any]:
 
 
 @router.get("/state")
-async def prime_presence_state() -> dict[str, Any]:
+async def prime_presence_state(request: Request) -> dict[str, Any]:
+    _client(request)  # it shows the typed reason
     try:
         return await _view(_redis())
     except HTTPException:
@@ -56,9 +65,7 @@ async def prime_presence_switch(body: SwitchBody, request: Request,
                                 x_requested_with: str | None = Header(default=None)) -> dict[str, Any]:
     if x_requested_with != CSRF_HEADER_VALUE or "application/json" not in request.headers.get("content-type", ""):
         raise HTTPException(403, "prime_presence_requires_hub_page")
-    client = request.client.host if request.client else None
-    if not client_allowed(client):  # a container or the LAN can reach Hub's port: only the tailnet and this host may switch
-        raise HTTPException(403, "prime_presence_tailnet_only")
+    client = _client(request)
     try:
         redis = _redis()
         await redis.set(PRIME_PRESENCE_SWITCH_KEY,

@@ -460,6 +460,9 @@ services:
     - name: public.prime_presence_event
       privileges: [INSERT, DELETE, SELECT]
       ref: services/orion-durable-runs/app/prime_presence.py
+    - name: public.prime_presence_switch
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/prime_presence.py
     - name: public.prime_surprise_read
       privileges: [INSERT, DELETE, SELECT]
       ref: services/orion-durable-runs/app/prime_presence.py

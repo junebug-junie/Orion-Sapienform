@@ -536,3 +536,10 @@ def test_a_reader_built_before_a_field_still_reads_the_agenda():
     a = admit(finding("a"), finding("b")).model_dump(mode="json")
     a["later"] = a["items"][0]["later"] = a["threads"][0]["supports"][0]["later"] = 1
     assert len(PrimeAgendaV1.model_validate(a).items) == 2
+
+
+def test_the_groups_say_which_findings_count_as_one_source():
+    a = admit(finding("a"), finding("b", source_keys=["rec:a"], upstream="rec:a"), finding("c"), finding("d", started_by_prime=True))
+    groups = [{s.finding_id for s in g} for g in ag.support_groups(thread(a, "a").supports)]
+    assert sorted(map(sorted, groups)) == [["a", "b"], ["c"]]
+    assert ag.support_count(thread(a, "a").supports) == len(groups)

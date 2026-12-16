@@ -487,7 +487,8 @@ async def lifespan(app: FastAPI):
     if family_a is not None:
         _tasks.append(asyncio.create_task(_family_a_forever()))
     if scouts is not None:
-        _tasks += [asyncio.create_task(_scouts_forever()), asyncio.create_task(_presence_listen_forever())]
+        # extend, not "+=": assigning to the name makes it local to this function, and every start then fails
+        _tasks.extend([asyncio.create_task(_scouts_forever()), asyncio.create_task(_presence_listen_forever())])
     if _settings.street_rhythm_events_enabled:
         street_rhythm = StreetRhythmLive(_store)
         _tasks.append(asyncio.create_task(_street_rhythm_forever()))

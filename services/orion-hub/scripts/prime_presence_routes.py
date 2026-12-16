@@ -1,0 +1,66 @@
+"""Prime's OFF switch, which Juniper holds (issue #5156, docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md section 1).
+
+- ``GET /api/prime-presence/state``: is Prime present, how active, and what the switch says.
+- ``POST /api/prime-presence/switch``: turn Prime off or on. Hub writes only the switch; Prime reads it within a tick (15 s).
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from typing import Any
+
+from fastapi import APIRouter, Header, HTTPException, Request
+from pydantic import BaseModel, ConfigDict
+
+from orion.schemas.presence import (PRIME_PRESENCE_KEY, PRIME_PRESENCE_SWITCH_KEY, PrimePresenceSwitchV1, parse_presence,
+                                    presence_now)
+from scripts.rest_mode_routes import CSRF_HEADER_VALUE, _redis
+
+logger = logging.getLogger("orion-hub.prime_presence")
+
+router = APIRouter(prefix="/api/prime-presence", tags=["prime-presence"])
+
+
+class SwitchBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    off: bool
+
+
+async def _view(redis: Any) -> dict[str, Any]:
+    state = parse_presence(await redis.get(PRIME_PRESENCE_KEY))
+    raw = await redis.get(PRIME_PRESENCE_SWITCH_KEY)
+    switch = PrimePresenceSwitchV1.model_validate_json(raw) if raw else None
+    presence, activation, why = presence_now(state, datetime.now(timezone.utc))
+    return {"presence": presence, "activation": activation, "reason": why,
+            "since": state.since.isoformat() if state else None, "as_of": state.as_of.isoformat() if state else None,
+            "switched_off": bool(switch and switch.off), "switched_at": switch.at.isoformat() if switch else None}
+
+
+@router.get("/state")
+async def prime_presence_state() -> dict[str, Any]:
+    try:
+        return await _view(_redis())
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(503, f"prime_presence_unreadable:{type(exc).__name__}") from exc
+
+
+@router.post("/switch")
+async def prime_presence_switch(body: SwitchBody, request: Request,
+                                x_requested_with: str | None = Header(default=None)) -> dict[str, Any]:
+    if x_requested_with != CSRF_HEADER_VALUE or "application/json" not in request.headers.get("content-type", ""):
+        raise HTTPException(403, "prime_presence_requires_hub_page")
+    try:
+        redis = _redis()
+        await redis.set(PRIME_PRESENCE_SWITCH_KEY,
+                        PrimePresenceSwitchV1(off=body.off, at=datetime.now(timezone.utc)).model_dump_json())
+        view = await _view(redis)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(503, f"prime_presence_not_written:{type(exc).__name__}") from exc
+    logger.info("prime_presence_switch off=%s", body.off)
+    return view

@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from orion.prime.presence import first
+from orion.schemas.presence import PRIME_PRESENCE_KEY, PRIME_PRESENCE_SWITCH_KEY, PrimePresenceSwitchV1
+from scripts import prime_presence_routes as mod
+
+HUB = Path(__file__).resolve().parents[1]
+PAGE = {"X-Requested-With": "orion-hub"}
+
+
+class FakeRedis:
+    def __init__(self):
+        self.kv = {}
+
+    async def get(self, key):
+        return self.kv.get(key)
+
+    async def set(self, key, value):
+        self.kv[key] = value
+
+
+@pytest.fixture
+def hub(monkeypatch):
+    redis = FakeRedis()
+    monkeypatch.setattr(mod, "_redis", lambda: redis)
+    app = FastAPI()
+    app.include_router(mod.router)
+    return TestClient(app), redis
+
+
+def test_off_and_on_write_only_the_switch(hub):
+    client, redis = hub
+    redis.kv[PRIME_PRESENCE_KEY] = before = first(datetime.now(timezone.utc), 15).model_dump_json()
+    assert client.get("/api/prime-presence/state").json()["presence"] == "present"
+    out = client.post("/api/prime-presence/switch", json={"off": True}, headers=PAGE).json()
+    assert out["switched_off"] is True and out["presence"] == "present"  # Prime has not read it yet
+    assert PrimePresenceSwitchV1.model_validate_json(redis.kv[PRIME_PRESENCE_SWITCH_KEY]).off is True
+    assert redis.kv[PRIME_PRESENCE_KEY] == before
+    assert client.post("/api/prime-presence/switch", json={"off": False}, headers=PAGE).json()["switched_off"] is False
+
+
+def test_another_page_cannot_turn_prime_off(hub):
+    client, redis = hub
+    assert client.post("/api/prime-presence/switch", json={"off": True}).status_code == 403
+    assert not redis.kv
+
+
+def test_a_stale_state_is_off_and_an_unreadable_switch_is_an_error(hub):
+    client, redis = hub
+    redis.kv[PRIME_PRESENCE_KEY] = first(datetime.now(timezone.utc) - timedelta(minutes=5), 15).model_dump_json()
+    out = client.get("/api/prime-presence/state").json()
+    assert (out["presence"], out["reason"]) == ("off", "stale")
+    redis.kv[PRIME_PRESENCE_SWITCH_KEY] = "{broken"
+    assert client.get("/api/prime-presence/state").status_code == 503
+
+
+def test_the_button_is_wired():
+    html = (HUB / "templates" / "index.html").read_text(encoding="utf-8")
+    bar = html.split('id="operatorToolsBar"', 1)[1].split('id="runtimeDebugPanel"', 1)[0]
+    assert 'id="primePresenceBtn"' in bar and html.count('id="primePresenceBtn"') == 1
+    assert '/static/js/prime-presence.js?v={{HUB_UI_ASSET_VERSION}}' in html
+    assert "app.include_router(prime_presence_router)" in (HUB / "scripts" / "main.py").read_text(encoding="utf-8")

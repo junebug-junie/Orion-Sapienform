@@ -1,0 +1,99 @@
+// Prime's OFF switch (issue #5156). One button in Operator Tools: it says what Prime is doing, and a click turns Prime off or on.
+// /api/prime-presence/* in scripts/prime_presence_routes.py.
+(function (root) {
+  'use strict';
+
+  const POLL_MS = 15000;
+  const ACTIVITY = {low_activity: 'resting', gathering: 'has a reason to look', wake: 'thinking', deep_work: 'working on something long'};
+
+  function describe(s) {
+    if (s.switched_off) {
+      return s.presence === 'off'
+        ? {label: 'Prime: off', title: 'You turned Prime off. Click to turn Prime back on.', off: false}
+        : {label: 'Prime: turning off', title: 'Prime finishes the thought under way, then stops. Click to turn Prime back on.', off: false};
+    }
+    if (s.presence === 'off') {
+      const why = s.reason === 'stale' || s.reason === 'not_stored'
+        ? 'Prime is not running, or has not saved for 45 seconds.' : 'Prime is coming back on.';
+      return {label: 'Prime: not there', title: `${why} Click to turn Prime off as well.`, off: true};
+    }
+    return {label: `Prime: ${ACTIVITY[s.activation] || s.activation}`, title: 'Prime is here. Click to turn Prime off.', off: true};
+  }
+
+  function confirmText(off) {
+    return off
+      ? 'Turn Prime off?\n\nPrime starts no new thought until you turn it back on. A thought under way finishes. '
+        + 'Nothing is lost: concerns and unread episodes wait, and their time limits stop. Orion still talks with you.'
+      : 'Turn Prime back on?\n\nPrime carries on from where it stopped.';
+  }
+
+  function mount() {
+    const button = root.document.getElementById('primePresenceBtn');
+    if (!button) return null;
+    let state = null;
+    let busy = false;
+
+    function draw(next) {
+      state = next;
+      const d = describe(next);
+      button.textContent = d.label;
+      button.title = d.title;
+      button.disabled = false;
+    }
+
+    function unknown(why) {
+      state = null;
+      button.textContent = 'Prime: ?';
+      button.title = `Cannot read whether Prime is on (${why}).`;
+      button.disabled = true;
+    }
+
+    async function call(url, options) {
+      const resp = await root.fetch(url, options);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      return data;
+    }
+
+    async function refresh() {
+      if (busy) return;
+      try {
+        const next = await call('/api/prime-presence/state', {cache: 'no-store'});
+        if (!busy) draw(next);
+      } catch (err) {
+        if (!busy) unknown(err.message);
+      }
+    }
+
+    async function click() {
+      if (busy || !state) return;
+      const off = describe(state).off;
+      if (!root.confirm(confirmText(off))) return;
+      busy = true;
+      try {
+        draw(await call('/api/prime-presence/switch', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json', 'X-Requested-With': 'orion-hub'},
+          body: JSON.stringify({off}),
+        }));
+      } catch (err) {
+        root.alert(`Nothing changed: ${err.message}`);
+      } finally {
+        busy = false;
+      }
+    }
+
+    button.addEventListener('click', click);
+    refresh();
+    const poll = () => { if (!root.document.hidden) refresh(); };
+    root.setInterval(poll, POLL_MS);
+    root.document.addEventListener('visibilitychange', poll);
+    return {refresh, click};
+  }
+
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, {once: true});
+    else mount();
+  }
+  if (typeof module !== 'undefined' && module.exports) module.exports = {describe, confirmText, mount};
+})(typeof window === 'undefined' ? globalThis : window);

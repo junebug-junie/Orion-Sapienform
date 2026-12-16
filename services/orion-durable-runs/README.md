@@ -1402,11 +1402,13 @@ Redis holds no agenda, so nothing could be copied.
 an unusual change a sentinel saw (a `deviation`) also carries `surprise_kind`, `surprise_nats` and `independent`. Before a window is
 stored, `orion/temporal_self/sentinel_guard.py` refuses a row whose surprise is in an unknown unit, and a finding that says it was
 independent when its look does not show that. The rest of the window is stored; `/health` `temporal_self_chronicle.events_refused`
-says which rows and why. `scripts/check_sentinel_guard_live.py` asks the same of every stored row.
+says which rows and why. `scripts/check_sentinel_guard_live.py` asks the same of every stored row. No deploy runs it: run it by hand after one that touches
+a writer of the chronicle.
 
 **The hunger road.** `SENTINEL_HUNGER_ROAD` (ships `false`): while it is false, no such finding is in `GET /temporal-self/hunger` or in
 what the relief learner reads. When true, only those with `independent` true are, and the reply says `"sentinel_hunger_road": true`.
-A reply without that field means false. orion-mind has the same setting, and counts a sentinel's row only when both are true.
+A reply without that field means false. This switch alone opens the needs read, the relief learner and Prime's surprise message here.
+orion-mind has the same setting for its own hunger, and an older orion-mind refuses the new field: deploy its check first, then open both.
 
 Needs `services/orion-sql-db/manual_migration_prime_agenda_v1.sql`, then
 `scripts/sql/2026-12-16_grant_orion_durable_runs_prime_agenda.sql`. Without them `last_error` says so, the chronicle skips the kind,

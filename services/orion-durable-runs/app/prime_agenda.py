@@ -11,6 +11,7 @@ import asyncio
 import logging
 from typing import Any, Callable, Optional
 
+from psycopg import DataError, IntegrityError
 from psycopg.types.json import Jsonb
 
 from orion.schemas.agenda import PRIME_AGENDA_KEY, AgendaItemV1, PrimeAgendaV1
@@ -54,6 +55,7 @@ class AgendaRecorder:
         self.missed_total: Optional[int] = None         # None: not counted yet
         self.end_unknown_total: Optional[int] = None
         self.agenda_held: Optional[bool] = None         # does Redis hold an agenda? None: not read yet
+        self.items_refused: dict[str, str] = {}         # item id -> why the table does not take it, at the last look
         self.last_error: Optional[str] = None
 
     def nudge(self) -> None:
@@ -71,15 +73,24 @@ class AgendaRecorder:
             wrote = 0
             if agenda is not None:
                 todo = [i for i in agenda.items if i.rev > self._stored_rev.get(i.item_id, 0)]
+                refused: dict[str, str] = {}
                 async with self.pool.connection() as conn, conn.transaction():
                     for item in todo:
-                        wrote += (await conn.execute(UPSERT_SQL, _row(item))).rowcount
+                        try:
+                            async with conn.transaction():   # one item the table refuses must not hold back the others
+                                wrote += (await conn.execute(UPSERT_SQL, _row(item))).rowcount
+                        except (DataError, IntegrityError) as exc:
+                            refused[item.item_id] = f"{type(exc).__name__}: {str(exc)[:200]}"
                     counts = await (await conn.execute(COUNTS_SQL, {"epoch": agenda.epoch, "opened": agenda.items_opened,
                                                                     "held": [i.item_id for i in agenda.items]})).fetchone()
                 if counts["missed"] > (self.missed_total or 0):
                     logger.warning("prime_agenda_items_missed total=%d", counts["missed"])
                 self.missed_total, self.end_unknown_total = int(counts["missed"]), int(counts["end_unknown"])
-                self._stored_rev = {i.item_id: i.rev for i in agenda.items}
+                self._stored_rev = {i.item_id: i.rev for i in agenda.items if i.item_id not in refused}
+                for item_id, why in refused.items():
+                    if item_id not in self.items_refused:
+                        logger.error("prime_agenda_item_refused item_id=%s err=%s", item_id, why)
+                self.items_refused = refused                 # tried again at each look
         except Exception as exc:  # noqa: BLE001 -- said in health and once in the log; Redis still holds the items
             why = f"{type(exc).__name__}: {str(exc)[:200]}"
             if why != self.last_error:
@@ -103,4 +114,5 @@ class AgendaRecorder:
 
     def health(self) -> dict[str, Any]:
         return {"look_sec": self.look_sec, "agenda_held": self.agenda_held, "stored_total": self.stored_total,
-                "missed_total": self.missed_total, "end_unknown_total": self.end_unknown_total, "last_error": self.last_error}
+                "missed_total": self.missed_total, "end_unknown_total": self.end_unknown_total, "items_refused": self.items_refused,
+                "last_error": self.last_error}

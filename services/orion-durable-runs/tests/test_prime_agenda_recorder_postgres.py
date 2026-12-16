@@ -59,6 +59,18 @@ def recorder(pool):
     return redis, AgendaRecorder(pool, lambda: redis)
 
 
+def test_an_item_the_table_does_not_take_holds_back_no_other_and_is_said():
+    async def scenario(pool):
+        await migrate(pool)
+        redis, rec = recorder(pool)
+        redis.raw = saved(item(1, label="a\x00b"), item(2))                        # Postgres text cannot hold a NUL
+        assert await rec.look() == 1 and [r["n"] for r in await rows(pool)] == [2]
+        assert "DataError" in rec.health()["items_refused"]["e1-1"] and rec.last_error is None
+        redis.raw = saved(item(1, rev=2), item(2))
+        assert await rec.look() == 1 and rec.health()["items_refused"] == {}
+    with_db(scenario)
+
+
 def test_each_changed_item_is_one_row_that_holds_its_last_state():
     async def scenario(pool):
         redis, rec = recorder(pool)
@@ -76,7 +88,7 @@ def test_each_changed_item_is_one_row_that_holds_its_last_state():
         assert (got["rev"], got["state"], got["outcome"], got["direction"]["direction_id"]) == (3, "answered", "kept", "d1")
         assert got["stored_at"] == first["stored_at"]                              # the chronicle reads by the first time
         assert rec.health() == {"look_sec": 60.0, "agenda_held": True, "stored_total": 3, "missed_total": 0, "end_unknown_total": 0,
-                                "last_error": None}
+                                "items_refused": {}, "last_error": None}
     with_db(scenario)
 
 

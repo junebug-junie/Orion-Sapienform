@@ -95,6 +95,10 @@ class FakeStore:
     commits: int = 0
     fail_next: int = 0
     retention_calls: list = field(default_factory=list)
+    refused: dict = field(default_factory=dict)
+
+    async def allowed(self, events):
+        return events
 
     async def load_state(self) -> LoadedState:
         if self.state_row is None:

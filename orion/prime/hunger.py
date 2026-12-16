@@ -321,12 +321,12 @@ def is_held_output_used_act(source_kind: Any, payload: Any) -> bool:
     return str(payload.get("dispatch_kind") or "").startswith("act:") and not payload.get("signal_id")
 
 
-# An unusual change a sentinel saw (issue #5158). It counts only when both services have opened the road (SENTINEL_HUNGER_ROAD in
-# orion-durable-runs, which filters, and in orion-mind), and only when the look found that nothing of Orion's could have caused it:
+# An unusual change a sentinel saw (issue #5158). It counts only when SENTINEL_HUNGER_ROAD is true in
+# orion-durable-runs, which filters (orion-mind has the same setting and asks for both), and only when the look found that nothing of Orion's could have caused it:
 # false, unknown and missing all fail. Every other kind of row passes.
 SENTINEL_KIND = "exploration_finding"
 # The same rule for the two queries that repeat hunger's filter (orion-durable-runs app/temporal_self_store.py HUNGER_SURPRISES_SQL and
-# app/relief_store.py SURPRISE_SQL). Alias e; %(sentinel_road)s is the setting. tests/test_sentinel_hunger_road_postgres.py holds the three together.
+# app/relief_store.py SURPRISE_SQL). Alias e; %(sentinel_road)s is the setting. Its tests/test_exploration_finding_postgres.py holds the three together.
 SENTINEL_COUNTS_SQL = (f"(e.source_kind <> '{SENTINEL_KIND}'"
                        " OR (%(sentinel_road)s AND coalesce(e.payload_json->'independent' = 'true'::jsonb, false)))")
 

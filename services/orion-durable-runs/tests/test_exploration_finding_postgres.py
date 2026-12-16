@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,13 +20,20 @@ from test_prime_agenda_recorder_postgres import NOW, migrate, recorder, rows, sa
 from test_prime_agenda_recorder_postgres import item as agenda_item  # noqa: E402
 
 from app.relief_store import SURPRISE_SQL  # noqa: E402
+from app.temporal_self_chronicle import ChronicleConfig, Chronicler  # noqa: E402
 from app.temporal_self_sources import SourceReader  # noqa: E402
 from app.temporal_self_store import INSERT_EVENT_SQL, ChronicleStore, ExperienceStore, event_row  # noqa: E402
 from orion.prime.hunger import OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_FLOOR, SURPRISE_BAR_NATS, sentinel_counts  # noqa: E402
 from orion.temporal_self import sources as S  # noqa: E402
+from orion.temporal_self.arcs import ReducerConfig  # noqa: E402
+from orion.temporal_self.sentinel_guard import refusal  # noqa: E402
 
+TZ = "America/Denver"
 GRADED = {"forecast": {}, "graded": {"test": "silence", "from": "a", "to": "b"}, "inputs": [{"writer": "x"}], "acts": [], "untraced_acts": [],
           "acts_checked": 3, "acts_found": 0, "acts_untraced": 0, "reason": "3 particular acts checked"}
+
+
+HALF_GRADED = {"independent": True, "grading_json": {"forecast": {}, "acts_checked": 3, "reason": "3 acts, and not which"}}
 
 
 async def tables(pool):
@@ -144,7 +151,7 @@ def test_the_store_refuses_a_row_whose_look_does_not_show_it_and_stores_the_rest
     async def scenario(pool):
         await tables(pool)
         await find(pool, "good")
-        await find(pool, "bad", grading={"forecast": {}, "reason": "the acts could not be read"})
+        await find(pool, "bad", grading=HALF_GRADED["grading_json"])
 
         def event(f, **payload):
             e = S.exploration_finding({"finding_id": f, "label": f, "available_at": NOW, "kind": "deviation", "found_at": NOW,
@@ -156,9 +163,41 @@ def test_the_store_refuses_a_row_whose_look_does_not_show_it_and_stores_the_rest
         await commit(st, events)
         assert [r["event_id"] for r in await rows(pool, "SELECT event_id FROM temporal_self_event")] == ["exploration_finding:good"]
         assert {k.split(":")[1]: why for k, why in st.refused.items()} == {
-            "bad": st.refused["exploration_finding:bad"], "gone": "it names no stored look",
+            "bad": refusal("exploration_finding", {"independent": True}, HALF_GRADED), "gone": "it names no stored look",
             "unit": "surprise_kind is 'bits', not one of surprisal, kl"}
         assert "not complete" in st.refused["exploration_finding:bad"] and caplog.text.count("temporal_self_event_refused") == 3
+    with_db(scenario)
+
+
+def test_a_refused_finding_is_never_folded_and_is_stored_once_when_its_look_shows_it():
+    """Through the chronicle itself, step after step: a refused row is never stored, so the late probe finds it again each time."""
+    async def scenario(pool):
+        await tables(pool)
+        await find(pool, "good")
+        await find(pool, "bad", grading=HALF_GRADED["grading_json"])
+        redis, rec = recorder(pool)
+        redis.raw = saved(agenda_item(1, finding_id="good"), agenda_item(2, finding_id="bad"))
+        assert await rec.look() == 2
+        clock, told = {"now": datetime.now(timezone.utc) + timedelta(minutes=10)}, []
+        st = ChronicleStore(pool)
+        ch = Chronicler(store=st, reader=SourceReader(pool, TZ), now=lambda: clock["now"],
+                        cfg=ChronicleConfig(reducer=ReducerConfig(tz_name=TZ), read_lag_sec=300.0, backfill_days=1),
+                        committed=lambda events, now: told.extend(e.event_id for e in events))
+
+        async def steps(n):
+            for _ in range(n):
+                clock["now"] += timedelta(minutes=2)
+                assert (await ch.step())["error"] is None
+
+        while ch.watermark is None or ch.watermark < clock["now"] - timedelta(minutes=5):
+            assert (await ch.step())["error"] is None
+        await steps(4)
+        assert told == ["exploration_finding:good"] and (ch.late_total, ch.health()["events_refused_total"]) == (0, 1)
+        async with pool.connection() as conn:
+            await conn.execute("UPDATE scout_look SET grading_json = %s WHERE look_id = 'lbad'", (json.dumps(GRADED),))
+        await steps(4)
+        assert told == ["exploration_finding:good", "exploration_finding:bad"] and (ch.late_total, ch.health()["events_refused"]) == (1, {})
+        assert len(await rows(pool, "SELECT event_id FROM temporal_self_event")) == 2
     with_db(scenario)
 
 

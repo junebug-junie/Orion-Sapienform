@@ -247,7 +247,7 @@ FROM exploration_finding f LEFT JOIN scout_look l ON l.look_id = f.look_id WHERE
 class ChronicleStore:
     def __init__(self, pool: Any) -> None:
         self._pool = pool
-        self.refused: dict[str, str] = {}  # event id -> why this process did not store it
+        self.refused: dict[str, str] = {}  # event id -> why this process does not store it
 
     async def load_state(self) -> LoadedState:
         async with self._pool.connection() as conn:
@@ -298,9 +298,19 @@ class ChronicleStore:
                 verdict=r["verdict"], payload=payload))
         return out
 
+    async def allowed(self, events: list[TemporalSelfEventV1]) -> list[TemporalSelfEventV1]:
+        """The events that may be stored. Asked before a window is folded: a refused row is never stored, so the late probe finds it
+        again at each step, and without this it would be folded and counted as late each time."""
+        if not events:
+            return events
+        async with self._pool.connection() as conn, conn.cursor() as cur:
+            refused = await self._refused(cur, events)
+        return [e for e in events if e.event_id not in refused]
+
     async def _refused(self, cur: Any, events: list[TemporalSelfEventV1]) -> dict[str, str]:
         """Rows that may not be stored (orion/temporal_self/sentinel_guard.py) -> why. The window goes on without them: raising would
-        stop the chronicle for every organ, at the same window, for ever. Each one is an error in the log and a count in /health."""
+        stop the chronicle for every organ, at the same window, for ever. Each one is an error in the log and a count in /health, until
+        its look shows what it claims."""
         claimed = {str(e.payload.get("finding_id")): e.event_id for e in events
                    if e.source_kind == FINDING_KIND and e.payload.get("independent") not in (None, False)}
         looks: dict[str, dict] = {}
@@ -312,6 +322,8 @@ class ChronicleStore:
         for event_id, why in out.items():
             if event_id not in self.refused:
                 logger.error("temporal_self_event_refused event_id=%s reason=%s", event_id, why)
+        for e in events:
+            self.refused.pop(e.event_id, None)
         self.refused.update(out)
         return out
 

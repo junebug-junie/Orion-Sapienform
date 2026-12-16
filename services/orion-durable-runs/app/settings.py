@@ -267,7 +267,8 @@ class Settings(BaseSettings):
     # rows, and no finding reaches the chronicle.
     prime_agenda_recorder_enabled: bool = Field(True, alias="PRIME_AGENDA_RECORDER_ENABLED")
     # May an unusual change the sentinels saw count as a surprise need of Prime's (orion/prime/hunger.py sentinel_counts)? Off until
-    # Juniper opens it. orion-mind has the same setting, and counts such a row only when both are true.
+    # Juniper opens it. This one alone opens the needs read, the relief learner and Prime's surprise message here. orion-mind has the same
+    # setting for its own hunger: deploy that first, then open both.
     sentinel_hunger_road: bool = Field(False, alias="SENTINEL_HUNGER_ROAD")
     # May the working context choose anything? Stays false until the replay has passed (scripts/replay_working_context.py).
     # Nothing reads it as a command yet, so true only logs a warning.

@@ -323,8 +323,9 @@ class Chronicler:
         prev = self._state
         assert prev is not None
         ticks, events = await self._reader.read(lo, hi)
-        events, revisions = await self._drop_moved(events)
+        events, revisions = await self._drop_moved(await self._store.allowed(events))
         late, late_revisions = await self._late(lo)
+        late = await self._store.allowed(late)
         revisions = list({e.event_id: e for e in revisions + late_revisions}.values())
 
         def reduce():

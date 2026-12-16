@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from orion.postgres.dsn import require_nonempty
+from orion.postgres.role_sql import grants_only_command
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,21 @@ def role_present_verdict(service: str, role: str, role_files: list[Path], presen
     )
 
 
+def grants_verdict(service: str, role: str, role_files: list[Path], missing: list[str], checked: int) -> Verdict:
+    """Refuse `up` when the live role lacks a privilege the registry lists for this service (issue #5057)."""
+    tag = f"role gate [{service}]"
+    if not missing:
+        return Verdict(0, f"{tag}: {role} holds all {checked} privileges the registry lists")
+    commands = "\n".join(f"  {grants_only_command(f'scripts/sql/{path.name}')}" for path in role_files)
+    return Verdict(
+        1,
+        f"{tag}: {role} is missing {len(missing)} of {checked} privileges:\n"
+        + "\n".join(f"  {line}" for line in missing)
+        + "\nAfter Juniper's yes, apply the grants from the primary checkout root. This sends no password "
+        f"and changes none:\n{commands}\n{_stay_up(service)}",
+    )
+
+
 # Services whose boot trusts checkpoint_migrations max(v) against PINNED_CHECKPOINT_LATEST.
 CHECKPOINT_SCHEMA = {
     "orion-durable-runs": "public",
@@ -132,6 +148,6 @@ def ledger_verdict(service: str, *, present: bool, version: int | None, latest: 
 def unknown_verdict(service: str, reason: str) -> Verdict:
     return Verdict(
         2,
-        f"role gate [{service}]: UNKNOWN -- cannot read pg_roles ({reason}). "
+        f"role gate [{service}]: UNKNOWN -- cannot read the live role ({reason}). "
         f"No answer is not ready. {_stay_up(service)}",
     )

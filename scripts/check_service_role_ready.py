@@ -10,8 +10,10 @@ those, and the file needs a password, so it must not be auto-applied.
 
 A service with no scripts/sql/*_create_role_<role>.sql is not checked.
 
-Exit 0: nothing to check, or the role exists and the DSN has a password.
-Exit 1: the password is missing, or the role is not in pg_roles.
+Exit 0: nothing to check, or the role exists, the DSN has a password, and the role holds every
+        privilege the registry lists for the service (tables, views, schemas, the sequences behind
+        serial columns it inserts into, and membership in another role).
+Exit 1: the password is missing, the role is not in pg_roles, or a privilege is missing.
 Exit 2: the database could not be read. No answer is not ready.
 """
 from __future__ import annotations
@@ -30,12 +32,14 @@ if str(REPO_ROOT) not in sys.path:
 from orion.postgres.checkpoint_setup import PINNED_CHECKPOINT_LATEST, version_sql  # noqa: E402
 from orion.postgres.role_ready import (  # noqa: E402
     CHECKPOINT_SCHEMA,
+    grants_verdict,
     ledger_verdict,
     password_verdict,
     role_present_verdict,
     role_sql_files,
     unknown_verdict,
 )
+from orion.postgres.role_sql import ROLE_MEMBERSHIP, grants_for  # noqa: E402
 
 
 class ConnectError(RuntimeError):
@@ -75,6 +79,66 @@ def role_exists(conn, role: str) -> bool:
         cur.close()
 
 
+# Effective privileges, so a grant to PUBLIC counts. A NULL means the table, schema or role is not there.
+_TABLES_SQL = """
+SELECT w.name, w.privilege, to_regclass(w.name) IS NOT NULL,
+       has_table_privilege(%s::name, to_regclass(w.name)::oid, w.privilege)
+FROM unnest(%s::text[], %s::text[]) AS w(name, privilege)
+"""
+_SCHEMAS_SQL = """
+SELECT w.name, has_schema_privilege(%s::name, to_regnamespace(w.name)::oid, 'USAGE')
+FROM unnest(%s::text[]) AS w(name)
+"""
+# A serial column's default calls nextval, which needs USAGE on the sequence the column owns.
+_SEQUENCES_SQL = """
+SELECT n.nspname || '.' || s.relname, has_sequence_privilege(%s::name, s.oid, 'USAGE')
+FROM pg_depend d
+JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S'
+JOIN pg_namespace n ON n.oid = s.relnamespace
+WHERE d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass AND d.deptype = 'a'
+  AND d.refobjid IN (SELECT to_regclass(w.name)::oid FROM unnest(%s::text[]) AS w(name))
+"""
+_MEMBERS_SQL = """
+SELECT w.name, CASE WHEN r.oid IS NULL THEN NULL ELSE pg_has_role(%s::name, r.oid, 'MEMBER') END
+FROM unnest(%s::text[]) AS w(name) LEFT JOIN pg_roles r ON r.rolname = w.name
+"""
+
+
+def missing_privileges(conn, reg: dict, service: str, role: str) -> tuple[list[str], int]:
+    """(what the live role lacks, how many privileges were checked), against the registry."""
+    grants = grants_for(reg, service)
+    pairs = sorted((table, priv) for table, privs in grants.items() for priv in privs)
+    schemas = sorted({table.split(".", 1)[0] for table in grants})
+    inserts = sorted(table for table, privs in grants.items() if "INSERT" in privs)
+    members = list(ROLE_MEMBERSHIP.get(service, ()))
+    missing: list[str] = []
+    checked = 0
+    cur = conn.cursor()
+    try:
+        cur.execute(_TABLES_SQL, (role, [t for t, _ in pairs], [p for _, p in pairs]))
+        rows = cur.fetchall()
+        if len(rows) != len(pairs):
+            raise RuntimeError(f"asked about {len(pairs)} table privileges, got {len(rows)} answers")
+        checked += len(rows)
+        for table, priv, exists, held in sorted(rows):
+            if not exists:
+                missing.append(f"{priv} on {table} (the table is not in the database)")
+            elif not held:
+                missing.append(f"{priv} on {table}")
+        for sql, what, names in (
+            (_SCHEMAS_SQL, "USAGE on schema", schemas),
+            (_SEQUENCES_SQL, "USAGE on sequence", inserts),
+            (_MEMBERS_SQL, "membership in", members),
+        ):
+            cur.execute(sql, (role, names))
+            rows = cur.fetchall()
+            checked += len(rows)
+            missing += [f"{what} {name}" for name, held in sorted(rows) if not held]
+    finally:
+        cur.close()
+    return missing, checked
+
+
 def ledger_state(conn, schema: str) -> tuple[bool, int | None]:
     """(table exists, max(v)). schema is public or gpu_pool, checked by version_sql."""
     cur = conn.cursor()
@@ -108,6 +172,7 @@ def run(service: str, repo: Path, *, connect=None) -> int:
         try:
             present = role_exists(conn, role)
             ledger = None
+            grants = missing_privileges(conn, reg, service, role) if present else ([], 0)
             if present and service in CHECKPOINT_SCHEMA:
                 ledger = ledger_state(conn, CHECKPOINT_SCHEMA[service])
         finally:
@@ -120,6 +185,10 @@ def run(service: str, repo: Path, *, connect=None) -> int:
     print(verdict.line, file=sys.stderr if verdict.code else sys.stdout)
     if verdict.code:
         return verdict.code
+    held = grants_verdict(service, role, files, *grants)
+    print(held.line, file=sys.stderr if held.code else sys.stdout)
+    if held.code:
+        return held.code
     if ledger is not None:
         led = ledger_verdict(service, present=ledger[0], version=ledger[1], latest=PINNED_CHECKPOINT_LATEST)
         if led is not None and led.code:

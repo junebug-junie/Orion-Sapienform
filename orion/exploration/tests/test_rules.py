@@ -1,0 +1,129 @@
+"""C7 and C12 (issue #5157): what starts next, what is turned away, and how database time is released."""
+
+from __future__ import annotations
+
+import random
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from orion.exploration import rules
+from orion.exploration.rules import DOMAINS, Start, db_time_left, draw_mode, due_domain, held_down, pick_start, why_refused
+from orion.schemas.exploration import ExplorationRequestV1, ExplorationWorkV1
+
+NOW = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+RESTING = {"context_led": 0.4, "coverage": 0.4, "wandering": 0.2}
+DAY = timedelta(days=1)
+
+
+def start(ref, days_old=10.0, domain="memory", changed=None, period=None):
+    at = NOW - timedelta(days=days_old)
+    return Start(ref, domain, at, changed or at, period)
+
+
+def work(work_id="w1", parent=None, depth=1, state="done", ref="memory_episode:a"):
+    return ExplorationWorkV1(work_id=work_id, chain_id="c", parent_id=parent, domain="memory", start_ref=ref, mode="request",
+                             depth=depth, why="x", limits_json={}, state=state, requested_at=NOW,
+                             reason="x" if state in ("refused", "failed", "stopped") else None)
+
+
+def ask(ref="memory_episode:b", kind="explorer"):
+    return ExplorationRequestV1(start_ref=ref, kind=kind, why="x")
+
+
+def test_database_time_is_released_evenly_carries_over_and_never_passes_a_day():
+    assert db_time_left([], NOW, per_day=600) == 25
+    one = [(NOW - timedelta(hours=4), 5.0)]
+    assert db_time_left(one, NOW, per_day=600) == pytest.approx(25 - 5 + 4 * 25)
+    assert db_time_left([(NOW - timedelta(days=9), 1.0)], NOW, per_day=600) == 600  # unused time stops at one day's worth
+    # A full purse spent at once leaves what came back since, and 24 h never hold more than 600 s.
+    spent = [(NOW - timedelta(days=9), 1.0), (NOW - timedelta(hours=2), 600.0)]
+    assert db_time_left(spent, NOW, per_day=600) == 0
+    assert db_time_left(spent, NOW + timedelta(hours=23), per_day=600) == pytest.approx(575 + 50 - 25)
+
+
+def test_context_led_is_refused_until_the_replay_passes():
+    assert rules.REPLAY_PASSED is False
+    rng = random.Random(1)
+    drawn = Counter(draw_mode(RESTING, rng) for _ in range(3000))
+    assert set(drawn) == {"coverage", "wandering"}
+    assert drawn["coverage"] / 3000 == pytest.approx(2 / 3, abs=0.04)
+    assert set(draw_mode(RESTING, rng, replay_passed=True) for _ in range(200)) == set(RESTING)
+    with pytest.raises(ValueError, match="context_led_waits"):
+        pick_start("context_led", [start("a:b")], {}, {}, NOW, rng)
+    assert why_refused(ask(), None, [], [], NOW, mode="context_led") == rules.CONTEXT_LED_WAITS
+
+
+def test_a_domain_past_24_hours_goes_first_and_the_longest_wait_wins():
+    fresh = {d: NOW - timedelta(hours=1) for d in DOMAINS}
+    assert due_domain(fresh, NOW, DOMAINS) is None
+    assert due_domain({**fresh, "body": NOW - DAY, "organ": NOW - 2 * DAY}, NOW, DOMAINS) == "organ"
+    never = dict(fresh)
+    never.pop("intention")
+    assert due_domain({**never, "organ": NOW - 9 * DAY}, NOW, DOMAINS) == "intention"
+    assert due_domain({**never, "organ": NOW - 9 * DAY}, NOW, ["organ"]) == "organ"  # a domain with nothing in it is not due
+
+
+def test_a_thing_with_no_links_is_still_visited_by_coverage():
+    """Coverage knows nothing about links: every thing's turn comes."""
+    starts, visited, rng = [start(f"memory_episode:{i}", 30 + i, period=3600) for i in range(5)], {}, random.Random(0)
+    seen = []
+    for hour in range(5):
+        now = NOW + timedelta(hours=hour)
+        got = pick_start("coverage", starts, visited, {}, now, rng)
+        visited[got.ref] = now
+        seen.append(got.ref)
+    assert sorted(seen) == sorted(s.ref for s in starts) and seen[0] == "memory_episode:4"
+
+
+def test_of_two_equal_starts_the_cheaper_goes_first():
+    a, b = start("body:x", domain="body"), start("memory_episode:y")
+    cost = {"body": 4.0, "memory": 0.5}
+    rng = random.Random(0)
+    assert pick_start("coverage", [a, b], {}, cost, NOW, rng) is b
+    assert pick_start("due", [a, b], {}, cost, NOW, rng) is b
+    # Waiting longer still wins a due look; in coverage cost divides.
+    older = start("body:x", 20, domain="body")
+    assert pick_start("due", [older, b], {}, cost, NOW, rng) is older
+    assert pick_start("coverage", [older, b], {}, cost, NOW, rng) is b
+
+
+def test_a_place_just_visited_is_held_until_its_source_could_change():
+    hourly = start("a:b", period=3600.0)
+    assert held_down(hourly, NOW - timedelta(minutes=59), NOW) and not held_down(hourly, NOW - timedelta(minutes=61), NOW)
+    no_clock = start("a:b", changed=NOW - DAY)
+    assert held_down(no_clock, NOW - timedelta(hours=23), NOW)                      # a timer does not free it
+    assert not held_down(start("a:b", changed=NOW), NOW - timedelta(hours=23), NOW)  # a new record does
+    visited = {"a:b": NOW - timedelta(hours=1)}
+    for mode in ("coverage", "wandering", "due"):
+        assert pick_start(mode, [no_clock], visited, {}, NOW, random.Random(0)) is None
+    # The daily floor still reaches a domain where everything is held down.
+    assert pick_start("due", [no_clock], {"a:b": NOW - DAY}, {}, NOW, random.Random(0)) is no_clock
+
+
+def test_wandering_ignores_wait_and_cost():
+    starts = [start(f"a:{i}", days_old=i + 1) for i in range(4)]
+    rng = random.Random(3)
+    got = Counter(pick_start("wandering", starts, {}, {}, NOW, rng).ref for _ in range(800))
+    assert len(got) == 4 and min(got.values()) > 140
+
+
+def test_the_limits_refuse_with_a_reason():
+    parent = work(depth=3)
+    assert why_refused(ask(), parent, [parent], [], NOW).startswith("too_deep: 4")
+    parent = work(depth=1)
+    kids = [work(f"k{i}", parent="w1", depth=2) for i in range(2)]
+    assert why_refused(ask(), parent, [parent, *kids], [], NOW).startswith("enough_children")
+    assert why_refused(ask(), parent, [parent, kids[0], work("k9", parent="w1", depth=2, state="refused")], [], NOW) is None
+    assert why_refused(ask(), None, [work(str(i)) for i in range(12)], [], NOW).startswith("chain_full")
+    recent = [("memory_episode:b", "explorer", NOW - timedelta(hours=23))]
+    assert why_refused(ask(), None, [], recent, NOW).startswith("repeat")
+    assert why_refused(ask(), None, [], recent, NOW + timedelta(hours=1)) is None
+    assert why_refused(ask(kind="investigator"), None, [], [], NOW) == "investigations_are_not_built"
+
+
+def test_the_hidden_fields_are_left_out_only_while_the_comparison_runs():
+    row = {"work_id": "w", "mode": "coverage"}
+    assert rules.public_work(row, ("mode",), hide=True) == {"work_id": "w"}
+    assert rules.public_work(row, ("mode",), hide=False) == row

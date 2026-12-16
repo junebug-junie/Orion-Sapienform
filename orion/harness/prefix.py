@@ -25,6 +25,7 @@ from orion.schemas.thought import (
 )
 from orion.introspect.binding import introspect_binding_for_turn
 from orion.substrate.relational.adapters.self_definition_ctx import lived_gist_lines
+from orion.person_model.person import own_pronouns_line
 from orion.introspect.brief import append_introspect_harness_brief
 from orion.world_pulse_read.tools import append_reading_mcp_harness_brief
 
@@ -186,6 +187,11 @@ def _format_grounding_self_block(capsule: GroundingCapsuleV1) -> list[str]:
     any page, the slots render exactly as before."""
     lines: list[str] = ["WHO YOU ARE"]
     lines.extend(_who_you_are_lines(capsule))
+    # Orion's own pronouns, last in WHO YOU ARE (issue #4211). Built from people.yaml, never from the
+    # self-definition: a model rewrites that each run and could drop the line.
+    pronouns = own_pronouns_line()
+    if pronouns:
+        lines.append(f"- {pronouns}")
     page = _relationship_page(capsule)
     anchor = _core_page(capsule, CORE_PAGE_ANCHOR)
     policy = list(capsule.response_policy_summary)

@@ -10,6 +10,8 @@ on:
     paths:
       - "orion/memory/pages/**"
       - "orion/harness/prefix.py"
+      - "orion/person_model/person.py"
+      - "config/person_model/people.yaml"
       - "orion/harness/tests/test_core_page_relationship_block.py"
       - "orion/schemas/thought.py"
       - "orion/schemas/self_concept_history.py"
@@ -42,6 +44,8 @@ on:
     paths:
       - "orion/memory/pages/**"
       - "orion/harness/prefix.py"
+      - "orion/person_model/person.py"
+      - "config/person_model/people.yaml"
       - "orion/harness/tests/test_core_page_relationship_block.py"
       - "orion/schemas/thought.py"
       - "orion/schemas/self_concept_history.py"

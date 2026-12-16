@@ -7,13 +7,17 @@ node id). Nobody is special in code: the interlocutor is whoever
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 import yaml
 
 from orion.schemas.person_model import PersonRefV1
+
+logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PEOPLE_PATH = REPO_ROOT / "config" / "person_model" / "people.yaml"
@@ -86,6 +90,40 @@ def interlocutor(people: Iterable[PersonRefV1]) -> Optional[PersonRefV1]:
         if p.role == "interlocutor":
             return p
     return None
+
+
+# The self row's own side of a chat turn. The other side ("chat_prompt") and documents are somebody else's words.
+OWN_WORDS_KIND = "chat_response"
+
+
+def chosen_pronouns_line(people: Iterable[PersonRefV1]) -> Optional[str]:
+    """"I chose they/them for myself on 2026-11-06.", from the ``role: self`` row, or None.
+
+    Only a dated record of the self row's own words supports "I chose": a document or the other
+    person's message renders nothing (issues #4211, #4212)."""
+    for p in people:
+        if p.role != "self" or not p.pronouns:
+            continue
+        for ev in p.pronouns_evidence:
+            if ev.source_kind == OWN_WORDS_KIND and ev.stated_on is not None:
+                return f"I chose {p.pronouns} for myself on {ev.stated_on.isoformat()}."
+    return None
+
+
+@lru_cache(maxsize=1)
+def own_pronouns_line() -> Optional[str]:
+    """``chosen_pronouns_line`` for the people file in this image, read once per process.
+
+    A missing or broken file never breaks a turn: the line is left out and an error is logged."""
+    try:
+        line = chosen_pronouns_line(load_people(DEFAULT_PEOPLE_PATH))
+    except Exception as exc:  # noqa: BLE001
+        logger.error("own_pronouns_line_missing path=%s error=%s: %s", DEFAULT_PEOPLE_PATH, type(exc).__name__, exc)
+        return None
+    if line is None:
+        logger.error("own_pronouns_line_missing path=%s error=no dated %s evidence on the self row",
+                     DEFAULT_PEOPLE_PATH, OWN_WORDS_KIND)
+    return line
 
 
 def by_node_id(people: Iterable[PersonRefV1]) -> Dict[str, PersonRefV1]:

@@ -95,6 +95,9 @@ COPY services/orion-harness-governor/app ./app
 COPY services/orion-harness-governor/entrypoint.sh ./entrypoint.sh
 RUN chmod +x ./entrypoint.sh
 COPY orion ./orion
+# Orion's own pronouns line in WHO YOU ARE (orion/harness/prefix.py -> orion/person_model/person.py, which
+# resolves people.yaml as /app/config/person_model/people.yaml). Without the file the line is left out of every turn.
+COPY config/person_model/people.yaml ./config/person_model/people.yaml
 
 # Orion AI Town MCP server (python3 -m orion_aitown_mcp when HARNESS_AITOWN_ENABLED)
 COPY services/orion-ai-town/mcp ./services/orion-ai-town/mcp

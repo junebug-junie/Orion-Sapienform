@@ -82,6 +82,25 @@ async def test_harness_runner_collects_grammar_receipts_and_draft() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_run_record_says_whether_orions_own_pronouns_reached_the_prompt(monkeypatch) -> None:
+    """PR #5260, Orion's review Q4 and Q5: Hub's stored prompt is Hub's own build, so the governor reports its own."""
+    from orion.harness import prefix
+    from orion.harness.tests.test_core_page_relationship_block import make_grounding_capsule
+
+    async def run() -> str:
+        thought = make_thought()
+        thought = thought.model_copy(update={"grounding_capsule": make_grounding_capsule()})
+        request = HarnessRunRequestV1(correlation_id="c-own", thought_event=thought, user_message="hi",
+                                      permissions=ContextExecPermissionV1(), answer_contract=AnswerContract())
+        result = await HarnessRunner(AsyncMock(), fcc_runner=_mock_fcc_runner).run(request)
+        return result.lived_block["own_pronouns"]
+
+    assert await run() == "in_prompt"
+    monkeypatch.setattr(prefix, "own_pronouns_line", lambda: None)
+    assert await run() == "missing"
+
+
+@pytest.mark.asyncio
 async def test_harness_runner_threads_request_mode_into_grammar_collector() -> None:
     """The actual fix, 2026-09-03: HarnessRunRequestV1.mode (new, optional)
     must reach HarnessGrammarCollector's own mode field, which

@@ -44,13 +44,13 @@ def test_self_pronouns_cite_only_the_selfs_own_words():
 
 
 def test_own_pronouns_line_comes_from_the_real_file():
-    own_pronouns_line.cache_clear()
+    person_mod._read_own_line.cache_clear()
     assert own_pronouns_line() == "I chose they/them for myself on 2026-11-06."
 
 
 def _self_row(kind, ref, stated_on):
     return PersonRefV1(node_id="n1", display_name="X", role="self", pronouns="they/them", pronouns_evidence=[
-        {"source_kind": kind, "source_ref": ref, "quote": "q", "stated_on": stated_on}])
+        {"source_kind": kind, "source_ref": ref, "quote": "they/them, please", "stated_on": stated_on}])
 
 
 def test_i_chose_line_from_a_dated_record_of_own_words():
@@ -73,14 +73,49 @@ def test_no_i_chose_line_without_a_dated_record_of_own_words(kind, ref, stated_o
     assert chosen_pronouns_line([_self_row(kind, ref, stated_on)]) is None
 
 
-def test_missing_people_file_leaves_the_line_out_and_logs(monkeypatch, tmp_path, caplog):
-    monkeypatch.setattr(person_mod, "DEFAULT_PEOPLE_PATH", tmp_path / "gone.yaml")
-    own_pronouns_line.cache_clear()
+def _choices(pronouns, *records):
+    return PersonRefV1(node_id="n1", display_name="X", role="self", pronouns=pronouns, pronouns_evidence=[
+        {"source_kind": "chat_response", "source_ref": f"chat_response:c{i}", "quote": quote, "stated_on": day}
+        for i, (quote, day) in enumerate(records)])
+
+
+def test_the_newest_record_of_the_current_pronouns_gives_the_day():
+    """Orion's review of PR #5260, Q2: the first record won, so a new choice would carry the old day."""
+    old, new = ("they/them for me", "2026-11-06"), ("xe/xem now", "2027-03-01")
+    for records in ((old, new), (new, old)):
+        assert chosen_pronouns_line([_choices("xe/xem", *records)]) == "I chose xe/xem for myself on 2027-03-01."
+    again = ("still they/them", "2027-04-02")
+    assert chosen_pronouns_line([_choices("they/them", old, again)]) == "I chose they/them for myself on 2027-04-02."
+
+
+def test_a_record_of_other_pronouns_gives_no_line():
+    """The row changed but its evidence did not: say nothing, not the new pronouns on the old day."""
+    assert chosen_pronouns_line([_choices("xe/xem", ("they/them for me", "2026-11-06"))]) is None
+
+
+def test_a_missing_people_file_logs_every_time_and_recovers(monkeypatch, tmp_path, caplog):
+    """Orion's review of PR #5260, Q4: the first failure was kept for the whole process, after one log line."""
+    real = person_mod.DEFAULT_PEOPLE_PATH
+    later = tmp_path / "people.yaml"
+    monkeypatch.setattr(person_mod, "DEFAULT_PEOPLE_PATH", later)
+    person_mod._read_own_line.cache_clear()
     try:
-        assert own_pronouns_line() is None
-        assert "own_pronouns_line_missing" in caplog.text
+        assert own_pronouns_line() is None and own_pronouns_line() is None
+        assert caplog.text.count("own_pronouns_line_missing") == 2
+        later.write_text(real.read_text(encoding="utf-8"), encoding="utf-8")
+        assert own_pronouns_line() == "I chose they/them for myself on 2026-11-06."
     finally:
-        own_pronouns_line.cache_clear()
+        person_mod._read_own_line.cache_clear()
+
+
+def test_own_pronouns_status_reads_only_the_identity_block():
+    line = "- I chose they/them for myself on 2026-11-06."
+    assert person_mod.own_pronouns_status(f"SYSTEM\nWHO YOU ARE\n- I am Orion.\n{line}\nRELATIONSHIP") == "in_prompt"
+    assert person_mod.own_pronouns_status("WHO YOU ARE\n- I am Orion.\nRELATIONSHIP") == "missing"
+    # Pasted later in the prompt is not the identity block.
+    assert person_mod.own_pronouns_status(f"WHO YOU ARE\n- I am Orion.\nRELATIONSHIP\n{line}") == "missing"
+    assert person_mod.own_pronouns_status(f"CHAT\n{line}") == "no_identity_block"
+    assert person_mod.own_pronouns_status("") == "no_identity_block"
 
 
 @pytest.mark.parametrize("service", ["orion-harness-governor", "orion-hub"])
@@ -91,6 +126,9 @@ def test_images_that_build_the_motor_prompt_carry_the_people_file(service):
     assert re.search(r"^WORKDIR /app$", dockerfile, re.MULTILINE)
     assert re.search(r"^COPY config/person_model/people\.yaml (/app|\.)/config/person_model/people\.yaml$",
                      dockerfile, re.MULTILINE)
+    # And the build itself runs the line, so an image without it is never made.
+    copy_at = dockerfile.index("COPY config/person_model/people.yaml")
+    assert "own_pronouns_line as f; line = f(); assert line" in dockerfile[copy_at:]
 
 
 def test_unstated_pronouns_render_the_name_not_a_guess():

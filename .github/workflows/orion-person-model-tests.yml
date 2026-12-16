@@ -18,6 +18,7 @@ on:
       - "orion/cognition/prompts/chat_quick.j2"
       - "services/orion-mind/app/stance_handoff.py"
       - "scripts/run_person_linkage.py"
+      - "scripts/check_own_pronouns_evidence.py"
       - "tests/test_interlocutor_pronouns_in_prompts.py"
       - "tests/test_person_model_schemas_registered.py"
       - ".github/workflows/orion-person-model-tests.yml"
@@ -33,6 +34,7 @@ on:
       - "orion/cognition/prompts/chat_quick.j2"
       - "services/orion-mind/app/stance_handoff.py"
       - "scripts/run_person_linkage.py"
+      - "scripts/check_own_pronouns_evidence.py"
       - "tests/test_interlocutor_pronouns_in_prompts.py"
       - "tests/test_person_model_schemas_registered.py"
 

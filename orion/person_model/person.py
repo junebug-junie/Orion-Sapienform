@@ -8,6 +8,7 @@ node id). Nobody is special in code: the interlocutor is whoever
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -15,7 +16,7 @@ from typing import Dict, Iterable, List, Optional
 
 import yaml
 
-from orion.schemas.person_model import PersonRefV1
+from orion.schemas.person_model import PersonRefV1, PronounEvidenceV1
 
 logger = logging.getLogger(__name__)
 
@@ -96,35 +97,68 @@ def interlocutor(people: Iterable[PersonRefV1]) -> Optional[PersonRefV1]:
 OWN_WORDS_KIND = "chat_response"
 
 
+def own_words_evidence(people: Iterable[PersonRefV1]) -> List[PronounEvidenceV1]:
+    """The self row's dated records of choosing the pronouns the row states now, newest first.
+
+    A record whose quote does not hold those pronouns is about an earlier choice, so it is left out."""
+    return sorted(
+        (ev for p in people if p.role == "self" and p.pronouns for ev in p.pronouns_evidence
+         if ev.source_kind == OWN_WORDS_KIND and ev.source_ref.startswith(f"{OWN_WORDS_KIND}:")
+         and ev.stated_on is not None and p.pronouns in ev.quote),
+        key=lambda ev: ev.stated_on, reverse=True)
+
+
 def chosen_pronouns_line(people: Iterable[PersonRefV1]) -> Optional[str]:
     """"I chose they/them for myself on 2026-11-06.", from the ``role: self`` row, or None.
 
     Only a dated record of the self row's own words supports "I chose": a document or the other
-    person's message renders nothing (issues #4211, #4212)."""
-    for p in people:
-        if p.role != "self" or not p.pronouns:
-            continue
-        for ev in p.pronouns_evidence:
-            own_words = ev.source_kind == OWN_WORDS_KIND and ev.source_ref.startswith(f"{OWN_WORDS_KIND}:")
-            if own_words and ev.stated_on is not None:
-                return f"I chose {p.pronouns} for myself on {ev.stated_on.isoformat()}."
-    return None
+    person's message renders nothing (issues #4211, #4212). With several records, the newest is used."""
+    people = list(people)
+    evidence = own_words_evidence(people)
+    if not evidence:
+        return None
+    pronouns = next(p.pronouns for p in people if p.role == "self" and p.pronouns)
+    return f"I chose {pronouns} for myself on {evidence[0].stated_on.isoformat()}."
 
 
 @lru_cache(maxsize=1)
-def own_pronouns_line() -> Optional[str]:
-    """``chosen_pronouns_line`` for the people file in this image, read once per process.
+def _read_own_line() -> str:
+    """Raises when there is no line, so only a success is cached and the next turn tries again."""
+    line = chosen_pronouns_line(load_people(DEFAULT_PEOPLE_PATH))
+    if line is None:
+        raise ValueError(f"no dated {OWN_WORDS_KIND} evidence of the stated pronouns on the self row")
+    return line
 
-    A missing or broken file never breaks a turn: the line is left out and an error is logged."""
+
+def own_pronouns_line() -> Optional[str]:
+    """``chosen_pronouns_line`` for the people file in this image, kept once it has been read.
+
+    A missing or broken file never breaks a turn: the line is left out and every such turn logs an error.
+    The two images that build the prompt check this at build time, so it should not happen live."""
     try:
-        line = chosen_pronouns_line(load_people(DEFAULT_PEOPLE_PATH))
+        return _read_own_line()
     except Exception as exc:  # noqa: BLE001
         logger.error("own_pronouns_line_missing path=%s error=%s: %s", DEFAULT_PEOPLE_PATH, type(exc).__name__, exc)
         return None
-    if line is None:
-        logger.error("own_pronouns_line_missing path=%s error=no dated %s evidence on the self row",
-                     DEFAULT_PEOPLE_PATH, OWN_WORDS_KIND)
-    return line
+
+
+_OWN_LINE_IN_PROMPT = re.compile(r"- I chose \S+ for myself on \d{4}-\d{2}-\d{2}\.")
+
+
+def own_pronouns_status(prompt: str) -> str:
+    """What a compiled prompt holds of the line: "in_prompt", "missing", or "no_identity_block".
+
+    The governor stores this on its run record (``harness_turn_trace.run_artifact.lived_block``), because
+    Hub's stored copy of the prompt is built by Hub and proves nothing about the governor's."""
+    lines = (prompt or "").splitlines()
+    if "WHO YOU ARE" not in lines:
+        return "no_identity_block"
+    for line in lines[lines.index("WHO YOU ARE") + 1:]:
+        if line.startswith("RELATIONSHIP"):
+            break
+        if _OWN_LINE_IN_PROMPT.fullmatch(line):
+            return "in_prompt"
+    return "missing"
 
 
 def by_node_id(people: Iterable[PersonRefV1]) -> Dict[str, PersonRefV1]:

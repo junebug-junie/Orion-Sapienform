@@ -79,6 +79,8 @@ COPY config/gpu_pool.yaml /app/config/gpu_pool.yaml
 # Orion's own pronouns line in WHO YOU ARE (orion/harness/prefix.py -> orion/person_model/person.py, which
 # resolves people.yaml as /app/config/person_model/people.yaml). Without the file the line is left out of every turn.
 COPY config/person_model/people.yaml /app/config/person_model/people.yaml
+# Fails the build, not the turn, when the line cannot be built from what this image holds.
+RUN python3 -c "from orion.person_model.person import own_pronouns_line as f; line = f(); assert line, 'no own-pronouns line'; print(line)"
 
 # Vendor autonomy-gate pure helpers for Hub Drives Analytics (avoids relying solely
 # on the repo volume mount for ORION_REPO_ROOT=/repo).

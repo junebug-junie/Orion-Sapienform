@@ -100,6 +100,26 @@ def test_replay_arm_a_keeps_the_identity_lines_that_follow_the_gists() -> None:
     assert n == len(block)
 
 
+def test_the_pronouns_line_moves_neither_the_gist_count_nor_the_insert_point() -> None:
+    """PR #5260, Orion's review Q7: two more readers of the lines beside the gists."""
+    from types import SimpleNamespace
+
+    from orion.substrate.relational.adapters.self_definition_ctx import lived_block_report, lived_gist_lines
+
+    gists = [{"question_id": "lived.alive", "gist": "short gist.", "written_at": "2026-12-03"}]
+    block, own = lived_gist_lines(gists), "- I chose they/them for myself on 2026-11-06."
+    capsule = SimpleNamespace(provenance={"lived": {"gists": ["lived.alive"]}}, lived_gists=gists)
+    without, with_line = (lived_block_report(capsule, "\n".join(["WHO YOU ARE", *block, *rest, "RELATIONSHIP"]))
+                          for rest in ([], [own]))
+    assert with_line == without and with_line["rendered_gists"] == 1 and with_line["skew"] is False
+    # A lost gist still shows: the new line is never counted as one.
+    assert lived_block_report(capsule, "\n".join(["WHO YOU ARE", block[0], own, "RELATIONSHIP"]))["skew"] is True
+
+    for identity in (["- Orion is an ongoing presence.", own], [own]):
+        out, found = replay.insert_lived_block("\n".join(["WHO YOU ARE", *identity, "RELATIONSHIP", "rel"]), block)
+        assert found and out.split("\n") == ["WHO YOU ARE", *block, *identity, "RELATIONSHIP", "rel"]
+
+
 def test_replay_request_validates_against_the_cortex_contract() -> None:
     req = replay.build_request("prompt", "hi", corr="c1")
     assert req.verb == replay.REPLY_VERB and req.recall.enabled is False

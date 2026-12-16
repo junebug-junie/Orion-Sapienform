@@ -10,7 +10,7 @@ The design `docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md`
 
 - PR #5104 merged the design.
 - PR #5168 took Juniper's old clicks out of the attention contest, so the winner is Orion's own.
-- PR #5220 stores what woke each Prime thought. This pull request is stacked on it and needs it: the test cannot start without that record.
+- PR #5220 stores what woke each Prime thought. Merged. The test cannot start without that record.
 
 ## Related tickets
 
@@ -66,7 +66,7 @@ orion-durable-runs (reader, tables, Prime's list of wants), the market's family 
 - `orion/attention/win_offers.py`: the rules, the coin, the clock and the end
 - `services/orion-durable-runs/app/attention_win_offers.py`: the reader
 - `services/orion-durable-runs/app/attention_win_evidence.py`: what happened, in words
-- `services/orion-durable-runs/app/event_wants_menu.py`: the offer's label, and its place in Prime's list
+- `services/orion-durable-runs/app/event_wants_menu.py`: the offer's label, and its own line after Prime's list
 - `orion/prime/hunger.py`, `services/orion-mind/app/prime_loop.py`: the wake
 - `orion/physiology/families.py`, `orion/physiology/appetite.py`, `config/physiology/families.yaml`: the family and `event_rank`
 - `orion/sky_trail/blind.py`: hides the columns that give the coin away
@@ -96,6 +96,7 @@ It touches about 30 files, over the usual 20. Half are tests and registry lines.
 ```text
 services/orion-durable-runs/tests, whole suite on throwaway Postgres, before the review fixes: 1585 passed, 3 skipped
 after the review fixes: reader, menu and hunger tests: 77 passed
+after Orion's third review: orion/prime 513 passed, the Prime loop tests 29 passed, the menu tests pass
 services/orion-mind tests/test_prime_hunger_loop.py: 12 passed
 orion/physiology orion/attention orion/prime orion/sky_trail and the repo gate tests: 1240 passed
 check_postgres_table_writers, check_integration_seam, check_cortex_routing, check_env_template_parity, check_body_economy_contract: ok
@@ -145,6 +146,8 @@ An independent review subagent read it. It found no way for the coin to be biase
   - Fix: no words, no wake. The next read tries again.
 - Finding (Orion's second review): a new or renamed source would be lost among the `nothing_found` wins.
   - Fix: it is stored as `no_lookup`.
+- Finding (Orion's third review): an open offer took the place of the lowest want on Prime's list of 8, and nothing recorded which. Replayed over 7 days, 8 or more wants were open 55% of the time.
+  - Fix: the offer is now one line more, after the ordinary 8. The rest of the list is the same as for a held-back win, and a test checks that.
 - Finding (CI): the reader's timer was missing from `config/rhythm/clocks.yaml`. Added as an exemption.
 - Finding: nine deliberate breaks passed unnoticed.
   - Evidence: those nine and five more were repeated, and all 14 now fail a test.
@@ -170,9 +173,13 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Concern (Orion's second review): an offer adds a thought, and a thought alone can lead to an act. Over the last 14 days 33 of 206 Prime thoughts had a `make` or `ask` act within 15 minutes, and 20% of random 2-hour windows held one. So one extra ordinary thought would add about 13 points with nothing about the winner in it. Question 1 alone cannot show that the winner mattered.
 - Mitigation: the design already keeps the feature only if question 2, whether the act is about the winner, passes too. Whether that is enough is the decision.
 
+- Severity: medium
+- Concern (Orion's third review): an act can score as "about the winner" just by repeating the offer's own words, and the code that grades this is not written yet (issue #5221).
+- Mitigation: the report grades each act twice, the second time with the repeated words removed. Passing only the first way counts as unclear. Build and merge the report code before the test starts, so the rules are fixed before there is data.
+
 - Severity: low
-- Concern: the blind is partial. Orion can read the attention log and the want ledger, and work out what was held back. The design accepts this.
-- Mitigation: the report must say so.
+- Concern: the blind is partial. Orion can read the attention log and the want ledger, and work out what was held back. Orion also read the rules during this review, so the test does not start from "never looked".
+- Mitigation: the report says so. Splitting the result by whether Orion looked cannot settle it: with about 41 wins per arm, a true 20-point rise would show only about half the time. That split decides nothing, and looking does not stop the test.
 
 Issues opened: issue #5221, issue #5225, issue #5228 (the decision above). Issues closed: none.
 

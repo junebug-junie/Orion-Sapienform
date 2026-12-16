@@ -126,8 +126,8 @@ family's weight moves.
   and nothing is charged. Two refusals are left: the body reading is missing or old (36 of 16,171 wants in the last
   14 days), or Prime itself told the market to hold this family back. Both are reported by name as "refused", never as a
   silent no-wake. What limits offers is the step 1 check and the step 4 limits. The market only records them and puts them in Prime's list.
-- **Prime reads only the top 8 funded wants.** Up to 20 were open at once last week. The read always includes the open
-  `attention.win` offer. There is never more than one.
+- **Prime reads only the top 8 funded wants.** Up to 20 were open at once last week. The read adds the open
+  `attention.win` offer as one line more, so it takes no other want's place. There is never more than one.
 
 **Step 4: Prime chooses.** A funded offer wakes Prime at once. (Today an event want wakes Prime only at three
 quarters of its life, which is too late for attention.) Prime picks from the moves it already has.

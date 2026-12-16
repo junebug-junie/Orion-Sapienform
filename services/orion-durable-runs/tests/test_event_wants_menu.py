@@ -401,8 +401,12 @@ def test_an_open_attention_win_is_always_in_the_list_with_20_other_wants_open():
     pool = _Pool({LATEST_EVENT_DECISIONS_SQL: [*others, win], WIN_TABLE_SQL: [{"present": True}],
                   WIN_LABELS_SQL: [{"win_id": "1", "what_happened": "the office ran 2 C warm"}]})
     menu = asyncio.run(read_menu(pool, FAMS, now=NOW, hours=24, limit=8))
-    assert len(menu.wants) == 8 and menu.wants[-1].want_id == "w" and menu.wants[-1].label == "the office ran 2 C warm"
-    assert [w.want_id for w in menu.wants[:7]] == [f"o{i}" for i in range(19, 12, -1)]
+    assert menu.wants[-1].want_id == "w" and menu.wants[-1].label == "the office ran 2 C warm" and menu.funded_open == 21
+    # It takes no other want's place, whatever its net: the rest is the list a held-back win would have had.
+    for net in (0.9, 99.0):
+        menu = menu_from_rows([*others, {**win, "net": net}], labels={}, gone=set(), families=FAMS, now=NOW, limit=8)
+        held_back = menu_from_rows(others, labels={}, gone=set(), families=FAMS, now=NOW, limit=8)
+        assert len(menu.wants) == 9 and menu.wants[-1].want_id == "w" and menu.wants[:-1] == held_back.wants
     # No table yet (the migration comes first, but Prime's whole read must not fail): the offer shows with no label.
     pool.by_sql[WIN_TABLE_SQL] = [{"present": False}]
     pool.seen.clear()

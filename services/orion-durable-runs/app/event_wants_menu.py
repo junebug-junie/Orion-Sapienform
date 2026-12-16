@@ -182,15 +182,14 @@ def menu_from_rows(rows: Sequence[Mapping[str, Any]], *, labels: Mapping[str, st
             decided_at=_ts(r["decided_at"]), expires_at=end, label=labels.get(ref, "")))
         without_care[str(r["want_id"])] = _without_care(r)
     keep.sort(key=lambda w: (-(w.net if w.net is not None else float("-inf")), w.event_ref))
+    # An open attention.win offer stands after the ordinary list, as one line more: it takes no other want's place, so the
+    # list is otherwise the same as for a held-back win. Always there: an offer Prime never sees cannot wake Prime.
+    wins = [w for w in keep if w.family == WIN_FAMILY][:1]
+    funded_open = len(keep)
+    keep = [w for w in keep if w.family != WIN_FAMILY]
     promoted = _care_promoted(keep, without_care, limit)
     shown = [w.model_copy(update={"care_promoted": True}) if w.want_id in promoted else w for w in keep[:limit]]
-    # An open attention.win offer is always shown, in the last place when its net would leave it out: up to 20 funded wants
-    # are open at once, and an offer Prime never sees cannot wake Prime (attention winner design, step 3).
-    if not any(w.family == WIN_FAMILY for w in shown):
-        win = next((w for w in keep if w.family == WIN_FAMILY), None)
-        if win is not None:
-            shown = [*shown[:limit - 1], win]
-    return FundedEventWantsV1(as_of=now, considered=len(rows), funded_open=len(keep), wants=shown)
+    return FundedEventWantsV1(as_of=now, considered=len(rows), funded_open=funded_open, wants=[*shown, *wins])
 
 
 def _without_care(row: Mapping[str, Any]) -> Optional[float]:

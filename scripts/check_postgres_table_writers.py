@@ -38,7 +38,9 @@ Rules (each one fails the gate):
      whose .env_example or docker-compose*.yml holds a Postgres DSN for ANY user (postgresql://orion_readonly@
      too; whole-line comments skipped) is registered, and a service whose DSNs name only non-superuser
      users says which one in current_role. An optional reads list holds schema-qualified table names;
-     reads are not inventoried, so the gate checks only their shape;
+     this gate checks only their shape. For a service with a scripts/sql role file,
+     orion/postgres/sql_grant_scan.py compares reads and write privileges with the SQL its code
+     reaches (tests/test_sql_grant_scan.py); no other service's reads are inventoried;
   9. write privileges: every primary table entry and every shared_writers entry lists at least one of
      INSERT, UPDATE or DELETE. A table a service only reads is not a write; drop it, or name the real writer.
      Exception: select_only: {why: ...} with privileges exactly [SELECT]. The role reads the table and

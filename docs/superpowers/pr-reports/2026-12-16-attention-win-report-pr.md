@@ -79,7 +79,7 @@ None.
 ## Tests run
 
 ```text
-attention winner tests (rules, report, reader, evidence, menu), throwaway Postgres: 124 passed in 20.46s
+attention winner tests (rules, report, reader, evidence, menu), throwaway Postgres: 127 passed in 17.38s
 cortex-exec verbatim and background-routing tests: 33 passed, 1 warning in 0.61s
 verb physiology and family lane tests: 37 passed in 1.99s
 24 deliberate breaks in a scratch copy: all 24 fail a test
@@ -119,6 +119,14 @@ An independent review subagent read it. It found no bias between the two halves 
 - Finding: the calls ran on the worker that serves Juniper's chat.
   - Fix: they run on the background worker.
 
+## Orion's review
+
+Round 1 changed three things:
+
+- The report says at the top what a test of its size can detect, and warns when it was too small.
+- It prints how many different moves are behind the shares, and what the interval assumes.
+- `grades.json` keeps every prompt with its answer, the easy question, calls, failed calls, seconds held and the GPU lease. A finished grading can be read again without a seat.
+
 ## Restart required
 
 Not for the test. Before `--final`, and only with Juniper's yes:
@@ -138,7 +146,7 @@ scripts/safe_docker_build.sh orion-cortex-exec up -d --build
 - Concern: question 2 will have about 17 to 34 graded moves, so a weak match can be missed.
 - Mitigation: that leads to "turn it off and ask Juniper", never to a silent keep or delete.
 
-Issues opened: issue #5239. Issues closed: issue #5221.
+Issues opened: issue #5239, issue #5245 (let Orion read the rows and the grading record once the test is over; waits on Juniper). Issues closed: issue #5221.
 
 ## PR link
 

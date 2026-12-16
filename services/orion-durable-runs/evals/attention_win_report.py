@@ -24,6 +24,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, AsyncContextManager, AsyncIterator, Awaitable, Callable, Iterable, Mapping, Optional
@@ -218,25 +219,65 @@ async def ask_one(ask: Ask, prompt: str, model_part: str) -> tuple[Optional[int]
                        "Nothing was decided. Run again later; the answers so far are kept.")
 
 
-async def grade(ask: Ask, items: Iterable[wr.Item], kept: Path, model_part: str) -> tuple[dict[str, Optional[int]], str]:
-    """Every prompt graded by one model. Answers are kept after each one."""
-    book = json.loads(kept.read_text()) if kept.exists() else {"model": "", "answers": {}}
-    pick, model = await ask_one(ask, PREFLIGHT, model_part)
-    if pick != PREFLIGHT_ANSWER:
-        raise RuntimeError(f"the grader failed an easy question (answered {pick}); nothing was graded")
-    if book["model"] not in ("", model):
-        raise RuntimeError(f"{kept} was graded by {book['model']} and {model} answers now. One model must grade the whole set: "
-                           "move that file away and run again.")
-    book["model"] = model
-    out: dict[str, Optional[int]] = {}
-    for prompt in sorted({p for i in items for p in (i.prompt, i.prompt_no_echo) if p}):
-        key = hashlib.sha256(prompt.encode()).hexdigest()
-        if key not in book["answers"]:
-            pick, by = await ask_one(ask, prompt, model)
-            book["answers"][key] = pick
-            kept.write_text(json.dumps(book, indent=1))
-        out[prompt] = book["answers"][key]
-    return out, model
+def read_book(kept: Path) -> dict[str, Any]:
+    """The grading record: which model, each prompt as sent with its answer, and each run's seat, calls and failed calls."""
+    book = json.loads(kept.read_text()) if kept.exists() else {}
+    return {"model": "", "answers": {}, "runs": [], **book}
+
+
+def prompts_of(items: Iterable[wr.Item]) -> list[str]:
+    return sorted({p for i in items for p in (i.prompt, i.prompt_no_echo) if p})
+
+
+def _key(prompt: str) -> str:
+    return hashlib.sha256(prompt.encode()).hexdigest()
+
+
+async def grade(ask: Ask, items: Iterable[wr.Item], kept: Path, model_part: str,
+                seat: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+    """Every prompt graded by one model. The record is written after each answer, and when the run stops for any reason."""
+    book = read_book(kept)
+    this = {"began_at": datetime.now(timezone.utc).isoformat(), "seat": dict(seat or {}), "calls": 0, "failed": 0}
+    began = time.monotonic()
+
+    async def counted_ask(prompt: str) -> tuple[str, str]:
+        this["calls"] += 1
+        try:
+            return await ask(prompt)
+        except Exception:
+            this["failed"] += 1
+            raise
+
+    def keep() -> None:
+        kept.write_text(json.dumps({**book, "runs": [*book["runs"], {**this, "held_sec": round(time.monotonic() - began, 1)}]}, indent=1))
+
+    try:
+        pick, model = await ask_one(counted_ask, PREFLIGHT, model_part)
+        this["easy_question"] = {"prompt": PREFLIGHT, "right": PREFLIGHT_ANSWER, "pick": pick, "model": model}
+        if pick != PREFLIGHT_ANSWER:
+            raise RuntimeError(f"the grader failed an easy question (answered {pick}); nothing was graded")
+        if book["model"] not in ("", model):
+            raise RuntimeError(f"{kept} was graded by {book['model']} and {model} answers now. One model must grade the whole set: "
+                               "move that file away and run again.")
+        book["model"] = model
+        for prompt in prompts_of(items):
+            if _key(prompt) not in book["answers"]:
+                pick, _ = await ask_one(counted_ask, prompt, model)
+                book["answers"][_key(prompt)] = {"prompt": prompt, "pick": pick}
+                keep()
+    finally:
+        keep()
+    return read_book(kept)
+
+
+def grading_words(book: Mapping[str, Any], prompts: Iterable[str]) -> str:
+    """How the grading went, for the report."""
+    silent = sum(1 for p in prompts if book["answers"][_key(p)]["pick"] is None)
+    runs = book["runs"]
+    leases = ", ".join(r["seat"]["lease_id"] for r in runs if r["seat"].get("lease_id")) or "none recorded"
+    return (f"{book['model']}. It got the easy question right first. {sum(r['calls'] for r in runs)} calls, "
+            f"{sum(r['failed'] for r in runs)} failed and tried again; {silent} prompts got no number, counted as wrong. It held a GPU seat "
+            f"for {sum(r['held_sec'] for r in runs):.0f} s (gpu_pool_events lease: {leases}). Every prompt and answer is in grades.json")
 
 
 def cortex_request(prompt: str, trace_id: str, hold: Mapping[str, Any]) -> Any:
@@ -273,7 +314,7 @@ def read_reply(body: dict[str, Any]) -> tuple[str, str]:
 
 
 @contextlib.asynccontextmanager
-async def cortex_asker(bus: Any) -> AsyncIterator[Ask]:
+async def cortex_asker(bus: Any) -> AsyncIterator[tuple[Ask, dict[str, Any]]]:
     """Waits for the 27B's seat, holds it for the block, and asks through cortex under that hold."""
     from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 
@@ -292,7 +333,7 @@ async def cortex_asker(bus: Any) -> AsyncIterator[Ask]:
         return read_reply(body if isinstance(body, dict) else body.model_dump(mode="json"))
 
     async with operator_lane(GRADER_LANE, holder=HOLDER, bus=bus) as lane:
-        yield ask
+        yield ask, {k: lane.summary()[k] for k in ("lease_id", "holder", "work_class", "role")}
 
 
 def source_labels(sources: Iterable[str]) -> set[str]:
@@ -306,7 +347,7 @@ def source_labels(sources: Iterable[str]) -> set[str]:
     return out
 
 
-async def final(rows: Rows, write: Callable[..., Awaitable[None]], asker: Callable[[], AsyncContextManager[Ask]], *,
+async def final(rows: Rows, write: Callable[..., Awaitable[None]], asker: Callable[[], AsyncContextManager[tuple[Ask, Mapping[str, Any]]]], *,
                 test_id: str, now: datetime, out: Path, model_part: str = GRADER_MODEL) -> str:
     """The report. Refuses, before any arm is read, unless the test is over and its last window has closed."""
     st = await standing(rows, test_id, now)
@@ -318,14 +359,14 @@ async def final(rows: Rows, write: Callable[..., Awaitable[None]], asker: Callab
     labels = source_labels(w["source"] for w in facts.wins) | {str(t["line_label"]) for t in facts.woke if t["line_label"]}
     items, skipped = wr.grading_items(facts, choices, labels)
     out.mkdir(parents=True, exist_ok=True)
-    answers, model = {}, "none: no move could be graded"
-    if items:
-        async with asker() as ask:
-            answers, model = await grade(ask, items, out / "grades.json", model_part)
-    silent = sum(1 for v in answers.values() if v is None)
-    if silent:
-        model += f" ({silent} of {len(answers)} prompts got no number, counted as wrong)"
-    report = wr.render(wr.build(facts, wr.score(items, answers), grader=model, skipped=skipped))
+    prompts, answers, words = prompts_of(items), {}, "none: no move could be graded"
+    if prompts:
+        book = read_book(out / "grades.json")
+        if any(_key(p) not in book["answers"] for p in prompts):  # all graded already: no seat is needed
+            async with asker() as (ask, seat):
+                book = await grade(ask, items, out / "grades.json", model_part, seat)
+        answers, words = {p: book["answers"][_key(p)]["pick"] for p in prompts}, grading_words(book, prompts)
+    report = wr.render(wr.build(facts, wr.score(items, answers), grader=words, skipped=skipped))
     (out / "report.md").write_text(report)
     return report
 

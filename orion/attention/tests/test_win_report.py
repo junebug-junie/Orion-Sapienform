@@ -287,6 +287,27 @@ def test_the_report_says_what_it_compares_and_what_it_cannot_show():
         assert said in text, said
 
 
+def test_the_chances_are_the_ones_the_design_wrote_down():
+    none, full = wr.chances(83, 83, 0.0), wr.chances(83, 83, 0.20)
+    assert none == pytest.approx({"fail": 0.89, "unclear": 0.09, "pass": 0.02}, abs=0.01)
+    assert full == pytest.approx({"pass": 0.81, "unclear": 0.17, "fail": 0.03}, abs=0.01)
+    assert sum(full.values()) == pytest.approx(1.0)
+
+
+def test_a_small_test_says_at_the_top_that_it_could_not_tell():
+    wins = [a_win(i, "offered" if i % 2 else "held_back") for i in range(20)]
+    _, text = built(facts(wins))
+    assert text.index("This test was too small to count on") < text.index("## Question 1")
+    _, big = built(facts([a_win(i, "offered" if i % 2 else "held_back") for i in range(166)]))
+    assert "too small" not in big and "if offers add 20 points, pass 81%" in big
+
+
+def test_the_report_counts_the_different_moves_behind_the_shares():
+    wins = [a_win(0), a_win(1, "held_back"), a_win(2)]
+    _, text = built(facts(wins, [ask(1, T + M), ask(2, T + 2 * M), ask(3, T + 6 * H + M)]))
+    assert "3 different moves, after 2 wins" in text and "(times a move fell in a window: 3)" in text
+
+
 def test_an_empty_test_still_renders_and_is_unclear():
     r, text = built(facts())
     assert r["q1"]["verdict"] == "unclear" and "one half is empty" in text

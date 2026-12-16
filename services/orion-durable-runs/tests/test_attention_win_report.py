@@ -35,7 +35,7 @@ def asker(ask):
     """The grader's seat, already granted."""
     @asynccontextmanager
     async def cm():
-        yield ask
+        yield ask, {"lease_id": "lease-1", "role": "agent-gpu2"}
     return cm
 
 
@@ -178,11 +178,15 @@ def test_a_made_up_trial_that_works_passes_both_questions_and_a_second_run_chang
         drawn = await b.sql("SELECT win_id, question2_choices::text AS c FROM attention_win_offer WHERE question2_choices IS NOT NULL ORDER BY 1")
         assert len(drawn) == 42 + 9
 
-        async def never(prompt):
-            assert prompt == rep.PREFLIGHT, "graded again"
-            return "3", MODEL
+        assert "It held a GPU seat" in text and "lease: lease-1" in text and "0 failed" in text
+        book = json.loads((tmp_path / "grades.json").read_text())
+        assert book["model"] == MODEL and book["runs"][0]["easy_question"]["pick"] == 2
+        assert all("Which of these four events" in a["prompt"] and a["pick"] in (0, 1, 2, 3) for a in book["answers"].values())
 
-        assert await rep.final(db.rows, db.write, asker(never), **kw) == text == (tmp_path / "report.md").read_text()
+        def no_seat():
+            raise AssertionError("everything is graded: no seat is needed")
+
+        assert await rep.final(db.rows, db.write, no_seat, **kw) == text == (tmp_path / "report.md").read_text()
         assert drawn == await b.sql("SELECT win_id, question2_choices::text AS c FROM attention_win_offer WHERE question2_choices IS NOT NULL"
                                     " ORDER BY 1")
     run(go)
@@ -261,8 +265,8 @@ def test_an_answer_from_another_model_is_asked_again_and_never_counted(tmp_path)
             return "4", "qwen3.8-flash-next"
         return ("3" if prompt == rep.PREFLIGHT else "2"), MODEL
 
-    answers, model = asyncio.run(rep.grade(ask, [item(1, "p")], tmp_path / "g.json", "27b"))
-    assert answers == {"p": 1} and model == MODEL and len(calls) == 4
+    book = asyncio.run(rep.grade(ask, [item(1, "p")], tmp_path / "g.json", "27b"))
+    assert picks(book) == {"p": 1} and book["model"] == MODEL and len(calls) == book["runs"][0]["calls"] == 4
 
 
 def test_no_answer_from_the_named_model_stops_the_run(tmp_path):
@@ -271,7 +275,16 @@ def test_no_answer_from_the_named_model_stops_the_run(tmp_path):
 
     with pytest.raises(RuntimeError, match="qwen3.8-flash-next"):
         asyncio.run(rep.grade(ask, [item(1, "p")], tmp_path / "g.json", "27B"))
-    assert not (tmp_path / "g.json").exists()
+    book = json.loads((tmp_path / "g.json").read_text())
+    assert book["answers"] == {} and book["model"] == "" and book["runs"][0]["calls"] == rep.TRIES
+
+
+def picks(book):
+    return {a["prompt"]: a["pick"] for a in book["answers"].values()}
+
+
+async def answer(prompt):
+    return ("3" if prompt == rep.PREFLIGHT else "4"), MODEL
 
 
 def test_a_failed_call_is_tried_again_and_a_recalled_seat_stops_the_run_and_keeps_the_answers(tmp_path):
@@ -287,7 +300,10 @@ def test_a_failed_call_is_tried_again_and_a_recalled_seat_stops_the_run_and_keep
 
     with pytest.raises(rep.LaneRecalled):
         asyncio.run(rep.grade(ask, [item(1, "p"), item(2, "q")], tmp_path / "g.json", "27B"))
-    assert list(json.loads((tmp_path / "g.json").read_text())["answers"].values()) == [1]
+    book = json.loads((tmp_path / "g.json").read_text())
+    assert picks(book) == {"p": 1} and (book["runs"][0]["calls"], book["runs"][0]["failed"]) == (4, 2)
+    again = asyncio.run(rep.grade(answer, [item(1, "p"), item(2, "q")], tmp_path / "g.json", "27B"))
+    assert picks(again) == {"p": 1, "q": 3} and [r["calls"] for r in again["runs"]] == [4, 2]
 
 
 def test_a_grader_that_fails_the_easy_question_grades_nothing(tmp_path):
@@ -308,7 +324,7 @@ def test_a_reply_that_is_never_a_number_is_kept_as_no_answer(tmp_path):
     async def ask(prompt):
         return ("3" if prompt == rep.PREFLIGHT else "I cannot say"), MODEL
 
-    assert asyncio.run(rep.grade(ask, [item(1, "p")], tmp_path / "g.json", "27B"))[0] == {"p": None}
+    assert asyncio.run(rep.grade(ask, [item(1, "p")], tmp_path / "g.json", "27B"))["answers"][rep._key("p")]["pick"] is None
 
 
 def test_the_call_is_a_cortex_verb_on_the_agent_lane_and_a_failed_one_raises():

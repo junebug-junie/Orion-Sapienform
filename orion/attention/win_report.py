@@ -27,6 +27,7 @@ from orion.self_monitor.record import wilson
 OFFERED, HELD = "offered", "held_back"
 WINDOW = wo.OFFER_LIFE                   # a move counts when it came this soon after the win
 RULED_OUT = 0.20                         # the rise the test was sized to find: "fail" means the interval ends below it
+BASE_SHARE = 0.21                        # held-back wins followed by a move, as the design expected before the test
 CHANCE = 0.25                            # one of four descriptions
 MOVE_VERBS = frozenset({"make", "ask"})
 CHOICE_SPAN = timedelta(days=7)          # the three other descriptions come from this near the win
@@ -75,6 +76,21 @@ def question1(k_offered: int, n_offered: int, k_held: int, n_held: int) -> dict[
     else:
         verdict = "pass" if lo > 0 else "fail" if hi < RULED_OUT else "unclear"
     return {"verdict": verdict, "offered": (k_offered, n_offered), "held_back": (k_held, n_held), "diff": d, "lo": lo, "hi": hi}
+
+
+def chances(n_offered: int, n_held: int, rise: float, base: float = BASE_SHARE) -> dict[str, float]:
+    """How often question 1 gives each verdict at these sizes, when held-back wins are followed by a move at ``base`` and
+    offers truly add ``rise``. Exact: every pair of counts, weighted by how likely it is."""
+    def weights(n: int, p: float) -> list[float]:
+        return [math.comb(n, k) * p ** k * (1 - p) ** (n - k) for k in range(n + 1)]
+
+    out = {"pass": 0.0, "fail": 0.0, "unclear": 0.0}
+    held = weights(n_held, base)
+    for k1, w1 in enumerate(weights(n_offered, base + rise)):
+        for k2, w2 in enumerate(held):
+            if w1 * w2 > 1e-12:
+                out[question1(k1, n_offered, k2, n_held)["verdict"]] += w1 * w2
+    return out
 
 
 def above_chance(k: int, n: int) -> bool:
@@ -345,6 +361,7 @@ def build(facts: Facts, q2: Mapping[str, Any], *, grader: str, skipped: Mapping[
     moved = {w["win_id"]: len(moves_after(w, facts)) for w in wins}
     chosen = {w["win_id"]: sum(1 for a in moves_after(w, facts) if not str(a["object_ref"] or "").startswith(LETTER_PREFIX))
               for w in wins}
+    acts_seen = {a["act_id"] for w in wins for a in moves_after(w, facts)}
     thought_n = {w["win_id"]: len(thoughts_after(w, facts)) for w in wins}
     refused = {w["win_id"]: sum(1 for t in thoughts_after(w, facts) if "| move refused:" in (t["note"] or "")) for w in wins}
 
@@ -441,7 +458,10 @@ def build(facts: Facts, q2: Mapping[str, Any], *, grader: str, skipped: Mapping[
     for arm in (OFFERED, HELD):
         ids = [w["win_id"] for w in wins if w["arm"] == arm]
         per_thought[arm] = (sum(moved[i] for i in ids), sum(thought_n[i] for i in ids))
+    size = (q1["offered"][1], q1["held_back"][1])
     return {
+        "could_see": {rise: chances(*size, rise) for rise in (0.0, 0.10, 0.20)} if all(size) else {},
+        "acts": {"distinct": len(acts_seen), "in_windows": sum(moved.values()), "wins_with_one": sum(1 for n in moved.values() if n)},
         "test_id": facts.test_id, "started_at": facts.started_at, "ended_at": facts.ended_at, "counted": len(wins),
         "q1": q1, "q2": dict(q2), "decision": decision(q1["verdict"], q2["verdict"]), "grader": grader, "ungraded": dict(skipped),
         "without_letter": both_arms(wins, lambda w: chosen[w["win_id"]] > 0),
@@ -491,14 +511,24 @@ def render(r: Mapping[str, Any]) -> str:
     loud = (f"**WARNING: {nothing} of {reached} wins that reached the last check had no row saying what happened. That is over "
             f"{LOUD_SHARE:.0%}. The counted wins may not stand for the rest.**" if reached and nothing / reached > LOUD_SHARE
             else f"{nothing} of {reached} wins that reached the last check had no row saying what happened.")
+    size = ("**This test was too small to count on: even if offers truly add 20 points, it would more often than not fail to say so.** "
+            if r["could_see"].get(0.20, {}).get("pass", 0.0) < 0.5 else "")
+    size += "What a test of this size gives, worked out from the wins counted and the share expected before the test (21%): " + ("; ".join(
+        f"if offers add {rise * 100:.0f} points, pass {c['pass']:.0%}, unclear {c['unclear']:.0%}, fail {c['fail']:.0%}"
+        for rise, c in r["could_see"].items()) or "nothing, one half is empty") + "."
+    acts = r["acts"]
     out = [
         "# Does what wins Orion's attention change what Orion does?", "",
         f"**Decision: {r['decision']}**", "",
         f"Test {r['test_id']}, {r['started_at']:%Y-%m-%d %H:%MZ} to {r['ended_at']:%Y-%m-%d %H:%MZ}. Counted wins: {r['counted']}.", "",
+        size, "",
         f"## Question 1: does being offered the winner make Orion act? {q1['verdict'].upper()}", "",
         f"- Offered: {_share(*q1['offered'])} were followed by a move within 2 hours.",
         f"- Held back: {_share(*q1['held_back'])}.",
-        f"- Difference: {_points(q1)}.", f"- {meaning}", "",
+        f"- Difference: {_points(q1)}.", f"- {meaning}",
+        f"- The moves behind this: {acts['distinct']} different moves, after {acts['wins_with_one']} wins. Counted wins are at least 2 hours "
+        f"apart, so no move can serve two of them (times a move fell in a window: {acts['in_windows']}). The interval treats each win as "
+        "its own trial. Wins on the same busy or quiet day are not fully independent, and the coin does not remove that.", "",
         f"## Question 2: is the act about the winner? {q2['verdict'].upper()}", "",
         f"- {q2['why'][:1].upper()}{q2['why'][1:]}.", f"- Guessing gets {CHANCE:.0%}. Right answers after offers: {_share(*q2['offered'])}; "
         f"with the offer's own words removed: {_share(*q2['offered_no_echo'])}.",

@@ -46,10 +46,9 @@ def test_the_next_step_is_the_option_with_most_separate_links_and_ties_go_to_the
 def test_routes_that_share_a_link_count_once():
     t = trail(opened("m:a", "referent:x"), opened("referent:x", "m:b", "m:c"), opened("m:b", "m:d"), opened("m:c", "m:d"))
     assert t.routes("m:d") == 1
-    # Two records that each store the same join are two links.
-    two = trail(opened("m:a", "referent:x"))
-    two.links.add(StoredLink("m:a", "referent:x", "another"))
-    assert two.routes("referent:x") == 2
+    # The same join, read from both its ends, is one link.
+    two = trail(opened("m:a", "referent:x"), opened("referent:x", "m:a"))
+    assert len(two.links) == 2 and two.routes("referent:x") == 1
 
 
 def test_a_hub_is_neither_an_option_nor_a_way_through():
@@ -94,6 +93,8 @@ def test_connection_is_a_stored_path_between_two_opened_records():
     assert got.detail["days_apart"] == 21 and got.measure == 1 and set(got.evidence) <= set(t.opened)
     direct = trail(opened("memory_episode:old", "chat_turn:new"), opened("chat_turn:new"))
     assert findings.connection(direct) is None             # already stored: nothing is found
+    one_talk = trail(opened("memory_episode:a", "chat_turn:t"), opened("chat_turn:t", "memory_episode:b"), opened("memory_episode:b"))
+    assert findings.connection(one_talk) is None           # two memories of one talk
 
 
 def test_contradiction_needs_both_records_open():
@@ -118,10 +119,11 @@ def test_a_sentinels_changed_look_makes_no_finding_in_shadow():
     look = ScoutLookV1(look_id="l", scout="organ", region_id="organ:reading_turn", upstream="u", forecast_json={},
                        forecast_at=NOW, read_at=NOW, status="changed", surprise_nats=4.0, raw_nats=5.0, reach=1,
                        picked_by="explore", grading_json={"a": 1}, independent=True)
+    look = look.model_dump()
     assert findings.deviation(look, shadow=True) is None
     got = findings.deviation(look, shadow=False)
     assert got.measure == 4.0 and got.evidence == ["scout_look:l"] and got.upstream == "u"
-    assert findings.deviation(look.model_copy(update={"status": "inconclusive"}), shadow=False) is None
+    assert findings.deviation({**look, "status": "inconclusive"}, shadow=False) is None
 
 
 def test_bridge_needs_a_third_thing_and_no_direct_link_and_thin_beats_thick():

@@ -19,7 +19,6 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 from orion.exploration.trail import HUB_OVER, Opened, Trail
 from orion.refs import ref_kind
 from orion.schemas.exploration import ExplorationFindingV1
-from orion.schemas.scout import ScoutLookV1
 
 # What a record can be about. Everything else is a record of something that happened.
 SUBJECT_KINDS = frozenset({"referent", "want", "project", "prior", "reading_concept", "organ"})
@@ -62,8 +61,9 @@ def is_subject(ref: str) -> bool:
 
 
 def connection(trail: Trail) -> Optional[Draft]:
-    """Two opened records joined by a stored path through something else, with no hub on it and no direct link. At most one:
-    the pair with the most separate links, then the pair furthest apart in time. The measure is that number of links."""
+    """Two opened records joined by a stored path through something else, with no hub on it and no direct link. Two records made
+    from one talk are one source, so the talk between them is no finding. At most one: the pair with the most separate links, then
+    the pair furthest apart in time. The measure is that number of links."""
     records = sorted(r for r in trail.opened if not is_subject(r))
     best: Optional[tuple[tuple, Draft]] = None
     for i, a in enumerate(records):
@@ -74,6 +74,8 @@ def connection(trail: Trail) -> Optional[Draft]:
                 nodes.append(x.b if x.a == nodes[-1] else x.a)
             # Every link is held by one of its two ends, and that end was opened.
             if len(path) < 2 or not all(x.a in trail.opened or x.b in trail.opened for x in path):
+                continue
+            if len(path) == 2 and ref_kind(nodes[1]) == "chat_turn":
                 continue
             apart = _days_apart(trail.opened[a], trail.opened[b])
             routes = trail.routes(b, a)
@@ -125,13 +127,13 @@ def gap(trail: Trail, now: datetime) -> Optional[Draft]:
     return best
 
 
-def deviation(look: ScoutLookV1, *, shadow: bool) -> Optional[Draft]:
-    """A sentinel's changed look, in nats against the forecast it stored first. While the sentinels are in shadow there is none."""
-    if shadow or look.status != "changed" or look.surprise_nats is None:
+def deviation(look: Mapping[str, Any], *, shadow: bool) -> Optional[Draft]:
+    """A sentinel's changed look (a ``scout_look`` row), in nats against the forecast it stored first. While the sentinels are in
+    shadow there is none."""
+    if shadow or look["status"] != "changed" or look["surprise_nats"] is None:
         return None
-    ref = f"scout_look:{look.look_id}"
-    return Draft("deviation", [look.region_id], [ref], look.surprise_nats,
-                 {"surprise_nats": look.surprise_nats, "independent": look.independent, "region_id": look.region_id}, look.upstream)
+    return Draft("deviation", [look["region_id"]], [f"scout_look:{look['look_id']}"], look["surprise_nats"],
+                 {k: look[k] for k in ("surprise_nats", "independent", "region_id")}, look["upstream"])
 
 
 # --- the two checks that join earlier findings ----------------------------------------------------------------------------

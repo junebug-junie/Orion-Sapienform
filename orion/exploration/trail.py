@@ -7,7 +7,7 @@ section 4.
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict, deque
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from typing import Iterable, Mapping, Optional
 
@@ -61,12 +61,12 @@ class Trail:
     def is_hub(self, ref: str) -> bool:
         return ref != self.start and self.degree.get(ref, 0) > HUB_OVER
 
-    def _ends(self) -> dict[str, Counter]:
-        ends: dict[str, Counter] = defaultdict(Counter)
+    def _ends(self) -> dict[str, dict[str, int]]:
+        """Two things joined directly are one link, however many rows hold it: the same join is read from both its ends."""
+        ends: dict[str, dict[str, int]] = defaultdict(dict)
         for x in self.links:
             if not self.is_hub(x.a) and not self.is_hub(x.b):
-                ends[x.a][x.b] += 1
-                ends[x.b][x.a] += 1
+                ends[x.a][x.b] = ends[x.b][x.a] = 1
         return ends
 
     def routes(self, ref: str, start: Optional[str] = None) -> int:

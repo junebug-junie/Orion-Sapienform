@@ -126,6 +126,18 @@ Orion's review of this PR (11 questions, session thread 0868288afee3) changed it
 
 A check made while answering found one more: old code shows a page that cites a memory as holding, without checking it. The spec now says so.
 
+Orion's third answer on the plan (5 questions, session thread 872972d9ffa3) changed it again:
+
+- Finding: 6 live corrected memories have no recorded reason, so two rules matched them.
+  - Fix: corrected is checked first. Unknown reasons and statuses are left out and counted by name.
+  - Evidence: live read on 2026-12-16 (4 changed later, 6 corrected); spec, "A separate command shows them".
+- Finding: the design named four states that nothing writes.
+  - Fix: they are dropped. A memory past its date is marked on the line.
+  - Evidence: spec, "Citations stay true".
+- Finding: the eval keeps its own copy of the label rules.
+  - Fix: the spec names both places and the cases to add.
+  - Evidence: spec, "Files likely to touch" and "Acceptance checks".
+
 ## Restart required
 
 ```text

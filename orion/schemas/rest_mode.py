@@ -38,6 +38,8 @@ class RestTransitionV1(BaseModel):
     at: AwareDatetime
     by: str = Field(min_length=1, max_length=64)
     reason: str = Field(default="", max_length=300)
+    # The cortex trace that made the change (orion/rest_mode/act.py). None: a heartbeat or a timeout made it.
+    correlation_id: Optional[str] = Field(default=None, max_length=64)
 
     @property
     def transition_id(self) -> str:

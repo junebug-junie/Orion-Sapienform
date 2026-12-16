@@ -92,7 +92,7 @@ None.
 
 ```text
 orion/harness/tests and orion/prime/tests                                1708 passed
-person model tests + lived block health test (the CI command and pins)    133 passed
+person model tests + lived block health test (the CI command and pins)    134 passed
 Before the round 2 fixes: rebuild planner tests passed, and the cortex-exec lived and grounding tests (49) passed
 ```
 
@@ -152,6 +152,15 @@ Nothing was deployed.
 - Finding (Orion, round 2): a fault in the pronoun report would also drop the gist report, and a missing line was only a warning.
   - Fix: separate error handling and an error line. The health check still counts a gist report that failed alone.
   - Evidence: `test_a_pronoun_report_fault_and_a_gist_report_fault_do_not_hide_each_other`
+- Finding (Orion, round 3): the line is baked into the images, so it would outlive the row it cites, and the health check would stay green.
+  - Fix: `scripts/check_lived_block_health.py` now also checks the cited row. Live on 2026-12-16 that part passed.
+  - Evidence: `test_a_citation_whose_row_is_gone_or_changed_fails`
+- Finding (Orion, round 3): an image older than the checkout reads as broken after the date changes.
+  - Fix: it still fails, because the new line is not live, but the message now says nothing was lost and the two differ.
+  - Evidence: `test_live_names_the_builder_that_fails`
+- Finding (Orion, round 3): issue #5242 had no live read.
+  - Fix: a command on issue #5242 prints the notice from inside each of the three running images.
+  - Evidence: run before the deploy, all three still print the old words.
 
 ## Restart required
 
@@ -167,7 +176,7 @@ Live proof afterward, once one new chat turn has finished:
 .venv/bin/python scripts/check_own_pronouns_evidence.py --live --since <deploy end, UTC>
 ```
 
-It must pass for Hub and for the governor. Issue #4211 and issue #5242 stay open until then. Issue #4212 closes at the merge, because its check against the live row already passed.
+It must pass for Hub and for the governor. Then issue #4211 can close. Issue #5242 has its own live read, a command on that issue. A date changed after that proof needs the proof again (issue #5265). Issue #4212 closes at the merge, because its check against the live row already passed.
 
 ## Risks / concerns
 

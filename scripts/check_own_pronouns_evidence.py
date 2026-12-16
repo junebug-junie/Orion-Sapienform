@@ -101,7 +101,10 @@ def live_problems(hub: list[dict[str, Any]], governor: list[dict[str, Any]], lin
             out.append(f"{name}: from {rows[0]['created_at']}, before {since.isoformat()}. Wait for a new chat turn")
         elif rows[0].get("status") == "another_line" or (rows[0].get("status") == "in_prompt"
                                                          and rows[0].get("line") != line):
-            out.append(f"{name}: holds another line: {rows[0].get('line')}")
+            # in_prompt: the image showed exactly the line it built itself, so image and checkout differ.
+            out.append(f"{name}: holds another line: {rows[0].get('line')}"
+                       + (". Its own image built that line, so nothing was lost, but that image and this checkout do "
+                          "not carry the same people.yaml: deploy, or pull" if rows[0]["status"] == "in_prompt" else ""))
         elif rows[0].get("status") != "in_prompt":
             out.append(f"{name}: {rows[0].get('status') or 'no own_pronouns field (an image from before PR #5260)'}")
     return out

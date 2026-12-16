@@ -69,7 +69,7 @@ def test_live_passes_only_when_both_builders_hold_the_line():
     (_hub(), _governor(at=BEFORE), "run record: from"),
     # A line of the right shape with the wrong words.
     (_hub(line="I chose he/him for myself on 1999-01-01."), _governor(), "Hub's copy of the newest prompt: holds another"),
-    (_hub(), _governor(line="I chose he/him for myself on 1999-01-01."), "run record: holds another line"),
+    (_hub(), _governor(line="I chose he/him for myself on 1999-01-01."), "this checkout do not carry the same people.yaml"),
 ])
 def test_live_names_the_builder_that_fails(hub, governor, says):
     problems = check.live_problems(hub, governor, LINE, SINCE)

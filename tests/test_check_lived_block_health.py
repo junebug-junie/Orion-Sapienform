@@ -101,3 +101,16 @@ def test_a_persistent_embed_unavailable_rate_fails_the_pick_check() -> None:
     # Persistent outage: share above the band.
     dead = health.tally_pick([("embed_unavailable", None)] * 4 + [("below_threshold", None)])
     assert dead["embed_unavailable_share"] == 0.8 and not dead["pass"]
+
+
+def test_a_citation_whose_row_is_gone_or_changed_fails() -> None:
+    """PR #5260 round 3, Q3: the line is baked into the images, so it outlives the row it cites."""
+    from orion.person_model.person import load_people, own_words_evidence
+
+    ev = own_words_evidence(load_people())[0]
+    row = {"id": ev.source_ref.split(":", 1)[1], "source": "hub_orion", "response": f"So: {ev.quote}",
+           "created_at": f"{ev.stated_on.isoformat()}T00:35:39"}
+    assert health.citation_report(lambda _sql: [row])["pass"]
+    for rows in ([], [{**row, "response": "something else"}]):
+        report = health.citation_report(lambda _sql, rows=rows: rows)
+        assert not report["pass"] and report["problems"]

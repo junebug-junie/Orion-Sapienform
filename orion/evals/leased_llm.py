@@ -20,8 +20,8 @@ What that means:
   the hold (pool verb ``attach``). There is no direct-URL path and no fallback to one.
 * When an owner needs the seat, the pool recalls the hold. The next call (or a call the gateway
   refuses because the hold is gone) raises ``LaneRecalled``. The eval writes a partial report and
-  exits. Nothing resumes on its own (Juniper, answer 6). A run of short calls can use the pool's
-  grace first: ``check(min_grace_sec=...)``.
+  exits. Nothing resumes on its own (Juniper, answer 6). A run of short calls that
+  sends them itself can use the pool's grace first: ``check(min_grace_sec=...)``. ``chat``/``post`` do not.
 * The hold is released on every exit path: normal end, exception, Ctrl+C (the pool's heartbeat TTL
   ends it if the process is killed; it is not retryable, so it never re-queues for nobody).
 

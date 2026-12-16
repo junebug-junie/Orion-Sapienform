@@ -19,6 +19,8 @@ import attention_win_report as rep  # noqa: E402
 from orion.attention import win_offers as wo  # noqa: E402
 from orion.attention import win_report as wr  # noqa: E402
 from orion.evals.leased_llm import LaneUnavailable, OperatorLane  # noqa: E402
+from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef  # noqa: E402
+from orion.core.bus.codec import OrionCodec  # noqa: E402
 from orion.gpu_pool.client import Lease  # noqa: E402
 from orion.schemas.gpu_pool import GpuLeaseGrantV1  # noqa: E402
 from test_attention_win_offers import Bench  # noqa: E402
@@ -285,6 +287,35 @@ def test_a_recalled_seat_is_used_until_shortly_before_the_pools_deadline(seat):
 
     asyncio.run(go())
     assert waits[:2] == [rep.ASK_TIMEOUT_SEC + 10] * 2 and 85 < waits[2] <= 100 - rep.GIVE_BACK_SEC and len(waits) == 3
+
+
+def test_the_record_says_a_recall_came_and_what_was_still_graded(seat, tmp_path):
+    left, _, _ = seat
+    sent = []
+
+    class Answers:
+        codec = OrionCodec()
+
+        async def rpc_request(self, channel, env, *, reply_channel, timeout_sec):
+            sent.append(timeout_sec)
+            if len(sent) == 2:
+                left(600)          # asked for the seat back while the first move is graded
+            if len(sent) == 4:
+                left(30)           # and the time is nearly over after the third
+            body = {"ok": True, "final_text": "3", "steps": [{"result": {"LLMGatewayService": {"content": "3", "model_used": MODEL}}}]}
+            return {"data": self.codec.encode(BaseEnvelope(kind="cortex.orch.result", source=ServiceRef(name="t"), payload=body))}
+
+    async def go():
+        async with rep.cortex_asker(Answers()) as (ask, info):
+            await rep.grade(ask, [item(n, f"p{n}") for n in range(5)], tmp_path / "g.json", "27B", info)
+
+    with pytest.raises(rep.LaneRecalled):
+        asyncio.run(go())
+    book = json.loads((tmp_path / "g.json").read_text())
+    run_ = book["runs"][0]
+    assert len(book["answers"]) == 3 and (run_["calls"], run_["failed"]) == (4, 0)
+    assert run_["seat"]["recall"]["calls_after"] == 2 and run_["seat"]["recall"]["recall_by"]
+    assert "asked for the seat back in 1 runs; 2 calls" in rep.grading_words(book, list(picks(book)))
 
 
 def test_an_hour_of_grace_is_not_used_up(seat, monkeypatch):

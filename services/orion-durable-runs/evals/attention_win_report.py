@@ -245,7 +245,7 @@ async def grade(ask: Ask, items: Iterable[wr.Item], kept: Path, model_part: str,
                 seat: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """Every prompt graded by one model. The record is written after each answer, and when the run stops for any reason."""
     book = read_book(kept)
-    this = {"began_at": datetime.now(timezone.utc).isoformat(), "seat": dict(seat or {}), "calls": 0, "failed": 0}
+    this = {"began_at": datetime.now(timezone.utc).isoformat(), "seat": seat or {}, "calls": 0, "failed": 0}
     began = time.monotonic()
 
     async def counted_ask(prompt: str) -> tuple[str, str]:
@@ -300,9 +300,11 @@ def grading_words(book: Mapping[str, Any], prompts: Iterable[str], kept: str = "
     silent = sum(1 for p in prompts if book["answers"][_key(p)]["pick"] is None)
     runs = book["runs"]
     leases = ", ".join(f"{r['seat']['lease_id']} on {r['seat'].get('role')}" for r in runs if r["seat"].get("lease_id")) or "none recorded"
+    recalls = [r["seat"]["recall"] for r in runs if r["seat"].get("recall")]
     return (f"{book['model']}. It got the easy question right first. {sum(r['calls'] for r in runs)} calls, "
             f"{sum(r['failed'] for r in runs)} failed and tried again; {silent} prompts got no number, counted as wrong. It held a GPU seat "
-            f"for {sum(r['held_sec'] for r in runs):.0f} s (gpu_pool_events lease: {leases}). Every prompt and answer is in {kept}")
+            f"for {sum(r['held_sec'] for r in runs):.0f} s (gpu_pool_events lease: {leases}). The pool asked for the seat back in "
+            f"{len(recalls)} runs; {sum(r['calls_after'] for r in recalls)} calls were made after that. Every prompt and answer is in {kept}")
 
 
 def cortex_request(prompt: str, trace_id: str, hold: Mapping[str, Any], read_timeout_sec: float = ASK_TIMEOUT_SEC) -> Any:
@@ -350,9 +352,13 @@ async def cortex_asker(bus: Any, lane_name: str = GRADER_LANE) -> AsyncIterator[
         nonlocal stop_at
         if stop_at is None and lane.lease.recalled.is_set():
             stop_at = FINISH_CLOCK() + FINISH_SEC
+            seat["recall"] = {"seen_at": datetime.now(timezone.utc).isoformat(), "calls_after": 0,
+                              "recall_by": lane.lease.recall_by.isoformat() if lane.lease.recall_by else None}
         left = min(lane.grace_left_sec(), float("inf") if stop_at is None else stop_at - FINISH_CLOCK())
         lane.check(min_grace_sec=LAST_CALL_SEC if left >= LAST_CALL_SEC else None)  # recalled: grade on for a while, then stop
         wait = min(ASK_TIMEOUT_SEC + 10, left - GIVE_BACK_SEC)
+        if "recall" in seat:
+            seat["recall"]["calls_after"] += 1
         corr = str(uuid4())
         reply_to = f"orion:cortex:result:{corr}"
         req = cortex_request(prompt, corr, lane.ref().model_dump(mode="json"), wait - 10)
@@ -366,7 +372,8 @@ async def cortex_asker(bus: Any, lane_name: str = GRADER_LANE) -> AsyncIterator[
         return read_reply(body if isinstance(body, dict) else body.model_dump(mode="json"))
 
     async with operator_lane(lane_name, holder=HOLDER, bus=bus) as lane:
-        yield ask, {k: lane.summary()[k] for k in ("lease_id", "holder", "work_class", "role")}
+        seat = {k: lane.summary()[k] for k in ("lease_id", "holder", "work_class", "role")}  # gains "recall" when one is seen
+        yield ask, seat
 
 
 def source_labels(sources: Iterable[str]) -> set[str]:

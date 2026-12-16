@@ -1,6 +1,6 @@
 ## Why this exists
 
-The grading script for the attention winner test waited 2 h 41 min for a GPU seat and gave it up almost at once. The GPU pool asked for the seat back after 15 seconds and allowed about 10 minutes to finish. The script stopped at its next check. If the real grading goes the same way, it could take many waits of hours each.
+The grading script for the attention winner test waited 2 h 41 min for a GPU seat and got one answer from it. The GPU pool asked for the seat back after 15 seconds and allowed about 10 minutes to finish. The script heard of this late, because the pool was slow, and then stopped at its next check, with 7 minutes unused. If the real grading goes the same way, it could take many waits of hours each.
 
 ## The broader arc
 
@@ -31,10 +31,13 @@ When the pool asks for the seat back, grading goes on for at most 9 more minutes
 - The grading script uses it, with its own cap of 10 minutes. No new question starts in the last of those minutes.
 - The last calls get a shorter time limit, so a stuck call should not outlive the seat.
 - A recall is no longer counted as a failed call.
+- The grading record now says when a recall was seen, the pool's deadline, and how many calls came after it.
 
 ## Outcome moved
 
-Grading time after a recall: from almost none to at most 9 minutes. UNVERIFIED live.
+After the script hears of a recall, it used to stop at its next check. Now it grades for at most 9 more minutes. UNVERIFIED live.
+
+9 minutes is a ceiling. In the last 7 days the pool gave a hold like this one 585 to 600 s when an owner waited (88 recalls). It gives 5 s for urgent work, and then the script stops at once.
 
 ## Current architecture
 
@@ -71,8 +74,8 @@ None.
 
 ```text
 orion/evals/tests/test_leased_llm.py: 28 passed
-services/orion-durable-runs/tests/test_attention_win_report.py: 12 passed, 8 skipped (they need a database; CI runs them)
-9 deliberate breaks: each one fails a test
+services/orion-durable-runs/tests/test_attention_win_report.py: 13 passed, 8 skipped (they need a database; CI runs them)
+11 deliberate breaks: each one fails a test
 ```
 
 ## Evals run
@@ -98,6 +101,15 @@ Left as they are, both low:
 
 - When the GPU's host goes to rest, the script tries for about 2 minutes and then stops with a general error. Answers are kept.
 - After a failed last call the script can hold the seat for up to 15 more seconds. The pool ends the hold at its deadline anyway.
+
+## Orion's review
+
+Round 1 changed four things:
+
+- The first paragraph said the script gave the seat up "almost at once". It did not: it held it 144 s after the recall, for 4 failed calls and one answer. Corrected.
+- The record now shows that a recall came and how many calls followed it.
+- A new test runs real answers through a recall. Before, no test call ever answered.
+- The helper's text says that `chat` and `post` do not use the grace.
 
 ## Restart required
 

@@ -120,6 +120,19 @@ def test_seeded_two_sessions_same_file_shared_pr_digest_names_both(tmp_path):
     assert c.digest(0) == d  # deterministic
 
 
+def test_the_digest_shows_a_handoffs_tokens_not_a_share_of_a_guessed_window(tmp_path):
+    log = EventLog(tmp_path)
+    facts = {"budget_kind": "build", "prompts": 2, "context_share": 0.8725, "window": 200_000}
+    log.append("handoff", actor=f"session:{A}", authority_class="coordinate", lineage="new", spawn_id="sp-1",
+               from_session=A, at=T0, context_tokens=174_500, **facts)
+    log.append("handoff", actor=f"session:{A}", authority_class="coordinate", lineage="old", spawn_id="sp-2",
+               from_session=A, at=T0 + 1, **facts)  # logged before the count was recorded
+    c = S.Control(tmp_path, live=lambda: {}, snapshot=lambda: {}, tmux_exists=lambda n: False, clock=lambda: T0 + 2)
+    text = F.render_digest(c.digest(0))
+    assert "2 prompts, context 174,500 tokens)" in text and "context size not recorded)" in text
+    assert "0.8725" not in text
+
+
 # ----- HTTP routes -----------------------------------------------------------------------
 
 TOKEN = "t" * 40
@@ -555,12 +568,14 @@ def test_budget_facts_fall_back_to_the_transcript(tmp_path):
             fh.write(json.dumps(rec) + "\n")
     c = S.Control(tmp_path / "state", live=lambda: {}, snapshot=lambda: {}, tmux_exists=lambda n: False,
                   projects_root=tmp_path / "projects")
-    assert c._budget_facts(A) == {"budget_kind": "build", "prompts": 2, "context_share": 0.25, "window": 200_000,
+    assert c._budget_facts(A) == {"budget_kind": "build", "prompts": 2, "context_tokens": 50_000,
+                                  "context_share": 0.25, "window": 200_000,
                                   "reason": "", "context_latched": False, "machine_prompts": 0,
                                   "facts_source": "transcript"}
     none = c._budget_facts(B)
     assert none["facts_source"] == "none" and all(v is None for k, v in none.items() if k != "facts_source")
     (tmp_path / "state" / "budget").mkdir(parents=True)
+    (projects / f"{A}.jsonl").unlink()  # no transcript: what the hook last saved is used
     (tmp_path / "state" / "budget" / f"{A}.json").write_text(json.dumps(
         {"last": {"kind": "design", "prompts": 4, "context_share": 0.1}}))
     assert c._budget_facts(A)["facts_source"] == "hook_state" and c._budget_facts(A)["budget_kind"] == "design"
@@ -574,6 +589,27 @@ def test_budget_facts_fall_back_to_the_transcript(tmp_path):
     got = c._budget_facts(A)
     assert (got["window"], got["context_latched"], got["machine_prompts"]) == (1_000_000, True, 3)
     assert "earlier" in got["reason"]
+
+
+def test_budget_facts_read_past_a_hook_file_that_is_old(tmp_path):
+    """PR #5238 review: outside a cc-* tmux the hook saves on a prompt but not after a tool call."""
+    from orion.dev_universe.control import budget
+
+    projects = tmp_path / "projects" / "-mnt-scripts-Orion-Sapienform-foo"
+    projects.mkdir(parents=True)
+    t = projects / f"{A}.jsonl"
+    t.write_text(json.dumps(_transcript_line("user", text="a")) + "\n")
+    scan = budget.scan_transcript(t)
+    (tmp_path / "state" / "budget").mkdir(parents=True)
+    (tmp_path / "state" / "budget" / f"{A}.json").write_text(json.dumps(
+        {"scan": scan, "last": budget.evaluate(scan, env={}), "context_latched": False}))
+    with t.open("a") as fh:
+        for rec in (_transcript_line("assistant", edits=[f"{WT}/orion/x.py"]), _transcript_line("assistant", tokens=190_000)):
+            fh.write(json.dumps(rec) + "\n")
+    c = S.Control(tmp_path / "state", live=lambda: {}, snapshot=lambda: {}, tmux_exists=lambda n: False,
+                  projects_root=tmp_path / "projects")
+    got = c._budget_facts(A)
+    assert (got["budget_kind"], got["prompts"], got["context_tokens"], got["context_latched"]) == ("build", 1, 190_000, True)
 
 
 def test_poke_hook_binds_a_spawned_session_once(tmp_path):

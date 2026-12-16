@@ -20,6 +20,7 @@ The living map of Orion's mind: showing where parts of the mesh do not touch, an
 - The office camera has recorded few people lately, and nobody knows yet if that is a fault. It limits how many new links there can be. issue #5197.
 - Orion's diary still holds two days of office visits that were a pile of boxes, and what to do with them needs a decision. issue #5294.
 - Street cameras reach the diary only as a few street events, so there is almost nothing to link. Whether that should change needs a decision. issue #5289.
+- A durable-runs test fails at random in CI. Fixes #3996.
 - A visit of about 24 hours or more would never be closed. Found here, not fixed here. issue #5286.
 
 ## What this changes
@@ -72,6 +73,7 @@ Six writers fill `experience_edge` from stored records. None read camera records
 - `orion/exploration/findings.py`: two sightings of one visit are not a find.
 - Three test files, one for each.
 - `services/orion-llm-gateway/tests/test_inference_clocks.py`: test only, and not part of the sight work. A timing test failed here in CI, and on branch `feat/review-two-hours` the same day. Its timer started before the gateway's clock, so a slow runner made the wait look short. It now starts when the gateway asks for a slot.
+- `services/orion-durable-runs/tests/test_physiology_report.py`: test only, and not part of the sight work. A flaky test failed in CI. Its cache is keyed by an object's id, which Python can reuse. The cache is now cleared for each build, and the test forces the reuse.
 
 ## Schema / bus / API changes
 
@@ -167,7 +169,7 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Concern: a visit whose first row is older than 24 hours is now dropped, where before it became a copy.
 - Mitigation: it was already stored whole, unless it lasted about 24 hours (issue #5286).
 
-Issues opened: issue #5285, issue #5286, issue #5289, issue #5294. Issues closed: none.
+Issues opened: issue #5285, issue #5286, issue #5289, issue #5294. Issues closed: issue #3996.
 
 ## PR link
 

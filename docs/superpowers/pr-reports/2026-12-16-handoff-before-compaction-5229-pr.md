@@ -26,7 +26,7 @@ Coding tools only. A session is told to hand off at 160,000 tokens of context, e
 - It does not force a handoff. It adds a note, and the session acts on it.
 - It does not change the typed-prompt budgets (4 design, 7 build, 5 unknown, 10 Prime).
 - It does not reach sessions started in an older worktree until that branch has merged main, because the hook and its settings load from where the session started.
-- No live session has been told by the after-tool path yet. The hook does run there: session 57bc5165, started in this worktree, has a state file updated after its own tool calls.
+- It has been seen live once, on this branch and not yet from main: session 57bc5165, started in this worktree, got the note after a tool call at 161,803 tokens, before any compaction.
 - It does not limit how often a lineage hands off. The most so far is 7 handoffs in one hour across all sessions (73 in total).
 
 ## Summary
@@ -73,7 +73,7 @@ None. `DEV_UNIVERSE_CONTEXT_WINDOW` still sets the recorded window guess and no 
 ```text
 pytest orion/dev_universe/tests tests/test_agents_wiki.py tests/scripts/test_orion_session_thread_hooks.py
   tests/test_stop_label_github_refs.py tests/scripts/test_cursor_bridge.py -q
-480 passed
+483 passed
 ```
 
 ## Evals run
@@ -124,6 +124,18 @@ From Orion's first review:
 - Finding: "hand off anyway" had no meaning when the control plane is down.
   - Fix: the wiki says what to do.
   - Evidence: `.agents/wiki/workflow.md`
+
+From Orion's second review:
+
+- Finding: the error log stopped recording at 1 MB.
+  - Fix: it rotates and keeps one old file.
+  - Evidence: `test_the_error_log_rotates_and_keeps_recording`
+- Finding: replies without token counts would make the check blind, with no trace.
+  - Fix: one log line per session, and the eval counts handoffs that carry tokens.
+  - Evidence: `test_replies_without_token_counts_are_logged_once`
+- Finding: the hook scanned and wrote after every tool call even for sessions it can never tell, and it relied on settings alone to stay out of Orion's turns.
+  - Fix: it leaves at once in both cases.
+  - Evidence: `test_no_work_for_orions_turns_or_for_a_tool_call_that_can_never_be_told`
 
 ## Restart required
 

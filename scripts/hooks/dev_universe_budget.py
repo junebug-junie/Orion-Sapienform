@@ -23,6 +23,8 @@ When it does nothing at all:
 - the control plane was never installed: no ~/.orion/dev-universe/control.token (the
   control plane writes it at start). This covers Orion's containers, which have no control plane.
 - ORION_DEV_UNIVERSE_HANDOFF=0, or the file ~/.orion/dev-universe/handoff.off (kill switch).
+- Orion's own turns: ORION_FCC_SUBPROCESS is set.
+- after a tool call, a session that is not in a managed cc-* tmux (see below).
 - a headless run: CLAUDE_CODE_ENTRYPOINT or the transcript's entrypoint starts with "sdk".
 
 When it counts but never nudges:
@@ -66,7 +68,9 @@ def _headless(entrypoint) -> bool:
 
 
 def switched_off(env, state: Path) -> bool:
-    """True when the hook must do nothing: no control plane installed, or a kill switch."""
+    """True when the hook must do nothing: Orion's own turn, no control plane installed, or a kill switch."""
+    if env.get("ORION_FCC_SUBPROCESS"):
+        return True
     if not (state / "control.token").is_file():
         return True
     if str(env.get("ORION_DEV_UNIVERSE_HANDOFF", "")).strip() == "0":
@@ -105,6 +109,8 @@ def decide(payload: dict, env) -> dict | None:
         return None
     if _headless(env.get("CLAUDE_CODE_ENTRYPOINT")):
         return None
+    if after_tool and not managed_tmux(env):  # it can never be told, so do not scan or write per tool call
+        return None
     sid, transcript = payload.get("session_id"), payload.get("transcript_path")
     if not isinstance(sid, str) or not SESSION_RE.match(sid) or not isinstance(transcript, str):
         return None
@@ -137,6 +143,10 @@ def _check(payload: dict, env, folder: Path, sid: str, transcript: str, after_to
         st = {}
     scan = budget.scan_transcript(transcript, st.get("scan"))
     st["scan"] = scan
+    if scan.get("model") and not scan.get("context_tokens") and not st.get("no_usage_logged"):
+        # Claude answered but no token count was read: the context check is blind, so say so once.
+        st["no_usage_logged"] = True
+        log_error(LookupError("no usage"), 0, env)
     # Its handoff succeeded: keep counting (the handoff event's facts read this file), stop nudging.
     handed_off = (folder / f"{sid}.handed_off").exists()
     st["handed_off"] = handed_off
@@ -177,8 +187,10 @@ def log_error(exc: Exception, size: int, env) -> None:
     try:
         state = _state(env)
         path = state / "budget" / "hook_errors.log"
-        if switched_off(env, state) or (path.exists() and path.stat().st_size > ERROR_LOG_LIMIT):
+        if switched_off(env, state):
             return
+        if path.exists() and path.stat().st_size > ERROR_LOG_LIMIT:
+            os.replace(path, path.with_suffix(".log.1"))  # one old file is kept
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         cut = " (cut at the read limit)" if size >= STDIN_LIMIT else ""

@@ -93,6 +93,7 @@ def summary(items: list[dict[str, Any]]) -> dict[str, Any]:
         edited = [r["before_first_edit"] for r in rs if r["before_first_edit"] is not None]
         out[kind] = {"handoffs": len(rs), "with_transcript": sum(1 for r in rs if r["transcript"]),
                      "mean_prompts": _mean([r["prompts"] for r in rs]),
+                     "with_context_tokens": sum(1 for r in rs if r["context_tokens"]),
                      "mean_context_share": _mean([r["context_share"] for r in rs]),
                      "mean_before_first_edit": _mean(edited),
                      "median_before_first_edit": statistics.median(edited) if edited else None,

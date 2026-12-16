@@ -339,6 +339,38 @@ def test_a_payload_over_the_read_limit_leaves_one_line(tmp_path, monkeypatch):
     assert not (tmp_path / "none").exists()
 
 
+def test_the_error_log_rotates_and_keeps_recording(tmp_path, monkeypatch):
+    hook = _hook_module()
+    monkeypatch.setattr(hook, "ERROR_LOG_LIMIT", 10)
+    env = _env(tmp_path / "state", _dead_url())
+    for _ in range(2):
+        hook.main(stdin=io.StringIO("not json"), env=env, stdout=io.StringIO())
+    folder = tmp_path / "state" / "budget"
+    assert all("JSONDecodeError" in (folder / n).read_text() for n in ("hook_errors.log", "hook_errors.log.1"))
+
+
+def test_replies_without_token_counts_are_logged_once(tmp_path):
+    t = tmp_path / "s.jsonl"
+    reply = _assistant()
+    del reply["message"]["usage"]
+    _write(t, [_user("one"), reply])
+    env = _env(tmp_path / "state", _dead_url())
+    for _ in range(2):
+        _run_hook(_tool(t), env)
+    lines = (tmp_path / "state" / "budget" / "hook_errors.log").read_text().splitlines()
+    assert len(lines) == 1 and "LookupError" in lines[0]
+
+
+def test_no_work_for_orions_turns_or_for_a_tool_call_that_can_never_be_told(tmp_path):
+    t = tmp_path / "s.jsonl"
+    _write(t, [_user("one"), _assistant(tokens=170_000)])
+    with _health_server() as url:
+        env = _env(tmp_path / "state", url)
+        assert _run_hook(_tool(t), {**env, "ORION_FCC_SUBPROCESS": "1"})[1] == ""
+        assert _run_hook(_tool(t), {k: v for k, v in env.items() if k != "TMUX"})[1] == ""
+        assert not (tmp_path / "state" / "budget").exists()
+
+
 def test_a_lost_state_file_does_not_cancel_the_trigger(tmp_path):
     """Orion review of PR #5238: the transcript keeps its lines from before a compaction."""
     t = tmp_path / "s.jsonl"

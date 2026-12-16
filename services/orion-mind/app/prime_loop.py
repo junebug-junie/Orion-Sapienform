@@ -133,6 +133,11 @@ PRIME_HUNGER_THRESHOLD, within PRIME_HUNGER_DAILY_BUDGET thoughts a day. The 6-h
 carries the waking need's drive as ``salience`` (never an ``event_ref``); the frame shows the needs' content lines; a need's experience
 is pinned into the now read (``include=``); a need-woken thought's close note starts ``woke: need:<name> <ref>``.
 
+The work agenda (issue #5158; PRIME_EXPLORER_URL; app/prime_agenda.py): after hunger, the tick reads what the explorers found, groups it into
+threads, and lets a ripe thread start a thought when neither a need nor a change does (AGENDA_WAKES, at most AGENDA_DAILY_BUDGET in 24 h, on a list
+of its own). Every thought shows WHAT YOUR PROCESSES ARE DOING and may answer its threads. Two more larger moves: commission_look, which runs
+through cortex, and steer. Both are verb ``look`` in the act ledger and pass the same gate.
+
 Everything here is best-effort: a failed read, publish or save is logged and the loop goes on.
 ``run_mind`` never waits on this loop: every blocking call runs in a worker thread.
 """
@@ -200,6 +205,7 @@ from orion.prime import hunger as hg
 from orion.prime import intention as it
 from orion.prime import project_concerns as project_concerns
 from orion.prime import sitting as sw
+from orion.schemas.agenda import PRIME_AGENDA_KEY, REQUEST_REF, THREAD_REF
 from orion.prime.choice import (
     body_situation,
     care_promoted_events,
@@ -248,8 +254,11 @@ from orion.prime.state import (
 )
 from orion.prime.wake import WAKE_DATA_CAP, WAKE_MARK, wake_fields, wake_note
 from orion.prime.thought import (
+    CommissionLookMoveV1,
+    CuriosityFocusMoveV1,
     FrameInputs,
     RegulateMoveV1,
+    SteerMoveV1,
     TakeOnMoveV1,
     apply_answer,
     build_frame,
@@ -306,6 +315,8 @@ from orion.schemas.presence import (
     switched_off,
 )
 from orion.self_monitor.gate import GateDecision
+
+from .prime_agenda import AgendaSide
 
 logger = logging.getLogger("orion-mind.prime")
 
@@ -464,7 +475,7 @@ def _with_outcome_line(state: PrimeStateV1, text: str) -> PrimeStateV1:
     return state.model_copy(update={"recent_outcomes": [*state.recent_outcomes, text][-MAX_RECENT_OUTCOMES:]})
 
 
-class PrimeRuntime(MindLoopRuntime):
+class PrimeRuntime(AgendaSide, MindLoopRuntime):
     identity = PRIME_IDENTITY
     state_model = PrimeStateV1
     # 500 for the note, then ``shown_episodes:`` with up to 12 ids (the longest live id is 69 characters).
@@ -582,6 +593,9 @@ class PrimeRuntime(MindLoopRuntime):
         self._wake_need: Optional[hg.NeedV1] = None
         self._thought_need: Optional[hg.NeedV1] = None
         self._shown_needs: list[hg.NeedV1] = []
+        # The work agenda (issue #5158, app/prime_agenda.py). On when PRIME_EXPLORER_URL is set.
+        self._agenda_init()
+        self._findings_listener: Optional[asyncio.Task] = None
 
     # --- turn hand-back (living Prime design, Part 2) ----------------------------------------
     def _handback_on(self) -> bool:
@@ -593,6 +607,8 @@ class PrimeRuntime(MindLoopRuntime):
             self._listener = asyncio.create_task(self._listen_turns(), name="orion-prime-turn-handback")
         if self._presence_on() and self._hunger_on():
             self._surprise_listener = asyncio.create_task(self._listen_surprises(), name="orion-prime-surprise")
+        if self._agenda_on():
+            self._findings_listener = asyncio.create_task(self._listen_findings(), name="orion-prime-findings")
 
     async def stop(self) -> None:
         listening = self._listener is not None
@@ -607,7 +623,13 @@ class PrimeRuntime(MindLoopRuntime):
             self._surprise_listener.cancel()
             await asyncio.gather(self._surprise_listener, return_exceptions=True)
             self._surprise_listener = None
+        if self._findings_listener is not None:
+            self._findings_listener.cancel()
+            await asyncio.gather(self._findings_listener, return_exceptions=True)
+            self._findings_listener = None
         await super().stop()
+        if self.agenda is not None:
+            await self._save_agenda()
         if listening and self._turn_inbox:
             # Hops heard since the last tick would otherwise be lost on every deploy: fold and save them now
             # (the loop task is cancelled above, so nothing else touches the state).
@@ -757,6 +779,7 @@ class PrimeRuntime(MindLoopRuntime):
             self.intentions = pres.stop_intention_clocks(self.intentions, paused_from, now)
         if self._day_letter_on():
             self.day_letter = dl.missed_while_off(self.day_letter, paused_from, now)
+        self._stop_agenda_clocks(paused_from, now)
         self._clocks_moved = True
 
     def _is_off(self) -> bool:
@@ -794,7 +817,7 @@ class PrimeRuntime(MindLoopRuntime):
                 # This process was too busy to save for 3 ticks, so readers took it as OFF: the rows must say so too.
                 self.presence, _ = pres.back_after_gap(before, now)
             self.presence = pres.step(self.presence, now, off=off, thought=self._thinking, body=body,
-                                      switch=self._switch)
+                                      switch=self._switch, ripe=self._ripe_refs())
             if self.presence.seq != before.seq:
                 logger.info("prime_presence presence=%s activation=%s reason=%s cause=%s body=%s", self.presence.presence,
                             self.presence.activation, self.presence.reason, self.presence.cause_ref or "-", body)
@@ -807,6 +830,8 @@ class PrimeRuntime(MindLoopRuntime):
                         both[it.INTENTIONS_KEY] = self.intentions.model_dump_json()
                     if self._day_letter_on():
                         both[dl.DAY_LETTER_KEY] = self.day_letter.model_dump_json()
+                    if self.agenda is not None:
+                        both[PRIME_AGENDA_KEY] = self.agenda.model_dump_json()
                     await self.bus.redis.mset(both)
                     self._clocks_moved = False
                 else:
@@ -866,10 +891,12 @@ class PrimeRuntime(MindLoopRuntime):
 
     async def think(self, inputs: Any) -> None:
         if not self._presence_on() or self.presence is None:
-            return await super().think(inputs)
+            return await super().think(inputs) if self._still_awake() else None
         await self._presence_step()
         if self._is_off():  # switched off while the tick was reading or bidding
             logger.info("prime_thought_not_started reason=presence_off")
+            return
+        if not self._still_awake():
             return
         self._next_thought_id = new_id()
         self._thinking = f"prime_thought:{self._next_thought_id}"
@@ -882,6 +909,15 @@ class PrimeRuntime(MindLoopRuntime):
         finally:
             self._thinking = None
             self._beat_until = time.monotonic() + BEAT_SLACK_SEC
+
+    def _still_awake(self) -> bool:
+        """False only when a thread alone was to start this thought and it no longer may (Juniper answered it while the bid was out)."""
+        if self.state.pending_changes or not self._agenda_on() or (self._hunger_on() and self._wake_need is not None):
+            return True
+        if self._thread_still_wakes():
+            return True
+        logger.info("prime_thought_not_started reason=thread_no_longer_ripe")
+        return False
 
     async def _beat(self) -> None:
         """A tick can be slow and a thought may wait minutes for a seat, and the loop saves nothing then. Keep the saved
@@ -925,6 +961,7 @@ class PrimeRuntime(MindLoopRuntime):
             await self._forget_presence()
 
     async def _load_records(self) -> None:
+        await self._load_agenda()
         if self._day_letter_on():
             try:
                 raw = await self.bus.redis.get(dl.DAY_LETTER_KEY)
@@ -963,6 +1000,7 @@ class PrimeRuntime(MindLoopRuntime):
         finds it old knows Prime stopped."""
         await super().save()
         await self._presence_step()
+        await self._save_agenda()
         if self._handback_on():
             try:
                 await self.bus.redis.set(TURNS_KEY, self.turn_record.model_dump_json())
@@ -1033,6 +1071,8 @@ class PrimeRuntime(MindLoopRuntime):
         await self._flush_concern_acts()
         if self._hunger_on():
             await self._hunger_upkeep(now, inputs)
+        if self._agenda_on():
+            await self._agenda_upkeep(now)
         if self._stretch_on():
             await self._look_at_stretch(now)
         return inputs, now
@@ -1068,7 +1108,8 @@ class PrimeRuntime(MindLoopRuntime):
         if self._is_off():  # switched off while this tick was reading
             return False
         return wants_to_think(self.state, now, refractory=timedelta(seconds=float(self.s.PRIME_REFRACTORY_SEC)),
-                              need_wake=self._hunger_on() and self._wake_need is not None)
+                              need_wake=(self._hunger_on() and self._wake_need is not None)
+                              or (self._agenda_on() and self._wake_thread is not None))
 
     # --- hunger (integration design Part B; orion/prime/hunger.py) ----------------------------------------
     def _hunger_on(self) -> bool:
@@ -1141,7 +1182,8 @@ class PrimeRuntime(MindLoopRuntime):
         self._needs = hg.compute_needs(self.state, now, self._hunger_inputs, taken_on=taken,
                                        horizon_of=it.horizon_for if self._intentions_on() else None,
                                        events=inputs.events if inputs.event_mode else None,
-                                       evidence_clock=self._evidence_clock_on(), learning=self._learning)
+                                       evidence_clock=self._evidence_clock_on(), learning=self._learning,
+                                       sentinel_road=bool(getattr(self.s, "SENTINEL_HUNGER_ROAD", False)))
         self.state = hg.track_troughs(self.state, self._needs,
                                       events_read=not inputs.event_mode or inputs.events is not None,
                                       hunger_read=self._hunger_inputs is not None and self._hunger_error is None,
@@ -1170,9 +1212,10 @@ class PrimeRuntime(MindLoopRuntime):
         if self._sitting_wake_on():
             # Game company patch 4: each sitting is named by at most 2 thoughts (orion/prime/sitting.py).
             self.state = sw.note_sitting_thought(self.state)
-        if self._hunger_on():
+        if self._hunger_on() or self._thought_thread is not None:
             # Guards 4 and 5: the thought counts for the budget; its content line is recorded as having fired.
-            self.state = hg.note_thought(self.state, started_at, self._thought_need)
+            # One a ripe thread started is on the agenda's own list (8 a day), never on both.
+            self.state = hg.note_thought(self.state, started_at, self._thought_need, agenda=self._thought_thread is not None)
 
     def _pending_count(self) -> int:
         return len(self.state.pending_changes)
@@ -1186,19 +1229,22 @@ class PrimeRuntime(MindLoopRuntime):
     def _woke_note(self) -> str:
         """Why this thought woke (the act's close note). A need wake starts ``woke: need:<name> <ref>`` (the stable
         trace the roundup counts, orion/prime/hunger.py); a change wake is ``woke: <changes>`` as before."""
-        self._thought_need = None
+        self._thought_need = self._thought_thread = None
         threshold = float(getattr(self.s, "PRIME_HUNGER_THRESHOLD", hg.THRESHOLD))
         texts = [c.text for c in self.state.pending_changes]
         if self._hunger_on() and self._wake_need is not None and (not texts or self._wake_need.damped >= threshold):
             self._thought_need = self._wake_need
         self._wake_data = wake_fields(self.state.pending_changes, woke_need=self._thought_need,
                                  needs=[n for n in self._needs if n.damped >= threshold] if self._hunger_on() else [],
-                                 dropped=self.state.pending_dropped)
+                                 dropped=self.state.pending_dropped, threads=self._ripe())
         if self._thought_need is not None:
             changes = woke_note(texts)[len("woke: "):] if texts else ""
             if len(changes) > 100:
                 changes = changes[:97] + "..."
             return hg.woke_prefix(self._thought_need) + (f" (also: {changes})" if changes else "")
+        if self._wake_data is not None and self._wake_data["wake_road"] == "agenda":
+            self._thought_thread = self._wake_data["wake_ref"].removeprefix(THREAD_REF)
+            return f"woke: {self._wake_data['wake_reason']} {self._wake_data['wake_ref']}"
         return woke_note(texts)
 
     def _new_thought_id(self) -> str:
@@ -1282,7 +1328,7 @@ class PrimeRuntime(MindLoopRuntime):
         return parse_answer(parsed)
 
     async def _after_think(self) -> None:
-        self._thought_need, self._shown_needs, self._wake_data = None, [], None
+        self._thought_need, self._shown_needs, self._wake_data, self._thought_thread = None, [], None, None
         if self._stretch_shown is not None:
             # The model saw the stretch but the thought did not conclude (preempted, an unusable answer), or the close
             # post failed: it was read either way.
@@ -1856,6 +1902,7 @@ class PrimeRuntime(MindLoopRuntime):
         if self._contest_on():
             inputs.standings = slots.standing_lines(self.state, now, taken_on=self._taken_on())
             inputs.waiting = slots.waiting_lines(self.state, now)
+        processes_shown = await self._read_processes(inputs, now) if self._agenda_on() else None
         frame = build_frame(self.state, inputs)
         # The choice point's options: the concerns this frame shows, captured now (the answer may add or drop).
         shown = shown_concerns(self.state.concerns)
@@ -1865,7 +1912,8 @@ class PrimeRuntime(MindLoopRuntime):
                                                     needs=inputs.needs is not None,
                                                     evidence_clock=inputs.evidence_clock,
                                                     contest=self._contest_on(),
-                                                    stretch=bool(episode_ids(inputs.stretch))), frame)
+                                                    stretch=bool(episode_ids(inputs.stretch)),
+                                                    processes=processes_shown is not None), frame)
         if reply.kind == "model":
             need = self._thought_need  # its ref is cut at REF_CAP, so the listed refs are too: the two must compare equal
             self._thought_attention = {
@@ -1877,7 +1925,7 @@ class PrimeRuntime(MindLoopRuntime):
         reply.context.update(focus_pending=focus_pending, focus_unread=focus_unread,
                              now_shown_id=(orion_now or {}).get("shown_id"),
                              now_event_ids=shown_experience_ids(inputs),
-                             receptors=receptors, shown_concerns=shown,
+                             receptors=receptors, shown_concerns=shown, shown_processes=processes_shown,
                              ranked_event_ids=event_ids(inputs) if inputs.event_mode else [],
                              event_families=event_families(inputs.events) if inputs.event_mode else {},
                              care_promoted_events=care_promoted_events(inputs.events) if inputs.event_mode else set())
@@ -2274,6 +2322,10 @@ class PrimeRuntime(MindLoopRuntime):
             verb, ref = "regulate", f"physiology_family:{move.family}"
         elif isinstance(move, TakeOnMoveV1):
             verb, ref = "make", f"{it.OBJECT_PREFIX}{move.concern_id}"
+        elif isinstance(move, CommissionLookMoveV1):
+            verb, ref = "look", f"{REQUEST_REF}{thought_id}"
+        elif isinstance(move, SteerMoveV1):
+            verb, ref = "look", f"steer:{move.action}:{move.thread_id or move.request_id}"
         else:
             verb = "ask"
             ref = f"curiosity_focus:{prime_focus_id(question=move.question, why=move.why, thought_id=thought_id)}"
@@ -2281,7 +2333,7 @@ class PrimeRuntime(MindLoopRuntime):
         if self._admit(d):
             return None
         logger.info("prime_act_refused verb=%s gate=%s", verb, d.label() if d else "-")
-        what = {"regulate": "signals", "make": "take-ons"}.get(verb, "questions")
+        what = {"regulate": "signals", "make": "take-ons", "look": "looks"}.get(verb, "questions")
         return gate_why(d, self.gate.probe_interval_sec).replace("these", f"my {what}", 1)
 
     async def _flush_concern_acts(self) -> None:
@@ -2334,6 +2386,7 @@ class PrimeRuntime(MindLoopRuntime):
         focus_pending = reply.context.get("focus_pending")
         # Two shown reads, one cite list: a cite must be in one of them, and is posted against the one that held it.
         now_ids, stretch_ids = reply.context.get("now_event_ids"), self._stretch_note_ids
+        processes_shown = reply.context.get("shown_processes")
         citable = None if now_ids is None and not stretch_ids else list(dict.fromkeys([*(now_ids or ()), *stretch_ids]))
         applied = apply_answer(self.state, answer, now=now, arc_ids=inputs.arc_ids, focus_pending=focus_pending,
                                focus_unread=reply.context.get("focus_unread"),
@@ -2341,6 +2394,7 @@ class PrimeRuntime(MindLoopRuntime):
                                event_wants=listed_wants(inputs.events) if inputs.event_mode else None,
                                take_on_check=self._take_on_check(now) if self._intentions_on() else None,
                                shown_experience=citable,
+                               agenda_move_check=self._agenda_move_check(processes_shown, thought_id),
                                evidence_clock=self._evidence_clock_on(), contest=self._contest_on())
         if self._thought_attention is not None:
             # Before any gate clears the move: a move tried and refused is still interest, not silence. So is a concern
@@ -2357,6 +2411,7 @@ class PrimeRuntime(MindLoopRuntime):
         self.state = applied.state.model_copy(update={"last_thought_id": thought_id})
         if self._intentions_on():
             await self._let_go_dropped(answer, now)
+        threads_note = await self._answer_threads(answer.threads, processes_shown, thought_id)
         if applied.move is not None and applied.refs:
             unopened = await self._unresolved(applied.refs)
             if unopened:
@@ -2367,13 +2422,17 @@ class PrimeRuntime(MindLoopRuntime):
             if gate_refusal:
                 applied.move, applied.refs = None, []
                 applied.move_refusal = gate_refusal
+        if isinstance(applied.move, (CommissionLookMoveV1, SteerMoveV1)):
+            why = await self._agenda_move(applied.move, processes_shown, thought_id=thought_id, thought_act_id=act.act_id, added=applied.added)
+            if why:
+                applied.move, applied.move_refusal = None, why
         if applied.move_refusal:
             self.state = _with_outcome_line(self.state, f"my move was not sent: {applied.move_refusal}")
         if isinstance(applied.move, RegulateMoveV1):
             await self._regulate(applied.move, thought_id=thought_id, thought_act_id=act.act_id, now=now)
         elif isinstance(applied.move, TakeOnMoveV1):
             await self._take_on(applied.move, thought_id=thought_id, now=now)
-        elif applied.move is not None:
+        elif isinstance(applied.move, CuriosityFocusMoveV1):
             await self._nominate(applied.move, thought_id=thought_id, thought_act_id=act.act_id, now=now,
                                  refs=applied.refs)
         # What the thought used from the now (never fails the thought); the server's verdict goes on the act note.
@@ -2383,7 +2442,7 @@ class PrimeRuntime(MindLoopRuntime):
         stretch_use = await self._close_stretch(stretch_cites, thought_id)
         if stretch_cites:
             use = f"{use}, stretch {stretch_use}" if now_cites else f"stretch {stretch_use}"
-        note = summary_note(applied, now_use=None if use == "none" else use)
+        note = summary_note(applied, now_use=None if use == "none" else use) + (f"; {threads_note}" if threads_note else "")
         if self._hunger_on():
             # Guard 1: shown needs and nothing changed (no move sent, no concern added or dropped) -> halve them.
             acted = applied.move is not None or bool(applied.added) or bool(applied.dropped)

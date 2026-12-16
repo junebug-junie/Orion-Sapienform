@@ -164,7 +164,7 @@ frame says the stretch was not read. Design: `docs/superpowers/specs/2026-12-11-
 
 **Why a thought woke, as data (`orion/prime/wake.py`, issue #5156).** Each waiting change is a record: its sentence, a code
 from a fixed list, the stored record behind it and a time. A thought's act note ends with `wake_data: {...}`, and the
-`prime_thought` experience carries it as `wake_road` (`hunger` or `change`), `wake_reason`, `wake_ref` and `wake_also` (everything
+`prime_thought` experience carries it as `wake_road` (`hunger`, `change` or `agenda`), `wake_reason`, `wake_ref` and `wake_also` (everything
 else that waited). Hunger goes before a change; the oldest change is the reason. The 24 a day are the `hunger` rows plus
 the `change` rows. A permission answer has no `wake_road`. A call that records a change with no listed code fails
 `orion/prime/tests/test_prime_wake.py`; a reason outside the list is stored as `unlisted`.
@@ -196,6 +196,28 @@ the next letter names it.
 they do not know. Rebuild those three before orion-mind (`scripts/service_rebuild_paths.yaml` does). To go back to an
 orion-mind from before issue #5156: stop orion-mind, run `scripts/prime_state_to_plain.py --redis-url <url> --apply`, then start the
 old image. Without that step Prime starts empty and loses the concerns it holds.
+
+**The work agenda (issue #5158, `app/prime_agenda.py`, rules in `orion/prime/agenda.py`, on when `PRIME_EXPLORER_URL` is set).** What the
+explorers and sentinels found, grouped into threads that Prime can answer. orion-mind alone writes it: Redis `orion:prime:agenda`
+(`PrimeAgendaV1`), with a nudge on the bus channel of the same name after each change, and a save every minute so that `as_of` shows it is alive.
+
+- **Read.** `GET /exploration/findings` on orion-explorer, at once after `orion:exploration:finding` and every minute, always from 72 h back.
+  What Orion holds comes from orion-durable-runs `GET /working-context`. When that can not be read, Prime's own concerns and open questions count.
+- **An agenda that can not be read is never replaced.** Nothing is admitted, answered or saved, `GET /agenda` answers 503 with the reason, and
+  the frame says so. A value that does not parse stays until someone repairs or removes the key.
+- **Wakes.** Hunger goes first, then a change, then a ripe thread. At most `AGENDA_DAILY_BUDGET` (8) in 24 h on a list of its own. Also held by the
+  5-minute spacing, a Juniper turn, the self-monitor, the body bid, and a strained or unread body. A thread that is held stays ripe and presence
+  stays `gathering`. `AGENDA_WAKES=false`: findings are kept and shown and start nothing.
+- **OFF.** Nothing is read or admitted, and the clocks stop. Juniper's answers still count.
+- **The frame** has WHAT YOUR PROCESSES ARE DOING in every thought (`orion/prime/processes.py`, reads in `app/process_reads.py`). A part that is empty
+  says so, and a part that could not be read says that. The mode of a look is never read.
+- **Answers.** `threads` in Prime's reply: keep, set aside, join, split, accept, each read alone. A bad one becomes a line in the next frame. Two
+  larger moves: `commission_look` and `steer`, both verb `look` in the act ledger. No share of them is held back at random.
+- **`commission_look` runs through cortex** (`skills.exploration.commission_look.v1`). orion-mind waits up to 20 s for orion-cortex-exec, whose verb posts
+  the look back to `POST /agenda/looks`. Only a look this process waits for is taken. No answer in time is not a yes and is not tried again.
+- **Accept** is also told to orion-prediction (`POST /scouts/regions/{id}/accept`), for up to 2 h until it has it.
+- **`POST /agenda/{id}/answer`** is Juniper's: `{action, reason, item_ids, with_thread_id, prefer_refs, avoid_refs, domains}`, where the id is a thread or the
+  `request_id` of a look. Other containers get 403 (`app/caller.py`); Hub comes from the host and may. 409 says why the rules refuse it.
 
 **Earlier hunger reads.** When orion-durable-runs says on `orion:temporal_self:surprise` that it stored a surprise hunger counts,
 the next tick starts at once and reads hunger. The message carries ids only. Without it, the read happens at its usual time
@@ -345,6 +367,11 @@ for slack by design.
 | `PRIME_HUNGER_DAILY_BUDGET` | `24` | thoughts in any 24 h before only a change wakes Prime |
 | `PRIME_HUNGER_READ_SEC` | `300` | how often surprise and connection are read from durable-runs |
 | `PRIME_PREDICTION_URL` | `http://orion-athena-prediction:8132` | orion-prediction, for the learning need (`GET /learning-progress`, on the hunger clock); empty = off |
+| `PRIME_EXPLORER_URL` | `http://orion-athena-explorer:8133` | orion-explorer, for the work agenda; empty = no agenda, no section in the frame |
+| `AGENDA_WAKES` | `true` | a ripe thread may start a thought |
+| `AGENDA_DAILY_BUDGET` | `8` | thoughts the agenda may start in any 24 h, beside hunger's 24 |
+| `AGENDA_ITEM_TTL_HOURS` | `72` | how long a finding, a kept thread or a commissioned look waits |
+| `SENTINEL_HUNGER_ROAD` | `false` | a sentinel's changes also feed the surprise need; a decision for Juniper |
 | `PRIME_SETTLE_INTERVAL_SEC` | `300` | how often open questions are checked against curiosity's runs |
 | `PRIME_LLM_ROUTE` | `prime` | gateway route (config/gpu_pool.yaml) |
 | `PRIME_BID_LANE` | `chat` | lane named in the bid and shown in the frame |

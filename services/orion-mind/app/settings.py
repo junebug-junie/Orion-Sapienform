@@ -245,6 +245,17 @@ class Settings(BaseSettings):
     PRIME_HUNGER_READ_SEC: float = Field(default=300.0, ge=15.0, alias="PRIME_HUNGER_READ_SEC")
     # orion-prediction base URL for the learning need (GET /learning-progress, choice-as-EFE Step 1). Empty = off.
     PRIME_PREDICTION_URL: str = Field(default="http://orion-athena-prediction:8132", alias="PRIME_PREDICTION_URL")
+    # The work agenda (issue #5158, app/prime_agenda.py). Where the explorers' findings are read (GET /exploration/findings). Empty = the agenda is
+    # off: no read, no section in the frame, no thread, no wake.
+    PRIME_EXPLORER_URL: str = Field(default="http://orion-athena-explorer:8133", alias="PRIME_EXPLORER_URL")
+    # May a ripe thread start a thought? false = findings are still read, grouped and shown, and start nothing.
+    AGENDA_WAKES: bool = Field(default=True, alias="AGENDA_WAKES")
+    # Thoughts the agenda may start in any 24 h, beside PRIME_HUNGER_DAILY_BUDGET and never counted in it.
+    AGENDA_DAILY_BUDGET: int = Field(default=8, ge=0, alias="AGENDA_DAILY_BUDGET")
+    # How long a finding, a kept thread or a look Prime asked for waits before it expires. The clock stops while Prime is OFF.
+    AGENDA_ITEM_TTL_HOURS: float = Field(default=72.0, gt=0.0, alias="AGENDA_ITEM_TTL_HOURS")
+    # Do a sentinel's changes also feed the surprise need (orion/prime/hunger.py sentinel_counts)? Ships false: a decision for Juniper.
+    SENTINEL_HUNGER_ROAD: bool = Field(default=False, alias="SENTINEL_HUNGER_ROAD")
     # Personality rev 4 (docs/superpowers/specs/2026-10-16-orion-dynamic-personality-graph-design.md): Prime's
     # thought frame shows at most 2 "tending:" lines (orion/prime/tending.py), read from durable-runs
     # PRIME_DURABLE_RUNS_URL/personality/frame: choice-built tendencies with >= 10 weighted choices. No shadow.

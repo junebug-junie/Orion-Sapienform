@@ -14,7 +14,7 @@ from test_prime_loop import SETTINGS, T0, runtime
 
 KEEP = {"reading": "someone is playing"}
 # An answer Prime cannot use: the thought closes, its pending changes stay for the next try.
-BAD = {"reading": "x", "concerns": {}, "move": {"kind": "none"}}
+BAD = {"reading": "x", "concerns": {"add": [{"text": ""}]}}
 
 
 def _on(rt, on=True):

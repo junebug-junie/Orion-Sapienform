@@ -16,6 +16,9 @@ on:
       - 'orion/core/redact.py'
       - 'orion/fcc/claude_spawn.py'
       - 'services/orion-room-companion/**'
+      # tests/test_orion_pronouns.py reads the consult prompt and Orion's stated pronouns.
+      - 'orion/consult/core.py'
+      - 'config/person_model/people.yaml'
       - 'services/orion-harness-governor/app/claude_tools_listener.py'
       - 'services/orion-harness-governor/app/main.py'
       - 'services/orion-harness-governor/tests/test_claude_tools_listener.py'

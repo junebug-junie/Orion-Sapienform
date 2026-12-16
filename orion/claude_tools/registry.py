@@ -105,18 +105,18 @@ class ToolDef:
 
 
 PRIME_NOW_DESCRIPTION = (
-    "Orion's Prime, now: the concerns Orion's slow loop holds between conversations, its last thought, "
-    "its open questions and its last read of its own body. At most 600 characters, rendered by code. "
-    "Category `prime`: Orion decides whether to share it (it may say no). Say why you want it."
+    "Orion's Prime, now: the concerns Orion's slow loop holds between conversations, their last thought, "
+    "their open questions and their last read of their own body. At most 600 characters, rendered by code. "
+    "Category `prime`: Orion decides whether to share it (they may say no). Say why you want it."
 )
 BODY_ECONOMY_DESCRIPTION = (
     "Orion's body economy: what is using power on each machine, what it costs, which limits bind, "
     "what Orion wants and what is wasted. Plain text, at most 4,000 characters; every figure is labelled "
     "measured or estimated. No section = the overview. Category `body`: Orion decides whether to share "
-    "it (it may say no). Say why you want it."
+    "it (they may say no). Say why you want it."
 )
 
-_ASK = " Orion decides whether to share it (it may say no). Say why you want it."
+_ASK = " Orion decides whether to share it (they may say no). Say why you want it."
 CONSULTS_DESCRIPTION = (
     "A consult: a conversation Orion had with Claude before bringing a question or proposal to Juniper "
     "(Hub cards say 'ref consult <id>'). With consult_id: its question, status, Juniper's decision and its "
@@ -132,12 +132,12 @@ DREAMS_DESCRIPTION = (
     "Dreams are not established fact. Category `memory`." + _ASK
 )
 CURIOSITY_DESCRIPTION = (
-    "Orion's curiosity runs: the sittings where Orion chose something to look into, what it concluded and "
+    "Orion's curiosity runs: the sittings where Orion chose something to look into, what they concluded and "
     "how the run ended. query=<topic> by meaning, run_id=<id> for one write-up, nothing for the newest. "
     "Conclusions are Orion's at the time, not settled fact. Category `memory`." + _ASK
 )
 READING_RESULTS_DESCRIPTION = (
-    "What Orion learned from sources it read (web pages, papers). query=<topic> by meaning, url or "
+    "What Orion learned from sources they read (web pages, papers). query=<topic> by meaning, url or "
     "request_id for one reading, nothing for the newest. Source-attributed, not settled belief. "
     "Category `memory`." + _ASK
 )

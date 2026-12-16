@@ -59,6 +59,8 @@ on:
       - "services/orion-sql-db/manual_migration_experience_shown_closed_v1.sql"   # #3498: closed_at, the cursor
       - "orion/integration/coverage.py"   # NOW_READS_SQL: checked by test_experience_now_postgres.py
       - "orion/attention/win_offers.py"   # the attention winner test (tests/test_attention_win_offers.py)
+      - "orion/attention/win_report.py"   # reads its result (tests/test_attention_win_report.py)
+      - "orion/attention/tests/test_win_*.py"
       - "services/orion-sql-db/manual_migration_attention_win_offer_v1.sql"
       - "services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql"   # what each Prime thought was woken by
       - "services/orion-sql-db/manual_migration_temporal_self_v1.sql"
@@ -257,6 +259,8 @@ on:
       - "services/orion-sql-db/manual_migration_experience_shown_closed_v1.sql"   # #3498: closed_at, the cursor
       - "orion/integration/coverage.py"   # NOW_READS_SQL: checked by test_experience_now_postgres.py
       - "orion/attention/win_offers.py"   # the attention winner test (tests/test_attention_win_offers.py)
+      - "orion/attention/win_report.py"   # reads its result (tests/test_attention_win_report.py)
+      - "orion/attention/tests/test_win_*.py"
       - "services/orion-sql-db/manual_migration_attention_win_offer_v1.sql"
       - "services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql"   # what each Prime thought was woken by
       - "services/orion-sql-db/manual_migration_temporal_self_v1.sql"
@@ -339,6 +343,10 @@ jobs:
           ORION_ADMISSION_TEST_DSN: postgresql://postgres:admission-test@127.0.0.1:5432/admission_test
         run: |
           cd services/orion-durable-runs && python -m pytest tests -q -p no:cacheprovider
+      - name: The attention winner test's rules, and the rules that read its result (pure)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest -q -p no:cacheprovider orion/attention/tests/test_win_offers.py orion/attention/tests/test_win_report.py
       - name: The working context's formula and its replay (pure)
         env:
           PYTHONPATH: ${{ github.workspace }}

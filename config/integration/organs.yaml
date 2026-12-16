@@ -349,6 +349,7 @@ organs:
     reads_now: null
     exempt_read: "Stage C runs in shadow, and code would pick the cite: no model reads the list. A use row is not harmless: the first one settles an open output_used act as used (orion/grammar/output_used.py), so a chance meeting of a look and a shown row would grade Orion's real acts. It comes with the delivery of Stage D (issue #5158), once such a use is kept out of that grade."
     exempt_emit: "Stage C runs in shadow: a finding stays in exploration_finding, which Orion can read, and reaches neither the now nor Prime. Delivery is Stage D (issue #5158): that patch adds the TemporalSourceKind and its reader and removes this exemption. Writing findings into temporal_self_event before anyone has read a week of them would put unproven output into every organ's now."
+    channels: ["orion:exploration:finding"]
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:
@@ -369,6 +370,7 @@ exempt_channels:
   "orion:causal_geometry:structure": "measurement, not experience: an hourly Layer 2 reading of how tied Orion's channels are (causal geometry Patch 4, issue #3291), computed from rows other organs already wrote; Hub display only, no organ reads it to decide until a feature passes the metric gate for wiring (spec non-goal). Review by 2027-03-09: an organ reading it as evidence (as field_topology_plasticity reads Layer 1 snapshots) ends this exemption (Orion's review of PR #4846)"
   "orion:bus:tract": "measurement, not experience: closed thought-path segments from the bus mirror (mind atlas Patch 1, PR #4942), stored in bus_tract for the atlas. No organ reads this channel to decide"
   "orion:mind_atlas:batch": "measurement, not experience: mind atlas contacts, concepts, and measures (Patch 2 of docs/superpowers/specs/2026-12-10-mind-atlas-design.md). The reducer reads other organs' rows. Nothing reads this channel to decide. Orion's now is a later patch."
+  "orion:prime:agenda": "transport, not a new experience: a nudge that the saved work agenda changed (issue #5158). What Orion lived is the finding (organ exploration) and the thought that answered it (prime_thought); the items are the bookkeeping between them"
   "orion:prime:presence": "measurement, not experience: whether Prime is present and how active (issue #5156), one row per change in prime_presence_event. The thoughts themselves are Prime's experience and are already prime_thought rows. Writing presence too would tell each thought twice"
   "orion:temporal_self:surprise": "transport, not a new experience: the ids of Temporal Self rows that were just stored, so Prime reads them sooner (issue #5156)"
   "orion:dig:project": "lifecycle mirror of dig project open/close (orion_project via sql-writer). Experience is the closed step (orion_project_step, organ projects), not this channel."

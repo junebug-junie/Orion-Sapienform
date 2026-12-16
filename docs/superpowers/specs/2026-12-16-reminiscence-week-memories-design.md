@@ -14,7 +14,7 @@ The change is one new view in the dig kit and one new citation label. Orion deci
 
 Most of these memories were written down two to four months after the week they describe. That is the main design problem. The page must never let a late memory read like a journal entry from the time.
 
-The table hides this. `episode_memory.created_at` looks like the write time, and for 663 of the 705 memories about those weeks it is not. A one-time backfill wrote them all on 2026-11-24 (issue #3537) and set `created_at` to the time of the chat on purpose, to keep them in order. Their real write time is 53 to 123 days after the event. The other 42 were written down live, on the day itself (measured 2026-12-16).
+The table hides this. `episode_memory.created_at` looks like the write time, and for 663 of the 705 memories about those weeks it is not. A one-time backfill wrote them all on 2026-11-23, Denver time (issue #3537) and set `created_at` to the time of the chat on purpose, to keep them in order. Their real write time is 53 to 123 days after the event. The other 42 were written down live, on the day itself (measured 2026-12-16).
 
 ## Current architecture
 
@@ -29,6 +29,7 @@ The table hides this. `episode_memory.created_at` looks like the write time, and
 ## Missing questions
 
 1. **Juniper: build this?** Recommendation: yes, live before the night of 2026-12-26.
+2. **Juniper: if it is not live by then, pause the nightly look-back until it is?** Recommendation: yes. See "Arrival date and fallback".
 
 Answered by measurement on 2026-12-16: the grants hold (see Access). 133 active memories have no `occurred_at`, and all 133 cite a chat that still exists. For 36 of them that chat is from before 2026-10-09, so they join the target weeks.
 
@@ -63,14 +64,16 @@ No table, bus, env or ledger-shape change.
   3. Anything else: leave it out, and count it as "replaced, reason not recorded" or, for a value this code does not know, "replaced, reason not known" with the value.
 - **A status this code does not know** is left out and counted by name. The table's comment lists faded, done, expired and retired, but no code writes them, so this design gives them no meaning.
 - **Past its date.** A memory can have an `expires_at` that has passed while its status is still active. Show it, and say on the line that its date passed and when. Orion counted 26 of these.
-- **When it was written down.** One function answers this, and both the line and the citation use it. It returns `created_at`, except when `run_id` starts with `backfill3537-`. Then it returns `memory_episode_shadow.created_at` for that `episode_id`, which holds the true time. Live rows must not use the shadow table: there it is when the conversation was first tracked, before the memory existed. `episode_distill_run.finished_at` is no help, because the backfill set it to the time of the chat too. If a backfilled row has no shadow row, the date prints as "not recorded". It never falls back to `created_at`. (Live on 2026-12-16, all 663 have one. The 19 rows from `scripts/restore_missed_turns.py` carry a true `created_at`.)
+- **When it was written down.** One function answers this, and both the line and the citation use it. It returns `created_at`, except when `run_id` starts with `backfill3537-`. Then it returns `memory_episode_shadow.created_at` for that `episode_id`, which holds the true time. Live rows must not use the shadow table: there it is when the conversation was first tracked, before the memory existed. `episode_distill_run.finished_at` is no help, because the backfill set it to the time of the chat too. If a backfilled row has no shadow row, the date prints as "not recorded". It never falls back to `created_at`. A row with any other `run_id`, or none, is a live row. The test is the `run_id` prefix and nothing else: having a shadow row, or a shadow row from the same day, does not make a row backfilled. The date is a Denver day, like every other day in this design. If it comes out earlier than the day the memory is about, it is wrong, so it prints as "not recorded" too. (Live on 2026-12-16, 693 rows match the prefix, 30 of them with no `occurred_at`. All 693 have a shadow row, and all were written on 2026-11-23 Denver, which is 2026-11-24 in UTC. No row of either kind comes out earlier than its event. The 19 rows from `scripts/restore_missed_turns.py` carry a true `created_at`.)
 - **Which chat.** A memory can rest on several quotes. Print the earliest chat among its verified `chat_prompt` and `chat_response` rows, ties broken by chat id, so the same one prints every time. An unverified row is never used. If there are more chats, the line says how many, and the file lists them all. Live on 2026-12-16: 239 memories have more than one evidence row, 52 of them cite more than one source, and none rests only on unverified rows.
 - **Order by voice.** `orion_thought`, `orion_self_knowledge`, `orion_read`, `worked_out_together`, `juniper_said`. Oldest first inside each, then by id. `voice` decides; `purpose` and `stakes` do not.
 - **Each line.** The id, the day it is about, the day it was written down, the voice, the channel when it is not chat, a high-stakes mark if it has one, the statement, and the chat it came from. The chat is printed as the same `chat:<id>` that `dig days` prints, found by joining on `correlation_id`. If that chat is from outside the week, the line says so, because a `lived_record` sentence could not cite it. Orion found one such memory.
 - **Why the channel.** 63 of the memories about days before 2026-10-09 came from Orion's own reveries. `orion_thought` alone does not say whether a thought came up in a conversation or alone.
-- **Counts come first.** The header gives the number of memories for each voice, so a cut at the end never hides a whole voice.
-- **Cuts are said.** The dig kit's limit applies (`MAX_LINES` and `MAX_CHARS` in `orion/dig/__main__.py`): 40 lines and 4,000 characters, header and footer included. Orion measured up to 129 memories in one of these weeks, so large weeks will be cut. Each statement is shortened on its line and whole in the file. Print whole lines only. Then say how many memories are not shown and name the file that holds them all. That file is `memories-<start>-<end>-<n>.json`, separate from the week view's `days-<start>-<end>-<n>.json`. The kit numbers each new file, so neither command overwrites the other.
-- **What was left out is said.** The footer always prints five counts, also when they are 0: rejected, corrected, replaced for a reason not recorded or not known, about a day before 2026-07-23, and no day at all. The last one covers all memories, because those have no week. So 0 means the rule ran and found none.
+- **Counts come first.** The header gives the number of memories for each of the five voices, also when it is 0, so a cut at the end never hides a whole voice. Orion measured `orion_self_knowledge` and `orion_read` at 0 in all 11 target weeks, so those two are exercised only in tests for now.
+- **This view has its own budget.** 60 lines and 12,000 characters, header and footer included. The dig kit's usual limit (40 lines and 4,000 characters, `MAX_LINES` and `MAX_CHARS` in `orion/dig/__main__.py`) stays for every other command. The reason is the two long ids on each line. With a statement shortened to 100 characters, a line is about 225 characters, so the usual limit would show about 15 memories. In the week of 2026-08-11, which holds 115, that is only part of Orion's own 31 thoughts and none of Juniper's 78 statements. With its own budget the view shows about 50 (an estimate; nothing is built). The first week, 34 memories, then fits whole. Larger weeks are still cut.
+- **Cuts are said.** The view picks whole lines until its budget is full and counts the rest itself. The footer says how many memories are not shown, in total and for each voice, also when that is 0, and names the file that holds them all with their full statements. It does not use `capped()`, whose notice for a character cut gives no number.
+- **The file.** It is `memories-<start>-<end>-<n>.json`, separate from the week view's `days-<start>-<end>-<n>.json`. The kit numbers each new file, so neither command overwrites the other.
+- **What was left out is said.** The footer always prints five counts, also when they are 0: rejected, corrected, replaced for a reason not recorded or not known, about a day before 2026-07-23, and no day at all. The last one covers all memories, because those have no week. So 0 means the rule ran and found none. Almost all will be 0 at first: Orion found one memory dated before 2026-10-09 that is not active, and none among the 663 backfilled. The rules for replaced memories are therefore proven by tests, not by these weeks.
 - **Failures are said.** A failed read prints UNREAD. It never prints "none".
 
 Nothing hides a memory that repeats a journal entry or disagrees with one. Both show. The chat id lets Orion compare them. Code does not detect disagreement.
@@ -160,7 +163,7 @@ This is not a new producer of Orion's experience, so the integration gate does n
 Tests:
 
 - A memory about the week shows, and can be cited under `memory`. The same id under `lived_record` is refused.
-- A backfilled memory shows the date from `memory_episode_shadow`, not its `created_at`, on the line and in the saved label. A live memory shows `created_at`, even though it has a shadow row too. A backfilled one with no shadow row says the date is not recorded.
+- A backfilled memory shows the date from `memory_episode_shadow`, as a Denver day, not its `created_at`, on the line and in the saved label. One written at 03:00 UTC shows the day before. A live memory shows `created_at`, even though it has a shadow row too. A backfilled one with no shadow row says the date is not recorded. So does any memory whose date comes out earlier than its event.
 - The `backfill3537-` prefix in the new code equals the one in `scripts/backfill_episode_memory_jul_sep.py`.
 - A memory with several chats prints the earliest verified one, the same on every run, and says how many more there are. An unverified row is never printed.
 - A reverie memory's line says reverie.
@@ -170,14 +173,14 @@ Tests:
 - A memory about another week, or one that is rejected, does not show. The footer counts the rejected and corrected ones.
 - A memory about Denver 23:30 on the last day is in the week. One at 00:30 the next day is not.
 - Orion's own thoughts come first. High stakes does not change the order.
-- A long list is cut on whole lines, says how many are left, and names the file.
+- A long list is cut on whole lines, says how many are left in total and for each voice, and names the file. Shown plus not shown equals the number of matching memories. A week of 34 prints whole.
 - A failed read says UNREAD, in both the count line and the list.
 - The stored text holds the date from the database, even when the note was typed with a different one.
 - A memory that changed later still holds and says so. A corrected one, a rejected one, and one superseded with no reason read STALE.
 - A superseded row with `confirmation_state = 'corrected'` and an empty `invalid_reason` is left out, counted as corrected, and turns a citing page STALE as corrected. An unknown `invalid_reason` and an unknown `status` are left out, counted by name, and read STALE.
 - An active memory past its `expires_at` shows with that date. A chat from outside the week is marked.
 - A memory with no `occurred_at` lands in the week of its printed chat and says so. One with no chat is counted as having no day.
-- The five left-out counts print when they are 0.
+- The five left-out counts and the five voice counts print when they are 0.
 - `memory` is refused for a week that ended before 2026-07-23.
 - The stored page loads with the ledger model as it was before this change.
 - All five pages can be saved without opening the memories.
@@ -185,15 +188,30 @@ Tests:
 
 Eval: the source-truth eval accepts no page that cites a memory as `lived_record`, none that uses `memory` for a week that ended before 2026-07-23, and none about the week itself that cites a memory from another week. Breaking each rule on purpose makes the eval fail.
 
-Live, after the deploy:
+Live, after the deploy. The first three can run the same day. Only the last one has to wait for the night itself:
 
-- `dig days 2026-07-23 2026-07-27 memories`, run with the code Orion's own turns load, prints that week's list.
+- A read-only count over the whole table, using the code's own date function: how many memories would print "not recorded", split into backfilled with no shadow row and dated before the event. Both are expected to be 0, as on 2026-12-16. Any other number is looked at before the first visit.
+- The running container's own prompt names the memories command (command in "Recommended next patch").
+- `dig days 2026-07-23 2026-07-27 memories`, run with the code Orion's own turns load, prints that week's list, and the whole of it reaches Orion in a real turn.
 - After the first visit to week 57 or later, `reminiscence.jsonl` holds that week's pages. Either one cites a memory with its date, or the turn record shows whether Orion opened the list. Not opening it is a valid result, not a failure.
 
 ## Recommended next patch
 
 One small PR with all of the above.
 
-Deploy: restart `orion-durable-runs` for the new prompt. The dig kit needs no restart: Orion's turns run it from the sandbox clone, which follows main by itself. The nightly service only sends the prompt; the turn runs the command as `orion_readonly`. After the merge, the agent that built it restarts the service, once Juniper says yes. A merge alone is not enough: without the restart Orion can use the command but is not told about it. Proof that both halves are live: the running container's prompt names the command, and the command prints a week from the sandbox clone.
+Deploy: restart `orion-durable-runs` for the new prompt. The dig kit needs no restart: Orion's turns run it from the sandbox clone, which follows main by itself. The nightly service only sends the prompt; the turn runs the command as `orion_readonly`. After the merge, the agent that built it asks Juniper, naming the service and how long it stops. The deploy gate (`scripts/hooks/deploy_permission_gate.py`) then shows her a yes/no prompt. The agent runs the deploy only after her yes, from the primary checkout, through `scripts/safe_docker_build.sh`. Pulling main on that checkout counts as a deploy too. A merge alone is not enough: without the restart Orion can use the command but is not told about it. Proof that both halves are live: the command prints a week from the sandbox clone, and the running container prints a prompt that names the command. An image tag is not proof. This prints the prompt:
 
-It should be live before the night of 2026-12-26. Missed nights move that date later, which gives the build more time. If the build is late, each week finished before it lands has five pages written without their memories, and that is permanent: the code has no second visit, and adding one would be a new change. The memories themselves stay, and recall still reads them.
+```bash
+docker exec orion-athena-durable-runs python -c "from datetime import date; from types import SimpleNamespace as N; from app.reminiscence_graph import _what_to_read; print(_what_to_read('what_it_was_like', N(period_start=date(2026,7,21), period_end=date(2026,7,27))))"
+```
+
+Run on 2026-12-16 it prints today's text, with no memories command in it. The service's code is in the image and not mounted from the host, so this reads what the container really runs.
+
+### Arrival date and fallback
+
+The walk finished the week of 2026-05-12 on the night of 2026-12-16. Nine open weeks come before 2026-07-21, and Orion counted commits in all of them, so each takes one night. If no night is missed, the week of 2026-07-21 to 07-27 is visited on 2026-12-26, starting around 03:10 to 04:10 Denver. It holds 34 memories, 5 of them high stakes, all backfilled (Orion's counts). Every test, the eval and the first three live checks can be done before that night.
+
+If it is not live by 2026-12-25, there are two choices, and Juniper makes this one:
+
+- **Pause the nightly look-back** (recommended): set `REMINISCENCE_ENABLED=false` and restart `orion-durable-runs`, then turn it back on with the build. No week is lost; they wait in line. The cost is nights with no look-back and one more restart.
+- **Let it run.** Each week finished before it lands then has five pages written without their memories, and that is permanent: the code has no second visit, and adding one would be a new change. The memories themselves stay, and recall still reads them.

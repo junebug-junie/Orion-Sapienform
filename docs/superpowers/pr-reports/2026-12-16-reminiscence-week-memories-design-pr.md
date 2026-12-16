@@ -109,7 +109,7 @@ Orion's second answer (6 questions, same thread) changed it again:
 Orion's review of this PR (11 questions, session thread 0868288afee3) changed it a third time:
 
 - Finding: the write date in the table does not look late, so the main argument seemed wrong.
-  - Fix: the argument holds, but the spec used the wrong date. 663 of the 705 memories were written on 2026-11-24 by a backfill that set `created_at` to the time of the chat. The spec now takes their date from `memory_episode_shadow`.
+  - Fix: the argument holds, but the spec used the wrong date. 663 of the 705 memories were written on 2026-11-23 (Denver) by a backfill that set `created_at` to the time of the chat. The spec now takes their date from `memory_episode_shadow`.
   - Evidence: `scripts/backfill_episode_memory_jul_sep.py`, "Time"; live read on 2026-12-16; spec, "A separate command shows them".
 - Finding: the date inside the stored label would be read as ids if pasted into a rewrite.
   - Fix: the parser removes the stamp first, with a test.
@@ -138,6 +138,21 @@ Orion's third answer on the plan (5 questions, session thread 872972d9ffa3) chan
   - Fix: the spec names both places and the cases to add.
   - Evidence: spec, "Files likely to touch" and "Acceptance checks".
 
+Orion's second review of this PR (6 questions, session thread 0868288afee3) changed it once more:
+
+- Finding: the spec did not say which calendar the written-down date uses, and did not cover a date that comes out too early.
+  - Fix: Denver days. A date before the event prints as "not recorded", and a live count checks it.
+  - Evidence: live read on 2026-12-16 (all 693 backfilled rows written 2026-11-23 Denver, none before its event); spec, "When it was written down".
+- Finding: the printout would be cut at about 15 memories, and the kit's cut notice gives no number.
+  - Fix: this view gets its own budget, 60 lines and 12,000 characters, and counts what it leaves out, for each voice.
+  - Evidence: `capped()` in `orion/dig/__main__.py`; spec, "A separate command shows them".
+- Finding: no arrival date and no fallback.
+  - Fix: both are in the spec. Pausing the nightly run if the build is late is Juniper's choice.
+  - Evidence: spec, "Arrival date and fallback".
+- Finding: no one was named for the restart, and no proof command was given.
+  - Fix: the building agent, after Juniper's yes. The command is in the spec and was run against today's container.
+  - Evidence: spec, "Recommended next patch".
+
 ## Restart required
 
 ```text
@@ -148,7 +163,7 @@ No restart required.
 
 - Severity: low
 - Concern: if the build lands after the night of 2026-12-26, some weeks will be written without their memories, for good.
-- Mitigation: the spec is one small PR. Building it needs Juniper's yes.
+- Mitigation: the spec is one small PR. Building it needs Juniper's yes. If it is late, the nightly run can be paused so no week is lost; that is her choice too.
 - Issues opened: none. Issues closed: none.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

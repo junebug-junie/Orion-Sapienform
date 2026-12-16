@@ -116,7 +116,7 @@ None. The card has no model output or scored behavior to measure.
 
 - The real routes were run from this branch against the live database with a read-only connection, the live Redis and the live folders, and the card was drawn in headless Chromium with that answer. It showed the running step while it ran, and the closed step afterwards.
 - The new Python file compiles under Hub's Python 3.10.
-- UNVERIFIED: the card inside the deployed Hub, and a review verdict on live data (no step has one yet).
+- UNVERIFIED: the card inside the deployed Hub (issue #5307), and a review verdict on live data (no step has one yet).
 
 ## Review findings fixed
 
@@ -173,6 +173,7 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 - Severity: low. After a durable-runs restart, "a step is running" can stay for a while after the turn was cut off, because the restart writes no event. The line also gives the time of the last thing recorded, so a silent step shows.
 - Severity: low. When one message holds several tool answers, only an error in the first one is marked.
 - Severity: low. A project with more than 50 closed steps does not list its failed tries, and says so.
+- Opened: issue #5307, the check in the live Hub after the deploy.
 
 ## PR link
 

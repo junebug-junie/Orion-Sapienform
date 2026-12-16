@@ -18,9 +18,9 @@ Each service is getting its own limited Postgres login, so one faulty service ca
 - The permission check did not see SQL that a service runs from the shared `orion/` folder. Now it follows the imports. Fixes #5056
 - A deploy could replace a working container with one whose login lacked permissions. Now the deploy is refused and the old container stays up. Fixes #5057
 - A read missing from a service's list stayed invisible until the login was live. Now a test fails. Fixes #5038
-- Saving who and what a memory is about is refused, because durable-runs may not read the graph journal: issue #5079. The permission is in the file here. It stays open until it is applied and shown to work.
-- The body page cannot name who used the GPU cards, because durable-runs may not read one view: issue #5274. Same state as above.
-- The three core pages have not been rewritten since 10 December, because durable-runs cannot read their sources: issue #5288. Same state as above.
+- Saving who and what a memory is about is refused, because durable-runs may not read the graph journal: issue #5079. The permission was applied on 2026-12-16 at 21:39 UTC. It stays open until a save is seen to work.
+- The body page cannot name who used the GPU cards, because durable-runs may not read one view: issue #5274. Fixed and closed: after the permission was applied, the live page names the holders of all four cards.
+- The three core pages have not been rewritten since 10 December, because durable-runs cannot read their sources: issue #5288. The permissions are applied. It stays open until the next nightly window (08:00 to 10:00 UTC) shows no refused read.
 - The rewrite's model call also fails on some nights, for another reason: issue #4843. This does not touch that, so a page can still miss a night after the permissions are applied.
 - The saved record of a failed night does not say why it failed: issue #5300. Found in this review, not fixed here.
 
@@ -28,12 +28,11 @@ Each service is getting its own limited Postgres login, so one faulty service ca
 
 - An agent who adds a query to shared code gets a failing test that names the service, the table, the permission and the path that reaches it.
 - A deploy of a service with a missing permission stops before anything is replaced. The message lists what is missing and prints the command that adds it.
-- Once Juniper approves the permissions and they are applied, Orion's core pages, memory referents and the GPU holders on the body page should work again. That is not verified on the running system.
+- The GPU holders on the body page are back. Orion's core pages and memory referents should work again too, but that is UNVERIFIED until the next nightly window and the next save.
 
 ## What this does not do
 
-- It changes nothing on the live database. No permission has been applied.
-- **Until the permissions are applied, the next deploy of orion-durable-runs will be refused.** Apply them before the merge or right after it.
+- The merge changes nothing on the live database. The 11 permissions were applied by hand before it, with Juniper's yes.
 - The check cannot see every query. The gaps are under Risks.
 
 ## Summary
@@ -73,7 +72,7 @@ The grant scan, the role file generator, the registry, the deploy gate run by `s
 ## Schema / bus / API changes
 
 - Added: registry keys `reads_as_orion_readonly` and `scan_exempt`, each tied to the file or definition that holds the SQL. An entry that no longer applies fails the test.
-- Added, for `orion_durable_runs` (not applied yet):
+- Added, for `orion_durable_runs` (applied 2026-12-16 21:39 UTC):
   - SELECT on `durable_run_workflow` (a view), `harness_turn_trace`, `memory_page_review`, `memory_page_veto`, `memory_supersede_eval_run`, `person`, `person_fact`, `self_concept_history`
   - SELECT and INSERT on `substrate_graph_journal`
   - UPDATE on `episode_memory_referent`
@@ -128,6 +127,13 @@ orion-durable-runs:  missing 11 of 230 privileges. Refused, naming each one.
 the other seven:     pass
 ```
 
+After Juniper's yes, the 11 permissions were applied at 21:39 UTC, and both checks were run again:
+
+```text
+role gate: orion_durable_runs holds all 230 privileges the registry lists
+check_postgres_live_drift: ok (no missing grants, no extra grants)
+```
+
 No image was built and nothing was deployed.
 
 ## Review findings fixed
@@ -178,7 +184,7 @@ Second review. It found no privilege that is needed and not granted:
 No restart required.
 ```
 
-One production write is needed, and it waits for Juniper's yes. It sends no password and changes none. From the primary checkout root, once this is merged:
+The one production write is done (2026-12-16 21:39 UTC, with Juniper's yes). It sent no password and changed none. The command, for the record:
 
 ```bash
 cat scripts/sql/2026-12-11_create_role_orion_durable_runs.sql | docker exec -u postgres -i orion-athena-sql-db psql -d conjourney -v ON_ERROR_STOP=1
@@ -186,9 +192,6 @@ cat scripts/sql/2026-12-11_create_role_orion_durable_runs.sql | docker exec -u p
 
 ## Risks / concerns
 
-- Severity: medium
-  - Concern: orion-durable-runs cannot be deployed between the merge and the grants.
-  - Mitigation: the refusal prints the command, the running container stays up, and `ORION_ALLOW_ROLE_NOT_READY=1` overrides it for one command.
 - Severity: medium
   - Concern: the scan does not see a table name or schema that only a placeholder holds, SQL that SQLAlchemy writes from a model, `COPY`, `LOCK TABLE`, `MERGE`, `CREATE` and `ALTER`, a row lock on tables inside a subquery in `FROM`, a table after a subquery and a comma, a row lock added to a query held under a name, the read that `ON CONFLICT ON CONSTRAINT` needs, a table read inside a `WITH` query of the same name, code reached by `getattr` or `importlib`, or a module imported only for what its import does.
   - Mitigation: the two module docstrings list these. A need missed this way still shows up as `permission denied` at run time.

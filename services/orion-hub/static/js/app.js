@@ -12427,6 +12427,18 @@ let chatTurnTimer = null;
     await submitExplicitChatText(text);
   }
 
+  // Another panel says something to Orion as Juniper (rest-mode.js): the same send as the composer, always through
+  // unified chat. Her half-typed draft and attachments stay in the composer.
+  window.OrionHubChat = {
+    busy: () => turnInFlight,
+    say: async (text) => {
+      const draft = chatInput ? chatInput.value : '';
+      const sent = submitExplicitChatText(text, {mode: 'orion', verbs: [], attachments: [], skipRouteDownCheck: true});
+      if (chatInput) chatInput.value = draft;
+      await sent;
+    },
+  };
+
   // --- Audio ---
   function _uint8ToBase64(bytes) {
     let binary = '';

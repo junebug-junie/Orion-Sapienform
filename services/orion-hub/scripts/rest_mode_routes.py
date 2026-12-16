@@ -1,30 +1,41 @@
 """Rest mode switch (Operator Tools, docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md).
 
-- ``GET /api/rest-mode/state``: each host's status and the last changes.
-- ``POST /api/rest-mode/mark``: mark a host as resting, or as waking.
+- ``GET /api/rest-mode/state``: each host's status, the last changes, and the message Orion is owed (``note``).
+- ``POST /api/rest-mode/mark``: mark a host as resting, or as waking. The Hub does not write the record: it asks cortex
+  for ``skills.mesh.rest.v1``, so the act has a trace.
+- ``POST /api/rest-mode/note``: claim that message. The page that gets it sends it through unified chat as Juniper's own
+  message. One claim per note, so two open tabs cannot both send it.
 
-Patch 1 writes the record only. It powers nothing off or on, and the reply says so (``power_control: false``).
+It powers nothing off or on, and the reply says so (``power_control: false``).
 """
 
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
-from orion.rest_mode.state import RESTABLE_HOSTS, request_wake, resting_hosts, set_status
-from orion.rest_mode.store import RestReader, parse, update
+from orion.rest_mode.act import SKILL
+from orion.rest_mode.notes import RestNote, notes_due
+from orion.rest_mode.state import RESTABLE_HOSTS, resting_hosts
+from orion.rest_mode.store import RestReader, parse
+from orion.schemas.cortex.contracts import CortexChatRequest
 from orion.schemas.rest_mode import REST_MODE_REDIS_KEY, RestableHost, RestModeStateV1
+
+from .body_move_routes import skill_result_from
 
 logger = logging.getLogger("orion-hub.rest_mode")
 
 router = APIRouter(prefix="/api/rest-mode", tags=["rest-mode"])
 
 CSRF_HEADER_VALUE = "orion-hub"  # same guard as /api/gpu-pool/control: only Hub's own page can send it
-
+RPC_TIMEOUT_SEC = 25.0  # the verb's own limit is 15 s
+NOTE_KEY = "orion:hub:rest_note:"
+NOTE_TTL_SEC = 30 * 86400  # a wake note looks for the claim of the rest it ends
 
 _rest = RestReader()
 
@@ -50,6 +61,12 @@ def _redis() -> Any:
     return bus.redis
 
 
+def _cortex_client() -> Any:
+    from . import main
+
+    return getattr(main, "cortex_client", None)
+
+
 def _view(state: RestModeStateV1) -> dict[str, Any]:
     now = datetime.now(timezone.utc)
     excused = resting_hosts(state, now)
@@ -68,30 +85,83 @@ def _view(state: RestModeStateV1) -> dict[str, Any]:
 @router.get("/state")
 async def rest_mode_state() -> dict[str, Any]:
     try:
-        return _view(parse(await _redis().get(REST_MODE_REDIS_KEY)))
+        redis = _redis()
+        state = parse(await redis.get(REST_MODE_REDIS_KEY))
+        note = await _note_owed(state, redis)
+        return {**_view(state), "note": {"id": note.id, "host": note.host} if note else None}
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(503, f"rest_mode_unreadable:{type(exc).__name__}") from exc
 
 
+def _only_her_page(request: Request, x_requested_with: str | None) -> None:
+    if x_requested_with != CSRF_HEADER_VALUE or "application/json" not in request.headers.get("content-type", ""):
+        raise HTTPException(403, "rest_mode_requires_hub_page")
+
+
+def build_mark_request(body: MarkBody, *, corr: str) -> CortexChatRequest:
+    return CortexChatRequest(
+        prompt=f"{body.action} {body.host}", mode="brain", route_intent="none", verb=SKILL,
+        recall={"enabled": False, "required": False}, trace_id=corr,
+        metadata={"skill_args": {"host": body.host, "action": body.action}, "utterance_origin": "juniper"},
+    )
+
+
 @router.post("/mark")
 async def rest_mode_mark(body: MarkBody, request: Request,
                          x_requested_with: str | None = Header(default=None)) -> dict[str, Any]:
-    if x_requested_with != CSRF_HEADER_VALUE or "application/json" not in request.headers.get("content-type", ""):
-        raise HTTPException(403, "rest_mode_requires_hub_page")
-    now = datetime.now(timezone.utc)
-
-    def change(state: RestModeStateV1) -> RestModeStateV1:
-        if body.action == "rest":
-            return set_status(state, body.host, "resting", now=now, by="juniper")
-        return request_wake(state, body.host, now=now, by="juniper")
-
+    _only_her_page(request, x_requested_with)
+    client = _cortex_client()
+    if client is None:
+        raise HTTPException(503, "Nothing changed: the Hub cannot reach cortex.")
+    corr = str(uuid.uuid4())  # the bus types correlation_id as a UUID
     try:
-        state = await update(_redis(), change)
+        resp = await client.chat(build_mark_request(body, corr=corr), correlation_id=corr, rpc_timeout_sec=RPC_TIMEOUT_SEC)
+        skill, _ = skill_result_from(getattr(resp, "cortex_result", None), SKILL)
+    except Exception as exc:  # noqa: BLE001 - whether the record was written is unknown, so say that and not "failed"
+        logger.warning("rest_mode_mark_unknown corr=%s host=%s action=%s error=%s", corr, body.host, body.action,
+                       type(exc).__name__)
+        raise HTTPException(504, f"No answer from cortex ({type(exc).__name__}). Check the list: {body.host} may or "
+                                 f"may not have changed.") from exc
+    logger.info("rest_mode_mark corr=%s host=%s action=%s status=%s", corr, body.host, body.action,
+                (skill or {}).get("status"))
+    if skill is None:
+        raise HTTPException(504, f"Cortex answered without a result. Check the list: {body.host} may or may not have "
+                                 f"changed.")
+    if skill.get("status") not in ("marked", "unchanged"):
+        raise HTTPException(409, f"Nothing changed: {skill.get('summary') or skill.get('reason')}")
+    return await rest_mode_state()
+
+
+async def _note_owed(state: RestModeStateV1, redis: Any) -> RestNote | None:
+    for note in notes_due(state, datetime.now(timezone.utc)):
+        if await redis.exists(NOTE_KEY + note.id):
+            continue
+        if note.after and not await redis.exists(NOTE_KEY + note.after):
+            continue
+        return note
+    return None
+
+
+class NoteBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1, max_length=120)
+
+
+@router.post("/note")
+async def rest_mode_claim_note(body: NoteBody, request: Request,
+                               x_requested_with: str | None = Header(default=None)) -> dict[str, Any]:
+    _only_her_page(request, x_requested_with)
+    try:
+        redis = _redis()
+        note = await _note_owed(parse(await redis.get(REST_MODE_REDIS_KEY)), redis)
+        if note is None or note.id != body.id or not await redis.set(NOTE_KEY + note.id, "1", nx=True, ex=NOTE_TTL_SEC):
+            raise HTTPException(409, "rest_note_not_owed")
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(503, f"rest_mode_not_written:{type(exc).__name__}") from exc
-    logger.info("rest_mode_mark host=%s action=%s", body.host, body.action)
-    return _view(state)
+        raise HTTPException(503, f"rest_note_unreadable:{type(exc).__name__}") from exc
+    logger.info("rest_mode_note_claimed id=%s", note.id)
+    return {"id": note.id, "text": note.text}

@@ -29,7 +29,7 @@ test('the pill counts hosts at rest and says nothing while all are awake', () =>
 });
 
 test('the confirm says what is lost and that nothing is powered', () => {
-  assert.match(confirmText('circe', 'rest', false), /no model to think or chat with[\s\S]*does not power it off/);
+  assert.match(confirmText('circe', 'rest', false), /no model to think or chat with[\s\S]*Orion gets a chat message[\s\S]*does not power it off/);
   assert.match(confirmText('circe', 'wake', false), /does not power it on/);
   assert.doesNotMatch(confirmText('circe', 'rest', true), /does not power/);
 });
@@ -96,6 +96,26 @@ test('click, confirm, post, render', {skip: !JSDOM && 'jsdom not installed'}, as
   assert.deepEqual([pill.hidden, pill.textContent], [false, 'rest ?'], 'unreadable never looks like all awake');
   assert.match(pill.title, /Cannot read the rest record \(bus_unavailable\)/);
   assert.match(document.getElementById('restModeNotice').textContent, /bus_unavailable/);
+  // Orion is owed a message: one claim, then one send through the chat. A running turn or a lost claim sends nothing.
+  const said = [];
+  let inTurn = true;
+  globalThis.OrionHubChat = {busy: () => inTurn, say: async (text) => { said.push(text); }};
+  calls.length = 0;
+  const owed = {hosts: [host()], power_control: false, note: {id: 'circe:resting:t', host: 'circe'}, text: 'I am putting circe to rest.'};
+  reply = {ok: true, body: owed};
+  await modal.refresh();
+  await tick();
+  assert.deepEqual(calls.map(([u]) => u), ['/api/rest-mode/state'], 'not claimed while a turn is running');
+  inTurn = false;
+  await modal.refresh();
+  await tick();
+  assert.deepEqual(said, ['I am putting circe to rest.']);
+  assert.deepEqual(JSON.parse(calls.at(-1)[1].body), {id: 'circe:resting:t'});
+  globalThis.fetch = async (url) => (url.endsWith('/note') ? {ok: false, status: 409, json: async () => ({detail: 'rest_note_not_owed'})}
+    : {ok: true, json: async () => owed});
+  await modal.refresh();
+  await tick();
+  assert.equal(said.length, 1, 'another tab claimed it');
   // Two reads overlap (slow Redis): each still draws, unless something newer already has.
   const waiting = [];
   globalThis.fetch = () => new Promise((r) => waiting.push((status) => r({ok: true, json: async () => ({hosts: [host({status, alarms_held: status === 'resting'})]})})));

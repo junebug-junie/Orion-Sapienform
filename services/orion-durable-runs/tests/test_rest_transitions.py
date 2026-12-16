@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ T = datetime(2026, 12, 15, 4, 0, tzinfo=timezone.utc)
 
 
 def test_copies_each_transition_once_and_the_adapter_reads_it():
-    state = set_status(RestModeStateV1(), "circe", "resting", now=T, by="juniper")
+    state = set_status(RestModeStateV1(), "circe", "resting", now=T, by="juniper", correlation_id="trace-1")
     state = set_status(state, "circe", "awake", now=T + timedelta(hours=8), by="heartbeat", reason="its heartbeats came back")
     rows, broken = [], [True]
 
@@ -41,6 +42,7 @@ def test_copies_each_transition_once_and_the_adapter_reads_it():
     assert asyncio.run(copier.step()) == 2
     assert asyncio.run(copier.step()) == 0
     assert [r["day_id"] for r in rows] == ["2026-12-14", "2026-12-15"]
+    assert [json.loads(r["payload"])["correlation_id"] for r in rows] == ["trace-1", None]
     events = [rest_transition({**r, "payload_json": r["payload"]}) for r in rows]
     assert [e.label for e in events] == ["circe went to rest", "circe is awake again: its heartbeats came back"]
     assert [e.event_id for e in events] == [r["event_id"] for r in rows], "a new id would be folded again every step"

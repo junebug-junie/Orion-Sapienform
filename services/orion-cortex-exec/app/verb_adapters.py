@@ -1115,6 +1115,31 @@ class BodyTraverseVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
                                error={"message": f"{result['status']}:{result['reason']}"}), []
 
 
+@verb("skills.mesh.rest.v1")
+class MeshRestVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Juniper puts circe or hecate to rest, or wakes it. All the logic is in orion/rest_mode/act.py: origin check
+    (Juniper only), the two arguments, one write of the rest record. No model call, no power action."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.rest_mode import act
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        correlation_id = str(ctx.meta.get("correlation_id") or payload.args.request_id or uuid4())
+        bus = ctx.meta.get("bus")
+        result = await act.mark(args=_skill_args(payload), origin=origin, correlation_id=correlation_id,
+                                redis_of=(lambda: bus.redis) if getattr(bus, "enabled", False) else None)
+        logger.info("mesh_rest corr_id=%s host=%s action=%s status=%s reason=%s", correlation_id, result.get("host"),
+                    result.get("action"), result["status"], result["reason"])
+        metadata = {"skill_name": act.SKILL, "skill_result": result}
+        if result["status"] in ("marked", "unchanged"):
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        return SkillVerbOutput(ok=False, status=result["status"], final_text=result["summary"], metadata=metadata,
+                               error={"message": f"{result['status']}:{result['reason']}"}), []
+
+
 @verb("skills.biometrics.raw_recent.v1")
 class BiometricsRawRecentVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
     input_model = PlanExecutionRequest

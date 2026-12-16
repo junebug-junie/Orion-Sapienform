@@ -27,7 +27,8 @@ ON CONFLICT (event_id) DO NOTHING
 
 
 def row_of(t: RestTransitionV1, tz: ZoneInfo) -> dict:
-    payload = {"host": t.host, "from": t.from_status, "to": t.to_status, "by": t.by, "reason": t.reason}
+    payload = {"host": t.host, "from": t.from_status, "to": t.to_status, "by": t.by, "reason": t.reason,
+               "correlation_id": t.correlation_id}
     return {
         "event_id": f"rest_transition:{t.transition_id}", "day_id": t.at.astimezone(tz).date().isoformat(),
         "occurred_at": t.at.astimezone(timezone.utc), "source_ref": t.transition_id,

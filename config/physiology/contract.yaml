@@ -50,6 +50,8 @@ protected_paths:
   - {glob: "services/orion-dream/app/physiology_bind.py", organ: "choice (Patch D bid site: the dream cycle binds)"}
   # 2026-11-05, ladder retirement PR 5: the cooling world act binds here (only funded sheds), listed below as bidder.
   - {glob: "services/orion-durable-runs/app/cooling_act.py", organ: "choice (binding bid site: the cooling world act)"}
+  # 2026-12-16, attention winner design patch 3: an offer to Prime binds here (only a funded offer reaches Prime's list).
+  - {glob: "services/orion-durable-runs/app/attention_win_offers.py", organ: "choice (binding bid site: attention winners offered to Prime)"}
   # 2026-11-07, Patch D for hub.outreach: every Hub door that composes a message binds here, listed below as bidder.
   - {glob: "services/orion-hub/scripts/outreach_bind.py", organ: "choice (Patch D bid site: Hub outreach binds)"}
   # 2026-11-13, attention patch 4b: every camera ask bids here before its card opens, listed below as bidder.
@@ -193,6 +195,10 @@ readers:
     role: bidder
     reason: "the cooling world act's loop and BINDING bid site (family self_regulate.shed). Reads the cabinet for the self_shed eligibility and the event's salience, posts the event want and obeys the decision -- funded sheds (0.5 treated/control), deferred waits, no answer never sheds."
     note: 2026-11-05, ladder retirement PR 5; replaces execution dispatch as the act's only trigger
+  - module: services/orion-durable-runs/app/attention_win_offers.py
+    role: bidder
+    reason: "posts the attention.win event want for a winner of Orion's attention (half held back by a coin) and stores the decision. Reads no price, heat or regulation state: its imports are the no-slot cost and the event-want builder. A deferred offer is bid again until its 2 h window ends; it never reaches Prime unfunded."
+    note: 2026-12-16, docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md patch 3
 
   # --- display: reads the state, gates nothing. ---
   - module: scripts/check_priority_one_scale.py

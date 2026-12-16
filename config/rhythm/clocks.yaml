@@ -835,6 +835,7 @@ exemptions:
   ORION_ENERGY_ROLLUP_INTERVAL_SEC: "energy hourly rollup, not a mind loop"
   ORION_ENERGY_ATTRIBUTION_INTERVAL_SEC: "energy attribution rollup, not a mind loop"
   ORION_COOLING_ACT_TICK_SEC: "cooling act tick, hardware loop"
+  ATTENTION_WIN_OFFERS_TICK_SEC: "attention win reader poll (attention winner design, patch 3): reads the contest's stored rows, not a mind loop"
   LANE_DOOR_SUMMARY_INTERVAL_SEC: "lane door summary poll, not a mind loop"
   SOCIAL_BRIDGE_CALLSYNE_POLL_INTERVAL_SEC: "social bridge poll, not a mind loop"
   DURABLE_RUNS_ADMISSION_TICK_SEC: "durable-runs admission chassis tick, not a mind loop"

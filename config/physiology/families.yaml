@@ -24,6 +24,9 @@
 #                        message to Juniper). ActCostV2 field names only.
 #   weighted             (default true) in its tier's weight normalization. false: weight = prior_weight, and
 #                        the family does not move the tier's mean (a family with no acts of its own).
+#   event_rank           (default history) what an event want is ranked by. history: its percentile among the family's
+#                        past event wants. salience: its own salience, always (a family whose events are all already in
+#                        their source's top tenth, where a rank among them would be noise).
 #   receptors            Prime's regulate signals this family handles: slow (a temporary charge on its
 #                        bids) and/or quicken (a temporary credit). Orion Prime step 3, 2026-10-30;
 #                        orion/physiology/prime_charge.py. A family without receptors: Prime's signal
@@ -589,6 +592,15 @@ families:
     # verbs: substrate.inspect, substrate.observe, substrate.summarize
     lanes: [fast]
     placement: one_of
+  attention.win:
+    # What just won Orion's attention, offered to Prime (attention winner design 2026-12-15, patch 3;
+    # services/orion-durable-runs/app/attention_win_offers.py). The want holds no slot; Prime's thought pays for itself.
+    tier: 2
+    priority: background
+    deferrable_window_s: 7200
+    lanes: []
+    weighted: false
+    event_rank: salience
   thought.reverie:
     tier: 2
     priority: background

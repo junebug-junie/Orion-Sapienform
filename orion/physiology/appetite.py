@@ -186,6 +186,8 @@ class FamilyAppetite:
     event_values: tuple[float, ...] = ()
     # FamilyConfig.hunger_from: ``last_close`` (the drive) or ``want_opened`` (each want's own clock).
     hunger_from: str = "last_close"
+    # FamilyConfig.event_rank: ``history`` (percentile among past event wants) or ``salience`` (the want's own).
+    event_rank: str = "history"
 
 
 def build_family_appetite(cfg: FamilyConfig, acts: Iterable[ActRecord], now: datetime, *,
@@ -259,6 +261,7 @@ def build_family_appetite(cfg: FamilyConfig, acts: Iterable[ActRecord], now: dat
         total_slot_s_q=_quantile(totals, COST_QUANTILE) if totals else None, n_costed=n_costed,
         wh_q=_quantile(whs, COST_QUANTILE) if whs else None, n_wh=len(whs),
         hunger_from=cfg.hunger_from,
+        event_rank=cfg.event_rank,
         event_values=same_grading_events(event_intensities, graded))
 
 
@@ -388,6 +391,10 @@ def rank_value(app: FamilyAppetite, want_intensity: float, outcome_value: Option
         basis = "graded"
     else:
         out, basis = 1.0, "ungraded"
+    if event and app.event_rank == "salience":
+        # For good, not only while cold: this family's events all sit in their source's top tenth, so a rank among them
+        # is close to a random number and the lowest would score 0 and be refused (attention winner design, step 3).
+        return min(1.0, max(0.0, want_intensity * mult)), "event_salience", out
     x = want_intensity * out * mult
     if event and len(app.event_values) >= EVENT_HISTORY_MIN:
         # Past events carry no producer outcome of their own here: each is scaled by the family's

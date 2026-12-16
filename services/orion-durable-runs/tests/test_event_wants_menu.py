@@ -390,3 +390,47 @@ def test_the_payload_leaves_care_promoted_out_unless_asked():
     asked = menu_payload(menu, include_care=True)
     assert asked["wants"][0]["care_promoted"] is True
     assert FundedEventWantsV1.model_validate(plain).wants[0].care_promoted is False
+
+
+def test_an_open_attention_win_is_always_in_the_list_with_20_other_wants_open():
+    """Prime reads the top 8 by net, and a win Prime never sees cannot wake Prime (attention winner design, check 9)."""
+    from app.event_wants_menu import WIN_LABELS_SQL, WIN_TABLE_SQL
+
+    others = [_row(f"o{i}", f"world_pulse_read_seed:s{i}", net=2.0 + i) for i in range(20)]
+    win = _row("w", "attention_win:1", net=0.9, family="attention.win", latest=NOW + timedelta(hours=1))
+    pool = _Pool({LATEST_EVENT_DECISIONS_SQL: [*others, win], WIN_TABLE_SQL: [{"present": True}],
+                  WIN_LABELS_SQL: [{"win_id": "1", "what_happened": "the office ran 2 C warm"}]})
+    menu = asyncio.run(read_menu(pool, FAMS, now=NOW, hours=24, limit=8))
+    assert menu.wants[-1].want_id == "w" and menu.wants[-1].label == "the office ran 2 C warm" and menu.funded_open == 21
+    # It takes no other want's place, whatever its net: the rest is the list a held-back win would have had.
+    for net in (0.9, 99.0):
+        menu = menu_from_rows([*others, {**win, "net": net}], labels={}, gone=set(), families=FAMS, now=NOW, limit=8)
+        held_back = menu_from_rows(others, labels={}, gone=set(), families=FAMS, now=NOW, limit=8)
+        assert len(menu.wants) == 9 and menu.wants[-1].want_id == "w" and menu.wants[:-1] == held_back.wants
+    # No table yet (the migration comes first, but Prime's whole read must not fail): the offer shows with no label.
+    pool.by_sql[WIN_TABLE_SQL] = [{"present": False}]
+    pool.seen.clear()
+    assert asyncio.run(read_menu(pool, FAMS, now=NOW, hours=24, limit=8)).wants[-1].label == ""
+    assert "to_regclass('attention_win_offer')" in WIN_TABLE_SQL and all(s != WIN_LABELS_SQL for s, _ in pool.seen)
+    expired = _row("w", "attention_win:1", net=9.0, family="attention.win", latest=NOW - timedelta(minutes=1))
+    menu = menu_from_rows([*others, expired], labels={}, gone=set(), families=FAMS, now=NOW, limit=8)
+    assert all(w.family != "attention.win" for w in menu.wants)
+
+
+def test_the_real_market_funds_the_weakest_attention_win_after_many_stronger_ones():
+    """Salience 0.9 after 40 offers at 0.99: ranked against them it would score 0 and be refused."""
+    from orion.attention.win_offers import FAMILY
+    from orion.physiology.appetite import no_slot_cost
+
+    history = [{"family": FAMILY, "intensity": 0.99, "graded": False}] * 40
+    pool = _Pool({EVENT_HISTORY_SQL: history, "grammar_acts": _acts(), "act_downstream_use": [], "outcome = 'funded'": []})
+
+    async def publish(d):
+        pass
+
+    m = Market(families=FAMS, families_error=None, pool_getter=lambda: pool, redis_getter=lambda: _Redis(), publish=publish)
+    want = WantV1(want_id="w", family=FAMILY, producer="orion-durable-runs.attention_win", verb="infer", tier=2,
+                  opened_at=NOW, event_ref="attention_win:1", salience=0.9, cost=no_slot_cost(),
+                  window={"latest": NOW + timedelta(hours=2)})
+    d = asyncio.run(m.bid(want, NOW))
+    assert (d.outcome, d.value_basis) == ("funded", "event_salience") and d.value_rank == pytest.approx(0.9)

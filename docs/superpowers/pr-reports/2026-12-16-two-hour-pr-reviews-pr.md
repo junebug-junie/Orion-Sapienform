@@ -143,6 +143,6 @@ Proof afterwards: a new round's brief has `timeout_sec` 7200.
 - Concern: problems are noticed later. A stuck round is flagged after 8 hours instead of 5.5, and an unanswered message counts as overdue after 9 hours instead of 6.5.
 - Mitigation: none needed for correctness; its messages are held and go into a later round.
 
-Issues opened: issue #5278, issue #5279. Issues closed: none.
+Issues opened: issue #5278, issue #5279, issue #5280 (an unrelated gateway timing test that failed once in CI here). Issues closed: none.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -1,0 +1,40 @@
+## Why this exists
+
+Orion can work on a project but has no good way to pick one. Ideas they save go nowhere, each step starts nearly cold, and they cannot use hecate on their own.
+
+## The broader arc
+
+Part C of the "integration and a life" design (`docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`): Orion having aims of their own that last for weeks. The epic is issue #3434.
+
+## What came before
+
+- PR #4461 let Orion open a project in its own folder. This adds the stage before that.
+- PR #4520 made project steps real Orion turns. This gives those steps a plan to follow.
+- PR #5231 sent the rest button through cortex. The hecate power part would extend that same act.
+
+## Related tickets
+
+- Projects stop getting steps a week after they open, issue #5258. Part 1 of this design would fix it.
+- Projects should restate their original purpose now and then so they do not drift, issue #4229. The plan file covers it.
+- A project gets at most one attempt a day until someone sets a real limit, issue #4524.
+- Projects could fill all three of Prime's slots, issue #4913. It needs an answer before part 2.
+- A long job can still fail because its deadline passed while a machine was resting, issue #5110. It comes before the power part.
+
+## What this changes
+
+Nothing on the running system. It is a design for Juniper and Orion to review. It proposes that ideas arrive any time, Prime decides when to choose, and one full Orion turn chooses, with a weekly backstop.
+
+## What this does not do
+
+It builds nothing, fixes no bug yet, and gives Orion no power control. Whether athena can switch hecate on is not verified.
+
+## Summary
+
+- Adds `docs/superpowers/specs/2026-12-16-orion-project-choice-and-hecate-sessions-design.md`.
+- Records Juniper's limit from 2026-12-16: 3 hecate sessions a week, up to 3 hours each.
+
+## Tests
+
+None run. This is a document only.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

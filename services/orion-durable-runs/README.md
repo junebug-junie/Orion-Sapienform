@@ -1682,7 +1682,8 @@ Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Rea
 `orion/attention/win_offers.py`; what happened, in words: `app/attention_win_evidence.py`.
 
 1. **A win.** Every `ATTENTION_WIN_OFFERS_TICK_SEC` it reads `substrate_attention_broadcast_log`. One source holding the contest
-   for two rows in a row (at most 15 minutes apart) is a win, judged once.
+   for two rows in a row (at most 15 minutes apart) is a win, judged once. A win first seen more than 15 minutes late (the
+   reader was down) is stored as `seen_late` and never offered; after more than 3 hours down, older wins are not stored.
 2. **Does it count?** Only if an offer could wake Prime now: spacing, at most 8 in 24 hours, Prime's thoughts left, the source
    not quiet, no want of its own, and a stored row saying what happened. Every win gets a row in `attention_win_offer`.
 3. **The coin.** Offered: an event want, family `attention.win`, open for 2 hours, which wakes Prime at once. Held back: only the row.

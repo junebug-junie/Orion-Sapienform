@@ -238,12 +238,15 @@ def test_an_unanswered_bid_is_tried_again_and_stops_when_the_offer_ends():
     run(go)
 
 
-def test_a_win_first_seen_late_is_let_go_and_a_long_silence_of_the_contest_is_stored():
+def test_a_win_first_seen_late_is_stored_but_never_offered_and_a_long_silence_of_the_contest_is_stored():
     async def go(b):
         await b.win(T)
         b.now = T + 20 * M
         await b.reader.tick()
-        assert await b.rows() == []
+        await b.reader.tick()
+        assert [(r["why_not"], r["counted"], r["proof"], r["what_happened"]) for r in await b.rows()] == [
+            ("seen_late", False, False, None)]
+        assert b.market.bids == [] and b.draws == 0
         await b.win(T + 8 * H)
         await b.reader.tick()
         await b.reader.tick()
@@ -361,4 +364,15 @@ def test_the_reader_stops_after_45_days_that_count_and_a_silence_still_going_on_
         assert await b.reader.tick() == "over" and b.reader.health()["stopped"] is True
         await b.sql("UPDATE substrate_attention_broadcast_log SET generated_at = %s", b.now - 8 * H)
         assert await b.reader.tick() == "running"
+    run(go)
+
+
+def test_a_late_run_that_began_before_the_window_is_not_stored_under_a_wrong_id():
+    async def go(b):
+        for i in range(8):  # one long run; the window will start inside it
+            await b.sql("INSERT INTO substrate_attention_broadcast_log SELECT %s, %s, projection_json"
+                        " FROM substrate_attention_broadcast_log LIMIT 1", f"r{i}", T + i * 5 * M) if i else await b.win(T)
+        b.now = T + 3 * H + 8 * M
+        await b.reader.tick()
+        assert await b.rows() == []
     run(go)

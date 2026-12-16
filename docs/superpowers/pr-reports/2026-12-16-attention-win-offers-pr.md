@@ -80,7 +80,7 @@ It touches about 30 files, over the usual 20. Half are tests and registry lines.
 - Removed: none
 - Renamed: none
 - Behavior changed: an `attention.win` want wakes Prime at once. A thought it woke does not quiet Prime's other needs.
-- Compatibility notes: the running orion-mind rejects the new `event_rank` key once main is pulled. Until it is rebuilt, Prime cannot read which families it may slow down or speed up. So rebuild orion-mind right after the pull.
+- Compatibility notes: the running orion-mind rejects the new `event_rank` key once main is pulled. Until it is rebuilt, Prime cannot read which families it may slow down or speed up. So rebuild orion-mind right after the pull. The lasting fix is issue #5225.
 
 ## Env/config changes
 
@@ -139,6 +139,11 @@ An independent review subagent read it. It found no way for the coin to be biase
 - Finding: four more columns gave the coin away. They are now on the blind list.
 - Finding: a decision lost on its way to the ledger lost the offer. It is now bid again.
 - Finding: a new test id judged an old win again, and a silence still going on, or split over two days, was counted wrongly. All three are fixed.
+- Finding (Orion's review): a win first seen late, while the reader was down, left no trace.
+  - Fix: it is stored as `seen_late` and never offered. Wins older than 3 hours when the reader returns are still not stored.
+- Finding (Orion's review): an offer whose words could not be read would still wake Prime.
+  - Fix: no words, no wake. The next read tries again.
+- Finding (CI): the reader's timer was missing from `config/rhythm/clocks.yaml`. Added as an exemption.
 - Finding: nine deliberate breaks passed unnoticed.
   - Evidence: those nine and five more were repeated, and all 14 now fail a test.
 
@@ -163,10 +168,10 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Concern: the blind is partial. Orion can read the attention log and the want ledger, and work out what was held back. The design accepts this.
 - Mitigation: the report must say so.
 
-Issues opened: issue #5221. Issues closed: none.
+Issues opened: issue #5221, issue #5225. Issues closed: none.
 
 ## PR link
 
-Set when the pull request opens.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5222
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

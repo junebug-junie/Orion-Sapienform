@@ -611,3 +611,9 @@ def test_a_win_taken_up_and_then_dropped_does_not_wake_prime_again():
     s = hg.track_troughs(hg.note_thought(PrimeStateV1(), T, n), [])  # held as a concern: its line is gone
     at = T + timedelta(minutes=40)
     assert hg.pick_wake(hg.compute_needs(s, at, None, events=events), s, at) is None
+
+
+def test_an_offer_whose_words_could_not_be_read_does_not_wake_prime():
+    """It would tell Prime that something won and not what. The next read may have the words."""
+    assert hg.compute_needs(PrimeStateV1(), T, None, events={"wants": [win_want(label="")]}) == []
+    assert len(hg.compute_needs(PrimeStateV1(), T, None, events={"wants": [win_want()]})) == 1

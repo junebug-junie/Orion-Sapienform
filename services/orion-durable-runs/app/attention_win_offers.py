@@ -24,7 +24,7 @@ from orion.schemas.grammar import ActCostV2
 logger = logging.getLogger("orion.durable_runs.attention_win")
 
 LOOK_BACK = timedelta(hours=3)
-FRESH = timedelta(minutes=15)  # a win first seen later than this (the reader was down) is let go: its moment has passed
+FRESH = timedelta(minutes=15)  # a win first seen later than this (the reader was down) is never offered: its moment has passed
 REBID = timedelta(minutes=5)
 BID_TIMEOUT_SEC = 10.0
 ROOM_CAMERA = "node:substrate.perception"
@@ -149,9 +149,12 @@ class AttentionWinOffers:
                 ticks = [wo.tick_from_row(r["generated_at"], r["contest"], r["loop_id"])
                          for r in await rows(TICKS_SQL, since=now - LOOK_BACK, now=now)]
                 for win in wo.find_wins(ticks):
-                    if win.win_id not in known and now - win.won_at <= FRESH:
+                    late = now - win.won_at > FRESH
+                    if win.first_at == ticks[0].at and win.first_at - (now - LOOK_BACK) <= wo.MAX_ROW_GAP:
+                        continue  # its run may have begun before the window: then this is not its first row, so not its id
+                    if win.win_id not in known:
                         try:
-                            await self._judge(conn, rows, win, stored, now)
+                            await self._judge(conn, rows, win, stored, now, late=late)
                             self._seen_today += 1
                         except Exception as exc:  # noqa: BLE001 -- nothing stored: tried again next tick, others go on
                             self._error("judge", exc)
@@ -172,10 +175,11 @@ class AttentionWinOffers:
                 logger.info("attention_win_day day=%s wins_seen=%d", self._day, self._seen_today)
             self._day, self._seen_today = day, 0
 
-    async def _judge(self, conn: Any, rows: Any, win: wo.Win, stored: list[Any], now: datetime) -> None:
+    async def _judge(self, conn: Any, rows: Any, win: wo.Win, stored: list[Any], now: datetime, *,
+                     late: bool = False) -> None:
         failed = False
         try:
-            found = None if win.source in wo.OWN_PATH else await ev.find(conn, win.source, win.won_at)
+            found = None if late or win.source in wo.OWN_PATH else await ev.find(conn, win.source, win.won_at)
         except Exception as exc:  # noqa: BLE001 -- a broken lookup costs this win, not the reader
             self._error("lookup", exc)
             found, failed = None, True
@@ -189,6 +193,8 @@ class AttentionWinOffers:
             has_own_want=own, what_happened=found.text if found else None)
         if failed and why == "nothing_found":
             why = "lookup_failed"
+        if late:
+            why = "seen_late"  # the reader was down: stored, so the report can say how many wins that cost
         proof = why is None and self._state == "proving"
         counted = why is None and not proof
         row = {"win_id": win.win_id, "test_id": self._test_id, "source": win.source, "loop_id": win.loop_id,

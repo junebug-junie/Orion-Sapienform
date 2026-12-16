@@ -227,8 +227,9 @@ def event_horizon_needs(state: PrimeStateV1, now: datetime,
         if w.get("family") == ATTENTION_WIN_FAMILY:
             # At once, not at three quarters of its life: attention that waits 90 minutes is late. Same pull as any event,
             # so a promise past three quarters of its life still goes first. Guard 5 stops a second wake.
-            if now < end:
-                label = " ".join(str(w.get("label") or "").split())[:200] or "what it was is not recorded"
+            # No words, no wake: an offer is the win plus what happened. The next read may have them.
+            label = " ".join(str(w.get("label") or "").split())[:200]
+            if now < end and label:
                 out.append(("horizon", EVENT_DRIVE_CAP, f"this just won your attention: {label} [event_id {ref}]",
                             ref[:REF_CAP], (end - start).total_seconds(), None, event_damp_key(ATTENTION_WIN_FAMILY)))
             continue

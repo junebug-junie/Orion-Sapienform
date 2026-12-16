@@ -1,6 +1,32 @@
-# orion-prediction starts again
+## Why this exists
 
-orion-prediction has been down since the deploy of PR #5254 (2026-12-16, 17:16 UTC). It crashed at every start, so there were no forecasts, bets or heat estimates from it. This fixes the line that did it.
+orion-prediction, the service that makes Orion's forecasts, has been down since the deploy of PR #5254 (2026-12-16, 17:16 UTC). It crashes every time it starts, so there are no new forecasts, bets or heat estimates.
+
+## The broader arc
+
+Epic issue #5159 gives Orion a lasting presence and a mind that thinks across the whole mesh. PR #5254 was its Stage C, and this repairs a fault that stage brought in.
+
+## What came before
+
+- PR #5254 (merged, deployed) added the sentinels to orion-prediction. One of its lines is the fault fixed here.
+
+## Related tickets
+
+- Build Stage C, the sentinels and explorers that look around in shadow: issue #5157. It stays open until the live proofs are posted.
+
+## What this changes
+
+orion-prediction can start again. If the sentinels cannot start, only they stay off, as was intended.
+
+## What this does not do
+
+- It gives no database permissions. Until those are in place the sentinels stay off.
+- It does not touch orion-explorer, which did not start because its database login did not exist.
+- It is not verified on the running system. That needs the merge and a restart.
+
+## Summary
+
+One changed line in the startup code, and a test that runs the real startup.
 
 ## What went wrong
 

@@ -340,6 +340,25 @@ def _claims_missing(raw: dict[str, Any]) -> bool:
     return "claims" not in raw and not _is_bare_semantic_claim_root(raw)
 
 
+_KNOWN_ROOT_KEYS = frozenset({"claims", "suppressed", "diagnostics", _WRAPPER_KEY, _WRAPPER_PARENT_KEY})
+
+
+def _has_unread_claims(raw: dict[str, Any], unwrapped: dict[str, Any]) -> bool:
+    """Zero claims read, but the reply holds claim-shaped items under a key this reader does not know."""
+    if not _claims_list_empty(unwrapped) or _is_bare_semantic_claim_root(unwrapped):
+        return False
+    levels = [raw]
+    for level in levels:  # grows: raw, then ``mind``, then the wrapper inside either
+        levels.extend(level[k] for k in (_WRAPPER_PARENT_KEY, _WRAPPER_KEY) if isinstance(level.get(k), dict))
+    return any(
+        isinstance(item, dict) and _is_bare_semantic_claim_root(item)
+        for level in levels
+        for key, value in level.items()
+        if key not in _KNOWN_ROOT_KEYS and isinstance(value, list)
+        for item in value
+    )
+
+
 def _root_keys_for_error(raw: dict[str, Any]) -> str:
     """The keys the model sent, one level into a known wrapper. ASCII only: a lone surrogate or a NUL
     in a key would break the JSON response or the stored row."""
@@ -608,7 +627,7 @@ def run_semantic_synthesis(
 
     unwrapped, normalized_from_wrapper = unwrap_semantic_root(raw)
     telemetry.normalized_from_wrapped_root = normalized_from_wrapper
-    if _claims_missing(unwrapped):
+    if _claims_missing(unwrapped) or _has_unread_claims(raw, unwrapped):
         # The contract defaults claims to [], so without this a reply in an unknown shape reads as
         # "the model had nothing to claim". Name the keys it did send, so a new shape can be found.
         telemetry.validation_ok = False

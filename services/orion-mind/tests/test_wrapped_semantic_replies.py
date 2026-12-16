@@ -187,6 +187,31 @@ def test_claims_beside_an_empty_wrapper_under_mind_are_kept(empty: Any) -> None:
     assert err is None and len(result.claims) == 1
 
 
+@pytest.mark.parametrize(
+    "shape, keys",
+    [
+        (lambda c: {"semantic_synthesis": [], "semantic_claims": c}, "semantic_synthesis,semantic_claims"),
+        (lambda c: {"claims": [], "semantic_claims": c}, "claims,semantic_claims"),
+        (
+            lambda c: {"semantic_synthesis": {"claims": [], "semantic_claims": c}},
+            "semantic_synthesis>claims,semantic_synthesis>semantic_claims",
+        ),
+        (lambda c: {"mind": {"semantic_synthesis": [], "ideas": c}}, "mind>semantic_synthesis,mind>ideas"),
+    ],
+    ids=["beside-wrapper", "beside-claims", "inside-wrapper", "inside-mind"],
+)
+def test_claims_under_an_unknown_key_are_an_error_not_an_honest_empty(shape: Any, keys: str) -> None:
+    result, err, telemetry = _run(shape(_real_claims()))
+    assert result is None and err == "semantic_schema_invalid"
+    assert telemetry.status == "schema_invalid"
+    assert telemetry.error == f"semantic_schema_invalid:claims_missing:root_keys={keys}"
+
+
+def test_an_honest_empty_with_suppressed_or_other_lists_stays_an_empty() -> None:
+    result, err, telemetry = _run({"claims": [], "suppressed": [_SUPPRESSED], "tags": ["a", {"label": "x"}]}, "ok!")
+    assert err is None and result.claims == [] and telemetry.status == "filtered"
+
+
 def test_the_unwrap_can_be_counted_from_the_stored_telemetry() -> None:
     claims = _real_claims()
     assert _run({"semantic_synthesis": claims})[2].to_dict()["normalized_from_wrapped_root"] is True

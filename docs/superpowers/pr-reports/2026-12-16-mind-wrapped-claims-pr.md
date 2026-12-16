@@ -84,7 +84,7 @@ The orion-mind semantic reader and one Hub display condition. One optional field
 ## Tests run
 
 ```text
-services/orion-mind: pytest tests -q -> 568 passed
+services/orion-mind: pytest tests -q -> 573 passed
 services/orion-hub: pytest tests/test_mind_provenance_normalizer.py -q -> all passed; the new test fails on the old JS
 First version of the new Mind test file against origin/main's reader -> 17 failed, 6 passed
 ```
@@ -146,12 +146,23 @@ scripts/safe_docker_build.sh orion-mind up -d --build
 scripts/safe_docker_build.sh orion-hub up -d --build
 ```
 
-Orion Prime's loop runs inside orion-mind, so it pauses during that restart. On the last deploy, 2026-12-16 17:16 UTC, Prime started 7 seconds after the new container was created; stopping the old one is not counted. A thought in progress would be cut, so read `/presence` on orion-mind first and restart when no thought is running. The Hub restart is only for the card text and can wait.
+Orion Prime's loop runs inside orion-mind, so it pauses during that restart. On the last deploy, 2026-12-16 17:16 UTC, Prime started 7 seconds after the new container was created; stopping the old one is not counted. Two things can be cut, and nothing reports both:
+
+- A Prime thought: `/presence` on orion-mind shows whether one is running.
+- A Mind run, typed or background: no endpoint shows it. Read the log: if the last line of this command is a `POST`, no run is in progress at that moment. A new one can start a second later.
+
+```bash
+docker logs --since 10m orion-mind 2>&1 | grep -E "mind_llm_run_start|POST /v1/mind/run" | tail -1
+```
+
+A run that is cut is lost, and its turn goes on without Mind. From the code, not tested: a run that outlasts Docker's 10-second stop limit also stops Prime from saving the turns it heard since its last tick (up to 15 seconds).
+
+ The Hub restart is only for the card text and can wait.
 
 ## Risks / concerns
 
 - Severity: medium
-- Concern: long typed messages wait about 24 seconds longer for Mind. Mind also runs one at a time: on 2026-12-16 background runs kept that slot busy at least 28% of a 95-minute window, and one typed message can wait behind a run of up to 180 seconds. That was so before this PR, and longer typed runs add to it.
+- Concern: long typed messages wait about 24 seconds longer for Mind. Mind also runs one at a time: on 2026-12-16 background runs kept that slot busy at least 28% of a 95-minute window, and one typed message can wait behind a run of up to 180 seconds. That was so before this PR, and longer typed runs add to it. Background runs on the small 9B lane can get longer in the same way; their wrapped share was never measured. The runs in that window were all on the larger model, which already did all three steps.
 - Mitigation: issue #5284 (opened by this PR) covers the waiting. Letting chat start without waiting for Mind is step 2 of the proposal and needs its own yes.
 - Concern: the live check needs a read that Orion does not have.
 - Mitigation: issue #5281 (opened by this PR) asks Juniper for a narrow view, and holds the 7-day check.

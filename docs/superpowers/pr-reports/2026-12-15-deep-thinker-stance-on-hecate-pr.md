@@ -78,6 +78,7 @@ Hub's turn orchestrator, the harness finalize chain, the governor's chat queue (
 - `services/orion-hub/tests/test_turn_orchestrator_ws_frames.py`, `services/orion-cortex-exec/tests/test_default_llm_route_for_step.py`
 - `services/orion-cortex-exec/app/executor.py`: one docstring line
 - `services/orion-hub/static/js/app.js`: the resting message
+- `services/orion-durable-runs/tests/test_physiology_market_warm_cache.py`: an unrelated test that failed once in CI on timing. Its setup step no longer runs under the 0.2 s limit meant for the hung read
 
 ## Schema / bus / API changes
 

@@ -1335,10 +1335,14 @@ thing joined to another by an exact stored id. Kinds: `cites`, `caused`, `about`
 | `sight` | `vision_office_session`, closed visits only | room sighting -> about -> the visit it was seen in; visit -> cites -> who came and went |
 
 `sight` links no furniture and no names. Nearly every room sighting names the same door, chair, desk and table. A sighting
-outside a visit gets no link, and so does a stored visit that is a cut-down copy of another. The links also enter reads the planned
-replay of the working context rebuilds (`scripts/replay_working_context.py`). It already counts the first pass
-(`origin = 'backfill:sight'`) apart from later links (`earned`). Whether `written_by = 'sight'` counts at all must be decided
-before it is graded, not after. The explorer follows both origins, for every writer.
+outside a visit gets no link, and so does a stored visit that is a cut-down copy of another. So do the
+visits of 2026-11-15 and 11-16: the camera read a pile of boxes as a person (issue #5294). The planned replay of the working
+context never reads these links (`NOT_GRADED` in `orion/working_context/replay.py`): they came after its test was fixed. The
+explorer follows them.
+
+Is it dead, or is it quiet? `GET /health` -> `experience_graph.last.links.sight`, for the last 4 days: `sources` counts visits and
+`read` counts the links they gave. 0 and 0: nobody was seen. Visits and `read` 0: the diary rows are missing, and each pass logs
+`experience_links_starved`. No `sight` entry or `failed`: the writer. Nothing sends an alert.
 
 A match that rests only on a name is never a link. Reading concepts stay inside the reading organ for that reason. The
 first pass of each writer reads 180 days and marks those rows `backfill:<writer>`; rows from later records are `earned`.

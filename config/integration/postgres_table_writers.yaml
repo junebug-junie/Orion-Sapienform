@@ -267,6 +267,7 @@ services:
     - public.endogenous_outreach_decisions
     - public.energy_cost_accrued
     - public.energy_run_cost
+    - public.exploration_finding
     - public.field_dominance_run
     - public.field_goal_episode
     - public.gpu_pool_events
@@ -306,6 +307,7 @@ services:
     - public.reverie_question
     - public.reverie_visual_attempt
     - public.reverie_visual_chain
+    - public.scout_look
     - public.substrate_attention_broadcast_log
     - public.substrate_attention_frames
     - public.substrate_attention_schema

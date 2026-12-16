@@ -85,6 +85,12 @@ on:
       - "services/orion-sql-db/manual_migration_self_monitor_history_v1.sql"
       - "orion/schemas/temporal_self.py"
       - "orion/schemas/presence.py"
+      - "orion/schemas/agenda.py"
+      - "orion/prime/agenda.py"
+      - "services/orion-sql-db/manual_migration_prime_agenda_v1.sql"   # the recorder and the findings on the agenda (issue #5158)
+      - "services/orion-sql-db/manual_migration_exploration_v1.sql"
+      - "services/orion-sql-db/manual_migration_scout_look_v1.sql"
+      - "scripts/check_sentinel_guard_live.py"
       - "services/orion-sql-db/manual_migration_prime_presence_v1.sql"
       - "scripts/sql/2026-12-16_grant_orion_*_prime_presence.sql"
       - "services/orion-sql-db/manual_migration_regulation_history.sql"
@@ -285,6 +291,12 @@ on:
       - "services/orion-sql-db/manual_migration_self_monitor_history_v1.sql"
       - "orion/schemas/temporal_self.py"
       - "orion/schemas/presence.py"
+      - "orion/schemas/agenda.py"
+      - "orion/prime/agenda.py"
+      - "services/orion-sql-db/manual_migration_prime_agenda_v1.sql"   # the recorder and the findings on the agenda (issue #5158)
+      - "services/orion-sql-db/manual_migration_exploration_v1.sql"
+      - "services/orion-sql-db/manual_migration_scout_look_v1.sql"
+      - "scripts/check_sentinel_guard_live.py"
       - "services/orion-sql-db/manual_migration_prime_presence_v1.sql"
       - "scripts/sql/2026-12-16_grant_orion_*_prime_presence.sql"
 

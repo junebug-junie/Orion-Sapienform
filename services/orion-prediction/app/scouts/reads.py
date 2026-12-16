@@ -14,6 +14,7 @@ from typing import Any, Optional
 import numpy as np
 
 from app.scouts.forecast import WINDOW_H
+from app.scouts.grading import OWN
 
 TIMEOUT_MS = 15_000
 MAX_ROWS = 5_000                  # of one window; more and the look says it was cut. The fullest in 28 days held 377.
@@ -121,13 +122,14 @@ class ChronicleReader:
 
     def kinds(self) -> tuple[set[str], Optional[datetime]]:
         """The kinds that have, in any 28 days the chronicle still holds, averaged 2 or more rows a window; and its oldest row.
-        Any 28 days and not the latest, so a kind never leaves because it went quiet."""
+        Any 28 days and not the latest, so a kind never leaves because it went quiet. Never the sentinels' own output (grading.OWN): a
+        finding of theirs is a chronicle row too, and watching it would be looking at themselves."""
         days: dict[str, list[tuple[Any, int]]] = {}
         rows = self.query(KINDS_SQL)
         for r in rows:
             days.setdefault(r["source_kind"], []).append((r["day"], r["n"]))
-        joined = {k for k, d in days.items()
-                  if any(sum(n for day, n in d if end - timedelta(days=28) < day <= end) >= JOIN_ROWS for end, _ in d)}
+        joined = {k for k, d in days.items() if k not in OWN
+                  and any(sum(n for day, n in d if end - timedelta(days=28) < day <= end) >= JOIN_ROWS for end, _ in d)}
         return joined, min((r["first"] for r in rows), default=None)
 
     def history(self, kind: str, now: datetime) -> History:

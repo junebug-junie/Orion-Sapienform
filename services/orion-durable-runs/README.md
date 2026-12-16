@@ -1398,8 +1398,19 @@ minute, so a lost message loses nothing. An older `rev` never writes over a newe
 counts rows that are still open while Redis no longer holds the item: how it ended was never stored. `agenda_held: false` means that
 Redis holds no agenda, so nothing could be copied.
 
+**Findings in the chronicle.** Each finding that came on the agenda is one `exploration_finding` experience: its id and its label. Only
+an unusual change a sentinel saw (a `deviation`) also carries `surprise_kind`, `surprise_nats` and `independent`. Before a window is
+stored, `orion/temporal_self/sentinel_guard.py` refuses a row whose surprise is in an unknown unit, and a finding that says it was
+independent when its look does not show that. The rest of the window is stored; `/health` `temporal_self_chronicle.events_refused`
+says which rows and why. `scripts/check_sentinel_guard_live.py` asks the same of every stored row.
+
+**The hunger road.** `SENTINEL_HUNGER_ROAD` (ships `false`): while it is false, no such finding is in `GET /temporal-self/hunger` or in
+what the relief learner reads. When true, only those with `independent` true are, and the reply says `"sentinel_hunger_road": true`.
+A reply without that field means false. orion-mind has the same setting, and counts a sentinel's row only when both are true.
+
 Needs `services/orion-sql-db/manual_migration_prime_agenda_v1.sql`, then
-`scripts/sql/2026-12-16_grant_orion_durable_runs_prime_agenda.sql`. Without them `last_error` says so and nothing else is affected.
+`scripts/sql/2026-12-16_grant_orion_durable_runs_prime_agenda.sql`. Without them `last_error` says so, the chronicle skips the kind,
+and nothing else is affected.
 
 ## Body: the `physiology` node (2026-10-23, body economy Patch A3, no reader yet; prices Patch B2)
 

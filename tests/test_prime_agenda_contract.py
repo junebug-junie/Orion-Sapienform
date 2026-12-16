@@ -52,10 +52,14 @@ def test_the_table_holds_every_field_of_an_item_but_the_refs_only_the_rules_use(
 
 
 def test_the_grants_are_the_registrys_and_orion_reads_only():
-    tables = yaml.safe_load((REPO / "config/integration/postgres_table_writers.yaml").read_text())["services"]["orion-durable-runs"]["tables"]
-    want = next(set(t["privileges"]) for t in tables if t["name"] == "public.prime_agenda_item")
+    service = yaml.safe_load((REPO / "config/integration/postgres_table_writers.yaml").read_text())["services"]["orion-durable-runs"]
+    want = next(set(t["privileges"]) for t in service["tables"] if t["name"] == "public.prime_agenda_item")
+    behind = ["public.exploration_finding", "public.scout_look"]      # what the chronicle reads behind a finding on the agenda
+    assert set(behind) <= set(service["reads"])
     got = re.findall(r"^GRANT ([A-Z, ]+) ON (public\.\w+) TO (\w+);$", _code("2026-12-16_grant_orion_durable_runs_prime_agenda.sql"), re.M)
-    assert [(set(p.split(", ")), t, r) for p, t, r in got] == [(want, "public.prime_agenda_item", "orion_durable_runs")]
+    assert [(set(p.split(", ")), t, r) for p, t, r in got] == [
+        ({"SELECT"}, behind[0], "orion_durable_runs"), (want, "public.prime_agenda_item", "orion_durable_runs"),
+        ({"SELECT"}, behind[1], "orion_durable_runs")]
     read = re.findall(r"^GRANT (.+);$", _code("2026-12-16_grant_orion_readonly_prime_agenda.sql"), re.M)
     assert read == ["SELECT ON public.prime_agenda_item TO orion_readonly"]
 

@@ -1781,6 +1781,28 @@ def body_change_review(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
     )
 
 
+# --------------------------------------------------------------------------- what the explorers found (Stage D, issue #5158)
+
+
+def exploration_finding(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One finding that came on Prime's agenda: its id and its label, and nothing of its evidence (that stays in
+    exploration_finding). Time: when it was found. Available when the agenda item was stored (AVAILABLE_AT_KINDS).
+    A deviation is the one kind with a surprise: a sentinel's forecast gave what it saw a chance, and surprise_nats is -ln of it.
+    Whether it was independent is read from the look as it is graded now, through the agenda's own rule: a look that is gone, or not
+    graded, stays unknown."""
+    from orion.prime.agenda import hunger_grading
+
+    finding_id, label = row.get("finding_id"), clip(str(row.get("label") or ""))
+    if not finding_id or not label:
+        return None
+    payload: dict[str, Any] = {"available_at": _iso(row.get("available_at")), "finding_id": finding_id}
+    if row.get("kind") == "deviation" and row.get("surprise_nats") is not None:
+        payload |= {"surprise_kind": "surprisal", "surprise_nats": float(row["surprise_nats"]),
+                    **hunger_grading(row.get("independent"), row.get("acts_checked"))}
+    return _event(kind="exploration_finding", table="exploration_finding", ref=finding_id, at=row.get("found_at"), tz_name=tz_name,
+                  subject_ref=None, label=label, payload=payload)
+
+
 # --------------------------------------------------------------------------- the body car (Phase 4)
 #
 # docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md section 4.3. Rows come from the two tables
@@ -2189,6 +2211,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "body_change_review": body_change_review,
     "orion_want": orion_want,
     "rest_transition": rest_transition,
+    "exploration_finding": exploration_finding,
 }
 
 
@@ -2203,12 +2226,13 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "dream_day", "reverie_question", "intention_close", "day_letter",
                                    "personality_choice", "goal_episode", "project_step", "rhythm_measure",
                                    "hub_browse", "room_arrival", "finding_bet", "orion_want",
-                                   "replica_thought", "body_change_review", "rest_transition"})
+                                   "replica_thought", "body_change_review", "rest_transition",
+                                   "exploration_finding"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
                                     "hub", "prediction_turn_self_bet", "orion_want_event",
-                                    "body_change_review_event", "rest_mode"})
+                                    "body_change_review_event", "rest_mode", "exploration_finding"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

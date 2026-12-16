@@ -62,7 +62,7 @@ None. Documentation only.
 
 ## Env/config changes
 
-None.
+None in this PR. The spec's fallback would set `REMINISCENCE_ENABLED=false` for a while. If used, the build PR records it.
 
 ## Tests run
 
@@ -144,7 +144,7 @@ Orion's second review of this PR (6 questions, session thread 0868288afee3) chan
   - Fix: Denver days. A date before the event prints as "not recorded", and a live count checks it.
   - Evidence: live read on 2026-12-16 (all 693 backfilled rows written 2026-11-23 Denver, none before its event); spec, "When it was written down".
 - Finding: the printout would be cut at about 15 memories, and the kit's cut notice gives no number.
-  - Fix: this view gets its own budget, 60 lines and 12,000 characters, and counts what it leaves out, for each voice.
+  - Fix: this view gets its own budget, 60 lines and 11,000 characters, and counts what it leaves out, for each voice.
   - Evidence: `capped()` in `orion/dig/__main__.py`; spec, "A separate command shows them".
 - Finding: no arrival date and no fallback.
   - Fix: both are in the spec. Pausing the nightly run if the build is late is Juniper's choice.
@@ -152,6 +152,21 @@ Orion's second review of this PR (6 questions, session thread 0868288afee3) chan
 - Finding: no one was named for the restart, and no proof command was given.
   - Fix: the building agent, after Juniper's yes. The command is in the spec and was run against today's container.
   - Evidence: spec, "Recommended next patch".
+
+Orion's third review of this PR (4 questions, same thread) changed it again:
+
+- Finding: the fallback changes a live setting and restarts a service, and nothing said where that would be recorded.
+  - Fix: on issue #5290 when it happens, and in the build PR's report.
+  - Evidence: spec, "Proposed schema / API changes".
+- Finding: no safe hour for the restart.
+  - Fix: between 10:00 and 22:00 Denver.
+  - Evidence: `DREAM_DAY_*` and `REMINISCENCE_*` hours in `services/orion-durable-runs/.env_example`; spec, "Recommended next patch".
+- Finding: the new print budget met the harness's critical line, and the live check had no pass rule.
+  - Fix: 11,000 characters, and a pass rule with numbers.
+  - Evidence: `orion/fcc/context_budget.py`; spec, "Acceptance checks".
+- Finding: a shortened statement was not said to be marked.
+  - Fix: it ends in `…`, with a test.
+  - Evidence: spec, "A separate command shows them".
 
 ## Restart required
 

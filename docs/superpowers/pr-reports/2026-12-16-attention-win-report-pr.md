@@ -146,7 +146,7 @@ scripts/safe_docker_build.sh orion-cortex-exec up -d --build
 - Concern: question 2 will have about 17 to 34 graded moves, so a weak match can be missed.
 - Mitigation: that leads to "turn it off and ask Juniper", never to a silent keep or delete.
 
-Issues opened: issue #5239, issue #5245 (let Orion read the rows and the grading record once the test is over; waits on Juniper). Issues closed: issue #5221.
+Issues opened: issue #5239, issue #5246 (an eval's calls through cortex count partly as Orion's own energy), issue #5245 (let Orion read the rows and the grading record once the test is over; waits on Juniper). Issues closed: issue #5221.
 
 ## PR link
 

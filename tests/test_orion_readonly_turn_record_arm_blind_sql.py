@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -88,16 +89,18 @@ def test_the_sweep_treats_the_views_as_transcripts_and_a_heavy_view_does_not_tab
         "orion_scope.harness_turn_trace.run_artifact",
         "orion_scope.harness_turn_trace.outcome_molecule",
         "public.harness_turn_trace.outcome_molecule",
+        "public.harness_turn_trace.verdict_molecule",
+        "orion_scope.harness_turn_trace.verdict_molecule",
+        "public.orion_turn_step.step",
+        "public.orion_day_letter.material",
+        "public.orion_session_turn.meta",
     ):
         assert col in g.TRANSCRIPT_COLUMNS
     for col in (
         "public.cockpit_turn_sighting.summary",
         "orion_scope.cockpit_turn_sighting.summary",
-        "public.harness_turn_trace.verdict_molecule",
-        "orion_scope.harness_turn_trace.verdict_molecule",
         "public.harness_turn_trace.closure",
         "orion_scope.harness_turn_trace.closure",
-        "public.orion_day_letter.material",
     ):
         assert col not in g.TRANSCRIPT_COLUMNS
     summary = g.section_sql(("public.cockpit_turn_sighting", "summary", "created_at", "table"))
@@ -117,6 +120,48 @@ def test_the_sweep_treats_the_views_as_transcripts_and_a_heavy_view_does_not_tab
     assert qualified.search("strip_arm_keys(personality_evidence.meta)")
     assert qualified.search("orion_scope.strip_arm_keys(meta)")
     assert not qualified.search("strip_arm_keys(other)")
+
+
+def test_a_quoted_arm_in_orions_own_text_passes_and_a_real_key_still_fails():
+    """Issue #5192: the gate went red now and then because Orion had quoted source code or the gate itself."""
+    g = _gate()
+    quoted = json.dumps({"type": "user", "content": 'the code says {"arm": "control"}'})
+    real = json.dumps({"type": "user", "content": {"arm": "control"}})
+    for rel, col in (("public.orion_turn_step", "step"), ("public.orion_day_letter", "material"),
+                     ("orion_scope.harness_turn_trace", "verdict_molecule")):
+        sql = g.section_sql((rel, col, "", "table"))
+        # The pattern this column is really swept with. Python's re reads it the same way Postgres does.
+        rx = re.compile(re.search(r"regexp_matches\(s\.t, '(.*)', 'g'\)", sql).group(1))
+        assert not rx.search(quoted), (rel, col)
+        assert [m.group(1) for m in rx.finditer(real)] == ["arm"], (rel, col)
+    strict = re.compile(g.KEY_RE)
+    assert strict.search(quoted), "every other column still fails on JSON stored as a string"
+
+
+def test_a_run_record_ignores_prose_but_not_an_arm_stored_as_json_text():
+    """Issue #5192: every kind of run is in these columns, so a label kept as JSON text must still fail."""
+    g = _gate()
+    for rel, col in (("public.durable_resource_events", "payload"), ("public.substrate_durable_run_state", "detail")):
+        sql = g.section_sql((rel, col, "", "table"))
+        rx = re.compile(re.search(r"regexp_matches\(s\.t, '(.*)', 'g'\)", sql).group(1))
+
+        def keys(doc):
+            return [m.group(1) for m in rx.finditer(json.dumps(doc))]
+
+        assert keys({"finding_text": 'each pair has `"arm": "dream"` on it', "n": [1]}) == []
+        assert keys({"steps": [{"text": 'it tolerates ("arm": "self_inquiry")'}, {"alarm": 1}]}) == []
+        assert keys({"a": {"arm": "control"}}) == ["arm"]
+        assert keys({"a": json.dumps({"x": 1, "arm": "control"})}) == ["arm"]
+        assert keys({"a": "prose", "b": json.dumps([{"curiosity_arm": "on"}])}) == ["curiosity_arm"]
+        assert keys({"a": json.dumps({"b": json.dumps({"arm": "on"})})}) == ["arm"]
+
+
+def test_the_bus_tract_grant_is_written_down():
+    """Issue #4918: the grant was live with no file naming it."""
+    g = _gate()
+    path = ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_bus_tract.sql"
+    assert g.granted_relations(path.read_text()) == ["public.bus_tract"]
+    assert "public.bus_tract" in g.named_anywhere()
 
 
 def test_a_regranted_public_table_fails_the_gate_without_a_content_sample():

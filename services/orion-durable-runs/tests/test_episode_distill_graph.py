@@ -153,6 +153,28 @@ def test_a_plan_that_does_not_say_apply_on_reaches_persist_with_no_links():
     asyncio.run(run())
 
 
+def test_an_episode_of_missed_turns_is_never_checked_for_supersede():
+    """Issue #5194: it is distilled late, so its memories would look newer than things said since."""
+    async def link(result, ask, **_kw):
+        raise AssertionError("the check must not run")
+
+    async def run():
+        world, saver = World(), InMemorySaver()
+        d = Distiller(world, [GOOD])
+        start = initial()
+        start["brief"] = {**start["brief"], "close_reason": "late:missed_turn"}
+        await asyncio.wait_for(graph(world, saver, d, link=link).ainvoke(start, CFG), 1)
+        world.grant()
+        result = await graph(world, saver, d, link=link).ainvoke(Command(resume={}), CFG)
+        assert result["status"] == "completed" and "supersede_links" not in d.persisted[0]
+        assert result["supersede"]["error"] == "late_missed_turn"
+        # The distiller dated none of them: the chat's own time, not the late write time.
+        ended = EpisodeDistillBriefV1.model_validate(start["brief"]).ended_at
+        assert {m.occurred_at for m in d.persisted[0]["result"].memories} == {ended}
+
+    asyncio.run(run())
+
+
 def test_a_failing_supersede_check_links_nothing_and_never_fails_the_run():
     async def link(result, ask, **_kw):
         raise RuntimeError("index down")

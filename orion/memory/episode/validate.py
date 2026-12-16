@@ -153,6 +153,15 @@ class ValidatedMemory:
     referent_name_kinds: dict[str, str] = field(default_factory=dict)
 
 
+def date_undated(memories: list[ValidatedMemory], at: datetime) -> None:
+    """Give a memory the distiller left undated the time of the chat it came from. Only for an
+    episode distilled late (issue #5194): readers fall back to ``created_at``, the write time, which
+    is close enough after a live distill and wrong by days here."""
+    for m in memories:
+        if m.occurred_at is None:
+            m.occurred_at = at
+
+
 @dataclass
 class ValidatedQuestion:
     question_id: str

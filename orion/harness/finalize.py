@@ -538,6 +538,9 @@ FINALIZE_REFLECT_CHAT_TEMPLATE_KWARGS: dict[str, Any] = {"enable_thinking": Fals
 # is cut off or does not parse is asked for once more with thinking off (run_finalize_reflection).
 FINALIZE_THINKING_JUDGE_CHAT_TEMPLATE_KWARGS: dict[str, Any] = {"enable_thinking": True, "reasoning_effort": "low"}
 FINALIZE_THINKING_JUDGE_MAX_TOKENS = 4096
+# Both asks together stay inside the one-call wait Hub's turn limit already counts
+# (FINALIZE_REFLECT_TIMEOUT_SEC=480 in HUB_HARNESS_GOVERNOR_RPC_MAX_WAIT_SEC's arithmetic).
+FINALIZE_THINKING_JUDGE_TOTAL_SEC = 480.0
 
 
 def finalize_judge_thinks(route: str) -> bool:
@@ -794,7 +797,7 @@ def extract_finalize_reflection_payload(result: dict[str, Any]) -> dict[str, Any
         # instead of relying on the accident. See cortex_payload_extract.py's
         # own module comment for the live incident this responds to.
         if looks_like_error_text(text):
-            raise ValueError(
+            raise FinalizeJudgeUpstreamError(
                 f"harness_finalize_reflect returned error-shaped text: {_excerpt(text, max_len=200)}"
             )
         return text
@@ -842,8 +845,8 @@ async def run_finalize_reflection(
         resolve_finalize_judge_placement(gpu_lease=gpu_lease, fcc_model_label=fcc_model_label)[0]
     )
 
-    async def ask(allow_thinking: bool) -> tuple[FinalizeReflectionV1, dict[str, Any]]:
-        plan_request = build_finalize_reflect_plan_request(
+    def build_request(allow_thinking: bool) -> PlanExecutionRequest:
+        return build_finalize_reflect_plan_request(
             correlation_id=correlation_id,
             draft_text=draft_text,
             thought=thought,
@@ -858,8 +861,12 @@ async def run_finalize_reflection(
             open_promises=open_promises,
             allow_thinking=allow_thinking,
         )
+
+    async def ask(
+        plan_request: PlanExecutionRequest, *, thinking: bool
+    ) -> tuple[FinalizeReflectionV1, dict[str, Any]]:
         exec_result = await cortex_client(plan_request)
-        if allow_thinking and thinks:
+        if thinking:
             # The plain extractor falls back to the reasoning, which can hold a half-formed verdict.
             if cortex_payload_truncated(exec_result):
                 raise ValueError("harness_finalize_reflect cut off at max_tokens while thinking")
@@ -894,9 +901,12 @@ async def run_finalize_reflection(
             raw_payload.update(FINALIZE_REFLECT_HARNESS_FIELDS)
         return parse_finalize_reflection_payload(raw_payload), exec_result
 
+    # Outside the try: a request that cannot be built is our bug and must raise, not read as a verdict.
+    first_request = build_request(allow_thinking=True)
+    started = time.monotonic()
     try:
         try:
-            reflection, exec_result = await ask(allow_thinking=True)
+            reflection, exec_result = await ask(first_request, thinking=thinks)
         except FinalizeJudgeUpstreamError:
             raise
         except ValueError as exc:  # pydantic's ValidationError is one
@@ -905,7 +915,10 @@ async def run_finalize_reflection(
             logger.warning(
                 "harness_finalize_reflect_thinking_unusable_retrying_without corr=%s err=%s", correlation_id, exc
             )
-            reflection, exec_result = await ask(allow_thinking=False)
+            left = FINALIZE_THINKING_JUDGE_TOTAL_SEC - (time.monotonic() - started)
+            reflection, exec_result = await asyncio.wait_for(
+                ask(build_request(allow_thinking=False), thinking=False), timeout=max(0.0, left)
+            )
         # Gate against the text the judge read. The chain gates again against the
         # final text before the reflection is stored (run_harness_finalize_chain).
         reflection = gate_promises(

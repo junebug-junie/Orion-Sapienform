@@ -6,7 +6,7 @@ Juniper wants to run a chat turn and a deep thinker turn at the same time, witho
 
 ## The broader arc
 
-Hecate's deep reasoning lane (`docs/runbooks/hecate-deep-thinking.md`): a slow, long-context model for hard work. This moves one more step of such a turn onto that machine.
+Hecate's deep reasoning lane (`docs/runbooks/hecate-deep-thinking.md`): a slow, long-context model for hard work. This moves the rest of such a turn onto that machine.
 
 ## What came before
 
@@ -23,12 +23,14 @@ For a Hub turn in Agent mode with deep thinker picked:
 - It plans (forms its stance) on hecate.
 - Its final check runs on hecate, and the model thinks before it gives the verdict.
 - If the check finds a problem, the repair runs on hecate too.
+- It no longer shares a queue with chat turns. The harness governor ran both one at a time, so a chat turn waited for a whole deep thinker turn to finish.
 
 Every other turn runs where it did before.
 
 ## What this does not do
 
 - It does not let a chat turn interrupt background work on the chat GPU.
+- It does not let one Hub browser tab run two turns. Each tab still handles one turn at a time, so running both at once needs two tabs.
 - It does not add a fallback to circe. If hecate is off or resting, the turn stops at the planning step. Its main work would have been refused anyway.
 - One small job still asks for the chat GPU at the start of a turn (`current_turn_signal_probe`). It gives up after 3 seconds and the turn goes on.
 
@@ -51,7 +53,7 @@ We replayed 80 real answers twice each: once unchanged, and once with a false cl
 
 - `turn_route_for_model_label` in `orion/llm/routes.py`: agent model, route `agent`; deep thinker model, route `deep.thinker.v1`; anything else, no override. Hub uses it for the stance. `orion/harness/finalize.py` uses it for the check and the repair.
 - On hecate the check runs with thinking on, effort `low`, and at most 4,096 tokens for reasoning and verdict together.
-- If that answer is cut off or unreadable, the check is asked once more with thinking off. A call that failed outright is not retried.
+- If that answer is cut off or unreadable, the check is asked once more with thinking off. Both tries together get at most 480 seconds. A call that failed outright is not retried.
 - The repair keeps its current settings (thinking off, sized budget).
 
 ## Outcome moved
@@ -64,13 +66,14 @@ Hub sent a route for the stance step only for agent-lane turns. For a deep think
 
 ## Architecture touched
 
-Hub's turn orchestrator, the harness finalize chain and the shared route list. Turns that hold a GPU reservation are unchanged. The `judge` class in `config/gpu_pool.yaml` still does not name hecate.
+Hub's turn orchestrator, the harness finalize chain, the governor's chat queue (a second lock for deep thinker turns) and the shared route list. Turns that hold a GPU reservation are unchanged. The `judge` class in `config/gpu_pool.yaml` still does not name hecate.
 
 ## Files changed
 
 - `orion/llm/routes.py`: the helper
 - `orion/hub/turn_orchestrator.py`: uses it for the stance
 - `orion/harness/finalize.py`: uses it for the check and the repair; thinking settings and the retry
+- `services/orion-harness-governor/app/bus_listener.py`, its README and `tests/test_lane_dispatch_channels.py`: the second lock
 - `orion/harness/tests/test_finalize_thinking_judge.py` (new), `test_finalize_judge_placement.py`, `test_finalize_owner_lane.py`
 - `services/orion-hub/tests/test_turn_orchestrator_ws_frames.py`, `services/orion-cortex-exec/tests/test_default_llm_route_for_step.py`
 - `services/orion-cortex-exec/app/executor.py`: one docstring line
@@ -96,7 +99,9 @@ Hub's turn orchestrator, the harness finalize chain and the shared route list. T
 ## Tests run
 
 ```text
-orion/harness, orion/llm, orion/cognition/prompts                          1196 passed
+orion/harness, orion/llm, orion/cognition/prompts                          1272 passed
+orion-harness-governor: all tests                                           153 passed, 1 failed
+  test_start_passes_settings_into_pool_config: cannot read ~/.fcc/.env on this machine (permission denied)
 orion-hub: turn orchestrator file                                            61 passed
 orion-cortex-exec: test_default_llm_route_for_step.py                        14 passed
 Earlier, for the stance part: wider orion-hub set                           241 passed
@@ -134,6 +139,18 @@ All five calls: route deep.thinker.v1 in llm_call_usage.
 
 ## Review findings fixed
 
+- Finding: chat and deep thinker turns still ran one at a time in the harness governor.
+  - Fix: deep thinker turns have their own lock. Two of them still run one after the other.
+  - Evidence: `test_a_deep_thinker_turn_and_a_chat_turn_run_at_the_same_time`
+- Finding: a "context overflow" reply was retried with the same oversized prompt.
+  - Fix: error text now counts as a failed call.
+  - Evidence: `test_a_failed_call_is_not_retried`
+- Finding: an error while building the request was hidden as a bad verdict, for every turn.
+  - Fix: the request is built before the guarded part, as before.
+  - Evidence: `test_a_request_that_cannot_be_built_raises`
+- Finding: the retry could outlast Hub's wait.
+  - Fix: both tries share one 480 s limit.
+  - Evidence: `test_the_retry_only_gets_the_time_that_is_left`
 - Finding: the final check and repair still use the chat route, so the wait can move to the end of the turn.
   - Fix: both now run on hecate for these turns.
   - Evidence: `test_a_deep_thinker_turn_is_judged_on_hecate`, `test_a_deep_thinker_turn_is_repaired_on_hecate`

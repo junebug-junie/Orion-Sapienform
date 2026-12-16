@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from orion.harness import finalize
 from orion.harness.finalize import (
     FINALIZE_THINKING_JUDGE_MAX_TOKENS,
     build_finalize_reflect_context,
@@ -91,11 +92,33 @@ async def test_two_unusable_answers_fail_closed():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", [RuntimeError("timed out"), {"status": "fail", "error": "shed:host_resting"}])
+@pytest.mark.parametrize("failure", [
+    RuntimeError("timed out"),
+    {"status": "fail", "error": "shed:host_resting"},
+    _reply("[Error: context overflow on route=deep.thinker.v1]"),  # exec reports this as a success
+])
 async def test_a_failed_call_is_not_retried(failure):
     # A second try would double a 480 s wait, and a resting hecate would refuse it again.
     reflection, asked = await _judge([failure])
     assert len(asked) == 1 and reflection.reflection_source == "degraded_llm_failure_fallback"
+
+
+@pytest.mark.asyncio
+async def test_the_retry_only_gets_the_time_that_is_left(monkeypatch):
+    # Hub stops waiting for a turn after a limit that counts one 480 s check.
+    monkeypatch.setattr(finalize, "FINALIZE_THINKING_JUDGE_TOTAL_SEC", 0.0)
+    reflection, asked = await _judge([_reply("no"), _reply(VERDICT)])
+    assert reflection.reflection_source == "degraded_llm_failure_fallback"
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_cannot_be_built_raises(monkeypatch):
+    def broken(**_kw):
+        raise ValueError("bad verb file")
+
+    monkeypatch.setattr(finalize, "build_finalize_reflect_plan_request", broken)
+    with pytest.raises(ValueError, match="bad verb file"):
+        await _judge([])
 
 
 @pytest.mark.asyncio

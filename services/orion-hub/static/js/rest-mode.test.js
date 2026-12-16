@@ -144,3 +144,40 @@ test('click, confirm, post, render', {skip: !JSDOM && 'jsdom not installed'}, as
   modal.close();
   assert.ok(document.getElementById('restModeModalRoot').classList.contains('hidden'));
 });
+
+// Between a pull (static files change at once) and the Hub restart, the new page reads a state with no `note` field.
+test('a new page on an old Hub warns once, sends nothing, and the mark still lands', {skip: !JSDOM && 'jsdom not installed'}, async () => {
+  const dom = new JSDOM(`<button id="restModeOpenBtn"></button><div id="restModeModalRoot" class="hidden">
+    <div id="restModeModalBackdrop"></div><button id="restModeModalClose"></button>
+    <div id="restModeHosts"></div><div id="restModeNotice"></div></div>`);
+  const tick = () => new Promise((r) => setImmediate(r));
+  const urls = [];
+  const said = [];
+  const warnings = [];
+  const realWarn = console.warn;
+  console.warn = (words) => warnings.push(words);
+  try {
+    Object.assign(globalThis, {
+      document: dom.window.document, confirm: () => true, setInterval: () => 1, clearInterval: () => {},
+      OrionHubChat: {ready: () => true, say: async (text) => { said.push(text); }},
+      fetch: async (url) => {
+        urls.push(url);
+        const resting = urls.includes('/api/rest-mode/mark');
+        return {ok: true, json: async () => ({hosts: [host(resting ? {status: 'resting', alarms_held: true} : {})], power_control: false})};
+      },
+    });
+    const modal = mount();
+    await tick();
+    await modal.refresh();
+    await modal.mark('circe', 'rest', false);
+    await modal.refresh();
+    await tick();
+    assert.equal(document.getElementById('restModeHosts').firstChild.dataset.tone, 'resting', 'the mark landed');
+    assert.ok(!urls.includes('/api/rest-mode/note'), 'an old Hub has no such route');
+    assert.deepEqual(said, []);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /this page and the Hub are different versions/);
+  } finally {
+    console.warn = realWarn;
+  }
+});

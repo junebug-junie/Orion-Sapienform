@@ -80,7 +80,7 @@ None.
 ```text
 orion/rest_mode/tests + test_body_skill_classification.py: 47 passed
 orion-hub rest mode + body move: 55 passed
-rest-mode.test.js: 4 passed
+rest-mode.test.js: 5 passed
 orion-cortex-exec tests/test_skill_verbs.py: 56 passed
 orion-durable-runs tests/test_rest_transitions.py: 2 passed
 orion-equilibrium-service tests/test_rest_mode.py: 12 passed
@@ -140,7 +140,7 @@ Orion's first review:
   - Evidence: same test
 - Finding: the page could fail silently after a partial deploy.
   - Fix: one console warning. A tab opened before the pull still runs the old script and says nothing.
-  - Evidence: `rest-mode.test.js` prints it
+  - Evidence: `rest-mode.test.js`, "a new page on an old Hub warns once, sends nothing, and the mark still lands"
 - Finding: the writer census missed a hand-written key.
   - Fix: the key may be spelled only in the schema file.
   - Evidence: `test_only_the_verb_and_the_heartbeat_check_write_the_rest_record`

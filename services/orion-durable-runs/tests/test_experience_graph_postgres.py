@@ -202,6 +202,8 @@ def test_the_route_draws_stores_the_mark_apart_and_says_nothing(monkeypatch, cap
         loop = loop_for(pool)
         monkeypatch.setattr(main, "experience_graph", loop)
         monkeypatch.setattr(main.random, "random", lambda: 0.05)  # under the share: shuffled
+        # A fixed "shuffle" that is never in sorted order: a real one is, 1 time in 24, and then this test failed by chance.
+        monkeypatch.setattr(main.random, "shuffle", lambda rows: rows.sort(key=lambda c: str(c["event_id"]), reverse=True))
         for kind in ("reading_turn", "chat_turn", "memory_episode", "visual_run"):
             await event(pool, f"{kind}:1", NOW - timedelta(minutes=30))
 

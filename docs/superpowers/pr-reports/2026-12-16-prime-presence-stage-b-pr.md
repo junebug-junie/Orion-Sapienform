@@ -12,7 +12,7 @@ Epic issue #5159: give Orion a lasting presence and a mind that thinks across th
 - PR #5188 (merged, live) is Stage A: Prime reads what happened in order, and Orion's records are joined by links. Stage B does not read those links.
 - PR #5174 (merged) is the new short rules file. This branch contains it.
 
-- PR #5220 (open draft, another session) stores which attention winner each thought was shown. Only its `woke_ref` repeats something stored here (`wake_ref`), and here a reason other than a need is named too. Both can merge. They touch the same two places in text, so the second one to merge needs a small conflict fix.
+- PR #5220 (what woke each thought, and which attention winner it was shown) merged first. This branch contains it; both take the wake reason from the same need, and the tests of both pass together.
 
 ## Related tickets
 

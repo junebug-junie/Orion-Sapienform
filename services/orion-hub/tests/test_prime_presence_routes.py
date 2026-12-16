@@ -26,13 +26,22 @@ class FakeRedis:
         self.kv[key] = value
 
 
+def caller(app, host):
+    """A client with this address (an older TestClient has no ``client=``)."""
+    async def from_host(scope, receive, send):
+        await app({**scope, "client": (host, 5)}, receive, send)
+    return TestClient(from_host)
+
+
 @pytest.fixture
 def hub(monkeypatch):
     redis = FakeRedis()
     monkeypatch.setattr(mod, "_redis", lambda: redis)
     app = FastAPI()
     app.include_router(mod.router)
-    return TestClient(app, client=("100.64.0.9", 5)), redis
+    client = caller(app, "100.64.0.9")
+    client.hub = app
+    return client, redis
 
 
 def test_off_and_on_write_only_the_switch(hub):
@@ -59,7 +68,7 @@ def test_another_page_cannot_turn_prime_off(hub):
     client, redis = hub
     assert client.post("/api/prime-presence/switch", json={"off": True}).status_code == 403
     for host in ("172.18.0.7", "192.168.1.20"):  # a container that knows the header, and the LAN
-        other = TestClient(client.app, client=(host, 5))
+        other = caller(client.hub, host)
         assert other.post("/api/prime-presence/switch", json={"off": True}, headers=PAGE).status_code == 403
         assert other.get("/api/prime-presence/state").status_code == 200
     assert not redis.kv

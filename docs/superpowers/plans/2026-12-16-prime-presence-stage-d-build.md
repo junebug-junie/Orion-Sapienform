@@ -76,9 +76,44 @@ Every bus message is a nudge about a stored record. A lost one costs time, not w
 - Context-led looks and `REPLAY_PASSED`. The items owed there stay on issue #5158.
 - Ending the sentinels' shadow. `SENTINEL_HUNGER_ROAD` ships **false**, because the design opens that road only after measured checks. Its half mark counts only looks with an act to check (Juniper, 2026-12-16); the sentinels design's wording changes here.
 
+## What D0 settled, and who reads each widened shape
+
+**Added to the shapes above,** because a rule needs it:
+
+- `GET /exploration/findings` also returns `regions` (how every region that ever made a deviation is now: `changed`, `stable`, `unread`) and `looks` (what became of the looks Prime asked for). Null means it could not be read. Each finding may say `chain_closed`. orion-mind asks for the last 72 h each time, not only for what is new: a finding left off can join later only if it is read again.
+- A direction names what it is about (`applies_to`: the start, the region, `work_chain:<id>`, `prime_request:<id>`) and the findings it set aside. A stop names only the work, never the start.
+- An item has `epoch` and `n`, so the recorder can count one it never stored. Refused answers have their own list, so nothing can obey one.
+
+**Channels.** `orion:exploration:finding` did not exist (Stage C added none), so D0 adds it: orion-explorer to orion-mind, ids only. `orion:prime:agenda` is new too: orion-mind to orion-durable-runs and orion-explorer, "look now". The design's `orion:exploration:request` and `orion:exploration:answer` are not added. Both are on the agenda, which the explorer reads before every step.
+
+**Readers.** "Forbids" means an image built before this stage refuses the whole value.
+
+| Shape | What is new | Reader | Extra field | An old image then |
+|---|---|---|---|---|
+| Prime's saved state, `orion:prime:state` (`PrimeStateV1`) | `agenda_thoughts_at`, left out while empty | orion-mind `app/prime_loop.py`, `app/prime_consent.py` | forbids | starts with no state, and its first save wipes the concerns: run `scripts/prime_state_to_plain.py` before a rollback |
+| | | orion-hub `scripts/room_claude_context.py`, `orion/hub/turn_orchestrator.py` (through `orion/prime/block.py`) | forbids | no Prime block in the turn |
+| | | orion-durable-runs `app/dream_day_store.py`, `app/needs_reader.py`, `app/experience_graph.py` | forbids | concerns read as unreadable |
+| | | orion-harness-governor, through `orion/claude_tools/readers.py` `prime_now` | forbids | the tool says "Not available" |
+| | | `scripts/report_promise_ledger.py`, `scripts/prime_state_to_plain.py` | reads plain JSON | no change |
+| Presence, `orion:prime:presence:latest` and its message (`PrimePresenceV1`, `PrimePresenceEventV1`) | two values of `reason`: `thread_ripe`, `threads_settled`. No new field | orion-prediction `app/main.py`; orion-explorer `app/main.py` | ignores a field, refuses an unknown `reason` | takes Prime as OFF and starts no look |
+| | | orion-durable-runs `app/prime_presence.py` | the same | stores no change until it is rebuilt |
+| | | orion-hub `scripts/prime_presence_routes.py` (and `static/js/prime-presence.js`) | the same | shows Prime as not saving |
+| | | orion-mind `app/prime_loop.py`, `app/main.py` | the same | starts a new epoch |
+| Source kinds (`TemporalSourceKind`). D4 adds `exploration_finding`; D0 does not | one value | orion-mind `app/prime_loop.py`: `TemporalCatchupV1` (ignores fields), `TemporalHungerInputsV1` (forbids) | refuses an unknown kind | the catch-up page, or the hunger read, fails |
+| | | orion-thought `app/temporal_self_cue.py`; orion-hub `scripts/curiosity_now.py`, `scripts/retro_commentary.py`; orion-durable-runs `app/dream_day_store.py` (all through `coerce_temporal_now`) | forbids, one item at a time | that one item is left out |
+| | | orion-durable-runs (it writes the rows, and reads them as `TemporalSelfEventV1`) | forbids | not possible: the writer is the new image |
+| | | orion-attention-runtime `app/goal_now.py`, `orion/dig/project_now.py`, `orion/prime/thought.py`, orion-hub `scripts/inner_sky_routes.py`, `scripts/mind_atlas_routes.py`, orion-prediction `app/scouts/reads.py` | read plain rows | no change |
+| | | orion-explorer `app/readers.py` (`CHRONICLE_KINDS` is every kind but `SKIP_KINDS`) | reads plain rows | no change |
+| Finding rows (`ExplorationFindingV1`, table `exploration_finding`) | nothing | orion-explorer `app/store.py`, `app/coordinator.py` | ignores | no change |
+| Finding message, agenda key and message (`orion/schemas/agenda.py`) | all new | orion-mind (message); orion-explorer, orion-durable-runs (key and message) | ignores | no old image reads them |
+
+**For D4.** Explorers start from every source kind that is not in `SKIP_KINDS`, and the sentinels watch every kind that has rows. With `exploration_finding` in the chronicle, both would look at their own output. D4 leaves the kind out of both.
+
+**The order this gives:** the migration and its grant; orion-durable-runs, orion-hub, orion-harness-governor, orion-explorer, orion-prediction, orion-thought in any order; orion-mind last. Only orion-mind can write the first new value of each kind: the agenda thoughts, the two reasons, and the agenda that makes orion-durable-runs store the first `exploration_finding` row. To roll orion-mind back: stop it, run `scripts/prime_state_to_plain.py`, start the old image. To roll a reader back, roll orion-mind back first.
+
 ## Deploy order, each with Juniper's yes
 
-The migration and grants; then the readers (orion-hub, orion-durable-runs, orion-harness-governor, orion-explorer, anything else that parses Prime's saved state or presence); **orion-mind last.** D0 lists every reader of the widened shapes. Rolling orion-mind back needs its saved state readable by the old code: extend `scripts/prime_state_to_plain.py`.
+The migration and grants; then the readers (orion-hub, orion-durable-runs, orion-harness-governor, orion-explorer, orion-prediction, orion-thought); **orion-mind last.** D0 lists every reader of the widened shapes. Rolling orion-mind back needs its saved state readable by the old code: extend `scripts/prime_state_to_plain.py`.
 
 ## Done when
 

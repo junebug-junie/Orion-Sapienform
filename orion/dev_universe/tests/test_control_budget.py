@@ -1,4 +1,4 @@
-"""Budget kind and trigger, and the UserPromptSubmit budget hook."""
+"""Budget kind and trigger, and the budget hook (UserPromptSubmit and PostToolUse)."""
 
 from __future__ import annotations
 
@@ -110,11 +110,11 @@ def test_trigger_at_prompt_budget_and_context(tmp_path):
     ev = budget.evaluate(scan, seat="prime", env={})
     assert ev["kind"] == "prime" and not ev["over"]
     # incremental: only new lines are read
-    _write(t, [_assistant(tokens=130_000)])
+    _write(t, [_assistant(tokens=160_000)])
     scan2 = budget.scan_transcript(t, scan)
     assert scan2["prompts"] == 3 and scan2["offset"] > scan["offset"]
     ev = budget.evaluate(scan2, seat="prime", env={})
-    assert ev["over"] and "context" in ev["reason"] and ev["context_share"] >= 0.6
+    assert ev["over"] and "context" in ev["reason"] and ev["context_share"] == 0.8
 
 
 def test_build_budget_is_seven(tmp_path):
@@ -226,34 +226,98 @@ def test_hook_is_silent_when_the_control_plane_does_not_answer(tmp_path):
                                                 {**env, "DU_CONTROL_URL": url})[1]
 
 
-def test_context_trigger_stays_fired_when_the_window_guess_flips_to_1m(tmp_path):
-    t = tmp_path / "s.jsonl"
-    _write(t, [_user("one"), _assistant(tokens=130_000)])  # 65% of an assumed 200,000
-    scan = budget.scan_transcript(t)
-    ev = budget.evaluate(scan, env={})
-    assert ev["window"] == 200_000 and ev["over"] and ev["context_latched"]
-    _write(t, [_user("two"), _assistant(tokens=210_000)])  # past 200,000: the guess becomes 1,000,000
-    scan = budget.scan_transcript(t, scan)
-    ev = budget.evaluate(scan, env={})
-    assert ev["window"] == 1_000_000 and not ev["over"]  # without the latch it would go quiet
-    ev = budget.evaluate(scan, env={}, context_latched=True)
-    assert ev["over"] and "earlier" in ev["reason"] and ev["context_latched"]
+def test_context_limit_is_a_token_count_below_compaction(tmp_path):
+    """Issue #5229: at 60% of a guessed window the limit jumped from 120,000 to 600,000 once a
+    session passed 200,000, and Claude Code compacts before that (lowest seen: 202,617)."""
+    assert budget.CONTEXT_LIMIT_TOKENS < 202_617
+    for tokens, over in ((159_000, False), (160_000, True), (210_000, True), (367_562, True)):
+        t = tmp_path / f"{tokens}.jsonl"
+        _write(t, [_user("one"), _assistant(tokens=tokens)])
+        ev = budget.evaluate(budget.scan_transcript(t), env={})
+        assert ev["over"] is over and ev["context_latched"] is over, tokens
 
 
-def test_hook_keeps_the_context_trigger_fired_across_the_window_flip(tmp_path):
+def test_hook_keeps_the_context_trigger_fired_across_a_compaction(tmp_path):
     t = tmp_path / "s.jsonl"
-    payload = {"session_id": "flip", "transcript_path": str(t)}
+    payload = {"session_id": "latch", "transcript_path": str(t)}
     with _health_server() as url:
         env = _env(tmp_path / "state", url)
-        _write(t, [_user("one"), _assistant(tokens=130_000)])
-        out = _run_hook(payload, env)[1]  # prompt 2 of 5: under the prompt budget, over on context
-        assert "context at 65% of 200,000" in out
-        _write(t, [_user("two"), _assistant(tokens=210_000)])
-        assert _run_hook(payload, env)[1] == ""  # prompt 3: the every-second-prompt rule, not the flip
-        st = json.loads((tmp_path / "state" / "budget" / "flip.json").read_text())
-        assert st["context_latched"] and st["last"]["window"] == 1_000_000 and st["last"]["over"]
-        _write(t, [_user("three"), _assistant(tokens=211_000)])
-        assert "context passed 60% earlier" in _run_hook(payload, env)[1]  # prompt 4: still fired
+        _write(t, [_user("one"), _assistant(tokens=170_000)])
+        assert "context at 170,002 tokens" in _run_hook(payload, env)[1]  # prompt 2 of 5: over on context
+        _write(t, [_user("two"), _assistant(tokens=50_000)])
+        assert _run_hook(payload, env)[1] == ""  # prompt 3: the every-second-prompt rule
+        _write(t, [_user("three"), _assistant(tokens=51_000)])
+        assert "context passed 160,000 tokens earlier (now 51,002)" in _run_hook(payload, env)[1]
+
+
+# ----- issue #5229: a session that works for hours between prompts -----
+
+def _tool(t, sid="solo", **extra):
+    return {"session_id": sid, "transcript_path": str(t), "hook_event_name": "PostToolUse", "tool_name": "Bash", **extra}
+
+
+def test_long_run_with_no_typing_is_told_before_its_first_compaction(tmp_path):
+    """The shape of session c73b8038: one typed prompt, then tool calls until it compacted at 202,617+."""
+    t = tmp_path / "s.jsonl"
+    _write(t, [_user("build it")])
+    told = []
+    with _health_server() as url:
+        env = _env(tmp_path / "state", url)
+        for tokens in range(60_000, 202_000, 5_000):
+            _write(t, [_assistant(tokens=tokens, edits=[f"{WT}/orion/a.py"])])
+            out = _run_hook(_tool(t), env)[1]
+            if out:
+                note = json.loads(out)["hookSpecificOutput"]
+                assert note["hookEventName"] == "PostToolUse" and "handoff submit" in note["additionalContext"]
+                told.append(tokens)
+        assert told == [160_000, 180_000, 200_000]  # once, then each 20,000 tokens
+        _write(t, [_assistant(tokens=40_000)])  # compacted anyway: the note may be gone, so say it again
+        assert "earlier" in _run_hook(_tool(t), env)[1]
+        (tmp_path / "state" / "budget" / "solo.handed_off").write_text("sp-1")
+        _write(t, [_assistant(tokens=190_000)])
+        assert _run_hook(_tool(t), env)[1] == ""  # its handoff went through
+
+
+def test_tool_calls_never_fire_the_prompt_budget(tmp_path):
+    t = tmp_path / "s.jsonl"
+    _write(t, [_user(str(i)) for i in range(9)] + [_assistant()])
+    with _health_server() as url:
+        env = _env(tmp_path / "state", url)
+        assert _run_hook(_tool(t), env)[1] == ""
+        st = json.loads((tmp_path / "state" / "budget" / "solo.json").read_text())
+        assert st["last"]["prompts"] == 9  # nothing pending
+        assert "prompt 10" in _run_hook({**_tool(t), "hook_event_name": "UserPromptSubmit"}, env)[1]
+
+
+def test_a_subagents_tool_call_is_not_told_to_hand_off(tmp_path):
+    t = tmp_path / "s.jsonl"
+    _write(t, [_user("one"), _assistant(tokens=170_000)])
+    with _health_server() as url:
+        env = _env(tmp_path / "state", url)
+        assert _run_hook(_tool(t, agent_id="a1", agent_type="Explore"), env)[1] == ""
+        assert _run_hook(_tool(t), env)[1] != ""  # the session itself still is
+
+
+def test_parallel_tool_calls_give_one_note(tmp_path):
+    t = tmp_path / "s.jsonl"
+    _write(t, [_user("one"), _assistant(tokens=170_000)])
+    with _health_server() as url:
+        env = {**_env(tmp_path / "state", url), "PATH": "/usr/bin:/bin"}
+        ps = [subprocess.Popen([sys.executable, str(HOOK)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               text=True, env=env) for _ in range(6)]
+        for p in ps:
+            p.stdin.write(json.dumps(_tool(t)))
+            p.stdin.close()
+        outs = [p.stdout.read() for p in ps]
+        assert all(p.wait(timeout=20) == 0 for p in ps)
+    assert sum("additionalContext" in o for o in outs) == 1
+
+
+def test_settings_run_the_hook_on_prompts_and_after_every_tool():
+    hooks = json.loads((REPO / ".claude" / "settings.json").read_text())["hooks"]
+    for event in ("UserPromptSubmit", "PostToolUse"):
+        assert any("dev_universe_budget.py" in h["command"] for g in hooks[event]
+                   if g.get("matcher") in (None, "", "*") for h in g["hooks"]), event
 
 
 def test_hook_scripts_exit_zero_on_garbage(tmp_path):

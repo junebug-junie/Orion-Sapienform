@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Claude Code UserPromptSubmit hook: tell a long session to hand off to a fresh one.
+"""Claude Code UserPromptSubmit and PostToolUse hook: tell a long session to hand off to a fresh one.
 
 It counts this session's typed prompts and context use (orion/dev_universe/control/budget.py).
 Past budget, it adds a note to the turn: finish the current step, then run
 `scripts/universe handoff new` and `scripts/universe handoff submit`. After the first note it repeats at most every second prompt.
 Once the context trigger fires it stays fired for that session (a latch in its state file),
-even if the context window guess later grows from 200,000 to 1,000,000.
+even after a compaction shrinks the context.
+
+After a tool call it checks the context only, never the prompt budget: a session that works for
+hours between prompts would otherwise compact before anyone told it to hand off (issue #5229).
+That note repeats only after the context moved by 20,000 tokens. A subagent's tool calls carry
+the parent's session id plus an agent_id; they are skipped, since a subagent must not hand off
+its parent.
 
 It never blocks a prompt. Any error: no output, exit 0. It reads only the new part of the
 transcript each time (the scan state is kept per session in
@@ -31,6 +37,7 @@ worker budgets. ORION_DEV_UNIVERSE_STATE overrides the folder (tests).
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -86,6 +93,9 @@ def control_up(env) -> bool:
 
 
 def decide(payload: dict, env) -> dict | None:
+    after_tool = payload.get("hook_event_name") == "PostToolUse"
+    if after_tool and payload.get("agent_id"):
+        return None
     state = _state(env)
     if switched_off(env, state):
         return None
@@ -94,12 +104,26 @@ def decide(payload: dict, env) -> dict | None:
     sid, transcript = payload.get("session_id"), payload.get("transcript_path")
     if not isinstance(sid, str) or not SESSION_RE.match(sid) or not isinstance(transcript, str):
         return None
+    folder = state / "budget"
+    for d in (state, folder):  # the state folder holds the tokens and the log: owner only
+        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(d, 0o700)
+    # Parallel tool calls run this hook at the same time. One at a time reads and writes the state;
+    # a tool call that finds it busy leaves the check to the one that holds it.
+    with os.fdopen(os.open(folder / f"{sid}.lock", os.O_WRONLY | os.O_CREAT, 0o600), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if after_tool else 0))
+        except BlockingIOError:
+            return None
+        return _check(payload, env, folder, sid, transcript, after_tool)
+
+
+def _check(payload: dict, env, folder: Path, sid: str, transcript: str, after_tool: bool) -> dict | None:
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))
     from orion.dev_universe.control import budget
     from orion.dev_universe.control.handoff import HANDOFF_INSTRUCTION
 
-    folder = state / "budget"
     path = folder / f"{sid}.json"
     try:
         st = json.loads(path.read_text())
@@ -118,21 +142,25 @@ def decide(payload: dict, env) -> dict | None:
     else:
         seat = "prime" if env.get("ORION_DEV_UNIVERSE_SEAT") == "prime" else None
         # A prompt the control plane typed (a ping, a message, a first prompt) is not counted.
+        # After a tool call the prompt is already in the transcript: none is pending.
         ev = budget.evaluate(scan, seat=seat, env=env, context_latched=bool(st.get("context_latched")),
-                             pending_prompt=not budget.machine_typed(payload.get("prompt")))
+                             pending_prompt=not after_tool and not budget.machine_typed(payload.get("prompt")))
         st["last"] = ev
         if ev.get("context_latched"):
             st["context_latched"] = True
-        if (ev["over"] and not handed_off and budget.nudge_due(ev["prompts"], st.get("first_nudge_at"))
-                and managed_tmux(env) and control_up(env)):
+        if after_tool:
+            due = ev["context_latched"] and budget.tool_nudge_due(ev["context_tokens"], st.get("nudge_tokens"))
+        else:
+            due = ev["over"] and budget.nudge_due(ev["prompts"], st.get("first_nudge_at"))
+        if due and not handed_off and managed_tmux(env) and control_up(env):
             st.setdefault("first_nudge_at", ev["prompts"])
             st["nudges"] = int(st.get("nudges") or 0) + 1
+            if ev["context_latched"]:
+                st["nudge_tokens"] = ev["context_tokens"]
             note = (f"[Claude universe handoff] This session is past its handoff budget ({ev['reason']}). "
                     + HANDOFF_INSTRUCTION)
-            out = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": note}}
-    for d in (state, folder):  # the state folder holds the tokens and the log: owner only
-        d.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(d, 0o700)
+            out = {"hookSpecificOutput": {"hookEventName": "PostToolUse" if after_tool else "UserPromptSubmit",
+                                          "additionalContext": note}}
     tmp = path.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as fh:

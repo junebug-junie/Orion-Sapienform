@@ -7,15 +7,18 @@ A session's kind comes from its own edits so far (no word lists):
 - unknown: no edits yet                                                    -> 5 prompts
 - prime: the Prime seat                                                    -> 10 prompts
 
-It hands off at its prompt budget or when context passes 60%, whichever comes first.
-Context use is the last assistant message's input + cache_creation + cache_read tokens,
-divided by the window: 1,000,000 when the model id ends in "[1m]" or the session already
-went past 200,000 tokens, else 200,000 (DEV_UNIVERSE_CONTEXT_WINDOW overrides). The window
-is an assumption; the token sum is measured.
+It hands off at its prompt budget or when context passes CONTEXT_LIMIT_TOKENS, whichever
+comes first. Context use is the last assistant message's input + cache_creation + cache_read
+tokens. The limit is a token count, not a share of the window, because the window is a guess:
+a session past 200,000 tokens is assumed to have 1,000,000, and 60% of that is past the point
+where Claude Code compacts (202,617 to 381,126 tokens, 2026-12-15/16, issue #5229).
+
+context_share and window are still reported, as facts about a handoff. They trigger nothing.
+The window is 1,000,000 when the model id ends in "[1m]" or the session already went past
+200,000 tokens, else 200,000 (DEV_UNIVERSE_CONTEXT_WINDOW overrides).
 
 Once the context trigger fires for a session it stays fired (the hook keeps a latch in the
-session's state file). Without the latch, a session at 130,000 of an assumed 200,000 fires,
-then at 210,000 the window guess flips to 1,000,000 and the trigger would go quiet again.
+session's state file), so a compaction that shrinks the context does not cancel it.
 
 The transcript is read incrementally: the caller keeps the scan state (byte offset and
 counts) between prompts, so each prompt reads only the new lines. Typed prompts use the
@@ -35,7 +38,11 @@ from orion.dev_economics.claude_code_ingest import _is_real_typed_human_turn
 from orion.dev_universe.snapshot import _EDIT_TOOLS, _resolve, worktree_of
 
 BUDGETS = {"design": 4, "build": 7, "unknown": 5, "prime": 10}
-CONTEXT_LIMIT = 0.60
+# Under the lowest automatic compaction seen (202,617), with room to finish a step and write the
+# handoff page. Also under the line of a true 200,000 window (about 167,000).
+CONTEXT_LIMIT_TOKENS = 160_000
+# Between tool calls, say it again only after the context moved this much.
+TOOL_NUDGE_STEP_TOKENS = 20_000
 WINDOW_DEFAULT = 200_000
 WINDOW_1M = 1_000_000
 # A typed prompt is never this long; a tool-result line often is. Skipping long user lines
@@ -201,8 +208,8 @@ def evaluate(scan: dict[str, Any], *, seat: str | None = None, pending_prompt: b
              env: dict[str, str] | None = None, context_latched: bool = False) -> dict[str, Any]:
     """Where this session stands. pending_prompt: count the prompt being submitted now
     (UserPromptSubmit runs before Claude Code writes it to the transcript).
-    context_latched: the context trigger fired on an earlier prompt; it stays fired even when
-    the window guess later grows. The result's context_latched says whether to keep the latch."""
+    context_latched: the context trigger fired earlier; it stays fired even when a compaction
+    shrinks the context. The result's context_latched says whether to keep the latch."""
     kind = "prime" if seat == "prime" else classify_kind(scan.get("edits") or [])
     budget = BUDGETS[kind]
     prompts = int(scan.get("prompts") or 0) + (1 if pending_prompt else 0)
@@ -212,13 +219,12 @@ def evaluate(scan: dict[str, Any], *, seat: str | None = None, pending_prompt: b
     reasons = []
     if prompts >= budget:
         reasons.append(f"prompt {prompts} of a {kind} budget of {budget}")
-    context_hit = share is not None and share >= CONTEXT_LIMIT
+    context_hit = isinstance(tokens, int) and tokens >= CONTEXT_LIMIT_TOKENS
     if context_hit:
-        reasons.append(f"context at {round(share * 100)}% of {window:,} tokens")
+        reasons.append(f"context at {tokens:,} tokens, limit {CONTEXT_LIMIT_TOKENS:,}")
     elif context_latched:
-        now = f"{round(share * 100)}%" if share is not None else "unknown"
-        reasons.append(f"context passed {round(CONTEXT_LIMIT * 100)}% earlier (now {now} of an assumed "
-                       f"{window:,} tokens)")
+        now = f"{tokens:,}" if isinstance(tokens, int) else "unknown"
+        reasons.append(f"context passed {CONTEXT_LIMIT_TOKENS:,} tokens earlier (now {now})")
     return {"kind": kind, "budget": budget, "prompts": prompts, "context_tokens": tokens, "window": window,
             "context_share": share, "over": bool(reasons), "reason": "; ".join(reasons),
             "context_latched": bool(context_hit or context_latched)}
@@ -229,3 +235,11 @@ def nudge_due(prompts: int, first_nudge_at: int | None) -> bool:
     if first_nudge_at is None:
         return True
     return prompts >= first_nudge_at and (prompts - first_nudge_at) % 2 == 0
+
+
+def tool_nudge_due(tokens: int | None, last_nudge_tokens: int | None) -> bool:
+    """Between tool calls: the first time, then each time the context moved by
+    TOOL_NUDGE_STEP_TOKENS. Moving down counts: a compaction may have dropped the note."""
+    if last_nudge_tokens is None:
+        return True
+    return isinstance(tokens, int) and abs(tokens - last_nudge_tokens) >= TOOL_NUDGE_STEP_TOKENS

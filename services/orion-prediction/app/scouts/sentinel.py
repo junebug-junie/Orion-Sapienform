@@ -1,7 +1,10 @@
-"""One look at one kind of chronicle row: forecast, store it, read, grade, finish (issue #5157, task C2).
+"""One look at one kind of chronicle row: forecast, store it, read, grade, finish (issue #5157, tasks C2 and C3).
 
 Design: docs/superpowers/specs/2026-12-15-mesh-sentinels-design.md ("How one look works"). Plain code, no model. Nothing here
 leaves the ledger: orion-explorer turns a ``changed`` look into a finding, and does not while SCOUTS_SHADOW is true.
+
+Once a week a region is checked against its own forecast. The result travels in ``forecast_json.calibration``, from each look to the
+next, so it needs no table. A region that failed, or was never checked, has no surprise and so no finding.
 """
 
 from __future__ import annotations
@@ -18,12 +21,13 @@ import numpy as np
 
 from app.scouts import forecast as fc
 from app.scouts.reads import MAX_ROWS, WINDOW, History, utc_now
-from orion.schemas.scout import (NOT_READ_YET, QUIET_TOO_EARLY, READ_FAILED, TOO_LITTLE_HISTORY, TRUNCATED, ScoutLookV1,
-                                 ScoutRegionBaselineV1)
+from orion.schemas.scout import (CALIBRATION_NOT_RUN, NOT_CALIBRATED, NOT_READ_YET, QUIET_TOO_EARLY, READ_FAILED,
+                                 TOO_LITTLE_HISTORY, TRUNCATED, ScoutLookV1, ScoutRegionBaselineV1)
 
 logger = logging.getLogger("orion-prediction.scouts")
 
 REGION_PREFIX = "chronicle:"      # region_id = chronicle:<source_kind>
+CHECK_EVERY = timedelta(days=7)
 MAX_REFS = 100                    # row ids kept on a look; ``rows`` says how many were read
 
 
@@ -57,6 +61,28 @@ def since_accepted(looks: list[dict[str, Any]], baseline: Optional[ScoutRegionBa
     return [x for x in looks if baseline is None or x["forecast_at"] > baseline.accepted_at]
 
 
+def calibration(looks: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """The newest result of the weekly check that a region's looks carry: {"at", "passed", "why", "take_back"}."""
+    return next((c for x in reversed(looks) if (c := x.get("calibration"))), None)
+
+
+def check_region(h: History, baseline: Optional[ScoutRegionBaselineV1], looks: list[dict[str, Any]], now: datetime,
+                 looks_24h: int, rng: np.random.Generator) -> Optional[dict[str, Any]]:
+    """The weekly check, or None when there are not yet 42 days. Closed episodes: their windows are left out of the test, and they
+    are counted. Too many with no cause on record is a failure, and then the history takes their hours back (``take_back``)."""
+    past = episodes(looks)
+    why = fc.calibrate(h.counts, hours_left_out(h, baseline, past)[0], rng)
+    if why is None:
+        return None
+    month = now - timedelta(days=28)
+    graded = sum(x["status"] in ("stable", "changed") and x["forecast_at"] >= month for x in looks)
+    unexplained = sum(e.independent is not False and e.since >= month for e in past)
+    allowed = fc.episodes_allowed(graded, looks_24h)
+    if many := unexplained > allowed:
+        why.append(f"{unexplained} episodes with no cause in 28 days; forecast at most {allowed}")
+    return {"at": now.isoformat(), "passed": not why, "why": why, "take_back": many}
+
+
 def hours_left_out(h: History, baseline: Optional[ScoutRegionBaselineV1], out: Iterable[Episode]) -> tuple[np.ndarray, int]:
     """Which hours are no history (before the region began, or inside an episode), and the hour the history starts from: the one
     that holds the last row, so a silence still running teaches the forecast nothing."""
@@ -80,8 +106,9 @@ def hours_left_out(h: History, baseline: Optional[ScoutRegionBaselineV1], out: I
 
 
 class OrganSentinel:
-    def __init__(self, store: Any, reader: Any, *, now: Callable[[], datetime] = utc_now):
-        self.store, self.reader, self.now = store, reader, now
+    def __init__(self, store: Any, reader: Any, *, now: Callable[[], datetime] = utc_now,
+                 rng: Optional[np.random.Generator] = None):
+        self.store, self.reader, self.now, self.rng = store, reader, now, rng or np.random.default_rng()
 
     def look(self, kind: str, history: list[dict[str, Any]], baseline: Optional[ScoutRegionBaselineV1], *, looks_24h: int,
              reach: float, picked_by: str, coverage: bool = False) -> ScoutLookV1:
@@ -102,11 +129,15 @@ class OrganSentinel:
             look = look.model_copy(update={"reason": _failed(exc)})
             self.store.finish(look)
             return look
-        left, start_h = hours_left_out(h, baseline, past)
+        checked = calibration(history)
+        if not was_open and (checked is None or self.now() - datetime.fromisoformat(checked["at"]) >= CHECK_EVERY):
+            checked = check_region(h, baseline, history, self.now(), looks_24h, self.rng) or checked
+        out = [e for e in past if e.until is None or e.independent is False] if checked and checked["take_back"] else past
+        left, start_h = hours_left_out(h, baseline, out)
         f = fc.fit(h.counts, left, start_h)
         stated = {"observable": _observable(kind), "window_end": h.window_end.isoformat(), "lag_s": round(h.lag_s, 1),
                   "looks_24h": looks_24h, "last_row": h.last.isoformat() if h.last else None, "coverage": coverage,
-                  "expected_effects": {}, "forecast": f.to_json() if f else None}
+                  "expected_effects": {}, "calibration": checked, "forecast": f.to_json() if f else None}
         if f:
             stated["count_90"] = list(f.count_range())
         look = ScoutLookV1(**base, upstream=h.source_table or kind, window_start=h.window_start, forecast_json=stated,
@@ -129,7 +160,9 @@ class OrganSentinel:
             "read_at": self.now(),
             "opened_json": {"refs": [f"temporal_self_event:{r['event_id']}" for r in rows[:MAX_REFS]], "rows": len(rows),
                             "silent_h": silent_h, "seconds": round(seconds, 3)}}
-        why = TRUNCATED if len(rows) > MAX_ROWS else TOO_LITTLE_HISTORY if f is None else None
+        checked = look.forecast_json["calibration"]
+        why = (TRUNCATED if len(rows) > MAX_ROWS else TOO_LITTLE_HISTORY if f is None else CALIBRATION_NOT_RUN if checked is None
+               else None if checked["passed"] else NOT_CALIBRATED)
         if why:
             return ScoutLookV1(**seen | {"status": "inconclusive", "reason": why})
         g = fc.grade(f.expecting(sum(look.forecast_json["expected_effects"].values())), len(rows), silent_h, looks_24h)
@@ -149,4 +182,4 @@ def _failed(exc: Exception) -> str:
     return f"{READ_FAILED}: {type(exc).__name__}: {exc}"[:300]
 
 
-__all__ = ["Episode", "OrganSentinel", "REGION_PREFIX", "episodes", "hours_left_out", "region_id", "since_accepted"]
+__all__ = ["Episode", "OrganSentinel", "REGION_PREFIX", "calibration", "check_region", "episodes", "hours_left_out", "region_id", "since_accepted"]

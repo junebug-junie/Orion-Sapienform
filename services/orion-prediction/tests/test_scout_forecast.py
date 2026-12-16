@@ -4,6 +4,7 @@ docs/superpowers/specs/2026-12-15-mesh-sentinels-design.md, "Acceptance checks".
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -34,7 +35,8 @@ class Ledger:
         self.rows[look.look_id] = look
 
     def history(self):
-        return [x.model_dump() for x in sorted(self.rows.values(), key=lambda x: x.forecast_at)]
+        return [x.model_dump() | {"calibration": x.forecast_json.get("calibration")}
+                for x in sorted(self.rows.values(), key=lambda x: x.forecast_at)]
 
 
 class Chronicle:
@@ -68,6 +70,14 @@ def steady(until, *, days=60, per_hour=4, start=None):
     return [(at, at) for at in (start + H * (k + 0.5) / per_hour for k in range(n))]
 
 
+def lively(until, *, days=60, per_hour=5, seed=7):
+    """Rows at random times: an organ its own forecast fits. A clockwork one fails the check, for the forecast is too wide."""
+    rng = np.random.default_rng(seed)
+    start = NOW - timedelta(days=days)
+    span = (until - start) / H
+    return [(at, at) for at in (start + H * u for u in sorted(rng.random(rng.poisson(span * per_hour)) * span))]
+
+
 def bursty(until, *, days=60, seed=3):
     """Like reading_turn: runs of busy hours, and about a third of the windows empty."""
     rng, out, busy = np.random.default_rng(seed), [], True
@@ -78,9 +88,15 @@ def bursty(until, *, days=60, seed=3):
     return out
 
 
-def look(events, history=(), baseline=None, *, now=NOW, looks_24h=60, store=None, **kw):
-    s = OrganSentinel(store or Ledger(), Chronicle(events, now=now, **kw), now=lambda: now)
-    return s.look(KIND, list(history), baseline, looks_24h=looks_24h, reach=1.0, picked_by="reach")
+def passed(at=NOW - timedelta(days=1)):
+    """A look that says the region passed its weekly check."""
+    return dict(status="inconclusive", changed_since=None, window_start=None, forecast_at=at, independent=None,
+                calibration={"at": at.isoformat(), "passed": True, "why": [], "take_back": False})
+
+
+def look(events, history=None, baseline=None, *, now=NOW, looks_24h=60, store=None, **kw):
+    s = OrganSentinel(store or Ledger(), Chronicle(events, now=now, **kw), now=lambda: now, rng=np.random.default_rng(1))
+    return s.look(KIND, [passed(now - H)] if history is None else list(history), baseline, looks_24h=looks_24h, reach=1.0, picked_by="reach")
 
 
 def test_the_forecast_is_stored_before_the_read_and_stays_when_the_read_throws():
@@ -148,7 +164,8 @@ def test_a_burst_changes_and_under_28_days_there_is_no_grade():
 
 def test_a_dead_organ_is_still_changed_after_30_days_and_not_after_it_is_accepted():
     died, store = NOW, Ledger()
-    events = steady(died, days=40)
+    events = lively(died, days=50)
+    assert look(events, [], now=died + timedelta(minutes=30), store=store).status == "stable"     # its first check passes
     for hours in (8, 100, 400, 30 * 24 + 8):
         got = look(events, store.history(), now=died + hours * H, store=store)
         assert got.status == "changed" and abs(got.changed_since - died) < H
@@ -166,7 +183,7 @@ def test_the_hours_of_an_outage_stay_out_of_the_history_after_it_ends():
     events = [e for e in steady(NOW, days=90) if not gap[0] <= e[0] < gap[1]]
     closed = [dict(status="changed", changed_since=gap[0], window_start=gap[0] + 2 * H, forecast_at=gap[0] + 8 * H, independent=None),
               dict(status="stable", changed_since=None, window_start=gap[1], forecast_at=gap[1] + 6 * H, independent=None)]
-    blind, knows = look(events), look(events, closed)
+    blind, knows = look(events), look(events, [passed(), *closed])
     assert blind.forecast_json["forecast"]["empty_hours"] > 200 and knows.forecast_json["forecast"]["empty_hours"] <= 1
     assert knows.silence_visible_h < 8 < blind.silence_visible_h
 
@@ -184,6 +201,73 @@ def test_an_effect_that_was_expected_is_no_surprise():
     """Nothing estimates such an effect yet, so a live look expects none. The grade can hold one when something does."""
     f = fc.Forecast(0.01, 0.1, 2, 672, (20.0,) * 4, 30.0, 112, 112)
     assert fc.grade(f, 90, 0, 60).changed and not fc.grade(f.expecting(70), 90, 0, 60).changed
+
+
+REGIONS = [fc.Forecast(0.01, 0.4, 7, 672, (70.0, 60.0, 60.0, 65.0), 5.0, 112, 112),          # like vision_percept
+           fc.Forecast(0.47, 0.86, 316, 672, (10.0, 16.0, 27.0, 5.0), 3.6, 112, 76),           # like reading_turn
+           fc.Forecast(0.64, 0.69, 428, 672, (7.0, 4.0, 2.5, 4.5), 0.9, 112, 100),             # like attention_loop_raised
+           fc.Forecast(0.48, 0.47, 323, 672, (4.4, 4.7, 4.3, 5.2), 900.0, 112, 111)]           # like faculty_status_changed
+SLOTS = np.arange(fc.CHECK_WINDOWS) % fc.SLOTS
+
+
+def test_regions_drawn_from_their_own_forecast_pass_the_check_and_a_wrong_silence_fails():
+    rng, failed, wrong = np.random.default_rng(11), 0, 0
+    for f in REGIONS:
+        null = fc.null_sets(f, SLOTS, rng)
+        failed += sum(bool(fc.check(f, t, SLOTS, null)) for t in fc.draw(f, 250, fc.CHECK_WINDOWS, rng))
+    assert failed <= 30                                              # 3 in 100 of 1,000 regions
+    reading = REGIONS[1]
+    quiet = fc.null_sets(replace(reading, p_stay=0.5), SLOTS, rng)   # a rule that thinks its long silences are rare
+    wrong = sum(bool(fc.check(replace(reading, p_stay=0.5), t, SLOTS, quiet))
+                for t in fc.draw(reading, 100, fc.CHECK_WINDOWS, rng))
+    assert wrong >= 95
+
+
+def test_windows_drawn_from_the_forecast_cross_the_bar_no_more_than_the_charge_predicts():
+    """1 look in 600 at 60 looks a day. 1,000 windows a region; the bound is what chance stays under 999 times in 1,000."""
+    rng, crossed, n = np.random.default_rng(12), 0, 0
+    for f in REGIONS:
+        windows = fc.draw(f, 1, 1000, rng)[0]
+        run = 0
+        for w, total in enumerate(windows):
+            run = 0 if total else run + fc.WINDOW_H
+            crossed += fc.grade(replace(f, mean=(f.mean[w % fc.SLOTS],) * fc.SLOTS), int(total), run, 60).changed
+            n += 1
+    assert n == 4000 and crossed <= 16
+
+
+def test_before_its_first_check_and_after_a_failed_one_a_region_has_no_surprise():
+    short = look(steady(NOW, days=35), [])
+    assert short.status == "inconclusive" and short.reason == "calibration_not_run" and short.raw_nats is None
+    # A month of one habit, then two weeks of another: the last 56 windows do not fit the 28 days before them.
+    half = [(o, o) for o, _ in steady(NOW, days=14, per_hour=1)]
+    got = look(steady(NOW - timedelta(days=14), days=50) + half, [])
+    assert got.status == "inconclusive" and got.reason == "not_calibrated" and got.surprise_nats is None
+    assert got.forecast_json["calibration"]["why"]
+
+
+def test_the_check_runs_once_a_week_and_not_while_an_episode_is_open():
+    old = passed(NOW - timedelta(days=8))
+    again = look(lively(NOW), [old]).forecast_json["calibration"]
+    assert again["at"] == NOW.isoformat() and again["passed"]
+    assert look(steady(NOW), [passed()]).forecast_json["calibration"]["at"] == passed()["calibration"]["at"]
+    opened = dict(status="changed", changed_since=NOW - 9 * H, window_start=NOW - 9 * H, forecast_at=NOW - 2 * H, independent=None)
+    assert look(steady(NOW), [old, opened]).forecast_json["calibration"] == old["calibration"]
+
+
+def test_too_many_episodes_with_no_cause_fail_the_region_and_their_hours_come_back():
+    """A rule that is too strict must not remove the evidence against itself."""
+    def past(independent):
+        out = [passed(NOW - timedelta(days=8))]
+        for d in range(2, 22, 2):
+            at = NOW - timedelta(days=d)
+            out += [dict(status="changed", changed_since=at - 6 * H, window_start=at - 6 * H, forecast_at=at, independent=independent),
+                    dict(status="stable", changed_since=None, window_start=at, forecast_at=at + 7 * H, independent=None)]
+        return out
+    got = look(lively(NOW, days=90), past(None))
+    assert got.reason == "not_calibrated" and "10 episodes" in got.forecast_json["calibration"]["why"][-1]
+    assert got.forecast_json["calibration"]["take_back"]
+    assert look(lively(NOW, days=90), past(False)).status == "stable"          # an act explained every one
 
 
 def test_the_fit_finds_the_forecast_it_was_drawn_from():

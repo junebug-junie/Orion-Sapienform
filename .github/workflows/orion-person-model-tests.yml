@@ -12,10 +12,16 @@ on:
       - "orion/schemas/person_model.py"
       - "orion/schemas/registry.py"
       - "config/person_model/**"
+      - "services/orion-harness-governor/Dockerfile"
+      - "services/orion-hub/Dockerfile"
       - "orion/cognition/prompts/stance_react.j2"
       - "orion/cognition/prompts/chat_quick.j2"
       - "services/orion-mind/app/stance_handoff.py"
       - "scripts/run_person_linkage.py"
+      - "scripts/check_own_pronouns_evidence.py"
+      - "scripts/orion_sql_read.py"
+      - "scripts/check_lived_block_health.py"
+      - "tests/test_check_lived_block_health.py"
       - "tests/test_interlocutor_pronouns_in_prompts.py"
       - "tests/test_person_model_schemas_registered.py"
       - ".github/workflows/orion-person-model-tests.yml"
@@ -25,10 +31,16 @@ on:
       - "orion/person_model/**"
       - "orion/schemas/person_model.py"
       - "config/person_model/**"
+      - "services/orion-harness-governor/Dockerfile"
+      - "services/orion-hub/Dockerfile"
       - "orion/cognition/prompts/stance_react.j2"
       - "orion/cognition/prompts/chat_quick.j2"
       - "services/orion-mind/app/stance_handoff.py"
       - "scripts/run_person_linkage.py"
+      - "scripts/check_own_pronouns_evidence.py"
+      - "scripts/orion_sql_read.py"
+      - "scripts/check_lived_block_health.py"
+      - "tests/test_check_lived_block_health.py"
       - "tests/test_interlocutor_pronouns_in_prompts.py"
       - "tests/test_person_model_schemas_registered.py"
 
@@ -55,7 +67,8 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: |
           python -m pytest -q -p no:cacheprovider orion/person_model/tests \
-            tests/test_interlocutor_pronouns_in_prompts.py tests/test_person_model_schemas_registered.py
+            tests/test_interlocutor_pronouns_in_prompts.py tests/test_person_model_schemas_registered.py \
+            tests/test_check_lived_block_health.py
       - name: Dry-run CLI imports without the extractor stack
         env:
           PYTHONPATH: ${{ github.workspace }}

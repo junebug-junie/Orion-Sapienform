@@ -234,6 +234,16 @@ def test_data_reader_entries_can_name_services() -> None:
     assert payload["services"] == ["orion-graphiti-adapter"], payload["reasons"]
 
 
+@pytest.mark.parametrize("path", [
+    "orion/person_model/person.py", "orion/schemas/person_model.py", "config/person_model/people.yaml",
+])
+def test_orions_pronouns_line_rebuilds_both_prompt_builders(path: str) -> None:
+    """The governor builds the prompt Orion runs on and Hub records the same one (issue #4211). The import
+    graph alone missed Hub for person.py and the governor for the schema."""
+    payload = _resolve([path], ROOT, host="athena")
+    assert {"orion-harness-governor", "orion-hub"} <= set(payload["services"]), payload["reasons"]
+
+
 def test_orion_eval_fixtures_and_makefiles_select_nothing() -> None:
     paths = [
         "orion/substrate/evals/fixtures/repair_pressure/grounding_negative.json",

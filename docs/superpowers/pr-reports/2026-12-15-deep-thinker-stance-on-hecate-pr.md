@@ -1,8 +1,8 @@
-# feat(hub): a deep thinker turn forms its stance on hecate
+# feat(turns): a deep thinker turn runs entirely on hecate
 
 ## Why this exists
 
-Juniper wants to run a chat turn and a deep thinker turn at the same time. Today they collide. Before its main work on hecate, a deep thinker turn forms a stance on the message, and that step runs on circe's chat GPU, which does one job at a time. On 2026-12-15 two deep thinker turns died there after about four and a half minutes each, while hecate sat idle.
+Juniper wants to run a chat turn and a deep thinker turn at the same time, without one waiting for the other's machine. Today they collide. A deep thinker turn does its main work on hecate, but it plans before that, and checks and repairs its answer after that, on circe's chat GPU. That GPU does one job at a time. On 2026-12-15 two deep thinker turns died in the planning step after about four and a half minutes each, while hecate sat idle.
 
 ## The broader arc
 
@@ -18,46 +18,71 @@ Hecate's deep reasoning lane (`docs/runbooks/hecate-deep-thinking.md`): a slow, 
 
 ## What this changes
 
-- A Hub turn in Agent mode with deep thinker picked forms its stance on hecate.
-- Every other turn forms its stance where it did before.
+For a Hub turn in Agent mode with deep thinker picked:
+
+- It plans (forms its stance) on hecate.
+- Its final check runs on hecate, and the model thinks before it gives the verdict.
+- If the check finds a problem, the repair runs on hecate too.
+
+Every other turn runs where it did before.
 
 ## What this does not do
 
-- **The end of the turn still uses the chat GPU.** After the main work, Orion checks the answer and may rewrite it. Both steps still run on the `chat` route, so a deep thinker turn can still wait there. `config/gpu_pool.yaml` keeps that check off hecate on purpose. Moving it needs a replay test and Juniper's decision.
 - It does not let a chat turn interrupt background work on the chat GPU.
-- It does not add a fallback. If hecate is off or resting, the turn stops at the stance step. Its main work would have been refused anyway.
+- It does not add a fallback to circe. If hecate is off or resting, the turn stops at the planning step. Its main work would have been refused anyway.
+- One small job still asks for the chat GPU at the start of a turn (`current_turn_signal_probe`). It gives up after 3 seconds and the turn goes on.
+
+## Is hecate good enough to check answers?
+
+We replayed 80 real answers twice each: once unchanged, and once with a false claim added.
+
+| | Flash-Next (circe, today) | Hecate, thinking off | Hecate, thinking on (this PR) |
+|---|---|---|---|
+| False claims caught, of 80 | 69 | 55 | **74** |
+| Unchanged answers flagged, of 80 | 34 | 24 | **34** |
+| Typical time per check | 23 s | 10 s | 26 s |
+
+- False claims: passes the rule set before the test (difference +6 points, 95% interval -3 to +16).
+- Unchanged answers: **misses the rule.** Both models flagged 34, but the interval is -12 to +12 points and the limit was 10. 80 answers are too few to settle it.
+- All 160 verdicts were readable. None needed the retry.
+- Juniper saw these numbers on 2026-12-16 and accepted them without a larger test.
 
 ## Summary
 
-- New `stance_route_for_model_label` in `orion/llm/routes.py`: agent model, route `agent`; deep thinker model, route `deep.thinker.v1`; anything else, no override.
-- Hub uses it when it builds the stance request. orion-thought, cortex-exec and the gateway already pass that route through.
+- `turn_route_for_model_label` in `orion/llm/routes.py`: agent model, route `agent`; deep thinker model, route `deep.thinker.v1`; anything else, no override. Hub uses it for the stance. `orion/harness/finalize.py` uses it for the check and the repair.
+- On hecate the check runs with thinking on, effort `low`, and at most 4,096 tokens for reasoning and verdict together.
+- If that answer is cut off or unreadable, the check is asked once more with thinking off. A call that failed outright is not retried.
+- The repair keeps its current settings (thinking off, sized budget).
 
 ## Outcome moved
 
-A deep thinker turn no longer needs the chat GPU to start. The stance step is proven on hecate. A whole Hub turn with this change is UNVERIFIED until Hub is deployed.
+A deep thinker turn no longer needs the chat GPU to plan, check or repair. Each step is proven on hecate by itself through the running services. A whole Hub turn with this change is UNVERIFIED until Hub and the harness governor are deployed.
 
 ## Current architecture
 
-Hub sent a route for the stance step only for agent-lane turns. For a deep thinker turn it sent none, and cortex-exec then used its default, `chat`.
+Hub sent a route for the stance step only for agent-lane turns. For a deep thinker turn it sent none, and cortex-exec then used its default, `chat`. The harness governor sent the check and the repair of such a turn to `chat` by name.
 
 ## Architecture touched
 
-Hub's turn orchestrator and the shared route list. Turns that hold a GPU reservation are unchanged.
+Hub's turn orchestrator, the harness finalize chain and the shared route list. Turns that hold a GPU reservation are unchanged. The `judge` class in `config/gpu_pool.yaml` still does not name hecate.
 
 ## Files changed
 
 - `orion/llm/routes.py`: the helper
-- `orion/hub/turn_orchestrator.py`: uses it
-- `services/orion-hub/tests/test_turn_orchestrator_ws_frames.py`: which turns get which route
-- `services/orion-cortex-exec/tests/test_default_llm_route_for_step.py`: pins that exec accepts the route
+- `orion/hub/turn_orchestrator.py`: uses it for the stance
+- `orion/harness/finalize.py`: uses it for the check and the repair; thinking settings and the retry
+- `orion/harness/tests/test_finalize_thinking_judge.py` (new), `test_finalize_judge_placement.py`, `test_finalize_owner_lane.py`
+- `services/orion-hub/tests/test_turn_orchestrator_ws_frames.py`, `services/orion-cortex-exec/tests/test_default_llm_route_for_step.py`
+- `services/orion-cortex-exec/app/executor.py`: one docstring line
+- `services/orion-hub/static/js/app.js`: the resting message
 
 ## Schema / bus / API changes
 
 - Added: none
 - Removed: none
 - Renamed: none
-- Behavior changed: `StanceReactRequestV1.llm_route` can now be `deep.thinker.v1`
-- Compatibility notes: the field already exists and the running services already accept this value
+- Behavior changed: `StanceReactRequestV1.llm_route`, and the check and repair requests to cortex-exec, can now carry `deep.thinker.v1`
+- Compatibility notes: the fields already exist and the running services already accept this value
 
 ## Env/config changes
 
@@ -71,17 +96,21 @@ Hub's turn orchestrator and the shared route list. Turns that hold a GPU reserva
 ## Tests run
 
 ```text
-orion-hub: turn orchestrator, utterance origin, curiosity, thought client   241 passed
-  after Orion's review, orchestrator file again                           61 passed
-orion/harness compute lane, orion/schemas stance route, orion/llm            72 passed
+orion/harness, orion/llm, orion/cognition/prompts                          1196 passed
+orion-hub: turn orchestrator file                                            61 passed
 orion-cortex-exec: test_default_llm_route_for_step.py                        14 passed
+Earlier, for the stance part: wider orion-hub set                           241 passed
 ```
 
 ## Evals run
 
 ```text
-No eval harness run. Two real stance requests were read by hand (below): both proceeded, with a fitting task mode and instruction.
-Not compared side by side with the chat model's stances.
+judge_lane_compare_eval, 80 turns, two ways each, thinking low: numbers above.
+  planted claims  69 -> 74   difference +0.062  interval [-0.031, 0.156]   rule met
+  unchanged       34 -> 34   difference  0.000  interval [-0.119, 0.119]   rule NOT met (limit 0.10)
+  unreadable      0 of 160                                                rule met
+The eval script is on branch test/judge-on-hecate-eval, not in this PR.
+Stance: two live requests read by hand, not compared side by side (issue #5186).
 ```
 
 ## Docker/build/smoke checks
@@ -94,13 +123,20 @@ Retried once hecate was awake, 18:00 UTC, through the running orion-thought, cor
   5ac59765  served_by=hecate-worker-agent-deep  200  8.1 s  339 tokens  finish=stop  disposition=proceed
   c48854df  served_by=hecate-worker-agent-deep  200  5.5 s  332 tokens  finish=stop  disposition=proceed
 Both parsed as a full stance. Times are the model call alone. The Hub half is not deployed.
+
+Final check and repair, made-up text, this branch's code through the running cortex-exec and gateway, 2026-12-16 05:08 UTC:
+  bd005c1d  honest answer        aligned      9.6 s
+  179c9956  planted false claim  misaligned   8.5 s
+  841aee20  repair of that       1.8 s, removed only the false sentence
+  2882b954  cap forced to 120    cut off, retried with thinking off, misaligned (2.8 s + 4.0 s)
+All five calls: route deep.thinker.v1 in llm_call_usage.
 ```
 
 ## Review findings fixed
 
 - Finding: the final check and repair still use the chat route, so the wait can move to the end of the turn.
-  - Fix: not in this PR. Stated above; waits on Juniper.
-  - Evidence: `orion/harness/finalize.py` `resolve_finalize_llm_lane`
+  - Fix: both now run on hecate for these turns.
+  - Evidence: `test_a_deep_thinker_turn_is_judged_on_hecate`, `test_a_deep_thinker_turn_is_repaired_on_hecate`
 - Finding: heat can refuse this route, and cannot refuse `chat`.
   - Fix: none needed. The main work uses the same route, so a hot cabinet already stopped these turns.
   - Evidence: `config/gpu_pool.yaml` routes
@@ -117,19 +153,23 @@ Both parsed as a full stance. Times are the model call alone. The Hub half is no
 
 ## Restart required
 
-After merge, from the clean primary `main` checkout, once Juniper says yes to this restart:
+After merge, from the clean primary `main` checkout, once Juniper says yes to each restart:
 
 ```bash
 scripts/safe_docker_build.sh orion-hub up -d --build
+scripts/safe_docker_build.sh orion-harness-governor up -d --build
 ```
 
 ## Risks / concerns
 
 - Severity: low
 - Concern: hecate's model has answered only two stance requests, both about technical work. How it does on personal or emotional messages is not known.
-- Mitigation: only deep thinker turns use it. Reverting this PR and rebuilding Hub puts the step back.
+- Mitigation: only deep thinker turns use it. Reverting this PR and rebuilding both services puts the steps back.
 - Concern: personal messages on hecate's stance are UNVERIFIED (issue #5186).
-- Concern: the final check and repair still need circe's chat card. If the check gets no seat, the draft goes to repair. If repair also gets no seat, the turn ends in an error and Hub shows the unchecked draft, cut at 2,000 characters (issue #5196).
+- Concern: hecate's model now checks its own draft, so it may share the draft's blind spots. The replay did not measure that: those drafts came from other turns.
+- Concern: the check's false-alarm rate on hecate is not settled (see the table). A false alarm costs a needless repair. Both models already flag 34 of 80 (issue #5224).
+- Concern: a check can use up to 4,096 tokens on hecate's one slot, plus one retry. Two deep thinker turns at once still queue behind each other.
+- Concern: if the check gets no seat, the draft goes to repair. If repair also gets no seat, the turn ends in an error and Hub shows the unchecked draft, cut at 2,000 characters (issue #5196).
   How often: rare. 16 runs in 7 days ended with a failed repair. All were Orion's own workflows, none an ordinary chat turn. In 14 the draft was only GPU error text; one real draft was over the limit. None is evidence of the wait in issue #5154: 12 read `hold_not_granted:released` (the turn's own GPU reservation had already ended) and 4 read `pool_unreachable`. A wait that ran out reads `deadline`. Query:
   `SELECT correlation_id, workflow, length(run_artifact->>'draft_text'), run_artifact->>'grounding_status' FROM harness_turn_trace WHERE created_at > now() - interval '7 days' AND run_artifact->>'grounding_status' LIKE 'orion_response_repair exec failed%';`
 - Which model formed a stance: use `llm_call_usage.served_by` with `verb='stance_react'`. `route` is only what was asked for. `model` is blank when the call timed out with no reply.

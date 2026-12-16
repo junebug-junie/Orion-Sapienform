@@ -51,7 +51,7 @@ from orion.schemas.thought import StanceReactRequestV1, ThoughtEventV1
 from orion.llm.resource_lease import GPU_LEASE_ROUTE
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.substrate.appraisal.turn_window import build_turn_window
-from orion.llm.routes import FCC_LLAMACPP_MODEL_PREFIX, fcc_model_for_route, stance_route_for_model_label
+from orion.llm.routes import FCC_LLAMACPP_MODEL_PREFIX, fcc_model_for_route, turn_route_for_model_label
 from orion.hub.runtime_activity import get_runtime_activity
 from orion.fcc.context_budget import (
     apply_context_overflow_hint,
@@ -1460,7 +1460,7 @@ async def _execute_unified_turn_body(
         # the resolved motor preference: the agent or deep thinker route, or Exec's chat default.
         llm_route=(
             GPU_LEASE_ROUTE if turn_gpu_lease is not None
-            else stance_route_for_model_label(resolved_fcc_model_label)
+            else turn_route_for_model_label(resolved_fcc_model_label)
         ),
         gpu_lease=turn_gpu_lease,
         # endogenous_outreach.py (OUTREACH_TAG="endogenous_outreach") already runs

@@ -53,7 +53,7 @@ from orion.schemas.harness_finalize import (
     SubstrateFinalizeAppraisalV1,
 )
 from orion.schemas.reading import ReadingRecommendationOutcomeV1
-from orion.llm.routes import is_agent_route_model_label
+from orion.llm.routes import DEEP_THINKER_ROUTE, turn_route_for_model_label
 from orion.llm.resource_lease import GPU_LEASE_ROUTE
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.thought import StanceHarnessSliceV1, ThoughtEventV1
@@ -424,10 +424,11 @@ def resolve_finalize_llm_lane(
     gpu_lease: GpuLeaseRefV1 | None = None,
     fcc_model_label: str | None = None,
 ) -> str:
-    """Gateway llm_route/llm_lane for harness finalize (reflect + repair).
+    """Gateway llm_route for harness finalize (reflect + repair).
 
     Owner rule (2026-09-15): an admitted run's GPU pool hold wins; else agent
-    FCC model label → agent; else chat (default unified Hub chat / non-agent
+    FCC model label → agent; else deep thinker label → its own route on hecate
+    (2026-12-16, see DEEP THINKER below); else chat (default unified Hub chat / non-agent
     labels including MODEL_SONNET). Do not hardcode ordinary finalize to agent —
     that stranded chat turns behind curiosity (corr 60f0e051).
 
@@ -441,9 +442,13 @@ def resolve_finalize_llm_lane(
     """
     if gpu_lease is not None:
         return GPU_LEASE_ROUTE
-    if is_agent_route_model_label(fcc_model_label):
-        return "agent"
-    return "chat"
+    return turn_route_for_model_label(fcc_model_label) or "chat"
+
+
+def finalize_lane_class(route: str) -> str:
+    """cortex-exec and the gateway know the lane classes chat/agent, not route names. On the
+    `agent` lane the gateway keeps a route named in AGENT_LANE_ROUTES."""
+    return "chat" if route == "chat" else "agent"
 
 
 # --- 5b judge placement ----------------------------------------------------------
@@ -458,6 +463,14 @@ def resolve_finalize_llm_lane(
 # Juniper lends it), admitted by the pool like any call without a hold. The motor,
 # the repair and the run's other calls stay on the hold. The owner rule above
 # (corr 60f0e051) is untouched: a turn without a hold resolves exactly as before.
+#
+# DEEP THINKER (2026-12-16, Juniper's decision): a Hub turn on hecate's model, without a hold,
+# is judged and repaired on hecate too, so it never waits for circe's chat card. The
+# judge thinks first (finalize_judge_thinks): in replay hecate's model caught 74 of 80
+# planted false claims that way and 55 with thinking off; Flash-Next caught 69. Both flagged 34 of
+# 80 unchanged answers, but that interval (+/-11.9 points) was wider than the 10-point limit set
+# beforehand, so the replay is not a formal pass; Juniper accepted it (numbers on issue #5154).
+# The model now judges its own draft. Class `judge` still never names hecate: no other turn's judge may go there.
 FINALIZE_JUDGE_ROUTE = "judge"
 # Must equal config/gpu_pool.yaml classes.judge.roles (pinned by
 # orion/harness/tests/test_finalize_judge_placement.py). Pool role names, not models.
@@ -478,8 +491,8 @@ def resolve_finalize_judge_placement(
     """
     if gpu_lease is not None and gpu_lease.role not in FINALIZE_JUDGE_HOLD_ROLES:
         return FINALIZE_JUDGE_ROUTE, "agent", None
-    lane = resolve_finalize_llm_lane(gpu_lease=gpu_lease, fcc_model_label=fcc_model_label)
-    return lane, lane, gpu_lease
+    route = resolve_finalize_llm_lane(gpu_lease=gpu_lease, fcc_model_label=fcc_model_label)
+    return route, finalize_lane_class(route), gpu_lease
 
 
 # --- 5b judge output contract -------------------------------------------------
@@ -520,6 +533,17 @@ FINALIZE_REFLECT_HARNESS_FIELDS: dict[str, Any] = {
     "finalize_changed": False,
 }
 FINALIZE_REFLECT_CHAT_TEMPLATE_KWARGS: dict[str, Any] = {"enable_thinking": False}
+# Hecate's judge only: these are the settings the replay measured (see DEEP THINKER above).
+# Reasoning and verdict share the cap (replay median 2,179 tokens, longest 4,082). A verdict that
+# is cut off or does not parse is asked for once more with thinking off (run_finalize_reflection).
+FINALIZE_THINKING_JUDGE_CHAT_TEMPLATE_KWARGS: dict[str, Any] = {"enable_thinking": True, "reasoning_effort": "low"}
+FINALIZE_THINKING_JUDGE_MAX_TOKENS = 4096
+
+
+def finalize_judge_thinks(route: str) -> bool:
+    return route == DEEP_THINKER_ROUTE
+
+
 # A Strata worker checks JSON only after generation. The gateway now does that check itself for
 # every caller (services/orion-llm-gateway/app/strata_structured.py: exact repair of a Python-literal
 # dict, one corrective retry), so the judge-only replay that lived here (#3292) is gone: kept, it
@@ -636,6 +660,7 @@ def build_finalize_reflect_context(
     situation_notes: str | None = None,
     pending_offers: list[str] | None = None,
     open_promises: list[OpenPromiseRefV1] | None = None,
+    allow_thinking: bool = True,
 ) -> dict[str, Any]:
     promise_ledger = promise_ledger_enabled()
     route, lane, judge_lease = resolve_finalize_judge_placement(
@@ -686,8 +711,17 @@ def build_finalize_reflect_context(
         "structured_output_schema": finalize_reflect_json_schema(promise_ledger),
         "structured_output_schema_name": FINALIZE_REFLECT_SCHEMA_NAME,
         "structured_output_method": "json_object_schema",
-        "structured_output_thinking_policy": "disabled_for_artifact",
-        "chat_template_kwargs": dict(FINALIZE_REFLECT_CHAT_TEMPLATE_KWARGS),
+        **(
+            {
+                "max_tokens": FINALIZE_THINKING_JUDGE_MAX_TOKENS,
+                "chat_template_kwargs": dict(FINALIZE_THINKING_JUDGE_CHAT_TEMPLATE_KWARGS),
+            }
+            if allow_thinking and finalize_judge_thinks(route)
+            else {
+                "structured_output_thinking_policy": "disabled_for_artifact",
+                "chat_template_kwargs": dict(FINALIZE_REFLECT_CHAT_TEMPLATE_KWARGS),
+            }
+        ),
         "metadata": {
             "correlation_id": correlation_id,
             "mode": "brain",
@@ -709,6 +743,7 @@ def build_finalize_reflect_plan_request(
     situation_notes: str | None = None,
     pending_offers: list[str] | None = None,
     open_promises: list[OpenPromiseRefV1] | None = None,
+    allow_thinking: bool = True,
 ) -> PlanExecutionRequest:
     plan = build_plan_for_verb("harness_finalize_reflect", mode="brain")
     return PlanExecutionRequest(
@@ -731,6 +766,7 @@ def build_finalize_reflect_plan_request(
             situation_notes=situation_notes,
             pending_offers=pending_offers,
             open_promises=open_promises,
+            allow_thinking=allow_thinking,
         ),
     )
 
@@ -802,22 +838,33 @@ async def run_finalize_reflection(
     if cortex_client is None:
         raise ValueError("cortex_client is required when quick lane is blocked")
 
-    plan_request = build_finalize_reflect_plan_request(
-        correlation_id=correlation_id,
-        draft_text=draft_text,
-        thought=thought,
-        substrate_appraisal=substrate_appraisal,
-        repair_overlay=overlay,
-        user_message=user_message,
-        grammar_receipts=grammar_receipts,
-        gpu_lease=gpu_lease,
-        fcc_model_label=fcc_model_label,
-        situation_notes=situation_notes,
-        pending_offers=pending_offers,
-        open_promises=open_promises,
+    thinks = finalize_judge_thinks(
+        resolve_finalize_judge_placement(gpu_lease=gpu_lease, fcc_model_label=fcc_model_label)[0]
     )
-    try:
+
+    async def ask(allow_thinking: bool) -> tuple[FinalizeReflectionV1, dict[str, Any]]:
+        plan_request = build_finalize_reflect_plan_request(
+            correlation_id=correlation_id,
+            draft_text=draft_text,
+            thought=thought,
+            substrate_appraisal=substrate_appraisal,
+            repair_overlay=overlay,
+            user_message=user_message,
+            grammar_receipts=grammar_receipts,
+            gpu_lease=gpu_lease,
+            fcc_model_label=fcc_model_label,
+            situation_notes=situation_notes,
+            pending_offers=pending_offers,
+            open_promises=open_promises,
+            allow_thinking=allow_thinking,
+        )
         exec_result = await cortex_client(plan_request)
+        if allow_thinking and thinks:
+            # The plain extractor falls back to the reasoning, which can hold a half-formed verdict.
+            if cortex_payload_truncated(exec_result):
+                raise ValueError("harness_finalize_reflect cut off at max_tokens while thinking")
+            if not extract_cortex_answer_text(exec_result) and extract_cortex_payload_text(exec_result):
+                raise ValueError("harness_finalize_reflect returned reasoning only, no verdict")
         raw_payload = extract_finalize_reflection_payload(exec_result)
         # extract_finalize_reflection_payload() returns model TEXT on the normal
         # path (extract_cortex_payload_text() is str-typed), so normalize to a
@@ -845,7 +892,20 @@ async def run_finalize_reflection(
             # Provenance is the harness's too: an LLM verdict is never a
             # fallback or a quick-gate verdict, whatever the model wrote.
             raw_payload.update(FINALIZE_REFLECT_HARNESS_FIELDS)
-        reflection = parse_finalize_reflection_payload(raw_payload)
+        return parse_finalize_reflection_payload(raw_payload), exec_result
+
+    try:
+        try:
+            reflection, exec_result = await ask(allow_thinking=True)
+        except FinalizeJudgeUpstreamError:
+            raise
+        except ValueError as exc:  # pydantic's ValidationError is one
+            if not thinks:
+                raise
+            logger.warning(
+                "harness_finalize_reflect_thinking_unusable_retrying_without corr=%s err=%s", correlation_id, exc
+            )
+            reflection, exec_result = await ask(allow_thinking=False)
         # Gate against the text the judge read. The chain gates again against the
         # final text before the reflection is stored (run_harness_finalize_chain).
         reflection = gate_promises(
@@ -1186,7 +1246,7 @@ RESPONSE_REPAIR_CHARS_PER_TOKEN = 3.0
 RESPONSE_REPAIR_HEADROOM = 1.25
 RESPONSE_REPAIR_MARGIN_TOKENS = 512
 # The ceiling keeps the call inside two limits.
-# - The lane's window: the repair runs on the turn's GPU hold, else agent or chat
+# - The lane's window: the repair runs on the turn's GPU hold, else agent, chat or hecate
 #   (resolve_finalize_llm_lane); the smallest per-slot window of those roles is 131072.
 #   Live letter repair prompts were 38-42k tokens.
 # - The repair's own timeout (verb timeout_ms 540000 = governor RESPONSE_REPAIR_TIMEOUT_SEC):
@@ -1227,7 +1287,7 @@ def build_response_repair_context(
     situation_notes: str | None = None,
     max_tokens: int | None = None,
 ) -> dict[str, Any]:
-    lane = resolve_finalize_llm_lane(
+    route = resolve_finalize_llm_lane(
         gpu_lease=gpu_lease,
         fcc_model_label=fcc_model_label,
     )
@@ -1242,8 +1302,8 @@ def build_response_repair_context(
         "tool_execution": format_tool_execution_digest(grammar_receipts),
         "user_message": user_message,
         # Same owner as reflect (5b).
-        "llm_route": lane,
-        "llm_lane": lane,
+        "llm_route": route,
+        "llm_lane": finalize_lane_class(route),
         **({"gpu_lease": gpu_lease.model_dump(mode="json")} if gpu_lease else {}),
         "allow_chat_fallback": False,
         # Read by cortex-exec: ctx.max_tokens wins in _resolve_llm_chat_max_tokens,

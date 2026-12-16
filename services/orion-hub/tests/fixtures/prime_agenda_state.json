@@ -1,0 +1,265 @@
+{
+ "on": true,
+ "wakes": true,
+ "wakes_used": 3,
+ "wakes_budget": 8,
+ "findings_read_at": "2026-12-16T17:00:00+00:00",
+ "findings_error": null,
+ "as_of": "2026-12-16T17:00:00+00:00",
+ "threads": [
+  {
+   "thread_id": "id-003",
+   "state": "ripe",
+   "ready": true,
+   "why": "Ready: findings from 2 separate sources point at it.",
+   "support_count": 2,
+   "about": [
+    {
+     "ref": "referent:referent-11111111-1111-4111-8111-111111111111",
+     "words": "“the dock”"
+    },
+    {
+     "ref": "memory_episode:33333333-3333-4333-8333-333333333333",
+     "words": "“The car did not charge on Saturday night”"
+    }
+   ],
+   "opened_at": "2026-12-16T12:00:00+00:00",
+   "ready_since": "2026-12-16T12:00:00+00:00",
+   "seen_by_prime_at": null,
+   "findings": [
+    {
+     "item_id": "id-006",
+     "finding_id": "f4",
+     "label": "“The car did not charge on Saturday night” and “the dock” are joined through “chat: did the car charge?”",
+     "at": "2026-12-16T12:00:00+00:00",
+     "can_answer": true,
+     "changed_region": false,
+     "kind": "connection",
+     "source": 1,
+     "not_counted": null,
+     "same_source_as": [
+      "“the dock” and “The car did not charge on Saturday night” are joined through “the charger”"
+     ],
+     "new_to_prime": true,
+     "answer": null,
+     "ended": null,
+     "closed_unanswered": false
+    },
+    {
+     "item_id": "id-005",
+     "finding_id": "f3",
+     "label": "“the dock” and “the charger” are joined through “chat: did the car charge?”",
+     "at": "2026-12-16T12:00:00+00:00",
+     "can_answer": true,
+     "changed_region": false,
+     "kind": "connection",
+     "source": null,
+     "not_counted": "it comes from a look Prime asked for",
+     "same_source_as": [],
+     "new_to_prime": true,
+     "answer": null,
+     "ended": null,
+     "closed_unanswered": false
+    },
+    {
+     "item_id": "id-004",
+     "finding_id": "f2",
+     "label": "“the dock” and “chat: did the car charge?” are both joined to “the charger”, and no record joins them",
+     "at": "2026-12-16T12:00:00+00:00",
+     "can_answer": true,
+     "changed_region": false,
+     "kind": "bridge",
+     "source": 2,
+     "not_counted": null,
+     "same_source_as": [],
+     "new_to_prime": true,
+     "answer": null,
+     "ended": null,
+     "closed_unanswered": false
+    },
+    {
+     "item_id": "id-002",
+     "finding_id": "f1",
+     "label": "“the dock” and “The car did not charge on Saturday night” are joined through “the charger”",
+     "at": "2026-12-16T12:00:00+00:00",
+     "can_answer": true,
+     "changed_region": false,
+     "kind": "connection",
+     "source": 1,
+     "not_counted": null,
+     "same_source_as": [
+      "“The car did not charge on Saturday night” and “the dock” are joined through “chat: did the car charge?”"
+     ],
+     "new_to_prime": true,
+     "answer": null,
+     "ended": null,
+     "closed_unanswered": false
+    }
+   ],
+   "can": [
+    "keep",
+    "set_aside",
+    "narrow",
+    "widen",
+    "stop",
+    "split",
+    "join"
+   ]
+  },
+  {
+   "thread_id": "id-008",
+   "state": "taken_up",
+   "ready": false,
+   "why": "Prime has seen it. It waits for something new: a finding from another source, or one that speaks against something Orion holds.",
+   "support_count": 1,
+   "about": [
+    {
+     "ref": "chronicle:curiosity_run",
+     "words": "the “curiosity run” records"
+    }
+   ],
+   "opened_at": "2026-12-16T12:00:00+00:00",
+   "ready_since": null,
+   "seen_by_prime_at": "2026-12-16T13:00:00+00:00",
+   "findings": [
+    {
+     "item_id": "id-007",
+     "finding_id": "f5",
+     "label": "the “curiosity run” records changed: 4.2 nats against its own forecast",
+     "at": "2026-12-16T12:00:00+00:00",
+     "can_answer": true,
+     "changed_region": true,
+     "kind": "deviation",
+     "source": 1,
+     "not_counted": null,
+     "same_source_as": [],
+     "new_to_prime": false,
+     "answer": {
+      "by": "Prime",
+      "action": "keep",
+      "said": "keep it",
+      "reason": "the runs stopped after the update",
+      "at": "2026-12-16T13:00:00+00:00",
+      "look_first": [],
+      "leave_out": [],
+      "only": []
+     },
+     "ended": {
+      "outcome": "kept",
+      "how": "kept",
+      "reason": "the runs stopped after the update",
+      "at": "2026-12-16T13:00:00+00:00"
+     },
+     "closed_unanswered": false
+    }
+   ],
+   "can": [
+    "keep",
+    "set_aside",
+    "narrow",
+    "widen",
+    "stop",
+    "accept",
+    "join"
+   ]
+  }
+ ],
+ "looks": [
+  {
+   "request_id": "look-asked",
+   "why": "what happened to the charger after Saturday",
+   "start": "“the charger”",
+   "start_ref": "referent:referent-22222222-2222-4222-8222-222222222222",
+   "state": "asked",
+   "became": "no explorer has taken it yet",
+   "reason": null,
+   "asked_at": "2026-12-16T13:00:00+00:00",
+   "ended_at": null,
+   "thread_id": null,
+   "findings": [],
+   "answer": null,
+   "can": [
+    "narrow",
+    "widen",
+    "stop"
+   ]
+  },
+  {
+   "request_id": "look-done",
+   "why": "who else wrote about the dock",
+   "start": "“the dock”",
+   "start_ref": "referent:referent-11111111-1111-4111-8111-111111111111",
+   "state": "done",
+   "became": "ended",
+   "reason": null,
+   "asked_at": "2026-12-16T13:00:00+00:00",
+   "ended_at": "2026-12-16T14:00:00+00:00",
+   "thread_id": null,
+   "findings": [
+    "“the dock” and “the charger” are joined through “chat: did the car charge?”"
+   ],
+   "answer": null,
+   "can": []
+  },
+  {
+   "request_id": "look-no",
+   "why": "the night the car stood outside",
+   "start": "“The car did not charge on Saturday night”",
+   "start_ref": "memory_episode:33333333-3333-4333-8333-333333333333",
+   "state": "refused",
+   "became": "refused",
+   "reason": "nothing can be opened from there",
+   "asked_at": "2026-12-16T13:00:00+00:00",
+   "ended_at": "2026-12-16T14:00:00+00:00",
+   "thread_id": null,
+   "findings": [],
+   "answer": null,
+   "can": []
+  }
+ ],
+ "over": [
+  {
+   "finding_id": "f6",
+   "label": "want car and project body are joined through prior dock",
+   "ended": {
+    "outcome": "set_aside",
+    "how": "set aside",
+    "reason": "the car is sold",
+    "at": "2026-12-16T13:00:00+00:00"
+   },
+   "answer": {
+    "by": "Juniper",
+    "action": "set_aside",
+    "said": "set it aside",
+    "reason": "the car is sold",
+    "at": "2026-12-16T13:00:00+00:00",
+    "look_first": [],
+    "leave_out": [],
+    "only": []
+   },
+   "closed_unanswered": false
+  }
+ ],
+ "refused": [
+  {
+   "by": "Prime",
+   "action": "join",
+   "said": "join it with another thread",
+   "reason": null,
+   "why": "the thread to join it with is not open",
+   "at": "2026-12-16T13:00:00+00:00",
+   "about": "“The car did not charge on Saturday night” and “the dock” are joined through “chat: did the car charge?”"
+  }
+ ],
+ "dropped": [
+  {
+   "what": "ids of findings already looked at",
+   "n": 2
+  },
+  {
+   "what": "open findings",
+   "n": 7
+  }
+ ],
+ "words_error": null
+}

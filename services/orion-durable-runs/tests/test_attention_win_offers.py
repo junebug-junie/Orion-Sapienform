@@ -376,3 +376,12 @@ def test_a_late_run_that_began_before_the_window_is_not_stored_under_a_wrong_id(
         await b.reader.tick()
         assert await b.rows() == []
     run(go)
+
+
+def test_a_source_with_no_lookup_is_named_as_that_and_not_as_nothing_found():
+    async def go(b):
+        await b.win(T, source="node:substrate.brand_new", happened=False)
+        await b.reader.tick()
+        assert (await b.rows())[0]["why_not"] == "no_lookup" and b.market.bids == []
+        assert "node:substrate.street" in ev.KNOWN and "world:hub" in ev.KNOWN
+    run(go)

@@ -191,8 +191,8 @@ class AttentionWinOffers:
             win, [wo.Prior(r["source"], r["won_at"]) for r in stored if r["counted"] or r["proof"]],
             prime_thoughts_24h=thoughts, quiet=wo.source_is_quiet(last[0]["offered_at"] if last else None, woke, now),
             has_own_want=own, what_happened=found.text if found else None)
-        if failed and why == "nothing_found":
-            why = "lookup_failed"
+        if why == "nothing_found":  # say which: the lookup broke, or a new or renamed source has none
+            why = "lookup_failed" if failed else why if win.source in ev.KNOWN else "no_lookup"
         if late:
             why = "seen_late"  # the reader was down: stored, so the report can say how many wins that cost
         proof = why is None and self._state == "proving"

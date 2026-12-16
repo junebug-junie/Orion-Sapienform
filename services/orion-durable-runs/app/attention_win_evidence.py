@@ -128,6 +128,10 @@ def scene_text(scene: Sequence[Mapping[str, Any]], seen: Optional[Mapping[str, A
     return Found("the office camera's view changed; " + "; ".join(parts), ref or "vision_scene_inventory:cam0", evidence)
 
 
+KNOWN = frozenset({*SERIES, *JOINT_FAMILY, *LABEL_KIND, "node:substrate.strain", "world:hub", "node:substrate.perception",
+                   "node:substrate.perception_walkway"})  # the sources ``find`` can look up
+
+
 async def find(conn: Any, source: str, at: datetime) -> Optional[Found]:
     """The row that says what happened for ``source`` at or before ``at``, or None."""
     async def rows(sql: str, **p: Any) -> list[Mapping[str, Any]]:

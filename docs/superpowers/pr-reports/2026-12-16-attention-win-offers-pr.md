@@ -143,6 +143,8 @@ An independent review subagent read it. It found no way for the coin to be biase
   - Fix: it is stored as `seen_late` and never offered. Wins older than 3 hours when the reader returns are still not stored.
 - Finding (Orion's review): an offer whose words could not be read would still wake Prime.
   - Fix: no words, no wake. The next read tries again.
+- Finding (Orion's second review): a new or renamed source would be lost among the `nothing_found` wins.
+  - Fix: it is stored as `no_lookup`.
 - Finding (CI): the reader's timer was missing from `config/rhythm/clocks.yaml`. Added as an exemption.
 - Finding: nine deliberate breaks passed unnoticed.
   - Evidence: those nine and five more were repeated, and all 14 now fail a test.
@@ -164,11 +166,15 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Concern: offers spend Prime's thoughts, 24 a day at most, and could crowd out promises to Juniper.
 - Mitigation: no win counts once 20 thoughts are used, at most 8 count in a day, and an older promise pulls harder. Turn it off with `ATTENTION_WIN_OFFERS_ENABLED=false` and a restart. Stop early if promises settled per week halve.
 
+- Severity: medium. Juniper decides before the test starts (issue #5228). The test starts by itself once this is deployed, so do not deploy before that.
+- Concern (Orion's second review): an offer adds a thought, and a thought alone can lead to an act. Over the last 14 days 33 of 206 Prime thoughts had a `make` or `ask` act within 15 minutes, and 20% of random 2-hour windows held one. So one extra ordinary thought would add about 13 points with nothing about the winner in it. Question 1 alone cannot show that the winner mattered.
+- Mitigation: the design already keeps the feature only if question 2, whether the act is about the winner, passes too. Whether that is enough is the decision.
+
 - Severity: low
 - Concern: the blind is partial. Orion can read the attention log and the want ledger, and work out what was held back. The design accepts this.
 - Mitigation: the report must say so.
 
-Issues opened: issue #5221, issue #5225. Issues closed: none.
+Issues opened: issue #5221, issue #5225, issue #5228 (the decision above). Issues closed: none.
 
 ## PR link
 

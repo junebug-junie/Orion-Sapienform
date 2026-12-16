@@ -30,8 +30,13 @@ NEIGHBOURS = 100
 SIBLINGS = 20
 HISTORY = timedelta(days=28)
 # Never opened and never offered. dream_hypothesis: its id is the dream experiment's join key and stays blind
-# (orion/dig/organs.py BLIND_KINDS). The others are readings taken every few seconds, not something that happened.
-SKIP_KINDS = frozenset({"dream_hypothesis", "attention_row", "metacog_observation", "field_dominance_run", "hub_browse"})
+# (orion/dig/organs.py BLIND_KINDS). exploration_finding: what the explorers themselves found (issue #5158). They never start from it and
+# never count it as evidence, or they would follow their own output. The others are readings taken every few seconds, not something
+# that happened.
+SKIP_KINDS = frozenset({"dream_hypothesis", "attention_row", "metacog_observation", "field_dominance_run", "hub_browse",
+                        "exploration_finding"})
+# A thing Prime's answer rules out comes back when a newer record names it. Prime's own next thought about it is not news, and nor is a finding.
+NO_NEWS = SKIP_KINDS | {"prime_thought"}
 CHRONICLE_KINDS = frozenset(get_args(TemporalSourceKind)) - SKIP_KINDS
 THING_KINDS = frozenset({"referent", "want", "project", "prior", "reading_concept", "act", "organ", "energy_hour", "scout_look",
                          "graph_node"})
@@ -140,11 +145,21 @@ SELECT t.event_id AS record, t.source_kind, t.occurred_at AS at, t.correlation_i
 FROM (SELECT DISTINCT CASE WHEN from_ref = %(thing)s THEN to_ref ELSE from_ref END AS ref FROM experience_edge
        WHERE (from_ref = %(thing)s OR to_ref = %(thing)s) AND NOT (written_by = ANY(%(skip)s))) e
 JOIN temporal_self_event t ON t.event_id = e.ref
-WHERE t.occurred_at > %(lo)s ORDER BY t.occurred_at DESC LIMIT 100
+WHERE t.occurred_at > %(lo)s AND NOT (t.source_kind = ANY(%(no)s)) ORDER BY t.occurred_at DESC LIMIT 100
 """
 FED_BY_SQL = """
 SELECT from_ref, to_ref FROM experience_edge
 WHERE from_ref = ANY(%(refs)s) AND kind IN ('cites', 'caused') AND NOT (written_by = ANY(%(skip)s))
+"""
+
+# The newest record after %(lo)s that names each thing.
+NAMED_SQL = """
+SELECT r AS ref, greatest(
+  (SELECT max(e.observed_at) FROM experience_edge e WHERE e.to_ref = r AND e.observed_at > %(lo)s AND NOT (e.written_by = ANY(%(skip)s))
+      AND NOT (split_part(e.from_ref, ':', 1) = ANY(%(no)s))),
+  (SELECT max(t.occurred_at) FROM temporal_self_event t WHERE t.occurred_at > %(lo)s AND (t.subject_ref = r OR r = ANY(t.related_refs))
+      AND t.event_id <> r AND NOT (t.source_kind = ANY(%(no)s)))) AS at
+FROM unnest(%(refs)s::text[]) r
 """
 
 GRAPH_DEGREE = "MATCH (n:SubstrateNode)-[e]-() WHERE n.node_id IN $ids RETURN n.node_id AS id, count(e) AS n"
@@ -495,12 +510,18 @@ class Readers:
         refs = sorted(set(refs))
         return {r["ref"]: r["n"] for r in await self.rows(DEGREE_SQL, refs=refs, skip=self.skip)} if refs else {}
 
+    async def named_at(self, refs: Iterable[str], since: datetime) -> dict[str, datetime]:
+        """The newest record after ``since`` that names each of these. One that no such record names is left out."""
+        refs = sorted(set(refs))
+        rows = await self.rows(NAMED_SQL, refs=refs, lo=since, skip=self.skip, no=sorted(NO_NEWS)) if refs else []
+        return {r["ref"]: r["at"] for r in rows if r["at"] is not None}
+
     async def joined(self, a: str, c: str) -> bool:
         return (await self.rows(BOTH_NAMED_SQL, a=a, c=c, skip=self.skip))[0]["joined"]
 
     async def touches(self, thing: str, lo: datetime) -> tuple[list[dict], list[tuple[str, str]]]:
         """Every organ's record about a thing, and which record each was made from."""
-        rows = await self.rows(TOUCHES_SQL, thing=thing, lo=lo, skip=self.skip)
+        rows = await self.rows(TOUCHES_SQL, thing=thing, lo=lo, skip=self.skip, no=sorted(SKIP_KINDS))
         fed = [(r["from_ref"], r["to_ref"]) for r in await self.rows(FED_BY_SQL, refs=[r["record"] for r in rows], skip=self.skip)]
         return rows, fed + [(r["record"], f"correlation:{r['correlation_id']}") for r in rows if r["correlation_id"]]
 
@@ -534,4 +555,4 @@ def _gaps(times: Sequence[datetime]) -> list[float]:
     return [(b - a).total_seconds() for a, b in zip(ts, ts[1:]) if b > a]
 
 
-__all__ = ["CHRONICLE_KINDS", "DOMAIN_OF", "GRAPH_HOPS", "Readers", "SKIP_KINDS", "domain_of", "graph_ref", "openable"]
+__all__ = ["CHRONICLE_KINDS", "DOMAIN_OF", "GRAPH_HOPS", "NO_NEWS", "Readers", "SKIP_KINDS", "domain_of", "graph_ref", "openable"]

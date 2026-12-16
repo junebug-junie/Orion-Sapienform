@@ -49,14 +49,15 @@ class Start:
 # --- 600 s of database time a day, released evenly --------------------------------------------------------------------
 
 
-def db_time_left(spent: Iterable[tuple[datetime, float]], now: datetime, *, per_day: float) -> float:
+def db_time_left(spent: Iterable[tuple[datetime, float]], now: datetime, *, per_day: float, first: float = 0.0) -> float:
     """Seconds that may be used now. Time is released at ``per_day / 24`` an hour and what is not used carries over, up to one
-    day's worth. The last 24 h never hold more than ``per_day``. With nothing stored yet there is one hour's release."""
-    per_sec = per_day / 86400.0
+    day's worth. The last 24 h never hold more than ``per_day``. With nothing stored yet there is one hour's release, or ``first``
+    if that is more: what one look may take. Less than that and the first look would never start."""
+    per_sec, begin = per_day / 86400.0, min(per_day, max(per_day / 24.0, first))
     rows = sorted((at, float(sec)) for at, sec in spent if at <= now)
     if not rows:
-        return per_day / 24.0
-    left, last = per_day / 24.0, rows[0][0]
+        return begin
+    left, last = begin, rows[0][0]
     for at, sec in rows:
         left = min(per_day, left + (at - last).total_seconds() * per_sec) - sec
         last = at
@@ -81,11 +82,11 @@ def draw_mode(configured: Mapping[str, float], rng: random.Random, *, replay_pas
     return rng.choices(list(shares), weights=list(shares.values()))[0]
 
 
-def due_domain(last_look: Mapping[str, datetime], now: datetime, available: Iterable[str]) -> Optional[str]:
-    """The domain that has gone longest past its 24 h, or None."""
+def due_domains(last_look: Mapping[str, datetime], now: datetime, available: Iterable[str]) -> list[str]:
+    """The domains past their 24 h, the one that has waited longest first."""
     waits = {d: last_look.get(d) for d in DOMAINS if d in set(available)}
     late = [d for d, at in waits.items() if at is None or now - at >= DUE_AFTER]
-    return min(late, key=lambda d: (waits[d] is not None, waits[d] or now, DOMAINS.index(d))) if late else None
+    return sorted(late, key=lambda d: (waits[d] is not None, waits[d] or now, DOMAINS.index(d)))
 
 
 def held_down(start: Start, visited_at: Optional[datetime], now: datetime) -> bool:
@@ -166,6 +167,6 @@ def public_work(work: Mapping[str, Any], hidden: Iterable[str], *, hide: bool) -
 
 
 __all__ = [
-    "CONTEXT_LED_WAITS", "ChainLimits", "DOMAINS", "REPLAY_PASSED", "Start", "db_time_left", "draw_mode", "due_domain",
+    "CONTEXT_LED_WAITS", "ChainLimits", "DOMAINS", "REPLAY_PASSED", "Start", "db_time_left", "draw_mode", "due_domains",
     "full_pass_days", "held_down", "mode_shares", "pick_start", "public_work", "waited", "why_refused",
 ]

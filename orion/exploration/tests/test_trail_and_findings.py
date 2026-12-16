@@ -95,6 +95,11 @@ def test_connection_is_a_stored_path_between_two_opened_records():
     assert findings.connection(direct) is None             # already stored: nothing is found
     one_talk = trail(opened("memory_episode:a", "chat_turn:t"), opened("chat_turn:t", "memory_episode:b"), opened("memory_episode:b"))
     assert findings.connection(one_talk) is None           # two memories of one talk
+    for part, whole in (("project_step", "project:p"), ("orion_want", "want:w"), ("curiosity_run", "organ:curiosity_run")):
+        a, b = f"{part}:a", f"{part}:b"
+        assert findings.connection(trail(opened(a, whole), opened(whole, a, b), opened(b, whole))) is None
+    about = trail(opened("memory_episode:a", "project:p"), opened("project:p", "memory_episode:b"), opened("memory_episode:b"))
+    assert findings.connection(about) is not None          # two memories about one project
 
 
 def test_contradiction_needs_both_records_open():

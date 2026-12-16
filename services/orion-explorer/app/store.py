@@ -47,7 +47,7 @@ UPDATE work_chain c SET state = 'closed', closed_at = %(at)s WHERE c.chain_id = 
   AND NOT EXISTS (SELECT 1 FROM exploration_work w WHERE w.chain_id = c.chain_id AND w.state = ANY(%(line)s))
 """
 # A process that stopped left its work half done. What it stored stays, and the work goes back in line.
-RECOVER = "UPDATE exploration_work SET state = 'admitted', waiting_on = 'restarted' WHERE state = 'running'"
+RECOVER = "UPDATE exploration_work SET state = 'admitted', waiting_on = 'restarted' WHERE state = 'running' AND NOT (work_id = ANY(%(here)s))"
 WAITED = """
 UPDATE exploration_work SET waited_seconds = waited_seconds + %(sec)s, waiting_on = %(on)s WHERE state = 'admitted'
 """
@@ -90,11 +90,16 @@ class Store:
                 out[c] = Jsonb(row.model_dump(mode="json", include={c})[c])
         return out
 
-    async def add_chain(self, chain: WorkChainV1) -> None:
-        await self._do(INSERT_CHAIN, self._params(chain))
-
-    async def add_work(self, work: ExplorationWorkV1) -> None:
-        await self._do(INSERT_WORK, self._params(work))
+    async def add_work(self, work: ExplorationWorkV1, chain: Optional[WorkChainV1] = None) -> None:
+        """With its new chain, in one transaction: a chain with no work in it would hide the look it started from."""
+        began = time.perf_counter()
+        try:
+            async with self.pool.connection() as conn, conn.transaction():
+                if chain is not None:
+                    await conn.execute(INSERT_CHAIN, self._params(chain))
+                await conn.execute(INSERT_WORK, self._params(work))
+        finally:
+            self.seconds += time.perf_counter() - began
 
     async def save_work(self, work: ExplorationWorkV1) -> None:
         await self._do(SAVE_WORK, self._params(work))
@@ -111,8 +116,9 @@ class Store:
     async def close_chain(self, chain_id: str, at: datetime) -> None:
         await self._do(CLOSE_CHAIN, {"chain_id": chain_id, "at": at, "line": list(IN_LINE)})
 
-    async def recover(self) -> int:
-        return await self._do(RECOVER)
+    async def recover(self, here: Iterable[str] = ()) -> int:
+        """Put back in line what is stored as running and is not (``here``: what is)."""
+        return await self._do(RECOVER, {"here": list(here)})
 
     async def waited(self, seconds: float, on: str) -> None:
         await self._do(WAITED, {"sec": seconds, "on": on})
@@ -167,8 +173,10 @@ class Store:
         return {r["domain"]: r["at"] for r in rows}
 
     async def visited(self, since: datetime) -> dict[str, datetime]:
+        """When each thing was last looked at. A start that could not be read was not."""
         rows = await self._do("SELECT r AS ref, max(coalesce(w.finished_at, w.started_at)) AS at FROM exploration_work w, "
-                              "unnest(array_append(w.opened_refs, w.start_ref)) r WHERE w.started_at > %(lo)s GROUP BY r", {"lo": since})
+                              "unnest(CASE WHEN w.state = 'failed' THEN w.opened_refs ELSE array_append(w.opened_refs, w.start_ref) END) r "
+                              "WHERE w.started_at > %(lo)s GROUP BY r", {"lo": since})
         return {r["ref"]: r["at"] for r in rows}
 
     async def visits(self, refs: Iterable[str]) -> dict[str, int]:
@@ -179,13 +187,14 @@ class Store:
         return {r["ref"]: r["n"] for r in rows}
 
     async def cost(self, since: datetime) -> list[dict]:
-        """The measured price of one finished look, by domain, choosing included."""
+        """The measured price of one look, by domain, choosing included. A look cut by its own limit, or failed, was paid for too."""
         return await self._do("""
-SELECT domain, count(*) AS looks, avg(db_seconds) AS read_mean, avg(pick_seconds) AS pick_mean,
+SELECT domain, count(*) AS looks, count(*) FILTER (WHERE state = 'stopped') AS stopped, count(*) FILTER (WHERE state = 'failed') AS failed,
+       avg(db_seconds) AS read_mean, avg(pick_seconds) AS pick_mean,
        percentile_cont(0.5) WITHIN GROUP (ORDER BY db_seconds + pick_seconds) AS total_p50,
        percentile_cont(0.95) WITHIN GROUP (ORDER BY db_seconds + pick_seconds) AS total_p95,
        avg(db_seconds + pick_seconds) AS total_mean, avg(wall_seconds) AS wall_mean, min(finished_at) AS since
-FROM exploration_work WHERE finished_at > %(lo)s AND state = 'done' AND mode <> 'check' GROUP BY domain ORDER BY domain
+FROM exploration_work WHERE finished_at > %(lo)s AND started_at IS NOT NULL AND state IN ('done', 'stopped', 'failed') AND mode <> 'check' GROUP BY domain ORDER BY domain
 """, {"lo": since})
 
     async def changed_looks(self, since: datetime) -> list[dict]:
@@ -202,9 +211,12 @@ FROM exploration_work WHERE finished_at > %(lo)s AND state = 'done' AND mode <> 
 
     # --- findings and possible links -------------------------------------------------------------------------------------------
 
-    async def findings(self, since: datetime, *, limit: int = 200) -> list[ExplorationFindingV1]:
+    async def findings(self, since: datetime, *, limit: int = 200, things: Optional[Sequence[str]] = None) -> list[ExplorationFindingV1]:
+        """The newest ``limit``; with ``things``, every one about any of them."""
+        which = f"LIMIT {int(limit)}" if things is None else ""
         rows = await self._do(f"SELECT {', '.join(cols('exploration_finding'))} FROM exploration_finding WHERE found_at > %(lo)s "
-                              f"ORDER BY found_at DESC LIMIT {int(limit)}", {"lo": since})
+                              f"AND (%(t)s::text[] IS NULL OR things && %(t)s::text[]) ORDER BY found_at DESC {which}",
+                              {"lo": since, "t": None if things is None else list(things)})
         return [ExplorationFindingV1.model_validate(r) for r in rows]
 
     async def candidates(self, where: str, params: dict[str, Any], *, limit: int = 100) -> list[LinkCandidateV1]:

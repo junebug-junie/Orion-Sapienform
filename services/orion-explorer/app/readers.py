@@ -147,6 +147,8 @@ SELECT from_ref, to_ref FROM experience_edge
 WHERE from_ref = ANY(%(refs)s) AND kind IN ('cites', 'caused') AND NOT (written_by = ANY(%(skip)s))
 """
 
+GRAPH_DEGREE = "MATCH (n:SubstrateNode)-[e]-() WHERE n.node_id IN $ids RETURN n.node_id AS id, count(e) AS n"
+
 # --- where a look can start ------------------------------------------------------------------------------------------------
 MEMORY_STARTS = """
 SELECT 'memory_episode:' || memory_id AS ref, created_at AS first_at, greatest(created_at, last_reinforced_at) AS changed_at
@@ -220,10 +222,15 @@ class Readers:
         self.pool, self.graph, self.role, self.skip, self.now = pool, graph, role, list(skip_writers), now
         self.seconds = 0.0          # every second spent reading
         self._limit_sec = 10.0
+        self.starts_unread: dict[str, str] = {}     # domain -> why its starts could not be listed
 
     def fresh(self) -> "Readers":
         """The same eyes with their own clock: one for each piece of work, so two workers never share a bill."""
         return Readers(self.pool, graph=self.graph, role=self.role, skip_writers=self.skip, now=self.now)
+
+    def limit(self, sec: float) -> None:
+        """No statement from here on may run longer than this."""
+        self._limit_sec = min(10.0, max(0.05, sec))
 
     async def rows(self, sql: str, *, own: bool = False, **params: Any) -> list[dict]:
         """``own``: as this service's login, for ``scout_look``. Everything else as Orion's read role."""
@@ -241,7 +248,8 @@ class Readers:
 
     async def open(self, ref: str, *, domain: str, limit_sec: float = 10.0) -> Opened:
         """Never raises: ``unavailable`` carries the reason."""
-        began, self._limit_sec = self.seconds, min(10.0, max(0.05, limit_sec))
+        began = self.seconds
+        self.limit(limit_sec)
         got = Opened(ref)
         try:
             async with asyncio.timeout(self._limit_sec + 1.0):
@@ -274,7 +282,8 @@ class Readers:
             raise NotThere
         ends = sorted({x.b for x in got.links})
         if ends:
-            got.degree.update({r["ref"]: r["n"] for r in await self.rows(DEGREE_SQL, refs=ends, skip=self.skip)})
+            for r in await self.rows(DEGREE_SQL, refs=ends, skip=self.skip):
+                got.degree[r["ref"]] = max(r["n"], got.degree.get(r["ref"], 0))
 
     def _link(self, got: Opened, raw: Any, evidence: Optional[str] = None) -> None:
         ref = openable(raw)
@@ -423,6 +432,14 @@ class Readers:
         for e in [*res.internal_edges, *res.boundary_edges]:
             other = e.target.node_id if e.source.node_id == node_id else e.source.node_id
             self._link(got, graph_ref(other), f"graph_edge:{e.edge_id}")
+        # A concept joined to hundreds of others in the graph has no row in experience_edge: the graph says it is a hub.
+        near = {x.b.split(":", 1)[1]: x.b for x in got.links}
+        began = time.perf_counter()
+        try:
+            counted = await asyncio.to_thread(self.graph.graph_query, GRAPH_DEGREE, {"ids": sorted(near)}) if near else []
+        finally:
+            self.seconds += time.perf_counter() - began
+        got.degree.update({near[r["id"]]: int(r["n"]) for r in counted})
         return node_id not in res.missing_focal_node_ids
 
     async def _pace(self, sql: str) -> list[float]:
@@ -431,17 +448,25 @@ class Readers:
     # --- starts, and what the joining checks ask --------------------------------------------------------------------------
 
     async def starts(self, clock_kinds: dict[str, str]) -> list[Start]:
-        """Everything a look can start from, by domain. ``clock_kinds``: clock -> the source kind it times."""
-        lo = self.now() - HISTORY
-        clocks = {r["clock_id"]: r["sec"] for r in await self.rows(CLOCKS_SQL)}
-        period = {kind: clocks[c] for c, kind in clock_kinds.items() if clocks.get(c)}
-        wants = [_json(r)["want_id"] for r in await self.rows(dig_wants.active_sql())]
-        out = []
-        for domain, sql, params in (("memory", MEMORY_STARTS, {}), ("graph", GRAPH_STARTS, {}), ("body", BODY_STARTS, {"lo": lo}),
-                                    ("organ", ORGAN_STARTS, {"lo": lo, "no": sorted(SKIP_KINDS)}),
-                                    ("intention", INTENTION_STARTS, {"lo": lo, "wants": wants})):
-            for r in await self.rows(sql, **params):
-                out.append(Start(r["ref"], domain, r["first_at"], r["changed_at"], period.get(r.get("source_kind"))))
+        """Everything a look can start from, by domain. ``clock_kinds``: clock -> the source kind it times. A domain that cannot
+        be read is named in ``starts_unread`` and stops no other one."""
+        lo, out, period = self.now() - HISTORY, [], {}
+        self.starts_unread = {}
+
+        async def organ() -> list[dict]:
+            clocks = {r["clock_id"]: r["sec"] for r in await self.rows(CLOCKS_SQL)}
+            period.update({kind: clocks[c] for c, kind in clock_kinds.items() if clocks.get(c)})
+            return await self.rows(ORGAN_STARTS, lo=lo, no=sorted(SKIP_KINDS))
+
+        async def intention() -> list[dict]:
+            wants = [_json(r)["want_id"] for r in await self.rows(dig_wants.active_sql())]
+            return await self.rows(INTENTION_STARTS, lo=lo, wants=wants)
+        for domain, read in (("memory", lambda: self.rows(MEMORY_STARTS)), ("graph", lambda: self.rows(GRAPH_STARTS)),
+                             ("body", lambda: self.rows(BODY_STARTS, lo=lo)), ("organ", organ), ("intention", intention)):
+            try:
+                out += [Start(r["ref"], domain, r["first_at"], r["changed_at"], period.get(r.get("source_kind"))) for r in await read()]
+            except Exception as exc:  # noqa: BLE001 -- said in health
+                self.starts_unread[domain] = f"{type(exc).__name__}: {str(exc)[:200]}"
         return out
 
     async def degrees(self, refs: Iterable[str]) -> dict[str, int]:

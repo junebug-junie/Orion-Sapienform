@@ -8,7 +8,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from conftest import NOW, play
+from conftest import NOW, World, play
+from app.settings import Settings
 from orion.exploration.rules import DOMAINS
 from orion.schemas.exploration import ExplorationRequestV1
 from orion.schemas.scout import MODE_TEST_WINDOW
@@ -355,3 +356,128 @@ def test_the_loop_says_when_it_can_not_work_and_goes_on():
         await asyncio.wait_for(co.run_forever(stop), 5)
         assert seen == [None, "ConnectionError: no database"] and co.health()["last_error"]
     play(go, EXPLORER_PASS_SEC=0.05)
+
+
+def test_the_shipped_settings_start_the_first_look_and_the_next_ones():
+    """An empty ledger, and one that was empty for days, both hold one look's worth: 25 s an hour alone never would."""
+    async def go(co, world, clock, presence):
+        co.s = Settings()
+        world.cost = 0.05
+        for i in range(5):
+            world.add(f"memory_episode:{i}")
+            world.start(f"memory_episode:{i}", "memory")
+        assert await co.one_pass() == 1
+        await co.settle()
+        clock.on(minutes=1)
+        assert await co.one_pass() == 1
+        await co.settle()
+        clock.on(days=9)
+        assert await co.one_pass() == 1
+        await co.settle()
+        assert [w.state for w in await all_work(co)] == ["done"] * 3
+    play(go)
+
+
+def test_a_look_that_could_not_store_its_end_goes_back_in_line():
+    async def go(co, world, clock, presence):
+        a_line(world, 3)
+        real, down = co.store.save_work, []
+
+        async def flaky(work):
+            if down:
+                raise ConnectionError("no database")
+            if work.steps_json:
+                down.append(1)
+            await real(work)
+        co.store.save_work = flaky
+        await co.one_pass()
+        await co.settle()
+        assert (await all_work(co))[0].state == "running" and not co._running
+        co.store.save_work = real
+        clock.on(minutes=1)
+        await co.one_pass()
+        await co.settle()
+        rows = await all_work(co)
+        assert len(rows) == 1 and rows[0].state == "done" and len(rows[0].steps_json) == 3
+    play(go)
+
+
+def test_an_unread_start_is_not_a_visit_and_is_tried_the_next_day():
+    async def go(co, world, clock, presence):
+        world.add("memory_episode:a", status="unavailable")
+        world.start("memory_episode:a", "memory")
+        for hours in (0, 1, 24):
+            clock.on(hours=hours)
+            await co.one_pass()
+            await co.settle()
+            assert "memory_episode:a" not in co.visited and await co.store.visited(NOW - timedelta(days=1)) == {}
+        assert [w.state for w in await all_work(co)] == ["failed", "failed"]
+        price = (await co.store.cost(NOW - timedelta(days=1)))[0]
+        assert (price["looks"], price["failed"]) == (2, 2)       # paid for, and shown as failed
+    play(go)
+
+
+def test_a_due_domain_with_nothing_free_hides_no_other_one():
+    async def go(co, world, clock, presence):
+        world.add("want:w")
+        world.add("curiosity_run:c")
+        world.start("want:w", "intention")
+        world.start("curiosity_run:c", "organ")
+        await co._open_chain(ExplorationRequestV1(start_ref="want:w", why="t"), clock(), root_kind="thing", domain="intention", mode="request")
+        work = await co._due(clock())
+        assert (work.domain, work.mode) == ("organ", "due")
+    play(go)
+
+
+def test_the_joining_checks_stay_inside_the_look_and_lose_nothing():
+    async def go(co, world, clock, presence):
+        world.add("memory_episode:a", "referent:r", at=NOW - timedelta(days=9))
+        world.add("referent:r", "memory_episode:b", "memory_episode:c")
+        world.add("memory_episode:b", at=NOW)
+        world.add("memory_episode:c", at=NOW)
+        world.start("memory_episode:a", "memory")
+
+        def eyes():
+            one = World.fresh(world)
+
+            async def broken(thing, lo):
+                raise TimeoutError("statement timeout")
+            one.touches = broken
+            return one
+        world.fresh = eyes
+        await co.one_pass()
+        await co.settle()
+        w = (await all_work(co))[0]
+        assert w.state == "done" and w.result_json["findings"] and w.result_json["unchecked"] == "TimeoutError: statement timeout"
+    play(go)
+
+
+def test_the_same_finding_is_stored_once_however_many_came_between(db):
+    async def go(co, world, clock, presence):
+        world.add("want:w", open_item={"last_touch": NOW - timedelta(days=30), "own_gaps": [86400.0] * 9, "kind_gaps": []})
+        for day in range(2):
+            work = await co._open_chain(ExplorationRequestV1(start_ref="want:w", why="t"), clock(), root_kind="thing", domain="intention", mode="request")
+            await co._start(work, clock())
+            await co.settle()
+            if not day:
+                db.execute("INSERT INTO exploration_finding (finding_id, kind, things, evidence_refs, measure, measure_json, work_id, chain_id, "
+                           "upstream, shares_with, found_at) SELECT 'f' || i, 'gap', ARRAY['want:other' || i], ARRAY['want:x'], 1, '{}', 'w', "
+                           "chain_id, 'x', '{}', now() + interval '1 day' FROM work_chain, generate_series(1, 300) i")
+            clock.on(days=2)
+        assert [f.kind for f in await co.store.findings(NOW - timedelta(days=1), things=["want:w"])] == ["gap"]
+    play(go)
+
+
+def test_a_graph_look_asks_for_graph_looks_and_a_new_chain_is_stored_whole(db):
+    async def go(co, world, clock, presence):
+        for i in range(60):
+            world.add(f"graph_node:n{i}", *[f"graph_node:n{j}" for j in (3 * i + 1, 3 * i + 2, 3 * i + 3) if j < 60], at=NOW - timedelta(days=i))
+        world.start("graph_node:n0", "graph")
+        await co.one_pass()
+        await co.settle()
+        assert {w.domain for w in await all_work(co) if w.depth == 2} == {"graph"}
+        db.execute("ALTER TABLE exploration_work RENAME TO gone")
+        with pytest.raises(Exception, match="exploration_work"):
+            await co._open_chain(ExplorationRequestV1(start_ref="want:w", why="t"), clock(), root_kind="scout_look", domain="organ", mode="request")
+        assert db.execute("SELECT count(*) FROM work_chain WHERE root_kind = 'scout_look'").fetchone()[0] == 0
+    play(go)

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from orion.exploration import rules
-from orion.exploration.rules import DOMAINS, Start, db_time_left, draw_mode, due_domain, held_down, pick_start, why_refused
+from orion.exploration.rules import DOMAINS, Start, db_time_left, draw_mode, due_domains, held_down, pick_start, why_refused
 from orion.schemas.exploration import ExplorationRequestV1, ExplorationWorkV1
 
 NOW = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
@@ -34,6 +34,7 @@ def ask(ref="memory_episode:b", kind="explorer"):
 
 def test_database_time_is_released_evenly_carries_over_and_never_passes_a_day():
     assert db_time_left([], NOW, per_day=600) == 25
+    assert db_time_left([], NOW, per_day=600, first=30) == 30                # one look can always be the first
     one = [(NOW - timedelta(hours=4), 5.0)]
     assert db_time_left(one, NOW, per_day=600) == pytest.approx(25 - 5 + 4 * 25)
     assert db_time_left([(NOW - timedelta(days=9), 1.0)], NOW, per_day=600) == 600  # unused time stops at one day's worth
@@ -57,12 +58,12 @@ def test_context_led_is_refused_until_the_replay_passes():
 
 def test_a_domain_past_24_hours_goes_first_and_the_longest_wait_wins():
     fresh = {d: NOW - timedelta(hours=1) for d in DOMAINS}
-    assert due_domain(fresh, NOW, DOMAINS) is None
-    assert due_domain({**fresh, "body": NOW - DAY, "organ": NOW - 2 * DAY}, NOW, DOMAINS) == "organ"
+    assert due_domains(fresh, NOW, DOMAINS) == []
+    assert due_domains({**fresh, "body": NOW - DAY, "organ": NOW - 2 * DAY}, NOW, DOMAINS) == ["organ", "body"]
     never = dict(fresh)
     never.pop("intention")
-    assert due_domain({**never, "organ": NOW - 9 * DAY}, NOW, DOMAINS) == "intention"
-    assert due_domain({**never, "organ": NOW - 9 * DAY}, NOW, ["organ"]) == "organ"  # a domain with nothing in it is not due
+    assert due_domains({**never, "organ": NOW - 9 * DAY}, NOW, DOMAINS) == ["intention", "organ"]
+    assert due_domains({**never, "organ": NOW - 9 * DAY}, NOW, ["organ"]) == ["organ"]  # a domain with nothing in it is not due
 
 
 def test_a_thing_with_no_links_is_still_visited_by_coverage():

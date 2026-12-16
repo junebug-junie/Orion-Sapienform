@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.readers import DOMAIN_OF, OPENABLE, SKIP_KINDS, Readers, domain_of, openable
+from app.readers import DEGREE_SQL, DOMAIN_OF, OPENABLE, SKIP_KINDS, Readers, domain_of, openable
 from conftest import DSN, NOW, SERVICE, needs_pg
 
 MEMORY = "memory_episode:11111111-1111-1111-1111-111111111111"
@@ -107,15 +107,18 @@ def test_a_graph_look_reads_three_hops_of_one_thing_and_names_its_edges(monkeypa
 
     class NoRows(Readers):
         async def rows(self, sql, **kw):
-            return []
-    got = asyncio.run(NoRows(None, graph=object()).open("referent:referent-1", domain="graph"))
+            return [{"ref": "referent:referent-2", "n": 3}] if sql is DEGREE_SQL else []
+    graph = SimpleNamespace(graph_query=lambda sql, params: [{"id": i, "n": 400} for i in params["ids"] if i == "concept-9"])
+    got = asyncio.run(NoRows(None, graph=graph).open("referent:referent-1", domain="graph"))
     assert [(x.b, x.evidence) for x in got.links] == [("referent:referent-2", "graph_edge:e1"), ("graph_node:concept-9", "graph_edge:e2")]
     assert got.more and got.status == "opened"
+    # 400 edges in the graph and none in experience_edge is still a hub.
+    assert got.degree == {"graph_node:concept-9": 400, "referent:referent-2": 3}
     res.degraded, res.reason = True, "timeout"
-    got = asyncio.run(NoRows(None, graph=object()).open("referent:referent-1", domain="graph"))
+    got = asyncio.run(NoRows(None, graph=graph).open("referent:referent-1", domain="graph"))
     assert (got.status, got.links) == ("unavailable", []) and "timeout" in got.reason
     res.missing_focal_node_ids, res.internal_edges = ("referent-1",), []
-    assert asyncio.run(NoRows(None, graph=object()).open("referent:referent-1", domain="graph")).status == "not_found"
+    assert asyncio.run(NoRows(None, graph=graph).open("referent:referent-1", domain="graph")).status == "not_found"
 
 
 def test_the_blind_kinds_and_the_two_names_of_one_record():
@@ -134,6 +137,20 @@ def test_no_dig_command_is_started_and_no_model_is_called():
         mods = {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)} | names
         assert not {m for m in mods if m.split(".")[0] in ("subprocess", "openai", "httpx") or "dig.cli" in m or "wild" in m or "cortex" in m}, path
         assert "thought_episode (" not in text and "INTO thought_episode" not in text, path
+
+
+@needs_pg
+def test_a_domain_that_can_not_be_listed_stops_no_other_one(db):
+    event(db, "curiosity_run:a", "curiosity_run", at=NOW - timedelta(days=1))
+
+    async def go(r):
+        got = await r.starts({})
+        assert [(s.ref, s.domain) for s in got] == []            # rhythm_clock_measure is not in this database either
+        assert set(r.starts_unread) == {"memory", "graph", "body", "organ", "intention"} and "UndefinedTable" in r.starts_unread["body"]
+        db.execute("CREATE TABLE rhythm_clock_measure (clock_id text, rate_period_sec float8, window_end timestamptz)")
+        assert [(s.ref, s.domain) for s in await r.starts({})] == [("organ:curiosity_run", "organ")]
+        assert "organ" not in r.starts_unread
+    run(go)
 
 
 @needs_pg

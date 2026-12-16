@@ -103,13 +103,10 @@ async def possible_links(co: Coordinator, chroma: str, now: datetime) -> dict:
     """What the last day's names and the stored vectors propose, and what opening both records says about each."""
     p = Proposer(co.store, co.readers, chroma)
     made = {"name": await p.by_name(now), "vector": await p.by_vector(now) if chroma else "not asked"}
-    while (work := await co._next_check(now)) or await co.store.candidates("state = 'open'", {}, limit=1):
-        if work is None:
-            continue                # every second turn belongs to the draw
+    # Every second turn belongs to the draw, so two empty ones in a row are the end.
+    while work := await co._next_check(now) or await co._next_check(now):
         await co._start(work, now)
         await co.settle()
-        if work.state == "failed":
-            break
     checked = Counter((c.proposed_by, c.state) for c in await co.store.candidates("true", {}, limit=1000))
     return {"proposed": made, "after_opening_both": {f"{by}: {state}": n for (by, state), n in checked.items()}}
 

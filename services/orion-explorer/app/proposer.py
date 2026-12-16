@@ -65,7 +65,7 @@ class Proposer:
 
     async def by_name(self, now: datetime) -> int:
         if self.since is None:
-            self.since = max(filter(None, (now - LOOK_BACK, await self.store.last_proposed("name"))))
+            self.since = now - LOOK_BACK        # after a restart too: a pair that is stored already proposes nothing new
         read = await self.readers.rows(NEW_RECORDS_SQL, since=self.since, no=sorted(SKIP_KINDS | ALREADY_RESOLVED), n=READ_MAX)
         if not read:
             return 0

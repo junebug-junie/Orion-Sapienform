@@ -60,9 +60,15 @@ def is_subject(ref: str) -> bool:
 # --- the kinds one piece of work can find by itself ---------------------------------------------------------------------
 
 
+def _one_place(a: str, middle: str, b: str) -> bool:
+    """Both records are parts of the one thing between them: two memories of one talk, two steps of one project."""
+    kind, part = ref_kind(middle), {"project": "project_step", "want": "orion_want"}
+    return kind == "chat_turn" or (kind in part and ref_kind(a) == ref_kind(b) == part[kind])
+
+
 def connection(trail: Trail) -> Optional[Draft]:
-    """Two opened records joined by a stored path through something else, with no hub on it and no direct link. Two records made
-    from one talk are one source, so the talk between them is no finding. At most one: the pair with the most separate links, then
+    """Two opened records joined by a stored path through something else, with no hub on it and no direct link. Two parts of
+    one thing (a talk, a project, a want, an organ's list) are no finding. At most one: the pair with the most separate links, then
     the pair furthest apart in time. The measure is that number of links."""
     records = sorted(r for r in trail.opened if not is_subject(r))
     best: Optional[tuple[tuple, Draft]] = None
@@ -75,7 +81,7 @@ def connection(trail: Trail) -> Optional[Draft]:
             # Every link is held by one of its two ends, and that end was opened.
             if len(path) < 2 or not all(x.a in trail.opened or x.b in trail.opened for x in path):
                 continue
-            if len(path) == 2 and ref_kind(nodes[1]) == "chat_turn":
+            if any(ref_kind(n) == "organ" for n in nodes) or (len(path) == 2 and _one_place(a, nodes[1], b)):
                 continue
             apart = _days_apart(trail.opened[a], trail.opened[b])
             routes = trail.routes(b, a)

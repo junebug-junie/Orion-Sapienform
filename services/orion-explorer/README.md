@@ -24,14 +24,15 @@ or Temporal Self before issue #5158.
 
 | Finding | Test | Measure |
 |---|---|---|
-| connection | two opened records joined by a stored path, no direct link, no hub, not only the one talk both came from | separate links |
+| connection | two opened records joined by a stored path, no direct link, no hub, not two parts of one thing | separate links |
 | bridge | A to B was opened before, B to C now, and no record joins A to C | Adamic-Adar over the middles |
 | convergence | independent organs on one thing within 72 h, in at most 5% of 400 time shuffles | organs |
 | contradiction | an opened record corrects another opened one | 1 |
 | gap | an open want, promise, question or project, untouched past its own usual gap | times the usual gap |
 | deviation | a sentinel's changed look. None while `SCOUTS_SHADOW=true` | nats |
 
-A read that fails is stored as `unavailable` with its reason, never as "nothing there".
+A read that fails is stored as `unavailable` with its reason, never as "nothing there", and is tried again the next day. When the
+joining checks run out of time, the look says so (`result_json.unchecked`).
 
 ## What it may touch
 
@@ -75,13 +76,14 @@ PYTHONPATH=../..:. python evals/run_planted_eval.py          # planted bridge an
 PYTHONPATH=../..:. python evals/run_live_look_eval.py --help # cost and findings on the real records, ledger in a throw-away database
 ```
 
-### The first numbers (2026-12-16 08:24 UTC, 300 looks, nothing written to the live database)
+### The first numbers (2026-12-16 08:57 UTC, 300 looks, nothing written to the live database)
 
-- One look costs 0.07 s of database time, choosing included (95% of looks: 0.1 s or less). One visit to all 4,231 things in 28 days is 151 looks and
-  about 10 s a day, so the first budget of 600 s is far more than it needs. Seven days of shadow give the budget to propose.
-- 300 looks made 114 connections, 13 bridges, 12 gaps and 2 contradictions. 93 looks opened records of two domains or more.
+- One look costs 0.10 s of database time on average, choosing included: body 0.21 s, intention 0.10 s, memory 0.09 s, organ 0.07 s. One
+  visit to all 4,235 things in 28 days is 151 looks and about 15 s a day, so the first budget of 600 s is far more than it needs. Seven
+  days of shadow give the budget to propose.
+- 300 looks made 127 connections, 14 gaps and 13 bridges. 108 looks opened records of two domains or more.
 - A random pair of named things that no record joins has a bridge in 0.24% of cases, so a bridge still says something.
-- **Convergence cannot fire yet.** No thing has links from two organs (0 of 12,038): memory, reading and curiosity each name their own
+- **Convergence cannot fire yet.** No thing has links from two organs (0 of 12,039): memory, reading and curiosity each name their own
   things. It needs the confirmed links of task C11, and their writer (issue #5113).
 - Of 40 possible links proposed, 1 was confirmed and 39 rejected: the same words are not evidence.
 - Graph looks have not been measured: there is no read-only user yet.

@@ -346,9 +346,11 @@
       });
     }
 
+    // A reply that never passed the schema had no claims for the guardrails to remove.
     if (
-      (semTelemetry && semTelemetry.validation_ok === false) ||
-      (Number(mc["mind.semantic_claim_count"]) === 0 && (semTelemetry || prov.llm_attempted))
+      semTelemetry?.status !== "schema_invalid" &&
+      ((semTelemetry && semTelemetry.validation_ok === false) ||
+        (Number(mc["mind.semantic_claim_count"]) === 0 && (semTelemetry || prov.llm_attempted)))
     ) {
       push({
         id: "semantic_filtered",

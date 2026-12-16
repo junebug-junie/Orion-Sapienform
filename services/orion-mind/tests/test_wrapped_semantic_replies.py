@@ -15,6 +15,9 @@ import pytest
 _FIXTURE = Path(__file__).resolve().parent / "fixtures" / "wrapped_semantic_replies_2026-12-16.json"
 
 
+_LONE_SURROGATE = chr(0xD83D)  # json.loads accepts half an emoji escape as a key
+
+
 def _replies() -> list[dict[str, Any]]:
     return json.loads(_FIXTURE.read_text(encoding="utf-8"))["replies"]
 
@@ -81,6 +84,30 @@ def test_wrapped_reply_gives_the_same_claims_as_the_flat_one(wrap: Any) -> None:
     assert [c.model_dump() for c in wrapped.claims] == [c.model_dump() for c in flat.claims]
 
 
+def test_claims_at_the_root_win_over_a_wrapper() -> None:
+    first, *rest = _real_claims()
+    result, err, _ = _run({"claims": [first], "semantic_synthesis": rest})
+    assert err is None
+    assert [c.claim_id for c in result.claims] == [first["claim_id"]]
+
+
+@pytest.mark.parametrize(
+    "beside",
+    [{"semantic_synthesis": {}}, {"semantic_synthesis": ["x"]}, {"mind": {"semantic_synthesis": []}}],
+)
+def test_bare_claim_survives_a_junk_wrapper_beside_it(beside: dict[str, Any]) -> None:
+    result, err, _ = _run({**_real_claims()[0], **beside})
+    assert err is None and len(result.claims) == 1
+
+
+def test_unwrapping_keeps_the_notes_the_reply_already_had() -> None:
+    from app.synthesis import WRAPPED_ROOT_NOTE
+
+    raw = {"semantic_synthesis": _real_claims(), "diagnostics": {"notes": ["from the model"]}}
+    result, _, _ = _run(raw)
+    assert result.diagnostics.notes == ["from the model", WRAPPED_ROOT_NOTE]
+
+
 def test_single_claim_inside_the_wrapper_is_kept() -> None:
     result, err, _ = _run({"semantic_synthesis": _real_claims()[0]})
     assert err is None and len(result.claims) == 1
@@ -91,9 +118,11 @@ def test_single_claim_inside_the_wrapper_is_kept() -> None:
     [
         ({"schema_version": "mind.semantic_synthesis.v1"}, "schema_version"),
         ({"semantic_claims": [{"label": "x"}]}, "semantic_claims"),
-        ({"semantic_synthesis": {"schema_version": "mind.semantic_synthesis.v1"}}, "semantic_synthesis"),
+        ({"semantic_synthesis": {"schema_version": "mind.semantic_synthesis.v1"}}, "semantic_synthesis>schema_version"),
+        ({"semantic_synthesis": {"semantic_claims": []}}, "semantic_synthesis>semantic_claims"),
         ({"semantic_synthesis": "nothing"}, "semantic_synthesis"),
-        ({"mind": {"thoughts": []}}, "mind"),
+        ({"mind": {"thoughts": []}}, "mind>thoughts"),
+        ({_LONE_SURROGATE: 1, chr(0): 2}, ascii(_LONE_SURROGATE)[1:-1] + "," + ascii(chr(0))[1:-1]),
         ({}, "none"),
     ],
 )
@@ -146,7 +175,7 @@ def test_run_mind_reports_missing_claims_by_name(monkeypatch: pytest.MonkeyPatch
     from orion.mind.v1 import MindRunPolicyV1, MindRunRequestV1
 
     monkeypatch.setattr(settings, "MIND_LLM_SYNTHESIS_ENABLED", True)
-    set_llm_client_override(FakeMindLLMClient([{"semantic_claims": _real_claims()}]))
+    set_llm_client_override(FakeMindLLMClient([{"semantic_claims": _real_claims(), _LONE_SURROGATE: 1}]))
     try:
         result = run_mind(
             MindRunRequestV1(
@@ -163,4 +192,5 @@ def test_run_mind_reports_missing_claims_by_name(monkeypatch: pytest.MonkeyPatch
     machine = result.brief.machine_contract
     assert machine["mind.llm_synthesis_error_code"] == "semantic_schema_invalid"
     sem = next(t for t in machine["mind.phase_telemetry"] if t["phase_name"] == "semantic_synthesis")
-    assert sem["error"].endswith("claims_missing:root_keys=semantic_claims")
+    assert "claims_missing:root_keys=semantic_claims," in sem["error"]
+    result.model_dump_json()  # a raw surrogate in the error would make the HTTP route answer 500

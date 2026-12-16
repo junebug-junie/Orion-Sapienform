@@ -263,7 +263,7 @@ def unwrap_semantic_root(raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     one validated as an empty synthesis and the claims were lost with no error.
 
     Only the nesting changes: the lifted reply then takes the same validation as an unwrapped one."""
-    if not _claims_list_empty(raw):
+    if not _claims_list_empty(raw) or _is_bare_semantic_claim_root(raw):
         return raw, False
     holder = raw
     if _WRAPPER_KEY not in holder and isinstance(raw.get(_WRAPPER_PARENT_KEY), dict):
@@ -294,7 +294,16 @@ def _claims_missing(raw: dict[str, Any]) -> bool:
 
 
 def _root_keys_for_error(raw: dict[str, Any]) -> str:
-    return ",".join(str(k)[:40] for k in list(raw)[:5]) or "none"
+    """The keys the model sent, one level into a known wrapper. ASCII only: a lone surrogate or a NUL
+    in a key would break the JSON response or the stored row."""
+    names: list[str] = []
+    for key, value in list(raw.items())[:5]:
+        name = ascii(str(key))[1:-1][:40]
+        if key in (_WRAPPER_KEY, _WRAPPER_PARENT_KEY) and isinstance(value, dict) and value:
+            names.extend(f"{name}>{ascii(str(k))[1:-1][:40]}" for k in list(value)[:5])
+        else:
+            names.append(name)
+    return ",".join(names) or "none"
 
 
 def coerce_semantic_llm_root(raw: Any) -> tuple[dict[str, Any] | None, bool, str | None]:

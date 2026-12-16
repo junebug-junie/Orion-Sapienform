@@ -302,3 +302,41 @@ console.log(JSON.stringify({{
     assert out["has_phase_table"] is True
     assert out["has_fallback_row"] is True
     assert out["has_orch_http"] is False
+
+
+def test_schema_invalid_semantic_is_a_failure_not_a_guardrail_filter() -> None:
+    out = _run_node(
+        f"""
+const fs = require('fs');
+const src = fs.readFileSync({json.dumps(str(MIND_PROVENANCE_JS))}, 'utf8');
+eval(src);
+const run = {{
+  result_jsonb: {{
+    diagnostics: ["semantic_schema_invalid"],
+    brief: {{
+      machine_contract: {{
+        "mind.llm_fail_open_to_deterministic": true,
+        "mind.llm_synthesis_failed_phase": "semantic_synthesis",
+        "mind.llm_synthesis_error_code": "semantic_schema_invalid",
+        "mind.semantic_claim_count": 0,
+        "mind.phase_telemetry": [{{
+          phase_name: "semantic_synthesis",
+          route: "quick",
+          ok: false,
+          parse_ok: true,
+          validation_ok: false,
+          status: "schema_invalid",
+          error: "semantic_schema_invalid:claims_missing:root_keys=semantic_claims",
+        }}],
+      }},
+    }},
+  }},
+}};
+const callouts = OrionMindProvenance.normalizeMindDerailments(run);
+console.log(JSON.stringify({{
+  ids: callouts.map(c => c.id),
+}}));
+"""
+    )
+    assert "semantic_failed" in out["ids"]
+    assert "semantic_filtered" not in out["ids"]

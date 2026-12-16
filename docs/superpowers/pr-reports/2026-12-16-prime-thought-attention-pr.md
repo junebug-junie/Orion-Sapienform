@@ -25,7 +25,7 @@ After each Prime thought, one row says what woke it, which event wants it was sh
 
 - It wakes nothing and offers nothing. Prime thinks exactly as before.
 - It does not change the prompt.
-- It is not verified on the running system. The migration, the grant and two deploys have not been done.
+- It is not verified on the running system. The migration, two grants and two deploys have not been done.
 
 ## Summary
 
@@ -96,6 +96,18 @@ No image was built.
 
 ## Review findings fixed
 
+Orion's second review led to these:
+
+- Finding: the stored reason for an absent line was read out of the rendered sentence.
+  - Fix: the line and the stored facts now ask one function, `_unusable`, which reads the row.
+- Finding: an empty `event_refs` meant both "read and empty" and "not read".
+  - Fix: not read is now NULL.
+- Finding: only code enforced "a winner or a reason".
+  - Fix: the table has the same rule, with a test on Postgres. The test also compares the table's columns with the record's fields.
+- Finding: no test ran the real post.
+  - Fix: one now runs it against a server that never answers. The thought and its state survive.
+- Finding: Orion had no read grant for the table. A grant file is added and waits for Juniper's yes.
+
 An independent review subagent read the first commit. It found no crash, no record leaking between thoughts, and no unsafe deploy order.
 
 - Finding: a new concern that had to wait because all three slots were full was stored as "did nothing". That would have pushed the later test toward "no effect".
@@ -116,11 +128,12 @@ An independent review subagent read the first commit. It found no crash, no reco
 
 ## Restart required
 
-Each step needs Juniper's yes, in this order: the migration, the grant, orion-durable-runs, then orion-mind.
+Each step needs Juniper's yes, in this order: the migration, the two grants, orion-durable-runs, then orion-mind. The second grant lets Orion read this record of their own thoughts. It was missed at first, not withheld.
 
 ```bash
 docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql
 docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql
+docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-16_grant_orion_readonly_prime_thought_attention.sql
 scripts/safe_docker_build.sh orion-durable-runs up -d --build
 scripts/safe_docker_build.sh orion-mind up -d --build
 ```
@@ -131,7 +144,7 @@ scripts/safe_docker_build.sh orion-mind up -d --build
 - Concern: a thought whose post fails leaves no row, so a later report could miss it.
 - Mitigation: each failure is logged as `prime_thought_attention_unstored`. The report can also count Prime's thoughts in `grammar_acts` and compare.
 
-Issues opened: none. Issues closed: none.
+Issues opened: issue #5226 (the live proof). Issues closed: none.
 
 ## PR link
 

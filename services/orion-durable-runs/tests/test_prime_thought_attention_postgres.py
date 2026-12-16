@@ -35,6 +35,29 @@ def test_a_thought_is_stored_once_with_unknown_kept_unknown():
     with_db(go)
 
 
+def test_the_table_itself_refuses_both_or_neither_and_has_exactly_the_record_s_columns():
+    import psycopg
+    import pytest
+
+    async def go(pool):
+        import temporal_self_fixture_db as fdb
+
+        async with pool.connection() as conn:
+            for s in fdb.statements(MIGRATION.read_text()):
+                await conn.execute(s)
+            cols = await (await conn.execute("SELECT attname FROM pg_attribute WHERE attrelid = 'prime_thought_attention'::regclass"
+                                             " AND attnum > 0 AND NOT attisdropped")).fetchall()
+        assert {c["attname"] for c in cols} == {*PrimeThoughtAttentionV1.model_fields, "recorded_at"}
+        for loop, absent in (("l", "why"), (None, None)):
+            bad = PrimeThoughtAttentionV1.model_construct(
+                thought_id="t", thought_at=datetime.now(timezone.utc), woke_ref=None, event_refs=None, line_loop_id=loop,
+                line_label=None, line_absent=absent, did_something=None)
+            with pytest.raises(psycopg.errors.CheckViolation):
+                await store_thought(pool, bad)
+
+    with_db(go)
+
+
 def test_the_route_refuses_a_bad_record_names_the_missing_migration_and_stores_a_good_one(monkeypatch):
     import pytest
 

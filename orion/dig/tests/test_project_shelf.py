@@ -46,6 +46,9 @@ class Store(FakePsql):
             assert channel == ORION_PROJECT_CHANNEL
             table, key, row = self.rows, "project_id", OrionProjectV1(**payload)
         saved = row.model_dump(mode="json")
+        if table is self.rows and saved["idea_id"] and any(
+                r["idea_id"] == saved["idea_id"] and r[key] != saved[key] for r in table):
+            return  # uq_orion_project_idea: sql-writer refuses the row
         table[:] = [r for r in table if r[key] != saved[key]] + [saved]
 
     def run(self, sql: str, flags: list[str]) -> tuple[str, int]:
@@ -63,7 +66,7 @@ class Store(FakePsql):
                          for i in self.ideas for p in [by_idea.get(i["idea_id"], {})]]
         else:
             return super().run(sql, flags)
-        return "".join(json.dumps(r) + "\n" for r in found), 0
+        return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in found), 0
 
 
 @pytest.fixture
@@ -95,29 +98,34 @@ def test_an_idea_lives_its_whole_life(store: Store, capsys: pytest.CaptureFixtur
         return capsys.readouterr().out
 
     assert "on the shelf idea_" in said("idea", "Sky trail map", "--why", "I lose my hops", "--from", WANT)
-    iid = store.ideas[0]["idea_id"]
+    written = store.ideas[0]
+    iid = written["idea_id"]
     assert store.ideas[0]["written_corr"] == "turn-1" and store.ideas[0]["from_want_id"] == WANT
     out = said("ideas")
     assert "1 idea(s) on the shelf" in out and iid in out and "no card yet" in out and "I lose my hops" in out
     assert "scope card written" in said("scope", iid, *CARD)
     assert "card written" in said("ideas")
     assert "scope card replaced" in said("scope", iid, *CARD[:-1], "yes, long pages")
-    assert (store.ideas[0]["needs_hecate"], store.ideas[0]["why"]) == ("yes, long pages", "I lose my hops")
+    card = {"first_step": "draw one hop", "done_when": "ten hops are drawn",
+            "stop_when": "two weeks with no new hop", "needs_hecate": "yes, long pages"}
+    assert store.ideas[0]["card_at"] and store.ideas[0] == {**written, **card, "card_at": store.ideas[0]["card_at"]}
 
     assert said("open", "--idea", iid).startswith("opened")
     project = store.rows[0]
     pid = project["project_id"]
     assert (project["idea_id"], project["title"], project["status"]) == (iid, "Sky trail map", "active")
     assert (Path(project["workdir"]) / ".git").is_dir()
+    project = store.rows[0] = {**project, "last_step_corr": "step-9"}  # a move must not blank it
     assert "0 idea(s) on the shelf, oldest first; 1 already became a project" in said("ideas")
 
     assert "paused: waiting for rain" in said("pause", pid, "--note", "waiting for rain")
     assert "(paused: waiting for rain)" in said("list")
-    assert said("resume", pid).startswith("resumed") and store.rows[0]["close_note"] is None
+    assert store.rows[0] == {**project, "status": "paused", "close_note": "paused: waiting for rain"}
+    assert said("resume", pid).startswith("resumed") and store.rows[0] == project
     assert "done: ten hops drawn" in said("close", pid, "--as", "done", "--note", "ten hops drawn")
     ended = store.rows[0]
-    assert (ended["status"], ended["close_note"], ended["idea_id"]) == ("closed", "done: ten hops drawn", iid)
-    assert ended["closed_at"] and ended["opened_corr"] == "turn-1" and ended["workdir"] == project["workdir"]
+    assert ended["closed_at"] and ended == {
+        **project, "status": "closed", "close_note": "done: ten hops drawn", "closed_at": ended["closed_at"]}
 
 
 def test_a_second_idea_with_the_same_title_or_want_names_the_first(store: Store) -> None:
@@ -216,7 +224,7 @@ def test_a_bus_error_is_words_unless_the_row_landed_anyway(store: Store, monkeyp
 def test_ideas_are_written_only_inside_a_turn_and_while_enabled(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
     iid = idea(store, "T")
     monkeypatch.delenv("ORION_TURN_CORRELATION_ID")
-    for args in (("idea", "U", "--why", "w"), ("scope", iid, *CARD)):
+    for args in (("idea", "U", "--why", "w"), ("scope", iid, *CARD), ("open", "U", "--why", "w", *CARD)):
         with pytest.raises(pr.ProjectError, match="no turn id"):
             run(store, *args)
     monkeypatch.setenv("ORION_TURN_CORRELATION_ID", "turn-2")
@@ -277,3 +285,68 @@ def test_odd_flags_are_refused(store: Store) -> None:
     ):
         with pytest.raises(pr.ProjectError, match=words):
             run(store, *args)
+
+
+def test_a_second_open_of_one_idea_makes_no_second_folder(store: Store) -> None:
+    """The first row has not landed, so the idea still looks on the shelf. A folder with no row would hold a slot."""
+    iid = idea(store, "T")
+    run(store, "scope", iid, *CARD)
+    store.lag = True
+    run(store, "open", "--idea", iid)
+    store.lag = False
+    with pytest.raises(pr.ProjectError, match=f"{iid} was already opened"):
+        run(store, "open", "--idea", iid)
+    assert len(list((dig.home() / "projects").iterdir())) == 1
+
+
+@pytest.mark.parametrize("code", [0x2028, 0x2029, 0x85])
+def test_a_line_separator_in_the_words_does_not_break_the_shelf(
+        store: Store, code: int) -> None:
+    why = f"one{chr(code)}two"
+    run(store, "idea", "T", "--why", why)
+    assert run(store, "ideas")[1]["ideas"][0]["why"] == why
+    pid = run(store, "open", "U", "--why", why, *CARD)[1]["project_id"]
+    assert run(store, "pause", pid, "--note", why)[1]["mirror_confirmed"] is True
+    assert pid in "".join(run(store, "list")[0])
+
+
+def test_a_bus_timeout_on_a_project(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    iid = idea(store, "T")
+    run(store, "scope", iid, *CARD)
+
+    def boom(*_args) -> None:
+        raise TimeoutError
+
+    def lands_then_boom(*args) -> None:
+        store.send(*args)
+        raise TimeoutError
+
+    monkeypatch.setattr(pr, "send_on_bus", boom)
+    with pytest.raises(pr.ProjectError, match=f"did not take .*The idea is kept: project open --idea {iid}"):
+        run(store, "open", "--idea", iid)
+    assert list((dig.home() / "projects").iterdir()) == []
+    monkeypatch.setattr(pr, "send_on_bus", lands_then_boom)
+    full = run(store, "open", "--idea", iid)[1]
+    assert full["mirror_confirmed"] is True and Path(full["workdir"]).is_dir()
+    assert run(store, "pause", full["project_id"], "--note", "later")[1]["mirror_confirmed"] is True
+
+
+def test_words_the_row_does_not_hold_are_not_confirmed(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An sql-writer from before migration v6 writes the status and drops the note."""
+    pid = run(store, "open", "T", "--why", "w", *CARD)[1]["project_id"]
+    monkeypatch.setattr(pr, "send_on_bus", lambda k, c, p: store.send(k, c, {**p, "close_note": None}))
+    lines, full = run(store, "close", pid, "--as", "done", "--note", "ten hops")
+    assert full["mirror_confirmed"] is False and any(line.startswith("UNCONFIRMED") for line in lines)
+
+
+def test_a_card_that_did_not_land_is_not_confirmed(store: Store) -> None:
+    iid = idea(store, "T")
+    store.lag = True
+    assert run(store, "scope", iid, *CARD)[1]["mirror_confirmed"] is False
+
+
+def test_a_flag_may_use_an_equals_sign(store: Store) -> None:
+    run(store, "idea", "T", "--why=a = b", f"--from={WANT}")
+    assert (store.ideas[0]["why"], store.ideas[0]["from_want_id"]) == ("a = b", WANT)
+    with pytest.raises(pr.ProjectError, match="unknown option --because"):
+        run(store, "idea", "U", "--why", "w", "--because=x")

@@ -46,7 +46,8 @@ class FakePsql:
                 # What real psql prints without -A -t: a padded header, a rule, " {...}" rows, a count.
                 body = "".join(f" {json.dumps(r)}\n" for r in rows)
                 return f" row_to_json \n-------------\n{body}({len(rows)} rows)\n", 0
-            return "".join(json.dumps(r) + "\n" for r in rows), 0
+            # row_to_json prints every character as it is, so no ASCII escapes.
+            return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), 0
         if "WHERE project_id" in sql:
             pid = sql.split("'", 2)[1]
             hit = [r for r in self.rows if r.get("project_id") == pid]
@@ -141,7 +142,7 @@ def test_closed_project_folders_do_not_block_new_opens(dig_home: Path, monkeypat
         store.rows.append(payload)
 
     for i in range(3):
-        pr.cmd_open(f"P{i}", "why", store, dig_home, idea_id=IDEA, publish=capture, now=NOW)
+        pr.cmd_open(f"P{i}", "why", store, dig_home, idea_id=f"idea_{i:012x}", publish=capture, now=NOW)
     assert len(store.rows) == 3
     for row in list(store.rows):
         pr.cmd_move("close", row["project_id"], "done: built", store, dig_home, publish=capture, now=NOW)
@@ -183,7 +184,7 @@ def test_open_removes_workdir_when_publish_fails(dig_home: Path, monkeypatch: py
     def boom(_ev: OrionProjectV1) -> None:
         raise RuntimeError("bus down")
 
-    with pytest.raises(RuntimeError, match="bus down"):
+    with pytest.raises(pr.ProjectError, match="bus down"):
         pr.cmd_open("Broken", "why", FakePsql(), dig_home, idea_id=IDEA, publish=boom, now=NOW)
     assert not (dig_home / "projects").exists() or not any((dig_home / "projects").iterdir())
 

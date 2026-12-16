@@ -65,12 +65,14 @@ def split_flags(args: list[str], flags: Iterable[str]) -> tuple[str, dict[str, s
     found: dict[str, list[str]] = {}
     bucket = lead
     for token in args:
-        if token in known:
-            if token in found:
-                raise ProjectError(f"{token} is given twice.\n{USAGE}")
-            bucket = found[token] = []
-        elif re.fullmatch(r"--[a-z][a-z-]*", token):
-            raise ProjectError(f"unknown option {token}.\n{USAGE}")
+        m = re.fullmatch(r"(--[a-z][a-z-]*)(?:=(.*))?", token, re.S)
+        if m:
+            flag, value = m.groups()
+            if flag not in known:
+                raise ProjectError(f"unknown option {flag}.\n{USAGE}")
+            if flag in found:
+                raise ProjectError(f"{flag} is given twice.\n{USAGE}")
+            bucket = found[flag] = [value] if value else []
         else:
             bucket.append(token)
     out = {flag: " ".join(words).strip() for flag, words in found.items()}
@@ -264,9 +266,10 @@ def cmd_open_new(title: str, why: str, from_want_id: Optional[str], card: dict[s
                  now: Optional[datetime] = None) -> tuple[list[str], dict[str, Any]]:
     """An idea and its project in one command. The idea row lands first, so every project names a stored idea."""
     pr.check_can_open(runner, dig_home, publish=publish)
+    corr = _check_write("open")
     _refuse_a_second(runner, title, from_want_id)
     at = now or datetime.now(timezone.utc)
-    idea = OrionProjectIdeaV1(title=title, why=why, from_want_id=from_want_id, written_corr=pr.turn_correlation_id(),
+    idea = OrionProjectIdeaV1(title=title, why=why, from_want_id=from_want_id, written_corr=corr,
                               written_at=at, card_at=at, **card)
     if not _save(idea, runner, publish_idea):
         raise ProjectError(f"no project opened: the idea {idea.idea_id} was sent but is not stored yet. "

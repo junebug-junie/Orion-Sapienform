@@ -112,7 +112,8 @@ def _psql_rows(runner: PsqlRunner, sql: str) -> list[dict[str, str]]:
             msg = f"needs GRANT SELECT ON {denied.group(1)} TO {role}; {msg}"
         raise RuntimeError(msg)
     rows: list[dict[str, str]] = []
-    for ln in out.splitlines():
+    # Not splitlines(): row_to_json leaves U+2028, U+2029 and U+0085 as they are, and that would cut a row in two.
+    for ln in out.split("\n"):
         if not ln.strip() or _PSQL_STDERR.match(ln):
             continue
         if not ln.startswith("{"):
@@ -237,9 +238,21 @@ def wait_for_row(runner: PsqlRunner, sql: str, landed: Callable[[dict[str, str]]
     return False
 
 
-def _publish(project: OrionProjectV1, publish: Optional[PublishFn]) -> None:
-    fn = publish or _publish_bus
-    fn(project)
+def _publish(project: OrionProjectV1, publish: Optional[PublishFn], runner: PsqlRunner) -> bool:
+    """Publish, then read the row back. True when it landed as written: the status, the idea and the words."""
+    def landed(row: dict[str, str]) -> bool:
+        return all((row.get(k) or "") == (getattr(project, k) or "") for k in ("status", "idea_id", "close_note"))
+
+    try:
+        (publish or _publish_bus)(project)
+    except Exception as exc:  # noqa: BLE001 - a bus error must reach Orion as words, not a traceback
+        # A timeout can hit after the bus took it: look for the row before saying it did not happen.
+        if not wait_for_row(runner, fetch_sql(project.project_id), landed):
+            why = " ".join(str(exc).split())[:200] or type(exc).__name__
+            raise ProjectError(f"the bus did not take {project.project_id} as {project.status} ({why}). It may still "
+                               "land: check `project list` before you try again") from exc
+        return True
+    return wait_for_row(runner, fetch_sql(project.project_id), landed)
 
 
 def projects_root(dig_home: Optional[Path] = None) -> Path:
@@ -302,12 +315,13 @@ def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *, idea_i
     opened_at = now or datetime.now(timezone.utc)
     root.mkdir(parents=True, exist_ok=True)
     opened_corr = turn_correlation_id()
+    # One idea, one project id: a second open meets the first one's folder, also before the first row has landed.
     project = OrionProjectV1(
-        title=title, why=why, workdir="", opened_at=opened_at, opened_corr=opened_corr, idea_id=idea_id,
+        project_id="proj_" + idea_id.removeprefix("idea_"), title=title, why=why, workdir="", opened_at=opened_at, opened_corr=opened_corr, idea_id=idea_id,
     )
     workdir = root / project.project_id
     if workdir.exists():
-        raise ProjectError(f"refuse: workdir already exists: {workdir}")
+        raise ProjectError(f"refuse: {idea_id} was already opened, its folder exists: {workdir}. Check `project list`")
     workdir.mkdir(parents=True)
     try:
         _git_init(workdir)
@@ -317,18 +331,17 @@ def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *, idea_i
         raise ProjectError(f"git init failed in {workdir}: {exc.stderr or exc}") from exc
     project = project.model_copy(update={"workdir": str(workdir)})
     try:
-        _publish(project, publish)
-    except Exception:
-        # Folder without a mirrored row is an orphan; remove so open can retry.
+        confirmed = _publish(project, publish, runner)
+    except ProjectError as exc:
+        # Folder without a mirrored row is an orphan; remove so open can retry (the same idea gives the same folder).
         import shutil
         shutil.rmtree(workdir, ignore_errors=True)
-        raise
+        raise ProjectError(f"{exc}. The idea is kept: project open --idea {idea_id}") from exc
     body = project.model_dump(mode="json")
     lines = [f"opened {project.project_id}: {title}",
              f"workdir: {workdir}",
              f"why: {why}"]
-    body["mirror_confirmed"] = wait_for_row(runner, fetch_sql(project.project_id),
-                                            lambda row: row.get("status") == "active")
+    body["mirror_confirmed"] = confirmed
     if not body["mirror_confirmed"]:
         lines.append(f"UNCONFIRMED: no project row after {MIRROR_RETRY_AT_SEC[-1]:.1f}s. The folder exists and counts "
                      "as active. Check `project list` before you open it again")
@@ -417,14 +430,14 @@ def cmd_move(move: str, project_id: str, close_note: Optional[str], runner: Psql
         idea_id=row.get("idea_id") or None,
         close_note=close_note,
     )
-    _publish(project, publish)
+    confirmed = _publish(project, publish, runner)
     body = project.model_dump(mode="json")
     lines = [f"{word} {pid}: {project.title}"]
     if close_note:
         lines.append(close_note)
-    body["mirror_confirmed"] = wait_for_row(runner, fetch_sql(pid), lambda r: r.get("status") == status)
+    body["mirror_confirmed"] = confirmed
     if not body["mirror_confirmed"]:
-        lines.append(f"UNCONFIRMED: Postgres mirror does not show {status} yet; sql-writer may lag, or refused it "
+        lines.append(f"UNCONFIRMED: Postgres mirror does not show {status} with your words yet; sql-writer may lag, or refused it "
                      f"(waited {MIRROR_RETRY_AT_SEC[-1]:.1f}s). Check `project list`")
     return lines, body
 

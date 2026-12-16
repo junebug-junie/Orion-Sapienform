@@ -191,7 +191,7 @@ class ReadOnlyPsql:
                                env=env)
         except subprocess.TimeoutExpired:
             return "psql: canceling statement due to statement timeout\n", 1
-        out = "\n".join(line for line in (p.stdout + p.stderr).splitlines() if line not in ("BEGIN", "ROLLBACK"))
+        out = "\n".join(line for line in (p.stdout + p.stderr).removesuffix("\n").split("\n") if line not in ("BEGIN", "ROLLBACK"))
         return out + "\n", p.returncode
 
 

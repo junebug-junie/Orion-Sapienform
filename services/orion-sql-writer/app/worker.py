@@ -2231,6 +2231,11 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                 raise
             # Handle unique constraint violations gracefully (idempotency)
             # Postgres unique violation code is 23505
+            # A second project for one idea is not a redelivery: its row is lost, so say so.
+            if duplicate and "uq_orion_project_idea" in str(e):
+                logger.error("orion_project_second_for_one_idea project_id=%s idea_id=%s not written",
+                             filtered_data.get("project_id"), filtered_data.get("idea_id"))
+                return False
             if duplicate:
                 logger.info(f"Duplicate entry for {sql_model_cls.__tablename__}, skipping (idempotent write).")
                 return False

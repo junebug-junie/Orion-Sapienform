@@ -81,7 +81,7 @@ def resting_hosts(state: Optional[RestModeStateV1], now: datetime) -> frozenset[
 
 def set_status(
     state: RestModeStateV1, host: str, to: HostRestStatus, *, now: datetime, by: str, reason: str = "",
-    quiet_at: Optional[datetime] = None,
+    quiet_at: Optional[datetime] = None, correlation_id: Optional[str] = None,
 ) -> RestModeStateV1:
     """The state after one change. The same status again changes nothing (a double click is not a second rest)."""
     if host not in RESTABLE_HOSTS:
@@ -90,7 +90,8 @@ def set_status(
     if before == to:
         return state
     entry = HostRestV1(status=to, since=now, by=by, reason=reason[:300], quiet_at=quiet_at)
-    step = RestTransitionV1(host=host, from_status=before, to_status=to, at=now, by=by, reason=reason[:300])
+    step = RestTransitionV1(host=host, from_status=before, to_status=to, at=now, by=by, reason=reason[:300],
+                            correlation_id=correlation_id)
     return state.model_copy(update={
         "hosts": {**state.hosts, host: entry},
         "transitions": [*state.transitions, step][-MAX_REST_TRANSITIONS:],
@@ -127,11 +128,13 @@ def observe_heartbeats(
     return state
 
 
-def request_wake(state: RestModeStateV1, host: str, *, now: datetime, by: str, reason: str = "") -> RestModeStateV1:
+def request_wake(state: RestModeStateV1, host: str, *, now: datetime, by: str, reason: str = "",
+                 correlation_id: Optional[str] = None) -> RestModeStateV1:
     """Juniper asked for the host. Only a resting host can start waking."""
     if status_of(state, host) != "resting":
         return state
-    return set_status(state, host, "waking", now=now, by=by, reason=reason, quiet_at=state.hosts[host].quiet_at)
+    return set_status(state, host, "waking", now=now, by=by, reason=reason, quiet_at=state.hosts[host].quiet_at,
+                      correlation_id=correlation_id)
 
 
 def rest_windows(state: Optional[RestModeStateV1], host: str) -> list[tuple[datetime, Optional[datetime]]]:

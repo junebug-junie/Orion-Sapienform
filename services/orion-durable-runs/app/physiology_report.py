@@ -515,16 +515,48 @@ _PINNED_PARTS_CACHE: dict[tuple, tuple[datetime, list[dict]]] = {}
 
 #: Per host, hourly means over the trailing OVERHEAD_FIT_WINDOW of the readings the per-act meter splits
 #: (orion/energy/overhead.py fits k from them). ~340 rows per host; cached like the pinned parts.
+#: A row with no wall watts of its own (hecate) is paired with the PDU reading athena made for that host
+#: at the same moment, so an hour hecate slept through half of compares like with like.
+_PROXY_AT_ROW = """
+  SELECT (c.measurements_by_node->s.node->>'chassis_watts')::float AS ch, c.observed_at
+  FROM orion_biometrics_cluster c
+  WHERE NOT s.measurements ? 'chassis_watts'
+    AND c.observed_at <= s."timestamp"::timestamptz + interval '15 seconds'
+    AND c.observed_at > s."timestamp"::timestamptz - interval '75 seconds'
+    AND c.measurements_proxied->s.node @> '["chassis_watts"]'::jsonb  -- never a silent host's replayed value
+  ORDER BY c.observed_at DESC LIMIT 1
+"""
+#: One meter per hour: the host's own rows when the hour has any, else its PDU-paired rows, never an average
+#: of both.
 HOSTS_OVERHEAD_SQL = """
-SELECT node, date_trunc('hour', "timestamp"::timestamptz) AS hr,
-       AVG((measurements->>'chassis_watts')::float) AS ch,
+SELECT DISTINCT ON (node, hr) node, hr, ch, gpu, cpu, cpu_idle FROM (
+SELECT node, date_trunc('hour', "timestamp"::timestamptz) AS hr, measurements ? 'chassis_watts' AS own,
+       AVG(COALESCE((measurements->>'chassis_watts')::float, p.ch)) AS ch,
        AVG((measurements->>'gpu_watts_total')::float) AS gpu,
        AVG((measurements->>'cpu_watts_total')::float) AS cpu,
        AVG((measurements->>'cpu_idle_watts')::float) AS cpu_idle
-FROM orion_biometrics_summary
+FROM orion_biometrics_summary s LEFT JOIN LATERAL (""" + _PROXY_AT_ROW + """) p ON true
 WHERE node = ANY(%(hosts)s) AND "timestamp" >= %(fit_since)s AND "timestamp" < %(until_ts)s
-  AND measurements ? 'chassis_watts' AND measurements ? 'gpu_watts_total' AND measurements ? 'cpu_watts_total'
-GROUP BY 1, 2
+  AND (measurements ? 'chassis_watts' OR p.ch IS NOT NULL)
+  AND measurements ? 'gpu_watts_total' AND measurements ? 'cpu_watts_total'
+GROUP BY 1, 2, 3
+) h ORDER BY node, hr, own DESC
+"""
+#: Per host: the PDU reading beside its NEWEST row (``ch``, when that row has no wall watts), and the newest PDU
+#: reading of the last 3 min (``latest_w``), which is there when the host itself reports nothing.
+HOSTS_PROXY_NOW_SQL = """
+SELECT n.node, p.ch, l.latest_w
+FROM unnest(%(hosts)s::text[]) AS n(node)
+LEFT JOIN LATERAL (
+  SELECT b.node, b."timestamp", b.measurements FROM orion_biometrics_summary b
+  WHERE b.node = n.node ORDER BY b."timestamp" DESC LIMIT 1
+) s ON true
+LEFT JOIN LATERAL (""" + _PROXY_AT_ROW + """) p ON true
+LEFT JOIN LATERAL (
+  SELECT (c.measurements_by_node->n.node->>'chassis_watts')::float AS latest_w FROM orion_biometrics_cluster c
+  WHERE c.observed_at > %(latest_since)s AND c.measurements_proxied->n.node @> '["chassis_watts"]'::jsonb
+  ORDER BY c.observed_at DESC LIMIT 1
+) l ON true
 """
 _OVERHEAD_CACHE: dict[tuple, tuple[datetime, tuple[list[dict], str]]] = {}
 
@@ -631,6 +663,18 @@ WHERE node = ANY(%(hosts)s) AND "timestamp" >= %(since_ts)s AND "timestamp" < %(
 GROUP BY 1, 2
 ORDER BY 1, 2
 """
+
+#: The same daily average for a host whose own rows have no wall watts, from the hourly rollup of the PDU
+#: reading (services/orion-sql-writer/app/orion_energy_rollup.py). It covers the hours the host slept.
+HOSTS_DAILY_PROXY_SQL = """
+SELECT source AS node, to_char(hour_start AT TIME ZONE %(tz)s, 'YYYY-MM-DD') AS d,
+       SUM(kwh) * 3600000.0 / NULLIF(SUM(covered_sec), 0) AS w
+FROM orion_energy_hourly
+WHERE source = ANY(%(hosts)s) AND hour_start >= (%(since_ts)s || '+00')::timestamptz AND hour_start < (%(until_ts)s || '+00')::timestamptz
+GROUP BY 1, 2
+ORDER BY 1, 2
+"""
+
 
 #: Lease-seconds per (card, holder) over the window, top HOST_TOP_HOLDERS per card. A durable run's
 #: holder (``durable-runs:<run_id>``) becomes its workflow from ``durable_run_workflow``
@@ -1389,7 +1433,9 @@ def shape_hosts(bio_rows: Sequence[Mapping], rest_rows: Sequence[Mapping], daily
                 rest_body: Optional[Mapping] = None, rest_source: str = "", rest_err: Optional[str] = None,
                 hosts: Sequence[str] = VRAM_HOSTS,
                 overheads: Optional[Mapping[str, Overhead]] = None,
-                attribution: Optional[Mapping] = None) -> tuple[list[dict], list[dict]]:
+                attribution: Optional[Mapping] = None,
+                proxy_rows: Sequence[Mapping] = (),
+                proxy_daily_rows: Sequence[Mapping] = ()) -> tuple[list[dict], list[dict]]:
     """What is spinning each machine: whole-machine watts now vs its PINNED rest, split into GPU /
     CPU / other (each against its own rest over the same dated window), each card with the lease
     holders that held it in the window, the top containers by CPU watts, sponsored work apart.
@@ -1415,8 +1461,13 @@ def shape_hosts(bio_rows: Sequence[Mapping], rest_rows: Sequence[Mapping], daily
         if isinstance(m, dict) and ts is not None and now - ts <= BIOMETRICS_FRESH:
             meas[str(r.get("node"))] = (ts, m)
     rest = {str(r.get("node")): r for r in rest_rows}
+    proxy = {str(r.get("node")): _f(r.get("ch")) for r in proxy_rows}
+    latest = {str(r.get("node")): _f(r.get("latest_w")) for r in proxy_rows}
+    own_daily = {str(r.get("node")) for r in daily_rows}
     daily: dict[str, list[dict]] = {}
-    for r in daily_rows:
+    # The hourly rollup's days only for a host on the PDU reading now that has none of its own.
+    for r in [*daily_rows, *(r for r in proxy_daily_rows if proxy.get(str(r.get("node"))) is not None
+                             and str(r.get("node")) not in own_daily)]:
         w = _f(r.get("w"))
         if w is not None:
             daily.setdefault(str(r.get("node")), []).append({"d": str(r.get("d")), "chassis_w_avg": round(w, 1)})
@@ -1431,6 +1482,7 @@ def shape_hosts(bio_rows: Sequence[Mapping], rest_rows: Sequence[Mapping], daily
     sponsored_raw = body.get("sponsored")
     sponsors = [sp for sp in (sponsored_raw if isinstance(sponsored_raw, list) else []) if isinstance(sp, Mapping)]
     asleep: list[str] = []
+    proxied: list[str] = []
     recent_idle_hosts: list[str] = []
     att_by_host, att_notes = host_attribution(attribution, now)
     out: list[dict] = []
@@ -1441,6 +1493,9 @@ def shape_hosts(bio_rows: Sequence[Mapping], rest_rows: Sequence[Mapping], daily
         ts, m = meas[host]
         o = (overheads or {}).get(host)
         chassis = _f(m.get("chassis_watts"))
+        if chassis is None and proxy.get(host) is not None:
+            chassis = proxy[host]
+            proxied.append(host)
         gpu = _f(m.get("gpu_watts_total"))
         cpu = _f(m.get("cpu_watts_total"))
         rr = rest.get(host) or {}
@@ -1523,20 +1578,30 @@ def shape_hosts(bio_rows: Sequence[Mapping], rest_rows: Sequence[Mapping], daily
             "load_above_idle_w": _r(load_now, 1), "wall_est_parts_w": parts_wall, "overhead_now_ratio": now_ratio,
         })
         if chassis is None:
-            missing.append({"section": "hosts", "reason": f"{host}: no chassis_watts on its newest row (no BMC or "
-                            "PDU reading): its draw now and above-rest are unknown"})
+            missing.append({"section": "hosts", "reason": f"{host}: no chassis_watts on its newest row, and no PDU "
+                            "reading made for it within 75 s of that row: its draw now and above-rest are unknown"})
         if rest_w is None:
             missing.append({"section": "hosts", "reason": f"{host}: no pinned rest in rest_body.yaml, so above-rest is unknown"})
         if any(_CONTAINER_ID_RE.match(c["name"]) for c in containers[:HOST_TOP_CONTAINERS]):
             missing.append({"section": "hosts", "reason": f"{host}: some containers show as 12-char ids (orion-biometrics "
                             "could not read their names, and the container census did not list them)"})
     out.sort(key=lambda h: -(h["chassis_w_now"] or 0.0))
+    if proxied:
+        missing.append({"section": "hosts", "reason": f"wall watts for {', '.join(proxied)} are measured, but by the PDU "
+                        "reading athena makes for it, not its own row (polled every 60 s, stored every ~15 s); its recent floor is not computed"})
     if recent_idle_hosts:
         missing.append({"section": "hosts", "reason": f"card rests on {', '.join(recent_idle_hosts)} are the last 7 days' "
                         f"5th percentile (per-card watts began 2026-10-29, after the pinned window {window_words})"})
     if asleep:
         missing.append({"section": "hosts", "reason": f"no biometrics row in the last 15 min for {', '.join(asleep)} "
                         "(asleep or its reporter is down): not shown"})
+        for host in asleep:
+            if latest.get(host) is not None:
+                host_rest, _ = _pinned_rest(pinned.get(host))
+                rest_words = f", its rest is {host_rest:.0f} W" if host_rest is not None else ""
+                missing.append({"section": "hosts", "reason": f"{host} reports nothing itself, but the PDU reads "
+                                f"{latest[host]:.0f} W for it now{rest_words}: near rest means asleep, well above means "
+                                "awake with its reporter down"})
     for note in att_notes:
         missing.append({"section": "hosts", "reason": note})
     no_att = [h["host"] for h in out if h.get("unattributed_above_rest_w") is None]
@@ -1803,6 +1868,11 @@ async def build_report(deps: ReportDeps, q: ReportQuery, now: Optional[datetime]
             **hp, "p": HOST_REST_PERCENTILE, "floor_since": _bio_ts(now - HOST_FLOOR_WINDOW)}), ("hosts",))
         tasks["hosts_daily"] = timed("hosts_daily", lambda: _rows(pool, HOSTS_DAILY_SQL, {
             **hp, "tz": deps.tz, "since_ts": _bio_ts(since)}), ("hosts",))
+        tasks["hosts_proxy"] = timed("hosts_proxy", lambda: _rows(pool, HOSTS_PROXY_NOW_SQL, {
+            "hosts": list(VRAM_HOSTS), "latest_since": now - timedelta(minutes=3)}), ("hosts",))
+        tasks["hosts_daily_proxy"] = timed("hosts_daily_proxy", lambda: _rows(pool, HOSTS_DAILY_PROXY_SQL, {
+            **hp, "tz": deps.tz, "since_ts": _bio_ts(since)}), ("hosts",))
+
         async def host_att():
             present = bool(((await _rows(pool, ATTRIBUTION_PRESENT_SQL, {})) or [{}])[0].get("present"))
             if not present:
@@ -1908,7 +1978,8 @@ async def build_report(deps: ReportDeps, q: ReportQuery, now: Optional[datetime]
             return shape_hosts(results["vram"], rest_rows, results.get("hosts_daily") or [],
                                results.get("hosts_holders") or [], doc, perr, rate, now, names_map,
                                rest_body=rest_body, rest_source=rest_source, rest_err=rest_err, overheads=overheads,
-                               attribution=results.get("hosts_attribution"))
+                               attribution=results.get("hosts_attribution"), proxy_rows=results.get("hosts_proxy") or [],
+                               proxy_daily_rows=results.get("hosts_daily_proxy") or [])
         add("hosts", _hosts)
     if "value_per_cost" in wanted:
         if deps.family_weights is None:

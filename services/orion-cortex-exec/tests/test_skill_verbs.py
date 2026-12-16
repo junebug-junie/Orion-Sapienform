@@ -1163,6 +1163,34 @@ def test_body_inspect_hub_down_is_hub_unreachable(monkeypatch):
     assert out.final_text == "hub unreachable, body state unknown"
 
 
+# --- skills.mesh.rest.v1 (rest mode) -------------------------------------------------------------
+
+
+def test_mesh_rest_writes_the_record_for_juniper_and_refuses_orion():
+    from orion.cognition.verb_activation import is_active, refresh_verb_activation_cache
+    from orion.core.verbs.registry import registry
+    from orion.rest_mode.store import parse
+    from orion.rest_mode.tests.test_rest_mode_store import FakeRedis
+
+    assert registry.get("skills.mesh.rest.v1") is verb_adapters.MeshRestVerb
+    refresh_verb_activation_cache()
+    assert is_active("skills.mesh.rest.v1", node_name="athena")
+    assert "skills.mesh.rest.v1" not in capability_bridge._SEMANTIC_VERB_TO_SKILL.values()
+    redis = FakeRedis()
+    ctx = VerbContext(meta={"bus": SimpleNamespace(enabled=True, redis=redis), "correlation_id": "trace-9"})
+
+    def run(origin):
+        req = _plan_request("skills.mesh.rest.v1", skill_args={"host": "hecate", "action": "rest"})
+        req.context["turn_origin"] = origin
+        return asyncio.run(verb_adapters.MeshRestVerb().execute(ctx, req))[0]
+
+    out = run({**_CHAT_ORIGIN, "utterance_origin": "orion"})
+    assert not out.ok and out.error == {"message": "refused:origin_not_allowed"} and redis.raw is None
+    out = run(_CHAT_ORIGIN)
+    assert out.ok and out.metadata["skill_result"]["status"] == "marked"
+    assert parse(redis.raw).transitions[0].correlation_id == "trace-9"
+
+
 # --- skills.body.traverse.v1 (body car Phase 6 spec 6.2) ----------------------------------------
 
 _CHAT_ORIGIN = {"utterance_origin": "juniper", "policy_dispatch_only": False, "options_source": None,

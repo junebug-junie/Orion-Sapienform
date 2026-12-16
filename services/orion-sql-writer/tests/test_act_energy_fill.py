@@ -36,9 +36,10 @@ class FakeConn:
     ``rows``: (ts, chassis, cpu, cpu_idle, {gpuN_watts: w}) host readings. ``floors``: card key ->
     (value, n) idle floors."""
 
-    def __init__(self, *, leases, rows, floors, card_leases=(), rate=None):
+    def __init__(self, *, leases, rows, floors, card_leases=(), rate=None, proxy=()):
         self.leases, self.rows, self.floors = leases, rows, floors
         self.card_leases, self.rate = list(card_leases), rate
+        self.proxy = list(proxy)
         self.calls = []
 
     def execute(self, stmt, params):
@@ -51,6 +52,8 @@ class FakeConn:
             return _Result([self.rate] if self.rate else [])
         if stmt is fill._HOST_WINDOW_SQL:
             return _Result([(t, ch, c, idle, dict(cards)) for t, ch, c, idle, cards in self.rows])
+        if stmt is fill._PROXY_CHASSIS_SQL:
+            return _Result(self.proxy)
         if stmt is fill._QUANTILE_SQL:
             return _Result([self.floors.get(params["key"], (None, 0))])
         raise AssertionError(f"unexpected statement {stmt}")
@@ -265,3 +268,13 @@ def test_card_leases_carry_the_pool_work_class_for_the_sponsored_split():
     got = fill._card_leases_wc(conn, "gpu1", _at(0), _at(60), _at(120))
     assert {k: v[3] for k, v in got.items()} == {"ev": "operator_agent", "mine": "agent", "old": None}
     assert fill._card_leases(conn, "gpu1", _at(0), _at(60), _at(120))["mine"] == (_at(0), _at(60), "corr-1")
+
+
+def test_a_host_with_no_meter_of_its_own_is_charged_from_the_pdu_reading():
+    """hecate (issue #5232): same answer as the host's own meter would give, from the cluster rows."""
+    _, own = _cost()
+    conn, got = _cost(rows=readings(chassis=None), proxy=[(_at(t), 800.0) for t in range(0, 181, 15)])
+    assert got["wh_by_host"] == own["wh_by_host"]
+    assert got["basis"]["wh"].startswith(fill.WHOLE_MACHINE)
+    conn, _ = _cost()
+    assert not any(s is fill._PROXY_CHASSIS_SQL for s, _ in conn.calls)  # its own meter: no second read

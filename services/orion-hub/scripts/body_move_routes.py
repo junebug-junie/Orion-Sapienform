@@ -109,7 +109,7 @@ def _refuse(req: BodyMoveRequest, turn: Optional[live_turns.LiveTurn], reason: s
     return _answer("refused", reason, detail, why_code=why_code)
 
 
-def skill_result_from(cr: Any) -> tuple[Optional[dict[str, Any]], str]:
+def skill_result_from(cr: Any, verb: str = MOVE_VERB) -> tuple[Optional[dict[str, Any]], str]:
     """The verb's own result and where it was found ("step<order>" or "none").
 
     cortex-exec writes it in the step: steps[i].result[MOVE_VERB].metadata.skill_result (executor.py stores the
@@ -123,7 +123,7 @@ def skill_result_from(cr: Any) -> tuple[Optional[dict[str, Any]], str]:
     steps.sort(key=lambda s: getattr(s, "order", 0) or 0)
     for step in reversed(steps):
         result = getattr(step, "result", None)
-        out = result.get(MOVE_VERB) if isinstance(result, dict) else None
+        out = result.get(verb) if isinstance(result, dict) else None
         md = out.get("metadata") if isinstance(out, dict) else None
         if isinstance(md, dict) and isinstance(md.get("skill_result"), dict):
             return md["skill_result"], f"step{getattr(step, 'order', '?')}"

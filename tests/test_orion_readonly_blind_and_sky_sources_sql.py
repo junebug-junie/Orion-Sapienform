@@ -195,6 +195,21 @@ def test_gate_fails_on_each_kind_of_problem(capsys):
         assert f"failed reason={kind}" in capsys.readouterr().out, kind
 
 
+def test_the_column_report_tells_a_label_clean_run_from_a_green_one(capsys):
+    """Orion's review of PR #5230, round 2: a run that fails on a grant alone must still say no label was readable."""
+    g = _gate()
+    rel = _all_granted()
+    grant_only = {"readable": sorted(rel | {"public.secret_table"})}
+    for sweep, verdict in (((True, ["#rows|7"]), "LABELS clean: 0"), ((True, ["#rows|7", "arms|2"]), "LABELS NOT clean: "),
+                           ((False, []), "LABELS NOT clean: ")):
+        read, run = _fake([], sweep=sweep, **grant_only)
+        assert g.main(["--columns"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+        out = capsys.readouterr().out
+        assert verdict in out and "COLUMN " in out and " rule=" in out and "secret_table" in out
+    assert [g.rule_for(c)[0] for c in ("public.orion_turn_step.step", "public.orion_session_turn.meta", "public.t.doc")] \
+        == ["real-keys-only", "stored-json", "strict"]
+
+
 def test_a_hidden_mark_fails_before_its_window_closes_and_a_still_hidden_one_after(capsys):
     """Issue #5155: which reads of the now were shuffled. Hidden until 100 are in, then open by itself."""
     rel = _all_granted()

@@ -32,6 +32,7 @@ A red result now means a real label field, a label stored as JSON text where the
 
 - Saved turn steps count only real keys.
 - The two durable-run columns, the turn verdict, the day letter and review messages count real keys, plus labels inside a string that opens as JSON. Prose that quotes a key no longer counts.
+- `--columns` prints each column's rule, rows read and result, and one line that says whether any label was readable.
 - `public.bus_tract` gets a permission file for a grant that was already live.
 - The test file for these rules now runs in CI.
 
@@ -70,7 +71,7 @@ None.
 
 ```text
 pytest tests/test_orion_readonly_turn_record_arm_blind_sql.py tests/test_orion_readonly_blind_and_sky_sources_sql.py tests/test_postgres_superuser_exec_login.py
-42 passed, 2 skipped (the two Postgres cases, without a database)
+43 passed, 2 skipped (the two Postgres cases, without a database)
 pytest tests/test_orion_readonly_turn_record_arm_blind_sql.py   with a throwaway Postgres 15
 14 passed
 ```
@@ -93,6 +94,8 @@ Every row the old rule matched in the three text columns was read, label values 
 - orion_turn_step.step, 72 rows: 1 holds real labels tied to pairs (2026-12-09 16:23Z, issue #4914). 71 quote code, this check, or the label words alone.
 - orion_day_letter.material, 1 row: quotes the label words, tied to no pair.
 - orion_session_turn.meta, 8 rows: code diffs. No real label.
+Why turn steps stay loose and the others do not (measured 09:07Z, every row): the stored-JSON rule fires on 17 of 131,359 turn-step rows, where tool output opens as JSON, and on 0 rows in each of the other columns.
+Turn-step rows matching the old rule keep growing as this review quotes the check: 76 at 09:07Z. The newer ones were read too: all quote the check.
 Old rule against new rule, every row: day letter 1 -> 0, review messages 8 -> 0, durable payload 2 -> 0, durable detail 2 -> 0, turn verdict 1 -> 0.
 Not scanned in full: the 16 columns on tables over 1 GB. The check samples those.
 ```
@@ -140,8 +143,11 @@ No restart required. The permission file changes nothing on athena, because the 
 - Severity: low
 - Concern: a real label that reaches Orion only as text in a tool result no longer fails in the saved turn steps.
 - Mitigation: the source is checked by name and by content. The 2026-12-09 leak failed there.
+- Gap: the check by name knows a fixed list. A new experiment that stores its assignment under another name is not seen (issue #5248).
+- Gap: labels stored as JSON text are not stripped from the turn-record views (issue #5005).
+- Gap: there is no way yet to skip one JSON field if Orion's prose sets the check off in a run record (issue #5249).
 
-Issues closed by this: issue #5192 and issue #4918, after the merge, when a run of `python3 scripts/check_orion_readonly_blind_live.py` on athena reports no arm key and no `bus_tract` problem. Its output goes in a comment on both issues. The post-pull line stays red until the `memory_episode_shadow` file lands (issue #5204). Issues opened: none.
+Issues closed by this: issue #5192 and issue #4918, after the merge, when `python3 scripts/check_orion_readonly_blind_live.py --columns` on athena prints `LABELS clean` and no `bus_tract` problem. They do not wait for issue #5204, so the exit code may still be 1. Its output goes in a comment on both issues. The post-pull line stays red until the `memory_episode_shadow` file lands (issue #5204). Issues opened: issue #5248, issue #5249.
 
 ## PR link
 

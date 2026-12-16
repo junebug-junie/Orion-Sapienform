@@ -23,7 +23,7 @@ Orion reviews every pull request in this repo, in rounds that Hub starts every f
 
 ## What this changes
 
-Orion can spend up to two hours on one review attempt, about 108 minutes of it working time. The prompt tells Orion that number. A review that fails can still be tried three times at full length, because the limit for the whole round goes from 5 hours to 7.5 hours.
+Orion can spend up to two hours on one review attempt, about 108 minutes of it working time. The prompt tells Orion that number. A review that fails usually still has time for three full-length tries, because the limit for the whole round goes from 5 hours to 7.5 hours. That is not a promise: the 90 spare minutes also cover the waits for a seat, and an attempt restarted after the pool takes its seat back uses them up too.
 
 ## What this does not do
 
@@ -36,7 +36,7 @@ Orion can spend up to two hours on one review attempt, about 108 minutes of it w
 ## Summary
 
 - `HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC`: 4320 -> 7200. This is the most the brief accepts.
-- `HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC`: 18000 -> 27000, so three 7200 s attempts fit.
+- `HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC`: 18000 -> 27000, so three 7200 s attempts fit, with 5400 s left for seat waits.
 - The round-up act's horizon: 21600 -> 28800 s, to stay above the run deadline.
 - The overdue-message check's defaults follow the new deadline.
 - A new test fails if the shipped attempt and deadline stop fitting each other.
@@ -133,7 +133,7 @@ Proof afterwards: a new round's brief has `timeout_sec` 7200.
 
 - Severity: medium
 - Concern: every limit hit was on `agent-gpu2`, which is slow. On the other seats p90 is under 19 minutes, so the longer limit changes nothing there. A review that still fails on gpu2 now holds that seat for two hours before its retry.
-- Mitigation: Juniper decides with issue #5278. The pull request stays a draft until then.
+- Mitigation: Juniper decides with issue #5278. The pull request stays a draft until then. If she says no, the two live Hub settings must go back to 4320 and 18000 before the next Hub restart, because closing this pull request does not change them. That step is on issue #5278.
 
 - Severity: medium
 - Concern: three reviews at once can each hold a seat for two hours per attempt, so Orion's other work may wait longer.

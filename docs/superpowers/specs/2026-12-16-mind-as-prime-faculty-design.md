@@ -221,7 +221,7 @@ It is 600 characters of free text, replaced at each thought. Two free texts cann
 ## Running it
 
 - **Durable.** Every background run is a workflow in `orion-durable-runs`, started through cortex. Juniper decided this on 2026-12-16. Its id comes from the turn that caused it, so asking twice gives one run. It saves after each step. A run that loses its seat goes back in line and continues from the last saved step. **This is not proven on the live system:** no stored run since 2026-09-18 shows a resume (issue #5335). Step 1a is accepted only when a run killed between two steps resumes, gives exactly one version, and has `resumed_from_node` set.
-- **When it goes dark.** Rule 1 keeps an old version, so silence can look like calm. If Juniper has had a turn since the last good version and that version is over 24 hours old, Understanding reports itself down in the Hub. With no turn since, it is only quiet
+- **When it goes dark.** Rule 1 keeps an old version, so silence can look like calm. If Juniper has had a turn since the last good version and that version is over 24 hours old, Understanding reports itself down in the Hub. With no turn since, it is only quiet.
 - **One run for a burst.** If several turns end while one run waits, only the newest is worked out, with all of those turns in it.
 - **Lane.** The pool's `metacog_background` route: nobody waits on it, and heat may stop it.
 - **Limit.** 40 in any 24 hours (Juniper, 2026-12-17). Also at most 6 in any hour (proposed). A turn takes about 9 minutes, so about 6 is what an hour of steady talk would ask for.

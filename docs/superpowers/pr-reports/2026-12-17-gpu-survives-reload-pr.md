@@ -28,7 +28,7 @@ No broader arc found. I searched `docs/superpowers/specs/` for GPU, CUDA, biomet
 ## What this does not do
 
 - It changes nothing live until the services are redeployed. That needs Juniper's yes.
-- It does not prove that a card survives a real reload. Nobody has run one since the fault.
+- It does not prove that a card survives a real reload. No reload has happened on athena since the containers were restarted on 2026-12-17.
 - It does not alert anyone when a container stays unhealthy.
 - With no card reading, the two GPU pressure values (`gpu_util`, `gpu_mem`) are still 0, as before. `gpu_util` is one of seven parts of the body sensors' strain number. The strain that sets Orion's arousal does not read it. Changing the 0 would change what Orion feels, so it is left alone.
 
@@ -157,7 +157,7 @@ The two strata lanes on circe are not on its automatic rebuild list, so they mus
 - Mitigation: the sensors and speech go first, and reverting the commit brings the old form back.
 
 - Severity: medium
-- Concern: until the deploy, the next reload takes the cards again. Automatic package upgrades are on for athena and ran on 2026-12-17 at 06:22Z; the next is due 2026-12-18 about 07:00Z. A package that installs a service normally reloads systemd.
+- Concern: until the deploy, the next reload takes the cards again. Athena's automatic upgrade job reloaded systemd three times on 2026-12-17 (06:21Z to 06:27Z, in the journal), while the cards were already lost. It is next due 2026-12-18 about 07:00Z.
 - Mitigation: deploy before then, or check the cards after it.
 
 - Severity: low

@@ -77,9 +77,9 @@ None.
 ## Tests run
 
 ```text
-orion/orion_day, orion/prime, orion/introspect tests + partition test   1137 passed
-orion-mind tests/test_prime_loop.py                            54 passed
-orion-hub letter and pull request reader tests                152 passed, 18 skipped
+orion/orion_day, orion/prime, orion/introspect tests + partition test   1144 passed
+orion-mind prime loop, replay and day letter tests             81 passed
+orion-hub pull request, order and mailer tests                 55 passed
 orion-durable-runs letter tests                                34 passed, 3 skipped
 ```
 
@@ -105,7 +105,7 @@ Reviewed by hand in a subagent, 2026-12-17.
   - Fix: only fixed phrases are used; the note's text is never returned.
   - Evidence: `test_both_groups_of_a_blind_test_give_the_same_text`, `test_an_unknown_wake_is_never_quoted`
 - Finding: Prime's own words, and the reasons for letting something go, could reveal the group.
-  - Fix: words are left out while a test is in view, for both groups alike. Reasons are never shown.
+  - Fix: words are left out while a test is in view, for both groups alike. Reasons are shown only when no test was in view.
   - Evidence: the same test, and `test_prime_knows_a_test_is_in_view_for_either_group`
 - Finding: showing a question beside the day's curiosity runs told whether it was sent.
   - Fix: the record says only that a question was asked.
@@ -125,6 +125,24 @@ Reviewed by hand in a subagent, 2026-12-17.
 - Finding (Orion's review, question 2): a review refused by a check vanished without a word.
   - Fix: the record counts them in one line, without the pull request number or the reason.
   - Evidence: `test_the_higher_round_speaks_and_a_refused_claim_never_does`
+- Finding (Orion's review, round 2): a refused move was told in the harness's own error text.
+  - Fix: fixed plain words; an unknown refusal says only that it was refused.
+  - Evidence: `test_a_refused_move_is_told_in_fixed_words`
+- Finding (Orion's review, round 2): a promise showed without its sentence, and letting go showed without a reason.
+  - Fix: both are shown, unless a test was in view. The text that ordinary chat turns see is unchanged.
+  - Evidence: `test_a_promise_is_told_in_its_own_sentence_and_never_by_the_text_every_turn_sees`
+- Finding (Orion's review, round 2): things Orion held could close with no line and no count.
+  - Fix: counted in one line. Endings that came from a test question are named as never counted.
+  - Evidence: `test_closings_with_no_line_are_counted_but_never_a_test_questions`
+- Finding (Orion's review, round 2): an emptied list of words read the same as words never kept.
+  - Fix: an empty list is named as empty.
+  - Evidence: `test_an_empty_list_of_words_is_not_told_as_words_that_were_never_kept`
+- Finding (while answering round 2): a thought held back for a test was also counted as having "changed nothing".
+  - Fix: it is counted only as held back.
+  - Evidence: `test_both_groups_of_a_blind_test_give_the_same_text`
+- Finding (Orion's review, round 2): pull requests from Orion's own GitHub account were not named as theirs.
+  - Fix: they read "opened by me, from my own account".
+  - Evidence: `test_an_account_is_never_read_as_a_person`
 - Finding (after merging main): the ledger can put grading words in front of a note when the model host is resting, and a project step would show them as Orion's.
   - Fix: those words are removed before the note is read.
   - Evidence: `test_the_ledgers_words_for_a_resting_host_never_reach_the_letter`
@@ -138,7 +156,8 @@ Only after Juniper's yes. orion-durable-runs and orion-hub together, outside 07:
 ## Risks / concerns
 
 - The letter's closing threads become things Prime holds, so a different record can change what Orion thinks about next.
-- Prime's words are private thinking and the letter is emailed. The design asks Orion about that.
+- Prime's words are private thinking and the letter is emailed. Orion was asked and wants them in.
+- A 65,000-token record has not been through the real letter turn. The largest so far was about 42,000. By the settings it fits with about 10,000 tokens to spare before the turn would be summarised. UNVERIFIED.
 - A later thought could still hint at how an earlier test question went, in words no filter knows.
 - Whether the letter email and page show the new references properly is UNVERIFIED.
 - Checked 2026-12-17 in the running Hub container: GitHub answers with Orion's token (about 2 s) and the reminiscence file is readable. The new reader itself has not run there. If a read fails, the letter still goes out and names the gap.

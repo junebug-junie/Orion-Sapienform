@@ -42,7 +42,7 @@ def test_primes_own_words_and_what_they_let_go_are_told_in_the_first_person():
                   dropped=["aaaaaaaaaaaa1111 (it answered)"])
     text = prime_text([act(1, "woke: need:learning learning:x | concerns +0 -1 kept 0 | no move")], [rec])
     assert 'I thought: "The sensor is back, so I can stop worrying."' in text
-    assert 'I let go of: "why the garden sensor went quiet"' in text and "it answered" not in text
+    assert 'I let go of: "why the garden sensor went quiet" (why: it answered).' in text
     assert "[act:act_1]" in text and "Prime" not in text
 
 
@@ -70,7 +70,7 @@ def test_both_groups_of_a_blind_test_give_the_same_text(kind):
     one = day(sent, "The run found it.", "Settled by curiosity run 4724.")
     assert one == day(held, "No run was started for it.", "It was withheld.")
     assert "a test I am part of was in view" in one and "What moved" not in one
-    assert "I let go of" not in one
+    assert "I let go of:" not in one and "changed nothing" not in one
 
 
 def test_what_was_released_while_a_test_was_in_view_is_not_told():
@@ -121,6 +121,46 @@ def test_asks_regulates_and_arm_labels_are_never_read():
     text = prime_text([act(1, "woke: need:horizon attention_win:abc | concerns +0 -0 kept 3 | 1 cite(s) not shown: "
                               "attention_win:abc | move regulate down curiosity for 4 h: 'too much' | no move")])
     assert "attention_win" not in text and "regulate" not in text and "too much" not in text
+
+
+def test_a_promise_is_told_in_its_own_sentence_and_never_by_the_text_every_turn_sees():
+    said = 'a promise I made in a curiosity run at 2026-09-29 10:00Z: "I will look at the lamp again"'
+    held = {"bbbbbbbbbbbb2222": "a promise I made in a curiosity run (1 promise, harness_turn_trace:x#promises_made[0])"}
+    rec = reading(1, "Holding on.", before=held, after=held, added=["bbbbbbbbbbbb2222"], promises={"bbbbbbbbbbbb2222": said})
+    assert rec.took_up[0].text == held["bbbbbbbbbbbb2222"]  # S-1.8: the short text stays free of the quote
+    text = prime_text([act(1, "woke: need:learning x | no move")], [rec])
+    assert text.count("I will look at the lamp again") == 2 and "harness_turn_trace" not in text
+
+
+@pytest.mark.parametrize("reason", [
+    'ref {"kind": "act", "id": "turn_2e43"} is not usable (kinds: arc, act): Value error, act id must look like act_ + 24 hex',
+    "the question cites 4724aedb2d4e outside refs; a curiosity run cannot open an id written in the text",
+    "that promise was made in a day letter, not in a chat with Juniper: there is no chat thread to carry a reply back to",
+    "some new refusal nobody has listed: held back as a control"])
+def test_a_refused_move_is_told_in_fixed_words(reason):
+    text = prime_text([act(1, f"woke: need:learning x | concerns +0 -0 kept 1 | move refused: {reason}")])
+    assert "I wanted to act and could not: " in text
+    for harness in ("Value error", "hex", "4724", "so Hub", "control", "refs"):
+        assert harness not in text
+
+
+def test_closings_with_no_line_are_counted_but_never_a_test_questions():
+    rows = [act(i, note, verb="predict", ref=f"prime_concern:{i}") for i, note in enumerate((
+        "dropped unresolved: it is quiet", "no producer close within horizon + 120s grace",
+        "settled: question act act_9: treated run 4724 wrote a result"))]
+    text = prime_text(rows)
+    assert "(2 more things I was holding closed this day with no line here." in text and "treated" not in text
+    gone = reading(7, "Enough.", before={"0": "the lamp"}, after={}, dropped=["0 (it is quiet)"])
+    assert "(1 more thing I was holding closed" in prime_text([*rows, act(7, "woke: x | no move")], [gone])
+
+
+def test_an_empty_list_of_words_is_not_told_as_words_that_were_never_kept():
+    async def empty():
+        return []
+
+    m = asyncio.run(gather_orion_day(fx.FakeConn(prime_acts=[act(1, "woke: x | no move")]), DAY, prime_readings=empty))
+    text = render_day_input(m).digest_md
+    assert "the list that keeps them was empty" in text and "were not kept for" not in text
 
 
 def test_every_new_ref_resolves_and_the_day_opens_the_record(tmp_path):

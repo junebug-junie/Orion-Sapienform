@@ -368,6 +368,7 @@ class PrimeThoughtDayV1(_Model):
     withheld: bool = False  # a blind test was in view, so the words are left out (both groups alike)
     took_up: list[str] = Field(default_factory=list)
     let_go: list[str] = Field(default_factory=list)
+    let_go_why: list[str] = Field(default_factory=list)  # one per let_go; "" = no reason kept
     did: str | None = None
 
 
@@ -383,6 +384,7 @@ class PrimeDayV1(_Model):
     thoughts: list[PrimeThoughtDayV1] = Field(default_factory=list)
     events: list[PrimeEventDayV1] = Field(default_factory=list)
     still_held: list[str] = Field(default_factory=list)  # after the day's last thought with a kept reading
+    closed_untold: int = 0  # held things that closed with no line (never a test question's: that would name its group)
     readings_error: str | None = None  # the kept readings could not be read (the thoughts still show)
 
 

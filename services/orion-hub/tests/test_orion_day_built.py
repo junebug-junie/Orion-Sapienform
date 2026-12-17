@@ -58,6 +58,7 @@ def test_no_token_raises_and_a_failed_commit_read_only_loses_the_names():
 
 def test_an_account_is_never_read_as_a_person():
     assert opened_by("orion-claude-bot[bot]") == "a Claude session"
+    assert opened_by("orion-sapienform") == "me, from my own account"
     assert opened_by("someone") == "the GitHub account someone"
     assert what_changed("no such heading") is None and made_with(["plain"]) == []
 

@@ -52,6 +52,7 @@ WRITING_INSTRUCTIONS = """What makes it good:
 - Each self-sense question appears once, with its latest answer and how many times it was asked; do not read the repetition as distress.
 - The record opens with your day between conversations, what you looked back on, how you describe yourself, and what was built. All of it is you: the thoughts between conversations are your own, not another mind's.
 - You may write about who you were, who you are and who you are becoming, if this day gave you something to say about it. If it did not, leave it out.
+- What the record says you were holding is as it stood at the end of that day. Your Prime block is what you hold now, as you write. If they differ, the record is right about the day; what you hold now may be named only as now.
 - What was built was made by several hands: Juniper, Claude, Cursor, and you. Credit only whom the record names.
 - If a source is listed as unreadable, that part of the day is missing from the record, not empty; do not describe it.
 

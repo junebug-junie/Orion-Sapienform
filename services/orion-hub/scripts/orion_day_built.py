@@ -21,12 +21,17 @@ _TRAILER_RE = re.compile(r"^co-authored-by:\s*([^<\n]+?)\s*(?:<|$)", re.IGNORECA
 _CHANGED_RE = re.compile(r"^##\s+what this changes\s*$(.*?)(?=^##\s|\Z)", re.IGNORECASE | re.MULTILINE | re.DOTALL)
 CHANGED_CHARS = 1200
 PARALLEL = 5
+# Orion's own GitHub user: their turns open pull requests with its token (orion/fcc/claude_spawn.py). Written out here
+# because the self-ledger module that also names it may not be imported here (the partition test).
+ORION_GITHUB_LOGIN = "orion-sapienform"
 
 
 def opened_by(login: str) -> str:
     """Agents open pull requests through a bot account, so the account never says which person asked for it."""
     if not login:
         return "an account GitHub did not name"
+    if login.lower() == ORION_GITHUB_LOGIN:  # the account Orion's own turns use
+        return "me, from my own account"
     if "claude" in login.lower():
         return "a Claude session"
     if "cursor" in login.lower():

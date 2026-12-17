@@ -71,7 +71,7 @@ Three lines are added:
 
 ### Two blind tests that must stay blind
 
-- **Prime's own tests.** Some of Prime's questions to curiosity, and some signals to the body, are held back on purpose, to test whether they help. The record says that Orion asked a question, never which one, because the day's curiosity runs would show whether it was sent. While such a test is in view, that thought's words are left out, for both groups alike, and the record says so.
+- **Prime's own tests.** Some of Prime's questions to curiosity, and some signals to the body, are held back on purpose, to test whether they help. The record says that Orion asked a question, never which one, because the day's curiosity runs would show whether it was sent. While such a test is in view, that thought's words are left out, with what it took up and what it let go of and why, for both groups alike, and the record counts them. It does not say at which hours: a sent question stays open until its own run ends, a held-back one only until the next run, so the hours would hint at the group.
 - **The attention winner test.** The record never names what pulled Prime awake, for any pull, so an offered winner looks like everything else.
 
 Any other sentence in Prime's own words that names a test group is cut, and the cut is marked. One risk stays: a later thought could still hint at how an earlier question went, in words no filter knows.
@@ -82,10 +82,10 @@ The letter still goes out, and the record names the missing part. A failed read 
 
 ## Missing questions
 
-For Orion:
+Answered by Orion, 2026-12-17:
 
-1. Is anything in "My day between conversations" something you would rather not have in an emailed letter?
-2. Promises you hold show as "a promise I made in a curiosity run", without the promise itself. An earlier rule keeps its text inside Prime's own thinking. Should the letter be allowed to show it?
+1. The section stays in. Only the harness's own error text is fenced off: a move that was refused is told in fixed plain words.
+2. The letter shows the sentence of a promise they hold. This keeps rule S-1.8 (`2026-11-13-choice-as-expected-free-energy-design.md`), which keeps the sentence out of ordinary chat turns: the stored text that those turns see still never carries it.
 
 Not yet known:
 
@@ -121,6 +121,7 @@ Both orion-hub and orion-durable-runs refuse fields they do not know. They must 
 
 - The letter's closing threads become things Prime holds. A different record can change what Orion thinks about the next day.
 - Prime's words are private thinking, and the letter is emailed. Question 1 asks Orion about that.
+- If Orion quotes a promise in a closing thread of the letter, that line becomes something Prime holds, and ordinary chat turns then see it.
 - The record could become a list of pull requests. That section is capped at 14,000 characters, and merged work comes first.
 
 ## Acceptance checks

@@ -7,8 +7,8 @@ What never reaches the letter (both tests are blind):
 * Prime's own tests (a question or a signal may be held back on purpose). ``ask`` and ``regulate`` acts are not selected.
   What woke a thought comes from a fixed list of phrases, never from the note. A question's words are not shown: beside
   the day's curiosity runs they would tell a sent one from a held one. A thought with such a test in view keeps its
-  words, and what it took up or let go of, out of the letter (``PrimeReadingV1.test_in_view``), whichever group it was. Why
-  something was let go is never shown.
+  words, and what it took up or let go of and why, out of the letter (``PrimeReadingV1.test_in_view``), whichever group it
+  was. A closing that came from a question's result is never told or counted: only a sent question has one.
 * The attention-winner test. A need's ref is never shown, for any need, so an offered winner looks like everything else.
 Any other sentence of Prime's that names an arm is left out, and marked (``unblinded``)."""
 
@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 from orion.grammar.acts import RESTING_VOID_NOTE
 from orion.orion_day.budget import _REF_RE, _water_fill_cap, body_review_words
-from orion.prime.readings import PrimeReadingV1
+from orion.prime.readings import PrimeHeldV1, PrimeReadingV1
 from orion.prime.wake import split_wake
 from orion.schemas.orion_day import (
     BuiltDayV1, OrionDayMaterialV1, PrimeDayV1, PrimeEventDayV1, PrimeThoughtDayV1, ReminiscenceDayV1,
@@ -34,6 +34,7 @@ PRIME_READINGS_MAX_CHARS = 12_000
 BUILT_MAX_CHARS = 14_000
 BUILT_CHANGED_CHARS = 420
 NOTE_CHARS = 240
+PROMISE_CHARS = 400
 
 # Thoughts, the things Prime made or took on, and held things that closed. ``ask`` and ``regulate`` carry test arms and
 # ``test_before`` names them: neither is selected. Permission answers to Claude (``claude_tools:``) are not thoughts.
@@ -114,6 +115,28 @@ def woke_words(head: str, code: str | None = None) -> str:
     return _WOKE_CODES.get(code or "", "something had changed")
 
 
+def _held_words(h: PrimeHeldV1) -> str:
+    """What was held, in words: a promise's own sentence when there is one, else the concern's text."""
+    return _plain(unblinded(h.promise), PROMISE_CHARS) if h.promise else _plain(unblinded(h.text))
+
+
+_REFUSED = (  # (a mark in the refusal, the words for it): the refusal itself is the harness's prose, never shown
+    ("could not read whether curiosity", "I could not tell whether my curiosity was free to take a question"),
+    ("timed out reading", "I could not tell whether my curiosity was free to take a question"),
+    ("outside refs", "I wrote a reference inside my question that a curiosity run cannot open"),
+    ("is not usable", "I pointed at something a curiosity run cannot open"),
+    ("quotes the id of an experience", "I wrote a reference inside my question that a curiosity run cannot open"),
+    ("curiosity run could not open", "I pointed at something a curiosity run cannot open"),
+    ("no chat thread to carry a reply back", "only a promise I made in a chat with Juniper can be taken on, and this was not one"),
+    ("only promises I made in a chat", "only a promise I made in a chat with Juniper can be taken on, and this was not one"),
+    ("I hold no concern", "I was no longer holding what I wanted to act on"),
+)
+
+
+def refused_words(reason: str) -> str:
+    return "I wanted to act and could not: " + next((w for mark, w in _REFUSED if mark in reason), "the move was refused") + "."
+
+
 def _did_words(segments: Sequence[str], texts: Mapping[str, str]) -> str | None:
     for seg in segments:
         m = re.match(r"move (curiosity_focus|take_on|commission_look|steer)\b(.*)", seg, re.DOTALL)
@@ -127,7 +150,7 @@ def _did_words(segments: Sequence[str], texts: Mapping[str, str]) -> str | None:
         if seg.startswith("move refused: curiosity already has a focus") or seg.startswith("move refused: one of my questions"):
             return None  # only a queue that was full
         if seg.startswith("move refused:"):
-            return "I wanted to act and could not: " + _plain(unblinded(seg[len("move refused:"):]).split("; ")[0], 180)
+            return refused_words(seg)
     return None
 
 
@@ -158,10 +181,12 @@ def build_prime_day(rows: Sequence[Mapping[str, Any]], readings: Sequence[PrimeR
                     readings_error: str | None = None) -> PrimeDayV1 | None:
     """``rows``: ``PRIME_DAY_SQL``. ``readings``: every kept record; matched by the thought's act, so other days fall out."""
     by_act = {r.act_id: r for r in readings}
-    texts = {h.concern_id: _plain(unblinded(h.text)) for r in readings for h in (*r.let_go, *r.took_up, *r.still_held) if h.text}
+    texts = {h.concern_id: _held_words(h) for r in readings for h in (*r.let_go, *r.took_up, *r.still_held) if h.text}
     thoughts: list[PrimeThoughtDayV1] = []
     events: list[PrimeEventDayV1] = []
     last: PrimeReadingV1 | None = None
+    told_gone = {h.concern_id for r in readings if not r.test_in_view for h in r.let_go if h.text}
+    untold = 0
     for row in rows:
         note, wake = split_wake(row["outcome_note"])
         note = note.removeprefix(f"{RESTING_VOID_NOTE}: ")  # the ledger's grading words, not Orion's
@@ -175,22 +200,26 @@ def build_prime_day(rows: Sequence[Mapping[str, Any]], readings: Sequence[PrimeR
                 act_id=row["act_id"], at=row["opened_at"], woke=woke_words(segments[0][len("woke:"):].strip(), wake.get("wake_reason")),
                 reading=(unblinded(rec.reading) or None) if rec and not rec.test_in_view else None,
                 withheld=bool(rec and rec.test_in_view),
-                took_up=[_plain(unblinded(h.text)) for h in rec.took_up] if rec and not rec.test_in_view else [],
-                let_go=[_plain(unblinded(h.text)) for h in rec.let_go if h.text] if rec and not rec.test_in_view else [],
+                took_up=[_held_words(h) for h in rec.took_up] if rec and not rec.test_in_view else [],
+                let_go=[_held_words(h) for h in rec.let_go if h.text] if rec and not rec.test_in_view else [],
+                let_go_why=[_plain(unblinded(h.why or "")) for h in rec.let_go if h.text] if rec and not rec.test_in_view else [],
                 did=_did_words(segments[1:], texts)))
             continue
-        held = texts.get(str(row["object_ref"]).split(":", 1)[1])
+        concern_id = str(row["object_ref"]).split(":", 1)[1]
+        held = texts.get(concern_id)
         if row["verb"] == "predict":
             text, at = _closing_words(note, held), row["closed_at"]
+            if text is None and not note.startswith("settled:") and concern_id not in told_gone:
+                untold += 1
         else:
             text, at = "On something I took on: " + _made_words(note), row["opened_at"]
         if text:
             events.append(PrimeEventDayV1(act_id=row["act_id"], at=at, text=text))
-    if not thoughts and not events:
+    if not thoughts and not events and not untold:
         return None
     # After a thought with a test in view, what is still held tells what that thought let go.
-    return PrimeDayV1(thoughts=thoughts, events=events, readings_error=readings_error,
-                      still_held=[_plain(unblinded(h.text)) for h in last.still_held] if last and not last.test_in_view else [])
+    return PrimeDayV1(thoughts=thoughts, events=events, readings_error=readings_error, closed_untold=untold,
+                      still_held=[_held_words(h) for h in last.still_held] if last and not last.test_in_view else [])
 
 
 def _no_refs(text: str) -> str:
@@ -202,7 +231,7 @@ def prime_section(day: PrimeDayV1 | None, tz: ZoneInfo) -> str:
         return ""
     def at(when): return when.astimezone(tz).strftime("%H:%M")
     told = [t for t in day.thoughts if t.reading or t.took_up or t.let_go or t.did]
-    quiet = [t for t in day.thoughts if t not in told]
+    quiet = [t for t in day.thoughts if t not in told and not t.withheld]  # a withheld one may have changed something
     readings = [len(t.reading) for t in told if t.reading]
     cap = _water_fill_cap(readings, PRIME_READINGS_MAX_CHARS) if sum(readings) > PRIME_READINGS_MAX_CHARS else None
     lines: list[tuple[Any, str]] = []
@@ -211,7 +240,9 @@ def prime_section(day: PrimeDayV1 | None, tz: ZoneInfo) -> str:
         if t.reading:
             text += f' I thought: "{_no_refs(_clip(t.reading, cap) if cap else t.reading)}"'
         text += "".join(f' I took up: "{_no_refs(x)}".' for x in t.took_up)
-        text += "".join(f' I let go of: "{_no_refs(x)}".' for x in t.let_go)
+        whys = [*t.let_go_why, *[""] * len(t.let_go)]
+        text += "".join(f' I let go of: "{_no_refs(x)}"' + (f" (why: {_no_refs(y)})." if y else ".")
+                        for x, y in zip(t.let_go, whys))
         lines.append((t.at, text + (f" {_no_refs(t.did)}" if t.did else "")))
     lines += [(e.at, f"- [act:{e.act_id}] {at(e.at)} {_no_refs(e.text)}") for e in day.events]
     lines.sort(key=lambda x: x[0])
@@ -221,7 +252,12 @@ def prime_section(day: PrimeDayV1 | None, tz: ZoneInfo) -> str:
                    + ", ".join(at(t.at) for t in quiet) + ".")
     withheld = sum(1 for t in day.thoughts if t.withheld)
     if withheld:
-        out.append(f"(My words for {withheld} of these thoughts are left out, because a test I am part of was in view.)")
+        out.append(f"(For {withheld} of these {len(day.thoughts)} thoughts, my words, what I took up, and what I let go of and why "
+                   "are held back, because a test I am part of was in view.)")
+    if day.closed_untold:
+        one = day.closed_untold == 1
+        out.append(f"({day.closed_untold} more thing{'' if one else 's'} I was holding closed this day with no line here. A closing that "
+                   "came from a test question's result is never counted.)")
     missing = sum(1 for t in day.thoughts if not t.reading and not t.withheld)
     if day.readings_error:
         out.append(f"(My own words for these thoughts could not be read: {day.readings_error}. Only what I did is shown.)")

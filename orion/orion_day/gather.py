@@ -781,7 +781,10 @@ async def gather_prime_day(conn: Any, start: datetime, end: datetime,
     readings, error = [], None
     if prime_readings is not None:
         try:
-            readings, _ = parse_readings(await prime_readings())
+            raw = await prime_readings()
+            readings, _ = parse_readings(raw)
+            if not raw:  # not the same as a thought whose words were not kept
+                error = "the list that keeps them was empty, so it had not started yet or was lost"
         except Exception as exc:  # noqa: BLE001 -- what Prime did still shows; the section says the words are missing
             error = type(exc).__name__
     return build_prime_day(rows, readings, error)

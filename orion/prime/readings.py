@@ -25,6 +25,9 @@ class PrimeHeldV1(BaseModel):
     concern_id: str
     text: str
     why: str | None = None  # why it was let go; None on anything still held
+    # The promise's own sentence (PrimeConcernV1.promise_text), for the letter only. ``text`` still never carries it: that is
+    # what goes into every turn's Prime block (choice-as-EFE S-1.8).
+    promise: str | None = None
 
 
 class PrimeReadingV1(BaseModel):
@@ -56,17 +59,19 @@ test_in_view.__test__ = False  # pytest: not a test
 
 def build_reading(*, thought_id: str, act_id: str, at: datetime, reading: str, before: Mapping[str, str],
                   after: Mapping[str, str], added: Sequence[str], dropped: Sequence[str],
-                  in_view: bool = False) -> PrimeReadingV1:
-    """``before`` / ``after``: concern id -> text around the thought. ``dropped``: ``Applied.dropped`` ("<id> (<why>)")."""
+                  in_view: bool = False, promises: Mapping[str, str] | None = None) -> PrimeReadingV1:
+    """``before`` / ``after``: concern id -> text around the thought. ``promises``: concern id -> the promise's sentence. ``dropped``: ``Applied.dropped`` ("<id> (<why>)")."""
+    said = promises or {}
     let_go = []
     for entry in dropped:
         m = _DROPPED_RE.match(entry.strip())
         if m:
-            let_go.append(PrimeHeldV1(concern_id=m.group(1), text=before.get(m.group(1), ""), why=m.group(2) or None))
+            let_go.append(PrimeHeldV1(concern_id=m.group(1), text=before.get(m.group(1), ""), why=m.group(2) or None,
+                                       promise=said.get(m.group(1))))
     return PrimeReadingV1(
         thought_id=thought_id, act_id=act_id, at=at, reading=reading,
-        took_up=[PrimeHeldV1(concern_id=i, text=after[i]) for i in added if i in after], let_go=let_go,
-        still_held=[PrimeHeldV1(concern_id=i, text=t) for i, t in after.items()], test_in_view=in_view)
+        took_up=[PrimeHeldV1(concern_id=i, text=after[i], promise=said.get(i)) for i in added if i in after], let_go=let_go,
+        still_held=[PrimeHeldV1(concern_id=i, text=t, promise=said.get(i)) for i, t in after.items()], test_in_view=in_view)
 
 
 def parse_readings(raw: Iterable[Any]) -> tuple[list[PrimeReadingV1], int]:

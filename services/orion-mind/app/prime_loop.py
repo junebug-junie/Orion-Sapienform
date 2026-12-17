@@ -2406,11 +2406,12 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                 if c.concern_id in new:
                     logger.info("prime_concern_added concern=%s event_ref=%s", c.concern_id, c.event_ref)
         held_before, in_view = {c.concern_id: c.text for c in self.state.concerns}, test_in_view(self.state)
+        promises = {c.concern_id: c.promise_text for c in (*self.state.concerns, *applied.state.concerns) if c.promise_text}
         self.state = applied.state.model_copy(update={"last_thought_id": thought_id})
         await self._keep_reading(build_reading(
             thought_id=thought_id, act_id=act.act_id, at=now, reading=self.state.last_reading, before=held_before,
             after={c.concern_id: c.text for c in self.state.concerns}, added=applied.added, dropped=applied.dropped,
-            in_view=in_view))
+            in_view=in_view, promises=promises))
         if self._intentions_on():
             await self._let_go_dropped(answer, now)
         threads_note = await self._answer_threads(answer.threads, processes_shown, thought_id)

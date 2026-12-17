@@ -85,7 +85,7 @@ NODE_HISTORY_EDGE_SLACK = timedelta(seconds=60)
 # refs it is built from in orion.orion_day.letter_parts.SECTION_PREFIXES.
 OrionDaySection = Literal[
     "curiosity", "self_sense", "readings", "dreams", "code_changes", "conversations",
-    "world_news", "reveries",
+    "world_news", "reveries", "my_thoughts", "looking_back",
 ]
 # A note has ~25 paragraphs and a carry-forward ~10 items; a bound only so a
 # typo cannot ask for paragraph 10**9.
@@ -340,7 +340,7 @@ class OrionDayArguments(BaseModel):
             raise ValueError("index numbers a note paragraph or carry item; it needs part=note or part=carry_forward")
         if self.part == "section" and self.section is None:
             raise ValueError("part=section needs section=<curiosity|self_sense|readings|dreams|code_changes|"
-                             "conversations|world_news|reveries>")
+                             "conversations|world_news|reveries|my_thoughts|looking_back>")
         if self.section is not None and self.part != "section":
             raise ValueError("section applies only with part=section")
         if self.query is not None and (self.index is not None or self.part == "section"):

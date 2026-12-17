@@ -16,7 +16,7 @@ IN, BEFORE, AFTER = START + timedelta(hours=3), START - timedelta(days=2), END +
 
 def pull(n, **kw):
     return {"number": n, "title": f"PR {n}", "created_at": BEFORE, "merged_at": None, "closed_at": None,
-            "opened_by": "orion-claude-bot[bot]", "body": "## Why\nx\n## What this changes\n\nA lamp.\n\n## Next\ny", **kw}
+            "opened_by": "orion-claude-bot[bot]", "own_branch": True, "body": "## Why\nx\n## What this changes\n\nA lamp.\n\n## Next\ny", **kw}
 
 
 class Reader:
@@ -42,7 +42,8 @@ class Reader:
 
 def test_the_days_prs_stand_as_they_stood_at_the_days_end():
     pulls = [pull(1, merged_at=IN, closed_at=IN), pull(2, created_at=IN, merged_at=AFTER, closed_at=AFTER),
-             pull(3, closed_at=IN), pull(4), pull(5, merged_at=END, closed_at=END)]
+             pull(3, closed_at=IN), pull(4), pull(5, merged_at=END, closed_at=END),
+             pull(6, merged_at=IN, own_branch=False)]  # a fork on a public repo: a stranger's words
     day = asyncio.run(BuiltDayReader(Reader(pulls))(START, END))
     assert [(p.number, p.state) for p in day.prs] == [(1, "merged"), (2, "opened"), (3, "closed")]
     assert day.prs[0].made_with == ["Claude Opus 5.5", "Cursor"] and day.prs[0].changed == "A lamp."
@@ -59,3 +60,22 @@ def test_an_account_is_never_read_as_a_person():
     assert opened_by("orion-claude-bot[bot]") == "a Claude session"
     assert opened_by("someone") == "the GitHub account someone"
     assert what_changed("no such heading") is None and made_with(["plain"]) == []
+
+
+def test_a_slow_github_is_given_up_on_and_named(monkeypatch):
+    from datetime import date
+
+    from scripts import orion_day_order as od
+
+    async def slow(start, end):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(od, "BUILT_TIMEOUT_SEC", 0.01)
+    desk = od.OrionDayOrderDesk(enabled=True, pool_provider=lambda: None, durable=None, built_reader=slow)
+
+    async def run():
+        ready = await desk._read_built(date(2026, 9, 29))
+        with pytest.raises(asyncio.TimeoutError):
+            await ready(START, END)
+
+    asyncio.run(run())

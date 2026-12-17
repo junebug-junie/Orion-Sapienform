@@ -365,6 +365,7 @@ class PrimeThoughtDayV1(_Model):
     at: datetime
     woke: str
     reading: str | None = None
+    withheld: bool = False  # a blind test was in view, so the words are left out (both groups alike)
     took_up: list[str] = Field(default_factory=list)
     let_go: list[str] = Field(default_factory=list)
     did: str | None = None
@@ -515,6 +516,7 @@ class OrionDayMaterialV1(_Model):
             self.dream_narratives, self.dream_hypotheses, self.reverie_thoughts,
             self.reverie_questions, self.visual_reveries, self.chat_compactor, self.github_compactor,
             any(t.prompt.strip() for t in self.juniper_chat), self.body_change_reviews,
+            self.prime_day,
         ))
 
 

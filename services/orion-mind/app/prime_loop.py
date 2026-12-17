@@ -230,7 +230,7 @@ from orion.prime.handback import (
 )
 from orion.prime import slots
 from orion.prime import presence as pres
-from orion.prime.readings import PRIME_READINGS_KEEP, PRIME_READINGS_KEY, PrimeReadingV1, build_reading
+from orion.prime.readings import PRIME_READINGS_KEEP, PRIME_READINGS_KEY, PrimeReadingV1, build_reading, test_in_view
 from orion.prime.stretch import episode_ids, shown_note, split_cites
 from orion.prime.state import (
     PRIME_STRETCH_KEY,
@@ -2404,11 +2404,12 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             for c in applied.state.concerns:
                 if c.concern_id in new:
                     logger.info("prime_concern_added concern=%s event_ref=%s", c.concern_id, c.event_ref)
-        held_before = {c.concern_id: c.text for c in self.state.concerns}
+        held_before, in_view = {c.concern_id: c.text for c in self.state.concerns}, test_in_view(self.state)
         self.state = applied.state.model_copy(update={"last_thought_id": thought_id})
         await self._keep_reading(build_reading(
             thought_id=thought_id, act_id=act.act_id, at=now, reading=self.state.last_reading, before=held_before,
-            after={c.concern_id: c.text for c in self.state.concerns}, added=applied.added, dropped=applied.dropped))
+            after={c.concern_id: c.text for c in self.state.concerns}, added=applied.added, dropped=applied.dropped,
+            in_view=in_view))
         if self._intentions_on():
             await self._let_go_dropped(answer, now)
         threads_note = await self._answer_threads(answer.threads, processes_shown, thought_id)

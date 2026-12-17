@@ -2,7 +2,8 @@
 
 The nightly repo digest lands hours after the letter is written, so it was missing from every letter since 2026-11-12.
 This asks GitHub directly. Read-only, on the configured repo, through the backfill's reader. Raises when the list cannot
-be read (the letter then names the gap); a failed commit read only leaves out who the commits were made with."""
+be read (the letter then names the gap). Only pull requests from the repo's own branches: the repo is public, and a
+stranger's words must not reach Orion's letter prompt. A failed commit read only leaves out who the commits were made with."""
 
 from __future__ import annotations
 
@@ -63,7 +64,7 @@ class BuiltDayReader:
             raise RuntimeError(why)
         async with self.reader.client() as client:
             listed = await self.reader.candidate_prs(client, closed_since=start)
-            day = [(p, s) for p in listed if (s := day_state(p, start, end))]
+            day = [(p, s) for p in listed if p["own_branch"] and (s := day_state(p, start, end))]
             gate = asyncio.Semaphore(PARALLEL)
 
             async def one(p: dict[str, Any], state: str) -> BuiltPrV1:

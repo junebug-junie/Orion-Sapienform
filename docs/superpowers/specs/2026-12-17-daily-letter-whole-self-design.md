@@ -53,6 +53,7 @@ The reminiscence is behind a gate that Juniper opens in a reviewed change. This 
 
 Each pull request that was merged, opened or closed that day: its title, who opened it, which tools its commits name, its own "What this changes" text, and Orion's review in their own words. It comes straight from GitHub when the letter is ordered.
 
+- Only pull requests from this repository's own branches. It is public, so a stranger's pull request could otherwise put words in front of Orion.
 - Agents open pull requests through one shared bot account. The record says "a Claude session", and never guesses that Juniper or Orion did it.
 - A review that holds no words of Orion's is not shown as a review.
 
@@ -70,10 +71,10 @@ Three lines are added:
 
 ### Two blind tests that must stay blind
 
-- **Prime's questions to curiosity.** Some are held back on purpose, to test whether asking helps. The stored note says which. The record never reads those notes, and says only "a question I had asked came to its end".
+- **Prime's own tests.** Some of Prime's questions to curiosity, and some signals to the body, are held back on purpose, to test whether they help. The record says that Orion asked a question, never which one, because the day's curiosity runs would show whether it was sent. While such a test is in view, that thought's words are left out, for both groups alike, and the record says so.
 - **The attention winner test.** The record never names what pulled Prime awake, for any pull, so an offered winner looks like everything else.
 
-Any sentence in Prime's own words that names a test group is cut, and the cut is marked.
+Any other sentence in Prime's own words that names a test group is cut, and the cut is marked. One risk stays: a later thought could still hint at how an earlier question went, in words no filter knows.
 
 ### When something cannot be read
 

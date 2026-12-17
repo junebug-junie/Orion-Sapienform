@@ -11,7 +11,7 @@ from orion.orion_day.budget import extract_refs, material_ref_records
 from orion.orion_day.day_input import render_day_input
 from orion.orion_day.gather import gather_orion_day
 from orion.orion_day.tests import fixtures as fx
-from orion.prime.readings import build_reading, parse_readings
+from orion.prime.readings import build_reading, parse_readings, test_in_view
 from orion.schemas.orion_day import BuiltDayV1, BuiltPrV1
 
 DAY = date(2026, 9, 29)
@@ -42,7 +42,7 @@ def test_primes_own_words_and_what_they_let_go_are_told_in_the_first_person():
                   dropped=["aaaaaaaaaaaa1111 (it answered)"])
     text = prime_text([act(1, "woke: need:learning learning:x | concerns +0 -1 kept 0 | no move")], [rec])
     assert 'I thought: "The sensor is back, so I can stop worrying."' in text
-    assert 'I let go of: "why the garden sensor went quiet (it answered)"' in text
+    assert 'I let go of: "why the garden sensor went quiet"' in text and "it answered" not in text
     assert "[act:act_1]" in text and "Prime" not in text
 
 
@@ -53,15 +53,51 @@ def test_a_thought_with_no_kept_words_says_so_and_a_quiet_one_is_counted():
     assert "My own words were not kept for 1 of these 1 thoughts" in text
 
 
-@pytest.mark.parametrize("seen", ["curiosity run 4724 explored the question and wrote a result",
-                                  "held back as a control (it was never sent)"])
-def test_the_letter_cannot_tell_which_arm_a_question_was_in(seen):
-    rows = [act(1, f'woke: my question "What moved?" (act act_9): {seen} | concerns +0 -0 kept 3 | no move'),
-            act(2, "woke: need:learning x | concerns +0 -0 kept 3 | move curiosity_focus 'What moved?'", minutes=5)]
-    both = prime_text(rows, [reading(1, "I can rest now. It was held back as a control." if "control" in seen else "I can rest now.")])
-    assert "a question I had asked came to its end" in both and 'I asked: "What moved?"' in both
-    for word in ("control", "held back", "4724", "treated"):
-        assert word not in both
+ARMS = {  # what a settled question or signal writes for each group (prime_loop.py, orion/prime/acts.py)
+    "question": ("curiosity run 4724aedb2d4e explored the question and wrote a result", "held back as a control (it was never sent)"),
+    "signal": ("treated slow curiosity: 3 bids, 1 held by my charge", "control slow curiosity: 3 bids, 1 would have been held")}
+
+
+@pytest.mark.parametrize("kind", ARMS)
+def test_both_groups_of_a_blind_test_give_the_same_text(kind):
+    def day(seen, words, why):
+        head = 'my question "What moved?" (act act_9)' if kind == "question" else "my slow signal to curiosity (act act_9)"
+        rows = [act(1, f"woke: {head}: {seen} | concerns +0 -1 kept 3 | no move | dropped aaaaaaaaaaaa1111 ({why})"),
+                act(2, "woke: need:learning x | concerns +0 -0 kept 3 | move curiosity_focus 'What moved?'", minutes=5)]
+        return prime_text(rows, [reading(1, words, after={}, dropped=[f"aaaaaaaaaaaa1111 ({why})"], in_view=True)])
+
+    sent, held = ARMS[kind]
+    one = day(sent, "The run found it.", "Settled by curiosity run 4724.")
+    assert one == day(held, "No run was started for it.", "It was withheld.")
+    assert "a test I am part of was in view" in one and "What moved" not in one
+
+
+def test_an_unknown_wake_is_never_quoted():
+    text = prime_text([act(1, "woke: zebra control slow thing | concerns +0 -0 kept 3 | move take_on x: 'why it was held back'")])
+    assert "something had changed" in text and "zebra" not in text and "held back" not in text
+
+
+def test_prime_knows_a_test_is_in_view_for_either_group():
+    from types import SimpleNamespace as NS
+
+    def state(noms=(), regs=(), changes=()):
+        return NS(open_nominations=list(noms), open_regulations=list(regs), pending_changes=list(changes))
+
+    assert not test_in_view(state(changes=[NS(code="letter_written", text="my letter for x")]))
+    assert test_in_view(state(noms=[NS(arm="control")])) and test_in_view(state(noms=[NS(arm="treated")]))
+    assert test_in_view(state(changes=[NS(code="question_settled", text="my question")]))
+    assert test_in_view(state(changes=[NS(code="act_settled", text="my slow signal to curiosity (act a): x")]))
+
+
+def test_the_new_records_read_back_with_words():
+    from orion.orion_day.letter_parts import claim_check, record_text
+    from orion.schemas.orion_day import PrimeThoughtDayV1
+
+    thought = PrimeThoughtDayV1(act_id="act_1", at=AT, woke="x", reading="A plain thought.")
+    assert record_text(thought.model_dump(mode="json")) == "A plain thought."
+    m = asyncio.run(gather_orion_day(fx.FakeConn(), DAY)).model_copy(update={"built": BuiltDayV1(prs=[
+        BuiltPrV1(number=12, title="Add a lamp", state="merged", opened_by="x", changed="It shines.")])})
+    assert any("pr:12" in t.found_in for t in claim_check("I liked PR #12.", m))
 
 
 def test_asks_regulates_and_arm_labels_are_never_read():

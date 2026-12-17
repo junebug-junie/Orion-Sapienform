@@ -39,10 +39,24 @@ class PrimeReadingV1(BaseModel):
     took_up: list[PrimeHeldV1] = Field(default_factory=list)
     let_go: list[PrimeHeldV1] = Field(default_factory=list)
     still_held: list[PrimeHeldV1] = Field(default_factory=list)
+    # A blind test's question or signal was in view (``test_in_view``): the words are kept, and the letter leaves them out.
+    test_in_view: bool = False
+
+
+def test_in_view(state: Any) -> bool:
+    """Whether this thought could see which group one of Prime's own tests put something in: a question or a signal still
+    open, or one whose result is among the changes it woke to. True for both groups alike. ``state``: before the answer."""
+    return bool(state.open_nominations or state.open_regulations) or any(
+        c.code == "question_settled" or c.text.startswith("my question")
+        or (c.code == "act_settled" and " signal to " in c.text) for c in state.pending_changes)
+
+
+test_in_view.__test__ = False  # pytest: not a test
 
 
 def build_reading(*, thought_id: str, act_id: str, at: datetime, reading: str, before: Mapping[str, str],
-                  after: Mapping[str, str], added: Sequence[str], dropped: Sequence[str]) -> PrimeReadingV1:
+                  after: Mapping[str, str], added: Sequence[str], dropped: Sequence[str],
+                  in_view: bool = False) -> PrimeReadingV1:
     """``before`` / ``after``: concern id -> text around the thought. ``dropped``: ``Applied.dropped`` ("<id> (<why>)")."""
     let_go = []
     for entry in dropped:
@@ -52,7 +66,7 @@ def build_reading(*, thought_id: str, act_id: str, at: datetime, reading: str, b
     return PrimeReadingV1(
         thought_id=thought_id, act_id=act_id, at=at, reading=reading,
         took_up=[PrimeHeldV1(concern_id=i, text=after[i]) for i in added if i in after], let_go=let_go,
-        still_held=[PrimeHeldV1(concern_id=i, text=t) for i, t in after.items()])
+        still_held=[PrimeHeldV1(concern_id=i, text=t) for i, t in after.items()], test_in_view=in_view)
 
 
 def parse_readings(raw: Iterable[Any]) -> tuple[list[PrimeReadingV1], int]:
@@ -66,4 +80,5 @@ def parse_readings(raw: Iterable[Any]) -> tuple[list[PrimeReadingV1], int]:
     return out, bad
 
 
-__all__ = ["PRIME_READINGS_KEEP", "PRIME_READINGS_KEY", "PrimeHeldV1", "PrimeReadingV1", "build_reading", "parse_readings"]
+__all__ = ["PRIME_READINGS_KEEP", "PRIME_READINGS_KEY", "PrimeHeldV1", "PrimeReadingV1", "build_reading", "parse_readings",
+           "test_in_view"]

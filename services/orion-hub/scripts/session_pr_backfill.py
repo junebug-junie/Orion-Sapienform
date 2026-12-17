@@ -122,6 +122,8 @@ class GitHubPrReader:
                                 "updated_at": _parse_time(pull.get("updated_at")),
                                 "merged_at": _parse_time(pull.get("merged_at")),
                                 "closed_at": _parse_time(pull.get("closed_at")),
+                                # False for a fork: anyone can open one on a public repo.
+                                "own_branch": str((head.get("repo") or {}).get("full_name") or "").lower() == self.repo.lower(),
                                 "opened_by": str((pull.get("user") or {}).get("login") or ""),
                                 "body": str(pull.get("body") or "")})
                 if len(rows) < 100:

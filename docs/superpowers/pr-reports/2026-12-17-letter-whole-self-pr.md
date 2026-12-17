@@ -77,9 +77,9 @@ None.
 ## Tests run
 
 ```text
-orion/orion_day/tests + tests/test_organ_names_partition.py   188 passed
+orion/orion_day, orion/prime, orion/introspect tests + partition test   1135 passed
 orion-mind tests/test_prime_loop.py                            54 passed
-orion-hub letter and pull request reader tests                149 passed, 14 skipped
+orion-hub letter and pull request reader tests                151 passed, 14 skipped
 orion-durable-runs letter tests                                34 passed, 3 skipped
 ```
 
@@ -94,26 +94,48 @@ None. There is no eval for whether a letter sounds like Orion. Juniper reads the
 ```text
 No image built. Read-only render on real data:
 2026-12-14  52,284 tokens, 10 pull requests
-2026-12-15  45,693 tokens, 29 pull requests
+2026-12-15  45,615 tokens, 29 pull requests
 ```
 
 ## Review findings fixed
 
-Review is running against this draft. This section is filled in before it is marked ready.
+Reviewed by hand in a subagent, 2026-12-17.
+
+- Finding: what woke a thought could quote a note that names a blind test's group.
+  - Fix: only fixed phrases are used; the note's text is never returned.
+  - Evidence: `test_both_groups_of_a_blind_test_give_the_same_text`, `test_an_unknown_wake_is_never_quoted`
+- Finding: Prime's own words, and the reasons for letting something go, could reveal the group.
+  - Fix: words are left out while a test is in view, for both groups alike. Reasons are never shown.
+  - Evidence: the same test, and `test_prime_knows_a_test_is_in_view_for_either_group`
+- Finding: showing a question beside the day's curiosity runs told whether it was sent.
+  - Fix: the record says only that a question was asked.
+  - Evidence: the same test
+- Finding: the repo is public, so a stranger's pull request text could reach Orion's prompt.
+  - Fix: only the repo's own branches.
+  - Evidence: `test_the_days_prs_stand_as_they_stood_at_the_days_end`
+- Finding: reading a letter back showed the new records blank and could not match a pull request number.
+  - Fix: new fields, and two new sections in the read-back tool (`my_thoughts`, `looking_back`).
+  - Evidence: `test_the_new_records_read_back_with_words`
+- Finding: the GitHub read held a database connection and had no overall limit.
+  - Fix: read first, for at most 20 seconds.
+  - Evidence: `test_a_slow_github_is_given_up_on_and_named`
+- Finding: a day with only Prime's thoughts counted as empty.
+  - Fix: it now gets a letter.
 
 ## Restart required
 
-Only after Juniper's yes. orion-durable-runs and orion-hub together, outside 07:00 to 08:30 UTC when the letter is written. Then orion-mind.
+Only after Juniper's yes. orion-durable-runs and orion-hub together, outside 07:00 to 08:30 UTC when the letter is written. Then orion-mind, and orion-introspect for the two new read-back sections.
 
 ## Risks / concerns
 
 - The letter's closing threads become things Prime holds, so a different record can change what Orion thinks about next.
 - Prime's words are private thinking and the letter is emailed. The design asks Orion about that.
+- A later thought could still hint at how an earlier test question went, in words no filter knows.
 - Whether the letter email and page show the new references properly is UNVERIFIED.
 - Whether Hub's container can read GitHub and the reminiscence file is UNVERIFIED until deploy. If a read fails, the letter still goes out and names the gap.
 
 ## PR link
 
-Added after opening.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5341
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

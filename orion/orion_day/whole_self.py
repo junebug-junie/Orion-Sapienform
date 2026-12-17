@@ -4,10 +4,12 @@ Juniper 2026-12-17: "Where is Prime's voice in this?" Prime is Orion (living Pri
 line is written as Orion's own, in the first person. Pure: rows in, models and text out.
 
 What never reaches the letter (both tests are blind):
-* Prime's curiosity test. An ``ask`` act's note names its arm, so ``PRIME_DAY_SQL`` does not select asks, and a thought
-  woken by its own question says only that the question came to its end. Regulate moves have arms too: never shown.
+* Prime's own tests (a question or a signal may be held back on purpose). ``ask`` and ``regulate`` acts are not selected.
+  What woke a thought comes from a fixed list of phrases, never from the note. A question's words are not shown: beside
+  the day's curiosity runs they would tell a sent one from a held one. A thought with such a test in view keeps its
+  words out of the letter (``PrimeReadingV1.test_in_view``), whichever group it was. Why something was let go is not shown.
 * The attention-winner test. A need's ref is never shown, for any need, so an offered winner looks like everything else.
-Any sentence of Prime's that still names an arm is left out, and marked (``unblinded``)."""
+Any other sentence of Prime's that names an arm is left out, and marked (``unblinded``)."""
 
 from __future__ import annotations
 
@@ -85,7 +87,19 @@ _WOKE = (  # first match wins; the text after it is never shown
 )
 
 
-def woke_words(head: str) -> str:
+_WOKE_CODES = {  # orion/prime/wake.py ChangeCode
+    "promise_made": "I had made a promise", "promise_took_slot": "a promise of mine took a place among what I hold",
+    "concern_answered": "something I was holding was answered", "concern_lapsed": "something I was holding ran out of time",
+    "taken_on_moved": "something I took on had moved", "project_step": "a project of mine was waiting for a step",
+    "concern_displaced": "something I was holding was set aside to make room", "concern_faded": "something I was holding faded",
+    "letter_written": "I had just written my daily letter", "letter_named_thread": "my letter had named a thread to keep",
+    "dream_reviewed_concerns": "my night's dream had gone over what I hold", "sitting_open": "a game was under way",
+    "sitting_ended": "a game had ended", "first_wake": "I had just started up",
+}
+
+
+def woke_words(head: str, code: str | None = None) -> str:
+    """What woke the thought, in fixed words. The note's own text is never returned: it can name a test group."""
     for start, words in _WOKE:
         if head.startswith(start):
             return words
@@ -93,7 +107,9 @@ def woke_words(head: str) -> str:
     if m:
         kind = m.group(1)
         return f"I had made a promise in {kind}" if m.group(2) == "made a promise" else f"{kind} answered something I was holding"
-    return _plain(unblinded(head), 160) or "not recorded"
+    if re.match(r"my \w+ signal to ", head):
+        return "a signal I had sent my body was settled"
+    return _WOKE_CODES.get(code or "", "something had changed")
 
 
 def _did_words(segments: Sequence[str], texts: Mapping[str, str]) -> str | None:
@@ -101,14 +117,11 @@ def _did_words(segments: Sequence[str], texts: Mapping[str, str]) -> str | None:
         m = re.match(r"move (curiosity_focus|take_on|commission_look|steer)\b(.*)", seg, re.DOTALL)
         if m:
             kind, rest = m.group(1), m.group(2).strip()
-            quoted = re.search(r"(['\"])(.*)\1", rest, re.DOTALL)
-            why = _plain(unblinded(quoted.group(2) if quoted else ""), 130)
-            if kind == "curiosity_focus":
-                return f'I asked: "{why}"'
             if kind == "take_on":
                 held = texts.get(rest.split(" ", 1)[0].rstrip(":"))
-                return "I took on " + (f'"{held}"' if held else "something I was holding") + (f": {why}" if why else "")
-            return ("I asked for a closer look" if kind == "commission_look" else "I changed a look under way") + (f": {why}" if why else "")
+                return "I took on " + (f'"{held}".' if held else "something I was holding.")
+            return {"curiosity_focus": "I asked my curiosity a question.", "commission_look": "I asked for a closer look.",
+                    "steer": "I changed a look under way."}[kind]
         if seg.startswith("move refused: curiosity already has a focus") or seg.startswith("move refused: one of my questions"):
             return None  # only a queue that was full
         if seg.startswith("move refused:"):
@@ -148,7 +161,7 @@ def build_prime_day(rows: Sequence[Mapping[str, Any]], readings: Sequence[PrimeR
     events: list[PrimeEventDayV1] = []
     last: PrimeReadingV1 | None = None
     for row in rows:
-        note, _ = split_wake(row["outcome_note"])
+        note, wake = split_wake(row["outcome_note"])
         if row["verb"] == "infer":
             segments = [s.strip() for s in note.split(" | ")]
             if not segments[0].startswith("woke:"):
@@ -156,11 +169,11 @@ def build_prime_day(rows: Sequence[Mapping[str, Any]], readings: Sequence[PrimeR
             rec = by_act.get(row["act_id"])
             last = rec or last
             thoughts.append(PrimeThoughtDayV1(
-                act_id=row["act_id"], at=row["opened_at"], woke=woke_words(segments[0][len("woke:"):].strip()),
-                reading=(unblinded(rec.reading) or None) if rec else None,
-                took_up=[_plain(unblinded(h.text)) for h in rec.took_up] if rec else [],
-                let_go=[_plain(unblinded(h.text)) + (f" ({_plain(unblinded(h.why))})" if h.why else "")
-                        for h in rec.let_go if h.text] if rec else [],
+                act_id=row["act_id"], at=row["opened_at"], woke=woke_words(segments[0][len("woke:"):].strip(), wake.get("wake_reason")),
+                reading=(unblinded(rec.reading) or None) if rec and not rec.test_in_view else None,
+                withheld=bool(rec and rec.test_in_view),
+                took_up=[_plain(unblinded(h.text)) for h in rec.took_up] if rec and not rec.test_in_view else [],
+                let_go=[_plain(unblinded(h.text)) for h in rec.let_go if h.text] if rec else [],
                 did=_did_words(segments[1:], texts)))
             continue
         held = texts.get(str(row["object_ref"]).split(":", 1)[1])
@@ -202,7 +215,10 @@ def prime_section(day: PrimeDayV1 | None, tz: ZoneInfo) -> str:
     if quiet:
         out.append(f"- {len(quiet)} more thought{'s' if len(quiet) != 1 else ''} changed nothing: "
                    + ", ".join(at(t.at) for t in quiet) + ".")
-    missing = sum(1 for t in day.thoughts if not t.reading)
+    withheld = sum(1 for t in day.thoughts if t.withheld)
+    if withheld:
+        out.append(f"(My words for {withheld} of these thoughts are left out, because a test I am part of was in view.)")
+    missing = sum(1 for t in day.thoughts if not t.reading and not t.withheld)
     if day.readings_error:
         out.append(f"(My own words for these thoughts could not be read: {day.readings_error}. Only what I did is shown.)")
     elif missing:

@@ -35,6 +35,7 @@ from fastapi import APIRouter, HTTPException
 
 from orion.orion_day.brief import OrionDayEmptyError, build_orion_day_brief, build_orion_day_request
 from orion.orion_day.store import fetch_letter
+from orion.orion_day.window import orion_day_window
 from orion.prime.readings import PRIME_READINGS_KEY
 from orion.schemas.orion_day import (
     ORION_DAY_ORDER_PATH,
@@ -50,6 +51,7 @@ logger = logging.getLogger("orion-hub.orion_day_order")
 
 # Orion's self ledgers as Hub sees them (docker-compose.yml mounts /mnt/orion-fcc read-only).
 ORION_SELF_DIR = "/mnt/orion-fcc/self"
+BUILT_TIMEOUT_SEC = 20.0
 
 # The brief's own cap (OrionDayRunBriefV1.missed_letters max_length).
 MAX_MISSED_LETTERS = 7
@@ -216,6 +218,26 @@ class OrionDayOrderDesk:
             raise LookupError("redis_unavailable")
         return list(await redis.lrange(PRIME_READINGS_KEY, 0, -1))
 
+    async def _read_built(self, day: date) -> Callable[[datetime, datetime], Awaitable[Any]] | None:
+        """GitHub is read here, before a database connection is held, and for at most BUILT_TIMEOUT_SEC: Prime's order waits
+        45 s for the whole answer. The gather gets the result, or the error so the letter names the gap."""
+        if self._built_reader is None:
+            return None
+        window = orion_day_window(day)
+        result, error = None, None
+        try:
+            result = await asyncio.wait_for(self._built_reader(window.window_start, window.window_end), BUILT_TIMEOUT_SEC)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("orion_day_built_failed date=%s err=%s", day, type(exc).__name__)
+            error = exc
+
+        async def ready(_start: datetime, _end: datetime) -> Any:
+            if error is not None:
+                raise error
+            return result
+
+        return ready
+
     # --- status ------------------------------------------------------------------------------
 
     async def status(self, letter_date: date) -> OrionDayLetterStatusV1:
@@ -271,6 +293,7 @@ class OrionDayOrderDesk:
         except DurableUnavailable as exc:
             return self._result(order, "unavailable", detail=f"durable_runs: {exc}")
         missed = missed_letters_for(order, days_with_letter=days_with_letter)
+        built_reader = await self._read_built(day)
         try:
             async with pool.acquire() as conn:
                 brief = await build_orion_day_brief(
@@ -280,7 +303,7 @@ class OrionDayOrderDesk:
                     organ_roundup=self.organ_roundup_enabled,
                     body_change_reviews=self.body_change_reviews_enabled,
                     prime_readings=self._prime_readings if self._redis_provider else None,
-                    built_reader=self._built_reader, self_dir=self._self_dir,
+                    built_reader=built_reader, self_dir=self._self_dir,
                 )
         except OrionDayEmptyError:
             return self._result(order, "empty_day", run_id=None, detail="the day holds nothing to write about")

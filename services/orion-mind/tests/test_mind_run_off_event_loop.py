@@ -181,8 +181,10 @@ def test_a_run_whose_caller_left_before_it_started_is_never_run(monkeypatch):
     assert ran == ["next"]
 
 
-def test_a_caller_that_times_out_over_http_while_waiting_is_skipped(monkeypatch):
-    """The same over a real socket: an httpx read timeout, as orion-thought has, must reach is_disconnected()."""
+@pytest.mark.parametrize("body_kb", [0, 300])
+def test_a_caller_that_times_out_over_http_while_waiting_is_skipped(monkeypatch, body_kb):
+    """The same over a real socket: an httpx read timeout, as orion-thought has, must reach is_disconnected().
+    uvicorn stops reading a connection with more than 64 KB unread, so a large body is its own case."""
     ran = []
     release = threading.Event()
 
@@ -203,8 +205,9 @@ def test_a_caller_that_times_out_over_http_while_waiting_is_skipped(monkeypatch)
             port = server.servers[0].sockets[0].getsockname()[1]
 
             async def post(name, timeout):
+                payload = _req(name).model_dump(mode="json") | {"snapshot_inputs": {"user_text": "x" * 1024 * body_kb}}
                 async with httpx.AsyncClient(timeout=timeout) as client:
-                    return await client.post(f"http://127.0.0.1:{port}/v1/mind/run", json=_req(name).model_dump(mode="json"))
+                    return await client.post(f"http://127.0.0.1:{port}/v1/mind/run", json=payload)
 
             first = asyncio.create_task(post("first", 10))
             while not ran:

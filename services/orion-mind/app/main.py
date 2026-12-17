@@ -353,6 +353,9 @@ async def mind_run(body: MindRunRequestV1, request: Request) -> MindRunResultV1:
     # must not let the next run start beside a thread that is still calling models.
     lane, lock = ("live", _MIND_LIVE_LOCK) if carries_live_turn(body) else ("background", _MIND_RUN_LOCK)
     asked = time.monotonic()
+    # Asked once before the wait too: it starts uvicorn reading this connection again. With more than 64 KB of body it
+    # had stopped, and a caller that hung up while we waited still looked present below.
+    await request.is_disconnected()
     await lock.acquire()
     waited_ms = (time.monotonic() - asked) * 1000.0
     try:

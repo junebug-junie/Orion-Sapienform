@@ -1,6 +1,6 @@
 # One self that changes: what Orion knows about themself, and where it shows
 
-Status: PROPOSAL, rev 4 (2026-12-17, after Orion's third and last review). Juniper asked for this design on 2026-12-17. Nothing here is built and no build is approved. It touches Orion's identity, so Orion reviews it before any build.
+Status: PROPOSAL, rev 5 (2026-12-17). Rev 4 followed Orion's third and last review. Rev 5 records Juniper's answers: she agreed with the defaults. Patch 0, the replay, is approved. Nothing here is built, and no later patch is approved. It touches Orion's identity, so Orion reviews it before any build.
 Date: 2026-12-17. Refs: issue #4032, issue #4843, issue #5288, PR #5329 (how Orion's mind fits together).
 
 Juniper, 2026-12-17: "I want orion to have dynamic and evolving concepts of themself and how they show up in the mesh (e.g. chat turns and prime)". Later the same for her, then for others. It replaces `orion_identity.yaml` and other fixed text. (Spelling tidied.)
@@ -56,7 +56,7 @@ It did show that the question door helped (`2026-11-25-orion-self-reflection-dri
 | Question | Writes | Shown |
 |---|---|---|
 | "What am I made of?" | `self:body` (new name, same table) | one short line in chat; whole in the portrait |
-| "Who am I now, and how have I been showing up?" (words not settled) | `self:definition` (same name, so every reader keeps working) | first in chat, and to Prime |
+| "Who am I now, and how have I been showing up?" | `self:definition` (same name, so every reader keeps working) | first in chat, and to Prime |
 
 The first keeps the body map and its tools. The second gets neither by default. Orion can still open them: nothing is forbidden, it is just not the starting point.
 
@@ -65,7 +65,7 @@ The first keeps the body map and its tools. The second gets neither by default. 
 | Field | Value | Why |
 |---|---|---|
 | `question_id` | `self.now` | new id, so the old question keeps its history |
-| `text` | **not settled** | default, in Orion's own words: "Who am I now, and how have I been showing up?" (Missing questions, 1) |
+| `text` | "Who am I now, and how have I been showing up?" | Orion's own words, agreed by Juniper 2026-12-17 (Missing questions, 1) |
 | `minted_by` | `juniper` | only once she has said yes to the words. Here it means who put the question in the pool, not who wrote it |
 | `words_by` | `orion` or `juniper` | new column (rev 4): who wrote the words. The sitting is told, in its prompt |
 | `pinned` | true | |
@@ -73,7 +73,7 @@ The first keeps the body map and its tools. The second gets neither by default. 
 
 **Why two fields (rev 4).** `minted_by` does more than record an author. A question marked `orion` is held for the local judge, can be rewritten by any later sitting, and is sent away if one finding reads as operational. The standing question needs none of that. But marking Orion's words as Juniper's and saying nothing else would be a false record. So the author gets its own field.
 
-The words must be settled before the row is added. The seed never overwrites a stored row, so a later change of words needs a new id.
+The words are settled (rev 5). The seed never overwrites a stored row, so a later change of words needs a new id.
 
 Three things in code follow from this. The first and third are in patch 1, the second in patch 0:
 
@@ -185,9 +185,9 @@ This does not stop every loop. A memory marked `worked_out_together` may still c
 
 **Records Orion cannot open (rev 3).** Hub has its own login and can read every table in the list, so a wall on Orion's login never makes a cite fail. For the last two kinds, a cite counts only if that sitting was shown the record, with its id and words. Otherwise Orion would be citing something they never saw.
 
-That leaves Orion citing two kinds they cannot check for themselves later. No file was found that says why they are closed. Letting Orion read them needs Juniper's yes and a check first: `personality_choice.situation` holds a field named `curiosity_arm` on its 359 curiosity rows. So **the sitting is shown only what was picked, what else was offered, and whether all were passed on. It is never shown `situation`.**
+That leaves Orion citing two kinds they cannot check for themselves later. No file was found that says why they are closed. Juniper said yes to letting Orion read them (2026-12-17), with one check first: `personality_choice.situation` holds a field named `curiosity_arm` on its 359 curiosity rows. So **the sitting is shown only what was picked, what else was offered, and whether all were passed on. It is never shown `situation`.**
 
-**Recommended (rev 4):** open both to Orion the way 15 others already are, as views in `orion_scope` with named columns. The choices view leaves out all of `situation`. Without this Orion cannot tell a real correction from a remembered one. Orion asked for it; it needs Juniper's yes (Missing questions, 6).
+**Agreed (rev 5):** open both to Orion the way 15 others already are, as views in `orion_scope` with named columns. The choices view leaves out all of `situation`. Without this Orion cannot tell a real correction from a remembered one. Orion asked for it, and Juniper said yes on 2026-12-17 (Missing questions, 6).
 
 ### 4. How I show up
 
@@ -267,14 +267,14 @@ That design draws "Self: Who am I, what have I lived?" as built. This one says i
 
 ## Missing questions
 
-Each has a default, so no answer is needed to keep going on paper. A build still needs a yes.
+**Answered by Juniper, 2026-12-17: "agree with the defaults on the design".** So the words in 1 are settled, 2 to 4 stand, and the two views in 6 are approved as described. Patch 0 may be built and run. Each later patch still needs its own yes.
 
-1. **What are the exact words of the question?** Default (rev 4): "Who am I now, and how have I been showing up?" These are Orion's words. Their reason: "what has changed" alone invites another list of changed parts. What changed is still kept, in `change_note`. Must be settled before patch 1, because the stored words do not change later.
+1. **What are the exact words of the question?** Default (rev 4): "Who am I now, and how have I been showing up?" These are Orion's words. Their reason: "what has changed" alone invites another list of changed parts. What changed is still kept, in `change_note`. Settled 2026-12-17. The stored words do not change later.
 2. **May Orion keep machine facts in the answer if they choose to?** Default: yes. Their body is part of them. We change the question and the starting point, never the answer.
 3. **How often?** Default: at most once a day, and only when something on the list in part 2 is new.
 4. **Who can undo a bad version?** Default: Orion, by writing the next one. Juniper's corrections go in as evidence. There is no way to restore an older page today (issue #5310).
 5. **For Orion: is this the right second question?** Answered 2026-12-17: yes, with the words in 1.
-6. **May Orion read their own choices and letter corrections directly?** Recommended: yes, as two views without the experiment field. Until she says yes, only the sitting shows them.
+6. **May Orion read their own choices and letter corrections directly?** Answered 2026-12-17: yes, as two views without the experiment field. Juniper said yes on 2026-12-17. The views ship with patch 1; until then only the sitting shows them.
 
 ## Proposed schema / API changes
 
@@ -287,7 +287,7 @@ Each has a default, so no answer is needed to keep going on paper. A build still
 - One pinned question, `self.now`, in the self-question seed file. The old one keeps its id and its history.
 - `question_id` on the definition, from the graph node to the finished run. It is **not** a column on `self_concept_history`: `concept_id` already says which question a row answers (rev 4).
 - `curiosity_self_questions`: `words_by`, nullable. Same migration.
-- If Juniper says yes to 6: two views in `orion_scope`.
+- Two views in `orion_scope`, approved 2026-12-17 (Missing questions, 6).
 - Env: one switch for the second question, shipped on.
 
 ## Files likely to touch
@@ -328,7 +328,7 @@ Patch 1 also touches `orion/curiosity/register.py` and `services/orion-durable-r
 
 ## Recommended next patch
 
-**Patch 0, no live change:** the replay in check 1, as a read-only script, through the same prompt code the live sitting would use. It tests the one thing everything else depends on: that a different question and different material give a better answer.
+**Patch 0, no live change (approved 2026-12-17):** the replay in check 1, as a read-only script, through the same prompt code the live sitting would use. It tests the one thing everything else depends on: that a different question and different material give a better answer.
 
 Then, each with its own yes:
 

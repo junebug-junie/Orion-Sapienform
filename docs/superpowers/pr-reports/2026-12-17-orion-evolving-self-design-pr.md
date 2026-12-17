@@ -23,7 +23,7 @@ Nothing in the running system. It adds a design page for Juniper and Orion to re
 
 ## What this does not do
 
-- It approves no build. Each patch needs its own yes from Juniper.
+- It builds nothing. Juniper agreed with the defaults on 2026-12-17: the words of the question, the two read-only views, and patch 0, the replay. Each later patch still needs its own yes.
 - It changes nothing Orion wrote.
 - It does not put the self in front of Prime until the attention winner test has ended.
 
@@ -49,7 +49,7 @@ In the design page, with the date and source of each number.
 
 ## Schema / bus / API changes
 
-- None here. The design proposes three nullable columns on `self_concept_history`, one on `curiosity_self_questions` (who wrote the words), and two read-only views for Orion if Juniper says yes.
+- None here. The design proposes three nullable columns on `self_concept_history`, one on `curiosity_self_questions` (who wrote the words), and two read-only views for Orion, which Juniper agreed to on 2026-12-17.
 
 ## Env/config changes
 

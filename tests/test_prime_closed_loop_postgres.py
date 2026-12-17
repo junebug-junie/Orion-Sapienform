@@ -37,6 +37,7 @@ from uuid import uuid4
 
 import pytest
 
+from orion.prime.agenda_view import named_in
 from orion.prime.wake import split_wake
 
 REPO = Path(__file__).resolve().parents[1]
@@ -489,7 +490,9 @@ async def _found_and_answered(lp, prime, explorers, owner) -> None:
     section = lp.model.calls[0]["user_prompt"].split("WHAT YOUR PROCESSES ARE DOING", 1)[1]
     assert re.search(rf"- thread_id {thread.thread_id} \(ready for you.*it started this thought", section), "e: the frame does not show the thread"
     newest = next(i for i in agenda.items if i.finding_id == found[-1]["finding_id"])
-    assert f"item_id {newest.item_id}: {newest.label}" in section, "e: its newest finding is not in the frame"
+    told = next((x for x in section.splitlines() if f"item_id {newest.item_id}: " in x), None)
+    assert told is not None, "e: its newest finding is not in the frame"
+    assert named_in(newest.label) and not any(r in told for r in named_in(newest.label)), f"e: the finding is told in bare ids: {told}"
 
     # f. Prime's answer is on the agenda: the thread kept, one thing to avoid, one look asked for.
     kept = {i.item_id for i in agenda.items if i.outcome == "kept"}

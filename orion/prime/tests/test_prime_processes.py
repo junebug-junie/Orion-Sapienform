@@ -9,7 +9,7 @@ import pytest
 from orion.prime import agenda as ag
 from orion.prime import agenda_acts as aa
 from orion.prime.answers import read_answers, read_look, read_steer
-from orion.prime.processes import refs_to_open, ITEMS_SHOWN, LOOKS_SHOWN, THREADS_SHOWN, ProcessInputs, Shown, process_lines
+from orion.prime.processes import HEADER, ITEMS_SHOWN, LOOKS_SHOWN, SECTION_MAX, THREADS_SHOWN, ProcessInputs, Shown, process_lines, refs_to_open
 from orion.prime.state import PrimeStateV1
 from orion.prime.tests.test_prime_agenda import H, T0, admit, finding, item, say, thread
 from orion.prime.thought import CommissionLookMoveV1, FrameInputs, SteerMoveV1, apply_answer, build_frame, parse_answer, system_prompt
@@ -109,6 +109,19 @@ def test_a_finding_is_told_in_words_and_never_as_a_bare_id():
     line = next(x for x in got.splitlines() if "item_id" in x)
     assert "“the dock was moved” and memory episode a4cba5db are joined through “charger”" in line and one not in line
     assert f"the dock was moved [{one}]" in got       # the ref to copy stays whole
+
+
+def test_findings_are_cut_only_when_the_section_is_full():
+    long = "a-thing-with-a-name-as-long-as-a-real-id"
+    about = [[f"t:{n}-{m}-{long}" for m in range(3)] for n in range(THREADS_SHOWN)]
+    words = {r: "w" * 300 for refs in about for r in refs}
+    few, _ = text(agenda=admit(finding("f", about[0], kind="contradiction", label="x" * 300)), labels=words)
+    assert "x" * 250 in few
+    many = admit(*(finding(f"f{n}-{k}", about[n], kind="contradiction", label="x" * 300) for n in range(THREADS_SHOWN) for k in range(ITEMS_SHOWN)))
+    looks = [row(f"w{n}", "failed", reason="r" * 300) for n in range(9)]
+    got, shown = text(agenda=many, labels=words, looks=looks, warm=list(words))
+    assert len(HEADER) + 1 + len(got) <= SECTION_MAX and "x" * 250 not in got and "x" * 100 in got
+    assert len(shown.threads) == THREADS_SHOWN and len(shown.items) == THREADS_SHOWN * ITEMS_SHOWN
 
 
 def test_what_is_left_out_is_counted_and_can_not_be_answered():

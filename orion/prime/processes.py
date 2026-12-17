@@ -21,7 +21,9 @@ HEADER = "WHAT YOUR PROCESSES ARE DOING"
 WINDOW_HOURS = 6
 WARM_SHOWN, LOOKS_SHOWN, THREADS_SHOWN, ITEMS_SHOWN, REFS_SHOWN, REGIONS_SHOWN = 6, 4, 6, 3, 3, 5
 LABEL_SHOWN = 160
-FINDING_SHOWN, WORDS_SHOWN = 260, 60     # a finding in words, and the words of one record in it
+SECTION_MAX = 9000
+# Characters of a finding, of one record's words in it, and of the words beside a thing a thread is about. The first that fits SECTION_MAX is used.
+THREAD_SIZES = ((260, 60, 90), (160, 40, 60), (110, 30, 0))
 LONG_CHANGED = timedelta(hours=24)
 
 # Said to Prime, short. orion/prime/agenda_view.py says the same names to Juniper. One test holds both to the schema.
@@ -79,9 +81,9 @@ def _count(n: int, one: str, many: Optional[str] = None) -> str:
     return f"{n} {one if n == 1 else many or one + 's'}"
 
 
-def _words_of(ref: str, inputs: ProcessInputs) -> str:
+def _words_of(ref: str, inputs: ProcessInputs, cap: int = 90) -> str:
     """A ref to copy, with its words when it opened."""
-    words = _cut(inputs.labels.get(ref), 90)
+    words = _cut(inputs.labels.get(ref), cap) if cap else ""
     return f"{words} [{ref}]" if words else f"[{ref}]"
 
 
@@ -161,8 +163,9 @@ def refs_to_open(agenda: PrimeAgendaV1) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def _thread_line(t: AgendaThreadV1, items: Mapping[str, AgendaItemV1], now: datetime, shown: Shown, inputs: ProcessInputs) -> list[str]:
-    woke = inputs.woke_thread
+def _thread_line(t: AgendaThreadV1, items: Mapping[str, AgendaItemV1], now: datetime, shown: Shown, inputs: ProcessInputs,
+                 sizes: tuple[int, int, int]) -> list[str]:
+    woke, (finding_max, words_max, about_max) = inputs.woke_thread, sizes
     shown.threads.add(t.thread_id)
     how = RIPE_WORDS.get(t.ripe_reason or "", "ready for you") if t.state == "ripe" else \
         f"you saw it {_age(now, t.taken_up_at)} ago, nothing new" if t.taken_up_at else "forming"
@@ -179,14 +182,15 @@ def _thread_line(t: AgendaThreadV1, items: Mapping[str, AgendaItemV1], now: date
     shown.refs.update(core)
     mine = sorted((items[x] for x in t.item_ids if x in items and items[x].kind == "finding"
                    and (items[x].state == "open" or items[x].outcome == "kept")), key=lambda i: (i.finding_id in against, i.finding_id in new, i.n), reverse=True)
-    lines = [f"- thread_id {t.thread_id} ({how}), open {_age(now, t.opened_at)}. Support: {t.support_count}{beside}. About {', '.join(_words_of(r, inputs) for r in core)}"]
+    lines = [f"- thread_id {t.thread_id} ({how}), open {_age(now, t.opened_at)}. Support: {t.support_count}{beside}. About {', '.join(_words_of(r, inputs, about_max) for r in core)}"]
+    labels = {r: _cut(w, words_max) for r, w in inputs.labels.items()}
     for i in mine[:ITEMS_SHOWN]:
         shown.items.add(i.item_id)
         marks = [w for w, on in (("a region that changed, it can be accepted", i.region_id is not None), ("kept", i.outcome == "kept"),
                                  (f"you said {i.direction.action}" if i.direction and i.direction.by == "prime" else
                                   f"Juniper said {i.direction.action}" if i.direction else "", i.direction is not None and i.outcome != "kept"),
                                  ("its work closed before any answer", i.prime_answer == "none_before_close")) if on]
-        lines.append(f"    item_id {i.item_id}: {_cut(say(i.label, i.refs, {r: _cut(w, WORDS_SHOWN) for r, w in inputs.labels.items()}), FINDING_SHOWN)}" + (f" ({'; '.join(marks)})" if marks else ""))
+        lines.append(f"    item_id {i.item_id}: {_cut(say(i.label, i.refs, labels), finding_max)}" + (f" ({'; '.join(marks)})" if marks else ""))
     if len(mine) > ITEMS_SHOWN:
         lines.append(f"    ({len(mine) - ITEMS_SHOWN} older ones are not shown)")
     return lines
@@ -200,7 +204,7 @@ def threads_to_show(agenda: PrimeAgendaV1) -> list[AgendaThreadV1]:
     return [*ripe, *rest]
 
 
-def _thread_lines(inputs: ProcessInputs, now: datetime, shown: Shown) -> list[str]:
+def _thread_lines(inputs: ProcessInputs, now: datetime, shown: Shown, sizes: tuple[int, int, int] = THREAD_SIZES[0]) -> list[str]:
     a = inputs.agenda
     if a is None:
         return [f"THREADS FORMING: your agenda could not be read ({inputs.agenda_error or 'not read'}), so no thread can be answered now"]
@@ -210,7 +214,7 @@ def _thread_lines(inputs: ProcessInputs, now: datetime, shown: Shown) -> list[st
     if inputs.findings_error:
         lines.append(f"  (the explorers' newest findings could not be read: {_cut(inputs.findings_error, 120)})")
     for t in live[:THREADS_SHOWN]:
-        lines += _thread_line(t, items, now, shown, inputs)
+        lines += _thread_line(t, items, now, shown, inputs, sizes)
     known = inputs.findings_error is None or inputs.findings_read
     if not live:
         lines.append("  no thread is open" + ("" if inputs.findings_error is None else " in what was read before" if known else " that is known of"))
@@ -267,8 +271,11 @@ def _body_line(inputs: ProcessInputs) -> str:
 
 def process_lines(inputs: ProcessInputs, now: datetime) -> tuple[list[str], Shown]:
     shown = Shown(at=now)
-    lines = [*_warm_lines(inputs, shown), *_look_lines(inputs, now, shown), *_thread_lines(inputs, now, shown), *_mesh_lines(inputs, now),
-             _body_line(inputs)]
+    before, after = [*_warm_lines(inputs, shown), *_look_lines(inputs, now, shown)], [*_mesh_lines(inputs, now), _body_line(inputs)]
+    for sizes in THREAD_SIZES:
+        lines = [*before, *_thread_lines(inputs, now, shown, sizes), *after]
+        if len("\n".join([HEADER, *lines])) <= SECTION_MAX:
+            break
     # A look Prime asked for is answered by its request_id. The rules ask for its row.
     shown.items |= {i.item_id for i in (inputs.agenda.items if inputs.agenda else []) if i.kind == "request" and i.request_id in shown.requests}
     return lines, shown

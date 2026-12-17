@@ -278,7 +278,7 @@ def _now_check(state: PrimeStateV1, data: dict) -> tuple[str, bool, str]:
 def _processes_check() -> tuple[str, bool, str]:
     """More of everything than the section shows: it stays bounded, and says how many are left out."""
     from orion.prime import agenda as ag
-    from orion.prime.processes import HEADER, ITEMS_SHOWN, LOOKS_SHOWN, THREADS_SHOWN, ProcessInputs, process_lines
+    from orion.prime.processes import HEADER, ITEMS_SHOWN, LOOKS_SHOWN, THREADS_SHOWN, ProcessInputs, process_lines, refs_to_open
     from orion.schemas.agenda import LOOKS_OPEN_MAX, AgendaFindingV1, CommissionedLookV1
     from orion.schemas.exploration import Domain
 
@@ -289,7 +289,7 @@ def _processes_check() -> tuple[str, bool, str]:
     for n in range(len(held) * 2 * ITEMS_SHOWN):
         about = held[n % len(held)]
         agenda = ag.admit(agenda, [AgendaFindingV1(
-            finding_id=f"{n:032x}", kind="connection", things=[about, ref("experience", n)], evidence_refs=[ref("experience", n)], source_keys=[ref("experience", n)],
+            finding_id=f"{n:032x}", kind="connection", things=[about, ref("experience", n), ref("graph_node", n)], evidence_refs=[ref("experience", n)], source_keys=[ref("experience", n)],
             upstream=ref("experience", n), linked_refs=[], hub_things=[], chain_id=f"{n:032x}", started_by_prime=False, names_prime_act=None, measure=1.0,
             found_at=now, label="x" * 300, start_ref=about, domain="memory")], held=held, now=now)
     for n in range(LOOKS_OPEN_MAX):
@@ -302,7 +302,7 @@ def _processes_check() -> tuple[str, bool, str]:
     warm = [ref("graph_node", n) for n in range(50)]
     census = {d: {"regions": 22, "looked_at": 10, "counts": {"steady": 6, "changed": 2, "not_calibrated": 2}, "unavailable": ["one", "two"]}
               for d in domains}
-    lines, shown = process_lines(ProcessInputs(agenda=agenda, warm=warm, labels={w: "z" * 300 for w in warm}, looks=looks, census={"regions_unread": None, **census},
+    lines, shown = process_lines(ProcessInputs(agenda=agenda, warm=warm, labels={r: "z" * 300 for r in [*warm, *refs_to_open(agenda)]}, looks=looks, census={"regions_unread": None, **census},
                                                regions=[], body=[{"series_id": f"series_{n}", "rows": 9, "nats": 0.1} for n in range(40)]), now)
     size = len("\n".join([HEADER, *lines]))
     ok = size <= PROCESSES_CHAR_CAP and len(shown.threads) == THREADS_SHOWN < len(agenda.threads) and len(shown.requests) == LOOKS_SHOWN

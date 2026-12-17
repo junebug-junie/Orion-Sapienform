@@ -77,6 +77,9 @@ _FENCE_RE = re.compile(r"```(?:json)?\s*\n(.*?)\n\s*```", re.S | re.I)
 #                         chat_turn       the turn's words: chat_history_log prompt/response by id = source_ref;
 #                                         the payload only names the speaker
 #                       (gpu_wait, retro_play, office_session and dream_cycle payloads already carry their facts.)
+#                       A prime_thought's list of what else was waiting (``wake_also``, up to 2,400 characters of ids) and
+#                       its two counts are left out: they say nothing the thought did, and the list would crowd out the
+#                       other cited records (issue #5321). Why it woke stays. Only prime_thought has these keys.
 #   act                 text: actor verb object: outcome note           detail: none
 #   dream_cycle         text: trigger, status, link count, the note
 #                       detail: when it started (Denver) and how many pairs it declined (dream_cycle.no_link_count)
@@ -98,7 +101,7 @@ RESOLVE_SQL: dict[str, str] = {
     "experience": (
         "SELECT e.event_id AS id, coalesce(e.source_kind, '') || ': ' || coalesce(e.label, '') "
         "|| coalesce(' [' || e.verdict || ']', '') AS text, left(concat_ws(' ', "
-        "'at ' || " + _DENVER_AT.format(col="e.occurred_at") + " || ';', coalesce(e.payload_json::text, ''), "
+        "'at ' || " + _DENVER_AT.format(col="e.occurred_at") + " || ';', coalesce((CASE WHEN jsonb_typeof(e.payload_json) = 'object' THEN e.payload_json - ARRAY['wake_also', 'wake_also_cut', 'wake_dropped'] ELSE e.payload_json END)::text, ''), "
         "CASE e.source_kind "
         "WHEN 'curiosity_run' THEN (SELECT 'what the run found: ' || (s.detail->>'finding_text') "
         "FROM substrate_durable_run_state s WHERE s.run_id = e.source_ref AND s.workflow = 'curiosity.investigate' "

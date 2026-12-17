@@ -46,6 +46,15 @@ from orion.schemas.grammar import (
     GrammarProvenanceV1,
 )
 
+# The longest close note the ledger stores (grammar_acts.outcome_note). The writer (orion/grammar/act_ledger.py)
+# cuts here, at the end of the note (issue #5321).
+ACT_NOTE_MAX = 4200
+# Put in front of a failed act's note when the model host was resting (act_ledger.close_act), so it counts against the limit.
+RESTING_VOID_NOTE = "void:host_resting Orion's model host was resting in this window (censored, not graded)"
+# The longest note any producer may send: ``act_closed_event`` cuts here, so the words above never push a note's end off.
+# Prime's thought note is the longest, up to 3,967 characters (prime_loop.py adds its cap up from its parts; a test there
+# holds it under this number), with why it woke as its last part, so a cut would lose that first.
+PRODUCER_NOTE_MAX = ACT_NOTE_MAX - len(f"{RESTING_VOID_NOTE}: ")
 JUNIPER_REPLY_HORIZON_SEC = 1800.0
 JUNIPER_REPLY_BASIS = (
     "juniper_replied by 1800s: median time from Orion's reply to Juniper's next turn start over 60d "
@@ -164,7 +173,8 @@ def act_closed_event(
     source_service: str,
     source_component: str,
     note: str = "",
-    # How much of the note is kept. Prime's thought act lists up to 12 episode ids after its 500-character note.
+    # How much of the note is kept, at most PRODUCER_NOTE_MAX. Prime's thought act lists up to 12 episode ids after its
+    # 500-character note, then why it woke.
     note_cap: int = 500,
     # False when the act could not run (ActOutcomeV1.ran), from the producer's structured state; None = not said.
     ran: bool | None = None,
@@ -177,7 +187,7 @@ def act_closed_event(
 ) -> GrammarEventV1:
     ts = at or _now()
     closed = act.model_copy(update={
-        "outcome": ActOutcomeV1(value=1.0 if produced else 0.0, observed_at=ts, source="producer", note=note[:note_cap],
+        "outcome": ActOutcomeV1(value=1.0 if produced else 0.0, observed_at=ts, source="producer", note=note[:min(note_cap, PRODUCER_NOTE_MAX)],
                                 **({"ran": False} if ran is False else {})),
         "cost": cost,
     })

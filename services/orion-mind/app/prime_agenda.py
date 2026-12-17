@@ -485,13 +485,9 @@ class AgendaSide:
 
     async def _tell_accepts(self) -> None:
         """An accepted change is also told to orion-prediction, or the sentinel would report it again. Asked first whether it has it, so a lost
-        reply does not accept a second, newer change."""
+        reply does not accept a second, newer change. For the same reason an accept is not sent any more after ACCEPT_TRIED_FOR."""
         now, base = self.clock(), str(getattr(self.s, "PRIME_PREDICTION_URL", "") or "").strip().rstrip("/")
         todo = [i for i in self.agenda.items if i.outcome == "accepted" and i.region_id and i.item_id not in self._accepts_done]
-        for i in [i for i in todo if now - i.closed_at > ACCEPT_TRIED_FOR]:
-            logger.warning("prime_accept_given_up region=%s: the sentinel was not told, so it may report the change again", i.region_id)
-            self._accepts_done.add(i.item_id)
-        todo = [i for i in todo if i.item_id not in self._accepts_done]
         if not todo or not base or (self._accepts_tried_at and now - self._accepts_tried_at < timedelta(seconds=FINDINGS_READ_SEC)):
             return
         self._accepts_tried_at = now
@@ -505,6 +501,10 @@ class AgendaSide:
             newest = max(mine, key=lambda i: i.closed_at)
             at = has.get(region)
             if not at or datetime.fromisoformat(at.replace("Z", "+00:00")) < newest.closed_at:
+                if now - newest.closed_at > ACCEPT_TRIED_FOR:
+                    logger.warning("prime_accept_given_up region=%s: the sentinel was not told, so it may report the change again", region)
+                    self._accepts_done |= {i.item_id for i in mine}
+                    continue
                 by = newest.direction.by if newest.direction else "prime"
                 try:    # the short timeout: this runs inside a tick
                     await asyncio.to_thread(self._post_use, f"{base}/scouts/regions/{urllib.parse.quote(region, safe='')}/accept",

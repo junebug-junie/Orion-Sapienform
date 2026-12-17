@@ -686,6 +686,23 @@ def test_an_accept_that_did_not_arrive_is_sent_again():
     assert len(rt.posts) == 1
 
 
+@pytest.mark.parametrize("told", [True, False])
+def test_a_restart_gives_up_an_old_accept_only_when_the_sentinel_does_not_have_it(told, caplog):
+    rt = made([changed()], PRIME_PREDICTION_URL="http://pred")
+    plain, has = rt.get_json, {"at": None}
+    rt.get_json = lambda url: {"regions": [{"region_id": "chronicle:dock", "accepted": {"accepted_at": has["at"]} if has["at"] else None}]} \
+        if url == "http://pred/scouts/regions" else plain(url)
+    tick(rt)
+    accepted(rt)
+    if told:
+        has["at"] = rt.clock_box["now"].isoformat()
+    rt.posts.clear()
+    rt._accepts_done, rt._accepts_tried_at = set(), None      # what a restart loses
+    tick(rt, 60 * 3)
+    assert ("prime_accept_given_up" in caplog.text) is not told
+    assert rt.posts == [] and len(rt._accepts_done) == 1
+
+
 # --- HTTP
 
 

@@ -101,8 +101,14 @@ STORE_SQL = """
 UPDATE attention_win_offer SET question2_choices = %(choices)s::jsonb
  WHERE win_id = %(win_id)s AND counted AND question2_choices IS NULL
 """
+MODELS_SQL = """
+SELECT model, count(*) AS n, min(recorded_at) AS opens, max(recorded_at) AS closes FROM llm_call_usage
+ WHERE route IN ('prime', 'prime_starved') AND outcome = 'served' AND recorded_at > %(since)s AND recorded_at <= %(until)s
+ GROUP BY model ORDER BY count(*) DESC
+"""
+TEST_FILE = Path(__file__).resolve().parents[3] / "config/attention_win_test.json"
 FACT_SQLS = {"acts": ACTS_SQL, "thoughts": THOUGHTS_SQL, "woke": WOKE_SQL, "looked": LOOKED_SQL, "other_wants": OTHER_WANTS_SQL,
-             "focus": FOCUS_SQL}
+             "focus": FOCUS_SQL, "models": MODELS_SQL}
 
 Rows = Callable[..., Awaitable[list[dict[str, Any]]]]
 
@@ -180,6 +186,31 @@ async def dry_run(rows: Rows, test_id: str, now: datetime) -> list[str]:
     return out
 
 
+def known_changes(test_id: str) -> list[str]:
+    """Changes to Prime that no record shows, written down by hand for this test."""
+    kept = json.loads(TEST_FILE.read_text())
+    return list(kept.get("known_changes") or []) if kept["test_id"] == test_id else []
+
+
+async def guard_check(rows: Rows, test_id: str) -> str:
+    """Would the guard fire? Runs the reader's own query over the live thoughts, then again with one made-up later thought added
+    inside the query. Reads only, stores nothing, and touches no win, so it is safe while the test runs."""
+    started = (await rows(PROVEN_SQL, test_id=test_id, prefix=wo.REF_PREFIX, soon=f"{wo.PROOF_WAKE.total_seconds():.0f} seconds"))[0]["at"]
+    if started is None:
+        return "the clock has not started"
+    made_up = READS_SQL.replace("FROM prime_thought_attention WHERE", "FROM (SELECT thought_at, prime_reads FROM prime_thought_attention "
+                                "UNION ALL SELECT now() + interval '1 second', ARRAY['MADE UP']) thoughts WHERE", 1)
+    if made_up == READS_SQL:
+        raise RuntimeError("the reader's query changed shape, so this check tests nothing: update guard_check")
+    real, fake = await rows(READS_SQL, since=started), await rows(made_up, since=started)
+    if not real:
+        return "no thought since the start recorded what it could read: the guard has nothing to compare with yet"
+    if real[0]["at"] is not None:
+        return f"the guard has fired: what Prime reads changed at {real[0]['at']:%Y-%m-%d %H:%MZ}"
+    fires = fake[0]["at"] is not None and fake[0]["after"] == ["MADE UP"]
+    return f"live thoughts: no change. With one made-up change added: {'the guard fires' if fires else 'THE GUARD DOES NOT FIRE'}"
+
+
 async def load_facts(rows: Rows, test_id: str, st: dict[str, Any], now: datetime) -> wr.Facts:
     span = _span(st, now)
     got = {name: await rows(sql, **span, **({"names": TEST_TABLES} if name == "looked" else {})) for name, sql in FACT_SQLS.items()}
@@ -188,6 +219,7 @@ async def load_facts(rows: Rows, test_id: str, st: dict[str, Any], now: datetime
     return wr.Facts(test_id=test_id, started_at=st["started_at"], ended_at=span["until"], wins=wins,
                     changed_at=st["changed_at"], reads_before=st["reads_before"], reads_after=st["reads_after"],
                     reads_from=st["reads_from"], unrecorded=st["unrecorded"] or 0,
+                    known_changes=known_changes(test_id), models=got["models"],
                     acts=got["acts"], thoughts=got["thoughts"], woke=got["woke"], looked=[r["at"] for r in got["looked"]],
                     other_wants=got["other_wants"], focus={r["focus_id"]: r for r in got["focus"]})
 
@@ -441,6 +473,9 @@ async def main(a: argparse.Namespace) -> int:
     if a.dry_run:
         print("\n".join(await dry_run(db.rows, a.test_id, now)))
         return 0
+    if a.guard_check:
+        print(await guard_check(db.rows, a.test_id))
+        return 0
     if a.out is None:
         raise SystemExit("--final and --rehearse need --out")
     url = os.environ.get("ORION_BUS_URL")
@@ -464,6 +499,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true")
+    mode.add_argument("--guard-check", action="store_true", help="would the test stop if Prime changed? Reads only; safe while it runs")
     mode.add_argument("--rehearse", action="store_true", help="grade made-up moves on the real path; safe while the test runs")
     mode.add_argument("--final", action="store_true")
     p.add_argument("--test-id", default=TEST_ID)

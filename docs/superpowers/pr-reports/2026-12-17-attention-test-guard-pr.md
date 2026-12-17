@@ -30,21 +30,21 @@ The attention winner design (`docs/superpowers/specs/2026-12-15-attention-winner
 ## What this does not do
 
 - It does not restart the test. That needs a new test id and Juniper's yes.
-- It does not repair the running test, `2026-12-a`. Its thoughts before this deploy have no list, and the change on 2026-12-17 04:58 UTC stays mixed in. The report will say so.
-- It does not compare the wording of the prompt or of a section, the model behind a route, small settings such as timeouts, what wakes Prime by code alone, or the switches of orion-durable-runs.
-- It is not verified on the running system.
+- It does not repair the running test, `2026-12-a`. Its thoughts before this deploy have no list, and the change on 2026-12-17 04:58 UTC stays mixed in. The report names that change and says "No" to one Prime.
+- It does not compare the wording of the prompt or of a section, small settings such as timeouts, or what wakes Prime by code alone. A new model behind a route does not stop the test, but the report lists the models that answered.
+- It is not verified on the running system. That check is issue #5347.
 
 ## Summary
 
-- `orion/prime/reads.py` builds the list, 40 names today. Sections that come and go with the hour are always listed while their switch is on, so a quiet hour is not a change. The live switches were read from the running orion-mind and match `.env_example`.
+- `orion/prime/reads.py` builds the list, 45 names today, five of them added by orion-durable-runs for its own switches. Sections that come and go with the hour are always listed while their switch is on, so a quiet hour is not a change. The live switches were read from the running orion-mind and match `.env_example`.
 - `PrimeThoughtAttentionV1.prime_reads`, stored in a new column of `prime_thought_attention`.
 - `services/orion-durable-runs/app/attention_win_offers.py` compares each later thought with the first recorded one since the clock started. New state `changed`. It is worked out from stored rows, so a restart keeps it.
 - `scripts/check_attention_test_reads.py` and `config/attention_win_test.json`: the pull request check, in the static gates, so it runs on every pull request.
 
 ## Tests
 
-- 869 passed: Prime, the test's rules, the report's rules, the new check, the schema writer check, the migration gate, settings defaults.
-- 47 passed on a throwaway Postgres: the reader, the report's queries, the stored record.
+- 871 passed: Prime, the test's rules, the report's rules, the new check, the schema writer check, the migration gate, settings defaults.
+- 49 passed on a throwaway Postgres: the reader, the report's queries, the stored record.
 - 642 passed: all of orion-mind's tests.
 
 ## Review
@@ -57,6 +57,8 @@ A separate agent reviewed the first commit and found six real faults. All are fi
 4. A change after the test had ended was reported as having stopped it.
 5. Marking the test closed in the same pull request got round the check.
 6. `/health` said the clock never started once a change had stopped the test.
+
+Orion's review asked four questions. Three led to changes: the report names the change that came before recording began and lists the models; orion-durable-runs' own switches joined the list; and `evals/attention_win_report.py --guard-check` shows on live thoughts that a change would fire, storing nothing.
 
 ## Deploy
 

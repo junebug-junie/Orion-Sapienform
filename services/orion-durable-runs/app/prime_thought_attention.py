@@ -6,9 +6,10 @@ repeated post changes nothing.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 from orion.prime.attention_line import PrimeThoughtAttentionV1
+from orion.prime.reads import service_reads
 
 INSERT_SQL = """
 INSERT INTO prime_thought_attention
@@ -20,8 +21,12 @@ ON CONFLICT (thought_id) DO NOTHING
 """
 
 
-async def store_thought(pool: Any, rec: PrimeThoughtAttentionV1) -> bool:
-    """True when this call wrote the row; False when the thought was already stored."""
+async def store_thought(pool: Any, rec: PrimeThoughtAttentionV1, settings: Optional[Any] = None) -> bool:
+    """True when this call wrote the row; False when the thought was already stored. ``settings``: this service's, whose switches also
+    change what Prime is given. They join the list orion-mind sent. No list sent: it stays unknown."""
+    row = rec.model_dump()
+    if settings is not None and row["prime_reads"] is not None:
+        row["prime_reads"] = sorted({*row["prime_reads"], *service_reads(lambda attribute, _: getattr(settings, attribute, ""))})
     async with pool.connection() as conn:
-        cur = await conn.execute(INSERT_SQL, rec.model_dump())
+        cur = await conn.execute(INSERT_SQL, row)
         return cur.rowcount == 1

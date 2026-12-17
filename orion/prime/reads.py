@@ -8,14 +8,15 @@ The list holds the headers of the frame's sections, the moves Prime can make, th
 section, and the few numbers that set how often Prime thinks. It is built from
 the switches, plus the sections this thought was really shown. A section that shows only sometimes (a game sitting, the now) is
 therefore listed always while its switch is on, so an ordinary quiet hour is not a change. The words inside a section, and the
-wording of the prompt, are NOT compared. Neither is the model behind a route.
+wording of the prompt, are NOT compared. Neither is the model behind a route: the test's report
+lists the models that answered, from llm_call_usage.
 
 Pure: no I/O.
 """
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from orion.prime.state import PrimeStateV1
 from orion.prime.thought import MOVE_KINDS, FrameInputs, frame_sections
@@ -33,6 +34,27 @@ AMOUNTS = ("PRIME_REFRACTORY_SEC", "PRIME_HUNGER_THRESHOLD", "PRIME_HUNGER_DAILY
            "PRIME_HOLDBACK_FRACTION", "PRIME_EVENT_WANTS_LIMIT")
 # Shown only while something is true, so the switch lists them: (setting, the headers it can give).
 SOMETIMES = (("PRIME_SITTING_WAKE_ENABLED", ("GAME SITTING", "A GAME SITTING IS OPEN")),)
+
+
+# orion-durable-runs' own switches that change what Prime is given: (name, its settings attribute, its env key). That service adds
+# them when it stores the thought, because orion-mind can not see them.
+SERVICE_SWITCHES = (
+    ("durable-runs: the now", "temporal_self_now_enabled", "TEMPORAL_SELF_NOW_ENABLED"),
+    ("durable-runs: the energy report", "physiology_report_enabled", "ORION_PHYSIOLOGY_REPORT_ENABLED"),
+    ("durable-runs: Prime's signals are charged", "physiology_prime_regulation", "ORION_PHYSIOLOGY_PRIME_REGULATION"),
+    ("durable-runs: care in the event list", "physiology_personality_values", "PHYSIOLOGY_PERSONALITY_VALUES"),
+    ("durable-runs: reads bid", "physiology_bid_reading", "ORION_PHYSIOLOGY_BID_READING"),
+)
+
+
+def service_reads(value_of: Callable[[str, str], Any]) -> list[str]:
+    """One entry per switch, with its value. ``value_of(attribute, env key)`` reads it."""
+    words = {"true": "on", "1": "on", "yes": "on", "false": "off", "0": "off", "no": "off"}
+    out = []
+    for name, attribute, key in SERVICE_SWITCHES:
+        value = str(value_of(attribute, key)).strip().lower()
+        out.append(f"{name}={words.get(value, value or 'unset')}")
+    return out
 
 
 def header_name(section: str) -> str:

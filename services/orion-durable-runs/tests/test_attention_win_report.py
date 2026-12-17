@@ -57,6 +57,8 @@ DROP TABLE IF EXISTS orion_turn_step;
 CREATE TABLE orion_turn_step (correlation_id text, step_index int, kind text, summary text, step jsonb, recorded_at timestamptz);
 DROP TABLE IF EXISTS curiosity_focus_request;
 CREATE TABLE curiosity_focus_request (focus_id uuid, question text, why text, chat_correlation_id text, created_at timestamptz);
+DROP TABLE IF EXISTS llm_call_usage;
+CREATE TABLE llm_call_usage (route text, model text, outcome text, recorded_at timestamptz);
 """
 
 
@@ -419,6 +421,24 @@ def test_a_test_that_stopped_because_prime_changed_can_be_read_and_leaves_out_th
         words = wr.one_prime(f)
         assert "added: C; removed: B" in words and words.endswith("left out: 1.") and "Not known for all of it" in words
     run(go)
+
+
+@needs_db
+def test_the_guard_check_fires_on_a_made_up_change_and_stores_nothing():
+    async def go(b, db):
+        await trial(b, 2)
+        assert "nothing to compare with yet" in await rep.guard_check(db.rows, "t")
+        await b.sql("UPDATE prime_thought_attention SET prime_reads = ARRAY['A']")
+        n = (await b.sql("SELECT count(*) AS n FROM prime_thought_attention"))[0]["n"]
+        assert (await rep.guard_check(db.rows, "t")).endswith("the guard fires")
+        assert (await b.sql("SELECT count(*) AS n FROM prime_thought_attention"))[0]["n"] == n
+        assert all(s in (rep.PROVEN_SQL, rep.READS_SQL) or "MADE UP" in s for s in db.sent[-6:])  # no win and no arm is read
+    run(go)
+
+
+def test_the_change_before_recording_began_is_kept_for_the_open_test_only():
+    assert any("WHAT YOUR PROCESSES ARE DOING" in c for c in rep.known_changes("2026-12-a"))
+    assert rep.known_changes("another") == []
 
 
 @needs_db

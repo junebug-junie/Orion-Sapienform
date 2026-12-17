@@ -58,6 +58,8 @@ class Facts:
     reads_after: Optional[Sequence[str]] = None
     reads_from: Optional[datetime] = None               # the first thought that recorded it
     unrecorded: int = 0                                 # thoughts since the start that did not
+    known_changes: Sequence[str] = ()                   # changes to Prime no record shows, written by hand
+    models: Sequence[Mapping[str, Any]] = ()            # which models answered Prime's calls: model, n, opens, closes
 
 
 # --- the two questions -----------------------------------------------------------------------
@@ -480,7 +482,7 @@ def build(facts: Facts, q2: Mapping[str, Any], *, grader: str, skipped: Mapping[
         "could_see": {rise: chances(*size, rise) for rise in (0.0, 0.10, 0.20)} if all(size) else {},
         "could_see_measured": (chances(*size, 0.20, base) if all(size) and (base := q1["held_back"][0] / size[1]) <= 0.80 else {}),
         "acts": {"distinct": len(acts_seen), "in_windows": sum(moved.values()), "wins_with_one": sum(1 for n in moved.values() if n)},
-        "one_prime": one_prime(facts),
+        "one_prime": one_prime(facts), "answered_by": answered_by(facts),
         "test_id": facts.test_id, "started_at": facts.started_at, "ended_at": facts.ended_at, "counted": len(wins),
         "q1": q1, "q2": dict(q2), "decision": decision(q1["verdict"], q2["verdict"]), "grader": grader, "ungraded": dict(skipped),
         "without_letter": both_arms(wins, lambda w: chosen[w["win_id"]] > 0),
@@ -504,9 +506,24 @@ def build(facts: Facts, q2: Mapping[str, Any], *, grader: str, skipped: Mapping[
 
 def one_prime(facts: Facts) -> str:
     """Whether every counted win was read by the same Prime, in words. "Yes" only when every thought recorded what it could read."""
+    if facts.known_changes:
+        return (f"**No. Prime changed while the test ran, so this result mixes versions of Prime:** {' '.join(facts.known_changes)}"
+                + (" " + _recorded(facts) if facts.reads_before is not None else ""))
     if facts.reads_before is None:
         return "**Not known: no thought of this test says what Prime could read. The result may mix two versions of Prime.**"
-    out = []
+    return _recorded(facts)
+
+
+def answered_by(facts: Facts) -> str:
+    """The models behind Prime's routes. Not part of the guard: the pool may send a call to another model when one is busy."""
+    if not facts.models:
+        return "not known."
+    said = "; ".join(f"{m['model'] or 'unnamed'}: {m['n']} calls, {m['opens']:%Y-%m-%d} to {m['closes']:%Y-%m-%d}" for m in facts.models)
+    return said + (". **More than one model answered, so this result mixes them.**" if len(facts.models) > 1 else ".")
+
+
+def _recorded(facts: Facts) -> str:
+    out = ["Since recording began:"] if facts.known_changes else []
     if facts.unrecorded:
         early = sum(1 for w in counted(facts) if facts.reads_from is not None and w["won_at"] < facts.reads_from)
         out.append(f"**Not known for all of it: {facts.unrecorded} thoughts of this test did not record what they could read, so the result "
@@ -566,7 +583,7 @@ def render(r: Mapping[str, Any]) -> str:
         "# Does what wins Orion's attention change what Orion does?", "",
         f"**Decision: {r['decision']}**", "",
         f"Test {r['test_id']}, {r['started_at']:%Y-%m-%d %H:%MZ} to {r['ended_at']:%Y-%m-%d %H:%MZ}. Counted wins: {r['counted']}.", "",
-        f"One version of Prime? {r['one_prime']}", "",
+        f"One version of Prime? {r['one_prime']}", "", f"Models that answered Prime: {r['answered_by']}", "",
         size, "",
         f"## Question 1: does being offered the winner make Orion act? {q1['verdict'].upper()}", "",
         f"- Offered: {_share(*q1['offered'])} were followed by a move within 2 hours.",

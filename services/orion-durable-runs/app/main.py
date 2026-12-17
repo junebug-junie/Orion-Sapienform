@@ -1808,7 +1808,7 @@ async def prime_thought_attention(body: dict) -> dict[str, bool]:
     except ValidationError as exc:
         raise HTTPException(422, exc.errors(include_url=False, include_context=False)) from exc
     try:
-        return {"stored": await store_thought(_checkpointer_cm, rec)}
+        return {"stored": await store_thought(_checkpointer_cm, rec, _settings)}
     except (UndefinedColumn, InvalidColumnReference) as exc:  # an older table, which IF NOT EXISTS keeps as it was
         raise HTTPException(503, "prime_thought_attention has an old shape (a missing column or key); compare it with "
                                  "services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql and "

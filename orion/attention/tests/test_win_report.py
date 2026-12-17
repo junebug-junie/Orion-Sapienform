@@ -355,3 +355,14 @@ def test_the_report_says_yes_to_one_prime_only_when_every_thought_recorded_it():
     early = wr.one_prime(facts(wins=[{"win_id": "w", "counted": True, "won_at": T - M, "why_not": None}], reads_before=["A"],
                                reads_from=T, unrecorded=7))
     assert "Yes" not in early and "7 thoughts" in early and "1 counted wins are from before" in early
+
+
+def test_a_change_nobody_recorded_but_somebody_wrote_down_is_named():
+    said = wr.one_prime(facts(reads_before=["A"], reads_from=T, known_changes=["2026-12-17: a section came in."]))
+    assert said.startswith("**No. Prime changed") and "a section came in" in said and "Yes" not in said
+
+
+def test_two_models_behind_prime_are_said_to_be_mixed():
+    m = {"model": "q", "n": 3, "opens": T, "closes": T + H}
+    assert wr.answered_by(facts()) == "not known." and "mixes" not in wr.answered_by(facts(models=[m]))
+    assert "mixes them" in wr.answered_by(facts(models=[m, {**m, "model": "r"}]))

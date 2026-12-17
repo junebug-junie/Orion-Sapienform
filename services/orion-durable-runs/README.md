@@ -1772,8 +1772,11 @@ Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Rea
    later one with another list ends the test for good (`state=changed`); the log and `/health` `attention_wins.prime_reads` name what was added and removed.
    The report leaves out wins whose two hours had not passed by then. `unrecorded` there means no thought says what it could read, so
    a change would not be seen; `unrecorded_thoughts` counts the ones that did not, and the report then says "not known", not "yes". Not compared: the words
-   inside a section, the prompt's wording, the model behind a route, timeouts and other small settings, what wakes Prime by code alone, and the
-   switches of this service (the now, the market). A pull request that changes the list fails `scripts/check_attention_test_reads.py` unless it also sets a new test id
+   inside a section, the prompt's wording, timeouts and other small settings, and what wakes Prime by code alone. This
+   service adds its own switches to the list when it stores a thought (`SERVICE_SWITCHES` in `orion/prime/reads.py`). The model behind a route is not part of
+   the guard, because the pool may use another when one is busy; the report lists the models that answered. `evals/attention_win_report.py --guard-check`
+   shows on the live thoughts that a change would fire: it adds one made-up thought inside the query and stores nothing. `known_changes` in
+   `config/attention_win_test.json` holds changes that came before recording began; the report prints them. A pull request that changes the list fails `scripts/check_attention_test_reads.py` unless it also sets a new test id
    (`config/attention_win_test.json`, `.env_example`, `app/settings.py`, the report's `TEST_ID`). A new id restarts the test: ask Juniper.
 6. **The result** (issue #5221). Rules: `orion/attention/win_report.py`, fixed while the test ran. Command:
    `evals/attention_win_report.py`. `--dry-run` is safe at any time: it prints totals and reads no arm. `--final --out <dir>`

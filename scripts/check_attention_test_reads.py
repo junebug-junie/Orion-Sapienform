@@ -5,7 +5,7 @@ The test compares how often Prime acts. If a pull request adds or removes a sect
 the running test stops itself on deploy (services/orion-durable-runs/app/attention_win_offers.py) and the days so far are spent.
 This is the early warning. config/attention_win_test.json holds the open test's id and what Prime reads. It fails when:
 
-1. the code and services/orion-mind/.env_example give another list than that file;
+1. the code and the .env_example of orion-mind and orion-durable-runs give another list than that file;
 2. that file, orion-durable-runs' .env_example and evals/attention_win_report.py name different test ids;
 3. the file's list differs from --base (default origin/main) under the same test id, while the test is open there.
 
@@ -40,12 +40,14 @@ def env_example(path: Path) -> dict[str, str]:
 
 def reads_now(repo: Path = REPO_ROOT) -> list[str]:
     """What Prime can read with this code and the example settings (which are the live ones by rule)."""
-    from orion.prime.reads import prime_reads
+    from orion.prime.reads import prime_reads, service_reads
     from orion.prime.state import PrimeStateV1
 
     flags = {"true": True, "1": True, "yes": True, "on": True, "false": False, "0": False, "no": False, "off": False}
     env = env_example(repo / "services/orion-mind/.env_example")
-    return prime_reads(SimpleNamespace(**{k: flags.get(v.lower(), v) for k, v in env.items()}), PrimeStateV1())
+    service = env_example(repo / "services/orion-durable-runs/.env_example")
+    return sorted({*prime_reads(SimpleNamespace(**{k: flags.get(v.lower(), v) for k, v in env.items()}), PrimeStateV1()),
+                   *service_reads(lambda _, key: service.get(key, ""))})
 
 
 def ids_now(repo: Path = REPO_ROOT) -> dict[str, str]:

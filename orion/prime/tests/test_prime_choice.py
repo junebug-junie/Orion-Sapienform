@@ -375,3 +375,17 @@ def test_shown_concerns_carry_the_promise_sentence_from_the_concern():
     from orion.prime.choice import shown_concerns
 
     assert shown_concerns([c])[0].promise_text == SENTENCE
+
+
+def test_a_projects_stop_verdict_stays_out_of_the_choice_label():
+    """Issue #5272: a label is the first few words, so the note would push a short title's subject out of it."""
+    from orion.prime.choice import ShownConcern, option_text
+    from orion.prime.project_concerns import concern_text
+
+    texts = [concern_text("proj_aaaaaaaaaaaa", "Ridge map", "the next ridge is unmapped", *v)
+             for v in ((None,), ("stop",), ("stop", datetime(2026, 12, 1, tzinfo=timezone.utc)))]
+    assert len(set(texts)) == 3
+    # Words a later version may use: a concern opened before the deploy keeps the old ones for a day.
+    texts.append("Ridge map (my review of 2026-12-01 said stop; mine alone): the next ridge is unmapped")
+    labels = {option_text(ShownConcern("c9", t, "project:proj_aaaaaaaaaaaa")) for t in texts}
+    assert labels == {"Ridge map: the next ridge is unmapped"}

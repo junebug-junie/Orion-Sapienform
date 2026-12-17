@@ -6,10 +6,10 @@ from datetime import datetime, timedelta, timezone
 
 from orion.prime.intention import PrimeIntentionDoneV1, PrimeIntentionsStateV1, take_on_refusal
 from orion.prime.project_concerns import (
-    concern_id_for, concern_ids_for, end_reused_id_concerns, event_ref_for, finished_ids,
+    concern_id_for, concern_ids_for, concern_text, end_reused_id_concerns, event_ref_for, finished_ids,
     open_missing_project_concerns, project_half, project_ids_attempted_today,
 )
-from orion.prime.state import MAX_CONCERNS, PrimeConcernV1, PrimeStateV1, close_concern
+from orion.prime.state import CONCERN_TEXT_CAP, MAX_CONCERNS, PrimeConcernV1, PrimeStateV1, close_concern
 
 NOW = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
 PID = "proj_aaaaaaaaaaaa"
@@ -38,6 +38,22 @@ def test_an_active_project_with_no_concern_opens_one_from_its_title_and_why():
     again, more = open_missing_project_concerns(state, [_row()], NOW)
     assert more == [] and len(again.concerns) == 1
     assert len(again.pending_changes) == len(state.pending_changes)
+
+
+def test_only_a_standing_stop_is_said_and_a_long_project_cannot_cut_it_off():
+    for quiet in (None, "", "on_purpose", "drifted"):
+        assert concern_text(PID, "Ridge map", "w", quiet) == "Ridge map: w"
+    note = "my review of 2026-12-01 said stop; my own judgement, not checked"
+    at = datetime(2026, 12, 1, 23, 0, tzinfo=timezone.utc)
+    assert concern_text(PID, "Ridge map", "", "stop", at) == f"Ridge map ({note})"
+    assert "my review of an unread date said stop" in concern_text(PID, "Ridge map", "", "stop")
+    for title in ("t" * 200, "t" * 900):
+        text = concern_text(PID, title, "w" * 2000, "stop", at)
+        assert f"({note})" in text and len(text) <= CONCERN_TEXT_CAP
+    # The longest project the opener can be given still opens, with its line of news.
+    row = {**_row(title="t" * 200, why="w" * 2000), "last_verdict": "stop", "last_verdict_at": at}
+    state, added = open_missing_project_concerns(PrimeStateV1(), [row], NOW)
+    assert len(added) == 1 and note in state.concerns[0].text and state.pending_changes
 
 
 def test_a_held_or_waiting_concern_on_the_same_project_is_not_opened_again():

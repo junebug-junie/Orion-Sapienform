@@ -23,6 +23,10 @@ the moment the concern opened (issue #5263). Before that, ids came from a fixed 
 id that had left the 20-entry concern record was handed out a second time. Prime refuses to take on an id
 it already carried, so such a concern held a slot and never got a step. ``end_reused_id_concerns`` ends
 one and the same tick opens its replacement.
+
+A concern's text says so when the project's newest recorded review said stop (issue #5272). It blocks
+nothing and closes nothing: Prime still chooses. The text is fixed when the concern opens, so a concern
+already taken on keeps its words until it ends; the next one reads the new verdict.
 """
 from __future__ import annotations
 
@@ -30,13 +34,28 @@ import hashlib
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from orion.dig.project import MAX_ACTIVE
+from orion.dig.project import MAX_ACTIVE, newest_review_sql
 from orion.prime.slots import known_ids, seat_or_wait
 from orion.prime.state import (
     CONCERN_TEXT_CAP, PROJECT_EVENT_PREFIX, PrimeConcernV1, PrimeStateV1, close_concern, note_change,
+    project_stop_note,
 )
 
 PREFIX = PROJECT_EVENT_PREFIX
+
+# last_step_closed_at is the completed-step half of the daily cap (one attempt per project per UTC day, until
+# issue #4524); a failed intention with no step row is the other half (``project_ids_attempted_today``).
+# last_verdict is the newest recorded review, however old: a later step without a review does not clear it.
+ACTIVE_PROJECTS_SQL = (
+    "SELECT p.project_id, p.title, p.why, p.status, "
+    "(SELECT MAX(s.closed_at) FROM orion_project_step s WHERE s.project_id = p.project_id) "
+    "AS last_step_closed_at, "
+    f"{newest_review_sql('review_verdict', 'p.project_id')} AS last_verdict, "
+    f"{newest_review_sql('closed_at', 'p.project_id')} AS last_verdict_at "
+    "FROM orion_project p "
+    "WHERE p.status = 'active' ORDER BY p.active_slot NULLS LAST, p.opened_at ASC "
+    "LIMIT 3"
+)
 
 
 def event_ref_for(project_id: str) -> str:
@@ -49,8 +68,15 @@ def _field(row: Any, name: str) -> Any:
     return getattr(row, name, None)
 
 
-def concern_text(project_id: str, title: str, why: str) -> str:
+def concern_text(project_id: str, title: str, why: str, last_verdict: Any = None,
+                 last_verdict_at: Any = None) -> str:
+    """Title and why. A standing stop is said right after the title, so a cut text loses the why first. It has its
+    date, because a stop stands until a newer review, however old it gets."""
     title_s = (title or "").strip() or project_id
+    if last_verdict == "stop":
+        at = _as_utc(last_verdict_at)
+        note = project_stop_note(f"{at:%Y-%m-%d}" if at else "an unread date")
+        title_s = title_s[:CONCERN_TEXT_CAP - len(note)] + note
     why_s = (why or "").strip()
     text = f"{title_s}: {why_s}" if why_s else title_s
     return text[:CONCERN_TEXT_CAP] or project_id
@@ -252,7 +278,7 @@ def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datet
         if _step_closed_today(row, now) or pid in (attempted_today or set()):
             continue
         cid = concern_id_for(pid, now, known_ids(state) | (used_ids or set()))
-        text = concern_text(pid, title, why)
+        text = concern_text(pid, title, why, _field(row, "last_verdict"), _field(row, "last_verdict_at"))
         concern = PrimeConcernV1(
             concern_id=cid, text=text, event_ref=ref, opened_at=now, last_evidence_at=now)
         state, _seated = seat_or_wait(state, concern, now)
@@ -265,7 +291,7 @@ def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datet
 
 
 __all__ = [
-    "PREFIX", "concern_id_for", "concern_ids_for", "concern_text", "end_reused_id_concerns", "event_ref_for",
-    "finished_ids", "names_project", "project_half",
+    "ACTIVE_PROJECTS_SQL", "PREFIX", "concern_id_for", "concern_ids_for", "concern_text",
+    "end_reused_id_concerns", "event_ref_for", "finished_ids", "names_project", "project_half",
     "open_intention_project_refs", "open_missing_project_concerns", "project_ids_attempted_today",
 ]

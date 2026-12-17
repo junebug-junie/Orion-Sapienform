@@ -57,6 +57,7 @@ answers "is there anything to think about at all".
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta
 from typing import Any, Literal, Optional
 from uuid import uuid4
@@ -87,6 +88,15 @@ from orion.schemas.temporal_self import TemporalCatchupV1
 # (orion/prime/project_concerns.py, orion/prime/slots.py, orion/prime/intention_sources/project_step.py); Orion's
 # review of PR #4851 asked for it, since slots.py cannot import project_concerns (import cycle).
 PROJECT_EVENT_PREFIX = "project:"
+# In a project concern's text when the project's newest recorded review said stop (issue #5272). For Prime's frame
+# only: ``choice.option_text`` takes it out, so a verdict never becomes part of a stored choice label.
+# PROJECT_STOP_RE matches what was said, with any date: keep it matching the old words for a day after rewording.
+PROJECT_STOP_RE = re.compile(r" \(my review of [^()]{1,20} said stop; [^()]{1,60}\)")
+
+
+def project_stop_note(reviewed_on: str) -> str:
+    return f" (my review of {reviewed_on} said stop; my own judgement, not checked)"
+
 
 MAX_CONCERNS = 3
 MAX_PENDING_CHANGES = 20

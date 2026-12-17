@@ -5,14 +5,17 @@ import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import pytest
+
 from app.prime_loop import (
-    _ACTIVE_PROJECTS_SQL,
     _ACTIVE_PROJECTS_SQL_BARE,
     _active_project_rows,
     _fetch_active_projects,
 )
 from orion.dig.project import ENABLED_ENV
+from orion.prime.project_concerns import ACTIVE_PROJECTS_SQL
 from orion.prime.state import PrimeStateV1
+from orion.prime.thought import _concern_line
 from test_prime_loop import T0, runtime
 
 PID = "proj_aaaaaaaaaaaa"
@@ -24,8 +27,8 @@ def test_an_empty_dsn_reads_no_projects():
 
 
 def test_active_project_read_passes_the_latest_step_time_and_falls_back_without_the_table():
-    assert "last_step_closed_at" in _ACTIVE_PROJECTS_SQL
-    assert "orion_project_step" in _ACTIVE_PROJECTS_SQL
+    assert "last_step_closed_at" in ACTIVE_PROJECTS_SQL
+    assert "orion_project_step" in ACTIVE_PROJECTS_SQL
 
     class _Cur:
         def __init__(self):
@@ -46,6 +49,43 @@ def test_active_project_read_passes_the_latest_step_time_and_falls_back_without_
     assert "active_slot" not in _ACTIVE_PROJECTS_SQL_BARE
     assert "active_slot" not in cur.sqls[1]
     assert "ORDER BY opened_at ASC" in _ACTIVE_PROJECTS_SQL_BARE
+
+
+def test_a_missing_column_is_not_read_as_a_missing_table():
+    """The bare read has no daily cap, so it must not stand in for a table that only lacks migration v5."""
+    sqls = []
+
+    class _Cur:
+        def execute(self, sql):
+            sqls.append(sql)
+            if "review_verdict" in sql:
+                raise RuntimeError('column r.review_verdict does not exist\n'
+                                   "LINE 1: ...SELECT r.review_verdict FROM orion_project_step r")
+
+        def fetchall(self):
+            return [ROW]
+
+    with pytest.raises(RuntimeError, match="review_verdict"):
+        _fetch_active_projects(_Cur())
+    assert len(sqls) == 1
+
+
+def test_prime_sees_a_standing_stop_on_the_concern_it_may_take_on(monkeypatch, caplog):
+    """Issue #5272: a project whose newest review said stop was offered again without a word of it."""
+    monkeypatch.setenv(ENABLED_ENV, "true")
+    rt = runtime(answer={})
+    rt.state = PrimeStateV1()
+    now = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+    rt.read_active_projects = lambda: [
+        {**ROW, "last_verdict": "stop", "last_verdict_at": datetime(2026, 11, 2, 9, 0, tzinfo=timezone.utc)}]
+    with caplog.at_level("INFO"):
+        asyncio.run(rt._open_project_concerns(now))
+    [held] = rt.state.concerns
+    assert f"said_stop={held.concern_id}" in caplog.text
+    line = _concern_line(held, now, take_on=True)
+    assert ("Ridge map (my review of 2026-11-02 said stop; my own judgement, not checked): "
+            "the next ridge is unmapped") in line
+    assert "you can take this on" in line  # said, not blocked
 
 
 def test_upkeep_opens_a_concern_for_an_active_project(monkeypatch):

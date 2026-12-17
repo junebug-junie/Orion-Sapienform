@@ -227,6 +227,22 @@ def test_a_kill_takes_the_cli_tool_children_with_it(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_real_cli_spawn_leads_its_own_process_group(tmp_path) -> None:
+    # Orion's review round 2, PR #5364: without start_new_session the group kill falls through to a
+    # plain proc.kill() and the tool children live on. This runs the cold-spawn path itself.
+    import os
+
+    io = motor._SpawnTurnIO(["sh", "-c", "sleep 30"], cwd=str(tmp_path), env=dict(os.environ),
+                            limit=2**16, claude_bin="sh")
+    proc = await io.start()
+    try:
+        assert os.getpgid(proc.pid) == proc.pid == proc._orion_pgid
+    finally:
+        motor._kill_tree(proc)
+        await proc.wait()
+
+
+@pytest.mark.asyncio
 async def test_a_turn_cut_by_a_restart_kills_its_process(monkeypatch: pytest.MonkeyPatch) -> None:
     # The turn lock is released as the turn unwinds: a live CLI could still write to the sandbox.
     proc = _KillableProc()

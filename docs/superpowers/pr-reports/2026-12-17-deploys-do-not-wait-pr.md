@@ -54,6 +54,7 @@ Deploy time: the governor restart step went from up to 909 s observed to about 3
     tests/scripts/test_rebuild_services_from_git_diff.py + test_check_rebuild_log.py + tests/test_post_pull_apply_migrations_postgres.py: 118 passed
 
     after Orion's round 1: governor 151 passed, 1 failed (same); orion/harness/tests 1173 passed; Hub governor/turn_orchestrator/harness tests 177 passed, 1 failed (test_hub_main_rpc_health_publish_is_gated_and_drains_rpc_bus: fails the same way on main in this batch)
+    after Orion's round 2: governor 154 passed, 1 failed (same); orion/harness/tests 1174 passed; orion-prediction self-bet/stop tests 58 passed, 1 failed (test_causal interrupted_time_series: fails on main too)
 
 Mutation check: removing the cut-turn reply fails 2 tests, removing the already-replied guard fails 1, removing the process kill fails 1. Round 1: marking after the publish fails 1, no group kill fails 1, no resend fails 2, no code-to-sentence map fails 1.
 
@@ -78,10 +79,26 @@ Fixes #5363
 - The live 909 s: `~/.orion/post_pull_rebuild.log` line `2026-12-17T20:23:27Z ... END rc=0 seconds=909 orion-harness-governor up -d --no-build`.
 - A cut background run loses one attempt, where the old drain often let it finish (2 of 3 finished during the 20:08Z deploy).
 
+## Orion's round 2
+
+- A request sent while a governor stops: each lane's request subscription closes when the lane sees the stop flag. That is about 1 s, before the cut replies and before the rest of the lifespan cleanup. Measured on a throwaway Redis (`redis:7-alpine`, real `run_bus_worker`, real `OrionBusAsync`): stop to unsubscribed 1001 ms. A request published after that is heard by 0 listeners, so Hub resends it. Stop to cut reply 1006 ms. Test: `test_the_request_channel_is_left_before_any_cut_reply`. Not run against the live governor.
+- A cut reply carries `stop_reason = cancel:governor_restart` (`orion/harness/stop_reason.py`), also on a durable cut. It is stored in `harness_turn_trace.run_artifact`, and `governor_restart` counts as an outside stop, so orion-prediction voids that turn's self-bets as `interrupted` rather than `failed_to_execute`.
+- Cut replies run as separate tasks. A reply past the 5 s budget is cancelled alone, and the log names its correlation id. Test: `test_one_reply_past_the_budget_does_not_hold_back_the_others`. A caller whose reply missed the budget still waits Hub's 8300 s soft ceiling: liveness only extends that wait, it never ends it early.
+- The real cold-spawn path is checked as a process group leader: `test_the_real_cli_spawn_leads_its_own_process_group`.
+- Mutation check: removing each of the four fixes makes its test fail.
+
 ## Deploy
 
-After merge: `orion-harness-governor` is recreated with `--timeout 30` (down about 30 s), and `orion-hub` is rebuilt for the resend (open chats drop for about a minute). The rebuild script change takes effect on the next pull. Needs Juniper's yes.
+After merge, on athena, from the primary checkout as user athena: the post-pull rebuild (`scripts/rebuild_services_from_git_diff.sh`) runs `docker compose` (Compose v5.0.0 on athena). The container `orion-athena-harness-governor` is recreated with `up -d --build --timeout 30` (down about 30 s), and `orion-athena-hub` is rebuilt for the resend (open chats drop for about a minute). The rebuild script change takes effect on the next pull. Needs Juniper's yes.
 
-Proof after the deploy, one run: an agent turn in flight during the deploy; then (a) `governor_cut_turn_replied corr=...` in the old governor's log, (b) the durable run's state `retrying` with one attempt used, (c) the retry's `resumed_after_running` resume reason, (d) `docker inspect` StopTimeout 30 on the new container.
+Proof after the deploy, one run, with an agent turn in flight during the deploy. Each item is pasted into Orion's thread, since Orion cannot read the host files:
+
+1. Before the deploy: the in-flight attempt's session JSONL line count and its last tool step.
+2. (a) The cut turn's row: `SELECT correlation_id, run_artifact->>'stop_reason', run_artifact->>'grounding_status' FROM harness_turn_trace WHERE run_artifact->>'stop_reason' = 'cancel:governor_restart'`. Read it before the retry finishes, because a retry under the same correlation id overwrites the row.
+3. (b) The durable run's state `retrying` with one attempt used.
+4. (c) The retry's resume reason `resumed_after_running`, the same resume_key, and the resumed session holding the last tool step from item 1. The reason alone shows only that resume was chosen.
+5. (d) `docker inspect -f '{{.Config.StopTimeout}}' orion-athena-harness-governor` reads 30. It reads 1000 before the deploy.
+6. The stop kept to 30 s: the `~/.orion/post_pull_rebuild.log` line `END rc=0 seconds=N ... orion-harness-governor up -d --build --timeout 30`. That line read 909 on 2026-12-17 20:23Z.
+7. During a tool-heavy turn before the cut: `ps -o pgid= -p <cli pid>` equals the pid. After the cut: `git -C /mnt/orion-fcc/repo status` is clean.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

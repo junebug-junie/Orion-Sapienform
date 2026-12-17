@@ -47,6 +47,7 @@ from orion.harness.runner import (
     stance_contract_artifact_fields,
 )
 from orion.harness.step_stream import publish_harness_run_draft_preview
+from orion.harness.stop_reason import GOVERNOR_RESTART, turn_stop_reason
 from orion.harness.substrate_client import HarnessSubstrateClient
 from orion.llm.routes import DEEP_THINKER_ROUTE, turn_route_for_model_label
 from orion.schemas.harness_finalize import HarnessRunRequestV1, HarnessRunV1
@@ -1197,17 +1198,25 @@ async def _reply_to_cut_turns(bus: OrionBusAsync, cut: dict[asyncio.Task, dict[s
     waiting = [msg for task, msg in cut.items() if task not in _replied_tasks]
     if not waiting:
         return
-    try:
-        results = await asyncio.wait_for(
-            asyncio.gather(*(_reply_cut_turn(bus, msg) for msg in waiting), return_exceptions=True),
-            timeout=CUT_REPLY_BUDGET_SEC,
-        )
-    except asyncio.TimeoutError:
-        logger.error("governor_cut_turn_reply_timeout turns=%s budget_sec=%s", len(waiting), CUT_REPLY_BUDGET_SEC)
-        return
-    for result in results:
-        if isinstance(result, Exception):
-            logger.error("governor_cut_turn_reply_failed err=%r", result)
+    # Concurrent, each on its own task: one slow reply does not hold back the others.
+    replies = {asyncio.ensure_future(_reply_cut_turn(bus, msg)): msg for msg in waiting}
+    done, late = await asyncio.wait(replies, timeout=CUT_REPLY_BUDGET_SEC)
+    for task in late:
+        task.cancel()
+    if late:
+        logger.error("governor_cut_turn_reply_timeout turns=%s budget_sec=%s corrs=%s", len(late),
+                     CUT_REPLY_BUDGET_SEC, ",".join(_msg_corr(bus, replies[t]) for t in late))
+    for task in done:
+        if task.exception() is not None:
+            logger.error("governor_cut_turn_reply_failed corr=%s err=%r", _msg_corr(bus, replies[task]), task.exception())
+
+
+def _msg_corr(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> str:
+    with suppress(Exception):
+        decoded = bus.codec.decode(raw_msg.get("data"))
+        if decoded.ok:
+            return str(decoded.envelope.correlation_id or "?")
+    return "?"
 
 
 async def _reply_cut_turn(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> None:
@@ -1232,6 +1241,8 @@ async def _reply_cut_turn(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> None:
         compliance_verdict="failed",
         # A durable run retries under the same resume_key and picks its session back up.
         grounding_status=INTERRUPTED_RESUMABLE if request.resume_key else GOVERNOR_RESTART_CUT_CODE,
+        # Also on a durable cut: tells a deploy cut from a GPU-pool recall in harness_turn_trace.
+        stop_reason=turn_stop_reason(cancel_reason=GOVERNOR_RESTART, error_code=None),
     )
     logger.warning("governor_cut_turn_replied corr=%s resumable=%s", corr, bool(request.resume_key))
     await _reply_and_artifact(bus, run, reply_to=reply_channel, corr=corr,

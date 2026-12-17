@@ -29,6 +29,7 @@ class _Bus:
     def __init__(self) -> None:
         self.queues: dict[str, asyncio.Queue] = {}
         self.published: list[tuple[str, dict]] = []
+        self.events: list[str] = []   # "unsubscribed:<channel>" and "publish:<channel>", in order
         self.codec = SimpleNamespace(decode=lambda data: SimpleNamespace(ok=True, error=None, envelope=data))
 
     def queue(self, channel: str) -> asyncio.Queue:
@@ -38,6 +39,7 @@ class _Bus:
     async def close(self) -> None: ...
 
     async def publish(self, channel, envelope) -> None:
+        self.events.append(f"publish:{channel}")
         self.published.append((channel, envelope.payload))
 
     def replies(self, channel: str) -> list[dict]:
@@ -53,7 +55,10 @@ class _Bus:
             except asyncio.TimeoutError:
                 return None
 
-        yield SimpleNamespace(get_message=get_message)
+        try:
+            yield SimpleNamespace(get_message=get_message)
+        finally:
+            self.events.append(f"unsubscribed:{channel}")   # OrionBusAsync.subscribe's own exit
 
 
 def _msg(n: int, resume_key: str | None = None) -> dict:
@@ -171,6 +176,44 @@ async def test_the_service_stops_in_seconds_with_a_turn_in_flight(running, monke
         stopping = time.monotonic()
     assert time.monotonic() - stopping < 5
     assert len(bus.replies("reply:1")) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_request_channel_is_left_before_any_cut_reply(running):
+    # Orion's review round 2, PR #5364: while the governor still listens on the request channel,
+    # Hub's listener count reads "heard" and never resends. The lane's own subscription closes when
+    # the stop flag is seen, before the cut replies and before the lifespan's later cleanup.
+    bus = _Bus()
+    await _stop_with(bus, running, _msg(1))
+    assert bus.events.index("unsubscribed:ch") < bus.events.index("publish:reply:1")
+
+
+@pytest.mark.asyncio
+async def test_the_cut_reply_names_the_restart_as_its_stop_reason(running):
+    from orion.harness.stop_reason import is_outside_stop
+
+    bus = _Bus()
+    await _stop_with(bus, running, _msg(1, resume_key="run-1"), _msg(2))
+    for channel in ("reply:1", "reply:2"):
+        (reply,) = bus.replies(channel)
+        assert reply["stop_reason"] == "cancel:governor_restart" and is_outside_stop(reply["stop_reason"])
+
+
+@pytest.mark.asyncio
+async def test_one_reply_past_the_budget_does_not_hold_back_the_others(running, monkeypatch, caplog):
+    class _OneStuckBus(_Bus):
+        async def publish(self, channel, envelope) -> None:
+            if channel == "reply:1":
+                await asyncio.Event().wait()
+            await super().publish(channel, envelope)
+
+    monkeypatch.setattr(bus_listener, "CUT_REPLY_BUDGET_SEC", 0.2)
+    bus = _OneStuckBus()
+    stopping = time.monotonic()
+    await _stop_with(bus, running, _msg(1), _msg(2))
+    assert time.monotonic() - stopping < 3
+    assert len(bus.replies("reply:2")) == 1 and bus.replies("reply:1") == []
+    assert f"corrs={CORR}1" in caplog.text
 
 
 def test_docker_kills_a_stuck_governor_within_30_seconds():

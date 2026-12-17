@@ -63,6 +63,17 @@ def test_open_visit_dark_camera_and_producer_restart():
 
 def test_a_stretch_opened_before_the_rows_given_is_not_a_visit():
     assert vos.build_spans([tr("recent", 0, "present", 1), tr("absent", 100, "recent", 2)]) == []
+    # Lost and seen again: the visit opened earlier. Until 2026-12-16 this stored a cut-down copy of it, a day late.
+    whole = [tr("present", 0, "absent", 1), tr("recent", 50, "present", 2), tr("present", 60, "recent", 3),
+             tr("recent", 90, "present", 4), tr("absent", 200, "recent", 5)]
+    assert len(vos.build_spans(whole)) == 1
+    assert [vos.build_spans(whole[n:]) for n in range(1, 5)] == [[], [], [], []]
+    # The room was seen dark, or empty, first: back from the grace period is then a visit of its own, not a copy.
+    dark = [tr("present", 0, "absent", 1), tr("unknown", 100, "present", 2), tr("recent", 230, "unknown", 3),
+            tr("present", 240, "recent", 4), tr("recent", 700, "present", 5), tr("absent", 900, "recent", 6)]
+    assert [(s.started_at, s.ended_at) for s in vos.build_spans(dark)] == [(at(0), at(100)), (at(240), at(700))]
+    opening_row_lost = [tr("absent", 0, "recent", 1), tr("present", 60, "recent", 3), tr("recent", 90, "present", 4)]
+    assert [s.started_at for s in vos.build_spans(opening_row_lost)] == [at(60)]
     # A keepalive with no open visit opens nothing (its start is unknown).
     assert vos.build_spans([tr("present", 0, "present", 1), tr("recent", 50, "present", 2)]) == []
 

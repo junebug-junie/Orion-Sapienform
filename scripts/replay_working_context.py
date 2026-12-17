@@ -39,6 +39,7 @@ from orion.working_context.replay import (  # noqa: E402
     GRADE_FROM,
     MIN_DAYS,
     MIN_READS,
+    NOT_GRADED,
     Read,
     grade,
     scores,
@@ -60,7 +61,7 @@ WHERE s.closed_at IS NOT NULL AND s.shown_at >= %(lo)s AND s.shown_at < %(hi)s O
 async def rebuild(conn, row: dict, clock_kinds: dict[str, str], *, score: bool) -> tuple[bool, Read | None]:
     """(a shown experience has a stored link path from something held, the read's values when ``score``)."""
     at = row["shown_at"]
-    links = await load_links(conn, at)
+    links = await load_links(conn, at, skip_writers=NOT_GRADED)
     graph = Graph(links)
     held = await load_held(conn, at, await concerns_then(conn, at) or [])
     warm = context_strengths(graph, held)
@@ -74,7 +75,7 @@ async def rebuild(conn, row: dict, clock_kinds: dict[str, str], *, score: bool) 
         conn, "SELECT event_id, occurred_at FROM temporal_self_event WHERE event_id = ANY(%(e)s::text[])", e=shown)}
     own = {e: (own_strength(uses_of(e, graph, stored), at, periods)[0]) for e in shown}
     own = {e: -math.inf if v is None else v for e, v in own.items()}
-    earned = context_strengths(Graph(await load_links(conn, at, earned_only=True)), held)
+    earned = context_strengths(Graph(await load_links(conn, at, earned_only=True, skip_writers=NOT_GRADED)), held)
     reached = [e for e in shown if warm.get(e, (0.0,))[0] > 0]
     return True, Read(
         shown_id=row["shown_id"], organ=row["organ"], day=at.astimezone(DENVER).date(), cited=frozenset(row["cited"]),
@@ -147,7 +148,7 @@ async def main(argv: list[str] | None = None) -> int:
             return 2
         start = max(GRADE_FROM, live)
         shaped, linked, _ = await collect(conn, start, now, score=False)
-        counts = {"from": start.isoformat(), **count_report(shaped, linked, now, start)}
+        counts = {"from": start.isoformat(), "writers_left_out": list(NOT_GRADED), **count_report(shaped, linked, now, start)}
         if not args.grade:
             print(json.dumps(counts, indent=1))
             return 0

@@ -24,6 +24,8 @@ MIN_READS, MIN_DAYS, ALPHA = 300, 21, 0.05
 PERMUTATIONS = 20_000
 APART = frozenset({"reverie", "prime"})                       # reported, never pooled: seeded or held reads
 LEFT_OUT = NO_CHOICE_ORGANS | {"prime_catchup"}                # not a list a run chose from, or shown in time order
+# Link writers added after the test was fixed. Their links would change what is graded, so the replay never reads them.
+NOT_GRADED = ("sight",)
 GRADE_FROM = datetime.fromisoformat("2026-12-01T00:00:00+00:00")  # newer reads are graded once, together
 
 
@@ -109,5 +111,5 @@ def grade(reads: Sequence[Read]) -> dict:
     return {**out, "beats": beats, "verdict": "passed" if passed else "not_shown"}
 
 
-__all__ = ["ALPHA", "APART", "GRADE_FROM", "LEFT_OUT", "MIN_DAYS", "MIN_READS", "RANKINGS", "Read", "day_flip_p", "described", "grade",
+__all__ = ["ALPHA", "APART", "GRADE_FROM", "LEFT_OUT", "MIN_DAYS", "MIN_READS", "NOT_GRADED", "RANKINGS", "Read", "day_flip_p", "described", "grade",
            "read_score", "scores", "usable_shape"]

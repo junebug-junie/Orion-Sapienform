@@ -108,10 +108,12 @@ def build_spans(rows: Iterable[Mapping[str, Any]], now: Optional[datetime] = Non
       closing row): it ends at its last row, ``end_reason = 'stale'``.
 
     A stretch whose opening row is before the rows given is not a visit here (its start is
-    unknown), and a keepalive with no open visit opens nothing."""
+    unknown), and a keepalive with no open visit opens nothing. So ``recent`` -> ``present`` opens a
+    visit only once the rows given show the room empty or dark (``_fold_presence`` opens one always)."""
     out: List[Span] = []
     cur: Optional[Span] = None
     left_at: Optional[datetime] = None   # the 'recent' row: when the person was last seen
+    seen_empty = False                   # so what comes next did not begin before the rows given
     for r in rows:
         to_state, frm, t = r.get("to_state"), r.get("from_state"), r.get("occurred_at")
         ref = str(r.get("transition_id") or "")
@@ -125,7 +127,10 @@ def build_spans(rows: Iterable[Mapping[str, Any]], now: Optional[datetime] = Non
             cur.ended_at, cur.end_reason = cur.last_seen_at, "producer_restart"
             out.append(cur)
             cur, left_at = None, None
+        seen_empty = seen_empty or frm in (None, "absent", "unknown") or to_state in ("absent", "unknown")
         if to_state == "present":
+            if cur is None and frm == "recent" and not seen_empty:
+                continue   # back from the grace period: this visit opened before the rows given
             if cur is None:
                 cur = Span(session_id=f"{r.get('presence_id')}-{ref}", stream_id=str(r.get("presence_id")),
                            started_at=t, last_seen_at=t, refs=[ref])

@@ -20,8 +20,10 @@ SERIAL_BY_TABLE = {
 
 # NOINHERIT on the role: membership does nothing until the session runs SET ROLE.
 # orion-prediction's finding-bet grader does SET LOCAL ROLE orion_readonly so the
-# observable runs as Orion's read role, not as the writer. That is the only member.
+# observable runs as Orion's read role, not as the writer. orion-explorer reads the
+# rest of the mesh the same way (its role file is written by hand).
 ROLE_MEMBERSHIP = {
+    "orion-explorer": ("orion_readonly",),
     "orion-prediction": ("orion_readonly",),
 }
 
@@ -33,6 +35,11 @@ SQL_DATE = "2026-12-11"
 def pg_dsn_env_key(service: str) -> str:
     short = service.removeprefix("orion-").replace("-", "_").upper()
     return f"{short}_PG_DSN"
+
+
+def grants_only_command(path: str) -> str:
+    """Re-apply a role file's grants. It sends no password, so the file leaves the password alone."""
+    return f"cat {path} | docker exec -u postgres -i orion-athena-sql-db psql -d conjourney -v ON_ERROR_STOP=1"
 
 
 def role_dsn_example(role: str) -> str:
@@ -112,10 +119,14 @@ def render_role_sql(reg: dict[str, Any], service: str) -> str:
 -- (its tables, shared tables it writes, and SELECT on reads). No CREATE on any schema.
 -- tests/test_d1_swing1_role_sql.py keeps this file equal to the registry.
 {member_note}--
--- Idempotent: creates the role, or resets its password if it exists. GRANT repeats are no-ops.
--- Hand-applied. CREATE ROLE is not a post-pull migration. Not applied yet: wait for Juniper.
--- The psql variable pw is a SCRAM-SHA-256 verifier from scripts/pg_scram_verifier.py, never
--- the plain password. Apply from the primary checkout root. The password is read from the
+-- Hand-applied, after Juniper's yes. CREATE ROLE is not a post-pull migration. Idempotent: GRANT
+-- repeats are no-ops. Two ways to run it, both from the primary checkout root.
+--
+-- 1. Grants only. The role must exist. Its password and login flags are not touched:
+--   {grants_only_command(f"scripts/sql/{SQL_DATE}_create_role_{role}.sql")}
+--
+-- 2. Create the role, or reset its password. The psql variable pw is a SCRAM-SHA-256 verifier
+-- from scripts/pg_scram_verifier.py, never the plain password. The password is read from the
 -- gitignored services/{service}/.env and piped on stdin, never on a command line:
 --   {{ printf '\\\\set pw %s\\n' "$(sed -nE 's|^{env_key}=postgresql://{role}:([^@]+)@.*|\\1|p' services/{service}/.env | python3 scripts/pg_scram_verifier.py)"; cat scripts/sql/{SQL_DATE}_create_role_{role}.sql; }} | docker exec -u postgres -i orion-athena-sql-db psql -d conjourney -v ON_ERROR_STOP=1
 --
@@ -123,26 +134,37 @@ def render_role_sql(reg: dict[str, Any], service: str) -> str:
 --   python3 -c 'import secrets; print(secrets.token_hex(24))'
 -- Write it into {env_key} in that .env first. Do not commit it. Do not print it.
 --
--- Lost password: no data is lost. Write a new DSN into the .env, re-run the command
+-- Lost password: no data is lost. Write a new DSN into the .env, re-run command 2
 -- (the ALTER ROLE path), then redeploy.
 --
 -- A failed CREATE/ALTER ROLE re-raises with the SQLSTATE only.
 
 \\set ON_ERROR_STOP on
+-- No pw at all means grants only. A pw that is set but empty is a wrong .env, and is refused below.
 \\if :{{?pw}}
+  \\set pw_mode given
 \\else
-  DO $$ BEGIN RAISE EXCEPTION 'refused: pass the SCRAM verifier with \\set pw (see the header)'; END $$;
+  \\set pw_mode none
+  \\set pw ''
 \\endif
 
 BEGIN;
 
 -- "IS NOT NULL" so psql prints t, not the verifier.
-SELECT set_config('orion_d1.pw', :'pw', true) IS NOT NULL AS pw_received;
+SELECT set_config('orion_d1.pw', :'pw', true) IS NOT NULL AS pw_received,
+       set_config('orion_d1.pw_mode', :'pw_mode', true) AS pw_mode;
 
 DO $$
 DECLARE
   pw text := current_setting('orion_d1.pw');
 BEGIN
+  IF current_setting('orion_d1.pw_mode') = 'none' THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN
+      RAISE EXCEPTION 'refused: role {role} does not exist, so it needs a password (command 2 in the header)';
+    END IF;
+    RAISE NOTICE 'grants only: the password and login flags of {role} are not touched';
+    RETURN;
+  END IF;
   IF pw IS NULL OR pw !~ '^SCRAM-SHA-256\\$[0-9]+:[A-Za-z0-9+/=]+\\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$' THEN
     RAISE EXCEPTION 'refused: pw is not a SCRAM-SHA-256 verifier (pipe the password through scripts/pg_scram_verifier.py)';
   END IF;

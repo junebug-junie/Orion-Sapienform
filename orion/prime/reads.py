@@ -63,6 +63,11 @@ def open_test_id() -> str:
     return json.loads(TEST_FILE.read_text())["test_id"]
 
 
+def expected_reads() -> list[str]:
+    """What the pull request check says Prime reads, worked out from the example settings. The live list should be the same."""
+    return json.loads(TEST_FILE.read_text())["prime_reads"]
+
+
 def known_changes(test_id: str) -> list[str]:
     """Changes to Prime during this test that no record shows, written down by hand."""
     return list(json.loads(TEST_FILE.read_text()).get("known_changes", {}).get(test_id, []))

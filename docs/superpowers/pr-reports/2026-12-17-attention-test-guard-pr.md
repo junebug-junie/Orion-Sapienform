@@ -46,7 +46,7 @@ The attention winner design (`docs/superpowers/specs/2026-12-15-attention-winner
 
 ## Tests
 
-- 946 passed: Prime, the dossier's blind list, the test's rules, the report's rules, the new check, the schema writer check, the migration gate, settings defaults.
+- 950 passed: Prime, the dossier's blind list, the test's rules, the report's rules, the new check, the schema writer check, the migration gate, settings defaults.
 - 55 passed on a throwaway Postgres: the reader, the report's queries, the stored record.
 - 643 passed: all of orion-mind's tests.
 
@@ -70,6 +70,13 @@ Orion's second round led to these changes:
 3. `/health` and `--dry-run` show the known change too.
 4. Four switches that stand above the others joined the list.
 5. A change first seen after thoughts that recorded nothing now counts from the first of those thoughts.
+
+Orion's third round led to these:
+
+1. Only a window with no answer at all is called an outage. A mix of answered and failed calls is named as a mix.
+2. The counts of models and of failed calls cover the test itself, not the day before it. No stored call reads "not known".
+3. The 80-name limit is checked again on the whole list, where it is stored.
+4. `--guard-check` says whether the live list is the one the pull request check expects.
 
 A second separate review, of the restart, found three faults. All are fixed:
 

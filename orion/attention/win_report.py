@@ -418,8 +418,9 @@ def build(facts: Facts, q2: Mapping[str, Any], *, grader: str, skipped: Mapping[
             if shown:
                 return "funded, and seen in a thought something else woke"
             life = [c for c in facts.calls if w["won_at"] <= c["at"] <= w["won_at"] + WINDOW]
-            if any(not c["answered"] for c in life) and not life[-1]["answered"]:
-                return "funded, but Prime's model was not answering"  # an outage, not Prime passing it by
+            if any(not c["answered"] for c in life):  # only a window with no answer at all is an outage
+                return ("funded, no thought saw it, and Prime's model answered some calls and not others" if any(c["answered"] for c in life)
+                        else "funded, but Prime's model answered no call")
             return "funded, but no thought saw it"
         return f"{w['market_outcome'] or 'never bid'}: {w['market_reason'] or 'no reason stored'}"
 
@@ -530,6 +531,8 @@ def answered_by(facts: Facts) -> str:
 
 def unanswered(facts: Facts) -> str:
     """Prime's model calls that got no answer. They leave no thought, so an outage could look like Prime not waking."""
+    if not facts.calls:
+        return "not known: no call is stored."
     failed = [c["at"] for c in facts.calls if not c["answered"]]
     late = sum(1 for at in failed if not any(c["answered"] and at < c["at"] <= at + WINDOW for c in facts.calls))
     return f"{len(failed)} of {len(facts.calls)}; {late} of them had no answered call in the two hours after."
@@ -596,8 +599,8 @@ def render(r: Mapping[str, Any]) -> str:
         "# Does what wins Orion's attention change what Orion does?", "",
         f"**Decision: {r['decision']}**", "",
         f"Test {r['test_id']}, {r['started_at']:%Y-%m-%d %H:%MZ} to {r['ended_at']:%Y-%m-%d %H:%MZ}. Counted wins: {r['counted']}.", "",
-        f"One version of Prime? {r['one_prime']}", "", f"Models that answered Prime: {r['answered_by']}", "",
-        f"Calls to Prime's model that got no answer: {r['unanswered']}", "",
+        f"One version of Prime? {r['one_prime']}", "", f"Models that answered Prime, from the start of the test to its end: {r['answered_by']}", "",
+        f"Calls to Prime's model that got no answer, over the same time: {r['unanswered']}", "",
         size, "",
         f"## Question 1: does being offered the winner make Orion act? {q1['verdict'].upper()}", "",
         f"- Offered: {_share(*q1['offered'])} were followed by a move within 2 hours.",

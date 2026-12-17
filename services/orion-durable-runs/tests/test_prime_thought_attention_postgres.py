@@ -35,13 +35,14 @@ def test_a_thought_is_stored_once_with_unknown_kept_unknown():
         assert row["did_something"] is None and row["event_refs"] == ["x:1", "y:2"] and row["woke_ref"] == "x:1"
         assert row["prime_reads"] == ["A", "B"]
         # This service's own switches join the list, so turning the now off here is seen too. An unknown list stays unknown.
-        for n, on, sent in (("t2", True, ["A"]), ("t3", False, ["A"]), ("t4", True, None)):
+        for n, on, sent in (("t2", True, ["A"]), ("t3", False, ["A"]), ("t4", True, None), ("t5", True, [f"N{i:02d}" for i in range(75)])):
             s = SimpleNamespace(temporal_self_now_enabled=on)
             await store_thought(pool, rec.model_copy(update={"thought_id": n, "prime_reads": sent}), s)
         async with pool.connection() as conn:
             got = {r["thought_id"]: r["prime_reads"] for r in
                    await (await conn.execute("SELECT thought_id, prime_reads FROM prime_thought_attention")).fetchall()}
         assert "durable-runs: the now=on" in got["t2"] and "durable-runs: the now=off" in got["t3"] and got["t4"] is None
+        assert got["t5"] is None  # 75 and this service's nine are past the cap: the row is kept, its list is not
 
     with_db(go)
 

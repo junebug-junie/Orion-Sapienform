@@ -38,7 +38,7 @@ from attention_win_replay import literal  # noqa: E402
 from orion.attention import win_offers as wo  # noqa: E402
 from orion.attention import win_report as wr  # noqa: E402
 from orion.attention import world_first as wf  # noqa: E402
-from orion.prime.reads import known_changes, open_test_id  # noqa: E402
+from orion.prime.reads import expected_reads, known_changes, open_test_id  # noqa: E402
 from orion.evals.leased_llm import OPERATOR_LANES, LaneRecalled, operator_lane  # noqa: E402
 from orion.substrate.prediction_error_freshness import node_signal_label  # noqa: E402
 
@@ -207,12 +207,18 @@ async def guard_check(rows: Rows, test_id: str) -> str:
     if real[0]["at"] is not None:
         return f"the guard has fired: what Prime reads changed at {real[0]['at']:%Y-%m-%d %H:%MZ}"
     fires = fake[0]["at"] is not None and fake[0]["after"] == ["MADE UP"]
-    return f"live thoughts: no change. With one made-up change added: {'the guard fires' if fires else 'THE GUARD DOES NOT FIRE'}"
+    file, live = set(expected_reads()), set(real[0]["before"])
+    same = "the live list is the one in the file" if file == live else (
+        f"THE LIVE LIST IS NOT THE ONE IN THE FILE, so the pull request check can not be trusted: only live {sorted(live - file)}, "
+        f"only in the file {sorted(file - live)}")
+    return f"{same}. Live thoughts: no change. With one made-up change added: {'the guard fires' if fires else 'THE GUARD DOES NOT FIRE'}"
 
 
 async def load_facts(rows: Rows, test_id: str, st: dict[str, Any], now: datetime) -> wr.Facts:
     span = _span(st, now)
     got = {name: await rows(sql, **span, **({"names": TEST_TABLES} if name == "looked" else {})) for name, sql in FACT_SQLS.items()}
+    for name in ("models", "calls"):  # these two are told as the test's own, so not from the day before it
+        got[name] = await rows(FACT_SQLS[name], since=st["started_at"], until=span["until"])
     wins = [w if not w["counted"] or wo.read_by_one_prime(w["won_at"], st["changed_at"])
             else {**w, "counted": False, "why_not": "prime_changed"} for w in await rows(WINS_SQL, test_id=test_id)]
     return wr.Facts(test_id=test_id, started_at=st["started_at"], ended_at=span["until"], wins=wins,

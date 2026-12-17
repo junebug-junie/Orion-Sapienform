@@ -432,7 +432,10 @@ def test_the_guard_check_fires_on_a_made_up_change_and_stores_nothing():
         assert await rep.guard_check(db.rows, "t") == "the clock has not started"
         await b.sql("UPDATE prime_thought_attention SET prime_reads = ARRAY['A']")
         n = (await b.sql("SELECT count(*) AS n FROM prime_thought_attention"))[0]["n"]
-        assert (await rep.guard_check(db.rows, "t")).endswith("the guard fires")
+        said = await rep.guard_check(db.rows, "t")
+        assert said.endswith("the guard fires") and "THE LIVE LIST IS NOT THE ONE IN THE FILE" in said and "only live ['A']" in said
+        await b.sql("UPDATE prime_thought_attention SET prime_reads = %s", rep.expected_reads())
+        assert (await rep.guard_check(db.rows, "t")).startswith("the live list is the one in the file")
         assert (await b.sql("SELECT count(*) AS n FROM prime_thought_attention"))[0]["n"] == n
         assert all(s in (rep.PROVEN_SQL, rep.READS_SQL) or "MADE UP" in s for s in db.sent[-6:])  # no win and no arm is read
     run(go)

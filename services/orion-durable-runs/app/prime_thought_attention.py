@@ -6,10 +6,13 @@ repeated post changes nothing.
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Optional
 
-from orion.prime.attention_line import PrimeThoughtAttentionV1
+from orion.prime.attention_line import READS_CAP, PrimeThoughtAttentionV1
 from orion.prime.reads import service_reads
+
+logger = logging.getLogger("orion.durable_runs.prime_thought_attention")
 
 INSERT_SQL = """
 INSERT INTO prime_thought_attention
@@ -27,6 +30,9 @@ async def store_thought(pool: Any, rec: PrimeThoughtAttentionV1, settings: Optio
     row = rec.model_dump()
     if settings is not None and row["prime_reads"] is not None:
         row["prime_reads"] = sorted({*row["prime_reads"], *service_reads(lambda attribute, _: getattr(settings, attribute, ""))})
+        if len(row["prime_reads"]) > READS_CAP:  # the one check of the whole list: unknown, and the rest of the record is kept
+            logger.warning("prime_reads_too_many n=%d cap=%d", len(row["prime_reads"]), READS_CAP)
+            row["prime_reads"] = None
     async with pool.connection() as conn:
         cur = await conn.execute(INSERT_SQL, row)
         return cur.rowcount == 1

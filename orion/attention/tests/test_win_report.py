@@ -371,3 +371,17 @@ def test_two_models_behind_prime_are_said_to_be_mixed():
 def test_calls_that_got_no_answer_are_counted_so_an_outage_is_not_prime_passing_it_by():
     calls = [{"at": T, "answered": False}, {"at": T + H, "answered": True}, {"at": T + 9 * H, "answered": False}]
     assert wr.unanswered(facts(calls=calls)).startswith("2 of 3; 1 of them")
+
+
+def test_no_stored_call_is_not_known_and_not_calm():
+    assert wr.unanswered(facts()).startswith("not known")
+
+
+@pytest.mark.parametrize("answers, said", [
+    ([False, False], "funded, but Prime's model answered no call"),
+    ([True, False], "funded, no thought saw it, and Prime's model answered some calls and not others"),
+    ([True], "funded, but no thought saw it"),
+])
+def test_only_a_window_with_no_answer_at_all_is_called_an_outage(answers, said):
+    f = facts([a_win(0)], calls=[{"at": T + (i + 1) * M, "answered": a} for i, a in enumerate(answers)])
+    assert built(f)[0]["no_wake"] == {said: 1}

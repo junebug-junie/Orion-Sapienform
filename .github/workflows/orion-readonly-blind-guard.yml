@@ -15,6 +15,7 @@ on:
       - 'tests/test_orion_readonly_sky_trail_grants_sql.py'
       - 'tests/test_orion_readonly_blind_and_sky_sources_sql.py'
       - 'tests/test_orion_readonly_turn_record_arm_blind_sql.py'
+      - 'tests/test_orion_readonly_mind_run_phase_grant_sql.py'
       - 'scripts/check_orion_readonly_blind_live.py'
       - 'scripts/check_orion_readonly_view_live.py'
       - 'tests/test_orion_readonly_view_deploy_pg.py'
@@ -75,6 +76,9 @@ jobs:
       # Which columns count quoted text, and how (#4958, #5192). Its one live-database test skips here.
       - name: Turn-record blind and quoted-text rules
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_turn_record_arm_blind_sql.py
+      # How Mind's runs went: no claim text, and a run with no steps still shows (issues #5281, #5295).
+      - name: Mind run view shape and rows
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_mind_run_phase_grant_sql.py
       # The post-pull view step's real psql path (apply on stdin, column read, SELECT as orion_readonly), #4236.
       - name: Read-only view deploy step against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_view_deploy_pg.py

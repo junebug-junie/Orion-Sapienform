@@ -392,15 +392,24 @@ def _run_mind_sync(body: MindRunRequestV1) -> MindRunResultV1:
 
 
 @app.post("/v1/mind/run", response_model=MindRunResultV1)
-async def mind_run(body: MindRunRequestV1) -> MindRunResultV1:
+async def mind_run(body: MindRunRequestV1, request: Request) -> MindRunResultV1:
     # The lock is released when the THREAD ends, not when this awaiter does: a cancelled request
     # must not let the next run start beside a thread that is still calling models.
     lane, lock = ("live", _MIND_LIVE_LOCK) if carries_live_turn(body) else ("background", _MIND_RUN_LOCK)
     asked = time.monotonic()
+    # Asked once before the wait too: it starts uvicorn reading this connection again. With more than 64 KB of body it
+    # had stopped, and a caller that hung up while we waited still looked present below.
+    await request.is_disconnected()
     await lock.acquire()
     waited_ms = (time.monotonic() - asked) * 1000.0
     try:
         logger.info("mind_run_slot lane=%s waited_ms=%.0f correlation_id=%s", lane, waited_ms, body.correlation_id)
+        if await request.is_disconnected():
+            # The caller gave up while this run waited. It stored the failure itself; nobody would read this answer,
+            # and running it would hold the lane for up to 180 s (issue #5295).
+            logger.info("mind_run_skipped reason=caller_gone lane=%s waited_ms=%.0f correlation_id=%s",
+                        lane, waited_ms, body.correlation_id)
+            raise HTTPException(499, "caller_gone")
         fut = asyncio.ensure_future(asyncio.to_thread(_run_mind_sync, body))
     except BaseException:
         lock.release()

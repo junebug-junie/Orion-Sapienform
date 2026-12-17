@@ -317,11 +317,16 @@ def test_mind_run_marks_only_juniper_turns():
     seen = []
     orig = main.run_mind
     reply = SimpleNamespace(timing_ms_by_phase={})
+
+    async def _listening() -> bool:
+        return False
+
+    still_there = SimpleNamespace(is_disconnected=_listening)
     main.run_mind = lambda body, **kw: seen.append(main.JUNIPER_TURNS.active()) or reply
     try:
         for origin, expected in (("juniper", True), ("orion", False), (None, False)):
             body = SimpleNamespace(trigger="user_turn", utterance_origin=origin, correlation_id="c")
-            assert asyncio.run(main.mind_run(body)) is reply
+            assert asyncio.run(main.mind_run(body, still_there)) is reply
             assert seen[-1] is expected
     finally:
         main.run_mind = orig

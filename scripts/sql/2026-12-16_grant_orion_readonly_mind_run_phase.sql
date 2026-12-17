@@ -3,10 +3,12 @@
 --   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-16_grant_orion_readonly_mind_run_phase.sql
 -- Then: python3 scripts/check_orion_readonly_blind_live.py
 --
--- One row per step of a run. No claim text and no message text. public.mind_runs stays closed to orion_readonly: its
+-- One row per step of a run. A run with no steps (its caller gave up, issue #5295) has one row with empty step fields.
+-- No claim text and no message text. public.mind_runs stays closed to orion_readonly: its
 -- result_jsonb holds both. Checked against orion/dream/introspect_sql.py and orion/sky_trail/blind.py: no arm is in here.
 --   * claims_were_wrapped is empty on runs stored before PR #5277 went live (2026-12-16 20:01 UTC).
---   * slot_wait_ms is empty until PR #5292 is live.
+--   * slot_wait_ms is empty on runs stored before PR #5292 went live (2026-12-17 00:36 UTC), and on runs whose caller
+--     gave up. Those have caller_waited_ms: how long the caller waited before it stopped listening.
 --   * route = 'metacog_turn' is a turn Juniper typed or spoke.
 BEGIN;
 SET LOCAL lock_timeout = '10s';
@@ -21,11 +23,12 @@ CREATE OR REPLACE VIEW orion_scope.mind_run_phase AS
          (p->>'filtered_claim_count')::int AS filtered_claim_count,
          (p->>'normalized_from_wrapped_root')::boolean AS claims_were_wrapped,
          (p->>'authorized_for_stance_use')::boolean AS authorized_for_stance_use,
-         (r.result_jsonb #>> '{timing_ms_by_phase,slot_wait_ms}')::float AS slot_wait_ms
+         (r.result_jsonb #>> '{timing_ms_by_phase,slot_wait_ms}')::float AS slot_wait_ms,
+         (r.result_jsonb #>> '{timing_ms_by_phase,caller_waited_ms}')::float AS caller_waited_ms
     FROM public.mind_runs r
-   CROSS JOIN LATERAL jsonb_array_elements(
+    LEFT JOIN LATERAL jsonb_array_elements(
          CASE WHEN jsonb_typeof(r.result_jsonb #> '{brief,machine_contract,mind.phase_telemetry}') = 'array'
-              THEN r.result_jsonb #> '{brief,machine_contract,mind.phase_telemetry}' ELSE '[]'::jsonb END) p;
+              THEN r.result_jsonb #> '{brief,machine_contract,mind.phase_telemetry}' ELSE '[]'::jsonb END) p ON true;
 REVOKE ALL ON public.mind_runs FROM orion_readonly;
 GRANT USAGE ON SCHEMA orion_scope TO orion_readonly;
 GRANT SELECT ON orion_scope.mind_run_phase TO orion_readonly;

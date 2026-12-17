@@ -426,7 +426,7 @@ def test_the_prompt_for_a_finished_visit_says_when_and_asks_in_the_past():
 
 
 def test_an_open_visit_counts_a_presence_row_well_past_its_last_caption():
-    """The 'recent' row comes 20 to 34 s after the last window with a person in it (12 live visits), so 40 s
+    """The 'recent' row comes 20 to 34 s after the last window with a person in it (11 live visits since 11-17), so 40 s
     in view can read 70 s: the visit's stored length, not a stricter one."""
     from scripts.office_reach_out import has_story
 

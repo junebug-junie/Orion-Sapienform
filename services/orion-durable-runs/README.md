@@ -1763,7 +1763,8 @@ Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Rea
    not quiet, no want of its own, Prime not switched off, and a stored row saying what happened. Every win gets a row in `attention_win_offer`.
 3. **The coin.** Offered: an event want, family `attention.win`, open for 2 hours, which wakes Prime at once. Held back: only the row.
    The arm is drawn once and stored.
-4. **The clock** starts only after a first offer, with no coin, is funded and wakes a thought (`prime_thought_attention.woke_ref`).
+4. **The clock** starts only after a first offer, with no coin, is funded and wakes a thought (`prime_thought_attention.woke_ref`)
+   that recorded what it could read. Without that list there is no guard, so there is no clock.
    It must wake one within 30 minutes: an orion-mind without the `attention.win` rule also wakes on it, but at 90 minutes. So
    deploy orion-mind first. If no offer wakes Prime in 24 hours the reader stops. Fix the cause, then set a new test id in `config/attention_win_test.json` and deploy.
 5. **The end:** 166 counted wins, or 45 days that count.

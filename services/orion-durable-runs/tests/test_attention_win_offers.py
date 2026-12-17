@@ -103,7 +103,7 @@ class Bench:
         await self.act(at - H)  # Prime is alive
         self.now = at + 2 * M
 
-    async def prove(self, reads=None):
+    async def prove(self, reads=("A",)):
         """The first offer is funded and wakes a thought: the clock starts."""
         await self.win(T)
         await self.reader.tick()
@@ -112,10 +112,10 @@ class Bench:
         self.market.bids.clear()
         return r
 
-    async def thought(self, win_id, did, reads=None):
+    async def thought(self, win_id, did, reads=("A",)):
         await self.sql("INSERT INTO prime_thought_attention (thought_id, thought_at, woke_ref, event_refs, line_absent,"
                        " did_something, prime_reads) VALUES (%s, %s, %s, '{}', 'x', %s, %s)", f"th-{win_id}", self.now,
-                       wo.offer_ref(win_id), did, reads)
+                       wo.offer_ref(win_id), did, list(reads) if reads else None)
 
     async def thinks(self, at, reads):
         """A thought that no offer woke, and what it could read."""
@@ -440,12 +440,37 @@ def test_the_test_stops_for_good_when_what_prime_reads_changes(caplog):
 def test_a_thought_that_recorded_nothing_is_not_a_change_and_is_said_to_be_unrecorded():
     async def go(b):
         await b.prove()
-        assert await b.reader.tick() == "running" and b.reader.health()["prime_reads"] == {"state": "unrecorded"}
-        await b.thinks(T + 1 * H, ["A"])
+        assert await b.reader.tick() == "running" and b.reader.health()["prime_reads"] == {"state": "same"}
         await b.thinks(T + 2 * H, None)
-        # The proving thought and the last one recorded nothing: "same", and it says what it does not know.
-        assert await b.reader.tick() == "running" and b.reader.health()["prime_reads"] == {
-            "state": "same", "recorded_since": (T + H).isoformat(), "unrecorded_thoughts": 2}
+        # The last one recorded nothing: "same", and it says what it does not know.
+        assert await b.reader.tick() == "running"
+        assert (r := b.reader.health()["prime_reads"])["state"] == "same" and r["unrecorded_thoughts"] == 1
+    run(go)
+
+
+def test_the_clock_does_not_start_while_prime_records_nothing():
+    """An older orion-mind answers the offer but sends no list: no clock and no coin, so no test without its guard."""
+    async def go(b):
+        await b.prove(reads=None)
+        await b.win(T + 3 * H, source=BODY)
+        assert await b.reader.tick() == "proving" and b.draws == 0
+        b.now = T + 25 * H
+        assert await b.reader.tick() == "failed"
+    run(go)
+
+
+def test_the_end_is_told_only_after_the_last_win_s_two_hours():
+    """Orion can match the moment the last win ends the test to that win, and an offer they never saw would then be a held-back one."""
+    async def go(b):
+        await b.prove()
+        await b.sql("INSERT INTO attention_win_offer (win_id, test_id, source, loop_id, first_row_at, won_at, what_happened, counted, arm)"
+                    " SELECT 'w' || n, 't', 's', 'l', %s, %s, 'x', true, 'held_back' FROM generate_series(1, 166) n", T + 5 * H, T + 5 * H)
+        for at, told, stopped in ((T + 6 * H, "running", False), (T + 7 * H + M, "over", True)):
+            b.now = at
+            await b.sql("INSERT INTO substrate_attention_broadcast_log VALUES ('x', %s, '{}'::jsonb)", at - M)
+            assert await b.reader.tick() == "over"  # no more coins, whatever is told
+            [p] = await b.sql("SELECT state FROM attention_test_progress")
+            assert p["state"] == told and b.reader.health()["stopped"] is stopped
     run(go)
 
 

@@ -47,7 +47,7 @@ SELECT win_id, test_id, source, won_at, counted, proof, arm, offered_at, last_bi
 """
 PROVEN_SQL = """
 SELECT min(t.thought_at) AS at FROM attention_win_offer o JOIN prime_thought_attention t ON t.woke_ref = %(prefix)s || o.win_id
- WHERE o.test_id = %(test_id)s AND o.proof AND o.market_outcome = 'funded'
+ WHERE o.test_id = %(test_id)s AND o.proof AND o.market_outcome = 'funded' AND t.prime_reads IS NOT NULL  -- no clock without the guard
    AND t.thought_at >= o.offered_at AND t.thought_at <= o.offered_at + %(soon)s
 """
 # The first thought since the clock started is what the test measures; the first later one that could read something else ends it.
@@ -122,9 +122,9 @@ class AttentionWinOffers:
         self._day, self._seen_today = "", 0
         self._errors: dict[str, int] = {}
         self._last_tick: Optional[datetime] = None
-        self._state = "starting"
+        self._state = self._shown = "starting"
         self._reads: dict[str, Any] = {"state": "not_started"}
-        self._progress: Optional[tuple[Any, ...]] = None  # the (day, state, guard) last written
+        self._progress: Optional[tuple[Any, ...]] = None  # the (day, shown state, guard) last written
         try:
             self._known_changes = known_changes(test_id)
         except Exception as exc:  # noqa: BLE001 -- a lost note never stops the reader
@@ -134,7 +134,7 @@ class AttentionWinOffers:
     def health(self) -> dict[str, Any]:
         return {"enabled": True, "last_tick_at": self._last_tick.isoformat() if self._last_tick else None,
                 "wins_seen_today": self._seen_today, "errors": dict(self._errors),
-                "clock_started": self._state in ("running", "over", "changed"), "stopped": self._state in ("failed", "over", "changed"),
+                "clock_started": self._shown in ("running", "over", "changed"), "stopped": self._shown in ("failed", "over", "changed"),
                 "prime_reads": dict(self._reads), "known_changes": list(self._known_changes)}
 
     async def run(self, stop: asyncio.Event) -> None:
@@ -177,9 +177,13 @@ class AttentionWinOffers:
                     gaps.append((last_row, now))  # a silence still going on
                 state = wo.trial_state(started_at=proven_at, now=now, counted_at=[r["won_at"] for r in mine if r["counted"]],
                                        gaps=gaps, changed_at=changed_at)
-            if state in ("failed", "over", "changed") and state != self._state:
-                logger.warning("attention_win_reader_stopped state=%s", state)
-            self._state = state
+            # Orion can match the moment the last win ends the test to that win. So "over" is told only once its offer would have passed.
+            last_counted = max((r["won_at"] for r in mine if r["counted"]), default=None)
+            early = state == "over" and last_counted is not None and now <= last_counted + wo.OFFER_LIFE
+            shown = "running" if early else state
+            if shown in ("failed", "over", "changed") and shown != self._shown:
+                logger.warning("attention_win_reader_stopped state=%s", shown)
+            self._state, self._shown = state, shown
             if self._state in ("proving", "running"):
                 known = {r["win_id"] for r in stored}
                 ticks = [wo.tick_from_row(r["generated_at"], r["contest"], r["loop_id"])
@@ -212,12 +216,12 @@ class AttentionWinOffers:
 
     async def _tell_progress(self, now: datetime, counted: int, guard: str) -> None:
         """One row Orion can read, on its own connection: a failure here costs no win. Once a day, or when the state or guard changes."""
-        key = (now.date(), self._state, guard)
+        key = (now.date(), self._shown, guard)
         if key == self._progress:
             return
         try:
             async with self._pool().connection() as conn:
-                await conn.execute(PROGRESS_SQL, {"test_id": self._test_id, "state": self._state, "at_least": counted // 10 * 10,
+                await conn.execute(PROGRESS_SQL, {"test_id": self._test_id, "state": self._shown, "at_least": counted // 10 * 10,
                                                   "needed": wo.TARGET_COUNTED, "guard": guard, "day": now.date(), "now": now})
             self._progress = key
         except Exception as exc:  # noqa: BLE001

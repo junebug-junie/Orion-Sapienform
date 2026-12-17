@@ -5,9 +5,11 @@
 -- Then: python3 scripts/check_orion_readonly_blind_live.py
 --
 -- Checked against the blind list: no arm, no win, no source, no exact count. attention_win_offer stays closed to orion_readonly.
+-- The whole table, not named columns: it was made only for Orion to read, and the live check sees whole-table grants only. Never add
+-- a column here that Orion may not see.
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 GRANT SELECT, INSERT, UPDATE ON public.attention_test_progress TO orion_durable_runs;
-GRANT SELECT (test_id, state, counted_at_least, counted_needed, guard, counted_on, updated_at) ON public.attention_test_progress TO orion_readonly;
+GRANT SELECT ON public.attention_test_progress TO orion_readonly;
 COMMIT;
 -- Undo: REVOKE ALL ON public.attention_test_progress FROM orion_durable_runs, orion_readonly;

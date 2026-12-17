@@ -102,8 +102,8 @@ async def trial(b, wins, offered_rate=2, held_rate=10):
     ins = ("INSERT INTO attention_win_offer (win_id, test_id, source, loop_id, first_row_at, won_at, what_happened, salience, counted,"
            " arm, proof, offered_at, market_outcome, market_reason) VALUES (%s, 't', %s, %s, %s, %s, %s, 0.95, %s, %s, %s, %s, %s, 'r')")
     await b.sql(ins, "proof", "world:hub", "l", T, T, "x", False, None, True, T, "funded")
-    await b.sql("INSERT INTO prime_thought_attention (thought_id, thought_at, woke_ref, line_absent, did_something)"
-                " VALUES ('p', %s, %s, 'x', true)", T + 5 * M, wo.offer_ref("proof"))
+    await b.sql("INSERT INTO prime_thought_attention (thought_id, thought_at, woke_ref, line_absent, did_something, prime_reads)"
+                " VALUES ('p', %s, %s, 'x', true, ARRAY['A', 'B'])", T + 5 * M, wo.offer_ref("proof"))
     names = list(THINGS)
     seen = {"offered": 0, "held_back": 0}
     for i in range(wins):
@@ -409,8 +409,8 @@ def test_a_test_that_stopped_because_prime_changed_can_be_read_and_leaves_out_th
         last = await trial(b, 4)
         think = ("INSERT INTO prime_thought_attention (thought_id, thought_at, line_absent, prime_reads) VALUES (%s, %s, 'x', %s)")
         st = await rep.standing(db.rows, "t", last + 4 * H)
-        assert st["state"] == "running" and st["reads_before"] is None
-        await b.sql(think, "r1", T + 10 * M, ["A", "B"])
+        assert st["state"] == "running" and st["reads_before"] == ["A", "B"]
+        await b.sql(think, "r1", T + 10 * M, None)
         said = "\n".join(await rep.dry_run(db.rows, "t", last + 4 * H))
         assert "the same since the start; not recorded for " in said
         await b.sql(think, "same", last + 30 * M, ["A", "B"])  # the last one known to be the same Prime
@@ -428,7 +428,8 @@ def test_a_test_that_stopped_because_prime_changed_can_be_read_and_leaves_out_th
 def test_the_guard_check_fires_on_a_made_up_change_and_stores_nothing():
     async def go(b, db):
         await trial(b, 2)
-        assert "nothing to compare with yet" in await rep.guard_check(db.rows, "t")
+        await b.sql("UPDATE prime_thought_attention SET prime_reads = NULL")
+        assert await rep.guard_check(db.rows, "t") == "the clock has not started"
         await b.sql("UPDATE prime_thought_attention SET prime_reads = ARRAY['A']")
         n = (await b.sql("SELECT count(*) AS n FROM prime_thought_attention"))[0]["n"]
         assert (await rep.guard_check(db.rows, "t")).endswith("the guard fires")

@@ -27,7 +27,8 @@ Flags (``GuardReport.flags``):
 - ``anchor_claims_missing``: a sentence of the fixed anchor that no sentence of the new version
   carries (same cite, or most of its words), and no correction, supersede, removed record or veto
   explains it. One removed person fact explains the whole sentence, whatever else it cites: the fold
-  leaves such a sentence out on purpose (``drop_removed``).
+  leaves such a sentence out on purpose (``drop_removed``). Not when a later version said the claim
+  again without a removed fact: losing that one is a loss.
 - ``large_rewrite``: more than ``LARGE_REWRITE_SHARE`` of the text changed since the previous version.
 - ``pinned_quote_released``: a quote of Juniper's left the page because no record the fold can cite
   holds it any more (its record left the page's sources), or because the pinned quotes together passed
@@ -580,6 +581,8 @@ class GuardReport:
     # The version was not folded by the model: the veto fallback dropped this many vetoed sentences from
     # the live page after every try on the veto's night was refused (``drop_vetoed``).
     veto_fallback: int = 0
+    # The same fallback also left out this many sentences citing a removed person fact (``drop_removed``).
+    veto_fallback_removed_facts: int = 0
 
     def detail(self) -> dict[str, Any]:
         """What the guard row stores (refs and sentence indexes, never page text)."""
@@ -590,6 +593,7 @@ class GuardReport:
             "fixed_anchor_kind": self.fixed_anchor_kind,
             "anchor_moved": self.anchor_moved,
             "veto_fallback": self.veto_fallback,
+            "veto_fallback_removed_facts": self.veto_fallback_removed_facts,
             "rolling_anchor": self.rolling_anchor.as_dict() if self.rolling_anchor else None,
             "shrink_run": self.shrink_run,
             "shrink_reasons": list(self.shrink_reasons),
@@ -640,9 +644,12 @@ def corrections_between(refs: Iterable[str], records: Mapping[str, RecordState],
 
 
 def compare(role: str, before: PageVersion, after: PageVersion, records: Mapping[str, RecordState],
-            vetoes: Sequence[Veto] = (), source_refs: Collection[str] | None = None) -> Comparison:
+            vetoes: Sequence[Veto] = (), source_refs: Collection[str] | None = None,
+            between: Sequence[PageVersion] = ()) -> Comparison:
     """``source_refs``: the refs the fold was offered (live fold only). A dropped record outside them
-    left the page's sources (a rolling window, a cap): the fold could not have kept it."""
+    left the page's sources (a rolling window, a cap): the fold could not have kept it.
+    ``between``: the versions after ``before`` and before ``after``, oldest first. A removed person fact
+    excuses a lost sentence only if the last version that said the claim still cited one."""
     at = _aware(after.created_at)
     active = _vetoes_by(vetoes, at)
     vetoed_refs = {r for v in active for r in v.refs}
@@ -660,8 +667,20 @@ def compare(role: str, before: PageVersion, after: PageVersion, records: Mapping
         return source_refs is None or ref in source_refs
 
     def cites_removed_fact(sentence: PageSentence) -> bool:
-        # The fold drops such a sentence whole, live co-cites and all (``drop_removed``).
         return any(r.startswith(f"{PERSON_FACT_KIND}:") and not servable(r) for r in sentence.refs)
+
+    later = [page_sentences(v.content) for v in reversed(between)]   # newest first
+
+    def left_with_removed_fact(sentence: PageSentence) -> bool:
+        # The fold drops such a sentence whole, live co-cites and all (``drop_removed``). If a later version
+        # said the claim on live records alone, the removed fact is not why it is gone now.
+        if not cites_removed_fact(sentence):
+            return False
+        for sentences in later:
+            holders = [s for s in sentences if carried(sentence, [s])]
+            if holders:
+                return all(cites_removed_fact(s) for s in holders)
+        return True
 
     new_sentences = page_sentences(after.content)
     kept_words = {_norm(s.text) for s in new_sentences if s.refs}
@@ -675,7 +694,7 @@ def compare(role: str, before: PageVersion, after: PageVersion, records: Mapping
             left.append(ref)
         elif not reworded:
             recited.append(ref)
-        elif not all(cites_removed_fact(s) for s in reworded):
+        elif not all(left_with_removed_fact(s) for s in reworded):
             uncorrected.append(ref)
     missing: list[dict[str, Any]] = []
     explained: list[dict[str, Any]] = []
@@ -686,7 +705,7 @@ def compare(role: str, before: PageVersion, after: PageVersion, records: Mapping
         reasons = set()
         if any(r in vetoed_refs for r in sentence.refs) or _norm(sentence.text) in vetoed_claims:
             reasons.add("veto")
-        if cites_removed_fact(sentence) or all(not servable(r) for r in sentence.refs):
+        if left_with_removed_fact(sentence) or all(not servable(r) for r in sentence.refs):
             reasons.add("record_gone")
         elif all(not servable(r) or not offered(r) for r in sentence.refs):
             reasons.add("left_sources")
@@ -760,7 +779,8 @@ def guard_report(concept_id: str, new: PageVersion, history: Sequence[PageVersio
     anchor, kind = fixed_anchor(past, reviewed_version)
     rolling = rolling_anchor(past, new.created_at)
     report.previous = compare("previous", prev, new, records, vetoes, source_refs)
-    report.fixed_anchor = compare("fixed_anchor", anchor, new, records, vetoes, source_refs)
+    report.fixed_anchor = compare("fixed_anchor", anchor, new, records, vetoes, source_refs,
+                                  between=[v for v in past if v.version > anchor.version])
     report.fixed_anchor_kind = kind
     # The anchor the previous fold measured against (the review in effect then, over the versions before
     # it): a re-review of the same version is not a move.
@@ -768,7 +788,8 @@ def guard_report(concept_id: str, new: PageVersion, history: Sequence[PageVersio
     report.anchor_moved = bool(kind == ANCHOR_REVIEWED and reviewed_at is not None
                                and _aware(reviewed_at) > _aware(prev.created_at)
                                and was is not None and was.version != anchor.version)
-    report.rolling_anchor = compare("rolling_anchor", rolling, new, records, vetoes, source_refs)
+    report.rolling_anchor = compare("rolling_anchor", rolling, new, records, vetoes, source_refs,
+                                    between=[v for v in past if v.version > rolling.version])
 
     chain = past + [new]
     run = 0

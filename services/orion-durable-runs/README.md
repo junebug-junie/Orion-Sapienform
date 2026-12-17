@@ -992,7 +992,10 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   call, every other sentence word for word; attempt decision `veto_fallback`, guard detail `veto_fallback: N`).
   Once a Denver day. Refused (`veto_fallback_blocked`) when the drop would empty the page or drop a pinned quote.
   It also leaves out sentences that cite a removed person fact, counted apart; if the facts cannot be read it
-  publishes nothing (`db_unreadable`) and the next tick tries again.
+  publishes nothing (`db_unreadable`) and the next tick tries again. If such a sentence holds a pinned quote, the
+  whole fallback is blocked and the vetoed claim stays up that night: a new version would hide the removal from
+  the next night's change check. Blocked, the page is older than the removal, so it is folded again each night
+  until a version ships. The guard detail counts these sentences as `veto_fallback_removed_facts`.
 - **Off / rollback:** `ORION_CORE_PAGES_ENABLED=false` (here: no fold; cortex-exec: today's RELATIONSHIP).
   Rows are insert-only: to roll back a bad version, publish a copy of the previous one as a new version.
 - **`page:origin` "how I came to be" (issue #3462, 2026-11-19):** the same tick folds a second page

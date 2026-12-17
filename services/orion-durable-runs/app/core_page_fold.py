@@ -397,7 +397,7 @@ class CorePageFolder:
             result.decision = "no_sources"
             return result
         try:
-            gone = await self._gone_facts(current, sources, now)
+            gone = await self._gone_facts(current, sources)
         except Exception as exc:  # noqa: BLE001 -- cannot tell what was removed: never fold on a guess
             result.decision, result.error = "db_unreadable", f"{type(exc).__name__}: {exc}"[:300]
             logger.warning("core_page_fold_db_unreadable page=%s %s", self.spec.concept_id, result.error)
@@ -504,6 +504,9 @@ class CorePageFolder:
         leave no sentence or drop one of Juniper's pinned quotes (a claim veto keeps her words; a quote
         veto is how she removes them). A sentence citing a person fact since removed is dropped too
         (#5328): this version is new, so the next night may find no newer source and leave the claim up.
+        When that sentence holds a pinned quote the whole fallback is blocked, the vetoed claim included:
+        publishing the rest would be that new version. Blocked, the page stays older than the removal, so
+        every next night folds again until a version ships.
         The facts cannot be read: ``db_unreadable``, nothing published, and the next tick tries again.
         None: the fallback does not apply."""
         vetoes = list(self._vetoes)
@@ -522,7 +525,7 @@ class CorePageFolder:
             return None
         sources = self.spec.sources(rows)
         try:
-            gone = await self._gone_facts(current, sources, now)
+            gone = await self._gone_facts(current, sources)
         except Exception as exc:  # noqa: BLE001 -- cannot tell what was removed: never publish on a guess
             result.decision, result.error = "db_unreadable", f"{type(exc).__name__}: {exc}"[:300]
             logger.warning("core_page_fold_db_unreadable page=%s %s", self.spec.concept_id, result.error)
@@ -557,6 +560,7 @@ class CorePageFolder:
         report = await self._guard(new_text, version, now, pins, result, {src.ref for src in sources}, vetoes)
         if report is not None:
             report.veto_fallback = dropped
+            report.veto_fallback_removed_facts = result.removed_fact_sentences_dropped
         refs = page_refs(new_text)
         check = PageCheck(ok=True, stored_text=new_text, refs=refs, sentence_count=len(page_sentences(new_text)),
                           word_count=len(new_text.split()))
@@ -584,16 +588,17 @@ class CorePageFolder:
                 result.notes.append(REMOVED_FACT_PAGE_ALL_DROPPED)
         return kept
 
-    async def _gone_facts(self, current: Any, sources: list, now: datetime) -> set[str]:
+    async def _gone_facts(self, current: Any, sources: list) -> set[str]:
         """The person facts the stored page cites that are no longer live (issue #5328). Raises when the
-        database cannot say."""
+        database cannot say. The clock is read after the rows: a fact removed since the tick began is
+        missing from ``sources`` and must not count as live."""
         refs = facts_to_check(current.content, sources) if current is not None else []
         if not refs:
             return set()
         async with self.pool.connection() as conn:
             rows = [dict(r) for r in await (await conn.execute(
                 RECORD_SQL[PERSON_FACT_KIND], {"ids": ids_by_kind(refs)[PERSON_FACT_KIND]})).fetchall()]
-        return gone_refs(refs, rows, now)
+        return gone_refs(refs, rows, self.now())
 
     async def _with_her_words(self, sources: list, result: FoldResult) -> list:
         """Episode sources with their verified chat_prompt evidence quotes (Juniper's own words), so the

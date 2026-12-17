@@ -559,6 +559,28 @@ def test_a_sentence_dropped_for_a_removed_fact_raises_no_flag_for_its_live_co_ci
     assert [m["refs"] for m in mixed.fixed_anchor.claims_missing] == [["episode_memory:m9"]]
 
 
+def test_a_removed_fact_does_not_excuse_losing_the_claim_a_later_version_kept_on_live_records():
+    both = "Rowan plays the cello in a quartet on Fridays [person_fact:gone, episode_memory:m9]."
+    alone = "Rowan plays the cello in a quartet on Fridays [episode_memory:m9]."
+    records = {"person_fact:gone": rec("person_fact:gone", gone=T0 + timedelta(hours=1)),
+               "episode_memory:m9": rec("episode_memory:m9")}
+    loss = {FLAG_CLAIMS_MISSING, FLAG_CITE_LOSS}
+    v1, v2 = v(1, FULL + [both]), v(2, FULL + [alone])
+    # v3 loses the claim v2 kept on the live memory: flagged that night, and against v1 on later nights.
+    for new, history in ((v(3, FULL), [v1, v2]), (v(4, FULL), [v1, v2, v(3, FULL)])):
+        report = guard_report(CID, new, history, records=records)
+        assert loss <= set(report.flags)
+        for anchor in (report.fixed_anchor, report.rolling_anchor):
+            assert anchor.version == 1 and anchor.cites_dropped_uncorrected == ["episode_memory:m9"]
+            assert [m["refs"] for m in anchor.claims_missing] == [["person_fact:gone", "episode_memory:m9"]]
+    # The removed fact took it, and later versions never said it: still excused.
+    excused = guard_report(CID, v(3, FULL), [v1, v(2, FULL)], records=records)
+    assert not loss & set(excused.flags)
+    # The last version that said it cited the removed fact again: excused, whatever v2 did.
+    again = guard_report(CID, v(4, FULL), [v1, v2, v(3, FULL + [both])], records=records)
+    assert not loss & set(again.flags)
+
+
 def test_an_episode_memory_that_is_gone_still_does_not_excuse_its_live_co_cite():
     both = "Rowan plays the cello in a quartet on Fridays [episode_memory:m8, episode_memory:m9]."
     records = {"episode_memory:m8": rec("episode_memory:m8", gone=T0 + timedelta(hours=1)),

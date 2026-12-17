@@ -9,7 +9,7 @@ import json
 from contextlib import asynccontextmanager
 from datetime import timedelta
 
-from tests.test_core_page_fold import DOG_VETO_ROW, NOW, OLD, FakePool, Harness
+from tests.test_core_page_fold import DOG_VETO_ROW, NOW, OLD, QUOTE_ID, FakePool, Harness, _with_quote_source
 
 STORED = ("Juniper uses she/her [person_fact:f-pron]. Rowan plays the cello [person_fact:f-cello, episode_memory:m-home]. "
           "She lives in Millbrook [episode_memory:m-home].")
@@ -38,6 +38,14 @@ def test_a_sentence_citing_a_removed_fact_is_not_handed_back():
 def test_a_fact_whose_row_is_gone_counts_as_removed():
     h, _, result = _tick([])
     assert result.removed_fact_sentences_dropped == 1 and "cello" not in h.calls[0]
+
+
+def test_a_fact_removed_after_the_tick_began_counts_as_removed():
+    pool = FakePool(current=CURRENT, top=7, records=[_fact(NOW + timedelta(seconds=1))])
+    h = Harness(pool=pool)
+    times = iter([NOW])                             # the tick's start, then two seconds later for every other read
+    h.folder.now = lambda: next(times, NOW + timedelta(seconds=2))
+    assert h.tick().removed_fact_sentences_dropped == 1 and "cello" not in h.calls[0]
 
 
 def test_a_live_fact_this_page_did_not_read_keeps_its_sentence():
@@ -97,7 +105,8 @@ def test_the_veto_fallback_drops_a_removed_facts_sentence_too():
     assert h.published[-1][2].content == ("Juniper uses she/her [person_fact:f-pron]. "
                                           "She lives in Millbrook, Vermont [episode_memory:m-town].")
     assert pool.attempt_rows[-1]["error_kinds"] == ["removed_fact_sentences_dropped", "veto_fallback"]
-    assert json.loads(pool.guard_rows[-1]["detail"])["veto_fallback"] == 1
+    detail = json.loads(pool.guard_rows[-1]["detail"])
+    assert (detail["veto_fallback"], detail["veto_fallback_removed_facts"]) == (1, 1)
 
 
 def test_the_veto_fallback_is_blocked_when_the_removed_fact_held_the_rest():
@@ -114,3 +123,20 @@ def test_the_veto_fallback_waits_when_the_facts_cannot_be_read():
     assert result.decision == "db_unreadable" and h.published == [] and len(pool.attempt_rows) == 3
     pool.__class__ = FakePool                       # the database is back: the same day still gets its fallback
     assert h.tick().decision == "veto_fallback" and "cello" not in h.published[-1][2].content
+
+
+def test_a_pinned_quote_in_the_removed_facts_sentence_blocks_the_fallback_and_the_next_night_folds(monkeypatch):
+    _with_quote_source(monkeypatch)
+    quote = '"the garden is where I think best"'
+    h, pool = _refused_night(VETOED.replace(
+        "Rowan plays the cello [person_fact:f-cello, episode_memory:m-home].",
+        f"Over Rowan's cello she says {quote} [person_fact:f-cello, episode_memory:{QUOTE_ID}]."))
+    result = h.tick()
+    assert result.decision == "veto_fallback_blocked" and result.errors == ["veto_fallback_pinned_quote: 1"]
+    assert h.published == []
+    # Next night the veto has had its tries (last_attempt), so only the removal makes the page due.
+    pool.last_attempt_before, pool.newest = NOW, NOW - timedelta(hours=1)
+    tomorrow = Harness(pool=pool, now=NOW + timedelta(days=1), answer=(
+        f"Juniper uses she/her [S1]. She lives in Millbrook, Vermont [S2]. She says {quote} [S4]."))
+    assert tomorrow.tick().decision == "folded"
+    assert "cello" not in tomorrow.calls[0] and "cello" not in tomorrow.published[-1][2].content

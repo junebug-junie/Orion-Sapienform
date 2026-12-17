@@ -1200,9 +1200,20 @@ async def _reply_to_cut_turns(bus: OrionBusAsync, cut: dict[asyncio.Task, dict[s
         return
     # Concurrent, each on its own task: one slow reply does not hold back the others.
     replies = {asyncio.ensure_future(_reply_cut_turn(bus, msg)): msg for msg in waiting}
-    done, late = await asyncio.wait(replies, timeout=CUT_REPLY_BUDGET_SEC)
+    try:
+        done, late = await asyncio.wait(replies, timeout=CUT_REPLY_BUDGET_SEC)
+    except asyncio.CancelledError:
+        # The lifespan's own stop wait ran out first: say which callers were left without a reply.
+        unsent = [t for t in replies if not t.done()]
+        for task in unsent:
+            task.cancel()
+        logger.error("governor_cut_turn_reply_abandoned turns=%s corrs=%s", len(unsent),
+                     ",".join(_msg_corr(bus, replies[t]) for t in unsent))
+        raise
     for task in late:
         task.cancel()
+    answered = sum(1 for t in done if not t.cancelled() and t.exception() is None and t.result())
+    logger.warning("governor_cut_turns_answered replied=%s of=%s", answered, len(waiting))
     if late:
         logger.error("governor_cut_turn_reply_timeout turns=%s budget_sec=%s corrs=%s", len(late),
                      CUT_REPLY_BUDGET_SEC, ",".join(_msg_corr(bus, replies[t]) for t in late))
@@ -1219,15 +1230,18 @@ def _msg_corr(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> str:
     return "?"
 
 
-async def _reply_cut_turn(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> None:
+async def _reply_cut_turn(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> bool:
+    """True when the cut turn's caller was told; False (logged) when it has no one to tell."""
     decoded = bus.codec.decode(raw_msg.get("data"))
     if not decoded.ok:
-        return
+        logger.warning("governor_cut_turn_unanswerable reason=undecodable err=%s", decoded.error)
+        return False
     env = decoded.envelope
     payload = env.payload or {}
     reply_channel = env.reply_to or payload.get("reply_channel")
     if not reply_channel:
-        return
+        logger.warning("governor_cut_turn_unanswerable reason=no_reply_channel corr=%s", env.correlation_id)
+        return False
     corr = str(env.correlation_id or uuid4())
     request = HarnessRunRequestV1.model_validate(payload)
     if not request.correlation_id:
@@ -1247,6 +1261,7 @@ async def _reply_cut_turn(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> None:
     logger.warning("governor_cut_turn_replied corr=%s resumable=%s", corr, bool(request.resume_key))
     await _reply_and_artifact(bus, run, reply_to=reply_channel, corr=corr,
                               causality=list(env.causality_chain or []), workflow=request.workflow, request=request)
+    return True
 
 
 async def _handle_bus_message(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> None:

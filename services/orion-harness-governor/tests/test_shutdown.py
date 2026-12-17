@@ -216,5 +216,43 @@ async def test_one_reply_past_the_budget_does_not_hold_back_the_others(running, 
     assert f"corrs={CORR}1" in caplog.text
 
 
+@pytest.mark.asyncio
+async def test_the_log_counts_the_cut_turns_answered(running, caplog):
+    bus = _Bus()
+    await _stop_with(bus, running, _msg(1), _msg(2))
+    assert "governor_cut_turns_answered replied=2 of=2" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_replies_dropped_by_the_outer_stop_wait_are_named(running, monkeypatch, caplog):
+    # Orion's review round 3, PR #5364: main.lifespan cancels a lane still replying after 10 s.
+    class _StuckBus(_Bus):
+        async def publish(self, channel, envelope) -> None:
+            if channel.startswith("reply:"):
+                await asyncio.Event().wait()
+            await super().publish(channel, envelope)
+
+    monkeypatch.setattr(bus_listener, "CUT_REPLY_BUDGET_SEC", 30.0)
+    bus = _StuckBus()
+    stop = asyncio.Event()
+    worker = asyncio.create_task(bus_listener.run_bus_worker("ch", stop, lane="agent", bus=bus))
+    await bus.queue("ch").put(_msg(1))
+    await asyncio.wait_for(running.wait(), 2)
+    stop.set()
+    await asyncio.sleep(1.5)   # the lane has left the channel and is stuck on the reply
+    worker.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await worker
+    assert f"governor_cut_turn_reply_abandoned turns=1 corrs={CORR}1" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_cut_turn_with_no_one_to_tell_is_logged():
+    msg = _msg(1)
+    msg["data"].reply_to = None
+    msg["data"].payload.pop("reply_channel", None)
+    assert await bus_listener._reply_cut_turn(_Bus(), msg) is False
+
+
 def test_docker_kills_a_stuck_governor_within_30_seconds():
     assert "    stop_grace_period: 30s\n" in (SERVICE / "docker-compose.yml").read_text()

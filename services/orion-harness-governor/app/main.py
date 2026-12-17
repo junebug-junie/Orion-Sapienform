@@ -169,6 +169,8 @@ async def lifespan(app: FastAPI):
     # the warm pool's own stop (up to 15 s) room inside Docker's 30 s grace.
     lanes = {app.state.bus_task_chat, app.state.bus_task_agent}
     _, pending = await asyncio.wait(lanes, timeout=10)
+    if pending:
+        logger.error("governor_lane_stop_timeout lanes=%s budget_sec=10", len(pending))
     for task in pending:
         task.cancel()
         with suppress(asyncio.CancelledError):

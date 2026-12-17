@@ -88,6 +88,12 @@ Fixes #5363
 - Code review of the round-2 fix: a deploy cut of a turn the turn-end review had blocked was counted against the review arm (`cut_after_block`). Now any known outside stop is `cut_from_outside` (`orion/fcc/turn_end_review_hook.py`, test `test_a_block_cut_from_outside_is_not_the_arms_cost`, spec updated). This also covers Juniper's stop and GPU recalls, which had the same mislabel before this PR.
 - Mutation check: removing each of the five fixes makes its test fail.
 
+## Orion's round 3
+
+- A cut turn left without a reply is always named: `governor_cut_turn_reply_abandoned` (the lifespan's 10 s wait cancelled the lane mid-reply), `governor_cut_turns_answered replied=N of=M`, `governor_cut_turn_unanswerable`, `governor_lane_stop_timeout`. Three tests; mutation-checked.
+- Not fixed here: issue #5370 (a resume cannot prove the CLI continued the session; no test with a cut transcript), issue #5371 (a deploy cut spends a durable attempt, even for a turn that never started).
+- Tests on e53190761b: governor 157 passed, 1 failed (`test_fcc_warm_pool_wiring`, fails on main too).
+
 ## Deploy
 
 After merge, on athena, from the primary checkout as user athena: the post-pull rebuild (`scripts/rebuild_services_from_git_diff.sh`) runs `docker compose` (Compose v5.0.0 on athena). The container `orion-athena-harness-governor` is recreated with `up -d --build --timeout 30` (down about 30 s), and `orion-athena-hub` is rebuilt for the resend (open chats drop for about a minute). The rebuild script change takes effect on the next pull. Needs Juniper's yes.

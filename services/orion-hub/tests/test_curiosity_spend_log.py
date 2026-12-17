@@ -716,3 +716,20 @@ def test_with_the_replica_arm_off_the_draw_is_the_old_two_arm_draw() -> None:
         ARM_VALUE_ORDER: 0.5, ARM_REPLICA_ORDER: 0.0, ARM_UNCERTAINTY_ORDER: 0.5,
     }
     assert decision["arm"] in (ARM_VALUE_ORDER, ARM_UNCERTAINTY_ORDER)
+
+
+def test_the_row_stores_the_arm_the_draw_gave(monkeypatch) -> None:
+    """The draw has no other record, so the row must hold exactly what was drawn (Orion's review of PR #5365)."""
+    from orion.curiosity import value
+
+    for u, arm in ((0.10, ARM_VALUE_ORDER), (0.90, ARM_UNCERTAINTY_ORDER)):
+        monkeypatch.setattr(value._RANDOM, "random", lambda u=u: u)
+        conn = _SpendConn()
+        states = [_state("half", 0.5, 0)]
+        reader = _reader(states)
+        loop = _graph_loop(_FakeBus(), reader=reader, conn=conn, value_order_enabled=True, value_order_propensity=0.5,
+                           replica_arm_enabled=False, replica_arm_propensity=0.3333)
+        _moves_during_turn(loop, reader, lambda rid: states)
+        assert asyncio.run(loop.tick()) is None
+        ((_run, decision),) = conn.decisions.items()
+        assert decision["arm"] == arm

@@ -90,6 +90,20 @@ def test_a_cut_list_says_it_was_cut():
 def test_a_reading_choice_opens_the_turn_it_was_made_in():
     row = {**ROW, "lane": "reading", "correlation_id": "turn-1"}
     d, _ = _go("personality_choice:reading:1", pk("choice_id"), ("AS at FROM orion_scope.personality_choice", rows(row)),
-               ("SELECT * FROM orion_scope.personality_choice", rows(row)), ("AS m FROM", rows({"m": 14})))
+               ("SELECT * FROM orion_scope.personality_choice", rows(row)), ("AS m FROM", rows({"m": 14})),
+               ("SELECT correlation_id FROM", rows({"correlation_id": "turn-1"})))
     assert [h.ref for h in d.trail] == ["corr:turn-1"] and "14 turn stages" in d.trail[0].label
-    assert d.trail[0].source.startswith("personality_choice.correlation_id")
+    assert d.trail[0].source == "id from personality_choice.correlation_id; counted in temporal_self_event, cockpit_turn_sighting"
+
+
+def test_a_choice_with_no_turn_id_says_so_and_a_missing_column_loses_only_the_link():
+    assert "prime choices store no turn id" in _gaps(ROW)
+    from orion.sky_trail.db import SkyDbError
+
+    def no_column(_p):
+        raise SkyDbError('column "correlation_id" does not exist')
+
+    row = {**ROW, "lane": "reading"}
+    d, _ = _go("personality_choice:reading:1", ("SELECT correlation_id FROM", no_column), pk("choice_id"),
+               ("AS at FROM orion_scope.personality_choice", rows(row)), ("SELECT * FROM orion_scope.personality_choice", rows(row)))
+    assert "from 2 options" in d.plain and any("correlation_id" in g for g in d.gaps)

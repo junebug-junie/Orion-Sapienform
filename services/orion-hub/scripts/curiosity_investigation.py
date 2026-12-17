@@ -1603,7 +1603,7 @@ class CuriosityInvestigation:
         # Exactly what `build_kickoff_prompt` renders from `material` (it always
         # renders the material section), street captions and day card included.
         material_ids = kickoff_material_ids(material)
-        await record_offer_decision(
+        written = await record_offer_decision(
             self._pool_provider(),
             run_id=run_id,
             arm=arm,
@@ -1621,6 +1621,9 @@ class CuriosityInvestigation:
                 **({"reverie_focus": self.reverie_focus_version} if self.reverie_focus_version else {}),
             },
         )
+        if not written:
+            # The draw has no other record. The arm is not logged: Orion can read these logs.
+            logger.warning("curiosity_offer_row_not_written run=%s -- this run drops out of the order comparison", run_id)
 
     async def _record_self_inquiry_decision(
         self, run_id: str, *, voice_readout: Optional[VoiceReadout] = None

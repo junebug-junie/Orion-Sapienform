@@ -109,6 +109,7 @@ def test_render_speaks_plainly_and_names_unknown_answers():
     text = ro.render(out)
     assert "replica plan" in text and "RUNNING" in text and "Answers to Prime: UNKNOWN" in text
     assert ro.render(ro.build_report([], [], now=START, permutations=10)).count("has not started") == 1
+    assert "not blind to Orion" in ro.render(ro.build_report([], [], now=START, permutations=10))
 
 
 def test_before_the_stop_the_outcome_numbers_are_hidden():

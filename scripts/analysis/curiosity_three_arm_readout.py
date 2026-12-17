@@ -67,6 +67,9 @@ from orion.regulation.juniper_turns import JUNIPER_INGRESS_PREDICATE  # noqa: E4
 
 DEFAULT_POSTGRES_URI = "postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney"
 
+# The draw changed on 2026-12-17: until then it was computed from the run id, which Orion can read, so earlier runs
+# were not blind to Orion; the branch with the new draw was public from 22:17 UTC. Same propensities and bands.
+DRAW_CHANGED_AT = datetime(2026, 12, 17, 22, 17, tzinfo=timezone.utc)
 # Pre-registered (design section 6). Changing any of these after the start invalidates the test.
 STOP_RUNS_PER_ARM = 250
 STOP_DAYS = 180
@@ -520,6 +523,8 @@ def render(report: dict[str, Any]) -> str:
         per_arm = ", ".join(f"{names[a]} {n}" for a, n in stop["completed_per_arm"].items())
         lines.append(f"Stop rule: started {stop['start']:%Y-%m-%d}, day {stop['days']:.0f} of {STOP_DAYS};"
                      f" completed runs toward {STOP_RUNS_PER_ARM} per arm: {per_arm}.")
+    lines.append(f"  Assignment: computed from the run id until {DRAW_CHANGED_AT:%Y-%m-%d %H:%M} UTC, which Orion could"
+                 " read, so those runs were not blind to Orion; random after the Hub deploy. Same odds throughout.")
     if prim["read"]:
         lines.append(f"  Stopped because {stop['reason']}. p (replica beats value) = {_num(prim['p'][ARM_VALUE_ORDER], '.4f')},"
                      f" p (replica beats uncertainty) = {_num(prim['p'][ARM_UNCERTAINTY_ORDER], '.4f')}.")

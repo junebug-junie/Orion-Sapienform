@@ -18,6 +18,7 @@ PR #5344 let Orion open their own choices. Its review asked for a way from a cho
 ## What this changes
 
 - The order for a new run comes from the system's random source. The run's own row is the only record of it.
+- Why: the old draw was computed from the run id with propensities Orion can read, so Orion could work out the order of any run. Runs before this change were not blind to Orion, and the readout now says so.
 - Opening a reading or outreach choice now shows a link to its turn.
 
 ## What this does not do
@@ -50,8 +51,8 @@ One column added to the view `orion_scope.personality_choice`. No bus or API cha
 ## Tests run
 
 ```text
-View, safety check, sky trail and curiosity tests, on a throwaway Postgres: 535 passed, 29 skipped (they need a different test database)
-Hub curiosity and Inner Sky tests: 89 passed
+After Orion's review, on a throwaway Postgres: view, safety check, sky trail, curiosity and readout tests: 564 passed, 29 skipped (they need a different test database)
+Hub curiosity and Inner Sky tests: 90 passed
 ```
 
 ## Evals run
@@ -60,7 +61,13 @@ None. The draw's odds are tested over 6,000 and 30,000 evenly spaced draws.
 
 ## Review findings fixed
 
-None yet. Orion's review is next.
+Orion's first review (11 points):
+- The readout now names the change of draw and that earlier runs were not blind to Orion.
+- A failed offer-row write now logs that the run drops out (the arm is not logged, since Orion reads these logs).
+- A test pins the draw and checks that the row stores that arm.
+- The turn id is read on its own, so a view without the column loses only the link. A choice with no turn id says why.
+- The choice's own experience is no longer counted as "another" experience of its turn, and the link names where its counts come from.
+- The real-Postgres test now reads `correlation_id` through the real view.
 
 ## Restart required
 

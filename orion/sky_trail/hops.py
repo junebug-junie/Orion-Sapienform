@@ -170,7 +170,8 @@ def corr_hop(corr: Any, event_id: str, db: SkyDb,
         return [], gaps or [f"correlation id {corr} is on no other experience and no turn stage"]
     return [SkyHopV1(ref=f"corr:{corr}", relation="same correlation",
                      label=f"{n} other experiences and {stages} turn stages share this correlation id",
-                     source=f"{source}, cockpit_turn_sighting")], gaps
+                     source=f"{source} temporal_self_event, cockpit_turn_sighting"
+                     if source.endswith(" in") else f"{source}, cockpit_turn_sighting")], gaps
 
 
 def arc_hop(subject_ref: Any, db: SkyDb) -> tuple[list[SkyHopV1], list[str]]:

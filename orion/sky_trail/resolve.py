@@ -623,7 +623,7 @@ def _resolve_personality_choice(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     if row is None:
         return _not_found(ref, ctx, "choice", gaps)
     # The options again, unclipped: the row above shortens a long list to text.
-    got = soft_query(ctx.db, "SELECT chosen, alternatives, declined_all, lane, correlation_id, extract(epoch FROM occurred_at) AS at "
+    got = soft_query(ctx.db, "SELECT chosen, alternatives, declined_all, lane, extract(epoch FROM occurred_at) AS at "
                              f"FROM {rel('personality_choice')} WHERE choice_id = :id", {"id": ref.id}, gaps)
     c = got[0] if got else {}
     options = [o for o in _json_list(c.get("alternatives")) if isinstance(o, Mapping)]
@@ -645,10 +645,18 @@ def _resolve_personality_choice(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
                       label=str(e["event_id"]), source="temporal_self_event.payload_json") for e in events]
     if not events:
         gaps.append(_no_choice_event_gap(lane, at, ctx, gaps))
-    if c.get("correlation_id"):
-        turn, turn_gaps = corr_hop(c["correlation_id"], "", ctx.db, source="personality_choice.correlation_id")
+    # A read of its own: a view without the column loses only this link, not the whole choice.
+    turn_gaps: list[str] = []
+    corr = (soft_query(ctx.db, f"SELECT correlation_id FROM {rel('personality_choice')} WHERE choice_id = :id",
+                       {"id": ref.id}, turn_gaps) or [{}])[0].get("correlation_id")
+    if corr:
+        # The choice's own experience is not "another" experience of its turn.
+        turn, turn_gaps = corr_hop(corr, events[0]["event_id"] if events else "", ctx.db,
+                                   source="id from personality_choice.correlation_id; counted in")
         trail += turn
-        gaps += turn_gaps
+    elif not turn_gaps:
+        turn_gaps = [f"no link to the turn: {lane} choices store no turn id"]
+    gaps += turn_gaps
     words = {_choice_words(o) for o in shown}
     if len(words) < len(shown):
         gaps.append(f"the same words were offered more than once, under different keys: {len(shown)} options, "

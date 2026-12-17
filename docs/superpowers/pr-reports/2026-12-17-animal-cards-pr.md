@@ -76,6 +76,7 @@ Every `person` row was treated as a person. A named dog on camera made no card. 
 - `services/orion-hub/scripts/people_routes.py`, `static/js/people.js`: the animal card, and a category list per card.
 - `orion/memory/episode/name_aliases.py`: see review finding 2.
 - `services/orion-durable-runs/app/core_page_fold.py`, `orion/memory/pages/guard.py`, `guard_sql.py`: the removed-fact rule, its counts, and the guard's reason for it.
+- `orion/memory/pages/page_view.py`, `services/orion-hub/static/js/memory-pages.js`: the Hub note on a page the fallback wrote counts the removed-fact sentences too.
 - `scripts/core_page_dry_run.py`: `--assume-removed <fact_id>` folds as if a fact were already removed, and writes nothing.
 - `services/orion-sql-db/manual_migration_person_record_v1.sql`: a comment only.
 - `.github/workflows/orion-sql-writer-tests.yml`, `orion-memory-episode-tests.yml`, `core-memory-pages-tests.yml`: run the new test files.
@@ -84,7 +85,7 @@ Every `person` row was treated as a person. A named dog on camera made no card. 
 ## Schema / bus / API changes
 
 - Added: role `animal` and `merged_into` on `PersonRefV1`; `categories` on each person in `GET /api/people`; 422 `category_not_for_them` and `animal_and_person`.
-- Added: two kinds in `memory_page_fold_attempt.error_kinds`, `removed_fact_sentences_dropped` and `removed_fact_page_all_dropped`; `FoldResult.removed_fact_sentences_dropped` in `/health`.
+- Added: two kinds in `memory_page_fold_attempt.error_kinds`, `removed_fact_sentences_dropped` and `removed_fact_page_all_dropped`; `FoldResult.removed_fact_sentences_dropped` in `/health`; `veto_fallback_removed_facts` in the guard row's detail and the Hub's page view.
 - Removed: the top-level `categories` in `GET /api/people`. Its only reader was `people.js`, changed here.
 - Renamed: none.
 - Behavior changed: sexuality is refused on every card but the interlocutor's. A fold that cannot read the facts ends `db_unreadable` and spends no attempt.
@@ -106,11 +107,12 @@ The "visual confirmation" step of orion-sql-writer-tests.yml, as written, Postgr
 The Hub process of orion-memory-episode-tests.yml, as written, Postgres 16: 78 passed, 0 skipped
 Name rules and core pages (orion/memory, orion/harness/tests/test_lived_names.py): 244 passed
 orion/person_model/tests + the people panel in Chromium: 132 passed
-Page guard, page rules and name rules, after the review fixes: 290 passed
-The nightly rewrite in orion-durable-runs, with Postgres 16: 74 passed, 0 skipped
+orion/memory + orion/harness/tests/test_lived_names.py, after the review fixes: 3478 passed, 54 skipped
+The nightly rewrite and the page folds in orion-durable-runs, with Postgres 16: 76 passed, 0 skipped
+The Hub's memory pages (routes and card): 23 passed
 ```
 
-Deliberate breaks of the role and animal rules: 17 tried, and each made a test fail. Deliberate breaks of the page review fixes: 6 tried, and each made a test fail.
+Deliberate breaks of the role and animal rules: 17 tried, and each made a test fail. Deliberate breaks of the page review fixes: 17 tried, and each made a test fail.
 
 ## Evals run
 
@@ -163,6 +165,24 @@ No image was built. The people panel was driven in a real browser with test data
 - Finding: facts on a card marked "not a person" still counted as live for the page.
   - Fix: the guard's query reads the card's status. No live fact is in that state today.
   - Evidence: `test_change_signal_uses_the_read_filter_and_the_prompt_drops_dead_rows` (Postgres)
+- Finding (second review): the guard could hide a real loss. If a later version said the claim on a live record alone, and then lost it, the old removed fact still excused it.
+  - Fix: the removed fact is the reason only if the last version that said the claim still cited one.
+  - Evidence: `test_a_removed_fact_does_not_excuse_losing_the_claim_a_later_version_kept_on_live_records`
+- Finding (second review): when the removed fact's sentence holds a pinned quote of Juniper's, the whole fallback is blocked and the vetoed claim stays up that night.
+  - Fix: kept on purpose, and written down. Publishing the rest would make a new version, and the next night would not see the removal. Blocked, the page is rewritten the next night.
+  - Evidence: `test_a_pinned_quote_in_the_removed_facts_sentence_blocks_the_fallback_and_the_next_night_folds`
+- Finding (second review): the Hub said the fallback "kept the rest word for word" when it had also dropped removed-fact sentences.
+  - Fix: the note counts both kinds.
+  - Evidence: `test_a_version_the_fallback_wrote_says_every_kind_of_sentence_it_dropped`
+- Finding (second review): a fact removed in the second after the rewrite began counted as live.
+  - Fix: the clock is read after the facts.
+  - Evidence: `test_a_fact_removed_after_the_tick_began_counts_as_removed`
+- Finding (third review): another sentence on the same live memory could cancel the removed fact's excuse, so an explained loss was flagged.
+  - Fix: only the closest match in the last version that said the claim counts. It also excuses the loss when that match's own records are all gone.
+  - Evidence: `test_a_neighbour_on_the_same_memory_does_not_cancel_the_removed_facts_excuse`, `test_a_later_version_whose_only_record_is_gone_too_keeps_the_excuse`
+- Finding (third review): the rewrite and its guard read different clocks, so a fact removed as the rewrite began was dropped and then flagged as a loss.
+  - Fix: the guard judges records at the time it read them.
+  - Evidence: `test_a_fact_removed_after_the_tick_began_counts_as_removed`
 - Finding: a stale comment listing the roles in the migration.
   - Fix: updated.
   - Evidence: the diff.

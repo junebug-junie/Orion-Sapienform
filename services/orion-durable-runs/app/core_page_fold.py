@@ -651,7 +651,8 @@ class CorePageFolder:
                               records=records_from_rows(refs, rows), pins=pins, source_refs=source_refs,
                               vetoes=vetoes, rolling_window=bool(getattr(self.spec, "rolling_window", False)),
                               reviewed_at=reviewed_at,
-                              previous_reviewed_version=int(before) if before is not None else None)
+                              previous_reviewed_version=int(before) if before is not None else None,
+                              judged_at=self.now())
         result.guard = report.summary()
         return report
 

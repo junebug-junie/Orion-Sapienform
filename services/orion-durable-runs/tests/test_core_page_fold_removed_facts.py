@@ -45,7 +45,12 @@ def test_a_fact_removed_after_the_tick_began_counts_as_removed():
     h = Harness(pool=pool)
     times = iter([NOW])                             # the tick's start, then two seconds later for every other read
     h.folder.now = lambda: next(times, NOW + timedelta(seconds=2))
-    assert h.tick().removed_fact_sentences_dropped == 1 and "cello" not in h.calls[0]
+    result = h.tick()
+    assert result.removed_fact_sentences_dropped == 1 and "cello" not in h.calls[0]
+    # The guard judges by the same later clock: the dropped sentence is explained, not a loss.
+    detail = json.loads(pool.guard_rows[-1]["detail"])
+    assert result.decision == "folded" and detail["previous"]["claims_missing"] == []
+    assert [e["why"] for e in detail["previous"]["claims_explained"]] == [["record_gone"]]
 
 
 def test_a_live_fact_this_page_did_not_read_keeps_its_sentence():

@@ -581,6 +581,29 @@ def test_a_removed_fact_does_not_excuse_losing_the_claim_a_later_version_kept_on
     assert not loss & set(again.flags)
 
 
+def test_a_neighbour_on_the_same_memory_does_not_cancel_the_removed_facts_excuse():
+    claim = "Rowan plays the cello [person_fact:gone, episode_memory:m9]."
+    page = FULL + [claim, "Rowan lives in Millbrook [episode_memory:m9]."]
+    records = {"person_fact:gone": rec("person_fact:gone", gone=T0 + timedelta(hours=1)),
+               "episode_memory:m9": rec("episode_memory:m9"), "episode_memory:m10": rec("episode_memory:m10")}
+    report = guard_report(CID, v(3, FULL + ["Rowan resides near Millbrook [episode_memory:m10]."]),
+                          [v(1, page), v(2, page)], records=records)
+    assert FLAG_CLAIMS_MISSING not in report.flags
+    assert [e["refs"] for e in report.fixed_anchor.claims_explained] == [["person_fact:gone", "episode_memory:m9"]]
+
+
+def test_a_later_version_whose_only_record_is_gone_too_keeps_the_excuse():
+    words = "Rowan plays the cello in a quartet on Fridays"
+    history = [v(1, FULL + [f"{words} [person_fact:gone, episode_memory:m9]."]), v(2, FULL + [f"{words} [episode_memory:m8]."])]
+    gone = T0 + timedelta(hours=1)
+    records = {"person_fact:gone": rec("person_fact:gone", gone=gone), "episode_memory:m9": rec("episode_memory:m9"),
+               "episode_memory:m8": rec("episode_memory:m8", gone=gone)}
+    loss = {FLAG_CLAIMS_MISSING, FLAG_CITE_LOSS}
+    assert not loss & set(guard_report(CID, v(3, FULL), history, records=records).flags)
+    live = {**records, "episode_memory:m8": rec("episode_memory:m8")}
+    assert loss <= set(guard_report(CID, v(3, FULL), history, records=live).flags)
+
+
 def test_an_episode_memory_that_is_gone_still_does_not_excuse_its_live_co_cite():
     both = "Rowan plays the cello in a quartet on Fridays [episode_memory:m8, episode_memory:m9]."
     records = {"episode_memory:m8": rec("episode_memory:m8", gone=T0 + timedelta(hours=1)),

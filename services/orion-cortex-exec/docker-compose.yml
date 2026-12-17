@@ -66,6 +66,11 @@ services:
       # that skill's block-device access).
       - ${ORION_HOST_DISK_HEALTH_DIR:-/mnt/telemetry/disk_health}:/hostfs/disk_health:ro
     # Expose GPU devices + driver libs into the container for nvidia-smi / NVML (requires nvidia-container-toolkit).
+    # `runtime: nvidia` is what puts the GPU on systemd's device list for this
+    # container. Without it, the next `systemctl daemon-reload` on the host takes
+    # the GPU away while the container keeps running (issue #5345). Gate:
+    # tests/test_compose_gpu_runtime.py.
+    runtime: nvidia
     gpus: all
 
     #volumes:

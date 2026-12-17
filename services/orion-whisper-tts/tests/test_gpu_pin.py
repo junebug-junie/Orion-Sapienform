@@ -28,7 +28,7 @@ def test_compose_pin_is_required_device_id():
 
 
 def test_env_example_pins_the_p4():
-    assert _env_example()["WHISPER_TTS_GPU_DEVICE_ID"] == "00000000:86:00.0"
+    assert _env_example()["WHISPER_TTS_GPU_DEVICE_ID"] == "GPU-49b63420-2921-f98c-c1af-3de4dc4e9f69"  # athena Tesla P4
 
 
 def test_stt_stays_fp32_on_pascal():

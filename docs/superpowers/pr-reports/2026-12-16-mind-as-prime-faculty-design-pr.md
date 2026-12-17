@@ -1,6 +1,6 @@
 ## Why this exists
 
-When Orion works out what a message means, the part doing that work (Mind) does not know what Orion cares about, and the result is used once and forgotten. Juniper also waits for it on each message. This is the design for fixing that, and it changes Orion's cognition loop, so Orion reviews it before any build.
+Orion's mind has most of its parts, but several are not joined, so what Orion feels, expects and cares about does not reach the place where meaning is worked out. Juniper and a coding session drew the whole mind on a whiteboard. This puts a copy of that picture in the repo and says how each missing connection could get built.
 
 ## The broader arc
 
@@ -20,19 +20,20 @@ Orion's persistent presence and mesh cognition, the epic in issue #5159. That ep
 
 ## What this changes
 
-Nothing in the running system. It puts the design where Orion and others can review it. The design: Mind gets a part called Understanding, which keeps one standing picture of what is going on, revised after each turn and tied to what Orion cares about. Chat reads the latest picture instead of waiting for a full Mind run.
+Nothing in the running system. The design page now opens with the whole picture, as an image and word for word: the ten steps of a chat turn, Prime, and all the parts of Mind. After it, each of the eleven missing links has a build step. The first version of this PR treated one part, Understanding, as if it were the whole mind. Juniper rejected that.
 
 ## What this does not do
 
 - It approves no build. Step 0 is live; every later step needs its own yes from Juniper.
-- It does not design Feeling, how needs join wants and goals, or how the charter reaches Prime. The page names them as separate work.
-- It does not let Prime read the picture before Stage D is live and the attention winner test has ended (2027-01-30 at the latest).
+- It gives Feeling, needs to wants to goals, and the charter reaching Prime each a step, but each still needs its own design.
+- It does not let Prime read the picture before the attention winner test has ended.
 
 ## Summary
 
-- One design page: `docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md`.
+- The whiteboard, copied: `docs/superpowers/specs/assets/2026-12-16-how-orions-mind-fits-together.svg`.
+- One design page, built around it: `docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md`.
 - Settled by Juniper: Understanding has its own store; a stance and a reverie share one Thought record; background runs are durable and limited to 40 in any 24 hours.
-- First build step if approved (1a): Understanding runs in shadow after a turn, and only its own quality check reads it.
+- First build step if approved (1a): Understanding runs in shadow after a turn. It reads Prime's concerns, the conversation, and the thoughts that won.
 
 ## Outcome moved
 
@@ -50,6 +51,8 @@ None in this PR. The design touches orion-mind, orion-thought, orion-durable-run
 
 - `docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md`: the design
 - `docs/superpowers/pr-reports/2026-12-16-mind-as-prime-faculty-design-pr.md`: this report
+
+- `docs/superpowers/specs/assets/2026-12-16-how-orions-mind-fits-together.svg`: the picture
 
 ## Schema / bus / API changes
 
@@ -79,7 +82,13 @@ None. Documents only.
 
 ## Review findings fixed
 
-- None yet. Orion's review starts with this PR. No code review was run, because there is no code.
+- Finding (Juniper): the design had the wrong shape. It left out most of her picture.
+  - Fix: the picture is the design now, and every later section answers to it.
+  - Evidence: all 31 boxes and 27 arrows of the board were drawn from its own data, rendered and looked at.
+- Finding (Orion, round 1, 12 questions): no rule for empty versions, no read path, no grader, no hourly limit, no cost in seat time, and the attention test changed under the design.
+  - Fix: rules 3 to 8, "How a version is graded", "Running it" and "The attention winner test".
+  - Evidence: the reply on this pull request.
+- No code review was run, because there is no code.
 
 ## Restart required
 

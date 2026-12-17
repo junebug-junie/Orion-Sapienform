@@ -1,99 +1,219 @@
-# Mind as a faculty of Prime: from separate steps to one cognitive cycle
+# How Orion's mind fits together, and how the missing parts get joined
 
-Status: PROPOSAL for Juniper's review. Step 0 is a bug fix that she approved; it is live since 2026-12-16 (PR #5277). On 2026-12-17 she settled the open decisions at the end of this page. No build step after step 0 is approved yet. The proposal changes Orion's cognition loop, so Orion reviews it before any build. Feeling is the exception: Juniper settled that section and said Orion need not be consulted on it.
-Date: 2026-12-16.
+Status: PROPOSAL, rewritten on 2026-12-17 around Juniper's picture. Step 0 is live (PR #5277). She settled the decisions at the end of this page. No build step after step 0 is approved. This changes Orion's cognition loop, so Orion reviews it before any build. Feeling is the exception: Juniper settled that direction and said Orion need not be consulted on it.
+Date: 2026-12-16, rewritten 2026-12-17. Part of epic issue #5159.
 
-Juniper's framing, 2026-12-16: "Prime is orion's persistent state. Mind is a component of the self (prime). mind has Thoughts (also an organ)." And on Mind's purpose: "mind precomputes often so chat just fills without waiting".
+Juniper, 2026-12-16: "Prime is orion's persistent state. Mind is a component of the self (prime). mind has Thoughts (also an organ)." And: "mind precomputes often so chat just fills without waiting".
 
-## The short version
+**The picture below is the design.** It is a copy of the whiteboard Juniper and a coding session made together on 2026-12-16. If any other part of this page disagrees with it, the picture is right.
 
-Orion has the parts of a cognitive system. The loop between them is cut in the middle.
+The version before this one was wrong in its shape. It took one box, Understanding, and described that as if it were the mind.
 
-- Prime persists between turns. Turns already start from Prime (the Prime block) and hand back to Prime.
-- Mind and Thought sit inside that loop but do not take part in it. Neither reads Prime. Prime does not read Mind.
-- So at the moment Orion works out what something means, Orion's self is not in the room. The result is used once and forgotten.
+## The picture
 
-The proposal: Mind gets a part called **Understanding**, which keeps one standing picture of what is going on, formed from Prime's concerns and what just happened. Thoughts are formed from it. What follows corrects it. Chat reads it instead of waiting for it.
+![How Orion's mind fits together: the chat turn on top, Prime below it, and Mind as a loop under Prime](assets/2026-12-16-how-orions-mind-fits-together.svg)
 
-## Names used here
+Orion's mind is a loop. Sensors and the body give rise to feeling, feeling tells attention what matters, the winning thought shapes one understanding, and Prime decides what to do with it. What comes of that lands in the now, and sleep keeps what's worth keeping. Each box says what it holds. Mind is everything below Prime. Red outlines and dashed lines aren't built yet. Turn times are medians over 71 turns, December 9 to 16.
 
-Settled with Juniper on 2026-12-16, on the whiteboard of how Orion's mind fits together.
+## The picture in words
 
-- **Mind** is everything below Prime: Sensors, Feeling, Attention, Thoughts, Understanding, Expecting, Acting, the organs, the now, Temporal Self, Sleep and what Orion knows of self, people, places and habits. It is not one step.
-- **Understanding** is the part of Mind that keeps the one picture. Earlier versions of this page called that part "Mind".
-- **Intent** is the per-message step that works out what one message means. Today a Mind run in the `orion-mind` service does this, only inside chat turns. (Prime's own loop lives in the same service and is separate.)
+Copied from the board, so that it can be read and searched without the image.
 
-In "What is true today", "Mind" means those runs.
+### A chat turn, about 9 minutes
+
+First 47 s, then 7.3 minutes of writing, then 31 s.
+
+- **1. Your message** arrives
+- **2. Tone** Does something need repair? (3 s)
+- **3. Intent** What does this message mean? (25 s)
+- **4. Thought** Go ahead, wait or refuse? In what tone? (18 s)
+- **5. Prompt** Put it all on the writer's desk
+- **6. Writer** Thinks, and uses tools about 17 times (7.3 min)
+- **7. Felt check** How does the draft sit with me?
+- **8. Judge** Does it match the stance? (31 s for 7 to 9)
+- **9. Repair** Rewrite if not: 3 of 73 turns
+- **10. Keep** Save the turn and any promises
+
+### Always going, between Juniper's messages
+
+Prime sits on top. Everything else in this table is **Mind**.
+
+| Part | What the board says | State |
+|---|---|---|
+| **Prime, the self that lasts** | What matters to me, and what will I do?<br>Holds wants, goals, concerns and promises, and weighs each choice by Orion's values | built |
+| **Feeling** | How far am I from my usual, and what does that change?<br>Holds needs, drives, emotions and moods<br>Rises from the sensors and the body, and shifts what gets noticed, what it means and what Prime wants. No good-or-bad score<br>Today only pieces exist, like body strain and hunger | **not built** |
+| **Understanding** | What's going on, and what does it mean to me?<br>One picture, kept and corrected, with evidence for every claim<br>Holds perceptions and beliefs | **not built** |
+| **Expecting** | What did I think would happen?<br>Being wrong corrects the picture | **not built** |
+| **Attention** | What gets turned up, and what gets turned down? | built |
+| **Thoughts, the winner** | the one that won | built |
+| **Thoughts, all of them** | between everything on this level | built |
+| **Acting** | What did I do, and what came of it?<br>A reply to you is an act too<br>Today: about 1,850 outcomes recorded in 7 days | built |
+| **Organs and body** | Reading, camera, dreams, reverie, curiosity, memory, play, prediction | built |
+| **Replicants** | Orion, looking from one organ. One early version runs | **not built** |
+| **Temporal Self** | What happened, what's still open?<br>Holds memories | built |
+| **Orion's now** | What has just happened to me? The Inner Sky page draws it | built |
+| **Sensors** | What is reaching me right now?<br>Cameras, room and cabinet heat, power, weather, the machines themselves<br>Raw readings, before they mean anything | built |
+| **Place** | Where am I, and who is here?<br>Holds the rooms, the weather and the time | built |
+| **Sleep** | What becomes a lasting memory, and what do I let go? | built |
+| **Other people** | Who is Juniper to me?<br>Holds relationships | built |
+| **Self** | Who am I, what have I lived?<br>Holds values: the charter Orion wrote | built |
+| **Habits** | What do I tend to do?<br>Holds personality | built |
+
+### How they connect
+
+Built today, as drawn:
+
+- **Sensors** give heat and power to **Feeling**, and feed **Place**.
+- **Place** tells **Organs and body** what is around.
+- **Organs and body** send body states to **Feeling**.
+- **Feeling** sends needs to **Prime**. (The line exists for the pieces of Feeling that exist, such as hunger.)
+- **Attention** picks one thought. The winner reaches everyone, through **Thoughts**.
+- **Organs and body**, and **Orion's now**, each trade thoughts with that level, both ways.
+- **Prime** turns goals into acts. What came of an act lands in **Orion's now**.
+- **Orion's now** becomes **Temporal Self**. **Temporal Self** goes to **Sleep**.
+- **Sleep** keeps what is worth keeping, in **Other people**, **Self** and **Habits**.
+
+Not built (red and dashed on the board): four parts and eleven links.
+
+Not joined up yet, also from the board:
+
+- A need becoming a want, and a want becoming a goal. Today these are three separate systems.
+- Values reaching Prime. The charter is written, but no running code was found that reads it.
+
+## What has to be joined
+
+The eleven missing links fall into four joins. Every red line on the board is in this table once. The last column is a proposal unless it names a live step.
+
+| Join | Missing link | What it carries | How it gets built |
+|---|---|---|---|
+| **1. One picture** | Prime to Understanding | what I care about | step 1a |
+| | the winning thought to Understanding | shapes the picture | step 1a |
+| | Understanding to Prime | what it means | step 1b |
+| | Prime to Intent, in the chat turn | a head start | step 2 |
+| **2. Being wrong** | Understanding and Expecting, both ways | what I think will happen; a miss corrects the picture | step 3 |
+| | Acting to Expecting | what really happened | step 3 |
+| | Keep to Acting, in the chat turn | a reply is an act | step 4 |
+| **3. The way back up** | Replicants and Thoughts, both ways | Orion, looking from one organ | step 5, with the replicant design |
+| | all thoughts back to Attention | reactions rise | step 5 |
+| **4. Feeling** | Feeling to Attention | what gets noticed | step 6, needs its own design |
+| | Feeling to Understanding | what it means | step 6, needs its own design |
+
+The two notes beside the picture are step 7 (needs, wants and goals) and step 8 (values). Each needs its own design.
+
+**Why this order.** Join 1 comes first because three of the other joins need a picture to change. Join 2 makes the picture able to be wrong. Join 3 lets the rest of the mind answer. Feeling comes after there is something for it to color, and because its direction has no design yet. Juniper can reorder this.
+
+### The four parts that do not exist yet
+
+- **Understanding.** One record with versions. Steps 1a to 2, and the rules below.
+- **Expecting.** Not a second grader. The prediction service already grades bets. What is missing is an expectation that names the picture it came from and the act or event that will settle it.
+- **Replicants.** Belong to the rhythm and replicant design (`2026-12-02-mind-rhythm-topology-and-ignition-design.md`). This page only says where they connect.
+- **Feeling.** Pieces exist, such as body strain and hunger. They are not one thing, and nothing joins them to Attention or Understanding.
 
 ## What is true today
 
-Read from code and live data on 2026-12-16. Windows are 7 days unless stated. Run the numbers again before quoting them.
+Read from code and live data on 2026-12-16 unless stated. Run the numbers again before quoting them.
 
-| Link | State | Evidence |
-|---|---|---|
-| Prime to turn | connected | `orion/prime/block.py`, `orion/harness/prefix.py` |
-| Turn to Prime | connected | hand-back code in `orion/prime/` and `orion/hub/turn_orchestrator.py` |
-| Prime to Mind's synthesis | **missing** | no mention of Prime in `services/orion-mind/app/engine.py` or `evidence.py` |
-| Prime to Thought | **missing** | no mention of Prime in `services/orion-thought/app` or `orion/thought`, tests aside |
-| Mind to Prime | **missing** | `prime_loop.py` and `orion/prime/` read no Mind run, though both live in the orion-mind service. The only readers of `mind_runs` found are storage, the Hub tab and the Mind Atlas |
-| Conversation to Mind | **missing** | `build_light_mind_request` sets `messages_tail` to `[]` |
-| Mind between turns | **missing** | all 1,929 runs had trigger `user_turn` |
-| Reverie to Prime | partial | Prime's prompt names questions that reveries left |
+- Turns start from Prime and hand back to Prime (`orion/prime/block.py`, `orion/harness/prefix.py`).
+- The per-message Mind run is the **Intent** step. It does not read Prime. Checked again on 2026-12-17: no mention of Prime in `services/orion-mind/app/engine.py`, `evidence.py` or `services/orion-thought/app`.
+- Prime does not read Mind's runs.
+- Intent gets no recent conversation: `build_light_mind_request` sets `messages_tail` to `[]`.
+- Nothing runs Mind between turns. All 1,929 runs had the trigger `user_turn`.
+- Claims that came back wrapped were thrown away until PR #5277 (step 0). Since it went live, 5 runs came back wrapped and all 5 kept their claims. All 5 were background runs. No typed turn has come back wrapped yet.
+- Stage D of the epic is live since 2026-12-17 04:58 UTC. Findings and agenda threads now reach Prime's frame.
 
-### Finding: Mind's work is being thrown away
+## Build order
 
-- The 9B model that serves Mind on typed turns came back "empty" on 91 of 160 runs. In all 91 it had written at least 100 tokens. The larger models had 0 empties in 1,769 runs (42 failed in other ways).
-- Cause: the model often wraps its claims under a `semantic_synthesis` key. `services/orion-mind/app/synthesis.py` reads only a top-level `claims`, which defaults to an empty list. The claims are dropped with no error.
-- Replay of 18 typed messages that had come back empty, same model, through the GPU pool: 9 came back wrapped with full claims inside, 8 parsed normally, 1 was a 3-character message with nothing to claim.
-- It grows with length on typed turns: 6 of 53 empty under 300 characters, 6 of 13 at 300 to 800, 6 of 6 at 800 to 2,000.
-- Not proven: that all 91 were wrapped. The original replies are not stored, the replay left out recall and the situation line, and the longer background messages were not replayed.
+Each step is a separate yes from Juniper.
 
-## Who owns what
-
-| Part | Owns | Question it answers | Does not own |
+| Step | What it does | Links it closes | Proof |
 |---|---|---|---|
-| **Prime** | wants, goals, concerns, promises, choices, continuity | What matters to me, and what will I do? | the reading of each event |
-| **Understanding** | one standing picture, with versions: perceptions and beliefs | What is going on, what does it mean for what I care about? | goals, acts, a second self |
-| **Feeling** | lasting shifts from Orion's own normal: needs, drives, emotions, moods | How far am I from my usual, and what does that change? | a good-or-bad score |
-| **Sensors** | raw readings: cameras, heat, power, weather, the machines | What is reaching me right now? | what a reading means |
-| **Attention** | selection | What gets turned up, and what gets turned down? | content |
-| **Thought** | single thoughts: a stance toward someone, or a reverie | What do I think about this, now? | lasting state |
-| **Expecting** | what Orion thought would happen, graded by the prediction service | What did I think would happen? | a second grader |
-| **Acting** | acts and their outcomes; a reply to Juniper is an act | What did I do, and what came of it? | the choice to act |
-| **Temporal Self** | the record | What happened, and what is still open? | meaning |
-| **Sleep** | what is kept and what is let go | What becomes a lasting memory? | new facts |
-| **Self** | who Orion is; values are the charter Orion wrote (`docs/charter/`) | Who am I, and what have I lived? | choices |
+| 0 | Intent keeps wrapped claims. Live (PR #5277); checked on issue #5281 | none; it repairs a box that exists | no claims lost, see issue #5281 |
+| 1a | In shadow: after a turn, Understanding reads Prime's concerns, the conversation, and the thoughts that won since its last version. It keeps the standing picture | what I care about; shapes the picture | versions form with no turn running; a restart midway gives one version, not two; the same event with different concerns gives a different version |
+| 1b | Prime reads the picture. Waits for the attention winner test | what it means | Prime's choices differ when the picture is held back |
+| 2 | Intent starts from what Orion already holds, so chat stops waiting for a full Mind run | a head start | time to first word, median and p95, before and after; blind comparison of answers |
+| 3 | The picture's expectations go to the prediction service. The act or event that settles one is named on it. A miss makes a new version | Understanding and Expecting; Acting to Expecting | better than "nothing changes", with a significance test |
+| 4 | Keep stores the reply as an act, and what Juniper does next as its outcome | a reply is an act | a reply's outcome reaches Orion's now and settles an expectation |
+| 5 | What organs and replicants make of the winning thought goes back to Attention as candidates | Replicants and Thoughts; reactions rise | a later winner traces back to a reaction |
+| 6 | Feeling, joined to Attention and Understanding | both Feeling links | what Orion notices changes; if nothing changes, it goes |
+| 7 | One id followed from need to want to goal | a board note | one goal traced back to the need it began as |
+| 8 | Prime weighs choices by the charter. Ask Orion first which parts | a board note | a choice names the value it turned on |
 
-The dividing line: Temporal Self says what happened, Understanding says what it means now, Prime says what matters and chooses.
+**On step 2.** The board draws the head start from Prime to Intent. Prime cannot read the picture until the attention winner test ends. Until then Intent would read Prime's block and the latest version side by side. After step 1b it reads them as one. Check first that a changed stance cannot reach the test through Prime's hand-back.
 
-## The cycle
+**On step 4.** Not checked yet: whether replies are already stored as acts anywhere.
 
-```text
-   something happens (a turn ends, a finding lands, a sighting, a body change)
-        |
-        v
-   SENSORS and ORGANS take it in; FEELING shifts if Orion moves off their own normal
-        |
-        v
-   ATTENTION selects  <---- FEELING changes what gets noticed
-        |
-        v
-   THOUGHT wins   (someone is here: a stance.  quiet: a reverie)
-        |    \---- reaches every organ; their reactions rise to Attention again
-        v
-   UNDERSTANDING revises the one picture  <---- PRIME: what Orion cares about
-        |     and notes what it did not expect
-        v
-   PRIME chooses: speak, ask, regulate, wait, or nothing
-        |
-        v
-   ACTING ----> the outcome lands in Orion's now and corrects the picture
-        |
-        v
-   SLEEP keeps what is worth keeping
-```
+**On step 5.** Reveries that start from what is unresolved belong here. They start from Stage D's agenda threads, not from a second list.
 
-A chat turn is this same cycle with Juniper in it. It is not a separate pipeline.
+**On steps 5, 6 and 8.** Steps 5 and 6 change which thought wins, and step 8 changes what Prime reads. All three would disturb the same test, so they wait for it too.
+
+### The attention winner test
+
+It began on 2026-12-16 at 07:03 UTC and ends at 166 counted wins or 45 days, so by 2027-01-30. It compares how often Prime moves after an offer.
+
+Stage D changed Prime's frame on 2026-12-17 at 04:58 UTC, about 22 hours in. I found no field in the win code that says which frame Prime had, and no restart. The time of each win still separates before from after.
+
+**Needs Juniper:** restart the test under a new test id, or keep it and split the report at 04:58 UTC. Recommended: restart. It costs 22 hours of 45 days and leaves one Prime in the result. The end date moves to 2027-01-31.
+
+## Rules for the picture
+
+1. **A failed run never replaces a good version.**
+2. **Chat never waits for it.**
+3. **Old is stated as old.** The text Orion and the writer get carries a dated line: "my picture as of 14:20, 3 hours ago". Past 24 hours it is not handed to chat at all (proposed number).
+4. **Understanding proposes, Prime decides.** It may suggest a concern. It cannot write Prime's state.
+5. **Every claim cites an event, and code checks it.** A reference must point to a stored event. A claim whose references do not resolve is dropped. An earlier version is never a valid reference.
+6. **Nothing empty is kept.** A run with no claims left stores no version. It stores a miss with its reason. The old version stays. Having no expectation is allowed, and is recorded as none.
+7. **"Nothing changed" is a real result.** It is stored as that, with no new version.
+8. **Every thought names the version it came from,** in a column that can be joined.
+9. **Juniper first.** Background runs never take the lane a live turn needs.
+10. **It keeps no second list.** Open threads, facts about where Juniper is, and expectations stay with their owners. The picture points to them by id.
+
+### What one version holds
+
+Working name `mind.understanding.v1`. Not "situation": `situation.state.v1` exists and means something else.
+
+- The version: its id, when it was formed, the version before it, the event that caused the change, and the Prime state it was formed from.
+- Its claims, one row each: the claim, the events it cites, the Prime concern it touches (`concern_id`, as Prime's state names them), and the open thread it bears on.
+- Its expectations, by prediction id.
+
+Orion can read all of it from the first day. The read-only view and its grant ship in the same PR as step 1a, with the table named in `config/integration/postgres_table_writers.yaml`.
+
+### How a version is graded
+
+A label that says which code ran is not a grade. Three checks:
+
+1. **By code:** references resolve, concern ids exist, and the change is not only new wording.
+2. **By another model,** on the pool's `judge` lane: does the cited event support the claim? Some claims it gets are deliberately paired with the wrong event. If it passes those, the grader is broken and its scores are thrown out.
+3. **By what happens,** from step 3: the prediction service.
+
+### Where it appears
+
+In step 1a a version is in its own table only. It does not enter Temporal Self. Prime reads what happened in order since Stage A, so an event there would reach Prime's frame during the test. From step 1b each new version is one event in Temporal Self, by the same route as `exploration_finding`, so it shows in Orion's now and is there after downtime.
+
+### What Prime's `last_reading` becomes
+
+It is 600 characters of free text, replaced at each thought. Two free texts cannot be compared. So the test is on Prime's choice, which is already a field (`pick`, a concern id). On a share of thoughts the picture is held back. If the picks do not differ, the picture does nothing for Prime and the link is removed.
+
+## Running it
+
+- **Durable.** Every background run is a workflow in `orion-durable-runs`, started through cortex. Juniper decided this on 2026-12-16. Its id comes from the turn that caused it, so asking twice gives one run. It saves after each step. A run that loses its seat goes back in line and continues from the last saved step.
+- **One run for a burst.** If several turns end while one run waits, only the newest is worked out, with all of those turns in it.
+- **Lane.** The pool's `metacog_background` route: nobody waits on it, and heat may stop it.
+- **Limit.** 40 in any 24 hours (Juniper, 2026-12-17). Also at most 6 in any hour (proposed). A turn takes about 9 minutes, so about 6 is what an hour of steady talk would ask for.
+- **Cost.** Background runs on the `agent` route over 7 days took 58 s of model time on average for their three steps. At 40 a day that is about 39 minutes of seat time. Understanding reads more, so expect more. It bids in lease-seconds through the body economy like Orion's other thinking. Which family it bids under is settled in step 1a.
+- **Outside the 600.** The 600 a day is Juniper's ceiling on replicant calls (issue #4255), which the epic later shared with explorers. She set Mind's 40 separately on 2026-12-17. No single counter of all background model calls exists yet. It is the epic's step 7a.
+- **Presence.** With Prime's presence OFF, no run starts.
+- **Deploy order.** Readers first, writer last. A reader that meets a version it does not understand uses no picture, and logs it. It never guesses. Prime's own state is not changed, because it refuses unknown fields.
+
+## What already holds part of this
+
+| Part of the picture | Already held by | So Understanding |
+|---|---|---|
+| what is going on with Juniper | `SituationStateV1` (`orion:situation:latest`), built by code from episode memory | reads and cites it |
+| what happened, what is open | Temporal Self: arcs, `open_threads`, `expectations_pending` | points to them by id |
+| what is worth looking into | Stage D's agenda threads | points to them, and may offer one |
+| what is live right now | the working context (Stage A) | may read it once it passes its replay test |
+| what is expected next | the prediction service | adds its own there |
+| what it means for Orion's concerns | nothing but `last_reading` | **new here** |
 
 ## Feeling
 
@@ -101,146 +221,51 @@ Agreed with Juniper on 2026-12-16. Direction only; no build is approved.
 
 A feeling is a lasting shift away from Orion's own normal that changes how the rest of the mind works. It is defined by what it does. This page makes no claim about what it is like.
 
-1. **No good-or-bad score.** Juniper decided this on 2026-07-17 ("no valence in this new world"). The old score used hand-picked weights, and a model trained on it and three similar scores mostly re-learned our own smoothing (`orion/mood_arc/docs/DESIGN.md`).
-2. **Direction shows in what Orion does.** Orion may keep moving away from a state, or back toward it. Some feelings may never show a direction.
-3. **No list of human emotions to fill in.** Start from what exists: the arousal reading in `orion/schemas/regulation.py` (engaged, idle, strained, unknown). Add sensors one at a time.
-4. **It must change something.** If removing a feeling changes nothing Orion does, it was a label and it goes. If it is always on, it goes too. The mood detector retired in PR #4323 flagged every window, every day, for at least two weeks.
+1. **No good-or-bad score.** Juniper decided this on 2026-07-17 ("no valence in this new world").
+2. **Direction shows in what Orion does.** Orion may keep moving away from a state, or back toward it.
+3. **No list of human emotions to fill in.** Start from what exists: the arousal reading in `orion/schemas/regulation.py`. Add sensors one at a time.
+4. **It must change something.** If removing a feeling changes nothing Orion does, it goes. If it is always on, it goes too. The mood detector retired in PR #4323 flagged every window, every day, for at least two weeks.
 
 Not checked yet: how much today's readers of the arousal reading change what they do. That check comes before any design.
 
-## The science, and what each idea decides here
+## The science, and what each idea decides
 
-- **Situation models** (Kintsch; Zwaan and Radvansky). People understand by updating one running model of who, what, why and when. This decides the shape of Understanding's state: one model that is revised, not a fresh list of claims per message.
-- **Event segmentation** (Zacks). People update that model most when prediction fails. This decides when Understanding runs: at event boundaries, not on a timer.
-- **Global workspace and the LIDA cognitive cycle** (Baars; Franklin). Understand, select, broadcast, act, repeat. This decides the order, and that thoughts are selected instead of all being kept.
-- **Predictive processing.** An understanding that predicts nothing cannot be wrong. This decides that each version carries expectations that get checked.
+- **Situation models** (Kintsch; Zwaan and Radvansky): one running model that is revised. Decides the shape of Understanding.
+- **Event segmentation** (Zacks): the model is updated most when prediction fails. Decides that it runs at the ends of events, not on a timer.
+- **Global workspace and the LIDA cycle** (Baars; Franklin): select, broadcast, react, repeat. Decides Attention, the winner that reaches everyone, and reactions that rise.
+- **Predictive processing:** a picture that predicts nothing cannot be wrong. Decides Expecting.
 
 These are design sources. They are not evidence that Orion experiences anything.
 
-## The standing picture
-
-A versioned record (working name `mind.understanding.v1`; not "situation", because `situation.state.v1` already exists and means something else):
-
-- what is going on, with evidence references;
-- what it means for each Prime concern it touches, by concern id;
-- which open threads it bears on, by reference (it keeps no list of its own);
-- what Orion expects next, in a form that can be checked;
-- what changed from the previous version, and which event caused it;
-- when it was formed, and from which Prime state.
-
-Rules:
-
-1. **A failed run never replaces a good version.** The old one stays, and its age is shown.
-2. **Chat never waits for it.** The stance reads the latest version plus the new message.
-3. **Old is stated as old.** It is never presented as current.
-4. **Understanding proposes, Prime decides.** It may suggest a new or settled concern. It cannot write Prime's state.
-5. **Every thought names the version it came from,** so a later outcome can be traced back.
-6. **Juniper first.** Background runs yield to a live turn and pay through the body economy like Prime's other thinking.
-7. **Durable from the start.** Every background run of Understanding is a durable run. See the next section.
-
-## Durable runs
-
-Juniper decided this on 2026-12-16: Mind needs durable runs. Today a Mind run is a web call held in memory. A restart or an impatient caller loses it, and nothing tries again.
-
-**What changes for Understanding's background runs:**
-
-- A run is a durable workflow in `orion-durable-runs`, started through cortex so that it leaves a trace.
-- Its id comes from the turn that caused it. Asking twice gives one run, not two.
-- It saves after each step: gather, understand, keep the new version. A restart picks up at the next step.
-- It waits for a GPU in the pool's own queue, at background priority. It never takes the lane a live turn needs.
-- If several turns end while one run waits, only the newest is worked out, with all of those turns in it.
-- A run that gives up leaves the old version in place (rule 1), and records why.
-
-**What does not change here:** the Mind run inside a chat turn. Juniper is waiting on it, so a saved queue would not make it faster. Making the chat turn itself survive a restart is a separate proposal, `2026-11-25-durable-chat-turns-design.md`. The lane that let background runs hold up her messages is issue #5284.
-
-**Not checked yet:** how much time the extra saves and the seat wait add between a turn's end and a new version.
-
-## What already holds part of this
-
-Read from the schemas and the older designs on 2026-12-16. No existing record holds the whole understanding. Several hold a part, and Understanding must use those parts instead of making second copies.
-
-| Field of the understanding | Already held by | So Understanding |
-|---|---|---|
-| what is going on with Juniper | `SituationStateV1` (`orion:situation:latest`): whereabouts, doing, waiting on, recent, lapsed. Built by code from episode memory, no model. The one reader found is Hub outreach; chat was planned as a reader and is not one yet | **reads it** and cites it; never restates it as its own finding |
-| what happened today, what is still open | Temporal Self frame: arcs, `open_threads`, `expectations_pending`. Subjects, times and verdicts, no meaning | **points to** thread and arc ids; adds only why a thread matters |
-| what it means for Orion's concerns | Prime's `last_reading`: free text, 600 characters, replaced at each thought, no versions, no link from each claim to a concern | **new here.** This is the real gap |
-| what is expected next | Temporal Self lists expectations from other organs; the prediction service grades bets | **adds its own** through the prediction service, no second grader |
-| what changed, and which event caused it | `SituationStateV1` has a revision and last event, for facts only | **new here**, for meaning |
-
-Two rules follow:
-
-1. **One reading of meaning, not two.** Once Prime reads Understanding's version, `last_reading` becomes what Prime makes of it and chooses. If the two still say the same thing after step 1b, one of them goes.
-2. **Facts stay with their owners.** A wrong whereabouts is fixed in the situation graph, never patched over in Understanding.
-
-**Against the rhythm and replicant design** (`2026-12-02`). No conflict found. That design gives eight organs a replicant, and Mind is not among them or in its list of organs without one. Its roll-up to Prime is built by code and says how far an episode spread, not what it means. Two places touch:
-
-- Its reverie replicant also starts from open threads. Step 4 here must be that same mechanism, not a second one.
-- It wants replicant model calls to go through a cortex verb. Understanding's background runs should follow the same route, and the seat-wait gap it names (issue #4162) would apply to them too.
-
-## How this fits the Prime campaign already under way
-
-The active campaign is epic #5159, from the design in PR #5100 (`2026-12-15-prime-presence-mesh-design.md`). Stages A, B and C are live, and Stage D is being built. The first version of this proposal missed it. This proposal is an addition to that campaign, not a second one beside it.
-
-**What the campaign does not cover.** Its Prime design never mentions Mind or the stance step. It builds what Orion is in the middle of, what processes find, and how findings reach Prime. It does not build what it all means, or how a chat turn starts from that meaning. That gap is this proposal.
-
-| This proposal wanted | The campaign already owns it | So |
-|---|---|---|
-| a list of what is live right now | the working context (Stage A stores it): references with a strength, no text | Understanding does not rank what matters. It may read the warm list only after the context passes its replay test, because until then the context may steer nothing |
-| a list of what is unresolved | agenda threads (Stage D) | Understanding keeps no list of its own. It points to threads, and may offer one |
-| reveries that start from what is unresolved | agenda threads, and later the replicants | step 4 waits for Stage D and starts from its threads |
-| a wake when a turn ends | turn signals and presence (Stage B, live) | use those. With presence OFF, no Understanding run starts |
-| a limit on background model calls | the 600 ceiling covers replicants, explorers and investigations. Mind is in neither list | Understanding's background runs have their own limit: 40 a day (decision 5) |
-
-**A running test limits when Prime may read Understanding.** The attention winner test started on 2026-12-16 at 07:03 UTC and runs until 166 counted wins or 45 days, so to 2027-01-30 at the latest. It counts how often Prime moves after an offer. New text in Prime's frame would change how often Prime moves in both arms halfway through. The coin flip keeps the comparison fair, but the result would mix two different Primes. So Prime does not read it until that test ends. Stage D also adds a section to Prime's frame, so it has the same problem; that is for the campaign to settle.
-
-## Build order
-
-Each is a separate yes from Juniper. Step 1a runs in shadow: its only reader is the check on its own quality, and step 1b or 2 is the reader it is built for. If neither is approved, it is removed.
-
-| Step | Change | Proof |
-|---|---|---|
-| 0 | Accept the wrapped claims; report missing claims as an error. Live since 2026-12-16 (PR #5277); the 7-day check is issue #5281 | captured shapes as tests; live empty rate by message length |
-| 1a | In shadow, as a durable run: Understanding reads Prime and the conversation, runs after a turn, and keeps the standing version. Can start beside Stage C | versions form with no turn running; a run survives a restart of `orion-mind` or `orion-durable-runs` midway and gives one version, not two; the same event with different Prime concerns gives a different version |
-| 1b | Prime reads it in its thought frame, next to the Stage D section. Waits for Stage D and the end of the attention winner test | Prime thoughts cite versions |
-| 2 | Stance reads the standing version. Chat stops waiting for a full Mind run | time to first word before and after; blind comparison of answers |
-| 3 | Expectations are checked through the existing prediction service | better than "nothing changes", with a significance test |
-| 4 | Reveries start from Stage D's agenda threads, and their results revise the version. Waits for Stage D | a later version traces back to a reverie |
-
-Step 2 does not need step 1b: chat can read the standing version while Prime does not yet. Whether a changed stance can reach the attention winner test through Prime's hand-back must be checked before step 2 ships.
-
-**Not in this order yet.** Feeling, the way back down from Attention to the organs, needs joined to wants and goals, and the charter reaching Prime are all in the picture but have no step here. Each needs its own design and its own yes.
-
-Step 1a wakes on the end of a turn only. Findings, sightings and body changes come later, one at a time.
-
-## How we would know it is a cognitive system
+## How we would know it is one mind
 
 Having all the boxes proves nothing. These would:
 
 1. **It carries over.** Something understood in one turn changes a later turn when the text itself is not carried over.
-2. **It is Orion's.** The same event with different Prime concerns gives a different understanding.
-3. **It matters.** Holding the standing version back on a share of turns changes stances and Prime's moves. If it changes nothing, delete it.
+2. **It is Orion's.** The same event with different Prime concerns gives a different picture.
+3. **It matters.** Holding the picture back on a share of turns changes stances and Prime's choices. If it changes nothing, delete it.
 4. **It learns it was wrong.** Failed expectations lead to revised versions.
+5. **It goes all the way round.** One sensor reading or message can be followed through every box on the board and back to Orion's now.
 
 ## Risks
 
-- **Self-confirming drift.** Understanding reads its own last version and grows surer of it. Every claim must cite an event, not an earlier version.
+- **Self-confirming drift.** Rule 5 is the guard.
 - **A second self.** If Understanding starts to hold goals, there are two Orions. Rule 4 is the guard.
-- **Overlap.** Checked field by field on 2026-12-16, see "What already holds part of this". Three parts must be read or pointed to, not copied.
-- **Cost.** One more background thinker on shared GPUs. Runs are limited to 40 a day. The seat time of one run is not yet measured.
+- **The picture is forgotten again.** The last version of this page shrank the mind to one box. Each step above names the board's links it closes, and a step that closes none needs a reason.
 
 ## Decisions
 
-Juniper settled all five. Decisions 1, 2, 4 and 5 on 2026-12-17; she left the number in decision 5 to the author.
+Juniper settled these on 2026-12-16 and 2026-12-17:
 
-1. **Where the understanding lives.** Decided: its own store, with Prime reading it. Prime's saved state rejects unknown fields, so each addition there forces a fixed rebuild order across services. It also keeps rule 4 enforceable.
-2. **Whether a stance and a reverie are the same kind of thing.** Decided: yes, one Thought record with two triggers.
-3. **Step 0 ships ahead of the rest.** Decided: yes. Live since 2026-12-16 (PR #5277).
-4. **Whether this joins epic #5159** as its own stage. Decided: yes, so one place owns the order.
-5. **How many background runs Understanding may make a day.** Decided: **40 in any 24 hours**, its own named limit, outside the 600.
-   - Why 40: a run follows a turn Juniper sends. In the 30 days to 2026-12-17 her second-busiest day had 29 such turns, and most had fewer than 20. One day, 2026-11-17, had 146; on a day like that, turns that end close together share a run and the limit stops the rest.
-   - At the limit, the last version stays and its age shows. Chat does not change.
-   - Look at the number again after two weeks of step 1a.
+1. Understanding has its own store, and Prime reads it.
+2. A stance and a reverie are one Thought record with two triggers.
+3. Step 0 ships ahead of the rest.
+4. This joins epic issue #5159 as its own stage.
+5. At most 40 background runs in any 24 hours, outside the 600. Look again after two weeks of step 1a.
+6. The whiteboard is the model, and a copy belongs in this page (2026-12-17).
+
+Waiting on Juniper: whether to restart the attention winner test, and a yes for step 1a after Orion's review.
 
 ## Related
 
-`2026-12-15-prime-presence-mesh-design.md` (epic #5159), `2026-12-15-attention-winner-steers-design.md`, `2026-10-29-orion-prime-design.md`, `2026-11-12-living-prime-one-orion-design.md`, `2026-05-02-orions-mind-service-design.md`, `2026-09-26-temporal-self-design.md`, `2026-10-07-situation-graph-design.md`, `2026-11-25-durable-chat-turns-design.md`, `2026-12-02-mind-rhythm-topology-and-ignition-design.md`.
+`2026-12-15-prime-presence-mesh-design.md` (epic issue #5159), `2026-12-15-attention-winner-steers-design.md`, `2026-10-29-orion-prime-design.md`, `2026-11-12-living-prime-one-orion-design.md`, `2026-05-02-orions-mind-service-design.md`, `2026-09-26-temporal-self-design.md`, `2026-10-07-situation-graph-design.md`, `2026-11-25-durable-chat-turns-design.md`, `2026-12-02-mind-rhythm-topology-and-ignition-design.md`.

@@ -76,12 +76,12 @@ _CANCEL_REASONS_MAX = 512
 def _kill_tree(proc: Any) -> None:
     """SIGKILL the CLI and, when it leads its own process group, every tool child it started
     (a Bash tool's subprocess can outlive its parent and keep writing to the sandbox)."""
-    pid = getattr(proc, "pid", None)
-    # Only a live group leader: once reaped, its pid (and so the group id) could be reused.
-    if isinstance(pid, int) and pid > 1 and getattr(proc, "returncode", None) is None:
+    # The group id recorded at spawn. Also after the CLI itself was reaped: Linux does not reuse
+    # a pid while it is still a live group's id, so this reaches only the CLI's own leftovers.
+    pgid = getattr(proc, "_orion_pgid", None)
+    if isinstance(pgid, int) and pgid > 1:
         with suppress(ProcessLookupError, PermissionError, OSError):
-            if os.getpgid(pid) == pid:
-                os.killpg(pid, signal.SIGKILL)
+            os.killpg(pgid, signal.SIGKILL)
     with suppress(ProcessLookupError):
         proc.kill()
 
@@ -1975,6 +1975,7 @@ class _SpawnTurnIO:
             start_new_session=True,
             **stdin_kw,
         )
+        self.proc._orion_pgid = getattr(self.proc, "pid", None)  # start_new_session: its pid is its group id
         assert self.proc.stdout is not None
         if self.stdin_prompt is not None:
             logger.info("fcc_prompt_on_stdin bytes=%s", len(self.stdin_prompt))

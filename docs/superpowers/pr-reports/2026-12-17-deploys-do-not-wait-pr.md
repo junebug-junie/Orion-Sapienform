@@ -67,6 +67,7 @@ Mutation check: removing the cut-turn reply fails 2 tests, removing the already-
 - Finding: the worst-case stop did not fit in 30 s. Fix: lane budget 15 s -> 10 s.
 - Finding: the old shutdown test passed against main. Fix: replaced with lifespan-level tests.
 - Finding: docs overstated "durable turns retry"; leftover chat-drain mentions. Fix: deployments.md wording, script headers, spec note, dead test fake.
+- Code review of round 1: a turn stopped during the resend window could run on the new governor (fixed: `cancel()` marks it, the resend loop stops); a failed listener count failed the turn (fixed: counts as heard, never resent); tool children of an already-reaped CLI survived (fixed: the group id is recorded at spawn and killed unconditionally).
 - Orion round 1: reply marker set after the publish (fixed, marked before); kill reached only the direct child (fixed, process group); a sentence in `grounding_status` (fixed, code + Hub display); recall fields on a turn that ran nothing (removed); restart-window messages lost (fixed, issue #5363).
 
 ## Risks

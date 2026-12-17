@@ -61,3 +61,39 @@ async def test_a_request_heard_at_once_is_sent_once():
     client = client_mod.HarnessGovernorClient(bus)
     assert await client._publish_until_heard("ch", _envelope(), "c3") is True
     assert bus.sent == 1
+
+
+CORR5 = "00000000-0000-4000-8000-000000000005"
+
+
+class _FailingBus(_CountingBus):
+    async def _publish_counting_listeners(self, channel, envelope):
+        self.sent += 1
+        raise RuntimeError("NOPERM this user has no permissions to run the 'pubsub' command")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_listener_count_counts_as_heard_and_is_not_sent_again():
+    bus = _FailingBus([])
+    client = client_mod.HarnessGovernorClient(bus)
+    assert await client._publish_until_heard("ch", _envelope(), "c4") is True
+    assert bus.sent == 1
+
+
+@pytest.mark.asyncio
+async def test_a_turn_stopped_while_it_waits_for_a_governor_is_not_sent_again():
+    # Review, PR #5364: the new governor must not run a turn Juniper stopped during the restart.
+    bus = _CountingBus([0] * 1000)
+
+    async def publish(channel, envelope):
+        return None
+
+    bus.publish = publish
+    client = client_mod.HarnessGovernorClient(bus)
+    waiting = asyncio.create_task(client._publish_until_heard("ch", _envelope(), CORR5))
+    await asyncio.sleep(0.03)
+    await client.cancel(correlation_id=CORR5, reason="user_stop")
+    assert await asyncio.wait_for(waiting, 2) is False
+    sent = bus.sent
+    await asyncio.sleep(0.05)
+    assert bus.sent == sent

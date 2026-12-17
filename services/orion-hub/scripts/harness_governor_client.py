@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import logging
 import uuid
 from time import perf_counter
@@ -22,6 +23,10 @@ LivenessCheckFn = Callable[[float], bool]
 # a governor hears it, for at most this long, then gives up at once.
 NO_LISTENER_WAIT_SEC = 120.0
 NO_LISTENER_RETRY_SEC = 3.0
+# Turns Juniper stopped (cancel()) while their request waited for a governor: never sent again,
+# or the new governor would run a stopped turn. Bounded; oldest dropped first.
+_STOPPED: "collections.OrderedDict[str, None]" = collections.OrderedDict()
+_STOPPED_MAX = 512
 
 
 async def _get_message_within(pubsub, timeout: float) -> dict | None:
@@ -250,7 +255,14 @@ class HarnessGovernorClient:
             return True
         started = perf_counter()
         while True:
-            heard = await publish_counting(request_channel, envelope)
+            try:
+                heard = await publish_counting(request_channel, envelope)
+            except Exception:  # noqa: BLE001
+                # Same rule as OrionBusAsync._listener_count: a failed check counts as heard. The
+                # PUBLISH may already have run, so never publish again on this path.
+                logger.warning("[%s] governor listener count failed; treating the request as heard",
+                               correlation_id, exc_info=True)
+                return True
             # None: the bus cannot count (disabled), so trust the publish as before.
             if not isinstance(heard, int) or heard > 0:
                 return True
@@ -266,6 +278,9 @@ class HarnessGovernorClient:
                 correlation_id, request_channel, NO_LISTENER_RETRY_SEC,
             )
             await asyncio.sleep(NO_LISTENER_RETRY_SEC)
+            if str(correlation_id) in _STOPPED:
+                logger.info("[%s] turn stopped while waiting for a governor: not sent again", correlation_id)
+                return False
 
     async def _run_via_worker(
         self,
@@ -377,6 +392,10 @@ class HarnessGovernorClient:
             getattr(settings, "CHANNEL_HARNESS_RUN_CANCEL", None) or "orion:harness:run:cancel"
         )
         cancel = HarnessRunCancelV1(correlation_id=str(correlation_id), reason=str(reason or "client_disconnect"))
+        # A request still waiting for a governor (_publish_until_heard) must not be sent after this.
+        _STOPPED[str(correlation_id)] = None
+        while len(_STOPPED) > _STOPPED_MAX:
+            _STOPPED.popitem(last=False)
         envelope = BaseEnvelope(
             kind="harness.run.cancel.v1",
             source=self._source,

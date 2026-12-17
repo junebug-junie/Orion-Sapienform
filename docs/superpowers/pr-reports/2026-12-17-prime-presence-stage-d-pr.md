@@ -98,10 +98,10 @@ Two things could start a thought in Prime: hunger and a change. Explorers chose 
 ## Env/config changes
 
 - Added keys: orion-mind `PRIME_EXPLORER_URL`, `AGENDA_WAKES`, `AGENDA_DAILY_BUDGET`, `AGENDA_ITEM_TTL_HOURS`, `SENTINEL_HUNGER_ROAD`; orion-cortex-exec `COMMISSION_LOOK_MIND_URL`, `COMMISSION_LOOK_TIMEOUT_SEC`; orion-durable-runs `PRIME_AGENDA_RECORDER_ENABLED`, `SENTINEL_HUNGER_ROAD`; orion-hub `HUB_MIND_URL`; orion-harness-governor `ORION_DIG_MIND_URL`.
-- Changed value: orion-mind `PRIME_MAX_TOKENS`, 700 to 1800. **The live file still says 700, and the sync does not overwrite it.** With 700, a full answer is cut short and lost whole.
+- Changed value: orion-mind `PRIME_MAX_TOKENS`, 700 to 1800. With 700, a full answer is cut short and lost whole.
 - Removed keys: none. Renamed keys: none.
 - `.env_example` updated: yes, all five.
-- local `.env` synced: **no.** It is step 3 of the deploy.
+- local `.env` synced: yes, the 12 keys of this branch, and `--check` exits 0. They take effect when a service restarts.
 - skipped keys requiring operator action: none.
 
 ## Metric gate
@@ -173,7 +173,7 @@ Each part was reviewed alone, then the whole branch by a subagent. The findings 
 - Finding: an "avoid" in the same answer did not reach the look it asked for.
   - Evidence: the closed-loop test found it (`2961a4b951`).
 - Finding: a full reply with answers to threads did not fit in 700 tokens.
-  - Fix: 1800. The whole-branch review then found that the live file keeps 700, so the deploy steps change it.
+  - Fix: 1800. The whole-branch review then found that the live file kept 700, so it was changed there too.
 - Finding: the registry did not say that the explorer's new page reads as `orion_readonly`. A check that came with main went red.
   - Evidence: `test_the_registry_grants_everything_the_code_needs[orion-explorer]`.
 - Finding: after a restart of orion-mind, an accepted change was logged as never told to the sentinel, also when it had been.
@@ -185,12 +185,11 @@ Each part was reviewed alone, then the whole branch by a subagent. The findings 
 
 ## Restart required
 
-Each step waits for Juniper's yes. A pull on the primary checkout applies migrations and starts rebuilds by itself, in its own order, so steps 1 to 3 come first and the pull must not start orion-mind before the others.
+Each step waits for Juniper's yes. A pull on the primary checkout applies migrations and starts rebuilds by itself, in its own order, so steps 1 and 2 come first and the pull must not start orion-mind before the others.
 
 1. Migration: `services/orion-sql-db/manual_migration_prime_agenda_v1.sql`.
 2. Grants: `scripts/sql/2026-12-16_grant_orion_durable_runs_prime_agenda.sql` and `scripts/sql/2026-12-16_grant_orion_readonly_prime_agenda.sql`, then `python3 scripts/check_orion_readonly_blind_live.py`.
-3. The new keys in the live `.env` files of the five services, and `python3 scripts/sync_local_env_from_example.py --force-keys PRIME_MAX_TOKENS orion-mind`.
-4. The readers, in any order, then orion-mind **last**:
+3. The readers, in any order, then orion-mind **last**:
 
 ```bash
 scripts/safe_docker_build.sh orion-durable-runs up -d --build
@@ -203,7 +202,7 @@ scripts/safe_docker_build.sh orion-cortex-exec up -d --build
 scripts/safe_docker_build.sh orion-mind up -d --build
 ```
 
-5. `python3 scripts/check_sentinel_guard_live.py`.
+4. `python3 scripts/check_sentinel_guard_live.py`.
 
 To stop it later: `AGENDA_WAKES=false`, or Prime's own switch.
 

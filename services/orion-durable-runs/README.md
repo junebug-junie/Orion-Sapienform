@@ -1776,7 +1776,8 @@ Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Rea
    service adds its own switches to the list when it stores a thought (`SERVICE_SWITCHES` in `orion/prime/reads.py`). The model behind a route is not part of
    the guard, because the pool may use another when one is busy; the report lists the models that answered. `evals/attention_win_report.py --guard-check`
    shows on the live thoughts that a change would fire: it adds one made-up thought inside the query and stores nothing. `known_changes` in
-   `config/attention_win_test.json` holds changes that came before recording began; the report prints them. A pull request that changes the list fails `scripts/check_attention_test_reads.py` unless it also sets a new test id
+   `config/attention_win_test.json` holds changes that came before recording began; the report, `--dry-run` and `/health` show them. A change first
+   seen after thoughts that recorded nothing counts from the first of those. The report also counts calls to Prime's model that got no answer. A pull request that changes the list fails `scripts/check_attention_test_reads.py` unless it also sets a new test id
    (`config/attention_win_test.json`, `.env_example`, `app/settings.py`, the report's `TEST_ID`). A new id restarts the test: ask Juniper.
 6. **The result** (issue #5221). Rules: `orion/attention/win_report.py`, fixed while the test ran. Command:
    `evals/attention_win_report.py`. `--dry-run` is safe at any time: it prints totals and reads no arm. `--final --out <dir>`

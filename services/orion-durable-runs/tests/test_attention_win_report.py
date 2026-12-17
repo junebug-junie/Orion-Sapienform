@@ -413,6 +413,7 @@ def test_a_test_that_stopped_because_prime_changed_can_be_read_and_leaves_out_th
         await b.sql(think, "r1", T + 10 * M, ["A", "B"])
         said = "\n".join(await rep.dry_run(db.rows, "t", last + 4 * H))
         assert "the same since the start; not recorded for " in said
+        await b.sql(think, "same", last + 30 * M, ["A", "B"])  # the last one known to be the same Prime
         await b.sql(think, "r2", last + H, ["A", "C"])  # inside the last win's two hours
         st = await rep.standing(db.rows, "t", last + 4 * H)
         assert st["state"] == "changed" and st["over"] and st["settled"]

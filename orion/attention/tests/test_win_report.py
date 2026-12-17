@@ -366,3 +366,8 @@ def test_two_models_behind_prime_are_said_to_be_mixed():
     m = {"model": "q", "n": 3, "opens": T, "closes": T + H}
     assert wr.answered_by(facts()) == "not known." and "mixes" not in wr.answered_by(facts(models=[m]))
     assert "mixes them" in wr.answered_by(facts(models=[m, {**m, "model": "r"}]))
+
+
+def test_calls_that_got_no_answer_are_counted_so_an_outage_is_not_prime_passing_it_by():
+    calls = [{"at": T, "answered": False}, {"at": T + H, "answered": True}, {"at": T + 9 * H, "answered": False}]
+    assert wr.unanswered(facts(calls=calls)).startswith("2 of 3; 1 of them")

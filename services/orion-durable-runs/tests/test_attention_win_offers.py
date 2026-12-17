@@ -455,3 +455,24 @@ def test_what_prime_read_before_the_clock_started_does_not_matter():
         await b.thinks(T + 1 * H, ["A"])
         assert await b.reader.tick() == "running"
     run(go)
+
+
+def test_a_change_first_seen_after_unrecorded_thoughts_counts_from_the_first_of_them():
+    async def go(b):
+        await b.prove(reads=["A"])
+        await b.thinks(T + 2 * H, ["A"])
+        await b.thinks(T + 3 * H, None)
+        await b.thinks(T + 5 * H, ["B"])
+        b.now = T + 6 * H
+        assert await b.reader.tick() == "changed" and b.reader.health()["prime_reads"]["at"] == (T + 3 * H).isoformat()
+        again = b.new_reader()  # a restart still says why it stopped
+        assert await again.tick() == "changed" and again.health()["prime_reads"]["state"] == "changed"
+    run(go)
+
+
+def test_health_names_a_change_written_down_by_hand_and_the_image_holds_the_file():
+    from pathlib import Path
+
+    reader = AttentionWinOffers(test_id="2026-12-a", tick_sec=60, pool_getter=lambda: None, market_getter=lambda: None)
+    assert any("PR #5316" in c for c in reader.health()["known_changes"])
+    assert "COPY config/attention_win_test.json /app/config/" in (Path(__file__).resolve().parents[1] / "Dockerfile").read_text()

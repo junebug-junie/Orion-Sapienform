@@ -11,11 +11,13 @@ therefore listed always while its switch is on, so an ordinary quiet hour is not
 wording of the prompt, are NOT compared. Neither is the model behind a route: the test's report
 lists the models that answered, from llm_call_usage.
 
-Pure: no I/O.
+No I/O, except that ``known_changes`` reads the test's file.
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from orion.prime.state import PrimeStateV1
@@ -39,12 +41,26 @@ SOMETIMES = (("PRIME_SITTING_WAKE_ENABLED", ("GAME SITTING", "A GAME SITTING IS 
 # orion-durable-runs' own switches that change what Prime is given: (name, its settings attribute, its env key). That service adds
 # them when it stores the thought, because orion-mind can not see them.
 SERVICE_SWITCHES = (
+    # Four that stand above others: off, what they build is gone while the names below still say "on".
+    ("durable-runs: the temporal self", "temporal_self_enabled", "TEMPORAL_SELF_ENABLED"),
+    ("durable-runs: the chronicle", "temporal_self_chronicle_enabled", "TEMPORAL_SELF_CHRONICLE_ENABLED"),
+    ("durable-runs: the body economy", "physiology_enabled", "ORION_PHYSIOLOGY_ENABLED"),
+    ("durable-runs: the need readings", "physiology_needs_enabled", "ORION_PHYSIOLOGY_NEEDS_ENABLED"),
     ("durable-runs: the now", "temporal_self_now_enabled", "TEMPORAL_SELF_NOW_ENABLED"),
     ("durable-runs: the energy report", "physiology_report_enabled", "ORION_PHYSIOLOGY_REPORT_ENABLED"),
     ("durable-runs: Prime's signals are charged", "physiology_prime_regulation", "ORION_PHYSIOLOGY_PRIME_REGULATION"),
     ("durable-runs: care in the event list", "physiology_personality_values", "PHYSIOLOGY_PERSONALITY_VALUES"),
     ("durable-runs: reads bid", "physiology_bid_reading", "ORION_PHYSIOLOGY_BID_READING"),
 )
+
+
+TEST_FILE = Path(__file__).resolve().parents[2] / "config/attention_win_test.json"
+
+
+def known_changes(test_id: str) -> list[str]:
+    """Changes to Prime during this test that no record shows, written down by hand."""
+    kept = json.loads(TEST_FILE.read_text())
+    return list(kept.get("known_changes") or []) if kept["test_id"] == test_id else []
 
 
 def service_reads(value_of: Callable[[str, str], Any]) -> list[str]:

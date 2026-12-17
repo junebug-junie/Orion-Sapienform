@@ -33,6 +33,7 @@ COPY config/physiology/families.yaml /app/config/physiology/families.yaml
 COPY config/grammar/output_used_families.yaml /app/config/grammar/output_used_families.yaml
 # Attention patch 3d: the market's consent gate (acts that are hard to put back, and who agreed).
 COPY config/physiology/consent.yaml /app/config/physiology/consent.yaml
+COPY config/attention_win_test.json /app/config/attention_win_test.json
 # Pinned per-host rest watts: GET /physiology/report hosts/unit_costs measure above this (PR #2992).
 COPY config/physiology/rest_body.yaml /app/config/physiology/rest_body.yaml
 # Orion's now (integration patch 1): the organ registry (which organ each experience belongs to, and

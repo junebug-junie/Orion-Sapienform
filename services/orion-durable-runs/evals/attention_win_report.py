@@ -38,6 +38,7 @@ from attention_win_replay import literal  # noqa: E402
 from orion.attention import win_offers as wo  # noqa: E402
 from orion.attention import win_report as wr  # noqa: E402
 from orion.attention import world_first as wf  # noqa: E402
+from orion.prime.reads import known_changes  # noqa: E402
 from orion.evals.leased_llm import OPERATOR_LANES, LaneRecalled, operator_lane  # noqa: E402
 from orion.substrate.prediction_error_freshness import node_signal_label  # noqa: E402
 
@@ -106,9 +107,13 @@ SELECT model, count(*) AS n, min(recorded_at) AS opens, max(recorded_at) AS clos
  WHERE route IN ('prime', 'prime_starved') AND outcome = 'served' AND recorded_at > %(since)s AND recorded_at <= %(until)s
  GROUP BY model ORDER BY count(*) DESC
 """
-TEST_FILE = Path(__file__).resolve().parents[3] / "config/attention_win_test.json"
+# Only calls: a Prime call that got no answer leaves no thought.
+CALLS_SQL = """
+SELECT recorded_at AS at, outcome = 'served' AS answered FROM llm_call_usage
+ WHERE route IN ('prime', 'prime_starved') AND recorded_at > %(since)s AND recorded_at <= %(until)s ORDER BY recorded_at
+"""
 FACT_SQLS = {"acts": ACTS_SQL, "thoughts": THOUGHTS_SQL, "woke": WOKE_SQL, "looked": LOOKED_SQL, "other_wants": OTHER_WANTS_SQL,
-             "focus": FOCUS_SQL, "models": MODELS_SQL}
+             "focus": FOCUS_SQL, "models": MODELS_SQL, "calls": CALLS_SQL}
 
 Rows = Callable[..., Awaitable[list[dict[str, Any]]]]
 
@@ -174,6 +179,7 @@ async def dry_run(rows: Rows, test_id: str, now: datetime) -> list[str]:
                                    else f"changed {st['changed_at']:%Y-%m-%d %H:%MZ}" + (", which ended the test" if st["state"] == "changed" else ""))
            + (f"; not recorded for {st['unrecorded']} thoughts (first recorded one: {st['reads_from']:%Y-%m-%d %H:%MZ})"
               if st["unrecorded"] else "")]
+    out += [f"KNOWN CHANGE, so this test does not measure one Prime: {c}" for c in known_changes(test_id)]
 
     async def total(sql: str, **p: Any) -> int:
         return (await rows(f"SELECT count(*) AS n FROM ({sql.strip()}) counted_only", **p))[0]["n"]
@@ -184,12 +190,6 @@ async def dry_run(rows: Rows, test_id: str, now: datetime) -> list[str]:
         extra = {"names": TEST_TABLES} if name == "looked" else {}
         out.append(f"query {name}: {await total(sql, **span, **extra)} rows")
     return out
-
-
-def known_changes(test_id: str) -> list[str]:
-    """Changes to Prime that no record shows, written down by hand for this test."""
-    kept = json.loads(TEST_FILE.read_text())
-    return list(kept.get("known_changes") or []) if kept["test_id"] == test_id else []
 
 
 async def guard_check(rows: Rows, test_id: str) -> str:
@@ -219,7 +219,7 @@ async def load_facts(rows: Rows, test_id: str, st: dict[str, Any], now: datetime
     return wr.Facts(test_id=test_id, started_at=st["started_at"], ended_at=span["until"], wins=wins,
                     changed_at=st["changed_at"], reads_before=st["reads_before"], reads_after=st["reads_after"],
                     reads_from=st["reads_from"], unrecorded=st["unrecorded"] or 0,
-                    known_changes=known_changes(test_id), models=got["models"],
+                    known_changes=known_changes(test_id), models=got["models"], calls=got["calls"],
                     acts=got["acts"], thoughts=got["thoughts"], woke=got["woke"], looked=[r["at"] for r in got["looked"]],
                     other_wants=got["other_wants"], focus={r["focus_id"]: r for r in got["focus"]})
 

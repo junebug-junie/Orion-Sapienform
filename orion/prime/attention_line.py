@@ -143,6 +143,9 @@ def attention_schema_line(row: Optional[Mapping[str, Any]], *, now: datetime,
     return f"{read}: {_salient(model)}; {_REASON_WORDS[reason]}; {_confidence(model)}"
 
 
+READS_CAP = 80
+
+
 class PrimeThoughtAttentionV1(BaseModel):
     """One Prime thought that reached the model (POST /prime/thought-attention on orion-durable-runs): what woke it, which
     event wants its list showed, which winner its attention line named or why it named none, and whether it did anything."""
@@ -159,7 +162,7 @@ class PrimeThoughtAttentionV1(BaseModel):
     # A move tried (a refused one counts) or a concern added or dropped. None: the thought never concluded, so unknown.
     did_something: Optional[bool] = None
     # What Prime could read (orion/prime/reads.py), sorted. None: not recorded, which is not "nothing changed" (issue #5334).
-    prime_reads: Optional[list[str]] = Field(default=None, min_length=1, max_length=80)
+    prime_reads: Optional[list[str]] = Field(default=None, min_length=1, max_length=READS_CAP)
 
     @model_validator(mode="after")
     def _winner_or_reason(self) -> "PrimeThoughtAttentionV1":

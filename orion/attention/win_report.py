@@ -59,6 +59,7 @@ class Facts:
     reads_from: Optional[datetime] = None               # the first thought that recorded it
     unrecorded: int = 0                                 # thoughts since the start that did not
     known_changes: Sequence[str] = ()                   # changes to Prime no record shows, written by hand
+    calls: Sequence[Mapping[str, Any]] = ()             # every call to Prime's model: at, answered
     models: Sequence[Mapping[str, Any]] = ()            # which models answered Prime's calls: model, n, opens, closes
 
 
@@ -414,7 +415,12 @@ def build(facts: Facts, q2: Mapping[str, Any], *, grader: str, skipped: Mapping[
         if w["market_outcome"] == "funded":
             ref = wo.offer_ref(w["win_id"])
             shown = any(ref in (t["event_refs"] or ()) for t in facts.woke)
-            return "funded, and seen in a thought something else woke" if shown else "funded, but no thought saw it"
+            if shown:
+                return "funded, and seen in a thought something else woke"
+            life = [c for c in facts.calls if w["won_at"] <= c["at"] <= w["won_at"] + WINDOW]
+            if any(not c["answered"] for c in life) and not life[-1]["answered"]:
+                return "funded, but Prime's model was not answering"  # an outage, not Prime passing it by
+            return "funded, but no thought saw it"
         return f"{w['market_outcome'] or 'never bid'}: {w['market_reason'] or 'no reason stored'}"
 
     before_held: dict[str, str] = {}
@@ -482,7 +488,7 @@ def build(facts: Facts, q2: Mapping[str, Any], *, grader: str, skipped: Mapping[
         "could_see": {rise: chances(*size, rise) for rise in (0.0, 0.10, 0.20)} if all(size) else {},
         "could_see_measured": (chances(*size, 0.20, base) if all(size) and (base := q1["held_back"][0] / size[1]) <= 0.80 else {}),
         "acts": {"distinct": len(acts_seen), "in_windows": sum(moved.values()), "wins_with_one": sum(1 for n in moved.values() if n)},
-        "one_prime": one_prime(facts), "answered_by": answered_by(facts),
+        "one_prime": one_prime(facts), "answered_by": answered_by(facts), "unanswered": unanswered(facts),
         "test_id": facts.test_id, "started_at": facts.started_at, "ended_at": facts.ended_at, "counted": len(wins),
         "q1": q1, "q2": dict(q2), "decision": decision(q1["verdict"], q2["verdict"]), "grader": grader, "ungraded": dict(skipped),
         "without_letter": both_arms(wins, lambda w: chosen[w["win_id"]] > 0),
@@ -520,6 +526,13 @@ def answered_by(facts: Facts) -> str:
         return "not known."
     said = "; ".join(f"{m['model'] or 'unnamed'}: {m['n']} calls, {m['opens']:%Y-%m-%d} to {m['closes']:%Y-%m-%d}" for m in facts.models)
     return said + (". **More than one model answered, so this result mixes them.**" if len(facts.models) > 1 else ".")
+
+
+def unanswered(facts: Facts) -> str:
+    """Prime's model calls that got no answer. They leave no thought, so an outage could look like Prime not waking."""
+    failed = [c["at"] for c in facts.calls if not c["answered"]]
+    late = sum(1 for at in failed if not any(c["answered"] and at < c["at"] <= at + WINDOW for c in facts.calls))
+    return f"{len(failed)} of {len(facts.calls)}; {late} of them had no answered call in the two hours after."
 
 
 def _recorded(facts: Facts) -> str:
@@ -584,6 +597,7 @@ def render(r: Mapping[str, Any]) -> str:
         f"**Decision: {r['decision']}**", "",
         f"Test {r['test_id']}, {r['started_at']:%Y-%m-%d %H:%MZ} to {r['ended_at']:%Y-%m-%d %H:%MZ}. Counted wins: {r['counted']}.", "",
         f"One version of Prime? {r['one_prime']}", "", f"Models that answered Prime: {r['answered_by']}", "",
+        f"Calls to Prime's model that got no answer: {r['unanswered']}", "",
         size, "",
         f"## Question 1: does being offered the winner make Orion act? {q1['verdict'].upper()}", "",
         f"- Offered: {_share(*q1['offered'])} were followed by a move within 2 hours.",

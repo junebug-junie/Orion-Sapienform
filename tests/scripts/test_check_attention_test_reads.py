@@ -30,6 +30,11 @@ def test_a_new_section_fails_until_the_test_id_is_new_too():
     assert chk.problems({**edited, "test_id": "b"}, FILE, three, {"env": "b", "report": "b"}) == []
 
 
+def test_a_list_near_the_cap_fails_before_a_thought_can_lose_its_record():
+    many = [f"N{i:02d}" for i in range(71)]
+    assert any("goes blind" in p for p in chk.problems({**FILE, "prime_reads": many}, None, many, IDS))
+
+
 def test_a_test_id_set_in_one_place_only_fails():
     [p] = chk.problems({**FILE, "test_id": "b"}, FILE, FILE["prime_reads"], {"env": "a", "report": "b"})
     assert p.startswith("env is 'a'")

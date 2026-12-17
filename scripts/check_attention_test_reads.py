@@ -63,7 +63,12 @@ def _diff(old: list[str], new: list[str]) -> str:
 
 
 def problems(here: dict[str, Any], base: Optional[dict[str, Any]], reads: list[str], ids: dict[str, str]) -> list[str]:
+    from orion.prime.attention_line import READS_CAP
+
     out = [f"{where} is {got!r}, but {FILE} says {here['test_id']!r}" for where, got in ids.items() if got != here["test_id"]]
+    if len(reads) > READS_CAP - 10:  # room for a section the list does not foresee
+        out.append(f"Prime reads {len(reads)} named things. Past {READS_CAP} a thought's list is not recorded, so the guard goes blind. "
+                   "Raise READS_CAP in orion/prime/attention_line.py, and deploy orion-durable-runs before orion-mind.")
     if here["open"] and reads != here["prime_reads"]:
         out.append(f"what Prime reads is not what {FILE} says ({_diff(here['prime_reads'], reads)}). Deploying this stops the running "
                    "attention winner test. If that is meant: run this script with --write, and set a new test id in the file, "

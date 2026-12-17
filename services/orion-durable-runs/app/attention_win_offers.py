@@ -20,6 +20,7 @@ from app.prime_presence import LAST_SWITCH_SQL
 from orion.attention import win_offers as wo
 from orion.physiology.appetite import no_slot_cost
 from orion.physiology.event_wants import event_want, event_want_id
+from orion.prime.reads import known_changes
 from orion.schemas.grammar import ActCostV2
 
 logger = logging.getLogger("orion.durable_runs.attention_win")
@@ -50,14 +51,17 @@ SELECT min(t.thought_at) AS at FROM attention_win_offer o JOIN prime_thought_att
    AND t.thought_at >= o.offered_at AND t.thought_at <= o.offered_at + %(soon)s
 """
 # The first thought since the clock started is what the test measures; the first later one that could read something else ends it.
-# NULL is "not recorded", never a change.
+# NULL is "not recorded", never a change. But when a change shows after thoughts that recorded nothing, it may have come with the first of
+# those, so it counts from there.
 READS_SQL = """
 WITH seen AS (SELECT thought_at, prime_reads FROM prime_thought_attention WHERE thought_at >= %(since)s AND prime_reads IS NOT NULL),
      base AS (SELECT thought_at, prime_reads FROM seen ORDER BY thought_at LIMIT 1)
 SELECT base.prime_reads AS before, base.thought_at AS first_at, later.at, later.prime_reads AS after,
        (SELECT count(*) FROM prime_thought_attention WHERE thought_at >= %(since)s AND prime_reads IS NULL) AS unrecorded
-  FROM base LEFT JOIN LATERAL (SELECT thought_at AS at, prime_reads FROM seen WHERE prime_reads <> base.prime_reads
-                                ORDER BY thought_at LIMIT 1) later ON true
+  FROM base LEFT JOIN LATERAL (
+    SELECT d.prime_reads, least(d.thought_at, (SELECT min(t.thought_at) FROM prime_thought_attention t WHERE t.thought_at > (
+               SELECT max(s.thought_at) FROM seen s WHERE s.prime_reads = base.prime_reads AND s.thought_at < d.thought_at))) AS at
+      FROM seen d WHERE d.prime_reads <> base.prime_reads ORDER BY d.thought_at LIMIT 1) later ON true
 """
 GAP_ROWS_SQL = "SELECT started_at, ended_at FROM attention_contest_gap"
 # Prime's thoughts only: claude_tools rows also carry actor prime.
@@ -109,12 +113,17 @@ class AttentionWinOffers:
         self._last_tick: Optional[datetime] = None
         self._state = "starting"
         self._reads: dict[str, Any] = {"state": "not_started"}
+        try:
+            self._known_changes = known_changes(test_id)
+        except Exception as exc:  # noqa: BLE001 -- a lost note never stops the reader
+            logger.warning("attention_win_known_changes_unread type=%s", type(exc).__name__)
+            self._known_changes = ["not known: the file could not be read"]
 
     def health(self) -> dict[str, Any]:
         return {"enabled": True, "last_tick_at": self._last_tick.isoformat() if self._last_tick else None,
                 "wins_seen_today": self._seen_today, "errors": dict(self._errors),
                 "clock_started": self._state in ("running", "over", "changed"), "stopped": self._state in ("failed", "over", "changed"),
-                "prime_reads": dict(self._reads)}
+                "prime_reads": dict(self._reads), "known_changes": list(self._known_changes)}
 
     async def run(self, stop: asyncio.Event) -> None:
         logger.info("attention_win_reader_started")

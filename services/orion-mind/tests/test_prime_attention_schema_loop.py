@@ -240,3 +240,10 @@ def test_a_list_that_can_not_be_built_costs_no_thought(monkeypatch):
     monkeypatch.setitem(type(rt)._prime_reads.__globals__, "prime_reads", broken)  # another test may have imported app again
     [rec] = _recorded(rt, IDLE)
     assert rec["prime_reads"] is None and rec["did_something"] is False
+
+
+def test_a_list_past_the_cap_costs_the_list_and_not_the_record(monkeypatch):
+    rt = _rt()
+    monkeypatch.setitem(type(rt)._prime_reads.__globals__, "prime_reads", lambda *a: [f"N{i}" for i in range(81)])
+    [rec] = _recorded(rt, IDLE)
+    assert rec["prime_reads"] is None and rec["did_something"] is False

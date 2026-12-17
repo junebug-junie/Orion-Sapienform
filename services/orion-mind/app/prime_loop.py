@@ -254,6 +254,7 @@ from orion.prime.state import (
     trim_record,
     wants_to_think,
 )
+from orion.prime.attention_line import READS_CAP
 from orion.prime.reads import prime_reads
 from orion.prime.wake import WAKE_DATA_CAP, WAKE_MARK, wake_fields, wake_note
 from orion.prime.thought import (
@@ -1934,7 +1935,11 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         """What this thought could read, by name (orion/prime/reads.py). It stops the attention winner test when it changes
         (issue #5334). None when it could not be worked out: the record never costs a thought."""
         try:
-            return prime_reads(self.s, self.state, frame_sections(self.state, inputs))
+            got = prime_reads(self.s, self.state, frame_sections(self.state, inputs))
+            if len(got) > READS_CAP:  # too long would be refused with the whole record, and with it what woke this thought
+                logger.warning("prime_reads_too_many n=%d cap=%d", len(got), READS_CAP)
+                return None
+            return got
         except Exception as exc:  # noqa: BLE001
             logger.warning("prime_reads_unknown err=%s: %s", type(exc).__name__, str(exc)[:160])
             return None

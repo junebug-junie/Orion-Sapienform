@@ -228,6 +228,6 @@ Issues opened: issue #5308, issue #5315. Issues closed: none.
 
 ## PR link
 
-PENDING
+https://github.com/junebug-junie/Orion-Sapienform/pull/5316
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

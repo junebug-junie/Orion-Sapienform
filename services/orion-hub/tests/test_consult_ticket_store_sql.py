@@ -98,6 +98,8 @@ async def test_her_answer_gets_its_own_tries_and_the_button_asks_again(conn):
     row = await ct.claim(conn, "a")
     await conn.execute("UPDATE orion_consult SET ticket_attempts = $1", ct.AUTO_ATTEMPTS)
     await ct.finish(conn, row, state="failed", url=None, error="down")
+    assert (await ct.ask_again(conn, "a"))["ticket_state"] == "failed", "a lost reply may still be saving a ticket"
+    await conn.execute("UPDATE orion_consult SET ticket_tried_at = now() - interval '11 minutes'")
     assert (await ct.ask_again(conn, "a"))["ticket_state"] == "waiting" and await ct.ask_again(conn, "b") is None
     await cl.decide(conn, "a", decision="yes", reason=None)
     row = await ct.claim(conn, "a")

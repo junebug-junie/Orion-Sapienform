@@ -477,7 +477,11 @@ def client(monkeypatch):
         filed.append(cid)
 
     async def ask_again(pool, cid):
-        return dict(r) if cid == CID and r["ticket_state"] else None
+        if cid != CID or not r["ticket_state"]:
+            return None
+        if r["ticket_state"] == "failed" and not r.get("tried_recently"):
+            r["ticket_state"] = "waiting"
+        return dict(r)
 
     for name, fn in (("get", get), ("decide", decide), ("discuss", discuss)):
         monkeypatch.setattr(routes.store, name, fn)
@@ -511,6 +515,14 @@ def test_ticket_route_refuses_when_no_ticket_was_asked_for(client):
     assert filed == []
     r["ticket_state"] = "failed"
     assert http.post(f"/api/consults/{CID}/ticket").status_code == 200 and filed == [CID]
+
+
+def test_the_button_waits_10_minutes_after_the_last_try(client):
+    """A try whose reply was lost may have saved a ticket GitHub does not list yet; a try now could file twice."""
+    http, r, filed = client
+    r.update(ticket_state="failed", tried_recently=True)
+    got = http.post(f"/api/consults/{CID}/ticket")
+    assert got.status_code == 409 and got.json()["detail"] == "tried_less_than_10_minutes_ago" and filed == []
 
 
 def test_the_button_says_so_when_hub_has_no_filer_but_her_answer_is_still_saved(client, monkeypatch):

@@ -188,8 +188,10 @@ Tests: 142 passed in the touched Hub files (real Postgres included), 62 in `orio
   - Fix: an "abuse detection" refusal is retried. A moved repo is named as that and not retried.
 - Finding: after a plain no, Orion could read that "there was nothing to build".
   - Fix: they read "There is no GitHub ticket."
-- Known and not fixed: if GitHub saves a ticket but its reply is lost, and Juniper presses the button before GitHub
-  lists the new ticket, a second one could be made. The automatic retry waits 10 minutes, so it does not have this.
+- Finding (Orion's third round): if GitHub saved a ticket but its reply was lost, pressing the button before GitHub
+  listed the new ticket could make a second one.
+  - Fix: the button waits 10 minutes after the last try, like the automatic retry. Sooner, Hub answers 409
+    `tried_less_than_10_minutes_ago` and the page says "Hub tried less than 10 minutes ago. Try again after that."
 
 Tests after these fixes: 183 passed in the consult Hub files (real Postgres included), 55 in `orion/consult` and the
 dig consult file. The dry run above was not repeated; with the new order more titles may be the generic one.

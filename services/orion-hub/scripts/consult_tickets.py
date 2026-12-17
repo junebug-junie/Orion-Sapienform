@@ -85,13 +85,17 @@ async def claim(pool, consult_id: str) -> Optional[Dict[str, Any]]:
 
 
 async def ask_again(pool, consult_id: str) -> Optional[Dict[str, Any]]:
-    """The button: a failed ticket waits for a new try. The row, or None when there is no ticket to file."""
+    """The button: a failed ticket waits for a new try. The row, or None when there is no ticket to file.
+    Like the automatic retry, only RETRY_AFTER_SEC after the last try: a try whose reply was lost may have
+    saved a ticket GitHub does not list yet, and a new try then would file a second one. A row that stays
+    'failed' was tried too recently."""
     from scripts.consult_loop import _COLUMNS, _row
 
     rec = await pool.fetchrow(
-        "UPDATE orion_consult SET ticket_state = CASE WHEN ticket_state = 'failed' THEN 'waiting' "
-        f"ELSE ticket_state END WHERE consult_id = $1 AND ticket_state IS NOT NULL RETURNING {_COLUMNS}",
-        consult_id,
+        "UPDATE orion_consult SET ticket_state = CASE WHEN ticket_state = 'failed' AND (ticket_tried_at IS NULL "
+        "OR ticket_tried_at < now() - make_interval(secs => $2)) THEN 'waiting' ELSE ticket_state END "
+        f"WHERE consult_id = $1 AND ticket_state IS NOT NULL RETURNING {_COLUMNS}",
+        consult_id, float(RETRY_AFTER_SEC),
     )
     return _row(rec) if rec else None
 

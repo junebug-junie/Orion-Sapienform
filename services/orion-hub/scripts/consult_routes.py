@@ -111,6 +111,8 @@ async def retry_ticket(request: Request, consult_id: str) -> dict:
     row = await tickets.ask_again(pool, consult_id)
     if row is None:
         raise HTTPException(status_code=409, detail="no_ticket_asked_for")
+    if row.get("ticket_state") == "failed":
+        raise HTTPException(status_code=409, detail="tried_less_than_10_minutes_ago")
     if not _file_soon(pool, consult_id):
         raise HTTPException(status_code=503, detail="ticket_filer_not_started")
     return {"consult": _public(row)}

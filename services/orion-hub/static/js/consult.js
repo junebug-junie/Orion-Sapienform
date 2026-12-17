@@ -425,6 +425,11 @@
         const result = await post(fetchFn, consultId, "/ticket", {});
         if (result.ok && result.body && result.body.consult) { paint(result.body.consult); return; }
         again.disabled = false;
+        if (result.body && result.body.detail === "tried_less_than_10_minutes_ago") {
+          // GitHub may still be saving the last try's ticket. A try now could file a second one.
+          line.textContent = "Hub tried less than 10 minutes ago. Try again after that. ";
+          return;
+        }
         line.textContent = "Ticket not filed (" + result.status + "). ";
       });
       el.appendChild(again);

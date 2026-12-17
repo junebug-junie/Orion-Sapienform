@@ -892,6 +892,21 @@ def test_a_ticket_that_failed_says_why_and_can_be_tried_again():
     assert got == [True, "/api/consults/c1/ticket", 0, True]
 
 
+def test_the_button_says_when_hub_tried_too_recently():
+    got = _node(_TICKET_FETCH + """
+      let soon = false;
+      const tf3 = async (url, init) => soon
+        ? {ok: false, status: 409, json: async () => ({detail: "tried_less_than_10_minutes_ago"})} : tf(url, init);
+      api.renderBrief("c1", "b", doc, tf3);
+      reply = {decision: "yes", ticket_state: "failed", ticket_error: "GitHub took too long"};
+      byText("Yes").handlers.click(); await tick();
+      soon = true;
+      byText("File the ticket again").handlers.click(); await tick();
+      return [texts().includes("Hub tried less than 10 minutes ago. Try again after that."), buttons().length];
+    """)
+    assert got == [True, 1]
+
+
 def test_the_folded_line_says_when_the_ticket_was_not_filed():
     got = _node("""
       api.renderSummary({consult_id: "c5", status: "brief_sent", decision: "yes", ticket_state: "failed", question: "q"}, doc, fetchFn);

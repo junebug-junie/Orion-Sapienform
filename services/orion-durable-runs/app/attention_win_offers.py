@@ -53,8 +53,9 @@ SELECT min(t.thought_at) AS at FROM attention_win_offer o JOIN prime_thought_att
 # NULL is "not recorded", never a change.
 READS_SQL = """
 WITH seen AS (SELECT thought_at, prime_reads FROM prime_thought_attention WHERE thought_at >= %(since)s AND prime_reads IS NOT NULL),
-     base AS (SELECT prime_reads FROM seen ORDER BY thought_at LIMIT 1)
-SELECT base.prime_reads AS before, later.at, later.prime_reads AS after
+     base AS (SELECT thought_at, prime_reads FROM seen ORDER BY thought_at LIMIT 1)
+SELECT base.prime_reads AS before, base.thought_at AS first_at, later.at, later.prime_reads AS after,
+       (SELECT count(*) FROM prime_thought_attention WHERE thought_at >= %(since)s AND prime_reads IS NULL) AS unrecorded
   FROM base LEFT JOIN LATERAL (SELECT thought_at AS at, prime_reads FROM seen WHERE prime_reads <> base.prime_reads
                                 ORDER BY thought_at LIMIT 1) later ON true
 """
@@ -112,7 +113,7 @@ class AttentionWinOffers:
     def health(self) -> dict[str, Any]:
         return {"enabled": True, "last_tick_at": self._last_tick.isoformat() if self._last_tick else None,
                 "wins_seen_today": self._seen_today, "errors": dict(self._errors),
-                "clock_started": self._state in ("running", "over"), "stopped": self._state in ("failed", "over", "changed"),
+                "clock_started": self._state in ("running", "over", "changed"), "stopped": self._state in ("failed", "over", "changed"),
                 "prime_reads": dict(self._reads)}
 
     async def run(self, stop: asyncio.Event) -> None:
@@ -189,11 +190,13 @@ class AttentionWinOffers:
             now_reads: dict[str, Any] = {"state": "unrecorded"}
         elif got[0]["at"] is None:
             now_reads = {"state": "same"}
+            if got[0]["unrecorded"]:  # a change among these would not be seen: an older orion-mind, or a list it could not build
+                now_reads.update(recorded_since=got[0]["first_at"].isoformat(), unrecorded_thoughts=got[0]["unrecorded"])
         else:
             before, after = set(got[0]["before"]), set(got[0]["after"])
             now_reads = {"state": "changed", "at": got[0]["at"].isoformat(), "added": sorted(after - before),
                          "removed": sorted(before - after)}
-        if now_reads != self._reads and now_reads["state"] != "same":
+        if now_reads != self._reads and now_reads != {"state": "same"}:
             logger.warning("attention_win_prime_reads %s", json.dumps(now_reads))
         self._reads = now_reads
         return got[0]["at"] if got else None

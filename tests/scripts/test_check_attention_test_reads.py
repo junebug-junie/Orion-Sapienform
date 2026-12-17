@@ -35,6 +35,13 @@ def test_a_test_id_set_in_one_place_only_fails():
     assert p.startswith("env is 'a'")
 
 
+def test_closing_the_test_is_no_way_round_the_check():
+    closed = {**FILE, "open": False}
+    [p] = chk.problems(closed, FILE, ["ONE"], IDS)
+    assert "at once" in p
+    assert chk.problems(closed, FILE, FILE["prime_reads"], IDS) == []
+
+
 def test_after_the_test_has_ended_prime_may_change():
     closed = {**FILE, "open": False}
     assert chk.problems(closed, closed, ["ONE"], IDS) == []

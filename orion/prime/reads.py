@@ -4,7 +4,8 @@ The attention winner test compares how often Prime acts. If what Prime reads cha
 different Primes. So orion-mind stores this list with every thought (``PrimeThoughtAttentionV1.prime_reads``), and
 orion-durable-runs stops the test when the list differs from the one it started with.
 
-The list holds the headers of the frame's sections, and the switches that change Prime without adding a section. It is built from
+The list holds the headers of the frame's sections, the moves Prime can make, the switches that change Prime without adding a
+section, and the few numbers that set how often Prime thinks. It is built from
 the switches, plus the sections this thought was really shown. A section that shows only sometimes (a game sitting, the now) is
 therefore listed always while its switch is on, so an ordinary quiet hour is not a change. The words inside a section, and the
 wording of the prompt, are NOT compared. Neither is the model behind a route.
@@ -17,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Sequence
 
 from orion.prime.state import PrimeStateV1
-from orion.prime.thought import FrameInputs, frame_sections
+from orion.prime.thought import MOVE_KINDS, FrameInputs, frame_sections
 
 # name in the list -> the setting. These change what wakes Prime, or what the prompt says, without a section of their own.
 SWITCHES = {
@@ -25,7 +26,11 @@ SWITCHES = {
     "switch: a kept concern still ages": "PRIME_CONCERN_EVIDENCE_CLOCK_ENABLED",
     "switch: presence": "PRIME_PRESENCE_ENABLED",
     "switch: the dream's day plan": "PRIME_DREAM_DAY_ENABLED",
+    "switch: the day letter": "PRIME_DAY_LETTER_ENABLED",  # a letter counts as a move
 }
+# The numbers that set how often Prime thinks, or how many of its questions are sent. Their value is in the name.
+AMOUNTS = ("PRIME_REFRACTORY_SEC", "PRIME_HUNGER_THRESHOLD", "PRIME_HUNGER_DAILY_BUDGET", "AGENDA_DAILY_BUDGET",
+           "PRIME_HOLDBACK_FRACTION", "PRIME_EVENT_WANTS_LIMIT")
 # Shown only while something is true, so the switch lists them: (setting, the headers it can give).
 SOMETIMES = (("PRIME_SITTING_WAKE_ENABLED", ("GAME SITTING", "A GAME SITTING IS OPEN")),)
 
@@ -43,6 +48,15 @@ def _on(settings: Any, name: str) -> bool:
 
 def _text(settings: Any, name: str) -> str:
     return str(getattr(settings, name, "") or "").strip()
+
+
+def _amount(settings: Any, name: str) -> str:
+    """One spelling for 600, 600.0 and "600", so a setting read another way is not a change."""
+    value = getattr(settings, name, None)
+    try:
+        return f"{float(value):g}"
+    except (TypeError, ValueError):
+        return "unset"
 
 
 def possible_inputs(settings: Any) -> FrameInputs:
@@ -73,5 +87,8 @@ def prime_reads(settings: Any, state: PrimeStateV1, shown: Sequence[str] = ()) -
         if _on(settings, switch):
             names.update(headers)
     names.update(name for name, switch in SWITCHES.items() if _on(settings, switch))
+    names.update(f"move: {kind}" for kind in MOVE_KINDS)
+    names.update(f"{name}={_amount(settings, name)}" for name in AMOUNTS)
     names.add(f"route: {_text(settings, 'PRIME_LLM_ROUTE') or 'unset'}")
+    names.add(f"route when starved: {_text(settings, 'PRIME_STARVED_LLM_ROUTE') or 'unset'}")
     return sorted(names)

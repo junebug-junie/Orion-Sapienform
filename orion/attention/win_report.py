@@ -56,6 +56,8 @@ class Facts:
     changed_at: Optional[datetime] = None               # what Prime could read changed then, which ended the test (issue #5334)
     reads_before: Optional[Sequence[str]] = None        # None: never recorded
     reads_after: Optional[Sequence[str]] = None
+    reads_from: Optional[datetime] = None               # the first thought that recorded it
+    unrecorded: int = 0                                 # thoughts since the start that did not
 
 
 # --- the two questions -----------------------------------------------------------------------
@@ -501,16 +503,24 @@ def build(facts: Facts, q2: Mapping[str, Any], *, grader: str, skipped: Mapping[
 # --- words -----------------------------------------------------------------------------------
 
 def one_prime(facts: Facts) -> str:
-    """Whether every counted win was read by the same Prime, in words."""
+    """Whether every counted win was read by the same Prime, in words. "Yes" only when every thought recorded what it could read."""
     if facts.reads_before is None:
         return "**Not known: no thought of this test says what Prime could read. The result may mix two versions of Prime.**"
+    out = []
+    if facts.unrecorded:
+        early = sum(1 for w in counted(facts) if facts.reads_from is not None and w["won_at"] < facts.reads_from)
+        out.append(f"**Not known for all of it: {facts.unrecorded} thoughts of this test did not record what they could read, so the result "
+                   f"may mix two versions of Prime. Recording began {facts.reads_from:%Y-%m-%d %H:%MZ}; {early} counted wins are from before.**")
     if facts.changed_at is None:
-        return "Yes: every recorded thought could read the same sections, with the same switches. The wording inside them is not compared."
+        out.append(("The thoughts that did record it" if out else "Yes: all thoughts") + " had the same sections, moves, switches and limits. "
+                   "The wording inside a section is not compared.")
+        return " ".join(out)
     before, after = set(facts.reads_before), set(facts.reads_after or ())
     cut = sum(1 for w in facts.wins if w["why_not"] == "prime_changed")
-    return (f"Yes, because the test stopped at {facts.changed_at:%Y-%m-%d %H:%MZ}, when what Prime could read changed (added: "
-            f"{', '.join(sorted(after - before)) or 'nothing'}; removed: {', '.join(sorted(before - after)) or 'nothing'}). "
-            f"Wins whose two hours had not passed by then are left out: {cut}.")
+    out.append(f"What Prime could read changed at {facts.changed_at:%Y-%m-%d %H:%MZ} (added: {', '.join(sorted(after - before)) or 'nothing'}; "
+               f"removed: {', '.join(sorted(before - after)) or 'nothing'}). Nothing after that is in this result: counting stopped, and wins "
+               f"whose two hours had not passed by then are left out: {cut}.")
+    return " ".join(out)
 
 
 def _share(k: int, n: int) -> str:

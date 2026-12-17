@@ -9,7 +9,10 @@ This is the early warning. config/attention_win_test.json holds the open test's 
 2. that file, orion-durable-runs' .env_example and evals/attention_win_report.py name different test ids;
 3. the file's list differs from --base (default origin/main) under the same test id, while the test is open there.
 
-A new test id starts the test again, so it needs Juniper's yes. After the test has ended, set "open" to false: then only 2 is checked.
+4. a pull request closes the test ("open": false) and changes the list at once.
+
+A new test id starts the test again, so it needs Juniper's yes. After the test has ended, set "open" to false in a pull request of its
+own: from then on only 2 is checked.
 --write puts the list the code gives now into the file. Static: no database. Exit 0 clean, 1 problem, 2 could not check.
 """
 from __future__ import annotations
@@ -63,7 +66,11 @@ def problems(here: dict[str, Any], base: Optional[dict[str, Any]], reads: list[s
         out.append(f"what Prime reads is not what {FILE} says ({_diff(here['prime_reads'], reads)}). Deploying this stops the running "
                    "attention winner test. If that is meant: run this script with --write, and set a new test id in the file, "
                    "orion-durable-runs' .env_example and settings.py, and the report's TEST_ID. That restarts the test, so ask Juniper.")
-    if base and base["open"] and here["test_id"] == base["test_id"] and here["prime_reads"] != base["prime_reads"]:
+    same_test = base is not None and base["open"] and here["test_id"] == base["test_id"]
+    if same_test and not here["open"] and reads != base["prime_reads"]:
+        out.append(f"this closes test {base['test_id']!r} and changes what Prime reads ({_diff(base['prime_reads'], reads)}) at once. Close "
+                   "the test in its own pull request, after it has ended. Closing it here does not stop the running test from seeing the change.")
+    elif same_test and here["prime_reads"] != base["prime_reads"]:
         out.append(f"{FILE} changes what Prime reads ({_diff(base['prime_reads'], here['prime_reads'])}) under the same test id "
                    f"{base['test_id']!r}. The result would mix two versions of Prime. Set a new test id; that restarts the test, so ask Juniper.")
     return out

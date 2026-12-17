@@ -345,3 +345,13 @@ def test_the_report_counts_the_different_moves_behind_the_shares():
 def test_an_empty_test_still_renders_and_is_unclear():
     r, text = built(facts())
     assert r["q1"]["verdict"] == "unclear" and "one half is empty" in text
+
+
+# --- one Prime (issue #5334) -------------------------------------------------------------------
+
+def test_the_report_says_yes_to_one_prime_only_when_every_thought_recorded_it():
+    assert wr.one_prime(facts()).startswith("**Not known: no thought")
+    assert wr.one_prime(facts(reads_before=["A"], reads_from=T)).startswith("Yes: all thoughts")
+    early = wr.one_prime(facts(wins=[{"win_id": "w", "counted": True, "won_at": T - M, "why_not": None}], reads_before=["A"],
+                               reads_from=T, unrecorded=7))
+    assert "Yes" not in early and "7 thoughts" in early and "1 counted wins are from before" in early

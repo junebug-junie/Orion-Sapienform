@@ -55,7 +55,7 @@ GIVE_BACK_SEC = 10.0                 # and the last question ends this long befo
 TRIES = 8                            # failed calls, or answers from another model
 NOT_A_NUMBER_TRIES = 3
 RETRY_SEC = 15.0
-TIMES = frozenset({"at", "won_at", "offered_at", "thought_at", "opens", "closes", "started_at", "ended_at", "last_win"})
+TIMES = frozenset({"at", "won_at", "offered_at", "thought_at", "opens", "closes", "started_at", "ended_at", "last_win", "first_at"})
 STATIC_LABELS = (wf.CHAT_TALKING_LABEL, wf.CHAT_QUIET_LABEL, wf.HUB_BROWSING_LABEL, wf.HUB_NOT_BROWSING_LABEL)
 
 # The only question asked of the offer table while the test runs. It names no arm.
@@ -140,10 +140,13 @@ async def standing(rows: Rows, test_id: str, now: datetime) -> dict[str, Any]:
         started_at=started, now=now, counted_at=[r["won_at"] for r in await rows(COUNTED_AT_SQL, test_id=test_id)],
         gaps=gaps, changed_at=changed_at)
     over = state in ("over", "changed")
+    if state == "over" and changed_at is not None and (totals["last_win"] is None or totals["last_win"] + wr.WINDOW <= changed_at):
+        changed_at = None  # it changed after the test had ended, so no win of the test saw it
     settled = totals["last_win"] is None or now >= totals["last_win"] + wr.WINDOW + SETTLE
     return {"started_at": started, "wins": totals["wins"], "counted": totals["counted"], "last_win": totals["last_win"],
             "over": over, "settled": settled, "state": state, "changed_at": changed_at,
-            "reads_before": reads[0]["before"] if reads else None, "reads_after": reads[0]["after"] if reads else None}
+            "reads_before": reads[0]["before"] if reads else None, "reads_after": reads[0]["after"] if reads else None,
+            "reads_from": reads[0]["first_at"] if reads else None, "unrecorded": reads[0]["unrecorded"] if reads else None}
 
 
 def _span(st: dict[str, Any], now: datetime) -> dict[str, datetime]:
@@ -162,7 +165,9 @@ async def dry_run(rows: Rows, test_id: str, now: datetime) -> list[str]:
            f"{wo.TARGET_COUNTED}; over: {st['over']}",
            "what Prime reads: " + ("not recorded, so a change would not be seen" if st["reads_before"] is None
                                    else "the same since the start" if st["changed_at"] is None
-                                   else f"changed {st['changed_at']:%Y-%m-%d %H:%MZ}, which ended the test")]
+                                   else f"changed {st['changed_at']:%Y-%m-%d %H:%MZ}" + (", which ended the test" if st["state"] == "changed" else ""))
+           + (f"; not recorded for {st['unrecorded']} thoughts (first recorded one: {st['reads_from']:%Y-%m-%d %H:%MZ})"
+              if st["unrecorded"] else "")]
 
     async def total(sql: str, **p: Any) -> int:
         return (await rows(f"SELECT count(*) AS n FROM ({sql.strip()}) counted_only", **p))[0]["n"]
@@ -182,6 +187,7 @@ async def load_facts(rows: Rows, test_id: str, st: dict[str, Any], now: datetime
             else {**w, "counted": False, "why_not": "prime_changed"} for w in await rows(WINS_SQL, test_id=test_id)]
     return wr.Facts(test_id=test_id, started_at=st["started_at"], ended_at=span["until"], wins=wins,
                     changed_at=st["changed_at"], reads_before=st["reads_before"], reads_after=st["reads_after"],
+                    reads_from=st["reads_from"], unrecorded=st["unrecorded"] or 0,
                     acts=got["acts"], thoughts=got["thoughts"], woke=got["woke"], looked=[r["at"] for r in got["looked"]],
                     other_wants=got["other_wants"], focus={r["focus_id"]: r for r in got["focus"]})
 

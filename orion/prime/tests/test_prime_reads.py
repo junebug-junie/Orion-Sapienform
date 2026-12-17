@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from orion.prime import reads
-from orion.prime.reads import SWITCHES, header_name, possible_inputs
+from orion.prime.reads import AMOUNTS, SWITCHES, header_name, possible_inputs
 from orion.prime.state import PrimeStateV1
 from orion.prime.thought import FrameInputs, frame_sections
 
@@ -22,7 +22,8 @@ ON = {k: True for k in (
     "PRIME_TURN_HANDBACK_ENABLED", "PRIME_INTENTION_TAKE_ON_ENABLED", "PRIME_CONCERN_CONTEST_ENABLED", "PRIME_PERSONALITY_LINE_ENABLED",
     "PRIME_CATCHUP_ENABLED", "PRIME_HUNGER_NEEDS_ENABLED", "PRIME_ATTENTION_SCHEMA_LINE_ENABLED", "PRIME_SITTING_WAKE_ENABLED",
     *SWITCHES.values())}
-ALL = SimpleNamespace(**ON, PRIME_EXPLORER_URL="http://x", PRIME_LLM_ROUTE="prime")
+ALL = SimpleNamespace(**ON, **{k: 4 for k in AMOUNTS}, PRIME_EXPLORER_URL="http://x", PRIME_LLM_ROUTE="prime",
+                      PRIME_STARVED_LLM_ROUTE="starved")
 
 # Inputs that are only the words inside a section that has its own line in possible_inputs, or is always shown.
 INSIDE = {"now", "body", "body_error", "temporal", "temporal_error", "pending_focus_read", "pending_focus", "pending_focus_error", "arc_ids",
@@ -57,6 +58,19 @@ def test_what_comes_and_goes_with_the_hour_is_not_a_change(shown):
 @pytest.mark.parametrize("switch", sorted(ON))
 def test_every_switch_changes_the_list(switch):
     assert prime_reads(SimpleNamespace(**{**vars(ALL), switch: False})) != prime_reads(ALL)
+
+
+@pytest.mark.parametrize("name", [*AMOUNTS, "PRIME_LLM_ROUTE", "PRIME_STARVED_LLM_ROUTE"])
+def test_every_amount_and_route_changes_the_list_and_its_spelling_does_not(name):
+    assert prime_reads(SimpleNamespace(**{**vars(ALL), name: "5"})) != prime_reads(ALL)
+    if name in AMOUNTS:
+        assert prime_reads(SimpleNamespace(**{**vars(ALL), name: "4.0"})) == prime_reads(ALL)
+
+
+def test_a_new_kind_of_move_changes_the_list(monkeypatch):
+    before = prime_reads(ALL)
+    monkeypatch.setattr(reads, "MOVE_KINDS", (*reads.MOVE_KINDS, "paint"))
+    assert set(prime_reads(ALL)) - set(before) == {"move: paint"} and len(prime_reads(ALL)) < 80
 
 
 def test_stage_d_would_have_been_seen():

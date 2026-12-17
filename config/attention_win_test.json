@@ -3,6 +3,7 @@
   "open": true,
   "prime_reads": [
     "A GAME SITTING IS OPEN",
+    "AGENDA_DAILY_BUDGET=8",
     "BODY",
     "CURIOSITY",
     "ENERGY MONEY",
@@ -11,6 +12,11 @@
     "HOW YOUR CONCERNS HAVE ENDED",
     "ORGAN REPLIES",
     "ORGANS YOU CAN SIGNAL",
+    "PRIME_EVENT_WANTS_LIMIT=8",
+    "PRIME_HOLDBACK_FRACTION=0.2",
+    "PRIME_HUNGER_DAILY_BUDGET=24",
+    "PRIME_HUNGER_THRESHOLD=0.5",
+    "PRIME_REFRACTORY_SEC=300",
     "QUESTIONS YOU ASKED THAT ARE STILL OPEN",
     "TURNS THAT HANDED BACK TO YOU",
     "WAITING FOR A SLOT",
@@ -24,10 +30,17 @@
     "YOUR ATTENTION SCHEMA",
     "YOUR CONCERNS",
     "YOUR LAST READING",
+    "move: commission_look",
+    "move: curiosity_focus",
+    "move: regulate",
+    "move: steer",
+    "move: take_on",
+    "route when starved: prime_starved",
     "route: prime",
     "switch: a kept concern still ages",
     "switch: a ripe thread wakes Prime",
     "switch: presence",
+    "switch: the day letter",
     "switch: the dream's day plan"
   ]
 }

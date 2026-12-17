@@ -1767,12 +1767,13 @@ Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Rea
    It must wake one within 30 minutes: an orion-mind without the `attention.win` rule also wakes on it, but at 90 minutes. So
    deploy orion-mind first. If no offer wakes Prime in 24 hours the reader stops. Fix the cause, then set a new `ATTENTION_WIN_TEST_ID` and restart.
 5. **The end:** 166 counted wins, or 45 days that count.
-   **Or Prime changed** (issue #5334). Every thought stores what it could read: the headers of its frame and a few switches
+   **Or Prime changed** (issue #5334). Every thought stores what it could read: the headers of its frame, its moves, a few switches and limits
    (`prime_thought_attention.prime_reads`, made by `orion/prime/reads.py`). The first thought since the clock started sets the list. The first
    later one with another list ends the test for good (`state=changed`); the log and `/health` `attention_wins.prime_reads` name what was added and removed.
    The report leaves out wins whose two hours had not passed by then. `unrecorded` there means no thought says what it could read, so
-   a change would not be seen. Not compared: the words inside a section, the prompt's wording, the model behind a route, and the now's switch
-   in this service. A pull request that changes the list fails `scripts/check_attention_test_reads.py` unless it also sets a new test id
+   a change would not be seen; `unrecorded_thoughts` counts the ones that did not, and the report then says "not known", not "yes". Not compared: the words
+   inside a section, the prompt's wording, the model behind a route, timeouts and other small settings, what wakes Prime by code alone, and the
+   switches of this service (the now, the market). A pull request that changes the list fails `scripts/check_attention_test_reads.py` unless it also sets a new test id
    (`config/attention_win_test.json`, `.env_example`, `app/settings.py`, the report's `TEST_ID`). A new id restarts the test: ask Juniper.
 6. **The result** (issue #5221). Rules: `orion/attention/win_report.py`, fixed while the test ran. Command:
    `evals/attention_win_report.py`. `--dry-run` is safe at any time: it prints totals and reads no arm. `--final --out <dir>`

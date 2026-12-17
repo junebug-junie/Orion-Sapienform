@@ -1,4 +1,5 @@
--- ORION-MIGRATION-REQUIRED-BY: orion-durable-runs
+-- ORION-MIGRATION-REQUIRED-BY: orion-durable-runs, orion-mind
+-- orion-mind too: it sends the new field, which an orion-durable-runs without this migration refuses with the whole record.
 -- What Prime could read in each thought (issue #5334). The attention winner test stops when this list changes, because its
 -- result would then mix two different Primes.
 --   prime_reads  the headers of Prime's frame and a few switches, sorted (orion/prime/reads.py). NULL: not recorded.

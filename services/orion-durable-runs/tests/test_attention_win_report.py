@@ -409,14 +409,15 @@ def test_a_test_that_stopped_because_prime_changed_can_be_read_and_leaves_out_th
         st = await rep.standing(db.rows, "t", last + 4 * H)
         assert st["state"] == "running" and st["reads_before"] is None
         await b.sql(think, "r1", T + 10 * M, ["A", "B"])
-        assert "the same since the start" in "\n".join(await rep.dry_run(db.rows, "t", last + 4 * H))
+        said = "\n".join(await rep.dry_run(db.rows, "t", last + 4 * H))
+        assert "the same since the start; not recorded for " in said
         await b.sql(think, "r2", last + H, ["A", "C"])  # inside the last win's two hours
         st = await rep.standing(db.rows, "t", last + 4 * H)
         assert st["state"] == "changed" and st["over"] and st["settled"]
         f = await rep.load_facts(db.rows, "t", st, last + 4 * H)
         assert len(wr.counted(f)) == 3 and f.wins[-1]["why_not"] == "prime_changed" and f.ended_at == last + H
         words = wr.one_prime(f)
-        assert "added: C; removed: B" in words and words.endswith("left out: 1.")
+        assert "added: C; removed: B" in words and words.endswith("left out: 1.") and "Not known for all of it" in words
     run(go)
 
 

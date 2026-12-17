@@ -102,18 +102,19 @@ class Bench:
         await self.act(at - H)  # Prime is alive
         self.now = at + 2 * M
 
-    async def prove(self):
+    async def prove(self, reads=None):
         """The first offer is funded and wakes a thought: the clock starts."""
         await self.win(T)
         await self.reader.tick()
         [r] = await self.rows()
-        await self.thought(r["win_id"], did=True)
+        await self.thought(r["win_id"], did=True, reads=reads)
         self.market.bids.clear()
         return r
 
-    async def thought(self, win_id, did):
+    async def thought(self, win_id, did, reads=None):
         await self.sql("INSERT INTO prime_thought_attention (thought_id, thought_at, woke_ref, event_refs, line_absent,"
-                       " did_something) VALUES (%s, %s, %s, '{}', 'x', %s)", f"th-{win_id}", self.now, wo.offer_ref(win_id), did)
+                       " did_something, prime_reads) VALUES (%s, %s, %s, '{}', 'x', %s, %s)", f"th-{win_id}", self.now,
+                       wo.offer_ref(win_id), did, reads)
 
     async def thinks(self, at, reads):
         """A thought that no offer woke, and what it could read."""
@@ -416,7 +417,7 @@ def test_no_coin_while_prime_is_switched_off_and_the_newest_click_decides():
 
 def test_the_test_stops_for_good_when_what_prime_reads_changes(caplog):
     async def go(b):
-        await b.prove()
+        await b.prove(reads=["A", "B"])
         await b.thinks(T + 3 * M, ["A", "B"])
         await b.win(T + 3 * H, source=BODY)
         assert await b.reader.tick() == "running" and b.reader.health()["prime_reads"] == {"state": "same"}
@@ -426,7 +427,7 @@ def test_the_test_stops_for_good_when_what_prime_reads_changes(caplog):
             assert await b.reader.tick() == "changed"
         assert len(await b.rows()) == 2  # no coin after the change
         health = b.reader.health()
-        assert health["stopped"] and health["prime_reads"] == {
+        assert health["stopped"] and health["clock_started"] and health["prime_reads"] == {
             "state": "changed", "at": (T + 4 * H).isoformat(), "added": ["C"], "removed": ["B"]}
         assert "attention_win_reader_stopped state=changed" in caplog.text and '"added": ["C"]' in caplog.text
         await b.thinks(T + 8 * H, ["A", "B"])  # changed back: the days between are still another Prime's
@@ -441,7 +442,9 @@ def test_a_thought_that_recorded_nothing_is_not_a_change_and_is_said_to_be_unrec
         assert await b.reader.tick() == "running" and b.reader.health()["prime_reads"] == {"state": "unrecorded"}
         await b.thinks(T + 1 * H, ["A"])
         await b.thinks(T + 2 * H, None)
-        assert await b.reader.tick() == "running" and b.reader.health()["prime_reads"] == {"state": "same"}
+        # The proving thought and the last one recorded nothing: "same", and it says what it does not know.
+        assert await b.reader.tick() == "running" and b.reader.health()["prime_reads"] == {
+            "state": "same", "recorded_since": (T + H).isoformat(), "unrecorded_thoughts": 2}
     run(go)
 
 

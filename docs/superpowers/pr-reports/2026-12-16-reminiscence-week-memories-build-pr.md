@@ -56,6 +56,7 @@ The dig kit, the reminiscence check in the body atlas, and one prompt in orion-d
 - `orion/body_atlas/reminiscence.py`: the label, the check, the stored date, the check on every read.
 - `services/orion-durable-runs/app/reminiscence_graph.py`: the prompt.
 - `orion/body_atlas/evals/run_reminiscence_source_truth_eval.py`: five cases, the label rules written again by hand, four planted mistakes.
+- `orion/sky_trail/relations.py`: one line, not part of this work. Main's dig tests fail without it: a view added on 2026-12-16 for issue #5281 was missing from this list.
 - Tests, two READMEs, one row in the parent spec, and a Postgres step in `.github/workflows/orion-sql-writer-tests.yml`.
 
 ## Schema / bus / API changes

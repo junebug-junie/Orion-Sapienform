@@ -304,6 +304,23 @@ def test_startup_without_a_gpu_never_restarts(monkeypatch):
     assert restarts == []
 
 
+def test_one_bad_probe_at_boot_does_not_turn_the_watchdog_off(monkeypatch):
+    module, _ = _load_main_module(monkeypatch, cuda_available=True)
+    answers = [True, False]
+    monkeypatch.setattr(module, "gpu_opens_in_a_new_process", lambda: answers.pop())
+    assert asyncio.run(module._gpu_worked_at_boot()) is True
+
+
+def test_a_boot_check_that_cannot_run_trusts_torch(monkeypatch):
+    def _no_tool():
+        raise FileNotFoundError("nvidia-smi")
+
+    for torch_says in (True, False):
+        module, _ = _load_main_module(monkeypatch, cuda_available=torch_says)
+        monkeypatch.setattr(module, "gpu_opens_in_a_new_process", _no_tool)
+        assert asyncio.run(module._gpu_worked_at_boot()) is torch_says
+
+
 def test_the_container_healthcheck_fails_when_the_gpu_is_lost(monkeypatch):
     """Runs the compose file's own pattern on the real /health bytes."""
     import re

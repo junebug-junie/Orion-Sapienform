@@ -38,7 +38,7 @@ heartbeat_chassis: Optional[HeartbeatOnly] = None
 BOOT_ID = str(uuid.uuid4())
 
 # The last answer of the watchdog's check; the bus heartbeat carries it. None = CPU
-# mode, or no check has finished yet.
+# mode, no check has finished yet, or the last check could not run.
 last_gpu_check: Optional[bool] = None
 
 
@@ -76,9 +76,27 @@ def _gpu_usable() -> bool:
 
 def _checked_gpu_usable() -> bool:
     global last_gpu_check
-    last_gpu_check = None
-    last_gpu_check = _gpu_usable()
+    try:
+        last_gpu_check = _gpu_usable()
+    except Exception:
+        last_gpu_check = None
+        raise
     return last_gpu_check
+
+
+async def _gpu_worked_at_boot() -> bool:
+    """Asked twice, because a "no" here means the watchdog will not restart."""
+    for attempt in (1, 2):
+        try:
+            if await asyncio.to_thread(_checked_gpu_usable):
+                return True
+        except Exception as exc:
+            # _gpu_usable raises only when torch says yes and nvidia-smi cannot run.
+            logger.warning("boot_gpu_check_could_not_run error=%s", exc)
+            return True
+        if attempt == 1:
+            await asyncio.sleep(1.0)
+    return False
 
 
 def _heartbeat_details() -> dict:
@@ -171,11 +189,7 @@ async def startup() -> None:
         logger.warning("system_health_heartbeat_start_failed error=%s", exc)
         heartbeat_chassis = None
     if gpu_expected and settings.cuda_watchdog_enabled:
-        try:
-            worked_at_start = await asyncio.to_thread(_checked_gpu_usable)
-        except Exception as exc:
-            logger.warning("boot_gpu_check_could_not_run error=%s", exc)
-            worked_at_start = False
+        worked_at_start = await _gpu_worked_at_boot()
         cuda_watchdog_task = asyncio.create_task(
             cuda_watchdog_loop(
                 poll_sec=settings.cuda_watchdog_poll_sec,

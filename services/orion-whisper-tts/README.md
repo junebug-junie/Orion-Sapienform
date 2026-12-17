@@ -99,7 +99,8 @@ working GPU. A process that boots without one stays up, so speech-to-text keeps
 working on the CPU; speech output fails until the GPU is back. It logs
 `cuda_watchdog_staying_up_without_gpu` once, `/health` says `"status": "degraded"`,
 the container healthcheck fails, and the bus heartbeat carries
-`details.cuda_available: false`. Nothing alerts anyone.
+`details.cuda_available: false`. The alert for unhealthy containers in
+orion-actions has not worked so far (issue #5362).
 
 ## Changing the voice
 

@@ -29,7 +29,7 @@ No broader arc found. I searched `docs/superpowers/specs/` for GPU, CUDA, biomet
 
 - It changes nothing live until the services are redeployed. That needs Juniper's yes.
 - It does not prove that a card survives a real reload. No reload has happened on athena since the containers were restarted on 2026-12-17.
-- It does not alert anyone when a container stays unhealthy.
+- It does not alert anyone when a container stays unhealthy. An alert for that exists but has never been stored (issue #5362).
 - With no card reading, the two GPU pressure values (`gpu_util`, `gpu_mem`) are still 0, as before. `gpu_util` is one of seven parts of the body sensors' strain number. The strain that sets Orion's arousal does not read it. Changing the 0 would change what Orion feels, so it is left alone.
 
 ## Summary
@@ -85,7 +85,7 @@ Compose GPU requests for biometrics, cortex-exec, vector-host, vision-host (athe
 ```text
 tests/test_compose_gpu_runtime.py                     4 passed
 services/orion-biometrics/tests                       202 passed, 2 failed
-services/orion-whisper-tts/tests                      106 passed
+services/orion-whisper-tts/tests                      108 passed
   its two GPU files, clean venv with the CI packages  37 passed
 measurement, energy, pipeline and roster tests        1 failed, the rest passed
 ```
@@ -136,6 +136,15 @@ Two rounds by a review subagent. The second round was clean except for issue #53
 - Finding: a stale comment in the cortex-exec compose file, and no CI for the speech tests.
   - Fix: comment corrected, workflow added.
   - Evidence: the 37 tests pass in a clean environment with only the workflow's packages.
+
+- Finding (Orion's second review): a card that is gone for good would restart speech about every minute, and health still said ok.
+  - Fix: one restart per lost card, then it stays up without speech output. Health says degraded, and Docker says unhealthy.
+  - Evidence: `test_startup_without_a_gpu_never_restarts`, `test_the_container_healthcheck_fails_when_the_gpu_is_lost`
+- Finding (third subagent review): one bad check at boot, or a missing `nvidia-smi`, turned that restart off.
+  - Fix: ask twice, and trust torch when the check cannot run.
+  - Evidence: `test_one_bad_probe_at_boot_does_not_turn_the_watchdog_off`, `test_a_boot_check_that_cannot_run_trusts_torch`
+
+Issues opened: issue #5352, issue #5356, issue #5357, issue #5362.
 
 ## Restart required
 

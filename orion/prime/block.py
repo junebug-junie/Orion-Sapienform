@@ -157,7 +157,7 @@ def absent_block(reason: str) -> PrimeBlockV1:
 def stale_block(ticked_at: datetime, now: datetime) -> PrimeBlockV1:
     return PrimeBlockV1(
         text=(f"{HEADER}: Prime has not ticked since {_clock(ticked_at)} ({_ago(now, ticked_at)}). "
-              "Its last state is not shown: it may no longer be true."),
+              "Prime's last state is not shown: that state may no longer be true."),
         status="stale", ticked_at=_utc(ticked_at))
 
 
@@ -309,7 +309,7 @@ def render_prime_block(
     if state is None:
         return absent_block("Prime has no saved state")
     if ticked_at is None:
-        return absent_block("Prime's last tick time is unknown, so its state may be old")
+        return absent_block("Prime's last tick time is unknown, so the saved state may be old")
     if _utc(now) - _utc(ticked_at) > stale_after:
         return stale_block(ticked_at, now)
     header = f"{HEADER}, ticked {_ago(now, ticked_at)}:"

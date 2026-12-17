@@ -856,7 +856,7 @@ person record (one 8-minute visit on 11-05 was split into 10 records). Each row 
   second person). An unsure score for anyone in the album reads "(maybe)", not "someone I don't know".
   Known limit: a lone stranger reads "Juniper (probably)" -- the prior, said as a guess.
 - **timeline**: the stream's `camera_caption` rows (frame time from `frame_ts:`), opener "The person in the image
-  is" removed, consecutive repeats folded. Council `visual_observation` rows are not activity.
+  is" removed, consecutive repeats folded (`last_at` = the last one). Council `visual_observation` rows are not activity.
 - **label**: "Juniper (probably) in the office: <activities>", at most 300 characters (the Temporal Self arc
   label; orion-durable-runs source `office_session` relabels the office company arc from the final row).
 - **image_refs**: person crop thumbnails of the visit (unknown first); thumbnails are kept forever by the host.

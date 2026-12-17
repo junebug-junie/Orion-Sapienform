@@ -545,8 +545,8 @@ The hooks are silent when Hub is down. Off for one shell: `ORION_SESSION_THREADS
 | `HUB_SESSION_ROUNDUP_INTERVAL_SEC` | `300` | how long a message is held; a thread is read at most once per bucket |
 | `HUB_SESSION_ROUNDUP_TICK_SEC` | `120` | how often Hub checks for a due round or a finished run |
 | `HUB_SESSION_ROUNDUP_MAX_CONCURRENT` | `3` | most rounds in flight at once (one agent GPU seat each); `1` = one at a time |
-| `HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC` | `4320` | Orion's turn budget per attempt: up to an hour of tool-loop time (attempt - 30 s grace - 6 min warm-up - 330 s finalize reserve); the prompt tells Orion the rough minutes. Max 7200 |
-| `HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC` | `18000` | a round unfinished this long after its bucket started is failed by durable-runs; 30 min later Hub stops waiting for it. Fits three 72-min attempts |
+| `HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC` | `7200` | Orion's turn budget per attempt, two hours: about 108 min of tool-loop time (attempt - 30 s grace - 6 min warm-up - 330 s finalize reserve); the prompt tells Orion the rough minutes. Max 7200 |
+| `HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC` | `27000` | a round unfinished this long after its bucket started is failed by durable-runs; 30 min later Hub stops waiting for it. Fits three 2 h attempts |
 | `HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS` | `100000` | lower: fewer threads per round, more left held |
 | `HUB_SESSION_ROUNDUP_PR_COMMENTS` | `true` | `false`: nothing is posted on GitHub |
 | `HUB_SESSION_ROUNDUP_GITHUB_REPO` | `junebug-junie/Orion-Sapienform` | the only repo Hub comments on |
@@ -4187,15 +4187,18 @@ Trace per row: `door`, `door_reason`, `door_judged_at`, `door_judge_model`, `doo
 
 ### Office visits get attention and one curious message (`scripts/office_reach_out.py`)
 
-**What it does.** When Juniper (probably) spends a few minutes in the office, Orion asks her in Hub
+**What it does.** When Juniper (probably) spends a minute or more in the office, Orion asks her in Hub
 chat what she is up to. Orion writes the message through the real unified turn. Under it, the camera's
 own notes are delivered as recorded: the times, what it saw, and who it probably was ("probably you.
 That is a guess"). One message per visit, every visit (Juniper, 2026-11-05). Office camera design
 step C (`docs/superpowers/specs/2026-11-05-office-camera-attention-and-reach-out-design.md`).
 
 - **Source.** `vision_office_session` (orion-sql-writer, step B). A visit qualifies when its timeline has
-  `HUB_OFFICE_REACH_OUT_MIN_ENTRIES` (4) entries over `HUB_OFFICE_REACH_OUT_MIN_MINUTES` (3).
-- **Gates.** No daily cap or cooldown (`skip_rate_gates`). Turn-in-flight, recent-chat, quiet hours and
+  `HUB_OFFICE_REACH_OUT_MIN_ENTRIES` (4) entries over `HUB_OFFICE_REACH_OUT_MIN_MINUTES` (1). The length runs to the last presence row or caption,
+  not to the clock. A visit that qualified once stays pending until it is told or 12 h old, also after a
+  Hub restart (its decision row), even if it is later measured shorter (issue #5302).
+  A hold that runs out writes one last decision row, reason `held_expired` (not when the visit turned out not to be Juniper's).
+- **Gates.** No cooldown (`skip_rate_gates`). The one daily cap (since 2026-11-10), turn-in-flight, recent-chat, quiet hours and
   arousal strained hold it; it retries next tick. Orion answering PASS, or a message with no question,
   is retried up to `HUB_OFFICE_REACH_OUT_MAX_ATTEMPTS` (3) times, then dropped.
 - **Once only.** `vision_office_session.reached_out_at` is claimed just before delivery and released if
@@ -5394,6 +5397,33 @@ Apply `manual_migration_reading_resonance.sql` before deploying the consumers. N
 ## Prime's OFF switch
 
 Operator Tools has a Prime button. It says what Prime is doing (resting, has a reason to look, thinking, off, not there), and a click turns Prime off or on after a confirm. Turning off asks for a reason, which may be empty; Orion can read it. Hub has no login: the switch takes only tailnet addresses and this host, and stores the address. Hub writes only the switch (Redis `orion:prime:presence:switch`); Prime reads it within 15 seconds. Routes: `GET /api/prime-presence/state`, `POST /api/prime-presence/switch`.
+
+## Prime's findings
+
+Operator Tools has a "Prime's findings" button, beside Prime's switch (issue #5158). It opens a window with what Orion's explorers and sentinels found, and what Prime made of it. Explorers follow stored links between records. Sentinels forecast how often a part of Orion writes records, and report a big miss. What one notices is a **finding**. Findings about the same thing form a **thread**. A thread is **ready** when two separate sources point at it, or when a finding speaks against something Orion holds now. The button counts the ready ones.
+
+The window shows the open threads with their findings, why each is ready or what it waits for, the answers of Prime and Juniper, the looks Prime asked for and what became of them, what closed, the answers that were refused and why, how many thoughts of the day's budget the findings started, and what was dropped because the list was full. An agenda that could not be read is an error with its reason. One that is switched off says so. Neither looks like an empty one.
+
+Juniper can answer a thread: keep, set aside, accept as normal, join, split, look at less, look wider, stop looking. The last three also work on a look that has not ended. Keep, set aside, accept and split name the findings that were on her page, so one that came in later is not answered with them. The other answers are about the whole thread, with the looks Prime asked for on it. "Stop looking" is refused when nothing is running any more, the same as for Prime. The list does not update while an answer form is open.
+
+| Route | What it does |
+|---|---|
+| `GET /api/prime-agenda/state` | Reads orion-mind's `GET /agenda` and puts it in plain words (`orion/prime/agenda_view.py`, the same `dig mind-now` prints). The words of the records come from Postgres, read-only, at most 2 s. Without them the records show as a kind and the start of their id, and `words_error` says why. |
+| `POST /api/prime-agenda/{about}/answer` | Sends the answer to orion-mind's `POST /agenda/{about}/answer`. `about` is a thread, or the `request_id` of a look. orion-mind's rules decide: a refusal comes back as 409 with the reason. `saved: false` means taken but not saved yet. |
+
+Both take only the tailnet and this host, and the POST only comes from a Hub page: the rule of Prime's switch. Hub stores nothing. The address is `HUB_MIND_URL` (default `http://127.0.0.1:6611`). It must stay a loopback address, because orion-mind takes answers only from its own host. An orion-mind that is older than the agenda has no such route, and the window says so.
+
+Browser check: `evals/prime_agenda_server.py`, then `node evals/prime_agenda_browser.cjs` (the real page and routes over a made-up orion-mind).
+
+## Orion's projects card
+
+Between Orion's memory pages and Orion's wants. It lists the projects Orion opened with `dig project`, read-only: Orion chooses and runs them. Each card says why the project exists, what is happening now, what the last step made, the next step from the project's `PLAN.md`, and Orion's newest review. Opening a step shows what Orion did in that turn and their closing reply; a running step shows its work so far.
+
+Routes: `GET /api/projects`, `GET /api/projects/runs/{run_id}` (`scripts/projects_routes.py`; page: `static/js/projects.js`). Reads `orion_project`, `orion_project_step`, the durable run tables, `orion_turn_step`, `harness_turn_trace`, the project folders (git is never run), and Prime's state in Redis. It writes nothing.
+
+A step's own `correlation_id` is the run's id, not the turn's. The turn id is `step_correlation_id` in the run's `run.started` events; that is what `orion_turn_step` and `harness_turn_trace` are stored under. Tool arguments are cut short in that record (issue #5239).
+
+A run belongs to the project of the step row that names it. An open run has no step row, so its `quote_ref` decides, checked against the folder it works in. Hub logs `projects_run_project_mismatch` when these disagree or the `quote_ref` is missing, and the card says so when an open run matches no listed project. The card reads the newest 500 project-step runs; past that, an older step's turn shows as "could not be looked up".
 
 ## Rest mode
 

@@ -2,7 +2,8 @@
 
 Every record a link rests on is already stored by the organ that made it, so one reader turns records into links instead of
 a writer inside each organ: the organ's own write is never at risk, a link is never lost to a crashed turn, and a link's
-``observed_at`` is the record's own time. Each pass re-reads the last LOOKBACK days, so a record whose other half lands later
+``observed_at`` is when the record was complete enough to know the link, so a replay of a past moment never sees a link
+early (a sighting's visit is known when the visit closes). When the thing was lived is its diary row's own time. Each pass re-reads the last LOOKBACK days, so a record whose other half lands later
 (a Prime thought is stored when its act closes) is joined then. Inserts are ON CONFLICT DO NOTHING.
 
 **Exact ids only.** Nothing here matches text across organs: two records that merely share a name are a candidate
@@ -59,10 +60,12 @@ KIND_PRIOR = {"cites": 1.0, "caused": 1.0, "about": 1.0}
 @dataclass(frozen=True)
 class LinkWriter:
     """One stored record kind read as links. ``sql`` returns from_ref, to_ref, kind, evidence_ref, observed_at for
-    records stored in (%(lo)s, %(hi)s]."""
+    records stored in (%(lo)s, %(hi)s]. ``sources`` counts the records it reads in the same span, where each must give a link:
+    sources and no rows means the diary rows it joins to are missing, not that nothing happened."""
 
     name: str
     sql: str
+    sources: Optional[str] = None
 
 
 # A reading's act and its seed row, joined the way the chronicle joins them (temporal_self_sources.py reading_turn).
@@ -75,6 +78,18 @@ FROM grammar_acts a JOIN LATERAL (
   ORDER BY s.created_at DESC LIMIT 1) s ON true
 WHERE a.verb = 'look' AND a.actor = 'hub.world_pulse_read' AND a.opened_at > %(lo)s::timestamptz - interval '1 day'
   AND a.closed_at IS NOT NULL
+"""
+
+# The office visits a link may rest on. Left out: a visit that began inside an earlier one, which is a cut-down copy of it stored
+# a day late (until 2026-12-16 orion-sql-writer made these); and every visit of 2026-11-15 and 11-16, when the camera read a pile
+# of boxes as a person. All 36 visits of those two days were the boxes (services/orion-vision-host/evals/fixtures/
+# office_person_boxes.csv). The cut-off that ended it shipped 2026-11-17.
+_VISITS = """
+SELECT s.session_id, s.stream_id, s.started_at, s.ended_at, s.closed_at, s.evidence_refs FROM vision_office_session s
+WHERE s.status = 'closed' AND s.closed_at > %(lo)s AND s.closed_at <= %(hi)s
+  AND NOT (s.started_at >= '2026-11-15T00:00:00Z' AND s.started_at < '2026-11-17T00:00:00Z')
+  AND NOT EXISTS (SELECT 1 FROM vision_office_session n WHERE n.stream_id = s.stream_id AND n.status = 'closed'
+    AND n.started_at < s.started_at AND n.ended_at > s.started_at)
 """
 
 WRITERS: tuple[LinkWriter, ...] = (
@@ -157,6 +172,25 @@ SELECT 'dream_day:' || d.day, 'memory_episode:' || m, 'cites', 'dream_day:' || d
 FROM dream_day d CROSS JOIN LATERAL unnest(d.memory_ids) m
 WHERE d.created_at > %(lo)s AND d.created_at <= %(hi)s
 """),
+    # What the room camera saw belongs to the visit it was seen in: the same camera, between the visit's first and last
+    # sighting. What a sighting names is left out on purpose: door, chair, desk and table are in nearly all of them, so a
+    # link to one would say nothing.
+    LinkWriter("sight", f"""
+WITH visit AS ({_VISITS})
+SELECT p.event_id AS from_ref, 'office_session:' || s.session_id AS to_ref, 'about' AS kind,
+  'vision_office_session:' || s.session_id AS evidence_ref, s.closed_at AS observed_at
+FROM visit s
+JOIN temporal_self_event p ON p.source_kind = 'vision_percept'
+  AND p.occurred_at >= s.started_at AND p.occurred_at <= s.ended_at
+JOIN vision_events v ON v.event_id = p.source_ref AND v.stream_id = s.stream_id
+UNION ALL
+SELECT 'office_session:' || s.session_id, t.event_id, 'cites', 'vision_office_session:' || s.session_id, s.closed_at
+FROM visit s
+CROSS JOIN LATERAL jsonb_array_elements_text(
+  CASE WHEN jsonb_typeof(s.evidence_refs) = 'array' THEN s.evidence_refs ELSE '[]'::jsonb END) x
+JOIN temporal_self_event t ON x LIKE 'vision_presence_transition:%%'
+  AND t.event_id = 'presence_transition:' || split_part(x, ':', 2)
+""", sources=f"SELECT count(*) AS n FROM ({_VISITS}) visit"),
 )
 
 INSERT_EDGE_SQL = """
@@ -202,6 +236,7 @@ async def write_links(pool: Any, now: datetime) -> dict[str, dict[str, int]]:
                 first = (await _rows(conn, "SELECT min(written_at) AS at FROM experience_edge WHERE written_by = %(w)s",
                                      w=w.name))[0]["at"]
                 rows = await _rows(conn, w.sql, lo=now - (LOOKBACK if first else HISTORY), hi=now)
+                read_from = (await _rows(conn, w.sources, lo=now - (LOOKBACK if first else HISTORY), hi=now))[0]["n"] if w.sources else None
                 edges, refused = edges_from_rows(rows, w.name, switched_on=first or now)
                 stored = 0
                 async with conn.cursor() as cur:
@@ -209,6 +244,10 @@ async def write_links(pool: Any, now: datetime) -> dict[str, dict[str, int]]:
                         await cur.execute(INSERT_EDGE_SQL, e.model_dump())
                         stored += cur.rowcount
             report[w.name] = {"read": len(rows), "stored": stored, "refused": refused}
+            if read_from is not None:
+                report[w.name]["sources"] = read_from
+                if read_from and not rows:
+                    logger.warning("experience_links_starved writer=%s sources=%d", w.name, read_from)
         except Exception:  # noqa: BLE001 -- said in health and the log; the next pass reads the same records again
             logger.exception("experience_links_failed writer=%s", w.name)
             report[w.name] = {"failed": 1}
@@ -218,12 +257,12 @@ async def write_links(pool: Any, now: datetime) -> dict[str, dict[str, int]]:
 # --- the context at one moment -----------------------------------------------------------------------------------------
 
 
-async def load_links(conn: Any, at: datetime, *, earned_only: bool = False) -> list[Link]:
+async def load_links(conn: Any, at: datetime, *, earned_only: bool = False, skip_writers: Sequence[str] = ()) -> list[Link]:
     """``earned_only``: leave out the links the first pass made from old records (rule R26 counts the two apart)."""
     return [Link(r["from_ref"], r["to_ref"], r["weight"], r["observed_at"]) for r in await _rows(conn, """
 SELECT from_ref, to_ref, weight, observed_at FROM experience_edge WHERE observed_at > %(lo)s AND observed_at <= %(at)s
-  AND (NOT %(earned_only)s OR origin = %(earned)s)
-""", lo=at - HISTORY, at=at, earned_only=earned_only, earned=ORIGIN_EARNED)]
+  AND (NOT %(earned_only)s OR origin = %(earned)s) AND NOT (written_by = ANY(%(skip)s::text[]))
+""", lo=at - HISTORY, at=at, earned_only=earned_only, earned=ORIGIN_EARNED, skip=list(skip_writers))]
 
 
 async def load_stored(conn: Any, refs: Sequence[str], at: datetime) -> dict[str, datetime]:

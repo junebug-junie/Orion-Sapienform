@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
+from orion.prime.hunger import note_thought
 from orion.prime.state import PrimeConcernV1, PrimeNominationV1, PrimeStateV1, note_change
 from scripts import prime_state_to_plain as mod
 from scripts.prime_state_to_plain import plain
@@ -17,10 +18,12 @@ def test_records_become_sentences_and_nothing_else_changes():
         concerns=[PrimeConcernV1(concern_id="c1", text="held", opened_at=T0, last_evidence_at=T0)],
         open_nominations=[PrimeNominationV1(act_id="a", thought_id="t", focus_id="f", question="q", why="w", arm="treated",
                                             opened_at=T0, run_id="curiosity:1")], pending_dropped=2)
+    state = note_thought(state, T0, None, agenda=True)  # issue #5158
     state = note_change(state, "a concern faded", code="concern_faded", ref="prime_concern:c1", at=T0)
     new = json.loads(state.model_dump_json())
     old = plain(new)
-    assert old["pending_changes"] == ["a concern faded"] and "pending_dropped" not in old
+    assert old["pending_changes"] == ["a concern faded"] and "pending_dropped" not in old and "agenda_thoughts_at" in new
+    assert "agenda_thoughts_at" not in old
     assert "run_id" not in old["open_nominations"][0] and old["concerns"] == new["concerns"]
     PrimeStateV1.model_validate(old)
 

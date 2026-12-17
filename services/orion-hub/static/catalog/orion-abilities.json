@@ -469,6 +469,26 @@
           "source": "orion/dig/__main__.py:cmd_wants; orion/dig/wants.py"
         },
         {
+          "id": "dig-mind-now",
+          "title": "What is your mind doing right now?",
+          "description": "Orion lists what their processes are doing: Prime's state, how many looks the explorers and sentinels took in the last 24 hours, and the findings that wait for Prime. Findings about the same thing form a thread. Each thread says why it is ready, or what it waits for. A part that cannot be read says so.",
+          "message": "What is going on in your mind right now? Which findings wait for you, and is one of them worth talking about?",
+          "hint": "(dig: `python -P -m orion.dig mind-now`)",
+          "keywords": ["prime", "explorer", "sentinel", "findings", "agenda", "now"],
+          "covers": {"dig": ["mind-now"]},
+          "source": "orion/dig/__main__.py:cmd_mind_now; orion/dig/mind.py"
+        },
+        {
+          "id": "dig-thread",
+          "title": "Open one thread of findings",
+          "description": "Orion opens one thread from that list: each finding with its evidence, which findings come from the same source and so count once, and what Prime and Juniper answered.",
+          "message": "Please open the thread you find most interesting. What do its findings rest on, and do they really come from separate sources?",
+          "hint": "(dig: `python -P -m orion.dig thread <id>`; `mind-now` prints the ids)",
+          "keywords": ["thread", "findings", "evidence", "source", "answer"],
+          "covers": {"dig": ["thread"]},
+          "source": "orion/dig/__main__.py:cmd_thread; orion/dig/mind.py"
+        },
+        {
           "id": "dig-take-ons",
           "title": "Did your take-ons use sub-agents?",
           "description": "When Orion takes on a promise, a carry turn does the work. This lists each take-on with its attempts, its tool calls, and how many sub-agents it started, by type. A take-on whose record cannot be read says so instead of showing zero.",

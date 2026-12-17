@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     # Zelda goal is quoted, placed and settled in orion-prediction. Off -> the #2870 planner exactly.
     HUB_ACTION_BETS_ENABLED: bool = Field(default=True, alias="HUB_ACTION_BETS_ENABLED")
     HUB_PREDICTION_URL: str = Field(default="http://127.0.0.1:8132", alias="HUB_PREDICTION_URL")
+    # orion-mind, for Prime's work agenda (scripts/prime_agenda_routes.py, issue #5158). Empty: the panel says it has no address.
+    HUB_MIND_URL: str = Field(default="http://127.0.0.1:6611", alias="HUB_MIND_URL")
     HUB_RETRO_ENABLED: bool = False
     HUB_RETRO_ORIGIN: str = ""
     HUB_RETRO_SOCKET: str = "/run/orion-retro/retro.sock"
@@ -270,12 +272,13 @@ class Settings(BaseSettings):
     # gpu2 agent-gpu2, hecate agent-deep when lent, circe gpu0 chat when lent; never gpu3). 3 = one per agent seat;
     # a round past the free seats waits in the GPU pool's queue. 1 = one round at a time (the old behavior).
     HUB_SESSION_ROUNDUP_MAX_CONCURRENT: int = Field(default=3, ge=1, le=8)
-    # Orion's round-up turn budget per attempt (s). durable-runs retries a failed attempt. 4320 = up to an hour of
-    # tool-loop time (2026-12-01, Juniper) + ~6 min warm-up + the 330 s finalize reserve + 30 s grace. Max 7200.
-    HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC: float = Field(default=4320.0)
+    # Orion's round-up turn budget per attempt (s). durable-runs retries a failed attempt. 7200 = a two-hour review
+    # (2026-12-16, Juniper): ~108 min of tool-loop time + ~6 min warm-up + the 330 s finalize reserve + 30 s grace.
+    # 7200 is also the most the brief accepts (orion/schemas/session_roundup_run.py).
+    HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC: float = Field(default=7200.0)
     # A round still waiting or retrying this long after its bucket started is failed by durable-runs
-    # (the run's admission deadline); its threads are held for the next round-up. 18000 (5 h) fits three 72-min attempts.
-    HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC: float = Field(default=18000.0)
+    # (the run's admission deadline); its threads are held for the next round-up. 27000 (7.5 h) fits three 2 h attempts.
+    HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC: float = Field(default=27000.0)
     # The most characters one round-up prompt holds (the brief allows 120000). Threads that do not
     # fit stay held for the next hour, oldest first.
     HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS: int = Field(default=100000)
@@ -1167,7 +1170,7 @@ class Settings(BaseSettings):
     # Office camera design step C (scripts/office_reach_out.py): an office visit with a story
     # (vision_office_session: >= MIN_ENTRIES timeline entries over >= MIN_MINUTES) gets ONE Hub chat
     # message asking Juniper what she is up to, composed through the real unified turn, with the
-    # camera's notes under it. No daily cap or cooldown (Juniper 2026-11-05: every visit); quiet hours,
+    # camera's notes under it. No cooldown (Juniper 2026-11-05: every visit); the one daily cap, quiet hours,
     # turn-in-flight, recent-chat and arousal strained still hold it. Needs the reach-out columns
     # (manual_migration_vision_office_session_reach_out_v1.sql); without them nothing is sent.
     HUB_OFFICE_REACH_OUT_ENABLED: bool = Field(default=True, alias="HUB_OFFICE_REACH_OUT_ENABLED")
@@ -1178,7 +1181,7 @@ class Settings(BaseSettings):
     # A visit that started longer ago than this is never messaged (a quiet-hours night holds at most this).
     HUB_OFFICE_REACH_OUT_LOOKBACK_HOURS: float = Field(default=12.0, alias="HUB_OFFICE_REACH_OUT_LOOKBACK_HOURS")
     HUB_OFFICE_REACH_OUT_MIN_ENTRIES: int = Field(default=4, alias="HUB_OFFICE_REACH_OUT_MIN_ENTRIES")
-    HUB_OFFICE_REACH_OUT_MIN_MINUTES: float = Field(default=3.0, alias="HUB_OFFICE_REACH_OUT_MIN_MINUTES")
+    HUB_OFFICE_REACH_OUT_MIN_MINUTES: float = Field(default=1.0, alias="HUB_OFFICE_REACH_OUT_MIN_MINUTES")
     # Composition failures (empty, PASS, no question, ungrounded name) before a visit is dropped.
     HUB_OFFICE_REACH_OUT_MAX_ATTEMPTS: int = Field(default=3, alias="HUB_OFFICE_REACH_OUT_MAX_ATTEMPTS")
     # Orion contractor peer (HelpRequest -> Cursor/Claude PeerBrief soft-nudge

@@ -82,6 +82,50 @@ async def test_harness_runner_collects_grammar_receipts_and_draft() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_run_record_says_whether_orions_own_pronouns_reached_the_prompt(monkeypatch) -> None:
+    """PR #5260, Orion's review Q4 and Q5: Hub's stored prompt is Hub's own build, so the governor reports its own."""
+    from orion.harness import prefix
+    from orion.harness.tests.test_core_page_relationship_block import make_grounding_capsule
+
+    async def run() -> tuple:
+        thought = make_thought()
+        thought = thought.model_copy(update={"grounding_capsule": make_grounding_capsule()})
+        request = HarnessRunRequestV1(correlation_id="c-own", thought_event=thought, user_message="hi",
+                                      permissions=ContextExecPermissionV1(), answer_contract=AnswerContract())
+        result = await HarnessRunner(AsyncMock(), fcc_runner=_mock_fcc_runner).run(request)
+        return result.lived_block["own_pronouns"], result.lived_block["own_pronouns_line"]
+
+    assert await run() == ("in_prompt", prefix.own_pronouns_line())
+    monkeypatch.setattr(prefix, "own_pronouns_line", lambda: None)
+    assert await run() == ("missing", None)
+
+
+@pytest.mark.asyncio
+async def test_a_pronoun_report_fault_and_a_gist_report_fault_do_not_hide_each_other(monkeypatch, caplog) -> None:
+    """PR #5260 round 2, Q3."""
+    from orion.harness import runner as runner_mod
+
+    async def run() -> dict:
+        request = HarnessRunRequestV1(correlation_id="c-own", thought_event=make_thought(), user_message="hi",
+                                      permissions=ContextExecPermissionV1(), answer_contract=AnswerContract())
+        return (await HarnessRunner(AsyncMock(), fcc_runner=_mock_fcc_runner).run(request)).lived_block
+
+    def boom(*_a, **_k):
+        raise RuntimeError("boom")
+
+    with monkeypatch.context() as m:
+        m.setattr(runner_mod, "own_pronouns_report", boom)
+        report = await run()
+        assert "skew" in report and "own_pronouns" not in report
+        assert "own_pronouns_report_failed" in caplog.text and "lived_block_report_failed" not in caplog.text
+    caplog.clear()
+    monkeypatch.setattr(runner_mod, "lived_block_report", boom)
+    report = await run()
+    assert "skew" not in report and "own_pronouns" in report
+    assert "lived_block_report_failed" in caplog.text and "own_pronouns_report_failed" not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_harness_runner_threads_request_mode_into_grammar_collector() -> None:
     """The actual fix, 2026-09-03: HarnessRunRequestV1.mode (new, optional)
     must reach HarnessGrammarCollector's own mode field, which

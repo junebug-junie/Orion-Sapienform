@@ -460,7 +460,7 @@ The agenda is coordination, not memory. Prime's 3 concerns stay as they are: the
 | `work_chain` | orion-explorer | Open while any of its work is open. Then closed |
 | `exploration_finding` | orion-explorer | Written once. Never edited |
 | `link_candidate` | orion-explorer | Open, then confirmed or rejected. A rejected one reopens only on new evidence |
-| `prime_agenda_item` | orion-mind | Open until Prime answers, or it expires. It also holds Prime's current direction for the work |
+| `prime_agenda_item` | orion-mind decides every value; orion-durable-runs stores it (changed 2026-12-16: orion-mind has no database login that writes) | Open until Prime answers, or it expires. It also holds Prime's current direction for the work |
 
 Sentinel looks and explorer work are separate because they are different things. A look has one forecast and one grade. Explorer work has steps, options and a direction. One table would leave half its fields empty in every row.
 
@@ -472,7 +472,7 @@ A finding becomes one Temporal Self episode when it joins the agenda. It joins w
 
 ### 8. How findings reach Prime
 
-Findings that touch the same things join one **thread**. orion-explorer proposes the grouping and states the facts: which findings, from which sources, with what contradiction. orion-mind holds the thread on the agenda and decides whether it wakes Prime. Prime can join or split threads, and that answer stands until new evidence arrives.
+Findings that touch the same things join one **thread**. orion-explorer states the facts: which findings, from which sources, with what contradiction. orion-mind groups them by fixed rules (changed 2026-12-16: it alone knows what is on the agenda), holds the thread there and decides whether it wakes Prime. Prime can join or split threads, and that answer stands until new evidence arrives.
 
 A thread ripens when one of these is true:
 
@@ -529,10 +529,12 @@ Explorers finish in minutes and Prime thinks about every 90 minutes, so most loo
 
 Prime can answer several threads in one thought: keep, set aside with a reason, join two, or split one. For a region that has stayed `changed`, Prime or Juniper can also accept it as the new normal (see the sentinels document). Prime still makes at most one larger move. The new moves:
 
-- `commission_look`: point an explorer at something
+- `commission_look`: point an explorer at something. It goes through the cortex verb `skills.exploration.commission_look.v1`, as every chosen act does (added 2026-12-16)
 - `investigate`: open an investigation on a thread
 - `request_review`: ask a replicant to challenge a finding
 - `steer`: tell work under way to narrow, widen or stop
+
+Stage D builds `commission_look` and `steer`. `investigate` and `request_review` are not offered yet (2026-12-16).
 
 Each process gets the answer. It is stored first, then sent. A worker reads its current direction before every step, so "narrow this to the dock" changes the next step of work already running. 
 
@@ -716,13 +718,14 @@ With it: at most 3 of the 15 daytime calls an hour, so a 10-call investigation t
 |---|---|---|
 | `orion:prime:presence` | orion-mind | orion-explorer, orion-prediction, orion-durable-runs |
 | `orion:exploration:finding` | orion-explorer | orion-mind |
-| `orion:exploration:request` | orion-mind | orion-explorer |
-| `orion:exploration:answer` (Prime's or Juniper's answer to a process) | orion-mind | orion-explorer, orion-durable-runs, orion-prediction |
+| `orion:prime:agenda` (the agenda changed: look now) | orion-mind | orion-explorer, orion-durable-runs |
 | `orion:temporal_self:surprise` (once per commit, after the chronicle row exists) | orion-durable-runs | orion-mind |
+
+Changed 2026-12-16: `orion:exploration:request` and `orion:exploration:answer` are not added. What Prime asks for and answers is on the agenda, and the explorer reads that before every step.
 
 Every message is a nudge about a stored row. A lost one costs time, not work.
 
-**Integration gate.** New organ `exploration` in `config/integration/organs.yaml`. It emits `exploration_finding` through Temporal Self. Explorers read `GET /temporal-self/now`, and record a use when an experience shown there is the start of a look. Presence changes are not an organ's experience; the registry needs an exemption with that reason.
+**Integration gate.** New organ `exploration` in `config/integration/organs.yaml`. It emits `exploration_finding` through Temporal Self. Explorers read `GET /temporal-self/now`, and record a use when an experience shown there is the start of a look. (Changed on Orion's review of PR #5254: not in Stage C. Code picks that use, and the first use settles an open `output_used` act as used. Stage D adds the read once such a use is kept out of that grade.) Presence changes are not an organ's experience; the registry needs an exemption with that reason.
 
 **Who does what.**
 

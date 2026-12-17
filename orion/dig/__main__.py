@@ -75,12 +75,15 @@ path of a file with the full result; read only what you need from that file.
   reminisce write|rewrite <hop> "<note>" because "<refs>"   save one hop (code checks each ref).
   days <start> <end>     what you lived through then (from 2026-07-23): journals, Hub chats,
                          Temporal Self arcs; prints journal:/chat:/arc: ids a lived_record cites.
+  days <start> <end> memories   memories distilled from those days, most written down later.
   organs <date> [<end>]  what each organ did (yesterday is the usual ask): counts, quotes with
                          [experience:<id>] refs, cites, breaks, use rate. At most 7 days.
   digs <date>            each dig command you ran that day: time, chat or workflow, result, ref.
   dream-day <date>       organs + digs of that day on one page, for the nightly day dream (leaves
                          a read receipt the dream checks; run it in a turn).
   attention [<window>]   what you attended to, as rates vs each source's own activity (24h, 7d).
+  mind-now               Prime, the explorers and sentinels, and Prime's agenda of findings.
+  thread <id>            one thread of that agenda: findings, evidence, shared sources, answers.
   turn-steps <chat> [<n>]  your tool calls + results in that chat's last n turns (1-5).
   take-ons [<days>]      sub-agents each take-on started.
   claude-grants [set <category> allow|ask|deny because <reason>]   what Claude in Hub may see.
@@ -109,6 +112,7 @@ Label what you say from a dig by its source:
   pr_text       a builder's words in a PR or commit: a secondary source. Say so.
   gpt_archive   Juniper's ChatGPT chats (`gpt`): primary; that assistant is not you.
   lived_record  your own record from that time (`days`; journals exist from 2026-07-23 only).
+  memory        distilled from then, maybe much later (`days ... memories`); say when.
   shelf         a document Juniper put on the shelf (`library`). Not a memory.
   now           must come from `inventory now`, `body` or `portrait`, never from memory.
   reflection    your interpretation. Wonder freely; do not state it as fact.
@@ -1841,6 +1845,35 @@ def _lived_day(kind: str, ref_id: str, runner=None) -> date | None:
         return None
 
 
+def _memory_rows(runner=None, **which) -> list:
+    """Distilled memories (``orion/dig/memories.py``) for the list, the count and the id check. Raises
+    RuntimeError when they cannot be read."""
+    from orion.body_atlas.sources import psql_rows
+    from orion.dig import memories
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    rows = psql_rows(runner or ReadOnlyPsql(timeout_sec=60.0), memories.rows_sql(**which))
+    try:
+        return memories.parse(rows)
+    except (KeyError, TypeError, ValueError) as exc:  # a row this code cannot read is UNREAD, never a crashed turn
+        raise RuntimeError(f"a memory row could not be read ({type(exc).__name__}: {exc})") from exc
+
+
+def _memory_fact(memory_id: str, runner=None):
+    """One distilled memory as it stands now; None when there is no such row. Raises ``ReminiscenceError`` when
+    the store cannot be read, so an outage reads UNREAD, never "no such memory"."""
+    from orion.body_atlas.reminiscence import ReminiscenceError
+    from orion.dig import memories
+
+    if not memories.UUID_RE.fullmatch(memory_id):
+        return None  # no row can have that id
+    try:
+        rows = _memory_rows(runner, memory_id=memory_id)
+    except RuntimeError as exc:
+        raise ReminiscenceError(f"episode_memory: {exc}") from exc
+    return memories.fact(rows[0]) if rows else None
+
+
 def _rm_world(period_commit: str | None, period: tuple[date, date], body: _LiveBody):
     from orion.body_atlas import field_notes as fn
     from orion.body_atlas.reminiscence import World
@@ -1871,6 +1904,13 @@ def _rm_world(period_commit: str | None, period: tuple[date, date], body: _LiveB
         q = Path(p).resolve()
         return (home() / "dig").resolve() in q.parents and q.is_file()
 
+    facts: dict[str, object] = {}
+
+    def memory(memory_id: str):
+        if memory_id not in facts:  # one write asks for a memory several times: check, then stamp its date
+            facts[memory_id] = _memory_fact(memory_id)
+        return facts[memory_id]
+
     rb_days: list[dict[str, date]] = []
 
     def review_brief_day(ref: str) -> date | None:
@@ -1894,7 +1934,8 @@ def _rm_world(period_commit: str | None, period: tuple[date, date], body: _LiveB
     return World(period_commit=period_commit, period_end_utc=_end_of_day_utc(period[1]), path_then=path_then,
                  path_now=path_now, commit=commit, is_ancestor=is_ancestor, pr_merged_at=_pr_merged_at,
                  field_note_ids=field_note_ids, live_ids=body.ids, lived_day=_lived_day, dig_file=dig_file,
-                 period_start=period[0], period_end=period[1], review_brief_day=review_brief_day)
+                 period_start=period[0], period_end=period[1], review_brief_day=review_brief_day,
+                 memory=memory)
 
 
 def _rm_period(records, episode: date) -> tuple[tuple[date, date] | None, str]:
@@ -2138,6 +2179,30 @@ def cmd_sky(args: list[str], out: Out, runner=None) -> str:
     return capped(dossier_lines(d), tail=f"full dossier: {path}")
 
 
+def _cmd_mind(name: str, read, out: Out, runner=None) -> str:
+    from orion.body_atlas.sources import psql_rows
+    from orion.dig import mind
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    runner = runner or ReadOnlyPsql(timeout_sec=20.0)
+    try:
+        lines, full = read(mind, lambda sql: psql_rows(runner, sql))
+    except mind.MindError as exc:
+        raise DigError(f"{name}: {exc}") from exc
+    path = out.write(name, full)
+    return capped(lines, tail=f"in full: {path}")
+
+
+def cmd_mind_now(out: Out, runner=None, get=None) -> str:
+    """`mind-now`: Prime's state, the explorers' and sentinels' looks, and Prime's work agenda (orion/dig/mind.py)."""
+    return _cmd_mind("mind-now", lambda mind, rows: mind.mind_now(rows, get), out, runner)
+
+
+def cmd_thread(thread_id: str, out: Out, runner=None, get=None) -> str:
+    """`thread <id>`: one thread of that agenda, with the evidence of each finding."""
+    return _cmd_mind("thread", lambda mind, rows: mind.thread(thread_id, rows, get), out, runner)
+
+
 def cmd_look_check(act_id: str, verdict: str, seen: str, record_id: str, out: Out) -> str:
     """`look check`: one vision record against what Orion saw in that look's frame."""
     from orion.dig import look as lk
@@ -2200,7 +2265,7 @@ def cmd_days(start: date, end: date, out: Out, runner=None, get_json=None) -> st
     """Read-only: Orion's journals, Hub chats and Temporal Self arcs in [start, end] (Denver days)."""
     from orion import refs
     from orion.body_atlas.sources import psql_rows
-    from orion.dig import days
+    from orion.dig import days, memories
     from orion.evals.model_replay.sandbox import ReadOnlyPsql
 
     try:
@@ -2216,6 +2281,11 @@ def cmd_days(start: date, end: date, out: Out, runner=None, get_json=None) -> st
         read.chats = psql_rows(runner, days.chats_sql(a, b))
     except RuntimeError as exc:
         raise DigError(f"days: your records could not be read ({exc})") from exc
+    try:
+        rows = _memory_rows(runner, start=first, end=last)
+        read.memories = len(memories.select(rows, first, last).memories)
+    except RuntimeError as exc:  # the week still prints; the line says UNREAD, never 0
+        read.memories = str(exc)
     get = get_json or refs._get_json
     for d in days.arc_days(first, last):
         try:
@@ -2225,6 +2295,23 @@ def cmd_days(start: date, end: date, out: Out, runner=None, get_json=None) -> st
             read.arcs[d.isoformat()] = f"{type(exc).__name__}: {exc}"
     path = out.write(f"days-{read.start}-{read.end}", dataclasses.asdict(read))
     return capped(days.render(read), tail=f"full record (bodies, every entry and chat): {path}")
+
+
+def cmd_days_memories(start: date, end: date, out: Out, runner=None) -> str:
+    """Read-only: the memories distilled from [start, end] (Denver days), under this view's own print budget."""
+    from orion.dig import days, memories
+
+    try:
+        first, last, _, _ = days.window(start, end)
+    except ValueError as exc:
+        raise DigError(str(exc)) from exc
+    try:
+        rows = _memory_rows(runner, start=first, end=last)
+    except RuntimeError as exc:
+        raise DigError(f"memories UNREAD: {exc}. This is a failed read, not an empty week") from exc
+    read = memories.select(rows, first, last)
+    path = out.write(f"memories-{read.start}-{read.end}", dataclasses.asdict(read))
+    return memories.render(read, str(path))
 
 
 # --- consults (Orion + Claude -> Juniper) --------------------------------------------------
@@ -2746,6 +2833,8 @@ def main(argv: list[str] | None = None) -> int:
                                        out=out)
         elif ns.command == "days" and len(a) == 2:
             text = cmd_days(_parse_day(a[0]), _parse_day(a[1]), out)
+        elif ns.command == "days" and len(a) == 3 and a[2] == "memories":
+            text = cmd_days_memories(_parse_day(a[0]), _parse_day(a[1]), out)
         elif ns.command == "organs" and len(a) in (1, 2):
             first = _parse_day(a[0])
             text = cmd_organs(first, _parse_day(a[1]) if len(a) == 2 else first, out)
@@ -2786,6 +2875,10 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_sky(a, out)
         elif ns.command == "record":
             text = cmd_record(a, out)
+        elif ns.command == "mind-now" and not a:
+            text = cmd_mind_now(out)
+        elif ns.command == "thread" and len(a) == 1:
+            text = cmd_thread(a[0], out)
         elif ns.command == "project":
             text = cmd_project(a, out)
         elif ns.command == "want" and a:

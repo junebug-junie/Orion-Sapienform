@@ -163,6 +163,61 @@ def test_failed_attempts_in_the_decision_log_cap_a_restarted_hub(monkeypatch):
                                "jsonb_set(result_json, '{source}', '\"reading_finding_outreach\"')")
             summary = await _loop(pool, _outreach(monkeypatch, delivered)).tick()
             assert summary["pending"] == 1 and len(delivered) == 1
+            # HELD_SQL on the real table: another door's rows do not make a visit count as held.
+            from scripts.office_reach_out import HELD_SQL
+
+            assert await pool.fetch(HELD_SQL, NOW - timedelta(hours=1)) == []
+        finally:
+            await pool.execute("DELETE FROM endogenous_outreach_decisions")
+            await pool.close()
+
+    asyncio.run(run())
+
+
+@needs_pg
+def test_the_rows_the_door_itself_writes_carry_a_hold_over_a_restart_and_end_it_once(monkeypatch):
+    """No row made by hand: the door's own blocked row, stored as the decision log stores it, is what a
+    restarted Hub reads back."""
+    import asyncpg
+
+    from scripts import endogenous_outreach_decisions as decisions_mod
+    from scripts.office_reach_out import HELD_SQL
+
+    async def run():
+        pool = await asyncpg.create_pool(PG, min_size=1, max_size=2)
+        try:
+            await _reset(pool)
+            await pool.execute("DELETE FROM endogenous_outreach_decisions")
+            delivered, rows = [], []
+
+            async def tick(at, *, busy=False):
+                out = _outreach(monkeypatch, delivered)
+                monkeypatch.setattr(decisions_mod, "record_decision", lambda result, **kw: rows.append(result))
+                if busy:
+                    out.register_connection("c1", asyncio.Queue(), {})
+                    out.note_busy("c1")
+                loop = _loop(pool, out)
+                loop._clock = lambda: at
+                summary = await loop.tick()
+                while rows:
+                    r = rows.pop()
+                    await pool.execute(
+                        "INSERT INTO endogenous_outreach_decisions (decision_id, decided_at, outreach, reason, "
+                        "result_json) VALUES ($1, $2, false, $3, $4::jsonb)", r["decision_id"], at, r["reason"],
+                        json.dumps(r, default=str))
+                return summary
+
+            assert (await tick(NOW, busy=True))["pending"] == 1
+            got = await pool.fetch(HELD_SQL, NOW - timedelta(hours=1))
+            assert [(r["sid"], r["expired"]) for r in got] == [(SID, False)]
+            # Measured short now, and a new Hub process: still pending.
+            await pool.execute("UPDATE vision_office_session SET last_seen_at = $1, ended_at = $1, timeline = '[]'",
+                               T0 + timedelta(seconds=30))
+            assert (await tick(NOW + timedelta(minutes=5), busy=True))["pending"] == 1
+            late = T0 + timedelta(hours=13)
+            summary = await tick(late)
+            assert (summary["pending"], summary["expired"]) == (0, 1)
+            assert (await tick(late + timedelta(minutes=1)))["expired"] == 0 and delivered == []
         finally:
             await pool.execute("DELETE FROM endogenous_outreach_decisions")
             await pool.close()

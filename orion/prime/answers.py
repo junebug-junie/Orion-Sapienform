@@ -1,0 +1,152 @@
+"""What Prime said about its processes, read one by one (issue #5158, task D6). Pure.
+
+A thought can answer several threads and make one larger move. Each part is read alone: one that is malformed becomes a line Prime sees next
+time, and the rest of the thought stands. Whether an answer may be carried out is decided by orion/prime/agenda.py, the same way for Prime and
+for Juniper. Nothing here guesses what an unreadable answer meant.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Collection, Iterable, Optional, get_args
+
+from pydantic import ValidationError
+
+from orion.exploration.domains import domain_of
+from orion.prime.agenda import STEERS
+from orion.prime.processes import Shown
+from orion.prime.state import new_id
+from orion.prime.thought import CommissionLookMoveV1, SteerMoveV1
+from orion.refs import canonical_ref
+from orion.schemas.agenda import REASON_CAP, REQUEST_REF, THINGS_MAX, AgendaAnswerV1, AnswerAction, CommissionedLookV1
+from orion.schemas.exploration import Domain
+
+ANSWERS = tuple(a for a in get_args(AnswerAction) if a not in STEERS)
+DOMAINS = get_args(Domain)
+
+
+def _listed(raw: Any) -> list[Any]:
+    return [] if raw is None else list(raw) if isinstance(raw, (list, tuple)) else [raw]
+
+
+def _text(raw: Any) -> Optional[str]:
+    return " ".join(raw.split())[:REASON_CAP] or None if isinstance(raw, str) else None
+
+
+def _id(raw: Any) -> Optional[str]:
+    return raw.strip().strip("[]") or None if isinstance(raw, str) and raw.strip().lower() not in ("null", "none") else None
+
+
+def _ref(raw: Any, shown: Shown) -> Optional[str]:
+    """A ref the frame printed: ``kind:id``, in brackets or not, or as {kind, id}. None for any other."""
+    if isinstance(raw, dict) and isinstance(raw.get("kind"), str) and isinstance(raw.get("id"), str):
+        raw = raw["id"] if raw["id"].startswith(raw["kind"] + ":") else f"{raw['kind']}:{raw['id']}"
+    if not isinstance(raw, str):
+        return None
+    raw = raw.strip().strip("[]")
+    return next((r for r in (raw, canonical_ref(raw)) if r in shown.refs), None)
+
+
+def _refs(raw: Any, shown: Shown, problems: list[str], about: str) -> list[str]:
+    good = []
+    for x in _listed(raw):
+        ref = _ref(x, shown)
+        if ref is None:
+            problems.append(f"{about}: {str(x)[:80]!r} is not a ref that WHAT YOUR PROCESSES ARE DOING showed, so it was left out")
+        elif ref not in good:
+            good.append(ref)
+    return good[:THINGS_MAX]
+
+
+def _domains(raw: Any, problems: list[str], about: str) -> list[str]:
+    words = [str(x).strip().lower() for x in _listed(raw)]
+    if bad := [w for w in words if w not in DOMAINS]:
+        problems.append(f"{about}: {bad[0][:40]!r} is not a domain ({', '.join(DOMAINS)})")
+    return list(dict.fromkeys(w for w in words if w in DOMAINS))
+
+
+def _entries(raw: Any) -> Iterable[Any]:
+    """The answers as a list: a list, one answer, ``{"answers": [...]}``, or ``{"<thread_id>": {...}}``."""
+    if isinstance(raw, dict) and not {"thread_id", "action"} & set(raw):
+        if len(raw) == 1 and isinstance(next(iter(raw.values())), list):
+            return next(iter(raw.values()))
+        return [{"thread_id": k, **v} if isinstance(v, dict) else {"thread_id": k, "action": v} for k, v in raw.items()]
+    return _listed(raw)
+
+
+def read_answers(raw: Any, shown: Shown, *, thought_id: str, at: datetime) -> tuple[list[AgendaAnswerV1], list[str]]:
+    """(the answers that could be read, what could not be and why)."""
+    out: list[AgendaAnswerV1] = []
+    problems: list[str] = []
+    for x in _entries(raw):
+        if isinstance(x, dict) and len(x) == 1 and isinstance(next(iter(x.values())), dict):
+            x = next(iter(x.values()))  # one answer under a key of its own
+        if not isinstance(x, dict):
+            problems.append(f"one answer to a thread could not be read: {str(x)[:80]!r}")
+            continue
+        thread, action = _id(x.get("thread_id")), str(x.get("action") or "").strip().lower().replace(" ", "_").replace("-", "_")
+        about = f"the answer {action[:20] or '(none)'} for thread {thread or '(none)'}"
+        if action in STEERS:
+            problems.append(f"{about} was not carried out: it is a steer, which is a move of its own")
+            continue
+        if action not in ANSWERS:
+            problems.append(f"{about} was not carried out: the answers are {', '.join(ANSWERS)}")
+            continue
+        items = [i for i in map(_id, _listed(x.get("item_ids"))) if i]
+        if len(items) != len(_listed(x.get("item_ids"))):
+            problems.append(f"{about} was not carried out: it names a finding that could not be read")
+            continue
+        try:
+            out.append(AgendaAnswerV1(
+                action=action, thread_id=thread, with_thread_id=_id(x.get("with_thread_id")), item_ids=items, reason=_text(x.get("reason") or x.get("why")),
+                prefer_refs=_refs(x.get("prefer_refs"), shown, problems, about), avoid_refs=_refs(x.get("avoid_refs"), shown, problems, about),
+                domains=_domains(x.get("domains"), problems, about), at=at, by="prime", thought_id=thought_id))
+        except ValidationError as exc:
+            problems.append(f"{about} was not carried out: {exc.errors()[0]['loc'][0]} could not be read")
+    return out, problems
+
+
+def read_look(move: CommissionLookMoveV1, shown: Shown, *, thought_id: str, at: datetime, held: Collection[str],
+              added: Collection[str] = ()) -> tuple[Optional[CommissionedLookV1], Optional[str], list[str]]:
+    """(the look, why there is none, what was left out of it). ``held``: the concerns Prime holds."""
+    problems: list[str] = []
+    start, why, thread = _ref(move.start_ref, shown), _text(move.why), _id(move.thread_id)
+    if start is None:
+        return None, f"a look starts from a ref shown in WHAT YOUR PROCESSES ARE DOING, and {str(move.start_ref)[:80]!r} is not one", problems
+    if why is None:
+        return None, "a look needs a why", problems
+    if thread is not None and thread not in shown.threads:
+        return None, f"the frame showed no thread {thread[:40]!r}", problems
+    concern = _id(move.concern_id)
+    if concern == "new":
+        concern = next(iter(added), None)
+    if concern is not None and concern not in held:
+        problems.append(f"the look names a concern that is not held ({concern[:40]!r}), so it was left out")
+        concern = None
+    return CommissionedLookV1(
+        request_id=new_id(), start_ref=start, domain=domain_of(start), why=why, prefer_refs=_refs(move.prefer_refs, shown, problems, "the look"),
+        avoid_refs=_refs(move.avoid_refs, shown, problems, "the look"), domains=_domains(move.domains, problems, "the look"), asked_at=at,
+        thought_id=thought_id, thread_id=thread, concern_id=concern), None, problems
+
+
+def read_steer(move: SteerMoveV1, shown: Shown, *, thought_id: str, at: datetime) -> tuple[Optional[AgendaAnswerV1], Optional[str], list[str]]:
+    """(the steer, why there is none, what was left out of it)."""
+    problems: list[str] = []
+    action, thread, request = str(move.action or "").strip().lower(), _id(move.thread_id), _id(move.request_id)
+    if action not in STEERS:
+        return None, f"a steer is one of {', '.join(sorted(STEERS))}, not {str(move.action)[:40]!r}", problems
+    if (thread is None) == (request is None):
+        return None, "a steer names one thread or one commissioned look", problems
+    if request is not None:
+        request = request.removeprefix(REQUEST_REF)
+        if request not in shown.requests:
+            return None, f"the frame showed no commissioned look {request[:40]!r}", problems
+    elif thread not in shown.threads:
+        return None, f"the frame showed no thread {thread[:40]!r}", problems
+    return AgendaAnswerV1(
+        action=action, thread_id=thread, applies_to=[REQUEST_REF + request] if request else [], reason=_text(move.reason),
+        prefer_refs=_refs(move.prefer_refs, shown, problems, "the steer"), avoid_refs=_refs(move.avoid_refs, shown, problems, "the steer"),
+        domains=_domains(move.domains, problems, "the steer"), at=at, by="prime", thought_id=thought_id), None, problems
+
+
+__all__ = ["ANSWERS", "read_answers", "read_look", "read_steer"]

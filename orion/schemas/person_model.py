@@ -18,6 +18,7 @@ P2 is a dry run that writes files only.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -32,6 +33,8 @@ class PronounEvidenceV1(BaseModel):
     source_kind: str
     source_ref: str
     quote: str = Field(min_length=1)
+    # The day (UTC, from the cited record) the person said it. Read by person.chosen_pronouns_line.
+    stated_on: Optional[date] = None
 
 
 class PersonRefV1(BaseModel):

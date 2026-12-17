@@ -30,7 +30,9 @@ from orion.schemas.temporal_self import (
 )
 from orion.temporal_self.arcs import AVAILABLE_AT_KINDS
 from orion.integration.coverage import RATE_CITES_MADE_SQL, RATE_KINDS_SQL, RATE_USES_SQL
+from orion.prime.hunger import SENTINEL_COUNTS_SQL
 from orion.temporal_self.now import stored_payload_surprise
+from orion.temporal_self.sentinel_guard import FINDING_KIND, refusal
 
 logger = logging.getLogger("orion-durable-runs.temporal_self_store")
 
@@ -235,9 +237,17 @@ def unpack_state(raw: bytes) -> TemporalSelfStateV1:
     return TemporalSelfStateV1.model_validate_json(gzip.decompress(bytes(raw)))
 
 
+# The look behind each finding that says it was independent, as it is graded now.
+GUARD_LOOKS_SQL = """
+SELECT f.finding_id, l.look_id, l.independent, l.grading_json
+FROM exploration_finding f LEFT JOIN scout_look l ON l.look_id = f.look_id WHERE f.finding_id = ANY(%(ids)s)
+"""
+
+
 class ChronicleStore:
     def __init__(self, pool: Any) -> None:
         self._pool = pool
+        self.refused: dict[str, str] = {}  # event id -> why this process does not store it
 
     async def load_state(self) -> LoadedState:
         async with self._pool.connection() as conn:
@@ -288,6 +298,35 @@ class ChronicleStore:
                 verdict=r["verdict"], payload=payload))
         return out
 
+    async def allowed(self, events: list[TemporalSelfEventV1]) -> list[TemporalSelfEventV1]:
+        """The events that may be stored. Asked before a window is folded: a refused row is never stored, so the late probe finds it
+        again at each step, and without this it would be folded and counted as late each time."""
+        if not events:
+            return events
+        async with self._pool.connection() as conn, conn.cursor() as cur:
+            refused = await self._refused(cur, events)
+        return [e for e in events if e.event_id not in refused]
+
+    async def _refused(self, cur: Any, events: list[TemporalSelfEventV1]) -> dict[str, str]:
+        """Rows that may not be stored (orion/temporal_self/sentinel_guard.py) -> why. The window goes on without them: raising would
+        stop the chronicle for every organ, at the same window, for ever. Each one is an error in the log and a count in /health, until
+        its look shows what it claims."""
+        claimed = {str(e.payload.get("finding_id")): e.event_id for e in events
+                   if e.source_kind == FINDING_KIND and e.payload.get("independent") not in (None, False)}
+        looks: dict[str, dict] = {}
+        if claimed:
+            await cur.execute(GUARD_LOOKS_SQL, {"ids": sorted(claimed)})
+            looks = {r["finding_id"]: r for r in await cur.fetchall() if r["look_id"] is not None}
+        out = {e.event_id: why for e in events
+               if (why := refusal(e.source_kind, e.payload, looks.get(str(e.payload.get("finding_id"))))) is not None}
+        for event_id, why in out.items():
+            if event_id not in self.refused:
+                logger.error("temporal_self_event_refused event_id=%s reason=%s", event_id, why)
+        for e in events:
+            self.refused.pop(e.event_id, None)
+        self.refused.update(out)
+        return out
+
     async def commit_window(self, w: WindowWrite) -> None:
         now = w.now or w.watermark
         async with self._pool.connection() as conn:
@@ -300,7 +339,8 @@ class ChronicleStore:
                     stored = held["watermark"] if held else None
                     if stored != w.expected_prev:
                         raise StaleWriterError(f"stored watermark {stored} != expected {w.expected_prev}")
-                    rows = window_event_rows(w)
+                    refused = await self._refused(cur, [*w.events, *w.late_events, *w.revisions])
+                    rows = [r for r in window_event_rows(w) if r["event_id"] not in refused]
                     if rows:
                         await cur.executemany(INSERT_EVENT_SQL, rows)
                     if w.arcs:
@@ -483,7 +523,7 @@ SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.payload_j
 FROM temporal_self_event e
 WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(as_of)s AND e.surprise_nats >= %(bar)s
   AND e.source_kind <> ALL(%(own)s) AND {_HUNGER_OUTCOME} AND NOT {_HUNGER_OWN_THOUGHT}
-  AND NOT {_HUNGER_HELD_OUTPUT_USED}
+  AND NOT {_HUNGER_HELD_OUTPUT_USED} AND {SENTINEL_COUNTS_SQL}
   -- Code-expanded cites do not count as attending to this surprise (headline + Prime hunger refuse all
   -- CODE_CITE_MARKS, #4186): a stance arc cite ('...|arc:<id>', #4097) and a reverie seed cite ('...|seed:<ref>',
   -- #4090). output_used accepts arc cites and still refuses seed (#4120); that is a different consumer.
@@ -492,14 +532,17 @@ WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(as_of)s AND e.surprise_nats 
 ORDER BY e.surprise_nats DESC, e.occurred_at DESC
 LIMIT %(scan)s
 """
-# Two skip counts for the log line (Orion's review of #4086, question 6): rows that carry surprise but are not outcome
+# SENTINEL_COUNTS_SQL (orion.prime.hunger.sentinel_counts): an unusual change a sentinel saw counts only with SENTINEL_HUNGER_ROAD open
+# and the row's independent true; relief_store SURPRISE_SQL holds the same condition. sentinel: the ones held back.
+# Skip counts for the log line (Orion's review of #4086, question 6): rows that carry surprise but are not outcome
 # surprisals, and Prime's own thought act's outcome surprisals (after the act-surprise switch they are 'surprisal'
 # rows dropped by NOT _HUNGER_OWN_THOUGHT; before it they are KL rows inside the first count).
 HUNGER_SKIPPED_SQL = f"""
 SELECT count(*) FILTER (WHERE NOT {_HUNGER_OUTCOME}) AS not_surprisal,
   count(*) FILTER (WHERE {_HUNGER_OUTCOME} AND {_HUNGER_OWN_THOUGHT}) AS own_thought,
   count(*) FILTER (WHERE {_HUNGER_OUTCOME} AND NOT {_HUNGER_OWN_THOUGHT} AND {_HUNGER_HELD_OUTPUT_USED})
-    AS output_used
+    AS output_used,
+  count(*) FILTER (WHERE {_HUNGER_OUTCOME} AND NOT {SENTINEL_COUNTS_SQL}) AS sentinel
 FROM temporal_self_event e
 WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(as_of)s AND e.surprise_nats IS NOT NULL
   AND e.source_kind <> ALL(%(own)s)
@@ -681,21 +724,21 @@ class ExperienceStore:
         return [_now_row(r) for r in rows]
 
     async def hunger_inputs(self, *, lo: datetime, as_of: datetime, own_kinds: Iterable[str], bar: float,
-                            outcome_kinds: Iterable[str], juniper_lo: datetime
+                            outcome_kinds: Iterable[str], juniper_lo: datetime, sentinel_road: bool = False
                             ) -> tuple[list[dict], dict[str, int], list[dict], Optional[str]]:
         """(qualifying surprise rows by s, largest first, at most HUNGER_SCAN_LIMIT; skip counts
-        {not_surprisal, own_thought, output_used}; Juniper's messages oldest first; the last message's chat_turn event id).
+        {not_surprisal, own_thought, output_used, sentinel}; Juniper's messages oldest first; the last message's chat_turn event id).
         Read only."""
         async with self._pool.connection() as conn:
             async with conn.transaction():
                 await conn.execute("SET TRANSACTION READ ONLY")
                 await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
                 args = {"lo": lo, "as_of": as_of, "own": sorted(own_kinds), "bar": float(bar),
-                        "outcome_kinds": sorted(outcome_kinds), "scan": HUNGER_SCAN_LIMIT}
+                        "outcome_kinds": sorted(outcome_kinds), "scan": HUNGER_SCAN_LIMIT, "sentinel_road": bool(sentinel_road)}
                 surprises = await (await conn.execute(HUNGER_SURPRISES_SQL, args)).fetchall()
                 sk = await (await conn.execute(HUNGER_SKIPPED_SQL, args)).fetchone()
                 skipped = {"not_surprisal": int(sk["not_surprisal"] or 0), "own_thought": int(sk["own_thought"] or 0),
-                           "output_used": int(sk["output_used"] or 0)}
+                           "output_used": int(sk["output_used"] or 0), "sentinel": int(sk["sentinel"] or 0)}
                 msgs = await (await conn.execute(HUNGER_JUNIPER_SQL, {"lo": juniper_lo})).fetchall()
                 event_id = None
                 if msgs:

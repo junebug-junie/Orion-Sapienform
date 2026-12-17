@@ -94,6 +94,8 @@ on:
       - "services/orion-hub/tests/test_curiosity_gpu_lease.py"
       # stage 3 loose ends: self-knowledge + fcc hop key follow the granted role
       - "orion/harness/prefix.py"
+      - "orion/person_model/person.py"           # test_harness_runner.py checks its line in the run record
+      - "config/person_model/people.yaml"
       - "orion/situational/context.py"
       - "orion/weather/**"
       - "orion/schemas/situation.py"
@@ -176,6 +178,8 @@ on:
       - "services/orion-hub/scripts/thought_client.py"
       - "services/orion-hub/tests/test_curiosity_gpu_lease.py"
       - "orion/harness/prefix.py"
+      - "orion/person_model/person.py"           # test_harness_runner.py checks its line in the run record
+      - "config/person_model/people.yaml"
       - "orion/situational/context.py"
       - "orion/weather/**"
       - "orion/schemas/situation.py"

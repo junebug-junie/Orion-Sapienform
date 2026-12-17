@@ -303,10 +303,11 @@ organs:
     # the step left a commit (produced column 1), not_produced when HEAD did not move. No magnitude: salience
     # NULL. Before a step, Hub reads GET /temporal-self/now?organ=projects and closes that read with
     # POST /temporal-self/now/use (orion/dig/project_now.py). The now hides this organ's own events, and
-    # only project_step emits project:<id>, so that cite list is often empty. When it is, Hub appends the
-    # last 1–3 orion_project_step rows for this project as "Already lived (project ledger):" (title, why,
-    # produced, artifact, note). The now read does not choose the step and it does not set produced.
-    # Produced still comes from git HEAD.
+    # only project_step emits project:<id>, so that cite list is often empty. So Hub always adds the
+    # last 1–3 orion_project_step rows for this project as "Already lived (project ledger):" (close time,
+    # produced, artifact, plan not updated, review, note). The now read does not choose the step and it does
+    # not set produced. Produced comes from git HEAD and the file names the step's commits changed: a commit of
+    # PLAN.md alone is not_produced.
     intention_sources: [project_step]
     temporal_sources: [project_step]
     reads_now: orion/dig/project_now.py
@@ -342,6 +343,14 @@ organs:
     reads_now: null
     exempt_read: "The Pi never reads the now (architecture v2 §16). The Cortex verb has no model, so a now read could cite nothing, and build_now hides an organ's own items, so a physical_body read cannot hold body trouble. The trouble guard is the Pi lease (Phase 6 spec 6.2 step 3). The choice to move is made in the chat turn. This exemption covers the Pi and the verb only: the chat turn reads the now as its own organ and does see physical_body items, body trouble included."
     channels: ["orion:physical_body:state", "orion:physical_body:outcome", "orion:physical_body:stored", "orion:physical_body:action_request"]
+  exploration:
+    # Prime presence Stage C (issue #5157, docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md): orion-explorer follows
+    # stored links between Prime's thoughts and keeps what it finds in its own tables. Stage D (issue #5158): a finding that came on
+    # Prime's agenda is one experience, its id and label (orion/temporal_self/sources.py exploration_finding).
+    temporal_sources: [exploration_finding]
+    reads_now: null
+    exempt_read: "Code would pick the cite: no model reads the list. A use row is not harmless: the first one settles an open output_used act as used (orion/grammar/output_used.py), so a chance meeting of a look and a shown row would grade Orion's real acts. It comes once such a use is kept out of that grade (issue #5266)."
+    channels: ["orion:exploration:finding"]
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:
@@ -362,6 +371,7 @@ exempt_channels:
   "orion:causal_geometry:structure": "measurement, not experience: an hourly Layer 2 reading of how tied Orion's channels are (causal geometry Patch 4, issue #3291), computed from rows other organs already wrote; Hub display only, no organ reads it to decide until a feature passes the metric gate for wiring (spec non-goal). Review by 2027-03-09: an organ reading it as evidence (as field_topology_plasticity reads Layer 1 snapshots) ends this exemption (Orion's review of PR #4846)"
   "orion:bus:tract": "measurement, not experience: closed thought-path segments from the bus mirror (mind atlas Patch 1, PR #4942), stored in bus_tract for the atlas. No organ reads this channel to decide"
   "orion:mind_atlas:batch": "measurement, not experience: mind atlas contacts, concepts, and measures (Patch 2 of docs/superpowers/specs/2026-12-10-mind-atlas-design.md). The reducer reads other organs' rows. Nothing reads this channel to decide. Orion's now is a later patch."
+  "orion:prime:agenda": "transport, not a new experience: a nudge that the saved work agenda changed (issue #5158). What Orion lived is the finding (organ exploration) and the thought that answered it (prime_thought); the items are the bookkeeping between them"
   "orion:prime:presence": "measurement, not experience: whether Prime is present and how active (issue #5156), one row per change in prime_presence_event. The thoughts themselves are Prime's experience and are already prime_thought rows. Writing presence too would tell each thought twice"
   "orion:temporal_self:surprise": "transport, not a new experience: the ids of Temporal Self rows that were just stored, so Prime reads them sooner (issue #5156)"
   "orion:dig:project": "lifecycle mirror of dig project open/close (orion_project via sql-writer). Experience is the closed step (orion_project_step, organ projects), not this channel."

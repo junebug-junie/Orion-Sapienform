@@ -115,7 +115,7 @@ def test_first_turn_seeds_room_context_and_later_turns_do_not_repeat_it(settings
     assert "I'd like a peer." in prompts[0]
     assert "People in this room" in prompts[0], "first turn seeds the roster"
     assert "People in this room" not in prompts[1], "roster must not be re-sent"
-    assert prompts[1] == "Juniper: hey Claude"
+    assert prompts[1] == "(Oríon's pronouns: they/them.)\n\nJuniper: hey Claude"
 
 def test_lost_session_is_forgotten_so_the_room_can_recover(settings):
     """A --resume against a session the CLI no longer has fails identically
@@ -322,4 +322,4 @@ def test_resumed_turn_with_no_new_transcript_is_just_the_speaker_line():
         prompt="hey", invited_by_name="Juniper", transcript=[],
         social_memory_summary={}, first_turn=False,
     )
-    assert prompt == "Juniper: hey"
+    assert prompt == "(Oríon's pronouns: they/them.)\n\nJuniper: hey"

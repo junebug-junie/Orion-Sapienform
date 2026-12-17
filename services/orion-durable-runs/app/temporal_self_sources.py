@@ -83,6 +83,9 @@ class SourceQuery:
     # More columns that may be absent. Each missing name is read as NULL. A quoted
     # copy of the name (a json key) is left alone.
     optional_columns: tuple[tuple[str, str], ...] = ()
+    # Also skip it, and say so once, while this service's login may not read those tables. Only for a table this service fills itself
+    # under the same grant: until the grant is there, nothing is in it, so no window is lost. Any other refused read fails the window.
+    waits_for_grant: bool = False
 
 
 # %(lo)s / %(hi)s are the superset bounds (already widened by ``slack``); timestamptz params.
@@ -691,9 +694,26 @@ SELECT event_id, want_id, action, words, status, at, turn_corr, supersedes_event
 FROM orion_want_event
 WHERE at >= %(lo)s AND at < %(hi)s
 """, optional_table="orion_want_event"),
+    # Stage D (issue #5158): one experience per finding that came on Prime's agenda, available when its item was first stored
+    # (app/prime_agenda.py never moves stored_at). The first item only: after the saved agenda was lost, the same finding can come
+    # on it again. The content stays in exploration_finding. independent and acts_checked are the look's, as it is graded now.
+    # slack: found_at is another service's clock, so it can sit a little after stored_at. The migration and its grants come first:
+    # manual_migration_prime_agenda_v1.sql, scripts/sql/2026-12-16_grant_orion_durable_runs_prime_agenda.sql.
+    SourceQuery("exploration_finding", """
+SELECT i.finding_id, i.label, i.stored_at AS available_at, f.kind, f.found_at,
+  (f.measure_json->>'surprise_nats')::float8 AS surprise_nats,
+  l.independent, (l.grading_json->>'acts_checked')::int AS acts_checked
+FROM prime_agenda_item i JOIN exploration_finding f ON f.finding_id = i.finding_id
+LEFT JOIN scout_look l ON l.look_id = f.look_id
+WHERE i.kind = 'finding' AND i.stored_at >= %(lo)s AND i.stored_at < %(hi)s
+  AND NOT EXISTS (SELECT 1 FROM prime_agenda_item o WHERE o.finding_id = i.finding_id
+                  AND (o.stored_at, o.item_id) < (i.stored_at, i.item_id))
+""", slack=timedelta(minutes=10), optional_table="prime_agenda_item", also_requires=("exploration_finding", "scout_look"),
+                waits_for_grant=True),
 )
 
 TABLE_EXISTS_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS present"
+MAY_READ_SQL = "SELECT has_table_privilege(%(t)s, 'SELECT') AS yes"
 # A live column of a table on the search path (dropped columns excluded).
 COLUMN_EXISTS_SQL = """
 SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass(%(t)s) AND attname = %(c)s
@@ -797,6 +817,7 @@ class SourceReader:
         self._has_optional_column: set[tuple[str, str]] = set()
         self._warned_optional_column: set[tuple[str, str]] = set()
         self._warned_census: set[str] = set()
+        self._warned_grant: set[str] = set()
         self._warned_arm_guard: set[str] = set()
 
     def _log_arm_guard_drops(self, rows: list[dict]) -> None:
@@ -823,6 +844,15 @@ class SourceReader:
                            "(apply services/orion-sql-db/manual_migration_act_surprise_kind_v1.sql)",
                            table, q.kind)
         return without_surprise_kind(q.sql)
+
+    async def _may_read(self, conn: Any, tables: Iterable[str]) -> bool:
+        for t in tables:
+            if not (await _fetch(conn, MAY_READ_SQL, {"t": t}))[0]["yes"]:
+                if t not in self._warned_grant:
+                    self._warned_grant.add(t)
+                    logger.warning("temporal_self_source_waits_for_grant table=%s", t)
+                return False
+        return True
 
     async def _column_present(self, conn: Any, spec: tuple[str, str]) -> bool:
         if spec in self._has_optional_column:
@@ -873,6 +903,8 @@ class SourceReader:
                         continue
                     needed = ((q.optional_table,) if q.optional_table else ()) + q.also_requires
                     if needed and not await _tables_present(conn, needed):
+                        continue
+                    if q.waits_for_grant and not await self._may_read(conn, needed):
                         continue
                     qlo = lo - q.slack
                     sql = await self._surprise_kind_sql(conn, q)

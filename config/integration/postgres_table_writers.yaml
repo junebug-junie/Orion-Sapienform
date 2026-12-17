@@ -21,9 +21,19 @@
 #                         boundary. Rule 5 allows target_role orion_readonly only for a service whose current_role
 #                         is already orion_readonly (orion-harness-governor, Orion's own reader).
 #     current_role        the DSN user today, when it is not the superuser (rule 8 checks it).
-#     reads               SELECT-only tables. A service with a scripts/sql role file is checked:
-#                         SQL strings in services/<svc>/app may name only tables it can write or list
-#                         here (orion/postgres/sql_grant_scan.py). Other services' reads stay hints.
+#     reads               SELECT-only tables and views. A service with a scripts/sql role file is checked:
+#                         each table, with the exact privilege, that the SQL in services/<svc>/app and in the
+#                         orion/ code it reaches needs must be granted here (orion/postgres/sql_grant_scan.py).
+#                         Other services' reads stay hints.
+#     reads_as_orion_readonly  [{at, tables}]: tables the code at that definition reads only after SET LOCAL ROLE
+#                         orion_readonly. The service's own role gets no grant, and the scan accepts a SELECT
+#                         there. An entry that stops being needed fails. public.<name> is the name the SQL
+#                         asks for, not where it lands: the code also sets search_path = orion_scope, public,
+#                         so a view of that name answers first. A live check must resolve it the same way
+#                         (issue #4040).
+#     scan_exempt         [{table, at, why}]: the scan reaches the SQL at that definition (file:name), and the
+#                         service does not run it as its own role. It excuses a SELECT, never a write. An entry
+#                         that stops being needed fails.
 #     dsn_env_keys        the env keys that hold its Postgres DSN (in its .env_example or compose file).
 #     superuser_dsn       its .env_example holds postgresql://postgres: (counted by host_reach superuser_dsn_ceiling).
 #                         A TEMPLATE fact, not a login fact: false does not mean the service logs in as a limited
@@ -248,8 +258,7 @@ services:
     dsn_env_keys: [DURABLE_RUNS_PG_DSN, POSTGRES_URI]
     superuser_dsn: false
     dsn_from_root_env: false
-    # SELECT only. App SQL, the self-monitor sources in orion/self_monitor/collect.py,
-    # and the rhythm clock sources the daily measure reads.
+    # SELECT only. App SQL and the orion/ SQL it reaches. durable_run_workflow is a view.
     reads:
     - public.act_downstream_use
     - public.attention_salience_trace
@@ -262,11 +271,13 @@ services:
     - public.dev_economics_ledger_log
     - public.dream_cycle
     - public.dream_hypothesis
+    - public.durable_run_workflow
     - public.embodied_action
     - public.embodied_body_event
     - public.endogenous_outreach_decisions
     - public.energy_cost_accrued
     - public.energy_run_cost
+    - public.exploration_finding
     - public.field_dominance_run
     - public.field_goal_episode
     - public.gpu_pool_events
@@ -274,10 +285,14 @@ services:
     - public.gpu_pool_orion_shed
     - public.gpu_pool_state_history
     - public.grammar_acts
+    - public.harness_turn_trace
     - public.llm_call_usage
     - public.memory_consolidation_windows
     - public.memory_crystallizations
     - public.memory_episode_shadow
+    - public.memory_page_review
+    - public.memory_page_veto
+    - public.memory_supersede_eval_run
     - public.metacog_trigger
     - public.notify_requests
     - public.office_env_sample
@@ -291,6 +306,8 @@ services:
     - public.orion_project
     - public.orion_project_step
     - public.orion_want_event
+    - public.person
+    - public.person_fact
     - public.physiology_state
     - public.prediction_action_bet
     - public.prediction_bill_forecast
@@ -306,6 +323,8 @@ services:
     - public.reverie_question
     - public.reverie_visual_attempt
     - public.reverie_visual_chain
+    - public.scout_look
+    - public.self_concept_history
     - public.substrate_attention_broadcast_log
     - public.substrate_attention_frames
     - public.substrate_attention_schema
@@ -324,6 +343,11 @@ services:
     - public.want_ledger
     - public.world_pulse_read_seed
     - public.world_pulse_run
+    scan_exempt:
+    - table: public.substrate_reduction_cursor
+      at: orion/body_atlas/sources.py:SQL_REDUCERS
+      why: the body atlas runs its queries through ReadOnlyPsql, which logs in as orion_readonly
+        (tests/test_sql_grant_scan.py checks that)
     tables:
     - name: public.physiology_need_relief
       privileges: [INSERT, SELECT]
@@ -400,11 +424,16 @@ services:
         privileges: [INSERT, SELECT]
         ref: orion/memory/episode/confirmation.py
     - name: public.episode_memory_referent
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/memory/episode/store.py
     - name: public.experience_blind_window
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/experience_graph.py
+      shared_writers:
+      # When the comparison of modes closes: one row, at the first context-led look (issue #5157).
+      - service: orion-explorer
+        privileges: [INSERT, SELECT]
+        ref: services/orion-explorer/app/store.py
     - name: public.experience_edge
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/experience_graph.py
@@ -466,6 +495,9 @@ services:
     - name: public.personality_weight_history
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/personality_store.py
+    - name: public.prime_agenda_item
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-durable-runs/app/prime_agenda.py
     - name: public.prime_presence_event
       privileges: [INSERT, DELETE, SELECT]
       ref: services/orion-durable-runs/app/prime_presence.py
@@ -553,6 +585,67 @@ services:
       privileges: [INSERT, DELETE, SELECT]
       ref: services/orion-exo-exploration/app/storage/repository.py
       boot_ddl: true
+  orion-explorer:
+    writer: true
+    role: orion_explorer
+    current_role: orion_explorer
+    dsn_env_keys: [EXPLORER_PG_DSN, POSTGRES_URI]
+    superuser_dsn: false
+    dsn_from_root_env: false
+    # Every other read is SET LOCAL ROLE orion_readonly (NOINHERIT membership in the role SQL), so it sees what Orion sees.
+    # That includes the sentinels' looks, through the view orion_scope.scout_look.
+    reads_as_orion_readonly:
+    - at: services/orion-explorer/app/agenda_page.py
+      tables:
+      - public.experience_edge
+      - public.grammar_acts
+      - public.scout_look
+      - public.temporal_self_event
+    - at: services/orion-explorer/app/readers.py
+      tables:
+      - public.episode_memory
+      - public.episode_memory_referent
+      - public.experience_edge
+      - public.gpu_pool_events
+      - public.grammar_acts
+      - public.orion_energy_attribution_hourly
+      - public.orion_project
+      - public.orion_project_step
+      - public.orion_want_event
+      - public.reverie_question
+      - public.rhythm_clock_measure
+      - public.scout_look
+      - public.temporal_self_event
+    - at: services/orion-explorer/app/store.py
+      tables:
+      - public.scout_look
+    - at: orion/dig/project.py:_PROJECT_SELECT
+      tables:
+      - public.orion_project
+    - at: orion/dig/wants.py:_HEADS
+      tables:
+      - public.orion_want_event
+    - at: orion/dig/wants.py:_superseded
+      tables:
+      - public.orion_want_event
+    - at: orion/dig/wants.py:show_sql
+      tables:
+      - public.chat_history_log
+      - public.harness_turn_trace
+      - public.orion_want_event
+    tables:
+    - name: public.exploration_finding
+      privileges: [INSERT, SELECT]
+      ref: services/orion-explorer/app/store.py
+    - name: public.exploration_work
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-explorer/app/store.py
+    - name: public.link_candidate
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-explorer/app/store.py
+    - name: public.work_chain
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-explorer/app/store.py
   orion-field-digester:
     writer: true
     role: orion_field_digester
@@ -933,6 +1026,9 @@ services:
       ref: orion/substrate/graph_journal.py
       primary_basis: most write paths (tie broken by name)
       shared_writers:
+      - service: orion-durable-runs
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/referents/store.py
       - service: orion-memory-consolidation
         privileges: [INSERT, SELECT]
         ref: orion/substrate/graph_journal.py
@@ -1127,6 +1223,7 @@ services:
     - public.closet_env_sample
     - public.curiosity_finding_bet
     - public.curiosity_finding_register
+    - public.curiosity_focus_request
     - public.energy_bill_actual
     - public.energy_usage_interval
     - public.gpu_pool_leases
@@ -1188,6 +1285,12 @@ services:
     - name: public.prediction_weather_hourly
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-prediction/app/store.py
+    - name: public.scout_look
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-prediction/app/scouts/store.py
+    - name: public.scout_region_baseline
+      privileges: [INSERT, SELECT]
+      ref: services/orion-prediction/app/scouts/store.py
   orion-recall:
     writer: true
     role: orion_recall

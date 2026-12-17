@@ -67,7 +67,8 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "dream_day", "reverie_question", "intention_close", "day_letter",
                                        "personality_choice", "goal_episode", "project_step", "rhythm_measure",
                                        "hub_browse", "room_arrival", "finding_bet", "orion_want",
-                                       "replica_thought", "body_change_review", "rest_transition"}
+                                       "replica_thought", "body_change_review", "rest_transition",
+                                       "exploration_finding"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -90,7 +91,9 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             # orion_want (issue #4693)
             "action": "spoke", "want_id": "want_aaaaaaaaaaaa", "words": "a quiet hour", "at": T,
             # replica_thought (issue #4257): its adapter filters on the actor and needs a note
-            "actor": "curiosity.replica", "outcome_note": "plan for run r1"}
+            "actor": "curiosity.replica", "outcome_note": "plan for run r1",
+            # exploration_finding (issue #5158)
+            "finding_id": "f1", "label": "a gap", "found_at": T}
 
     # rest_transition reads the same event-table columns as hub_browse with its own id prefix and payload.
     rest = {**base, "event_id": "rest_transition:circe:resting:t", "payload_json": {"host": "circe", "to": "resting"}}

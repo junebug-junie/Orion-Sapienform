@@ -17,6 +17,7 @@ on:
       - "orion/refs.py"
       - "orion/self_inventory.py"
       - "orion/body_atlas/**"
+      - "scripts/backfill_episode_memory_jul_sep.py"   # test_memories.py pins its run_id prefix
       - "orion/privacy/**"
       - "orion/schemas/reminiscence_run.py"   # test_reminisce_cmd.py pins the daily run's receipt contract
       - "orion/schemas/dream_day.py"          # test_dream_day_cmd.py pins the day dream's read receipt
@@ -43,6 +44,9 @@ on:
       - "orion/attention/**"               # `dig attention` reads world_first's windows and semantics
       - "orion/schemas/temporal_self.py"   # test_attention.py pins its event kinds to TemporalSourceKind
       - "orion/sky_trail/**"               # `dig sky`: the Inner Sky trail resolver
+      - "orion/prime/agenda.py"            # `dig mind-now` / `dig thread` print it through agenda_view.py
+      - "orion/prime/agenda_view.py"
+      - "orion/schemas/agenda.py"
       - "orion/schemas/sky_dossier.py"
       - ".github/workflows/dig-kit-tests.yml"
   push:
@@ -62,6 +66,7 @@ on:
       - "orion/refs.py"
       - "orion/self_inventory.py"
       - "orion/body_atlas/**"
+      - "scripts/backfill_episode_memory_jul_sep.py"   # test_memories.py pins its run_id prefix
       - "orion/privacy/**"
       - "orion/schemas/reminiscence_run.py"   # test_reminisce_cmd.py pins the daily run's receipt contract
       - "orion/schemas/dream_day.py"          # test_dream_day_cmd.py pins the day dream's read receipt
@@ -88,6 +93,9 @@ on:
       - "orion/attention/**"               # `dig attention` reads world_first's windows and semantics
       - "orion/schemas/temporal_self.py"   # test_attention.py pins its event kinds to TemporalSourceKind
       - "orion/sky_trail/**"               # `dig sky`: the Inner Sky trail resolver
+      - "orion/prime/agenda.py"            # `dig mind-now` / `dig thread` print it through agenda_view.py
+      - "orion/prime/agenda_view.py"
+      - "orion/schemas/agenda.py"
       - "orion/schemas/sky_dossier.py"
       - ".github/workflows/dig-kit-tests.yml"
 

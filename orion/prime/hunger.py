@@ -321,6 +321,22 @@ def is_held_output_used_act(source_kind: Any, payload: Any) -> bool:
     return str(payload.get("dispatch_kind") or "").startswith("act:") and not payload.get("signal_id")
 
 
+# An unusual change a sentinel saw (issue #5158). It counts only when SENTINEL_HUNGER_ROAD is true in
+# orion-durable-runs, which filters (orion-mind has the same setting and asks for both), and only when the look found that nothing of Orion's could have caused it:
+# false, unknown and missing all fail. Every other kind of row passes.
+SENTINEL_KIND = "exploration_finding"
+# The same rule for the two queries that repeat hunger's filter (orion-durable-runs app/temporal_self_store.py HUNGER_SURPRISES_SQL and
+# app/relief_store.py SURPRISE_SQL). Alias e; %(sentinel_road)s is the setting. Its tests/test_exploration_finding_postgres.py holds the three together.
+SENTINEL_COUNTS_SQL = (f"(e.source_kind <> '{SENTINEL_KIND}'"
+                       " OR (%(sentinel_road)s AND coalesce(e.payload_json->'independent' = 'true'::jsonb, false)))")
+
+
+def sentinel_counts(source_kind: Any, payload: Any, road: bool) -> bool:
+    if str(source_kind or "") != SENTINEL_KIND:
+        return True
+    return road is True and isinstance(payload, dict) and payload.get("independent") is True
+
+
 def pick_surprises(rows: Iterable[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
     """At most ``cap`` rows (each with ``source_kind``, ``surprise_nats``, ``event_id``), ordered by s, largest first.
     Pass 1 takes each kind's single most surprising row, in order of s, until the cap is full; pass 2 fills the
@@ -363,12 +379,19 @@ def chance_words(source_kind: Any, chance: float) -> str:
         # chance you gave what happened is at most the bound (Orion's review of PR #4819, round 3, q2).
         at = f"{P_MIN:.1%} or smaller" if chance <= P_MIN + 1e-9 else f"{chance:.1%}"
         return f"your own bet in a curiosity run gave what happened a {at} chance"
+    if str(source_kind or "") == SENTINEL_KIND:
+        return f"a sentinel's forecast gave what it saw a {chance:.1%} chance"
     return f"the act ledger's estimate for this kind of act gave what happened a {chance:.1%} chance"
 
 
-def surprise_needs(inputs: Optional[dict[str, Any]]) -> list[tuple[NeedName, float, str, str, float]]:
+def surprise_needs(inputs: Optional[dict[str, Any]], *, sentinel_road: bool = False) -> list[tuple[NeedName, float, str, str, float]]:
+    """``sentinel_road``: orion-mind's SENTINEL_HUNGER_ROAD. A sentinel's change counts only with that setting and orion-durable-runs' own
+    both true. orion-durable-runs also leaves out each change not found to be independent of Orion's acts, so its rows are not graded again."""
+    open_ = sentinel_road and (inputs or {}).get("sentinel_hunger_road") is True
     out = []
     for s in (inputs or {}).get("surprises") or []:
+        if s.get("source_kind") == "exploration_finding" and not open_:
+            continue
         drive = surprise_drive(float(s.get("surprise_nats") or 0.0))
         if drive <= 0.0:
             continue
@@ -480,13 +503,13 @@ def damp_factor(needs: PrimeNeedsStateV1, key: str, now: datetime) -> float:
 def compute_needs(state: PrimeStateV1, now: datetime, inputs: Optional[dict[str, Any]], *,
                   taken_on: Iterable[str] = (), horizon_of: Optional[Any] = None,
                   events: Optional[dict[str, Any]] = None, evidence_clock: bool = False,
-                  learning: Optional[dict[str, Any]] = None) -> list[NeedV1]:
+                  learning: Optional[dict[str, Any]] = None, sentinel_road: bool = False) -> list[NeedV1]:
     """Every need with drive above 0, strongest (damped) first. ``inputs``: the durable-runs hunger read
     (TemporalHungerInputsV1 as a dict; None = unread). ``events``: the funded event wants Prime read this tick.
-    ``learning``: the orion-prediction GET /learning-progress read (None = unread)."""
+    ``learning``: the orion-prediction GET /learning-progress read (None = unread). ``sentinel_road``: SENTINEL_HUNGER_ROAD."""
     raw = [*horizon_needs(state, now, taken_on=taken_on, horizon_of=horizon_of, evidence_clock=evidence_clock),
            *event_horizon_needs(state, now, events),
-           *surprise_needs(inputs), *connection_needs(inputs, now), *learning_needs(learning)]
+           *surprise_needs(inputs, sentinel_road=sentinel_road), *connection_needs(inputs, now), *learning_needs(learning)]
     out = []
     for name, drive, content, ref, recover, *extra in raw:
         drive = _clamp(drive)
@@ -570,8 +593,12 @@ def pick_wake(needs_now: Sequence[NeedV1], state: PrimeStateV1, now: datetime, *
     return None
 
 
-def note_thought(state: PrimeStateV1, now: datetime, fired: Optional[NeedV1]) -> PrimeStateV1:
-    """A thought started (the model was reached): count it for the budget; record the content line that woke it."""
+def note_thought(state: PrimeStateV1, now: datetime, fired: Optional[NeedV1], *, agenda: bool = False) -> PrimeStateV1:
+    """A thought started (the model was reached): count it for the budget; record the content line that woke it.
+    ``agenda``: the agenda woke it, so it is on the agenda's own list (8 a day) and not on this one."""
+    if agenda:
+        kept = [t for t in state.agenda_thoughts_at if now - t < BUDGET_WINDOW]
+        return state.model_copy(update={"agenda_thoughts_at": [*kept, now]})
     n = state.needs
     thoughts = [t for t in n.thoughts_at if now - t < BUDGET_WINDOW] + [now]
     fired_map = dict(n.fired)
@@ -623,6 +650,9 @@ def answered_refs(*, kept: Iterable[str] = (), dropped: Iterable[str] = (), adde
 
 def prune(state: PrimeStateV1, now: datetime) -> PrimeStateV1:
     """Drop recovered halvings and budget entries outside the window (keeps the saved state small)."""
+    woke = [t for t in state.agenda_thoughts_at if now - t < BUDGET_WINDOW]
+    if woke != state.agenda_thoughts_at:
+        state = state.model_copy(update={"agenda_thoughts_at": woke})
     n = state.needs
     damp = {k: d for k, d in n.damp.items() if (now - d.at).total_seconds() < d.recover_sec}
     thoughts = [t for t in n.thoughts_at if now - t < BUDGET_WINDOW]

@@ -234,6 +234,16 @@ def test_data_reader_entries_can_name_services() -> None:
     assert payload["services"] == ["orion-graphiti-adapter"], payload["reasons"]
 
 
+@pytest.mark.parametrize("path", [
+    "orion/person_model/person.py", "orion/schemas/person_model.py", "config/person_model/people.yaml",
+])
+def test_orions_pronouns_line_rebuilds_both_prompt_builders(path: str) -> None:
+    """The governor builds the prompt Orion runs on and Hub records the same one (issue #4211). The import
+    graph alone missed Hub for person.py and the governor for the schema."""
+    payload = _resolve([path], ROOT, host="athena")
+    assert {"orion-harness-governor", "orion-hub"} <= set(payload["services"]), payload["reasons"]
+
+
 def test_orion_eval_fixtures_and_makefiles_select_nothing() -> None:
     paths = [
         "orion/substrate/evals/fixtures/repair_pressure/grounding_negative.json",
@@ -1285,3 +1295,13 @@ def test_mapping_orders_the_door_before_the_governor() -> None:
 
     mapping = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))
     assert "orion-harness-governor" in mapping["start_before"]["orion-docker-door"]
+
+
+def test_mapping_starts_every_reader_of_primes_agenda_before_mind() -> None:
+    import yaml
+
+    mapping = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))
+    readers = ["orion-cortex-exec", "orion-durable-runs", "orion-explorer", "orion-harness-governor", "orion-hub",
+               "orion-prediction", "orion-thought"]
+    planned = _module().apply_start_before(sorted([*readers, "orion-mind"]), mapping["start_before"])
+    assert planned[-1] == "orion-mind" and sorted(planned[:-1]) == readers

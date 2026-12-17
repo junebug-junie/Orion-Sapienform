@@ -7,17 +7,21 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import yaml
+
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 from orion.postgres.dsn import require_role  # noqa: E402
 from orion.postgres.role_ready import (  # noqa: E402
+    grants_verdict,
     ledger_verdict,
     password_verdict,
     role_present_verdict,
     role_sql_files,
     unknown_verdict,
 )
+from scripts.check_service_role_ready import run  # noqa: E402
 
 ENTRY = {
     "current_role": "orion_gpu_pool",
@@ -59,6 +63,10 @@ def test_an_empty_password_refuses_and_does_not_repeat_the_url(tmp_path: Path) -
         'GPU_POOL_PG_DSN="postgresql://orion_gpu_pool:secret@orion-athena-sql-db:5432/conjourney"\n',
     )
     assert ready is None
+    for url in ("postgresql://postgres:secret@db:5432/conjourney", "secret"):
+        other = password_verdict("orion-gpu-pool", ENTRY, files, f"GPU_POOL_PG_DSN={url}\n")
+        assert other is not None and other.code == 1, url
+        assert "orion_gpu_pool" in other.line and "stays up" in other.line and "secret" not in other.line
 
 
 def test_a_missing_role_refuses_and_a_present_role_passes(tmp_path: Path) -> None:
@@ -66,13 +74,16 @@ def test_a_missing_role_refuses_and_a_present_role_passes(tmp_path: Path) -> Non
     sql.mkdir(parents=True)
     (sql / "2026-12-11_create_role_orion_gpu_pool.sql").write_text("-- role\n", encoding="utf-8")
     files = role_sql_files(tmp_path, "orion_gpu_pool")
-    missing = role_present_verdict("orion-gpu-pool", "orion_gpu_pool", files, False)
+    missing = role_present_verdict("orion-gpu-pool", "orion_gpu_pool", files, None)
     assert missing.code == 1
     assert "not in pg_roles" in missing.line
     assert "2026-12-11_create_role_orion_gpu_pool.sql" in missing.line
     assert "secret" not in missing.line
     present = role_present_verdict("orion-gpu-pool", "orion_gpu_pool", files, True)
     assert present.code == 0
+    switched_off = role_present_verdict("orion-gpu-pool", "orion_gpu_pool", files, False)
+    assert switched_off.code == 1
+    assert "switched off" in switched_off.line and "stays up" in switched_off.line
     unknown = unknown_verdict("orion-gpu-pool", "could not connect")
     assert unknown.code == 2
     assert "UNKNOWN" in unknown.line
@@ -101,3 +112,71 @@ def test_a_superuser_login_is_refused() -> None:
         assert "postgresql://" not in str(exc)
     else:
         raise AssertionError("superuser login was accepted")
+
+
+def test_a_role_that_lacks_a_registry_privilege_is_refused_with_the_command_to_run() -> None:
+    files = [Path("scripts/sql/2026-12-11_create_role_orion_gpu_pool.sql")]
+    held = grants_verdict("orion-gpu-pool", "orion_gpu_pool", files, [], 31)
+    assert held.code == 0 and "holds all 31 privileges" in held.line
+    short = grants_verdict("orion-gpu-pool", "orion_gpu_pool", files,
+                           ["SELECT on public.person", "USAGE on schema gpu_pool"], 31)
+    assert short.code == 1
+    assert "missing 2 of 31" in short.line and "SELECT on public.person" in short.line
+    assert "USAGE on schema gpu_pool" in short.line and "stays up" in short.line and "Juniper's yes" in short.line
+    command = next(line for line in short.line.splitlines() if "docker exec" in line)
+    assert files[0].as_posix() in command and "pw" not in command and ".env" not in command
+
+
+class _Cursor:
+    def __init__(self, lacks: str | None) -> None:
+        self.lacks, self.rows = lacks, []
+
+    def execute(self, sql: str, args: tuple) -> None:
+        if "FROM pg_roles WHERE rolname" in sql:
+            self.rows = [(True,)]
+        elif "has_table_privilege" in sql:
+            self.rows = [(t, p, True, t != self.lacks) for t, p in zip(args[1], args[2])]
+        elif "has_schema_privilege" in sql:
+            self.rows = [(name, True) for name in args[1]]
+        else:
+            self.rows = []
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return self.rows
+
+    def close(self) -> None:
+        pass
+
+
+class _Conn:
+    def __init__(self, lacks: str | None = None) -> None:
+        self.lacks = lacks
+
+    def cursor(self) -> _Cursor:
+        return _Cursor(self.lacks)
+
+    def close(self) -> None:
+        pass
+
+
+def test_the_gate_run_refuses_a_missing_grant_and_an_unreadable_database(tmp_path: Path, capsys) -> None:
+    service = "orion-scan-fixture"
+    for rel, text in {
+        "config/integration/postgres_table_writers.yaml": yaml.safe_dump({"services": {service: {
+            "role": "orion_fix", "current_role": "orion_fix", "dsn_env_keys": ["FIX_PG_DSN"],
+            "tables": [{"name": "public.t_own", "privileges": ["INSERT"]}], "reads": ["public.t_read"]}}}),
+        "scripts/sql/2026-12-16_create_role_orion_fix.sql": "-- role\n",
+        f"services/{service}/.env": "FIX_PG_DSN=postgresql://orion_fix:hunter2@db:5432/conjourney\n",
+    }.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+
+    assert run(service, tmp_path, connect=lambda: _Conn()) == 0
+    assert run(service, tmp_path, connect=lambda: _Conn(lacks="public.t_read")) == 1
+    assert run(service, tmp_path, connect=lambda: 1 / 0) == 2
+    out, err = capsys.readouterr()
+    assert "SELECT on public.t_read" in err and "INSERT on public.t_own" not in err and "UNKNOWN" in err
+    assert "hunter2" not in out + err

@@ -73,7 +73,7 @@ A region is one named thing a scout owns: "the chronicle rate of organ `reading`
    - `changed`: what was seen is rare for this region: at or above ln 10 after the charge for looking often (below). At 60 looks a day that is 6.4 nats before the charge, or 7.1 for one of the two tests of an organ look. Surprise is `-ln p`, in nats, where p is the chance of something at least this odd. An organ look makes two tests. *Silence:* the chance of a silence at least as long as the one running now, in whole hours, even when the 6 h window holds rows. *Count:* only when the window holds rows, the two-sided chance of a count at least this odd, given that it is not empty. The look takes the smaller p and doubles it, because it had two chances.
    - `unavailable`: the read failed, timed out, or returned `degraded`. No surprise is computed. It is never `stable`.
    - `inconclusive`: the read worked, but there is too little history to forecast (fewer than the region's minimum looks), or the result was `truncated`, or the region failed its calibration check. No surprise is computed. The look stores which of these it was.
-5. **Charge for looking often.** Prime's bar is ln 10, which is a one-in-ten event. Sixty looks a day would cross it about six times a day by chance alone. So a scout subtracts `ln(looks in the last 24 h)` from every surprise before it compares or reports. This is the Bonferroni correction written in nats. At 60 looks a day, a finding needs raw odds of 1 in 600 to reach Prime's bar, and chance alone gets there about once in ten days.
+5. **Charge for looking often.** Prime's bar is ln 10, which is a one-in-ten event. Sixty looks a day would cross it about six times a day by chance alone. So a scout subtracts `ln(looks in the last 24 h)` from every surprise before it compares or reports. This is the Bonferroni correction written in nats. At 60 looks a day, a finding needs raw odds of 1 in 600 to reach Prime's bar, and chance alone gets there about once in ten days. (Corrected in issue #5157: the charge is always `ln(60)`, the planned looks a day. With the looks made so far, the first looks after a pause would pay almost nothing, and chance would cross the bar about five times as often over the next 60 looks.)
 6. **Store.** Every look is one ledger row. Stable looks stay there. Two looks whose windows overlap read the same rows, so a second `changed` look does not make a second finding, and the first one is not edited. Both looks stay in the ledger.
 7. **Report.** Only a `changed` look can leave the ledger (next sections).
 
@@ -144,7 +144,7 @@ So what matters is how many windows hold such an act. Over 28 days, 66 of 112 ha
 
 Shadow mode reports, for each region, the share of looks graded independent, not independent and unknown. A region where fewer than 1 in 10 are independent is shown as "cannot be judged". That label is for display only. Each look is still judged by its own `independent` value.
 
-**A dark hunger road is not a pass.** Two things end at different times. Shadow for the sentinels can end without this, because the agenda does not need independence. The hunger road cannot: at least half of the looks in its replay must have been traced, to true or to false. Below that the road stays off, and it is shown as "closed: cannot be judged", with the share. Half is a starting value, set before the count is taken.
+**A dark hunger road is not a pass.** Two things end at different times. Shadow for the sentinels can end without this, because the agenda does not need independence. The hunger road cannot: only the looks in its replay that had an act to check count (`acts_checked` above 0), and at least half of those must have been traced, to true or to false (Juniper's yes, 2026-12-16). A look with no act to check is reported apart: it was graded, and no act was traced in it. So is a look whose acts could not be read. With no look that had an act to check, the road stays off too. Below that the road stays off, and it is shown as "closed: cannot be judged", with the share. Half is a starting value, set before the count is taken.
 
 This still misses an effect that names no act and comes later than the look-back. Shadow mode looks for it: for each act, it compares looks on the region the act aimed at with looks on the same region, at the same time of day, on days with no such act. It uses only looks graded independent. (Comparing "after an act" with "the rest of the time" would not work: 97% of the last 7 days fell within 24 h of one of Prime's moves.) If `changed` is clearly more common after acts, the look-back is too short, and the hunger road stays off. With too few cases to tell, it also stays off.
 
@@ -163,7 +163,7 @@ This still misses an effect that names no act and comes later than the look-back
 
 **This may never wake Prime.** Over 28 days, 51 rows crossed the bar of ln 10, and all 51 were `action_outcome`. None of the 15,680 sensor surprises did. So a quiet hunger road is a real possibility, and it must not look like a fault or like success. So before the hunger road is switched on, the sentinel is tested on past windows.
 
-**The pass mark tests the sentinel, and not the month.** Up to version 3.5, the road opened only if past crossings beat chance. That was wrong in both directions. A good sentinel over a calm month would have stayed shut. A forecast that calls ordinary bursts rare would have opened it. The full replay has not been run. Two rough ones had been seen when the mark was changed. The road may switch on only when all five hold: the two marks below, at least half of the looks traced, a clean comparison after acts (above), and Juniper's yes.
+**The pass mark tests the sentinel, and not the month.** Up to version 3.5, the road opened only if past crossings beat chance. That was wrong in both directions. A good sentinel over a calm month would have stayed shut. A forecast that calls ordinary bursts rare would have opened it. The full replay has not been run. Two rough ones had been seen when the mark was changed. The road may switch on only when all five hold: the two marks below, at least half of the looks that had an act to check traced, a clean comparison after acts (above), and Juniper's yes.
 
 1. **It sees what is there.** Changes are planted in past data, and fixed before the test, not taken from the forecast. For each region: a silence three times as long as its longest in the fitted history, and a burst three times its largest window. At least 9 in 10 of them must be graded `changed`. Three and 9 in 10 are starting values.
 2. **It does not cry wolf.** Crossings in real past windows that have no cause in other records are no more than chance would give 99 times in 100. A cause is a restart, an outage or a named source of a burst, found in records other than the count itself.
@@ -184,7 +184,7 @@ How the chance count is made: Each forecast uses only data from before the windo
 
 1. **The act is known.** The run Prime asked for has a record that names Prime's request, and it overlaps the window. Its effect on the count has no forecast, so the result is not independent and cannot wake Prime through hunger. A finished act stays in the 6 h window, so the check covers the act from its start to its close, and then for the look-back described above.
 2. **The agenda's own guard.** A sentinel finding whose grading record names an act of Prime's adds no support to a thread, the same as a finding from a chain Prime started.
-3. **One finding per episode.** After a `changed` look, a region cannot make a second finding until it has had a `stable` look.
+3. **One finding per episode.** After a `changed` look, a region cannot make a second finding until it has had a `stable` look. One silence is one episode: it stays `changed` until a row comes, also when the forecast of a later hour would allow it, and it ends at the row that broke it (issue #5157).
 
 That third rule must not let a dead organ fade from view. Two things prevent it:
 
@@ -278,7 +278,7 @@ None. Version 3.1 asked which organ counts may wake Prime through hunger. The mo
 
 ## Proposed schema / API changes
 
-All behind `SCOUTS_ENABLED` on orion-prediction, default on in shadow mode (`SCOUTS_SHADOW=true`): looks are stored, nothing goes to the chronicle, nothing wakes Prime. Shadow ends only after the live checks in Acceptance pass.
+All behind `SCOUTS_ENABLED` on orion-prediction, default on in shadow mode (`SCOUTS_SHADOW=true`, a key of orion-explorer, which reads the looks): looks are stored, nothing goes to the chronicle, nothing wakes Prime. Shadow ends only after the live checks in Acceptance pass.
 
 **Table `scout_look`** (migration, auto-apply allowlist shape: create table if not exists, no data change):
 

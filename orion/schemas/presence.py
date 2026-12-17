@@ -30,6 +30,8 @@ PresenceReason = Literal[
     "first_start", "switched_off", "switched_on",
     "stopped_saving", "saving_again",       # no save for STALE_TICKS; both rows are written when Prime is back
     "event_arrived", "events_read", "thought_started", "thought_ended",
+    "thread_ripe", "threads_settled",       # a thread on the agenda is ripe (issue #5158), and none is any more. New on 2026-12-16: an
+                                            # image built before refuses them and takes Prime as OFF, so orion-mind is deployed last
     "body_holds_down", "body_clear",        # strained, and no longer strained
     "body_unread", "body_read",             # no usable reading of the body, and one again: written even when nothing else moved
 ]

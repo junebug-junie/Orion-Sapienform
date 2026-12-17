@@ -108,10 +108,12 @@ def build_spans(rows: Iterable[Mapping[str, Any]], now: Optional[datetime] = Non
       closing row): it ends at its last row, ``end_reason = 'stale'``.
 
     A stretch whose opening row is before the rows given is not a visit here (its start is
-    unknown), and a keepalive with no open visit opens nothing."""
+    unknown), and a keepalive with no open visit opens nothing. So ``recent`` -> ``present`` opens a
+    visit only once the rows given show the room empty or dark (``_fold_presence`` opens one always)."""
     out: List[Span] = []
     cur: Optional[Span] = None
     left_at: Optional[datetime] = None   # the 'recent' row: when the person was last seen
+    seen_empty = False                   # so what comes next did not begin before the rows given
     for r in rows:
         to_state, frm, t = r.get("to_state"), r.get("from_state"), r.get("occurred_at")
         ref = str(r.get("transition_id") or "")
@@ -125,7 +127,10 @@ def build_spans(rows: Iterable[Mapping[str, Any]], now: Optional[datetime] = Non
             cur.ended_at, cur.end_reason = cur.last_seen_at, "producer_restart"
             out.append(cur)
             cur, left_at = None, None
+        seen_empty = seen_empty or frm in (None, "absent", "unknown") or to_state in ("absent", "unknown")
         if to_state == "present":
+            if cur is None and frm == "recent" and not seen_empty:
+                continue   # back from the grace period: this visit opened before the rows given
             if cur is None:
                 cur = Span(session_id=f"{r.get('presence_id')}-{ref}", stream_id=str(r.get("presence_id")),
                            started_at=t, last_seen_at=t, refs=[ref])
@@ -196,8 +201,9 @@ def caption_time(row: Mapping[str, Any]) -> Optional[datetime]:
 
 
 def build_timeline(captions: Iterable[Mapping[str, Any]]) -> List[dict]:
-    """Captions (any order) -> [{"at", "text", "repeats", "event_id"}], oldest first, consecutive
-    repeats (same phrase, case-insensitive) folded into one entry with a count."""
+    """Captions (any order) -> [{"at", "last_at", "text", "repeats", "event_id"}], oldest first,
+    consecutive repeats (same phrase, case-insensitive) folded into one entry with a count and the time
+    of the last one (``last_at``: Hub's office reach-out measures an open visit to it)."""
     rows = []
     for c in captions:
         text_ = caption_phrase(c.get("narrative"))
@@ -209,8 +215,9 @@ def build_timeline(captions: Iterable[Mapping[str, Any]]) -> List[dict]:
     for at, eid, text_ in rows:
         if out and out[-1]["text"].casefold() == text_.casefold():
             out[-1]["repeats"] += 1
+            out[-1]["last_at"] = at.isoformat()
             continue
-        out.append({"at": at.isoformat(), "text": text_, "repeats": 1, "event_id": eid})
+        out.append({"at": at.isoformat(), "last_at": at.isoformat(), "text": text_, "repeats": 1, "event_id": eid})
     return out[:TIMELINE_CAP]
 
 

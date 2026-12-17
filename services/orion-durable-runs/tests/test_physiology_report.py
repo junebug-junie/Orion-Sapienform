@@ -181,6 +181,8 @@ def _deps(pool, **kw) -> pr.ReportDeps:
 
 
 def _build(rows, *, q=None, fail=frozenset(), **kw) -> PhysiologyReportV1:
+    pr._PINNED_PARTS_CACHE.clear()   # every build has its own FakePool, which may have the id of the one before
+    pr._OVERHEAD_CACHE.clear()
     return asyncio.run(pr.build_report(_deps(FakePool(rows, fail), **kw), q or pr.parse_query("24h", None, None, None, None), now=NOW))
 
 
@@ -770,7 +772,9 @@ def test_a_failed_pinned_rest_read_is_said_as_a_read_failure_in_every_section_it
     assert any(r.startswith("read failed (hosts_rest)") for r in _reasons(rep, "processes"))
 
 
-def test_overhead_falls_back_to_the_2992_fit_and_says_so():
+def test_overhead_falls_back_to_the_2992_fit_and_says_so(monkeypatch):
+    # A pool that is gone can leave its id to the next one, and the cache is keyed by it (issue #3996). Here it always does.
+    monkeypatch.setattr(pr, "id", lambda _: 7, raising=False)
     rows = _hosts_rows()
     rows[pr.HOSTS_OVERHEAD_SQL] = overhead_hours("circe", 2.35, rest=541.0, gpu_idle=190.0, n=10)  # too few hours
     rep = _build(rows, q=pr.parse_query("24h", "hosts", None, None, None))

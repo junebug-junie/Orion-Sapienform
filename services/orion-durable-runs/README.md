@@ -643,7 +643,7 @@ earlier attempts found. The last attempt keeps the honest cut-short text; Hub ne
 threads' next round at this run. A turn whose Hub vanished mid-reply (a Hub redeploy, `RpcNoListener` while
 awaiting the reply) is re-sent up to 2 times without spending an attempt (`SESSION_ROUNDUP_IN_FLIGHT_RESENDS`,
 #4127): nothing leaves Hub until it applies a completed run. The run carries an admission deadline (its bucket +
-`HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC`, 5 h); an attempt is up to 72 min (`brief.timeout_sec` <= 7200). Run act: `ask:durable.session_roundup`
+`HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC`, 7.5 h); an attempt is up to 2 h (`brief.timeout_sec` <= 7200). Run act: `ask:durable.session_roundup`
 (`app/run_acts.py`), its own family, tier 2 (design default), shadow bids (not in `BINDING_FAMILIES`).
 Contract: `orion/schemas/session_roundup_run.py`. Deploy order: orion-sql-writer, orion-actions,
 orion-cortex-orch, then orion-durable-runs, then orion-hub last.
@@ -953,7 +953,9 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   folds now at any hour and returns the page and its check without publishing; `dry_run=false` publishes a
   passing page. Offline from the host: `scripts/core_page_dry_run.py --page juniper|origin|lately`.
 - **Health:** `/health` -> `core_page_fold` (page:juniper's last decision, version, check; never the page
-  text) and `core_page_folds` (the same, per page slug).
+  text) and `core_page_folds` (the same, per page slug). From another container, use
+  `http://orion-athena-durable-runs:8121` in place of `http://localhost:8124`. The next tick replaces the error; the
+  host's journal keeps it longer: `journalctl CONTAINER_NAME=orion-athena-durable-runs -g core_page_fold`.
 - **Flattening guard (#3553):** before a page is published, the fold checks it against the previous
   version. A fold that drops a pinned quote of Juniper's words is rejected (`dropped_pinned_quote`). A quote
   is pinned while a record in the fold's sources holds it as her own words (a person fact, a stance, her chat
@@ -1322,7 +1324,7 @@ Kill switch: `TEMPORAL_SELF_NOW_ENABLED=false` (both now routes 404; salience an
 Every 15 minutes `app/experience_graph.py` turns records the organs already stored into rows of `experience_edge`: one
 thing joined to another by an exact stored id. Kinds: `cites`, `caused`, `about`. Both ends use the one `kind:id` form
 (`orion/refs.py:canonical_ref`). The organs write nothing extra, so a link can never fail an organ's own write, and
-`observed_at` is the record's own time.
+`observed_at` is when the link could first be known, so a replay of a past moment never sees it early.
 
 | Writer | Reads | Links |
 |---|---|---|
@@ -1332,6 +1334,17 @@ thing joined to another by an exact stored id. Kinds: `cites`, `caused`, `about`
 | `curiosity` | `per_prior`, focus refs | run -> about -> belief or ref |
 | `cites` | Prime's `experience_use` rows | Prime's thought -> cites -> experience |
 | `held` | reverie questions, wants, dreams | question -> caused -> run; want and dream -> cites |
+| `sight` | `vision_office_session`, closed visits only | room sighting -> about -> the visit it was seen in; visit -> cites -> who came and went |
+
+`sight` links no furniture and no names. Nearly every room sighting names the same door, chair, desk and table. A sighting
+outside a visit gets no link, and so does a stored visit that is a cut-down copy of another. So do the
+visits of 2026-11-15 and 11-16: the camera read a pile of boxes as a person (issue #5294). The planned replay of the working
+context never reads these links (`NOT_GRADED` in `orion/working_context/replay.py`): they came after its test was fixed. The
+explorer follows them.
+
+Is it dead, or is it quiet? `GET /health` -> `experience_graph.last.links.sight`, for the last 4 days: `sources` counts visits and
+`read` counts the links they gave. 0 and 0: nobody was seen. Visits and `read` 0: the diary rows are missing, and each pass logs
+`experience_links_starved`. No `sight` entry or `failed`: the writer. Nothing sends an alert.
 
 A match that rests only on a name is never a link. Reading concepts stay inside the reading organ for that reason. The
 first pass of each writer reads 180 days and marks those rows `backfill:<writer>`; rows from later records are `earned`.
@@ -1387,6 +1400,32 @@ per kind, Prime's now, the metric's baseline).
 Needs `services/orion-sql-db/manual_migration_prime_presence_v1.sql`, then
 `scripts/sql/2026-12-16_grant_orion_durable_runs_prime_presence.sql`. Without them `/health` `prime_presence.last_error` says so,
 Redis keeps the last 200 changes, and nothing else is affected.
+
+### Prime's work agenda, as rows (issue #5158)
+
+`app/prime_agenda.py`, `PRIME_AGENDA_RECORDER_ENABLED` (ships `true`). orion-mind keeps the agenda in Redis (`orion:prime:agenda`).
+This service copies each item whose `rev` grew to `prime_agenda_item`: at once after a message on `orion:prime:agenda`, and every
+minute, so a lost message loses nothing. An older `rev` never writes over a newer one. Rows are kept; nothing deletes them.
+
+`/health` `prime_agenda`: `missed_total` counts items that were never stored (gaps in `n` within an `epoch`). `end_unknown_total`
+counts rows that are still open while Redis no longer holds the item: how it ended was never stored. `agenda_held: false` means that
+Redis holds no agenda, so nothing could be copied.
+
+**Findings in the chronicle.** Each finding that came on the agenda is one `exploration_finding` experience: its id and its label. Only
+an unusual change a sentinel saw (a `deviation`) also carries `surprise_kind`, `surprise_nats` and `independent`. Before a window is
+stored, `orion/temporal_self/sentinel_guard.py` refuses a row whose surprise is in an unknown unit, and a finding that says it was
+independent when its look does not show that. The rest of the window is stored; `/health` `temporal_self_chronicle.events_refused`
+says which rows and why. `scripts/check_sentinel_guard_live.py` asks the same of every stored row. No deploy runs it: run it by hand after one that touches
+a writer of the chronicle.
+
+**The hunger road.** `SENTINEL_HUNGER_ROAD` (ships `false`): while it is false, no such finding is in `GET /temporal-self/hunger` or in
+what the relief learner reads. When true, only those with `independent` true are, and the reply says `"sentinel_hunger_road": true`.
+A reply without that field means false. This switch alone opens the needs read, the relief learner and Prime's surprise message here.
+orion-mind has the same setting for its own hunger, and an older orion-mind refuses the new field: deploy its check first, then open both.
+
+Needs `services/orion-sql-db/manual_migration_prime_agenda_v1.sql`, then
+`scripts/sql/2026-12-16_grant_orion_durable_runs_prime_agenda.sql`. Without them `last_error` says so, the chronicle skips the kind,
+and nothing else is affected.
 
 ## Body: the `physiology` node (2026-10-23, body economy Patch A3, no reader yet; prices Patch B2)
 
@@ -1717,6 +1756,16 @@ Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Rea
    It must wake one within 30 minutes: an orion-mind without the `attention.win` rule also wakes on it, but at 90 minutes. So
    deploy orion-mind first. If no offer wakes Prime in 24 hours the reader stops. Fix the cause, then set a new `ATTENTION_WIN_TEST_ID` and restart.
 5. **The end:** 166 counted wins, or 45 days that count.
+6. **The result** (issue #5221). Rules: `orion/attention/win_report.py`, fixed while the test ran. Command:
+   `evals/attention_win_report.py`. `--dry-run` is safe at any time: it prints totals and reads no arm. `--final --out <dir>`
+   refuses until the test is over and its last window has closed. It then stores each win's four descriptions
+   (`question2_choices`), grades the moves with one local 27B through cortex (verb `attention_win_match`), and writes the
+   report with the decision the design requires. `grades.json` in that folder keeps every prompt, answer, call count and GPU lease.
+   `--rehearse --out <dir>` runs the whole grading path on made-up moves and reads no table: run it once after that build.
+   If the 27B's GPU seat never comes free, no report is written and nothing is decided: run it again. If the pool asks for the
+   seat back, grading goes on for at most 9 more minutes, less when the pool's own deadline is sooner. Then it stops: run the same
+   command again for the rest. Answers are kept. To use another model, a person
+   names it and its seat: `--grader-model`, `--grader-lane`. The report names the model and the seat. Orion cannot read either file yet: issue #5245. Before `--final`, orion-cortex-exec and orion-cortex-orch must run a build that has that verb.
 
 **Blind.** Orion reads this service's logs and `/health`, so both say only how many wins were seen today, errors by type, and
 whether the clock started or the reader stopped.

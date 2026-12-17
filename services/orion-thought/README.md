@@ -241,7 +241,8 @@ the worst case. Pair any rollout (`ORION_THOUGHT_MIND_ENRICHMENT_ENABLED=true`)
 with a turn-level budget/circuit-breaker on the caller.
 
 Everything fails open: Mind unconfigured / unreachable / slow / low-quality →
-byte-identical to today's stance behavior.
+byte-identical to today's stance behavior. A call that fails is still stored in `mind_runs`, with `ok=false`,
+`error_code` `mind_http_timeout` or `mind_http_failed`, and `caller_waited_ms` in `timing_ms_by_phase` (issue #5295).
 
 ## "My day" cue for stance_react (Temporal Self patch 4)
 

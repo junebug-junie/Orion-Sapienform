@@ -15,6 +15,9 @@ Sources, all Orion's own records of that time:
 Every query runs through ReadOnlyPsql (orion_readonly role, READ ONLY transaction), like
 `turn-steps`. Ids printed here are citable in a `[lived_record]` sentence as ``journal:<id>`` and
 ``chat:<id>``; the reminiscence check resolves them with ``day_sql``.
+
+It also says how many distilled memories are about these days and which command lists them
+(``orion/dig/memories.py``); it prints none of them.
 """
 
 from __future__ import annotations
@@ -139,6 +142,7 @@ class DaysRead:
     entries: list[Entry] = field(default_factory=list)
     chats: list[dict[str, str]] = field(default_factory=list)
     arcs: dict[str, list[dict[str, Any]] | str] = field(default_factory=dict)  # day -> arcs, or why UNREAD
+    memories: int | str | None = None  # distilled memories about these days, or why UNREAD; None = not asked
 
 
 def parse_counts(rows: Iterable[dict[str, str]]) -> dict[str, dict[str, int]]:
@@ -194,6 +198,11 @@ def render(r: DaysRead) -> list[str]:
     if r.clamped_from:
         lines.append(f"  from {r.start}, not {r.clamped_from}: your records start {RECORDS_FROM} (the days before "
                      "were lost in a storage failure)")
+    if isinstance(r.memories, str):
+        lines.append(f"  distilled memories about these days: UNREAD ({r.memories[:120]})")
+    elif r.memories is not None:
+        lines.append(f"  distilled memories about these days: {r.memories}. Opening them is your choice: "
+                     f"`dig days {r.start} {r.end} memories`")
     if not any(r.counts.values()):
         lines.append("  nothing recorded in these days (a gap in your records, not proof nothing happened)")
     rank = {k: i for i, k in enumerate(KIND_ORDER)}

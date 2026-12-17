@@ -112,7 +112,7 @@ def digest(*, since: int, cursor: int, new_events: list[dict], tangents: dict[st
     """What changed since the cursor. Deterministic: same input, same output.
     sessions: [{session_id, state, prs?, title?}] (live sessions with their snapshot facts)."""
     handoffs = [{k: e.get(k) for k in ("at", "lineage", "from_session", "spawn_id", "page_path", "budget_kind",
-                                       "prompts", "context_share", "window", "reason", "context_latched",
+                                       "prompts", "context_tokens", "context_share", "window", "reason", "context_latched",
                                        "machine_prompts", "parked", "seconded")}
                 for e in new_events if e.get("kind") == "handoff"]
     parked_ids = [e["tangent_id"] for e in new_events if e.get("kind") == "tangent_parked" and e.get("tangent_id")]
@@ -178,8 +178,10 @@ def render_digest(d: dict[str, Any]) -> str:
     """The digest as short plain lines, for `scripts/universe digest`."""
     lines = [f"digest since {d['since']} -> cursor {d['cursor']} ({d['counts']['events']} events)"]
     for h in d["handoffs"]:
+        tokens = h.get("context_tokens")  # the share is of a guessed window, so it is not shown here
+        context = f"{tokens:,} tokens" if isinstance(tokens, int) else "size not recorded"
         lines.append(f"handoff: {h.get('from_session')} -> spawn {h.get('spawn_id')} (lineage {h.get('lineage')}, "
-                     f"{h.get('budget_kind')}, {h.get('prompts')} prompts, context {h.get('context_share')})")
+                     f"{h.get('budget_kind')}, {h.get('prompts')} prompts, context {context})")
     for r in d.get("handoffs_refused") or []:
         times = f" x{r['count']}" if (r.get("count") or 1) > 1 else ""
         lines.append(f"handoff refused{times}: {r.get('from_session')} (lineage {r.get('lineage')}): {r.get('reason')}")

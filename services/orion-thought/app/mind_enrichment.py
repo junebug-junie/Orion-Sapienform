@@ -8,6 +8,7 @@ ThoughtEventV1 and reconciles this coloring. Everything fails open.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID, uuid4
@@ -18,7 +19,7 @@ from orion.core.bus.http_health import AsyncHopTimingTransport, normalize_id_pat
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.mind.constants import MIND_RUN_ARTIFACT_SCHEMA_ID
-from orion.mind.v1 import MindRunPolicyV1, MindRunRequestV1, MindRunResultV1
+from orion.mind.v1 import MindHandoffBriefV1, MindRunPolicyV1, MindRunRequestV1, MindRunResultV1
 from orion.schemas.mind.artifact import MindRunArtifactV1
 from orion.schemas.thought import StanceReactRequestV1
 
@@ -389,13 +390,38 @@ def _mind_transport() -> httpx.BaseTransport | None:
     return None
 
 
+# How long the caller waited before it gave up. Mind's own slot_wait_ms is lost with its answer.
+CALLER_WAITED_KEY = "caller_waited_ms"
+
+
+def mind_call_failure_result(exc: BaseException, *, waited_ms: float, timeout_sec: float) -> MindRunResultV1:
+    """The result to store when Mind's answer never reached us (issue #5295). Same error codes as cortex-orch's
+    ``build_synthetic_mind_http_failure_result``. Holds the error's type, not its text: a parse error quotes content."""
+    exc_type = type(exc).__name__
+    timed_out = isinstance(exc, httpx.TimeoutException)
+    return MindRunResultV1(
+        mind_run_id=uuid4(),
+        ok=False,
+        error_code="mind_http_timeout" if timed_out else "mind_http_failed",
+        diagnostics=["orion-thought got no usable answer from /v1/mind/run", f"exc_type={exc_type}", f"timeout_sec={timeout_sec:g}"],
+        # No summary_one_paragraph: Hub shows that field as "Mind summary", and Mind said nothing.
+        brief=MindHandoffBriefV1(
+            machine_contract={"mind.caller_http_error_type": exc_type},
+            mind_quality="error",
+        ),
+        mind_quality="error",
+        timing_ms_by_phase={CALLER_WAITED_KEY: waited_ms},
+    )
+
+
 async def run_mind_for_thought(
     req: "MindRunRequestV1",
     *,
     settings: Any,
     correlation_id: str,
 ) -> "MindRunResultV1 | None":
-    """POST the Mind request; return the parsed result or None (fail-open)."""
+    """POST the Mind request. Never raises. A failed call returns an ``ok=False`` result, so it is stored like any
+    other run; ``select_mind_coloring`` gives it no coloring. None only when no Mind address is set."""
     base = (getattr(settings, "mind_base_url", "") or "").rstrip("/")
     if not base:
         logger.warning("mind_enrichment_failed corr=%s reason=unconfigured_base_url", correlation_id)
@@ -419,6 +445,7 @@ async def run_mind_for_thought(
             path_normalizer=normalize_id_path,
         ),
     }
+    asked = time.monotonic()
     try:
         async with httpx.AsyncClient(**client_kwargs) as client:
             resp = await client.post(url, json=req.model_dump(mode="json"))
@@ -434,4 +461,4 @@ async def run_mind_for_thought(
             type(exc).__name__,
             exc,
         )
-        return None
+        return mind_call_failure_result(exc, waited_ms=(time.monotonic() - asked) * 1000.0, timeout_sec=timeout_sec)

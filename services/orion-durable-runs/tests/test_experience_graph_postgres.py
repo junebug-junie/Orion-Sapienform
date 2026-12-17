@@ -122,6 +122,64 @@ def test_every_writer_links_by_exact_id_once_and_marks_what_came_before_it():
     with_db(go)
 
 
+def test_a_room_sighting_is_linked_to_the_visit_it_was_seen_in(caplog):
+    async def go(pool):
+        await seed(pool)
+        at = lambda m: NOW - timedelta(minutes=m)  # noqa: E731
+
+        async def visit(sid, start, end, *, stream="cam0", closed=None, evidence=()):
+            await run_sql(pool, (
+                "INSERT INTO vision_office_session (session_id, stream_id, status, started_at, last_seen_at, ended_at, closed_at,"
+                " evidence_refs) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb)",
+                (sid, stream, "open" if closed is None else "closed", at(start), at(end), at(end),
+                 None if closed is None else at(closed), json.dumps(list(evidence)))))
+
+        async def seen(vid, m, stream="cam0"):
+            await event(pool, f"vision_percept:{vid}", at(m), entities=["chair", "desk", "door", "table"])
+            await run_sql(pool, ("INSERT INTO vision_events (event_id, event_type, entities, created_at, stream_id) VALUES"
+                                 " (%s, 'visual_observation', '[\"chair\"]', %s, %s)", (vid, at(m), stream)))
+
+        # The two days the camera read a pile of boxes as a person: a visit, a sighting and an arrival, none of them linked.
+        box = (NOW - datetime(2026, 11, 16, 12, tzinfo=timezone.utc)).total_seconds() / 60
+        await visit("boxes", box, box - 20, closed=box - 30, evidence=["vision_presence_transition:boxes"])
+        await event(pool, "presence_transition:boxes", at(box))
+        await seen("a-box", box - 5)
+        came = ["vision_presence_transition:came", "vision_presence_transition:never-stored", "thumb:x"]
+        await visit("long", 1620, 1560, closed=1550, evidence=came)
+        await visit("still-here", 20, 15)
+        # Another camera, and an open visit, neither of which makes "long" a copy.
+        await visit("other-room", 1630, 1500, stream="cam9", closed=1490)
+        await visit("never-closed", 1640, 1500)
+        await event(pool, "presence_transition:came", at(1620))
+        for vid, m, stream in (("early", 1600, "cam0"), ("late", 1570, "cam0"), ("empty-room", 1540, "cam0"),
+                               ("street", 1600, "walkway"), ("open", 18, "cam0")):
+            await seen(vid, m, stream)
+        assert (await G.write_links(pool, NOW))["sight"] == {"read": 3, "stored": 3, "refused": 0, "sources": 2}
+        want = {("vision_percept:early", "about", "office_session:long"), ("vision_percept:late", "about", "office_session:long"),
+                ("office_session:long", "cites", "presence_transition:came")}
+        got = {k: r for k, r in (await edges(pool)).items() if r["written_by"] == "sight"}
+        assert set(got) == want
+        # Known only once the visit closed, never at the moment of the sighting.
+        assert {r["observed_at"] for r in got.values()} == {at(1550)}
+        # A day later a cut-down copy of the same visit is stored. It began inside the real one, so it links nothing.
+        await visit("copy", 1590, 1560, closed=100, evidence=came)
+        assert (await G.write_links(pool, NOW))["sight"] == {"read": 3, "stored": 0, "refused": 0, "sources": 2}
+        assert {k for k, r in (await edges(pool)).items() if r["written_by"] == "sight"} == want
+        async with pool.connection() as conn:
+            every, graded = await G.load_links(conn, NOW), await G.load_links(conn, NOW, skip_writers=("sight",))
+        assert len(every) - len(graded) == 3 and not any("office_session:long" in (x.from_ref, x.to_ref) for x in graded)
+        # Visits and no diary rows to join them to is not a quiet week: the counts differ, and it is logged.
+        await run_sql(pool, "DELETE FROM temporal_self_event WHERE source_kind IN ('vision_percept', 'presence_transition')")
+        caplog.clear()
+        assert (await G.write_links(pool, NOW))["sight"] == {"read": 0, "stored": 0, "refused": 0, "sources": 2}
+        assert "experience_links_starved writer=sight sources=2" in caplog.text
+        await run_sql(pool, "DELETE FROM vision_office_session")
+        caplog.clear()
+        assert (await G.write_links(pool, NOW))["sight"] == {"read": 0, "stored": 0, "refused": 0, "sources": 0}
+        assert "starved" not in caplog.text
+    with_db(go)
+
+
 def test_one_broken_source_never_stops_the_others():
     async def go(pool):
         await seed(pool)
@@ -323,6 +381,9 @@ def test_the_replay_counts_by_default_and_refuses_to_grade_early_or_twice(monkey
                 await conn.execute("UPDATE experience_edge SET origin = %s", (origin,))
                 _, _, (read,) = await replay.collect(conn, NOW - timedelta(days=1), NOW + timedelta(days=1), score=True)
                 assert (read.reached, read.reached_earned) == (1, earned)
+            # A writer added after the test was fixed is never graded.
+            await conn.execute("UPDATE experience_edge SET written_by = 'sight'")
+            assert (await replay.collect(conn, NOW - timedelta(days=1), NOW + timedelta(days=1), score=True))[2] == []
         await run_sql(pool, "DELETE FROM experience_edge")
         assert await replay.main([]) == 2 and "has not started" in capsys.readouterr().out
         monkeypatch.setattr(replay, "RESULT", tmp_path / "graded.json")

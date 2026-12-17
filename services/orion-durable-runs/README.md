@@ -1324,7 +1324,7 @@ Kill switch: `TEMPORAL_SELF_NOW_ENABLED=false` (both now routes 404; salience an
 Every 15 minutes `app/experience_graph.py` turns records the organs already stored into rows of `experience_edge`: one
 thing joined to another by an exact stored id. Kinds: `cites`, `caused`, `about`. Both ends use the one `kind:id` form
 (`orion/refs.py:canonical_ref`). The organs write nothing extra, so a link can never fail an organ's own write, and
-`observed_at` is the record's own time.
+`observed_at` is when the link could first be known, so a replay of a past moment never sees it early.
 
 | Writer | Reads | Links |
 |---|---|---|
@@ -1334,6 +1334,17 @@ thing joined to another by an exact stored id. Kinds: `cites`, `caused`, `about`
 | `curiosity` | `per_prior`, focus refs | run -> about -> belief or ref |
 | `cites` | Prime's `experience_use` rows | Prime's thought -> cites -> experience |
 | `held` | reverie questions, wants, dreams | question -> caused -> run; want and dream -> cites |
+| `sight` | `vision_office_session`, closed visits only | room sighting -> about -> the visit it was seen in; visit -> cites -> who came and went |
+
+`sight` links no furniture and no names. Nearly every room sighting names the same door, chair, desk and table. A sighting
+outside a visit gets no link, and so does a stored visit that is a cut-down copy of another. So do the
+visits of 2026-11-15 and 11-16: the camera read a pile of boxes as a person (issue #5294). The planned replay of the working
+context never reads these links (`NOT_GRADED` in `orion/working_context/replay.py`): they came after its test was fixed. The
+explorer follows them.
+
+Is it dead, or is it quiet? `GET /health` -> `experience_graph.last.links.sight`, for the last 4 days: `sources` counts visits and
+`read` counts the links they gave. 0 and 0: nobody was seen. Visits and `read` 0: the diary rows are missing, and each pass logs
+`experience_links_starved`. No `sight` entry or `failed`: the writer. Nothing sends an alert.
 
 A match that rests only on a name is never a link. Reading concepts stay inside the reading organ for that reason. The
 first pass of each writer reads 180 days and marks those rows `backfill:<writer>`; rows from later records are `earned`.

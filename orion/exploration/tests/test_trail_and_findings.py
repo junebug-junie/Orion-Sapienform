@@ -98,6 +98,11 @@ def test_connection_is_a_stored_path_between_two_opened_records():
     for part, whole in (("project_step", "project:p"), ("orion_want", "want:w"), ("curiosity_run", "organ:curiosity_run")):
         a, b = f"{part}:a", f"{part}:b"
         assert findings.connection(trail(opened(a, whole), opened(whole, a, b), opened(b, whole))) is None
+    visit = trail(opened("vision_percept:a", "office_session:v"), opened("office_session:v", "vision_percept:b", "presence_transition:c"),
+                  opened("vision_percept:b"), opened("presence_transition:c"))
+    assert findings.connection(visit) is None              # two sightings of one visit, or a sighting and who came
+    across = trail(opened("vision_percept:a", "office_session:v"), opened("office_session:v", "memory_episode:m"), opened("memory_episode:m"))
+    assert findings.connection(across) is not None         # what was seen, and a memory that names the visit
     about = trail(opened("memory_episode:a", "project:p"), opened("project:p", "memory_episode:b"), opened("memory_episode:b"))
     assert findings.connection(about) is not None          # two memories about one project
 

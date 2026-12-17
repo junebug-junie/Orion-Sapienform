@@ -62,7 +62,7 @@ A separate agent reviewed the first commit and found six real faults. All are fi
 
 The migration adds one column that may be empty. The post-pull run applies it before the rebuilds. No new grant is needed.
 
-A pull would rebuild 2 services, one at a time: durable-runs, mind. Most only share a file with this change.
+A pull would rebuild two services, one at a time: orion-durable-runs, then orion-mind. Each is down about 10 to 25 seconds.
 
 Nothing new to set in `.env`.
 

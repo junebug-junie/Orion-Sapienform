@@ -404,8 +404,8 @@ def mind_call_failure_result(exc: BaseException, *, waited_ms: float, timeout_se
         ok=False,
         error_code="mind_http_timeout" if timed_out else "mind_http_failed",
         diagnostics=["orion-thought got no usable answer from /v1/mind/run", f"exc_type={exc_type}", f"timeout_sec={timeout_sec:g}"],
+        # No summary_one_paragraph: Hub shows that field as "Mind summary", and Mind said nothing.
         brief=MindHandoffBriefV1(
-            summary_one_paragraph=f"orion-thought got no usable answer from Mind after {waited_ms / 1000.0:.0f} s ({exc_type}).",
             machine_contract={"mind.caller_http_error_type": exc_type},
             mind_quality="error",
         ),

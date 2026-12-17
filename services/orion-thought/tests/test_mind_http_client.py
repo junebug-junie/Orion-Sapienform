@@ -65,6 +65,7 @@ async def test_timeout_fails_open(monkeypatch):
     assert (result.ok, result.error_code, result.mind_quality) == (False, "mind_http_timeout", "error")
     assert 50 <= result.timing_ms_by_phase[mind_enrichment.CALLER_WAITED_KEY] < 5000
     assert mind_enrichment.select_mind_coloring(result) is None
+    assert result.brief.summary_one_paragraph is None  # the failure is not a Mind reading
 
 
 @pytest.mark.asyncio

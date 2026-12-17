@@ -53,6 +53,7 @@ Live Mind runs come from orion-thought, not cortex. All 14 days of stored runs h
 - `services/orion-mind/app/main.py`: the skip
 - `scripts/sql/2026-12-16_grant_orion_readonly_mind_run_phase.sql`: the view
 - `.github/workflows/orion-readonly-blind-guard.yml`: runs the view test on a real Postgres
+- `services/orion-sql-writer/tests/test_mind_run_failure_integration.py` and its workflow: a failed call from orion-thought, through the real writer, to the view
 - READMEs and tests for both services
 
 ## Schema / bus / API changes
@@ -77,6 +78,9 @@ Skip removed on purpose -> 2 tests fail
 Early connection check removed on purpose -> the 300 KB case fails
 View join put back on purpose -> 1 test fails
 Failed result removed on purpose -> 5 tests fail
+orion-thought's published envelope -> sql-writer -> the view's query, throwaway Postgres 15 -> 1 passed
+caller_waited_ms renamed in orion-thought only -> that test fails
+services/orion-mind/tests/test_mind_run_off_event_loop.py in the deployed orion-mind image -> 9 passed
 ```
 
 ## Evals run
@@ -99,9 +103,18 @@ No image built for deploy. Python only, no dependency change. The reviewer ran t
 
 A subagent reviewed by hand. The review skill was not used.
 
+Orion's review, round 1:
+
+- Finding: nothing tested the path from orion-thought's envelope to the row that Orion reads.
+  - Fix: one test runs all three parts.
+  - Evidence: it passes, and fails when the key is renamed on one side.
+- Finding: the failure sentence sat in `summary_one_paragraph`. The Hub shows that field as "Mind summary" and does not check the quality.
+  - Fix: the field stays empty. The error code and diagnostics say what happened.
+  - Evidence: a test asserts it is empty.
+
 ## Restart required
 
-Only with Juniper's yes, in this order:
+Only with Juniper's yes. A pull on the primary checkout can rebuild both services at once, so step 1 comes before the pull. It is safe with the old code: it adds one column at the end and no rows. In this order:
 
 1. Replace the live view `orion_scope.mind_run_phase` with the SQL file.
 2. `scripts/safe_docker_build.sh orion-mind up -d --build`. Read `/health` first and wait for `mind_runs_in_progress` to be false in both lanes.
@@ -110,8 +123,8 @@ Only with Juniper's yes, in this order:
 ## Risks / concerns
 
 - Severity: low
-- Concern: if orion-thought is deployed before the view, failed rows exist that Orion cannot see.
-- Mitigation: apply the view first.
+- Concern: if orion-thought is deployed before the view, Orion cannot see the failed rows until the view is applied. No row is lost. Nothing enforces the order (issue #4040).
+- Mitigation: apply the view before the pull.
 
 ## PR link
 

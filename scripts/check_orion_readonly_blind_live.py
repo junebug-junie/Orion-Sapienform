@@ -59,6 +59,8 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_exploration.sql",
                # How Mind's runs went, with no claim or message text (issue #5281).
                ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_mind_run_phase.sql",
+               # How far the attention winner test is, rounded, with no win in it (issue #5339).
+               ROOT / "scripts/sql/2026-12-17_grant_attention_test_progress.sql",
                # Orion's own choices, with the experiment fields hidden.
                ROOT / "scripts/sql/2026-12-17_grant_orion_readonly_personality_choice.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:

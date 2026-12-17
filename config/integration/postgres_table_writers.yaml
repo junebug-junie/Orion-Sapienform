@@ -443,6 +443,9 @@ services:
     - name: public.attention_contest_gap
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/attention_win_offers.py
+    - name: public.attention_test_progress
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-durable-runs/app/attention_win_offers.py
     - name: public.attention_win_offer
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-durable-runs/app/attention_win_offers.py

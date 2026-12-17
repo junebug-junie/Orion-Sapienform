@@ -6,6 +6,7 @@ from __future__ import annotations
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -15,6 +16,7 @@ from app.prime_thought_attention import store_thought  # noqa: E402
 from orion.prime.attention_line import PrimeThoughtAttentionV1  # noqa: E402
 
 MIGRATION = REPO_ROOT / "services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql"
+READS = REPO_ROOT / "services/orion-sql-db/manual_migration_prime_thought_attention_reads_v1.sql"
 
 
 def test_a_thought_is_stored_once_with_unknown_kept_unknown():
@@ -22,15 +24,25 @@ def test_a_thought_is_stored_once_with_unknown_kept_unknown():
         import temporal_self_fixture_db as fdb
 
         async with pool.connection() as conn:
-            for s in fdb.statements(MIGRATION.read_text()):
+            for s in fdb.statements(MIGRATION.read_text() + READS.read_text()):
                 await conn.execute(s)
         rec = PrimeThoughtAttentionV1(thought_id="t1", thought_at=datetime.now(timezone.utc), woke_ref="x:1",
-                                      event_refs=["x:1", "y:2"], line_absent="nothing won attention")
+                                      event_refs=["x:1", "y:2"], line_absent="nothing won attention", prime_reads=["A", "B"])
         assert await store_thought(pool, rec) is True
         assert await store_thought(pool, rec.model_copy(update={"did_something": True})) is False
         async with pool.connection() as conn:
             [row] = await (await conn.execute("SELECT * FROM prime_thought_attention")).fetchall()
         assert row["did_something"] is None and row["event_refs"] == ["x:1", "y:2"] and row["woke_ref"] == "x:1"
+        assert row["prime_reads"] == ["A", "B"]
+        # This service's own switches join the list, so turning the now off here is seen too. An unknown list stays unknown.
+        for n, on, sent in (("t2", True, ["A"]), ("t3", False, ["A"]), ("t4", True, None), ("t5", True, [f"N{i:02d}" for i in range(75)])):
+            s = SimpleNamespace(temporal_self_now_enabled=on)
+            await store_thought(pool, rec.model_copy(update={"thought_id": n, "prime_reads": sent}), s)
+        async with pool.connection() as conn:
+            got = {r["thought_id"]: r["prime_reads"] for r in
+                   await (await conn.execute("SELECT thought_id, prime_reads FROM prime_thought_attention")).fetchall()}
+        assert "durable-runs: the now=on" in got["t2"] and "durable-runs: the now=off" in got["t3"] and got["t4"] is None
+        assert got["t5"] is None  # 75 and this service's nine are past the cap: the row is kept, its list is not
 
     with_db(go)
 
@@ -43,7 +55,7 @@ def test_the_table_itself_refuses_both_or_neither_and_has_exactly_the_record_s_c
         import temporal_self_fixture_db as fdb
 
         async with pool.connection() as conn:
-            for s in fdb.statements(MIGRATION.read_text()):
+            for s in fdb.statements(MIGRATION.read_text() + READS.read_text()):
                 await conn.execute(s)
             cols = await (await conn.execute("SELECT attname FROM pg_attribute WHERE attrelid = 'prime_thought_attention'::regclass"
                                              " AND attnum > 0 AND NOT attisdropped")).fetchall()
@@ -78,7 +90,7 @@ def test_the_route_refuses_a_bad_record_names_the_missing_migration_and_stores_a
             await main.prime_thought_attention(good)
         assert missing.value.status_code == 503 and MIGRATION.name in missing.value.detail
         async with pool.connection() as conn:
-            for s in fdb.statements(MIGRATION.read_text()):
+            for s in fdb.statements(MIGRATION.read_text() + READS.read_text()):
                 await conn.execute(s)
         assert await main.prime_thought_attention(good) == {"stored": True}
         assert await main.prime_thought_attention(good) == {"stored": False}

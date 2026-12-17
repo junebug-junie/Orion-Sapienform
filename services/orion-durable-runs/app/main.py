@@ -885,11 +885,17 @@ async def lifespan(app: FastAPI):
                 logger.warning("attention_win_reader_not_started reason=%s", "no_market" if market is None else "no_db")
             else:
                 from app.attention_win_offers import AttentionWinOffers
+                from orion.prime.reads import open_test_id
 
-                attention_wins = AttentionWinOffers(
-                    test_id=_settings.attention_win_test_id, tick_sec=_settings.attention_win_offers_tick_sec,
-                    pool_getter=lambda: _checkpointer_cm, market_getter=lambda: market)
-                _attention_wins_task = asyncio.create_task(attention_wins.run(_stop))
+                try:
+                    test_id = open_test_id()
+                except Exception as exc:  # noqa: BLE001 -- no test is better than one under a made-up id
+                    logger.error("attention_win_reader_not_started reason=no_test_id err=%s", type(exc).__name__)
+                else:
+                    attention_wins = AttentionWinOffers(
+                        test_id=test_id, tick_sec=_settings.attention_win_offers_tick_sec,
+                        pool_getter=lambda: _checkpointer_cm, market_getter=lambda: market)
+                    _attention_wins_task = asyncio.create_task(attention_wins.run(_stop))
         if _settings.orion_core_pages_enabled:
             if rpc_bus is None and _checkpointer_cm is None:
                 logger.warning("core_page_fold_not_started reason=no_bus_no_db (nothing can record it)")
@@ -1808,10 +1814,11 @@ async def prime_thought_attention(body: dict) -> dict[str, bool]:
     except ValidationError as exc:
         raise HTTPException(422, exc.errors(include_url=False, include_context=False)) from exc
     try:
-        return {"stored": await store_thought(_checkpointer_cm, rec)}
+        return {"stored": await store_thought(_checkpointer_cm, rec, _settings)}
     except (UndefinedColumn, InvalidColumnReference) as exc:  # an older table, which IF NOT EXISTS keeps as it was
         raise HTTPException(503, "prime_thought_attention has an old shape (a missing column or key); compare it with "
-                                 "services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql") from exc
+                                 "services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql and "
+                                 "manual_migration_prime_thought_attention_reads_v1.sql") from exc
     except (UndefinedTable, InsufficientPrivilege) as exc:
         raise HTTPException(503, "apply services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql, then "
                                  "scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql") from exc

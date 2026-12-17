@@ -255,6 +255,12 @@ def test_a_hidden_column_is_really_tried_and_not_only_asked_about():
         assert {"public.scout_look.picked_by", "public.scout_look.reach", "public.exploration_work.mode", "public.experience_shown_shuffle.shuffled"} <= set(tried)
 
 
+def test_the_attention_test_progress_grant_is_checked_forward_and_opens_nothing_else():
+    g = _gate()
+    path = ROOT / "scripts/sql/2026-12-17_grant_attention_test_progress.sql"
+    assert path in g.GRANT_FILES and g.granted_relations(path.read_text()) == ["public.attention_test_progress"]
+
+
 def test_the_layer2_grant_is_checked_forward():
     """An unapplied read grant on the hourly table fails the live gate instead of staying quiet."""
     g = _gate()

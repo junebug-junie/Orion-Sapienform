@@ -97,3 +97,18 @@ def test_the_trial_ends_at_166_wins_or_45_days_that_count(counted, days, gaps, o
     start = T - timedelta(days=days)
     g = [(start + timedelta(hours=a), start + timedelta(hours=b)) for a, b in gaps]
     assert wo.trial_is_over(started_at=start, now=T, counted=counted, gaps=g) is over
+
+
+def test_a_change_in_what_prime_reads_ends_the_test_unless_it_had_ended_before():
+    start = datetime(2026, 12, 16, tzinfo=timezone.utc)
+    change = start + timedelta(days=3)
+    late = start + timedelta(days=60)
+
+    def state(**kw):
+        return wo.trial_state(**{"started_at": start, "now": late, "counted_at": [], "gaps": [], "changed_at": change, **kw})
+    assert state() == "changed"  # for good: the 45 days passing later does not make it a finished test
+    assert state(changed_at=None) == "over" and state(changed_at=None, now=change) == "running"
+    assert state(counted_at=[start + timedelta(minutes=i) for i in range(wo.TARGET_COUNTED)]) == "over"
+    assert state(counted_at=[change + timedelta(minutes=i) for i in range(1, 200)]) == "changed"
+    assert wo.read_by_one_prime(change - 2 * timedelta(hours=1), change) and not wo.read_by_one_prime(change - timedelta(hours=1), change)
+    assert wo.read_by_one_prime(late, None)

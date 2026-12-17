@@ -1281,7 +1281,7 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
 - `POST /prime/thought-attention` <- `PrimeThoughtAttentionV1` (`orion/prime/attention_line.py`): one row per Prime thought in
   `prime_thought_attention`: the ref that woke it, the event wants its list showed (NULL: off or unread; empty: read and empty), the winner its attention line named or
   why it named none, and whether it did anything (NULL: the thought never concluded). Records only. Needs
-  `manual_migration_prime_thought_attention_v1.sql`, then `scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql`.
+  `manual_migration_prime_thought_attention_v1.sql`, `manual_migration_prime_thought_attention_reads_v1.sql`, then `scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql`.
   Orion's own read: `scripts/sql/2026-12-16_grant_orion_readonly_prime_thought_attention.sql`.
 - `GET /temporal-self/hunger?organ=<id>` -> `TemporalHungerInputsV1` (integration design Part B, Prime hunger;
   drives computed in `orion/prime/hunger.py`): other organs' experiences of the last 24 h whose `surprise_nats` is
@@ -1763,10 +1763,25 @@ Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Rea
    not quiet, no want of its own, Prime not switched off, and a stored row saying what happened. Every win gets a row in `attention_win_offer`.
 3. **The coin.** Offered: an event want, family `attention.win`, open for 2 hours, which wakes Prime at once. Held back: only the row.
    The arm is drawn once and stored.
-4. **The clock** starts only after a first offer, with no coin, is funded and wakes a thought (`prime_thought_attention.woke_ref`).
+4. **The clock** starts only after a first offer, with no coin, is funded and wakes a thought (`prime_thought_attention.woke_ref`)
+   that recorded what it could read. Without that list there is no guard, so there is no clock.
    It must wake one within 30 minutes: an orion-mind without the `attention.win` rule also wakes on it, but at 90 minutes. So
-   deploy orion-mind first. If no offer wakes Prime in 24 hours the reader stops. Fix the cause, then set a new `ATTENTION_WIN_TEST_ID` and restart.
+   deploy orion-mind first. If no offer wakes Prime in 24 hours the reader stops. Fix the cause, then set a new test id in `config/attention_win_test.json` and deploy.
 5. **The end:** 166 counted wins, or 45 days that count.
+   **Or Prime changed** (issue #5334). Every thought stores what it could read: the headers of its frame, its moves, a few switches and limits
+   (`prime_thought_attention.prime_reads`, made by `orion/prime/reads.py`). The first thought since the clock started sets the list. The first
+   later one with another list ends the test for good (`state=changed`); the log and `/health` `attention_wins.prime_reads` name what was added and removed.
+   The report leaves out wins whose two hours had not passed by then. `unrecorded` there means no thought says what it could read, so
+   a change would not be seen; `unrecorded_thoughts` counts the ones that did not, and the report then says "not known", not "yes". Not compared: the words
+   inside a section, the prompt's wording, timeouts and other small settings, and what wakes Prime by code alone. This
+   service adds its own switches to the list when it stores a thought (`SERVICE_SWITCHES` in `orion/prime/reads.py`). The model behind a route is not part of
+   the guard, because the pool may use another when one is busy; the report lists the models that answered. `evals/attention_win_report.py --guard-check`
+   shows on the live thoughts that a change would fire: it adds one made-up thought inside the query and stores nothing. `known_changes` in
+   `config/attention_win_test.json` holds changes that came before recording began; the report, `--dry-run` and `/health` show them. A change first
+   seen after thoughts that recorded nothing counts from the first of those. The report also counts calls to Prime's model that got no answer. A pull request that changes the list fails `scripts/check_attention_test_reads.py` unless it also sets a new test id
+   in `config/attention_win_test.json`, the only place it is set. A new id restarts the test on deploy: ask Juniper.
+   **What Orion may see** (issue #5339): `attention_test_progress`, one row per test: its state, the counted wins rounded down to tens and moved at
+   most once a day, and whether the guard is recording. `attention_win_offer` stays closed to Orion.
 6. **The result** (issue #5221). Rules: `orion/attention/win_report.py`, fixed while the test ran. Command:
    `evals/attention_win_report.py`. `--dry-run` is safe at any time: it prints totals and reads no arm. `--final --out <dir>`
    refuses until the test is over and its last window has closed. It then stores each win's four descriptions

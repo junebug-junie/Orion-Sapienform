@@ -218,3 +218,32 @@ def test_a_hung_store_costs_one_short_wait_and_neither_the_thought_nor_its_state
     assert len(took) == 1 and 0.2 < took[0] < 2.0
     assert "prime_thought_attention_unstored" in caplog.text
     assert rt.state.thoughts_total == 1 and saves[-1] == 1
+
+
+# --- what Prime could read, so the attention winner test knows which Prime it measured (issue #5334) ----------------
+
+def test_each_thought_records_what_it_could_read_and_a_switch_shows():
+    rt = _rt()
+    [rec] = _recorded(rt, IDLE)
+    assert {"YOUR CONCERNS", "BODY"} <= set(rec["prime_reads"]) and rec["prime_reads"] == sorted(rec["prime_reads"])
+    other = _rt()
+    other.s = SimpleNamespace(**{**vars(other.s), "PRIME_CONCERN_EVIDENCE_CLOCK_ENABLED": True})
+    [rec2] = _recorded(other, IDLE)
+    assert set(rec2["prime_reads"]) - set(rec["prime_reads"]) == {"switch: a kept concern still ages"}
+
+
+def test_a_list_that_can_not_be_built_costs_no_thought(monkeypatch):
+    rt = _rt()
+
+    def broken(*a):
+        raise ValueError("no")
+    monkeypatch.setitem(type(rt)._prime_reads.__globals__, "prime_reads", broken)  # another test may have imported app again
+    [rec] = _recorded(rt, IDLE)
+    assert rec["prime_reads"] is None and rec["did_something"] is False
+
+
+def test_a_list_past_the_cap_costs_the_list_and_not_the_record(monkeypatch):
+    rt = _rt()
+    monkeypatch.setitem(type(rt)._prime_reads.__globals__, "prime_reads", lambda *a: [f"N{i}" for i in range(81)])
+    [rec] = _recorded(rt, IDLE)
+    assert rec["prime_reads"] is None and rec["did_something"] is False

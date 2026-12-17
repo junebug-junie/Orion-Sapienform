@@ -4187,15 +4187,18 @@ Trace per row: `door`, `door_reason`, `door_judged_at`, `door_judge_model`, `doo
 
 ### Office visits get attention and one curious message (`scripts/office_reach_out.py`)
 
-**What it does.** When Juniper (probably) spends a few minutes in the office, Orion asks her in Hub
+**What it does.** When Juniper (probably) spends a minute or more in the office, Orion asks her in Hub
 chat what she is up to. Orion writes the message through the real unified turn. Under it, the camera's
 own notes are delivered as recorded: the times, what it saw, and who it probably was ("probably you.
 That is a guess"). One message per visit, every visit (Juniper, 2026-11-05). Office camera design
 step C (`docs/superpowers/specs/2026-11-05-office-camera-attention-and-reach-out-design.md`).
 
 - **Source.** `vision_office_session` (orion-sql-writer, step B). A visit qualifies when its timeline has
-  `HUB_OFFICE_REACH_OUT_MIN_ENTRIES` (4) entries over `HUB_OFFICE_REACH_OUT_MIN_MINUTES` (3).
-- **Gates.** No daily cap or cooldown (`skip_rate_gates`). Turn-in-flight, recent-chat, quiet hours and
+  `HUB_OFFICE_REACH_OUT_MIN_ENTRIES` (4) entries over `HUB_OFFICE_REACH_OUT_MIN_MINUTES` (1). The length runs to the last presence row or caption,
+  not to the clock. A visit that qualified once stays pending until it is told or 12 h old, also after a
+  Hub restart (its decision row), even if it is later measured shorter (issue #5302).
+  A hold that runs out writes one last decision row, reason `held_expired` (not when the visit turned out not to be Juniper's).
+- **Gates.** No cooldown (`skip_rate_gates`). The one daily cap (since 2026-11-10), turn-in-flight, recent-chat, quiet hours and
   arousal strained hold it; it retries next tick. Orion answering PASS, or a message with no question,
   is retried up to `HUB_OFFICE_REACH_OUT_MAX_ATTEMPTS` (3) times, then dropped.
 - **Once only.** `vision_office_session.reached_out_at` is claimed just before delivery and released if

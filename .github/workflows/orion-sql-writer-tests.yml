@@ -350,6 +350,26 @@ jobs:
             echo "project step close Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
             exit 1
           fi
+      # `dig days <start> <end> memories` (issue #5290): the real memory migrations, a copy of the live chat
+      # columns, then the real query: Denver day
+      # edges, which chat is printed, the write day. Creates and drops its own schema in a database of its own.
+      - name: Run distilled memories view Postgres test (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/dig_memories_test
+        run: |
+          set -o pipefail
+          python - <<'PY'
+          import psycopg2
+          conn = psycopg2.connect("postgresql://postgres:postgres@localhost:5432/conjourney")
+          conn.autocommit = True
+          conn.cursor().execute("CREATE DATABASE dig_memories_test")
+          PY
+          PYTHONPATH=. python -m pytest -q -rs -p no:cacheprovider \
+            orion/dig/tests/test_memories_pg.py | tee dig_memories_pg.out
+          if grep -q "SKIPPED" dig_memories_pg.out; then
+            echo "distilled memories view Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi
       # Hub's "Orion's projects" card: a step finds its own recorded turn through the stored ids. Same database as above.
       - name: Run Orion's projects card tests (Postgres and page; must not skip)
         env:

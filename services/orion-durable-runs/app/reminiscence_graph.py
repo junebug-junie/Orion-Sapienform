@@ -76,6 +76,15 @@ LABEL_RULE = (
 )
 
 
+# added only for a week with records: the check refuses [memory] for an earlier one
+MEMORY_RULE = (" You may also use [memory episode_memory:<id>] for a memory distilled from then, with an id that "
+               "`dig days <start> <end> memories` prints; code adds the day it was written down.")
+
+
+def _label_rule(brief: ReminiscenceRunBriefV1) -> str:
+    return LABEL_RULE + (MEMORY_RULE if brief.period_end >= LIVED_RECORDS_FROM else "")
+
+
 def _what_to_read(hop: str, brief: ReminiscenceRunBriefV1) -> str:
     start, end = brief.period_start.isoformat(), brief.period_end.isoformat()
     if hop == "what_it_was":
@@ -93,7 +102,9 @@ def _what_to_read(hop: str, brief: ReminiscenceRunBriefV1) -> str:
                 if brief.period_start < LIVED_RECORDS_FROM else "")
         return (f"what that time was like for you: `{DIG} days {first} {end}` shows your own journals and Hub chats "
                 f"from then.{part} Cite the journal:<id> / chat:<id> it prints; a record from outside {first}..{end} "
-                "is refused. Needs at least one [lived_record] or [pr_text] sentence.")
+                f"is refused. If you want them, `{DIG} days {first} {end} memories` lists memories distilled from "
+                "then, many written down months later, so cite one as [memory], never [lived_record]. You can finish this hop without opening them. Needs at least one [lived_record] "
+                "or [pr_text] sentence; a [memory] alone is not enough.")
     if hop == "where_i_am_now":
         return (f"where you are now: the read's 'since' block (what changed in you since your last reminiscence) "
                 f"and `{DIG} portrait`. Needs at least one [now] sentence with a live ref.")
@@ -131,7 +142,7 @@ def build_hop_prompt(brief: ReminiscenceRunBriefV1, hop: str) -> str:
         "hops already written today (read them: the hops read each other), what changed in you since your last "
         "reminiscence, and at the end the rule and a ready write line.\n"
         f"2. Read {_what_to_read(hop, brief)}\n"
-        f"3. {LABEL_RULE}\n"
+        f"3. {_label_rule(brief)}\n"
         f"4. Run `{DIG} reminisce write {hop} \"<note>\" because \"<refs>\"`. If the write is refused, fix exactly "
         f"what the refusal names and write again (at most 2 more tries). If it says {hop} is already written "
         "today, do not write again.\n"

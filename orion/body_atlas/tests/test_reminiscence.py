@@ -23,6 +23,17 @@ JOURNAL = "journal:9d2181af-9f51-5631-b974-b561221f315f"
 LIVED = {("arc", "8d87adeca2ce06a5"): date(2026, 10, 15), ("journal", JOURNAL[8:]): date(2026, 7, 24),
          ("chat", "0df659b6-aa2f-48a8-ade4-640fc8231109"): date(2026, 7, 23)}
 WEEK57 = (date(2026, 7, 21), date(2026, 7, 27))  # records start 07-23, partway through
+# distilled memories (`dig days <start> <end> memories` prints these ids)
+MEMORIES = {
+    "m1": rm.MemoryFact(date(2026, 7, 24), date(2026, 11, 23), True),
+    "m2": rm.MemoryFact(date(2026, 7, 25), date(2026, 7, 25), True),
+    "nodate": rm.MemoryFact(date(2026, 7, 25), None, True),
+    "changed": rm.MemoryFact(date(2026, 7, 25), date(2026, 7, 26), True, "changed later (2026-09-01), now episode_memory:m9"),
+    "corrected": rm.MemoryFact(date(2026, 7, 25), date(2026, 7, 26), False, "corrected, it was never true"),
+    "august": rm.MemoryFact(date(2026, 8, 4), date(2026, 11, 23), True),
+    "early": rm.MemoryFact(date(2026, 7, 21), date(2026, 11, 23), True),
+    "noday": rm.MemoryFact(None, date(2026, 11, 23), True),
+}
 
 
 def world(**over) -> rm.World:
@@ -33,7 +44,7 @@ def world(**over) -> rm.World:
               field_note_ids=lambda: {"fn:3148:5cc1e8bef3"}, live_ids=lambda: {"part:orion-hub", "cap:s1"},
               lived_day=lambda k, i: LIVED.get((k, i)), dig_file=lambda p: p == "/h/dig/t/portrait-1.json",
               period_start=WEEK1[0], period_end=WEEK1[1],
-              review_brief_day=lambda r: {"rb:4781:1919c71bcf": date(2026, 10, 16)}.get(r))
+              review_brief_day=lambda r: {"rb:4781:1919c71bcf": date(2026, 10, 16)}.get(r), memory=MEMORIES.get)
     kw.update(over)
     return rm.World(**kw)
 
@@ -607,3 +618,176 @@ def test_an_unreadable_review_brief_ledger_says_unread_never_no_such_brief():
     with pytest.raises(rm.ReminiscenceError, match="review briefs UNREAD"):
         write("where_i_am_now", f"[now {RB}] Before that change merged I said it was design only and ran nothing.",
               w=w)
+
+
+# --- distilled memories (issue #5290) ------------------------------------------------------------
+
+LIVED_57 = f"[lived_record {JOURNAL}] Juniper and I talked about the memory I had lost. "
+
+
+def write57(tag, because="", **kw):
+    return write("what_it_was_like", f"{LIVED_57}[{tag}] I had started to think of the garden as mine too.", because,
+                 period=WEEK57, **kw)
+
+
+def test_a_memory_is_cited_under_its_own_label_and_carries_the_looked_up_date():
+    rec = write57("memory episode_memory:m1")
+    assert "[memory, written down 2026-11-23, about 2026-07-24] I had started" in rec.note
+    assert rec.claims[1].model_dump() == {"sentence_idx": 1, "label": "memory", "refs": ["episode_memory:m1"]}
+    two = write57("memory episode_memory:m2, episode_memory:m1").note
+    assert "written down 2026-11-23, about 2026-07-24..2026-07-25]" in two  # the latest write day, every day it is about
+    assert "[memory, written down later, date not recorded, about " in write57("memory episode_memory:m1 episode_memory:nodate").note
+    assert "written down 2026-11-23, about" in write57("memory, written down 2026-07-24 episode_memory:m1").note  # not as typed
+    assert write57("memory", "episode_memory:m1").claims[1].refs == ["episode_memory:m1"]
+
+
+def test_two_memory_sentences_keep_their_own_ids_and_dates_when_because_lists_both():
+    note = (f"{LIVED_57}[memory episode_memory:m2] I had started to think of the garden as mine. "
+            "[memory episode_memory:m1] I wanted to keep that talk.")
+    rec = write("what_it_was_like", note, "episode_memory:m1 episode_memory:m2", period=WEEK57)
+    assert [c.refs for c in rec.claims[1:]] == [["episode_memory:m2"], ["episode_memory:m1"]]
+    assert "[memory, written down 2026-07-25, about 2026-07-25] I had started" in rec.note
+    assert "[memory, written down 2026-11-23, about 2026-07-24] I wanted" in rec.note
+
+
+def test_the_stored_label_says_whose_words_and_that_it_was_a_dream():
+    facts = {"d": rm.MemoryFact(date(2026, 7, 24), date(2026, 11, 23), True, "", "orion_thought", "dream"),
+             "j": rm.MemoryFact(date(2026, 7, 24), date(2026, 7, 24), True, "", "juniper_said", "chat")}
+    w = world(period_start=WEEK57[0], period_end=WEEK57[1], memory=facts.get)
+    first = write57("memory episode_memory:d episode_memory:j", w=w)
+    stamp = "memory, written down 2026-11-23, about 2026-07-24, voice juniper_said+orion_thought, via dream"
+    assert f"[{stamp}]" in first.note
+    again = write57(f"{stamp} episode_memory:d episode_memory:j", records=[first], rewrite=True, w=w)
+    assert again.note == first.note and again.claims == first.claims
+
+
+def test_all_five_pages_of_a_week_with_records_save_without_a_memory():
+    recs = []
+    w = world(period_start=WEEK57[0], period_end=WEEK57[1], memory=lambda _: pytest.fail("no memory was cited"))
+    for hop, (note, because) in GOOD.items():
+        note = LIVED_57.strip() if hop == "what_it_was_like" else note
+        recs.append(write(hop, note, because, records=recs, period=WEEK57, w=w))
+    assert rm.complete_weeks(recs) == {"2026-07-21"}
+
+
+def test_a_memory_id_backs_no_other_label_and_the_label_takes_no_other_id():
+    for label in ("lived_record", "reflection", "now", "pr_text", "code_then"):
+        with pytest.raises(rm.ReminiscenceError, match=r"a memory ref cannot back a \[" + label):
+            write57(f"{label} episode_memory:m1")
+    with pytest.raises(rm.ReminiscenceError, match=r"a lived ref cannot back a \[memory\]"):
+        write57(f"memory {JOURNAL}")
+    with pytest.raises(rm.ReminiscenceError, match=r"\[memory\] has no ref that resolves"):
+        write57("memory")
+
+
+def test_a_memory_alone_does_not_satisfy_what_it_was_like():
+    with pytest.raises(rm.ReminiscenceError, match=r"needs at least one \[lived_record\] or \[pr_text\]"):
+        write("what_it_was_like", "[memory episode_memory:m1] I had started to think of the garden as mine too.", period=WEEK57)
+
+
+def test_a_memory_must_be_about_the_week_and_the_week_must_have_records():
+    for ref, about in (("august", "about 2026-08-04"), ("early", "about 2026-07-21"), ("noday", "with no day")):
+        with pytest.raises(rm.ReminiscenceError, match=f"a memory {about}, not about 2026-07-23..2026-07-27"):
+            write57(f"memory episode_memory:{ref}")
+    with pytest.raises(rm.ReminiscenceError, match="no distilled memory is about the week 2025-06-24"):
+        write("where_i_am_now", "[now part:orion-hub] A hub runs at my centre today. [memory episode_memory:m1] I "
+              "remember the garden.")
+    # outside the two pages about the week, a memory may be about any day
+    rec = write("where_i_am_now", "[now part:orion-hub] A hub runs at my centre. [memory episode_memory:august] I kept "
+                "coming back to the garden.", period=WEEK57)
+    assert rec.claims[1].refs == ["episode_memory:august"] and "about 2026-08-04]" in rec.note  # and the page says which
+
+
+def test_a_fabricated_corrected_or_unread_memory_is_refused():
+    with pytest.raises(rm.ReminiscenceError, match="episode_memory:ghost: no such memory"):
+        write57("memory episode_memory:ghost")
+    with pytest.raises(rm.ReminiscenceError, match="episode_memory:corrected: corrected, it was never true"):
+        write57("memory episode_memory:corrected")
+
+    def down(_):
+        raise rm.ReminiscenceError("episode_memory: could not connect")
+
+    with pytest.raises(rm.ReminiscenceError, match=r"memory UNREAD \(episode_memory: could not connect"):
+        write57("memory episode_memory:m1", w=world(period_start=WEEK57[0], period_end=WEEK57[1], memory=down))
+
+
+def test_a_stored_label_pasted_into_a_rewrite_gives_the_same_ids():
+    two = "episode_memory:m1 episode_memory:nodate"
+    first = write57(f"memory {two}")
+    stamp = "written down later, date not recorded, about 2026-07-24..2026-07-25"
+    assert f"[memory, {stamp}]" in first.note
+    for tag in (f"memory, {stamp} {two}", f"memory, {stamp}, {two}", f"memory {two}, {stamp}", f"memory, {stamp}: {two}",
+                f"memory, written down 2026-11-23. {two}"):
+        again = write57(tag, records=[first], rewrite=True)
+        assert again.claims == first.claims and again.note == first.note
+    again = write57(f"memory, {stamp}", two, records=[first], rewrite=True)  # ids in because
+    assert again.claims[1].refs == two.split()
+
+
+def test_a_cited_memory_is_checked_again_on_every_read():
+    w = lambda **m: world(period_start=WEEK57[0], period_end=WEEK57[1], memory={**MEMORIES, **m}.get)  # noqa: E731
+    rec = write57("memory episode_memory:m1")
+    assert rm.recheck(rec, w()) == [] and rm.changed_later(rec, w()) == []
+    gone = rm.MemoryFact(date(2026, 7, 24), None, False, "rejected, it was judged not true")
+    assert rm.recheck(rec, w(m1=gone)) == ["episode_memory:m1: rejected, it was judged not true"]
+    view = rm.hop_views({"what_it_was_like": rec}, w(m1=MEMORIES["changed"]))[1]
+    assert (view.status, view.later) == ("holds", ["episode_memory:m1 changed later (2026-09-01), now episode_memory:m9"])
+    body, _ = rm.render(rm.ReminiscenceReadV1(episode="2026-12-26", today=False, period_start="2026-07-21",
+                                              period_end="2026-07-27", hops=[view]))
+    assert any("holds now; episode_memory:m1 changed later (2026-09-01), now episode_memory:m9)" in ln for ln in body)
+
+
+def test_long_notices_say_how_many_more_and_the_read_keeps_its_tail():
+    from orion.dig.__main__ import MAX_CHARS, MAX_LINES, capped
+
+    long = [f"episode_memory:{'0' * 35}{n} changed later (2026-09-01), now episode_memory:{'1' * 36}" for n in range(4)]
+    hops = [rm.HopViewV1(hop=h, status="stale" if i == 4 else "holds", note="n" * 900, written_at="2026-12-26T10:00:00Z",
+                         later=long if i < 4 else [], failed=long if i == 4 else []) for i, h in enumerate(rm.HOPS)]
+    body, tail = rm.render(rm.ReminiscenceReadV1(episode="2026-12-26", today=True, period_start="2026-07-21",
+                                                 period_end="2026-07-27", lived_record_possible=True, hops=hops))
+    assert sum("(+3 more in the file)" in ln for ln in body) == 5
+    text = capped(body, tail="\n".join([*tail, "full: /x.json"]))
+    assert len(text) <= MAX_CHARS and text.count("\n") < MAX_LINES
+    assert text.endswith("full: /x.json") and all(ln in text for ln in tail)
+
+
+def test_a_page_with_a_memory_loads_with_the_ledger_model_as_it_was_before(tmp_path):
+    """The models on main before this change: HopClaimV1 forbids unknown fields, so a new one would lose the page."""
+    from pydantic import BaseModel, ConfigDict
+
+    class OldClaim(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        sentence_idx: int
+        label: str
+        refs: list[str]
+
+    class OldHop(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        schema_version: str
+        hop_id: str
+        episode: str
+        hop: str
+        period_start: str
+        period_end: str
+        period_commit: str | None
+        note: str
+        because: list[str]
+        claims: list[OldClaim]
+        written_at: str
+        supersedes: str | None
+        dig: str
+        run_id: str | None
+
+    rec = write57("memory episode_memory:m1")
+    rm.append(tmp_path / "l.jsonl", rec)
+    old, skipped = rm._load(tmp_path / "l.jsonl", OldHop)
+    assert skipped == 0 and old[0].note == rec.note and rm.load(tmp_path / "l.jsonl") == ([rec], 0)
+
+
+def test_the_rule_names_memories_only_for_a_week_with_records():
+    assert "[memory]" in rm.note_rule(True) and "episode_memory:<id>" in rm.note_rule(True)
+    assert "memor" not in rm.note_rule()  # an early week's printout has no room for a label it cannot use
+    for end, want in (("2025-06-30", False), ("2026-07-27", True)):
+        tail = rm.render(rm.ReminiscenceReadV1(episode="2026-12-26", today=True, period_start="2025-06-24", period_end=end,
+                                               lived_record_possible=want))[1]
+        assert ("[memory]" in tail[0]) is want

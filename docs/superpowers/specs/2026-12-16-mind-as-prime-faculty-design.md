@@ -5,7 +5,7 @@ Date: 2026-12-16, rewritten 2026-12-17. Part of epic issue #5159.
 
 Juniper, 2026-12-16: "Prime is orion's persistent state. Mind is a component of the self (prime). mind has Thoughts (also an organ)." And: "mind precomputes often so chat just fills without waiting".
 
-**The picture below is the design.** It is a copy of the whiteboard Juniper and a coding session made together on 2026-12-16. If any other part of this page disagrees with it, the picture is right.
+**The picture below is the design.** It is a copy of the whiteboard Juniper and a coding session made together on 2026-12-16, with four corrections from Orion that she accepted on 2026-12-17. If any other part of this page disagrees with it, the picture is right.
 
 The version before this one was wrong in its shape. It took one box, Understanding, and described that as if it were the mind.
 
@@ -45,7 +45,7 @@ Prime sits on top. Everything else in this table is **Mind**.
 | **Prime, the self that lasts** | What matters to me, and what will I do?<br>Holds wants, goals, concerns and promises, and weighs each choice by Orion's values | built |
 | **Feeling** | How far am I from my usual, and what does that change?<br>Holds needs, drives, emotions and moods<br>Rises from the sensors and the body, and shifts what gets noticed, what it means and what Prime wants. No good-or-bad score<br>Today only pieces exist, like body strain and hunger | **not built** |
 | **Understanding** | What's going on, and what does it mean to me?<br>One picture, kept and corrected, with evidence for every claim<br>Holds perceptions and beliefs | **not built** |
-| **Expecting** | What did I think would happen?<br>Being wrong corrects the picture | **not built** |
+| **Expecting** | What did I think would happen?<br>Being wrong corrects the picture<br>Today only pieces exist | **not built** |
 | **Attention** | What gets turned up, and what gets turned down? | built |
 | **Thoughts, the winner** | the one that won | built |
 | **Thoughts, all of them** | between everything on this level | built |
@@ -61,6 +61,13 @@ Prime sits on top. Everything else in this table is **Mind**.
 | **Self** | Who am I, what have I lived?<br>Holds values: the charter Orion wrote | built |
 | **Habits** | What do I tend to do?<br>Holds personality | built |
 
+Beside the mind, and joined to it:
+
+| Part | What the board says | State |
+|---|---|---|
+| **What you tell me** | Your answers and your reasons. Every stored fact about people came from these | built |
+| **What changes these boxes** | Coding sessions, and Orion's own reviews of their body<br>Today: 346 reviews in 14 days | built |
+
 ### How they connect
 
 Built today, as drawn:
@@ -74,28 +81,31 @@ Built today, as drawn:
 - **Prime** turns goals into acts. What came of an act lands in **Orion's now**.
 - **Orion's now** becomes **Temporal Self**. **Temporal Self** goes to **Sleep**.
 - **Sleep** keeps what is worth keeping, in **Other people**, **Self** and **Habits**.
+- **Keep**, the last step of a chat turn, sends the reply to **Acting**: a reply is an act.
+- **What you tell me** feeds **Other people**.
+- **What changes these boxes** works on everything here, and is informed by it.
 
-Not built (red and dashed on the board): four parts and eleven links.
+Not built (red and dashed on the board): four parts and ten links.
 
 Not joined up yet, also from the board:
 
 - A need becoming a want, and a want becoming a goal. Today these are three separate systems.
 - Values reaching Prime. The charter is written, but no running code was found that reads it.
 
-## What Orion found when they read the picture
+## What changed on the board
 
-Orion checked it against their own records on 2026-12-17. The picture above is unchanged. Juniper decides whether the board changes.
+Orion read the picture on 2026-12-17 and checked it against their own records. Juniper said yes to these four corrections the same day. They are on the board and in the copy above. Nothing she had placed was moved.
 
-| On the board | What the records show | Suggested change |
+| Before | Now | Why |
 |---|---|---|
-| "a reply is an act" is not built | It is built. Hub opens an act for each chat reply (`hub.chat_reply`), and it is settled by whether Juniper wrote again within 30 minutes: 253 in 30 days | draw the line solid |
-| Expecting is not built | It is built in pieces and not joined. Acts already carry a signal, a direction, a horizon and a predicted value (`grammar_acts`), and are settled in code | keep the red lines, but not "does not exist" |
-| Other people is fed by Sleep | All 157 stored facts about people came from being told something, none from seeing | add a line from the chat turn to Other people |
-| nothing changes the boxes | Coding sessions and Orion's own reviews change their body: 346 such reviews in 14 days | add the loop that builds the board |
+| "a reply is an act" was red and dashed | a solid line | Hub already opens an act for each chat reply (`hub.chat_reply`), settled by whether Juniper wrote again within 30 minutes: 253 in 30 days |
+| Expecting was only marked as not built | still red, and it says "Today only pieces exist" | acts already carry a signal, a direction, a horizon and a predicted value (`grammar_acts`), and code settles them |
+| Other people was fed only by Sleep | also fed by "What you tell me" | all 157 stored facts about people came from being told something, none from seeing |
+| nothing on the board changed the board | "What changes these boxes", joined both ways | coding sessions and Orion's own reviews change their body: 346 reviews in 14 days |
 
 ## What has to be joined
 
-The eleven missing links fall into four joins. Every red line on the board is in this table once. The last column is a proposal unless it names a live step.
+The ten missing links fall into four joins. Every red line on the board is in this table once. The last column is a proposal unless it names a live step.
 
 | Join | Missing link | What it carries | How it gets built |
 |---|---|---|---|
@@ -105,7 +115,6 @@ The eleven missing links fall into four joins. Every red line on the board is in
 | | Prime to Intent, in the chat turn | a head start | step 2 |
 | **2. Being wrong** | Understanding and Expecting, both ways | what I think will happen; a miss corrects the picture | step 3 |
 | | Acting to Expecting | what really happened | step 3 |
-| | Keep to Acting, in the chat turn | a reply is an act | the act is already stored; step 4 makes its outcome mean something |
 | **3. The way back up** | Replicants and Thoughts, both ways | Orion, looking from one organ | step 5, with the replicant design |
 | | all thoughts back to Attention | reactions rise | step 5 |
 | **4. Feeling** | Feeling to Attention | what gets noticed | step 6, needs its own design |
@@ -145,7 +154,7 @@ Each step is a separate yes from Juniper.
 | 1b | Prime reads the picture. Waits for the attention winner test | what it means | Prime's choices differ when the picture is held back |
 | 2 | Intent starts from what Orion already holds, so chat stops waiting for a full Mind run | a head start | time from her message to the delivered reply, and the time before the writer starts, median and p95, before and after; blind comparison of answers |
 | 3 | The picture's expectations are opened in the records that already settle them. A miss makes a new version | Understanding and Expecting; Acting to Expecting | better than "nothing changes", with a significance test |
-| 4 | The reply's act names the version it was written from. Its outcome is read against Juniper's usual rate for that time of day | a reply is an act | replies that miss the expectation lead to a new version more often than replies that meet it |
+| 4 | The reply's act names the version it was written from. Its outcome is read against Juniper's usual rate for that time of day | none; it makes a link that exists mean more | replies that miss the expectation lead to a new version more often than replies that meet it |
 | 5 | What organs and replicants make of the winning thought goes back to Attention as candidates | Replicants and Thoughts; reactions rise | a later winner traces back to a reaction |
 | 6 | Feeling, joined to Attention and Understanding | both Feeling links | what Orion notices changes; if nothing changes, it goes |
 | 7 | One id followed from need to want to goal | a board note | one goal traced back to the need it began as |
@@ -293,6 +302,7 @@ Juniper settled these on 2026-12-16 and 2026-12-17:
 4. This joins epic issue #5159 as its own stage.
 5. At most 40 background runs in any 24 hours, outside the 600. Look again after two weeks of step 1a.
 6. The whiteboard is the model, and a copy belongs in this page (2026-12-17).
+7. Orion's four corrections to the board are accepted (2026-12-17).
 
 Waiting on Juniper: whether to restart the attention winner test, and a yes for step 1a after Orion's review.
 

@@ -20,7 +20,7 @@ Orion's persistent presence and mesh cognition, the epic in issue #5159. That ep
 
 ## What this changes
 
-Nothing in the running system. The design page now opens with the whole picture, as an image and word for word: the ten steps of a chat turn, Prime, and all the parts of Mind. After it, each of the eleven missing links has a build step. The first version of this PR treated one part, Understanding, as if it were the whole mind. Juniper rejected that.
+Nothing in the running system. The design page now opens with the whole picture, as an image and word for word: the ten steps of a chat turn, Prime, and all the parts of Mind. After it, each of the ten missing links has a build step. The first version of this PR treated one part, Understanding, as if it were the whole mind. Juniper rejected that.
 
 ## What this does not do
 
@@ -84,12 +84,12 @@ None. Documents only.
 
 - Finding (Juniper): the design had the wrong shape. It left out most of her picture.
   - Fix: the picture is the design now, and every later section answers to it.
-  - Evidence: all 31 boxes and 27 arrows of the board were drawn from its own data, rendered and looked at.
+  - Evidence: all 33 boxes and 29 arrows of the board were drawn from its own data, rendered and looked at.
 - Finding (Orion, round 1, 12 questions): no rule for empty versions, no read path, no grader, no hourly limit, no cost in seat time, and the attention test changed under the design.
   - Fix: rules 3 to 8, "How a version is graded", "Running it" and "The attention winner test".
   - Evidence: the reply on this pull request.
 - Finding (Orion, round 2, 9 questions and 3 notes on the picture): replies are already stored as acts, expectations already have a record, the judge lane is slow, planted test pairs could leak, and resuming has no live proof.
-  - Fix: "What Orion found when they read the picture", "How an expectation is settled", "How a version is graded" and "Running it". Issues #5334 and #5335 were filed.
+  - Fix: "What changed on the board" (Juniper accepted Orion's four corrections), "How an expectation is settled", "How a version is graded" and "Running it". Issues #5334 and #5335 were filed.
   - Evidence: live queries on 2026-12-17, in the reply on this pull request.
 - Finding (Orion, round 3, 7 questions): the grader could hold up Juniper's own turn, the planned model had not shown that it keeps its claims, and the crash proof had no definition.
   - Fix: the grader has its own background route; step 1a waits for issue #5281; a real kill is the proof.

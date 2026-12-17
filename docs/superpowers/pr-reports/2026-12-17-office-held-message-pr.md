@@ -79,7 +79,7 @@ Added: `last_at` inside the `vision_office_session.timeline` JSON. No column, no
 
 ```text
 orion-hub tests/test_office_reach_out.py: 54 passed
-orion-hub tests/test_office_reach_out_pg.py: 4 passed on a throwaway Postgres before the second round; the fifth test runs in CI ("Hub office reach-out — Postgres")
+orion-hub tests/test_office_reach_out_pg.py: 4 passed on a throwaway Postgres before the second round; all 5 passed, none skipped, in CI at c736e39ad4 ("Hub office reach-out — Postgres")
 orion-hub tests matching outreach, office or settings: 725 passed, 9 skipped
 orion-sql-writer tests/test_vision_office_sessions.py: 26 passed
 orion/physiology/tests and test_office_session_arcs.py: 440 passed
@@ -92,7 +92,10 @@ scripts/check_env_template_parity.py: PASS
 
 ```text
 Read-only replay of the stored visits through has_story at 3 and at 1 minute: numbers under "Outcome moved".
-run_office_reach_out_dry_run.py was changed but not run against the live database.
+run_office_reach_out_dry_run.py, run read-only on the live rows 2026-12-17 02:32Z (as orion_readonly), since 2026-11-02:
+  3 minutes: 113 visits, 28 with a story (16 without the box days)
+  1 minute: 113 visits, 34 with a story (22 without the box days)
+  3 of the 16 and of the 22 have no Juniper in them, so they never get a message: 13 and 19 can.
 ```
 
 ## Docker/build/smoke checks

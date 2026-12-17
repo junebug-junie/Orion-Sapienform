@@ -43,7 +43,9 @@ INSERT INTO temporal_self_event (event_id, source_kind, source_ref, label, verdi
     ('curiosity_run:run1', 'curiosity_run', 'run1', NULL, NULL, '{"arm": "self_inquiry", "n_moved": 0}'),
     ('curiosity_run:old1', 'curiosity_run', 'old1', NULL, NULL, '{"arm": "value_order", "n_moved": 2}'),
     ('vision_percept:v1', 'vision_percept', 'v1', NULL, NULL, '{"entities": ["chair", "desk"]}'),
-    ('chat_turn:chat-1', 'chat_turn', 'chat-1', NULL, NULL, '{"speaker": "juniper"}');
+    ('chat_turn:chat-1', 'chat_turn', 'chat-1', NULL, NULL, '{"speaker": "juniper"}'),
+    ('prime_thought:p1', 'prime_thought', 'p1', 'woke on a promise', NULL,
+     '{"wake_road": "change", "wake_reason": "promise_made", "wake_also": [["act:waiting-one", "x"]], "surprise_nats": 0.1}');
 -- The run's finish rows: the older one first, then the one the resolver must take (newest), then another run's.
 INSERT INTO substrate_durable_run_state VALUES
     ('e1', '2026-11-17 18:00+00', 'run1', 'curiosity.investigate', 'finish', 'completed',
@@ -146,6 +148,19 @@ def test_every_ref_kind_resolves_and_persist_writes_once():
         assert [dict(r) for r in row] == [{"run_id": "dream-day-2026-11-17", "produced": True, "memories_written": 1,
                                            "day_text": "A quiet day.", "memories_unsupported": 1,
                                            "claims": ["the kids"]}]
+
+    with_db(body)
+
+
+def test_the_judge_reads_why_prime_woke_without_the_list_of_what_else_waited():
+    """Issue #5321: the chronicle now stores that list, up to 2,400 characters of ids, for every Prime thought."""
+    from app.dream_day_store import resolve_refs
+
+    async def body(pool):
+        ref = "experience:prime_thought:p1"
+        text = (await resolve_refs(pool, [ref], full=True))[ref]
+        assert '"wake_reason": "promise_made"' in text and '"surprise_nats": 0.1' in text
+        assert "wake_also" not in text and "waiting-one" not in text
 
     with_db(body)
 

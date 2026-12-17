@@ -46,9 +46,10 @@ from orion.schemas.grammar import (
     GrammarProvenanceV1,
 )
 
-# The longest close note the ledger stores (grammar_acts.outcome_note). The writer (orion/grammar/act_ledger.py) and every
-# producer's ``note_cap`` share this number, so a note a producer may send is never cut again on its way in (issue #5321).
-# Prime's thought note is the longest: 4,014 characters, with why it woke as its last part, so a cut loses that first.
+# The longest close note the ledger stores (grammar_acts.outcome_note). The writer (orion/grammar/act_ledger.py)
+# and ``act_closed_event`` both cut here, at the end of the note, so a producer's ``note_cap`` must stay under it (issue
+# #5321). The longest is Prime's thought note: up to 4,014 characters (prime_loop.py sets its cap on its own; a test there
+# holds it under this number), with why it woke as its last part, so a cut would lose that first.
 ACT_NOTE_MAX = 4200
 JUNIPER_REPLY_HORIZON_SEC = 1800.0
 JUNIPER_REPLY_BASIS = (

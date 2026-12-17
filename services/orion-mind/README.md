@@ -325,7 +325,8 @@ first (the older code refuses unknown keys and would start empty):
 **Juniper first.** `main.mind_run` marks a positively-marked Juniper turn (`engine.carries_live_turn`). Her
 turns have their own lane: a background Mind run (world-pulse reading, curiosity, PR round-ups) no longer makes them
 wait (issue #5284). Each lane does one run at a time. Every run logs `mind_run_slot lane= waited_ms=` and stores the
-wait as `slot_wait_ms` in `timing_ms_by_phase`. `/health` shows `mind_runs_in_progress` per lane: read it before a
+wait as `slot_wait_ms` in `timing_ms_by_phase`. A run whose caller left before it started is not run: it logs
+`mind_run_skipped reason=caller_gone` and the next one starts (issue #5295). One already running is not stopped. `/health` shows `mind_runs_in_progress` per lane: read it before a
 restart, because a run in progress is cut and its turn goes on without Mind. `run_mind` runs in a worker thread, so
 Prime's tick goes on during a turn, and the `active()` check keeps Prime from bidding. A thought whose model call overlapped a turn is discarded
 (`preempted`), and the `background` route keeps a Prime call from starting while Juniper's call holds the slot.

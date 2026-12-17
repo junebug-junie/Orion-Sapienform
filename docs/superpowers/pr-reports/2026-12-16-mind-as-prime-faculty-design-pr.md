@@ -94,6 +94,9 @@ None. Documents only.
 - Finding (Orion, round 3, 7 questions): the grader could hold up Juniper's own turn, the planned model had not shown that it keeps its claims, and the crash proof had no definition.
   - Fix: the grader has its own background route; step 1a waits for issue #5281; a real kill is the proof.
   - Evidence: live lane times and claim counts on 2026-12-17, in the reply on this pull request.
+- Finding (Orion, round 4, 11 questions): the picture was hidden from chat after a day, exactly when Juniper comes back; nothing refreshed it without a turn; its cites had no link to the store other organs use.
+  - Fix: an old picture is always handed over with its date; a few runs a day when Juniper is away; cites go to `experience_use` from step 1b, and not before, because they would change Prime's hunger during the attention winner test. The files that must name a new kind are listed.
+  - Evidence: live queries and code read on 2026-12-17, in the reply on this pull request.
 - No code review was run, because there is no code.
 
 ## Restart required

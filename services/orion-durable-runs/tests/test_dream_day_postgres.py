@@ -46,7 +46,8 @@ INSERT INTO temporal_self_event (event_id, source_kind, source_ref, label, verdi
     ('chat_turn:chat-1', 'chat_turn', 'chat-1', NULL, NULL, '{"speaker": "juniper"}'),
     ('prime_thought:p1', 'prime_thought', 'p1', 'woke on a promise', NULL,
      '{"wake_road": "change", "wake_reason": "promise_made", "wake_ref": "act:the-one",
-      "wake_also": [{"reason": "first_wake", "ref": "act:waiting-one"}], "wake_also_cut": 3, "wake_dropped": 2, "surprise_nats": 0.1}');
+      "wake_also": [{"reason": "first_wake", "ref": "act:waiting-one"}], "wake_also_cut": 3, "wake_dropped": 2, "surprise_nats": 0.1}'),
+    ('chat_turn:bare', 'chat_turn', 'bare', NULL, NULL, '"a bare string"');
 -- The run's finish rows: the older one first, then the one the resolver must take (newest), then another run's.
 INSERT INTO substrate_durable_run_state VALUES
     ('e1', '2026-11-17 18:00+00', 'run1', 'curiosity.investigate', 'finish', 'completed',
@@ -164,6 +165,9 @@ def test_the_judge_reads_why_prime_woke_without_the_list_of_what_else_waited():
         assert '"wake_ref": "act:the-one"' in text
         for left_out in ('"wake_also"', '"wake_also_cut"', '"wake_dropped"', "waiting-one"):
             assert left_out not in text
+        # A payload that is not an object has no keys to drop, and must not fail the whole read.
+        bare = "experience:chat_turn:bare"
+        assert "a bare string" in (await resolve_refs(pool, [bare], full=True))[bare]
 
     with_db(body)
 

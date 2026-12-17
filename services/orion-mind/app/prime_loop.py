@@ -480,7 +480,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
     state_model = PrimeStateV1
     # The parts ``_thought_close_note`` joins: the note's 500, " | ", ``shown_episodes:``, and last the wake as data
     # (``wake_data:``, orion/prime/wake.py). Added up from their own limits, so a raised one is never cut here. A test
-    # holds the sum under what the ledger stores (orion/grammar/acts.py ACT_NOTE_MAX).
+    # holds the sum under what a producer may send (orion/grammar/acts.py PRODUCER_NOTE_MAX).
     note_cap = 500 + len(" | ") + SHOWN_NOTE_MAX + len(WAKE_MARK) + WAKE_DATA_CAP
 
     def __init__(

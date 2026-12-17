@@ -101,7 +101,7 @@ RESOLVE_SQL: dict[str, str] = {
     "experience": (
         "SELECT e.event_id AS id, coalesce(e.source_kind, '') || ': ' || coalesce(e.label, '') "
         "|| coalesce(' [' || e.verdict || ']', '') AS text, left(concat_ws(' ', "
-        "'at ' || " + _DENVER_AT.format(col="e.occurred_at") + " || ';', coalesce((e.payload_json - ARRAY['wake_also', 'wake_also_cut', 'wake_dropped'])::text, ''), "
+        "'at ' || " + _DENVER_AT.format(col="e.occurred_at") + " || ';', coalesce((CASE WHEN jsonb_typeof(e.payload_json) = 'object' THEN e.payload_json - ARRAY['wake_also', 'wake_also_cut', 'wake_dropped'] ELSE e.payload_json END)::text, ''), "
         "CASE e.source_kind "
         "WHEN 'curiosity_run' THEN (SELECT 'what the run found: ' || (s.detail->>'finding_text') "
         "FROM substrate_durable_run_state s WHERE s.run_id = e.source_ref AND s.workflow = 'curiosity.investigate' "

@@ -32,8 +32,8 @@ Each new Prime thought keeps its whole note, so Orion's chronicle records which 
 ## Summary
 
 - One shared limit, `ACT_NOTE_MAX = 4200`, replaces the two 500-character cuts in the ledger.
-- The function producers use to close an act (`act_closed_event`) never sends more than that limit.
-- Prime's own limit is now added up from its parts (3,967). A test runs Prime's real note builder at its longest, and fails if that sum plus the words the ledger may put in front grows past the shared limit.
+- The function producers use to close an act (`act_closed_event`) never sends more than 4,112 characters (`PRODUCER_NOTE_MAX`). That is the limit less the 88 characters the ledger may put in front, so no producer's note loses its end.
+- Prime's own limit is now added up from its parts (3,967). A test runs Prime's real note builder at its longest, and fails if that sum grows past what a producer may send.
 - The dream's fact-checker leaves out the new list of what else was waiting, and its counts, so it cannot crowd out the other records it reads.
 
 ## Outcome moved
@@ -53,9 +53,9 @@ The act ledger in orion-sql-writer, the shared act helper, and one query of the 
 - `orion/grammar/acts.py`: the shared limit, and producers held to it
 - `orion/grammar/act_ledger.py`: both cuts use the shared limit
 - `orion/memory/dream_day.py`: the fact-checker's record of a Prime thought leaves out `wake_also` and its two counts
-- `services/orion-sql-writer/tests/test_act_ledger_integration.py`: a near-longest Prime note goes through the ledger and comes out of the chronicle adapter with its wake reason, with the body resting and not
+- `services/orion-sql-writer/tests/test_act_ledger_integration.py`: a note of exactly Prime's 3,967 characters, and one at the producers' limit, go through the ledger and come out of the chronicle adapter with the wake reason, with the body resting and not
 - `services/orion-mind/app/prime_loop.py`: Prime's limit is the sum of its parts
-- `services/orion-mind/tests/test_prime_loop.py`: Prime's real longest note comes through whole and fits under the ledger's limit
+- `services/orion-mind/tests/test_prime_loop.py`: Prime's real longest note comes through whole and fits under the producers' limit
 - `services/orion-durable-runs/tests/test_dream_day_postgres.py`: the fact-checker reads the wake reason without the waiting list
 
 ## Schema / bus / API changes
@@ -74,16 +74,19 @@ None.
 
 ```text
 Postgres tests ran on a throwaway postgres:16-alpine container, since removed.
-orion-sql-writer  test_act_ledger_integration.py     31 passed
+orion-sql-writer  test_act_ledger_integration.py     33 passed
 orion-durable-runs test_dream_day_postgres.py         3 passed
 orion-durable-runs test_dream_day.py                 51 passed
 orion-durable-runs test_dream_day_citable_facts.py   19 passed
 orion-mind        test_prime_*.py                   347 passed
-orion/grammar orion/prime orion/memory             4216 passed, 53 skipped
+orion/grammar orion/prime orion/memory orion/self_monitor
+  orion/temporal_self orion/mindloop               4939 passed, 53 skipped
 
 Old code put back, one change at a time:
 - the 500 cut: both cases of the new ledger test fail
 - the old dream query: the new fact-checker test fails
+- the dream query without its check for a payload that is not an object: the same test fails
+- no room kept for the ledger's words in front: the longest case of the ledger test fails
 - one part of Prime's note raised by 300, or Prime's limit set too low: the orion-mind test fails
 ```
 
@@ -115,6 +118,14 @@ No image built. No dependency, port, compose or env change.
 - Finding (Orion, question 7): two counts about the waiting list still reached the dream's fact-checker.
   - Fix: both are left out, and the test checks each key by name.
   - Evidence: 833dbd1823
+
+- Finding (Orion, round 2, question 1): the note's room for the resting words was checked only for Prime.
+  - Fix: `PRODUCER_NOTE_MAX` keeps that room for every producer, in the one function that closes acts.
+  - Evidence: the ledger test at that length, with the body resting
+- Finding (Orion, round 2, question 2): the ledger test did not use the length Prime really sends.
+  - Fix: it now sends exactly 3,967 characters, and fails if the parts of Prime's limit no longer add up to that.
+- Finding (Orion, round 2, question 7): a chronicle payload that is not an object would fail the fact-checker's whole read.
+  - Fix: such a payload is passed through. All 93,813 live payloads are objects today.
 
 ## Restart required
 

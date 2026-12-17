@@ -10,6 +10,9 @@ linked the same tick. Each call:
    ``orion/person_model/record.py``). Conflicts are logged, never merged.
 2. Stated pronouns from ``config/person_model/people.yaml`` become facts.
 3. Answered "person_fact" asks become ``person_fact`` rows, her words verbatim.
+3a. A category its card may not hold (categories.yaml ``only_for``, e.g. sexuality for
+   anyone but the interlocutor) comes off the card (``removed_at``) and its open question
+   closes (2026-12-17).
 3b. "How could you tell?" reasons from walkway story answers
    (``orion_ask.answer_detail.why``) become ``how_you_could_tell`` facts on the
    person that camera cluster is linked to (docs/superpowers/specs/2026-11-24-walkway-clue-evidence-design.md,
@@ -47,6 +50,7 @@ from orion.person_model import record as pr
 from orion.person_model.pictures import confirmed_pictures_sql, newest_distinct
 
 logger = logging.getLogger("sql-writer.person_record")
+CATEGORY_NOT_FOR_THEM = "category_not_for_them"   # why a question was withdrawn or an answer refused (answer_detail)
 
 PERSON_TABLES = ("person", "person_link", "person_fact")
 
@@ -90,10 +94,12 @@ def sync_links(conn, people) -> Tuple[pr.Plan, Dict[str, int]]:
     links = {(r[0], r[1]): r[2] for r in conn.execute(text(
         "SELECT source_kind, source_ref, person_id FROM person_link WHERE revoked_at IS NULL"))}
     plan = pr.plan(clusters, different, people, persons, links)
-    for p in plan.new_persons:
+    # The name kept goes in before a name merged into it.
+    for p in sorted(plan.new_persons, key=lambda p: p.merged_into is not None):
         conn.execute(text(
-            "INSERT INTO person (person_id, display_name, role) VALUES (:i, :n, :r) ON CONFLICT DO NOTHING"),
-            {"i": p.person_id, "n": p.display_name, "r": p.role})
+            "INSERT INTO person (person_id, display_name, role, merged_into) VALUES (:i, :n, :r, :m) "
+            "ON CONFLICT DO NOTHING"),
+            {"i": p.person_id, "n": p.display_name, "r": p.role, "m": p.merged_into})
     for kind, ref in plan.revoke:
         conn.execute(text(
             "UPDATE person_link SET revoked_at = now() WHERE source_kind = :k AND source_ref = :r "
@@ -138,6 +144,16 @@ def apply_fact_answers(conn, now: datetime) -> int:
         value = pf.answer_value(answer)
         if parsed and value:
             person_id, category = parsed
+            role = conn.execute(text(
+                "SELECT k.role FROM person p JOIN person k ON k.person_id = coalesce(p.merged_into, p.person_id) "
+                "WHERE p.person_id = :p"), {"p": person_id}).scalar()
+            if role is not None and category not in pf.categories_for(role):
+                logger.warning("person_fact_answer_refused ask_id=%s category=%s role=%s", ask_id, category, role)
+                conn.execute(text(
+                    "UPDATE orion_ask SET applied_at = :t, answer_detail = coalesce(answer_detail, '{}'::jsonb) "
+                    "|| CAST(:d AS jsonb) WHERE ask_id = :a"),
+                    {"t": now, "a": ask_id, "d": json.dumps({"refused": CATEGORY_NOT_FOR_THEM})})
+                continue
             n = conn.execute(text(
                 # A name joined to another person ("same person") after the question was
                 # asked: the answer belongs to the person kept.
@@ -154,6 +170,32 @@ def apply_fact_answers(conn, now: datetime) -> int:
             logger.warning("person_fact_answer_unusable ask_id=%s ref=%s", ask_id, ref)
         conn.execute(text("UPDATE orion_ask SET applied_at = :t WHERE ask_id = :a"), {"t": now, "a": ask_id})
     return applied
+
+
+def retire_disallowed(conn, now: datetime) -> Tuple[int, int]:
+    """Facts and open questions in a category their card may not hold. Returns (facts removed, asks closed).
+    The role is the kept person's, so a name joined to the interlocutor counts as hers.
+    Orion takes the question back, so it is ``withdrawn`` with no ``answered_at``: never read as her
+    answer or her dismissal (orion/grammar/camera_ask_acts.py reads the status the same way)."""
+    from sqlalchemy import text
+
+    facts = asks = 0
+    for c in pf.restricted_categories():
+        params = {"c": c.key, "ok": list(c.only_for), "t": now}
+        facts += conn.execute(text(
+            "UPDATE person_fact f SET removed_at = :t FROM person p "
+            "JOIN person k ON k.person_id = coalesce(p.merged_into, p.person_id) "
+            "WHERE p.person_id = f.person_id AND f.category = :c AND f.removed_at IS NULL "
+            "AND NOT (k.role = ANY(:ok))"), params).rowcount or 0
+        asks += conn.execute(text(
+            "UPDATE orion_ask a SET status = 'withdrawn', answer_detail = coalesce(a.answer_detail, '{}'::jsonb) "
+            "|| CAST(:d AS jsonb) FROM person p "
+            "JOIN person k ON k.person_id = coalesce(p.merged_into, p.person_id) "
+            "WHERE a.source_kind = :k AND a.status = 'open' AND a.source_ref = p.person_id || '|' || :c "
+            "AND NOT (k.role = ANY(:ok))"), {"c": c.key, "ok": list(c.only_for), "k": pf.SOURCE_KIND_PERSON_FACT,
+                                          "d": json.dumps({"withdrawn": CATEGORY_NOT_FOR_THEM,
+                                                           "withdrawn_at": now.isoformat()})}).rowcount or 0
+    return facts, asks
 
 
 # Story reasons not yet stored as a fact (stored once per ask, even if she later removes it).
@@ -227,14 +269,16 @@ WHERE a.status = 'answered' AND a.source_kind IN ('vision_individual', 'vision_p
 ORDER BY a.answered_at, a.ask_id
 """
 
-# "Is this <name>?": the person with that name, only when exactly one active person has it.
+# "Is this <name>?": the person with that name, only when exactly one active person has it. An animal is
+# not a person here: these cards are about person clusters, and its name must not block a human's reason.
 _INSERT_REASON_BY_NAME_SQL = """
 INSERT INTO person_fact (fact_id, person_id, category, value_text, voice, source_ref)
 SELECT :f, p.person_id, :c, :v, :voice, :src
 FROM person p
 WHERE lower(btrim(p.display_name)) = lower(btrim(:name)) AND p.status = 'active' AND p.merged_into IS NULL
+  AND p.role <> 'animal'
   AND (SELECT count(*) FROM person q WHERE lower(btrim(q.display_name)) = lower(btrim(:name))
-       AND q.status = 'active' AND q.merged_into IS NULL) = 1
+       AND q.status = 'active' AND q.merged_into IS NULL AND q.role <> 'animal') = 1
 ON CONFLICT DO NOTHING
 """
 
@@ -295,9 +339,10 @@ SELECT p.person_id, p.display_name, p.role,
           AND split_part(a.source_ref, '|', 1) = p.person_id) AS asked
 FROM person p
 WHERE p.status = 'active' AND p.role <> 'self' AND p.merged_into IS NULL
-  -- Someone Orion actually meets: a live camera link, or the interlocutor. A name
+  -- Someone Orion actually meets: a live camera link, the interlocutor, or an animal from
+  -- people.yaml (an animal never gets a camera link). A name
   -- left with no link (a typo that was corrected) is not asked about.
-  AND (p.role = 'interlocutor' OR EXISTS (SELECT 1 FROM person_link l WHERE l.person_id = p.person_id
+  AND (p.role IN ('interlocutor', 'animal') OR EXISTS (SELECT 1 FROM person_link l WHERE l.person_id = p.person_id
                                          AND l.revoked_at IS NULL))
   AND NOT EXISTS (SELECT 1 FROM orion_ask o WHERE o.source_kind = :k AND o.status = 'open'
                   AND split_part(o.source_ref, '|', 1) = p.person_id)
@@ -407,6 +452,7 @@ def run_person_record(conn, now: datetime, cfg: PersonRecordConfig) -> Tuple[Dic
     _plan, summary = sync_links(conn, people)
     summary["facts_seeded"] = seed_stated_facts(conn, people)
     summary["facts_applied"] = apply_fact_answers(conn, now)
+    summary["facts_retired"], summary["asks_retired"] = retire_disallowed(conn, now)
     # Its own savepoint: a failing reason never rolls back the links and answers above.
     try:
         with conn.begin_nested():

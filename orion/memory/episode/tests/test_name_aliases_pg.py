@@ -34,7 +34,7 @@ pytestmark = pytest.mark.skipif(not ADMIN_DSN, reason="ORION_MEMORY_EPISODE_TEST
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 # Only the columns the pair SQL reads. person.merged_into comes from manual_migration_person_merge_v1.sql.
 SIDE_TABLES = """
-CREATE TABLE person (person_id TEXT PRIMARY KEY, display_name TEXT NOT NULL,
+CREATE TABLE person (person_id TEXT PRIMARY KEY, display_name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'other',
                      status TEXT NOT NULL DEFAULT 'active', merged_into TEXT);
 CREATE TABLE chat_history_log (id VARCHAR PRIMARY KEY, correlation_id VARCHAR, source VARCHAR, prompt TEXT,
                                response TEXT, client_meta JSONB, created_at TIMESTAMP);
@@ -148,6 +148,16 @@ def test_the_operator_pass_still_mints_and_orion_readonly_reads_it_after_the_gra
         assert aliases_from_rows(_pairs(conn)) == [NameAlias("Biscuit", "Pip")]
     finally:
         conn.execute("RESET ROLE")
+
+
+def test_an_animals_own_card_does_not_switch_off_the_rule_about_its_former_name(conn):
+    # 2026-12-17: animals are rows in person too. Undo on the earlier name makes that row active and unmerged.
+    _rename(conn, old="Juniper said Pip slept.", new="Juniper said Biscuit (formerly Pip) slept.",
+            prompt_version="rename_alias.v1")
+    conn.execute("INSERT INTO person (person_id, display_name, role) VALUES ('d', 'Pip', 'animal')")
+    assert aliases_from_rows(_pairs(conn)) == [NameAlias("Biscuit", "Pip")]
+    conn.execute("INSERT INTO person (person_id, display_name, role) VALUES ('m', 'Pip Jones', 'other')")
+    assert aliases_from_rows(_pairs(conn)) == []
 
 
 def test_without_the_grant_the_governor_keeps_the_operator_pairs(conn, caplog):

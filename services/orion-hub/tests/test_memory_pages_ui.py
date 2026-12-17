@@ -53,13 +53,13 @@ def test_template_mounts_the_card_after_people_and_loads_the_script() -> None:
     assert ".innerHTML" not in JS.read_text()
 
 
-def _payload() -> dict:
+def _payload(**detail) -> dict:
     rows = [{"version": n, "content": c, "created_at": T0 + timedelta(days=n), "produced_by": "core_page_fold"}
             for n, c in ((1, V1), (2, V2), (3, V3))]
     guard = {"version": 3, "flags": ["anchor_claims_missing"], "fixed_anchor_version": 1,
              "fixed_anchor_kind": "first_version",
              "detail": {"fixed_anchor": {"version": 1, "change_pct": -3.2, "claims_missing": [{"index": 2, "refs": ["episode_memory:m4"]}],
-                                         "cites_dropped_uncorrected": [], "cites_recited": ["episode_memory:m1"]}}}
+                                         "cites_dropped_uncorrected": [], "cites_recited": ["episode_memory:m1"]}, **detail}}
     view = page_view("juniper", rows, guard_rows=[guard])
     view.update(ok=True, notes=[], truncated=False)
     return json.loads(json.dumps(view))
@@ -113,6 +113,7 @@ const tick = () => new Promise(r => setTimeout(r, 0));
   const ops = () => detail().filter(n => n.dataset.op).map(n => n.dataset.op);
   out.open = ui.state.version;
   out.prevOps = ops();
+  out.detailText = ids.memoryPagesDetail.textContent;
   out.flags = detail().filter(n => n.dataset.flag).map(n => n.dataset.flag);
   out.status = ids.memoryPagesStatus.textContent;
   const toggle = (m) => detail().find(n => n.dataset.diffToggle === m);
@@ -137,14 +138,23 @@ const tick = () => new Promise(r => setTimeout(r, 0));
 """
 
 
-def _run() -> dict:
+def _run(**detail) -> dict:
     node = shutil.which("node")
     if not node:
         pytest.skip("node not available")
-    script = DRIVER.replace("__PAGE__", json.dumps(_payload())).replace("__JS__", json.dumps(str(JS)))
+    script = DRIVER.replace("__PAGE__", json.dumps(_payload(**detail))).replace("__JS__", json.dumps(str(JS)))
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout)
+
+
+def test_a_version_the_fallback_wrote_says_every_kind_of_sentence_it_dropped() -> None:
+    both = _run(veto_fallback=1, veto_fallback_removed_facts=2)["detailText"]
+    assert ("dropped 1 vetoed sentence(s) and 2 sentence(s) citing a removed fact from the page "
+            "and kept the rest word for word.") in both
+    veto_only = _run(veto_fallback=1)["detailText"]
+    assert "dropped 1 vetoed sentence(s) from the page and kept the rest" in veto_only
+    assert "Written without the model" not in _run()["detailText"]
 
 
 def test_tabs_versions_diff_toggle_and_review_interaction() -> None:

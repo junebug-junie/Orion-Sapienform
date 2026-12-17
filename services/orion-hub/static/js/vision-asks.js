@@ -201,6 +201,7 @@
     if (detail === "name_too_long") return "That name is too long (120 characters at most).";
     if (detail === "dont_know_only_on_who_is_this_cards") return "I don't know is only for \"who is this?\" questions.";
     if (detail === "pick_an_answer") return "Pick Same person, Different people, or Not sure first.";
+    if (detail === "ask_not_open:withdrawn") return "I no longer ask this about them. Your answer was not kept.";
     if (status === 409) return "Someone already answered this one, or it expired.";
     if (status === 404) return "That question no longer exists.";
     if (status === 503) return "Can't reach the question store right now.";

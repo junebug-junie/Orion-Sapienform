@@ -22,10 +22,13 @@ Flags (``GuardReport.flags``):
   still servable, the fold could still cite it, no veto names it, and the sentence that carried it
   changed or left. A re-cite (the same sentence, word for word, now resting on another record) is
   counted in the detail but does not raise the flag: no words left the page. Live 2026-12-01, 23 of
-  26 dropped cites on page:juniper and 33 of 38 on page:origin were re-cites.
+  26 dropped cites on page:juniper and 33 of 38 on page:origin were re-cites. Nor does a cite whose
+  sentences left because they also cited a removed person fact (``drop_removed``, issue #5328).
 - ``anchor_claims_missing``: a sentence of the fixed anchor that no sentence of the new version
   carries (same cite, or most of its words), and no correction, supersede, removed record or veto
-  explains it.
+  explains it. One removed person fact explains the whole sentence, whatever else it cites: the fold
+  leaves such a sentence out on purpose (``drop_removed``). Not when a later version said the claim
+  again without a removed fact: losing that one is a loss.
 - ``large_rewrite``: more than ``LARGE_REWRITE_SHARE`` of the text changed since the previous version.
 - ``pinned_quote_released``: a quote of Juniper's left the page because no record the fold can cite
   holds it any more (its record left the page's sources), or because the pinned quotes together passed
@@ -56,12 +59,12 @@ from __future__ import annotations
 
 import difflib
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Collection, Iterable, Mapping, Protocol, Sequence
 
 from orion.memory.pages.fold import (
-    _STORED_CITE, _clean, _norm, quoted_spans, render_text, split_sentences,
+    _STORED_CITE, PERSON_FACT_KIND, CurrentPage, _clean, _norm, quoted_spans, render_text, split_sentences,
 )
 
 GUARD_VERSION = 1
@@ -215,14 +218,19 @@ def _content_words(text: str) -> set[str]:
     return {w for w in _norm(text).split() if len(w) > 2 and w not in _STOP}
 
 
+def _word_share(sentence: PageSentence, other: PageSentence) -> float:
+    """How much of ``sentence``'s content words ``other`` holds."""
+    words = _content_words(sentence.text)
+    return len(words & _content_words(other.text)) / len(words) if words else 1.0
+
+
 def carried(sentence: PageSentence, new: Sequence[PageSentence]) -> bool:
     """Does any new sentence carry this claim: SAME_CLAIM_SHARE of its content words, or a shared
     cite with SAME_CITE_MIN_SHARE of them. Word overlap stands in for meaning: a full rewording under
     a new cite reads as missing (a false flag, never a silent loss)."""
     refs = set(sentence.refs)
-    words = _content_words(sentence.text)
     for other in new:
-        share = len(words & _content_words(other.text)) / len(words) if words else 1.0
+        share = _word_share(sentence, other)
         if share >= SAME_CLAIM_SHARE or (refs & set(other.refs) and share >= SAME_CITE_MIN_SHARE):
             return True
     return False
@@ -447,11 +455,30 @@ def drop_vetoed(content: str, vetoes: Sequence[Veto]) -> tuple[str, int]:
     return drop_sentences(content, lambda piece: not veto_check(piece, vetoes).ok)
 
 
+def drop_removed(current: CurrentPage | None, gone: Collection[str]) -> tuple[CurrentPage | None, int]:
+    """The stored page as the fold prompt should see it once records it cites were removed (issue #5328),
+    and how many sentences were left out. A sentence citing any ref in ``gone`` goes, whole: handed back
+    as "my current page", the model copies the claim and cites live records that do not say it. What the
+    live records still support is written again from them. None when no sentence is left.
+
+    Cites are read as ``page_sentences`` reads them, so one written after the period counts for the
+    sentence before it."""
+    if current is None or not gone:
+        return current, 0
+    refused = {_norm(s.text) for s in page_sentences(current.content) if set(s.refs) & set(gone)}
+    content, dropped = drop_sentences(
+        current.content, lambda piece: _norm(_clean(_STORED_CITE.sub("", piece))) in refused)
+    if not dropped:
+        return current, 0
+    return (replace(current, content=content) if content.strip() else None), dropped
+
+
 def drop_sentences(content: str, refuse: Callable[[str], bool]) -> tuple[str, int]:
     """``content`` (a stored page) without the sentences ``refuse`` says yes to. ``refuse`` sees one
     sentence with its stored cites. Every other sentence stays word for word with its cites.
-    Returns (new content, sentences dropped). Shared by the veto fallback and the name-alias drop
-    (issue #4428: a stored sentence that names one referent as two is not handed back to the fold)."""
+    Returns (new content, sentences dropped). Shared by the veto fallback, the removed-fact drop
+    (``drop_removed``) and the name-alias drop (issue #4428: a stored sentence that names one referent
+    as two is not handed back to the fold)."""
     out_lines: list[str] = []
     dropped = 0
     for line in (content or "").splitlines():
@@ -559,6 +586,8 @@ class GuardReport:
     # The version was not folded by the model: the veto fallback dropped this many vetoed sentences from
     # the live page after every try on the veto's night was refused (``drop_vetoed``).
     veto_fallback: int = 0
+    # The same fallback also left out this many sentences citing a removed person fact (``drop_removed``).
+    veto_fallback_removed_facts: int = 0
 
     def detail(self) -> dict[str, Any]:
         """What the guard row stores (refs and sentence indexes, never page text)."""
@@ -569,6 +598,7 @@ class GuardReport:
             "fixed_anchor_kind": self.fixed_anchor_kind,
             "anchor_moved": self.anchor_moved,
             "veto_fallback": self.veto_fallback,
+            "veto_fallback_removed_facts": self.veto_fallback_removed_facts,
             "rolling_anchor": self.rolling_anchor.as_dict() if self.rolling_anchor else None,
             "shrink_run": self.shrink_run,
             "shrink_reasons": list(self.shrink_reasons),
@@ -619,10 +649,14 @@ def corrections_between(refs: Iterable[str], records: Mapping[str, RecordState],
 
 
 def compare(role: str, before: PageVersion, after: PageVersion, records: Mapping[str, RecordState],
-            vetoes: Sequence[Veto] = (), source_refs: Collection[str] | None = None) -> Comparison:
+            vetoes: Sequence[Veto] = (), source_refs: Collection[str] | None = None,
+            between: Sequence[PageVersion] = (), judged_at: datetime | None = None) -> Comparison:
     """``source_refs``: the refs the fold was offered (live fold only). A dropped record outside them
-    left the page's sources (a rolling window, a cap): the fold could not have kept it."""
-    at = _aware(after.created_at)
+    left the page's sources (a rolling window, a cap): the fold could not have kept it.
+    ``between``: the versions after ``before`` and before ``after``, oldest first. A removed person fact
+    excuses a lost sentence only if the last version that said the claim still cited one.
+    ``judged_at``: when the records were read, if later than ``after`` (``guard_report``)."""
+    at = _aware(judged_at or after.created_at)
     active = _vetoes_by(vetoes, at)
     vetoed_refs = {r for v in active for r in v.refs}
     vetoed_claims = {_norm(v.claim) for v in active if v.claim}
@@ -638,6 +672,28 @@ def compare(role: str, before: PageVersion, after: PageVersion, records: Mapping
     def offered(ref: str) -> bool:
         return source_refs is None or ref in source_refs
 
+    def cites_removed_fact(sentence: PageSentence) -> bool:
+        return any(r.startswith(f"{PERSON_FACT_KIND}:") and not servable(r) for r in sentence.refs)
+
+    later = [page_sentences(v.content) for v in reversed(between)]   # newest first
+
+    def left_with_removed_fact(sentence: PageSentence) -> bool:
+        # The fold drops such a sentence whole, live co-cites and all (``drop_removed``). If the last later
+        # version that said the claim did so on a live record and no removed fact, losing it is a loss.
+        if not cites_removed_fact(sentence):
+            return False
+        for sentences in later:
+            holders = [s for s in sentences if carried(sentence, [s])]
+            if holders:
+                # Only the closest match says the claim: a neighbour on the same cite passes ``carried`` too.
+                def closeness(s: PageSentence) -> tuple[bool, float]:
+                    return _norm(s.text) == _norm(sentence.text), _word_share(sentence, s)
+
+                best = max(closeness(s) for s in holders)
+                return all(cites_removed_fact(s) or (s.refs and not any(servable(r) for r in s.refs))
+                           for s in holders if closeness(s) == best)
+        return True
+
     new_sentences = page_sentences(after.content)
     kept_words = {_norm(s.text) for s in new_sentences if s.refs}
     old_sentences = page_sentences(before.content)
@@ -645,11 +701,12 @@ def compare(role: str, before: PageVersion, after: PageVersion, records: Mapping
     for ref in dropped:
         if not servable(ref) or ref in vetoed_refs:
             continue
+        reworded = [s for s in old_sentences if ref in s.refs and _norm(s.text) not in kept_words]
         if not offered(ref):
             left.append(ref)
-        elif all(_norm(s.text) in kept_words for s in old_sentences if ref in s.refs):
+        elif not reworded:
             recited.append(ref)
-        else:
+        elif not all(left_with_removed_fact(s) for s in reworded):
             uncorrected.append(ref)
     missing: list[dict[str, Any]] = []
     explained: list[dict[str, Any]] = []
@@ -660,7 +717,7 @@ def compare(role: str, before: PageVersion, after: PageVersion, records: Mapping
         reasons = set()
         if any(r in vetoed_refs for r in sentence.refs) or _norm(sentence.text) in vetoed_claims:
             reasons.add("veto")
-        if all(not servable(r) for r in sentence.refs):
+        if left_with_removed_fact(sentence) or all(not servable(r) for r in sentence.refs):
             reasons.add("record_gone")
         elif all(not servable(r) or not offered(r) for r in sentence.refs):
             reasons.add("left_sources")
@@ -708,15 +765,19 @@ def guard_report(concept_id: str, new: PageVersion, history: Sequence[PageVersio
                  vetoes: Sequence[Veto] = (), pins: PinCheck | None = None,
                  source_refs: Collection[str] | None = None, rolling_window: bool = False,
                  reviewed_at: datetime | None = None,
-                 previous_reviewed_version: int | None = None) -> GuardReport:
+                 previous_reviewed_version: int | None = None,
+                 judged_at: datetime | None = None) -> GuardReport:
     """Flags for ``new`` against the earlier versions ``history`` (any order; only versions below
     ``new.version`` count). ``rolling_window``: the page's sources are a time window, so a quote
     released with its aged-out record does not raise FLAG_QUOTE_RELEASED (over-cap still does).
     ``reviewed_at``: when the newest review was written. A review after the previous version means the
     anchor moved since the last fold (``anchor_moved``): the flags still fire, and the row says so.
     ``previous_reviewed_version``: the newest review written before the previous version (the review
-    the previous fold used); the anchor moved only if it named another anchor."""
+    the previous fold used); the anchor moved only if it named another anchor.
+    ``judged_at``: when ``records`` were read (live fold). A record removed while the fold ran is gone,
+    though ``new.created_at`` (the start of the tick) is earlier. Default: ``new.created_at``."""
     records = records or {}
+    judged_at = judged_at or new.created_at
     past = sorted((v for v in history if v.version < new.version), key=lambda v: v.version)
     report = GuardReport(concept_id=concept_id, version=new.version, pins=pins)
     if pins:
@@ -733,8 +794,9 @@ def guard_report(concept_id: str, new: PageVersion, history: Sequence[PageVersio
     prev = past[-1]
     anchor, kind = fixed_anchor(past, reviewed_version)
     rolling = rolling_anchor(past, new.created_at)
-    report.previous = compare("previous", prev, new, records, vetoes, source_refs)
-    report.fixed_anchor = compare("fixed_anchor", anchor, new, records, vetoes, source_refs)
+    report.previous = compare("previous", prev, new, records, vetoes, source_refs, judged_at=judged_at)
+    report.fixed_anchor = compare("fixed_anchor", anchor, new, records, vetoes, source_refs,
+                                  between=[v for v in past if v.version > anchor.version], judged_at=judged_at)
     report.fixed_anchor_kind = kind
     # The anchor the previous fold measured against (the review in effect then, over the versions before
     # it): a re-review of the same version is not a move.
@@ -742,7 +804,8 @@ def guard_report(concept_id: str, new: PageVersion, history: Sequence[PageVersio
     report.anchor_moved = bool(kind == ANCHOR_REVIEWED and reviewed_at is not None
                                and _aware(reviewed_at) > _aware(prev.created_at)
                                and was is not None and was.version != anchor.version)
-    report.rolling_anchor = compare("rolling_anchor", rolling, new, records, vetoes, source_refs)
+    report.rolling_anchor = compare("rolling_anchor", rolling, new, records, vetoes, source_refs,
+                                    between=[v for v in past if v.version > rolling.version], judged_at=judged_at)
 
     chain = past + [new]
     run = 0
@@ -763,12 +826,12 @@ def guard_report(concept_id: str, new: PageVersion, history: Sequence[PageVersio
 
     if run >= SHRINK_RUN:
         start = chain[-1 - run]
-        fixes = corrections_between(refs_since(start), records, vetoes, start.created_at, new.created_at)
+        fixes = corrections_between(refs_since(start), records, vetoes, start.created_at, judged_at)
         note(fixes)
         if not fixes:
             report.shrink_reasons.append(f"{run}_folds_shorter")
     if anchor.chars and (anchor.chars - new.chars) / anchor.chars >= SHRINK_VS_ANCHOR:
-        fixes = corrections_between(refs_since(anchor), records, vetoes, anchor.created_at, new.created_at)
+        fixes = corrections_between(refs_since(anchor), records, vetoes, anchor.created_at, judged_at)
         note(fixes)
         if not fixes:
             report.shrink_reasons.append("shorter_than_anchor")

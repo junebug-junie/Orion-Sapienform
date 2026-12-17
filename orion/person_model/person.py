@@ -84,6 +84,11 @@ def load_people(path: Path | str = DEFAULT_PEOPLE_PATH) -> List[PersonRefV1]:
     for role in ("interlocutor", "self"):
         if sum(1 for p in people if p.role == role) > 1:
             raise ValueError(f"{path}: more than one {role}")
+    kept = {p.node_id: p for p in people if p.merged_into is None}
+    for p in people:
+        if p.merged_into is not None and (p.merged_into not in kept or kept[p.merged_into].role != p.role
+                                          or p.role in ("interlocutor", "self")):
+            raise ValueError(f"{p.node_id}: merged_into must name a kept row of the same role")
     return people
 
 

@@ -713,8 +713,16 @@ the individuals tick, after answers apply, while `PERSON_RECORD_ENABLED` (true):
    are ignored. Renames and cleared names revoke links.
 2. Stated pronouns from people.yaml become `person_fact` rows.
 3. Answered `person_fact` asks become `person_fact` rows (her words verbatim).
+   An answer in a category its card may not hold is refused
+   (`person_fact_answer_refused`; the ask row gets
+   `answer_detail.refused`). Then facts already stored in such a category
+   come off the card (`removed_at`, the row stays) and the open question about it
+   is `withdrawn`, with no `answered_at` and the reason in `answer_detail`
+   (`facts_retired`, `asks_retired` in the summary). Today that is
+   sexuality for anyone but the interlocutor (2026-12-17).
 4. New `person_fact` asks ("How do you know X? For example: ...", then
-   pronouns, age, gender, sexuality, ...; `orion/person_model/categories.yaml`)
+   pronouns, age, gender, ...; `orion/person_model/categories.yaml`, which also
+   says which role each category is for; an animal gets its own questions)
    open under their own cap `PERSON_FACT_ASK_DAILY_CAP` (3), one open per
    person, least-asked person first. Pictures (2026-10-23): only up to 3 that
    Juniper herself tied to that person (`orion/person_model/pictures.py`: the
@@ -729,7 +737,11 @@ the individuals tick, after answers apply, while `PERSON_RECORD_ENABLED` (true):
 name are two people until Juniper joins them in the Hub People panel
 (`person.merged_into`, `manual_migration_person_merge_v1.sql`). The planner then
 resolves the joined name to the person kept and moves its clusters; a joined
-person is never asked about. Nothing is joined automatically.
+person is never asked about. Nothing is joined automatically, except names
+`people.yaml` itself joins (`merged_into`) when their rows are first made.
+
+An animal (`role: animal` in people.yaml) is never linked to a camera cluster; a
+person cluster typed with its name is logged as the conflict `animal_name`.
 
 Needs `manual_migration_person_record_v1.sql`; without it the step reports
 `person_record: migration_missing`. Dry run on live data:

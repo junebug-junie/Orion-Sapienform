@@ -31,7 +31,7 @@ None of this is verified on the running system.
 - A new animal can only be added in `config/person_model/people.yaml`, not on the Hub.
 - Only walkway story answers count as a sighting. A plain "Who is this?" answer does not, and neither does something she said in chat.
 - It does not recognise animals.
-- It does not rewrite the page Orion keeps about Juniper. The current version of `page:juniper` (18) cites one of the 3 facts. Whether the next nightly rewrite drops that sentence is UNVERIFIED.
+- It does not take the claim off the page Orion keeps about Juniper. One sentence on `page:juniper` version 18 cites one of the 3 facts. Three dry runs of the nightly rewrite without those facts (2026-12-17, nothing written) all kept the claim, now cited to records that do not say it. Two of the three passed the page check. A fix is put to Juniper.
 - It closes neither issue #4428 nor issue #4670.
 
 ## Summary
@@ -136,6 +136,9 @@ No image was built. The people panel was driven in a real browser with test data
 - Finding (Orion's review, question 3): a refused answer looked the same as one that was kept.
   - Fix: `answer_detail.refused` on the row, and the question card says the answer was not kept when the question was already withdrawn.
   - Evidence: the second test above, and `vision-asks.test.js`.
+- Finding (Orion's review round 2, question 3): an answer about a person with the same name as an animal would count as a sighting of the animal.
+  - Fix: an answer about a person's camera cluster is never an animal sighting.
+  - Evidence: `test_an_animals_days_are_only_stories_where_she_named_it`; it fails without the fix.
 - Finding: a stale comment listing the roles in the migration.
   - Fix: updated.
   - Evidence: the diff.
@@ -146,9 +149,12 @@ Four services, after merge and Juniper's yes: orion-sql-writer, orion-hub, orion
 
 ## Risks / concerns
 
+- Severity: medium
+- Concern: a claim taken off a card stays on `page:juniper` (see "What this does not do").
+- Mitigation: Juniper decides whether the fix goes in this pull request.
 - Severity: low
-- Concern: how many sexuality questions are open now, and whether a person cluster already carries the dog's name, are unknown. The read-only login cannot read those tables.
-- Mitigation: the first pass logs `facts_retired`, `asks_retired` and any `animal_name` conflict. Read them right after the deploy.
+- Concern: the first pass may not do what is expected. Read live on 2026-12-17: 3 facts to take off, 0 open sexuality questions, 0 person clusters with the dog's name.
+- Mitigation: the first pass logs `facts_retired` (expect 3), `asks_retired` (expect 0) and any `animal_name` conflict. Read them right after the deploy.
 
 ## PR link
 

@@ -317,6 +317,8 @@ def test_an_animals_days_are_only_stories_where_she_named_it() -> None:
         await _said(pool, "n4b", "st4", "d1", "someone_else", None, 5)                  # she took it back
         await _said(pool, "n5", "st5", "d1", "unsure", "Biscuit", 6)
         await _said(pool, "n6", "st6", "d1", "name", "Biscuit", 7, via="card")          # not a story answer
+        await _story(pool, "st7", "2026-12-08T18:00:00+00:00")
+        await _said(pool, "n7", "st7", "sam-2", "confirm", "Biscuit", 8)                # a person with the same name
         people = {p["name"]: p for p in (await client.get("/api/people")).json()["people"]}
         dog, cat = people["Biscuit"], people["Miso"]
         assert (dog["role"], dog["days"], dog["last_seen_at"], dog["image_ref"]) == (

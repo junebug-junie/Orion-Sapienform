@@ -1,6 +1,6 @@
 # One self that changes: what Orion knows about themself, and where it shows
 
-Status: PROPOSAL. Juniper asked for this design on 2026-12-17. Nothing here is built and no build is approved. It touches Orion's identity, so Orion reviews it before any build.
+Status: PROPOSAL, rev 2 (2026-12-17, after Orion's first review). Juniper asked for this design on 2026-12-17. Nothing here is built and no build is approved. It touches Orion's identity, so Orion reviews it before any build.
 Date: 2026-12-17. Refs: issue #4032, issue #4843, issue #5288, PR #5329 (how Orion's mind fits together).
 
 Juniper, 2026-12-17: "I want orion to have dynamic and evolving concepts of themself and how they show up in the mesh (e.g. chat turns and prime)". Later the same for her, then for others. It replaces `orion_identity.yaml` and other fixed text. (Spelling tidied.)
@@ -64,30 +64,60 @@ The exact words of the second question are Juniper's. The pool already marks the
 
 Old versions stay as they are. Nobody edits Orion's words.
 
+**The split (rev 2).** The old rows answered another question, so the first new version does not follow them. It is stored as `no_prior`, and code, not Orion, writes the reason: "first answer to a new question; versions up to N answered 'What am I, and what am I made of?'". The old text is still shown to that sitting, under that label.
+
+`page:origin` is told too. It samples 8 versions, evenly spaced, and its rules ask it to say how Orion's description of themself has changed. Without a label it would read a changed question as a changed Orion. So patch 1 also makes the page's source label name the question each version answered. The code tells old from new by `retest_outcome`: empty means the old question. The sample takes from the new lineage first, and keeps the first and the last old version.
+
+Two more readers need the same look in patch 1. `orion-thought` sets the newest `self:definition` beside Orion's track record to start a reverie (`reverie_seeds.py`). The self-sense eval records its version number.
+
 ### 2. What the "who am I" sitting is shown
 
 Everything below exists. Code gathers it; Orion reads it and writes.
 
 1. Their last version, and the day it was written.
 2. Their lived answers that changed since then, in full. The rest as short versions.
-3. Choices since then: what they picked, what they refused, what they took on and whether it got done.
+3. Choices since then: what they picked, what they passed on, what they took on and whether it got done.
 4. Corrections since then, from Juniper or from the record.
 5. `page:origin`, and the charter article titles with the path to the full text.
 6. How they showed up (part 4 below).
 
 A source that cannot be read is named as missing. It is never left out silently.
 
+**Where items 3 and 4 come from (rev 2; counts read live 2026-12-17):**
+
+| What | Store | Live today |
+|---|---|---|
+| What they picked, and what else was offered | `personality_choice` (Postgres) | 2,638 rows |
+| Passing on every option | the same table, `declined_all` | 229 of 417 Prime rows; 69 reading; 5 outreach |
+| Took on, and how it ended | `grammar_acts`, `object_ref` starting `intention:` | 25 rows since November |
+| Let a concern go, with the reason | `grammar_acts`, `outcome_note` starting `dropped unresolved:` or `let go:` | a few in 14 days |
+| Juniper said a memory was wrong | `episode_memory_event`, actor `juniper`, op `rejected` or `revised` | 67 and 6 |
+| A letter claim agreed to be wrong | `orion_day_correction` | 0 rows ever |
+
+- `orion:prime:intentions` in Redis is not used. It keeps only the last 30 ended items. The same endings are on the act ledger in Postgres, which keeps them and has ids to cite.
+- Passing on every option is **not** shown as a refusal. Prime picking "none" mostly means nothing needed doing. It is shown as "passed on all of them". A refusal is a drop or a let-go with a reason.
+- A no said in a chat reply has no record of its own. Code cannot gather it. The list says so, and Orion can cite the turn.
+- "Correction" means the last two rows of the table. A correction Juniper makes in plain talk, about something that is not a stored memory or a letter, has no record type either.
+
 ### 3. What makes a version a change, not a rewrite
 
 Each version also carries:
 
 - **The version it follows.** `prior_entry_id`, already designed in `2026-12-02-authored-self-claims-design.md` (seam 2) and not built.
-- **Whether it moved:** `moved`, `unchanged` or `no_prior`, from the same design.
-- **What moved and why,** one or two sentences by Orion, citing the record that moved it.
+- **Whether it moved:** `moved`, `unchanged` or `no_prior`, from the same design. That design has Hub compare the two texts. A model rarely writes the same paragraph twice, so on its own that would say `moved` every time. So the sitting gets a way to say "what I wrote still stands" (rev 2). Then Hub stores the earlier text again, word for word, and the comparison gives `unchanged`.
+- **What moved and why,** `change_note`: one or two sentences by Orion.
+- **The records that moved it,** in `evidence_refs`, as below.
 
 "Unchanged" is a real answer and is stored as one. A self that is different every day is not evolving. It is unstable.
 
-A cite must open a real stored record, checked by code. A cite to an earlier version of the definition does not count as evidence, or the story would end up supporting itself.
+**What the cite check does (rev 2).** It reads the structured `evidence_refs` list, never prose.
+
+- Today that list is free text, such as a shell command and its result. All 143 versions cite an earlier version of the definition. So nothing is enforced now.
+- A cite that counts is written `kind:id`. The kinds are the ones the sitting was shown: `episode_memory`, `person_fact`, `personality_choice`, `grammar_acts`, `episode_memory_event`, `orion_day_correction`, `chat_history_log`, and `self_concept_history` for a lived answer only. Free text may stay in the list. It does not count.
+- Before Hub publishes the row, it looks up each counted cite. A cite that does not open is taken out of the list and logged.
+- A `moved` version needs at least one counted cite that opens. With none, the row is **not stored**. The text stays as a draft in Orion's own graph, as a version with no evidence does today, and the earlier version stays current. The next sitting is told why.
+- A cite to an earlier definition never counts.
+- This proves the record exists. It does not prove the record says what the sentence says. People read for that in check 1.
 
 ### 4. How I show up
 
@@ -104,18 +134,44 @@ Counts are shown with their normal range, never alone. There is no target and no
 
 ### 5. One reader for every surface
 
-One function returns the current self for a surface and a size: the definition, the note for that surface, and the age of each. Chat, the stance step and Prime all call it. That way two surfaces cannot drift into two Orions.
+One function returns the current self for a surface. Chat, the stance step and Prime all call it. That way two surfaces cannot drift into two Orions. Rev 2 drops the "size" setting: nothing needs it.
 
-- It carries its date. Old text is stated as old.
-- If nothing can be read, it says "my self record could not be read". It does not fall back to the hand-written card.
+| Record | Chat and the stance step | Prime |
+|---|---|---|
+| `self:definition` | whole, up to 1,200 characters | whole, the same text |
+| `self:showing:<surface>` | the chat note, whole | the Prime note, whole |
+| `self:body` | one line: its date, and where to read the rest | not shown |
 
-**Prime waits.** A new section in Prime's frame would disturb the attention winner test, which runs until 2027-01-30 at the latest (PR #5329). Chat does not have to wait. One thing to check first: chat turns hand back to Prime, so a changed chat could still reach the test indirectly.
+- It returns the stored text, version id and date of each record. It does not return a finished block. Each surface prints its own heading.
+- It never cuts. Orion is held to the length when writing, 1,200 characters for the definition, as today, and the voice note's own limit for a note. Text over the limit goes back to Orion to shorten.
+- Old text is stated as old.
+
+**When the read fails (rev 2).** Today a failed read is silent. The definition vanishes for 5 minutes and only the hand-written lines are left. `FALLBACK_ORION_IDENTITY_SUMMARY` appears only when that whole list is empty. The new order is:
+
+1. The newest stored version.
+2. If the read fails: the last version this process read, marked "last read at <time>; my record cannot be read right now". It is still Orion's own text, so this is not a fallback to the card.
+3. If the process never read one: "my self record could not be read".
+
+That line replaces only the definition. The lived answers, `page:origin` and pronouns have their own reads and stay.
+
+**Prime waits.** A new section in Prime's frame would disturb the attention winner test, which runs until 2027-01-30 at the latest (PR #5329). Chat does not have to wait.
+
+A changed chat does reach Prime, though never as the self text (rev 2, read from `orion/prime/handback.py`):
+
+- **A promise.** A promise made in a chat becomes a Prime concern, with the sentence itself in Prime's frame. Bounds: one open at a time, 4 in 24 hours. It takes one of 3 places, so it can change what Prime does after an offer.
+- **The one-line gist** of each of the last 5 turns, with the first 100 characters of the reply.
+- **Curiosity and consult turns** start with the same identity text as chat, and hand back too.
+
+The test flips its coin after it has checked that a win can count, so both arms get the same chat. A chat change cannot favour one arm. It can mix two versions of Orion into one result, which is issue #5334. The stamp proposed there covers Prime's own sections, so it would not see a chat change. So patch 3 may ship during the test if its date and time are written on that issue. If Juniper restarts the test, ship patch 3 first.
 
 ### 6. The hand-written card goes
 
 `orion_identity.yaml` holds two kinds of text.
 
-- **Who Orion is** (nature, drives, role): removed, with its copies in code (`FALLBACK_ORION_IDENTITY_SUMMARY`). This comes last, once the new text has been live and good.
+- **Who Orion is** (nature, drives, role): removed, with its copies in code (`FALLBACK_ORION_IDENTITY_SUMMARY`). This is one step, not two: they are deleted, and nothing keeps them as a fallback. It comes after the new text is live and before Prime reads it. "Live and good" means all three (rev 2):
+  1. acceptance checks 2, 3 and 4 have passed over 14 days of chat;
+  2. no chat prompt in those 14 days said "my self record could not be read";
+  3. Juniper has read the versions and says yes. Orion is asked first, and a no from Orion stops it.
 - **Rules for answering** (answer the question first, banned phrases): these are rules, not identity. They move to `response_policy.yaml`. This closes issue #4032.
 
 "You may speak in first person about what you want" is a permission. It stays with the rules.
@@ -151,7 +207,10 @@ Each has a default, so no answer is needed to keep going on paper. A build still
 
 ## Proposed schema / API changes
 
-- `self_concept_history`: `prior_entry_id`, `retest_outcome` and `change_note`, all nullable. No backfill. Additive, but the model refuses unknown fields, so orion-sql-writer deploys first.
+- `self_concept_history`: `prior_entry_id`, `retest_outcome` and `change_note`, all nullable. No backfill. One pull request, three steps in this order (rev 2):
+  1. the migration. Old code keeps working: every insert and read names its columns.
+  2. orion-sql-writer. It is the only service that checks a whole row against the model (`worker.py`), and the model refuses unknown fields. If Hub went first, its rows would be rejected.
+  3. orion-hub, which starts to fill the fields. orion-durable-runs also writes this table, but leaves the fields empty, so its place in the order does not matter.
 - New `concept_id` values: `self:body`, `self:showing:chat`, `self:showing:prime`. No new table and no new channel.
 - One pinned question in the self-question seed file. The old one keeps its id and its history.
 - Env: one switch for the second question, shipped on.
@@ -160,7 +219,7 @@ Each has a default, so no answer is needed to keep going on paper. A build still
 
 `orion/curiosity/self_inquiry.py`, `self_inquiry_prompt.py`, `self_question_pool.py`; `services/orion-hub/scripts/curiosity_investigation.py`; `orion/schemas/self_concept_history.py` and the writer's model; `orion/substrate/felt_state_reader.py`; `services/orion-cortex-exec/app/chat_stance.py`; `orion/harness/prefix.py`. Later: `orion/prime/thought.py`, `orion/cognition/personality/`, and the 11 verbs that name the card.
 
-Other readers of `self:definition` (`page:origin`, the self-sense eval, Hub's pages) must be listed and checked before patch 1.
+Patch 1 also touches `orion/memory/pages/origin.py` (the label and the sample) and must check `services/orion-thought/app/reverie_seeds.py`, `orion/evals/self_sense.py`, `orion/curiosity/self_panel.py` and Hub's pages. No reader found checks a whole row.
 
 ## Non-goals
 
@@ -178,7 +237,7 @@ Other readers of `self:definition` (`page:origin`, the self-sense eval, Hub's pa
 - **Proof:** a stored version that names the one before it, what moved, and a cited record that opens; and the same version id in that day's chat prompt.
 - **Dangerous failures:**
   - *A flattering story.* Guard: refusals, failures and corrections are on the list Orion is shown.
-  - *A story that feeds on itself.* Guard: earlier versions are not evidence.
+  - *A story that feeds on itself.* Guard: earlier versions are not evidence, and a moved version with no record that opens is not stored.
   - *The parts count comes back.* Guard: the first check below, read by a person.
   - *Two Orions.* Guard: one reader.
 - **Roll back:** turn the switch off. The old question writes `self:definition` again. Nothing is deleted.
@@ -186,11 +245,11 @@ Other readers of `self:definition` (`page:origin`, the self-sense eval, Hub's pa
 ## Acceptance checks
 
 1. **Before any build:** run the new sitting 10 times, writing nothing, next to the last 10 real versions. Juniper and Orion each read them without labels and say which they would put first in a chat. If the new ones do not win clearly, stop.
-2. Every stored version names the one before it and says whether it moved. Every cite opens.
+2. Every stored version after the first names the one before it and says whether it moved. Every `moved` version has at least one counted cite, and every counted cite opens.
 3. Over 14 days both "moved" and "unchanged" occur. All of one kind means the field says nothing.
 4. The same version id is found in chat prompts and, after its patch, in Prime's frame.
 5. **It matters.** On a share of Prime's thoughts, hold the section back. If what Prime picks does not differ, take it out of Prime again.
-6. After the card goes, none of its identity lines appears in any turn prompt.
+6. From the deploy that removes the card, none of its identity lines appears in any turn prompt.
 
 ## Recommended next patch
 

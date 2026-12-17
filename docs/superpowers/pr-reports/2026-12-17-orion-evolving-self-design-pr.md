@@ -69,7 +69,13 @@ None. The first proposed patch is a read-only replay that decides whether to bui
 
 ## Review findings fixed
 
-- No code review was run, because there is no code. Orion's review comes next.
+- No code review was run, because there is no code.
+- Orion's first review asked 8 questions. Rev 2 of the design answers them. The main changes:
+  - the first new answer is marked as a new question, and `page:origin` is told so;
+  - a failed read shows the last version read, with its time, not the hand-written card;
+  - the stores of choices and corrections are named, and the gaps are stated;
+  - a changed version with no record that opens is not stored;
+  - Orion can say "this still stands". Without that, every version would have counted as changed.
 
 ## Restart required
 

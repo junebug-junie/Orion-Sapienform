@@ -1,6 +1,6 @@
 # Mind as a faculty of Prime: from separate steps to one cognitive cycle
 
-Status: PROPOSAL for Juniper's review. Step 0 is a bug fix that she approved; it is live since 2026-12-16 (PR #5277). Nothing else here is built or approved. The proposal changes Orion's cognition loop, so Orion reviews it before any build. Feeling is the exception: Juniper settled that section and said Orion need not be consulted on it.
+Status: PROPOSAL for Juniper's review. Step 0 is a bug fix that she approved; it is live since 2026-12-16 (PR #5277). On 2026-12-17 she settled the open decisions at the end of this page. No build step after step 0 is approved yet. The proposal changes Orion's cognition loop, so Orion reviews it before any build. Feeling is the exception: Juniper settled that section and said Orion need not be consulted on it.
 Date: 2026-12-16.
 
 Juniper's framing, 2026-12-16: "Prime is orion's persistent state. Mind is a component of the self (prime). mind has Thoughts (also an organ)." And on Mind's purpose: "mind precomputes often so chat just fills without waiting".
@@ -189,7 +189,7 @@ The active campaign is epic #5159, from the design in PR #5100 (`2026-12-15-prim
 | a list of what is unresolved | agenda threads (Stage D) | Understanding keeps no list of its own. It points to threads, and may offer one |
 | reveries that start from what is unresolved | agenda threads, and later the replicants | step 4 waits for Stage D and starts from its threads |
 | a wake when a turn ends | turn signals and presence (Stage B, live) | use those. With presence OFF, no Understanding run starts |
-| a limit on background model calls | the 600 ceiling covers replicants, explorers and investigations. Mind is in neither list | Understanding's background runs need a named limit from Juniper before step 1a |
+| a limit on background model calls | the 600 ceiling covers replicants, explorers and investigations. Mind is in neither list | Understanding's background runs have their own limit: 40 a day (decision 5) |
 
 **A running test limits when Prime may read Understanding.** The attention winner test started on 2026-12-16 at 07:03 UTC and runs until 166 counted wins or 45 days, so to 2027-01-30 at the latest. It counts how often Prime moves after an offer. New text in Prime's frame would change how often Prime moves in both arms halfway through. The coin flip keeps the comparison fair, but the result would mix two different Primes. So Prime does not read it until that test ends. Stage D also adds a section to Prime's frame, so it has the same problem; that is for the campaign to settle.
 
@@ -226,15 +226,20 @@ Having all the boxes proves nothing. These would:
 - **Self-confirming drift.** Understanding reads its own last version and grows surer of it. Every claim must cite an event, not an earlier version.
 - **A second self.** If Understanding starts to hold goals, there are two Orions. Rule 4 is the guard.
 - **Overlap.** Checked field by field on 2026-12-16, see "What already holds part of this". Three parts must be read or pointed to, not copied.
-- **Cost.** One more background thinker on shared GPUs. The seat and the daily number of runs are not yet measured.
+- **Cost.** One more background thinker on shared GPUs. Runs are limited to 40 a day. The seat time of one run is not yet measured.
 
-## Decisions for Juniper
+## Decisions
 
-1. **Where the understanding lives.** Recommended: its own store, with Prime reading it. Prime's saved state rejects unknown fields, so each addition there forces a fixed rebuild order across services. It also keeps rule 4 enforceable.
-2. **Whether a stance and a reverie are the same kind of thing.** Recommended: yes, one Thought record with two triggers.
+Juniper settled all five. Decisions 1, 2, 4 and 5 on 2026-12-17; she left the number in decision 5 to the author.
+
+1. **Where the understanding lives.** Decided: its own store, with Prime reading it. Prime's saved state rejects unknown fields, so each addition there forces a fixed rebuild order across services. It also keeps rule 4 enforceable.
+2. **Whether a stance and a reverie are the same kind of thing.** Decided: yes, one Thought record with two triggers.
 3. **Step 0 ships ahead of the rest.** Decided: yes. Live since 2026-12-16 (PR #5277).
-4. **Whether this joins epic #5159** as its own stage. Recommended: yes, so one place owns the order.
-5. **How many background runs Understanding may make a day.** Recommended: its own named limit, outside the 600, set from the measured number of conversations after step 0.
+4. **Whether this joins epic #5159** as its own stage. Decided: yes, so one place owns the order.
+5. **How many background runs Understanding may make a day.** Decided: **40 in any 24 hours**, its own named limit, outside the 600.
+   - Why 40: a run follows a turn Juniper sends. In the 30 days to 2026-12-17 her second-busiest day had 29 such turns, and most had fewer than 20. One day, 2026-11-17, had 146; on a day like that, turns that end close together share a run and the limit stops the rest.
+   - At the limit, the last version stays and its age shows. Chat does not change.
+   - Look at the number again after two weeks of step 1a.
 
 ## Related
 

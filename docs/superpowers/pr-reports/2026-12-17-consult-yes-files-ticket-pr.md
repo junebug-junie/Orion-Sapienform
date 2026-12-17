@@ -141,7 +141,7 @@ scripts/safe_docker_build.sh orion-room-companion up -d --build
 - Concern: these issues are public, and the name check knows only listed words.
 - Mitigation: the issue carries the proposal only, Claude is told to keep it free of names and private facts, and the card says the board is public.
 - Severity: low
-- Concern: the three briefs that wait for an answer have no `work_if_yes`. A yes on one files a ticket that says to read the work from the question.
+- Concern: the two briefs that still wait for an answer have no `work_if_yes`. A yes on one files a ticket that says to read the work from the question.
 - Mitigation: none needed; the ticket says so.
 
 ## PR link

@@ -78,7 +78,7 @@ Added: `last_at` inside the `vision_office_session.timeline` JSON. No column, no
 ## Tests run
 
 ```text
-orion-hub tests/test_office_reach_out.py: 52 passed
+orion-hub tests/test_office_reach_out.py: 54 passed
 orion-hub tests/test_office_reach_out_pg.py: 4 passed on a throwaway Postgres before the second round; the fifth test runs in CI ("Hub office reach-out — Postgres")
 orion-hub tests matching outreach, office or settings: 725 passed, 9 skipped
 orion-sql-writer tests/test_vision_office_sessions.py: 26 passed
@@ -112,6 +112,13 @@ None run. The change is live only after a Hub restart.
 - Finding: stale wording in `settings.py` and `families.yaml`.
   - Fix: corrected.
 - Not fixed, low: the dry run eval ignores the 10 minute presence refresh, so it can print a late first time for a long visit. It sends nothing.
+
+- Finding (second review, of the `held_expired` commits): after a Hub restart, a failed read of the attempt counts could write a wrong, permanent `held_expired` row.
+  - Fix: no such row until the counts can be read.
+  - Evidence: `test_an_expired_hold_waits_while_the_failed_attempts_cannot_be_read`. Fails without the fix.
+- Finding (second review): a held visit that turned out not to be Juniper's was recorded as `held_expired`.
+  - Fix: it gets no such row.
+  - Evidence: `test_a_held_visit_that_turned_out_not_to_be_juniper_is_not_an_expired_hold`. Fails without the fix.
 
 ### Orion's first review (10 questions)
 

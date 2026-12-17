@@ -178,6 +178,8 @@ class _Conn:
         if sql == oro.HELD_SQL:
             return [{"sid": s, "expired": s in self.s.get("expired", [])} for s in self.s.get("held", [])]
         if sql == oro.FAILURES_SQL:
+            if self.s.get("failures_error"):
+                raise RuntimeError("failures unread")
             return self.s.get("failures", [])
         if sql == oro.CLAIM_SQL:
             sid, at, decision_id = args
@@ -413,6 +415,23 @@ def test_a_restarted_hub_records_an_expired_hold_once(monkeypatch, held, expired
     loop._clock = lambda: T0 + timedelta(hours=13)
     assert asyncio.run(loop.tick())["expired"] == want and delivered == []
     assert [r["reason"] for r in rows] == ["held_expired"] * want
+
+
+def test_an_expired_hold_waits_while_the_failed_attempts_cannot_be_read(monkeypatch):
+    """After a restart only the decision log knows that the attempts failed: no guess, the next tick decides."""
+    loop, _, state, rows, _, _, _ = _setup(monkeypatch, sessions=[_session()])
+    state.update(held=[SID], failures=[{"sid": SID, "n": 3}], failures_error=True)
+    loop._clock = lambda: T0 + timedelta(hours=13)
+    assert asyncio.run(loop.tick())["expired"] == 0 and rows == []
+    state.update(failures=[], failures_error=False)
+    assert asyncio.run(loop.tick())["expired"] == 1 and [r["reason"] for r in rows] == ["held_expired"]
+
+
+def test_a_held_visit_that_turned_out_not_to_be_juniper_is_not_an_expired_hold(monkeypatch):
+    loop, _, state, rows, _, _, _ = _setup(monkeypatch, sessions=[_session(people=[], unknown=1)])
+    state.update(held=[SID])
+    loop._clock = lambda: T0 + timedelta(hours=13)
+    assert asyncio.run(loop.tick())["expired"] == 0 and rows == []
 
 
 def test_the_prompt_for_a_finished_visit_says_when_and_asks_in_the_past():

@@ -585,6 +585,7 @@ class OfficeReachOut:
                             FAILURES_SQL, now - self.lookback - timedelta(days=1), sorted(FAILED_REASONS))}
                     except Exception:  # noqa: BLE001 -- the in-process count still caps the attempts
                         logger.warning("office_reach_out_failures_unread", exc_info=True)
+                        expired = []   # its last row is permanent: wait for a tick that can read the attempts
                     def gave_up(s: Mapping[str, Any]) -> bool:
                         sid = s["session_id"]
                         return max(failures.get(sid, 0), self._failures.get(sid, 0)) >= self.max_attempts
@@ -621,6 +622,7 @@ class OfficeReachOut:
         return [s for s in sessions
                 if s["session_id"] in self._held and s["session_id"] not in self._expired
                 and s["reached_out_at"] is None and s["started_at"] is not None
+                and juniper_basis(s) is not None   # no longer hers: withdrawn, not run out
                 and oldest - EXPIRY_GRACE <= s["started_at"] < oldest]
 
     def _record_expired(self, expired: Sequence[Mapping[str, Any]]) -> int:

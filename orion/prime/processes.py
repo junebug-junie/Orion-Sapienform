@@ -22,6 +22,7 @@ WARM_SHOWN, LOOKS_SHOWN, THREADS_SHOWN, ITEMS_SHOWN, REFS_SHOWN, REGIONS_SHOWN =
 LABEL_SHOWN = 160
 LONG_CHANGED = timedelta(hours=24)
 
+# Said to Prime, short. orion/prime/agenda_view.py says the same names to Juniper. One test holds both to the schema.
 RIPE_WORDS = {"thread:support": "ready for you: two sources that do not depend on each other", "thread:contradiction": "ready for you: it speaks against something you hold",
               "thread:investigation_closed": "ready for you: its investigation is over"}
 NO_SUPPORT_WORDS = {

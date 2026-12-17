@@ -9,6 +9,7 @@ import pytest
 
 from orion.prime import agenda as ag
 from orion.prime import agenda_view as av
+from orion.prime import processes as pr
 from orion.prime.tests.agenda_world import CHARGER, DOCK, H, NIGHT, REGION, T0, TALK, WORDS, busy, finding, long_one
 from orion.schemas.agenda import AgendaAnswerV1, AgendaItemV1, AgendaSupportV1, AgendaThreadV1, CommissionedLookV1
 
@@ -22,7 +23,8 @@ def names(model, field):
 
 @pytest.mark.parametrize("model, field, words", [
     (AgendaSupportV1, "no_support", av.NOT_COUNTED), (AgendaThreadV1, "ripe_reason", av.READY), (AgendaAnswerV1, "action", av.ANSWERED),
-    (AgendaItemV1, "outcome", av.OUTCOME), (CommissionedLookV1, "state", av.LOOK)])
+    (AgendaItemV1, "outcome", av.OUTCOME), (CommissionedLookV1, "state", av.LOOK),
+    (AgendaSupportV1, "no_support", pr.NO_SUPPORT_WORDS), (AgendaThreadV1, "ripe_reason", pr.RIPE_WORDS)])
 def test_every_name_the_schema_allows_has_words(model, field, words):
     assert names(model, field) == set(words)
 

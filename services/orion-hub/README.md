@@ -5401,7 +5401,7 @@ Operator Tools has a "Prime's findings" button, beside Prime's switch (issue #51
 
 The window shows the open threads with their findings, why each is ready or what it waits for, the answers of Prime and Juniper, the looks Prime asked for and what became of them, what closed, the answers that were refused and why, how many thoughts of the day's budget the findings started, and what was dropped because the list was full. An agenda that could not be read is an error with its reason. One that is switched off says so. Neither looks like an empty one.
 
-Juniper can answer a thread: keep, set aside, accept as normal, join, split, look at less, look wider, stop looking. The last three also work on a look that has not ended. Keep, set aside, accept and split name the findings that were on her page, so one that came in later is not answered with them. The other answers are about the whole thread, with the looks Prime asked for on it. "Stop looking" is taken also when no look is running; then it changes nothing. The list does not update while an answer form is open.
+Juniper can answer a thread: keep, set aside, accept as normal, join, split, look at less, look wider, stop looking. The last three also work on a look that has not ended. Keep, set aside, accept and split name the findings that were on her page, so one that came in later is not answered with them. The other answers are about the whole thread, with the looks Prime asked for on it. "Stop looking" is refused when nothing is running any more, the same as for Prime. The list does not update while an answer form is open.
 
 | Route | What it does |
 |---|---|

@@ -18,7 +18,7 @@
     split: {label: 'Split', help: 'Tick the findings that are about something else. They get their own thread.', pick: true},
     narrow: {label: 'Look at less', help: 'Keep looking, but leave something out, or look only at some kinds of records.', where: true, domains: true},
     widen: {label: 'Look wider', help: 'Take in more. What was left out before stays out, until you choose "look here first" for it.', where: true, domains: true},
-    stop: {label: 'Stop looking', help: 'Ends the looks that are still running on this. If none is running, nothing changes. It needs a reason.', reason: true},
+    stop: {label: 'Stop looking', help: 'Ends the looks that are still running on this. If none is running, it is refused. It needs a reason.', reason: true},
   };
 
   function ago(iso, nowMs) {

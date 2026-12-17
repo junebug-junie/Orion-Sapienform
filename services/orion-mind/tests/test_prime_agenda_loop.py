@@ -740,6 +740,20 @@ def test_juniper_stops_a_look_prime_asked_for_by_its_request_id(monkeypatch):
     assert got.status_code == 200 and saved(rt).directions[-1].applies_to == [f"prime_request:{rid}"]
 
 
+def test_juniper_is_told_when_there_is_nothing_left_to_stop(monkeypatch):
+    rt = made([finding("a")])
+    tick(rt)
+    t = rt.agenda.threads[0]
+    stop = {"action": "stop", "reason": "enough"}
+    hub = client(rt, monkeypatch, "172.18.0.1")
+    rt._closed_chains = {i.chain_id for i in rt.agenda.items if i.chain_id}
+    assert rt._closed_chains
+    got = hub.post(f"/agenda/{t.thread_id}/answer", json=stop)
+    assert got.status_code == 409 and "over already" in got.json()["detail"] and rt.agenda.directions == []
+    rt._closed_chains = set()
+    assert hub.post(f"/agenda/{t.thread_id}/answer", json=stop).status_code == 200 and rt.agenda.directions[-1].action == "stop"
+
+
 def test_the_gateway_is_read_from_the_route_table(tmp_path):
     from app.caller import gateway
     f = tmp_path / "route"

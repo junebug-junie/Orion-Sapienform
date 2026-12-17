@@ -534,6 +534,8 @@ class AgendaSide:
         if not thread and not any(k.request_id == about for k in self.agenda.looks):
             raise LookupError("no thread and no look has that id")
         a = AgendaAnswerV1(**said.model_dump(), at=now, by="juniper", thread_id=about if thread else None, applies_to=[] if thread else [REQUEST_REF + about])
+        if a.action == "stop" and self._work_is_over(a):   # the same rule as for Prime's own stop: a yes would claim something was stopped
+            raise ValueError("the work it names is over already")
         self.agenda, refused = answer_agenda(self.agenda, [a], shown_threads=None, shown_items=None, now=now, ttl=self._agenda_ttl())
         agenda, saved = self.agenda, await self._save_agenda()
         if refused:

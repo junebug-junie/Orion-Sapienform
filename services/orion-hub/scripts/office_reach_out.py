@@ -73,6 +73,11 @@ UNAVAILABLE = "physiology_unavailable"
 JUNIPER = "juniper"
 
 TOLD_REASONS = frozenset({"sent"})
+# The last row of a visit that was held until it was too old to tell. Without it a hold that ran out looked
+# the same as a visit that never qualified (issue #5302).
+EXPIRED_REASON = "held_expired"
+# How far past the lookback an expired hold is still recorded: a Hub that was down when it ran out.
+EXPIRY_GRACE = timedelta(days=1)
 # Composition failures that count toward ``max_attempts``. A gate block is not a failure.
 FAILED_REASONS = frozenset({"empty_generation", "named_ungrounded_signal", "orion_passed", "no_question",
                             "claimed_recognition"})
@@ -111,11 +116,13 @@ POSTED_SQL = ("SELECT DISTINCT want_id FROM want_ledger WHERE reason <> 'physiol
               "AND want_id = ANY($1::text[]) AND decided_at >= $2")
 
 # The visits already judged to have a story: a decision row is only written for one. Read once per process,
-# so a visit held before a Hub restart stays pending even if it now measures short.
+# so a visit held before a Hub restart stays pending even if it now measures short. ``expired``: its
+# terminal row is already written.
 HELD_SQL = """
-SELECT DISTINCT result_json->>'office_session_id' AS sid
+SELECT result_json->>'office_session_id' AS sid, bool_or(reason = 'held_expired') AS expired
 FROM endogenous_outreach_decisions
 WHERE decided_at >= $1 AND result_json->>'source' = 'office_reach_out'
+GROUP BY 1
 """
 
 FAILURES_SQL = """
@@ -396,8 +403,12 @@ def build_prompt(session: Mapping[str, Any], tz: ZoneInfo, *, now: datetime, gam
         "Juniper asked you to give the office your attention, get curious, and reach out each time she is in "
         "there to ask what she is up to, based on the scenes the camera stitched together. Write her one short "
         "message (two or three sentences). Say what it looked like was going on, naming at least one thing the "
-        "camera saw with its time as listed above, and then ask her ONE question about what she is doing or "
-        "making. The camera's notes are delivered to her under your message as recorded, so do not list them all.")
+        "camera saw with its time as listed above, and then ask her ONE question about what she "
+        + ("is" if still_there else "was") + " doing or making. The camera's notes are delivered to her under your message as recorded, so do not list them all.")
+    if not still_there:
+        lines.append(
+            "The visit is over and she may be somewhere else now. Say when it was, and ask about it as something "
+            "she was doing then, not as something she is doing now.")
     if basis in UNSURE_BASES:
         lines.append(
             "The camera did NOT recognize her: it is only guessing it was her (the office is almost always her, "
@@ -471,6 +482,8 @@ class OfficeReachOut:
         self._posted: set[str] = set()
         self._failures: dict[str, int] = {}
         self._qualified: set[str] = set()   # visits that once had a story: kept pending until told or too old
+        self._held: set[str] = set()        # visits that were pending once, or have a decision row
+        self._expired: set[str] = set()     # held visits whose held_expired row is written
         self._held_read = False             # HELD_SQL read once, after a restart
         self._blocked_logged: set[tuple[str, str]] = set()
         self._task: Optional[asyncio.Task] = None
@@ -526,7 +539,7 @@ class OfficeReachOut:
                 return summary
             columns = int(await conn.fetchval(COLUMN_SQL, ["reached_out_at", "reach_out_decision_id"]) or 0)
             # The want's history needs 60 days (30 days of visits, each measured on its own 30 days before).
-            since = now - self.lookback - (2 * SOURCE_HISTORY if self.event_wants_enabled else timedelta(0))
+            since = now - self.lookback - (2 * SOURCE_HISTORY if self.event_wants_enabled else EXPIRY_GRACE)
             rows = await conn.fetch(SESSIONS_SQL if columns >= 2 else SESSIONS_SQL_NO_REACH, since, now)
             sessions = [session_from_row(r) for r in rows]
             plan: list[dict[str, Any]] = []
@@ -544,6 +557,7 @@ class OfficeReachOut:
                     logger.warning("office_event_wants_failed", exc_info=True)
                     plan = []
             pending: list[Mapping[str, Any]] = []
+            expired: list[Mapping[str, Any]] = []
             if self.reach_out_enabled:
                 if columns < 2:
                     summary["blocked"] = "no_reach_out_columns"
@@ -553,21 +567,30 @@ class OfficeReachOut:
                 else:
                     if not self._held_read:
                         try:
-                            self._qualified |= {str(r["sid"]) for r in await conn.fetch(
-                                HELD_SQL, now - self.lookback - timedelta(days=1)) if r["sid"]}
+                            held = [r for r in await conn.fetch(HELD_SQL, now - self.lookback - EXPIRY_GRACE)
+                                    if r["sid"]]
+                            self._qualified |= {str(r["sid"]) for r in held}
+                            self._held |= {str(r["sid"]) for r in held}
+                            self._expired |= {str(r["sid"]) for r in held if r["expired"]}
                             self._held_read = True
                         except Exception:  # noqa: BLE001 -- retried next tick; new visits still qualify
                             logger.warning("office_reach_out_held_unread", exc_info=True)
                     pending = self._pending(sessions, now)
-                if pending:
+                    self._held |= {s["session_id"] for s in pending}
+                    expired = self._ran_out(sessions, now)
+                if pending or expired:
                     failures: dict[str, int] = {}
                     try:
                         failures = {str(r["sid"]): int(r["n"]) for r in await conn.fetch(
                             FAILURES_SQL, now - self.lookback - timedelta(days=1), sorted(FAILED_REASONS))}
                     except Exception:  # noqa: BLE001 -- the in-process count still caps the attempts
                         logger.warning("office_reach_out_failures_unread", exc_info=True)
-                    pending = [s for s in pending if max(failures.get(s["session_id"], 0),
-                                                         self._failures.get(s["session_id"], 0)) < self.max_attempts]
+                    def gave_up(s: Mapping[str, Any]) -> bool:
+                        sid = s["session_id"]
+                        return max(failures.get(sid, 0), self._failures.get(sid, 0)) >= self.max_attempts
+
+                    pending = [s for s in pending if not gave_up(s)]
+                    expired = [s for s in expired if not gave_up(s)]   # its failed attempts already end it
         if plan:
             # Bid after the connection is back in the pool: a slow market call must not hold it.
             try:
@@ -576,6 +599,7 @@ class OfficeReachOut:
                 logger.warning("office_event_wants_failed", exc_info=True)
         if self.reach_out_enabled:
             summary["pending"] = len(pending)
+            summary["expired"] = self._record_expired(expired)
             if pending:
                 await self._reach_out(pool, pending, summary)
         return summary
@@ -585,10 +609,30 @@ class OfficeReachOut:
         # to", and an unknown visitor alone already has step B's "Who is this?" card.
         # A visit that once had a story keeps it: a held message must survive its visit being measured again.
         self._qualified |= {s["session_id"] for s in sessions
-                            if has_story(s, now, min_entries=self.min_entries, min_minutes=self.min_minutes)}
+                            if s["started_at"] is not None and s["started_at"] >= now - self.lookback
+                            and has_story(s, now, min_entries=self.min_entries, min_minutes=self.min_minutes)}
         return [s for s in sessions
                 if s["reached_out_at"] is None and s["started_at"] is not None and juniper_basis(s) is not None
                 and s["started_at"] >= now - self.lookback and s["session_id"] in self._qualified]
+
+    def _ran_out(self, sessions: Sequence[Mapping[str, Any]], now: datetime) -> list[Mapping[str, Any]]:
+        """Visits that were held (pending once, or a decision row) and are now too old to tell."""
+        oldest = now - self.lookback
+        return [s for s in sessions
+                if s["session_id"] in self._held and s["session_id"] not in self._expired
+                and s["reached_out_at"] is None and s["started_at"] is not None
+                and oldest - EXPIRY_GRACE <= s["started_at"] < oldest]
+
+    def _record_expired(self, expired: Sequence[Mapping[str, Any]]) -> int:
+        outreach = self._outreach_provider() if expired and self._outreach_provider else None
+        if outreach is None:
+            return 0   # retried next tick
+        for s in expired:
+            self._expired.add(s["session_id"])
+            logger.info("office_reach_out_expired session=%s", s["session_id"])
+            outreach.record_blocked(EXPIRED_REASON, correlation_id=str(uuid4()), source=TAG,
+                                    extra=decision_meta(s, str(uuid4())))
+        return len(expired)
 
     async def _post_wants(self, plan: Sequence[Mapping[str, Any]], posted_ids: set[str],
                           sessions: Sequence[Mapping[str, Any]]) -> dict[str, int]:

@@ -126,6 +126,11 @@ def test_timeline_uses_the_frame_time_and_folds_consecutive_repeats_only():
         ("sitting at a desk, working on a computer", 1, "e5"),   # not consecutive: kept
     ]
     assert tl[0]["at"] == at(0).isoformat() and tl[2]["at"] == at(95).isoformat()
+    # Two phrasings of one still scene that alternate do not fold: each is a new entry with its own time, so
+    # the timeline still reaches the last caption.
+    flip = vos.build_timeline([cap(f"f{k}", 15 * k, f"The person in the image is sitting {('still', 'at a desk')[k % 2]}.")
+                               for k in range(10)])
+    assert len(flip) == 10 and flip[-1]["last_at"] == at(135).isoformat()
 
 
 def test_activities_fit_the_label_and_spread_over_the_visit():

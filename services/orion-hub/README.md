@@ -4197,6 +4197,7 @@ step C (`docs/superpowers/specs/2026-11-05-office-camera-attention-and-reach-out
   `HUB_OFFICE_REACH_OUT_MIN_ENTRIES` (4) entries over `HUB_OFFICE_REACH_OUT_MIN_MINUTES` (1). The length runs to the last presence row or caption,
   not to the clock. A visit that qualified once stays pending until it is told or 12 h old, also after a
   Hub restart (its decision row), even if it is later measured shorter (issue #5302).
+  A hold that runs out writes one last decision row, reason `held_expired`.
 - **Gates.** No cooldown (`skip_rate_gates`). The one daily cap (since 2026-11-10), turn-in-flight, recent-chat, quiet hours and
   arousal strained hold it; it retries next tick. Orion answering PASS, or a message with no question,
   is retried up to `HUB_OFFICE_REACH_OUT_MAX_ATTEMPTS` (3) times, then dropped.

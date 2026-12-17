@@ -112,18 +112,31 @@ def _source(row: Mapping[str, Any]) -> list[str]:
             "Hub filed this from Juniper's answer. Filing it started no work."]
 
 
+def _ended(row: Mapping[str, Any]) -> str:
+    ended = "disagreed and asked Juniper" if row.get("ending") == "disagree" else "brought Juniper a proposal"
+    return f"Orion and Claude {ended} (consult {row['consult_id']})."
+
+
+def _discussion_head(row: Mapping[str, Any]) -> str:
+    return (f"Juniper wants to discuss this before she answers ({_day(row.get('discussion_at'))}). "
+            f"{_ended(row)} Do not build it yet.")
+
+
+def _answered_head(row: Mapping[str, Any]) -> str:
+    return (f"Juniper asked to discuss this first ({_day(row.get('discussion_at'))}) and has answered since. "
+            f"Her answer is at the end. {_ended(row)}")
+
+
 def issue_for(row: Mapping[str, Any]) -> tuple[str, str, list[str]]:
     """(title, body, labels) of a new issue, before ``scrub``."""
     cid = row["consult_id"]
-    ended = "disagreed and asked Juniper" if row.get("ending") == "disagree" else "brought Juniper a proposal"
     if row.get("decision") == "yes":
-        head = f"Juniper said yes on {_day(row.get('decided_at'))}. Orion and Claude {ended} (consult {cid})."
+        head = f"Juniper said yes on {_day(row.get('decided_at'))}. {_ended(row)}"
         title = YES_TITLE + _short(_work_text(row) or _brief(row).get("recommendation"), TITLE_MAX)
         # The answer is already in this issue: a retry that finds it has nothing to add.
         lines, labels = [answer_marker(cid), head, "", *_proposal(row)], list(YES_LABELS)
     else:
-        head = (f"Juniper wants to discuss this before she answers ({_day(row.get('discussion_at'))}). "
-                f"Orion and Claude {ended} (consult {cid}). Do not build it yet.")
+        head = _discussion_head(row)
         title = DISCUSSION_TITLE + _short(_brief(row).get("question_for_juniper") or row.get("question"), TITLE_MAX)
         note = str(row.get("discussion_note") or "").strip()
         lines = [head, "", *([f"**What she wants to discuss.** {note}", ""] if note else []), *_proposal(row)]
@@ -133,8 +146,8 @@ def issue_for(row: Mapping[str, Any]) -> tuple[str, str, list[str]]:
 
 def answer_patch(row: Mapping[str, Any], issue: Mapping[str, Any]) -> Optional[dict]:
     """The change that puts her later yes or no on the consult's existing issue, or None when it is
-    already there. Adds to the body; never rewrites what people wrote in it. ``answer`` is the new
-    text (Hub's own fixed words), the rest are GitHub fields."""
+    already there. GitHub fields only. Adds to the body, and replaces Hub's own opening line, which
+    says not to build it yet; never rewrites what people wrote. Every new word is Hub's own."""
     cid, decision = row["consult_id"], row.get("decision")
     if not decision or answer_marker(cid) in str(issue.get("body") or ""):
         return None
@@ -158,16 +171,18 @@ def answer_patch(row: Mapping[str, Any], issue: Mapping[str, Any]) -> Optional[d
             text += f" Her reason is on the consult: `python -P -m orion.dig consult {cid}`."
         out.update(state="closed", state_reason="not_planned")
     out["labels"] = labels
-    out["answer"] = f"{answer_marker(cid)}\n## Juniper's answer\n\n{text}"
+    body = str(issue.get("body") or "").rstrip().replace(_discussion_head(row), _answered_head(row), 1)
+    out["body"] = f"{body}\n\n{answer_marker(cid)}\n## Juniper's answer\n\n{text}"
     return out
 
 
 def scrub(text: str, *, hashes: set[str], guard: Any) -> str:
     """``text`` as it may appear on the public board. Raises ``TicketRefused`` when private memory is
-    still in it after redaction."""
-    out = _MENTION.sub(_QUIET_AT, redact_terms(text, hashes))
-    out, hits = guard.redact(out)
-    if hits and guard.find(out):
+    still in it after redaction. The guard reads the text as written, so it goes first: with a name
+    already replaced, a private sentence holding that name no longer matches the stored one."""
+    out, _ = guard.redact(text)
+    out = _MENTION.sub(_QUIET_AT, redact_terms(out, hashes))
+    if guard.find(out):
         raise TicketRefused("the text quotes private memory that could not be taken out cleanly")
     return out
 

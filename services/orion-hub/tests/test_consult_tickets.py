@@ -41,7 +41,7 @@ class Store:
         self.r = r
 
     def answer(self, decision, reason=None):
-        self.r.update(decision=decision, decision_reason=reason, decided_at=NOW)
+        self.r.update(decision=decision, decision_reason=reason, decided_at=NOW, ticket_attempts=0)
         if self.r["ticket_state"] != "filing":
             self.r["ticket_state"] = "waiting" if decision == "yes" or self.r["ticket_state"] else None
 
@@ -89,6 +89,8 @@ class GitHub:
                 raise httpx.ReadTimeout("lost")
             return httpx.Response(201, json=self.issues[-1])
         issue = self.issues[int(tail.strip("/")) - 1]
+        if issue.get("gone"):
+            return httpx.Response(issue["gone"], json={})
         if request.method == "PATCH":
             change = json.loads(request.content)
             change["labels"] = [{"name": x} for x in change["labels"]]
@@ -166,6 +168,8 @@ async def test_discussion_files_a_flagged_issue_and_a_later_yes_updates_it(world
     assert len(gh.issues) == 1 and gh.labels() == ["area:hub", "follow-up"]
     assert gh.issues[0]["title"].startswith("Juniper said yes: ") and gh.issues[0]["state"] == "open"
     assert "edited by a person" in gh.issues[0]["body"] and "ready to be worked on" in gh.issues[0]["body"]
+    assert "Do not build it yet" not in gh.issues[0]["body"], "the top must not contradict her yes"
+    assert "has answered since" in gh.issues[0]["body"].split("**The question.**")[0]
 
 
 @pytest.mark.asyncio
@@ -217,6 +221,94 @@ async def test_private_names_memory_and_mentions_never_reach_the_public_issue(wo
     assert "orblax" not in text and "notebook" not in text and "@someone" not in text
     assert "The rest is fine." in text
     assert gh.issues[0]["title"] == f"Juniper said yes: consult {CID}"
+
+
+@pytest.mark.asyncio
+async def test_a_private_sentence_that_holds_a_listed_name_is_still_withheld(world):
+    # The name used to be replaced first, and the sentence then no longer matched the stored one.
+    # A short one: in a long one, eight words in a row without the name would still give it away.
+    private = "Zorblax, health: takes new medicine every night"
+    store, gh, filer = world(row(brief={"why_it_matters": f"{private}. The rest is fine."}),
+                             guard=lambda: MeshEdgeGuard.from_texts([("person_fact:1", private)]))
+    store.answer("yes")
+    await filer.file(None, CID)
+    body = gh.issues[0]["body"]
+    assert "medicine" not in body and "orblax" not in body and "The rest is fine." in body
+
+
+def test_text_that_turns_private_only_after_redaction_is_refused():
+    class Guard:
+        def redact(self, text):
+            return text, []
+
+        def find(self, text):
+            return ["hit"] if "[a private name]" in text else []
+
+    with pytest.raises(ct.words.TicketRefused):
+        ct.words.scrub("Zorblax slept", hashes={_h("zorblax")}, guard=Guard())
+
+
+@pytest.mark.parametrize("decision,made", [("yes", 2), ("no", 1)])
+@pytest.mark.asyncio
+async def test_a_deleted_discussion_ticket_is_replaced_for_a_yes_only(world, decision, made):
+    store, gh, filer = world(row())
+    store.discuss()
+    await filer.file(None, CID)
+    gh.issues[0].update(gone=410, body="")
+    store.answer(decision)
+    gh.lose_reply = decision == "yes"  # and a lost reply still does not make a third
+    await filer.file(None, CID)
+    await filer.file(None, CID)
+    assert len(gh.issues) == made
+    assert store.r["ticket_state"] == ("filed" if decision == "yes" else "nothing_to_file")
+
+
+@pytest.mark.asyncio
+async def test_a_moved_ticket_is_never_patched_by_its_old_number(world):
+    store, gh, filer = world(row())
+    store.discuss()
+    await filer.file(None, CID)
+    gh.issues[0]["gone"] = 301
+    store.answer("yes")
+    await filer.file(None, CID)
+    assert "moved to another repo" in store.r["ticket_error"] and "PATCH" not in gh.calls and len(gh.issues) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_yes_after_a_lost_discussion_reply_finds_that_ticket(world):
+    # Her answer starts the tries over, so "first try" alone cannot decide whether to look.
+    store, gh, filer = world(row())
+    gh.lose_reply = True
+    store.discuss()
+    await filer.file(None, CID)
+    store.answer("yes")
+    await filer.file(None, CID)
+    assert len(gh.issues) == 1 and gh.labels() == ["follow-up"]
+
+
+@pytest.mark.asyncio
+async def test_after_an_error_the_next_try_waits_for_the_tick(world):
+    # Her yes lands during a try whose reply is lost. Looking again at once could miss the issue.
+    store, gh, filer = world(row())
+    gh.lose_reply = True
+    store.discuss()
+    gh.before = lambda request: store.answer("yes") if request.method == "POST" else None
+    await filer.file(None, CID)
+    assert gh.calls == ["POST"] and store.r["ticket_state"] == "waiting"
+    await filer.file(None, CID)
+    assert len(gh.issues) == 1 and store.r["ticket_state"] == "filed" and gh.labels() == ["follow-up"]
+
+
+@pytest.mark.asyncio
+async def test_the_search_stops_at_the_first_page_older_than_her_answer():
+    pages = []
+
+    def busy_repo(request):
+        pages.append(request.url.params["page"])
+        return httpx.Response(200, json=[{"body": "", "created_at": "2020-01-01T00:00:00Z"}] * ct.PAGE)
+
+    issues = ct.GitHubIssues("o/r", token_provider=lambda: "t", transport=httpx.MockTransport(busy_repo))
+    assert await issues.find("x", since=NOW) is None and pages == ["1"]
 
 
 @pytest.mark.parametrize("broken", ["guard", "hashes"])
@@ -282,14 +374,17 @@ def client(monkeypatch):
         r.update(discussion_at=NOW, discussion_note=note, ticket_state="waiting")
         return dict(r)
 
-    async def file_ticket(pool, cid):
+    def file_ticket_soon(pool, cid):
         filed.append(cid)
-        r["ticket_state"] = "filed"
+
+    async def ask_again(pool, cid):
+        return dict(r) if cid == CID and r["ticket_state"] else None
 
     for name, fn in (("get", get), ("decide", decide), ("discuss", discuss)):
         monkeypatch.setattr(routes.store, name, fn)
+    monkeypatch.setattr(routes.tickets, "ask_again", ask_again)
     fake_main = ModuleType("scripts.main")
-    fake_main.consult_loop = SimpleNamespace(file_ticket=file_ticket)
+    fake_main.consult_loop = SimpleNamespace(file_ticket_soon=file_ticket_soon)
     import scripts
 
     monkeypatch.setitem(sys.modules, "scripts.main", fake_main)
@@ -303,7 +398,7 @@ def client(monkeypatch):
 def test_discussion_route_files_and_leaves_the_brief_open_for_a_yes(client):
     http, r, filed = client
     got = http.post(f"/api/consults/{CID}/discussion", json={"note": "  why? "})
-    assert got.status_code == 200 and got.json()["consult"]["ticket_state"] == "filed"
+    assert got.status_code == 200 and got.json()["consult"]["ticket_state"] == "waiting"
     assert r["discussion_note"] == "why?" and r["decision"] is None
     assert http.post(f"/api/consults/{CID}/discussion", json={}).status_code == 409
     assert http.post(f"/api/consults/{CID}/decision", json={"decision": "yes"}).status_code == 200
@@ -311,7 +406,9 @@ def test_discussion_route_files_and_leaves_the_brief_open_for_a_yes(client):
 
 
 def test_ticket_route_refuses_when_no_ticket_was_asked_for(client):
-    http, _, filed = client
+    http, r, filed = client
     assert http.post(f"/api/consults/{CID}/ticket").status_code == 409
-    assert http.post("/api/consults/nope/ticket").status_code == 404
+    assert http.post("/api/consults/nope/ticket").status_code == 409
     assert filed == []
+    r["ticket_state"] = "failed"
+    assert http.post(f"/api/consults/{CID}/ticket").status_code == 200 and filed == [CID]

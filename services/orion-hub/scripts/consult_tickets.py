@@ -4,11 +4,11 @@ Her answer is saved first, by ``consult_loop.decide`` / ``consult_loop.discuss``
 ``ticket_state = 'waiting'``. Filing comes after and can fail without losing it:
 
 * ``claim`` takes the row for one try, so two clicks or a click and the tick cannot both file.
-* A create whose reply was lost may have worked. So any try after the first looks for an issue that
-  names this consult before it makes one.
+* A create whose reply was lost may have worked. So any try after the first, and any answer after a
+  discussion, looks for an issue that names this consult before it makes one.
 * ``finish`` notices an answer that changed during the try (she said yes while the discussion
   ticket was being filed) and leaves the row ``waiting``, so the issue is updated next.
-* The consult tick retries failed tries every 10 minutes, ``AUTO_ATTEMPTS`` in all. The "File the
+* The consult tick retries failed tries every 10 minutes, ``AUTO_ATTEMPTS`` for each answer. The "File the
   ticket again" button works after that too.
 
 Rows answered before this existed have ``ticket_state`` NULL and are never filed.
@@ -40,6 +40,10 @@ MAX_PAGES = 20
 class TicketError(RuntimeError):
     """A try that did not file. The message is shown to Juniper, so it is plain words."""
 
+    def __init__(self, message: str, *, status: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.status = status
+
 
 # --- store -------------------------------------------------------------------------------------
 
@@ -54,6 +58,18 @@ async def claim(pool, consult_id: str) -> Optional[Dict[str, Any]]:
         "OR (ticket_state = 'filing' AND ticket_tried_at < now() - make_interval(secs => $2))) "
         f"RETURNING {_COLUMNS}",
         consult_id, float(STALE_CLAIM_SEC),
+    )
+    return _row(rec) if rec else None
+
+
+async def ask_again(pool, consult_id: str) -> Optional[Dict[str, Any]]:
+    """The button: a failed ticket waits for a new try. The row, or None when there is no ticket to file."""
+    from scripts.consult_loop import _COLUMNS, _row
+
+    rec = await pool.fetchrow(
+        "UPDATE orion_consult SET ticket_state = CASE WHEN ticket_state = 'failed' THEN 'waiting' "
+        f"ELSE ticket_state END WHERE consult_id = $1 AND ticket_state IS NOT NULL RETURNING {_COLUMNS}",
+        consult_id,
     )
     return _row(rec) if rec else None
 
@@ -109,7 +125,7 @@ class GitHubIssues:
                 resp = await client.request(method, f"https://api.github.com/repos/{self.repo}/issues{path}",
                                             headers=headers, **kw)
             if resp.status_code >= 300:
-                raise TicketError(f"GitHub refused it (HTTP {resp.status_code})")
+                raise TicketError(f"GitHub refused it (HTTP {resp.status_code})", status=resp.status_code)
             return resp.json()
         except TicketError:
             raise
@@ -126,6 +142,9 @@ class GitHubIssues:
             for item in rows:
                 if needle in str(item.get("body") or "") and not item.get("pull_request"):
                     return item
+            # Newest first: from here on, every issue is older than her answer.
+            if rows and str(rows[-1].get("created_at") or stamp) < stamp:
+                return None
             if len(rows) < PAGE:
                 return None
         raise TicketError("too many recent issues to check whether this one was already filed")
@@ -181,10 +200,17 @@ class ConsultTicketFiler:
     async def _try(self, row: Dict[str, Any]) -> tuple[str, Optional[str]]:
         """(state, url) after one try. Raises TicketError / TicketRefused."""
         cid, url = row["consult_id"], row.get("ticket_url")
-        issue = None
+        issue, look = None, bool(row["ticket_attempts"] > 1 or (row.get("discussion_at") and row.get("decision")))
         if url:
-            issue = await self._github.get(_issue_number(url))
-        elif row["ticket_attempts"] > 1:
+            try:
+                issue = await self._github.get(_issue_number(url))
+            except TicketError as exc:
+                if exc.status in (301, 302, 307, 308):
+                    raise TicketError("the ticket was moved to another repo, so it has to be updated by hand") from exc
+                if exc.status not in (404, 410):
+                    raise
+                # Deleted: a yes still needs a ticket.
+        if issue is None and look:
             asked = [t for t in (row.get("discussion_at"), row.get("decided_at")) if t]
             issue = await self._github.find(words.marker(cid), since=min(asked) - timedelta(minutes=5))
         if issue is None:
@@ -198,8 +224,6 @@ class ConsultTicketFiler:
         url = self._url(issue)
         change = words.answer_patch(row, issue)
         if change:
-            # Only Hub's own fixed words are new here. The title and body are already public.
-            change["body"] = f"{str(issue.get('body') or '').rstrip()}\n\n{change.pop('answer')}"
             await self._github.patch(_issue_number(url), change)
         return "filed", url
 
@@ -229,7 +253,8 @@ class ConsultTicketFiler:
                     error = f"Hub hit an error ({type(exc).__name__})"
                 after = await finish(pool, row, state=state, url=url, error=error)
                 logger.info("consult_ticket id=%s state=%s after=%s url=%s why=%s", consult_id, state, after, url, error)
-                if after != "waiting":
+                # After an error the next tick goes on: an issue GitHub is still saving must be findable first.
+                if after != "waiting" or error:
                     return
         except Exception:  # noqa: BLE001 -- her answer is already saved
             logger.exception("consult_ticket_store_failed id=%s", consult_id)

@@ -14,7 +14,6 @@ Design: docs/superpowers/specs/2026-11-11-consult-claude-before-juniper-design.m
 
 from __future__ import annotations
 
-import logging
 from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Request
@@ -23,8 +22,8 @@ from pydantic import BaseModel
 from orion.schemas.consult import ConsultDecision
 
 from scripts import consult_loop as store
+from scripts import consult_tickets as tickets
 
-logger = logging.getLogger("orion-hub.consult")
 router = APIRouter()
 
 
@@ -37,20 +36,14 @@ class DiscussionBody(BaseModel):
     note: Optional[str] = None
 
 
-async def _filed(pool: Any, consult_id: str, row: dict) -> dict:
-    """File the ticket the saved answer asks for, then the row as it is now. The answer is already
-    saved, so a failure here is reported on the row (``ticket_state``), never as an error."""
+def _file_soon(pool: Any, consult_id: str) -> None:
+    """Start filing the ticket the saved answer asks for. The reply does not wait for GitHub: the page
+    asks for the consult again until ``ticket_state`` is settled."""
     from scripts import main as hub_main
 
     loop = getattr(hub_main, "consult_loop", None)
-    if loop is None:
-        return row
-    await loop.file_ticket(pool, consult_id)
-    try:
-        return await store.get(pool, consult_id) or row
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("consult_ticket_readback_failed id=%s err=%s", consult_id, type(exc).__name__)
-        return row
+    if loop is not None:
+        loop.file_ticket_soon(pool, consult_id)
 
 
 def _pool(request: Request) -> Any:
@@ -94,7 +87,8 @@ async def decide_consult(request: Request, consult_id: str, body: DecisionBody) 
     row = await store.decide(pool, consult_id, decision=body.decision, reason=reason)
     if row is None:
         raise HTTPException(status_code=409, detail="no_undecided_brief")
-    return {"consult": _public(await _filed(pool, consult_id, row))}
+    _file_soon(pool, consult_id)
+    return {"consult": _public(row)}
 
 
 @router.post("/api/consults/{consult_id}/discussion")
@@ -103,18 +97,18 @@ async def discuss_consult(request: Request, consult_id: str, body: DiscussionBod
     row = await store.discuss(pool, consult_id, note=(body.note or "").strip()[:4000] or None)
     if row is None:
         raise HTTPException(status_code=409, detail="no_undecided_brief_or_already_asked")
-    return {"consult": _public(await _filed(pool, consult_id, row))}
+    _file_soon(pool, consult_id)
+    return {"consult": _public(row)}
 
 
 @router.post("/api/consults/{consult_id}/ticket")
 async def retry_ticket(request: Request, consult_id: str) -> dict:
     pool = _pool(request)
-    row = await store.get(pool, consult_id)
+    row = await tickets.ask_again(pool, consult_id)
     if row is None:
-        raise HTTPException(status_code=404, detail="consult_not_found")
-    if not row.get("ticket_state"):
         raise HTTPException(status_code=409, detail="no_ticket_asked_for")
-    return {"consult": _public(await _filed(pool, consult_id, row))}
+    _file_soon(pool, consult_id)
+    return {"consult": _public(row)}
 
 
 @router.get("/api/debug/consult")

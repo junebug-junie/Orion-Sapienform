@@ -902,6 +902,37 @@ def test_a_discussed_brief_comes_back_after_a_reload_with_its_ticket():
     assert got == [["Yes", "No", "No, because…", "Show the conversation"], True, True]
 
 
+def test_the_card_asks_until_the_ticket_is_settled_and_a_newer_answer_wins():
+    got = _node(_TICKET_FETCH + """
+      const timers = [];
+      globalThis.setTimeout = f => { timers.push(f); return 0; };
+      const turn = async () => { for (let i = 0; i < 10; i++) await null; };
+      api.renderBrief("c1", "b", doc, tf, {discussion_at: "x", ticket_state: "filing"});
+      reply = {decision: "yes", ticket_state: "waiting"};
+      byText("Yes").handlers.click(); await turn();
+      const stale = timers.shift();
+      await stale(); await turn();              // the discussion's poll: her yes replaced it
+      const afterStale = sent.length;
+      const busy = [texts().includes("Filing the ticket…"), buttons().length];
+      reply = {decision: "yes", ticket_state: "filed", ticket_url: "https://github.com/o/r/issues/7"};
+      await timers.shift()(); await turn();
+      return [afterStale, busy, sent[1][0], texts().includes("Ticket filed."), timers.length];
+    """)
+    assert got == [1, [True, 0], "/api/consults/c1", True, 0]
+
+
+def test_the_card_stops_asking_and_offers_the_button():
+    got = _node(_TICKET_FETCH + """
+      const timers = [];
+      globalThis.setTimeout = f => { timers.push(f); return 0; };
+      api.renderBrief("c1", "b", doc, tf, {decision: "yes", ticket_state: "filing"});
+      reply = {decision: "yes", ticket_state: "filing"};
+      while (timers.length) { await timers.shift()(); for (let i = 0; i < 10; i++) await null; }
+      return [sent.length, texts().includes("Hub is still trying."), !!byText("File the ticket again")];
+    """)
+    assert got == [20, True, True]
+
+
 def test_only_a_github_address_becomes_a_link():
     got = _node(_TICKET_FETCH + """
       api.renderBrief("c1", "b", doc, tf, {ticket_state: "filed", ticket_url: "javascript:alert(1)"});

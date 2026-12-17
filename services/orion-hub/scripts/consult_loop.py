@@ -256,9 +256,11 @@ async def decide(pool, consult_id: str, *, decision: str, reason: Optional[str])
     """Record Juniper's answer once. None when the consult has no undecided brief.
 
     A yes asks for a ticket. A no asks for nothing new, but updates a ticket "Needs discussion" opened.
-    A try already running (``filing``) is left alone: ``consult_tickets.finish`` sees the new answer."""
+    A try already running (``filing``) is left alone: ``consult_tickets.finish`` sees the new answer.
+    The tries start over: failures of the discussion ticket must not use up the answer's."""
     rec = await pool.fetchrow(
         "UPDATE orion_consult SET decision = $2, decision_reason = $3, decided_at = now(), updated_at = now(), "
+        "ticket_attempts = 0, "
         "ticket_state = CASE WHEN ticket_state = 'filing' THEN 'filing' "
         "WHEN $2 = 'yes' OR ticket_state IS NOT NULL THEN 'waiting' END "
         f"WHERE consult_id = $1 AND status = 'brief_sent' AND decision IS NULL RETURNING {_COLUMNS}",
@@ -451,6 +453,10 @@ class ConsultLoop:
         """File this consult's ticket now. Never raises; the row says how it went."""
         if self.ticket_filer is not None:
             await self.ticket_filer.file(pool, consult_id)
+
+    def file_ticket_soon(self, pool, consult_id: str) -> None:
+        """The same, without making her click wait for GitHub. The page asks for the result."""
+        self._spawn(self.file_ticket(pool, consult_id))
 
     async def retry_tickets(self) -> None:
         pool = self._pool_provider()

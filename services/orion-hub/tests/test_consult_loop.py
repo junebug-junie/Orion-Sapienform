@@ -695,6 +695,31 @@ async def test_a_mostly_withheld_prompt_stops_the_consult_unsent(world):
     assert notes, "Hub chat says why it stopped"
 
 
+@pytest.mark.asyncio
+async def test_the_running_loop_retries_tickets_and_a_broken_retry_never_stops_consults(world, monkeypatch):
+    """Started the way Hub starts it: nobody presses anything, and the tick still files what is due."""
+    tries, ticks = [], []
+
+    class Filer:
+        async def file_due(self, pool):
+            tries.append(pool)
+            raise RuntimeError("no table yet")
+
+    async def tick():
+        ticks.append(1)
+
+    async def no_meter():
+        return None
+
+    world.loop.ticket_filer, world.loop.tick_sec = Filer(), 0.001
+    monkeypatch.setattr(world.loop, "tick", tick)
+    monkeypatch.setattr(world.loop, "_meter_loop", no_meter)
+    await world.loop.start(object())
+    await _settle()
+    await world.loop.stop()
+    assert len(tries) >= 2 and len(ticks) >= 2
+
+
 def test_withheld_fraction_counts_readable_words_only():
     assert cl.withheld_fraction("a b c d", "a b c d") == 0.0
     assert cl.withheld_fraction("a b c d", f"a {REDACTION_MARKER}") == 0.75

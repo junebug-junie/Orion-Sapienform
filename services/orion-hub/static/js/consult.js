@@ -367,17 +367,35 @@
       case "filed": return "Ticket filed.";
       case "nothing_to_file": return c.decision === "yes" ? "Nothing to build, so no ticket." : "";
       case "failed": return "Ticket not filed: " + (c.ticket_error || "unknown reason") + ". Your answer is saved.";
-      case "waiting": case "filing": return "Ticket not filed yet. Hub is still trying.";
+      case "waiting": case "filing": return "Filing the ticket…";
       default: return "";
     }
   }
+
+  // Hub saves her answer first and files the ticket after, so the page asks for the result:
+  // quickly at first, then slower, and for about four minutes in all.
+  const TICKET_POLLS = 20;
+  function pollDelay(n) { return Math.min(15000, 1500 * Math.pow(1.5, n)); }
 
   // The ticket's state, its link, and a retry button when it is not filed.
   function ticketLine(doc, consultId, c, fetchFn) {
     const el = doc.createElement("div");
     el.className = "text-xs text-slate-300 mt-2";
     el.dataset.consultTicket = consultId;
-    function paint(row) {
+    let painted = 0;
+    async function poll(turn, n) {
+      if (turn !== painted || el.isConnected === false) return;
+      let data = null;
+      try {
+        const resp = await fetchFn("/api/consults/" + encodeURIComponent(consultId));
+        data = resp.ok ? await resp.json() : null;
+      } catch (_e) { data = null; }
+      // A newer answer was painted while this one was asking.
+      if (turn === painted) paint((data && data.consult) || { ticket_state: "waiting" }, n + 1);
+    }
+    function paint(row, n) {
+      n = n || 0;
+      const turn = ++painted;
       el.textContent = "";
       const words = ticketText(row);
       if (!words) return;
@@ -395,6 +413,10 @@
         el.appendChild(a);
       }
       if (row.ticket_state === "filed" || row.ticket_state === "nothing_to_file") return;
+      if (row.ticket_state !== "failed") {
+        if (n < TICKET_POLLS) { global.setTimeout(function () { poll(turn, n); }, pollDelay(n)); return; }
+        line.textContent = "Ticket not filed yet. Hub is still trying. ";
+      }
       const again = button(doc, "File the ticket again", async function (e) {
         // Inside a folded summary line, a click would also fold it.
         if (e && typeof e.stopPropagation === "function") e.stopPropagation();

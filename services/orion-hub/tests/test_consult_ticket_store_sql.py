@@ -93,6 +93,20 @@ async def test_failed_tries_wait_then_stop_and_the_button_still_works(conn):
 
 
 @pytest.mark.asyncio
+async def test_her_answer_gets_its_own_tries_and_the_button_asks_again(conn):
+    await cl.discuss(conn, "a", note=None)
+    row = await ct.claim(conn, "a")
+    await conn.execute("UPDATE orion_consult SET ticket_attempts = $1", ct.AUTO_ATTEMPTS)
+    await ct.finish(conn, row, state="failed", url=None, error="down")
+    assert (await ct.ask_again(conn, "a"))["ticket_state"] == "waiting" and await ct.ask_again(conn, "b") is None
+    await cl.decide(conn, "a", decision="yes", reason=None)
+    row = await ct.claim(conn, "a")
+    await ct.finish(conn, row, state="failed", url=None, error="down")
+    await conn.execute("UPDATE orion_consult SET ticket_tried_at = now() - interval '11 minutes'")
+    assert await ct.due(conn) == ["a"], "the discussion's failures must not use up the answer's tries"
+
+
+@pytest.mark.asyncio
 async def test_a_try_whose_hub_died_is_taken_over_and_cannot_write_back(conn):
     await cl.decide(conn, "a", decision="yes", reason=None)
     dead = await ct.claim(conn, "a")

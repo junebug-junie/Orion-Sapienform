@@ -101,3 +101,14 @@ def test_main_routes_consult(monkeypatch, capsys):
     monkeypatch.setattr(dig, "cmd_consult", lambda cid, out: seen.setdefault("id", cid) or "ok")
     assert dig.main(["consult", "f1842fa5ab10"]) == 0
     assert seen["id"] == "f1842fa5ab10"
+
+
+def test_a_brief_juniper_wants_to_discuss_says_so_until_she_answers():
+    from orion.dig.consults import consult_sql, decision_line, render
+
+    row = {"consult_id": "abcdef012345", "brief_sent_at": "t0", "discussion_at": "t1", "discussion_note": "is it safe?",
+           "ticket_url": "https://github.com/o/r/issues/8"}
+    assert decision_line(row) == "Juniper wants to discuss it before she answers: is it safe? (t1)."
+    assert "ticket: https://github.com/o/r/issues/8" in render(row, [])
+    assert decision_line({**row, "decision": "yes", "decided_at": "t2"}) == "Juniper said yes (t2)."
+    assert "discussion_at, discussion_note, ticket_url" in consult_sql("abcdef012345")

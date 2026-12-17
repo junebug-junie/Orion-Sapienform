@@ -1,0 +1,317 @@
+"""Juniper's answer -> one GitHub issue: the whole life of it, with GitHub faked at the HTTP layer and
+the store faked with the SQL's rules (the SQL itself: test_consult_ticket_store_sql.py)."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+
+import httpx
+import pytest
+
+from orion.memory.mesh_edge import MeshEdgeGuard, MeshEdgeUnavailable
+from orion.privacy.personal_terms import _h
+from scripts import consult_tickets as ct
+
+NOW = datetime(2026, 12, 17, 20, 0, tzinfo=timezone.utc)
+CID = "abcdef012345"
+PRIVATE = "Juniper keeps a small blue notebook beside the kitchen window."
+
+
+def row(**over):
+    brief = {
+        "why_it_matters": "Journal runs stopped.",
+        "checked": [{"claim": "PROOF-CLAIM", "proof": "camera saw 3 people"}],
+        "disagreement": "none", "orion_position": "ORION-POSITION", "claude_position": None,
+        "impact": {"what_changes": "Journal runs again.", "number_to_watch": "rows/day", "how_we_see_it": "dig journal"},
+        "cost": {"doing_the_work": {"unknown_reason": "not measured"}, "doing_nothing": {"unknown_reason": "x"}},
+        "recommendation": "Release the lease.", "question_for_juniper": "Should we release the lease?",
+        "work_if_yes": {"needed": True, "what": "Release the lease when a run ends. Add a test."},
+    }
+    brief.update(over.pop("brief", {}))
+    out = dict(consult_id=CID, question="q", ending="agreed_proposal", brief_json=brief, decision=None,
+               decision_reason=None, decided_at=None, discussion_at=None, discussion_note=None, ticket_state=None,
+               ticket_url=None, ticket_error=None, ticket_attempts=0, ticket_tried_at=None)
+    out.update(over)
+    return out
+
+
+class Store:
+    def __init__(self, r):
+        self.r = r
+
+    def answer(self, decision, reason=None):
+        self.r.update(decision=decision, decision_reason=reason, decided_at=NOW)
+        if self.r["ticket_state"] != "filing":
+            self.r["ticket_state"] = "waiting" if decision == "yes" or self.r["ticket_state"] else None
+
+    def discuss(self, note=None):
+        self.r.update(discussion_at=NOW, discussion_note=note, ticket_state="waiting")
+
+    async def claim(self, pool, cid):
+        if self.r["ticket_state"] not in ("waiting", "failed"):
+            return None
+        self.r["ticket_attempts"] += 1
+        self.r.update(ticket_state="filing", ticket_tried_at=self.r["ticket_attempts"])
+        return dict(self.r)
+
+    async def finish(self, pool, claimed, *, state, url, error):
+        self.r["ticket_state"] = state if self.r["decision"] == claimed["decision"] else "waiting"
+        self.r["ticket_url"] = url or self.r["ticket_url"]
+        self.r["ticket_error"] = error
+        return self.r["ticket_state"]
+
+
+class GitHub:
+    """Issues kept in memory. ``before`` runs first on each request and may raise or answer."""
+
+    def __init__(self):
+        self.issues, self.calls = [], []
+        self.before = None
+        self.lose_reply = False
+
+    def __call__(self, request):
+        self.calls.append(request.method)
+        if self.before:
+            early = self.before(request)
+            if early is not None:
+                return early
+        tail = request.url.path.split("/issues", 1)[1]
+        if request.method == "GET" and not tail:
+            return httpx.Response(200, json=self.issues)
+        if request.method == "POST":
+            n = len(self.issues) + 1
+            body = json.loads(request.content)
+            self.issues.append({**body, "number": n, "state": "open", "html_url": f"https://github.com/o/r/issues/{n}",
+                                "labels": [{"name": x} for x in body["labels"]]})
+            if self.lose_reply:
+                self.lose_reply = False
+                raise httpx.ReadTimeout("lost")
+            return httpx.Response(201, json=self.issues[-1])
+        issue = self.issues[int(tail.strip("/")) - 1]
+        if request.method == "PATCH":
+            change = json.loads(request.content)
+            change["labels"] = [{"name": x} for x in change["labels"]]
+            issue.update(change)
+        return httpx.Response(200, json=issue)
+
+    def labels(self, i=0):
+        return sorted(x["name"] for x in self.issues[i]["labels"])
+
+
+@pytest.fixture()
+def world(monkeypatch):
+    def make(r, *, guard=lambda: MeshEdgeGuard.from_texts([("page:juniper", PRIVATE)]),
+             hashes=lambda: {_h("zorblax")}, token="tok"):
+        store, gh = Store(r), GitHub()
+        monkeypatch.setattr(ct, "claim", store.claim)
+        monkeypatch.setattr(ct, "finish", store.finish)
+        issues = ct.GitHubIssues("o/r", token_provider=lambda: token, transport=httpx.MockTransport(gh))
+        return store, gh, ct.ConsultTicketFiler(issues, hashes_loader=hashes, guard_loader=guard)
+    return make
+
+
+@pytest.mark.asyncio
+async def test_a_yes_files_one_issue_with_the_proposal_and_not_the_private_parts(world):
+    store, gh, filer = world(row())
+    store.answer("yes")
+    await filer.file(None, CID)
+    await filer.file(None, CID)  # a second click
+    assert len(gh.issues) == 1 and store.r["ticket_state"] == "filed"
+    assert store.r["ticket_url"] == "https://github.com/o/r/issues/1"
+    issue = gh.issues[0]
+    assert issue["title"] == "Juniper said yes: Release the lease when a run ends."
+    assert gh.labels() == ["follow-up"]
+    assert "Release the lease." in issue["body"] and CID in issue["body"]
+    for private in ("PROOF-CLAIM", "camera saw", "ORION-POSITION"):
+        assert private not in issue["body"]
+
+
+@pytest.mark.asyncio
+async def test_a_yes_that_leaves_things_alone_files_nothing(world):
+    store, gh, filer = world(row(brief={"work_if_yes": {"needed": False, "what": "The rule stays."}}))
+    store.answer("yes")
+    await filer.file(None, CID)
+    assert store.r["ticket_state"] == "nothing_to_file" and gh.calls == []
+
+
+@pytest.mark.asyncio
+async def test_an_older_brief_without_work_if_yes_still_files(world):
+    store, gh, filer = world(row(brief={"work_if_yes": None}))
+    store.answer("yes")
+    await filer.file(None, CID)
+    assert gh.issues[0]["title"] == "Juniper said yes: Release the lease."
+
+
+@pytest.mark.asyncio
+async def test_a_plain_no_never_reaches_github(world):
+    store, gh, filer = world(row())
+    store.answer("no")
+    await filer.file(None, CID)
+    assert gh.calls == [] and store.r["ticket_state"] is None
+
+
+@pytest.mark.asyncio
+async def test_discussion_files_a_flagged_issue_and_a_later_yes_updates_it(world):
+    store, gh, filer = world(row())
+    store.discuss("Is the test lane enough?")
+    await filer.file(None, CID)
+    assert gh.labels() == ["design", "needs-juniper"]
+    assert gh.issues[0]["title"] == "Needs discussion: Should we release the lease?"
+    assert "Is the test lane enough?" in gh.issues[0]["body"]
+    gh.issues[0]["body"] += "\nedited by a person"
+    gh.issues[0]["labels"].append({"name": "area:hub"})
+    store.answer("yes")
+    await filer.file(None, CID)
+    assert len(gh.issues) == 1 and gh.labels() == ["area:hub", "follow-up"]
+    assert gh.issues[0]["title"].startswith("Juniper said yes: ") and gh.issues[0]["state"] == "open"
+    assert "edited by a person" in gh.issues[0]["body"] and "ready to be worked on" in gh.issues[0]["body"]
+
+
+@pytest.mark.asyncio
+async def test_a_no_after_discussion_closes_the_issue_without_her_reason(world):
+    store, gh, filer = world(row())
+    store.discuss()
+    await filer.file(None, CID)
+    store.answer("no_because", "PRIVATE-REASON")
+    await filer.file(None, CID)
+    assert gh.issues[0]["state"] == "closed" and gh.issues[0]["state_reason"] == "not_planned"
+    assert "PRIVATE-REASON" not in gh.issues[0]["body"]
+
+
+@pytest.mark.asyncio
+async def test_a_lost_reply_is_retried_without_a_second_issue(world):
+    store, gh, filer = world(row())
+    gh.lose_reply = True
+    store.answer("yes")
+    await filer.file(None, CID)
+    assert store.r["ticket_state"] == "failed" and "could not be reached" in store.r["ticket_error"]
+    assert store.r["decision"] == "yes"
+    await filer.file(None, CID)
+    assert len(gh.issues) == 1 and store.r["ticket_state"] == "filed" and store.r["ticket_error"] is None
+    assert gh.issues[0]["body"].count("orion-consult-answer") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_yes_during_the_discussion_filing_ends_on_one_updated_issue(world):
+    store, gh, filer = world(row())
+    store.discuss()
+
+    def press_yes(request):
+        if request.method == "POST":
+            store.answer("yes")
+
+    gh.before = press_yes
+    await filer.file(None, CID)
+    assert len(gh.issues) == 1 and store.r["ticket_state"] == "filed"
+    assert "ready to be worked on" in gh.issues[0]["body"]
+
+
+@pytest.mark.asyncio
+async def test_private_names_memory_and_mentions_never_reach_the_public_issue(world):
+    store, gh, filer = world(row(brief={"why_it_matters": f"Zorblax asked @someone. {PRIVATE} The rest is fine.",
+                                        "work_if_yes": {"needed": True, "what": PRIVATE}}))
+    store.answer("yes")
+    await filer.file(None, CID)
+    text = gh.issues[0]["title"] + gh.issues[0]["body"]
+    assert "orblax" not in text and "notebook" not in text and "@someone" not in text
+    assert "The rest is fine." in text
+    assert gh.issues[0]["title"] == f"Juniper said yes: consult {CID}"
+
+
+@pytest.mark.parametrize("broken", ["guard", "hashes"])
+@pytest.mark.asyncio
+async def test_a_privacy_check_that_cannot_load_posts_nothing(world, broken):
+    def down():
+        raise MeshEdgeUnavailable("no db")
+
+    store, gh, filer = world(row(), **{broken: down})
+    store.answer("yes")
+    await filer.file(None, CID)
+    assert gh.calls == [] and store.r["ticket_state"] == "failed" and "nothing was posted" in store.r["ticket_error"]
+
+
+@pytest.mark.asyncio
+async def test_refusals_are_named_and_keep_her_answer(world):
+    store, gh, filer = world(row())
+    gh.before = lambda request: httpx.Response(403, json={})
+    store.answer("yes")
+    await filer.file(None, CID)
+    assert store.r["ticket_error"] == "GitHub refused it (HTTP 403)" and store.r["decision"] == "yes"
+    store, gh, filer = world(row(), token="")
+    store.answer("yes")
+    await filer.file(None, CID)
+    assert store.r["ticket_error"] == "Hub has no GitHub token"
+
+
+def test_the_real_personal_terms_list_loads_and_hubs_image_carries_it():
+    from pathlib import Path
+
+    assert len(ct.load_personal_hashes()) >= 10
+    docker = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text()
+    assert "COPY config/privacy/personal_terms.sha256 /app/config/privacy/personal_terms.sha256" in docker
+
+
+# --- the routes --------------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def client(monkeypatch):
+    import sys
+    from types import ModuleType, SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from scripts import consult_routes as routes
+
+    r, filed = row(status="brief_sent"), []
+
+    async def get(pool, cid):
+        return dict(r) if cid == CID else None
+
+    async def decide(pool, cid, *, decision, reason):
+        if r["decision"]:
+            return None
+        r.update(decision=decision, ticket_state="waiting" if decision == "yes" else None)
+        return dict(r)
+
+    async def discuss(pool, cid, *, note):
+        if r["decision"] or r["discussion_at"]:
+            return None
+        r.update(discussion_at=NOW, discussion_note=note, ticket_state="waiting")
+        return dict(r)
+
+    async def file_ticket(pool, cid):
+        filed.append(cid)
+        r["ticket_state"] = "filed"
+
+    for name, fn in (("get", get), ("decide", decide), ("discuss", discuss)):
+        monkeypatch.setattr(routes.store, name, fn)
+    fake_main = ModuleType("scripts.main")
+    fake_main.consult_loop = SimpleNamespace(file_ticket=file_ticket)
+    import scripts
+
+    monkeypatch.setitem(sys.modules, "scripts.main", fake_main)
+    monkeypatch.setattr(scripts, "main", fake_main, raising=False)
+    app = FastAPI()
+    app.state.memory_pg_pool = object()
+    app.include_router(routes.router)
+    return TestClient(app), r, filed
+
+
+def test_discussion_route_files_and_leaves_the_brief_open_for_a_yes(client):
+    http, r, filed = client
+    got = http.post(f"/api/consults/{CID}/discussion", json={"note": "  why? "})
+    assert got.status_code == 200 and got.json()["consult"]["ticket_state"] == "filed"
+    assert r["discussion_note"] == "why?" and r["decision"] is None
+    assert http.post(f"/api/consults/{CID}/discussion", json={}).status_code == 409
+    assert http.post(f"/api/consults/{CID}/decision", json={"decision": "yes"}).status_code == 200
+    assert filed == [CID, CID]
+
+
+def test_ticket_route_refuses_when_no_ticket_was_asked_for(client):
+    http, _, filed = client
+    assert http.post(f"/api/consults/{CID}/ticket").status_code == 409
+    assert http.post("/api/consults/nope/ticket").status_code == 404
+    assert filed == []

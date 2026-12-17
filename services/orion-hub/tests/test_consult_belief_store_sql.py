@@ -37,7 +37,9 @@ async def conn():
             "pending_correlation_id, gate_retry_part, claude_resends, orion_told_at, created_at, updated_at "
             "FROM public.orion_consult WHERE false"
         )
-        await c.execute(MIGRATION.read_text())
+        # CONCURRENTLY cannot run inside the transaction this test rolls back.
+        await c.execute(MIGRATION.read_text().replace("INDEX CONCURRENTLY", "INDEX"))
+        await c.execute(MIGRATION.with_name("manual_migration_orion_consult_ticket_v1.sql").read_text())
         for cid, status, decision in (("c1", "answered", None), ("c2", "brief_sent", "yes"),
                                       ("c3", "brief_sent", None), ("c4", "failed", None)):
             await c.execute(

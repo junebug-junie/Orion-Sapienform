@@ -37,6 +37,7 @@ def good_brief(**over) -> dict:
                  "doing_nothing": {"unknown_reason": "no dig measures a missing journal"}},
         "recommendation": "Release the lease after each run.",
         "question_for_juniper": "Should a dev session make this change?",
+        "work_if_yes": {"needed": True, "what": "Release the journal lease when a run ends."},
     }
     brief.update(over)
     return brief
@@ -97,6 +98,8 @@ def test_good_brief_passes():
     (lambda b: b["cost"].update(doing_the_work={"value": "unknown"}), "cost.doing_the_work"),
     (lambda b: b.update(recommendation="  "), "recommendation"),
     (lambda b: b.update(question_for_juniper="Make the change."), "question_for_juniper"),
+    (lambda b: b.pop("work_if_yes"), "work_if_yes"),
+    (lambda b: b.update(work_if_yes={"needed": False, "what": " "}), "work_if_yes.what"),
 ])
 def test_a_missing_part_is_refused_by_name(mutate, part):
     brief = good_brief()
@@ -191,3 +194,27 @@ def test_stuck_prior_source():
     assert stuck_prior_source(SimpleNamespace(subject_prior_id=None, subject_claim="x")) is None
     ref, q = stuck_prior_source(SimpleNamespace(subject_prior_id="p1", subject_claim="Claim."))
     assert ref == "prior:p1" and "Claim." in q
+
+
+def test_the_brief_tells_juniper_what_a_yes_does():
+    def text(work):
+        brief = gate_ending("agreed_proposal", {"brief": good_brief(work_if_yes=work)}).brief
+        return render_brief(brief, ending="agreed_proposal", source="s", consult_cost="c", transcript_hint="t")
+
+    assert text({"needed": True, "what": "Add a test."}).endswith("Hub files a ticket for this work: Add a test.")
+    assert text({"needed": False, "what": "The rule stays."}).endswith("There is nothing to build: The rule stays.")
+
+
+def test_claude_is_told_to_say_what_a_yes_does():
+    from orion.consult.core import CLAUDE_CONSULT_SYSTEM
+
+    assert 'work_if_yes is {"needed": true' in CLAUDE_CONSULT_SYSTEM
+
+
+def test_redact_terms_takes_out_words_and_emails_and_leaves_other_lines_alone():
+    from orion.privacy.personal_terms import _h, line_hits, redact_terms
+
+    hashes = {_h("zorblax"), _h("pat@example.org")}
+    out = redact_terms("café stays\nZörblax met memoryZorblax\nmail x.Pat@Example.org now\npat%40example.org", hashes)
+    assert out.splitlines()[0] == "café stays" and "met memory" in out and "now" in out
+    assert not any(line_hits(line, hashes) for line in out.splitlines())

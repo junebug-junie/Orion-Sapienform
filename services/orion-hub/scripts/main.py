@@ -118,6 +118,7 @@ from scripts.endogenous_outreach import EndogenousOutreach
 from orion.physiology.attention_pacing import JUNIPER_DAILY_CAP
 import scripts.tension_outreach_trigger as tension_outreach_trigger
 from scripts.room_claude_relay import RoomClaudeRelay
+from scripts.consult_tickets import ConsultTicketFiler, GitHubIssues
 from scripts.consult_loop import ConsultLoop, make_priors_reader, make_self_monitor_reader
 from scripts.session_pr_backfill import GitHubPrReader, PrBackfill
 from scripts.session_roundup_loop import GitHubCommenter, SessionRoundupLoop
@@ -1228,6 +1229,8 @@ async def startup_event():
                     orion_timeout_sec=settings.HUB_CONSULT_ORION_TIMEOUT_SEC,
                     source_max_age_hours=settings.HUB_CONSULT_SOURCE_MAX_AGE_HOURS,
                     source_service=settings.SERVICE_NAME,
+                    # Her yes, or "Needs discussion", becomes an issue on the repo the round-up posts to.
+                    ticket_filer=ConsultTicketFiler(GitHubIssues(settings.HUB_SESSION_ROUNDUP_GITHUB_REPO)),
                 )
                 if consult_loop.enabled:
                     room_claude_relay.consult_handler = consult_loop.on_claude_utterance

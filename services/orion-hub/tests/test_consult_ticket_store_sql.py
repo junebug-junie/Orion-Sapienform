@@ -1,0 +1,101 @@
+"""The consult ticket SQL against a real Postgres: ask -> claim -> finish, retries, and old answers.
+
+On TEMP tables made by the three real migrations, in a transaction that is rolled back: nothing
+reaches the live table. Skipped where no local Postgres answers (CI)."""
+
+from __future__ import annotations
+
+import pathlib
+
+import pytest
+import pytest_asyncio
+
+from scripts import consult_loop as cl
+from scripts import consult_tickets as ct
+
+asyncpg = pytest.importorskip("asyncpg")
+
+DSN = "postgresql://postgres:postgres@127.0.0.1:55432/conjourney"
+SQL = pathlib.Path(__file__).resolve().parents[3] / "services/orion-sql-db"
+
+
+@pytest_asyncio.fixture
+async def conn():
+    try:
+        c = await asyncpg.connect(DSN, timeout=3)
+    except Exception as exc:  # noqa: BLE001
+        pytest.skip(f"no local Postgres: {exc}")
+    tx = c.transaction()
+    await tx.start()
+    try:
+        v1 = (SQL / "manual_migration_orion_consult_v1.sql").read_text()
+        await c.execute(v1.replace("CREATE TABLE IF NOT EXISTS", "CREATE TEMP TABLE"))
+        belief = (SQL / "manual_migration_orion_consult_belief_v1.sql").read_text()
+        await c.execute(belief.replace("INDEX CONCURRENTLY", "INDEX"))
+        await c.execute("INSERT INTO orion_consult (consult_id, source_kind, source_ref, question, status, decision) "
+                        "VALUES ('old', 'x', 'old', 'q', 'brief_sent', 'yes')")
+        await c.execute((SQL / "manual_migration_orion_consult_ticket_v1.sql").read_text())
+        assert await c.fetchval("SELECT relpersistence::text FROM pg_class WHERE oid = 'orion_consult'::regclass") == "t"
+        for cid in ("a", "b"):
+            await c.execute("INSERT INTO orion_consult (consult_id, source_kind, source_ref, question, status) "
+                            "VALUES ($1, 'x', $1, 'q', 'brief_sent')", cid)
+        yield c
+    finally:
+        await tx.rollback()
+        await c.close()
+
+
+@pytest.mark.asyncio
+async def test_answers_from_before_the_migration_are_never_filed(conn):
+    assert await ct.due(conn) == [] and await ct.claim(conn, "old") is None
+
+
+@pytest.mark.asyncio
+async def test_a_yes_asks_for_a_ticket_and_one_try_holds_it(conn):
+    assert (await cl.decide(conn, "a", decision="yes", reason=None))["ticket_state"] == "waiting"
+    assert await ct.due(conn) == ["a"]
+    row = await ct.claim(conn, "a")
+    assert row["ticket_attempts"] == 1 and await ct.claim(conn, "a") is None and await ct.due(conn) == []
+    assert await ct.finish(conn, row, state="filed", url="u", error=None) == "filed"
+    assert (await cl.get(conn, "a"))["ticket_url"] == "u" and await ct.claim(conn, "a") is None
+
+
+@pytest.mark.asyncio
+async def test_a_plain_no_asks_for_nothing(conn):
+    assert (await cl.decide(conn, "a", decision="no", reason=None))["ticket_state"] is None
+
+
+@pytest.mark.asyncio
+async def test_discussion_leaves_the_brief_open_and_an_answer_mid_try_is_filed_next(conn):
+    asked = await cl.discuss(conn, "a", note="why?")
+    assert asked["discussion_at"] and asked["decision"] is None and asked["discussion_note"] == "why?"
+    assert await cl.discuss(conn, "a", note="again") is None
+    assert "a" in [r["consult_id"] for r in await cl.recent(conn, undecided_only=True)]
+    row = await ct.claim(conn, "a")
+    assert (await cl.decide(conn, "a", decision="no", reason=None))["ticket_state"] == "filing"
+    assert await ct.claim(conn, "a") is None, "the answer must not start a second try beside the first"
+    assert await ct.finish(conn, row, state="filed", url="u", error=None) == "waiting"
+    again = await ct.claim(conn, "a")
+    assert again["decision"] == "no" and again["ticket_url"] == "u"
+
+
+@pytest.mark.asyncio
+async def test_failed_tries_wait_then_stop_and_the_button_still_works(conn):
+    await cl.decide(conn, "a", decision="yes", reason=None)
+    row = await ct.claim(conn, "a")
+    await ct.finish(conn, row, state="failed", url=None, error="down")
+    assert await ct.due(conn) == []
+    await conn.execute("UPDATE orion_consult SET ticket_tried_at = now() - interval '11 minutes'")
+    assert await ct.due(conn) == ["a"]
+    await conn.execute("UPDATE orion_consult SET ticket_attempts = $1", ct.AUTO_ATTEMPTS)
+    assert await ct.due(conn) == []
+    assert await ct.claim(conn, "a") is not None
+
+
+@pytest.mark.asyncio
+async def test_a_try_whose_hub_died_is_taken_over_and_cannot_write_back(conn):
+    await cl.decide(conn, "a", decision="yes", reason=None)
+    dead = await ct.claim(conn, "a")
+    await conn.execute("UPDATE orion_consult SET ticket_tried_at = now() - interval '6 minutes'")
+    assert await ct.due(conn) == ["a"] and await ct.claim(conn, "a") is not None
+    assert await ct.finish(conn, dead, state="failed", url=None, error="late") is None

@@ -5,7 +5,10 @@
   // Orion takes a plumbing question to Claude before Juniper. Each turn arrives
   // live on the chat socket as kind "consult_turn"; the brief as
   // "consult_brief", with Yes / No / No-because buttons that POST to
-  // /api/consults/{id}/decision. Live turns of one consult fold into a single
+  // /api/consults/{id}/decision, and "Needs discussion", which POSTs to
+  // /api/consults/{id}/discussion and leaves the brief open. A yes or a
+  // discussion files one GitHub ticket; the line under the buttons links it, or
+  // says why it was not filed and offers to try again. Live turns of one consult fold into a single
   // line (who spoke last, how many turns, the first sentence). That line stays
   // pinned to the top of the thread while the consult is open. A click on it,
   // or a click in the open text, folds the chain at once. A drag selects text
@@ -32,6 +35,7 @@
   const shownBriefs = new Set();
   const shownSummaries = new Set();
   const RECENT_HOURS = 48;
+  const DISCUSSING = "You asked to discuss this first. You can still answer Yes or No here.";
   const PREVIEW_CLASS = "consult-chain-pin text-xs font-semibold";
 
   function conversation(doc) {
@@ -343,15 +347,69 @@
     }
   }
 
-  async function postDecision(fetchFn, consultId, decision, reason) {
-    const resp = await fetchFn("/api/consults/" + encodeURIComponent(consultId) + "/decision", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ decision: decision, reason: reason || null }),
-    });
-    let data = null;
-    try { data = await resp.json(); } catch (_e) { data = null; }
-    return { ok: resp.ok, status: resp.status, body: data };
+  async function post(fetchFn, consultId, path, payload) {
+    try {
+      const resp = await fetchFn("/api/consults/" + encodeURIComponent(consultId) + path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      let data = null;
+      try { data = await resp.json(); } catch (_e) { data = null; }
+      return { ok: resp.ok, status: resp.status, body: data };
+    } catch (_e) {
+      return { ok: false, status: "no reply", body: { detail: "Hub did not answer. Reload to see if it was saved." } };
+    }
+  }
+
+  function ticketText(c) {
+    switch (String((c && c.ticket_state) || "")) {
+      case "filed": return "Ticket filed.";
+      case "nothing_to_file": return c.decision === "yes" ? "Nothing to build, so no ticket." : "";
+      case "failed": return "Ticket not filed: " + (c.ticket_error || "unknown reason") + ". Your answer is saved.";
+      case "waiting": case "filing": return "Ticket not filed yet. Hub is still trying.";
+      default: return "";
+    }
+  }
+
+  // The ticket's state, its link, and a retry button when it is not filed.
+  function ticketLine(doc, consultId, c, fetchFn) {
+    const el = doc.createElement("div");
+    el.className = "text-xs text-slate-300 mt-2";
+    el.dataset.consultTicket = consultId;
+    function paint(row) {
+      el.textContent = "";
+      const words = ticketText(row);
+      if (!words) return;
+      const line = doc.createElement("span");
+      line.textContent = words + " ";
+      el.appendChild(line);
+      const url = String(row.ticket_url || "");
+      if (url.indexOf("https://github.com/") === 0) {
+        const a = doc.createElement("a");
+        a.href = url;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.className = "underline text-sky-300";
+        a.textContent = "Open ticket " + url.split("/").pop();
+        el.appendChild(a);
+      }
+      if (row.ticket_state === "filed" || row.ticket_state === "nothing_to_file") return;
+      const again = button(doc, "File the ticket again", async function (e) {
+        // Inside a folded summary line, a click would also fold it.
+        if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+        again.disabled = true;
+        line.textContent = "Filing… ";
+        const result = await post(fetchFn, consultId, "/ticket", {});
+        if (result.ok && result.body && result.body.consult) { paint(result.body.consult); return; }
+        again.disabled = false;
+        line.textContent = "Ticket not filed (" + result.status + "). ";
+      });
+      el.appendChild(again);
+    }
+    paint(c || {});
+    el.paint = paint;
+    return el;
   }
 
   function button(doc, text, onClick) {
@@ -363,7 +421,7 @@
     return b;
   }
 
-  function renderBrief(consultId, text, doc, fetchFn) {
+  function renderBrief(consultId, text, doc, fetchFn, row) {
     doc = doc || global.document;
     fetchFn = fetchFn || global.fetch.bind(global);
     const container = conversation(doc);
@@ -391,17 +449,49 @@
     reasonBox.placeholder = "Why not?";
     reasonBox.style.display = "none";
 
+    const ticket = ticketLine(doc, consultId, row, fetchFn);
+    const hint = doc.createElement("div");
+    hint.className = "text-xs text-slate-400 mt-2";
+    hint.textContent = "Yes files a ticket if there is work to do. Needs discussion files one too, and you can still answer later. The board is public.";
+    const noteBox = doc.createElement("textarea");
+    noteBox.className = reasonBox.className;
+    noteBox.placeholder = "What do you want to discuss? Optional. It goes in the public ticket.";
+    noteBox.style.display = "none";
+    let sending = false;
+
+    async function sendDiscussion() {
+      if (sending) return;
+      sending = true;
+      status.textContent = "Sending…";
+      const result = await post(fetchFn, consultId, "/discussion", { note: noteBox.value.trim() || null });
+      sending = false;
+      if (result.ok) {
+        discuss.remove();
+        noteBox.remove();
+        status.textContent = DISCUSSING;
+        ticket.paint((result.body && result.body.consult) || {});
+      } else {
+        status.textContent = "Not saved (" + result.status + "): " + ((result.body && result.body.detail) || "error");
+      }
+    }
+
     async function send(decision) {
+      if (sending) return;
       const reason = decision === "no_because" ? reasonBox.value.trim() : "";
       if (decision === "no_because" && !reason) {
         status.textContent = "Say why, then send.";
         return;
       }
+      sending = true;
       status.textContent = "Sending…";
-      const result = await postDecision(fetchFn, consultId, decision, reason);
+      const result = await post(fetchFn, consultId, "/decision", { decision: decision, reason: reason || null });
+      sending = false;
       if (result.ok) {
         actions.remove();
         reasonBox.remove();
+        noteBox.remove();
+        hint.remove();
+        ticket.paint((result.body && result.body.consult) || {});
         status.textContent = "Answered: " + (decision === "no_because" ? "no, because " + reason : decision) +
           ". Orion sees it at their next curiosity run.";
       } else {
@@ -421,6 +511,17 @@
       }
     });
     actions.appendChild(because);
+    const discuss = button(doc, "Needs discussion", function () {
+      if (noteBox.style.display === "none") {
+        noteBox.style.display = "";
+        discuss.textContent = "Send “needs discussion”";
+        noteBox.focus();
+      } else {
+        sendDiscussion();
+      }
+    });
+    if (row && row.discussion_at) status.textContent = DISCUSSING;
+    else actions.appendChild(discuss);
 
     const transcript = doc.createElement("div");
     transcript.className = "mt-2";
@@ -445,7 +546,10 @@
 
     div.appendChild(actions);
     div.appendChild(reasonBox);
+    div.appendChild(noteBox);
+    div.appendChild(hint);
     div.appendChild(status);
+    div.appendChild(ticket);
     div.appendChild(transcript);
     container.appendChild(div);
     scroll(container);
@@ -478,7 +582,7 @@
       case "answered": return "Answered. Nothing for you." + (c.answer ? " Answer: " + c.answer : "");
       case "brief_sent":
         return c.decision ? "Brief sent. You said: " + (c.decision === "no_because" ? "no, because " + (c.decision_reason || "") : c.decision) + "."
-          : "Brief sent. Waiting for your answer.";
+          : "Brief sent. Waiting for your answer." + (c.discussion_at ? " You asked to discuss it first." : "");
       case "brief_refused": return "Stopped: the brief failed its check (" + reason + "). Nothing was sent.";
       case "failed": return "Failed: " + reason + ".";
       case "expired": return "Expired: " + (reason || "never started") + ".";
@@ -526,6 +630,7 @@
       loaded = true;
       detail.appendChild(refLine(doc, consultId));
       detail.appendChild(label(doc, statusText(c), "text-slate-300"));
+      if (ticketText(c)) detail.appendChild(ticketLine(doc, consultId, c, fetchFn));
       if (c.brief_text) detail.appendChild(body(doc, c.brief_text));
       try {
         const resp = await fetchFn("/api/consults/" + encodeURIComponent(consultId));
@@ -565,7 +670,7 @@
       const rows = (data && data.consults) || [];
       // The API puts waiting briefs first (so the limit never drops one); show oldest first.
       rows.slice().sort(function (a, b) { return String(a.created_at || "").localeCompare(String(b.created_at || "")); }).forEach(function (c) {
-        if (c.status === "brief_sent" && !c.decision && c.brief_text) renderBrief(String(c.consult_id), c.brief_text, doc, fetchFn);
+        if (c.status === "brief_sent" && !c.decision && c.brief_text) renderBrief(String(c.consult_id), c.brief_text, doc, fetchFn, c);
         else renderSummary(c, doc, fetchFn);
       });
       scroll(conversation(doc || global.document));

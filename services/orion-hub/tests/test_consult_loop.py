@@ -164,6 +164,7 @@ def brief_block(ending="agreed_proposal", **over):
                  "doing_nothing": {"unknown_reason": "no dig measures it"}},
         "recommendation": "Release the lease.",
         "question_for_juniper": "Should a dev session make this change?",
+        "work_if_yes": {"needed": True, "what": "Release the journal lease when a run ends."},
     }
     brief.update(over)
     return "I checked the code.\n```json\n" + json.dumps({"ending": ending, "brief": brief}) + "\n```"

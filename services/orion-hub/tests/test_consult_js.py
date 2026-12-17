@@ -79,7 +79,7 @@ def test_brief_renders_once_with_its_buttons():
       const again = api.renderBrief("c1", "@Juniper -- brief", doc, fetchFn);
       return [first !== null, again === null, buttons().map(b => b.textContent)];
     """)
-    assert got == [True, True, ["Yes", "No", "No, because…", "Show the conversation"]]
+    assert got == [True, True, ["Yes", "No", "No, because…", "Needs discussion", "Show the conversation"]]
 
 
 def test_yes_posts_yes_and_removes_the_buttons():
@@ -839,3 +839,72 @@ def test_a_double_click_whose_first_click_the_thread_never_saw_is_not_dropped():
       return [dropped, near, late, detail.style.display];
     """)
     assert got == [False, True, False, "none"]
+
+
+_TICKET_FETCH = """
+      const sent = [];
+      let reply = null;
+      const tf = async (url, init) => {
+        sent.push([url, init && init.body ? JSON.parse(init.body) : null]);
+        return {ok: true, status: 200, json: async () => ({consult: reply})};
+      };
+      const tick = () => new Promise(r => setTimeout(r, 0));
+      const texts = () => all(conv).map(n => n.textContent).join("|");
+"""
+
+
+def test_yes_links_the_ticket_it_filed():
+    got = _node(_TICKET_FETCH + """
+      api.renderBrief("c1", "b", doc, tf);
+      reply = {decision: "yes", ticket_state: "filed", ticket_url: "https://github.com/o/r/issues/7"};
+      byText("Yes").handlers.click(); await tick();
+      const a = all(conv).find(n => n.tag === "a");
+      return [a.href, a.textContent, texts().includes("Ticket filed."), buttons().length];
+    """)
+    assert got == ["https://github.com/o/r/issues/7", "Open ticket 7", True, 0]
+
+
+def test_needs_discussion_takes_an_optional_note_and_keeps_yes_and_no():
+    got = _node(_TICKET_FETCH + """
+      api.renderBrief("c1", "b", doc, tf);
+      const d = byText("Needs discussion");
+      d.handlers.click();                       // opens the note box
+      const before = sent.length;
+      all(conv).filter(n => n.tag === "textarea").find(n => n.placeholder.includes("discuss")).value = " how? ";
+      reply = {ticket_state: "filed", ticket_url: "https://github.com/o/r/issues/8"};
+      d.handlers.click(); d.handlers.click(); await tick();   // a double send posts once
+      return [before, sent, buttons().map(b => b.textContent)];
+    """)
+    assert got == [0, [["/api/consults/c1/discussion", {"note": "how?"}]],
+                   ["Yes", "No", "No, because…", "Show the conversation"]]
+
+
+def test_a_ticket_that_failed_says_why_and_can_be_tried_again():
+    got = _node(_TICKET_FETCH + """
+      api.renderBrief("c1", "b", doc, tf);
+      reply = {decision: "yes", ticket_state: "failed", ticket_error: "GitHub refused it (HTTP 403)"};
+      byText("Yes").handlers.click(); await tick();
+      const said = texts().includes("GitHub refused it (HTTP 403). Your answer is saved.");
+      reply = {decision: "yes", ticket_state: "filed", ticket_url: "https://github.com/o/r/issues/9"};
+      byText("File the ticket again").handlers.click(); await tick();
+      return [said, sent[1][0], buttons().length, all(conv).some(n => n.href)];
+    """)
+    assert got == [True, "/api/consults/c1/ticket", 0, True]
+
+
+def test_a_discussed_brief_comes_back_after_a_reload_with_its_ticket():
+    got = _node(_TICKET_FETCH + """
+      api.renderBrief("c1", "b", doc, tf, {discussion_at: "2026-12-17T20:00:00Z", ticket_state: "filed",
+        ticket_url: "https://github.com/o/r/issues/8"});
+      return [buttons().map(b => b.textContent), texts().includes("You asked to discuss this first."),
+              all(conv).some(n => n.href)];
+    """)
+    assert got == [["Yes", "No", "No, because…", "Show the conversation"], True, True]
+
+
+def test_only_a_github_address_becomes_a_link():
+    got = _node(_TICKET_FETCH + """
+      api.renderBrief("c1", "b", doc, tf, {ticket_state: "filed", ticket_url: "javascript:alert(1)"});
+      return all(conv).some(n => n.href);
+    """)
+    assert got is False

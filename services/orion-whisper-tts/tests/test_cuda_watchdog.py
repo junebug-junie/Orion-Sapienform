@@ -260,9 +260,11 @@ def test_a_process_that_never_had_a_gpu_stays_up_and_says_so(caplog):
     assert len(said) == 1
 
 
-def test_a_gpu_that_came_back_and_is_lost_again_restarts():
-    triggered, _ = _run_without_a_gpu_at_start([False, False, False, True, False, False])
+def test_a_gpu_that_comes_back_restarts_once_to_load_onto_it():
+    """Speech-to-text loaded on the CPU stays there; only a new process moves it."""
+    triggered, left = _run_without_a_gpu_at_start([False, False, False, True, True])
     assert triggered == [1]
+    assert left == [True]  # the loop ended at the restart
 
 
 def test_recovery_resets_the_counter_so_a_later_blip_is_not_pre_escalated():

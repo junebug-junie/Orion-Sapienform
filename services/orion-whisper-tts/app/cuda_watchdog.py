@@ -143,7 +143,9 @@ async def cuda_watchdog_loop(
     or any good check since. A process that never had one is already the result
     of a restart that did not help, so another would only take speech-to-text
     (which runs on the CPU) down every minute. It stays up, and says so in the
-    log, /health and the bus heartbeat. One lost card is one restart.
+    log, /health and the bus heartbeat. One lost card is one restart. When the card
+    comes back to such a process it restarts once more, because speech-to-text was
+    loaded on the CPU and stays there.
 
     ``is_cuda_available`` and ``on_trigger`` are injected rather than calling
     ``torch.cuda.is_available()`` / ``restart_process()`` directly, so tests
@@ -203,6 +205,17 @@ async def cuda_watchdog_loop(
                     )
                     continue
 
+                if available and not worked:
+                    # The models were loaded on the CPU while the card was gone, and
+                    # stay there. A restart loads them on the card (Orion's review).
+                    logger.critical(
+                        "[WHISPER-TTS] cuda_watchdog_gpu_came_back -- restarting once "
+                        "so speech loads onto the GPU again."
+                    )
+                    result = on_trigger()
+                    if asyncio.iscoroutine(result):
+                        await result
+                    return
                 if available:
                     if consecutive_failures:
                         logger.info(

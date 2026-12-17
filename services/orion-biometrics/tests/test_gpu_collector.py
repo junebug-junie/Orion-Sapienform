@@ -222,3 +222,26 @@ def test_a_stuck_nvidia_smi_ends_with_an_error(monkeypatch, tmp_path):
     result = collect_gpu_stats()
     assert time.monotonic() - started < 5
     assert result["gpus"] == [] and "no answer" in result["error"]
+
+
+def test_a_missing_nvidia_smi_is_an_error_not_zero_cards(tmp_path):
+    """Orion's review of PR #5353: a header-only file read as "this host has no cards"."""
+    import shutil
+    import subprocess
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for tool in ("bash", "date", "mkdir", "grep", "timeout", "mv", "printf"):
+        found = shutil.which(tool)
+        if found:
+            (bindir / tool).symlink_to(found)
+    script = Path(__file__).resolve().parents[3] / "orion/sensors/gpu_host_stats.sh"
+    proc = subprocess.run(
+        [str(bindir / "bash"), str(script)],
+        env={"PATH": str(bindir), "GPU_STATS_OUTDIR": str(tmp_path / "out")},
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 1
+    assert "nvidia-smi not found" in proc.stderr
+    assert proc.stdout.strip() == ""

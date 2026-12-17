@@ -96,7 +96,8 @@ for a log line to see CUDA state mid-outage.
 
 One lost card is one restart. The watchdog restarts only a process that has had a
 working GPU. A process that boots without one stays up, so speech-to-text keeps
-working on the CPU; speech output fails until the GPU is back. It logs
+working on the CPU; speech output fails. When the card comes back the process
+restarts once, because speech-to-text was loaded on the CPU and stays there. It logs
 `cuda_watchdog_staying_up_without_gpu` once, `/health` says `"status": "degraded"`,
 the container healthcheck fails, and the bus heartbeat carries
 `details.cuda_available: false`. The alert for unhealthy containers in

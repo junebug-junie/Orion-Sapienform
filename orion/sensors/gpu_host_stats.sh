@@ -16,10 +16,12 @@ PROCS_OUTFILE="$OUTDIR/${TIMESTAMP}.procs.csv"
 #
 # The last line on stdout is the path of the CSV this run wrote. Read that file, never "the newest
 # file": after a failed run the newest file is an old reading.
-#   exit 0  every card was read (or the host has no nvidia-smi: header only, no cards)
+#   exit 0  every card was read
 #   exit 3  PART of the cards were read: the CSV holds those, stderr says what was wrong. The good
 #           cards are kept because their heat must stay watched; a total of them is not a total.
-#   exit 1  nothing was read, or the CSV could not be written. No path is printed.
+#   exit 1  nothing was read, nvidia-smi is missing, or the CSV could not be written. No path is printed.
+#           A missing nvidia-smi is an error, not "no cards": every container that runs this asks for
+#           the GPU with `runtime: nvidia`, which puts the tool there (Orion's review of PR #5353).
 #
 # 10 s each, so both reads end before the caller's own limit (SCRIPT_TIMEOUT_SEC in the biometrics
 # service). That limit is the one that holds when nvidia-smi is stuck in the driver: `timeout`
@@ -31,16 +33,18 @@ save() { printf '%s\n' "$2" > "$1.tmp" && mv -f "$1.tmp" "$1"; }
 
 rows=""
 problem=""
-if command -v nvidia-smi >/dev/null 2>&1; then
-    out=$(smi --query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total,power.draw,temperature.gpu,power.limit)
-    rc=$?
-    rows=$(grep -E '^ *[0-9]+ *, *GPU-' <<< "$out")
-    bad=$(grep -vE '^ *[0-9]+ *, *GPU-' <<< "$out" | grep -v '^ *$')
-    if [ "$rc" -ne 0 ] || [ -n "$bad" ] || [ -z "$rows" ]; then
-        problem="nvidia-smi failed (exit $rc): ${bad:-no error text}"
-        echo "$problem" >&2
-        [ -n "$rows" ] || exit 1
-    fi
+if ! command -v nvidia-smi >/dev/null 2>&1; then
+    echo "nvidia-smi not found" >&2
+    exit 1
+fi
+out=$(smi --query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total,power.draw,temperature.gpu,power.limit)
+rc=$?
+rows=$(grep -E '^ *[0-9]+ *, *GPU-' <<< "$out")
+bad=$(grep -vE '^ *[0-9]+ *, *GPU-' <<< "$out" | grep -v '^ *$')
+if [ "$rc" -ne 0 ] || [ -n "$bad" ] || [ -z "$rows" ]; then
+    problem="nvidia-smi failed (exit $rc): ${bad:-no error text}"
+    echo "$problem" >&2
+    [ -n "$rows" ] || exit 1
 fi
 
 # temperature_gpu_c is the LAST column on purpose: readers that predate it (csv.DictReader by

@@ -7,7 +7,8 @@ What never reaches the letter (both tests are blind):
 * Prime's own tests (a question or a signal may be held back on purpose). ``ask`` and ``regulate`` acts are not selected.
   What woke a thought comes from a fixed list of phrases, never from the note. A question's words are not shown: beside
   the day's curiosity runs they would tell a sent one from a held one. A thought with such a test in view keeps its
-  words out of the letter (``PrimeReadingV1.test_in_view``), whichever group it was. Why something was let go is not shown.
+  words, and what it took up or let go of, out of the letter (``PrimeReadingV1.test_in_view``), whichever group it was. Why
+  something was let go is never shown.
 * The attention-winner test. A need's ref is never shown, for any need, so an offered winner looks like everything else.
 Any other sentence of Prime's that names an arm is left out, and marked (``unblinded``)."""
 
@@ -175,7 +176,7 @@ def build_prime_day(rows: Sequence[Mapping[str, Any]], readings: Sequence[PrimeR
                 reading=(unblinded(rec.reading) or None) if rec and not rec.test_in_view else None,
                 withheld=bool(rec and rec.test_in_view),
                 took_up=[_plain(unblinded(h.text)) for h in rec.took_up] if rec and not rec.test_in_view else [],
-                let_go=[_plain(unblinded(h.text)) for h in rec.let_go if h.text] if rec else [],
+                let_go=[_plain(unblinded(h.text)) for h in rec.let_go if h.text] if rec and not rec.test_in_view else [],
                 did=_did_words(segments[1:], texts)))
             continue
         held = texts.get(str(row["object_ref"]).split(":", 1)[1])
@@ -187,8 +188,9 @@ def build_prime_day(rows: Sequence[Mapping[str, Any]], readings: Sequence[PrimeR
             events.append(PrimeEventDayV1(act_id=row["act_id"], at=at, text=text))
     if not thoughts and not events:
         return None
+    # After a thought with a test in view, what is still held tells what that thought let go.
     return PrimeDayV1(thoughts=thoughts, events=events, readings_error=readings_error,
-                      still_held=[_plain(unblinded(h.text)) for h in last.still_held] if last else [])
+                      still_held=[_plain(unblinded(h.text)) for h in last.still_held] if last and not last.test_in_view else [])
 
 
 def _no_refs(text: str) -> str:
@@ -267,8 +269,12 @@ def built_section(built: BuiltDayV1 | None, material: OrionDayMaterialV1) -> str
             line += f" What it changes: {_no_refs(_clip(p.changed, BUILT_CHANGED_CHARS))}"
         r = said.pop(p.number, None)
         lines.append(line + (f" My review [{r.brief_id}]: {_no_refs(body_review_words(r))}" if r else ""))
+    spoke = {r.pr_number for r in material.body_change_reviews if body_review_words(r)}
+    refused = {r.pr_number for r in material.body_change_reviews if r.impact_refused} - spoke
     lines += [f"- PR #{n}, which I reviewed this day [{r.brief_id}]: {_no_refs(body_review_words(r))}" for n, r in sorted(said.items())]
-    if not lines:
+    gap = [f"(My review words for {len(refused)} pull request{'s' if len(refused) != 1 else ''} are not here: a check refused them.)"
+           ] if refused else []
+    if not lines and not gap:
         return ""
     out, spent = [f"{BUILT_HEADING} (changes to my code and body; from GitHub and my own reviews)"], 0
     for i, line in enumerate(lines):
@@ -277,7 +283,7 @@ def built_section(built: BuiltDayV1 | None, material: OrionDayMaterialV1) -> str
             break
         out.append(line)
         spent += len(line) + 1
-    return "\n".join(out)
+    return "\n".join(out + gap)
 
 
 __all__ = ["ARM_MARK", "BUILT_HEADING", "PRIME_DAY_SQL", "PRIME_HEADING", "SELF_DESCRIPTION_SQL", "WAS_AND_IS_HEADING",

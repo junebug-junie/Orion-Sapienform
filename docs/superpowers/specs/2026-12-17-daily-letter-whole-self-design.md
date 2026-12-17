@@ -55,7 +55,7 @@ Each pull request that was merged, opened or closed that day: its title, who ope
 
 - Only pull requests from this repository's own branches. It is public, so a stranger's pull request could otherwise put words in front of Orion.
 - Agents open pull requests through one shared bot account. The record says "a Claude session", and never guesses that Juniper or Orion did it.
-- A review that holds no words of Orion's is not shown as a review.
+- A review that holds no words of Orion's is not shown as a review. If a check refused the words, one line counts them.
 
 ### 4. Curiosity keeps its room
 
@@ -89,7 +89,7 @@ For Orion:
 
 Not yet known:
 
-3. Whether the letter turn already receives Prime's current state by another path. No use of it was found in durable-runs.
+3. Answered 2026-12-17: the letter turn does receive Prime's current state. It runs through the same turn path as chat, and the stored prompt of the 12-16 letter holds the block.
 4. Whether the letter email and page display the new kinds of reference properly.
 
 ## Proposed schema / API changes

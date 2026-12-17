@@ -70,6 +70,13 @@ def test_both_groups_of_a_blind_test_give_the_same_text(kind):
     one = day(sent, "The run found it.", "Settled by curiosity run 4724.")
     assert one == day(held, "No run was started for it.", "It was withheld.")
     assert "a test I am part of was in view" in one and "What moved" not in one
+    assert "I let go of" not in one
+
+
+def test_what_was_released_while_a_test_was_in_view_is_not_told():
+    row = act(1, "woke: my question \"What moved?\" (act act_9): x | concerns +0 -1 kept 3 | no move")
+    released = reading(1, "x", after={}, dropped=["aaaaaaaaaaaa1111 (answered)"], in_view=True)
+    assert prime_text([row], [released]) == prime_text([row], [reading(1, "y", in_view=True)])
 
 
 def test_an_unknown_wake_is_never_quoted():

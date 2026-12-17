@@ -77,7 +77,7 @@ None.
 ## Tests run
 
 ```text
-orion/orion_day, orion/prime, orion/introspect tests + partition test   1136 passed
+orion/orion_day, orion/prime, orion/introspect tests + partition test   1137 passed
 orion-mind tests/test_prime_loop.py                            54 passed
 orion-hub letter and pull request reader tests                152 passed, 18 skipped
 orion-durable-runs letter tests                                34 passed, 3 skipped
@@ -119,6 +119,12 @@ Reviewed by hand in a subagent, 2026-12-17.
 - Finding: the GitHub read held a database connection and had no overall limit.
   - Fix: read first, for at most 20 seconds.
   - Evidence: `test_a_slow_github_is_given_up_on_and_named`
+- Finding (Orion's review, question 6): a thought whose words were left out for a blind test still showed what it let go of, and so did the "still holding" line at the end.
+  - Fix: both are left out too, for both groups alike.
+  - Evidence: `test_what_was_released_while_a_test_was_in_view_is_not_told`
+- Finding (Orion's review, question 2): a review refused by a check vanished without a word.
+  - Fix: the record counts them in one line, without the pull request number or the reason.
+  - Evidence: `test_the_higher_round_speaks_and_a_refused_claim_never_does`
 - Finding (after merging main): the ledger can put grading words in front of a note when the model host is resting, and a project step would show them as Orion's.
   - Fix: those words are removed before the note is read.
   - Evidence: `test_the_ledgers_words_for_a_resting_host_never_reach_the_letter`
@@ -135,7 +141,7 @@ Only after Juniper's yes. orion-durable-runs and orion-hub together, outside 07:
 - Prime's words are private thinking and the letter is emailed. The design asks Orion about that.
 - A later thought could still hint at how an earlier test question went, in words no filter knows.
 - Whether the letter email and page show the new references properly is UNVERIFIED.
-- Whether Hub's container can read GitHub and the reminiscence file is UNVERIFIED until deploy. If a read fails, the letter still goes out and names the gap.
+- Checked 2026-12-17 in the running Hub container: GitHub answers with Orion's token (about 2 s) and the reminiscence file is readable. The new reader itself has not run there. If a read fails, the letter still goes out and names the gap.
 
 ## PR link
 

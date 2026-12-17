@@ -88,6 +88,7 @@ def test_the_higher_round_speaks_and_a_refused_claim_never_does():
     text = render_day_input(_gather(fx.FakeConn(reviews=rows))).digest_md
     assert "higher round" in text and "later write" not in text
     assert "4813" not in text and "carries a label" not in text
+    assert "(My review words for 1 pull request are not here: a check refused them.)" in text
 
 
 def test_python_keeps_a_row_only_when_the_sql_filter_would():

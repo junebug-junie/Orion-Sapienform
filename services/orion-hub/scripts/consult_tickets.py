@@ -52,9 +52,12 @@ def _refusal(resp: Any) -> TicketError:
     code = resp.status_code
     limited = code == 429 or (code == 403 and (resp.headers.get("retry-after")
                                                or resp.headers.get("x-ratelimit-remaining") == "0"
-                                               or "rate limit" in resp.text.lower()))
+                                               or re.search("rate limit|abuse detection", resp.text, re.I)))
     if limited:
         return TicketError(f"GitHub asked Hub to slow down (HTTP {code}); Hub tries again by itself", status=code)
+    if 300 <= code < 400:
+        return TicketError(f"GitHub says the repo has moved (HTTP {code}), so trying again will not help until "
+                           "Hub's repo setting is fixed", status=code, final=True)
     if code in (401, 403, 404):
         return TicketError(f"Hub's GitHub token may not do this (HTTP {code}), so trying again will not help "
                            "until the token is fixed", status=code, final=True)
@@ -242,7 +245,7 @@ class ConsultTicketFiler:
                 return "nothing_to_file", None
             checks = await self._checks()
             title, body, labels = words.issue_for(row, clean=lambda text: words.scrub(text, **checks))
-            made = await self._github.create(words.scrub_title(title, consult_id=cid, **checks), body, labels)
+            made = await self._github.create(title, body, labels)
             return "filed", self._url(made)
         url = self._url(issue)
         change = words.answer_patch(row, issue)

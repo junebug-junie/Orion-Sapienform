@@ -130,20 +130,30 @@ def _answered_head(row: Mapping[str, Any]) -> str:
             f"Her answer is at the end. {_ended(row)}")
 
 
+def _title(kind: str, text: Any, consult_id: str, clean: Callable[[str], str]) -> str:
+    """The title, cut to length only after the whole text is cleaned. A cut inside a private sentence
+    or a listed name leaves a piece that neither check knows, so cutting first would publish it."""
+    whole = clean(" ".join(str(text or "").split()))
+    title = kind + _short(whole, TITLE_MAX)
+    if LEFT_OUT in whole or LEFT_OUT in clean(title):
+        return f"{kind}consult {consult_id}"
+    return title
+
+
 def issue_for(row: Mapping[str, Any], *, clean: Callable[[str], str]) -> tuple[str, str, list[str]]:
-    """(title, body, labels) of a new issue. ``clean`` (``scrub``) runs on every word the brief or
-    Juniper wrote; the title still needs ``scrub_title``. Hub's own lines skip it: they hold only
-    dates and the consult id, and the marker and the opening line must stay exactly as written, or
-    ``find`` and ``answer_patch`` would miss them."""
+    """(title, body, labels) of a new issue, ready to post. ``clean`` (``scrub``) runs on every word the
+    brief or Juniper wrote, uncut. Hub's own lines skip it: they hold only dates and the consult id,
+    and the marker and the opening line must stay exactly as written, or ``find`` and
+    ``answer_patch`` would miss them."""
     cid = row["consult_id"]
     if row.get("decision") == "yes":
         head = f"Juniper said yes on {_day(row.get('decided_at'))}. {_ended(row)}"
-        title = YES_TITLE + _short(_work_text(row) or _brief(row).get("recommendation"), TITLE_MAX)
+        title = _title(YES_TITLE, _work_text(row) or _brief(row).get("recommendation"), cid, clean)
         # The answer is already in this issue: a retry that finds it has nothing to add.
         first, text, labels = [answer_marker(cid), head], _proposal(row), list(YES_LABELS)
     else:
         head = _discussion_head(row)
-        title = DISCUSSION_TITLE + _short(_brief(row).get("question_for_juniper") or row.get("question"), TITLE_MAX)
+        title = _title(DISCUSSION_TITLE, _brief(row).get("question_for_juniper") or row.get("question"), cid, clean)
         note = str(row.get("discussion_note") or "").strip()
         text = [*([f"**What she wants to discuss.** {note}", ""] if note else []), *_proposal(row)]
         first, labels = [head], list(DISCUSSION_LABELS)
@@ -192,12 +202,4 @@ def scrub(text: str, *, hashes: set[str], guard: Any) -> str:
         out = out.replace(mark, LEFT_OUT)
     if guard.find(out):
         raise TicketRefused("the text quotes private memory that could not be taken out cleanly")
-    return out
-
-
-def scrub_title(title: str, *, consult_id: str, hashes: set[str], guard: Any) -> str:
-    out = scrub(title, hashes=hashes, guard=guard)
-    if LEFT_OUT in out:
-        kind = DISCUSSION_TITLE if title.startswith(DISCUSSION_TITLE) else YES_TITLE
-        return f"{kind}consult {consult_id}"
     return out

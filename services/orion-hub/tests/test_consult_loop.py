@@ -513,9 +513,10 @@ async def test_recent_window_keeps_every_waiting_brief_however_old():
     await real.recent(pool, undecided_only=True, recent_hours=48)
     await real.recent(pool, undecided_only=True)
     (windowed, wargs), (plain, pargs) = pool.calls
-    assert "(status = 'brief_sent' AND decision IS NULL) OR updated_at >= $2" in windowed and len(wargs) == 2
+    assert "(status = 'brief_sent' AND decision IS NULL) OR ticket_state IS NOT DISTINCT FROM 'failed' OR updated_at >= $2" in windowed and len(wargs) == 2
     assert (real._now() - wargs[1]).total_seconds() == pytest.approx(48 * 3600, abs=60)
-    assert "ORDER BY (status = 'brief_sent' AND decision IS NULL) DESC, created_at DESC" in windowed
+    assert "ORDER BY (status = 'brief_sent' AND decision IS NULL) DESC, ticket_state IS NOT DISTINCT FROM 'failed' DESC, " \
+        "created_at DESC" in windowed
     assert "updated_at >=" not in plain and pargs == (20,)
 
 

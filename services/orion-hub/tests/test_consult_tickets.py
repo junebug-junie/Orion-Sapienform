@@ -239,6 +239,22 @@ async def test_a_private_sentence_that_holds_a_listed_name_is_still_withheld(wor
     assert "medicine" not in body and "orblax" not in body and "The rest is fine." in body
 
 
+@pytest.mark.parametrize("lead", range(40, 125, 4))
+@pytest.mark.parametrize("asked", ["yes", "discussion"])
+@pytest.mark.asyncio
+async def test_cutting_the_title_never_publishes_a_piece_of_private_text(world, asked, lead):
+    """The title is cut to 120 characters. Wherever the cut falls, no piece of the private sentence or
+    of a listed name may stay: a piece is something neither check knows."""
+    lead_in = ("Build a small evening reminder job that reads the house calendar and waits for quiet hours first " * 2)[:lead]
+    for private, pieces in ((PRIVATE, ("Juniper keeps", "blue note")), ("Zorblax agrees with all of it.", ("Zor",))):
+        text = f"{lead_in}, {private}"
+        store, gh, filer = world(row(brief={"work_if_yes": {"needed": True, "what": text}, "question_for_juniper": text}))
+        store.answer("yes") if asked == "yes" else store.discuss()
+        await filer.file(None, CID)
+        assert store.r["ticket_state"] == "filed"
+        assert not [p for p in pieces if p in gh.issues[0]["title"]], gh.issues[0]["title"]
+
+
 def test_text_that_turns_private_only_after_redaction_is_refused():
     class Guard:
         def redact(self, text):
@@ -257,6 +273,8 @@ def test_text_that_turns_private_only_after_redaction_is_refused():
     (422, {}, {}, True, "does not accept"),
     (403, {"x-ratelimit-remaining": "0"}, {}, False, "slow down"),
     (403, {}, {"message": "You have exceeded a secondary rate limit"}, False, "slow down"),
+    (403, {}, {"message": "You have triggered an abuse detection mechanism"}, False, "slow down"),
+    (301, {}, {"message": "Moved Permanently"}, True, "the repo has moved"),
     (429, {}, {}, False, "slow down"),
     (502, {}, {}, False, "had an error"),
 ])

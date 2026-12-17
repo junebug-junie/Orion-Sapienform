@@ -127,7 +127,7 @@ A subagent reviewed by hand (the review skill was not available to it), then rec
 
 ## Restart required
 
-Only with Juniper's yes. The migration comes first: without its columns, every consult read in the new Hub and in `dig consult` fails. It only adds columns.
+Only with Juniper's yes. The migration comes first: without its columns, every consult read in the new Hub fails. It only adds columns.
 
 ```bash
 docker exec -i orion-athena-sql-db psql -U postgres -d conjourney < services/orion-sql-db/manual_migration_orion_consult_ticket_v1.sql
@@ -166,6 +166,25 @@ the guard held 2,980 rows and 36,314 word runs, the name list 11 terms. 9 of the
 left out (6 for memory, 3 for a listed name). None was refused. 1 title would have become the generic one.
 
 Tests: 142 passed in the touched Hub files (real Postgres included), 62 in `orion/consult`, `orion/dig` and the names check.
+
+## Second code review (the fixes above) and what changed
+
+- Finding: the title was cut to 120 characters before the privacy checks. A cut inside a private sentence or a
+  listed name left a piece in the public title that neither check knew.
+  - Fix: the whole text is checked first, then cut. If anything in it is withheld, the title is only the consult id.
+  - Evidence: a test moves the cut across a private sentence and a name; 20 of its 44 cases fail with the old order.
+- Finding: a yes whose ticket failed for good left the Hub page after 48 hours, and the retry button with it.
+  - Fix: it stays on the page until it is filed, and its folded line says "ticket not filed".
+  - Evidence: a test on real SQL, and a card test.
+- Finding: two GitHub answers were named wrongly.
+  - Fix: an "abuse detection" refusal is retried. A moved repo is named as that and not retried.
+- Finding: after a plain no, Orion could read that "there was nothing to build".
+  - Fix: they read "There is no GitHub ticket."
+- Known and not fixed: if GitHub saves a ticket but its reply is lost, and Juniper presses the button before GitHub
+  lists the new ticket, a second one could be made. The automatic retry waits 10 minutes, so it does not have this.
+
+Tests after these fixes: 183 passed in the consult Hub files (real Postgres included), 55 in `orion/consult` and the
+dig consult file. The dry run above was not repeated; with the new order more titles may be the generic one.
 
 Still open: Hub's own token has not been used to create an issue. Orion's account opened issues #5092 and #5094
 on 2026-12-14, so the account can.

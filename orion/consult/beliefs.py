@@ -143,7 +143,8 @@ def _ticket(row: Mapping[str, Any]) -> str:
         return (f"The GitHub ticket is {url}. It records her answer; filing it started no work."
                 if row.get("decision") == "yes" else f"Her answer is on the GitHub ticket {url}, which is closed.")
     if state == "nothing_to_file":
-        return "No GitHub ticket: there was nothing to build."
+        return ("No GitHub ticket: there was nothing to build." if row.get("decision") == "yes"
+                else "There is no GitHub ticket.")
     if state == "failed":
         return (f"The GitHub ticket is NOT filed or updated yet: {_quote(row.get('ticket_error'), 200)}."
                 + (f" The older ticket is {url}." if url else ""))

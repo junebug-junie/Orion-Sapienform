@@ -626,6 +626,7 @@
     div.dataset.consultId = consultId;
     const question = String(c.question || "").replace(/\s+/g, " ");
     const line = button(doc, "Consult " + consultId + " · " + String(c.status || "") + " · " +
+      (c.ticket_state === "failed" ? "ticket not filed · " : "") +
       (question.length > 100 ? question.slice(0, 100) + "…" : question), null);
     // The same pin as a live chain's line (style.css consult-chain-pin).
     line.className = "consult-chain-pin block w-full text-left text-xs text-slate-400 hover:text-slate-200";

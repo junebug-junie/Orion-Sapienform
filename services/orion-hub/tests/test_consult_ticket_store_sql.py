@@ -125,6 +125,20 @@ async def test_a_failure_no_retry_can_fix_is_left_for_the_button(conn):
 
 
 @pytest.mark.asyncio
+async def test_a_yes_whose_ticket_failed_stays_on_the_page_however_old(conn):
+    """Nothing retries it by itself, so the button must not leave the page after 48 hours."""
+    for cid in ("a", "b"):
+        await cl.decide(conn, cid, decision="yes", reason=None)
+        row = await ct.claim(conn, cid)
+        await ct.finish(conn, row, state="failed" if cid == "a" else "filed", url=None, error=None, final=True)
+    await conn.execute("UPDATE orion_consult SET updated_at = now() - interval '30 days', "
+                       "created_at = now() - interval '30 days' WHERE consult_id IN ('a', 'b')")
+    await conn.execute("UPDATE orion_consult SET updated_at = now() WHERE consult_id = 'old'")
+    assert [r["consult_id"] for r in await cl.recent(conn, undecided_only=True, recent_hours=48)] == ["a", "old"]
+    assert [r["consult_id"] for r in await cl.recent(conn, undecided_only=True, recent_hours=48, limit=1)] == ["a"]
+
+
+@pytest.mark.asyncio
 async def test_a_final_failure_of_the_discussion_does_not_use_up_a_yes_given_meanwhile(conn):
     await cl.discuss(conn, "a", note=None)
     row = await ct.claim(conn, "a")

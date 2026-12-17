@@ -102,5 +102,7 @@ def test_the_outcome_names_the_ticket_that_exists_and_a_filing_that_failed():
     assert "NOT filed or updated yet: GitHub took too long" in said(ticket_state="failed", ticket_error="GitHub took too long")
     assert "not filed or updated yet; Hub is working on it" in said(ticket_state="waiting")
     assert "nothing to build" in said(ticket_state="nothing_to_file")
+    after_a_no = said(decision="no", ticket_state="nothing_to_file")
+    assert "There is no GitHub ticket." in after_a_no and "nothing to build" not in after_a_no
     assert "which is closed" in said(decision="no", ticket_state="filed", ticket_url=url)
     assert "ticket" not in said().split("Her answer is evidence")[0].lower(), "answered before tickets existed"

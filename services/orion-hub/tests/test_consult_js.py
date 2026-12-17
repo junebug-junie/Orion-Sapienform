@@ -892,6 +892,15 @@ def test_a_ticket_that_failed_says_why_and_can_be_tried_again():
     assert got == [True, "/api/consults/c1/ticket", 0, True]
 
 
+def test_the_folded_line_says_when_the_ticket_was_not_filed():
+    got = _node("""
+      api.renderSummary({consult_id: "c5", status: "brief_sent", decision: "yes", ticket_state: "failed", question: "q"}, doc, fetchFn);
+      api.renderSummary({consult_id: "c6", status: "brief_sent", decision: "yes", ticket_state: "filed", question: "q"}, doc, fetchFn);
+      return buttons().map(b => b.textContent);
+    """)
+    assert got == ["Consult c5 · brief_sent · ticket not filed · q", "Consult c6 · brief_sent · q"]
+
+
 def test_a_discussed_brief_comes_back_after_a_reload_with_its_ticket():
     got = _node(_TICKET_FETCH + """
       api.renderBrief("c1", "b", doc, tf, {discussion_at: "2026-12-17T20:00:00Z", ticket_state: "filed",

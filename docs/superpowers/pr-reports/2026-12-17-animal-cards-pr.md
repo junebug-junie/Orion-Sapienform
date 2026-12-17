@@ -31,7 +31,7 @@ None of this is verified on the running system.
 - A new animal can only be added in `config/person_model/people.yaml`, not on the Hub.
 - Only walkway story answers count as a sighting. A plain "Who is this?" answer does not, and neither does something she said in chat.
 - It does not recognise animals.
-- It does not take the claim off the page Orion keeps about Juniper. One sentence on `page:juniper` version 18 cites one of the 3 facts. Three dry runs of the nightly rewrite without those facts (2026-12-17, nothing written) all kept the claim, now cited to records that do not say it. Two of the three passed the page check. A fix is put to Juniper.
+- It does not take the claim off the page Orion keeps about Juniper. One sentence on `page:juniper` version 18 cites one of the 3 facts. Three dry runs of the nightly rewrite without those facts (2026-12-17, nothing written) all kept the claim. Two of the three passed the page check, and those two cite it to records that do not say it. A fix is put to Juniper.
 - It closes neither issue #4428 nor issue #4670.
 
 ## Summary

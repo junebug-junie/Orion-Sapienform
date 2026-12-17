@@ -16,7 +16,7 @@ from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
 from .settings import settings
 from .tts_worker import listener_worker
 from .stt_worker import stt_listener_worker
-from .cuda_watchdog import cuda_watchdog_loop, restart_process
+from .cuda_watchdog import cuda_watchdog_loop, gpu_opens_in_a_new_process, restart_process
 
 logging.basicConfig(
     level=logging.INFO,
@@ -54,6 +54,13 @@ def _require_cuda_or_die() -> None:
         )
 
 # call this during startup before spinning workers
+
+
+def _gpu_usable() -> bool:
+    """Both must hold. torch's answer in this process stays True after the
+    container loses the GPU, so a new process is asked as well (issue #5345).
+    torch is still asked because it can be False here while nvidia-smi works."""
+    return gpu_opens_in_a_new_process() and bool(torch.cuda.is_available())
 
 
 def build_heartbeat_chassis() -> HeartbeatOnly:
@@ -146,7 +153,7 @@ async def startup() -> None:
             cuda_watchdog_loop(
                 poll_sec=settings.cuda_watchdog_poll_sec,
                 failure_threshold=settings.cuda_watchdog_failure_threshold,
-                is_cuda_available=torch.cuda.is_available,
+                is_cuda_available=_gpu_usable,
                 on_trigger=restart_process,
             )
         )
@@ -190,12 +197,14 @@ async def health():
     # A fresh, direct read here (not the watchdog's own internal counter,
     # which stays private to that loop) gives an operator or monitor
     # polling /health real-time visibility without waiting on a log line.
+    # In a thread: it starts a process. null = CPU mode, or the check itself
+    # could not run; never a guess.
     cuda_status = None
     if settings.tts_use_gpu:
         try:
-            cuda_status = bool(torch.cuda.is_available())
-        except Exception:
-            cuda_status = False
+            cuda_status = await asyncio.to_thread(_gpu_usable)
+        except Exception as exc:
+            logger.warning("health_gpu_check_could_not_run error=%s", exc)
     return JSONResponse(
         {
             "status": "ok",

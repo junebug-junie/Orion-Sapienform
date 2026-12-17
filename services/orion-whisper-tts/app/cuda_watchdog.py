@@ -18,7 +18,7 @@ This module cannot fix the underlying host/runtime quirk -- that is outside
 this service's code, and outside Python's reach entirely. What it CAN do is
 stop the failure being SILENT: this container already runs with
 ``restart: unless-stopped`` (docker-compose.yml), so the moment this
-watchdog detects ``torch.cuda.is_available()`` going from True to False, a
+watchdog finds that the GPU can no longer be opened (``main._gpu_usable``), a
 clean process exit turns a silent multi-hour outage (found only when a
 human notices TTS is broken) into a self-healing few-second blip -- the same
 outcome the manual restart already validated in production, just automatic.
@@ -41,6 +41,7 @@ import asyncio
 import logging
 import os
 import signal
+import subprocess
 from typing import Awaitable, Callable, Union
 
 logger = logging.getLogger("orion-whisper-tts.cuda_watchdog")
@@ -59,6 +60,36 @@ def should_trigger_restart(consecutive_failures: int, failure_threshold: int) ->
     (``curiosity_investigation.py``'s ``_consecutive_not_ready``).
     """
     return consecutive_failures >= failure_threshold
+
+
+# Under the container healthcheck's own 10 s limit on /health, and well under
+# the watchdog's poll_sec.
+GPU_PROBE_TIMEOUT_SEC = 5.0
+
+
+def gpu_opens_in_a_new_process(timeout_sec: float = GPU_PROBE_TIMEOUT_SEC) -> bool:
+    """Can a process started NOW open the GPU?
+
+    This process cannot answer that about itself. From 2026-12-16 01:05Z to
+    2026-12-17 19:14Z this container had lost the GPU: ``nvidia-smi`` and a new
+    Python process both failed, while ``torch.cuda.is_available()`` in the
+    running service stayed True, so this watchdog never fired (issue #5345).
+
+    ``nvidia-smi -L`` is that new process: it opens the same device files and
+    needs no torch import. A hang is the wedged driver, so it counts as "no". A
+    missing ``nvidia-smi`` raises: that is a broken check, not a broken GPU.
+    """
+    proc = subprocess.Popen(
+        ["nvidia-smi", "-L"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    )
+    try:
+        out, _ = proc.communicate(timeout=timeout_sec)
+    except subprocess.TimeoutExpired:
+        # No wait() after the kill: a process stuck in the driver may not die,
+        # and waiting for it would hang this thread too.
+        proc.kill()
+        return False
+    return proc.returncode == 0 and out.lstrip().startswith("GPU ")
 
 
 def restart_process() -> None:
@@ -183,8 +214,8 @@ async def cuda_watchdog_loop(
                 if should_trigger_restart(consecutive_failures, failure_threshold):
                     logger.critical(
                         "[WHISPER-TTS] cuda_watchdog_triggering_restart "
-                        "consecutive_failures=%d -- torch.cuda.is_available() "
-                        "has been False (or hung) for %d consecutive "
+                        "consecutive_failures=%d -- the GPU could not be opened "
+                        "(or the check hung) for %d consecutive "
                         "check(s). This container runs with `restart: "
                         "unless-stopped`; a container restart is the known "
                         "fix for this NVML staleness (confirmed live "

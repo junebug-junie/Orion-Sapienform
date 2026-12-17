@@ -21,6 +21,7 @@ import pytest
 
 from app.cuda_watchdog import (
     cuda_watchdog_loop,
+    gpu_opens_in_a_new_process,
     restart_process,
     should_trigger_restart,
 )
@@ -448,3 +449,44 @@ def test_loop_stops_cleanly_on_cancellation():
         await task
 
     asyncio.run(_run())
+
+
+# ------------------------------------------------ the new-process GPU check --
+
+def _fake_nvidia_smi(tmp_path, monkeypatch, body: str) -> None:
+    tool = tmp_path / "nvidia-smi"
+    tool.write_text("#!/bin/bash\n" + body + "\n", encoding="utf-8")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ.get('PATH', '')}")
+
+
+def test_new_process_check_is_true_when_a_card_is_listed(tmp_path, monkeypatch):
+    _fake_nvidia_smi(tmp_path, monkeypatch, "echo 'GPU 0: Tesla P4 (UUID: GPU-49b63420)'")
+    assert gpu_opens_in_a_new_process() is True
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # What the container printed for 42 hours (issue #5345).
+        "echo 'Failed to initialize NVML: Unknown Error'; exit 255",
+        "echo 'Failed to initialize NVML: Unknown Error'",
+        "echo 'No devices found.'",
+        "exit 0",
+    ],
+)
+def test_new_process_check_is_false_when_no_card_opens(tmp_path, monkeypatch, body):
+    _fake_nvidia_smi(tmp_path, monkeypatch, body)
+    assert gpu_opens_in_a_new_process() is False
+
+
+def test_new_process_check_that_hangs_is_false(tmp_path, monkeypatch):
+    _fake_nvidia_smi(tmp_path, monkeypatch, "exec sleep 3")
+    assert gpu_opens_in_a_new_process(timeout_sec=0.2) is False
+
+
+def test_new_process_check_raises_when_the_tool_is_missing(tmp_path, monkeypatch):
+    """A broken check is not a broken GPU: the loop does not count it."""
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(FileNotFoundError):
+        gpu_opens_in_a_new_process()

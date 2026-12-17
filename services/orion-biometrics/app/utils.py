@@ -50,7 +50,17 @@ def collect_gpu_stats():
     try:
         # 🔁 Run the telemetry shell script (writes a new timestamped CSV,
         # plus a sibling "<ts>.procs.csv" compute-process listing)
-        subprocess.run(["/orion/sensors/gpu_host_stats.sh"], check=True)
+        # A failed read exits non-zero and writes no CSV. Stop here then: the
+        # newest file on disk is an old reading, not this one (issue #5345).
+        try:
+            subprocess.run(
+                ["/orion/sensors/gpu_host_stats.sh"],
+                check=True,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        except subprocess.CalledProcessError as e:
+            raise RuntimeError((e.stderr or "").strip()[:300] or str(e)) from e
 
         # ⏳ Ensure OS has time to write the file
         time.sleep(1)

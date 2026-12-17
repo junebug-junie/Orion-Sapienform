@@ -2907,8 +2907,8 @@ class CuriosityInvestigation:
         # curiosity replica writes the top of the order (docs/superpowers/specs/2026-11-04-curiosity-
         # replica-design.md). The arm is drawn BEFORE any plan exists, so every replica-arm run counts
         # as replica, fallback or not (intention to treat).
+        # The offer row below is the only record of the draw.
         draw = draw_offer_arm(
-            run_id,
             value_enabled=self.value_order_enabled,
             value_propensity=self.value_order_propensity,
             replica_enabled=self.replica_arm_enabled,

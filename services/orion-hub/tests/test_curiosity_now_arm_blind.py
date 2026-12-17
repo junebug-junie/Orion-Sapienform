@@ -59,7 +59,7 @@ def _tick_under(arm: str, monkeypatch) -> tuple[list[str], str]:
 
     g = CuriosityInvestigation.tick.__globals__
 
-    def pinned(run_id, **_kw):
+    def pinned(**_kw):
         return ArmDraw(arm=arm, propensities={ARM_VALUE_ORDER: 0.3, ARM_REPLICA_ORDER: 0.3,
                                               ARM_UNCERTAINTY_ORDER: 0.4})
 

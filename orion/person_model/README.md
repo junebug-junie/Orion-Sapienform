@@ -40,7 +40,7 @@ there joins a second name to the one kept, the first time the row is made.
 `about_animal` question. `sexuality` is only for the interlocutor (2026-12-17:
 nobody else is asked or recorded). Ask `categories_for(role)`, not
 the whole list. The writer takes a fact its card may not hold off the card and
-closes the open question about it.
+withdraws the open question about it. Orion's own card may hold gender and goals.
 
 ## What exists (P1 + P2, dry run only)
 

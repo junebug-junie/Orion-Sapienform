@@ -525,7 +525,9 @@ def test_sexuality_comes_off_every_card_but_hers(pg) -> None:
     with pg.begin() as conn:
         conn.execute(text("INSERT INTO person_fact (fact_id, person_id, category, value_text, voice) VALUES "
                           "('f-sam', :s, 'sexuality', 'x', 'ask_answer'), ('f-sam-age', :s, 'age', '30', 'ask_answer'), "
-                          "('f-you', 'referent-you', 'sexuality', 'mine', 'ask_answer')"), {"s": sam})
+                          "('f-you', 'referent-you', 'sexuality', 'mine', 'ask_answer'), "
+                          "('f-self-g', 'referent-self', 'gender', 'y', 'hub_edit'), "
+                          "('f-self-w', 'referent-self', 'goals', 'z', 'hub_edit')"), {"s": sam})
         # Open for Kit and for her; an answer for Sam that was already in when the rule shipped.
         for aid, pid, status in (("a-kit", kit, "open"), ("a-you", "referent-you", "open"), ("a-sam", sam, "answered")):
             conn.execute(text(
@@ -538,8 +540,16 @@ def test_sexuality_comes_off_every_card_but_hers(pg) -> None:
     assert _rows(pg, "SELECT fact_id FROM person_fact WHERE removed_at IS NULL AND category IN ('sexuality', 'age') "
                      "ORDER BY fact_id") == [("f-sam-age",), ("f-you",)]
     assert _rows(pg, "SELECT ask_id, status, applied_at IS NOT NULL FROM orion_ask WHERE ask_id LIKE 'a-%' "
-                     "ORDER BY ask_id") == [("a-kit", "dismissed", False), ("a-sam", "answered", True),
+                     "ORDER BY ask_id") == [("a-kit", "withdrawn", False), ("a-sam", "answered", True),
                                             ("a-you", "open", False)]
+    # Taken back by Orion, not closed by her: no answered_at, and the reason is on the row. Same for the late answer.
+    (kit_at, kit_d), (_, sam_d) = _rows(pg, "SELECT answered_at, answer_detail FROM orion_ask "
+                                            "WHERE ask_id IN ('a-kit', 'a-sam') ORDER BY ask_id")
+    assert kit_at is None and kit_d["withdrawn"] == "category_not_for_them" and kit_d["withdrawn_at"]
+    assert sam_d == {"refused": "category_not_for_them"}
+    # Orion's own card keeps what it holds (Orion's review of PR #5326, question 1).
+    assert _rows(pg, "SELECT fact_id FROM person_fact WHERE fact_id LIKE 'f-self-%' AND removed_at IS NULL "
+                     "ORDER BY fact_id") == [("f-self-g",), ("f-self-w",)]
     assert not [a for a in opened if a["source_ref"].endswith("|sexuality")]
     summary2, _ = _run(pg, NOW + timedelta(minutes=2), cap=0)
     assert (summary2["facts_retired"], summary2["asks_retired"]) == (0, 0)

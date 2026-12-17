@@ -50,6 +50,7 @@ from orion.person_model import record as pr
 from orion.person_model.pictures import confirmed_pictures_sql, newest_distinct
 
 logger = logging.getLogger("sql-writer.person_record")
+CATEGORY_NOT_FOR_THEM = "category_not_for_them"   # why a question was withdrawn or an answer refused (answer_detail)
 
 PERSON_TABLES = ("person", "person_link", "person_fact")
 
@@ -148,7 +149,10 @@ def apply_fact_answers(conn, now: datetime) -> int:
                 "WHERE p.person_id = :p"), {"p": person_id}).scalar()
             if role is not None and category not in pf.categories_for(role):
                 logger.warning("person_fact_answer_refused ask_id=%s category=%s role=%s", ask_id, category, role)
-                conn.execute(text("UPDATE orion_ask SET applied_at = :t WHERE ask_id = :a"), {"t": now, "a": ask_id})
+                conn.execute(text(
+                    "UPDATE orion_ask SET applied_at = :t, answer_detail = coalesce(answer_detail, '{}'::jsonb) "
+                    "|| CAST(:d AS jsonb) WHERE ask_id = :a"),
+                    {"t": now, "a": ask_id, "d": json.dumps({"refused": CATEGORY_NOT_FOR_THEM})})
                 continue
             n = conn.execute(text(
                 # A name joined to another person ("same person") after the question was
@@ -170,7 +174,9 @@ def apply_fact_answers(conn, now: datetime) -> int:
 
 def retire_disallowed(conn, now: datetime) -> Tuple[int, int]:
     """Facts and open questions in a category their card may not hold. Returns (facts removed, asks closed).
-    The role is the kept person's, so a name joined to the interlocutor counts as hers."""
+    The role is the kept person's, so a name joined to the interlocutor counts as hers.
+    Orion takes the question back, so it is ``withdrawn`` with no ``answered_at``: never read as her
+    answer or her dismissal (orion/grammar/camera_ask_acts.py reads the status the same way)."""
     from sqlalchemy import text
 
     facts = asks = 0
@@ -182,10 +188,13 @@ def retire_disallowed(conn, now: datetime) -> Tuple[int, int]:
             "WHERE p.person_id = f.person_id AND f.category = :c AND f.removed_at IS NULL "
             "AND NOT (k.role = ANY(:ok))"), params).rowcount or 0
         asks += conn.execute(text(
-            "UPDATE orion_ask a SET status = 'dismissed', answered_at = :t FROM person p "
+            "UPDATE orion_ask a SET status = 'withdrawn', answer_detail = coalesce(a.answer_detail, '{}'::jsonb) "
+            "|| CAST(:d AS jsonb) FROM person p "
             "JOIN person k ON k.person_id = coalesce(p.merged_into, p.person_id) "
             "WHERE a.source_kind = :k AND a.status = 'open' AND a.source_ref = p.person_id || '|' || :c "
-            "AND NOT (k.role = ANY(:ok))"), {**params, "k": pf.SOURCE_KIND_PERSON_FACT}).rowcount or 0
+            "AND NOT (k.role = ANY(:ok))"), {"c": c.key, "ok": list(c.only_for), "k": pf.SOURCE_KIND_PERSON_FACT,
+                                          "d": json.dumps({"withdrawn": CATEGORY_NOT_FOR_THEM,
+                                                           "withdrawn_at": now.isoformat()})}).rowcount or 0
     return facts, asks
 
 

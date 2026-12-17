@@ -39,7 +39,7 @@ categories:
   - key: gender
     about_other: "What is {name}'s gender, if you know and want to tell me?"
     about_you: "What is your gender, in your own words?"
-    only_for: [interlocutor, other]
+    only_for: [interlocutor, self, other]
     sensitive: true
   - key: sexuality
     about_other: null          # never asked or kept about anyone else (2026-12-17)
@@ -59,7 +59,7 @@ categories:
   - key: goals
     about_other: null
     about_you: "What are you working toward right now?"
-    only_for: [interlocutor, other]
+    only_for: [interlocutor, self, other]
     sensitive: false
   - key: anything_else
     about_other: "Is there anything else I should know about {name}?"

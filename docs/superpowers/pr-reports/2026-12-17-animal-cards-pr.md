@@ -19,7 +19,7 @@ One record for everyone Orion knows, joining camera, chat and Orion's own questi
 
 ## What this changes
 
-- An animal gets a card on the Hub, with both of its names and its own questions: what kind of animal, whose, how old, what it likes.
+- An animal gets a card on the Hub, with both of its names and its own questions: what kind of animal, whose, which pronouns, how old, what it likes, when it goes out.
 - An animal's days and picture come only from walkway stories where Juniper's latest answer names it. Orion never decides on its own that a dog on camera is that dog.
 - Sexuality is asked of, added to and kept on Juniper's card only. Anything already on another card comes off it, and an open question about it closes.
 
@@ -31,12 +31,14 @@ None of this is verified on the running system.
 - A new animal can only be added in `config/person_model/people.yaml`, not on the Hub.
 - Only walkway story answers count as a sighting. A plain "Who is this?" answer does not, and neither does something she said in chat.
 - It does not recognise animals.
+- It does not rewrite the page Orion keeps about Juniper. The current version of `page:juniper` (18) cites one of the 3 facts. Whether the next nightly rewrite drops that sentence is UNVERIFIED.
+- It closes neither issue #4428 nor issue #4670.
 
 ## Summary
 
 - New role `animal`, and `merged_into` for an earlier name, in `people.yaml`.
 - Each question category can say which cards may hold it (`only_for`) and how to ask about an animal (`about_animal`).
-- orion-sql-writer takes a fact off a card that may not hold it, closes the open question, and refuses a late answer.
+- orion-sql-writer takes a fact off a card that may not hold it, withdraws the open question, and refuses a late answer. Both leave the reason on the question's row.
 - The Hub gives each card its own category list and refuses the rest.
 - Two test files that ran in no workflow now run in CI, against Postgres.
 
@@ -125,13 +127,22 @@ No image was built. The people panel was driven in a real browser with test data
 - Finding: no test covered a name joined to the interlocutor's card.
   - Fix: tests in the writer and the Hub.
   - Evidence: `test_a_name_joined_to_hers_counts_as_hers`; three breaks that survived now fail.
+- Finding (Orion's review, question 1): the rule would also have taken gender and goals off Orion's own card.
+  - Fix: `self` is on both lists. Orion's card holds neither today.
+  - Evidence: `test_orions_own_card_keeps_gender_and_goals`, `test_sexuality_comes_off_every_card_but_hers`
+- Finding (Orion's review, question 2): a question the rule closed looked like one Juniper dismissed.
+  - Fix: its status is `withdrawn`, with no `answered_at` and the reason in `answer_detail`.
+  - Evidence: the second test above; it fails with the old status.
+- Finding (Orion's review, question 3): a refused answer looked the same as one that was kept.
+  - Fix: `answer_detail.refused` on the row, and the question card says the answer was not kept when the question was already withdrawn.
+  - Evidence: the second test above, and `vision-asks.test.js`.
 - Finding: a stale comment listing the roles in the migration.
   - Fix: updated.
   - Evidence: the diff.
 
 ## Restart required
 
-Four services, after merge and Juniper's yes: orion-sql-writer, orion-hub, orion-harness-governor, orion-durable-runs. The first two carry the change. The other two only need it for the old-name rule. The first orion-sql-writer pass takes the 3 facts off the cards.
+Four services, after merge and Juniper's yes: orion-sql-writer, orion-hub, orion-harness-governor, orion-durable-runs. The first two carry the change. The other two only need it for the old-name rule. Deploy orion-sql-writer first: its first pass takes the 3 facts off the cards and withdraws the open questions.
 
 ## Risks / concerns
 

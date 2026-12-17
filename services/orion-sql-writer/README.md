@@ -714,9 +714,11 @@ the individuals tick, after answers apply, while `PERSON_RECORD_ENABLED` (true):
 2. Stated pronouns from people.yaml become `person_fact` rows.
 3. Answered `person_fact` asks become `person_fact` rows (her words verbatim).
    An answer in a category its card may not hold is refused
-   (`person_fact_answer_refused`). Then facts already stored in such a category
+   (`person_fact_answer_refused`; the ask row gets
+   `answer_detail.refused`). Then facts already stored in such a category
    come off the card (`removed_at`, the row stays) and the open question about it
-   is dismissed (`facts_retired`, `asks_retired` in the summary). Today that is
+   is `withdrawn`, with no `answered_at` and the reason in `answer_detail`
+   (`facts_retired`, `asks_retired` in the summary). Today that is
    sexuality for anyone but the interlocutor (2026-12-17).
 4. New `person_fact` asks ("How do you know X? For example: ...", then
    pronouns, age, gender, ...; `orion/person_model/categories.yaml`, which also

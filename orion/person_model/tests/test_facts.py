@@ -42,6 +42,11 @@ def test_sexuality_is_only_for_the_interlocutor() -> None:
         assert "sexuality" not in _asked(role) and "sexuality" not in pf.categories_for(role), role
 
 
+def test_orions_own_card_keeps_gender_and_goals() -> None:
+    """Orion's review of PR #5326: the rule about other people must not empty Orion's own card."""
+    assert {"gender", "goals"} <= set(pf.categories_for("self")) and _asked("self") == []
+
+
 def test_an_animal_gets_its_own_questions() -> None:
     assert pf.next_question(name="Biscuit", role="animal", done=()) == (
         "animal_kind", "What kind of animal is Biscuit? For example: a dog, a cat, and the breed if you know it.")

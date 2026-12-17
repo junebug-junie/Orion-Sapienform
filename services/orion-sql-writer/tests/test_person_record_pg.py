@@ -532,9 +532,9 @@ def test_sexuality_comes_off_every_card_but_hers(pg) -> None:
         for aid, pid, status in (("a-kit", kit, "open"), ("a-you", "referent-you", "open"), ("a-sam", sam, "answered")):
             conn.execute(text(
                 "INSERT INTO orion_ask (ask_id, question, source_kind, source_ref, status, answer, answered_at, "
-                "created_at) VALUES (:a, 'q', 'person_fact', :r, :st, :ans, :t, :t)"),
-                {"a": aid, "r": f"{pid}|sexuality", "st": status, "t": NOW if status == "answered" else None,
-                 "ans": "late" if status == "answered" else None} | {"t": NOW})
+                "created_at) VALUES (:a, 'q', 'person_fact', :r, :st, :ans, :at, :t)"),
+                {"a": aid, "r": f"{pid}|sexuality", "st": status, "t": NOW,
+                 "at": NOW if status == "answered" else None, "ans": "late" if status == "answered" else None})
     summary, opened = _run(pg, NOW + timedelta(minutes=1), cap=5)
     assert (summary["facts_retired"], summary["asks_retired"], summary["facts_applied"]) == (1, 1, 0)
     assert _rows(pg, "SELECT fact_id FROM person_fact WHERE removed_at IS NULL AND category IN ('sexuality', 'age') "

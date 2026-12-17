@@ -58,7 +58,9 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql",
                ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_exploration.sql",
                # How Mind's runs went, with no claim or message text (issue #5281).
-               ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_mind_run_phase.sql")
+               ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_mind_run_phase.sql",
+               # Orion's own choices, with the experiment fields hidden.
+               ROOT / "scripts/sql/2026-12-17_grant_orion_readonly_personality_choice.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.

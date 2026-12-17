@@ -62,7 +62,11 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                # How far the attention winner test is, rounded, with no win in it (issue #5339).
                ROOT / "scripts/sql/2026-12-17_grant_attention_test_progress.sql",
                # Orion's own choices, with the experiment fields hidden.
-               ROOT / "scripts/sql/2026-12-17_grant_orion_readonly_personality_choice.sql")
+               ROOT / "scripts/sql/2026-12-17_grant_orion_readonly_personality_choice.sql",
+               # Which camera ids are one person, with no embeddings or picture boxes (issue #5360).
+               ROOT / "scripts/sql/2026-12-17_grant_orion_readonly_vision_identity.sql",
+               # Orion's own GPU queue state (issue #4286).
+               ROOT / "scripts/sql/2026-12-17_grant_orion_readonly_gpu_pool_leases.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.

@@ -304,7 +304,8 @@ def grading_words(book: Mapping[str, Any], prompts: Iterable[str], kept: str = "
     return (f"{book['model']}. It got the easy question right first. {sum(r['calls'] for r in runs)} calls, "
             f"{sum(r['failed'] for r in runs)} failed and tried again; {silent} prompts got no number, counted as wrong. It held a GPU seat "
             f"for {sum(r['held_sec'] for r in runs):.0f} s (gpu_pool_events lease: {leases}). The pool asked for the seat back in "
-            f"{len(recalls)} runs; {sum(r['calls_after'] for r in recalls)} calls were made after that. Every prompt and answer is in {kept}")
+            f"{len(recalls)} runs; {sum(r['calls_after'] for r in recalls)} calls were made after that, and "
+            f"{sum(r['seat'].get('answers_after_end', 0) for r in runs)} answers came after the seat's time had ended. Every prompt and answer is in {kept}")
 
 
 def cortex_request(prompt: str, trace_id: str, hold: Mapping[str, Any], read_timeout_sec: float = ASK_TIMEOUT_SEC) -> Any:
@@ -369,10 +370,13 @@ async def cortex_asker(bus: Any, lane_name: str = GRADER_LANE) -> AsyncIterator[
         if not decoded.ok:
             raise RuntimeError(f"cortex reply unreadable: {decoded.error}")
         body = decoded.envelope.payload
-        return read_reply(body if isinstance(body, dict) else body.model_dump(mode="json"))
+        answer = read_reply(body if isinstance(body, dict) else body.model_dump(mode="json"))
+        if lane.grace_left_sec() <= 0:  # the hold ended while the question was out. The model still answered: it counts, and is named
+            seat["answers_after_end"] = seat.get("answers_after_end", 0) + 1
+        return answer
 
     async with operator_lane(lane_name, holder=HOLDER, bus=bus) as lane:
-        seat = {k: lane.summary()[k] for k in ("lease_id", "holder", "work_class", "role")}  # gains "recall" when one is seen
+        seat = {k: lane.summary()[k] for k in ("lease_id", "holder", "work_class", "role")}  # gains "recall" and "answers_after_end" when they happen
         yield ask, seat
 
 

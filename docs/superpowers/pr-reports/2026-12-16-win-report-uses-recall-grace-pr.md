@@ -31,7 +31,7 @@ When the pool asks for the seat back, grading goes on for at most 9 more minutes
 - The grading script uses it, with its own cap of 10 minutes. No new question starts in the last of those minutes.
 - The last calls get a shorter time limit, so a stuck call should not outlive the seat.
 - A recall is no longer counted as a failed call.
-- The grading record now says when a recall was seen, the pool's deadline, and how many calls came after it.
+- The grading record now says when a recall was seen, the pool's deadline, how many calls came after it, and how many answers came after the seat's time had ended.
 
 ## Outcome moved
 
@@ -74,8 +74,8 @@ None.
 
 ```text
 orion/evals/tests/test_leased_llm.py: 28 passed
-services/orion-durable-runs/tests/test_attention_win_report.py: 13 passed, 8 skipped (they need a database; CI runs them)
-11 deliberate breaks: each one fails a test
+services/orion-durable-runs/tests/test_attention_win_report.py: 14 passed, 8 skipped (they need a database; CI runs them)
+12 deliberate breaks: each one fails a test
 ```
 
 ## Evals run
@@ -117,6 +117,10 @@ Round 2 changed three more:
 - Seeing the new path work on a real recall has its own issue.
 - Each grade now has a time, so it can be compared with the pool's records.
 
+Round 3 changed one more:
+
+- An answer that arrives after the hold ended still counts, because the same model gave it. The record and the report now say how many there were.
+
 ## Restart required
 
 ```text
@@ -126,7 +130,7 @@ No restart required.
 ## Risks / concerns
 
 - Severity: low
-- Concern: live behaviour after a recall is UNVERIFIED.
+- Concern: this script grading on after a recall is UNVERIFIED live. The pool's side of it is seen live: in the last 7 days it granted 814 calls under holds it had already asked back, before their deadline, and 806 ended `ok`.
 - Mitigation: issue #5305. The rehearsal of issue #5250 proves it only if a recall comes while it grades.
 
 Issues opened: issue #5305 (see the new path work on a real recall) and issue #5304 (a gateway timing test that fails when CI is slow; it failed once on this PR, which changes no gateway code). Issues closed: none.

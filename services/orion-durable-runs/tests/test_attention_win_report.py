@@ -319,6 +319,32 @@ def test_the_record_says_a_recall_came_and_what_was_still_graded(seat, tmp_path)
     assert "asked for the seat back in 1 runs; 2 calls" in rep.grading_words(book, list(picks(book)))
 
 
+def test_an_answer_that_comes_after_the_seat_ended_counts_and_is_named(seat, tmp_path):
+    """The pool can end a hold early, while a question is out. The same model still answered it."""
+    left, _, _ = seat
+    sent = []
+
+    class Answers:
+        codec = OrionCodec()
+
+        async def rpc_request(self, channel, env, *, reply_channel, timeout_sec):
+            sent.append(timeout_sec)
+            if len(sent) == 2:
+                left(-1)
+            body = {"ok": True, "final_text": "3", "steps": [{"result": {"LLMGatewayService": {"content": "3", "model_used": MODEL}}}]}
+            return {"data": self.codec.encode(BaseEnvelope(kind="cortex.orch.result", source=ServiceRef(name="t"), payload=body))}
+
+    async def go():
+        async with rep.cortex_asker(Answers()) as (ask, info):
+            await rep.grade(ask, [item(n, f"p{n}") for n in range(3)], tmp_path / "g.json", "27B", info)
+
+    with pytest.raises(rep.LaneRecalled):
+        asyncio.run(go())
+    book = json.loads((tmp_path / "g.json").read_text())
+    assert len(sent) == 2 and len(book["answers"]) == 1 and book["runs"][0]["seat"]["answers_after_end"] == 1
+    assert "1 answers came after the seat's time had ended" in rep.grading_words(book, list(picks(book)))
+
+
 def test_an_hour_of_grace_is_not_used_up(seat, monkeypatch):
     """The pool gives an hour when only background work waits. That work should not wait for all of it."""
     left, waits, bus = seat

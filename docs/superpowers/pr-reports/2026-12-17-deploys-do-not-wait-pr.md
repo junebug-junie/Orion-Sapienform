@@ -100,6 +100,7 @@ Proof after the deploy, one run, with an agent turn in flight during the deploy.
 4. (c) The retry's resume reason `resumed_after_running`, the same resume_key, and the resumed session holding the last tool step from item 1. The reason alone shows only that resume was chosen.
 5. (d) `docker inspect -f '{{.Config.StopTimeout}}' orion-athena-harness-governor` reads 30. It reads 1000 before the deploy.
 6. The stop kept to 30 s: the `~/.orion/post_pull_rebuild.log` line `END rc=0 seconds=N ... orion-harness-governor up -d --build --timeout 30`. That line read 909 on 2026-12-17 20:23Z.
-7. During a tool-heavy turn before the cut: `ps -o pgid= -p <cli pid>` equals the pid. After the cut: `git -C /mnt/orion-fcc/repo status` is clean.
+7. A Hub chat message sent while the old governor stops: what the chat shows (Hub's resend log line, then a normal reply from the new governor), and a chat turn cut mid-run shows the restart sentence.
+8. During a tool-heavy turn before the cut: `ps -o pgid= -p <cli pid>` equals the pid. After the cut: `git -C /mnt/orion-fcc/repo status` is clean.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

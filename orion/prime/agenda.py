@@ -65,7 +65,7 @@ def hunger_grading(independent: Optional[bool], acts_checked: Optional[int]) -> 
     return {"independent": independent}
 
 
-def _by_source(supports: Iterable[AgendaSupportV1]) -> list[list[AgendaSupportV1]]:
+def support_groups(supports: Iterable[AgendaSupportV1]) -> list[list[AgendaSupportV1]]:
     """The supports that count, one group for each source. Findings joined through a third one's sources are one group too."""
     counted = [s for s in supports if s.no_support is None]
     name = one_source([f"finding:{s.finding_id}" for s in counted], [(f"finding:{s.finding_id}", k) for s in counted for k in s.keys])
@@ -77,7 +77,7 @@ def _by_source(supports: Iterable[AgendaSupportV1]) -> list[list[AgendaSupportV1
 
 def support_count(supports: Iterable[AgendaSupportV1]) -> int:
     """How many supports share no source."""
-    return len(_by_source(supports))
+    return len(support_groups(supports))
 
 
 # --- joining the agenda -----------------------------------------------------------------------------------------------------
@@ -179,7 +179,7 @@ def _judge(t: AgendaThreadV1, items: Mapping[str, AgendaItemV1], held: Collectio
         if s.kind == "contradiction" and not s.bears_on and i is not None and _answerable(i):
             s = s.model_copy(update={"bears_on": sorted(set(held) & {*i.refs, *i.linked_refs})[:10]})
         supports.append(s)
-    groups = _by_source(supports)
+    groups = support_groups(supports)
     against = [s for s in supports if s.kind == "contradiction" and s.no_support is None and s.bears_on]
     ready = []
     if len(groups) >= SUPPORTS_TO_RIPEN and any(not any(s.seen for s in g) for g in groups):  # a source Prime has seen nothing of
@@ -538,5 +538,5 @@ def _settle(old: PrimeAgendaV1, new: PrimeAgendaV1, now: datetime, held: Collect
 __all__ = [
     "AGENDA_DAILY_BUDGET", "CLOSED_KEPT", "ITEM_TTL", "LOOK_BACK", "STEERS", "SUPPORTS_TO_RIPEN", "UNCHECKED_MAY_WAKE_PRIME", "admit",
     "answer", "commission", "hear_looks", "hunger_grading", "may_join", "new_agenda", "no_support", "pick_agenda_wake", "refresh",
-    "ripe_threads", "stop_agenda_clocks", "support_count", "take_up",
+    "ripe_threads", "stop_agenda_clocks", "support_count", "support_groups", "take_up",
 ]

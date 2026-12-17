@@ -5395,6 +5395,23 @@ Apply `manual_migration_reading_resonance.sql` before deploying the consumers. N
 
 Operator Tools has a Prime button. It says what Prime is doing (resting, has a reason to look, thinking, off, not there), and a click turns Prime off or on after a confirm. Turning off asks for a reason, which may be empty; Orion can read it. Hub has no login: the switch takes only tailnet addresses and this host, and stores the address. Hub writes only the switch (Redis `orion:prime:presence:switch`); Prime reads it within 15 seconds. Routes: `GET /api/prime-presence/state`, `POST /api/prime-presence/switch`.
 
+## Prime's findings
+
+Operator Tools has a "Prime's findings" button, beside Prime's switch (issue #5158). It opens a window with what Orion's explorers and sentinels found, and what Prime made of it. Explorers follow stored links between records. Sentinels forecast how often a part of Orion writes records, and report a big miss. What one notices is a **finding**. Findings about the same thing form a **thread**. A thread is **ready** when two separate sources point at it, or when a finding speaks against something Orion holds now. The button counts the ready ones.
+
+The window shows the open threads with their findings, why each is ready or what it waits for, the answers of Prime and Juniper, the looks Prime asked for and what became of them, what closed, the answers that were refused and why, how many thoughts of the day's budget the findings started, and what was dropped because the list was full. An agenda that could not be read is an error with its reason. One that is switched off says so. Neither looks like an empty one.
+
+Juniper can answer a thread: keep, set aside, accept as normal, join, split, look at less, look wider, stop looking. The last three also work on a look that has not ended. Keep, set aside, accept and split name the findings that were on her page, so one that came in later is not answered with them. The other answers are about the whole thread, with the looks Prime asked for on it. "Stop looking" is taken also when no look is running; then it changes nothing. The list does not update while an answer form is open.
+
+| Route | What it does |
+|---|---|
+| `GET /api/prime-agenda/state` | Reads orion-mind's `GET /agenda` and puts it in plain words (`orion/prime/agenda_view.py`, the same `dig mind-now` prints). The words of the records come from Postgres, read-only, at most 2 s. Without them the records show as a kind and the start of their id, and `words_error` says why. |
+| `POST /api/prime-agenda/{about}/answer` | Sends the answer to orion-mind's `POST /agenda/{about}/answer`. `about` is a thread, or the `request_id` of a look. orion-mind's rules decide: a refusal comes back as 409 with the reason. `saved: false` means taken but not saved yet. |
+
+Both take only the tailnet and this host, and the POST only comes from a Hub page: the rule of Prime's switch. Hub stores nothing. The address is `HUB_MIND_URL` (default `http://127.0.0.1:6611`). It must stay a loopback address, because orion-mind takes answers only from its own host. An orion-mind that is older than the agenda has no such route, and the window says so.
+
+Browser check: `evals/prime_agenda_server.py`, then `node evals/prime_agenda_browser.cjs` (the real page and routes over a made-up orion-mind).
+
 ## Rest mode
 
 Operator Tools has a Rest mode window: mark circe or hecate as resting, or wake them. It turns no machine off. The button asks cortex for `skills.mesh.rest.v1`; Hub does not write the record. Her page then tells Orion through unified chat, once when a rest starts and once when the machine is back (`POST /api/rest-mode/note` claims each message). While circe rests, curiosity runs and outreach wait. An urgent run that cannot start still alarms and emails, and says Orion is resting. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

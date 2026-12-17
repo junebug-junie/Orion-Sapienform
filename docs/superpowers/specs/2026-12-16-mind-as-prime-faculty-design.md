@@ -19,6 +19,8 @@ Orion's mind is a loop. Sensors and the body give rise to feeling, feeling tells
 
 Copied from the board, so that it can be read and searched without the image.
 
+The turn times are for Juniper's own typed turns: 71 in the 7 days to 2026-12-16, from `cockpit_turn_sighting`. The repair count is over 73. Why those two differ was not written down. All turns together, most of them Orion's own, were 2,266 in about the same days.
+
 ### A chat turn, about 9 minutes
 
 First 47 s, then 7.3 minutes of writing, then 31 s.
@@ -141,7 +143,7 @@ Each step is a separate yes from Juniper.
 | 0 | Intent keeps wrapped claims. Live (PR #5277); checked on issue #5281 | none; it repairs a box that exists | no claims lost, see issue #5281 |
 | 1a | In shadow: after a turn, Understanding reads Prime's concerns, the conversation, and the thoughts that won since its last version. It keeps the standing picture | what I care about; shapes the picture | versions form with no turn running; a restart midway gives one version, not two; the same event with different concerns gives a different version |
 | 1b | Prime reads the picture. Waits for the attention winner test | what it means | Prime's choices differ when the picture is held back |
-| 2 | Intent starts from what Orion already holds, so chat stops waiting for a full Mind run | a head start | time to first word, median and p95, before and after; blind comparison of answers |
+| 2 | Intent starts from what Orion already holds, so chat stops waiting for a full Mind run | a head start | time from her message to the delivered reply, and the time before the writer starts, median and p95, before and after; blind comparison of answers |
 | 3 | The picture's expectations are opened in the records that already settle them. A miss makes a new version | Understanding and Expecting; Acting to Expecting | better than "nothing changes", with a significance test |
 | 4 | The reply's act names the version it was written from. Its outcome is read against Juniper's usual rate for that time of day | a reply is an act | replies that miss the expectation lead to a new version more often than replies that meet it |
 | 5 | What organs and replicants make of the winning thought goes back to Attention as candidates | Replicants and Thoughts; reactions rise | a later winner traces back to a reaction |
@@ -172,7 +174,7 @@ It began on 2026-12-16 at 07:03 UTC and ends at 166 counted wins or 45 days, so 
 
 Stage D changed Prime's frame on 2026-12-17 at 04:58 UTC, about 22 hours in. I found no field in the win code that says which frame Prime had, and no restart. The time of each win still separates before from after.
 
-**Needs Juniper (issue #5334):** restart the test, or keep it and split the report at 04:58 UTC. Recommended: restart, and only together with two guards, or the same accident happens again. Each offer row gets a stamp of the sections in Prime's frame. A check fails any pull request that changes those sections while a test is open, unless it sets a new test id. A restart loses few wins: at most 8 count in a day, and 166 are needed.
+**Needs Juniper (issue #5334):** restart the test, or keep it and split the report at 04:58 UTC. Recommended: restart, and only together with two guards, or the same accident happens again. Each offer row gets a stamp made from the sections Prime was really shown, so a switch such as `AGENDA_WAKES` counts as a change and not only new code. If the stamp changes while a test is open, the test stops counting and says why. A check on pull requests warns earlier. If the test ends with too few wins, its result is "unclear" by its own design, and the gate on step 1b opens. A restart loses few wins: at most 8 count in a day, and 166 are needed.
 
 ## Rules for the picture
 
@@ -180,9 +182,9 @@ Stage D changed Prime's frame on 2026-12-17 at 04:58 UTC, about 22 hours in. I f
 2. **Chat never waits for it.**
 3. **Old is stated as old.** The text Orion and the writer get carries a dated line: "my picture as of 14:20, 3 hours ago". Past 24 hours it is not handed to chat at all (proposed number).
 4. **Understanding proposes, Prime decides.** It may suggest a concern. It cannot write Prime's state.
-5. **Every claim cites an event, and code checks it.** A reference must point to a stored event of an allowed kind. The list of kinds is written down in step 1a. Bookkeeping such as `gpu_wait` and `body_binding` is not on it. A claim whose references do not resolve is dropped. An earlier version is never a valid reference.
-   - The claim keeps a copy of the event's id, kind, time and label. Events are kept 180 days. When one expires, old versions stay as they were.
-   - To carry a claim into a new version, its event must still exist. A passage on the shelf cannot be cited alone, because its id can move; the reading that used it can.
+5. **Every claim cites an event, and code checks it.** A reference must point to a stored event of an allowed kind. The list of kinds is written down in step 1a. Bookkeeping such as `gpu_wait` and `body_binding` is proposed to stay off it. Claims about the body are still possible before step 6, from `arousal_transition` and `faculty_status_changed`. Orion reviews the list. A claim whose references do not resolve is dropped. An earlier version is never a valid reference.
+   - The claim keeps a copy of the event's id, kind, time and label. Events are kept 180 days (`TEMPORAL_SELF_EVENT_RETENTION_DAYS` in orion-durable-runs; it was 30 until 2026-12-15). When one expires, old versions stay as they were.
+   - To carry a claim into a new version, code checks the live event, not the copy. A claim that nothing has renewed in 180 days is dropped, with the reason "evidence expired". The rest of the version stands. A passage on the shelf cannot be cited alone, because its id can move; the reading that used it can.
 6. **Nothing empty is kept.** A run with no claims left stores no version. It stores a miss with its reason. The old version stays. Having no expectation is allowed, and is recorded as none.
 7. **"Nothing changed" is a real result.** It is stored as that, with no new version.
 8. **Every thought names the version it came from,** in a column that can be joined.
@@ -204,8 +206,10 @@ Orion can read all of it from the first day. The read-only view and its grant sh
 A label that says which code ran is not a grade. Three checks:
 
 1. **By code:** references resolve, concern ids exist, and the change is not only new wording.
-2. **By another model,** on the pool's `judge` lane: does the cited event support the claim? One call per version, with all its claims in it, so at most 40 a day on top of about 72 today.
-   - That lane is not background work. Over 7 days its calls waited 24 s on average and 112 s at p95. So the grade comes after the version, and nothing waits for it. Both times are reported: until the version is stored, and until it is graded.
+2. **By another model:** does the cited event support the claim? One call per version, with all its claims in it, so at most 40 a day.
+   - It must not use the live `judge` route. That route serves the Judge step of Juniper's own turns, and one call holds the seat for 22 s at the median and 47 s at p95. The grader gets its own background route to the same models, and starts only when no turn of hers is running.
+   - The grade comes after the version, and no run waits for it. Both times are reported: until the version is stored, and until it is graded.
+   - Until then the version says "not checked yet" wherever it is shown. With no grade after 24 hours it says "never checked". It never reads as passed.
    - Some pairs are wrong on purpose. The grader makes them in memory, from a real claim and another event, and sends them only to the judge. They are never written to Understanding's tables. Its own scores on them go in a separate table without the text. A test proves that no such pair can be read back as a claim.
    - If it passes the wrong pairs, its grades are thrown out.
 3. **By what happens,** from step 3: the prediction service.
@@ -220,10 +224,10 @@ It is 600 characters of free text, replaced at each thought. Two free texts cann
 
 ## Running it
 
-- **Durable.** Every background run is a workflow in `orion-durable-runs`, started through cortex. Juniper decided this on 2026-12-16. Its id comes from the turn that caused it, so asking twice gives one run. It saves after each step. A run that loses its seat goes back in line and continues from the last saved step. **This is not proven on the live system:** no stored run since 2026-09-18 shows a resume (issue #5335). Step 1a is accepted only when a run killed between two steps resumes, gives exactly one version, and has `resumed_from_node` set.
+- **Durable.** Every background run is a workflow in `orion-durable-runs`, started through cortex. Juniper decided this on 2026-12-16. Its id comes from the turn that caused it, so asking twice gives one run. It saves after each step. A run that loses its seat goes back in line and continues from the last saved step. **This is not proven on the live system:** no stored run since 2026-09-18 shows a resume (issue #5335). Step 1a is accepted only after a real kill: the process is killed during a run, the run resumes, there is exactly one version, and `resumed_from_node` is set. An automated test does this on a test database. It is then done once on the live service, with Juniper's yes. A model call that was cut off is made again, so it is paid for twice, and both show in the cost.
 - **When it goes dark.** Rule 1 keeps an old version, so silence can look like calm. If Juniper has had a turn since the last good version and that version is over 24 hours old, Understanding reports itself down in the Hub. With no turn since, it is only quiet.
 - **One run for a burst.** If several turns end while one run waits, only the newest is worked out, with all of those turns in it.
-- **Lane.** The pool's `metacog_background` route: nobody waits on it, and heat may stop it.
+- **Lane.** Planned: the pool's `metacog_background` route. Nobody waits on it, and heat may stop it. Its usual model is the 9B, the one whose claims were lost: 86 of 163 semantic steps on it kept none in the week before the fix, and 0 of 9 since. So step 1a starts only after the check on issue #5281 passes for that model. If it does not pass, the runs go to the `agent` route, with their own seat-time figure. Each version records the model that wrote it.
 - **Limit.** 40 in any 24 hours (Juniper, 2026-12-17). Also at most 6 in any hour (proposed). A turn takes about 9 minutes, so about 6 is what an hour of steady talk would ask for.
 - **Cost.** Not known yet. The nearest figure is 1,709 runs on the `agent` route over 7 days: median 45 s, mean 57 s, p95 161 s of model time, mostly on larger models than `metacog_background` uses. That would be about 38 minutes a day at the mean, and 107 if every run were as slow as the p95. Step 1a measures it in shadow, on its own route and model, and reports median and p95. It bids in lease-seconds through the body economy like Orion's other thinking. Which family it bids under is settled in step 1a.
 - **Outside the 600.** The 600 a day is Juniper's ceiling on replicant calls (issue #4255), which the epic later shared with explorers. She set Mind's 40 separately on 2026-12-17. No single counter of all background model calls exists yet. It is the epic's step 7a.

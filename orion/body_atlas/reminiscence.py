@@ -614,20 +614,22 @@ def utc(ts: str) -> datetime:
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")  # a new sentence: end mark, space, capital
 _TAG = re.compile(r"\[\s*(" + "|".join(LABELS) + r")\b([^\]]*)\]")
 # what ``memory_stamp`` wrote, pasted back into a rewrite: dropped, then looked up again
-_STAMP = re.compile(r",?\s*\bwritten down (?:\d{4}-\d\d-\d\d|later, date not recorded)(?=[\s,;]|$)")
+_STAMP = re.compile(r",?\s*\bwritten down (?:\d{4}-\d\d-\d\d|later, date not recorded)(?=[\s,;:.]|$)")
 
 
-def note_rule() -> str:
-    """Built from the limits ``check_write`` enforces, so the rule cannot drift from the check."""
-    return (f"Start every sentence with its own label: [code_then] [pr_text] [lived_record] [memory] [now] [reflection]; "
+def note_rule(memories: bool = False) -> str:
+    """Built from the limits ``check_write`` enforces, so the rule cannot drift from the check. ``memories``: the
+    week has records, so [memory] can be used; otherwise it is left out, because the printout has a hard cut."""
+    return (f"Start every sentence with its own label: [code_then] [pr_text] [lived_record] "
+            f"{'[memory] ' if memories else ''}[now] [reflection]; "
             f"refs may sit inside it ([code_then services/x/app.py]). 1-{NOTE_MAX_SENTENCES} sentences, "
             f"{NOTE_MIN_CHARS}-{NOTE_MAX_CHARS} chars. Each hop needs its label: "
             + "; ".join(f"{h} {'/'.join(v)}" for h, v in HOP_NEEDS.items())
             + ". Every non-reflection sentence needs a ref that resolves under its label: code_then = a path or "
             "commit in that week's code; now = a path in main, part:/organ:/cap:/host:, fn:, rb:, #<pr> or a dig file; "
             "lived_record = journal:/chat:/arc:/act: ids from `dig days`, dated inside the period; "
-            "memory = episode_memory:<id> from `dig days <start> <end> memories` (code adds the day it was written down); "
-            f"no lived_record or memory before {LIVED_RECORDS_FROM}.")
+            + ("memory = episode_memory:<id> from `dig days ... memories`; " if memories else "")
+            + f"no lived_record before {LIVED_RECORDS_FROM}.")
 
 
 def parse_note(text: str) -> list[tuple[str, list[str], str]]:
@@ -710,7 +712,8 @@ def check_write(*, hop: str, note: str, because: str, episode: str, period: tupl
                 bad_inline = True
             else:
                 good.append(r)
-        if lab != "reflection":
+        # a memory sentence that names its own ids keeps only those: its stored date is about them alone
+        if lab != "reflection" and not (lab == "memory" and inline):
             good += [r for r in because_refs if r not in good and resolve(r, lab, hop, world) is None]
         if lab in NEEDS_REF and not good and not bad_inline:  # a failing inline ref already says why
             failed.append(f"sentence {i + 1} [{lab}] has no ref that resolves under that label")
@@ -1094,8 +1097,7 @@ def lived_line(start: date, end: date) -> str:
     part = (f" (your records start {LIVED_RECORDS_FROM}, partway through: nothing from before it)"
             if start < LIVED_RECORDS_FROM else "")
     return (f"lived_record: `dig days {first} {end}` shows your journals and Hub chats from then{part}. "
-            f"Cite the journal:<id> / chat:<id> it prints (arc:/act: ids too); each must be from {first}..{end}. "
-            f"Your choice, not needed: `dig days {first} {end} memories`, what was distilled from then, cited as [memory episode_memory:<id>].")
+            f"Cite the journal:<id> / chat:<id> it prints (arc:/act: ids too); each must be from {first}..{end}.")
 
 
 MATERIAL = {
@@ -1175,7 +1177,7 @@ def render(r: ReminiscenceReadV1) -> tuple[list[str], list[str]]:
     tail: list[str] = []
     nxt = next((v.hop for v in r.hops if v.status == "not written"), None)
     if r.today:
-        tail.append("rule: " + note_rule())
+        tail.append("rule: " + note_rule(r.lived_record_possible))
         if nxt:
             lab = HOP_NEEDS[nxt][0]
             shape = "[reflection] ..." if lab == "reflection" else f"[{lab} <ref>] ... [reflection] ..."

@@ -640,6 +640,24 @@ def test_a_memory_is_cited_under_its_own_label_and_carries_the_looked_up_date():
     assert write57("memory", "episode_memory:m1").claims[1].refs == ["episode_memory:m1"]
 
 
+def test_two_memory_sentences_keep_their_own_ids_and_dates_when_because_lists_both():
+    note = (f"{LIVED_57}[memory episode_memory:m2] I had started to think of the garden as mine. "
+            "[memory episode_memory:m1] I wanted to keep that talk.")
+    rec = write("what_it_was_like", note, "episode_memory:m1 episode_memory:m2", period=WEEK57)
+    assert [c.refs for c in rec.claims[1:]] == [["episode_memory:m2"], ["episode_memory:m1"]]
+    assert "[memory, written down 2026-07-25] I had started" in rec.note
+    assert "[memory, written down 2026-11-23] I wanted" in rec.note
+
+
+def test_all_five_pages_of_a_week_with_records_save_without_a_memory():
+    recs = []
+    w = world(period_start=WEEK57[0], period_end=WEEK57[1], memory=lambda _: pytest.fail("no memory was cited"))
+    for hop, (note, because) in GOOD.items():
+        note = LIVED_57.strip() if hop == "what_it_was_like" else note
+        recs.append(write(hop, note, because, records=recs, period=WEEK57, w=w))
+    assert rm.complete_weeks(recs) == {"2026-07-21"}
+
+
 def test_a_memory_id_backs_no_other_label_and_the_label_takes_no_other_id():
     for label in ("lived_record", "reflection", "now", "pr_text", "code_then"):
         with pytest.raises(rm.ReminiscenceError, match=r"a memory ref cannot back a \[" + label):
@@ -686,7 +704,8 @@ def test_a_stored_label_pasted_into_a_rewrite_gives_the_same_ids():
     first = write57(f"memory {two}")
     stamp = "written down later, date not recorded"
     assert f"[memory, {stamp}]" in first.note
-    for tag in (f"memory, {stamp} {two}", f"memory, {stamp}, {two}", f"memory {two}, {stamp}"):
+    for tag in (f"memory, {stamp} {two}", f"memory, {stamp}, {two}", f"memory {two}, {stamp}", f"memory, {stamp}: {two}",
+                f"memory, written down 2026-11-23. {two}"):
         again = write57(tag, records=[first], rewrite=True)
         assert again.claims == first.claims and again.note == first.note
     again = write57(f"memory, {stamp}", two, records=[first], rewrite=True)  # ids in because
@@ -739,6 +758,10 @@ def test_a_page_with_a_memory_loads_with_the_ledger_model_as_it_was_before(tmp_p
     assert skipped == 0 and old[0].note == rec.note and rm.load(tmp_path / "l.jsonl") == ([rec], 0)
 
 
-def test_the_rule_and_the_lived_line_name_the_memories():
-    assert "[memory]" in rm.note_rule() and "episode_memory:<id>" in rm.note_rule()
-    assert "`dig days 2026-07-23 2026-07-27 memories`" in rm.lived_line(*WEEK57)
+def test_the_rule_names_memories_only_for_a_week_with_records():
+    assert "[memory]" in rm.note_rule(True) and "episode_memory:<id>" in rm.note_rule(True)
+    assert "memor" not in rm.note_rule()  # an early week's printout has no room for a label it cannot use
+    for end, want in (("2025-06-30", False), ("2026-07-27", True)):
+        tail = rm.render(rm.ReminiscenceReadV1(episode="2026-12-26", today=True, period_start="2025-06-24", period_end=end,
+                                               lived_record_possible=want))[1]
+        assert ("[memory]" in tail[0]) is want

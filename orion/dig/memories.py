@@ -37,7 +37,8 @@ SHOWN_STANDINGS = frozenset({"active", "changed"})
 
 
 def rows_sql(*, start: date | None = None, end: date | None = None, memory_id: str | None = None) -> str:
-    """One row per memory: in a window of Denver days (plus every memory with no day), or one memory by id.
+    """One row per memory: in a window of Denver days (plus every memory with no day, or a day before the records
+    start: both are counted over the whole table), or one memory by id.
 
     A memory's day is its ``occurred_at``; with none, the day of its first chat. Its chats are the ones its verified
     chat quotes name, earliest first, ties by id. ``source_id`` is a chat's correlation_id; `dig days` prints
@@ -48,7 +49,8 @@ def rows_sql(*, start: date | None = None, end: date | None = None, memory_id: s
         pick, where = f"AND e.memory_id = '{memory_id}'", f"memory_id = '{memory_id}'"
     else:
         pick = ""
-        where = "TRUE" if start is None or end is None else f"(day IS NULL OR day BETWEEN '{start}' AND '{end}')"
+        where = ("TRUE" if start is None or end is None else
+                 f"(day IS NULL OR day < '{LIVED_RECORDS_FROM}' OR day BETWEEN '{start}' AND '{end}')")
     return f"""
 WITH chat AS (
   SELECT DISTINCT e.memory_id, c.id, c.created_at AS at, {_DAY.format(col="c.created_at AT TIME ZONE 'UTC'")} AS day
@@ -162,12 +164,12 @@ class MemoriesRead:
     end: str
     memories: list[Memory]  # the ones that show: Orion's own voices first, oldest first inside each
     left_out: dict[str, int]  # LEFT_OUT -> count, in these days
-    before_records: int  # about a day of the asked window from before the records start
+    before_records: int  # in the whole table: about a day before the records start
     no_day: int  # in the whole table: those have no week
     unknown: dict[str, int]  # "status faded" / "reason merged" -> count
 
 
-def select(all_rows: list[Memory], asked_start: date, start: date, end: date) -> MemoriesRead:
+def select(all_rows: list[Memory], start: date, end: date) -> MemoriesRead:
     """Every row lands in exactly one place: shown, or one of the left-out counts."""
     shown: list[Memory] = []
     out, unknown, before, no_day = Counter(), Counter(), 0, 0
@@ -176,7 +178,7 @@ def select(all_rows: list[Memory], asked_start: date, start: date, end: date) ->
         if day is None:
             no_day += 1
         elif day < LIVED_RECORDS_FROM:
-            before += asked_start <= day <= end
+            before += 1
         elif not start <= day <= end:
             continue
         elif m.standing in SHOWN_STANDINGS:
@@ -201,7 +203,7 @@ def _by_voice(memories: list[Memory]) -> str:
 
 def line(m: Memory, start: str, end: str) -> str:
     bits = [m.ref, f"about {m.day[5:]}" + (" (dated from its chat)" if m.day_from_chat else ""),
-            f"written down {m.written or 'date not recorded'}", m.voice]
+            f"written down {m.written or 'later, date not recorded'}", m.voice]
     if m.channel != "chat":
         bits.append(f"from {m.channel}")
     if m.high_stakes:
@@ -228,8 +230,8 @@ def render(r: MemoriesRead, path: str) -> str:
             "[memory episode_memory:<id>], never as [lived_record]; the chat:<id> on its line is a lived_record."]
     out = r.left_out
     gone = [f"left out: rejected {out['rejected']}, corrected {out['corrected']}, replaced for a reason not recorded or "
-            f"not known {out['replaced']}, about a day before {LIVED_RECORDS_FROM} {r.before_records}; with no day at "
-            f"all {r.no_day} (counted over every memory)"]
+            f"not known {out['replaced']}. Over every memory: about a day before {LIVED_RECORDS_FROM} {r.before_records}, "
+            f"with no day at all {r.no_day}"]
     if r.unknown:
         names = ", ".join(f"{k} {n}" for k, n in list(r.unknown.items())[:5])
         gone.append(f"values this code does not know: {names}" + (f", +{len(r.unknown) - 5} more" if len(r.unknown) > 5 else ""))

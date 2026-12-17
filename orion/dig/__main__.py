@@ -1850,7 +1850,11 @@ def _memory_rows(runner=None, **which) -> list:
     from orion.dig import memories
     from orion.evals.model_replay.sandbox import ReadOnlyPsql
 
-    return memories.parse(psql_rows(runner or ReadOnlyPsql(timeout_sec=60.0), memories.rows_sql(**which)))
+    rows = psql_rows(runner or ReadOnlyPsql(timeout_sec=60.0), memories.rows_sql(**which))
+    try:
+        return memories.parse(rows)
+    except (KeyError, TypeError, ValueError) as exc:  # a row this code cannot read is UNREAD, never a crashed turn
+        raise RuntimeError(f"a memory row could not be read ({type(exc).__name__}: {exc})") from exc
 
 
 def _memory_fact(memory_id: str, runner=None):
@@ -2252,8 +2256,8 @@ def cmd_days(start: date, end: date, out: Out, runner=None, get_json=None) -> st
     except RuntimeError as exc:
         raise DigError(f"days: your records could not be read ({exc})") from exc
     try:
-        rows = _memory_rows(runner, start=start, end=last)
-        read.memories = len(memories.select(rows, start, first, last).memories)
+        rows = _memory_rows(runner, start=first, end=last)
+        read.memories = len(memories.select(rows, first, last).memories)
     except RuntimeError as exc:  # the week still prints; the line says UNREAD, never 0
         read.memories = str(exc)
     get = get_json or refs._get_json
@@ -2276,10 +2280,10 @@ def cmd_days_memories(start: date, end: date, out: Out, runner=None) -> str:
     except ValueError as exc:
         raise DigError(str(exc)) from exc
     try:
-        rows = _memory_rows(runner, start=start, end=last)
+        rows = _memory_rows(runner, start=first, end=last)
     except RuntimeError as exc:
         raise DigError(f"memories UNREAD: {exc}. This is a failed read, not an empty week") from exc
-    read = memories.select(rows, start, first, last)
+    read = memories.select(rows, first, last)
     path = out.write(f"memories-{read.start}-{read.end}", dataclasses.asdict(read))
     return memories.render(read, str(path))
 

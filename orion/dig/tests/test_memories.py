@@ -68,8 +68,8 @@ def test_a_backfilled_memory_shows_its_true_write_day_and_a_live_one_its_own(sho
                    row(3, shadow_day=""), row(4, run_id="", created_day="2026-07-23", shadow_day=""))
     assert "about 07-24 | written down 2026-11-23 |" in line_of(text, 1)
     assert "written down 2026-07-25 |" in line_of(text, 2)  # live: never the shadow day
-    assert "written down date not recorded |" in line_of(text, 3)  # never falls back to created_at
-    assert "written down date not recorded |" in line_of(text, 4)  # a day before the event is wrong
+    assert "written down later, date not recorded |" in line_of(text, 3)  # never falls back to created_at
+    assert "written down later, date not recorded |" in line_of(text, 4)  # a day before the event is wrong
 
 
 def test_the_backfill_prefix_is_the_backfill_scripts_own():
@@ -95,11 +95,11 @@ def test_what_is_left_out_is_counted_and_a_changed_one_names_what_replaced_it(sh
         row(2, status="superseded", confirmation_state="corrected"),  # Juniper's revision: no invalid_reason
         row(3, status="superseded", invalid_reason="correction"), row(4, status="rejected"),
         row(5, status="superseded"), row(6, status="superseded", invalid_reason="merged"), row(7, status="faded"),
-        row(8, day="2026-07-22"), row(9, day="", chats="", at=""))
+        row(8, day="2026-06-30"), row(9, day="", chats="", at=""))
     assert f"[changed later (2026-09-01), now {newer}]" in line_of(text, 1)
     assert len(saved["memories"]) == 1
-    assert ("left out: rejected 1, corrected 2, replaced for a reason not recorded or not known 2, about a day before "
-            "2026-07-23 1; with no day at all 1 (counted over every memory)") in text
+    assert ("left out: rejected 1, corrected 2, replaced for a reason not recorded or not known 2. "
+            "Over every memory: about a day before 2026-07-23 1, with no day at all 1") in text
     assert "values this code does not know: reason merged 1, status faded 1" in text
 
 
@@ -107,7 +107,7 @@ def test_every_count_prints_when_it_is_zero(show):
     text, _ = show()
     assert ("by voice: orion_thought 0, orion_self_knowledge 0, orion_read 0, worked_out_together 0, juniper_said 0") in text
     assert "not shown: 0 (orion_thought 0," in text and "left out: rejected 0, corrected 0, replaced" in text
-    assert "before 2026-07-23 0; with no day at all 0" in text and "does not know" not in text
+    assert "before 2026-07-23 0, with no day at all 0" in text and "does not know" not in text
 
 
 def test_marks_for_a_passed_date_a_day_from_the_chat_more_chats_and_a_chat_from_another_week(show):
@@ -186,6 +186,8 @@ def test_the_check_reads_one_memory_by_id_and_fails_closed():
     assert dig._memory_fact("x' or '1", runner=untouched) is None and untouched.seen == []
     with pytest.raises(rm.ReminiscenceError, match="could not connect"):
         dig._memory_fact(uid(1), runner=Runner([], fail="psql: could not connect"))
+    with pytest.raises(rm.ReminiscenceError, match="a memory row could not be read"):  # a bad row is UNREAD too
+        dig._memory_fact(uid(1), runner=Runner([row(1, chats="{not json")]))
 
 
 @pytest.mark.parametrize("over, stands, why", [

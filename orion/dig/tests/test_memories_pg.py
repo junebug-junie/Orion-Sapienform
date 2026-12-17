@@ -12,6 +12,7 @@ from uuid import uuid4
 import pytest
 
 from orion.body_atlas.sources import psql_rows
+from orion.dig import days
 from orion.dig import memories as mem
 
 DSN = os.getenv("ORION_TEST_PG_URI")
@@ -88,10 +89,13 @@ def test_the_denver_week_the_first_chat_the_write_day_and_the_replacement(cur):
     add(cur, 7, "2026-07-24 12:00+00", status="superseded")
     add(cur, 8, "2026-09-01 12:00+00", supersedes_memory_id=uid(7))
     add(cur, 9, "2026-07-24 12:00+00", expires_at="2026-07-30 12:00+00")
+    add(cur, 10, "2026-03-01 12:00+00")  # before the records start: fetched for any week, so it can be counted
     got = read(cur, start=START, end=END)
-    assert set(got) == {"1", "3", "4", "5", "6", "7", "9"}  # 2 and 8 are about later days; 6 has no day
+    assert set(got) == {"1", "3", "4", "5", "6", "7", "9", "10"}  # 2 and 8 are about later days; 6 has no day
     assert got["1"].day == "2026-07-27" and got["6"].day is None
     assert [x["id"] for x in got["3"].chats] == ["chat-a", "chat-b", "chat-late"]  # ties by id, no unverified one
+    # the printed chat id is the one a [lived_record chat:<id>] sentence is checked against
+    assert psql_rows(Copy(cur), days.day_sql("chat", got["3"].chats[0]["id"])) == [{"day": "2026-07-24"}]
     assert got["3"].written == "2026-11-23" and got["4"].written == "2026-07-24"
     assert (got["5"].day, got["5"].day_from_chat) == ("2026-07-27", True)
     assert got["7"].replaced_by == f"episode_memory:{uid(8)}" and got["4"].replaced_by is None

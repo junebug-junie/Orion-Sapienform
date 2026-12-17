@@ -82,14 +82,15 @@ WHERE c.relkind IN ('r', 'p')
   AND NOT c.relispartition
 """
 LIVE_ROLES_SQL = "SELECT rolname FROM pg_roles WHERE rolname !~ '^pg_'"
-# Table privileges granted to the named roles (grantee 0 is PUBLIC and is skipped).
+# Table and view privileges granted to the named roles (grantee 0 is PUBLIC and is skipped). A registry reads list
+# may name a view, so leaving views out here would report that grant as missing forever.
 LIVE_GRANTS_SQL = """
 SELECT r.rolname, n.nspname || '.' || c.relname, a.privilege_type
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
 CROSS JOIN LATERAL aclexplode(c.relacl) a
 JOIN pg_roles r ON r.oid = a.grantee
-WHERE c.relkind IN ('r', 'p') AND c.relacl IS NOT NULL AND r.rolname = ANY(%s)
+WHERE c.relkind IN ('r', 'p', 'v', 'm') AND c.relacl IS NOT NULL AND r.rolname = ANY(%s)
 """
 # usename and application_name are visible to orion_readonly for every session (checked live 2026-12-09). The query
 # column is not NULL for other roles' sessions, but it reads '<insufficient privilege>' (105 of 105 postgres rows,

@@ -953,7 +953,9 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   folds now at any hour and returns the page and its check without publishing; `dry_run=false` publishes a
   passing page. Offline from the host: `scripts/core_page_dry_run.py --page juniper|origin|lately`.
 - **Health:** `/health` -> `core_page_fold` (page:juniper's last decision, version, check; never the page
-  text) and `core_page_folds` (the same, per page slug).
+  text) and `core_page_folds` (the same, per page slug). From another container, use
+  `http://orion-athena-durable-runs:8121` in place of `http://localhost:8124`. The next tick replaces the error; the
+  host's journal keeps it longer: `journalctl CONTAINER_NAME=orion-athena-durable-runs -g core_page_fold`.
 - **Flattening guard (#3553):** before a page is published, the fold checks it against the previous
   version. A fold that drops a pinned quote of Juniper's words is rejected (`dropped_pinned_quote`). A quote
   is pinned while a record in the fold's sources holds it as her own words (a person fact, a stance, her chat
@@ -1322,7 +1324,7 @@ Kill switch: `TEMPORAL_SELF_NOW_ENABLED=false` (both now routes 404; salience an
 Every 15 minutes `app/experience_graph.py` turns records the organs already stored into rows of `experience_edge`: one
 thing joined to another by an exact stored id. Kinds: `cites`, `caused`, `about`. Both ends use the one `kind:id` form
 (`orion/refs.py:canonical_ref`). The organs write nothing extra, so a link can never fail an organ's own write, and
-`observed_at` is the record's own time.
+`observed_at` is when the link could first be known, so a replay of a past moment never sees it early.
 
 | Writer | Reads | Links |
 |---|---|---|
@@ -1332,6 +1334,17 @@ thing joined to another by an exact stored id. Kinds: `cites`, `caused`, `about`
 | `curiosity` | `per_prior`, focus refs | run -> about -> belief or ref |
 | `cites` | Prime's `experience_use` rows | Prime's thought -> cites -> experience |
 | `held` | reverie questions, wants, dreams | question -> caused -> run; want and dream -> cites |
+| `sight` | `vision_office_session`, closed visits only | room sighting -> about -> the visit it was seen in; visit -> cites -> who came and went |
+
+`sight` links no furniture and no names. Nearly every room sighting names the same door, chair, desk and table. A sighting
+outside a visit gets no link, and so does a stored visit that is a cut-down copy of another. So do the
+visits of 2026-11-15 and 11-16: the camera read a pile of boxes as a person (issue #5294). The planned replay of the working
+context never reads these links (`NOT_GRADED` in `orion/working_context/replay.py`): they came after its test was fixed. The
+explorer follows them.
+
+Is it dead, or is it quiet? `GET /health` -> `experience_graph.last.links.sight`, for the last 4 days: `sources` counts visits and
+`read` counts the links they gave. 0 and 0: nobody was seen. Visits and `read` 0: the diary rows are missing, and each pass logs
+`experience_links_starved`. No `sight` entry or `failed`: the writer. Nothing sends an alert.
 
 A match that rests only on a name is never a link. Reading concepts stay inside the reading organ for that reason. The
 first pass of each writer reads 180 days and marks those rows `backfill:<writer>`; rows from later records are `earned`.

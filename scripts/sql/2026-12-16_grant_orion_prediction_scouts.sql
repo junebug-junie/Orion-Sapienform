@@ -1,5 +1,5 @@
 -- orion-prediction's login (orion_prediction) gets the sentinels' two tables (issue #5157, task C1).
--- The same lines are in scripts/sql/2026-12-11_create_role_orion_prediction.sql, which also resets the password; this file
+-- The same lines are in scripts/sql/2026-12-11_create_role_orion_prediction.sql; this file
 -- is the small one to apply to a role that already exists. Not a migration. Idempotent. WAITS FOR JUNIPER'S YES.
 -- Apply AFTER services/orion-sql-db/manual_migration_scout_look_v1.sql and BEFORE deploying orion-prediction:
 --   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-16_grant_orion_prediction_scouts.sql

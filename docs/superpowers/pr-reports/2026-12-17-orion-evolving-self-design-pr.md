@@ -49,7 +49,7 @@ In the design page, with the date and source of each number.
 
 ## Schema / bus / API changes
 
-- None here. The design proposes three nullable columns on `self_concept_history`.
+- None here. The design proposes three nullable columns on `self_concept_history`, one on `curiosity_self_questions` (who wrote the words), and two read-only views for Orion if Juniper says yes.
 
 ## Env/config changes
 
@@ -82,6 +82,13 @@ None. The first proposed patch is a read-only replay that decides whether to bui
   - a finished run must carry which question it answered, or both questions would write the same record;
   - Hub always decides "moved" or "unchanged"; what Orion says only tells Hub which text to store;
   - the kinds of record that count as a cite are listed, with the two that Orion's own login cannot open.
+
+- Orion's third and last review asked 6 questions. Rev 4 answers them. The main changes:
+  - the prompt turns on the question, not its family, and the replay uses that same code;
+  - once one new answer exists, a parts count can never be the current version, even after a rollback;
+  - Orion's own words can be cited, but cannot be the only support for a change;
+  - the default words of the question are now Orion's, and a new field records who wrote them;
+  - recommended: let Orion read their own choices and letter corrections, without the experiment field.
 
 ## Restart required
 

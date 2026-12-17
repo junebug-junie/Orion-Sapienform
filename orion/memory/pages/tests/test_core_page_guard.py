@@ -521,3 +521,92 @@ def test_drop_vetoed_keeps_a_cite_that_opens_a_line():
     before = [(s.text, s.refs) for s in page_sentences(page)]
     assert n == 1 and [(s.text, s.refs) for s in page_sentences(new)] == [before[0], before[2]]
     assert before[0][1] == ["episode_memory:a"]
+
+
+# --------------------------------------------------------------------------- removed facts (issue #5328)
+
+
+def test_drop_removed_reads_a_cite_after_the_period_as_the_sentence_before():
+    from orion.memory.pages.fold import CurrentPage
+    from orion.memory.pages.guard import drop_removed
+
+    page = CurrentPage(version=3, content=(
+        "She sings. [person_fact:live] Rowan plays the cello. [person_fact:gone, episode_memory:e1] "
+        "She bakes [person_fact:live].\n\nHe plays it daily [person_fact:gone]. She reads [episode_memory:e1]."))
+    shown, dropped = drop_removed(page, {"person_fact:gone"})
+    assert dropped == 2 and shown.version == 3
+    assert shown.content == ("She sings. [person_fact:live] She bakes [person_fact:live].\n\n"
+                             "She reads [episode_memory:e1].")
+    assert drop_removed(page, set()) == (page, 0)
+    assert drop_removed(None, {"person_fact:gone"}) == (None, 0)
+
+
+def test_a_sentence_dropped_for_a_removed_fact_raises_no_flag_for_its_live_co_cite():
+    both = "Rowan plays the cello in a quartet on Fridays [person_fact:gone, episode_memory:m9]."
+    records = {"person_fact:gone": rec("person_fact:gone", gone=T0 + timedelta(hours=1)),
+               "episode_memory:m9": rec("episode_memory:m9")}
+    report = guard_report(CID, v(2, FULL), [v(1, FULL + [both])], records=records)
+    assert FLAG_CLAIMS_MISSING not in report.flags and FLAG_CITE_LOSS not in report.flags
+    assert [(e["refs"], e["why"]) for e in report.fixed_anchor.claims_explained] == [
+        (["person_fact:gone", "episode_memory:m9"], ["record_gone"])]
+    # The fact still live: losing the sentence is a loss again, and so is another sentence on the same memory.
+    live = {**records, "person_fact:gone": rec("person_fact:gone")}
+    lost = guard_report(CID, v(2, FULL), [v(1, FULL + [both])], records=live)
+    assert {FLAG_CLAIMS_MISSING, FLAG_CITE_LOSS} <= set(lost.flags)
+    other = "The quartet once rehearsed in our kitchen during a snowstorm [episode_memory:m9]."
+    mixed = guard_report(CID, v(2, FULL), [v(1, FULL + [both, other])], records=records)
+    assert {FLAG_CLAIMS_MISSING, FLAG_CITE_LOSS} <= set(mixed.flags)
+    assert [m["refs"] for m in mixed.fixed_anchor.claims_missing] == [["episode_memory:m9"]]
+
+
+def test_a_removed_fact_does_not_excuse_losing_the_claim_a_later_version_kept_on_live_records():
+    both = "Rowan plays the cello in a quartet on Fridays [person_fact:gone, episode_memory:m9]."
+    alone = "Rowan plays the cello in a quartet on Fridays [episode_memory:m9]."
+    records = {"person_fact:gone": rec("person_fact:gone", gone=T0 + timedelta(hours=1)),
+               "episode_memory:m9": rec("episode_memory:m9")}
+    loss = {FLAG_CLAIMS_MISSING, FLAG_CITE_LOSS}
+    v1, v2 = v(1, FULL + [both]), v(2, FULL + [alone])
+    # v3 loses the claim v2 kept on the live memory: flagged that night, and against v1 on later nights.
+    for new, history in ((v(3, FULL), [v1, v2]), (v(4, FULL), [v1, v2, v(3, FULL)])):
+        report = guard_report(CID, new, history, records=records)
+        assert loss <= set(report.flags)
+        for anchor in (report.fixed_anchor, report.rolling_anchor):
+            assert anchor.version == 1 and anchor.cites_dropped_uncorrected == ["episode_memory:m9"]
+            assert [m["refs"] for m in anchor.claims_missing] == [["person_fact:gone", "episode_memory:m9"]]
+    # The removed fact took it, and later versions never said it: still excused.
+    excused = guard_report(CID, v(3, FULL), [v1, v(2, FULL)], records=records)
+    assert not loss & set(excused.flags)
+    # The last version that said it cited the removed fact again: excused, whatever v2 did.
+    again = guard_report(CID, v(4, FULL), [v1, v2, v(3, FULL + [both])], records=records)
+    assert not loss & set(again.flags)
+
+
+def test_a_neighbour_on_the_same_memory_does_not_cancel_the_removed_facts_excuse():
+    claim = "Rowan plays the cello [person_fact:gone, episode_memory:m9]."
+    page = FULL + [claim, "Rowan lives in Millbrook [episode_memory:m9]."]
+    records = {"person_fact:gone": rec("person_fact:gone", gone=T0 + timedelta(hours=1)),
+               "episode_memory:m9": rec("episode_memory:m9"), "episode_memory:m10": rec("episode_memory:m10")}
+    report = guard_report(CID, v(3, FULL + ["Rowan resides near Millbrook [episode_memory:m10]."]),
+                          [v(1, page), v(2, page)], records=records)
+    assert FLAG_CLAIMS_MISSING not in report.flags
+    assert [e["refs"] for e in report.fixed_anchor.claims_explained] == [["person_fact:gone", "episode_memory:m9"]]
+
+
+def test_a_later_version_whose_only_record_is_gone_too_keeps_the_excuse():
+    words = "Rowan plays the cello in a quartet on Fridays"
+    history = [v(1, FULL + [f"{words} [person_fact:gone, episode_memory:m9]."]), v(2, FULL + [f"{words} [episode_memory:m8]."])]
+    gone = T0 + timedelta(hours=1)
+    records = {"person_fact:gone": rec("person_fact:gone", gone=gone), "episode_memory:m9": rec("episode_memory:m9"),
+               "episode_memory:m8": rec("episode_memory:m8", gone=gone)}
+    loss = {FLAG_CLAIMS_MISSING, FLAG_CITE_LOSS}
+    assert not loss & set(guard_report(CID, v(3, FULL), history, records=records).flags)
+    live = {**records, "episode_memory:m8": rec("episode_memory:m8")}
+    assert loss <= set(guard_report(CID, v(3, FULL), history, records=live).flags)
+
+
+def test_an_episode_memory_that_is_gone_still_does_not_excuse_its_live_co_cite():
+    both = "Rowan plays the cello in a quartet on Fridays [episode_memory:m8, episode_memory:m9]."
+    records = {"episode_memory:m8": rec("episode_memory:m8", gone=T0 + timedelta(hours=1)),
+               "episode_memory:m9": rec("episode_memory:m9")}
+    report = guard_report(CID, v(2, FULL), [v(1, FULL + [both])], records=records)
+    assert {FLAG_CLAIMS_MISSING, FLAG_CITE_LOSS} <= set(report.flags)

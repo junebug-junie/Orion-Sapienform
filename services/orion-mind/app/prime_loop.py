@@ -231,7 +231,7 @@ from orion.prime.handback import (
 from orion.prime import slots
 from orion.prime import presence as pres
 from orion.prime.readings import PRIME_READINGS_KEEP, PRIME_READINGS_KEY, PrimeReadingV1, build_reading, test_in_view
-from orion.prime.stretch import episode_ids, shown_note, split_cites
+from orion.prime.stretch import SHOWN_NOTE_MAX, episode_ids, shown_note, split_cites
 from orion.prime.state import (
     PRIME_STRETCH_KEY,
     PROJECT_STOP_RE,
@@ -470,9 +470,10 @@ def _with_outcome_line(state: PrimeStateV1, text: str) -> PrimeStateV1:
 class PrimeRuntime(AgendaSide, MindLoopRuntime):
     identity = PRIME_IDENTITY
     state_model = PrimeStateV1
-    # 500 for the note, then ``shown_episodes:`` with up to 12 ids (the longest live id is 69 characters).
-    # Last, the wake as data (``wake_data:``, orion/prime/wake.py), up to 2,400 more.
-    note_cap = 1600 + len(WAKE_MARK) + WAKE_DATA_CAP
+    # The parts ``_thought_close_note`` joins: the note's 500, " | ", ``shown_episodes:``, and last the wake as data
+    # (``wake_data:``, orion/prime/wake.py). Added up from their own limits, so a raised one is never cut here. A test
+    # holds the sum under what a producer may send (orion/grammar/acts.py PRODUCER_NOTE_MAX).
+    note_cap = 500 + len(" | ") + SHOWN_NOTE_MAX + len(WAKE_MARK) + WAKE_DATA_CAP
 
     def __init__(
         self,

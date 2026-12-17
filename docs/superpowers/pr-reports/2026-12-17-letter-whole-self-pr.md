@@ -9,7 +9,7 @@ The living Prime design (`docs/superpowers/specs/2026-11-12-living-prime-one-ori
 ## What came before
 
 - PR #3224 is the living Prime design. It made the letter Orion's own turn, and left the reminiscence out on purpose. This adds the reminiscence, with Juniper's yes.
-- PR #5333 (open) stores why Prime woke in full. This does not depend on it, but both edit `prime_loop.py`.
+- PR #5333 (merged) stores why Prime woke in full. It is merged into this branch, and the record reads its notes correctly.
 - PR #5332 (open) is the design for Orion's evolving self-description. This only reads the description and does not change how it is written.
 
 ## Related tickets
@@ -77,9 +77,9 @@ None.
 ## Tests run
 
 ```text
-orion/orion_day, orion/prime, orion/introspect tests + partition test   1135 passed
+orion/orion_day, orion/prime, orion/introspect tests + partition test   1136 passed
 orion-mind tests/test_prime_loop.py                            54 passed
-orion-hub letter and pull request reader tests                151 passed, 14 skipped
+orion-hub letter and pull request reader tests                152 passed, 18 skipped
 orion-durable-runs letter tests                                34 passed, 3 skipped
 ```
 
@@ -119,6 +119,9 @@ Reviewed by hand in a subagent, 2026-12-17.
 - Finding: the GitHub read held a database connection and had no overall limit.
   - Fix: read first, for at most 20 seconds.
   - Evidence: `test_a_slow_github_is_given_up_on_and_named`
+- Finding (after merging main): the ledger can put grading words in front of a note when the model host is resting, and a project step would show them as Orion's.
+  - Fix: those words are removed before the note is read.
+  - Evidence: `test_the_ledgers_words_for_a_resting_host_never_reach_the_letter`
 - Finding: a day with only Prime's thoughts counted as empty.
   - Fix: it now gets a letter.
 

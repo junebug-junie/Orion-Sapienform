@@ -191,3 +191,25 @@ def test_pronoun_evidence_quotes_exist_in_their_repo_sources():
             path, _, _ = ev.source_ref.partition("#")
             if ev.source_kind == "authored_profile":
                 assert ev.quote in (ROOT / path).read_text(encoding="utf-8"), (p.node_id, ev.source_ref)
+
+
+def _people_file(tmp_path, *rows):
+    import yaml
+
+    f = tmp_path / "people.yaml"
+    f.write_text(yaml.safe_dump({"people": list(rows)}), encoding="utf-8")
+    return f
+
+
+def test_an_earlier_name_joins_a_kept_row_of_the_same_role(tmp_path):
+    dog = {"node_id": "r-dog", "display_name": "Biscuit", "role": "animal"}
+    old = {"node_id": "r-old", "display_name": "Rusty", "role": "animal", "merged_into": "r-dog"}
+    assert [p.merged_into for p in person_mod.load_people(_people_file(tmp_path, old, dog))] == ["r-dog", None]
+    for bad in ({**old, "merged_into": "r-nobody"},                 # no such row
+                {**old, "merged_into": "r-old"},                    # itself
+                {**old, "role": "other"}):                          # a person joined to an animal
+        with pytest.raises(ValueError, match="merged_into"):
+            person_mod.load_people(_people_file(tmp_path, dog, bad))
+    third = {"node_id": "r-3", "display_name": "Red", "role": "animal", "merged_into": "r-old"}
+    with pytest.raises(ValueError, match="merged_into"):            # a chain: r-old is not kept
+        person_mod.load_people(_people_file(tmp_path, dog, old, third))

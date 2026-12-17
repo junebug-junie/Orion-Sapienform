@@ -1032,6 +1032,9 @@ def test_not_a_person_names_come_from_the_person_record(pg) -> None:
             "INSERT INTO person (person_id, display_name, status) VALUES "
             "('p-deco', 'Halloween decor', 'not_a_person'), ('p-jun', 'Juniper', 'active'), "
             "('p-ups', 'UPS delivery', 'not_a_person'), ('p-ted', 'PersonT', 'active')"))
+        # An animal's name is not a person's (2026-12-17), unless a real person carries it too.
+        conn.execute(text("INSERT INTO person (person_id, display_name, role) VALUES ('p-dog', 'Biscuit', 'animal'), "
+                          "('p-dog2', 'PersonT', 'animal')"))
         conn.execute(text(
             "INSERT INTO person_link (link_id, person_id, source_kind, source_ref, decided_by, revoked_at) VALUES "
             "('l1', 'p-deco', 'vision_individual', 'deco', 'camera_name', NULL), "
@@ -1042,7 +1045,7 @@ def test_not_a_person_names_come_from_the_person_record(pg) -> None:
         conn.execute(text("TRUNCATE person_fact, person_link, person CASCADE"))
     # The linked label (not just the row's own name) counts; a revoked link and a
     # name an active person also carries do not.
-    assert names == frozenset({"halloween decor", "skeleton", "ups delivery"})
+    assert names == frozenset({"halloween decor", "skeleton", "ups delivery", "biscuit"})
 
 
 # --- camera priors (2026-11-04, the office camera: "99% of the time it is me in there") ---
@@ -1400,6 +1403,12 @@ def test_person_age_bands_come_only_from_stated_answers(pg) -> None:
             conn.execute(text("INSERT INTO person (person_id, display_name, role, status, created_at, updated_at, "
                               "merged_into) VALUES ('p5', 'Kiddo', 'other', 'active', :t, :t, 'p1')"), {"t": NOW})
             assert pm.load_person_age_bands(conn, NOW, 730.0)["kiddo"] == "child"
+        # A dog of 5 is not a child: an animal gives no band (2026-12-17).
+        conn.execute(text("INSERT INTO person (person_id, display_name, role, status, created_at, updated_at) "
+                          "VALUES ('p6', 'Biscuit', 'animal', 'active', :t, :t)"), {"t": NOW})
+        conn.execute(text("INSERT INTO person_fact (fact_id, person_id, category, value_text, voice, created_at) "
+                          "VALUES ('f6', 'p6', 'age', '5 years old', 'ask_answer', :t)"), {"t": NOW})
+        assert "biscuit" not in pm.load_person_age_bands(conn, NOW, 730.0)
 
 
 def test_age_veto_never_promotes_a_double_accept_to_accept() -> None:

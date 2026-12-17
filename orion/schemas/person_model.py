@@ -23,7 +23,8 @@ from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-PersonRole = Literal["interlocutor", "self", "other"]
+# "animal" (2026-12-17): a dog or cat Orion knows. Asked its own questions, never linked to a camera group.
+PersonRole = Literal["interlocutor", "self", "other", "animal"]
 LinkageRelation = Literal["same_as", "facet_of", "junk", "not_home", "distinct", "no_match"]
 LinkageGroup = Literal["auto_merge", "needs_your_call", "auto_reject"]
 
@@ -46,6 +47,8 @@ class PersonRefV1(BaseModel):
     # Stated pronouns only ("she/her"). None means: use the name, never guess.
     pronouns: Optional[str] = None
     pronouns_evidence: List[PronounEvidenceV1] = Field(default_factory=list)
+    # Another name of the row with this node_id (an earlier name). Only when the interlocutor said so.
+    merged_into: Optional[str] = None
 
 
 class PersonMentionV1(BaseModel):

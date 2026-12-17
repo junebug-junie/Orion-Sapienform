@@ -888,3 +888,26 @@ def test_one_runtime_contest_pass_cannot_open_more_than_four_promises_a_day():
     rep = rt._run_contest(T0)
     assert rep.seated == ["4444444444444444"]
     assert [w.concern_id for w in rt.state.waiting] == ["5555555555555555"]
+
+
+def test_the_ledger_stores_the_longest_note_prime_may_send():
+    """Issue #5321: the ledger cut at 500, and why Prime woke is the note's last part. Prime's own builder at its longest,
+    through the producer's cut, then with the words the ledger puts in front of a failed thought while the body rests."""
+    from orion.grammar.acts import PRODUCER_NOTE_MAX, act_closed_event
+    from orion.prime.stretch import SHOWN_NOTE_MAX
+    from orion.prime.wake import WAKE_DATA_CAP, WAKE_MARK, change, split_wake, wake_fields
+
+    rt = runtime(answer={})
+    rt._stretch_note_ids = ["e" * 85 for _ in range(12)]
+    rt._wake_data = wake_fields([change("x", code="promise_made", ref=f"{i:02d}" + "r" * 100, at=T0) for i in range(40)])
+    note = rt._thought_close_note("w" * 600, "n" * 600)
+    longest = 500 + 3 + SHOWN_NOTE_MAX + len(WAKE_MARK) + WAKE_DATA_CAP
+    assert longest - 250 < len(note) <= longest == PrimeRuntime.note_cap  # 250: whole ids and entries only
+
+    act = rt._thought_act("t1", 780.0)
+    sent = act_closed_event(act, produced=False, source_service="orion-mind", source_component="prime", note=note,
+                            note_cap=PrimeRuntime.note_cap).act.outcome.note
+    assert sent == note
+    assert PrimeRuntime.note_cap <= PRODUCER_NOTE_MAX  # leaves room for the words the ledger may put in front
+    fields = split_wake(sent)[1]
+    assert fields["wake_reason"] == "promise_made" and fields["wake_also_cut"] > 0

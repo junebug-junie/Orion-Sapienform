@@ -86,9 +86,11 @@ _JUNIPER_TURNS_SQL = (
 )
 # Active successors next to the row they retired by an update, plus every active person's name (a
 # former name that is also a person's name is never a rule: "Arturo" the dog must not rewrite a man
-# named Arturo at the door). '%%' is a literal wildcard pair: safe whether or not the driver formats.
+# named Arturo at the door). An animal's own card (role 'animal') is not a person's name: it must not
+# switch off the rule about its own former name. '%%' is a literal wildcard pair: safe whether or not the driver formats.
 _PERSON_NAMES_SQL = (
-    "(SELECT array_agg(p.display_name) FROM person p WHERE p.status = 'active' AND p.merged_into IS NULL) "
+    "(SELECT array_agg(p.display_name) FROM person p WHERE p.status = 'active' AND p.merged_into IS NULL "
+    "AND p.role <> 'animal') "
     "AS person_names "
 )
 _SUCCESSOR_FROM_SQL = (

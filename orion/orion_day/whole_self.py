@@ -17,6 +17,7 @@ import re
 from typing import Any, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
+from orion.grammar.acts import RESTING_VOID_NOTE
 from orion.orion_day.budget import _REF_RE, _water_fill_cap, body_review_words
 from orion.prime.readings import PrimeReadingV1
 from orion.prime.wake import split_wake
@@ -162,6 +163,7 @@ def build_prime_day(rows: Sequence[Mapping[str, Any]], readings: Sequence[PrimeR
     last: PrimeReadingV1 | None = None
     for row in rows:
         note, wake = split_wake(row["outcome_note"])
+        note = note.removeprefix(f"{RESTING_VOID_NOTE}: ")  # the ledger's grading words, not Orion's
         if row["verb"] == "infer":
             segments = [s.strip() for s in note.split(" | ")]
             if not segments[0].startswith("woke:"):

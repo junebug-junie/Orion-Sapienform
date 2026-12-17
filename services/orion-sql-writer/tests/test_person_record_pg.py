@@ -473,3 +473,136 @@ def test_a_picture_she_corrected_from_someone_else_to_them_shows(pg) -> None:
                 {"a": ask, "r": ref, "v": verdict, "n": name, "t": at})
     _summary, opened = _run(pg)
     assert sorted(opened[0]["image_refs"]) == sorted([THUMB_OTHER, THUMB_NAMED])
+
+
+DOG = [PersonRefV1(node_id="referent-dog-old", display_name="Rusty", role="animal", merged_into="referent-dog"),
+       PersonRefV1(node_id="referent-dog", display_name="Biscuit", role="animal")]
+
+
+@needs_pg
+def test_an_animal_is_asked_about_by_name_with_no_camera_link(pg, monkeypatch) -> None:
+    """2026-12-17: one card per animal, its earlier name joined, its own questions."""
+    from sqlalchemy import text
+
+    from app import person_record as rec
+
+    monkeypatch.setattr(rec, "_people", lambda: PEOPLE + DOG)
+    with pg.begin() as conn:
+        _cluster(conn, "dog-1", "Biscuit", kind="dog", days=9)
+        _cluster(conn, "dog-2", "rusty", kind="dog")
+    summary, opened = _run(pg, cap=5)
+    assert _rows(pg, "SELECT person_id, role, merged_into FROM person WHERE role = 'animal' ORDER BY person_id") == [
+        ("referent-dog", "animal", None), ("referent-dog-old", "animal", "referent-dog")]
+    assert _rows(pg, "SELECT count(*) FROM person_link") == [(0,)] and summary["link_conflicts"] == 0
+    asks = [a for a in opened if a["source_ref"].startswith("referent-dog")]
+    assert [(a["source_ref"], a["question"]) for a in asks] == [
+        ("referent-dog|animal_kind",
+         "What kind of animal is Biscuit? For example: a dog, a cat, and the breed if you know it.")]
+    with pg.begin() as conn:
+        conn.execute(text("UPDATE orion_ask SET status='answered', answer='a small dog', answered_at=:t "
+                          "WHERE ask_id=:a"), {"t": NOW, "a": asks[0]["ask_id"]})
+        # She takes the earlier name off the card on the Hub: the next pass does not put it back.
+        conn.execute(text("UPDATE person SET merged_into = NULL WHERE person_id = 'referent-dog-old'"))
+    summary2, opened2 = _run(pg, NOW + timedelta(days=1), cap=5)
+    assert (summary2["facts_applied"], summary2["facts_retired"]) == (1, 0)
+    assert _rows(pg, "SELECT category, value_text FROM person_fact WHERE person_id='referent-dog'") == [
+        ("animal_kind", "a small dog")]
+    assert "referent-dog|relationship" in [a["source_ref"] for a in opened2]
+    assert _rows(pg, "SELECT merged_into FROM person WHERE person_id='referent-dog-old'") == [(None,)]
+
+
+@needs_pg
+def test_sexuality_comes_off_every_card_but_hers(pg) -> None:
+    """Juniper, 2026-12-17: off every card but the interlocutor's. The row is kept with removed_at."""
+    from sqlalchemy import text
+
+    with pg.begin() as conn:
+        _cluster(conn, "sam-1", "Sam")
+        _cluster(conn, "kit-1", "Kit")
+    _run(pg, cap=0)
+    ids = dict(_rows(pg, "SELECT display_name, person_id FROM person"))
+    sam, kit = ids["Sam"], ids["Kit"]
+    with pg.begin() as conn:
+        conn.execute(text("INSERT INTO person_fact (fact_id, person_id, category, value_text, voice) VALUES "
+                          "('f-sam', :s, 'sexuality', 'x', 'ask_answer'), ('f-sam-age', :s, 'age', '30', 'ask_answer'), "
+                          "('f-you', 'referent-you', 'sexuality', 'mine', 'ask_answer'), "
+                          "('f-self-g', 'referent-self', 'gender', 'y', 'hub_edit'), "
+                          "('f-self-w', 'referent-self', 'goals', 'z', 'hub_edit')"), {"s": sam})
+        # Open for Kit and for her; an answer for Sam that was already in when the rule shipped.
+        for aid, pid, status in (("a-kit", kit, "open"), ("a-you", "referent-you", "open"), ("a-sam", sam, "answered")):
+            conn.execute(text(
+                "INSERT INTO orion_ask (ask_id, question, source_kind, source_ref, status, answer, answered_at, "
+                "created_at) VALUES (:a, 'q', 'person_fact', :r, :st, :ans, :at, :t)"),
+                {"a": aid, "r": f"{pid}|sexuality", "st": status, "t": NOW,
+                 "at": NOW if status == "answered" else None, "ans": "late" if status == "answered" else None})
+    summary, opened = _run(pg, NOW + timedelta(minutes=1), cap=5)
+    assert (summary["facts_retired"], summary["asks_retired"], summary["facts_applied"]) == (1, 1, 0)
+    assert _rows(pg, "SELECT fact_id FROM person_fact WHERE removed_at IS NULL AND category IN ('sexuality', 'age') "
+                     "ORDER BY fact_id") == [("f-sam-age",), ("f-you",)]
+    assert _rows(pg, "SELECT ask_id, status, applied_at IS NOT NULL FROM orion_ask WHERE ask_id LIKE 'a-%' "
+                     "ORDER BY ask_id") == [("a-kit", "withdrawn", False), ("a-sam", "answered", True),
+                                            ("a-you", "open", False)]
+    # Taken back by Orion, not closed by her: no answered_at, and the reason is on the row. Same for the late answer.
+    (kit_at, kit_d), (_, sam_d) = _rows(pg, "SELECT answered_at, answer_detail FROM orion_ask "
+                                            "WHERE ask_id IN ('a-kit', 'a-sam') ORDER BY ask_id")
+    assert kit_at is None and kit_d["withdrawn"] == "category_not_for_them" and kit_d["withdrawn_at"]
+    assert sam_d == {"refused": "category_not_for_them"}
+    # Orion's own card keeps what it holds (Orion's review of PR #5326, question 1).
+    assert _rows(pg, "SELECT fact_id FROM person_fact WHERE fact_id LIKE 'f-self-%' AND removed_at IS NULL "
+                     "ORDER BY fact_id") == [("f-self-g",), ("f-self-w",)]
+    assert not [a for a in opened if a["source_ref"].endswith("|sexuality")]
+    summary2, _ = _run(pg, NOW + timedelta(minutes=2), cap=0)
+    assert (summary2["facts_retired"], summary2["asks_retired"]) == (0, 0)
+
+
+@needs_pg
+def test_a_name_joined_to_hers_counts_as_hers(pg) -> None:
+    """The card that counts is the person kept, not the joined name's own role (review 2026-12-17)."""
+    from sqlalchemy import text
+
+    _run(pg, cap=0)
+    with pg.begin() as conn:
+        conn.execute(text("INSERT INTO person (person_id, display_name, role, merged_into) VALUES "
+                          "('p-nick', 'Nick Name', 'other', 'referent-you')"))
+        conn.execute(text("INSERT INTO person_fact (fact_id, person_id, category, value_text, voice) VALUES "
+                          "('f-nick', 'p-nick', 'sexuality', 'x', 'ask_answer')"))
+        for aid, ref, status in (("a-nick", "p-nick|sexuality", "answered"), ("a-nick-open", "p-nick|sexuality", "open")):
+            conn.execute(text(
+                "INSERT INTO orion_ask (ask_id, question, source_kind, source_ref, status, answer, answered_at, "
+                "created_at) VALUES (:a, 'q', 'person_fact', :r, :s, 'mine', :t, :t)"),
+                {"a": aid, "r": ref, "s": status, "t": NOW})
+    summary, _ = _run(pg, NOW + timedelta(minutes=1), cap=0)
+    assert (summary["facts_applied"], summary["facts_retired"], summary["asks_retired"]) == (1, 0, 0)
+    assert _rows(pg, "SELECT person_id, value_text FROM person_fact WHERE category = 'sexuality' "
+                     "AND removed_at IS NULL ORDER BY person_id") == [("p-nick", "x"), ("referent-you", "mine")]
+
+
+@needs_pg
+def test_a_person_cards_reason_and_picture_never_land_on_an_animal_of_the_same_name(pg, monkeypatch) -> None:
+    """Review 2026-12-17: "Is this Biscuit?" is about a person cluster, even when a dog has that name."""
+    from sqlalchemy import text
+
+    from app import person_record as rec
+
+    monkeypatch.setattr(rec, "_people", lambda: PEOPLE + DOG)
+    with pg.begin() as conn:
+        _cluster(conn, "anon-1", None)
+        _card_answer(conn, "c-no", "vision_person_confirm", "anon-1|Biscuit", "no", {"why": "That is a tall man."})
+        conn.execute(text(
+            "INSERT INTO vision_crop_observation (crop_id, observation_id, stream_id, camera_id, artifact_id, "
+            "observed_at, label, score, box_xyxy, thumb_ref) VALUES ('crop-b', 'o', 'walkway', 'c', 'a', :t, "
+            "'person', 0.9, '{0,0,1,1}', :r)"), {"t": NOW, "r": THUMB_NAMED})
+        conn.execute(text(
+            "INSERT INTO vision_person_exemplar (exemplar_id, person_label, crop_id, polarity, source, ask_id, added_at) "
+            "VALUES ('e-b', 'Biscuit', 'crop-b', 1, 'confirm_pick_yes', 'ask-c', :t)"), {"t": NOW})
+    summary, opened = _run(pg, cap=5)
+    assert (summary["card_reasons_stored"], summary["card_reasons_waiting"]) == (0, 1)
+    assert [a["image_refs"] for a in opened if a["source_ref"].startswith("referent-dog|")] == [[]]
+    # A human with that name gets the reason; the dog's card does not stand in the way.
+    with pg.begin() as conn:
+        conn.execute(text("INSERT INTO person (person_id, display_name, role) VALUES ('p-man', 'Biscuit', 'other')"))
+    summary2, _ = _run(pg, NOW + timedelta(minutes=1), cap=0)
+    assert summary2["card_reasons_stored"] == 1
+    assert _rows(pg, "SELECT person_id FROM person_fact WHERE voice = 'card_reason'") == [("p-man",)]
+    assert [r[0] for r in _rows(pg, "SELECT 1 FROM orion_ask WHERE source_ref LIKE 'referent-dog|%' "
+                                    "AND image_ref IS NOT NULL")] == []

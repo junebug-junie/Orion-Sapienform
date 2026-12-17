@@ -253,7 +253,9 @@
     }
     if (g.veto_fallback) {
       box.appendChild(el(doc, "div", "text-sky-300", "Written without the model: every fold that night was refused for " +
-        "your veto, so the fold dropped " + g.veto_fallback + " vetoed sentence(s) from the page and kept the rest word for word."));
+        "your veto, so the fold dropped " + g.veto_fallback + " vetoed sentence(s)" +
+        (g.veto_fallback_removed_facts ? " and " + g.veto_fallback_removed_facts + " sentence(s) citing a removed fact" : "") +
+        " from the page and kept the rest word for word."));
     }
     if (!g.flags.length) box.appendChild(el(doc, "div", "text-emerald-400", "No drift flags."));
     g.flags.forEach(function (f) {

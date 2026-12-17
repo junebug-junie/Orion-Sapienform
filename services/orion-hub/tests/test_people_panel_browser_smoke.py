@@ -38,7 +38,8 @@ def test_people_panel_browser_smoke() -> None:
 
     def people():
         return [{"person_id": "p-sam", "name": "Sam", "status": state["status"], "days": 3, "clusters": 2,
-                 "belongings": 0, "image_ref": f"thumb:{THUMB}", "facts": state["facts"],
+                 "belongings": 0, "image_ref": f"thumb:{THUMB}", "facts": state["facts"], "role": "other",
+                 "categories": [{"key": "relationship", "label": "Relationship"}, {"key": "age", "label": "Age"}],
                  "open_question": {"ask_id": "a1", "question": "What pronouns should I use for Sam?"}}]
 
     def handle(route):
@@ -48,9 +49,7 @@ def test_people_panel_browser_smoke() -> None:
         if url.endswith("/static/js/people.js"):
             return route.fulfill(body=script, content_type="application/javascript")
         if url.endswith("/api/people") and route.request.method == "GET":
-            return route.fulfill(body=json.dumps({"ok": True, "people": people(), "categories": [
-                {"key": "relationship", "label": "Relationship"}, {"key": "age", "label": "Age"}]}),
-                content_type="application/json")
+            return route.fulfill(body=json.dumps({"ok": True, "people": people()}), content_type="application/json")
         if route.request.method == "POST":
             body = json.loads(route.request.post_data or "{}")
             if body.get("value") == "server down":
@@ -121,7 +120,7 @@ def test_same_person_join_browser_smoke() -> None:
         for pid, name in (("p-full", "Sam Lee"), ("p-first", "Sam")):
             if pid in merged:
                 continue
-            out.append({"person_id": pid, "name": name, "status": "active", "days": 1, "clusters": 1,
+            out.append({"person_id": pid, "name": name, "role": "other", "categories": [], "status": "active", "days": 1, "clusters": 1,
                         "belongings": 0, "image_ref": None, "facts": [], "open_question": None,
                         "also_called": [{"person_id": "p-first", "name": "Sam"}]
                         if pid == "p-full" and "p-first" in merged else []})
@@ -134,7 +133,7 @@ def test_same_person_join_browser_smoke() -> None:
         if url.endswith("/static/js/people.js"):
             return route.fulfill(body=script, content_type="application/javascript")
         if url.endswith("/api/people") and route.request.method == "GET":
-            return route.fulfill(body=json.dumps({"ok": True, "people": people(), "categories": []}),
+            return route.fulfill(body=json.dumps({"ok": True, "people": people()}),
                                  content_type="application/json")
         if route.request.method == "POST" and url.endswith("/same-as"):
             body = json.loads(route.request.post_data or "{}")
@@ -176,4 +175,54 @@ def test_same_person_join_browser_smoke() -> None:
         browser.close()
     assert posted == [("/api/people/p-first/same-as", {"into": "p-full"}),
                       ("/api/people/p-first/same-as", {"into": None})]
+    assert errors == []
+
+
+def test_animal_card_browser_smoke() -> None:
+    """2026-12-17: an animal's card has its own words and menu, no "Not a person" button, and is
+    never offered to be joined to a person."""
+    pytest.importorskip("playwright.sync_api")
+    from playwright.sync_api import sync_playwright
+
+    page_html = f"<!doctype html><html><body>{_panel_html()}<script src=\"/static/js/people.js\"></script></body></html>"
+    base = {"status": "active", "clusters": 0, "belongings": 0, "image_ref": None, "facts": [], "open_question": None,
+            "also_called": [], "last_seen_at": None}
+    people = [
+        {**base, "person_id": "p-sam", "name": "Sam", "role": "other", "days": 3,
+         "categories": [{"key": "relationship", "label": "Relationship"}]},
+        {**base, "person_id": "r-dog", "name": "Biscuit", "role": "animal", "days": 2,
+         "categories": [{"key": "animal_kind", "label": "Animal kind"}],
+         "also_called": [{"person_id": "r-old", "name": "Rusty"}]},
+        {**base, "person_id": "r-cat", "name": "Miso", "role": "animal", "days": 0, "categories": []}]
+
+    def handle(route):
+        url = route.request.url
+        if url.endswith("/home"):
+            return route.fulfill(body=page_html, content_type="text/html")
+        if url.endswith("/static/js/people.js"):
+            return route.fulfill(body=JS.read_text(encoding="utf-8"), content_type="application/javascript")
+        return route.fulfill(body=json.dumps({"ok": True, "people": people}), content_type="application/json")
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+        errors: list = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.route("http://hub.test/**", handle)
+        page.goto("http://hub.test/home")
+        page.click("#peopleCard summary")
+        dog = '[data-person-id="r-dog"]'
+        page.wait_for_selector(dog)
+        assert page.inner_text("#peopleStatus") == "Orion knows 1 person and 2 animals by name."
+        text = page.inner_text(dog)
+        assert "You named this animal on camera on 2 days" in text and "Also called Rusty" in text
+        assert "No camera sighting you confirmed" in page.inner_text('[data-person-id="r-cat"]')
+        assert "Not a person" not in text and page.locator(f'{dog} [data-person-action="status"]').count() == 0
+        assert page.locator('[data-person-id="p-sam"] [data-person-action="status"]').count() == 1
+        options = lambda card, field: page.locator(  # noqa: E731
+            f'[data-person-id="{card}"] [data-person-field="{field}"] option').all_inner_texts()
+        assert options("r-dog", "category") == ["Animal kind"] and options("p-sam", "category") == ["Relationship"]
+        assert options("r-dog", "same-as") == ["Same animal as... (joins Biscuit into them)", "Miso"]
+        assert options("p-sam", "same-as") == []            # the only others are animals
+        browser.close()
     assert errors == []

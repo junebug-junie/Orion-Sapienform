@@ -89,6 +89,14 @@ def test_prime_knows_a_test_is_in_view_for_either_group():
     assert test_in_view(state(changes=[NS(code="act_settled", text="my slow signal to curiosity (act a): x")]))
 
 
+def test_the_ledgers_words_for_a_resting_host_never_reach_the_letter():
+    from orion.grammar.acts import RESTING_VOID_NOTE
+
+    step = "project step closed: produced=0"
+    plain, rested = (prime_text([act(1, note, verb="make", ref="intention:x")]) for note in (step, f"{RESTING_VOID_NOTE}: {step}"))
+    assert plain == rested and "a step on my project made nothing" in rested
+
+
 def test_the_new_records_read_back_with_words():
     from orion.orion_day.letter_parts import claim_check, record_text
     from orion.schemas.orion_day import PrimeThoughtDayV1

@@ -22,7 +22,7 @@ def test_only_the_view_is_granted_and_the_table_stays_closed() -> None:
 def test_the_view_reads_only_the_named_columns() -> None:
     select = BODY.split("CREATE OR REPLACE VIEW", 1)[1].split("REVOKE", 1)[0]
     assert set(re.findall(r"\bc\.(\w+)", select)) == {
-        "choice_id", "lane", "occurred_at", "declined_all", "chosen", "alternatives"}
+        "choice_id", "lane", "occurred_at", "declined_all", "chosen", "alternatives", "correlation_id"}
     assert set(re.findall(r"->>'(\w+)'", select)) == {"key", "text", "detail"}
     assert "*" not in select
 

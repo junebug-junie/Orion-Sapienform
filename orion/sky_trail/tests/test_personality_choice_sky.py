@@ -85,3 +85,11 @@ def test_a_cut_list_says_it_was_cut():
     assert len(d.trail) == 20 and "more than 20 stored choices" in d.plain and any("only the first 20" in g for g in d.gaps)
     evs = [{"event_id": f"personality_choice:choice:prime:{i}"} for i in range(4)]
     assert "only the first 3" in _gaps(ROW, ("AND payload_json->>'choice_id'", rows(*evs)))
+
+
+def test_a_reading_choice_opens_the_turn_it_was_made_in():
+    row = {**ROW, "lane": "reading", "correlation_id": "turn-1"}
+    d, _ = _go("personality_choice:reading:1", pk("choice_id"), ("AS at FROM orion_scope.personality_choice", rows(row)),
+               ("SELECT * FROM orion_scope.personality_choice", rows(row)), ("AS m FROM", rows({"m": 14})))
+    assert [h.ref for h in d.trail] == ["corr:turn-1"] and "14 turn stages" in d.trail[0].label
+    assert d.trail[0].source.startswith("personality_choice.correlation_id")

@@ -17,7 +17,7 @@ from orion.schemas.sky_dossier import SkyDossierV1, SkyFactV1, SkyHopV1, SkyRowV
 from orion.schemas.temporal_self import split_citing_ref
 from orion.sky_trail.blind import hidden_gap, keeps_arm, scrub
 from orion.sky_trail.db import NoGrant, SkyDb, SkyDbError
-from orion.sky_trail.hops import GENERIC_HOP, HOPS, HopResult, clip_value, detail_of, gap_of, soft_query, source_row
+from orion.sky_trail.hops import GENERIC_HOP, HOPS, HopResult, clip_value, corr_hop, detail_of, gap_of, soft_query, source_row
 from orion.sky_trail.refs import SkyRef, check_shape, parse_sky_ref
 from orion.sky_trail.relations import rel
 from orion.sky_trail.retention import retention_gap
@@ -623,7 +623,7 @@ def _resolve_personality_choice(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     if row is None:
         return _not_found(ref, ctx, "choice", gaps)
     # The options again, unclipped: the row above shortens a long list to text.
-    got = soft_query(ctx.db, "SELECT chosen, alternatives, declined_all, lane, extract(epoch FROM occurred_at) AS at "
+    got = soft_query(ctx.db, "SELECT chosen, alternatives, declined_all, lane, correlation_id, extract(epoch FROM occurred_at) AS at "
                              f"FROM {rel('personality_choice')} WHERE choice_id = :id", {"id": ref.id}, gaps)
     c = got[0] if got else {}
     options = [o for o in _json_list(c.get("alternatives")) if isinstance(o, Mapping)]
@@ -645,6 +645,10 @@ def _resolve_personality_choice(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
                       label=str(e["event_id"]), source="temporal_self_event.payload_json") for e in events]
     if not events:
         gaps.append(_no_choice_event_gap(lane, at, ctx, gaps))
+    if c.get("correlation_id"):
+        turn, turn_gaps = corr_hop(c["correlation_id"], "", ctx.db, source="personality_choice.correlation_id")
+        trail += turn
+        gaps += turn_gaps
     words = {_choice_words(o) for o in shown}
     if len(words) < len(shown):
         gaps.append(f"the same words were offered more than once, under different keys: {len(shown)} options, "

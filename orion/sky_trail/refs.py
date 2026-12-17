@@ -10,7 +10,8 @@ import re
 from dataclasses import dataclass
 from typing import Iterable
 
-REF_KINDS = ("experience", "cite", "corr", "organ", "service", "link", "arc", "review_brief", "rb")
+REF_KINDS = ("experience", "cite", "corr", "organ", "service", "link", "arc", "review_brief", "rb",
+             "personality_choice")
 MAX_ID_CHARS = 400
 # No backslash: the dig path renders ids into psql text, and ReadOnlyPsql refuses any backslash (meta commands).
 _ID_RE = re.compile(r"[^\s\x00-\x1f\x7f\\]{1,%d}" % MAX_ID_CHARS)

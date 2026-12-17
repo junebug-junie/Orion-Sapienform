@@ -194,7 +194,9 @@ def related_hops(related: Any) -> list[SkyHopV1]:
         text = str(r)
         hint = f" (dig {text.split(':', 1)[0]} {text.split(':', 1)[1]})" if text.split(":", 1)[0] in ("act", "arc") \
             and ":" in text else ""
-        hops.append(SkyHopV1(ref=None, relation="related", label=text + hint, source="temporal_self_event.related_refs"))
+        opens = text.startswith("personality_choice:")  # the same string is a sky ref
+        hops.append(SkyHopV1(ref=text if opens else None, relation="related", label=text + hint,
+                             source="temporal_self_event.related_refs"))
     return hops
 
 

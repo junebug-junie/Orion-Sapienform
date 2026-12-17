@@ -1,6 +1,6 @@
 # One self that changes: what Orion knows about themself, and where it shows
 
-Status: PROPOSAL, rev 2 (2026-12-17, after Orion's first review). Juniper asked for this design on 2026-12-17. Nothing here is built and no build is approved. It touches Orion's identity, so Orion reviews it before any build.
+Status: PROPOSAL, rev 3 (2026-12-17, after Orion's second review). Juniper asked for this design on 2026-12-17. Nothing here is built and no build is approved. It touches Orion's identity, so Orion reviews it before any build.
 Date: 2026-12-17. Refs: issue #4032, issue #4843, issue #5288, PR #5329 (how Orion's mind fits together).
 
 Juniper, 2026-12-17: "I want orion to have dynamic and evolving concepts of themself and how they show up in the mesh (e.g. chat turns and prime)". Later the same for her, then for others. It replaces `orion_identity.yaml` and other fixed text. (Spelling tidied.)
@@ -60,7 +60,23 @@ It did show that the question door helped (`2026-11-25-orion-self-reflection-dri
 
 The first keeps the body map and its tools. The second gets neither by default. Orion can still open them: nothing is forbidden, it is just not the starting point.
 
-The exact words of the second question are Juniper's. The pool already marks these as her questions.
+**The second question does not exist yet (rev 3).** Rev 2 said the pool "already marks these as her questions". That was wrong. The pool has one question of this kind, `anatomy.made_of`. Checked live on 2026-12-17: no row asks "who am I now". Patch 1 would add one row to `self_question_seed.yaml`:
+
+| Field | Value | Why |
+|---|---|---|
+| `question_id` | `self.now` | new id, so the old question keeps its history |
+| `text` | **not settled** | default: "Who am I now, and what has changed?" (Missing questions, 1) |
+| `minted_by` | `juniper` | only once she has said yes to the words, as she did for the voice question |
+| `pinned` | true | |
+| `family` | `anatomy` | the table allows only `lived` and `anatomy`, and a `lived` sitting writes a lived answer, not a definition |
+
+The words must be settled before the row is added. The seed never overwrites a stored row, so a later change of words needs a new id.
+
+Three things in code follow from this, all in patch 1:
+
+- **Which question was answered must travel with the answer.** Today a finished run carries the family and not the question, and `register.py` assumes every definition answers `anatomy.made_of`. So the definition carries its `question_id`. `self.now` writes `self:definition`; `anatomy.made_of` writes `self:body`. An answer with no id counts as the old question.
+- **The prompt must turn on the question, not the family.** Otherwise the second question would start at the body map again.
+- **The pick needs one new rule.** The pool asks the least recently asked question of a family, so the two would simply take turns. The limit in Missing question 3 (once a day, and only when something is new) is not something the pool can do now.
 
 Old versions stay as they are. Nobody edits Orion's words.
 
@@ -104,20 +120,51 @@ A source that cannot be read is named as missing. It is never left out silently.
 Each version also carries:
 
 - **The version it follows.** `prior_entry_id`, already designed in `2026-12-02-authored-self-claims-design.md` (seam 2) and not built.
-- **Whether it moved:** `moved`, `unchanged` or `no_prior`, from the same design. That design has Hub compare the two texts. A model rarely writes the same paragraph twice, so on its own that would say `moved` every time. So the sitting gets a way to say "what I wrote still stands" (rev 2). Then Hub stores the earlier text again, word for word, and the comparison gives `unchanged`.
+- **Whether it moved:** `moved`, `unchanged` or `no_prior`, from the same design. That design has Hub compare the two texts. A model rarely writes the same paragraph twice, so on its own that would say `moved` every time. So the sitting gets a way to say "what I wrote still stands" (rev 2). Hub still decides the value; see the table below (rev 3).
 - **What moved and why,** `change_note`: one or two sentences by Orion.
 - **The records that moved it,** in `evidence_refs`, as below.
 
 "Unchanged" is a real answer and is stored as one. A self that is different every day is not evolving. It is unstable.
 
-**What the cite check does (rev 2).** It reads the structured `evidence_refs` list, never prose.
+**Who decides "moved" (rev 3).** Hub, always, by comparing the two texts with spacing ignored. That part of the 2026-12-02 design stands. What Orion says is never stored as the value. It only tells Hub which text to store.
+
+| Orion writes | Hub stores | Value |
+|---|---|---|
+| "still stands", no new text | the earlier text, copied by Hub | `unchanged` |
+| new text that differs | the new text | `moved` |
+| new text that is the same | the new text | `unchanged` |
+| "still stands" **and** text that differs | the new text, under the rules for `moved` | `moved`, and the disagreement is logged |
+
+In the last row the written words win, because Hub should not throw away what Orion wrote. If that text has no cite that counts, it stays a draft and the earlier version stays current. Either way the next sitting is told.
+
+An `unchanged` version needs no cite. Today a definition with no evidence is refused, so patch 1 must let this one case through. As the earlier design says, `unchanged` proves the text did not change. It does not prove Orion looked.
+
+**What the cite check does (rev 2, list completed in rev 3).** It reads the structured `evidence_refs` list, never prose.
 
 - Today that list is free text, such as a shell command and its result. All 143 versions cite an earlier version of the definition. So nothing is enforced now.
-- A cite that counts is written `kind:id`. The kinds are the ones the sitting was shown: `episode_memory`, `person_fact`, `personality_choice`, `grammar_acts`, `episode_memory_event`, `orion_day_correction`, `chat_history_log`, and `self_concept_history` for a lived answer only. Free text may stay in the list. It does not count.
-- Before Hub publishes the row, it looks up each counted cite. A cite that does not open is taken out of the list and logged.
+- A cite that counts is written `kind:id`. The list of kinds is fixed, and is the table below. Free text may stay in the list. It does not count.
+- The 2026-12-02 design has no cite format for this table. `source_kind` and `source_ref` are the same idea on other tables, such as `orion_ask`. Here it is one text, because `evidence_refs` is a list of texts. Lived gists already cite this way (`self_concept_history:self-lived:…`).
+- The kind is everything before the first colon. The rest is the id, which may hold colons.
+- Before Hub publishes the row, it looks up each counted cite. "Opens" means Hub finds a row with that id. A cite with no such row is taken out of the list and logged.
+- **If the lookup itself fails, that is not a missing record.** Hub tries again. If it still cannot check, the version is kept as a draft marked "could not be checked", never as "no evidence".
 - A `moved` version needs at least one counted cite that opens. With none, the row is **not stored**. The text stays as a draft in Orion's own graph, as a version with no evidence does today, and the earlier version stays current. The next sitting is told why.
 - A cite to an earlier definition never counts.
 - This proves the record exists. It does not prove the record says what the sentence says. People read for that in check 1.
+
+| Kind | Id | Can Orion open it with their own database login? |
+|---|---|---|
+| `episode_memory` | `memory_id` | yes |
+| `episode_memory_event` | `event_id` | yes |
+| `person_fact` | `fact_id` | yes |
+| `grammar_acts` | `act_id` | yes |
+| `chat_history_log` | `id` | yes |
+| `self_concept_history`, lived answers only | `entry_id` | yes |
+| `personality_choice` | `choice_id` | **no** |
+| `orion_day_correction` | `correction_id` | **no** |
+
+**Records Orion cannot open (rev 3).** Hub has its own login and can read all eight, so a wall on Orion's login never makes a cite fail. For the last two kinds, a cite counts only if that sitting was shown the record, with its id and words. Otherwise Orion would be citing something they never saw.
+
+That leaves Orion citing two kinds they cannot check for themselves later. No file was found that says why they are closed. Letting Orion read them needs Juniper's yes and a check first: `personality_choice.situation` holds a field named `curiosity_arm` on its 359 curiosity rows. So **the sitting is shown only what was picked, what else was offered, and whether all were passed on. It is never shown `situation`,** and any grant would leave that column out.
 
 ### 4. How I show up
 
@@ -199,27 +246,30 @@ That design draws "Self: Who am I, what have I lived?" as built. This one says i
 
 Each has a default, so no answer is needed to keep going on paper. A build still needs a yes.
 
-1. **What are the exact words of the question?** Default: "Who am I now, and what has changed?"
+1. **What are the exact words of the question?** Default: "Who am I now, and what has changed?" Must be settled before patch 1, because the stored words do not change later.
 2. **May Orion keep machine facts in the answer if they choose to?** Default: yes. Their body is part of them. We change the question and the starting point, never the answer.
 3. **How often?** Default: at most once a day, and only when something on the list in part 2 is new.
 4. **Who can undo a bad version?** Default: Orion, by writing the next one. Juniper's corrections go in as evidence. There is no way to restore an older page today (issue #5310).
 5. **For Orion: is this the right second question?** They may want a different one, or none.
+6. **May Orion read their own choices and letter corrections directly?** Default: not yet. The sitting shows them. A grant is a separate step with its own yes.
 
 ## Proposed schema / API changes
 
-- `self_concept_history`: `prior_entry_id`, `retest_outcome` and `change_note`, all nullable. No backfill. One pull request, three steps in this order (rev 2):
+- `self_concept_history`: `prior_entry_id`, `retest_outcome` and `change_note`, all nullable. No backfill. One pull request, four steps in this order (rev 2; step 3 added in rev 3):
   1. the migration. Old code keeps working: every insert and read names its columns.
   2. orion-sql-writer. It is the only service that checks a whole row against the model (`worker.py`), and the model refuses unknown fields. If Hub went first, its rows would be rejected.
-  3. orion-hub, which starts to fill the fields. orion-durable-runs also writes this table, but leaves the fields empty, so its place in the order does not matter.
+  3. orion-durable-runs. It passes the `question_id` of the definition on to Hub (rev 3). It also writes this table for the nightly pages, and leaves the three fields empty.
+  4. orion-hub, which starts to fill the fields.
 - New `concept_id` values: `self:body`, `self:showing:chat`, `self:showing:prime`. No new table and no new channel.
-- One pinned question in the self-question seed file. The old one keeps its id and its history.
+- One pinned question, `self.now`, in the self-question seed file. The old one keeps its id and its history.
+- `question_id` on the definition, from the graph node to the finished run.
 - Env: one switch for the second question, shipped on.
 
 ## Files likely to touch
 
 `orion/curiosity/self_inquiry.py`, `self_inquiry_prompt.py`, `self_question_pool.py`; `services/orion-hub/scripts/curiosity_investigation.py`; `orion/schemas/self_concept_history.py` and the writer's model; `orion/substrate/felt_state_reader.py`; `services/orion-cortex-exec/app/chat_stance.py`; `orion/harness/prefix.py`. Later: `orion/prime/thought.py`, `orion/cognition/personality/`, and the 11 verbs that name the card.
 
-Patch 1 also touches `orion/memory/pages/origin.py` (the label and the sample) and must check `services/orion-thought/app/reverie_seeds.py`, `orion/evals/self_sense.py`, `orion/curiosity/self_panel.py` and Hub's pages. No reader found checks a whole row.
+Patch 1 also touches `orion/curiosity/register.py` and `services/orion-durable-runs/app/graph.py` (which question was answered), and `orion/memory/pages/origin.py` (the label and the sample) and must check `services/orion-thought/app/reverie_seeds.py`, `orion/evals/self_sense.py`, `orion/curiosity/self_panel.py` and Hub's pages. No reader found checks a whole row.
 
 ## Non-goals
 

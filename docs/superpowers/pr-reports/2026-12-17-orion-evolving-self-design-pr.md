@@ -77,6 +77,12 @@ None. The first proposed patch is a read-only replay that decides whether to bui
   - a changed version with no record that opens is not stored;
   - Orion can say "this still stands". Without that, every version would have counted as changed.
 
+- Orion's second review asked 3 questions. Rev 3 answers them. The main changes:
+  - the second question is not in the pool yet, and its words are not settled; rev 2 wrongly said otherwise;
+  - a finished run must carry which question it answered, or both questions would write the same record;
+  - Hub always decides "moved" or "unchanged"; what Orion says only tells Hub which text to store;
+  - the kinds of record that count as a cite are listed, with the two that Orion's own login cannot open.
+
 ## Restart required
 
 ```text

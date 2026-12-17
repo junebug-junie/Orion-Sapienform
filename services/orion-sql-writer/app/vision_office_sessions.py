@@ -196,8 +196,9 @@ def caption_time(row: Mapping[str, Any]) -> Optional[datetime]:
 
 
 def build_timeline(captions: Iterable[Mapping[str, Any]]) -> List[dict]:
-    """Captions (any order) -> [{"at", "text", "repeats", "event_id"}], oldest first, consecutive
-    repeats (same phrase, case-insensitive) folded into one entry with a count."""
+    """Captions (any order) -> [{"at", "last_at", "text", "repeats", "event_id"}], oldest first,
+    consecutive repeats (same phrase, case-insensitive) folded into one entry with a count and the time
+    of the last one (``last_at``: Hub's office reach-out measures an open visit to it)."""
     rows = []
     for c in captions:
         text_ = caption_phrase(c.get("narrative"))
@@ -209,8 +210,9 @@ def build_timeline(captions: Iterable[Mapping[str, Any]]) -> List[dict]:
     for at, eid, text_ in rows:
         if out and out[-1]["text"].casefold() == text_.casefold():
             out[-1]["repeats"] += 1
+            out[-1]["last_at"] = at.isoformat()
             continue
-        out.append({"at": at.isoformat(), "text": text_, "repeats": 1, "event_id": eid})
+        out.append({"at": at.isoformat(), "last_at": at.isoformat(), "text": text_, "repeats": 1, "event_id": eid})
     return out[:TIMELINE_CAP]
 
 

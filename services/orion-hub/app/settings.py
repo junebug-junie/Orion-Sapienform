@@ -1168,7 +1168,7 @@ class Settings(BaseSettings):
     # Office camera design step C (scripts/office_reach_out.py): an office visit with a story
     # (vision_office_session: >= MIN_ENTRIES timeline entries over >= MIN_MINUTES) gets ONE Hub chat
     # message asking Juniper what she is up to, composed through the real unified turn, with the
-    # camera's notes under it. No daily cap or cooldown (Juniper 2026-11-05: every visit); quiet hours,
+    # camera's notes under it. No cooldown (Juniper 2026-11-05: every visit); the one daily cap, quiet hours,
     # turn-in-flight, recent-chat and arousal strained still hold it. Needs the reach-out columns
     # (manual_migration_vision_office_session_reach_out_v1.sql); without them nothing is sent.
     HUB_OFFICE_REACH_OUT_ENABLED: bool = Field(default=True, alias="HUB_OFFICE_REACH_OUT_ENABLED")

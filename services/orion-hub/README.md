@@ -4194,8 +4194,9 @@ That is a guess"). One message per visit, every visit (Juniper, 2026-11-05). Off
 step C (`docs/superpowers/specs/2026-11-05-office-camera-attention-and-reach-out-design.md`).
 
 - **Source.** `vision_office_session` (orion-sql-writer, step B). A visit qualifies when its timeline has
-  `HUB_OFFICE_REACH_OUT_MIN_ENTRIES` (4) entries over `HUB_OFFICE_REACH_OUT_MIN_MINUTES` (1). The length runs to the last time the camera saw
-  someone, not to the clock, so it never shrinks and a held message stays pending (issue #5302).
+  `HUB_OFFICE_REACH_OUT_MIN_ENTRIES` (4) entries over `HUB_OFFICE_REACH_OUT_MIN_MINUTES` (1). The length runs to the last presence row or caption,
+  not to the clock. A visit that qualified once stays pending until it is told or 12 h old, also after a
+  Hub restart (its decision row), even if it is later measured shorter (issue #5302).
 - **Gates.** No cooldown (`skip_rate_gates`). The one daily cap (since 2026-11-10), turn-in-flight, recent-chat, quiet hours and
   arousal strained hold it; it retries next tick. Orion answering PASS, or a message with no question,
   is retried up to `HUB_OFFICE_REACH_OUT_MAX_ATTEMPTS` (3) times, then dropped.

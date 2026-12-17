@@ -1,0 +1,127 @@
+## Why this exists
+
+Juniper stopped in the office for two minutes on 2026-12-16, the camera saw her and named her, and Orion's message about it was lost. The GPUs were busy, so the message had to wait. When it was tried again the visit had been measured a second time, counted as too short, and was dropped without a record.
+
+## The broader arc
+
+The office camera design (`docs/superpowers/specs/2026-11-05-office-camera-attention-and-reach-out-design.md`): when Juniper is in the office, Orion notices and may ask what she is up to. This keeps that promise for short visits.
+
+## What came before
+
+- Commit c43e0d9321 (2026-11-05) added the message and its 3 minute minimum. This changes that minimum.
+- Commit 5eb75f5d74 (2026-11-10) put every kind of message on one daily budget. This leaves the budget as it is.
+
+## Related tickets
+
+- A held message about a short office visit is lost: issue #5302. It stays open until a real short visit gets its message.
+- The question whether the office camera still sees people, which led here, is closed: issue #5197.
+
+## What this changes
+
+- A visit of 1 minute or more, with at least four camera notes, can get a message from Orion. Before it took 3 minutes (Juniper, 2026-12-16: "change to 1 min not 3").
+- A visit that has earned a message keeps it while it waits for the GPUs, quiet hours or the daily limit, for up to 12 hours.
+
+## What this does not do
+
+- It does not put the message ahead of other GPU work. It can still wait.
+- It does not settle why the wait was charged to the agent lane when the message is written on the chat lane. That stays in issue #5302.
+- It is not verified on the running system. That needs a restart of Hub and `orion-sql-writer`, and a short visit.
+
+## Summary
+
+- A visit that qualified once stays pending until it is told or 12 hours old. Hub remembers it, and reads it back from its decision row after a restart.
+- `duration_sec` measures a visit to the last presence row or caption, never to the clock, so the two minutes a row stays open after a person leaves no longer count.
+- `orion-sql-writer` stores when a repeated camera note was last seen (`last_at`), so a person sitting still is measured correctly.
+- `HUB_OFFICE_REACH_OUT_MIN_MINUTES` goes from 3 to 1.
+- The dry run eval follows the same rule.
+- Two stale lines that said "no daily cap" are corrected in the README and `.env_example`.
+
+## Outcome moved
+
+Replayed on the stored visits since 2026-11-04, without the two box-pile days of 11-15 and 11-16: 6 more visits reach the bar, of 70 to 136 seconds (11-06, two on 11-14, 11-25, 12-03, 12-16). Three visits of 40, 47 and 57 seconds with four or more notes stay below it.
+
+## Current architecture
+
+While a visit had no stored end, its length ran to the current time. The row stays open about two minutes after a person leaves, so a 128 second visit read 190 seconds at the hold (15:33:31Z) and 128 at the retry (15:38:31Z).
+
+## Architecture touched
+
+Hub's office reach-out loop, and one new field in the visit timeline that `orion-sql-writer` stores.
+
+## Files changed
+
+- `services/orion-hub/scripts/office_reach_out.py`: the kept visits, the length rule and the default
+- `services/orion-sql-writer/app/vision_office_sessions.py`, its test and README: `last_at`
+- `config/physiology/families.yaml`: a comment that named 3 minutes
+- `services/orion-hub/app/settings.py`, `.env_example`, `README.md`: 1 minute, and the docs
+- `services/orion-hub/evals/run_office_reach_out_dry_run.py`: same rule, new default
+- `services/orion-hub/tests/test_office_reach_out.py`: six new tests, one changed
+- `services/orion-hub/tests/test_office_reach_out_pg.py`: the new query on a real Postgres
+
+## Schema / bus / API changes
+
+Added: `last_at` inside the `vision_office_session.timeline` JSON. No column, no migration. Hub falls back to `at` on older rows, so deploy order does not matter. Behavior changed: the same length rule picks the visits that post the `perception.office` want, so shorter visits now count there and in its history.
+
+## Env/config changes
+
+- Added, removed, renamed keys: none
+- `HUB_OFFICE_REACH_OUT_MIN_MINUTES`: 3 to 1
+- `.env_example` updated: yes
+- local `.env` synced with `--force-keys`, and `--check` exits 0: yes
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+orion-hub tests/test_office_reach_out.py: 44 passed
+orion-hub tests/test_office_reach_out_pg.py on a throwaway Postgres: 4 passed
+orion-hub tests matching outreach, office or settings: 717 passed, 8 skipped
+orion-sql-writer tests/test_vision_office_sessions.py: 26 passed
+orion/physiology/tests and test_office_session_arcs.py: 440 passed
+With the memory of kept visits removed: 2 failed, 42 passed
+With the old clock rule put back (first commit): 3 failed, 38 passed
+scripts/check_env_template_parity.py: PASS
+```
+
+## Evals run
+
+```text
+Read-only replay of the stored visits through has_story at 3 and at 1 minute: numbers under "Outcome moved".
+run_office_reach_out_dry_run.py was changed but not run against the live database.
+```
+
+## Docker/build/smoke checks
+
+None run. The change is live only after a Hub restart.
+
+## Review findings fixed
+
+- Finding: the length could still shrink, because captions more than 30 seconds after a stored end are dropped. A held message could still be lost.
+  - Fix: a visit that qualified once is kept, also across a Hub restart.
+  - Evidence: `test_a_held_visit_stays_pending_when_it_is_later_measured_shorter`, `test_a_restarted_hub_keeps_a_held_visit_from_its_decision_row`. Both fail without the fix.
+- Finding: a person sitting still under one repeated caption would have qualified up to 10 minutes late.
+  - Fix: `last_at` in the timeline.
+  - Evidence: `test_an_open_visit_with_one_repeated_caption_is_measured_to_the_last_repeat`.
+- Finding: the main regression test passed on the old code.
+  - Fix: the two tests above.
+- Finding: stale wording in `settings.py` and `families.yaml`.
+  - Fix: corrected.
+- Not fixed, low: the dry run eval ignores the 10 minute presence refresh, so it can print a late first time for a long visit. It sends nothing.
+
+## Restart required
+
+```bash
+scripts/safe_docker_build.sh orion-sql-writer up -d --build
+scripts/safe_docker_build.sh orion-hub up -d --build
+```
+
+Juniper's yes is needed first, for each. The local `.env` already says 1, so a Hub restart for any other reason brings in the 1 minute setting before this code is live.
+
+## Risks / concerns
+
+- Severity: low. Concern: more messages. Mitigation: one per visit, and the daily limit of 6 for all messages still holds.
+- Severity: low. Concern: at the first tick after the deploy, visits from the last 12 hours that now qualify can each get a message. Mitigation: count them first and say so in the deploy ask.
+- Severity: low. Concern: until `orion-sql-writer` is deployed, a still person is measured to the last change of caption, so the message can come late.
+- Issues opened: issue #5302. Closed: issue #5197.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

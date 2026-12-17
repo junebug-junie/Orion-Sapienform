@@ -163,6 +163,13 @@ def test_failed_attempts_in_the_decision_log_cap_a_restarted_hub(monkeypatch):
                                "jsonb_set(result_json, '{source}', '\"reading_finding_outreach\"')")
             summary = await _loop(pool, _outreach(monkeypatch, delivered)).tick()
             assert summary["pending"] == 1 and len(delivered) == 1
+            # HELD_SQL on the real table: only this door's rows make a visit count as held.
+            from scripts.office_reach_out import HELD_SQL
+
+            assert await pool.fetch(HELD_SQL, NOW - timedelta(hours=1)) == []
+            await pool.execute("UPDATE endogenous_outreach_decisions SET result_json = "
+                               "jsonb_set(result_json, '{source}', '\"office_reach_out\"')")
+            assert [r["sid"] for r in await pool.fetch(HELD_SQL, NOW - timedelta(hours=1))] == [SID]
         finally:
             await pool.execute("DELETE FROM endogenous_outreach_decisions")
             await pool.close()

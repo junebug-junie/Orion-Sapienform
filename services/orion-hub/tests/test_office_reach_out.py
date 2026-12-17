@@ -175,6 +175,8 @@ class _Conn:
             return [dict(r) for r in self.s["sessions"]]
         if sql == oro.POSTED_SQL:
             return [{"want_id": w} for w in self.s["ledger"] if w in args[0]]
+        if sql == oro.HELD_SQL:
+            return [{"sid": s} for s in self.s.get("held", [])]
         if sql == oro.FAILURES_SQL:
             return self.s.get("failures", [])
         if sql == oro.CLAIM_SQL:
@@ -355,7 +357,43 @@ def test_a_visit_under_the_minimum_never_becomes_pending_while_its_end_is_unknow
         assert asyncio.run(loop.tick())["pending"] == 0 and composed == [] and rows == []
 
 
-def test_a_visits_length_never_shrinks_when_its_end_is_stored():
+def _shrinking(*, closed):
+    """Four captions by 45 s and one at 85 s, after the person left view at 50 s: sql-writer drops the last
+    one when the end is stored (its 30 s slack), so the visit reads 85 s open and 50 s closed."""
+    tl = [{"at": (T0 + timedelta(seconds=s)).isoformat(), "text": f"activity {s}", "repeats": 1, "event_id": f"e{s}"}
+          for s in ((5, 15, 25, 45) if closed else (5, 15, 25, 45, 85))]
+    end = T0 + timedelta(seconds=50) if closed else None
+    return _session(end=end, status="closed" if closed else "open", timeline=tl)
+
+
+def test_a_held_visit_stays_pending_when_it_is_later_measured_shorter(monkeypatch):
+    loop, outreach, state, _, _, delivered, _ = _setup(monkeypatch, sessions=[_shrinking(closed=False)])
+    loop.min_minutes = 1.0
+    outreach.register_connection("c1", asyncio.Queue(), {})
+    outreach.note_busy("c1")
+    assert [r["reason"] for r in asyncio.run(loop.tick())["results"]] == ["turn_in_flight"]
+    state["sessions"][0] = _shrinking(closed=True)
+    outreach.note_idle("c1")
+    assert [r["reason"] for r in asyncio.run(loop.tick())["results"]] == ["sent"] and len(delivered) == 1
+
+
+def test_a_restarted_hub_keeps_a_held_visit_from_its_decision_row(monkeypatch):
+    for held, pending in (([], 0), ([SID], 1)):
+        loop, _, state, _, _, delivered, _ = _setup(monkeypatch, sessions=[_shrinking(closed=True)])
+        loop.min_minutes = 1.0
+        state["held"] = held
+        assert asyncio.run(loop.tick())["pending"] == pending and len(delivered) == pending
+
+
+def test_an_open_visit_with_one_repeated_caption_is_measured_to_the_last_repeat():
+    from scripts.office_reach_out import duration_sec
+
+    tl = _tl()
+    tl[-1] = {**tl[-1], "repeats": 20, "last_at": (T0 + timedelta(minutes=9)).isoformat()}
+    assert duration_sec(_session(status="open", end=None, timeline=tl), T0 + timedelta(hours=1)) == 540.0
+
+
+def test_the_live_visit_is_not_counted_to_the_clock_while_open():
     from scripts.office_reach_out import duration_sec
 
     late = datetime(2026, 12, 16, 15, 34, tzinfo=timezone.utc)

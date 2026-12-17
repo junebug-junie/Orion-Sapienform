@@ -10,7 +10,7 @@ office visit with ``who`` (the camera prior's "probably Juniper", or a match), a
 of the camera's activity captions with their frame times.
 
 A visit has a STORY when its timeline holds at least ``min_entries`` entries and it has lasted at least
-``min_minutes``, measured to the last time the camera saw someone (1 minute since 2026-12-16, was 3: Juniper,
+``min_minutes``, measured to the last presence row or caption (1 minute since 2026-12-16, was 3: Juniper,
 "change to 1 min not 3"; live 2026-11-05: Juniper's 7-minute visit reached 4 entries 23 s in; visits with no
 captions never qualify). A visit with a story does
 two independent things:
@@ -110,6 +110,14 @@ WHERE table_schema = current_schema() AND table_name = 'vision_office_session' A
 POSTED_SQL = ("SELECT DISTINCT want_id FROM want_ledger WHERE reason <> 'physiology_unavailable' "
               "AND want_id = ANY($1::text[]) AND decided_at >= $2")
 
+# The visits already judged to have a story: a decision row is only written for one. Read once per process,
+# so a visit held before a Hub restart stays pending even if it now measures short.
+HELD_SQL = """
+SELECT DISTINCT result_json->>'office_session_id' AS sid
+FROM endogenous_outreach_decisions
+WHERE decided_at >= $1 AND result_json->>'source' = 'office_reach_out'
+"""
+
 FAILURES_SQL = """
 SELECT result_json->>'office_session_id' AS sid, count(*) AS n
 FROM endogenous_outreach_decisions
@@ -167,14 +175,15 @@ def session_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def duration_sec(session: Mapping[str, Any], now: datetime) -> float:
-    """Seconds from the start to the last time the camera saw someone (a presence row or a caption), never
-    to the clock: an open visit counted to ``now`` shrank when its end was stored, and a message held in
-    between was lost (issue #5302, 2026-12-16: 190 s at the hold, 128 s at the retry)."""
+    """Seconds from the start to the last presence row or caption of someone, never to the clock: the row
+    stays open about 2 minutes after the person left, and that wait is not part of the visit. It can still
+    shrink a little (captions over 30 s after a stored end are dropped), so a visit that once had a story
+    is kept by ``OfficeReachOut._qualified``, not by this number (issue #5302)."""
     start = session.get("started_at")
     if start is None:
         return 0.0
     seen = [session.get("ended_at"), session.get("last_seen_at"),
-            *(_ts(e.get("at")) for e in session.get("timeline") or [])]
+            *(_ts(e.get("last_at") or e.get("at")) for e in session.get("timeline") or [])]
     end = max((t for t in seen if t is not None), default=start)
     return max(0.0, (min(end, now) - start).total_seconds())
 
@@ -461,6 +470,8 @@ class OfficeReachOut:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._posted: set[str] = set()
         self._failures: dict[str, int] = {}
+        self._qualified: set[str] = set()   # visits that once had a story: kept pending until told or too old
+        self._held_read = False             # HELD_SQL read once, after a restart
         self._blocked_logged: set[tuple[str, str]] = set()
         self._task: Optional[asyncio.Task] = None
         self.last_tick: dict[str, Any] = {}
@@ -540,6 +551,13 @@ class OfficeReachOut:
                                    "services/orion-sql-db/manual_migration_vision_office_session_reach_out_v1.sql")
                     pending = []
                 else:
+                    if not self._held_read:
+                        try:
+                            self._qualified |= {str(r["sid"]) for r in await conn.fetch(
+                                HELD_SQL, now - self.lookback - timedelta(days=1)) if r["sid"]}
+                            self._held_read = True
+                        except Exception:  # noqa: BLE001 -- retried next tick; new visits still qualify
+                            logger.warning("office_reach_out_held_unread", exc_info=True)
                     pending = self._pending(sessions, now)
                 if pending:
                     failures: dict[str, int] = {}
@@ -565,10 +583,12 @@ class OfficeReachOut:
     def _pending(self, sessions: Sequence[Mapping[str, Any]], now: datetime) -> list[Mapping[str, Any]]:
         # Only visits the camera placed Juniper in: a visit of someone else alone is not "what are YOU up
         # to", and an unknown visitor alone already has step B's "Who is this?" card.
+        # A visit that once had a story keeps it: a held message must survive its visit being measured again.
+        self._qualified |= {s["session_id"] for s in sessions
+                            if has_story(s, now, min_entries=self.min_entries, min_minutes=self.min_minutes)}
         return [s for s in sessions
                 if s["reached_out_at"] is None and s["started_at"] is not None and juniper_basis(s) is not None
-                and s["started_at"] >= now - self.lookback
-                and has_story(s, now, min_entries=self.min_entries, min_minutes=self.min_minutes)]
+                and s["started_at"] >= now - self.lookback and s["session_id"] in self._qualified]
 
     async def _post_wants(self, plan: Sequence[Mapping[str, Any]], posted_ids: set[str],
                           sessions: Sequence[Mapping[str, Any]]) -> dict[str, int]:

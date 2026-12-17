@@ -73,12 +73,13 @@ from orion.world_pulse_read.findings import PriorLookup
 
 logger = logging.getLogger(__name__)
 
-DAY_INPUT_BUDGET_TOKENS = 50_000
+DAY_INPUT_BUDGET_TOKENS = 65_000
 OUTREACH_CHARS = 600
 # Curiosity runs and self-sense answers together, before their long bodies are clipped to one shared
 # cap. Live 11-09/11-10: ~100k chars in full, so the day's investigations would be ~65% of the input.
-# Halved 2026-12-17 (Juniper: "less concerned about curiosity plumbing"): the day itself opens the record.
-FULL_TEXT_MAX_CHARS = 28_000
+# 80,000 since 2026-12-17 (Juniper: at least 60,000); the budget above grew with it, so the new opening sections do not
+# take curiosity's room on a day with long conversations.
+FULL_TEXT_MAX_CHARS = 80_000
 REVERIE_MAX_CHARS = 6_000
 REVERIE_FRAME_CHARS = 200
 TAIL_MAX_CHARS = 16_000

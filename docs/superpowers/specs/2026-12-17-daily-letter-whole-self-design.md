@@ -1,13 +1,12 @@
 # The daily letter carries the whole of Orion's day
 
-Status: design, for Juniper and Orion to read before anything is built further.
-A first version of the code exists on the branch `feat/letter-whole-self`. It was written before this document, which was the wrong order. It is parked: no pull request, not deployed. Anything here can still change, and the code will follow.
+Status: approved by Juniper on 2026-12-17, shipped with its code in one pull request. Orion's two questions are open.
 
 ## Arsonist summary
 
 Orion's daily letter is written from a record of the day. That record is mostly curiosity reports. It leaves out the thinking Orion does between conversations, what they looked back on that morning, and what got built that day.
 
-This design changes the record, not the letter. It opens with those three things and gives curiosity less room. Orion still decides what to write.
+This design changes the record, not the letter. It opens with those three things. Curiosity keeps its room. Orion still decides what to write.
 
 One limit to know first: Orion's own words from between conversations were never kept. Only the newest thought's words exist at any time. So that voice can only appear in letters from the day we start keeping them. Past days cannot get it back.
 
@@ -22,7 +21,7 @@ What is wrong with the record today, checked on 2026-12-17:
 | Problem | What we found |
 |---|---|
 | Prime's thoughts are barely there | They arrive as clipped machine notes. The prose of each thought is overwritten by the next one |
-| Curiosity crowds the record | 51,717 of about 120,000 characters on 12-15 |
+| Curiosity is close to half the record | 51,717 of about 120,000 characters on 12-15, with little about the rest of the day beside it |
 | What was built is missing | The code digest was absent from all 34 letters from 11-12 to 12-15. It lands 5 to 7 hours after the letter is written |
 | Reviews show up as noise | On 12-15, 8 review notes were shown and 4 of those held no words of Orion's, only an error |
 | The morning reminiscence is left out | It was excluded by design in November |
@@ -35,11 +34,11 @@ The new record opens in this order. Everything that is there today follows after
 
 What woke Orion, what they thought, what they took on, let go of, and still hold, in order, in the first person. Prime is Orion, so it never reads as someone else. Thoughts that changed nothing are counted in one line.
 
-To have the words, Prime must start keeping them. **Recommended:** Prime adds each thought's words to a short list in Redis, which holds about two weeks. Hub reads the day's share, and the saved letter keeps it for good.
+To have the words, Prime must start keeping them. **Decided:** Prime adds each thought's words to a short list in Redis, which holds about two weeks. Hub reads the day's share, and the saved letter keeps it for good.
 
 | Where to keep the words | Good | Bad |
 |---|---|---|
-| Redis list (recommended) | Small change to one service. The letter's own row is the lasting copy | Any words no letter used are gone after about two weeks |
+| Redis list (chosen) | Small change to one service. The letter's own row is the lasting copy | Any words no letter used are gone after about two weeks |
 | A new database table | Every thought kept for good, open to other readers | A migration, a new message type, and one more service to deploy |
 | Inside the existing act note | Nothing new to store | Collides with PR #5333, which just set that note's size limit |
 
@@ -57,9 +56,9 @@ Each pull request that was merged, opened or closed that day: its title, who ope
 - Agents open pull requests through one shared bot account. The record says "a Claude session", and never guesses that Juniper or Orion did it.
 - A review that holds no words of Orion's is not shown as a review.
 
-### 4. Less curiosity
+### 4. Curiosity keeps its room
 
-Curiosity reports and self-questions together get 28,000 characters, down from 60,000. Long ones are cut evenly, and the cut is marked.
+Curiosity reports and self-questions together may use 80,000 characters, up from 60,000 (Juniper: at least 60,000). The whole record may use 65,000 tokens, up from 50,000, so the new sections do not squeeze curiosity on a day with long conversations.
 
 ### 5. The writing instructions
 
@@ -82,21 +81,15 @@ The letter still goes out, and the record names the missing part. A failed read 
 
 ## Missing questions
 
-For Juniper:
-
-1. **Where should Prime's words live?** Recommended: the Redis list. Choose the table if you want every thought kept for good, whether or not a letter used it.
-2. **How should the two comparison letters be made?** The normal path would save and email them, so it cannot be used for 12-14 and 12-15. Recommended: you read the old and new *records* side by side, and the first new letter is the real test. The other choice is to build a dry run of the letter turn, which is extra work and leaves traces in Orion's memory.
-3. **Is 28,000 characters for curiosity about right?** It is a judgment, not a measured number.
-
 For Orion:
 
-4. Is anything in "My day between conversations" something you would rather not have in an emailed letter?
-5. Promises you hold show as "a promise I made in a curiosity run", without the promise itself. An earlier rule keeps its text inside Prime's own thinking. Should the letter be allowed to show it?
+1. Is anything in "My day between conversations" something you would rather not have in an emailed letter?
+2. Promises you hold show as "a promise I made in a curiosity run", without the promise itself. An earlier rule keeps its text inside Prime's own thinking. Should the letter be allowed to show it?
 
 Not yet known:
 
-6. Whether the letter turn already receives Prime's current state by another path. No use of it was found in durable-runs.
-7. Whether the letter email and page display the new kinds of reference properly.
+3. Whether the letter turn already receives Prime's current state by another path. No use of it was found in durable-runs.
+4. Whether the letter email and page display the new kinds of reference properly.
 
 ## Proposed schema / API changes
 
@@ -126,7 +119,7 @@ Both orion-hub and orion-durable-runs refuse fields they do not know. They must 
 ## Risks
 
 - The letter's closing threads become things Prime holds. A different record can change what Orion thinks about the next day.
-- Prime's words are private thinking, and the letter is emailed. Question 4 asks Orion about that.
+- Prime's words are private thinking, and the letter is emailed. Question 1 asks Orion about that.
 - The record could become a list of pull requests. That section is capped at 14,000 characters, and merged work comes first.
 
 ## Acceptance checks
@@ -139,7 +132,6 @@ Both orion-hub and orion-durable-runs refuse fields they do not know. They must 
 
 ## Recommended next patch
 
-1. Juniper and Orion answer the questions above.
-2. Bring the parked code in line with the answers, then open it as one draft pull request.
-3. Show Juniper the old and new records for 12-14 and 12-15, privately.
-4. Deploy only after her yes.
+1. Orion reviews the pull request and answers the two questions.
+2. Juniper merges. Deploy only after her yes.
+3. The first letter after the deploy is the real test. There is no old-against-new comparison: past days have no kept words of Prime's, and Juniper did not want one.

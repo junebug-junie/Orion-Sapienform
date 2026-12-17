@@ -32,7 +32,8 @@ Orion can read their own choices: the choice id, the lane, the time, what was pi
 - The live safety check now expects this grant, so losing it fails the check.
 - The sky trail reads the view by its full name.
 - The live safety check also reads the view itself, every row: its columns, the fields inside each option, and the option order.
-- Hub's dossier drops `situation` and `chosen_market_rank` too, as a second guard.
+- `dig sky personality_choice:<id>` opens one choice: what was picked and every option. The link on a choice event now opens too, and so do the older one-per-run curiosity ids.
+- Hub's dossier of a choice row drops `situation` and `chosen_market_rank`, the same as the view. This only avoids adding a new place to read them: `personality_evidence` already shows both.
 - A new test applies the grant file to the real table's shape in a real Postgres, reads it as Orion's login, then breaks the view by hand four ways.
 
 ## Outcome moved
@@ -53,6 +54,7 @@ One database view and grant. No service contract, bus channel or stored row chan
 - `tests/test_orion_readonly_personality_choice_grant_sql.py`: named columns only, and the stored order does not show
 - `scripts/check_orion_readonly_blind_live.py`: the check expects the grant, and checks the live view's shape
 - `tests/test_orion_readonly_blind_and_sky_sources_sql.py`: the check fails when that shape is wrong
+- `orion/sky_trail/` (refs, resolve, hops, retention) and `orion/dig/sky.py`: the new way to open a choice
 - `orion/sky_trail/blind.py`: the dossier guard
 - `orion/sky_trail/relations.py`: the trail uses the view
 - `.github/workflows/orion-readonly-blind-guard.yml`: runs the new test
@@ -72,7 +74,9 @@ None.
 ## Tests run
 
 ```text
-Throwaway Postgres (the live image), the two SQL test files and orion/sky_trail/tests: 97 passed, none skipped
+Throwaway Postgres (the live image), the two SQL test files and orion/sky_trail/tests: 97 passed, none skipped. After round 2, with orion/dig/tests added: 785 passed, 4 skipped (they need Postgres; the one for this view passed on a throwaway one).
+Hub's own page tests: 44 passed.
+Live, as Orion's login: a choice event, the choice it names, and an old curiosity id all open.
 ```
 
 ## Evals run
@@ -107,7 +111,8 @@ same 5 recall_telemetry columns (issue #4356).
 
 ```text
 The view needs no restart and is live.
-The dossier half needs orion-hub rebuilt after merge. Until then Hub's dossier reads the whole table. That deploy needs Juniper's yes.
+The dossier half needs orion-hub (the page) and orion-harness-governor (Orion's own `dig sky`) rebuilt after merge.
+Until then both run the old code. That deploy needs Juniper's yes.
 ```
 
 ## Risks / concerns

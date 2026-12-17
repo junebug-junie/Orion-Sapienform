@@ -134,6 +134,8 @@ SELECT CASE
          WHERE table_schema = 'orion_scope' AND table_name = 'personality_choice')
        IS DISTINCT FROM 'choice_id,lane,occurred_at,declined_all,chosen,alternatives' THEN 'columns'
   WHEN EXISTS (SELECT 1 FROM field WHERE name NOT IN ('key', 'text', 'detail')) THEN 'option fields'
+  WHEN EXISTS (SELECT 1 FROM option WHERE coalesce(key, '') = '') THEN 'option without a key'
+  WHEN EXISTS (SELECT 1 FROM {CHOICE_VIEW} WHERE alternatives = '[]'::jsonb) THEN 'choice without options'
   WHEN EXISTS (SELECT 1 FROM option a JOIN option b ON b.choice_id = a.choice_id AND b.n = a.n + 1
                 WHERE b.key COLLATE "C" < a.key COLLATE "C") THEN 'option order'
   ELSE 'ok' END

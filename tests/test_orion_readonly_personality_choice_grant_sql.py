@@ -92,7 +92,12 @@ def test_the_real_file_on_the_real_table_and_the_live_check_that_guards_it() -> 
             assert verdict_after(("c.declined_all,", "c.declined_all, c.situation,")) == "columns"
             assert verdict_after(("'detail', o->>'detail'", "'detail', o->>'detail', 'market_rank', o->>'market_rank'")) == "option fields"
             assert verdict_after(("'detail', c.chosen->>'detail'", "'detail', c.chosen->>'detail', 'x', 1")) == "option fields"
-            assert verdict_after(("ORDER BY (o->>'key') COLLATE \"C\", (o->>'text') COLLATE \"C\"", "")) == "option order"
+            assert verdict_after(("ORDER BY (o->>'key') COLLATE \"C\", (o->>'text') COLLATE \"C\"", "ORDER BY (o->>'key') DESC")) == "option order"
+            for bad, reason in (([{"text": "no key"}], "option without a key"), ({"not": "a list"}, "choice without options")):
+                cur.execute("SAVEPOINT bad")
+                cur.execute("UPDATE public.personality_choice SET alternatives = %s WHERE choice_id = '3'", (json.dumps(bad),))
+                assert verdict_after() == reason
+                cur.execute("ROLLBACK TO SAVEPOINT bad")
     finally:
         conn.rollback()
         conn.close()

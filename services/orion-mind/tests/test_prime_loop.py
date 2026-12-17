@@ -870,3 +870,12 @@ def test_one_runtime_contest_pass_cannot_open_more_than_four_promises_a_day():
     rep = rt._run_contest(T0)
     assert rep.seated == ["4444444444444444"]
     assert [w.concern_id for w in rt.state.waiting] == ["5555555555555555"]
+
+
+def test_the_ledger_stores_the_longest_note_prime_may_send():
+    """Issue #5321: the ledger cut at 500, and why Prime woke is the note's last part. 120: the ledger's own words in front
+    of a failed thought's note while the body rests (act_ledger.RESTING_VOID_NOTE)."""
+    from app.prime_loop import PrimeRuntime
+    from orion.grammar.acts import ACT_NOTE_MAX
+
+    assert PrimeRuntime.note_cap + 120 <= ACT_NOTE_MAX

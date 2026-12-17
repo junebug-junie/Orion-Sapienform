@@ -74,6 +74,7 @@ from orion.grammar.act_cost_ids import (
     reading_hold_ids,
 )
 from orion.grammar.act_energy_fill import act_energy_cost
+from orion.grammar.acts import ACT_NOTE_MAX
 from orion.grammar.promise_acts import (
     EXPIRED_NOTE as PROMISE_EXPIRED_NOTE,
     PROMISE_SIGNAL,
@@ -813,7 +814,7 @@ def close_act(
     if value == 0.0 and outcome.source == "producer" and _rest_excuses(opened_at_row, observed_at, said_then=True):
         # "Nothing made" while the body that makes it was powered down on purpose: censored, not a miss. This is the
         # one place every producer's close passes, so no organ has to know about rest to be graded fairly.
-        outcome = outcome.model_copy(update={"note": f"{RESTING_VOID_NOTE}: {outcome.note or ''}"[:500]})
+        outcome = outcome.model_copy(update={"note": f"{RESTING_VOID_NOTE}: {outcome.note or ''}"[:ACT_NOTE_MAX]})
     note = outcome.note or ""
     if signal_at_open == OUTPUT_USED_SIGNAL and outcome.source == "producer":
         # The producer can only say the output exists. Whether another organ used it is the resolver's
@@ -977,7 +978,7 @@ def close_act(
         {
             "value": value,
             "source": outcome.source,
-            "note": note[:500],
+            "note": note[:ACT_NOTE_MAX],
             "error": error,
             "nats": nats,
             "surprise_kind": surprise_kind,

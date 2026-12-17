@@ -46,6 +46,10 @@ from orion.schemas.grammar import (
     GrammarProvenanceV1,
 )
 
+# The longest close note the ledger stores (grammar_acts.outcome_note). The writer (orion/grammar/act_ledger.py) and every
+# producer's ``note_cap`` share this number, so a note a producer may send is never cut again on its way in (issue #5321).
+# Prime's thought note is the longest: 4,014 characters, with why it woke as its last part, so a cut loses that first.
+ACT_NOTE_MAX = 4200
 JUNIPER_REPLY_HORIZON_SEC = 1800.0
 JUNIPER_REPLY_BASIS = (
     "juniper_replied by 1800s: median time from Orion's reply to Juniper's next turn start over 60d "
@@ -164,7 +168,8 @@ def act_closed_event(
     source_service: str,
     source_component: str,
     note: str = "",
-    # How much of the note is kept. Prime's thought act lists up to 12 episode ids after its 500-character note.
+    # How much of the note is kept, at most ACT_NOTE_MAX. Prime's thought act lists up to 12 episode ids after its
+    # 500-character note, then why it woke.
     note_cap: int = 500,
     # False when the act could not run (ActOutcomeV1.ran), from the producer's structured state; None = not said.
     ran: bool | None = None,
@@ -177,7 +182,7 @@ def act_closed_event(
 ) -> GrammarEventV1:
     ts = at or _now()
     closed = act.model_copy(update={
-        "outcome": ActOutcomeV1(value=1.0 if produced else 0.0, observed_at=ts, source="producer", note=note[:note_cap],
+        "outcome": ActOutcomeV1(value=1.0 if produced else 0.0, observed_at=ts, source="producer", note=note[:min(note_cap, ACT_NOTE_MAX)],
                                 **({"ran": False} if ran is False else {})),
         "cost": cost,
     })

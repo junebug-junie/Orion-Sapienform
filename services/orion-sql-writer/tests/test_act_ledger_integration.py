@@ -136,6 +136,39 @@ def test_open_then_producer_close_grades_into_l10(session):
     assert row2["predicted"] == pytest.approx(mean) and row2["predicted_n"] == 1 and row2["cold_start"] is False
 
 
+def _prime_note():
+    """The longest note Prime may send: 500 characters, the episodes shown, and a wake with more waiting than fits."""
+    from orion.prime.stretch import SHOWN_NOTE_MAX
+    from orion.prime.wake import WAKE_DATA_CAP, change, wake_fields, wake_note
+
+    at = datetime.now(timezone.utc)
+    changes = [change("x", code="promise_made", ref=f"act:{i:02d}" + "r" * 180, at=at) for i in range(20)]
+    wake = wake_note(wake_fields(changes))
+    assert WAKE_DATA_CAP - 300 < len(wake)
+    return f"{'w' * 500} | {'s' * SHOWN_NOTE_MAX}{wake}"
+
+
+@pytest.mark.parametrize("resting", [False, True])
+def test_a_long_prime_note_reaches_the_chronicle_with_why_it_woke(session, monkeypatch, resting):
+    """Issue #5321: the ledger kept 500 characters, so the wake data at the note's end never reached the chronicle."""
+    from orion.grammar import act_ledger
+    from orion.temporal_self.sources import prime_thought
+
+    if resting:  # a thought that failed while its body rested: the void word goes in front, and nothing falls off the end
+        monkeypatch.setattr(act_ledger, "_rest_excuses", lambda *a, **k: True)
+    note = _prime_note()
+    act = build_act(actor="prime", verb="infer", key=f"t-{resting}", signal_id="artifact_produced", horizon_sec=780.0, basis="b")
+    common = dict(source_service="orion-mind", source_component="prime")
+    apply_grammar_trace_batch(session, [act_opened_event(act, **common)])
+    apply_grammar_trace_batch(session, [act_closed_event(act, produced=not resting, note=note, note_cap=len(note), **common)])
+    row = dict(_row(session, act.act_id))
+    assert row["outcome_note"].endswith(note) and len(row["outcome_note"]) > 500
+    assert row["outcome_note"].startswith("void:") is resting
+    payload = prime_thought(row).payload
+    assert (payload["wake_road"], payload["wake_reason"]) == ("change", "promise_made")
+    assert "wake_unreadable" not in payload and payload["wake_also"]
+
+
 def test_second_close_and_replay_do_not_double_count(session):
     act = _make_act()
     apply_grammar_trace_batch(session, [act_opened_event(act, source_service="orion-thought", source_component="t")])

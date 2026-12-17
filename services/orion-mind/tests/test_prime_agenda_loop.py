@@ -714,7 +714,11 @@ def client(rt, monkeypatch, host):
     if rt is not None:  # conftest loads ``app`` anew for each test, and this loop's class is from the first load
         monkeypatch.setattr(main, "AgendaUnread", type(rt).agenda_view.__globals__["AgendaUnread"])
     monkeypatch.setattr(main, "gateway", lambda: "172.18.0.1")
-    return TestClient(main.app, client=(host, 5))
+
+    async def from_host(scope, receive, send):  # CI's Starlette has no ``TestClient(client=...)``
+        await main.app({**scope, "client": (host, 5)} if scope["type"] == "http" else scope, receive, send)
+
+    return TestClient(from_host)
 
 
 def test_the_agenda_route_tells_unread_from_empty(monkeypatch):

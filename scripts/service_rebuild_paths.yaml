@@ -126,6 +126,15 @@ start_before:
     - orion-mind
   orion-harness-governor:
     - orion-mind
+  # These read its thoughts, its agenda or its messages, and must know the Stage D shapes first (issue #5158).
+  orion-explorer:
+    - orion-mind
+  orion-prediction:
+    - orion-mind
+  orion-thought:
+    - orion-mind
+  orion-cortex-exec:
+    - orion-mind
 
 # Single files at repo root with no runtime docker effect.
 skip_exact:

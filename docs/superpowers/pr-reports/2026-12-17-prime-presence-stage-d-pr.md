@@ -185,22 +185,11 @@ Each part was reviewed alone, then the whole branch by a subagent. The findings 
 
 ## Restart required
 
-Each step waits for Juniper's yes. A pull on the primary checkout applies migrations and starts rebuilds by itself, in its own order, so steps 1 and 2 come first and the pull must not start orion-mind before the others.
+Each step waits for Juniper's yes. Steps 1 and 2 come before the pull. The gate refuses orion-durable-runs without its grant, but the same pull would still start orion-mind.
 
-1. Migration: `services/orion-sql-db/manual_migration_prime_agenda_v1.sql`.
-2. Grants: `scripts/sql/2026-12-16_grant_orion_durable_runs_prime_agenda.sql` and `scripts/sql/2026-12-16_grant_orion_readonly_prime_agenda.sql`, then `python3 scripts/check_orion_readonly_blind_live.py`.
-3. The readers, in any order, then orion-mind **last**:
-
-```bash
-scripts/safe_docker_build.sh orion-durable-runs up -d --build
-scripts/safe_docker_build.sh orion-hub up -d --build
-scripts/safe_docker_build.sh orion-harness-governor up -d --build
-scripts/safe_docker_build.sh orion-explorer up -d --build
-scripts/safe_docker_build.sh orion-prediction up -d --build
-scripts/safe_docker_build.sh orion-thought up -d --build
-scripts/safe_docker_build.sh orion-cortex-exec up -d --build
-scripts/safe_docker_build.sh orion-mind up -d --build
-```
+1. Migration, from the merged commit (`git show origin/main:<file>`): `services/orion-sql-db/manual_migration_prime_agenda_v1.sql`.
+2. Grants, the same way: `scripts/sql/2026-12-16_grant_orion_durable_runs_prime_agenda.sql` and `scripts/sql/2026-12-16_grant_orion_readonly_prime_agenda.sql`, then `python3 scripts/check_orion_readonly_blind_live.py`.
+3. One `git pull` on the primary checkout. It rebuilds 27 services on athena and none on circe (planner run on 2026-12-17, before the merge; other merged work can add to it). `start_before` in `scripts/service_rebuild_paths.yaml` now starts all seven readers before orion-mind: orion-cortex-exec, orion-durable-runs, orion-explorer, orion-harness-governor, orion-hub, orion-prediction and orion-thought. It orders them only: when a reader fails to build, orion-mind still starts. So read the run log for a failed reader at once, and finish it with `scripts/rebuild_services_from_git_diff.sh --services "<name>"`.
 
 4. `python3 scripts/check_sentinel_guard_live.py`.
 

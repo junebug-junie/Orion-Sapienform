@@ -122,8 +122,10 @@ def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
 
 
 def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), fallback="0", viewdef="ok",
-          view_strip=(), window="closed|0|7", mode="open|7|7"):
+          view_strip=(), window="closed|0|7", mode="open|7|7", choices="ok"):
     def read(q: str) -> list[str]:
+        if "orion_scope.personality_choice" in q:
+            return [choices]
         if "exploration_mode" in q:
             return [mode]
         if "experience_blind_window" in q:
@@ -191,6 +193,7 @@ def test_gate_fails_on_each_kind_of_problem(capsys):
         "unnamed_grant": _fake([], readable=sorted(rel | {"public.secret_table"})),
         "unswept": _fake([], readable=sorted(rel), sweep=(False, [])),
         "fallback_view": _fake([], readable=sorted(rel), viewdef="no-left"),
+        "choice_view": _fake([], readable=sorted(rel), choices="option fields"),
     }
     for kind, (read, run) in cases.items():
         assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1, kind

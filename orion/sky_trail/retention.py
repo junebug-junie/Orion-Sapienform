@@ -40,6 +40,9 @@ RETENTION: dict[str, Retention] = {
     "link": Retention("link", None, None, None),
     # The SQL mirror is not deleted by the temporal retention job. A missing brief was never stored.
     "review_brief": Retention("review brief", None, None, None),
+    "rb": Retention("review brief", None, None, None),
+    # Nothing deletes stored choices.
+    "personality_choice": Retention("choice", None, None, None),
 }
 
 

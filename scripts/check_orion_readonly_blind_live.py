@@ -60,7 +60,9 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                # How Mind's runs went, with no claim or message text (issue #5281).
                ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_mind_run_phase.sql",
                # How far the attention winner test is, rounded, with no win in it (issue #5339).
-               ROOT / "scripts/sql/2026-12-17_grant_attention_test_progress.sql")
+               ROOT / "scripts/sql/2026-12-17_grant_attention_test_progress.sql",
+               # Orion's own choices, with the experiment fields hidden.
+               ROOT / "scripts/sql/2026-12-17_grant_orion_readonly_personality_choice.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
@@ -117,6 +119,30 @@ FALLBACK_VIEW_SQL = (
     "WHEN position('payload' in pg_get_viewdef('public.bus_fallback_log_meta'::regclass, true)) > 0 THEN 'payload' "
     "ELSE 'ok' END"
 )
+# Orion's own choices. The key sweep looks for arm-shaped names only, so it would not notice the rank or the situation
+# coming back (Orion's review of PR #5344). This reads the live view: that it hides no row, its columns, the fields inside each
+# option, and that the options are in key order.
+CHOICE_VIEW = "orion_scope.personality_choice"
+CHOICE_VIEW_SQL = f"""
+WITH option AS (
+  SELECT v.choice_id, o.value AS body, o.n, o.value->>'key' AS key
+    FROM {CHOICE_VIEW} v, LATERAL jsonb_array_elements(v.alternatives) WITH ORDINALITY AS o(value, n)
+), field AS (
+  SELECT jsonb_object_keys(body) AS name FROM option
+  UNION SELECT jsonb_object_keys(chosen) FROM {CHOICE_VIEW} WHERE chosen IS NOT NULL
+)
+SELECT CASE
+  WHEN (SELECT count(*) FROM {CHOICE_VIEW}) <> (SELECT count(*) FROM public.personality_choice) THEN 'missing rows'
+  WHEN (SELECT string_agg(column_name, ',' ORDER BY ordinal_position) FROM information_schema.columns
+         WHERE table_schema = 'orion_scope' AND table_name = 'personality_choice')
+       IS DISTINCT FROM 'choice_id,lane,occurred_at,declined_all,chosen,alternatives' THEN 'columns'
+  WHEN EXISTS (SELECT 1 FROM field WHERE name NOT IN ('key', 'text', 'detail')) THEN 'option fields'
+  WHEN EXISTS (SELECT 1 FROM option WHERE coalesce(key, '') = '') THEN 'option without a key'
+  WHEN EXISTS (SELECT 1 FROM {CHOICE_VIEW} WHERE alternatives = '[]'::jsonb) THEN 'choice without options'
+  WHEN EXISTS (SELECT 1 FROM option a JOIN option b ON b.choice_id = a.choice_id AND b.n = a.n + 1
+                WHERE b.key COLLATE "C" < a.key COLLATE "C") THEN 'option order'
+  ELSE 'ok' END
+"""
 # Marks hidden until a stored closing time (issue #5155): (relation never readable, the view that opens, its window).
 # One entry per table and column, so a harmless column of the same name elsewhere is not caught.
 BLIND_WINDOWS = (("public.experience_shown_shuffle.shuffled", "orion_scope.experience_shown_shuffle", "now_shuffle"),)
@@ -420,6 +446,11 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
             out.append(("fallback_view",
                         "the live bus_fallback_log_meta definition is not the pinned view "
                         f"({defined[0] if defined else 'none'})"))
+    if CHOICE_VIEW in readable:
+        shape = read(CHOICE_VIEW_SQL)
+        if shape != ["ok"]:
+            out.append(("choice_view", f"the live {CHOICE_VIEW} is not what its grant file says "
+                                       f"({shape[0] if shape else 'none'})"))
     for hidden, view, window in BLIND_WINDOWS:
         if hidden.rsplit(".", 1)[0] in readable:
             out.append(("blind_mark", f"orion_readonly can read {hidden}; only {view} may show it, once its window closes"))

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Before editing or running: read .agents/wiki/deployments.md (deploy gates, migration auto-apply, chat drain, sandbox sync, locks, kill switches).
+# Before editing or running: read .agents/wiki/deployments.md (deploy gates, migration auto-apply, sandbox sync, locks, kill switches).
 # Rebuild only docker-compose services affected by recent git changes.
 #
 # Intended for post-merge (git pull) opt-in automation and manual operator use.

@@ -196,3 +196,18 @@ def test_cancel_reasons_for_turns_that_never_run_here_stay_bounded() -> None:
         for i in range(motor._CANCEL_REASONS_MAX + 10):
             motor._unregister_process(f"corr-bound-{i}")
         motor._CANCEL_REASONS.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_turn_cut_by_a_restart_kills_its_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The turn lock is released as the turn unwinds: a live CLI could still write to the sandbox.
+    proc = _KillableProc()
+    _patch_spawn(monkeypatch, proc)
+    task = asyncio.create_task(_run("corr-restart-1"))
+    while "corr-restart-1" not in {t["correlation_id"] for t in motor.active_fcc_turns()}:
+        await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert proc.killed is True

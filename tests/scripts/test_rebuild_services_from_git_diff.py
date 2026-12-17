@@ -124,9 +124,6 @@ def _run(
     safe_build.write_text(
         "#!/bin/sh\n"
         + ("cat >/dev/null\n" if safe_build_reads_stdin else "")
-        + 'if [ "$ORION_SAFE_BUILD_PREFLIGHT_ONLY" = "1" ]; then\n'
-        + '  printf "PREFLIGHT %s\\n" "$*" >> "$REBUILD_TEST_CAPTURE"; exit "${FAKE_PREFLIGHT_RC:-0}"\n'
-        + 'fi\n'
         + "printf '%s\\n' \"$*\" >> \"$REBUILD_TEST_CAPTURE\"\n"
         + 'case "$*" in *" build") exit "${FAKE_BUILD_RC:-0}";; esac\n'
         + (safe_build_body or "")

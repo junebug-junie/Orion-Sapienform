@@ -12,6 +12,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, Iterable, List, Mapping, Optional, Tuple
 
@@ -2360,6 +2361,12 @@ async def _drive_fcc_turn(
             "error_code": "fcc_spawn_failed",
         }
         return
+    except asyncio.CancelledError:
+        # A governor restart cuts the turn: the CLI must not keep writing to the sandbox once
+        # the turn lock below is released.
+        with suppress(Exception):
+            io.kill()
+        raise
     finally:
         _unregister_process(correlation_id)
         # Taken on every exit path (the motor's own kills return early), so a

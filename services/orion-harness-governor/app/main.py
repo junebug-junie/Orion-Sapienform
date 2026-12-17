@@ -165,9 +165,10 @@ async def lifespan(app: FastAPI):
         with suppress(asyncio.CancelledError, Exception):
             await sync_task
     app.state.bus_stop_event.set()
-    # Each lane cancels its running turns at once; the 15 s covers their cleanup.
+    # Each lane cancels its running turns at once and tells their callers (5 s at most). 10 s leaves
+    # the warm pool's own stop (up to 15 s) room inside Docker's 30 s grace.
     lanes = {app.state.bus_task_chat, app.state.bus_task_agent}
-    _, pending = await asyncio.wait(lanes, timeout=15)
+    _, pending = await asyncio.wait(lanes, timeout=10)
     for task in pending:
         task.cancel()
         with suppress(asyncio.CancelledError):

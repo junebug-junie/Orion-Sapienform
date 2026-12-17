@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import time
+import weakref
 from contextlib import suppress
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -118,6 +119,12 @@ _FCC_SELF_KILL_CODES = frozenset(
 
 
 INTERRUPTED_RESUMABLE = "interrupted_resumable"
+# What a chat caller reads when a restart cut the turn; Hub shows it as the turn's error.
+CUT_BY_RESTART = "the harness governor restarted and cut this turn off; send the message again"
+# All cut turns together get this long to tell their callers.
+CUT_REPLY_BUDGET_SEC = 5.0
+# Turn tasks whose reply is already out, so a restart never sends a second one.
+_replied_tasks: "weakref.WeakSet[asyncio.Task]" = weakref.WeakSet()
 
 
 def _gate_claims(text: str | None, motor: Any, corr: str) -> str | None:
@@ -1030,6 +1037,9 @@ async def _reply_and_artifact(
         payload=payload,
     )
     await bus.publish(reply_to, envelope)
+    task = asyncio.current_task()
+    if task is not None:
+        _replied_tasks.add(task)
     await bus.publish(settings.channel_harness_run_artifact, envelope)
     logger.info(
         "harness run complete corr=%s reply=%s artifact=%s finalize_ran=%s",
@@ -1060,7 +1070,8 @@ async def run_bus_worker(
     """Consume one harness-run-request channel to completion, one turn at a time.
 
     When `stop_event` is set the loop stops taking requests and cancels running turns at once:
-    a deploy never waits for a turn.
+    a deploy never waits for a turn. Each cut turn's caller gets a failed reply, or Hub would
+    wait out its own timeout (8300 s live) for an answer that cannot come.
 
     `main.py`'s lifespan runs TWO of these concurrently -- one per lane -- so a
     long agent-lane turn (curiosity, Mode=Agent+Compute=Agent) can never make a
@@ -1110,7 +1121,7 @@ async def run_bus_worker(
     # A deep thinker turn arrives on the chat queue but runs entirely on hecate, so it waits only
     # for other deep thinker turns and no chat turn waits for it (issue #5154).
     deep_thinker_lock = asyncio.Lock()
-    tasks: set[asyncio.Task] = set()
+    tasks: dict[asyncio.Task, dict[str, Any]] = {}  # turn -> its request message
     admitted_inflight: dict[str, asyncio.Task] = {}
 
     async def dispatch(msg: dict[str, Any], admitted: bool, lock: asyncio.Lock) -> None:
@@ -1126,7 +1137,7 @@ async def run_bus_worker(
             logger.exception("unhandled bus worker error lane=%s", lane)
 
     def finished(task: asyncio.Task) -> None:
-        tasks.discard(task)
+        tasks.pop(task, None)
         for key in [key for key, running in admitted_inflight.items() if running is task]:
             admitted_inflight.pop(key, None)
 
@@ -1151,7 +1162,7 @@ async def run_bus_worker(
                     return
             deep = turn_route_for_model_label(body.get("fcc_model_label")) == DEEP_THINKER_ROUTE
             task = asyncio.create_task(dispatch(msg, admitted, deep_thinker_lock if deep else legacy_lock))
-            tasks.add(task)
+            tasks[task] = msg
             task.add_done_callback(finished)
             if key is not None:
                 admitted_inflight[key] = task
@@ -1169,12 +1180,63 @@ async def run_bus_worker(
     finally:
         if tasks:
             logger.warning("governor_shutdown_cancelled_turns lane=%s count=%s", lane, len(tasks))
-        for task in tasks:
+        cut = dict(tasks)
+        for task in cut:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        # Before the turns' own cleanup, which can outlast the lane's stop budget.
+        await _reply_to_cut_turns(bus, cut)
+        await asyncio.gather(*cut, return_exceptions=True)
         if owns_bus:
             with suppress(Exception):
                 await bus.close()
+
+
+async def _reply_to_cut_turns(bus: OrionBusAsync, cut: dict[asyncio.Task, dict[str, Any]]) -> None:
+    """Tell each cut turn's caller it failed, unless its reply already went out. Never raises."""
+    waiting = [msg for task, msg in cut.items() if task not in _replied_tasks]
+    if not waiting:
+        return
+    try:
+        results = await asyncio.wait_for(
+            asyncio.gather(*(_reply_cut_turn(bus, msg) for msg in waiting), return_exceptions=True),
+            timeout=CUT_REPLY_BUDGET_SEC,
+        )
+    except asyncio.TimeoutError:
+        logger.error("governor_cut_turn_reply_timeout turns=%s budget_sec=%s", len(waiting), CUT_REPLY_BUDGET_SEC)
+        return
+    for result in results:
+        if isinstance(result, Exception):
+            logger.error("governor_cut_turn_reply_failed err=%r", result)
+
+
+async def _reply_cut_turn(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> None:
+    decoded = bus.codec.decode(raw_msg.get("data"))
+    if not decoded.ok:
+        return
+    env = decoded.envelope
+    payload = env.payload or {}
+    reply_channel = env.reply_to or payload.get("reply_channel")
+    if not reply_channel:
+        return
+    corr = str(env.correlation_id or uuid4())
+    request = HarnessRunRequestV1.model_validate(payload)
+    if not request.correlation_id:
+        request = request.model_copy(update={"correlation_id": corr})
+    recall_debug, memory_digest = _recall_fields_from_thought(request.thought_event)
+    run = HarnessRunV1(
+        correlation_id=corr,
+        final_text=None,
+        finalize_ran=False,
+        step_count=0,
+        compliance_verdict="failed",
+        # A durable run retries under the same resume_key and picks its session back up.
+        grounding_status=INTERRUPTED_RESUMABLE if request.resume_key else CUT_BY_RESTART,
+        recall_debug=recall_debug,
+        memory_digest=memory_digest,
+    )
+    logger.warning("governor_cut_turn_replied corr=%s resumable=%s", corr, bool(request.resume_key))
+    await _reply_and_artifact(bus, run, reply_to=reply_channel, corr=corr,
+                              causality=list(env.causality_chain or []), workflow=request.workflow, request=request)
 
 
 async def _handle_bus_message(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> None:

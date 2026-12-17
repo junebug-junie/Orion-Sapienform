@@ -33,7 +33,7 @@ def _gather(conn, **kw):
     return asyncio.run(gather_orion_day(conn, DAY, now=WHEN, **kw))
 
 
-def test_two_body_touching_briefs_are_cited_and_the_tooling_record_is_not():
+def test_two_body_touching_briefs_are_read_and_only_the_one_with_words_is_shown():
     conn = fx.FakeConn(reviews=[
         _row(IMPACT, 4812, impact="the grasp changed", organ_ids=["organ:aaaaaaaaaa"]),
         _row(CODE, 4813, atlas_gap=True),
@@ -44,12 +44,9 @@ def test_two_body_touching_briefs_are_cited_and_the_tooling_record_is_not():
     assert material.body_change_reviews[1].code_record is True
     assert material.body_change_reviews[0].code_record is False
     view = render_day_input(material)
-    assert "## Reviews of changes to my body" in view.digest_md
-    assert IMPACT in view.digest_md and CODE in view.digest_md and "no review fence" in view.digest_md
-    assert TOOL not in view.digest_md
-    section = view.digest_md.split("## Reviews of changes to my body", 1)[1].split("\n## ", 1)[0]
-    assert "noticed" not in section
-    assert IMPACT in view.included_refs and CODE in view.included_refs
+    # A brief with no words of Orion's is not a review: it is kept in the record and not shown to the writer.
+    assert IMPACT in view.included_refs and "the grasp changed" in view.digest_md
+    assert CODE not in view.digest_md and TOOL not in view.digest_md
     assert material_ref_records(material)[IMPACT]["pr_number"] == 4812
     window = orion_day_window(DAY)
     assert (BODY_CHANGE_REVIEWS_SQL, (window.window_start, window.window_end,
@@ -71,73 +68,27 @@ def test_a_missing_review_table_names_the_gap_and_omits_the_section():
     assert "## Reviews of changes to my body" not in render_day_input(material).digest_md
 
 
-def test_the_thirteenth_brief_marks_the_read_truncated():
-    rows = [_row(f"rb:{4800 + i}:{i:010x}", 4800 + i, impact="touched", organ_ids=["organ:aaaaaaaaaa"],
-                 written_at=WHEN - timedelta(minutes=i)) for i in range(13)]
-    material = _gather(fx.FakeConn(reviews=rows))
-    assert len(material.body_change_reviews) == 12
-    assert material.sources["reviews"].truncated is True
-    assert material.body_change_reviews[0].brief_id == "rb:4800:0000000000"
-    assert "12 of 13 briefs across 13 pull requests" in render_day_input(material).digest_md
-    counted = [_row(f"rb:{4800 + i}:{i:010x}", 4800 + i, impact="touched", organ_ids=["organ:aaaaaaaaaa"],
-                    written_at=WHEN - timedelta(minutes=i), passing_n=98, passing_prs=41) for i in range(13)]
-    counted_view = render_day_input(_gather(fx.FakeConn(reviews=counted)))
-    assert "12 of 98 briefs across 41 pull requests" in counted_view.digest_md
-    assert "count(*) FROM passing" in BODY_CHANGE_REVIEWS_SQL
-    assert "count(DISTINCT pr_number) FROM passing" in BODY_CHANGE_REVIEWS_SQL
-    assert "OVER ()" not in BODY_CHANGE_REVIEWS_SQL
-
-
-def test_a_long_line_seats_fewer_than_twelve_and_names_that_count():
-    """The 2,000-character cap can seat fewer than 12. The cut line uses the lines that fit."""
-    impact = "touched " + ("word " * 40)
-    rows = [_row(f"rb:{4800 + i}:{i:010x}", 4800 + i, impact=impact, organ_ids=["organ:aaaaaaaaaa"],
-                 written_at=WHEN - timedelta(minutes=i)) for i in range(13)]
-    section = render_day_input(_gather(fx.FakeConn(reviews=rows))).digest_md
-    body = section.split("## Reviews of changes to my body", 1)[1]
-    seated = [ln for ln in body.splitlines() if ln.startswith("- [rb:")]
-    assert 0 < len(seated) < 12
-    assert f"{len(seated)} of 13 briefs across 13 pull requests" in body
-
-
-def test_twelve_slots_name_twelve_pull_requests_before_a_second_round():
+def test_a_full_day_gives_every_pull_request_its_latest_round():
     rows = [_row(f"rb:4900:{i:010x}", 4900, impact="touched", organ_ids=["organ:aaaaaaaaaa"],
-                 written_at=WHEN - timedelta(minutes=i)) for i in range(12)]
+                 written_at=WHEN - timedelta(minutes=i)) for i in range(60)]
     rows.append(_row("rb:4901:bbbbbbbbbb", 4901, impact="older touch", organ_ids=["organ:aaaaaaaaaa"],
                      written_at=WHEN - timedelta(hours=5)))
     material = _gather(fx.FakeConn(reviews=rows))
-    ids = [r.brief_id for r in material.body_change_reviews]
-    assert len(ids) == 12
-    assert ids[0] == "rb:4900:0000000000"
-    assert "rb:4901:bbbbbbbbbb" in ids
+    assert len(material.body_change_reviews) == 60 and material.sources["reviews"].truncated is True
+    text = render_day_input(material).digest_md
+    assert "PR #4901, which I reviewed this day [rb:4901:bbbbbbbbbb]: older touch" in text
+    assert text.count("PR #4900,") == 1
 
 
-def test_a_higher_round_leads_and_the_line_says_where_the_organs_came_from():
-    rows = [
-        _row("rb:4900:aaaaaaaaaa", 4900, impact="later write", organ_ids=["organ:aaaaaaaaaa"],
-             written_at=WHEN, round_index=1, organ_map="write"),
-        _row("rb:4900:bbbbbbbbbb", 4900, impact="higher round", organ_ids=["organ:bbbbbbbbbb"],
-             written_at=WHEN - timedelta(hours=1), round_index=2, organ_map="prompt"),
-    ]
-    material = _gather(fx.FakeConn(reviews=rows))
-    lines = [ln for ln in render_day_input(material).digest_md.splitlines() if ln.startswith("- [rb:")]
-    assert lines[0].startswith("- [rb:4900:bbbbbbbbbb]")
-    assert "Organs (from the map I was shown): organ:bbbbbbbbbb" in lines[0]
-    assert "Organs (from changed files): organ:aaaaaaaaaa" in lines[1]
-
-
-def test_a_dropped_impact_is_named_on_the_code_record_line():
-    conn = fx.FakeConn(reviews=[
-        _row(CODE, 4813, organ_ids=["organ:aaaaaaaaaa"],
-             refusal_reason="every impact sentence carries a label"),
-    ])
-    material = _gather(conn)
-    review = material.body_change_reviews[0]
-    assert review.impact_refused is True
-    assert review.refusal_reason == "every impact sentence carries a label"
-    section = render_day_input(material).digest_md
-    assert "a refused claim (reason: every impact sentence carries a label)" in section
-    assert "noticed" not in section.split("## Reviews of changes to my body", 1)[1]
+def test_the_higher_round_speaks_and_a_refused_claim_never_does():
+    rows = [_row("rb:4900:aaaaaaaaaa", 4900, impact="later write", organ_ids=["organ:aaaaaaaaaa"], written_at=WHEN, round_index=1),
+            _row("rb:4900:bbbbbbbbbb", 4900, impact="higher round", organ_ids=["organ:bbbbbbbbbb"],
+                 written_at=WHEN - timedelta(hours=1), round_index=2),
+            _row(CODE, 4813, organ_ids=["organ:aaaaaaaaaa"], refusal_reason="every impact sentence carries a label")]
+    text = render_day_input(_gather(fx.FakeConn(reviews=rows))).digest_md
+    assert "higher round" in text and "later write" not in text
+    assert "4813" not in text and "carries a label" not in text
+    assert "(My review words for 1 pull request are not here: a check refused them.)" in text
 
 
 def test_python_keeps_a_row_only_when_the_sql_filter_would():

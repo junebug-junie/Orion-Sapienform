@@ -1019,6 +1019,10 @@ def _want_salience(listed: Mapping[str, Any]) -> Optional[float]:
     return float(value) if 0.0 <= value <= 1.0 else None
 
 
+def _clip_why(why: str) -> str:
+    return why if len(why) <= 120 else why[:119].rstrip() + "…"  # the mark: the daily letter shows this reason
+
+
 def apply_answer(
     state: PrimeStateV1, answer: PrimeAnswerV1, *, now: datetime, arc_ids: list[str], focus_pending: Optional[bool],
     receptors: Optional[Mapping[str, Sequence[str]]] = None, event_ids: Optional[list[str]] = None,
@@ -1069,7 +1073,7 @@ def apply_answer(
         state = close_concern(state, gone, end="dropped", now=now,
                               note=f"dropped unresolved: {drop.why[:200] or 'no reason given'}")
         concerns = [c for c in concerns if c.concern_id != drop.concern_id]
-        dropped.append(f"{drop.concern_id} ({drop.why[:120] or 'no reason given'})")
+        dropped.append(f"{drop.concern_id} ({_clip_why(drop.why) or 'no reason given'})")
     kept_ids = set(answer.concerns.keep) & {c.concern_id for c in concerns}
     for cid in set(answer.concerns.keep) - {c.concern_id for c in concerns}:
         warnings.append(f"keep of unknown concern {cid!r} ignored")

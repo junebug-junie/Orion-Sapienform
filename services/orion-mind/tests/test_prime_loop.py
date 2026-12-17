@@ -50,6 +50,12 @@ class Redis:
     async def delete(self, key):
         self.kv.pop(key, None)
 
+    async def rpush(self, key, value):
+        self.kv.setdefault(key, []).append(value)
+
+    async def ltrim(self, key, start, end):
+        self.kv[key] = self.kv[key][start:] if end == -1 else self.kv[key][start:end + 1]
+
 
 class Codec:
     def decode(self, data):
@@ -187,6 +193,32 @@ def test_a_funded_thought_opens_and_closes_its_act_and_a_treated_question_is_que
     # Persisted: a restart resumes the same concerns and the open question.
     saved = PrimeStateV1.model_validate_json(rt.bus.redis.kv[STATE_KEY])
     assert saved.open_nominations[0].focus_id == nom.focus_id
+
+
+def test_each_thought_keeps_its_own_words_for_the_letter():
+    """The daily letter, 2026-12-17: only the newest reading was saved, so every older thought lost Prime's own words."""
+    from orion.prime.readings import PRIME_READINGS_KEY, parse_readings
+
+    rt = runtime(answer=MOVE)
+    asyncio.run(rt.tick())
+    [rec], bad = parse_readings(rt.bus.redis.kv[PRIME_READINGS_KEY])
+    thought = next(a for k, a in rt.bus.acts() if k == "act_opened" and a["verb"] == "infer")
+    assert bad == 0 and rec.act_id == thought["act_id"] and rec.reading == rt.state.last_reading != ""
+    assert [h.text for h in rec.took_up] == ["afternoon heat"] == [h.text for h in rec.still_held] and rec.let_go == []
+
+
+def test_a_held_promise_reaches_the_kept_words_with_its_own_sentence():
+    from orion.prime.readings import PRIME_READINGS_KEY, parse_readings
+    from orion.prime.state import PrimeConcernV1
+
+    rt = runtime(answer=MOVE)
+    said = 'a promise I made in a chat with Juniper: "I will look at the lamp again"'
+    held = PrimeConcernV1(concern_id="bbbbbbbbbbbb2222", text="a promise I made in a chat with Juniper", opened_at=T0,
+                          last_evidence_at=T0, promise_text=said)
+    rt.state = rt.state.model_copy(update={"concerns": [held]})
+    asyncio.run(rt.tick())
+    [rec], _ = parse_readings(rt.bus.redis.kv[PRIME_READINGS_KEY])
+    assert [(h.text, h.promise) for h in rec.still_held if h.concern_id == held.concern_id] == [(held.text, said)]
 
 
 def test_a_held_back_question_is_an_act_but_never_sent():

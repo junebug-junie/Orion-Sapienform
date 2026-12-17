@@ -222,7 +222,8 @@ def claim_check(text: str, material: OrionDayMaterialV1) -> list[ClaimToken]:
     results: list[ClaimToken] = []
     for token, kind in extract_claim_tokens(text):
         needles = _needles(token, kind)
-        hits = tuple(ref for ref, hay in haystacks.items() if any(n.search(hay) for n in needles))
+        hits = tuple(ref for ref, hay in haystacks.items()
+                     if any(n.search(hay) for n in needles) or (kind == "pr" and ref == f"pr:{token.lstrip('#')}"))
         results.append(ClaimToken(token, kind, hits))
     return results
 
@@ -251,7 +252,9 @@ SECTION_PREFIXES: dict[str, tuple[str, ...]] = {
     "self_sense": ("self_sense:",),
     "readings": ("reading:", "reading_journal:"),
     "dreams": ("dream:", "dream_offered:"),
-    "code_changes": ("github_compactor:",),
+    "code_changes": ("github_compactor:", "pr:"),
+    "my_thoughts": ("act:",),  # what I thought and did between conversations
+    "looking_back": ("rm:", "self_definition:"),
     "conversations": ("chat_compactor:", "correction:"),
     # The walkway day rollup is the world outside the house: it sits with the world news.
     "world_news": ("world_pulse_digest:", "walkway_day:"),
@@ -273,6 +276,7 @@ _BODY_FIELDS = (
     "interpretation", "description", "executive_summary", "lived_answer_text", "self_definition_text",
     "error",
     "day_text",  # dream_day (DreamDayNightV1): last night's day paragraph
+    "reading", "did", "changed", "note", "text", "woke",  # the whole self (2026-12-17)
     "line",  # walkway_day (WalkwayDayV1): last, so a curiosity run's own `line` never wins
 )
 

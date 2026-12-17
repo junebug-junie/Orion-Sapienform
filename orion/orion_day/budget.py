@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from orion.schemas.orion_day import (
+    BodyChangeReviewLetterV1,
     OrionDayCondensationV1,
     OrionDayCorrectionV1,
     OrionDayLlmViewV1,
@@ -59,74 +60,13 @@ MIN_CLIP_CHARS = 400
 
 _REF_RE = re.compile(r"\[((?:rb|curiosity|curiosity_failed|self_sense|reading|reading_journal|dream|dream_offered|"
                      r"chat_compactor|github_compactor|world_pulse_digest|walkway_day|visual_reverie|reverie|reverie_theme|reverie_question|correction|"
-                     r"arc|day|event|juniper_chat|experience|act|dream_day)"
+                     r"arc|day|event|juniper_chat|experience|act|dream_day|rm|pr|self_definition)"
                      r":[^\]\s]+)\]")
 
 
-REVIEW_HEADING = "## Reviews of changes to my body"
-REVIEW_SECTION_CHARS = 2000
-REVIEW_LINE_CHARS = 200
-
-
-def review_lines(material: OrionDayMaterialV1) -> list[str]:
-    """One line per body-touching brief.
-
-    A blank impact is a refused claim, ``no impact line written``, or ``no review fence``.
-    """
-    lines = []
-    for r in material.body_change_reviews:
-        if r.code_record and r.impact_refused:
-            words = "a refused claim"
-            if r.refusal_reason:
-                words = f"{words} (reason: {r.refusal_reason})"
-        elif r.code_record and r.had_fence:
-            words = "no impact line written"
-        elif r.code_record:
-            words = "no review fence"
-        else:
-            words = " ".join((r.impact or "").split())
-        if len(words) > REVIEW_LINE_CHARS:
-            words = words[: REVIEW_LINE_CHARS - 1].rstrip() + "…"
-        organs = ", ".join(r.organ_ids) if r.organ_ids else "none named"
-        if r.organ_ids and r.organ_map == "write":
-            organ_label = "Organs (from changed files)"
-        elif r.organ_ids and r.organ_map == "prompt":
-            organ_label = "Organs (from the map I was shown)"
-        else:
-            organ_label = "Organs"
-        lines.append(f"- [{r.brief_id}] PR #{r.pr_number}: {words}. {organ_label}: {organs}.")
-    return lines
-
-
-def review_section_lines(material: OrionDayMaterialV1) -> list[str]:
-    """The heading plus as many lines as fit in about 2,000 characters. Empty when there is nothing to cite."""
-    lines = review_lines(material)
-    if not lines:
-        return []
-    out = [REVIEW_HEADING]
-    spent = len(REVIEW_HEADING)
-    status = material.sources.get("reviews")
-    truncated = status is not None and status.truncated
-    # Leave room for the cut line. A section that fills 2,000 characters still names the cut.
-    limit = REVIEW_SECTION_CHARS - (80 if truncated else 0)
-    for line in lines:
-        if spent + 1 + len(line) > limit:
-            break
-        out.append(line)
-        spent += 1 + len(line)
-    if truncated:
-        seated = len(out) - 1
-        passing = material.body_change_review_passing
-        prs = material.body_change_review_prs
-        if passing > seated:
-            noun = "pull request" if prs == 1 else "pull requests"
-            briefs = "brief" if passing == 1 else "briefs"
-            note = f"- {seated} of {passing} {briefs} across {prs} {noun}"
-        else:
-            note = "- more body-touching reviews were written this day than fit here"
-        if spent + 1 + len(note) <= REVIEW_SECTION_CHARS:
-            out.append(note)
-    return out
+def body_review_words(r: BodyChangeReviewLetterV1) -> str:
+    """Orion's own words in a review brief, or "" (a refused claim, an empty impact or a missing fence is not a review)."""
+    return "" if r.code_record else " ".join((r.impact or "").split())
 
 
 def extract_refs(text: str) -> list[str]:
@@ -294,9 +234,6 @@ def _full_text_blocks(material: OrionDayMaterialV1) -> list[tuple[str, list]]:
         c = material.chat_compactor
         sections.append(("## Conversations with Juniper (chat digest)",
                          [[f"### [chat_compactor:{c.entry_id}] {c.title or 'Chat digest'}", _Body(c.body)]]))
-    review_bits = review_section_lines(material)
-    if len(review_bits) > 1:
-        sections.append((review_bits[0], [[line] for line in review_bits[1:]]))
     if material.github_compactor is not None:
         g = material.github_compactor
         sections.append(("## Changes to my code (GitHub digest)",
@@ -512,6 +449,16 @@ def material_ref_records(material: OrionDayMaterialV1) -> dict[str, dict[str, An
     if material.dream_day is not None and material.dream_day.status == "produced":  # day-dream Patch 3
         records[f"dream_day:{material.dream_day.day.isoformat()}"] = dump(material.dream_day)
     records |= {r.brief_id: dump(r) for r in material.body_change_reviews}
+    if material.prime_day is not None:
+        records |= {f"act:{x.act_id}": dump(x) for x in (*material.prime_day.thoughts, *material.prime_day.events)}
+    if material.reminiscence is not None:
+        records |= {h.hop_id: dump(h) for h in material.reminiscence.hops}
+    if material.self_description is not None:
+        for v in (material.self_description.before, material.self_description.after):
+            if v is not None:
+                records[f"self_definition:{v.version}"] = dump(v)
+    if material.built is not None:
+        records |= {f"pr:{p.number}": dump(p) for p in material.built.prs}
     if material.organ_roundup is not None:  # integration patch 4: the roundup line that showed each ref
         lines = material.organ_roundup.lines
         for ref in material.organ_roundup.refs:

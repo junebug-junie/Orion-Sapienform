@@ -113,7 +113,8 @@ def words_sql(refs: Iterable[str]) -> Optional[str]:
        || to_char(occurred_at AT TIME ZONE 'America/Denver', 'Mon FMDD, HH24:MI')) AS words, 1 AS rank
 FROM temporal_self_event WHERE event_id = ANY({array(refs, 'text')})"""]
     if memories := [m for m in ids("memory_episode") if is_uuid(m)]:
-        parts.append(f"SELECT 'memory_episode:' || memory_id, statement, 0 FROM episode_memory WHERE memory_id = ANY({array(memories, 'uuid')})")
+        parts.append(f"SELECT 'memory_episode:' || memory_id, CASE status WHEN 'active' THEN '' WHEN 'superseded' THEN '(replaced) ' ELSE '(' || status || ') ' END || statement, 0 "
+                     f"FROM episode_memory WHERE memory_id = ANY({array(memories, 'uuid')})")
     if things := ids("referent"):
         parts.append(f"SELECT 'referent:' || node_id, min(referent_key), 0 FROM episode_memory_referent WHERE node_id = ANY({array(things, 'text')}) GROUP BY 1")
     if turns := ids("chat_turn"):

@@ -28,14 +28,17 @@ WHERE state IN ('requested', 'admitted', 'running') OR finished_at > %(since)s
 ORDER BY coalesce(finished_at, requested_at) DESC
 """
 # A ref that comes back opened now. Its words can be empty: a chat turn's are not copied into the chronicle. Most memories are not in the
-# chronicle either, so their own statement comes last and wins.
+# chronicle either, so their own statement is read, and it wins. One that Orion no longer holds says so first, where no cut reaches it.
 LABELS_SQL = """
-SELECT event_id AS ref, source_kind AS kind, label FROM temporal_self_event WHERE event_id = ANY(%(refs)s)
+SELECT DISTINCT ON (ref) ref, kind, label FROM (
+SELECT event_id AS ref, source_kind AS kind, label, 1 AS rank FROM temporal_self_event WHERE event_id = ANY(%(refs)s)
 UNION ALL
-SELECT 'referent:' || node_id, 'thing', min(referent_key) FROM episode_memory_referent
+SELECT 'referent:' || node_id, 'thing', min(referent_key), 0 FROM episode_memory_referent
 WHERE 'referent:' || node_id = ANY(%(refs)s) GROUP BY 1
 UNION ALL
-SELECT 'memory_episode:' || memory_id, 'memory', statement FROM episode_memory WHERE 'memory_episode:' || memory_id = ANY(%(refs)s)
+SELECT 'memory_episode:' || memory_id, 'memory', CASE status WHEN 'active' THEN '' WHEN 'superseded' THEN '(replaced) ' ELSE '(' || status || ') ' END || statement, 0
+FROM episode_memory WHERE 'memory_episode:' || memory_id = ANY(%(refs)s)
+) w ORDER BY ref, rank
 """
 # One row a series seen in 7 days. ``rows`` 0: nothing came in the window, so it is missing, not calm.
 BODY_SQL = f"""
@@ -95,6 +98,7 @@ async def read_processes(inputs: ProcessInputs, *, now: datetime, last_thought_a
                     *(refs_to_open(inputs.agenda) if inputs.agenda else [])])
     found, inputs.labels_error = await sql(LABELS_SQL, {"refs": refs}) if refs else ([], None)
     inputs.labels = {r["ref"]: _words(r) for r in found or []}
+    inputs.wordless = {r["ref"] for r in found or [] if not str(r["label"] or "").strip()}
     return inputs
 
 

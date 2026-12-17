@@ -99,7 +99,7 @@ class AgendaSide:
         self._accepts_done: set[str] = set()
         self._accepts_tried_at: Optional[datetime] = None
         self._agenda_body = "unknown"
-        self._agenda_held_by: Optional[str] = None                    # what keeps a ripe thread from starting a thought
+        self._agenda_held_by: Optional[str] = None                    # what kept a ripe thread back at the last tick, for the log
         self.query_processes = rows    # injectable, so a test never opens a socket
 
     # --- settings -----------------------------------------------------------------------------------------------------------
@@ -526,10 +526,14 @@ class AgendaSide:
         if self.agenda is None:
             raise AgendaUnread(self.agenda_unread)
         now = self.clock()
+        # Worked out now: an answer or the OFF switch can come after the last tick.
+        held = wake_held_by(self.state, self.agenda, now, wakes=self._agenda_wakes(), body=self._agenda_body, budget=self._agenda_budget())
+        if self._is_off() and ripe_threads(self.agenda):
+            held = "presence_off"
         return {"agenda": self.agenda.model_dump(mode="json"), "findings_read_at": self.findings_read_at, "findings_error": self.findings_error,
                 "regions_read": self._regions is not None, "ripe": [t.thread_id for t in ripe_threads(self.agenda)], "wakes": self._agenda_wakes(),
                 "wakes_used_24h": sum(now - t < hg.BUDGET_WINDOW for t in self.state.agenda_thoughts_at), "wakes_budget": self._agenda_budget(),
-                "wake_held_by": self._agenda_held_by}
+                "wake_held_by": held}
 
     async def juniper_answers(self, about: str, said: JuniperAnswerV1) -> dict[str, Any]:
         """Juniper sees the whole agenda, so her answer may touch anything open. Also while Prime is OFF. Raises LookupError for an id that is

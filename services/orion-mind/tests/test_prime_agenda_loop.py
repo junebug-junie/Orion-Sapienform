@@ -283,6 +283,29 @@ def test_a_strained_or_unread_body_holds_it(level, caplog):
     assert len(rt.llm.calls) == 1 and rt.agenda_view()["wake_held_by"] is None
 
 
+def test_what_holds_a_thread_is_true_between_ticks():
+    rt = made(TWO)
+    tick(rt, level="strained")
+    rt.presence, rt.s.PRIME_PRESENCE_ENABLED = SimpleNamespace(presence="off"), True
+    assert rt.agenda_view()["wake_held_by"] == "presence_off"
+    rt.presence, rt.s.PRIME_PRESENCE_ENABLED = None, False
+    assert rt.agenda_view()["wake_held_by"] == "body_strained"
+    from app.prime_agenda import JuniperAnswerV1
+
+    asyncio.run(rt.juniper_answers(rt.agenda.threads[0].thread_id, JuniperAnswerV1(action="set_aside", reason="known")))
+    assert rt.agenda_view()["ripe"] == [] and rt.agenda_view()["wake_held_by"] is None
+
+
+def test_the_words_of_what_a_finding_names_are_read_and_reach_the_frame():
+    rt = made([finding("a", ["want:charger", "curiosity_run:0123456789abcdef"], label="want:charger and curiosity_run:0123456789abcdef are joined"), finding("b")])
+    words = {"want:charger": "get the charger back", "curiosity_run:0123456789abcdef": ""}
+    rt.query_processes = lambda dsn, sql, args: [{"ref": r, "kind": r.split(":")[0], "label": words[r]} for r in args["refs"] if r in words] if "refs" in args else []
+    rt.s.PRIME_ATTENTION_SCHEMA_PG_DSN = "postgresql://never-opened"
+    tick(rt)
+    # A run has no words of its own: it keeps the start of its id, so that two of them are not told alike.
+    assert "“get the charger back” and curiosity run 0123456789abcdef are joined" in rt.llm.calls[0]["user_prompt"]
+
+
 def test_the_ninth_stays_ripe():
     rt = made(TWO)
     rt.state = rt.state.model_copy(update={"agenda_thoughts_at": [T0 - timedelta(hours=h) for h in range(2, 10)]})

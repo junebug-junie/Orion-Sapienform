@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Collection, Mapping, Optional, Sequence
 
 from orion.prime.agenda import ripe_threads
 from orion.prime.agenda_view import named_in, say
@@ -47,6 +47,7 @@ class ProcessInputs:
     warm: Optional[Sequence[str]] = None            # refs of the working context, warmest first
     warm_error: Optional[str] = None
     labels: Mapping[str, str] = field(default_factory=dict)   # ref -> words, only for a ref that opened now
+    wordless: Collection[str] = ()                  # the refs in ``labels`` that hold only the name of their kind
     labels_error: Optional[str] = None
     looks: Optional[Sequence[Mapping[str, Any]]] = None       # exploration_work rows: in line, running, or ended since the last thought
     looks_error: Optional[str] = None
@@ -183,7 +184,7 @@ def _thread_line(t: AgendaThreadV1, items: Mapping[str, AgendaItemV1], now: date
     mine = sorted((items[x] for x in t.item_ids if x in items and items[x].kind == "finding"
                    and (items[x].state == "open" or items[x].outcome == "kept")), key=lambda i: (i.finding_id in against, i.finding_id in new, i.n), reverse=True)
     lines = [f"- thread_id {t.thread_id} ({how}), open {_age(now, t.opened_at)}. Support: {t.support_count}{beside}. About {', '.join(_words_of(r, inputs, about_max) for r in core)}"]
-    labels = {r: _cut(w, words_max) for r, w in inputs.labels.items()}
+    labels = {r: _cut(w, words_max) for r, w in inputs.labels.items() if r not in inputs.wordless}     # without words, ``say`` gives the id too
     for i in mine[:ITEMS_SHOWN]:
         shown.items.add(i.item_id)
         marks = [w for w, on in (("a region that changed, it can be accepted", i.region_id is not None), ("kept", i.outcome == "kept"),

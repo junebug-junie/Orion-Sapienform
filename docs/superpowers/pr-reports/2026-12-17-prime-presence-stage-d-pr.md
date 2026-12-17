@@ -25,7 +25,8 @@ Epic issue #5159: give Orion a lasting presence and a mind that thinks across th
 
 - A finding can reach Prime. Findings about the same thing form a **thread**.
 - A thread is ready when two separate sources point at it, or when a finding speaks against something Orion holds. A ready thread can start a thought, at most 8 a day, apart from the 24 that exist.
-- Every thought shows what the processes are doing, counted from stored rows.
+- Every thought shows what the processes are doing, counted from stored rows. A finding is told in words, and a memory Orion no longer holds is marked "(rejected)" or "(replaced)".
+- When a ready thread starts no thought, `GET /agenda` and orion-mind's log say what holds it. `dig mind-now` says it when the cause is the body.
 - Prime can keep a thread, set it aside, join, split or accept it. Prime can also ask for a look, or steer one: less, wider, or stop.
 - The explorers read that answer before every step, so the next look goes another way.
 - Juniper sees the same list in the Hub ("Prime's findings", in Operator Tools) and can answer it. Orion and Claude sessions can read it with `dig mind-now` and `dig thread <id>`.
@@ -132,7 +133,7 @@ On the head merged with main, 2026-12-17, against a throw-away Postgres 15:
 
 ```text
 tests/test_prime_closed_loop_postgres.py: 1 passed
-services/orion-mind/tests: 630 passed
+services/orion-mind/tests: 632 passed
 services/orion-explorer/tests: 106 passed
 services/orion-durable-runs/tests: 1644 passed, 1 skipped
 services/orion-prediction/tests -k scout: 73 passed
@@ -146,6 +147,8 @@ orion-static-gates.yml commands: 53 passed, 2 failed. One was the missing regist
 
 CI on head `97da1af9ae`: 78 checks passed, the static gates among them, and 2 failed. Both are fixed: the Prime HTTP tests did not run on CI's older Starlette, and the view `mind_run_phase` (PR #5277) was not listed, which was red on main too. The closed loop now runs on Postgres 15 in CI, as the live server does.
 
+CI on head `148b1d60c7`, pushed after the pull request was marked ready: 78 passed and 2 failed, both from that commit. Findings in words made the new section 10,599 characters, over its cap of 9,000; now the lines are cut until the section fits. The closed-loop test still expected the old wording. After the fixes, run again on this machine: the closed loop (1 passed), orion-mind (632), `orion/prime`, `orion/dig` and the agenda contract (1337 passed, 1 skipped), the Hub routes (25) and the frame eval.
+
 The full suites of orion-hub, orion-cortex-exec and orion-prediction were not run again after the merge. Before the merge, 32 tests of orion-cortex-exec failed, and the same 32 fail on main.
 
 While building, one subagent ran the whole Hub suite twice. One of its files opens the live database as superuser. It rolled back, and a read afterwards found nothing changed (issue #5308).
@@ -153,7 +156,7 @@ While building, one subagent ran the whole Hub suite twice. One of its files ope
 ## Evals run
 
 ```text
-orion/prime/evals/run_prime_frame_eval.py: every check PASS. The new section: 8,775 characters, cap 9,000.
+orion/prime/evals/run_prime_frame_eval.py: every check PASS. The new section at its fullest: 8,181 characters, cap 9,000.
 services/orion-explorer/evals/run_planted_eval.py: all 8 checks ok
 services/orion-explorer/evals/run_agenda_replay_eval.py: the table above. Run on 2026-12-16, read-only on the live database.
 ```
@@ -184,6 +187,22 @@ Each part was reviewed alone, then the whole branch by a subagent. The findings 
 - Finding: Juniper's "stop looking" said yes when nothing was running. Prime's was refused.
   - Fix: both are refused, with the reason.
   - Evidence: `test_juniper_is_told_when_there_is_nothing_left_to_stop`.
+
+Orion's second round of questions, and a review of the commit that answered it:
+
+- Finding: Prime's frame named a finding's records by bare id.
+  - Fix: they are told in words, also for memories.
+  - Evidence: `test_the_words_of_what_a_finding_names_are_read_and_reach_the_frame`.
+- Finding: a rejected or replaced memory would then read as something Orion holds. Two stored findings already name one.
+  - Fix: its words start with "(rejected)" or "(replaced)", in Prime's frame, the Hub and dig.
+  - Evidence: `_memories_in_words` in the closed-loop test, on Postgres.
+- Finding: a thread held back while it ripened left no trace.
+  - Fix: `wake_held_by` in `GET /agenda`, worked out when asked, and a log line when it changes.
+  - Evidence: `test_what_holds_a_thread_is_true_between_ticks`.
+- Finding: two records with no words of their own were told alike, as "curiosity run" twice.
+  - Fix: such a record keeps the start of its id.
+- Finding: orion-mind could be deployed before the agenda table existed.
+  - Fix: the migration names orion-mind, so the deploy gate refuses it.
 
 ## Restart required
 

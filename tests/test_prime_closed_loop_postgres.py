@@ -37,7 +37,7 @@ from uuid import uuid4
 
 import pytest
 
-from orion.prime.agenda_view import named_in
+from orion.prime.agenda_view import named_in, words_of, words_sql
 from orion.prime.wake import split_wake
 
 REPO = Path(__file__).resolve().parents[1]
@@ -105,7 +105,7 @@ def services():
         env.setitem(sys.modules, "spacy.language", types.SimpleNamespace(Language=object))
     try:
         yield SimpleNamespace(
-            explorer=load("orion-explorer", "main", "settings"), mind=load("orion-mind", "main", "prime_loop", "settings"),
+            explorer=load("orion-explorer", "main", "settings"), mind=load("orion-mind", "main", "prime_loop", "process_reads", "settings"),
             durable=load("orion-durable-runs", "main", "experience_graph", "prime_agenda", "temporal_self_chronicle", "temporal_self_sources",
                          "temporal_self_store"),
             cortex=load("orion-cortex-exec", "main"))
@@ -415,6 +415,7 @@ async def _closed_loop(sv, dbs, wires) -> None:
         await _copy(dbs)
         async with lp.pools(dbs[0]) as (explorers, owner, durable), pool_as(_in(dbs[1], **EXPLORER_LOGIN)) as copy:
             await _obeyed_and_remembered(lp, prime, explorers, owner, durable, copy)
+            await _memories_in_words(lp, owner, _in(dbs[0]))
     finally:
         for task in heard:
             task.cancel()
@@ -571,6 +572,24 @@ async def _obeyed_and_remembered(lp, prime, explorers, owner, durable, copy) -> 
     # The daily limit can be recounted from the stored thought.
     [thought] = await rows(owner, "SELECT payload_json FROM temporal_self_event WHERE source_kind = 'prime_thought'")
     assert thought["payload_json"]["wake_road"] == "agenda", "j: the stored thought does not say that the agenda woke it"
+
+
+async def _memories_in_words(lp, owner, dsn: str) -> None:
+    """The two reads that put a memory in words: Prime's frame, and the Hub's and dig's. One that Orion no longer holds says so."""
+    told = {}
+    async with owner.connection() as conn:
+        for status in ("active", "rejected", "superseded"):
+            ref = f"memory_episode:{uuid4()}"
+            await conn.execute("INSERT INTO episode_memory (memory_id, purpose, voice, channel, statement, stakes, confirmation_state, strength, last_reinforced_at, status)"
+                               " VALUES (%s, 'happened', 'orion_thought', 'test', 'the dock was moved', 'low', 'none', 1, now(), %s)", (ref.split(":")[1], status))
+            told[ref] = {"active": "", "rejected": "(rejected) ", "superseded": "(replaced) "}[status] + "the dock was moved"
+        # The chronicle's own label of the same memory does not win.
+        await conn.execute("INSERT INTO temporal_self_event (event_id, day_id, occurred_at, source_kind, label) VALUES (%s, '2026-12-17', now(), 'memory', 'its older label')",
+                           (next(iter(told)),))
+    read = lp.sv.mind.process_reads
+    got = await asyncio.to_thread(read.rows, dsn, read.LABELS_SQL, {"refs": list(told)})
+    assert {r["ref"]: r["label"] for r in got} == told and len(got) == 3
+    assert words_of(await asyncio.to_thread(read.rows, dsn, words_sql(told).replace("%", "%%"), {})) == told
 
 
 async def _ledger(lp, owner) -> None:

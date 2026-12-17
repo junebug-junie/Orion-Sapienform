@@ -281,3 +281,14 @@ def test_health_says_unknown_when_the_check_cannot_run(monkeypatch):
     monkeypatch.setattr(module, "gpu_opens_in_a_new_process", _no_tool)
     module.settings.tts_use_gpu = True
     assert _health_body(module)["cuda_available"] is None
+
+
+def test_torch_false_counts_even_when_nvidia_smi_is_missing(monkeypatch):
+    """No tool to ask with is not a reason to ignore torch's own "no"."""
+    module, _ = _load_main_module(monkeypatch, cuda_available=False)
+
+    def _no_tool():
+        raise FileNotFoundError("nvidia-smi")
+
+    monkeypatch.setattr(module, "gpu_opens_in_a_new_process", _no_tool)
+    assert module._gpu_usable() is False

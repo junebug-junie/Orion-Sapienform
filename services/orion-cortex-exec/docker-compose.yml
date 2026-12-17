@@ -47,7 +47,7 @@ services:
       # above: host side overridable, container side fixed to a path the CLI actually scans.
       - ${ORION_HOST_DOCKER_CLI_PLUGINS_DIR:-/usr/libexec/docker/cli-plugins}:/usr/libexec/docker/cli-plugins:ro
       # NVIDIA: slim image omits nvidia-smi; bind-mount host binary. Needs NVIDIA Container Toolkit + `gpus`
-      # below. On hosts without a GPU stack, comment this line and `gpus`, or point ORION_HOST_NVIDIA_SMI at a
+      # below. On hosts without a GPU stack, comment this line, `gpus` and `runtime: nvidia`, or point ORION_HOST_NVIDIA_SMI at a
       # valid host path.
       - ${ORION_HOST_NVIDIA_SMI:-/usr/bin/nvidia-smi}:/usr/bin/nvidia-smi:ro
       # Read-only host repo mount (2026-08-12, skills.docker.compose_service_bringup.v1): the image only ships a

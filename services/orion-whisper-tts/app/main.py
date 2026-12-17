@@ -60,7 +60,14 @@ def _gpu_usable() -> bool:
     """Both must hold. torch's answer in this process stays True after the
     container loses the GPU, so a new process is asked as well (issue #5345).
     torch is still asked because it can be False here while nvidia-smi works."""
-    return gpu_opens_in_a_new_process() and bool(torch.cuda.is_available())
+    try:
+        opens = gpu_opens_in_a_new_process()
+    except Exception:
+        # The check could not run (no nvidia-smi). A "no" from torch still counts.
+        if not torch.cuda.is_available():
+            return False
+        raise
+    return opens and bool(torch.cuda.is_available())
 
 
 def build_heartbeat_chassis() -> HeartbeatOnly:

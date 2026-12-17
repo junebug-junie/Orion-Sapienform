@@ -1,20 +1,31 @@
 import subprocess
 import csv
 import os
-import time
 from datetime import datetime
 
-# ✅ Path to where timestamped GPU telemetry CSVs are saved
-TELEMETRY_DIR = "/mnt/telemetry/gpu_stats"
+GPU_SCRIPT = "/orion/sensors/gpu_host_stats.sh"
+# The script's two reads end within 24 s (10 s + 2 s each). Under the 30 s tick.
+SCRIPT_TIMEOUT_SEC = 26.0
+_EXIT_PARTIAL = 3
 LOG_FILE = "/app/logs/error.log"
 
-def _read_gpu_processes(latest_gpu_file):
-    """Read the ".procs.csv" sibling of ``latest_gpu_file`` (same timestamp
+
+def _log_error(text):
+    """Never raises: on a full disk the log line is lost, not the reading."""
+    try:
+        os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
+        with open(LOG_FILE, "a") as log:
+            log.write(f"[{datetime.now().isoformat()}] {text}\n")
+    except OSError:
+        pass
+
+
+def _read_gpu_processes(csv_path):
+    """Read the ".procs.csv" sibling of ``csv_path`` (same timestamp
     stem) and group rows by gpu_uuid. Missing/unreadable file -> {} (never
     raises); this is additive telemetry, not required for the base reading.
     """
-    procs_file = latest_gpu_file[: -len(".csv")] + ".procs.csv" if latest_gpu_file.endswith(".csv") else latest_gpu_file + ".procs.csv"
-    full_path = os.path.join(TELEMETRY_DIR, procs_file)
+    full_path = csv_path.removesuffix(".csv") + ".procs.csv"
     if not os.path.isfile(full_path):
         return {}
     try:
@@ -32,79 +43,65 @@ def _read_gpu_processes(latest_gpu_file):
                 )
             return by_uuid
     except Exception as e:
-        os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
-        with open(LOG_FILE, "a") as log:
-            log.write(f"[{datetime.now().isoformat()}] GPU process read error: {e}\n")
+        _log_error(f"GPU process read error: {e}")
         return {}
+
+
+def _run_gpu_script():
+    """Run the script. Returns (path of the CSV this run wrote, error or None).
+
+    The error comes with a path when only part of the cards could be read. The
+    script's own exit codes are described at the top of gpu_host_stats.sh.
+    """
+    try:
+        proc = subprocess.run(
+            [GPU_SCRIPT],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=SCRIPT_TIMEOUT_SEC,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(f"gpu script gave no answer in {SCRIPT_TIMEOUT_SEC:g} s") from e
+    problem = (proc.stderr or "").strip()[-300:]  # the last lines say why it stopped
+    lines = (proc.stdout or "").strip().splitlines()
+    if proc.returncode not in (0, _EXIT_PARTIAL) or not lines:
+        raise RuntimeError(problem or f"gpu script exit {proc.returncode}, no file")
+    if proc.returncode == _EXIT_PARTIAL:
+        return lines[-1], problem or "part of the cards could not be read"
+    return lines[-1], None
 
 
 def collect_gpu_stats():
     """
-    Collects the latest GPU stats by:
+    Read the GPUs now: run the script, then read the file that this run wrote.
 
-    1. Running a shell script that writes a fresh GPU CSV to /mnt/telemetry/gpu_stats/
-    2. Waiting briefly to ensure the file is written.
-    3. Reading the most recent file's contents and returning as dict.
-    4. Logging any failure to persistent Docker volume.
+    Never an older file (issue #5345). Blocks for up to SCRIPT_TIMEOUT_SEC, so
+    call it off the event loop. Returns {"gpus": [...]} and, when some or all
+    cards could not be read, "error". Never raises.
     """
     try:
-        # 🔁 Run the telemetry shell script (writes a new timestamped CSV,
-        # plus a sibling "<ts>.procs.csv" compute-process listing)
-        # A failed read exits non-zero and writes no CSV. Stop here then: the
-        # newest file on disk is an old reading, not this one (issue #5345).
-        try:
-            subprocess.run(
-                ["/orion/sensors/gpu_host_stats.sh"],
-                check=True,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-        except subprocess.CalledProcessError as e:
-            raise RuntimeError((e.stderr or "").strip()[:300] or str(e)) from e
+        csv_path, error = _run_gpu_script()
 
-        # ⏳ Ensure OS has time to write the file
-        time.sleep(1)
-
-        # 📂 Find most recent GPU-stats .csv file, explicitly excluding the
-        # sibling ".procs.csv" file -- both end in ".csv", so a naive
-        # f.endswith(".csv") filter can pick the process listing as the
-        # "latest file" and parse it with the wrong schema.
-        files = [
-            f for f in os.listdir(TELEMETRY_DIR)
-            if f.endswith(".csv") and not f.endswith(".procs.csv")
-        ]
-        if not files:
-            raise FileNotFoundError("No GPU CSV files found in telemetry directory.")
-
-        latest_file = max(
-            files,
-            key=lambda f: os.path.getmtime(os.path.join(TELEMETRY_DIR, f))
-        )
-
-        # 📖 Read the latest CSV
-        full_path = os.path.join(TELEMETRY_DIR, latest_file)
-        with open(full_path, newline="") as f:
-            reader = csv.DictReader(f)
-            rows = list(reader)
+        with open(csv_path, newline="") as f:
+            rows = list(csv.DictReader(f))
 
         # 📖 Read the matching process listing, if present, and attach each
         # GPU's process list by gpu_uuid. Absent/unreadable procs file
         # degrades to an empty list per row, never raises -- process capture
         # is additive telemetry, not required for the base GPU reading.
-        processes_by_uuid = _read_gpu_processes(latest_file)
+        processes_by_uuid = _read_gpu_processes(csv_path)
         for row in rows:
             uuid = row.get("gpu_uuid", "")
             row["processes"] = processes_by_uuid.get(uuid, [])
 
-        return {
-            "latest_file": latest_file,
-            "gpus": rows
-        }
+        result = {"latest_file": os.path.basename(csv_path), "gpus": rows}
+        if error:
+            _log_error(f"GPU read is partial: {error}")
+            result["error"] = error
+        return result
 
     except Exception as e:
-        # ❌ Persist error logs
-        os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
-        with open(LOG_FILE, "a") as log:
-            log.write(f"[{datetime.now().isoformat()}] GPU read error: {e}\n")
+        _log_error(f"GPU read error: {e}")
 
         return {"gpus": [], "error": str(e)}

@@ -444,6 +444,18 @@ def test_the_prompt_for_a_finished_visit_says_when_and_asks_in_the_past():
     assert "what she is doing or making" in still and "Say when it was" not in still
 
 
+def test_an_open_row_with_nothing_seen_for_hours_is_told_as_a_finished_visit():
+    """The service that closes the row can be down: the row alone must not say she is still there."""
+    from scripts.office_reach_out import build_prompt
+
+    s = _session(status="open", end=None)      # last caption 18:26
+    assert "still going on" in build_prompt(s, TZ, now=T0 + timedelta(minutes=20))
+    late = build_prompt(s, TZ, now=T0 + timedelta(hours=3))
+    assert "still going on" not in late and "what she was doing or making" in late and "it ended 2 hours ago" in late
+    s["last_seen_at"] = T0 + timedelta(hours=2, minutes=50)   # a keepalive: someone is there
+    assert "still going on" in build_prompt(s, TZ, now=T0 + timedelta(hours=3))
+
+
 def test_an_open_visit_counts_a_presence_row_well_past_its_last_caption():
     """The 'recent' row comes 20 to 34 s after the last window with a person in it (11 live visits since 11-17), so 40 s
     in view can read 70 s: the visit's stored length, not a stricter one."""

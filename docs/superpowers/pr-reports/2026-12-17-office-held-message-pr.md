@@ -43,7 +43,7 @@ The office camera design (`docs/superpowers/specs/2026-11-05-office-camera-atten
 
 ## Outcome moved
 
-Replayed on the stored visits since 2026-11-04, without the two box-pile days (`started_at` before 2026-11-15 or from 2026-11-17 on, UTC): 16 visits reach the bar at 3 minutes and 22 at 1 minute. The 6 new ones are 70 to 136 seconds long (11-06, two on 11-14, 11-25, 12-03, 12-16). Five of those 6 had been queued at the time and were then dropped or left waiting by this bug. Three visits of 40, 47 and 57 seconds with four or more notes stay below it.
+Replayed on the stored visits since 2026-11-04, leaving out the two box-pile days, 2026-11-15 and 2026-11-16 UTC (77 of the 113 visits): 16 visits reach the bar at 3 minutes and 22 at 1 minute. The 6 new ones are 70 to 136 seconds long (11-06, two on 11-14, 11-25, 12-03, 12-16). Five of those 6 had been queued at the time and were then dropped or left waiting by this bug. Three visits of 40, 47 and 57 seconds with four or more notes stay below it.
 
 ## Current architecture
 
@@ -78,7 +78,7 @@ Added: `last_at` inside the `vision_office_session.timeline` JSON. No column, no
 ## Tests run
 
 ```text
-orion-hub tests/test_office_reach_out.py: 54 passed
+orion-hub tests/test_office_reach_out.py: 55 passed
 orion-hub tests/test_office_reach_out_pg.py: 4 passed on a throwaway Postgres before the second round; all 5 passed, none skipped, in CI at c736e39ad4 ("Hub office reach-out — Postgres")
 orion-hub tests matching outreach, office or settings: 725 passed, 9 skipped
 orion-sql-writer tests/test_vision_office_sessions.py: 26 passed
@@ -135,6 +135,14 @@ None run. The change is live only after a Hub restart.
   - Fix: `test_the_rows_the_door_itself_writes_carry_a_hold_over_a_restart_and_end_it_once` (real Postgres).
 - Finding: the 1 minute setting went live at 00:35Z on 2026-12-17, before this code.
   - Not undone: see Restart required.
+
+### Orion's second and third review
+
+- Finding: an open row that nobody closes would be told as "still going on" for hours.
+  - Fix: after 25 minutes with no presence row or caption, the visit is told as finished.
+  - Evidence: `test_an_open_row_with_nothing_seen_for_hours_is_told_as_a_finished_visit`.
+- Finding: the dry run had not been run on live rows. It has now: see Evals run.
+- Finding: the report's words for the box days could be read the wrong way round. Corrected.
 
 ## Restart required
 

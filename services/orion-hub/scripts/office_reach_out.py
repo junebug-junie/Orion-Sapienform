@@ -181,6 +181,18 @@ def session_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+# No presence row or caption for this long: the visit is over, whatever the row says. The same limit as
+# orion-sql-writer's STALE_SEC (a keepalive comes every 600 s), which closes the row when that service runs.
+STALE_AFTER = timedelta(seconds=1500)
+
+
+def last_seen(session: Mapping[str, Any]) -> Optional[datetime]:
+    """The last presence row, stored end or caption of the visit."""
+    seen = [session.get("started_at"), session.get("ended_at"), session.get("last_seen_at"),
+            *(_ts(e.get("last_at") or e.get("at")) for e in session.get("timeline") or [])]
+    return max((t for t in seen if t is not None), default=None)
+
+
 def duration_sec(session: Mapping[str, Any], now: datetime) -> float:
     """Seconds from the start to the last presence row or caption of someone, never to the clock: the row
     stays open about 2 minutes after the person left, and that wait is not part of the visit. It can still
@@ -189,10 +201,7 @@ def duration_sec(session: Mapping[str, Any], now: datetime) -> float:
     start = session.get("started_at")
     if start is None:
         return 0.0
-    seen = [session.get("ended_at"), session.get("last_seen_at"),
-            *(_ts(e.get("last_at") or e.get("at")) for e in session.get("timeline") or [])]
-    end = max((t for t in seen if t is not None), default=start)
-    return max(0.0, (min(end, now) - start).total_seconds())
+    return max(0.0, (min(last_seen(session) or start, now) - start).total_seconds())
 
 
 def has_story(session: Mapping[str, Any], now: datetime, *, min_entries: int, min_minutes: float) -> bool:
@@ -375,10 +384,12 @@ def appendix(session: Mapping[str, Any], tz: ZoneInfo, now: Optional[datetime] =
 def build_prompt(session: Mapping[str, Any], tz: ZoneInfo, *, now: datetime, game_line: Optional[str] = None) -> str:
     """``game_line``: one sentence about an open game sitting (scripts/retro_sitting.sitting_line), or
     None. The camera is not silenced while someone plays; it is told (game company design, section 5)."""
-    still_there = session.get("status") == "open" and session.get("ended_at") is None
+    seen = last_seen(session)
+    still_there = (session.get("status") == "open" and session.get("ended_at") is None
+                   and (seen is None or now - seen <= STALE_AFTER))
     start = _hhmm(session.get("started_at"), tz)
     day = day_words(session.get("started_at"), tz, now)
-    end = session.get("ended_at") or session.get("last_seen_at")
+    end = session.get("ended_at") or seen
     span = (f"{day}since {start}" if still_there else f"{day}from {start} to {_hhmm(end, tz)}")
     basis = juniper_basis(session)
     if still_there:

@@ -31,7 +31,9 @@ Orion can read their own choices: the choice id, the lane, the time, what was pi
 - Options are built from three named fields and sorted by key. Rank and `situation` are left out.
 - The live safety check now expects this grant, so losing it fails the check.
 - The sky trail reads the view by its full name.
-- A new test runs in the blind-arm workflow against a real Postgres.
+- The live safety check also reads the view itself, every row: its columns, the fields inside each option, and the option order.
+- Hub's dossier drops `situation` and `chosen_market_rank` too, as a second guard.
+- A new test applies the grant file to the real table's shape in a real Postgres, reads it as Orion's login, then breaks the view by hand four ways.
 
 ## Outcome moved
 
@@ -49,7 +51,9 @@ One database view and grant. No service contract, bus channel or stored row chan
 
 - `scripts/sql/2026-12-17_grant_orion_readonly_personality_choice.sql`: the view, the grant, and the undo line
 - `tests/test_orion_readonly_personality_choice_grant_sql.py`: named columns only, and the stored order does not show
-- `scripts/check_orion_readonly_blind_live.py`: the check expects the grant
+- `scripts/check_orion_readonly_blind_live.py`: the check expects the grant, and checks the live view's shape
+- `tests/test_orion_readonly_blind_and_sky_sources_sql.py`: the check fails when that shape is wrong
+- `orion/sky_trail/blind.py`: the dossier guard
 - `orion/sky_trail/relations.py`: the trail uses the view
 - `.github/workflows/orion-readonly-blind-guard.yml`: runs the new test
 
@@ -68,8 +72,7 @@ None.
 ## Tests run
 
 ```text
-Throwaway Postgres (the live image), new test and blind/sky shape tests: 22 passed. Comments and two test labels were reworded after that run.
-orion/sky_trail/tests and the two SQL test files: 95 passed, 1 skipped (the skip needs Postgres; CI runs it)
+Throwaway Postgres (the live image), the two SQL test files and orion/sky_trail/tests: 97 passed, none skipped
 ```
 
 ## Evals run
@@ -83,7 +86,9 @@ None. This is a read grant.
 ```text
 Applied live with Juniper's yes on 2026-12-17.
 check_orion_readonly_blind_live.py: run 1 failed, 5 recall_telemetry columns not finished in time (issue #4356). Run 2 exit 0.
-Both new JSON columns: 2,095 rows swept, no experiment key.
+The view's two JSON columns (chosen, alternatives): the key sweep read 2,095 rows, a sample, and found no arm-shaped key.
+Third run, after Orion's review: the new shape check read every row of the view and passed. The run itself failed on the
+same 5 recall_telemetry columns (issue #4356).
 ```
 
 ## Review findings fixed
@@ -91,12 +96,18 @@ Both new JSON columns: 2,095 rows swept, no experiment key.
 - Finding: the file's header claimed more protection than sorting gives.
   - Fix: it now says what the set of options still shows and why that adds nothing new.
   - Evidence: `scripts/sql/2026-12-17_grant_orion_readonly_personality_choice.sql`
-- The reviewer's verdict on applying it: safe.
+- Finding (Orion): the safety check could not notice rank or situation coming back, and the first tests never touched the live view.
+  - Fix: a live shape check over every row, and a test on the real file and table.
+  - Evidence: `CHOICE_VIEW_SQL`; four hand-made breaks are caught
+- Finding (Orion): "No restart required" was wrong for the dossier half.
+  - Fix: the restart section below.
+- The first reviewer's verdict on applying it: safe.
 
 ## Restart required
 
 ```text
-No restart required. The view is live. The sky trail change takes effect when a service that uses it is next rebuilt.
+The view needs no restart and is live.
+The dossier half needs orion-hub rebuilt after merge. Until then Hub's dossier reads the whole table. That deploy needs Juniper's yes.
 ```
 
 ## Risks / concerns

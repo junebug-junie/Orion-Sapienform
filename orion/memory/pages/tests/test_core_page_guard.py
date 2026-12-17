@@ -539,3 +539,29 @@ def test_drop_removed_reads_a_cite_after_the_period_as_the_sentence_before():
                              "She reads [episode_memory:e1].")
     assert drop_removed(page, set()) == (page, 0)
     assert drop_removed(None, {"person_fact:gone"}) == (None, 0)
+
+
+def test_a_sentence_dropped_for_a_removed_fact_raises_no_flag_for_its_live_co_cite():
+    both = "Rowan plays the cello in a quartet on Fridays [person_fact:gone, episode_memory:m9]."
+    records = {"person_fact:gone": rec("person_fact:gone", gone=T0 + timedelta(hours=1)),
+               "episode_memory:m9": rec("episode_memory:m9")}
+    report = guard_report(CID, v(2, FULL), [v(1, FULL + [both])], records=records)
+    assert FLAG_CLAIMS_MISSING not in report.flags and FLAG_CITE_LOSS not in report.flags
+    assert [(e["refs"], e["why"]) for e in report.fixed_anchor.claims_explained] == [
+        (["person_fact:gone", "episode_memory:m9"], ["record_gone"])]
+    # The fact still live: losing the sentence is a loss again, and so is another sentence on the same memory.
+    live = {**records, "person_fact:gone": rec("person_fact:gone")}
+    lost = guard_report(CID, v(2, FULL), [v(1, FULL + [both])], records=live)
+    assert {FLAG_CLAIMS_MISSING, FLAG_CITE_LOSS} <= set(lost.flags)
+    other = "The quartet once rehearsed in our kitchen during a snowstorm [episode_memory:m9]."
+    mixed = guard_report(CID, v(2, FULL), [v(1, FULL + [both, other])], records=records)
+    assert {FLAG_CLAIMS_MISSING, FLAG_CITE_LOSS} <= set(mixed.flags)
+    assert [m["refs"] for m in mixed.fixed_anchor.claims_missing] == [["episode_memory:m9"]]
+
+
+def test_an_episode_memory_that_is_gone_still_does_not_excuse_its_live_co_cite():
+    both = "Rowan plays the cello in a quartet on Fridays [episode_memory:m8, episode_memory:m9]."
+    records = {"episode_memory:m8": rec("episode_memory:m8", gone=T0 + timedelta(hours=1)),
+               "episode_memory:m9": rec("episode_memory:m9")}
+    report = guard_report(CID, v(2, FULL), [v(1, FULL + [both])], records=records)
+    assert {FLAG_CLAIMS_MISSING, FLAG_CITE_LOSS} <= set(report.flags)

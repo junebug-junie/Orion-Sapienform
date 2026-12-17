@@ -5,10 +5,11 @@ and cited live records that do not say it, and the page check passed.
 """
 from __future__ import annotations
 
+import json
 from contextlib import asynccontextmanager
 from datetime import timedelta
 
-from tests.test_core_page_fold import NOW, OLD, FakePool, Harness
+from tests.test_core_page_fold import DOG_VETO_ROW, NOW, OLD, FakePool, Harness
 
 STORED = ("Juniper uses she/her [person_fact:f-pron]. Rowan plays the cello [person_fact:f-cello, episode_memory:m-home]. "
           "She lives in Millbrook [episode_memory:m-home].")
@@ -40,6 +41,7 @@ def test_a_fact_whose_row_is_gone_counts_as_removed():
 
 
 def test_a_live_fact_this_page_did_not_read_keeps_its_sentence():
+    # Live means not removed AND on an active card: RECORD_SQL decides that (the Postgres test covers it).
     h, pool, result = _tick([_fact(None)])
     assert result.removed_fact_sentences_dropped == 0 and "plays the cello" in h.calls[0]
     assert pool.attempt_rows[-1]["error_kinds"] == []
@@ -70,3 +72,45 @@ def test_unreadable_facts_spend_no_attempt_and_call_no_model():
     h, pool, result = _tick([], pool_cls=_FactReadFails)
     assert result.decision == "db_unreadable"
     assert h.calls == [] and h.published == [] and pool.attempt_rows == []
+
+
+# --- the veto fallback republishes the stored page: the same claim must not ride along
+
+VETOED = ("Juniper uses she/her [person_fact:f-pron]. Our Biscuit is a dog [episode_memory:m-biscuit]. "
+          "Rowan plays the cello [person_fact:f-cello, episode_memory:m-home]. "
+          "She lives in Millbrook, Vermont [episode_memory:m-town].")
+
+
+def _refused_night(content=VETOED, pool_cls=FakePool, records=()):
+    pool = pool_cls(current={"version": 3, "content": content, "created_at": OLD}, top=3, vetoes=[DOG_VETO_ROW],
+                    records=list(records) or [_fact(NOW - timedelta(hours=1))])
+    h = Harness(pool=pool)                          # its answer keeps saying the vetoed claim
+    assert [h.tick().decision for _ in range(3)] == ["rejected"] * 3
+    return h, pool
+
+
+def test_the_veto_fallback_drops_a_removed_facts_sentence_too():
+    h, pool = _refused_night()
+    result = h.tick()
+    assert result.decision == "veto_fallback"
+    assert (result.veto_fallback_dropped, result.removed_fact_sentences_dropped) == (1, 1)
+    assert h.published[-1][2].content == ("Juniper uses she/her [person_fact:f-pron]. "
+                                          "She lives in Millbrook, Vermont [episode_memory:m-town].")
+    assert pool.attempt_rows[-1]["error_kinds"] == ["removed_fact_sentences_dropped", "veto_fallback"]
+    assert json.loads(pool.guard_rows[-1]["detail"])["veto_fallback"] == 1
+
+
+def test_the_veto_fallback_is_blocked_when_the_removed_fact_held_the_rest():
+    h, pool = _refused_night("Our Biscuit is a dog [episode_memory:m-biscuit]. Rowan plays the cello [person_fact:f-cello].")
+    result = h.tick()
+    assert result.decision == "veto_fallback_blocked" and result.errors == ["veto_fallback_empty: 1"]
+    assert h.published == []
+
+
+def test_the_veto_fallback_waits_when_the_facts_cannot_be_read():
+    h, pool = _refused_night()
+    pool.__class__ = _FactReadFails
+    result = h.tick()
+    assert result.decision == "db_unreadable" and h.published == [] and len(pool.attempt_rows) == 3
+    pool.__class__ = FakePool                       # the database is back: the same day still gets its fallback
+    assert h.tick().decision == "veto_fallback" and "cello" not in h.published[-1][2].content

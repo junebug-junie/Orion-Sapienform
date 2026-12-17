@@ -141,6 +141,15 @@ def test_change_signal_uses_the_read_filter_and_the_prompt_drops_dead_rows():
             assert again.decision != "no_new_sources"
             # ... and the stored sentence that cites it is not handed back (issue #5328).
             assert again.removed_fact_sentences_dropped == 1 and "Old page" not in prompts[-1]
+            async with pool.connection() as conn:
+                # A card marked "not a person" leaves its facts unmarked; the page stops reading them all the same.
+                await conn.execute("UPDATE person_fact SET removed_at = NULL WHERE fact_id = 'f1'")
+            live = await _folder(pool, prompts).tick_once(force=True, dry_run=True)
+            assert live.removed_fact_sentences_dropped == 0 and "Old page" in prompts[-1]
+            async with pool.connection() as conn:
+                await conn.execute("UPDATE person SET status = 'not_a_person', updated_at = %s", (NOW,))
+            off = await _folder(pool, prompts).tick_once(force=True, dry_run=True)
+            assert off.removed_fact_sentences_dropped == 1 and "Old page" not in prompts[-1]
         finally:
             await _teardown(pool, schema)
 

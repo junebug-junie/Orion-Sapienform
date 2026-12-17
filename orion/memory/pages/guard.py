@@ -22,10 +22,12 @@ Flags (``GuardReport.flags``):
   still servable, the fold could still cite it, no veto names it, and the sentence that carried it
   changed or left. A re-cite (the same sentence, word for word, now resting on another record) is
   counted in the detail but does not raise the flag: no words left the page. Live 2026-12-01, 23 of
-  26 dropped cites on page:juniper and 33 of 38 on page:origin were re-cites.
+  26 dropped cites on page:juniper and 33 of 38 on page:origin were re-cites. Nor does a cite whose
+  sentences left because they also cited a removed person fact (``drop_removed``, issue #5328).
 - ``anchor_claims_missing``: a sentence of the fixed anchor that no sentence of the new version
   carries (same cite, or most of its words), and no correction, supersede, removed record or veto
-  explains it.
+  explains it. One removed person fact explains the whole sentence, whatever else it cites: the fold
+  leaves such a sentence out on purpose (``drop_removed``).
 - ``large_rewrite``: more than ``LARGE_REWRITE_SHARE`` of the text changed since the previous version.
 - ``pinned_quote_released``: a quote of Juniper's left the page because no record the fold can cite
   holds it any more (its record left the page's sources), or because the pinned quotes together passed
@@ -61,7 +63,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Collection, Iterable, Mapping, Protocol, Sequence
 
 from orion.memory.pages.fold import (
-    _STORED_CITE, CurrentPage, _clean, _norm, quoted_spans, render_text, split_sentences,
+    _STORED_CITE, PERSON_FACT_KIND, CurrentPage, _clean, _norm, quoted_spans, render_text, split_sentences,
 )
 
 GUARD_VERSION = 1
@@ -657,6 +659,10 @@ def compare(role: str, before: PageVersion, after: PageVersion, records: Mapping
     def offered(ref: str) -> bool:
         return source_refs is None or ref in source_refs
 
+    def cites_removed_fact(sentence: PageSentence) -> bool:
+        # The fold drops such a sentence whole, live co-cites and all (``drop_removed``).
+        return any(r.startswith(f"{PERSON_FACT_KIND}:") and not servable(r) for r in sentence.refs)
+
     new_sentences = page_sentences(after.content)
     kept_words = {_norm(s.text) for s in new_sentences if s.refs}
     old_sentences = page_sentences(before.content)
@@ -664,11 +670,12 @@ def compare(role: str, before: PageVersion, after: PageVersion, records: Mapping
     for ref in dropped:
         if not servable(ref) or ref in vetoed_refs:
             continue
+        reworded = [s for s in old_sentences if ref in s.refs and _norm(s.text) not in kept_words]
         if not offered(ref):
             left.append(ref)
-        elif all(_norm(s.text) in kept_words for s in old_sentences if ref in s.refs):
+        elif not reworded:
             recited.append(ref)
-        else:
+        elif not all(cites_removed_fact(s) for s in reworded):
             uncorrected.append(ref)
     missing: list[dict[str, Any]] = []
     explained: list[dict[str, Any]] = []
@@ -679,7 +686,7 @@ def compare(role: str, before: PageVersion, after: PageVersion, records: Mapping
         reasons = set()
         if any(r in vetoed_refs for r in sentence.refs) or _norm(sentence.text) in vetoed_claims:
             reasons.add("veto")
-        if all(not servable(r) for r in sentence.refs):
+        if cites_removed_fact(sentence) or all(not servable(r) for r in sentence.refs):
             reasons.add("record_gone")
         elif all(not servable(r) or not offered(r) for r in sentence.refs):
             reasons.add("left_sources")

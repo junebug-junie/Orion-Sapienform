@@ -70,9 +70,12 @@ REVIEWED_SQL = (
 # One query per cited kind. gone_at: when the record stopped being servable; NULL while it is.
 RECORD_SQL: dict[str, str] = {
     PERSON_FACT_KIND: (
-        "SELECT 'person_fact:' || f.fact_id AS ref, f.value_text AS text, f.created_at, f.removed_at AS gone_at, "
+        # A card set to not_a_person keeps its facts unmarked, but no page reads them any more.
+        "SELECT 'person_fact:' || f.fact_id AS ref, f.value_text AS text, f.created_at, "
+        "coalesce(f.removed_at, CASE WHEN p.status = 'active' THEN NULL "
+        "ELSE coalesce(p.updated_at, f.created_at) END) AS gone_at, "
         "false AS corrects "
-        "FROM person_fact f WHERE f.fact_id = ANY(%(ids)s)"
+        "FROM person_fact f LEFT JOIN person p ON p.person_id = f.person_id WHERE f.fact_id = ANY(%(ids)s)"
     ),
     EPISODE_MEMORY_KIND: (
         "SELECT 'episode_memory:' || memory_id::text AS ref, statement AS text, created_at, "

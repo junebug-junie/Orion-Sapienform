@@ -928,6 +928,12 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
 - **Reads** (this service's Postgres pool, read-only): `person_fact` joined to `person` (removed facts
   left out), `episode_memory` purpose `about_juniper` plus `happened` rows that name her (rejected and
   superseded rows left out), and the current `page:juniper` row. SQL lives in `orion/memory/pages/juniper.py`.
+- **Removed facts (#5328):** the current page goes into the prompt, so a claim on it can be copied after its
+  fact is gone. A sentence that cites a person fact since removed (or one on a card marked `not_a_person`) is
+  left out first, whole, whatever else it cites. The attempt row then carries `removed_fact_sentences_dropped`,
+  plus `removed_fact_page_all_dropped` when nothing of the page was left. When that read fails, the tick ends
+  `db_unreadable`: no model call, no attempt spent, and the next tick tries again. A claim whose sentence cites
+  only live records cannot be found this way. Dry run: `scripts/core_page_dry_run.py --assume-removed <fact_id>`.
 - **LLM:** one gateway call on `CORE_PAGE_FOLD_ROUTE` (`memory_distill`: the agent seat on gpu1; the gateway
   takes its own pool lease). Thinking off. The fast and metacog lanes are refused in settings.
 - **Check** (`check_page`, deterministic): every sentence carries `[S..]` cites, every cite names a record,
@@ -985,6 +991,8 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   still says a vetoed claim, the next tick publishes the live page with the vetoed sentences dropped (no model
   call, every other sentence word for word; attempt decision `veto_fallback`, guard detail `veto_fallback: N`).
   Once a Denver day. Refused (`veto_fallback_blocked`) when the drop would empty the page or drop a pinned quote.
+  It also leaves out sentences that cite a removed person fact, counted apart; if the facts cannot be read it
+  publishes nothing (`db_unreadable`) and the next tick tries again.
 - **Off / rollback:** `ORION_CORE_PAGES_ENABLED=false` (here: no fold; cortex-exec: today's RELATIONSHIP).
   Rows are insert-only: to roll back a bad version, publish a copy of the previous one as a new version.
 - **`page:origin` "how I came to be" (issue #3462, 2026-11-19):** the same tick folds a second page

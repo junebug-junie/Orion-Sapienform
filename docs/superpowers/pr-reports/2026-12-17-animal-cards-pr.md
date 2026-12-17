@@ -22,6 +22,7 @@ One record for everyone Orion knows, joining camera, chat and Orion's own questi
 - An animal gets a card on the Hub, with both of its names and its own questions: what kind of animal, whose, which pronouns, how old, what it likes, when it goes out.
 - An animal's days and picture come only from walkway stories where Juniper's latest answer names it. Orion never decides on its own that a dog on camera is that dog.
 - Sexuality is asked of, added to and kept on Juniper's card only. Anything already on another card comes off it, and an open question about it closes.
+- The page Orion keeps about Juniper loses a claim once its fact is taken off a card. The nightly rewrite no longer sees the old sentence, so it cannot copy it. Fixes #5328.
 
 None of this is verified on the running system.
 
@@ -31,7 +32,8 @@ None of this is verified on the running system.
 - A new animal can only be added in `config/person_model/people.yaml`, not on the Hub.
 - Only walkway story answers count as a sighting. A plain "Who is this?" answer does not, and neither does something she said in chat.
 - It does not recognise animals.
-- It does not take the claim off the page Orion keeps about Juniper. One sentence on `page:juniper` version 18 cites one of the 3 facts. Three dry runs of the nightly rewrite without those facts (2026-12-17, nothing written) all kept the claim. Two of the three passed the page check, and those two cite it to records that do not say it. A fix is put to Juniper: issue #5328.
+- It cannot find a removed claim whose sentence cites only records that are still live. That is why orion-durable-runs is deployed first.
+- It does not do the same for a memory that was rejected or replaced. Only person facts are covered.
 - It gives Orion no way to fill gender or goals on their own card. `self` on those lists only stops the rule from taking them off.
 - It closes neither issue #4428 nor issue #4670.
 
@@ -41,11 +43,14 @@ None of this is verified on the running system.
 - Each question category can say which cards may hold it (`only_for`) and how to ask about an animal (`about_animal`).
 - orion-sql-writer takes a fact off a card that may not hold it, withdraws the open question, and refuses a late answer. Both leave the reason on the question's row.
 - The Hub gives each card its own category list and refuses the rest.
+- The nightly rewrite leaves out a stored sentence that cites a removed person fact. So does the fallback that republishes the page after a refused veto night.
 - Two test files that ran in no workflow now run in CI, against Postgres.
 
 ## Outcome moved
 
 Read live on 2026-12-17: 4 sexuality facts on cards, 1 on Juniper's and 3 on others. Expected after the first pass: 1. There are 0 animal cards today; expected 1. UNVERIFIED until deployed.
+
+Drafts of the page that still hold the removed claim, with the 3 facts treated as removed (live data, nothing written): 3 of 3 before the fix, 0 of 3 after.
 
 ## Current architecture
 
@@ -56,6 +61,7 @@ Every `person` row was treated as a person. A named dog on camera made no card. 
 - `orion/person_model`: roles, categories, the planner, confirmed pictures.
 - `orion-sql-writer`: the pass that keeps the record.
 - `orion-hub`: the people routes and panel.
+- `orion/memory/pages` and `orion-durable-runs`: the nightly rewrite and its guard.
 - `orion/memory/episode/name_aliases.py`, used by orion-harness-governor and orion-durable-runs: an animal's card is not a person's name.
 
 ## Files changed
@@ -69,16 +75,19 @@ Every `person` row was treated as a person. A named dog on camera made no card. 
 - `services/orion-sql-writer/app/vision_person_model.py`: an animal's name is not a person's, and its age gives no age band.
 - `services/orion-hub/scripts/people_routes.py`, `static/js/people.js`: the animal card, and a category list per card.
 - `orion/memory/episode/name_aliases.py`: see review finding 2.
+- `services/orion-durable-runs/app/core_page_fold.py`, `orion/memory/pages/guard.py`, `guard_sql.py`: the removed-fact rule, its counts, and the guard's reason for it.
+- `scripts/core_page_dry_run.py`: `--assume-removed <fact_id>` folds as if a fact were already removed, and writes nothing.
 - `services/orion-sql-db/manual_migration_person_record_v1.sql`: a comment only.
-- `.github/workflows/orion-sql-writer-tests.yml`, `orion-memory-episode-tests.yml`: run the two test files.
-- Three READMEs and the tests.
+- `.github/workflows/orion-sql-writer-tests.yml`, `orion-memory-episode-tests.yml`, `core-memory-pages-tests.yml`: run the new test files.
+- Four READMEs and the tests.
 
 ## Schema / bus / API changes
 
 - Added: role `animal` and `merged_into` on `PersonRefV1`; `categories` on each person in `GET /api/people`; 422 `category_not_for_them` and `animal_and_person`.
+- Added: two kinds in `memory_page_fold_attempt.error_kinds`, `removed_fact_sentences_dropped` and `removed_fact_page_all_dropped`; `FoldResult.removed_fact_sentences_dropped` in `/health`.
 - Removed: the top-level `categories` in `GET /api/people`. Its only reader was `people.js`, changed here.
 - Renamed: none.
-- Behavior changed: sexuality is refused on every card but the interlocutor's.
+- Behavior changed: sexuality is refused on every card but the interlocutor's. A fold that cannot read the facts ends `db_unreadable` and spends no attempt.
 - Compatibility notes: no migration. `person.role` is free text. `people.yaml` is copied into each image with the code that reads it, so old code never meets the new role.
 
 ## Env/config changes
@@ -97,15 +106,20 @@ The "visual confirmation" step of orion-sql-writer-tests.yml, as written, Postgr
 The Hub process of orion-memory-episode-tests.yml, as written, Postgres 16: 78 passed, 0 skipped
 Name rules and core pages (orion/memory, orion/harness/tests/test_lived_names.py): 244 passed
 orion/person_model/tests + the people panel in Chromium: 132 passed
+Page guard, page rules and name rules, after the review fixes: 290 passed
+The nightly rewrite in orion-durable-runs, with Postgres 16: 74 passed, 0 skipped
 ```
 
-Deliberate breaks of the role and animal rules: 17 tried, and each made a test fail.
+Deliberate breaks of the role and animal rules: 17 tried, and each made a test fail. Deliberate breaks of the page review fixes: 6 tried, and each made a test fail.
 
 ## Evals run
 
 ```text
 None. The record has a read-only dry run (orion/person_model/evals/run_person_record_backfill_eval.py).
 It was not run: the read-only login cannot read the camera tables.
+Page rewrite, 3 dry runs on live data with the 3 facts treated as removed, nothing written: 1 stored sentence left out,
+0 of 3 drafts hold the claim, 1 of 3 passed the page check. The other 2 were refused for an unrelated number (unbacked_number).
+These ran before the review fixes, which do not change what the model is shown for this page.
 ```
 
 ## Docker/build/smoke checks
@@ -140,19 +154,30 @@ No image was built. The people panel was driven in a real browser with test data
 - Finding (Orion's review round 2, question 3): an answer about a person with the same name as an animal would count as a sighting of the animal.
   - Fix: only an answer about an animal's camera cluster (or one since deleted) is a sighting. Round 3 tightened this: bicycle clusters carry people's names too.
   - Evidence: `test_an_animals_days_are_only_stories_where_she_named_it`; it fails without the fix.
+- Finding: after a refused veto night, the fallback republished the page with the removed claim, and the next night found nothing newer, so it stayed.
+  - Fix: the fallback drops those sentences too. If the facts cannot be read it publishes nothing, and the next tick tries again.
+  - Evidence: `test_the_veto_fallback_drops_a_removed_facts_sentence_too`, `test_the_veto_fallback_waits_when_the_facts_cannot_be_read`
+- Finding: a sentence dropped for a removed fact raised "nothing corrected it" on the Hub when it also cited a live memory.
+  - Fix: the guard counts the removed fact as the reason, for the claim and for the live cite.
+  - Evidence: `test_a_sentence_dropped_for_a_removed_fact_raises_no_flag_for_its_live_co_cite`
+- Finding: facts on a card marked "not a person" still counted as live for the page.
+  - Fix: the guard's query reads the card's status. No live fact is in that state today.
+  - Evidence: `test_change_signal_uses_the_read_filter_and_the_prompt_drops_dead_rows` (Postgres)
 - Finding: a stale comment listing the roles in the migration.
   - Fix: updated.
   - Evidence: the diff.
 
 ## Restart required
 
-Four services, after merge and Juniper's yes: orion-sql-writer, orion-hub, orion-harness-governor, orion-durable-runs. The first two carry the change. The other two only need it for the old-name rule. Deploy orion-sql-writer first: its first pass takes the 3 facts off the cards and withdraws the open questions.
+Four services, after merge and Juniper's yes to each, in this order: orion-durable-runs, orion-sql-writer, orion-hub, orion-harness-governor.
+
+orion-durable-runs must be first. orion-sql-writer's first pass takes the 3 facts off the cards, and that makes the page due for a rewrite. An old rewrite would copy the claim and cite live records, and the new rule could not see it after that. orion-harness-governor only needs the old-name rule.
 
 ## Risks / concerns
 
 - Severity: medium
-- Concern: a claim taken off a card stays on `page:juniper` (see "What this does not do").
-- Mitigation: Juniper decides whether the fix goes in this pull request.
+- Concern: deploying orion-sql-writer before orion-durable-runs would keep the removed claim on `page:juniper`.
+- Mitigation: the deploy order above. After the next rewrite, read the new version.
 - Severity: low
 - Concern: the first pass may not do what is expected. Read live on 2026-12-17: 3 facts to take off, 0 open sexuality questions, 0 person clusters with the dog's name.
 - Mitigation: the first pass logs `facts_retired` (expect 3), `asks_retired` (expect 0) and any `animal_name` conflict. Read them right after the deploy.

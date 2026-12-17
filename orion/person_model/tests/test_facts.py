@@ -16,8 +16,9 @@ def test_questions_follow_the_yaml_order_and_skip_done_ones() -> None:
     while (nxt := pf.next_question(name="Sam", role="other", done=done)) is not None:
         asked.append(nxt[0])
         done.add(nxt[0])
-    assert asked[:5] == ["relationship", "pronouns", "age", "gender", "sexuality"]
+    assert asked[:5] == ["relationship", "pronouns", "age", "gender", "preferences"]
     assert "goals" not in asked          # about_other is null
+    assert "sexuality" not in asked and "animal_kind" not in asked
     assert asked[-1] == "anything_else"
 
 
@@ -27,10 +28,33 @@ def test_the_interlocutor_gets_you_questions_and_self_gets_none() -> None:
     assert pf.next_question(name="Orion", role="self", done=()) is None
 
 
+def _asked(role: str) -> list:
+    asked: list = []
+    while (nxt := pf.next_question(name="Biscuit", role=role, done=asked)) is not None:
+        asked.append(nxt[0])
+    return asked
+
+
+def test_sexuality_is_only_for_the_interlocutor() -> None:
+    """Juniper, 2026-12-17: off every card and out of every question but the interlocutor's own."""
+    assert "sexuality" in _asked("interlocutor") and "sexuality" in pf.categories_for("interlocutor")
+    for role in ("other", "animal", "self"):
+        assert "sexuality" not in _asked(role) and "sexuality" not in pf.categories_for(role), role
+
+
+def test_an_animal_gets_its_own_questions() -> None:
+    assert pf.next_question(name="Biscuit", role="animal", done=()) == (
+        "animal_kind", "What kind of animal is Biscuit? For example: a dog, a cat, and the breed if you know it.")
+    assert _asked("animal") == ["animal_kind", "relationship", "pronouns", "age", "preferences", "routines",
+                                "anything_else"]
+    assert not {"gender", "sexuality", "goals"} & set(pf.categories_for("animal"))
+    assert "animal_kind" not in pf.categories_for("other") + pf.categories_for("interlocutor")
+
+
 def test_no_question_guesses_a_pronoun_for_someone_else() -> None:
     for c in pf.load_categories():
-        if c.about_other:
-            text = c.about_other.format(name="Sam").lower().split()
+        for template in filter(None, (c.about_other, c.about_animal)):
+            text = template.format(name="Sam").lower().split()
             assert not {"she", "he", "her", "his", "him", "they", "them", "their"} & set(t.strip("?,.") for t in text), c.key
 
 

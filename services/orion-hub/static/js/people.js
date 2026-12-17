@@ -25,23 +25,33 @@
     return m ? "/api/vision/crop-thumbs/" + m[1] : "";
   }
 
+  function isAnimal(p) { return !!p && p.role === "animal"; }
+
   function seenLine(p) {
     const days = Number(p.days || 0);
+    // An animal's days are only walkway stories Juniper named it on.
+    if (isAnimal(p)) return days ? "You named this animal on camera on " + days + (days === 1 ? " day" : " days") : "No camera sighting you confirmed";
     if (!days) return "Not seen on camera";
     return "Seen on camera on " + days + (days === 1 ? " day" : " days");
   }
 
   function statusLine(people) {
-    const n = (people || []).filter(function (p) { return p.status === "active"; }).length;
-    if (!n) return "Orion does not know anyone by name yet.";
-    return "Orion knows " + n + (n === 1 ? " person" : " people") + " by name.";
+    const active = (people || []).filter(function (p) { return p.status === "active"; });
+    const animals = active.filter(isAnimal).length;
+    const n = active.length - animals;
+    if (!active.length) return "Orion does not know anyone by name yet.";
+    const parts = [];
+    if (n) parts.push(n + (n === 1 ? " person" : " people"));
+    if (animals) parts.push(animals + (animals === 1 ? " animal" : " animals"));
+    return "Orion knows " + parts.join(" and ") + " by name.";
   }
 
   function factLine(f) {
     return String(f.label || f.category || "") + ": " + String(f.value || "");
   }
 
-  function renderPerson(doc, p, categories, onActionRaw, people) {
+  function renderPerson(doc, p, onActionRaw, people) {
+    const noun = isAnimal(p) ? "animal" : "person";
     const active = p.status === "active";
     const buttons = [];
     // Every button in the card is locked while a request is in flight: a double
@@ -59,7 +69,7 @@
     if (url) {
       const img = el(doc, "img", "w-12 h-12 rounded object-cover bg-gray-900");
       img.setAttribute("src", url);
-      img.setAttribute("alt", "Picture of " + String(p.name || "this person"));
+      img.setAttribute("alt", "Picture of " + String(p.name || "this " + noun));
       img.setAttribute("loading", "lazy");
       head.appendChild(img);
     }
@@ -73,7 +83,7 @@
       const undo = el(doc, "button", "text-[11px] text-gray-400 underline hover:text-gray-200", "Undo");
       undo.setAttribute("type", "button");
       undo.setAttribute("data-person-action", "split");
-      undo.setAttribute("aria-label", "Undo: " + String(a.name || "") + " is not the same person as " + String(p.name || ""));
+      undo.setAttribute("aria-label", "Undo: " + String(a.name || "") + " is not the same " + noun + " as " + String(p.name || ""));
       buttons.push(undo);
       undo.addEventListener("click", function () { onAction(a.person_id, "same-as", { into: null }); });
       line.appendChild(undo);
@@ -108,7 +118,7 @@
       const select = el(doc, "select", "bg-gray-900 text-gray-100 text-xs rounded px-1 py-1 border border-gray-700");
       select.setAttribute("aria-label", "What kind of thing");
       select.setAttribute("data-person-field", "category");
-      (categories || []).forEach(function (c) {
+      (p.categories || []).forEach(function (c) {
         const opt = el(doc, "option", "", c.label);
         opt.setAttribute("value", c.key);
         select.appendChild(opt);
@@ -131,13 +141,13 @@
       row.appendChild(save);
     }
     let sameRow = null;
-    const others = (people || []).filter(function (o) { return o.person_id !== p.person_id && o.status === "active"; });
+    const others = (people || []).filter(function (o) { return o.person_id !== p.person_id && o.status === "active" && isAnimal(o) === isAnimal(p); });
     if (active && p.role !== "interlocutor" && others.length) {
       sameRow = el(doc, "div", "flex flex-wrap items-center gap-2");
       const sameSelect = el(doc, "select", "bg-gray-900 text-gray-100 text-xs rounded px-1 py-1 border border-gray-700");
-      sameSelect.setAttribute("aria-label", "Same person as");
+      sameSelect.setAttribute("aria-label", "Same " + noun + " as");
       sameSelect.setAttribute("data-person-field", "same-as");
-      const none = el(doc, "option", "", "Same person as... (joins " + String(p.name || "this name") + " into them)");
+      const none = el(doc, "option", "", "Same " + noun + " as... (joins " + String(p.name || "this name") + " into them)");
       none.setAttribute("value", "");
       sameSelect.appendChild(none);
       others.forEach(function (o) {
@@ -156,6 +166,12 @@
       });
       sameRow.appendChild(sameSelect);
       sameRow.appendChild(join);
+    }
+    // "Not a person" is for a name that is nobody; an animal's card has no such button.
+    if (isAnimal(p) && active) {
+      if (row.firstChild) card.appendChild(row);
+      if (sameRow) card.appendChild(sameRow);
+      return card;
     }
     const toggle = el(doc, "button", "text-[11px] text-gray-400 hover:text-gray-200 border border-gray-700 rounded px-2 py-1",
       active ? "Not a person" : "This is a person");
@@ -202,7 +218,7 @@
         status.textContent = statusLine(body.people);
         while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
         (body.people || []).forEach(function (p) {
-          listEl.appendChild(renderPerson(doc, p, body.categories, onAction, body.people));
+          listEl.appendChild(renderPerson(doc, p, onAction, body.people));
         });
       } catch (_e) {
         status.textContent = "Could not load the people Orion knows.";

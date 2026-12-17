@@ -8,7 +8,8 @@
 # value cites where. A person with no stated pronouns is named, never "they"-ed
 # or "she"-ed by guess.
 #
-# role: interlocutor (who Orion talks with and asks), self (Orion), other.
+# role: interlocutor (who Orion talks with and asks), self (Orion), other, animal.
+# merged_into: this row is another name of the row with that node_id, because the interlocutor said so.
 people:
   - node_id: referent-b96fc90e-0f16-5e40-a3eb-9807cc38e968
     display_name: Juniper
@@ -32,3 +33,12 @@ people:
         source_ref: "chat_response:868ed31f-caf6-4706-a757-8e0fa6a3d120"
         quote: "**Pronouns — `they/them`,** and thank you for the reason you gave."
         stated_on: 2026-11-06
+  # Juniper's dog. The node ids are the ones chat memory already uses for these two names.
+  - node_id: referent-cea3307c-05c7-587b-8b94-00b12a48426a
+    display_name: el Coco
+    role: animal
+  # His earlier name (her words: episode_memory bf26841e).
+  - node_id: referent-a202ad84-4a83-5898-86f3-c321e94eeff5
+    display_name: Arturo Sol
+    role: animal
+    merged_into: referent-cea3307c-05c7-587b-8b94-00b12a48426a

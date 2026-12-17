@@ -122,3 +122,40 @@ def test_a_circular_same_person_chain_does_not_hang() -> None:
     b = pr.Person("p-b", "Sam B", merged_into="p-a")
     plan = run([c("x", "Sam")], persons=[a, b])
     assert len(plan.add_links) == 1
+
+
+DOG = PersonRefV1(node_id="referent-dog", display_name="Biscuit", role="animal")
+DOG_FIRST_NAME = PersonRefV1(node_id="referent-dog-old", display_name="Rusty", role="animal", merged_into="referent-dog")
+
+
+def test_an_animal_gets_a_card_but_never_a_camera_link() -> None:
+    """2026-12-17: the camera splits one dog into several clusters and mixes dogs in one."""
+    plan = run([c("d1", "Biscuit", kind="dog"), c("d2", "rusty", kind="dog"), c("a", "Sam")],
+               people=(YOU, SELF, DOG, DOG_FIRST_NAME))
+    rows = {p.person_id: p for p in plan.new_persons}
+    assert (rows["referent-dog"].role, rows["referent-dog"].merged_into) == ("animal", None)
+    assert (rows["referent-dog-old"].role, rows["referent-dog-old"].merged_into) == ("animal", "referent-dog")
+    assert [l.source_ref for l in plan.add_links] == ["a"]
+    assert plan.conflicts == []
+
+
+def test_a_person_cluster_with_an_animals_name_is_reported_not_made_a_person() -> None:
+    plan = run([c("p1", "biscuit"), c("p2", "Rusty")], people=(YOU, SELF, DOG, DOG_FIRST_NAME))
+    assert plan.add_links == []
+    assert {p.person_id for p in plan.new_persons} == {"referent-you", "referent-self", "referent-dog", "referent-dog-old"}
+    assert [(x.individual_id, x.reason) for x in plan.conflicts] == [("p1", "animal_name"), ("p2", "animal_name")]
+
+
+def test_a_human_who_shares_an_animals_name_keeps_their_links() -> None:
+    human = pr.Person(pr.minted_person_id("biscuit"), "Biscuit")
+    plan = run([c("p1", "Biscuit"), c("p2", "Biscuit")], persons=[human],
+               links={(pr.SOURCE_INDIVIDUAL, "p1"): human.person_id}, people=(YOU, SELF, DOG))
+    assert plan.conflicts == [] and plan.revoke == []
+    assert [(l.source_ref, l.person_id) for l in plan.add_links] == [("p2", human.person_id)]
+
+
+def test_an_animal_row_already_stored_is_not_added_again_or_rejoined() -> None:
+    """An Undo on the Hub (merged_into cleared) is not put back by the next pass."""
+    stored = [pr.Person("referent-dog", "Biscuit", "animal"), pr.Person("referent-dog-old", "Rusty", "animal")]
+    plan = run([], persons=stored, people=(DOG, DOG_FIRST_NAME))
+    assert plan.empty

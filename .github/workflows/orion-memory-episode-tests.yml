@@ -40,6 +40,12 @@ on:
       - "services/orion-sql-db/manual_migration_vision_motion_story_parts_v1.sql"
       - "services/orion-sql-writer/app/vision_story_strip.py"
       - "services/orion-hub/tests/test_walkway_stories_js.py"
+      - "services/orion-hub/scripts/people_routes.py"
+      - "services/orion-hub/static/js/people.js"
+      - "services/orion-hub/tests/test_people_routes.py"
+      - "services/orion-sql-db/manual_migration_person_*.sql"
+      - "orion/person_model/**"
+      - "config/person_model/**"
       - "services/orion-sql-db/manual_migration_vision_handoff_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_motion_story_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_motion_story_strip_v2.sql"
@@ -74,6 +80,12 @@ on:
       - "services/orion-sql-db/manual_migration_vision_motion_story_parts_v1.sql"
       - "services/orion-sql-writer/app/vision_story_strip.py"
       - "services/orion-hub/tests/test_walkway_stories_js.py"
+      - "services/orion-hub/scripts/people_routes.py"
+      - "services/orion-hub/static/js/people.js"
+      - "services/orion-hub/tests/test_people_routes.py"
+      - "services/orion-sql-db/manual_migration_person_*.sql"
+      - "orion/person_model/**"
+      - "config/person_model/**"
       - "services/orion-sql-db/manual_migration_vision_handoff_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_motion_story_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_motion_story_strip_v2.sql"
@@ -168,6 +180,7 @@ jobs:
             services/orion-hub/tests/test_ask_names_pg.py \
             services/orion-hub/tests/test_motion_story_routes.py \
             services/orion-hub/tests/test_walkway_stories_js.py \
+            services/orion-hub/tests/test_people_routes.py \
             | tee -a pytest.out
           if grep -q "SKIPPED" pytest.out; then
             echo "Postgres-backed memory episode tests skipped -- the service/env wiring is broken" >&2

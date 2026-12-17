@@ -4,6 +4,9 @@
 # Each category has:
 #   about_other:  the question about someone else ({name} = their name)
 #   about_you:    the question when the person is the interlocutor (null = not asked)
+#   about_animal: the question when the card is an animal (absent = not asked)
+#   only_for:     the roles this may be asked of, added to or kept for (absent = everyone).
+#                 Anything else is refused, and what is already there is taken off the card.
 #   sensitive:    stated only, never inferred. Orion may ASK (the interlocutor, 2026-10-14:
 #                 "Orion is welcome to ask anything about anything"); a value is
 #                 stored only from the answer or their own words.
@@ -12,41 +15,56 @@
 # person page (every category) and the person block other readers build from
 # person_fact. A category nobody answered renders nothing.
 categories:
+  - key: animal_kind
+    about_other: null
+    about_you: null
+    about_animal: "What kind of animal is {name}? For example: a dog, a cat, and the breed if you know it."
+    only_for: [animal]
+    sensitive: false
   - key: relationship
     about_other: "How do you know {name}? For example: a family friend, a neighbor, a classmate of your kid."
     about_you: null
+    about_animal: "Whose animal is {name}, and how did you meet {name}?"
     sensitive: false
   - key: pronouns
     about_other: "What pronouns should I use for {name}?"
     about_you: null            # stated in config/person_model/people.yaml
+    about_animal: "What pronouns should I use for {name}?"
     sensitive: false
   - key: age
     about_other: "Is {name} a child or a grown-up? About how old?"
     about_you: null
+    about_animal: "About how old is {name}?"
     sensitive: false
   - key: gender
     about_other: "What is {name}'s gender, if you know and want to tell me?"
     about_you: "What is your gender, in your own words?"
+    only_for: [interlocutor, other]
     sensitive: true
   - key: sexuality
-    about_other: "What is {name}'s sexuality, if you know and want to tell me?"
+    about_other: null          # never asked or kept about anyone else (2026-12-17)
     about_you: "What is your sexuality, in your own words?"
+    only_for: [interlocutor]
     sensitive: true
   - key: preferences
     about_other: "What does {name} like, or not like?"
     about_you: "What do you like, or not like, that I should know?"
+    about_animal: "What does {name} like, or not like?"
     sensitive: false
   - key: routines
     about_other: "When I see {name} outside, where is {name} usually going, or why?"
     about_you: "What does a normal day look like for you?"
+    about_animal: "When does {name} usually go outside, and who goes with {name}?"
     sensitive: false
   - key: goals
     about_other: null
     about_you: "What are you working toward right now?"
+    only_for: [interlocutor, other]
     sensitive: false
   - key: anything_else
     about_other: "Is there anything else I should know about {name}?"
     about_you: "Is there anything else about you I should know?"
+    about_animal: "Is there anything else I should know about {name}?"
     sensitive: false
   # Never asked (both null). Filled from her "How could you tell?" reasons on
   # walkway stories and on Hub "Who is this?" / "Is this <name>?" cards

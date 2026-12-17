@@ -22,6 +22,10 @@ Reads the person record that orion-sql-writer keeps (``person``, ``person_link``
 Camera links are changed where they come from (renaming on a camera card), not
 here: an unlink here would be undone by the next tick that reads the same name.
 
+An animal (role ``animal``, 2026-12-17) is on the same list. It has no camera links: its days and
+picture come only from walkway stories where Juniper's latest answer names it (``_ANIMAL_SIGHTINGS_SQL``).
+Each person carries the categories their card may hold; any other is refused (``category_not_for_them``).
+
 Same asyncpg pool as the ask card (``app.state.memory_pg_pool``); every DB call is
 awaited. Text from the database is rendered by static/js/people.js with
 textContent only.
@@ -34,11 +38,12 @@ import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from orion.person_model.facts import SOURCE_KIND_PERSON_FACT, VOICE_HUB_EDIT, category_keys
+from orion.person_model.facts import SOURCE_KIND_PERSON_FACT, VOICE_HUB_EDIT, categories_for, category_keys
 from orion.person_model.pictures import confirmed_pictures_sql, newest_distinct
 
 from scripts import ask_routes
@@ -49,6 +54,7 @@ router = APIRouter(tags=["people"])
 
 MAX_FACT_CHARS = ask_routes.MAX_ANSWER_CHARS
 MAX_PEOPLE = 200
+LOCAL_TZ = ZoneInfo("America/Denver")  # a "day" a sighting is counted on is a local day
 
 _LIST_SQL = """
 SELECT p.person_id, p.display_name, p.role, p.status,
@@ -62,7 +68,7 @@ LEFT JOIN vision_individual i ON i.individual_id = l.source_ref
 WHERE p.role <> 'self' AND p.merged_into IS NULL
 GROUP BY p.person_id
 -- A name left with no link and nothing said about it (a corrected typo) is not shown.
-HAVING p.role = 'interlocutor' OR count(l.link_id) > 0
+HAVING p.role IN ('interlocutor', 'animal') OR count(l.link_id) > 0
     OR EXISTS (SELECT 1 FROM person_fact f WHERE f.person_id = p.person_id AND f.removed_at IS NULL)
 ORDER BY (p.status = 'active') DESC, days DESC, lower(p.display_name), p.person_id
 LIMIT $1
@@ -88,6 +94,27 @@ _OPEN_ASK_SQL = """
 SELECT ask_id, question, split_part(source_ref, '|', 1) AS person_id FROM orion_ask
 WHERE source_kind = $2 AND status = 'open' AND (expires_at IS NULL OR expires_at > now())
   AND split_part(source_ref, '|', 1) = ANY($1::text[])
+"""
+
+
+# Walkway stories where her latest answer about one walker or companion is this animal's name
+# (or an earlier name joined to it). Never a cluster match: a camera cluster mixes dogs.
+_ANIMAL_SIGHTINGS_SQL = """
+WITH said AS (
+  SELECT DISTINCT ON (a.answer_detail->>'story_id', a.source_ref)
+         a.answer_detail->>'story_id' AS story_id, a.answer_detail->>'action' AS action,
+         a.answer_detail->>'name' AS name, a.image_ref
+  FROM orion_ask a
+  WHERE a.status = 'answered' AND a.answer_detail->>'via' = 'motion_story'
+    AND a.answer_detail->>'story_id' IS NOT NULL
+  ORDER BY a.answer_detail->>'story_id', a.source_ref, a.answered_at DESC, a.created_at DESC, a.ask_id DESC
+)
+SELECT coalesce(p.merged_into, p.person_id) AS person_id, s.started_at, said.image_ref
+FROM said JOIN vision_motion_story s ON s.story_id = said.story_id
+JOIN person p ON p.role = 'animal' AND lower(btrim(p.display_name)) = lower(btrim(said.name))
+WHERE said.action IN ('name', 'confirm', 'someone_else')
+  AND coalesce(p.merged_into, p.person_id) = ANY($1::text[])
+ORDER BY s.started_at DESC, s.story_id
 """
 
 
@@ -124,6 +151,8 @@ async def list_people(request: Request) -> dict[str, Any]:
             ids = [r["person_id"] for r in rows]
             thumbs = {pid: refs[0] for pid, refs in newest_distinct(
                 [(r["person_id"], r["image_ref"], r["at"]) for r in await conn.fetch(_THUMB_SQL, ids)], 1).items()}
+            animals = [r["person_id"] for r in rows if r["role"] == "animal"]
+            sightings = await conn.fetch(_ANIMAL_SIGHTINGS_SQL, animals) if animals else []
             fact_rows = await conn.fetch(_FACTS_SQL, ids)
             asks = {r["person_id"]: r for r in await conn.fetch(_OPEN_ASK_SQL, ids, SOURCE_KIND_PERSON_FACT)}
             aliases: dict[str, list] = {}
@@ -132,6 +161,11 @@ async def list_people(request: Request) -> dict[str, Any]:
                     {"person_id": r["person_id"], "name": r["display_name"]})
     except Exception as exc:
         ask_routes._raise_store_http(exc)
+    seen: dict[str, dict[str, Any]] = {}      # newest first
+    for s in sightings:
+        one = seen.setdefault(s["person_id"], {"days": set(), "last": s["started_at"], "image": None})
+        one["days"].add(s["started_at"].astimezone(LOCAL_TZ).date())
+        one["image"] = one["image"] or s["image_ref"]
     facts: dict[str, list] = {}
     for f in fact_rows:
         facts.setdefault(f["person_id"], []).append({
@@ -141,15 +175,17 @@ async def list_people(request: Request) -> dict[str, Any]:
     for r in rows:
         pid = r["person_id"]
         ask = asks.get(pid)
+        sighted = seen.get(pid) if r["role"] == "animal" else None
         people.append({
             "person_id": pid, "name": r["display_name"], "role": r["role"], "status": r["status"],
-            "clusters": int(r["clusters"]), "belongings": int(r["belongings"]), "days": int(r["days"]),
-            "last_seen_at": _iso(r["last_seen_at"]), "image_ref": thumbs.get(pid),
+            "clusters": int(r["clusters"]), "belongings": int(r["belongings"]), "days": len(sighted["days"]) if sighted else int(r["days"]),
+            "last_seen_at": _iso(sighted["last"] if sighted else r["last_seen_at"]),
+            "image_ref": sighted["image"] if sighted else thumbs.get(pid),
+            "categories": [{"key": k, "label": category_label(k)} for k in categories_for(r["role"])],
             "facts": facts.get(pid, []), "also_called": aliases.get(pid, []),
             "open_question": {"ask_id": ask["ask_id"], "question": ask["question"]} if ask else None,
         })
-    categories = [{"key": k, "label": category_label(k)} for k in category_keys()]
-    return {"ok": True, "people": people, "categories": categories}
+    return {"ok": True, "people": people}
 
 
 async def _person_exists(conn: Any, person_id: str) -> None:
@@ -170,6 +206,11 @@ async def add_fact(request: Request, person_id: str, body: FactBody) -> dict[str
     try:
         async with pool.acquire() as conn:
             await _person_exists(conn, person_id)
+            role = await conn.fetchval(
+                "SELECT k.role FROM person p JOIN person k ON k.person_id = coalesce(p.merged_into, p.person_id) "
+                "WHERE p.person_id = $1", person_id)
+            if category not in categories_for(role):
+                raise HTTPException(status_code=422, detail="category_not_for_them")
             # A joined name's facts belong to the person kept.
             await conn.execute(
                 "INSERT INTO person_fact (fact_id, person_id, category, value_text, voice, source_ref) "
@@ -252,10 +293,12 @@ async def same_as(request: Request, person_id: str, body: SameAsBody) -> dict[st
                     if me["role"] == "interlocutor":
                         raise HTTPException(status_code=422, detail="interlocutor_is_kept")
                     target = await conn.fetchrow(
-                        "SELECT merged_into, status FROM person WHERE person_id = $1 AND role <> 'self' FOR UPDATE",
+                        "SELECT merged_into, status, role FROM person WHERE person_id = $1 AND role <> 'self' FOR UPDATE",
                         into)
                     if target is None:
                         raise HTTPException(status_code=404, detail="person_not_found")
+                    if (me["role"] == "animal") != (target["role"] == "animal"):
+                        raise HTTPException(status_code=422, detail="animal_and_person")
                     if target["merged_into"] is not None:
                         raise HTTPException(status_code=422, detail="into_is_merged")
                     if target["status"] != "active":

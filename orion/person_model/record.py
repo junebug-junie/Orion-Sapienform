@@ -25,6 +25,10 @@ Rules (the dangerous failure is two real people merged under one name):
 - Only person-like detector kinds become people. A named bicycle or car whose
   name is a known person is linked as that person's belonging; any other named
   thing ("no", "I do not know") is ignored.
+- An animal (role ``animal``, from ``people.yaml``) never gets a camera link: the
+  camera splits one dog into several clusters and mixes dogs in one. Its sightings
+  are only the walkway stories the interlocutor named it on (Hub people_routes.py).
+  A cluster with an animal's name is left alone; a person-kind one is reported.
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ from orion.schemas.person_model import PersonRefV1
 PERSON_KINDS = frozenset({"person"})
 SOURCE_INDIVIDUAL = "vision_individual"
 SOURCE_BELONGING = "vision_belonging"
+ROLE_ANIMAL = "animal"
 DECIDED_CAMERA = "camera_name"
 DECIDED_PEOPLE_YAML = "people_yaml"
 _NAMESPACE = uuid.UUID("6f1c2a64-3c1e-5b8e-9f3a-0c2e7d4b9a11")
@@ -80,7 +85,7 @@ class Link:
 class Conflict:
     individual_id: str
     name_key: str
-    reason: str                 # different_verdict | same_name_people
+    reason: str                 # different_verdict | same_name_people | animal_name
     person_ids: Tuple[str, ...]
 
 
@@ -119,7 +124,7 @@ def plan(
     by_id: Dict[str, Person] = {p.person_id: p for p in persons}
     for ref in people:
         if ref.node_id not in by_id:
-            p = Person(ref.node_id, ref.display_name, ref.role)
+            p = Person(ref.node_id, ref.display_name, ref.role, merged_into=ref.merged_into)
             by_id[p.person_id] = p
             out.new_persons.append(p)
     # A people.yaml person owns its name: a camera-minted row with the same name
@@ -136,7 +141,10 @@ def plan(
         return pid
 
     by_key: Dict[str, List[str]] = {}
+    animal_keys = {name_key(p.display_name) for p in by_id.values() if p.role == ROLE_ANIMAL}
     for p in sorted(by_id.values(), key=lambda p: p.person_id):
+        if p.role == ROLE_ANIMAL:
+            continue
         ids = by_key.setdefault(name_key(p.display_name), [])
         target = resolve(p.person_id)
         if target not in ids:
@@ -185,6 +193,8 @@ def plan(
             unlink(SOURCE_INDIVIDUAL, c.individual_id)
         if len(allowed) == 1:
             link(allowed[0], SOURCE_INDIVIDUAL, c)
+        elif not candidates and key in animal_keys:
+            out.conflicts.append(Conflict(c.individual_id, key, "animal_name", ()))
         elif not candidates:
             p = Person(minted_person_id(key), " ".join(c.label.split()))
             by_id[p.person_id] = p

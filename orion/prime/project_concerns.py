@@ -23,6 +23,9 @@ the moment the concern opened (issue #5263). Before that, ids came from a fixed 
 id that had left the 20-entry concern record was handed out a second time. Prime refuses to take on an id
 it already carried, so such a concern held a slot and never got a step. ``end_reused_id_concerns`` ends
 one and the same tick opens its replacement.
+
+A concern's text says so when the project's newest recorded review said stop (issue #5272). It blocks
+nothing and closes nothing: Prime still chooses.
 """
 from __future__ import annotations
 
@@ -38,6 +41,25 @@ from orion.prime.state import (
 
 PREFIX = PROJECT_EVENT_PREFIX
 
+# Said right after the title, so a cut text or label loses the why first. The step's own prompt says it too
+# (``orion.dig.project_plan.stop_block``).
+STOP_NOTE = "my last review said stop; my own judgement, not checked"
+
+# last_step_closed_at is the completed-step half of the daily cap (one attempt per project per UTC day, until
+# issue #4524); a failed intention with no step row is the other half (``project_ids_attempted_today``).
+# last_verdict is the newest recorded review, however old: a later step without a review does not clear it.
+ACTIVE_PROJECTS_SQL = (
+    "SELECT p.project_id, p.title, p.why, p.status, "
+    "(SELECT MAX(s.closed_at) FROM orion_project_step s WHERE s.project_id = p.project_id) "
+    "AS last_step_closed_at, "
+    "(SELECT r.review_verdict FROM orion_project_step r "
+    "WHERE r.project_id = p.project_id AND r.review_verdict IS NOT NULL "
+    "ORDER BY r.closed_at DESC LIMIT 1) AS last_verdict "
+    "FROM orion_project p "
+    "WHERE p.status = 'active' ORDER BY p.active_slot NULLS LAST, p.opened_at ASC "
+    "LIMIT 3"
+)
+
 
 def event_ref_for(project_id: str) -> str:
     return f"{PREFIX}{project_id}"
@@ -49,8 +71,11 @@ def _field(row: Any, name: str) -> Any:
     return getattr(row, name, None)
 
 
-def concern_text(project_id: str, title: str, why: str) -> str:
+def concern_text(project_id: str, title: str, why: str, last_verdict: Any = None) -> str:
     title_s = (title or "").strip() or project_id
+    if last_verdict == "stop":
+        note = f" ({STOP_NOTE})"
+        title_s = title_s[:CONCERN_TEXT_CAP - len(note)] + note
     why_s = (why or "").strip()
     text = f"{title_s}: {why_s}" if why_s else title_s
     return text[:CONCERN_TEXT_CAP] or project_id
@@ -252,7 +277,7 @@ def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datet
         if _step_closed_today(row, now) or pid in (attempted_today or set()):
             continue
         cid = concern_id_for(pid, now, known_ids(state) | (used_ids or set()))
-        text = concern_text(pid, title, why)
+        text = concern_text(pid, title, why, _field(row, "last_verdict"))
         concern = PrimeConcernV1(
             concern_id=cid, text=text, event_ref=ref, opened_at=now, last_evidence_at=now)
         state, _seated = seat_or_wait(state, concern, now)
@@ -265,7 +290,7 @@ def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datet
 
 
 __all__ = [
-    "PREFIX", "concern_id_for", "concern_ids_for", "concern_text", "end_reused_id_concerns", "event_ref_for",
+    "ACTIVE_PROJECTS_SQL", "PREFIX", "STOP_NOTE", "concern_id_for", "concern_ids_for", "concern_text", "end_reused_id_concerns", "event_ref_for",
     "finished_ids", "names_project", "project_half",
     "open_intention_project_refs", "open_missing_project_concerns", "project_ids_attempted_today",
 ]

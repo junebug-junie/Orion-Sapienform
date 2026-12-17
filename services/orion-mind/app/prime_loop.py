@@ -396,27 +396,17 @@ _ACTIVE_PROJECTS_SQL_BARE = (
     "WHERE status = 'active' ORDER BY opened_at ASC "
     "LIMIT 3"
 )
-# last_step_closed_at is the completed-step half of the daily cap (one attempt per
-# project per UTC day, until issue #4524). A failed intention with no step row is
-# the other half: project_ids_attempted_today. The step table arrives with
-# manual_migration_orion_project_v2.sql. Until then, fall back to the bare read.
-_ACTIVE_PROJECTS_SQL = (
-    "SELECT p.project_id, p.title, p.why, p.status, "
-    "(SELECT MAX(s.closed_at) FROM orion_project_step s WHERE s.project_id = p.project_id) "
-    "AS last_step_closed_at "
-    "FROM orion_project p "
-    "WHERE p.status = 'active' ORDER BY p.active_slot NULLS LAST, p.opened_at ASC "
-    "LIMIT 3"
-)
+# The step table arrives with manual_migration_orion_project_v2.sql. Until then, fall back to the bare read.
 
 
 def _step_table_missing(exc: BaseException) -> bool:
-    return "orion_project_step" in str(exc).lower() and "does not exist" in str(exc).lower()
+    # Only the whole table. A missing column quotes the table's name too, and the bare read has no daily cap.
+    return 'relation "orion_project_step" does not exist' in str(exc).lower()
 
 
 def _fetch_active_projects(cur: Any) -> list[dict[str, Any]]:
     try:
-        cur.execute(_ACTIVE_PROJECTS_SQL)
+        cur.execute(project_concerns.ACTIVE_PROJECTS_SQL)
     except Exception as exc:
         if not _step_table_missing(exc):
             raise

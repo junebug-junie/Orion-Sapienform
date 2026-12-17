@@ -12,6 +12,7 @@ from uuid import uuid4
 import pytest
 
 from orion.dig import project as pr
+from orion.prime.project_concerns import ACTIVE_PROJECTS_SQL
 
 DSN = os.getenv("ORION_TEST_PG_URI")
 pytestmark = pytest.mark.skipif(not DSN, reason="ORION_TEST_PG_URI (throwaway database) required")
@@ -74,6 +75,24 @@ def test_the_real_insert_fails_before_v5_and_round_trips_after_it() -> None:
                 assert await conn.fetch(pr.LEDGER_SQL, "proj_none") == []
             assert len(rows) == 3 and all(r["review_verdict"] is None for r in rows)
             assert rows[0]["closed_steps"] == 6 and rows[0]["last_verdict"] == "stop"
+
+            # What Prime reads before it offers a step (issue #5272). It must name the same verdict as the prompt.
+            async def prime_sees() -> dict:
+                async with pool.acquire() as conn:
+                    return {r["project_id"]: r["last_verdict"] for r in await conn.fetch(ACTIVE_PROJECTS_SQL)}
+
+            other = "proj_222222222222"
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    "INSERT INTO orion_project (project_id, title, why, status, workdir, opened_at, active_slot) "
+                    "VALUES ($1, 'Other', 'another', 'active', '/y', now(), 2)", other)
+            assert await prime_sees() == {PID: "stop", other: None}
+            await store.record_step(PID, "changed", 0, review=pr.StepReview(
+                verdict="on_purpose", quote="map the ridge", commits=("c" * 40,)))
+            async with pool.acquire() as conn:
+                await conn.execute("UPDATE orion_project_step SET closed_at = now() + interval '2 hours' "
+                                   "WHERE correlation_id = 'changed'")
+            assert await prime_sees() == {PID: "on_purpose", other: None}  # a newer review clears the stop
         finally:
             await pool.close()
             await admin.execute(f'DROP SCHEMA "{schema}" CASCADE')

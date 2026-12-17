@@ -8,6 +8,9 @@ on:
       - "orion/schemas/exploration.py"
       - "orion/schemas/scout.py"
       - "orion/schemas/presence.py"
+      - "orion/schemas/agenda.py"
+      - "orion/prime/agenda.py"   # the findings page is made for its rules, and the replay eval runs them
+      - "scripts/orion_sql_read.py"
       - "orion/schemas/registry.py"
       - "orion/graph/falkor_client.py"
       - "orion/substrate/neighborhood*.py"
@@ -37,6 +40,9 @@ on:
       - "orion/schemas/exploration.py"
       - "orion/schemas/scout.py"
       - "orion/schemas/presence.py"
+      - "orion/schemas/agenda.py"
+      - "orion/prime/agenda.py"   # the findings page is made for its rules, and the replay eval runs them
+      - "scripts/orion_sql_read.py"
       - "orion/schemas/registry.py"
       - "orion/graph/falkor_client.py"
       - "orion/substrate/neighborhood*.py"

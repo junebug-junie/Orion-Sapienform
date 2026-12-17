@@ -7,11 +7,12 @@ something changed, and adds one event for each change.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Optional, Sequence
 
 from orion.prime.handback import TurnSignalV1
 from orion.prime.intention import PrimeIntentionsStateV1
 from orion.prime.state import PrimeStateV1, new_id
+from orion.schemas.agenda import THREAD_REF
 from orion.schemas.presence import (RECENT_MAX, Activation, Presence, PresenceReason, PrimePresenceEventV1,
                                     PrimePresenceSwitchV1, PrimePresenceV1,
                                     UnreadEventV1, stale_after)
@@ -66,8 +67,9 @@ def read(s: PrimePresenceV1, prefix: str, started_at: datetime) -> PrimePresence
 
 
 def step(s: PrimePresenceV1, now: datetime, *, off: bool, thought: Optional[str], body: str,
-         switch: Optional[PrimePresenceSwitchV1] = None) -> PrimePresenceV1:
-    """The value now. ``thought``: the ref of the thought under way. A thought never changes presence. ``switch``: what the
+         switch: Optional[PrimePresenceSwitchV1] = None, ripe: Sequence[str] = ()) -> PrimePresenceV1:
+    """The value now. ``ripe``: the ``thread:<id>`` refs of the threads that wait for a thought, the longest wait first; each holds
+    "gathering" as an unread event does. ``thought``: the ref of the thought under way. A thought never changes presence. ``switch``: what the
     switch holds, so the row of a switch says what wrote it and why."""
     who = {"switched_by": switch.by, "switched_why": switch.why, "switched_at": switch.at} if switch is not None else {}
     had_body, s = s.body != "unknown", s.model_copy(update={"as_of": now, "body": body})
@@ -75,7 +77,7 @@ def step(s: PrimePresenceV1, now: datetime, *, off: bool, thought: Optional[str]
         if s.presence == "off":
             return s
         return _change(s, now, "off", "low_activity", "switched_off", None, body=body, **who)
-    act = activation_of(thinking=thought is not None, gathering=bool(s.unread), body=body)
+    act = activation_of(thinking=thought is not None, gathering=bool(s.unread or ripe), body=body)
     if s.presence == "off":
         return _change(s, now, "present", act, "switched_on", None, body=body, **who)
     if act == s.activation:
@@ -86,12 +88,14 @@ def step(s: PrimePresenceV1, now: datetime, *, off: bool, thought: Optional[str]
     if act == "wake":
         why, cause = "thought_started", thought
     elif s.activation == "wake":
-        why, cause = "thought_ended", s.cause_ref
+        why, cause = "thought_ended", ripe[0] if act == "gathering" and not s.unread else s.cause_ref
     elif act == "gathering":
-        why, cause = ("body_clear" if s.reason in ("body_holds_down", "body_unread") else "event_arrived"), s.unread[0].ref
+        why = "body_clear" if s.reason in ("body_holds_down", "body_unread") else "event_arrived" if s.unread else "thread_ripe"
+        cause = s.unread[0].ref if s.unread else ripe[0]
     else:
         held = "body_unread" if body == "unknown" else "body_holds_down"
-        why, cause = (held if s.unread else "events_read"), s.cause_ref
+        none_left = "threads_settled" if (s.cause_ref or "").startswith(THREAD_REF) else "events_read"
+        why, cause = (held if s.unread or ripe else none_left), s.cause_ref
     return _change(s, now, "present", act, why, cause, body=body)
 
 

@@ -262,8 +262,10 @@ def _add_context(arc: TemporalSelfArcV1, event_id: str) -> None:
 # Pi observed it (a Redis gap, ack backoff up to 1 h), so they are ordered by sql-writer's stored_at.
 # A review brief (code-review body-change Patch 3) is ordered by when its SQL mirror row turned written: a retried
 # run passes the ledger's first written_at back, so the mirror can land after it.
+# A finding is ordered by when its agenda item was first stored: it can wait on the list for as long as Prime is off.
 AVAILABLE_AT_KINDS = frozenset({"street_event", "office_session", "memory_episode", "retro_play",
-                                "embodied_action", "embodied_body_event", "body_change_review"})
+                                "embodied_action", "embodied_body_event", "body_change_review",
+                                "exploration_finding"})
 
 
 def event_available_at(e: TemporalSelfEventV1) -> datetime:

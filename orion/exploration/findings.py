@@ -200,6 +200,17 @@ def one_source(records: Iterable[str], fed_by: Iterable[tuple[str, str]]) -> dic
     return {r: top(r) for r in records}
 
 
+def source_keys(evidence: Iterable[str], fed_by: Iterable[tuple[str, str]], upstream: str, *, cap: int) -> list[str]:
+    """Every record behind a finding's evidence, by what ``one_source`` says fed what, and its ``upstream``. Two findings that share one
+    of these rest on one source. All of them, and not only the one name ``one_source`` gives: that name depends on which records were
+    read, so it can not be compared between two findings. Over ``cap``, the evidence and the names go first."""
+    evidence, fed_by = list(dict.fromkeys(evidence)), list(fed_by)
+    names = one_source({*evidence, *(r for pair in fed_by for r in pair)}, fed_by)
+    mine = {names[r] for r in evidence}
+    rest = sorted(r for r, name in names.items() if name in mine)
+    return list(dict.fromkeys([upstream, *evidence, *sorted(mine), *rest]))[:cap]
+
+
 def independent_organs(touches: Iterable[Touch]) -> dict[str, list[Touch]]:
     """source -> its touches, one source per organ at most: the number of keys is the count."""
     by_source: dict[str, list[Touch]] = defaultdict(list)
@@ -286,5 +297,5 @@ def _days_apart(a: Opened, b: Opened) -> Optional[float]:
 __all__ = [
     "CONVERGE_HISTORY", "CONVERGE_WINDOW", "Draft", "EvidenceNotOpened", "JOINS_EARLIER", "SUBJECT_KINDS", "Touch", "as_finding",
     "bridges", "check_evidence", "connection", "contradiction", "convergence", "deviation", "gap", "independent_organs",
-    "is_subject", "one_source", "shuffled_share", "usual_gap",
+    "is_subject", "one_source", "shuffled_share", "source_keys", "usual_gap",
 ]

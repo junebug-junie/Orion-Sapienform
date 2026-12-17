@@ -126,11 +126,14 @@ async def main(args: argparse.Namespace) -> int:
 
     async def present() -> tuple[str, str, str]:
         return "present", "low_activity", "eval"
+
+    async def no_agenda() -> tuple[None, None]:
+        return None, None       # no answer of Prime's steers an eval
     organ_of = dict(load_organs().organ_of)
     clocks = {c.id: c.source.temporal_source_kind for c in load_clock_registry().clocks.values() if c.source.temporal_source_kind}
     store, eyes = Store(ledger, role=None), Readers(live, skip_writers=HELD_BACK)
     settings = Settings(EXPLORER_DB_SECONDS_PER_DAY=1e6)
-    co = Coordinator(settings, store, eyes, present, clock_kinds=clocks, organ_of=organ_of, rng=random.Random(args.seed))
+    co = Coordinator(settings, store, eyes, present, no_agenda, clock_kinds=clocks, organ_of=organ_of, rng=random.Random(args.seed))
     began = datetime.now(timezone.utc)
     for _ in range(args.looks):
         if not await co.one_pass():

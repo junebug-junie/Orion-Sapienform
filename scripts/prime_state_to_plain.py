@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Before orion-mind is rolled back to an image older than issue #5156: make Prime's saved state readable for it.
+"""Before orion-mind is rolled back to an image older than issue #5156 or #5158: make Prime's saved state readable for it.
 
 An older image refuses the records in ``pending_changes``, starts empty, and its first save wipes the concerns Prime holds.
 Stop orion-mind first, run this with --apply, then start the older image. Without --apply it only prints.
+
+An image older than issue #5158 also refuses the list of thoughts the agenda started (``agenda_thoughts_at``). Without it, the next new
+image may start up to 8 more in that day. The agenda itself (orion:prime:agenda) stays: an older image does not read it.
 
 It also removes the saved presence: left there, the next new image would take the whole rollback for one long pause and move
 every time limit by it. It keeps the switch and the turns heard while off: the next new image takes both up. An older image
@@ -25,7 +28,7 @@ KEEP_SEC = 7 * 86400
 
 
 def plain(state: dict[str, Any]) -> dict[str, Any]:
-    out = {k: v for k, v in state.items() if k != "pending_dropped"}
+    out = {k: v for k, v in state.items() if k not in ("pending_dropped", "agenda_thoughts_at")}
     out["pending_changes"] = [c["text"] if isinstance(c, dict) else c for c in state.get("pending_changes", [])]
     out["open_nominations"] = [{k: v for k, v in n.items() if k != "run_id"} for n in state.get("open_nominations", [])]
     return out

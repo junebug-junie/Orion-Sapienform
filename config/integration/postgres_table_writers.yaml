@@ -277,6 +277,7 @@ services:
     - public.endogenous_outreach_decisions
     - public.energy_cost_accrued
     - public.energy_run_cost
+    - public.exploration_finding
     - public.field_dominance_run
     - public.field_goal_episode
     - public.gpu_pool_events
@@ -322,6 +323,7 @@ services:
     - public.reverie_question
     - public.reverie_visual_attempt
     - public.reverie_visual_chain
+    - public.scout_look
     - public.self_concept_history
     - public.substrate_attention_broadcast_log
     - public.substrate_attention_frames
@@ -493,6 +495,9 @@ services:
     - name: public.personality_weight_history
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/personality_store.py
+    - name: public.prime_agenda_item
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-durable-runs/app/prime_agenda.py
     - name: public.prime_presence_event
       privileges: [INSERT, DELETE, SELECT]
       ref: services/orion-durable-runs/app/prime_presence.py
@@ -590,6 +595,12 @@ services:
     # Every other read is SET LOCAL ROLE orion_readonly (NOINHERIT membership in the role SQL), so it sees what Orion sees.
     # That includes the sentinels' looks, through the view orion_scope.scout_look.
     reads_as_orion_readonly:
+    - at: services/orion-explorer/app/agenda_page.py
+      tables:
+      - public.experience_edge
+      - public.grammar_acts
+      - public.scout_look
+      - public.temporal_self_event
     - at: services/orion-explorer/app/readers.py
       tables:
       - public.episode_memory

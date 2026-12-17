@@ -13,6 +13,8 @@ from typing import Any, Iterable, Optional, Sequence
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
+from orion.exploration.rules import ASKED_FOR
+from orion.schemas.agenda import REQUEST_REF
 from orion.schemas.exploration import ExplorationFindingV1, ExplorationWorkV1, LinkCandidateV1, WorkChainV1
 from orion.schemas.scout import MODE_TEST_WINDOW
 
@@ -83,6 +85,32 @@ SELECT count(*) AS episodes, count(*) FILTER (WHERE found) AS with_a_finding, co
                EXISTS (SELECT 1 FROM scout_look n WHERE n.region_id = e.region_id AND n.status = 'stable' AND n.forecast_at > e.newest) AS closed
           FROM (SELECT region_id, changed_since, array_agg(look_id) AS looks, max(forecast_at) AS newest
                   FROM scout_look WHERE status = 'changed' GROUP BY 1, 2) e) t
+"""
+# The things a finding opened are the records it rests on. One that a finding still standing rests on too goes on counting.
+VISITS = """
+SELECT r AS ref, count(DISTINCT w.chain_id) AS n FROM exploration_work w, unnest(w.opened_refs) r
+ WHERE w.opened_refs && %(refs)s::text[] AND r = ANY(%(refs)s::text[])
+   AND NOT (w.result_json ? 'set_aside'
+            AND EXISTS (SELECT 1 FROM exploration_finding f WHERE f.work_id = w.work_id AND r = ANY(f.evidence_refs)
+                           AND w.result_json->'set_aside' ? f.finding_id)
+            AND NOT EXISTS (SELECT 1 FROM exploration_finding f WHERE f.work_id = w.work_id AND r = ANY(f.evidence_refs)
+                               AND NOT w.result_json->'set_aside' ? f.finding_id))
+ GROUP BY r
+"""
+SET_ASIDE = """
+UPDATE exploration_work w
+   SET result_json = jsonb_set(coalesce(w.result_json, '{}'), '{set_aside}',
+         (SELECT jsonb_agg(DISTINCT x) FROM jsonb_array_elements(coalesce(w.result_json->'set_aside', '[]') || to_jsonb(f.ids)) x))
+  FROM (SELECT work_id, array_agg(finding_id) AS ids FROM exploration_finding WHERE finding_id = ANY(%(ids)s) GROUP BY work_id) f
+ WHERE w.work_id = f.work_id AND NOT (w.state = ANY(%(line)s)) AND NOT coalesce(w.result_json->'set_aside', '[]') @> to_jsonb(f.ids)
+"""
+OPENED_AT = """
+SELECT ref, max(at) AS at FROM (
+  SELECT s->>'ref' AS ref, (s->>'at')::timestamptz AS at FROM exploration_work w, jsonb_array_elements(w.steps_json) s
+   WHERE w.mode <> 'check' AND coalesce(w.finished_at, 'infinity') > %(lo)s
+  -- A look that broke before it stored a step tried its start.
+  UNION ALL SELECT start_ref, started_at FROM exploration_work WHERE mode <> 'check' AND started_at > %(lo)s AND finished_at IS NOT NULL) x
+ WHERE ref = ANY(%(refs)s) AND at > %(lo)s GROUP BY ref
 """
 NOT_MADE_YET = {"UndefinedTable", "InsufficientPrivilege"}   # scout_look before its migration or its grant
 
@@ -178,10 +206,33 @@ class Store:
                               f"ORDER BY {order} LIMIT {int(limit)}", params)
         return [ExplorationWorkV1.model_validate(r) for r in rows]
 
-    async def next_in_line(self, *, started: bool = False) -> Optional[ExplorationWorkV1]:
-        """The oldest admitted request; ``started``: only one that was already begun."""
-        got = await self.work("state = 'admitted' AND (started_at IS NOT NULL OR NOT %(s)s)", {"s": started}, limit=1)
+    async def next_in_line(self, *, started: bool = False, prime: bool = False) -> Optional[ExplorationWorkV1]:
+        """The oldest admitted request; ``started``: only one that was already begun; ``prime``: only a look Prime asked for."""
+        got = await self.work("state = 'admitted' AND (started_at IS NOT NULL OR NOT %(s)s) AND (starts_with(asked_by, %(p)s) OR NOT %(o)s)",
+                              {"s": started, "p": REQUEST_REF, "o": prime}, limit=1)
         return got[0] if got else None
+
+    async def asked_already(self, request_ids: Iterable[str]) -> set[str]:
+        """Which of the looks Prime asked for are in the ledger, refused ones too."""
+        rows = await self._do("SELECT asked_by FROM exploration_work WHERE asked_by = ANY(%(a)s)", {"a": [REQUEST_REF + r for r in request_ids]})
+        return {r["asked_by"].removeprefix(REQUEST_REF) for r in rows}
+
+    async def request_of(self, chain_id: str) -> Optional[str]:
+        """The look Prime asked for that this chain grew from."""
+        rows = await self._do("SELECT asked_by FROM exploration_work WHERE chain_id = %(c)s AND parent_id IS NULL AND starts_with(asked_by, %(p)s)",
+                              {"c": chain_id, "p": REQUEST_REF})
+        return rows[0]["asked_by"].removeprefix(REQUEST_REF) if rows else None
+
+    async def set_aside(self, finding_ids: Iterable[str]) -> int:
+        """Prime or Juniper set these aside. Written on the work that found each, once that work has ended: the agenda forgets its answers,
+        and a finding's own row is never edited. How many pieces of work it was news for."""
+        return await self._do(SET_ASIDE, {"ids": sorted(set(finding_ids)), "line": list(IN_LINE)}) if finding_ids else 0
+
+    async def opened_at(self, refs: Iterable[str], since: datetime) -> dict[str, datetime]:
+        """When a look last opened each of these after ``since``, or tried to. Checking a possible link is not a look."""
+        refs = sorted(set(refs))
+        rows = await self._do(OPENED_AT, {"refs": refs, "lo": since}) if refs else []
+        return {r["ref"]: r["at"] for r in rows}
 
     async def chain_work(self, chain_id: str) -> list[ExplorationWorkV1]:
         return await self.work("chain_id = %(c)s", {"c": chain_id})
@@ -200,10 +251,18 @@ class Store:
                               "WHERE requested_at > %(lo)s AND state <> 'refused'", {"lo": since})
         return [(r["at"], r["sec"]) for r in rows]
 
-    async def recent_starts(self, since: datetime) -> list[tuple[str, str, datetime]]:
+    async def recent_starts(self, since: datetime, *, asked_for: bool = False) -> list[tuple[str, str, datetime]]:
+        """``asked_for``: only the looks Prime or Juniper asked for."""
         rows = await self._do("SELECT start_ref, kind, requested_at FROM exploration_work WHERE requested_at > %(lo)s "
-                              "AND state <> 'refused' AND mode <> 'check'", {"lo": since})
+                              "AND state <> 'refused' AND mode <> 'check' "
+                              "AND (NOT %(a)s OR EXISTS (SELECT 1 FROM unnest(%(p)s::text[]) p WHERE starts_with(asked_by, p)))",
+                              {"lo": since, "a": asked_for, "p": list(ASKED_FOR)})
         return [(r["start_ref"], r["kind"], r["requested_at"]) for r in rows]
+
+    async def starts_in_line(self) -> set[str]:
+        """Where the looks start that wait or run now, however long ago they were asked for."""
+        rows = await self._do("SELECT DISTINCT start_ref FROM exploration_work WHERE state = ANY(%(line)s) AND mode <> 'check'", {"line": list(IN_LINE)})
+        return {r["start_ref"] for r in rows}
 
     async def last_looks(self, since: datetime) -> dict[str, datetime]:
         """When each domain was last looked at from a start the coordinator chose. A request or a check is not that. None since: due."""
@@ -220,10 +279,10 @@ class Store:
         return {r["ref"]: r["at"] for r in rows}
 
     async def visits(self, refs: Iterable[str]) -> dict[str, int]:
-        """How many pieces of work opened each ref. One chain counts once, however many looks it made."""
+        """How many pieces of work opened each ref. One chain counts once, however many looks it made. What only a set-aside finding
+        rests on does not count."""
         refs = sorted(set(refs))
-        rows = await self._do("SELECT r AS ref, count(DISTINCT w.chain_id) AS n FROM exploration_work w, unnest(w.opened_refs) r "
-                              "WHERE w.opened_refs && %(refs)s::text[] AND r = ANY(%(refs)s::text[]) GROUP BY r", {"refs": refs}) if refs else []
+        rows = await self._do(VISITS, {"refs": refs}) if refs else []
         return {r["ref"]: r["n"] for r in rows}
 
     async def cost(self, since: datetime) -> list[dict]:

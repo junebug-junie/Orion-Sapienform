@@ -194,7 +194,8 @@ channels:
   - name: "orion:cortex:exec:request:background"
     kind: "request"
     schema_id: "CortexExecRequestPayload"
-    producer_services: ["orion-cortex-orch", "orion-actions", "orion-harness-governor", "orion-hardware-watch"]
+    # orion-mind (issue #5158): a thought of Prime asks for skills.exploration.commission_look.v1 here.
+    producer_services: ["orion-cortex-orch", "orion-actions", "orion-harness-governor", "orion-hardware-watch", "orion-mind"]
     consumer_services: ["orion-cortex-exec"]
     single_consumer: true
     stability: "experimental"
@@ -365,6 +366,7 @@ channels:
       - orion-thought
       - orion-hub
       - orion-hardware-watch
+      - orion-mind
       - "*"
     stability: "experimental"
     since: "2026-01-08"
@@ -4324,6 +4326,26 @@ channels:
     stability: "experimental"
     since: "2026-12-16"
     description: "Prime's presence (off, present) or activation (low_activity, gathering, wake) changed. A nudge: the value and its recent changes are in Redis orion:prime:presence:latest, and orion-durable-runs stores each change in prime_presence_event (it also looks once a minute). A reader must take a value not saved for 3 ticks as off (orion/schemas/presence.py presence_now). orion-prediction starts no sentinel look and orion-explorer no explorer look while it is off (issue #5157)."
+
+  - name: "orion:exploration:finding"
+    kind: "event"
+    schema_id: "ExplorationFindingStoredV1"
+    message_kind: "exploration.finding.stored.v1"
+    producer_services: ["orion-explorer"]
+    consumer_services: ["orion-mind"]
+    stability: "experimental"
+    since: "2026-12-16"
+    description: "orion-explorer stored findings (issue #5158). Ids only: orion-mind reads them from GET /exploration/findings, and reads them on its own tick as well, so a lost message costs that wait and nothing else."
+
+  - name: "orion:prime:agenda"
+    kind: "event"
+    schema_id: "PrimeAgendaChangedV1"
+    message_kind: "prime.agenda.changed.v1"
+    producer_services: ["orion-mind"]
+    consumer_services: ["orion-durable-runs", "orion-explorer"]
+    stability: "experimental"
+    since: "2026-12-16"
+    description: "Prime's work agenda changed: an item, an answer of Prime's, or a look Prime asked for (issue #5158). A nudge: the whole agenda is in the Redis key of the same name (PrimeAgendaV1). orion-durable-runs copies changed items to prime_agenda_item and also looks once a minute. orion-explorer reads the key before every step, and this message only ends its wait between looks."
 
   - name: "orion:temporal_self:surprise"
     kind: "event"

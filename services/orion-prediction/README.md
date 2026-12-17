@@ -503,6 +503,7 @@ About every 24 minutes the loop makes one look, at most 60 a day:
   now is its new normal, or it has ended (an ended region can be accepted again). Kinds that nothing writes any more are listed in
   `config/prediction/scout_sources.yaml` (`retired`) and never looked at. `traced` keeps two shares apart: looks with a particular act to
   check, and how many of those were traced; and looks with none, where `independent` only means there was nothing to check.
+  `acts_not_read` counts looks whose acts could not be read. The half mark of the hunger road counts only the looks with an act to check.
   `failed_checks` says how many weekly checks a region has failed in a row, and since when. `regions_unread` says why the list of regions is
   old. `/health` `scouts` holds the last look.
 - **Kill switch** `SCOUTS_ENABLED=false`. Tables: `services/orion-sql-db/manual_migration_scout_look_v1.sql`, then

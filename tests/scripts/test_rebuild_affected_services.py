@@ -1295,3 +1295,13 @@ def test_mapping_orders_the_door_before_the_governor() -> None:
 
     mapping = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))
     assert "orion-harness-governor" in mapping["start_before"]["orion-docker-door"]
+
+
+def test_mapping_starts_every_reader_of_primes_agenda_before_mind() -> None:
+    import yaml
+
+    mapping = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))
+    readers = ["orion-cortex-exec", "orion-durable-runs", "orion-explorer", "orion-harness-governor", "orion-hub",
+               "orion-prediction", "orion-thought"]
+    planned = _module().apply_start_before(sorted([*readers, "orion-mind"]), mapping["start_before"])
+    assert planned[-1] == "orion-mind" and sorted(planned[:-1]) == readers

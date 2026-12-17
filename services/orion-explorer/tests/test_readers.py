@@ -136,6 +136,7 @@ def test_a_graph_look_reads_three_hops_of_one_thing_and_names_its_edges(monkeypa
 
 def test_the_blind_kinds_and_the_two_names_of_one_record():
     assert openable("dream_hypothesis:x") is None and "dream_hypothesis" in SKIP_KINDS
+    assert openable("exploration_finding:x") is None                             # the explorers' own output
     assert not SKIP_KINDS & OPENABLE
     assert openable("promise:p1") == "act:p1" and openable("temporal_self_event:curiosity_run:a") == "curiosity_run:a"
     assert domain_of("memory_episode:a") == "memory" and domain_of("gpu_wait:a") == "body" and domain_of("want:a") == "intention"

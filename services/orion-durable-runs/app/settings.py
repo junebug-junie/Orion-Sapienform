@@ -263,6 +263,13 @@ class Settings(BaseSettings):
     # Prime's presence: store each change orion-mind saves in Redis, tell Prime when the chronicle stored a surprise, and store
     # how long each surprise waited (app/prime_presence.py, issue #5156). false: none of the three.
     prime_presence_enabled: bool = Field(True, alias="PRIME_PRESENCE_ENABLED")
+    # Copy each changed item of Prime's work agenda from Redis to prime_agenda_item (app/prime_agenda.py, issue #5158). false: no new
+    # rows, and no finding reaches the chronicle.
+    prime_agenda_recorder_enabled: bool = Field(True, alias="PRIME_AGENDA_RECORDER_ENABLED")
+    # May an unusual change the sentinels saw count as a surprise need of Prime's (orion/prime/hunger.py sentinel_counts)? Off until
+    # Juniper opens it. This one alone opens the needs read, the relief learner and Prime's surprise message here. orion-mind has the same
+    # setting for its own hunger: deploy that first, then open both.
+    sentinel_hunger_road: bool = Field(False, alias="SENTINEL_HUNGER_ROAD")
     # May the working context choose anything? Stays false until the replay has passed (scripts/replay_working_context.py).
     # Nothing reads it as a command yet, so true only logs a warning.
     working_context_steers: bool = Field(False, alias="WORKING_CONTEXT_STEERS")

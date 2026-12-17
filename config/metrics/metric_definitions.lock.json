@@ -1,11 +1,14 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 764,
+  "metric_count": 766,
   "_last_change": {
-    "change_count": 1,
-    "high_severity_count": 1,
+    "change_count": 4,
+    "high_severity_count": 2,
     "changes": [
-      "high   routing_changed metric://bus_channel/orion-mind/orion:prime:presence (declared_consumers: ['orion-durable-runs'] -> ['orion-durable-runs', 'orion-explorer', 'orion-prediction'])"
+      "high   routing_changed metric://bus_channel/*/orion:exec:result:* (declared_consumers: \u2026ub', 'orion-thought'] -> \u2026ub', 'orion-mind', 'orion-thought'])",
+      "high   routing_changed metric://bus_channel/orion-actions/orion:cortex:exec:request:background (all_producers: \u2026ss-governor'] -> \u2026ss-governor', 'orion-mind'])",
+      "medium added metric://bus_channel/orion-explorer/orion:exploration:finding",
+      "medium added metric://bus_channel/orion-mind/orion:prime:agenda"
     ]
   },
   "definitions": {
@@ -134,6 +137,7 @@
         "orion-hardware-watch",
         "orion-harness-governor",
         "orion-hub",
+        "orion-mind",
         "orion-thought"
       ],
       "notes": "kind=result stability=experimental",
@@ -299,7 +303,8 @@
         "orion-actions",
         "orion-cortex-orch",
         "orion-hardware-watch",
-        "orion-harness-governor"
+        "orion-harness-governor",
+        "orion-mind"
       ],
       "declared_consumers": [
         "orion-cortex-exec"
@@ -1792,6 +1797,17 @@
       "notes": "kind=telemetry stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-explorer/orion:exploration:finding": {
+      "schema_id": "ExplorationFindingStoredV1",
+      "all_producers": [
+        "orion-explorer"
+      ],
+      "declared_consumers": [
+        "orion-mind"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-field-digester/orion:causal_geometry:snapshot": {
       "schema_id": "CausalGeometrySnapshotV2",
       "all_producers": [
@@ -2928,6 +2944,18 @@
         "orion-hub"
       ],
       "notes": "kind=result stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-mind/orion:prime:agenda": {
+      "schema_id": "PrimeAgendaChangedV1",
+      "all_producers": [
+        "orion-mind"
+      ],
+      "declared_consumers": [
+        "orion-durable-runs",
+        "orion-explorer"
+      ],
+      "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-mind/orion:prime:consent:result:*": {

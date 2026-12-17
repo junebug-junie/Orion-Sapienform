@@ -43,9 +43,12 @@ HOST_MUTATING_SKILL_MARKERS = (
 # runtime gate stays SKILLS_ALLOW_DOCKER_COMPOSE_BRINGUP in cortex-exec.
 # skills.mesh.rest.v1 writes the record that holds alarms for a resting host.
 MESH_REST_SKILL_MARKER = "skills.mesh.rest."
+# skills.exploration.commission_look.v1 puts a look on Prime's agenda (issue #5158). Only a thought of Prime may use it.
+COMMISSION_LOOK_SKILL_MARKER = "skills.exploration.commission_look"
 STATE_CHANGING_SKILL_MARKERS = (
     "compose_service_bringup",
     MESH_REST_SKILL_MARKER,
+    COMMISSION_LOOK_SKILL_MARKER,
 )
 
 # Body car Phase 6: the one skill that moves Orion's car

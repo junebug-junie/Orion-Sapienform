@@ -152,7 +152,8 @@ def dig_help_cap() -> int:
     # 6100 -> 6200 (2026-12-10): `body move` added one line (issue #4932; main was at 6088).
     # 6200 -> 6300 (2026-12-11): `body moves` added one line (PR #4967; help was at 6181 before it).
     # 6300 -> 6500 (2026-12-16): `days ... memories` and its label added two lines (issue #5290; help was at 6251).
-    return 6500
+    # 6500 -> 6650 (2026-12-16): `mind-now` and `thread` added two lines (issue #5158; both on main and here, help is at 6622).
+    return 6650
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):

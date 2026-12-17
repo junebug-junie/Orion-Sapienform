@@ -691,6 +691,13 @@
             title="Whether Prime is here"
             disabled
           >Prime: ?</button>
+          <button
+            type="button"
+            id="primeAgendaOpenBtn"
+            class="inline-flex items-center gap-1.5 rounded-lg border border-gray-600 bg-gray-700/80 px-2.5 py-1 text-[11px] font-semibold text-gray-200 hover:bg-gray-600"
+            title="What Orion's explorers and sentinels found, and what Prime made of it"
+            aria-haspopup="dialog"
+          >Prime's findings <span id="primeAgendaPill" class="rounded-full bg-emerald-700 px-1.5 text-[10px] text-white" hidden></span></button>
         </div>
 
         <div id="runtimeDebugPanel" class="bg-gray-800/40 border border-gray-700 rounded-xl p-3 space-y-2">
@@ -4471,6 +4478,42 @@
 
   <div id="cockpitHudRoot" class="hidden cockpit-hud-root" style="position: fixed; inset: 0; z-index: 2147483646;" aria-hidden="true"></div>
 
+  <!-- Prime's findings: what the explorers and sentinels found, and Juniper's answers. static/js/prime-agenda.js -->
+  <div id="primeAgendaModalRoot" class="hidden fixed inset-0 z-[120] pointer-events-auto" style="position: fixed; inset: 0; z-index: 2147483646;" aria-hidden="true">
+    <div id="primeAgendaModalBackdrop" class="fixed inset-0 z-[120] bg-black/85 backdrop-blur-sm" style="position: fixed; inset: 0; z-index: 2147483646;"></div>
+    <div id="primeAgendaModalDialog" class="fixed left-1/2 top-1/2 z-[121] flex w-[min(52rem,94vw)] max-h-[85vh] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-gray-700 bg-gray-950 shadow-2xl" style="position: fixed; z-index: 2147483647;" role="dialog" aria-modal="true" aria-labelledby="primeAgendaModalTitle">
+      <div class="flex items-start justify-between gap-3 border-b border-gray-800 px-5 py-4">
+        <div class="min-w-0">
+          <div id="primeAgendaModalTitle" class="text-xs uppercase tracking-[0.24em] text-indigo-300">Prime's findings</div>
+          <div class="mt-1 text-[11px] text-gray-400">
+            Small programs look through Orion's records on their own. What one notices is a finding. Findings about the same thing form a
+            thread. A thread is ready when two separate sources point at it, or when a finding speaks against something Orion holds. Then
+            Prime, the part of Orion that thinks between chats, can take it up and answer. You can answer too. The explorers follow both.
+          </div>
+          <details class="mt-1 text-[11px] text-gray-500">
+            <summary class="cursor-pointer">More words</summary>
+            <div class="mt-1 space-y-1">
+              <div><span class="text-gray-300">Explorer:</span> follows stored links from one record to the next, a few steps at a time.</div>
+              <div><span class="text-gray-300">Sentinel:</span> forecasts how often a part of Orion writes records, then checks. A big miss is a change.</div>
+              <div><span class="text-gray-300">Nats:</span> how surprising a change was. More nats, less expected.</div>
+            </div>
+          </details>
+        </div>
+        <button
+          id="primeAgendaModalClose"
+          class="shrink-0 rounded-lg border border-gray-700 bg-gray-900 px-3 py-1 text-xs text-gray-200 hover:bg-gray-800"
+          type="button"
+        >
+          Close
+        </button>
+      </div>
+      <div class="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4">
+        <div id="primeAgendaNotice" class="text-[11px] text-emerald-200" role="status" aria-live="polite"></div>
+        <div id="primeAgendaBody" class="space-y-5" style="overflow-wrap: anywhere;"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- Rest mode: which of Orion's hosts are powered down on purpose. static/js/rest-mode.js -->
   <div id="restModeModalRoot" class="hidden fixed inset-0 z-[120] pointer-events-auto" style="position: fixed; inset: 0; z-index: 2147483646;" aria-hidden="true">
     <div id="restModeModalBackdrop" class="fixed inset-0 z-[120] bg-black/85 backdrop-blur-sm" style="position: fixed; inset: 0; z-index: 2147483646;"></div>
@@ -5114,6 +5157,7 @@
   <script src="/static/js/cabinet-sonification.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/rest-mode.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/prime-presence.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/prime-agenda.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-sonification-pill.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/chart-hover.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-sensors.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

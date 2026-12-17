@@ -82,6 +82,8 @@ path of a file with the full result; read only what you need from that file.
   dream-day <date>       organs + digs of that day on one page, for the nightly day dream (leaves
                          a read receipt the dream checks; run it in a turn).
   attention [<window>]   what you attended to, as rates vs each source's own activity (24h, 7d).
+  mind-now               Prime, the explorers and sentinels, and Prime's agenda of findings.
+  thread <id>            one thread of that agenda: findings, evidence, shared sources, answers.
   turn-steps <chat> [<n>]  your tool calls + results in that chat's last n turns (1-5).
   take-ons [<days>]      sub-agents each take-on started.
   claude-grants [set <category> allow|ask|deny because <reason>]   what Claude in Hub may see.
@@ -2177,6 +2179,30 @@ def cmd_sky(args: list[str], out: Out, runner=None) -> str:
     return capped(dossier_lines(d), tail=f"full dossier: {path}")
 
 
+def _cmd_mind(name: str, read, out: Out, runner=None) -> str:
+    from orion.body_atlas.sources import psql_rows
+    from orion.dig import mind
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    runner = runner or ReadOnlyPsql(timeout_sec=20.0)
+    try:
+        lines, full = read(mind, lambda sql: psql_rows(runner, sql))
+    except mind.MindError as exc:
+        raise DigError(f"{name}: {exc}") from exc
+    path = out.write(name, full)
+    return capped(lines, tail=f"in full: {path}")
+
+
+def cmd_mind_now(out: Out, runner=None, get=None) -> str:
+    """`mind-now`: Prime's state, the explorers' and sentinels' looks, and Prime's work agenda (orion/dig/mind.py)."""
+    return _cmd_mind("mind-now", lambda mind, rows: mind.mind_now(rows, get), out, runner)
+
+
+def cmd_thread(thread_id: str, out: Out, runner=None, get=None) -> str:
+    """`thread <id>`: one thread of that agenda, with the evidence of each finding."""
+    return _cmd_mind("thread", lambda mind, rows: mind.thread(thread_id, rows, get), out, runner)
+
+
 def cmd_look_check(act_id: str, verdict: str, seen: str, record_id: str, out: Out) -> str:
     """`look check`: one vision record against what Orion saw in that look's frame."""
     from orion.dig import look as lk
@@ -2849,6 +2875,10 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_sky(a, out)
         elif ns.command == "record":
             text = cmd_record(a, out)
+        elif ns.command == "mind-now" and not a:
+            text = cmd_mind_now(out)
+        elif ns.command == "thread" and len(a) == 1:
+            text = cmd_thread(a[0], out)
         elif ns.command == "project":
             text = cmd_project(a, out)
         elif ns.command == "want" and a:

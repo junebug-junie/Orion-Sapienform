@@ -111,6 +111,22 @@ from orion.schemas.presence import (
     PrimePresenceV1,
     TemporalSurpriseV1,
 )
+from orion.schemas.agenda import (
+    AgendaAnswerV1,
+    AgendaDirectionV1,
+    AgendaFindingsPageV1,
+    AgendaFindingV1,
+    AgendaItemV1,
+    AgendaRefusalV1,
+    AgendaSplitV1,
+    AgendaSupportV1,
+    AgendaThreadV1,
+    CommissionedLookReportV1,
+    CommissionedLookV1,
+    ExplorationFindingStoredV1,
+    PrimeAgendaChangedV1,
+    PrimeAgendaV1,
+)
 from orion.schemas.exploration import ExplorationFindingV1, ExplorationWorkV1, LinkCandidateV1, WorkChainV1
 from orion.schemas.scout import ScoutLookV1, ScoutRegionBaselineV1
 from orion.schemas.regulation import REGULATION_STATE_KIND, RegulationStateV1
@@ -1758,12 +1774,28 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # The sentinels' ledger (issue #5157): Postgres scout_look and scout_region_baseline only, no bus channel.
     "ScoutLookV1": ScoutLookV1,
     "ScoutRegionBaselineV1": ScoutRegionBaselineV1,
-    # The explorers' ledger (issue #5157): Postgres only, written by orion-explorer. No bus channel until findings have a
-    # reader (issue #5158).
+    # The explorers' ledger (issue #5157): Postgres only, written by orion-explorer. A stored finding is announced by its id
+    # on orion:exploration:finding (ExplorationFindingStoredV1 below).
     "ExplorationWorkV1": ExplorationWorkV1,
     "WorkChainV1": WorkChainV1,
     "ExplorationFindingV1": ExplorationFindingV1,
     "LinkCandidateV1": LinkCandidateV1,
+    # The work agenda (issue #5158). The two messages are ids only. The rest is Redis orion:prime:agenda, written by orion-mind,
+    # and orion-explorer's GET /exploration/findings.
+    "ExplorationFindingStoredV1": ExplorationFindingStoredV1,
+    "PrimeAgendaChangedV1": PrimeAgendaChangedV1,
+    "PrimeAgendaV1": PrimeAgendaV1,
+    "AgendaItemV1": AgendaItemV1,
+    "AgendaThreadV1": AgendaThreadV1,
+    "AgendaSupportV1": AgendaSupportV1,
+    "AgendaSplitV1": AgendaSplitV1,
+    "AgendaDirectionV1": AgendaDirectionV1,
+    "AgendaAnswerV1": AgendaAnswerV1,
+    "AgendaRefusalV1": AgendaRefusalV1,
+    "CommissionedLookV1": CommissionedLookV1,
+    "CommissionedLookReportV1": CommissionedLookReportV1,
+    "AgendaFindingV1": AgendaFindingV1,
+    "AgendaFindingsPageV1": AgendaFindingsPageV1,
     "SettledBetV1": SettledBetV1,
     "FacultyRecordV1": FacultyRecordV1,
     "SelfMonitorStateV1": SelfMonitorStateV1,

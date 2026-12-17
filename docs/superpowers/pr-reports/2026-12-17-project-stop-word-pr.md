@@ -17,7 +17,7 @@ Letting Orion start, continue and end real work of their own. The design is `doc
 
 ## What this changes
 
-- When a project's newest recorded review said stop and the project is still open, the concern Prime chooses from says so after the title: "my last review said stop; my own judgement, not checked".
+- When a project's newest recorded review said stop and the project is still open, the concern Prime chooses from says so after the title: "my review of 2026-12-20 said stop; my own judgement, not checked".
 
 ## What this does not do
 
@@ -28,10 +28,13 @@ Letting Orion start, continue and end real work of their own. The design is `doc
 
 ## Summary
 
-- Prime's read of active projects also fetches the newest recorded verdict. A later step with no review does not clear it. A newer review does.
+- Prime's read of active projects also fetches the newest recorded verdict. A later step with no review does not clear it. A newer review does. The date is in the note, because a stop can stand for a long time.
 - The note sits after the title, so a long reason cannot push it off the 300 characters a concern may hold.
 - The note is taken out of the stored label of a choice, so it does not become part of how Orion's tendencies are grouped.
 - A missing column is no longer mistaken for a missing table. That mistake would have switched to a simpler read that has no limit of one step a day.
+
+- The step's prompt and Prime's choice read the newest review through one shared piece of SQL, with a rule for two reviews closed at the same moment.
+- The opening log line names the concerns that said stop.
 
 ## Outcome moved
 
@@ -40,7 +43,8 @@ Before: Prime chose without seeing the verdict. After: the verdict is in the lin
 ## Files changed
 
 - `orion/prime/project_concerns.py`: the read, and the concern's words
-- `orion/prime/state.py`: the note itself
+- `orion/prime/state.py`: the note itself, and the pattern that finds it
+- `orion/dig/project.py`: the shared SQL for the newest review
 - `orion/prime/choice.py`: keeps the note out of choice labels
 - `services/orion-mind/app/prime_loop.py`: uses the shared read; the stricter missing-table check
 
@@ -55,7 +59,8 @@ None.
 ## Tests run
 
 ```text
-orion/prime/tests + orion/dig/tests: 1199 passed, 3 skipped in 58 s (one earlier run of the same code gave no result in 8 minutes and was lost; cause not known, it did not repeat)
+orion/prime/tests + orion/dig/tests: 1199 passed, 3 skipped (one earlier run gave no result in 8 minutes and was lost; cause not known, it did not repeat)
+orion-hub test_intention_order.py: 53 passed
 orion-mind test_prime_project_concerns.py + test_prime_loop.py: 63 passed in 2.58s
 test_project_step_pg.py on a throwaway Postgres 15, with the real migrations: 1 passed
 4 deliberate breaks, each turned a test red: oldest verdict instead of newest, verdict not passed on, the old missing-table check, the note left in labels
@@ -82,10 +87,22 @@ No image was built.
 - Finding: a concern that was already taken on keeps its old words until it ends, about a day.
   - Left as it is, and said in the module's text. Prime can no longer take that concern on, and the next one reads the new verdict.
 
+## Orion's review
+
+Round 1 changed four things:
+
+- The note has the date of the review.
+- A choice label drops the note by pattern, so rewording it later leaks nothing.
+- The two readers share one query, with a rule for a tie.
+- The real-Postgres test now goes from a recorded stop to the line Prime chooses from, with no date in the future.
+
+Two things have their own issue: seeing the note live, with a baseline (issue #5330), and a failed project read that only a log line reports (issue #5331).
+
 ## Restart required
 
 ```text
-orion-mind, after the merge and with Juniper's yes.
+orion-mind must be rebuilt and recreated, not only restarted. orion-hub picks up the shared SQL on its next rebuild; its result is the same.
+Both need Juniper's yes.
 ```
 
 ## Risks / concerns

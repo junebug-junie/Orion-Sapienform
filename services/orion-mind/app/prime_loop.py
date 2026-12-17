@@ -227,6 +227,7 @@ from orion.prime import presence as pres
 from orion.prime.stretch import episode_ids, shown_note, split_cites
 from orion.prime.state import (
     PRIME_STRETCH_KEY,
+    PROJECT_STOP_RE,
     PrimeStretchViewV1,
     stretch_view,
     MAX_RECENT_OUTCOMES,
@@ -1052,7 +1053,10 @@ class PrimeRuntime(MindLoopRuntime):
         self.state, added = project_concerns.open_missing_project_concerns(
             self.state, rows or [], now, open_event_refs=open_refs, attempted_today=attempted, used_ids=used)
         if added:
-            logger.info("prime_project_concerns_opened n=%d ids=%s", len(added), ",".join(added))
+            stops = [c.concern_id for c in (*self.state.concerns, *self.state.waiting)
+                     if c.concern_id in added and PROJECT_STOP_RE.search(c.text)]
+            logger.info("prime_project_concerns_opened n=%d ids=%s said_stop=%s", len(added), ",".join(added),
+                        ",".join(stops) or "none")
 
     def _wants_to_think(self, now: datetime) -> bool:
         if self._is_off():  # switched off while this tick was reading

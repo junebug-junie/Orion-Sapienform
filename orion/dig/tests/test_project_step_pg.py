@@ -6,13 +6,16 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
 from orion.dig import project as pr
-from orion.prime.project_concerns import ACTIVE_PROJECTS_SQL
+from orion.prime.project_concerns import ACTIVE_PROJECTS_SQL, open_missing_project_concerns
+from orion.prime.state import PrimeStateV1
+from orion.prime.thought import _concern_line
 
 DSN = os.getenv("ORION_TEST_PG_URI")
 pytestmark = pytest.mark.skipif(not DSN, reason="ORION_TEST_PG_URI (throwaway database) required")
@@ -76,23 +79,44 @@ def test_the_real_insert_fails_before_v5_and_round_trips_after_it() -> None:
             assert len(rows) == 3 and all(r["review_verdict"] is None for r in rows)
             assert rows[0]["closed_steps"] == 6 and rows[0]["last_verdict"] == "stop"
 
-            # What Prime reads before it offers a step (issue #5272). It must name the same verdict as the prompt.
-            async def prime_sees() -> dict:
+            # From a recorded stop to the line Prime chooses from (issue #5272), and the same verdict as the prompt.
+            async def both() -> tuple[dict, str]:
                 async with pool.acquire() as conn:
-                    return {r["project_id"]: r["last_verdict"] for r in await conn.fetch(ACTIVE_PROJECTS_SQL)}
+                    seen = [dict(r) for r in await conn.fetch(ACTIVE_PROJECTS_SQL)]
+                    prompt = (await conn.fetch(pr.LEDGER_SQL, PID))[0]["last_verdict"]
+                return {r["project_id"]: r for r in seen}, prompt
 
             other = "proj_222222222222"
             async with pool.acquire() as conn:
                 await conn.execute(
                     "INSERT INTO orion_project (project_id, title, why, status, workdir, opened_at, active_slot) "
                     "VALUES ($1, 'Other', 'another', 'active', '/y', now(), 2)", other)
-            assert await prime_sees() == {PID: "stop", other: None}
+                stopped_on = await conn.fetchval("SELECT closed_at FROM orion_project_step WHERE correlation_id = 'c1'")
+            seen, prompt = await both()
+            assert (seen[PID]["last_verdict"], prompt, seen[other]["last_verdict"]) == ("stop", "stop", None)
+            now = datetime.now(timezone.utc) + timedelta(days=1)  # tomorrow: today's step used up today's attempt
+            state, added = open_missing_project_concerns(PrimeStateV1(), list(seen.values()), now)
+            lines = [_concern_line(c, now, take_on=True) for c in state.concerns]
+            assert len(added) == 2
+            assert (f"Ridge (my review of {stopped_on:%Y-%m-%d} said stop; my own judgement, not checked): "
+                    "map the ridge well") in lines[0]
+            assert "said stop" not in lines[1]
+
+            # A newer review clears it. Everything before is moved into the past, then the real writer closes a step.
+            async with pool.acquire() as conn:
+                await conn.execute("UPDATE orion_project_step SET closed_at = closed_at - interval '2 days'")
             await store.record_step(PID, "changed", 0, review=pr.StepReview(
                 verdict="on_purpose", quote="map the ridge", commits=("c" * 40,)))
+            seen, prompt = await both()
+            assert (seen[PID]["last_verdict"], prompt) == ("on_purpose", "on_purpose")
+
+            # Two reviews closed at the same moment: the higher step id, for both readers.
             async with pool.acquire() as conn:
-                await conn.execute("UPDATE orion_project_step SET closed_at = now() + interval '2 hours' "
-                                   "WHERE correlation_id = 'changed'")
-            assert await prime_sees() == {PID: "on_purpose", other: None}  # a newer review clears the stop
+                await conn.execute("UPDATE orion_project_step SET closed_at = now() WHERE review_verdict IS NOT NULL")
+                last = await conn.fetchval("SELECT review_verdict FROM orion_project_step "
+                                           "WHERE review_verdict IS NOT NULL ORDER BY step_id DESC LIMIT 1")
+            seen, prompt = await both()
+            assert (seen[PID]["last_verdict"], prompt) == (last, last)
         finally:
             await pool.close()
             await admin.execute(f'DROP SCHEMA "{schema}" CASCADE')

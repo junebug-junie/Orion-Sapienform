@@ -1398,15 +1398,20 @@ _WHY_AND_STEPS_SQL = (
 )
 
 
+# The newest recorded review, as both readers must see it: the step's prompt (LEDGER_SQL) and Prime's choice
+# (orion/prime/project_concerns.py). step_id settles two steps closed at the same moment.
+def newest_review_sql(column: str, project: str) -> str:
+    return (f"(SELECT r.{column} FROM orion_project_step r WHERE r.project_id = {project} "
+            "AND r.review_verdict IS NOT NULL ORDER BY r.closed_at DESC, r.step_id DESC LIMIT 1)")
+
+
 # The last closed steps of one project, for every step's prompt (Hub). Title and why are already in the prompt, so
 # a row holds only what the step did. The newest is always first. closed_steps counts all of them (the window runs
 # before LIMIT): it says when a review is due. last_verdict is the newest recorded review, however old.
-LEDGER_SQL = """
+LEDGER_SQL = f"""
 SELECT s.produced, s.artifact, s.note, s.closed_at, s.plan_updated, s.review_verdict, s.review_refused,
        count(*) OVER () AS closed_steps,
-       (SELECT r.review_verdict FROM orion_project_step r
-        WHERE r.project_id = $1 AND r.review_verdict IS NOT NULL
-        ORDER BY r.closed_at DESC LIMIT 1) AS last_verdict
+       {newest_review_sql("review_verdict", "$1")} AS last_verdict
 FROM orion_project_step s
 WHERE s.project_id = $1
 ORDER BY s.closed_at DESC

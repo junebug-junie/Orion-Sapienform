@@ -53,7 +53,7 @@ from typing import Any, Collection, Mapping, Optional, Sequence
 from orion.physiology.weights import endorsement_option_key
 from orion.prime.day_letter import LETTER_EVENT_PREFIX
 from orion.prime.handback import TURN_EVENT_PREFIX, WHO_WORDS
-from orion.prime.state import PROJECT_EVENT_PREFIX, PROJECT_STOP_NOTE
+from orion.prime.state import PROJECT_EVENT_PREFIX, PROJECT_STOP_RE
 from orion.schemas.personality import (
     CHOICE_OPTION_DETAIL_MAX,
     CHOICE_OPTION_TEXT_MAX,
@@ -206,7 +206,7 @@ def option_text(concern: ShownConcern) -> str:
     """The option's words in the choice record: subject first, then what it is about (see above)."""
     raw = " ".join((concern.text or "").split())
     if (concern.event_ref or "").startswith(PROJECT_EVENT_PREFIX):
-        return _text(_plain(raw.replace(f" ({PROJECT_STOP_NOTE})", "", 1)))
+        return _text(_plain(PROJECT_STOP_RE.sub("", raw, count=1)))
     m = _LETTER.match(raw)
     if m and (not concern.event_ref or concern.event_ref.startswith(LETTER_EVENT_PREFIX)):
         return _text(_letter_text(m["day"], m["thread"]))

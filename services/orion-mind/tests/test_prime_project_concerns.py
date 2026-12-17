@@ -13,7 +13,7 @@ from app.prime_loop import (
     _fetch_active_projects,
 )
 from orion.dig.project import ENABLED_ENV
-from orion.prime.project_concerns import ACTIVE_PROJECTS_SQL, STOP_NOTE
+from orion.prime.project_concerns import ACTIVE_PROJECTS_SQL
 from orion.prime.state import PrimeStateV1
 from orion.prime.thought import _concern_line
 from test_prime_loop import T0, runtime
@@ -70,17 +70,21 @@ def test_a_missing_column_is_not_read_as_a_missing_table():
     assert len(sqls) == 1
 
 
-def test_prime_sees_a_standing_stop_on_the_concern_it_may_take_on(monkeypatch):
+def test_prime_sees_a_standing_stop_on_the_concern_it_may_take_on(monkeypatch, caplog):
     """Issue #5272: a project whose newest review said stop was offered again without a word of it."""
     monkeypatch.setenv(ENABLED_ENV, "true")
     rt = runtime(answer={})
     rt.state = PrimeStateV1()
-    rt.read_active_projects = lambda: [{**ROW, "last_verdict": "stop"}]
     now = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
-    asyncio.run(rt._open_project_concerns(now))
+    rt.read_active_projects = lambda: [
+        {**ROW, "last_verdict": "stop", "last_verdict_at": datetime(2026, 11, 2, 9, 0, tzinfo=timezone.utc)}]
+    with caplog.at_level("INFO"):
+        asyncio.run(rt._open_project_concerns(now))
     [held] = rt.state.concerns
+    assert f"said_stop={held.concern_id}" in caplog.text
     line = _concern_line(held, now, take_on=True)
-    assert f"Ridge map ({STOP_NOTE}): the next ridge is unmapped" in line
+    assert ("Ridge map (my review of 2026-11-02 said stop; my own judgement, not checked): "
+            "the next ridge is unmapped") in line
     assert "you can take this on" in line  # said, not blocked
 
 

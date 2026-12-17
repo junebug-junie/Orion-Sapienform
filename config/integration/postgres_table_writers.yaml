@@ -595,6 +595,12 @@ services:
     # Every other read is SET LOCAL ROLE orion_readonly (NOINHERIT membership in the role SQL), so it sees what Orion sees.
     # That includes the sentinels' looks, through the view orion_scope.scout_look.
     reads_as_orion_readonly:
+    - at: services/orion-explorer/app/agenda_page.py
+      tables:
+      - public.experience_edge
+      - public.grammar_acts
+      - public.scout_look
+      - public.temporal_self_event
     - at: services/orion-explorer/app/readers.py
       tables:
       - public.episode_memory

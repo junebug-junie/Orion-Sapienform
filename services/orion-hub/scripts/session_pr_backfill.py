@@ -120,7 +120,10 @@ class GitHubPrReader:
                                 "head_sha": str(head.get("sha") or ""), "state": str(pull.get("state") or ""),
                                 "created_at": _parse_time(pull.get("created_at")),
                                 "updated_at": _parse_time(pull.get("updated_at")),
-                                "merged_at": _parse_time(pull.get("merged_at"))})
+                                "merged_at": _parse_time(pull.get("merged_at")),
+                                "closed_at": _parse_time(pull.get("closed_at")),
+                                "opened_by": str((pull.get("user") or {}).get("login") or ""),
+                                "body": str(pull.get("body") or "")})
                 if len(rows) < 100:
                     break
                 if state == "closed":
@@ -145,6 +148,12 @@ class GitHubPrReader:
         else:
             logger.info("session_pr_backfill_file_list_cut pr=%s files=%s", number, len(out))
         return out
+
+    async def commit_messages(self, client, number: int) -> List[str]:
+        """The PR's commit messages (first 100)."""
+        resp = await self._get(client, f"/pulls/{int(number)}/commits", params={"per_page": 100})
+        resp.raise_for_status()
+        return [str((c.get("commit") or {}).get("message") or "") for c in resp.json() or [] if isinstance(c, dict)]
 
     async def diff(self, client, number: int) -> Optional[str]:
         """The PR's unified diff, or None when GitHub will not give it (too large: HTTP 406)."""

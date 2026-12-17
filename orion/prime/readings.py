@@ -1,0 +1,69 @@
+"""Prime's own words, kept per thought (daily letter, 2026-12-17).
+
+Until now only the newest reading was saved (``last_reading`` in Prime's state); every older one was gone, and the act
+ledger keeps only a machine note. orion-mind appends one record per answered thought to a short Redis list. Hub reads the
+day's records when it builds the daily letter, and the letter's row in Postgres keeps them for good (``material.prime_day``).
+Pure: no I/O."""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from typing import Any, Iterable, Mapping, Sequence
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+PRIME_READINGS_KEY = "orion:prime:readings"
+# About 25 thoughts a day: two weeks, so a letter written late still finds its day.
+PRIME_READINGS_KEEP = 400
+_DROPPED_RE = re.compile(r"^(\S+)\s*(?:\((.*)\))?$", re.DOTALL)
+
+
+class PrimeHeldV1(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    concern_id: str
+    text: str
+    why: str | None = None  # why it was let go; None on anything still held
+
+
+class PrimeReadingV1(BaseModel):
+    """extra="ignore", so a field added later never hides a day's readings from an older Hub."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    thought_id: str
+    act_id: str
+    at: AwareDatetime
+    reading: str
+    took_up: list[PrimeHeldV1] = Field(default_factory=list)
+    let_go: list[PrimeHeldV1] = Field(default_factory=list)
+    still_held: list[PrimeHeldV1] = Field(default_factory=list)
+
+
+def build_reading(*, thought_id: str, act_id: str, at: datetime, reading: str, before: Mapping[str, str],
+                  after: Mapping[str, str], added: Sequence[str], dropped: Sequence[str]) -> PrimeReadingV1:
+    """``before`` / ``after``: concern id -> text around the thought. ``dropped``: ``Applied.dropped`` ("<id> (<why>)")."""
+    let_go = []
+    for entry in dropped:
+        m = _DROPPED_RE.match(entry.strip())
+        if m:
+            let_go.append(PrimeHeldV1(concern_id=m.group(1), text=before.get(m.group(1), ""), why=m.group(2) or None))
+    return PrimeReadingV1(
+        thought_id=thought_id, act_id=act_id, at=at, reading=reading,
+        took_up=[PrimeHeldV1(concern_id=i, text=after[i]) for i in added if i in after], let_go=let_go,
+        still_held=[PrimeHeldV1(concern_id=i, text=t) for i, t in after.items()])
+
+
+def parse_readings(raw: Iterable[Any]) -> tuple[list[PrimeReadingV1], int]:
+    """(the records that read, how many did not)."""
+    out, bad = [], 0
+    for line in raw:
+        try:
+            out.append(PrimeReadingV1.model_validate_json(line))
+        except ValueError:
+            bad += 1
+    return out, bad
+
+
+__all__ = ["PRIME_READINGS_KEEP", "PRIME_READINGS_KEY", "PrimeHeldV1", "PrimeReadingV1", "build_reading", "parse_readings"]

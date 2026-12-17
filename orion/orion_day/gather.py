@@ -53,6 +53,7 @@ Sources:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import date, datetime, timezone
@@ -62,13 +63,20 @@ from orion.cognition.chat_history_compactor.digest import stable_chat_compactor_
 from orion.cognition.compactor.index import build_compactor_index
 from orion.cognition.github_compactor.digest import stable_github_compactor_journal_entry_id
 from orion.dream.introspect_sql import H_COLS, HYPOTHESIS_BLIND_WHERE, NARRATIVE_WINDOW_SQL
+from orion.orion_day.reminiscence_day import reminiscence_for_letter
 from orion.orion_day.temporal_core import render_temporal_core
+from orion.orion_day.whole_self import PRIME_DAY_SQL, SELF_DESCRIPTION_SQL, build_prime_day
 from orion.orion_day.window import orion_day_window
+from orion.prime.readings import parse_readings
 from orion.schemas.orion_day import (
     ORION_DAY_TIMEZONE,
     CuriosityFailedRunV1,
     CuriosityRunItemV1,
     BodyChangeReviewLetterV1,
+    BuiltDayV1,
+    PrimeDayV1,
+    SelfDescriptionDayV1,
+    SelfDescriptionV1,
     DreamDayNightV1,
     DreamHypothesisV1,
     DreamNarrativeV1,
@@ -612,9 +620,9 @@ async def gather_dream_day(conn: Any, letter_date: date) -> DreamDayNightV1:
 # Same instant as the review ledger's floor. The letter does not import that module.
 # The body-atlas test keeps the two strings equal.
 REVIEW_LETTER_NOT_BEFORE = "2026-12-06T00:00:00+00:00"
-REVIEWS_LIMIT = 12
-# One Denver day has been about 100 written briefs. Fetch the day, then keep 12.
-# The 12 are the latest round of each pull request first, then earlier rounds.
+REVIEWS_LIMIT = 60  # the latest round of each pull request first: a 26-PR day has every one
+# One Denver day has been about 100 written briefs. Fetch the day, then keep the
+# limit below: the latest round of each pull request first, then earlier rounds.
 REVIEWS_FETCH = 200
 # One map: the prompt-time body_map when it has entries, else the write-time map (the chronicle's rule).
 # A tooling-only code record (no impact, no organ, no atlas gap) is not a body change and is left out.
@@ -767,6 +775,29 @@ def _latest_round_first(items: list[BodyChangeReviewLetterV1]) -> list[BodyChang
     return first + rest
 
 
+async def gather_prime_day(conn: Any, start: datetime, end: datetime,
+                           prime_readings: Callable[[], Awaitable[list[Any]]] | None) -> PrimeDayV1 | None:
+    rows = await conn.fetch(PRIME_DAY_SQL, start, end)
+    readings, error = [], None
+    if prime_readings is not None:
+        try:
+            readings, _ = parse_readings(await prime_readings())
+        except Exception as exc:  # noqa: BLE001 -- what Prime did still shows; the section says the words are missing
+            error = type(exc).__name__
+    return build_prime_day(rows, readings, error)
+
+
+async def gather_self_description(conn: Any, start: datetime, end: datetime) -> SelfDescriptionDayV1 | None:
+    """None when the self-description was not rewritten that day."""
+    rows = [SelfDescriptionV1(version=r["version"], at=_aware(r["created_at"]), text=r["content"])
+            for r in await conn.fetch(SELF_DESCRIPTION_SQL, end)]
+    that_day = [v for v in rows if v.at >= start]
+    if not that_day:
+        return None
+    return SelfDescriptionDayV1(after=that_day[0], before=next((v for v in rows if v.at < start), None),
+                                versions_that_day=len(that_day))
+
+
 async def gather_orion_day(
     conn: Any,
     letter_date: date,
@@ -778,6 +809,9 @@ async def gather_orion_day(
     prior_lookup: PriorLookup | None = None,
     organ_roundup: bool = False,
     body_change_reviews: bool = True,
+    prime_readings: Callable[[], Awaitable[list[Any]]] | None = None,
+    built_reader: Callable[[datetime, datetime], Awaitable[BuiltDayV1 | None]] | None = None,
+    self_dir: str | None = None,
 ) -> OrionDayMaterialV1:
     """Read everything Orion did on ``letter_date`` (local ``tz_name`` day). Read-only.
 
@@ -817,6 +851,14 @@ async def gather_orion_day(
             day_block = await _read(sources, "temporal_day",
                                     lambda: gather_temporal_day(conn, letter_date, tz_name, day=closed), None)
             core = await _read(sources, "temporal_core", lambda: gather_temporal_core(conn, closed, tz_name, day_block), None)
+    prime_day = await _read(sources, "prime_day", lambda: gather_prime_day(conn, start, end, prime_readings), None)
+    described = await _read(sources, "self_description", lambda: gather_self_description(conn, start, end), None)
+    reminiscence = built = None
+    if self_dir:
+        reminiscence = await _read(sources, "reminiscence",
+                                   lambda: asyncio.to_thread(reminiscence_for_letter, self_dir, letter_date), None)
+    if built_reader is not None:
+        built = await _read(sources, "built", lambda: built_reader(start, end), None)
     roundup = None
     if organ_roundup:  # off: not read at all, and the letter keeps its trimmed tail
         roundup = await _read(sources, "organ_roundup", lambda: gather_organ_roundup(conn, letter_date), None)
@@ -864,5 +906,9 @@ async def gather_orion_day(
         body_change_reviews=reviews,
         body_change_review_passing=review_passing,
         body_change_review_prs=review_prs,
+        prime_day=prime_day,
+        reminiscence=reminiscence,
+        self_description=described,
+        built=built,
         sources=sources,
     )

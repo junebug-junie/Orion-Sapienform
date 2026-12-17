@@ -111,7 +111,8 @@ from scripts.self_monitor_questions import SelfMonitorQuestionMinter
 from scripts.self_question_door import SelfQuestionDoor
 from scripts.curiosity_finding_register import judge_finding as _door_judge_finding
 from scripts.orion_day_mailer import OrionDayMailer
-from scripts.orion_day_order import DurableRunsClient, OrionDayOrderDesk, build_orion_day_order_router
+from scripts.orion_day_built import BuiltDayReader
+from scripts.orion_day_order import ORION_SELF_DIR, DurableRunsClient, OrionDayOrderDesk, build_orion_day_order_router
 from scripts.intention_order import IntentionDesk, build_intention_router
 from scripts.endogenous_outreach import EndogenousOutreach
 from orion.physiology.attention_pacing import JUNIPER_DAILY_CAP
@@ -2397,6 +2398,9 @@ orion_day_order_desk = OrionDayOrderDesk(
     organ_roundup_enabled=settings.ORION_DAY_ORGAN_ROUNDUP_ENABLED,
     body_change_reviews_enabled=settings.ORION_DAY_BODY_CHANGE_REVIEWS,
     prior_reader_provider=build_curiosity_reader,
+    redis_provider=lambda: bus.redis if bus is not None else None,
+    built_reader=BuiltDayReader(GitHubPrReader(settings.HUB_SESSION_ROUNDUP_GITHUB_REPO)),
+    self_dir=ORION_SELF_DIR,
 )
 app.include_router(build_orion_day_order_router(lambda: orion_day_order_desk))
 # Intentions Prime takes on (choice-as-EFE Step -1): Prime's carry orders and their delivery into the chat thread

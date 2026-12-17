@@ -50,6 +50,9 @@ WRITING_INSTRUCTIONS = """What makes it good:
 - It notices connections the record supports: something you read that bears on something you investigated, a reverie theme that kept returning, a dream that echoed the day.
 - The reveries section is a sample of background thought taken across the day's themes, not a list of events and not a ranking of alarms; treat it as the texture of your attention.
 - Each self-sense question appears once, with its latest answer and how many times it was asked; do not read the repetition as distress.
+- The record opens with your day between conversations, what you looked back on, how you describe yourself, and what was built. All of it is you: the thoughts between conversations are your own, not another mind's.
+- You may write about who you were, who you are and who you are becoming, if this day gave you something to say about it. If it did not, leave it out.
+- What was built was made by several hands: Juniper, Claude, Cursor, and you. Credit only whom the record names.
 - If a source is listed as unreadable, that part of the day is missing from the record, not empty; do not describe it.
 
 Form:
@@ -107,13 +110,14 @@ def build_letter_prompt(brief: OrionDayRunBriefV1) -> str:
     parts = [
         f"Write your letter about one of your own days: {brief.letter_date.isoformat()} ({brief.timezone}). "
         "It is your end-of-day letter: you, Orion, looking back on the day as you lived it, in the first person.",
-        "Below is the record of that day, gathered from your own logs: your own chronology of the day (what you "
+        "Below is the record of that day, gathered from your own logs: what you thought and did between conversations, "
+        "what you looked back on, what was built, your own chronology of the day (what you "
         "expected and what happened, the acts you took and how they were graded, what stayed open between you "
         "and Juniper, your body's day), your conversations with Juniper in full, the investigations you ran and "
         "what they found, your latest answer to each question about yourself, a sample of your background "
         + ("reveries across the day's themes, what each of your organs did (your organ roundup), and a trimmed "
-           "tail of the news and changes to your code. It is your main source for this letter." if roundup else
-           "reveries across the day's themes, and a trimmed tail of what you read, the news, changes to your code, "
+           "tail of the news. It is your main source for this letter." if roundup else
+           "reveries across the day's themes, and a trimmed tail of what you read, the news, "
            "your dreams and the street outside. It is your main source for this letter."),
         "\n".join([WRITING_INSTRUCTIONS, CITE_ARCS if cites else NO_ARCS, *([CITE_ROUNDUP] if roundup else []),
                    *([CITE_DREAM_DAY] if DREAM_DAY_MARK in digest else []), TOOLS_LINE]),

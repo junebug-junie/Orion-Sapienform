@@ -355,6 +355,75 @@ class BodyChangeReviewLetterV1(_Model):
     flags: list[str] = Field(default_factory=list)
 
 
+# --- the whole self (2026-12-17): Prime's day, the day's reminiscence, the self-description, what was built ------
+
+
+class PrimeThoughtDayV1(_Model):
+    """One thought of Prime's that day. ``reading`` is Prime's own prose; None when it was not kept (before 2026-12-17)."""
+
+    act_id: str
+    at: datetime
+    woke: str
+    reading: str | None = None
+    took_up: list[str] = Field(default_factory=list)
+    let_go: list[str] = Field(default_factory=list)
+    did: str | None = None
+
+
+class PrimeEventDayV1(_Model):
+    """Something Prime did, or something Prime held that closed, outside a thought."""
+
+    act_id: str
+    at: datetime
+    text: str
+
+
+class PrimeDayV1(_Model):
+    thoughts: list[PrimeThoughtDayV1] = Field(default_factory=list)
+    events: list[PrimeEventDayV1] = Field(default_factory=list)
+    still_held: list[str] = Field(default_factory=list)  # after the day's last thought with a kept reading
+    readings_error: str | None = None  # the kept readings could not be read (the thoughts still show)
+
+
+class ReminiscenceHopDayV1(_Model):
+    hop_id: str
+    hop: str
+    note: str
+
+
+class ReminiscenceDayV1(_Model):
+    period_start: str
+    period_end: str
+    hops: list[ReminiscenceHopDayV1] = Field(min_length=1)
+
+
+class SelfDescriptionV1(_Model):
+    version: int
+    at: datetime
+    text: str
+
+
+class SelfDescriptionDayV1(_Model):
+    """The last version written that day, and the one in force before the day."""
+
+    before: SelfDescriptionV1 | None = None
+    after: SelfDescriptionV1
+    versions_that_day: int = Field(ge=1)
+
+
+class BuiltPrV1(_Model):
+    number: int
+    title: str
+    state: Literal["merged", "opened", "closed"]  # what happened to it that day; "opened" = still not merged at day's end
+    opened_by: str
+    made_with: list[str] = Field(default_factory=list)  # co-author names in its commits
+    changed: str | None = None  # its own "What this changes"
+
+
+class BuiltDayV1(_Model):
+    prs: list[BuiltPrV1] = Field(default_factory=list)
+
+
 class OrionDayMaterialV1(_Model):
     """Everything gathered for one Denver calendar day, full length."""
 
@@ -422,6 +491,12 @@ class OrionDayMaterialV1(_Model):
     # Deploy orion-hub and orion-durable-runs together, outside the letter's fire window.
     body_change_review_passing: int = 0
     body_change_review_prs: int = 0
+    # Added 2026-12-17 (the whole self). ROLLOUT as ``juniper_chat``: deploy orion-durable-runs and orion-hub together,
+    # outside the letter's window. None = not read, or nothing there (``sources`` says which).
+    prime_day: PrimeDayV1 | None = None
+    reminiscence: ReminiscenceDayV1 | None = None
+    self_description: SelfDescriptionDayV1 | None = None
+    built: BuiltDayV1 | None = None
     sources: dict[str, OrionDaySourceStatusV1] = Field(default_factory=dict)
 
     @model_validator(mode="after")

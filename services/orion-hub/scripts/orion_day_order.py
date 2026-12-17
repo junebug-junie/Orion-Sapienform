@@ -28,13 +28,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 import httpx
 from fastapi import APIRouter, HTTPException
 
 from orion.orion_day.brief import OrionDayEmptyError, build_orion_day_brief, build_orion_day_request
 from orion.orion_day.store import fetch_letter
+from orion.prime.readings import PRIME_READINGS_KEY
 from orion.schemas.orion_day import (
     ORION_DAY_ORDER_PATH,
     ORION_DAY_STATUS_PATH,
@@ -46,6 +47,9 @@ from orion.schemas.orion_day import (
 from orion.world_pulse_read.findings import prior_lookup_from_reader
 
 logger = logging.getLogger("orion-hub.orion_day_order")
+
+# Orion's self ledgers as Hub sees them (docker-compose.yml mounts /mnt/orion-fcc read-only).
+ORION_SELF_DIR = "/mnt/orion-fcc/self"
 
 # The brief's own cap (OrionDayRunBriefV1.missed_letters max_length).
 MAX_MISSED_LETTERS = 7
@@ -178,6 +182,9 @@ class OrionDayOrderDesk:
         body_change_reviews_enabled: bool = True,
         prior_reader_provider: Callable[[], Any] | None = None,
         clock: Callable[[], datetime] | None = None,
+        redis_provider: Callable[[], Any] | None = None,
+        built_reader: Callable[[datetime, datetime], Awaitable[Any]] | None = None,
+        self_dir: str | None = None,
     ) -> None:
         self.enabled = bool(enabled)
         self._pool_provider = pool_provider
@@ -191,6 +198,10 @@ class OrionDayOrderDesk:
         # Orion's graph, read-only: credits a belief a read moved ("What I read").
         self._prior_lookup = prior_lookup_from_reader(prior_reader_provider) if prior_reader_provider else None
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        # The whole self (2026-12-17): Prime's kept words (Redis), the day's pull requests (GitHub), Orion's self ledgers.
+        self._redis_provider = redis_provider
+        self._built_reader = built_reader
+        self._self_dir = self_dir
         self._locks: dict[date, asyncio.Lock] = {}
 
     def _lock_for(self, letter_date: date) -> asyncio.Lock:
@@ -198,6 +209,12 @@ class OrionDayOrderDesk:
         if lock is None:
             lock = self._locks[letter_date] = asyncio.Lock()
         return lock
+
+    async def _prime_readings(self) -> list[Any]:
+        redis = self._redis_provider()
+        if redis is None:
+            raise LookupError("redis_unavailable")
+        return list(await redis.lrange(PRIME_READINGS_KEY, 0, -1))
 
     # --- status ------------------------------------------------------------------------------
 
@@ -262,6 +279,8 @@ class OrionDayOrderDesk:
                     prime_act_id=order.prime_act_id, missed_letters=missed,
                     organ_roundup=self.organ_roundup_enabled,
                     body_change_reviews=self.body_change_reviews_enabled,
+                    prime_readings=self._prime_readings if self._redis_provider else None,
+                    built_reader=self._built_reader, self_dir=self._self_dir,
                 )
         except OrionDayEmptyError:
             return self._result(order, "empty_day", run_id=None, detail="the day holds nothing to write about")

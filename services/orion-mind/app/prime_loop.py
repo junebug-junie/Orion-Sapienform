@@ -230,6 +230,7 @@ from orion.prime.handback import (
 )
 from orion.prime import slots
 from orion.prime import presence as pres
+from orion.prime.readings import PRIME_READINGS_KEEP, PRIME_READINGS_KEY, PrimeReadingV1, build_reading
 from orion.prime.stretch import episode_ids, shown_note, split_cites
 from orion.prime.state import (
     PRIME_STRETCH_KEY,
@@ -2403,7 +2404,11 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             for c in applied.state.concerns:
                 if c.concern_id in new:
                     logger.info("prime_concern_added concern=%s event_ref=%s", c.concern_id, c.event_ref)
+        held_before = {c.concern_id: c.text for c in self.state.concerns}
         self.state = applied.state.model_copy(update={"last_thought_id": thought_id})
+        await self._keep_reading(build_reading(
+            thought_id=thought_id, act_id=act.act_id, at=now, reading=self.state.last_reading, before=held_before,
+            after={c.concern_id: c.text for c in self.state.concerns}, added=applied.added, dropped=applied.dropped))
         if self._intentions_on():
             await self._let_go_dropped(answer, now)
         threads_note = await self._answer_threads(answer.threads, processes_shown, thought_id)
@@ -2466,6 +2471,14 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         logger.info("prime_thought thought=%s route=%s need=%s choice=%s now_use=%s %s reading=%r", thought_id,
                     reply.route, f"{need.name}:{need.ref}" if need else "-", choice, use, note, answer.reading[:200])
         return True, note
+
+    async def _keep_reading(self, record: PrimeReadingV1) -> None:
+        """Prime's own words for this thought, for the daily letter. A failed save never fails the thought."""
+        try:
+            await self.bus.redis.rpush(PRIME_READINGS_KEY, record.model_dump_json())
+            await self.bus.redis.ltrim(PRIME_READINGS_KEY, -PRIME_READINGS_KEEP, -1)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("prime_reading_save_failed thought=%s err=%s", record.thought_id, type(exc).__name__)
 
     async def _unresolved(self, refs: list[RefV1]) -> list[str]:
         """Each ref opened with the same resolver a curiosity run's ``orion.dig <kind> <id>`` uses."""

@@ -71,7 +71,9 @@ Mutation check: removing the cut-turn reply fails 2 tests, removing the already-
 
 ## Risks
 
-- Issues opened: issue #5363 (fixed here; closes on merge). Closed: none.
+- Issues opened: issue #5363 (fixed here; closes on merge), issue #5369 (Orion cannot see a stale sandbox). Closed: none.
+
+Fixes #5363
 - The live 909 s: `~/.orion/post_pull_rebuild.log` line `2026-12-17T20:23:27Z ... END rc=0 seconds=909 orion-harness-governor up -d --no-build`.
 - A cut background run loses one attempt, where the old drain often let it finish (2 of 3 finished during the 20:08Z deploy).
 

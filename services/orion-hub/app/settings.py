@@ -1179,7 +1179,7 @@ class Settings(BaseSettings):
     # A visit that started longer ago than this is never messaged (a quiet-hours night holds at most this).
     HUB_OFFICE_REACH_OUT_LOOKBACK_HOURS: float = Field(default=12.0, alias="HUB_OFFICE_REACH_OUT_LOOKBACK_HOURS")
     HUB_OFFICE_REACH_OUT_MIN_ENTRIES: int = Field(default=4, alias="HUB_OFFICE_REACH_OUT_MIN_ENTRIES")
-    HUB_OFFICE_REACH_OUT_MIN_MINUTES: float = Field(default=3.0, alias="HUB_OFFICE_REACH_OUT_MIN_MINUTES")
+    HUB_OFFICE_REACH_OUT_MIN_MINUTES: float = Field(default=1.0, alias="HUB_OFFICE_REACH_OUT_MIN_MINUTES")
     # Composition failures (empty, PASS, no question, ungrounded name) before a visit is dropped.
     HUB_OFFICE_REACH_OUT_MAX_ATTEMPTS: int = Field(default=3, alias="HUB_OFFICE_REACH_OUT_MAX_ATTEMPTS")
     # Orion contractor peer (HelpRequest -> Cursor/Claude PeerBrief soft-nudge

@@ -10,8 +10,9 @@ office visit with ``who`` (the camera prior's "probably Juniper", or a match), a
 of the camera's activity captions with their frame times.
 
 A visit has a STORY when its timeline holds at least ``min_entries`` entries and it has lasted at least
-``min_minutes`` (live 2026-11-05: Juniper's 7-minute visit reached 4 entries 23 s in and 8 entries at 3
-minutes; the three earlier visits had no captions at all and never qualify). A visit with a story does
+``min_minutes``, measured to the last time the camera saw someone (1 minute since 2026-12-16, was 3: Juniper,
+"change to 1 min not 3"; live 2026-11-05: Juniper's 7-minute visit reached 4 entries 23 s in; visits with no
+captions never qualify). A visit with a story does
 two independent things:
 
 1. ATTENTION. It posts one event want into the body economy: family ``perception.office``, verb ``look``,
@@ -166,10 +167,15 @@ def session_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def duration_sec(session: Mapping[str, Any], now: datetime) -> float:
+    """Seconds from the start to the last time the camera saw someone (a presence row or a caption), never
+    to the clock: an open visit counted to ``now`` shrank when its end was stored, and a message held in
+    between was lost (issue #5302, 2026-12-16: 190 s at the hold, 128 s at the retry)."""
     start = session.get("started_at")
     if start is None:
         return 0.0
-    end = session.get("ended_at") or (session.get("last_seen_at") if session.get("status") == "closed" else None) or now
+    seen = [session.get("ended_at"), session.get("last_seen_at"),
+            *(_ts(e.get("at")) for e in session.get("timeline") or [])]
+    end = max((t for t in seen if t is not None), default=start)
     return max(0.0, (min(end, now) - start).total_seconds())
 
 
@@ -432,7 +438,7 @@ class OfficeReachOut:
         tick_interval_sec: float = 60.0,
         lookback_hours: float = 12.0,
         min_entries: int = 4,
-        min_minutes: float = 3.0,
+        min_minutes: float = 1.0,
         max_attempts: int = 3,
         timezone_name: str = "America/Denver",
         clock: Optional[Callable[[], datetime]] = None,

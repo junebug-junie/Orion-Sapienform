@@ -51,9 +51,10 @@ def _session(sid=SID, *, start=T0, end=T0 + timedelta(minutes=7), timeline=None,
 def test_a_visit_has_a_story_only_with_enough_entries_over_enough_time():
     from scripts.office_reach_out import has_story
 
+    # An open visit is measured to its last caption (167 s in), not to the clock.
     s = _session(status="open", end=None)
-    assert not has_story(s, T0 + timedelta(minutes=2, seconds=59), min_entries=4, min_minutes=3)
-    assert has_story(s, T0 + timedelta(minutes=3), min_entries=4, min_minutes=3)
+    assert has_story(s, T0 + timedelta(minutes=3), min_entries=4, min_minutes=2.75)
+    assert not has_story(s, T0 + timedelta(hours=1), min_entries=4, min_minutes=3)
     assert not has_story(_session(timeline=_tl()[:3]), T0 + timedelta(hours=1), min_entries=4, min_minutes=3)
     # A closed visit is measured to its end, not to now.
     short = _session(end=T0 + timedelta(minutes=2))
@@ -314,6 +315,52 @@ def test_an_active_chat_turn_holds_it_and_records_the_block_once(monkeypatch):
     assert [r["reason"] for r in rows] == ["turn_in_flight"]
     outreach.note_idle("c1")
     assert [r["reason"] for r in asyncio.run(loop.tick())["results"]] == ["sent"]
+
+
+def _live_dec16(*, open_):
+    """The real 2026-12-16 visit (issue #5302): 128 s long, 7 captions, the last one 93 s in."""
+    start = datetime(2026, 12, 16, 15, 30, 20, 864141, tzinfo=timezone.utc)
+    ats = ["15:30:09", "15:30:36", "15:30:56", "15:31:09", "15:31:21", "15:31:41", "15:31:54"]
+    tl = [{"at": f"2026-12-16T{at}+00:00", "text": f"standing in a room, activity {k}", "repeats": 1,
+           "event_id": f"d{k}"} for k, at in enumerate(ats)]
+    end = None if open_ else datetime(2026, 12, 16, 15, 32, 29, 250783, tzinfo=timezone.utc)
+    return _session("cam0-dec16", start=start, end=end, timeline=tl, basis="named",
+                    status="open" if open_ else "closed")
+
+
+def test_a_short_visit_held_while_open_is_still_sent_after_its_end_is_stored(monkeypatch):
+    from app.settings import Settings
+
+    loop, outreach, state, rows, _, delivered, _ = _setup(monkeypatch, sessions=[_live_dec16(open_=True)])
+    loop.min_minutes = Settings.model_fields["HUB_OFFICE_REACH_OUT_MIN_MINUTES"].default
+    loop._clock = lambda: datetime(2026, 12, 16, 15, 33, 31, tzinfo=timezone.utc)
+    outreach.register_connection("c1", asyncio.Queue(), {})
+    outreach.note_busy("c1")
+    assert [r["reason"] for r in asyncio.run(loop.tick())["results"]] == ["turn_in_flight"] and delivered == []
+    state["sessions"][0] = _live_dec16(open_=False)
+    loop._clock = lambda: datetime(2026, 12, 16, 15, 38, 31, tzinfo=timezone.utc)
+    outreach.note_idle("c1")
+    assert [r["reason"] for r in asyncio.run(loop.tick())["results"]] == ["sent"] and len(delivered) == 1
+
+
+def test_a_visit_under_the_minimum_never_becomes_pending_while_its_end_is_unknown(monkeypatch):
+    """The row stays open about 2 minutes after the person left: that wait is not part of the visit."""
+    tl = [{"at": (T0 + timedelta(seconds=s)).isoformat(), "text": f"activity {s}", "repeats": 1, "event_id": f"e{s}"}
+          for s in (0, 12, 25, 40)]
+    for end, status in ((None, "open"), (T0 + timedelta(seconds=47), "closed")):
+        loop, _, _, rows, composed, _, _ = _setup(
+            monkeypatch, sessions=[_session(end=end, status=status, timeline=tl)])
+        loop.min_minutes = 1.0
+        loop._clock = lambda: T0 + timedelta(seconds=150)
+        assert asyncio.run(loop.tick())["pending"] == 0 and composed == [] and rows == []
+
+
+def test_a_visits_length_never_shrinks_when_its_end_is_stored():
+    from scripts.office_reach_out import duration_sec
+
+    late = datetime(2026, 12, 16, 15, 34, tzinfo=timezone.utc)
+    assert duration_sec(_live_dec16(open_=True), late) == pytest.approx(93.1, abs=0.1)
+    assert duration_sec(_live_dec16(open_=False), late) == pytest.approx(128.4, abs=0.1)
 
 
 def test_quiet_hours_delay_the_message(monkeypatch):

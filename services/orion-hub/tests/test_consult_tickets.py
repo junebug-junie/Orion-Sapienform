@@ -392,6 +392,49 @@ async def test_refusals_are_named_and_keep_her_answer(world):
     assert store.r["ticket_error"] == "Hub has no GitHub token"
 
 
+def test_the_real_names_list_leaves_hubs_own_words_and_a_plain_brief_whole():
+    """The real list, not a stand-in. A word on it that Hub's tickets always use (her name, Orion's,
+    "Claude", "consult") would hollow out every ticket; this goes red the day one is added."""
+    from orion.memory.mesh_edge import MeshEdgeGuard
+
+    checks = {"hashes": ct.load_personal_hashes(), "guard": MeshEdgeGuard()}
+    for asked in ("yes", "discussion"):
+        r = row(decision="yes" if asked == "yes" else None, decided_at=NOW, discussion_at=NOW,
+                discussion_note="Is the test lane enough for Orion and Claude?")
+        title, body, _ = ct.words.issue_for(r, clean=lambda text: ct.words.scrub(text, **checks))
+        assert ct.words.LEFT_OUT not in title + body, asked
+        assert title.endswith("Release the lease when a run ends.") or title.endswith("Should we release the lease?")
+
+
+class _Pool:
+    def __init__(self, rows):
+        self.rows, self.sql = rows, []
+
+    async def fetch(self, sql, *args):
+        self.sql.append(sql)
+        return self.rows
+
+
+@pytest.mark.asyncio
+async def test_the_preview_counts_what_each_ticket_would_leave_out_and_posts_nothing():
+    calls = []
+    issues = ct.GitHubIssues("o/r", token_provider=lambda: "t",
+                             transport=httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(500)))
+    filer = ct.ConsultTicketFiler(issues, hashes_loader=lambda: {_h("zorblax")},
+                                  guard_loader=lambda: MeshEdgeGuard.from_texts([("page:juniper", PRIVATE)]))
+    leaky = row(brief={"work_if_yes": {"needed": True, "what": f"Ask Zorblax. {PRIVATE}"}})
+    leaky["brief_json"] = json.dumps(leaky["brief_json"])  # as asyncpg hands back a json column
+    pool = _Pool([leaky, row(consult_id="0123456789ab", brief={"work_if_yes": None})])
+    got = await filer.preview(pool)
+    assert calls == [] and pool.sql[0].startswith("SELECT ") and got["briefs"] == 2 and got["name_terms"] == 1
+    first, old = got["consults"]
+    assert first["yes"] == {"left_out": 2, "generic_title": True} and first["work_if_yes"] is True
+    assert first["discussion"]["left_out"] == 2 and not first["discussion"]["generic_title"]
+    assert old["work_if_yes"] is False and old["yes"]["left_out"] == 0
+    assert got["with_text_left_out"] == 2 and got["generic_titles"] == 1 and got["refused"] == 0
+    assert PRIVATE not in json.dumps(got) and "orblax" not in json.dumps(got), "counts only, never text"
+
+
 def test_the_real_personal_terms_list_loads_and_hubs_image_carries_it():
     from pathlib import Path
 

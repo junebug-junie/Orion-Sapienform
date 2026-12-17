@@ -397,6 +397,8 @@ reaches Juniper, as one brief. Design: `docs/superpowers/specs/2026-11-11-consul
   also while consults are off), and has a button (`POST /api/consults/{id}/ticket`).
   A token that may not file is named as that and not retried. Log line: `consult_ticket`.
   It uses `ORION_GITHUB_TOKEN` and `HUB_SESSION_ROUNDUP_GITHUB_REPO`, like the round-up.
+  `GET /api/debug/consult/ticket-preview` runs the live privacy checks over every brief on record, as if each got
+  a yes and a "Needs discussion", and gives counts only (text left out, refused, generic titles). Nothing is posted.
 - **Volume.** One consult at a time. At most `HUB_CONSULT_WEEKLY_BRIEF_CAP` (3) briefs in any 7 days.
   A source that is not started within `HUB_CONSULT_SOURCE_MAX_AGE_HOURS` (72) expires.
 - **Learning.** Juniper's answer and an `answered` ending are offered to Orion's next curiosity run

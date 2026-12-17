@@ -288,6 +288,37 @@ class ConsultTicketFiler:
         except Exception:  # noqa: BLE001 -- her answer is already saved
             logger.exception("consult_ticket_store_failed id=%s", consult_id)
 
+    async def preview(self, pool, *, limit: int = 50) -> Dict[str, Any]:
+        """The tickets the briefs on record would give, as if each got a yes and a "Needs discussion"
+        now, with the live privacy checks. Read-only: nothing is posted or saved. Counts only, never
+        text, so Orion or a session can rerun the check before the first real filing."""
+        from scripts.consult_loop import _COLUMNS, _row
+
+        checks = await self._checks()
+        recs = await pool.fetch(f"SELECT {_COLUMNS} FROM orion_consult WHERE brief_json IS NOT NULL "
+                                "ORDER BY created_at DESC LIMIT $1", int(limit))
+        now = datetime.now(timezone.utc)
+        out: List[Dict[str, Any]] = []
+        for rec in recs:
+            row = _row(rec)
+            item: Dict[str, Any] = {"consult_id": row["consult_id"], "work_if_yes": bool(words._work_text(row))}
+            for asked, change in (("yes", {"decision": "yes", "decided_at": now}),
+                                  ("discussion", {"decision": None, "discussion_at": now})):
+                try:
+                    title, body, _ = words.issue_for({**row, **change},
+                                                     clean=lambda text: words.scrub(text, **checks))
+                    item[asked] = {"left_out": (title + body).count(words.LEFT_OUT),
+                                   "generic_title": title.endswith(f"consult {row['consult_id']}")}
+                except words.TicketRefused:
+                    item[asked] = {"refused": True}
+            out.append(item)
+        sides = [i[k] for i in out for k in ("yes", "discussion")]
+        return {"briefs": len(out), "guard_phrases": len(getattr(checks["guard"], "phrases", {}) or {}),
+                "name_terms": len(checks["hashes"]),
+                "with_text_left_out": sum(1 for s in sides if s.get("left_out")),
+                "refused": sum(1 for s in sides if s.get("refused")),
+                "generic_titles": sum(1 for s in sides if s.get("generic_title")), "consults": out}
+
     async def file_due(self, pool) -> int:
         ids = await due(pool)
         for cid in ids:

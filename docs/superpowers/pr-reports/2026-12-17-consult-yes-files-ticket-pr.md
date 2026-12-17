@@ -144,6 +144,14 @@ scripts/safe_docker_build.sh orion-room-companion up -d --build
 - Concern: the two briefs that still wait for an answer have no `work_if_yes`. A yes on one files a ticket that says to read the work from the question.
 - Mitigation: none needed; the ticket says so.
 
+## Orion's second review and what changed
+
+- Question: is Hub's token the orion-sapienform one, with the right to file?
+  - Answer: the account is shown. Hub's round-up posts Orion's PR comments with the same `ORION_GITHUB_TOKEN`, and those comments on this PR are by `orion-sapienform`. That account has the `write` role, so labels stick. Whether the token's scopes cover new issues is UNVERIFIED. The first real filing is the first test, and a token that may not file is named on the card, not retried.
+- Question: can the live dry run repeat?
+  - Fix: `GET /api/debug/consult/ticket-preview` reruns it with the live checks, counts only, nothing posted. A CI test runs the real names list over Hub's own words and a plain brief, so a listed word that would hollow every ticket goes red. The private memory itself cannot be in CI: the repo is public.
+  - Evidence: both new tests fail when the code they cover is broken on purpose. The route's live run waits for the deploy: UNVERIFIED.
+
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/5354

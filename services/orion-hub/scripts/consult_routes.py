@@ -8,6 +8,7 @@
 ``POST /api/consults/{id}/discussion``  {"note": "..."}: she wants to discuss it first; the brief stays open
 ``POST /api/consults/{id}/ticket``      try again to file a ticket that failed
 ``GET  /api/debug/consult``             the loop's last tick and the meter it reads
+``GET  /api/debug/consult/ticket-preview``  what each brief's ticket would leave out, counts only, nothing posted
 
 Design: docs/superpowers/specs/2026-11-11-consult-claude-before-juniper-design.md.
 """
@@ -113,6 +114,21 @@ async def retry_ticket(request: Request, consult_id: str) -> dict:
     if not _file_soon(pool, consult_id):
         raise HTTPException(status_code=503, detail="ticket_filer_not_started")
     return {"consult": _public(row)}
+
+
+@router.get("/api/debug/consult/ticket-preview")
+async def consult_ticket_preview(request: Request) -> dict:
+    """The tickets the briefs on record would give, with the live privacy checks: counts only, nothing
+    posted (``consult_tickets.ConsultTicketFiler.preview``)."""
+    from scripts import main as hub_main
+
+    filer = getattr(getattr(hub_main, "consult_loop", None), "ticket_filer", None)
+    if filer is None:
+        raise HTTPException(status_code=503, detail="no_ticket_filer")
+    try:
+        return await filer.preview(_pool(request))
+    except tickets.TicketError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @router.get("/api/debug/consult")

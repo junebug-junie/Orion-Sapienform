@@ -111,4 +111,5 @@ def test_a_brief_juniper_wants_to_discuss_says_so_until_she_answers():
     assert decision_line(row) == "Juniper wants to discuss it before she answers: is it safe? (t1)."
     assert "ticket: https://github.com/o/r/issues/8" in render(row, [])
     assert decision_line({**row, "decision": "yes", "decided_at": "t2"}) == "Juniper said yes (t2)."
-    assert "discussion_at, discussion_note, ticket_url" in consult_sql("abcdef012345")
+    for name in ("discussion_at", "discussion_note", "ticket_url"):
+        assert f"to_jsonb(c)->>'{name}' AS {name}" in consult_sql("abcdef012345")

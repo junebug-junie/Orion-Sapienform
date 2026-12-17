@@ -407,6 +407,9 @@ class ConsultLoop:
     # -- lifecycle ------------------------------------------------------------------------------
 
     async def start(self, bus: Any) -> None:
+        # Before the switch: an answer she already gave still gets its ticket while consults are off.
+        if self.ticket_filer is not None:
+            self._tasks.append(asyncio.create_task(self._ticket_loop(), name="consult_tickets"))
         if not self.enabled:
             logger.info("consult_loop_disabled")
             return
@@ -463,12 +466,16 @@ class ConsultLoop:
         if pool is not None and self.ticket_filer is not None:
             await self.ticket_filer.file_due(pool)
 
-    async def _tick_loop(self) -> None:
+    async def _ticket_loop(self) -> None:
         while True:
             try:
                 await self.retry_tickets()
-            except Exception:  # noqa: BLE001 -- a ticket must not stop consults
+            except Exception:  # noqa: BLE001 -- one bad read must not stop the retries
                 logger.exception("consult_ticket_retry_failed")
+            await asyncio.sleep(self.tick_sec)
+
+    async def _tick_loop(self) -> None:
+        while True:
             try:
                 await self.tick()
             except asyncio.CancelledError:
@@ -826,6 +833,8 @@ class ConsultLoop:
                 if gate_retry:
                     await set_status(pool, cid, "brief_refused", f"missing:{result.refused_part}", ending=parsed.ending)
                     logger.warning("consult_brief_refused id=%s part=%s", cid, result.refused_part)
+                    self._push_turn(cid, 0, "Hub", "This consult stopped: Claude's brief was incomplete twice "
+                                                   f"(missing: {result.refused_part}), so it was not sent.")
                     return
                 await set_status(pool, cid, "open", AWAIT_CLAUDE, ending=parsed.ending,
                                  gate_retry_part=result.refused_part)

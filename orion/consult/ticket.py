@@ -14,16 +14,19 @@ the hashed personal-terms list and sentences the mesh-edge guard knows.
 from __future__ import annotations
 
 import re
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from orion.memory.mesh_edge import REDACTION_MARKER
-from orion.privacy.personal_terms import redact_terms
+from orion.privacy.personal_terms import LINE_WITHHELD, REPLACEMENT, redact_terms
 
 YES_LABELS = ("follow-up",)
 DISCUSSION_LABELS = ("design", "needs-juniper")
 DISCUSSION_TITLE = "Needs discussion: "
 YES_TITLE = "Juniper said yes: "
 TITLE_MAX = 120
+# What the public copy shows in place of withheld words. It does not say why they are missing: a
+# stranger must not learn that private memory or a private name stood there (Orion, PR #5354).
+LEFT_OUT = "[not copied here]"
 _MENTION = re.compile(r"@(?=[A-Za-z0-9])")
 # An "@" followed by a zero-width space notifies nobody on GitHub.
 _QUIET_AT = "@" + chr(0x200B)
@@ -127,21 +130,24 @@ def _answered_head(row: Mapping[str, Any]) -> str:
             f"Her answer is at the end. {_ended(row)}")
 
 
-def issue_for(row: Mapping[str, Any]) -> tuple[str, str, list[str]]:
-    """(title, body, labels) of a new issue, before ``scrub``."""
+def issue_for(row: Mapping[str, Any], *, clean: Callable[[str], str]) -> tuple[str, str, list[str]]:
+    """(title, body, labels) of a new issue. ``clean`` (``scrub``) runs on every word the brief or
+    Juniper wrote; the title still needs ``scrub_title``. Hub's own lines skip it: they hold only
+    dates and the consult id, and the marker and the opening line must stay exactly as written, or
+    ``find`` and ``answer_patch`` would miss them."""
     cid = row["consult_id"]
     if row.get("decision") == "yes":
         head = f"Juniper said yes on {_day(row.get('decided_at'))}. {_ended(row)}"
         title = YES_TITLE + _short(_work_text(row) or _brief(row).get("recommendation"), TITLE_MAX)
         # The answer is already in this issue: a retry that finds it has nothing to add.
-        lines, labels = [answer_marker(cid), head, "", *_proposal(row)], list(YES_LABELS)
+        first, text, labels = [answer_marker(cid), head], _proposal(row), list(YES_LABELS)
     else:
         head = _discussion_head(row)
         title = DISCUSSION_TITLE + _short(_brief(row).get("question_for_juniper") or row.get("question"), TITLE_MAX)
         note = str(row.get("discussion_note") or "").strip()
-        lines = [head, "", *([f"**What she wants to discuss.** {note}", ""] if note else []), *_proposal(row)]
-        labels = list(DISCUSSION_LABELS)
-    return title, "\n".join([marker(cid), *lines, *_source(row)]), labels
+        text = [*([f"**What she wants to discuss.** {note}", ""] if note else []), *_proposal(row)]
+        first, labels = [head], list(DISCUSSION_LABELS)
+    return title, "\n".join([marker(cid), *first, "", clean("\n".join(text)), *_source(row)]), labels
 
 
 def answer_patch(row: Mapping[str, Any], issue: Mapping[str, Any]) -> Optional[dict]:
@@ -182,6 +188,8 @@ def scrub(text: str, *, hashes: set[str], guard: Any) -> str:
     already replaced, a private sentence holding that name no longer matches the stored one."""
     out, _ = guard.redact(text)
     out = _MENTION.sub(_QUIET_AT, redact_terms(out, hashes))
+    for mark in (REDACTION_MARKER, LINE_WITHHELD, REPLACEMENT):
+        out = out.replace(mark, LEFT_OUT)
     if guard.find(out):
         raise TicketRefused("the text quotes private memory that could not be taken out cleanly")
     return out
@@ -189,7 +197,7 @@ def scrub(text: str, *, hashes: set[str], guard: Any) -> str:
 
 def scrub_title(title: str, *, consult_id: str, hashes: set[str], guard: Any) -> str:
     out = scrub(title, hashes=hashes, guard=guard)
-    if REDACTION_MARKER in out:
+    if LEFT_OUT in out:
         kind = DISCUSSION_TITLE if title.startswith(DISCUSSION_TITLE) else YES_TITLE
         return f"{kind}consult {consult_id}"
     return out

@@ -8,8 +8,9 @@ Her answer is saved first, by ``consult_loop.decide`` / ``consult_loop.discuss``
   discussion, looks for an issue that names this consult before it makes one.
 * ``finish`` notices an answer that changed during the try (she said yes while the discussion
   ticket was being filed) and leaves the row ``waiting``, so the issue is updated next.
-* The consult tick retries failed tries every 10 minutes, ``AUTO_ATTEMPTS`` for each answer. The "File the
-  ticket again" button works after that too.
+* Hub retries failed tries every 10 minutes, ``AUTO_ATTEMPTS`` for each answer, whether or not consults
+  are on. A failure that a retry cannot fix (``TicketError.final``: the token may not file) is not
+  retried. The "File the ticket again" button works after that too.
 
 Rows answered before this existed have ``ticket_state`` NULL and are never filed.
 """
@@ -40,9 +41,27 @@ MAX_PAGES = 20
 class TicketError(RuntimeError):
     """A try that did not file. The message is shown to Juniper, so it is plain words."""
 
-    def __init__(self, message: str, *, status: Optional[int] = None) -> None:
+    def __init__(self, message: str, *, status: Optional[int] = None, final: bool = False) -> None:
         super().__init__(message)
         self.status = status
+        self.final = final  # the same try will fail again until a person changes something
+
+
+def _refusal(resp: Any) -> TicketError:
+    """What GitHub's error answer means for Juniper. 403 is also how GitHub says "slow down"."""
+    code = resp.status_code
+    limited = code == 429 or (code == 403 and (resp.headers.get("retry-after")
+                                               or resp.headers.get("x-ratelimit-remaining") == "0"
+                                               or "rate limit" in resp.text.lower()))
+    if limited:
+        return TicketError(f"GitHub asked Hub to slow down (HTTP {code}); Hub tries again by itself", status=code)
+    if code in (401, 403, 404):
+        return TicketError(f"Hub's GitHub token may not do this (HTTP {code}), so trying again will not help "
+                           "until the token is fixed", status=code, final=True)
+    if code in (400, 410, 422):
+        return TicketError(f"GitHub does not accept this ticket (HTTP {code}), so trying again will not help",
+                           status=code, final=True)
+    return TicketError(f"GitHub had an error (HTTP {code}); Hub tries again by itself", status=code)
 
 
 # --- store -------------------------------------------------------------------------------------
@@ -74,13 +93,17 @@ async def ask_again(pool, consult_id: str) -> Optional[Dict[str, Any]]:
     return _row(rec) if rec else None
 
 
-async def finish(pool, row: Dict[str, Any], *, state: str, url: Optional[str], error: Optional[str]) -> Optional[str]:
-    """Close the try ``row`` claimed. The resulting state; None when another try has taken over."""
+async def finish(pool, row: Dict[str, Any], *, state: str, url: Optional[str], error: Optional[str],
+                 final: bool = False) -> Optional[str]:
+    """Close the try ``row`` claimed. The resulting state; None when another try has taken over.
+    ``final`` uses up the automatic tries: only the button, or a new answer, tries again."""
     rec = await pool.fetchrow(
         "UPDATE orion_consult SET ticket_state = CASE WHEN decision IS NOT DISTINCT FROM $2 THEN $3 ELSE 'waiting' END, "
-        "ticket_url = COALESCE($4, ticket_url), ticket_error = $5 "
+        "ticket_url = COALESCE($4, ticket_url), ticket_error = $5, "
+        "ticket_attempts = CASE WHEN $7 AND decision IS NOT DISTINCT FROM $2 THEN GREATEST(ticket_attempts, $8) "
+        "ELSE ticket_attempts END "
         "WHERE consult_id = $1 AND ticket_state = 'filing' AND ticket_tried_at = $6 RETURNING ticket_state",
-        row["consult_id"], row.get("decision"), state, url, error, row["ticket_tried_at"],
+        row["consult_id"], row.get("decision"), state, url, error, row["ticket_tried_at"], final, AUTO_ATTEMPTS,
     )
     return rec["ticket_state"] if rec else None
 
@@ -115,9 +138,9 @@ class GitHubIssues:
 
         token = (self._token_provider() or "").strip()
         if not token:
-            raise TicketError("Hub has no GitHub token")
+            raise TicketError("Hub has no GitHub token", final=True)
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", self.repo):
-            raise TicketError("Hub's GitHub repo setting is not valid")
+            raise TicketError("Hub's GitHub repo setting is not valid", final=True)
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
                    "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "orion-hub"}
         try:
@@ -125,7 +148,7 @@ class GitHubIssues:
                 resp = await client.request(method, f"https://api.github.com/repos/{self.repo}/issues{path}",
                                             headers=headers, **kw)
             if resp.status_code >= 300:
-                raise TicketError(f"GitHub refused it (HTTP {resp.status_code})", status=resp.status_code)
+                raise _refusal(resp)
             return resp.json()
         except TicketError:
             raise
@@ -206,7 +229,8 @@ class ConsultTicketFiler:
                 issue = await self._github.get(_issue_number(url))
             except TicketError as exc:
                 if exc.status in (301, 302, 307, 308):
-                    raise TicketError("the ticket was moved to another repo, so it has to be updated by hand") from exc
+                    raise TicketError("the ticket was moved to another repo, so it has to be updated by hand",
+                                      status=exc.status, final=True) from exc
                 if exc.status not in (404, 410):
                     raise
                 # Deleted: a yes still needs a ticket.
@@ -217,9 +241,8 @@ class ConsultTicketFiler:
             if not words.wants_issue(row):
                 return "nothing_to_file", None
             checks = await self._checks()
-            title, body, labels = words.issue_for(row)
-            made = await self._github.create(words.scrub_title(title, consult_id=cid, **checks),
-                                             words.scrub(body, **checks), labels)
+            title, body, labels = words.issue_for(row, clean=lambda text: words.scrub(text, **checks))
+            made = await self._github.create(words.scrub_title(title, consult_id=cid, **checks), body, labels)
             return "filed", self._url(made)
         url = self._url(issue)
         change = words.answer_patch(row, issue)
@@ -241,18 +264,21 @@ class ConsultTicketFiler:
                 row = await claim(pool, consult_id)
                 if row is None:
                     return
-                state, url, error = "failed", None, None
+                state, url, error, final = "failed", None, None, False
                 try:
                     state, url = await asyncio.wait_for(self._try(row), TRY_TIMEOUT_SEC)
-                except (TicketError, words.TicketRefused) as exc:
+                except TicketError as exc:
+                    error, final = str(exc), exc.final
+                except words.TicketRefused as exc:
                     error = str(exc)
                 except asyncio.TimeoutError:
                     error = "GitHub took too long"
                 except Exception as exc:  # noqa: BLE001
                     logger.exception("consult_ticket_error id=%s", consult_id)
                     error = f"Hub hit an error ({type(exc).__name__})"
-                after = await finish(pool, row, state=state, url=url, error=error)
-                logger.info("consult_ticket id=%s state=%s after=%s url=%s why=%s", consult_id, state, after, url, error)
+                after = await finish(pool, row, state=state, url=url, error=error, final=final)
+                logger.info("consult_ticket id=%s state=%s after=%s url=%s final=%s why=%s", consult_id, state, after, url,
+                            final, error)
                 # After an error the next tick goes on: an issue GitHub is still saving must be findable first.
                 if after != "waiting" or error:
                     return

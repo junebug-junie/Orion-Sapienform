@@ -55,7 +55,8 @@ class Store:
         self.r.update(ticket_state="filing", ticket_tried_at=self.r["ticket_attempts"])
         return dict(self.r)
 
-    async def finish(self, pool, claimed, *, state, url, error):
+    async def finish(self, pool, claimed, *, state, url, error, final=False):
+        self.final = final
         self.r["ticket_state"] = state if self.r["decision"] == claimed["decision"] else "waiting"
         self.r["ticket_url"] = url or self.r["ticket_url"]
         self.r["ticket_error"] = error
@@ -219,6 +220,8 @@ async def test_private_names_memory_and_mentions_never_reach_the_public_issue(wo
     await filer.file(None, CID)
     text = gh.issues[0]["title"] + gh.issues[0]["body"]
     assert "orblax" not in text and "notebook" not in text and "@someone" not in text
+    assert "private" not in text and "withheld" not in text, "the hole must not say what kind of text stood there"
+    assert ct.words.LEFT_OUT in text
     assert "The rest is fine." in text
     assert gh.issues[0]["title"] == f"Juniper said yes: consult {CID}"
 
@@ -242,10 +245,44 @@ def test_text_that_turns_private_only_after_redaction_is_refused():
             return text, []
 
         def find(self, text):
-            return ["hit"] if "[a private name]" in text else []
+            return ["hit"] if ct.words.LEFT_OUT in text else []
 
     with pytest.raises(ct.words.TicketRefused):
         ct.words.scrub("Zorblax slept", hashes={_h("zorblax")}, guard=Guard())
+
+
+@pytest.mark.parametrize("code,headers,body,final,words", [
+    (401, {}, {}, True, "token may not"),
+    (404, {}, {}, True, "token may not"),
+    (422, {}, {}, True, "does not accept"),
+    (403, {"x-ratelimit-remaining": "0"}, {}, False, "slow down"),
+    (403, {}, {"message": "You have exceeded a secondary rate limit"}, False, "slow down"),
+    (429, {}, {}, False, "slow down"),
+    (502, {}, {}, False, "had an error"),
+])
+@pytest.mark.asyncio
+async def test_a_token_gap_reads_differently_from_a_blip(world, code, headers, body, final, words):
+    store, gh, filer = world(row())
+    gh.before = lambda request: httpx.Response(code, headers=headers, json=body)
+    store.answer("yes")
+    await filer.file(None, CID)
+    assert store.r["ticket_state"] == "failed" and store.final is final and words in store.r["ticket_error"]
+
+
+@pytest.mark.asyncio
+async def test_hubs_opening_line_survives_redaction_so_a_later_yes_can_replace_it(world):
+    # Orion's memory can hold a sentence like Hub's own line. Withholding it used to leave
+    # "Do not build it yet" on the ticket after her yes.
+    r = row()
+    store, gh, filer = world(r, guard=lambda: MeshEdgeGuard.from_texts([("page:x", PRIVATE), ("memory:1",
+                             "Juniper wants to discuss this before she answers (2026-12-17).")]))
+    store.discuss(PRIVATE)
+    await filer.file(None, CID)
+    body = gh.issues[0]["body"]
+    assert "Do not build it yet" in body and "notebook" not in body and ct.words.marker(CID) in body
+    store.answer("yes")
+    await filer.file(None, CID)
+    assert "Do not build it yet" not in gh.issues[0]["body"] and "has answered since" in gh.issues[0]["body"]
 
 
 @pytest.mark.parametrize("decision,made", [("yes", 2), ("no", 1)])
@@ -329,7 +366,8 @@ async def test_refusals_are_named_and_keep_her_answer(world):
     gh.before = lambda request: httpx.Response(403, json={})
     store.answer("yes")
     await filer.file(None, CID)
-    assert store.r["ticket_error"] == "GitHub refused it (HTTP 403)" and store.r["decision"] == "yes"
+    assert "token may not do this (HTTP 403)" in store.r["ticket_error"] and store.r["decision"] == "yes"
+    assert store.final, "a token that may not file is not tried twelve times"
     store, gh, filer = world(row(), token="")
     store.answer("yes")
     await filer.file(None, CID)
@@ -412,3 +450,13 @@ def test_ticket_route_refuses_when_no_ticket_was_asked_for(client):
     assert filed == []
     r["ticket_state"] = "failed"
     assert http.post(f"/api/consults/{CID}/ticket").status_code == 200 and filed == [CID]
+
+
+def test_the_button_says_so_when_hub_has_no_filer_but_her_answer_is_still_saved(client, monkeypatch):
+    import sys
+
+    http, r, filed = client
+    monkeypatch.setattr(sys.modules["scripts.main"], "consult_loop", None)
+    assert http.post(f"/api/consults/{CID}/decision", json={"decision": "yes"}).status_code == 200
+    assert r["decision"] == "yes" and r["ticket_state"] == "waiting" and filed == []
+    assert http.post(f"/api/consults/{CID}/ticket").status_code == 503

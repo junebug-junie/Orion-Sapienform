@@ -270,6 +270,8 @@ async def test_a_refused_brief_gets_one_retry_then_is_never_sent(world):
     await world.loop.on_claude_utterance(utt(cid, bad))
     row = world.store.rows[cid]
     assert row["status"] == "brief_refused" and row["status_reason"] == "missing:cost.doing_the_work"
+    assert [p for p in world.pushed if p.get("speaker") == "Hub" and "cost.doing_the_work" in p["llm_response"]], \
+        "Hub chat says the consult stopped and which part was missing"
     assert world.notify.sent == []
 
 
@@ -693,6 +695,21 @@ async def test_a_mostly_withheld_prompt_stops_the_consult_unsent(world):
     assert row["pending_prompt"] is None
     notes = [p for p in world.pushed if p.get("kind") == cl.CONSULT_TURN_KIND and "most of its text" in json.dumps(p)]
     assert notes, "Hub chat says why it stopped"
+
+
+@pytest.mark.asyncio
+async def test_tickets_are_still_filed_while_consults_are_off(world):
+    tries = []
+
+    class Filer:
+        async def file_due(self, pool):
+            tries.append(pool)
+
+    world.loop.ticket_filer, world.loop.tick_sec, world.loop.enabled = Filer(), 0.001, False
+    await world.loop.start(object())
+    await _settle()
+    await world.loop.stop()
+    assert len(tries) >= 2
 
 
 @pytest.mark.asyncio

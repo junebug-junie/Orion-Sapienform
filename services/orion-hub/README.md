@@ -393,8 +393,9 @@ reaches Juniper, as one brief. Design: `docs/superpowers/specs/2026-11-11-consul
   built from here. The repo is public, so the issue leaves out the proofs, both positions and her reason
   for a no, and the personal-terms list and the mesh-edge guard run on the rest; if either cannot load,
   nothing is posted. Her answer is saved first, and her click does not wait for GitHub: the card asks for
-  the result. A failed filing shows why in Hub chat, retries every 10 minutes (12 tries for each answer),
-  and has a button (`POST /api/consults/{id}/ticket`). Log line: `consult_ticket`.
+  the result. A failed filing shows why in Hub chat, retries every 10 minutes (12 tries for each answer,
+  also while consults are off), and has a button (`POST /api/consults/{id}/ticket`).
+  A token that may not file is named as that and not retried. Log line: `consult_ticket`.
   It uses `ORION_GITHUB_TOKEN` and `HUB_SESSION_ROUNDUP_GITHUB_REPO`, like the round-up.
 - **Volume.** One consult at a time. At most `HUB_CONSULT_WEEKLY_BRIEF_CAP` (3) briefs in any 7 days.
   A source that is not started within `HUB_CONSULT_SOURCE_MAX_AGE_HOURS` (72) expires.

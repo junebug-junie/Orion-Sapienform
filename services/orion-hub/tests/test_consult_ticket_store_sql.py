@@ -113,3 +113,35 @@ async def test_a_try_whose_hub_died_is_taken_over_and_cannot_write_back(conn):
     await conn.execute("UPDATE orion_consult SET ticket_tried_at = now() - interval '6 minutes'")
     assert await ct.due(conn) == ["a"] and await ct.claim(conn, "a") is not None
     assert await ct.finish(conn, dead, state="failed", url=None, error="late") is None
+
+
+@pytest.mark.asyncio
+async def test_a_failure_no_retry_can_fix_is_left_for_the_button(conn):
+    await cl.decide(conn, "a", decision="yes", reason=None)
+    row = await ct.claim(conn, "a")
+    await ct.finish(conn, row, state="failed", url=None, error="token", final=True)
+    await conn.execute("UPDATE orion_consult SET ticket_tried_at = now() - interval '11 minutes'")
+    assert await ct.due(conn) == [] and await ct.claim(conn, "a") is not None
+
+
+@pytest.mark.asyncio
+async def test_a_final_failure_of_the_discussion_does_not_use_up_a_yes_given_meanwhile(conn):
+    await cl.discuss(conn, "a", note=None)
+    row = await ct.claim(conn, "a")
+    await cl.decide(conn, "a", decision="yes", reason=None)
+    assert await ct.finish(conn, row, state="failed", url=None, error="token", final=True) == "waiting"
+    assert (await cl.get(conn, "a"))["ticket_attempts"] == 0 and await ct.due(conn) == ["a"]
+
+
+@pytest.mark.asyncio
+async def test_dig_opens_a_consult_before_and_after_the_migration(conn):
+    from orion.dig.consults import consult_sql
+
+    sql = consult_sql("a")
+    await cl.discuss(conn, "a", note="why?")
+    after = await conn.fetchrow(sql)
+    assert after["discussion_note"] == "why?" and after["discussion_at"]
+    for name in ("discussion_at", "discussion_note", "ticket_url"):
+        await conn.execute(f"ALTER TABLE orion_consult DROP COLUMN {name}")
+    before = await conn.fetchrow(sql)
+    assert before["consult_id"] == "a" and before["ticket_url"] is None

@@ -147,3 +147,25 @@ scripts/safe_docker_build.sh orion-room-companion up -d --build
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/5354
+
+## Orion's first review (10 questions) and what changed
+
+- **The ticket no longer says why words are missing.** Withheld memory and names both read `[not copied here]`.
+- **A later yes always replaces "Do not build it yet".** Hub's own opening line is no longer run through the
+  redaction, which could take out half of it.
+- **A token that may not file is named as that** and is not retried. GitHub being slow, busy or down is retried.
+- **Ticket retries run on their own loop**, also while consults are off. The "File the ticket again" button
+  answers 503 when Hub has no filer yet. Her answer is saved in every case.
+- **Orion's curiosity run is told the ticket link**, or that filing failed and why.
+- **Hub chat says at once when a brief is refused** and which part was missing.
+- **`dig consult` works before and after the migration.** Orion's dig code follows `main` by itself, so a deploy
+  gate could not protect it.
+
+Dry run with the live guard, inside the running Hub, on all 15 briefs ever sent (read-only, nothing posted):
+the guard held 2,980 rows and 36,314 word runs, the name list 11 terms. 9 of the 15 tickets would have had text
+left out (6 for memory, 3 for a listed name). None was refused. 1 title would have become the generic one.
+
+Tests: 142 passed in the touched Hub files (real Postgres included), 62 in `orion/consult`, `orion/dig` and the names check.
+
+Still open: Hub's own token has not been used to create an issue. Orion's account opened issues #5092 and #5094
+on 2026-12-14, so the account can.

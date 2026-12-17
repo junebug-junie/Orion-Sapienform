@@ -90,3 +90,17 @@ def test_a_repeat_offer_says_not_to_test_again():
     row = {"consult_id": "c1", "ending": "answered", "answer": "a", "belief_priors": [], "belief_offers": 2}
     assert "do not test the prior again" in "\n".join(consult_outcomes_section([row]))
     assert "do not test the prior again" not in "\n".join(consult_outcomes_section([{**row, "belief_offers": 1}]))
+
+
+def test_the_outcome_names_the_ticket_that_exists_and_a_filing_that_failed():
+    def said(**row):
+        return "\n".join(consult_outcomes_section([{"consult_id": "c2", "ending": "agreed_proposal", "decision": "yes",
+                                                    "question": "q", "belief_priors": [], **row}]))
+
+    url = "https://github.com/o/r/issues/8"
+    assert f"She said yes. The GitHub ticket is {url}." in said(ticket_state="filed", ticket_url=url)
+    assert "NOT filed or updated yet: GitHub took too long" in said(ticket_state="failed", ticket_error="GitHub took too long")
+    assert "not filed or updated yet; Hub is working on it" in said(ticket_state="waiting")
+    assert "nothing to build" in said(ticket_state="nothing_to_file")
+    assert "which is closed" in said(decision="no", ticket_state="filed", ticket_url=url)
+    assert "ticket" not in said().split("Her answer is evidence")[0].lower(), "answered before tickets existed"

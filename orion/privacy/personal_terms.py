@@ -65,6 +65,7 @@ def _email_variants(addr: str) -> set[str]:
 
 
 REPLACEMENT = "[a private name]"
+LINE_WITHHELD = "[line withheld: it holds a private name]"
 
 
 def redact_terms(text: str, hashes: set[str]) -> str:
@@ -78,7 +79,7 @@ def redact_terms(text: str, hashes: set[str]) -> str:
                           line, flags=re.IGNORECASE)
             line = _TOKEN.sub(lambda m: REPLACEMENT if _h(m.group(0).lower()) in hashes else m.group(0), line)
             if line_hits(line, hashes):
-                line = "[line withheld: it holds a private name]"
+                line = LINE_WITHHELD
         out.append(line)
     return "\n".join(out)
 

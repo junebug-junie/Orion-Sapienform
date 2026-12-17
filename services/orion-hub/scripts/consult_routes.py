@@ -36,14 +36,17 @@ class DiscussionBody(BaseModel):
     note: Optional[str] = None
 
 
-def _file_soon(pool: Any, consult_id: str) -> None:
+def _file_soon(pool: Any, consult_id: str) -> bool:
     """Start filing the ticket the saved answer asks for. The reply does not wait for GitHub: the page
-    asks for the consult again until ``ticket_state`` is settled."""
+    asks for the consult again until ``ticket_state`` is settled. False when Hub has no filer yet (it is
+    still starting): the row stays ``waiting`` and is filed when the loop starts."""
     from scripts import main as hub_main
 
     loop = getattr(hub_main, "consult_loop", None)
-    if loop is not None:
-        loop.file_ticket_soon(pool, consult_id)
+    if loop is None:
+        return False
+    loop.file_ticket_soon(pool, consult_id)
+    return True
 
 
 def _pool(request: Request) -> Any:
@@ -107,7 +110,8 @@ async def retry_ticket(request: Request, consult_id: str) -> dict:
     row = await tickets.ask_again(pool, consult_id)
     if row is None:
         raise HTTPException(status_code=409, detail="no_ticket_asked_for")
-    _file_soon(pool, consult_id)
+    if not _file_soon(pool, consult_id):
+        raise HTTPException(status_code=503, detail="ticket_filer_not_started")
     return {"consult": _public(row)}
 
 

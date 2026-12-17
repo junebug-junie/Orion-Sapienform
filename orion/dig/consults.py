@@ -19,9 +19,12 @@ TURN_CHARS = 600  # per turn in the printed summary; the full text is in the wri
 
 DECISION_WORDS = {"yes": "Juniper said yes", "no": "Juniper said no", "no_because": "Juniper said no, because"}
 
+# Orion's dig runs from a clone that follows origin/main, so a merge can reach it before the migration
+# that adds the last three columns is applied. Read through the row's JSON, a column that is not there
+# yet is NULL (no discussion and no ticket can exist then), not an error that hides the whole consult.
+_TICKET_COLUMNS = ", ".join(f"to_jsonb(c)->>'{name}' AS {name}" for name in ("discussion_at", "discussion_note", "ticket_url"))
 _CONSULT_COLUMNS = ("consult_id, source_kind, source_ref, status, ending, turns, question, answer, brief_text, "
-                    "decision, decision_reason, decided_at, brief_sent_at, discussion_at, discussion_note, "
-                    "ticket_url, created_at")
+                    f"decision, decision_reason, decided_at, brief_sent_at, {_TICKET_COLUMNS}, created_at")
 
 
 def check_id(consult_id: str) -> str:
@@ -34,7 +37,7 @@ def check_id(consult_id: str) -> str:
 
 def consult_sql(consult_id: str) -> str:
     # consult_id is checked by check_id (12 hex) before it reaches SQL.
-    return f"SELECT {_CONSULT_COLUMNS} FROM orion_consult WHERE consult_id = '{consult_id}'"
+    return f"SELECT {_CONSULT_COLUMNS} FROM orion_consult c WHERE consult_id = '{consult_id}'"
 
 
 def turns_sql(consult_id: str) -> str:

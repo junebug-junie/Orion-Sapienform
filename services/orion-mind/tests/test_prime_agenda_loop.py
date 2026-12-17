@@ -268,7 +268,8 @@ def test_agenda_wakes_off_keeps_findings_and_starts_nothing():
 
 
 @pytest.mark.parametrize("level", ["strained", None])
-def test_a_strained_or_unread_body_holds_it(level):
+def test_a_strained_or_unread_body_holds_it(level, caplog):
+    caplog.set_level("INFO")
     rt = made(TWO)
     if level is None:
         rt.bus.redis.kv.pop("orion:regulation:latest")
@@ -276,15 +277,17 @@ def test_a_strained_or_unread_body_holds_it(level):
     else:
         tick(rt, level=level)
     assert not rt.bids and rt.agenda.threads[0].state == "ripe"
+    held = f"body_{level or 'unknown'}"      # it was never picked, and the hold is still said
+    assert rt.agenda_view()["wake_held_by"] == held and f"prime_agenda_wake_held by={held} ripe={rt.agenda.threads[0].thread_id}" in caplog.text
     tick(rt, 1)
-    assert len(rt.llm.calls) == 1
+    assert len(rt.llm.calls) == 1 and rt.agenda_view()["wake_held_by"] is None
 
 
 def test_the_ninth_stays_ripe():
     rt = made(TWO)
     rt.state = rt.state.model_copy(update={"agenda_thoughts_at": [T0 - timedelta(hours=h) for h in range(2, 10)]})
     tick(rt)
-    assert not rt.bids and rt.agenda.threads[0].state == "ripe"
+    assert not rt.bids and rt.agenda.threads[0].state == "ripe" and rt.agenda_view()["wake_held_by"] == "budget"
     tick(rt, 60 * 15 + 1)               # the oldest is out of the 24 h now
     assert len(rt.llm.calls) == 1
 

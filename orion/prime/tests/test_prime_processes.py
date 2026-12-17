@@ -9,7 +9,7 @@ import pytest
 from orion.prime import agenda as ag
 from orion.prime import agenda_acts as aa
 from orion.prime.answers import read_answers, read_look, read_steer
-from orion.prime.processes import ITEMS_SHOWN, LOOKS_SHOWN, THREADS_SHOWN, ProcessInputs, Shown, process_lines
+from orion.prime.processes import refs_to_open, ITEMS_SHOWN, LOOKS_SHOWN, THREADS_SHOWN, ProcessInputs, Shown, process_lines
 from orion.prime.state import PrimeStateV1
 from orion.prime.tests.test_prime_agenda import H, T0, admit, finding, item, say, thread
 from orion.prime.thought import CommissionLookMoveV1, FrameInputs, SteerMoveV1, apply_answer, build_frame, parse_answer, system_prompt
@@ -99,6 +99,16 @@ def test_a_ripe_thread_comes_first_and_support_that_does_not_count_says_why():
     assert "Support: 2; not counted: 1 from a look you asked for" in threads
     assert "4 findings with no answer yet, 1 thread ready" in threads
     assert t.thread_id in shown.threads and item(a, "b").item_id in shown.items
+
+
+def test_a_finding_is_told_in_words_and_never_as_a_bare_id():
+    one, two, by = "memory_episode:0026ede6-d600-5bea-a825-9eab7c23827c", "memory_episode:a4cba5db-2599-5a4e-b499-ae23a365b7bc", "referent:referent-68be566b-ca77"
+    a = admit(finding("a", [one, by, two], label=f"{one} and {two} are joined through {by}"), held={one})
+    assert {one, two, by} <= set(refs_to_open(a))
+    got = text(agenda=a, labels={one: "the dock was moved", by: "charger"})[0].split("THREADS FORMING")[1]
+    line = next(x for x in got.splitlines() if "item_id" in x)
+    assert "“the dock was moved” and memory episode a4cba5db are joined through “charger”" in line and one not in line
+    assert f"the dock was moved [{one}]" in got       # the ref to copy stays whole
 
 
 def test_what_is_left_out_is_counted_and_can_not_be_answered():

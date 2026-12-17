@@ -168,6 +168,8 @@ def mind_now(rows: Rows, get: Optional[Get] = None) -> tuple[list[str], dict[str
         full["agenda_read"] = {k: said[k] for k in said if k != "agenda"}
         lines.append(f"Agenda: {len(v['threads'])} open thread(s), {sum(t['ready'] for t in v['threads'])} ready. Findings started {said['wakes_used_24h']} of at most "
                      f"{said['wakes_budget']} thoughts in 24 h" + ("." if said["wakes"] else "; at the moment a ready thread starts none (switched off)."))
+        if held := {"body_strained": "Prime's body is strained", "body_unknown": "Prime's body could not be read"}.get(said.get("wake_held_by") or ""):
+            lines.append(f"A ready thread starts no thought at the moment: {held}.")
         if said["findings_error"]:
             unread.append(f"the newest findings ({said['findings_error']}); last read {_clock(said['findings_read_at']) or 'never since orion-mind started'}")
         elif not said["regions_read"]:

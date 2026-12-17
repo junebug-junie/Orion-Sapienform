@@ -39,7 +39,8 @@ def test_the_two_channels_are_in_the_catalog_as_the_schema_names_them():
 
 
 def test_the_migration_is_one_the_post_pull_step_may_apply_by_itself():
-    assert auto_apply_refusals(MIGRATION, set()) == [] and "orion-durable-runs" in str(parse_required_by(MIGRATION))
+    assert auto_apply_refusals(MIGRATION, set()) == []
+    assert all(s in str(parse_required_by(MIGRATION)) for s in ("orion-durable-runs", "orion-mind"))
 
 
 def test_the_table_holds_every_field_of_an_item_but_the_refs_only_the_rules_use():

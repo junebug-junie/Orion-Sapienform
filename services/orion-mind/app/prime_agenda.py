@@ -28,7 +28,7 @@ from orion.exploration.commission_look import LookAnswerV1, plan_request, result
 from orion.prime import hunger as hg
 from orion.prime.acts import thought_act
 from orion.prime.agenda import (ITEM_TTL, LOOK_BACK, admit, answer as answer_agenda, commission, hear_looks, new_agenda, pick_agenda_wake, refresh,
-                                ripe_threads, stop_agenda_clocks, take_up)
+                                ripe_threads, stop_agenda_clocks, take_up, wake_held_by)
 from orion.prime.agenda_acts import (COMMISSION_COMPONENT, STEER_COMPONENT, commission_act, look_outcome, steer_act, steer_outcome, steers)
 from orion.prime.answers import read_answers, read_look, read_steer
 from orion.prime.processes import ProcessInputs, Shown, process_lines
@@ -99,6 +99,7 @@ class AgendaSide:
         self._accepts_done: set[str] = set()
         self._accepts_tried_at: Optional[datetime] = None
         self._agenda_body = "unknown"
+        self._agenda_held_by: Optional[str] = None                    # what keeps a ripe thread from starting a thought
         self.query_processes = rows    # injectable, so a test never opens a socket
 
     # --- settings -----------------------------------------------------------------------------------------------------------
@@ -290,8 +291,13 @@ class AgendaSide:
 
     def _pick_thread(self, body: str) -> None:
         self._agenda_body = body
-        pick = None if self.agenda is None else pick_agenda_wake(
-            self.state, self.agenda, self.clock(), wakes=self._agenda_wakes(), body=body, budget=self._agenda_budget())
+        how = {"wakes": self._agenda_wakes(), "body": body, "budget": self._agenda_budget()}
+        now = self.clock()
+        pick = None if self.agenda is None else pick_agenda_wake(self.state, self.agenda, now, **how)
+        held = None if self.agenda is None else wake_held_by(self.state, self.agenda, now, **how)
+        if held != self._agenda_held_by:    # also when the thread ripened while it was held, so it was never picked
+            logger.info("prime_agenda_wake_held by=%s ripe=%s", held or "-", ",".join(t.thread_id for t in self._ripe()) or "-")
+        self._agenda_held_by = held
         if (pick and pick.thread_id) != (self._wake_thread and self._wake_thread.thread_id):
             logger.info("prime_agenda_wake thread=%s reason=%s body=%s used=%d/%d", pick.thread_id if pick else "-",
                         pick.ripe_reason if pick else "-", body, len(self.state.agenda_thoughts_at), self._agenda_budget())
@@ -522,7 +528,8 @@ class AgendaSide:
         now = self.clock()
         return {"agenda": self.agenda.model_dump(mode="json"), "findings_read_at": self.findings_read_at, "findings_error": self.findings_error,
                 "regions_read": self._regions is not None, "ripe": [t.thread_id for t in ripe_threads(self.agenda)], "wakes": self._agenda_wakes(),
-                "wakes_used_24h": sum(now - t < hg.BUDGET_WINDOW for t in self.state.agenda_thoughts_at), "wakes_budget": self._agenda_budget()}
+                "wakes_used_24h": sum(now - t < hg.BUDGET_WINDOW for t in self.state.agenda_thoughts_at), "wakes_budget": self._agenda_budget(),
+                "wake_held_by": self._agenda_held_by}
 
     async def juniper_answers(self, about: str, said: JuniperAnswerV1) -> dict[str, Any]:
         """Juniper sees the whole agenda, so her answer may touch anything open. Also while Prime is OFF. Raises LookupError for an id that is

@@ -204,9 +204,22 @@ def pick_agenda_wake(state: PrimeStateV1, agenda: PrimeAgendaV1, now: datetime, 
     """The thread that may start a thought now, or None. ``wakes``: the AGENDA_WAKES setting. A strained or unread body holds it. The
     spacing, Juniper's turns, the self-monitor and the body bid are asked by the loop, as for every thought. ``orion.prime.hunger.note_thought``
     with ``agenda=True`` counts it."""
-    if not wakes or body in BODY_HOLDS_DOWN or sum(now - t < BUDGET_WINDOW for t in state.agenda_thoughts_at) >= budget:
+    if wake_held_by(state, agenda, now, wakes=wakes, body=body, budget=budget):
         return None
     return next(iter(ripe_threads(agenda)), None)
+
+
+def wake_held_by(state: PrimeStateV1, agenda: PrimeAgendaV1, now: datetime, *, wakes: bool, body: str,
+                 budget: int = AGENDA_DAILY_BUDGET) -> Optional[str]:
+    """What keeps a ripe thread from starting a thought: ``wakes_off``, ``body_strained``, ``body_unknown`` or ``budget``. None when no thread is
+    ripe, or nothing here holds it."""
+    if not ripe_threads(agenda):
+        return None
+    if not wakes:
+        return "wakes_off"
+    if body in BODY_HOLDS_DOWN:
+        return f"body_{body}"
+    return "budget" if sum(now - t < BUDGET_WINDOW for t in state.agenda_thoughts_at) >= budget else None
 
 
 def take_up(agenda: PrimeAgendaV1, thread_ids: Collection[str], *, shown_at: datetime, now: datetime) -> PrimeAgendaV1:
@@ -538,5 +551,5 @@ def _settle(old: PrimeAgendaV1, new: PrimeAgendaV1, now: datetime, held: Collect
 __all__ = [
     "AGENDA_DAILY_BUDGET", "CLOSED_KEPT", "ITEM_TTL", "LOOK_BACK", "STEERS", "SUPPORTS_TO_RIPEN", "UNCHECKED_MAY_WAKE_PRIME", "admit",
     "answer", "commission", "hear_looks", "hunger_grading", "may_join", "new_agenda", "no_support", "pick_agenda_wake", "refresh",
-    "ripe_threads", "stop_agenda_clocks", "support_count", "support_groups", "take_up",
+    "ripe_threads", "stop_agenda_clocks", "support_count", "support_groups", "take_up", "wake_held_by",
 ]

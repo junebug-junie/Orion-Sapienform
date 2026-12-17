@@ -115,6 +115,11 @@ def test_an_agenda_that_cannot_be_read_is_never_an_empty_one(out, ask, why):
     assert "COULD NOT READ the agenda: " in text and why in text and "open thread(s)" not in text
 
 
+def test_a_body_that_holds_a_ready_thread_is_said(out):
+    held = lambda path: PRESENCE if path == "/presence" else upstream(AGENDA, wake_held_by="body_strained")  # noqa: E731
+    assert "A ready thread starts no thought at the moment: Prime's body is strained." in dig.cmd_mind_now(out, Psql(), held)
+
+
 def test_findings_that_stopped_coming_in_are_said(out):
     old = lambda path: PRESENCE if path == "/presence" else upstream(AGENDA, findings_error="orion-explorer did not answer")  # noqa: E731
     assert "COULD NOT READ the newest findings (orion-explorer did not answer); last read 2026-12-16 17:00Z" in dig.cmd_mind_now(out, Psql(), old)

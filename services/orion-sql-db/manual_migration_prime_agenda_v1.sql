@@ -1,4 +1,4 @@
--- ORION-MIGRATION-REQUIRED-BY: orion-durable-runs
+-- ORION-MIGRATION-REQUIRED-BY: orion-durable-runs, orion-mind
 -- Prime's work agenda, one row for each item (issue #5158).
 -- Design: docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md (step 6). Contract:
 -- docs/superpowers/plans/2026-12-16-prime-presence-stage-d-build.md. Shape: orion/schemas/agenda.py AgendaItemV1.
@@ -13,6 +13,7 @@
 --   none_before_close.
 -- No CHECK on kind, state and outcome: their lists grow, and orion/schemas/agenda.py refuses any other value.
 --
+-- orion-mind never touches the table. It is named above so that it is not deployed alone before its items can be stored.
 -- Apply BEFORE deploying orion-durable-runs, and then its grant
 -- (scripts/sql/2026-12-16_grant_orion_durable_runs_prime_agenda.sql):
 --   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \

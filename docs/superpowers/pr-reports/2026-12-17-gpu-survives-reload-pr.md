@@ -30,7 +30,7 @@ No broader arc found. I searched `docs/superpowers/specs/` for GPU, CUDA, biomet
 - It changes nothing live until the services are redeployed. That needs Juniper's yes.
 - It does not prove that a card survives a real reload. Nobody has run one since the fault.
 - It does not alert anyone when a container stays unhealthy.
-- With no card reading, the two GPU pressure values that feed Orion's strain are still 0, as before. Changing that would change what Orion feels, so it is left alone.
+- With no card reading, the two GPU pressure values (`gpu_util`, `gpu_mem`) are still 0, as before. `gpu_util` is one of seven parts of the body sensors' strain number. The strain that sets Orion's arousal does not read it. Changing the 0 would change what Orion feels, so it is left alone.
 
 ## Summary
 
@@ -139,10 +139,12 @@ Not run. Needs Juniper's yes. Deploy from the primary checkout after the merge, 
 
 ```text
 athena: whisper-tts, vector-host, biometrics, vision-host, vision-host-qwen, the four cortex-exec containers (chat goes through them)
-circe:  kev, strata chat, strata agent, biometrics, world-model, diffusion
+circe:  kev, strata chat, strata agent, biometrics, world-model
 ```
 
-The two strata lanes on circe are not on its automatic rebuild list, so they must be recreated by hand. vision-edge is not running.
+Not running on 2026-12-17, so nothing to restart: vision-edge, diffusion, affectgpt-worker, the circe qwen sight lane and the hecate strata test. They take the new form, untested, when next started. Check the card then.
+
+The two strata lanes on circe are not on its automatic rebuild list, so they must be recreated by hand.
 
 ## Risks / concerns
 

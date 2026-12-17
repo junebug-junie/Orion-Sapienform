@@ -15,6 +15,8 @@ This belongs to the epic on Orion's persistent presence and mesh cognition (issu
 
 - The stored reason Prime woke is cut off, so the chronicle never gets it: Refs issue #5321. It stays open until a live row proves the fix.
 - The stage that made events wake Prime still owes a recount of its daily limit, and a check for unlisted reasons, by 2026-12-23. Both read these fields: issue #5156.
+- 23 thoughts already stored without their reason could be repaired from saved copies, if Juniper says yes: issue #5336.
+- The Prime report counts preempted thoughts as failed, an older bug found while answering Orion: issue #5337.
 - The stage that lets the lookouts' findings reach Prime counts its 8 wakes a day from the same fields: issue #5158.
 
 ## What this changes
@@ -23,7 +25,7 @@ Each new Prime thought keeps its whole note, so Orion's chronicle records which 
 
 ## What this does not do
 
-- It does not repair notes already stored. Thoughts from before the deploy keep their cut notes, and look as if they had no wake reason. A recount must start at the deploy, or use the saved copies described under Risks.
+- It does not repair notes already stored. Thoughts from before the deploy keep their cut notes, and look as if they had no wake reason. Whether to repair them waits on Juniper (issue #5336).
 - It does not change when or why Prime wakes.
 - It is not verified on the running system. It takes effect only after orion-sql-writer is rebuilt.
 
@@ -31,8 +33,8 @@ Each new Prime thought keeps its whole note, so Orion's chronicle records which 
 
 - One shared limit, `ACT_NOTE_MAX = 4200`, replaces the two 500-character cuts in the ledger.
 - The function producers use to close an act (`act_closed_event`) never sends more than that limit.
-- Prime's longest note is 4,014 characters. A test fails if Prime's own limit, plus the words the ledger may put in front, grows past the shared one.
-- The dream's fact-checker leaves out the new list of what else was waiting, so it cannot crowd out the other records it reads.
+- Prime's own limit is now added up from its parts (3,967). A test runs Prime's real note builder at its longest, and fails if that sum plus the words the ledger may put in front grows past the shared limit.
+- The dream's fact-checker leaves out the new list of what else was waiting, and its counts, so it cannot crowd out the other records it reads.
 
 ## Outcome moved
 
@@ -40,7 +42,7 @@ Why Prime woke goes from mostly lost to stored whole. Shown by a test against a 
 
 ## Current architecture
 
-orion-mind sends a close note of up to 4,014 characters on the bus. orion-sql-writer folds it into `grammar_acts` and cut it to 500. The chronicle (`orion/temporal_self/sources.py`) reads the wake fields back from that stored note.
+orion-mind sends a close note with a limit of 4,014 characters on the bus. orion-sql-writer folds it into `grammar_acts` and cut it to 500. The chronicle (`orion/temporal_self/sources.py`) reads the wake fields back from that stored note.
 
 ## Architecture touched
 
@@ -50,9 +52,10 @@ The act ledger in orion-sql-writer, the shared act helper, and one query of the 
 
 - `orion/grammar/acts.py`: the shared limit, and producers held to it
 - `orion/grammar/act_ledger.py`: both cuts use the shared limit
-- `orion/memory/dream_day.py`: the fact-checker's record of a Prime thought leaves out `wake_also`
+- `orion/memory/dream_day.py`: the fact-checker's record of a Prime thought leaves out `wake_also` and its two counts
 - `services/orion-sql-writer/tests/test_act_ledger_integration.py`: a near-longest Prime note goes through the ledger and comes out of the chronicle adapter with its wake reason, with the body resting and not
-- `services/orion-mind/tests/test_prime_loop.py`: Prime's limit fits under the ledger's
+- `services/orion-mind/app/prime_loop.py`: Prime's limit is the sum of its parts
+- `services/orion-mind/tests/test_prime_loop.py`: Prime's real longest note comes through whole and fits under the ledger's limit
 - `services/orion-durable-runs/tests/test_dream_day_postgres.py`: the fact-checker reads the wake reason without the waiting list
 
 ## Schema / bus / API changes
@@ -75,12 +78,13 @@ orion-sql-writer  test_act_ledger_integration.py     31 passed
 orion-durable-runs test_dream_day_postgres.py         3 passed
 orion-durable-runs test_dream_day.py                 51 passed
 orion-durable-runs test_dream_day_citable_facts.py   19 passed
-orion-mind        test_prime_loop.py                 54 passed
+orion-mind        test_prime_*.py                   347 passed
 orion/grammar orion/prime orion/memory             4216 passed, 53 skipped
 
 Old code put back, one change at a time:
 - the 500 cut: both cases of the new ledger test fail
 - the old dream query: the new fact-checker test fails
+- one part of Prime's note raised by 300, or Prime's limit set too low: the orion-mind test fails
 ```
 
 ## Evals run
@@ -104,7 +108,13 @@ No image built. No dependency, port, compose or env change.
   - Fix: the comment now says a producer's limit must stay under it, and names the test that checks Prime's.
   - Evidence: `orion/grammar/acts.py`
 - Finding: rows already stored are not repaired.
-  - Fix: none here, stated above. A repair is a production write and needs Juniper's yes.
+  - Fix: none here. A repair is a production write and needs Juniper's yes: issue #5336.
+- Finding (Orion, questions 5 and 6): Prime's limit was a literal with 47 spare characters, and no test ran Prime's real note builder.
+  - Fix: the limit is added up from its parts, and the test runs the real builder.
+  - Evidence: 833dbd1823, `test_the_ledger_stores_the_longest_note_prime_may_send`
+- Finding (Orion, question 7): two counts about the waiting list still reached the dream's fact-checker.
+  - Fix: both are left out, and the test checks each key by name.
+  - Evidence: 833dbd1823
 
 ## Restart required
 
@@ -118,7 +128,7 @@ scripts/safe_docker_build.sh orion-sql-writer up -d --build
 
 - Severity: low
 - Concern: the whole text of old notes lives only in the grammar events, which are kept 3 days.
-- Mitigation: 29 cut notes were saved privately on the host on 2026-12-17. They should be saved again just before the deploy, so the 2026-12-23 recount has them.
+- Mitigation: 30 cut notes, 23 with wake data, were saved privately on the host on 2026-12-17. They should be saved again just before the deploy, so the 2026-12-23 recount has them.
 
 ## PR link
 

@@ -1118,6 +1118,15 @@ def _q(text: str, n: int = SHOWN_CHARS) -> str:
     return text if len(text) <= n else text[: n - 3] + "..."
 
 
+def _some(items: list[str], room: int = 200) -> str:
+    """Whole items while they fit in ``room`` chars (the first always shows), then how many more there are."""
+    k = 1
+    while k < len(items) and len("; ".join(items[: k + 1])) <= room:
+        k += 1
+    more = len(items) - k
+    return "; ".join(items[:k])[:room] + (f" (+{more} more in the file)" if more > 0 else "")
+
+
 def render(r: ReminiscenceReadV1) -> tuple[list[str], list[str]]:
     """(body, tail). The tail (rule, the next ready line) is never cut."""
     lines: list[str] = []
@@ -1153,9 +1162,9 @@ def render(r: ReminiscenceReadV1) -> tuple[list[str], list[str]]:
             else:
                 lines.append(f"  {v.hop}: not written")
         else:
-            # 200: a corrected memory names itself and the one that corrected it, two long ids
-            state = ("holds now" + (f"; {'; '.join(v.later)[:200]}" if v.later else "") if v.status == "holds"
-                     else f"STALE ({'; '.join(v.failed)[:200]})")
+            # 200 chars: a corrected memory names itself and the one that corrected it, two long ids
+            state = ("holds now" + (f"; {_some(v.later)}" if v.later else "") if v.status == "holds"
+                     else f"STALE ({_some(v.failed)})")
             lines.append(f"  {v.hop} ({(v.written_at or '')[11:16]}Z, {state}): {_q(v.note or '')}")
     s = r.since
     if s is not None:

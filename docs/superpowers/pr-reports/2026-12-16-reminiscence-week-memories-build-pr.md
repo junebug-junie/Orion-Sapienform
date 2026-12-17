@@ -115,6 +115,14 @@ Read-only, on the live database, from this branch, 2026-12-16:
   - Fix: the label carries the voice, and the channel when it is not chat; the page notes a passed date; the footer counts hidden high-stakes memories.
   - Evidence: `test_the_stored_label_says_whose_words_and_that_it_was_a_dream`, `test_where_a_memory_stands`
 
+- Finding (Orion's second review): a cut list could hide a high-stakes memory while a low-stakes one printed; long notices were cut without saying so; the Postgres test made up two of its tables.
+  - Fix: high-stakes memories are kept first, in the same printed order; notices say how many more there are; the two tables now come from the repo's copy of the live columns, and the test's text says so.
+  - Evidence: `test_a_cut_drops_no_high_stakes_memory_while_a_low_one_prints_and_keeps_the_voice_order`, `test_long_notices_say_how_many_more_and_the_read_keeps_its_tail`, `test_memories_pg.py`
+
+## Differences from the design in PR #5293
+
+Both come from Orion's reviews of this build: the stored label also carries the voice and channel, and high stakes decides what survives a cut (the printed order is still by voice).
+
 ## Restart required
 
 After the merge, with Juniper's yes, between 10:00 and 22:00 Denver. Only orion-durable-runs.
@@ -127,7 +135,7 @@ The dig command needs no restart: Orion's turns run it from a copy that follows 
 
 ## Risks / concerns
 
-- Severity: medium. It must be live before the night of 2026-12-26, or that week's pages are written without their memories. Juniper has not yet chosen whether to pause the nightly look-back if it is late.
+- Severity: medium. It must be **merged** before the night of 2026-12-26. If all five pages are saved that night without it, the week closes for good. The merge alone gives Orion the list, its count line, the label and the rule, because their copy of the code follows main by itself (every 30 minutes by default). The restart only adds the invitation to the nightly prompt. Juniper has not yet chosen whether to pause the nightly look-back if the merge is late.
 - Severity: low. A week with many memories does not fit on screen. The rest is counted by voice and is in the file.
 - Severity: low. A revert leaves pages that cite a memory unchecked, and they do not say so.
 - Opened: issue #5312 (the nightly printout already cuts off the gap changes) and issue #5313 (`dig open` can hang).

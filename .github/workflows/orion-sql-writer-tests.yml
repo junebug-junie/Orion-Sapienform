@@ -350,7 +350,8 @@ jobs:
             echo "project step close Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
             exit 1
           fi
-      # `dig days <start> <end> memories` (issue #5290): the real episode migrations, then the real query: Denver day
+      # `dig days <start> <end> memories` (issue #5290): the real memory migrations, a copy of the live chat
+      # columns, then the real query: Denver day
       # edges, which chat is printed, the write day. Creates and drops its own schema in a database of its own.
       - name: Run distilled memories view Postgres test (must not skip)
         env:

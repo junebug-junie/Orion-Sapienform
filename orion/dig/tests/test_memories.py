@@ -142,6 +142,18 @@ def test_a_week_of_34_prints_whole_and_a_bigger_one_is_cut_on_whole_lines_and_co
     assert short.count("\n") + 1 == mem.MAX_LINES  # the line budget binds here, not the characters
 
 
+def test_a_cut_drops_no_high_stakes_memory_while_a_low_one_prints_and_keeps_the_voice_order(show):
+    rows = [row(n, statement="z" * 300, voice="orion_thought" if n < 60 else "juniper_said",
+                stakes="high" if n % 6 == 0 else "low") for n in range(120)]  # 20 high, 10 in each voice
+    text, _ = show(*rows)
+    shown = [ln for ln in text.splitlines() if ln.startswith("  episode_memory:")]
+    assert sum("HIGH STAKES" in ln for ln in shown) == 20 and 20 < len(shown) < 60 and "; high stakes 0\n" in text
+    voices = ["orion_thought" if "| orion_thought" in ln else "juniper_said" for ln in shown]
+    assert voices == sorted(voices, reverse=True) and voices.count("juniper_said") == 10
+    text, _ = show(*[{**r, "stakes": "high"} for r in rows])  # all high: own thoughts first
+    assert "juniper_said:" not in text.replace("by voice", "") and "| juniper_said" not in text
+
+
 def test_a_failed_read_says_unread_in_the_list_and_in_the_week_view(tmp_path, monkeypatch):
     from orion.dig.tests import test_days
 

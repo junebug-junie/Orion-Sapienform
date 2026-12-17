@@ -1,5 +1,6 @@
-"""The memories SQL against a real Postgres with the real table migrations: Denver day edges, which chat is printed,
-the write day, what replaced a memory. Skipped without ORION_TEST_PG_URI (a throwaway database: the test creates and
+"""The memories SQL against a real Postgres: Denver day edges, which chat is printed, the write day, what replaced a
+memory. The three memory tables come from their real migrations. No migration here creates the other two, so they come
+from the copy of the live columns that durable-runs' eval keeps. A pass does not certify the live database. Skipped without ORION_TEST_PG_URI (a throwaway database: the test creates and
 drops its own schema). CI: .github/workflows/orion-sql-writer-tests.yml."""
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from orion.dig import memories as mem
 DSN = os.getenv("ORION_TEST_PG_URI")
 pytestmark = pytest.mark.skipif(not DSN, reason="ORION_TEST_PG_URI (throwaway database) required")
 SQL_DIR = Path(__file__).resolve().parents[3] / "services" / "orion-sql-db"
+LIVE_COLUMNS = SQL_DIR.parent / "orion-durable-runs" / "evals" / "fixtures" / "temporal_self_source_tables.sql"
 START, END = date(2026, 7, 21), date(2026, 7, 27)
 
 
@@ -46,8 +48,9 @@ def cur():
     c = conn.cursor()
     c.execute(f'CREATE SCHEMA "{schema}"; SET search_path TO "{schema}"; SET TIME ZONE \'UTC\'')
     try:
-        c.execute("CREATE TABLE memory_consolidation_windows (id text)")  # the episode migration alters it
-        c.execute("CREATE TABLE chat_history_log (id varchar, correlation_id varchar, created_at timestamp)")
+        for table in ("memory_consolidation_windows", "chat_history_log"):  # the episode migration alters the first
+            c.execute(next(ln for ln in LIVE_COLUMNS.read_text().splitlines()
+                           if ln.startswith(f"CREATE TABLE IF NOT EXISTS {table} ")))
         for name in ("memory_episode_v1", "episode_memory_v1", "episode_memory_temporal_v1"):
             c.execute((SQL_DIR / f"manual_migration_{name}.sql").read_text())
         yield c
@@ -73,7 +76,7 @@ def read(c, **which) -> dict[str, mem.Memory]:
 
 
 def test_the_denver_week_the_first_chat_the_write_day_and_the_replacement(cur):
-    cur.executemany("INSERT INTO chat_history_log VALUES (%s, %s, %s)", [
+    cur.executemany("INSERT INTO chat_history_log (id, correlation_id, created_at) VALUES (%s, %s, %s)", [
         ("chat-late", "c-late", "2026-07-25 12:00"), ("chat-b", "c-b", "2026-07-24 12:00"),
         ("chat-a", "c-a", "2026-07-24 12:00"), ("chat-first-unverified", "c-u", "2026-07-23 12:00"),
         ("chat-night", "c-night", "2026-07-28 05:30")])  # 23:30 Denver on 07-27
@@ -104,7 +107,7 @@ def test_the_denver_week_the_first_chat_the_write_day_and_the_replacement(cur):
 
 
 def test_one_memory_by_id_is_the_same_row_the_list_shows(cur):
-    cur.execute("INSERT INTO chat_history_log VALUES ('chat-a', 'c-a', '2026-07-24 12:00')")
+    cur.execute("INSERT INTO chat_history_log (id, correlation_id, created_at) VALUES ('chat-a', 'c-a', '2026-07-24 12:00')")
     add(cur, 1, None, chats=[("c-a", True)])
     add(cur, 2, "2026-07-24 12:00+00")
     assert read(cur, memory_id=uid(1)) == {"1": read(cur, start=START, end=END)["1"]}

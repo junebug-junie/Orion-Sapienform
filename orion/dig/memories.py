@@ -236,10 +236,15 @@ def render(r: MemoriesRead, path: str) -> str:
     if r.unknown:
         names = ", ".join(f"{k} {n}" for k, n in list(r.unknown.items())[:5])
         gone.append(f"values this code does not know: {names}" + (f", +{len(r.unknown) - 5} more" if len(r.unknown) > 5 else ""))
-    lines = [line(m, r.start, r.end) for m in r.memories]
-    for k in range(len(lines), -1, -1):
-        rest = r.memories[k:]
-        text = "\n".join([*head, *lines[:k], f"not shown: {len(rest)} ({_by_voice(rest)}); high stakes {sum(m.high_stakes for m in rest)}", *gone,
+    # What survives a cut: every high-stakes memory before any other, own voices first among them. The printed
+    # order does not change (Orion's second review of PR #5314).
+    keep = sorted(range(len(r.memories)), key=lambda i: (not r.memories[i].high_stakes, i))
+    for k in range(len(keep), -1, -1):
+        shown = set(keep[:k])
+        lines = [line(m, r.start, r.end) for i, m in enumerate(r.memories) if i in shown]
+        rest = [m for i, m in enumerate(r.memories) if i not in shown]
+        cut = f"not shown: {len(rest)} ({_by_voice(rest)}); high stakes {sum(m.high_stakes for m in rest)}"
+        text = "\n".join([*head, *lines, cut, *gone,
                           f"all of them, with whole statements and every chat: {path}"])
         if len(text) <= MAX_CHARS and text.count("\n") < MAX_LINES:
             break

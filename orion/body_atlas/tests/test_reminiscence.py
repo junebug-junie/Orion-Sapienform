@@ -736,6 +736,20 @@ def test_a_cited_memory_is_checked_again_on_every_read():
     assert any("holds now; episode_memory:m1 changed later (2026-09-01), now episode_memory:m9)" in ln for ln in body)
 
 
+def test_long_notices_say_how_many_more_and_the_read_keeps_its_tail():
+    from orion.dig.__main__ import MAX_CHARS, MAX_LINES, capped
+
+    long = [f"episode_memory:{'0' * 35}{n} changed later (2026-09-01), now episode_memory:{'1' * 36}" for n in range(4)]
+    hops = [rm.HopViewV1(hop=h, status="stale" if i == 4 else "holds", note="n" * 900, written_at="2026-12-26T10:00:00Z",
+                         later=long if i < 4 else [], failed=long if i == 4 else []) for i, h in enumerate(rm.HOPS)]
+    body, tail = rm.render(rm.ReminiscenceReadV1(episode="2026-12-26", today=True, period_start="2026-07-21",
+                                                 period_end="2026-07-27", lived_record_possible=True, hops=hops))
+    assert sum("(+3 more in the file)" in ln for ln in body) == 5
+    text = capped(body, tail="\n".join([*tail, "full: /x.json"]))
+    assert len(text) <= MAX_CHARS and text.count("\n") < MAX_LINES
+    assert text.endswith("full: /x.json") and all(ln in text for ln in tail)
+
+
 def test_a_page_with_a_memory_loads_with_the_ledger_model_as_it_was_before(tmp_path):
     """The models on main before this change: HopClaimV1 forbids unknown fields, so a new one would lose the page."""
     from pydantic import BaseModel, ConfigDict

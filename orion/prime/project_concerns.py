@@ -25,7 +25,8 @@ it already carried, so such a concern held a slot and never got a step. ``end_re
 one and the same tick opens its replacement.
 
 A concern's text says so when the project's newest recorded review said stop (issue #5272). It blocks
-nothing and closes nothing: Prime still chooses.
+nothing and closes nothing: Prime still chooses. The text is fixed when the concern opens, so a concern
+already taken on keeps its words until it ends; the next one reads the new verdict.
 """
 from __future__ import annotations
 
@@ -36,14 +37,15 @@ from typing import Any, Optional
 from orion.dig.project import MAX_ACTIVE
 from orion.prime.slots import known_ids, seat_or_wait
 from orion.prime.state import (
-    CONCERN_TEXT_CAP, PROJECT_EVENT_PREFIX, PrimeConcernV1, PrimeStateV1, close_concern, note_change,
+    CONCERN_TEXT_CAP, PROJECT_EVENT_PREFIX, PROJECT_STOP_NOTE, PrimeConcernV1, PrimeStateV1, close_concern,
+    note_change,
 )
 
 PREFIX = PROJECT_EVENT_PREFIX
 
 # Said right after the title, so a cut text or label loses the why first. The step's own prompt says it too
 # (``orion.dig.project_plan.stop_block``).
-STOP_NOTE = "my last review said stop; my own judgement, not checked"
+STOP_NOTE = PROJECT_STOP_NOTE
 
 # last_step_closed_at is the completed-step half of the daily cap (one attempt per project per UTC day, until
 # issue #4524); a failed intention with no step row is the other half (``project_ids_attempted_today``).
@@ -290,7 +292,7 @@ def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datet
 
 
 __all__ = [
-    "ACTIVE_PROJECTS_SQL", "PREFIX", "STOP_NOTE", "concern_id_for", "concern_ids_for", "concern_text", "end_reused_id_concerns", "event_ref_for",
-    "finished_ids", "names_project", "project_half",
+    "ACTIVE_PROJECTS_SQL", "PREFIX", "STOP_NOTE", "concern_id_for", "concern_ids_for", "concern_text",
+    "end_reused_id_concerns", "event_ref_for", "finished_ids", "names_project", "project_half",
     "open_intention_project_refs", "open_missing_project_concerns", "project_ids_attempted_today",
 ]

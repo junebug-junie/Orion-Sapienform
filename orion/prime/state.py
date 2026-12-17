@@ -87,6 +87,9 @@ from orion.schemas.temporal_self import TemporalCatchupV1
 # (orion/prime/project_concerns.py, orion/prime/slots.py, orion/prime/intention_sources/project_step.py); Orion's
 # review of PR #4851 asked for it, since slots.py cannot import project_concerns (import cycle).
 PROJECT_EVENT_PREFIX = "project:"
+# In a project concern's text when the project's newest recorded review said stop (issue #5272). For Prime's frame
+# only: ``choice.option_text`` takes it out, so a verdict never becomes part of a stored choice label.
+PROJECT_STOP_NOTE = "my last review said stop; my own judgement, not checked"
 
 MAX_CONCERNS = 3
 MAX_PENDING_CHANGES = 20

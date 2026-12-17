@@ -53,13 +53,21 @@ def test_active_project_read_passes_the_latest_step_time_and_falls_back_without_
 
 def test_a_missing_column_is_not_read_as_a_missing_table():
     """The bare read has no daily cap, so it must not stand in for a table that only lacks migration v5."""
+    sqls = []
+
     class _Cur:
         def execute(self, sql):
-            raise RuntimeError('column r.review_verdict does not exist\n'
-                               "LINE 1: ...SELECT r.review_verdict FROM orion_project_step r")
+            sqls.append(sql)
+            if "review_verdict" in sql:
+                raise RuntimeError('column r.review_verdict does not exist\n'
+                                   "LINE 1: ...SELECT r.review_verdict FROM orion_project_step r")
+
+        def fetchall(self):
+            return [ROW]
 
     with pytest.raises(RuntimeError, match="review_verdict"):
         _fetch_active_projects(_Cur())
+    assert len(sqls) == 1
 
 
 def test_prime_sees_a_standing_stop_on_the_concern_it_may_take_on(monkeypatch):

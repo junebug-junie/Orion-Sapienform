@@ -85,7 +85,8 @@ Fixes #5363
 - A cut reply carries `stop_reason = cancel:governor_restart` (`orion/harness/stop_reason.py`), also on a durable cut. It is stored in `harness_turn_trace.run_artifact`, and `governor_restart` counts as an outside stop, so orion-prediction voids that turn's self-bets as `interrupted` rather than `failed_to_execute`.
 - Cut replies run as separate tasks. A reply past the 5 s budget is cancelled alone, and the log names its correlation id. Test: `test_one_reply_past_the_budget_does_not_hold_back_the_others`. A caller whose reply missed the budget still waits Hub's 8300 s soft ceiling: liveness only extends that wait, it never ends it early.
 - The real cold-spawn path is checked as a process group leader: `test_the_real_cli_spawn_leads_its_own_process_group`.
-- Mutation check: removing each of the four fixes makes its test fail.
+- Code review of the round-2 fix: a deploy cut of a turn the turn-end review had blocked was counted against the review arm (`cut_after_block`). Now any known outside stop is `cut_from_outside` (`orion/fcc/turn_end_review_hook.py`, test `test_a_block_cut_from_outside_is_not_the_arms_cost`, spec updated). This also covers Juniper's stop and GPU recalls, which had the same mislabel before this PR.
+- Mutation check: removing each of the five fixes makes its test fail.
 
 ## Deploy
 

@@ -263,6 +263,15 @@ def test_a_block_cut_by_the_budget_is_a_cost(tmp_path):
     assert h.collect_turn_review("never-ran", root=tmp_path) is None
 
 
+def test_a_block_cut_from_outside_is_not_the_arms_cost(tmp_path):
+    # Review, PR #5364: a deploy that cuts a blocked turn must not count against the arm.
+    _record(tmp_path)
+    _, l1 = _decide(tmp_path, _input(tmp_path, PROMISED), env=_env("agent"))
+    h._append_line(l1, tmp_path)
+    review = h.collect_turn_review("c-1", stop_reason="cancel:governor_restart", root=tmp_path)
+    assert review["outcome"] == "cut_from_outside"
+
+
 def test_last_assistant_text_is_the_final_message_only():
     entries = [_user("q"), _assistant(_text("Let me look.")), _assistant(_tool("Bash", command="ls")),
                _tool_result(), _assistant(_text("Found it.")), _assistant(_text("Now I'll fix it."))]

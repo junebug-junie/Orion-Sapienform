@@ -1207,7 +1207,7 @@ async def _reply_to_cut_turns(bus: OrionBusAsync, cut: dict[asyncio.Task, dict[s
         logger.error("governor_cut_turn_reply_timeout turns=%s budget_sec=%s corrs=%s", len(late),
                      CUT_REPLY_BUDGET_SEC, ",".join(_msg_corr(bus, replies[t]) for t in late))
     for task in done:
-        if task.exception() is not None:
+        if not task.cancelled() and task.exception() is not None:
             logger.error("governor_cut_turn_reply_failed corr=%s err=%r", _msg_corr(bus, replies[task]), task.exception())
 
 

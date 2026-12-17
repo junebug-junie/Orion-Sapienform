@@ -118,7 +118,7 @@ FALLBACK_VIEW_SQL = (
     "ELSE 'ok' END"
 )
 # Orion's own choices. The key sweep looks for arm-shaped names only, so it would not notice the rank or the situation
-# coming back (Orion's review of PR #5344). This reads the live view, every row: its columns, the fields inside each
+# coming back (Orion's review of PR #5344). This reads the live view: that it hides no row, its columns, the fields inside each
 # option, and that the options are in key order.
 CHOICE_VIEW = "orion_scope.personality_choice"
 CHOICE_VIEW_SQL = f"""
@@ -130,6 +130,7 @@ WITH option AS (
   UNION SELECT jsonb_object_keys(chosen) FROM {CHOICE_VIEW} WHERE chosen IS NOT NULL
 )
 SELECT CASE
+  WHEN (SELECT count(*) FROM {CHOICE_VIEW}) <> (SELECT count(*) FROM public.personality_choice) THEN 'missing rows'
   WHEN (SELECT string_agg(column_name, ',' ORDER BY ordinal_position) FROM information_schema.columns
          WHERE table_schema = 'orion_scope' AND table_name = 'personality_choice')
        IS DISTINCT FROM 'choice_id,lane,occurred_at,declined_all,chosen,alternatives' THEN 'columns'

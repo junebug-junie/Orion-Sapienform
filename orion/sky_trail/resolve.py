@@ -564,10 +564,34 @@ def _resolve_review_brief(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
 # Evidence written before 2026-11-13 cites one id per curiosity run. The stored choices are one row per pick,
 # ``curiosity:<run>:<key>``, so an old cite opens the list of that run's picks.
 OLD_RUN_CITE = "curiosity_prior_selection:"
+# The oldest personality_choice event (2026-11-25 17:58:24 UTC). Prime choices before it were never made experiences.
+CHOICE_EVENTS_BEGAN = datetime(2026, 11, 25, 17, 58, 24, tzinfo=timezone.utc).timestamp()
+CHOICE_EVENT_LAG_SEC = 3600.0
+MAX_RUN_PICKS = 20
+MAX_CHOICE_EVENTS = 3
 
 
 def _choice_words(chosen: Any) -> str:
-    return str(chosen.get("text") or chosen.get("key") or "an option") if isinstance(chosen, Mapping) else "none of them"
+    if not isinstance(chosen, Mapping):
+        return "none of them"
+    return str(chosen.get("text") or chosen.get("key") or "(this option was stored without words or a key)")
+
+
+def _no_choice_event_gap(lane: str, at: Optional[float], ctx: _Ctx, gaps: list[str]) -> str:
+    """Why no experience names this choice. Four causes, so one sentence must not stand for all of them."""
+    none = "no stored experience names this choice"
+    if lane != "prime":
+        return f"{none} (only prime choices become experiences today, and this one is {lane})"
+    if at is not None and at < CHOICE_EVENTS_BEGAN:
+        return f"{none}: choices only began to become experiences at {clock(CHOICE_EVENTS_BEGAN)}, after this one"
+    if at is not None and ctx.read_at - at < CHOICE_EVENT_LAG_SEC:
+        return f"{none} yet: that usually takes up to half an hour after the choice"
+    got = soft_query(ctx.db, f"SELECT extract(epoch FROM min(occurred_at)) AS oldest FROM {rel('temporal_self_event')}", {}, gaps)
+    oldest = _epoch(got[0].get("oldest")) if got else None
+    if at is not None and oldest is not None and at < oldest:
+        return (f"{none} now: experiences from before {clock(oldest)} have been deleted "
+                "(retention: TEMPORAL_SELF_EVENT_RETENTION_DAYS in orion-durable-runs)")
+    return none
 
 
 def _resolve_old_run_cite(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
@@ -575,14 +599,17 @@ def _resolve_old_run_cite(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     try:
         rows = ctx.db.query(
             f"SELECT choice_id, chosen, extract(epoch FROM occurred_at) AS at FROM {rel('personality_choice')} "
-            "WHERE lane = 'curiosity' AND split_part(choice_id, ':', 2) = :run ORDER BY choice_id LIMIT 20", {"run": run})
+            "WHERE lane = 'curiosity' AND split_part(choice_id, ':', 2) = :run ORDER BY choice_id "
+            f"LIMIT {MAX_RUN_PICKS + 1}", {"run": run})
     except NoGrant as exc:
         return _no_grant(ref, ctx, exc.table)
     if not rows:
         return _not_found(ref, ctx, "choice")
+    more, rows = len(rows) > MAX_RUN_PICKS, rows[:MAX_RUN_PICKS]
     return _dossier(ref, ctx, title=f"Choices of curiosity run {run}", at=_epoch(rows[0].get("at")),
-                    plain=f"This is an older id for a whole curiosity run. It has {len(rows)} stored "
-                          f"choice{'' if len(rows) == 1 else 's'}, listed below.",
+                    gaps=[f"this run has more choices; only the first {MAX_RUN_PICKS} are listed"] if more else [],
+                    plain=f"This is an older id for a whole curiosity run. It has {'more than ' if more else ''}{len(rows)} "
+                          f"stored choice{'' if len(rows) == 1 else 's'}, listed below.",
                     status=SkyStatusV1(severity="normal", rule="stored choice"),
                     trail=[SkyHopV1(ref=f"personality_choice:{r['choice_id']}", relation="choice in this run",
                                     label=f"picked: {_choice_words(r.get('chosen'))}"[:200],
@@ -604,19 +631,28 @@ def _resolve_personality_choice(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     source = "personality_choice.alternatives"
     facts = [SkyFactV1(name="lane", value=lane, source="personality_choice.lane"),
              SkyFactV1(name="chosen", value=_choice_words(chosen), source="personality_choice.chosen")]
-    facts += [SkyFactV1(name="option", value=clip_value(_choice_words(o), 300), source=source)
-              for o in sorted(options, key=lambda o: str(o.get("key") or ""))]
+    # The stored list holds only the options turned down, so the picked one is added back.
+    shown = options + ([chosen] if isinstance(chosen, Mapping) else [])
+    facts += [SkyFactV1(name="option", value=f"{clip_value(_choice_words(o), 300)}  [key {o.get('key') or 'missing'}]", source=source)
+              for o in sorted(shown, key=lambda o: str(o.get("key") or ""))]
     events = soft_query(ctx.db, f"SELECT event_id FROM {rel('temporal_self_event')} WHERE source_kind = 'personality_choice' "
-                                "AND payload_json->>'choice_id' = :id ORDER BY occurred_at LIMIT 3", {"id": ref.id}, gaps)
+                                "AND payload_json->>'choice_id' = :id ORDER BY occurred_at "
+                                f"LIMIT {MAX_CHOICE_EVENTS + 1}", {"id": ref.id}, gaps)
+    if len(events) > MAX_CHOICE_EVENTS:
+        events = events[:MAX_CHOICE_EVENTS]
+        gaps.append(f"more experiences name this choice; only the first {MAX_CHOICE_EVENTS} are listed")
     trail = [SkyHopV1(ref=f"experience:{e['event_id']}", relation="the experience of this choice",
                       label=str(e["event_id"]), source="temporal_self_event.payload_json") for e in events]
     if not events:
-        gaps.append("no stored experience names this choice" + ("" if lane == "prime" else
-                    f" (only prime choices become experiences today, and this one is {lane})"))
+        gaps.append(_no_choice_event_gap(lane, at, ctx, gaps))
+    words = {_choice_words(o) for o in shown}
+    if len(words) < len(shown):
+        gaps.append(f"the same words were offered more than once, under different keys: {len(shown)} options, "
+                    f"{len(words)} distinct")
     said = "Declined every option" if c.get("declined_all") else f"Picked: {_choice_words(chosen)}"
     return _dossier(ref, ctx, title=said[:160], at=at,
-                    plain=f"{a_or_an(lane).capitalize()} choice at {clock(at)}, from {len(options)} "
-                          f"option{'' if len(options) == 1 else 's'}. {said}.",
+                    plain=f"{a_or_an(lane).capitalize()} choice at {clock(at)}, from {len(shown)} "
+                          f"option{'' if len(shown) == 1 else 's'}. {said}.",
                     status=SkyStatusV1(severity="normal", rule="stored choice"),
                     facts=facts, trail=trail, row=row, gaps=gaps)
 

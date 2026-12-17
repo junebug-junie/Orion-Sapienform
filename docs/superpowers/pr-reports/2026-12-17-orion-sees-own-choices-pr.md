@@ -74,7 +74,7 @@ None.
 ## Tests run
 
 ```text
-Throwaway Postgres (the live image), the two SQL test files and orion/sky_trail/tests: 97 passed, none skipped. After round 2, with orion/dig/tests added: 785 passed, 4 skipped (they need Postgres; the one for this view passed on a throwaway one).
+Throwaway Postgres (the live image), the two SQL test files and orion/sky_trail/tests: 97 passed, none skipped. After round 3, with orion/dig/tests added, on a throwaway Postgres: 782 passed, 3 skipped (they need a different test database).
 Hub's own page tests: 44 passed.
 Live, as Orion's login: a choice event, the choice it names, and an old curiosity id all open.
 ```
@@ -103,6 +103,12 @@ same 5 recall_telemetry columns (issue #4356).
 - Finding (Orion): the safety check could not notice rank or situation coming back, and the first tests never touched the live view.
   - Fix: a live shape check over every row, and a test on the real file and table.
   - Evidence: `CHOICE_VIEW_SQL`; four hand-made breaks are caught
+- Finding (Orion, round 3): the check would not notice a view that hides rows.
+  - Fix: it compares the view's row count with the table's.
+- Finding (from Orion's round 3): the dossier left the picked option out of the list and the count.
+  - Fix: it is added back. Repeated words, cut lists and options with no words are now named.
+- Finding (Orion, round 3): "no stored experience" covered four different causes.
+  - Fix: each has its own sentence.
 - Finding (Orion): "No restart required" was wrong for the dossier half.
   - Fix: the restart section below.
 - The first reviewer's verdict on applying it: safe.

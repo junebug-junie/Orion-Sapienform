@@ -5,8 +5,9 @@
 --
 -- public.personality_choice stays closed to orion_readonly, because it holds experiment fields. The view leaves out
 -- situation and market_rank, and sorts the options by key, because their stored order and rank are experiment fields too.
--- The set of options still shown adds nothing new: each run's own prompt, with its options, is already readable in
--- cockpit_turn_sighting. If those prompts are ever closed, look at this view again.
+-- The options shown are ones Orion was already shown. Sampled 2026-12-17: reading, curiosity and outreach options are in
+-- the turn's own prompt, readable in cockpit_turn_sighting. If those prompts are ever closed, look at this view again.
+-- A prime option is stored as a short stand-in ("... the words stay in my own thinking"), not as the concern's words.
 -- Also left out: care_promoted, picks_in_decision, act_id, correlation_id, written_by. Nothing Orion cites needs them.
 -- Options are built from three named fields, so a field added to them later stays hidden until this file lists it.
 --

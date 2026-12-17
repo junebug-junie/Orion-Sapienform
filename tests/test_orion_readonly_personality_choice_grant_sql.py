@@ -89,6 +89,7 @@ def test_the_real_file_on_the_real_table_and_the_live_check_that_guards_it() -> 
                 return cur.fetchone()[0]
 
             assert verdict_after() == "ok"
+            assert verdict_after(("FROM public.personality_choice c", "FROM public.personality_choice c WHERE c.choice_id <> '3'")) == "missing rows"
             assert verdict_after(("c.declined_all,", "c.declined_all, c.situation,")) == "columns"
             assert verdict_after(("'detail', o->>'detail'", "'detail', o->>'detail', 'market_rank', o->>'market_rank'")) == "option fields"
             assert verdict_after(("'detail', c.chosen->>'detail'", "'detail', c.chosen->>'detail', 'x', 1")) == "option fields"

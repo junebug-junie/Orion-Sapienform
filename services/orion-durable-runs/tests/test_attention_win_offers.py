@@ -22,7 +22,8 @@ from orion.attention import win_offers as wo  # noqa: E402
 T = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
 M, H = timedelta(minutes=1), timedelta(hours=1)
 MIGRATIONS = ["manual_migration_prime_thought_attention_v1.sql", "manual_migration_attention_win_offer_v1.sql",
-              "manual_migration_prime_presence_v1.sql"]
+              "manual_migration_prime_presence_v1.sql", "manual_migration_prime_thought_attention_reads_v1.sql",
+              "manual_migration_attention_test_progress_v1.sql"]
 SOURCES = """
 CREATE TABLE substrate_attention_broadcast_log (log_id text, generated_at timestamptz, projection_json jsonb);
 CREATE TABLE prediction_forecast (forecast_id bigserial, series_id text, role text, score_status text, horizon_min int,
@@ -102,18 +103,24 @@ class Bench:
         await self.act(at - H)  # Prime is alive
         self.now = at + 2 * M
 
-    async def prove(self):
+    async def prove(self, reads=("A",)):
         """The first offer is funded and wakes a thought: the clock starts."""
         await self.win(T)
         await self.reader.tick()
         [r] = await self.rows()
-        await self.thought(r["win_id"], did=True)
+        await self.thought(r["win_id"], did=True, reads=reads)
         self.market.bids.clear()
         return r
 
-    async def thought(self, win_id, did):
+    async def thought(self, win_id, did, reads=("A",)):
         await self.sql("INSERT INTO prime_thought_attention (thought_id, thought_at, woke_ref, event_refs, line_absent,"
-                       " did_something) VALUES (%s, %s, %s, '{}', 'x', %s)", f"th-{win_id}", self.now, wo.offer_ref(win_id), did)
+                       " did_something, prime_reads) VALUES (%s, %s, %s, '{}', 'x', %s, %s)", f"th-{win_id}", self.now,
+                       wo.offer_ref(win_id), did, list(reads) if reads else None)
+
+    async def thinks(self, at, reads):
+        """A thought that no offer woke, and what it could read."""
+        await self.sql("INSERT INTO prime_thought_attention (thought_id, thought_at, line_absent, prime_reads) VALUES (%s, %s, 'x', %s)",
+                       f"free-{at.isoformat()}", at, reads)
 
     async def rows(self):
         return await self.sql("SELECT * FROM attention_win_offer ORDER BY won_at")
@@ -404,4 +411,124 @@ def test_no_coin_while_prime_is_switched_off_and_the_newest_click_decides():
         await b.win(T + 14 * H)
         await b.reader.tick()
         assert (await b.rows())[-1]["counted"] and b.draws == 1
+    run(go)
+
+
+# --- one test, one Prime (issue #5334) --------------------------------------------------------
+
+def test_the_test_stops_for_good_when_what_prime_reads_changes(caplog):
+    async def go(b):
+        await b.prove(reads=["A", "B"])
+        await b.thinks(T + 3 * M, ["A", "B"])
+        await b.win(T + 3 * H, source=BODY)
+        assert await b.reader.tick() == "running" and b.reader.health()["prime_reads"] == {"state": "same"}
+        await b.thinks(T + 4 * H, ["A", "C"])
+        await b.win(T + 7 * H)
+        with caplog.at_level(logging.WARNING):
+            assert await b.reader.tick() == "changed"
+        assert len(await b.rows()) == 2  # no coin after the change
+        health = b.reader.health()
+        assert health["stopped"] and health["clock_started"] and health["prime_reads"] == {
+            "state": "changed", "at": (T + 4 * H).isoformat(), "added": ["C"], "removed": ["B"]}
+        assert "attention_win_reader_stopped state=changed" in caplog.text and '"added": ["C"]' in caplog.text
+        await b.thinks(T + 8 * H, ["A", "B"])  # changed back: the days between are still another Prime's
+        b.now = T + 60 * 24 * H
+        assert await b.new_reader().tick() == "changed"
+    run(go)
+
+
+def test_a_thought_that_recorded_nothing_is_not_a_change_and_is_said_to_be_unrecorded():
+    async def go(b):
+        await b.prove()
+        assert await b.reader.tick() == "running" and b.reader.health()["prime_reads"] == {"state": "same"}
+        await b.thinks(T + 2 * H, None)
+        # The last one recorded nothing: "same", and it says what it does not know.
+        assert await b.reader.tick() == "running"
+        assert (r := b.reader.health()["prime_reads"])["state"] == "same" and r["unrecorded_thoughts"] == 1
+    run(go)
+
+
+def test_the_clock_does_not_start_while_prime_records_nothing():
+    """An older orion-mind answers the offer but sends no list: no clock and no coin, so no test without its guard."""
+    async def go(b):
+        await b.prove(reads=None)
+        await b.win(T + 3 * H, source=BODY)
+        assert await b.reader.tick() == "proving" and b.draws == 0
+        b.now = T + 25 * H
+        assert await b.reader.tick() == "failed"
+    run(go)
+
+
+def test_the_end_is_told_only_after_the_last_win_s_two_hours():
+    """Orion can match the moment the last win ends the test to that win, and an offer they never saw would then be a held-back one."""
+    async def go(b):
+        await b.prove()
+        await b.sql("INSERT INTO attention_win_offer (win_id, test_id, source, loop_id, first_row_at, won_at, what_happened, counted, arm)"
+                    " SELECT 'w' || n, 't', 's', 'l', %s, %s, 'x', true, 'held_back' FROM generate_series(1, 166) n", T + 5 * H, T + 5 * H)
+        for at, told, stopped in ((T + 6 * H, "running", False), (T + 7 * H + M, "over", True)):
+            b.now = at
+            await b.sql("INSERT INTO substrate_attention_broadcast_log VALUES ('x', %s, '{}'::jsonb)", at - M)
+            assert await b.reader.tick() == "over"  # no more coins, whatever is told
+            [p] = await b.sql("SELECT state FROM attention_test_progress")
+            assert p["state"] == told and b.reader.health()["stopped"] is stopped
+    run(go)
+
+
+def test_what_prime_read_before_the_clock_started_does_not_matter():
+    async def go(b):
+        await b.thinks(T - 3 * H, ["OLD"])
+        await b.prove()
+        await b.thinks(T + 1 * H, ["A"])
+        assert await b.reader.tick() == "running"
+    run(go)
+
+
+def test_a_change_first_seen_after_unrecorded_thoughts_counts_from_the_first_of_them():
+    async def go(b):
+        await b.prove(reads=["A"])
+        await b.thinks(T + 2 * H, ["A"])
+        await b.thinks(T + 3 * H, None)
+        await b.thinks(T + 5 * H, ["B"])
+        b.now = T + 6 * H
+        assert await b.reader.tick() == "changed" and b.reader.health()["prime_reads"]["at"] == (T + 3 * H).isoformat()
+        again = b.new_reader()  # a restart still says why it stopped
+        assert await again.tick() == "changed" and again.health()["prime_reads"]["state"] == "changed"
+    run(go)
+
+
+def test_health_names_a_change_written_down_by_hand_and_the_image_holds_the_file():
+    from pathlib import Path
+
+    reader = AttentionWinOffers(test_id="2026-12-a", tick_sec=60, pool_getter=lambda: None, market_getter=lambda: None)
+    assert any("PR #5316" in c for c in reader.health()["known_changes"])
+    assert "COPY config/attention_win_test.json /app/config/" in (Path(__file__).resolve().parents[1] / "Dockerfile").read_text()
+
+
+def test_orion_sees_a_rounded_total_once_a_day_and_whether_the_guard_records():
+    async def go(b):
+        async def row():
+            [r] = await b.sql("SELECT * FROM attention_test_progress")
+            return r["state"], r["counted_at_least"], r["guard"]
+
+        await b.prove(reads=["A"])
+        await b.reader.tick()
+        assert await row() == ("running", 0, "recording")
+        await b.sql("INSERT INTO attention_win_offer (win_id, test_id, source, loop_id, first_row_at, won_at, what_happened, counted, arm)"
+                    " SELECT 'w' || n, 't', 's', 'l', %s, %s, 'x', true, 'offered' FROM generate_series(1, 19) n", T + H, T + H)
+        await b.thinks(T + 2 * H, None)
+        b.now = T + 3 * H
+        await b.new_reader().tick()  # a restart the same day: the new guard word shows, the new total does not
+        assert await row() == ("running", 0, "not recording")
+        b.now = T + 27 * H
+        await b.reader.tick()
+        assert (await row())[1] == 10  # 19, rounded down
+    run(go)
+
+
+def test_a_progress_row_that_can_not_be_written_costs_nothing_else():
+    async def go(b):
+        await b.sql("DROP TABLE attention_test_progress")
+        await b.win(T)
+        assert await b.reader.tick() == "proving"
+        assert len(await b.rows()) == 1 and b.reader.health()["errors"] == {"progress:UndefinedTable": 1}
     run(go)

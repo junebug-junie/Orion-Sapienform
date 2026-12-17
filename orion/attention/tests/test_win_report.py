@@ -345,3 +345,43 @@ def test_the_report_counts_the_different_moves_behind_the_shares():
 def test_an_empty_test_still_renders_and_is_unclear():
     r, text = built(facts())
     assert r["q1"]["verdict"] == "unclear" and "one half is empty" in text
+
+
+# --- one Prime (issue #5334) -------------------------------------------------------------------
+
+def test_the_report_says_yes_to_one_prime_only_when_every_thought_recorded_it():
+    assert wr.one_prime(facts()).startswith("**Not known: no thought")
+    assert wr.one_prime(facts(reads_before=["A"], reads_from=T)).startswith("Yes: all thoughts")
+    early = wr.one_prime(facts(wins=[{"win_id": "w", "counted": True, "won_at": T - M, "why_not": None}], reads_before=["A"],
+                               reads_from=T, unrecorded=7))
+    assert "Yes" not in early and "7 thoughts" in early and "1 counted wins are from before" in early
+
+
+def test_a_change_nobody_recorded_but_somebody_wrote_down_is_named():
+    said = wr.one_prime(facts(reads_before=["A"], reads_from=T, known_changes=["2026-12-17: a section came in."]))
+    assert said.startswith("**No. Prime changed") and "a section came in" in said and "Yes" not in said
+
+
+def test_two_models_behind_prime_are_said_to_be_mixed():
+    m = {"model": "q", "n": 3, "opens": T, "closes": T + H}
+    assert wr.answered_by(facts()) == "not known." and "mixes" not in wr.answered_by(facts(models=[m]))
+    assert "mixes them" in wr.answered_by(facts(models=[m, {**m, "model": "r"}]))
+
+
+def test_calls_that_got_no_answer_are_counted_so_an_outage_is_not_prime_passing_it_by():
+    calls = [{"at": T, "answered": False}, {"at": T + H, "answered": True}, {"at": T + 9 * H, "answered": False}]
+    assert wr.unanswered(facts(calls=calls)).startswith("2 of 3; 1 of them")
+
+
+def test_no_stored_call_is_not_known_and_not_calm():
+    assert wr.unanswered(facts()).startswith("not known")
+
+
+@pytest.mark.parametrize("answers, said", [
+    ([False, False], "funded, but Prime's model answered no call"),
+    ([True, False], "funded, no thought saw it, and Prime's model answered some calls and not others"),
+    ([True], "funded, but no thought saw it"),
+])
+def test_only_a_window_with_no_answer_at_all_is_called_an_outage(answers, said):
+    f = facts([a_win(0)], calls=[{"at": T + (i + 1) * M, "answered": a} for i, a in enumerate(answers)])
+    assert built(f)[0]["no_wake"] == {said: 1}

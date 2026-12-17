@@ -401,10 +401,9 @@ class Settings(BaseSettings):
     physiology_personality_embed_timeout_sec: float = Field(
         1.0, gt=0.0, le=10.0, alias="PHYSIOLOGY_PERSONALITY_EMBED_TIMEOUT_SEC")
     # Attention winners offered to Prime, half held back at random (app/attention_win_offers.py; design 2026-12-15). Needs
-    # the market and the database pool. Kill: false + restart. A new test id starts a new test from its proof offer.
+    # the market and the database pool. Kill: false + restart. A new test id, in config/attention_win_test.json, starts a new test.
     attention_win_offers_enabled: bool = Field(True, alias="ATTENTION_WIN_OFFERS_ENABLED")
     attention_win_offers_tick_sec: float = Field(60.0, ge=10.0, le=600.0, alias="ATTENTION_WIN_OFFERS_TICK_SEC")
-    attention_win_test_id: str = Field("2026-12-a", min_length=1, max_length=60, alias="ATTENTION_WIN_TEST_ID")
     # The cooling world act (2026-11-05, ladder retirement PR 5; app/cooling_act.py). Every tick: when the
     # cabinet is warm and orion.autonomy.self_shed eligibility passes, post an event want (family
     # self_regulate.shed) and OBEY the market: funded -> the 0.5 treated/control draw, the precommitted

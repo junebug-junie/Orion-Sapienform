@@ -33,15 +33,15 @@ from uuid import uuid4
 sys.path[:0] = [str(Path(__file__).resolve().parents[3]), str(Path(__file__).resolve().parents[1]),
                 str(Path(__file__).resolve().parent)]
 
-from app.attention_win_offers import GAP_ROWS_SQL, LAST_ROW_SQL, PROVEN_SQL  # noqa: E402
+from app.attention_win_offers import GAP_ROWS_SQL, LAST_ROW_SQL, PROVEN_SQL, READS_SQL  # noqa: E402
 from attention_win_replay import literal  # noqa: E402
 from orion.attention import win_offers as wo  # noqa: E402
 from orion.attention import win_report as wr  # noqa: E402
 from orion.attention import world_first as wf  # noqa: E402
+from orion.prime.reads import expected_reads, known_changes, open_test_id  # noqa: E402
 from orion.evals.leased_llm import OPERATOR_LANES, LaneRecalled, operator_lane  # noqa: E402
 from orion.substrate.prediction_error_freshness import node_signal_label  # noqa: E402
 
-TEST_ID = "2026-12-a"                # ATTENTION_WIN_TEST_ID
 SETTLE = timedelta(hours=1)          # after the last window closes: late ledger writes
 VERB = "attention_win_match"
 GRADER_MODEL = "27B"                 # the design fixes the local 27B
@@ -55,7 +55,7 @@ GIVE_BACK_SEC = 10.0                 # and the last question ends this long befo
 TRIES = 8                            # failed calls, or answers from another model
 NOT_A_NUMBER_TRIES = 3
 RETRY_SEC = 15.0
-TIMES = frozenset({"at", "won_at", "offered_at", "thought_at", "opens", "closes", "started_at", "ended_at", "last_win"})
+TIMES = frozenset({"at", "won_at", "offered_at", "thought_at", "opens", "closes", "started_at", "ended_at", "last_win", "first_at"})
 STATIC_LABELS = (wf.CHAT_TALKING_LABEL, wf.CHAT_QUIET_LABEL, wf.HUB_BROWSING_LABEL, wf.HUB_NOT_BROWSING_LABEL)
 
 # The only question asked of the offer table while the test runs. It names no arm.
@@ -63,6 +63,7 @@ TOTALS_SQL = """
 SELECT count(*) AS wins, count(*) FILTER (WHERE counted) AS counted, max(won_at) AS last_win FROM attention_win_offer
  WHERE test_id = %(test_id)s
 """
+COUNTED_AT_SQL = "SELECT won_at FROM attention_win_offer WHERE test_id = %(test_id)s AND counted ORDER BY won_at"  # no arm
 WINS_SQL = """
 SELECT win_id, source, loop_id, won_at, what_happened, salience, counted, why_not, arm, proof, offered_at, market_outcome,
        market_reason, question2_choices FROM attention_win_offer WHERE test_id = %(test_id)s ORDER BY won_at
@@ -100,8 +101,18 @@ STORE_SQL = """
 UPDATE attention_win_offer SET question2_choices = %(choices)s::jsonb
  WHERE win_id = %(win_id)s AND counted AND question2_choices IS NULL
 """
+MODELS_SQL = """
+SELECT model, count(*) AS n, min(recorded_at) AS opens, max(recorded_at) AS closes FROM llm_call_usage
+ WHERE route IN ('prime', 'prime_starved') AND outcome = 'served' AND recorded_at > %(since)s AND recorded_at <= %(until)s
+ GROUP BY model ORDER BY count(*) DESC
+"""
+# Only calls: a Prime call that got no answer leaves no thought.
+CALLS_SQL = """
+SELECT recorded_at AS at, outcome = 'served' AS answered FROM llm_call_usage
+ WHERE route IN ('prime', 'prime_starved') AND recorded_at > %(since)s AND recorded_at <= %(until)s ORDER BY recorded_at
+"""
 FACT_SQLS = {"acts": ACTS_SQL, "thoughts": THOUGHTS_SQL, "woke": WOKE_SQL, "looked": LOOKED_SQL, "other_wants": OTHER_WANTS_SQL,
-             "focus": FOCUS_SQL}
+             "focus": FOCUS_SQL, "models": MODELS_SQL, "calls": CALLS_SQL}
 
 Rows = Callable[..., Awaitable[list[dict[str, Any]]]]
 
@@ -133,15 +144,26 @@ async def standing(rows: Rows, test_id: str, now: datetime) -> dict[str, Any]:
     last_row = (await rows(LAST_ROW_SQL))[0]["at"]
     if last_row is not None:
         gaps.append((last_row, now))
-    over = started is not None and wo.trial_is_over(started_at=started, now=now, counted=totals["counted"], gaps=gaps)
+    reads = await rows(READS_SQL, since=started) if started is not None else []
+    changed_at = reads[0]["at"] if reads else None
+    state = "proving" if started is None else wo.trial_state(
+        started_at=started, now=now, counted_at=[r["won_at"] for r in await rows(COUNTED_AT_SQL, test_id=test_id)],
+        gaps=gaps, changed_at=changed_at)
+    over = state in ("over", "changed")
+    if state == "over" and changed_at is not None and (totals["last_win"] is None or totals["last_win"] + wr.WINDOW <= changed_at):
+        changed_at = None  # it changed after the test had ended, so no win of the test saw it
     settled = totals["last_win"] is None or now >= totals["last_win"] + wr.WINDOW + SETTLE
     return {"started_at": started, "wins": totals["wins"], "counted": totals["counted"], "last_win": totals["last_win"],
-            "over": over, "settled": settled}
+            "over": over, "settled": settled, "state": state, "changed_at": changed_at,
+            "reads_before": reads[0]["before"] if reads else None, "reads_after": reads[0]["after"] if reads else None,
+            "reads_from": reads[0]["first_at"] if reads else None, "unrecorded": reads[0]["unrecorded"] if reads else None}
 
 
 def _span(st: dict[str, Any], now: datetime) -> dict[str, datetime]:
     """What the facts are read over: from a day before the start, so the first win's earlier steps are in."""
     end = min(now, st["last_win"] + wr.WINDOW) if st["last_win"] else now
+    if st["changed_at"] is not None:
+        end = min(end, st["changed_at"])
     return {"since": st["started_at"] - wo.DAY, "until": end}
 
 
@@ -150,7 +172,13 @@ async def dry_run(rows: Rows, test_id: str, now: datetime) -> list[str]:
     if st["started_at"] is None:
         return ["the clock has not started"]
     out = [f"clock started {st['started_at']:%Y-%m-%d %H:%MZ}; wins seen {st['wins']}; counted {st['counted']} of "
-           f"{wo.TARGET_COUNTED}; over: {st['over']}"]
+           f"{wo.TARGET_COUNTED}; over: {st['over']}",
+           "what Prime reads: " + ("not recorded, so a change would not be seen" if st["reads_before"] is None
+                                   else "the same since the start" if st["changed_at"] is None
+                                   else f"changed {st['changed_at']:%Y-%m-%d %H:%MZ}" + (", which ended the test" if st["state"] == "changed" else ""))
+           + (f"; not recorded for {st['unrecorded']} thoughts (first recorded one: {st['reads_from']:%Y-%m-%d %H:%MZ})"
+              if st["unrecorded"] else "")]
+    out += [f"KNOWN CHANGE, so this test does not measure one Prime: {c}" for c in known_changes(test_id)]
 
     async def total(sql: str, **p: Any) -> int:
         return (await rows(f"SELECT count(*) AS n FROM ({sql.strip()}) counted_only", **p))[0]["n"]
@@ -163,10 +191,40 @@ async def dry_run(rows: Rows, test_id: str, now: datetime) -> list[str]:
     return out
 
 
+async def guard_check(rows: Rows, test_id: str) -> str:
+    """Would the guard fire? Runs the reader's own query over the live thoughts, then again with one made-up later thought added
+    inside the query. Reads only, stores nothing, and touches no win, so it is safe while the test runs."""
+    started = (await rows(PROVEN_SQL, test_id=test_id, prefix=wo.REF_PREFIX, soon=f"{wo.PROOF_WAKE.total_seconds():.0f} seconds"))[0]["at"]
+    if started is None:
+        return "the clock has not started"
+    made_up = READS_SQL.replace("FROM prime_thought_attention WHERE", "FROM (SELECT thought_at, prime_reads FROM prime_thought_attention "
+                                "UNION ALL SELECT now() + interval '1 second', ARRAY['MADE UP']) thoughts WHERE", 1)
+    if made_up == READS_SQL:
+        raise RuntimeError("the reader's query changed shape, so this check tests nothing: update guard_check")
+    real, fake = await rows(READS_SQL, since=started), await rows(made_up, since=started)
+    if not real:
+        return "no thought since the start recorded what it could read: the guard has nothing to compare with yet"
+    if real[0]["at"] is not None:
+        return f"the guard has fired: what Prime reads changed at {real[0]['at']:%Y-%m-%d %H:%MZ}"
+    fires = fake[0]["at"] is not None and fake[0]["after"] == ["MADE UP"]
+    file, live = set(expected_reads()), set(real[0]["before"])
+    same = "the live list is the one in the file" if file == live else (
+        f"THE LIVE LIST IS NOT THE ONE IN THE FILE, so the pull request check can not be trusted: only live {sorted(live - file)}, "
+        f"only in the file {sorted(file - live)}")
+    return f"{same}. Live thoughts: no change. With one made-up change added: {'the guard fires' if fires else 'THE GUARD DOES NOT FIRE'}"
+
+
 async def load_facts(rows: Rows, test_id: str, st: dict[str, Any], now: datetime) -> wr.Facts:
     span = _span(st, now)
     got = {name: await rows(sql, **span, **({"names": TEST_TABLES} if name == "looked" else {})) for name, sql in FACT_SQLS.items()}
-    return wr.Facts(test_id=test_id, started_at=st["started_at"], ended_at=span["until"], wins=await rows(WINS_SQL, test_id=test_id),
+    for name in ("models", "calls"):  # these two are told as the test's own, so not from the day before it
+        got[name] = await rows(FACT_SQLS[name], since=st["started_at"], until=span["until"])
+    wins = [w if not w["counted"] or wo.read_by_one_prime(w["won_at"], st["changed_at"])
+            else {**w, "counted": False, "why_not": "prime_changed"} for w in await rows(WINS_SQL, test_id=test_id)]
+    return wr.Facts(test_id=test_id, started_at=st["started_at"], ended_at=span["until"], wins=wins,
+                    changed_at=st["changed_at"], reads_before=st["reads_before"], reads_after=st["reads_after"],
+                    reads_from=st["reads_from"], unrecorded=st["unrecorded"] or 0,
+                    known_changes=known_changes(test_id), models=got["models"], calls=got["calls"],
                     acts=got["acts"], thoughts=got["thoughts"], woke=got["woke"], looked=[r["at"] for r in got["looked"]],
                     other_wants=got["other_wants"], focus={r["focus_id"]: r for r in got["focus"]})
 
@@ -420,6 +478,9 @@ async def main(a: argparse.Namespace) -> int:
     if a.dry_run:
         print("\n".join(await dry_run(db.rows, a.test_id, now)))
         return 0
+    if a.guard_check:
+        print(await guard_check(db.rows, a.test_id))
+        return 0
     if a.out is None:
         raise SystemExit("--final and --rehearse need --out")
     url = os.environ.get("ORION_BUS_URL")
@@ -443,9 +504,10 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true")
+    mode.add_argument("--guard-check", action="store_true", help="would the test stop if Prime changed? Reads only; safe while it runs")
     mode.add_argument("--rehearse", action="store_true", help="grade made-up moves on the real path; safe while the test runs")
     mode.add_argument("--final", action="store_true")
-    p.add_argument("--test-id", default=TEST_ID)
+    p.add_argument("--test-id", default=open_test_id())
     p.add_argument("--out", type=Path)
     p.add_argument("--grader-model", default=GRADER_MODEL, help="part of the model's name; the report prints the full name")
     p.add_argument("--grader-lane", default=GRADER_LANE, choices=sorted(OPERATOR_LANES), help="the GPU seat that runs that model")

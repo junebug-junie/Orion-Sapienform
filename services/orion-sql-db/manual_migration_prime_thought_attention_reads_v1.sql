@@ -1,0 +1,14 @@
+-- ORION-MIGRATION-REQUIRED-BY: orion-durable-runs, orion-mind
+-- orion-mind too: it sends the new field, which an orion-durable-runs without this migration refuses with the whole record.
+-- What Prime could read in each thought (issue #5334). The attention winner test stops when this list changes, because its
+-- result would then mix two different Primes.
+--   prime_reads  the headers of Prime's frame and a few switches, sorted (orion/prime/reads.py). NULL: not recorded.
+--
+-- The grants are on the whole table, so they cover the new column and there is no grant file. Checked in pg_class.relacl on
+-- 2026-12-17 (information_schema.column_privileges lists every column even for a whole-table grant, so it can not tell).
+-- Orion may read the column: it names no win and no arm.
+-- Apply AFTER manual_migration_prime_thought_attention_v1.sql and BEFORE deploying orion-durable-runs:
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
+--     < services/orion-sql-db/manual_migration_prime_thought_attention_reads_v1.sql
+-- Additive and idempotent.
+ALTER TABLE prime_thought_attention ADD COLUMN IF NOT EXISTS prime_reads text[];

@@ -251,7 +251,10 @@ def test_startup_gives_the_watchdog_the_new_process_check(monkeypatch):
     module.settings.tts_use_gpu = True
     module.settings.cuda_watchdog_enabled = True
     monkeypatch.setattr(module.settings, "cuda_watchdog_poll_sec", 0.01)
-    monkeypatch.setattr(module, "gpu_opens_in_a_new_process", lambda: False)
+    answers = [True]  # fine at boot, lost after
+    monkeypatch.setattr(
+        module, "gpu_opens_in_a_new_process", lambda: answers.pop() if answers else False
+    )
     restarts = []
     monkeypatch.setattr(module, "restart_process", lambda: restarts.append(1))
     bus_cls, _bus = _fake_bus_cls()
@@ -270,6 +273,49 @@ def test_startup_gives_the_watchdog_the_new_process_check(monkeypatch):
 
     asyncio.run(_run())
     assert restarts == [1]
+    assert module._heartbeat_details() == {"cuda_available": False}
+
+
+def test_startup_without_a_gpu_never_restarts(monkeypatch):
+    """The restart that follows a permanent loss must be the last one."""
+    module, _ = _load_main_module(monkeypatch, cuda_available=False)
+    module.settings.tts_use_gpu = True
+    module.settings.cuda_watchdog_enabled = True
+    monkeypatch.setattr(module.settings, "cuda_watchdog_poll_sec", 0.01)
+    monkeypatch.setattr(module, "gpu_opens_in_a_new_process", lambda: False)
+    restarts = []
+    monkeypatch.setattr(module, "restart_process", lambda: restarts.append(1))
+    bus_cls, _bus = _fake_bus_cls()
+    monkeypatch.setattr(module, "OrionBusAsync", bus_cls)
+
+    async def _hang(*a, **k):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(module, "listener_worker", _hang)
+    monkeypatch.setattr(module, "stt_listener_worker", _hang)
+
+    async def _run():
+        await module.startup()
+        await asyncio.sleep(0.5)
+        assert not module.cuda_watchdog_task.done()
+        await module.shutdown()
+
+    asyncio.run(_run())
+    assert restarts == []
+
+
+def test_the_container_healthcheck_fails_when_the_gpu_is_lost(monkeypatch):
+    """Runs the compose file's own pattern on the real /health bytes."""
+    import re
+
+    compose = (SERVICE_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    pattern = re.search(r"/health \| grep -q '(.+?)'", compose).group(1).replace('\\"', '"')
+    module, _ = _load_main_module(monkeypatch, cuda_available=True)
+    module.settings.tts_use_gpu = True
+    for opens, healthy in ((True, True), (False, False)):
+        monkeypatch.setattr(module, "gpu_opens_in_a_new_process", lambda o=opens: o)
+        body = bytes(asyncio.run(module.health()).body).decode()
+        assert (pattern in body) is healthy
 
 
 def test_health_says_unknown_when_the_check_cannot_run(monkeypatch):

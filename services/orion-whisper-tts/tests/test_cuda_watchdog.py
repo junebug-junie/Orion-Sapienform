@@ -215,6 +215,56 @@ def test_two_consecutive_failures_triggers_restart():
     assert calls["n"] == 2
 
 
+def _run_without_a_gpu_at_start(answers):
+    """Feed ``answers`` to a loop whose process booted without a GPU."""
+    from app.cuda_watchdog import cuda_watchdog_loop
+
+    triggered = []
+    left = list(answers)
+
+    async def _run():
+        task = None
+
+        def _check():
+            if not left:
+                task.get_loop().call_soon_threadsafe(task.cancel)
+                return True
+            return left.pop(0)
+
+        task = asyncio.ensure_future(
+            cuda_watchdog_loop(
+                poll_sec=0.001,
+                failure_threshold=2,
+                is_cuda_available=_check,
+                on_trigger=lambda: triggered.append(1),
+                check_timeout_sec=5.0,
+                worked_at_start=False,
+            )
+        )
+        try:
+            await asyncio.wait_for(task, timeout=10.0)
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(_run())
+    return triggered, left
+
+
+def test_a_process_that_never_had_a_gpu_stays_up_and_says_so(caplog):
+    """A card that is gone for good must not restart speech every minute."""
+    with caplog.at_level("CRITICAL"):
+        triggered, left = _run_without_a_gpu_at_start([False] * 10)
+    assert triggered == []
+    assert left == []  # it kept checking
+    said = [r for r in caplog.records if "staying_up_without_gpu" in r.getMessage()]
+    assert len(said) == 1
+
+
+def test_a_gpu_that_came_back_and_is_lost_again_restarts():
+    triggered, _ = _run_without_a_gpu_at_start([False, False, False, True, False, False])
+    assert triggered == [1]
+
+
 def test_recovery_resets_the_counter_so_a_later_blip_is_not_pre_escalated():
     """Otherwise one early transient failure would leave every later single
     blip one check away from triggering, defeating the debounce entirely."""

@@ -21,7 +21,8 @@ services:
     # os._exit(). Sized comfortably above the longer of the two timeouts.
     stop_grace_period: 150s
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:7800/health"]
+      # "degraded" (the GPU is lost) must not read as healthy in docker ps.
+      test: ["CMD-SHELL", "curl -fsS http://localhost:7800/health | grep -q '\"status\":\"ok\"'"]
       start_period: 15s
       interval: 30s
       timeout: 10s

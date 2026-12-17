@@ -37,6 +37,10 @@ heartbeat_chassis: Optional[HeartbeatOnly] = None
 # same value (build_heartbeat_chassis), so both surfaces agree on restarts.
 BOOT_ID = str(uuid.uuid4())
 
+# The last answer of the watchdog's check; the bus heartbeat carries it. None = CPU
+# mode, or no check has finished yet.
+last_gpu_check: Optional[bool] = None
+
 
 
 def _require_cuda_or_die() -> None:
@@ -70,6 +74,17 @@ def _gpu_usable() -> bool:
     return opens and bool(torch.cuda.is_available())
 
 
+def _checked_gpu_usable() -> bool:
+    global last_gpu_check
+    last_gpu_check = None
+    last_gpu_check = _gpu_usable()
+    return last_gpu_check
+
+
+def _heartbeat_details() -> dict:
+    return {"cuda_available": last_gpu_check}
+
+
 def build_heartbeat_chassis() -> HeartbeatOnly:
     """Standard SystemHealthV1 heartbeat (orion:system:health) on its own bus
     connection, separate from `bus` (the TTS/STT listeners'). Replaces a
@@ -83,7 +98,8 @@ def build_heartbeat_chassis() -> HeartbeatOnly:
             bus_url=settings.orion_bus_url,
             bus_enabled=settings.orion_bus_enabled,
             heartbeat_interval_sec=settings.heartbeat_interval_sec,
-        )
+        ),
+        heartbeat_details=_heartbeat_details,
     )
     chassis.boot_id = BOOT_ID
     return chassis
@@ -123,9 +139,8 @@ async def startup() -> None:
     # Enforcement (actually acting on a real GPU failure) is the
     # cuda_watchdog's job alone, below -- ONE mechanism for both "broken at
     # boot" and "broken mid-uptime" rather than two that can drift out of
-    # sync. A boot-broken GPU fails its first watchdog check almost
-    # immediately (poll_sec after boot) and restarts on the configured
-    # threshold, same as any other detected staleness.
+    # sync. It restarts only a process that has had a working GPU, so a
+    # boot-broken one stays up and serves STT instead of restarting forever.
     if gpu_expected:
         try:
             _require_cuda_or_die()
@@ -156,12 +171,18 @@ async def startup() -> None:
         logger.warning("system_health_heartbeat_start_failed error=%s", exc)
         heartbeat_chassis = None
     if gpu_expected and settings.cuda_watchdog_enabled:
+        try:
+            worked_at_start = await asyncio.to_thread(_checked_gpu_usable)
+        except Exception as exc:
+            logger.warning("boot_gpu_check_could_not_run error=%s", exc)
+            worked_at_start = False
         cuda_watchdog_task = asyncio.create_task(
             cuda_watchdog_loop(
                 poll_sec=settings.cuda_watchdog_poll_sec,
                 failure_threshold=settings.cuda_watchdog_failure_threshold,
-                is_cuda_available=_gpu_usable,
+                is_cuda_available=_checked_gpu_usable,
                 on_trigger=restart_process,
+                worked_at_start=worked_at_start,
             )
         )
 
@@ -214,7 +235,9 @@ async def health():
             logger.warning("health_gpu_check_could_not_run error=%s", exc)
     return JSONResponse(
         {
-            "status": "ok",
+            # The container healthcheck reads this. HTTP stays 200: the process
+            # still serves speech-to-text.
+            "status": "degraded" if cuda_status is False else "ok",
             "service": settings.service_name,
             "version": settings.service_version,
             "boot_id": BOOT_ID,

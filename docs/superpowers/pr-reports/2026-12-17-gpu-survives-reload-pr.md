@@ -21,7 +21,7 @@ No broader arc found. I searched `docs/superpowers/specs/` for GPU, CUDA, biomet
 ## What this changes
 
 - After the deploy, a reload of system services should no longer take the card away from a running container, on athena and circe.
-- If the speech service loses its card, it notices within about a minute and restarts itself. Its health page stops saying the card is fine.
+- If the speech service loses its card, it notices within about a minute and restarts itself once. If the card is still gone, it stays up for listening only, and Docker marks it unhealthy.
 - When a card cannot be read, the body sensors record a missing reading and count an error. They never store an error text as a card, and never repeat an old reading.
 - If one card of several fails, the others keep reporting heat. The total for the machine is left out, because it would be wrong.
 
@@ -67,7 +67,8 @@ Compose GPU requests for biometrics, cortex-exec, vector-host, vision-host (athe
 - Removed: none
 - Renamed: none
 - Behavior changed: `gpu_watts_total` and `gpu_count` are absent when part of the cards cannot be read. Speech `/health` gives `cuda_available: null` when the check itself cannot run and torch says yes.
-- Compatibility notes: the sensor script is mounted from the checkout, so it goes live at the pull, before the image is rebuilt. The old image works with it.
+- Compatibility notes: the sensor script is mounted from the checkout, so it goes live at the pull, before the image is rebuilt. The old image works with it when every card reads. If one card fails in that window, the old image stores no card at all (run on 2026-12-17 with a fake `nvidia-smi`). So biometrics is rebuilt right after the pull.
+- Speech `/health` says `"status": "degraded"` when the card is lost, the container healthcheck reads it, and the bus heartbeat carries `details.cuda_available`.
 
 ## Env/config changes
 
@@ -84,7 +85,7 @@ Compose GPU requests for biometrics, cortex-exec, vector-host, vision-host (athe
 ```text
 tests/test_compose_gpu_runtime.py                     4 passed
 services/orion-biometrics/tests                       202 passed, 2 failed
-services/orion-whisper-tts/tests                      102 passed
+services/orion-whisper-tts/tests                      106 passed
   its two GPU files, clean venv with the CI packages  37 passed
 measurement, energy, pipeline and roster tests        1 failed, the rest passed
 ```
@@ -105,6 +106,9 @@ nvidia-smi -L check on athena: True in 0.04 s.
 docker run on athena, runtime nvidia + UUID: one card, on systemd's list, torch ran on it.
 docker run on circe, runtime nvidia + index: works for one card and for two, on systemd's list.
 docker compose config: correct for cortex-exec, vector-host, vision-host, whisper-tts, vision-edge, kev, biometrics.
+Control reading, 2026-12-17 22:10Z, before any deploy: all nine athena containers of the old form
+have no GPU on systemd's device list, and Hub (runtime nvidia) has six entries. On circe the two
+strata lanes and kev have none.
 UNVERIFIED: the exact compose form (driver nvidia + device_ids + runtime nvidia) has not been started.
 UNVERIFIED: cortex-exec with this runtime. It also mounts the host's nvidia-smi at the same path.
 UNVERIFIED: a card surviving a real `systemctl daemon-reload`.
@@ -138,7 +142,7 @@ Two rounds by a review subagent. The second round was clean except for issue #53
 Not run. Needs Juniper's yes. Deploy from the primary checkout after the merge, one at a time, smallest first, and check `nvidia-smi -L` and the container's systemd device list after each:
 
 ```text
-athena: whisper-tts, vector-host, biometrics, vision-host, vision-host-qwen, the four cortex-exec containers (chat goes through them)
+athena: biometrics (its script is live from the pull), whisper-tts, vector-host, vision-host, vision-host-qwen, the four cortex-exec containers (chat goes through them)
 circe:  kev, strata chat, strata agent, biometrics, world-model
 ```
 
@@ -150,7 +154,15 @@ The two strata lanes on circe are not on its automatic rebuild list, so they mus
 
 - Severity: medium
 - Concern: the compose form is untested, so a container may not start at deploy.
-- Mitigation: speech goes first, and reverting the commit brings the old form back.
+- Mitigation: the sensors and speech go first, and reverting the commit brings the old form back.
+
+- Severity: medium
+- Concern: until the deploy, the next reload takes the cards again. Automatic package upgrades are on for athena and ran on 2026-12-17 at 06:22Z; the next is due 2026-12-18 about 07:00Z. A package that installs a service normally reloads systemd.
+- Mitigation: deploy before then, or check the cards after it.
+
+- Severity: low
+- Concern: an unreadable GPU still counts as calm in the sensors' strain number (issue #5356), and strata cards are pinned by index, with no check at start (issue #5357).
+- Mitigation: both are tickets.
 
 - Severity: low
 - Concern: if the GPU driver hangs for good, each 30 s tick can leave one stuck `nvidia-smi` behind.

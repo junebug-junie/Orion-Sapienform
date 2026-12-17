@@ -78,8 +78,7 @@ separate hard-fail paths regressed the exact resilience this closes:
   from the check itself does not), it sends itself `SIGTERM` -- not
   `os._exit()`, so `shutdown()` still runs cleanly first -- and
   `restart: unless-stopped` brings the container back with a fresh device
-  mapping. A GPU broken from the very first boot simply fails its first
-  check almost immediately and restarts on the normal threshold.
+  mapping. A GPU already broken at boot does not restart (see below).
 
 Neither closes the underlying host/driver quirk; that is outside this
 service's code entirely. What they do is turn a silent, multi-hour "TTS is
@@ -95,19 +94,12 @@ stayed true here, and the watchdog never fired (issue #5345).
 CPU mode or when the check could not run) and `cuda_watchdog_enabled` -- an operator no longer has to wait
 for a log line to see CUDA state mid-outage.
 
-**Known, deliberately deferred risk**: the watchdog has no cross-restart
-rate limit. Each restart is a brand-new process with fresh in-memory state,
-so a genuinely PERMANENT GPU failure (not the transient staleness this was
-built for) would restart the container roughly every
-`poll_sec * failure_threshold` seconds indefinitely, with no backoff.
-`services/orion-mesh-guardian` already has exactly this kind of
-`cooldown_sec`/`max_attempts_per_hour` remediation state machine
-(`config/mesh_remediation_roster.yaml`) -- whisper-tts is not registered
-there. Not fixed here: mesh-guardian is an external, cross-restart-persistent
-supervisor and doing this properly means registering with it (or exposing
-CUDA state through a probe it can reach), not reinventing a second,
-in-process, un-persisted rate limiter. Left as a named follow-up rather
-than silently uncovered.
+One lost card is one restart. The watchdog restarts only a process that has had a
+working GPU. A process that boots without one stays up, so speech-to-text keeps
+working on the CPU; speech output fails until the GPU is back. It logs
+`cuda_watchdog_staying_up_without_gpu` once, `/health` says `"status": "degraded"`,
+the container healthcheck fails, and the bus heartbeat carries
+`details.cuda_available: false`. Nothing alerts anyone.
 
 ## Changing the voice
 

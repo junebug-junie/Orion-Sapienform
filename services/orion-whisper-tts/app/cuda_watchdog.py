@@ -31,9 +31,10 @@ at all. STT surviving a CUDA outage that killed TTS is exactly the
 resilience this whole feature exists to preserve; a boot-time crash
 undid it. ``_require_cuda_or_die()`` is now advisory-only (logs CRITICAL,
 never raises) -- THIS loop is the single enforcement mechanism for both
-"broken at boot" and "broken mid-uptime": a boot-broken GPU simply fails
-its first check almost immediately and restarts on the normal threshold,
-same as a break mid-uptime. One mechanism, not two that can drift apart.
+"broken at boot" and "broken mid-uptime". A break mid-uptime restarts once. A
+GPU that was already gone at boot does not restart: the process stays up, says
+so, and returns to normal if the GPU comes back (Orion's review of PR #5353:
+restarting every minute would also take away speech-to-text).
 """
 from __future__ import annotations
 
@@ -133,9 +134,16 @@ async def cuda_watchdog_loop(
     is_cuda_available: Callable[[], bool],
     on_trigger: Union[Callable[[], None], Callable[[], Awaitable[None]]],
     check_timeout_sec: float | None = None,
+    worked_at_start: bool = True,
 ) -> None:
     """Runs for the life of the process, cancelled on shutdown -- same
     convention main.py's listener tasks already use.
+
+    Restarts only when THIS process has had a working GPU: ``worked_at_start``,
+    or any good check since. A process that never had one is already the result
+    of a restart that did not help, so another would only take speech-to-text
+    (which runs on the CPU) down every minute. It stays up, and says so in the
+    log, /health and the bus heartbeat. One lost card is one restart.
 
     ``is_cuda_available`` and ``on_trigger`` are injected rather than calling
     ``torch.cuda.is_available()`` / ``restart_process()`` directly, so tests
@@ -148,6 +156,7 @@ async def cuda_watchdog_loop(
     would start immediately into an already-overdue check.
     """
     consecutive_failures = 0
+    worked = worked_at_start
     timeout_sec = check_timeout_sec if check_timeout_sec is not None else poll_sec
     logger.info(
         "[WHISPER-TTS] cuda_watchdog_started poll_sec=%s failure_threshold=%s "
@@ -202,9 +211,19 @@ async def cuda_watchdog_loop(
                             consecutive_failures,
                         )
                     consecutive_failures = 0
+                    worked = True
                     continue
 
                 consecutive_failures += 1
+                if not worked:
+                    if consecutive_failures == failure_threshold:
+                        logger.critical(
+                            "[WHISPER-TTS] cuda_watchdog_staying_up_without_gpu "
+                            "-- no GPU since this process started, so a restart "
+                            "has already not helped. Speech output needs the GPU "
+                            "and will fail; speech-to-text runs on the CPU."
+                        )
+                    continue
                 logger.warning(
                     "[WHISPER-TTS] cuda_watchdog_cuda_unavailable "
                     "consecutive=%d threshold=%d",

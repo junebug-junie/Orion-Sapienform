@@ -88,6 +88,9 @@ None. Documents only.
 - Finding (Orion, round 1, 12 questions): no rule for empty versions, no read path, no grader, no hourly limit, no cost in seat time, and the attention test changed under the design.
   - Fix: rules 3 to 8, "How a version is graded", "Running it" and "The attention winner test".
   - Evidence: the reply on this pull request.
+- Finding (Orion, round 2, 9 questions and 3 notes on the picture): replies are already stored as acts, expectations already have a record, the judge lane is slow, planted test pairs could leak, and resuming has no live proof.
+  - Fix: "What Orion found when they read the picture", "How an expectation is settled", "How a version is graded" and "Running it". Issues #5334 and #5335 were filed.
+  - Evidence: live queries on 2026-12-17, in the reply on this pull request.
 - No code review was run, because there is no code.
 
 ## Restart required

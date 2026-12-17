@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import signal
 import sys
 import tempfile
 import time
@@ -72,14 +73,24 @@ _CANCEL_REASONS: Dict[str, str] = {}
 _CANCEL_REASONS_MAX = 512
 
 
+def _kill_tree(proc: Any) -> None:
+    """SIGKILL the CLI and, when it leads its own process group, every tool child it started
+    (a Bash tool's subprocess can outlive its parent and keep writing to the sandbox)."""
+    pid = getattr(proc, "pid", None)
+    # Only a live group leader: once reaped, its pid (and so the group id) could be reused.
+    if isinstance(pid, int) and pid > 1 and getattr(proc, "returncode", None) is None:
+        with suppress(ProcessLookupError, PermissionError, OSError):
+            if os.getpgid(pid) == pid:
+                os.killpg(pid, signal.SIGKILL)
+    with suppress(ProcessLookupError):
+        proc.kill()
+
+
 def _register_process(correlation_id: str, proc: asyncio.subprocess.Process) -> None:
     cid = str(correlation_id)
     if cid in _PENDING_CANCEL:
         _PENDING_CANCEL.discard(cid)
-        try:
-            proc.kill()
-        except ProcessLookupError:
-            pass
+        _kill_tree(proc)
         logger.info("fcc_motor_cancelled_on_register corr=%s", cid)
         return
     _ACTIVE[cid] = proc
@@ -122,10 +133,7 @@ def cancel_fcc_turn(correlation_id: str, reason: Optional[str] = None) -> bool:
         _PENDING_CANCEL.add(cid)
         logger.info("fcc_motor_cancel_pending corr=%s", cid)
         return True
-    try:
-        proc.kill()
-    except ProcessLookupError:
-        pass
+    _kill_tree(proc)
     _unregister_process(cid)
     logger.info("fcc_motor_cancelled corr=%s", cid)
     return True
@@ -1963,6 +1971,8 @@ class _SpawnTurnIO:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             limit=self.limit,
+            # Its own process group, so a kill reaches the tool children too (_kill_tree).
+            start_new_session=True,
             **stdin_kw,
         )
         assert self.proc.stdout is not None
@@ -1989,7 +1999,7 @@ class _SpawnTurnIO:
         return await self.proc.stdout.readline()
 
     def kill(self) -> None:
-        self.proc.kill()
+        _kill_tree(self.proc)
 
     async def wait(self) -> int:
         return await self.proc.wait()

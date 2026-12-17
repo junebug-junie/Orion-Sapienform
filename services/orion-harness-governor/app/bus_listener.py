@@ -16,6 +16,7 @@ from orion.core.bus.resilience import run_subscription
 from orion.harness.cortex_client import HarnessCortexClient
 from orion.harness.cut_short import (
     FCC_CONTEXT_CEILING_ERROR_CODE,
+    GOVERNOR_RESTART_CUT_CODE,
     LEGACY_FCC_CONTEXT_CEILING_ERROR_CODE,
     ensure_cut_short_marked,
     is_cut_short_code,
@@ -119,8 +120,6 @@ _FCC_SELF_KILL_CODES = frozenset(
 
 
 INTERRUPTED_RESUMABLE = "interrupted_resumable"
-# What a chat caller reads when a restart cut the turn; Hub shows it as the turn's error.
-CUT_BY_RESTART = "the harness governor restarted and cut this turn off; send the message again"
 # All cut turns together get this long to tell their callers.
 CUT_REPLY_BUDGET_SEC = 5.0
 # Turn tasks whose reply is already out, so a restart never sends a second one.
@@ -1036,10 +1035,12 @@ async def _reply_and_artifact(
         causality_chain=causality,
         payload=payload,
     )
-    await bus.publish(reply_to, envelope)
+    # Marked before the publish: a restart's cancel can land on that await after the reply went
+    # out, and a second, failed reply for the same turn must not follow it.
     task = asyncio.current_task()
     if task is not None:
         _replied_tasks.add(task)
+    await bus.publish(reply_to, envelope)
     await bus.publish(settings.channel_harness_run_artifact, envelope)
     logger.info(
         "harness run complete corr=%s reply=%s artifact=%s finalize_ran=%s",
@@ -1222,7 +1223,7 @@ async def _reply_cut_turn(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> None:
     request = HarnessRunRequestV1.model_validate(payload)
     if not request.correlation_id:
         request = request.model_copy(update={"correlation_id": corr})
-    recall_debug, memory_digest = _recall_fields_from_thought(request.thought_event)
+    # No recall_debug / memory_digest: the turn ran nothing, so no reader may take them as used recall.
     run = HarnessRunV1(
         correlation_id=corr,
         final_text=None,
@@ -1230,9 +1231,7 @@ async def _reply_cut_turn(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> None:
         step_count=0,
         compliance_verdict="failed",
         # A durable run retries under the same resume_key and picks its session back up.
-        grounding_status=INTERRUPTED_RESUMABLE if request.resume_key else CUT_BY_RESTART,
-        recall_debug=recall_debug,
-        memory_digest=memory_digest,
+        grounding_status=INTERRUPTED_RESUMABLE if request.resume_key else GOVERNOR_RESTART_CUT_CODE,
     )
     logger.warning("governor_cut_turn_replied corr=%s resumable=%s", corr, bool(request.resume_key))
     await _reply_and_artifact(bus, run, reply_to=reply_channel, corr=corr,

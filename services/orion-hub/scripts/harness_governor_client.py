@@ -16,6 +16,13 @@ logger = logging.getLogger("hub.bus.harness_governor")
 
 LivenessCheckFn = Callable[[float], bool]
 
+# A governor restart (a deploy) leaves its request channels with no subscriber for about 30 s
+# plus start-up. A request published then reaches nobody, and Hub would wait out its whole RPC
+# timeout (8300 s live) for a reply that cannot come (issue #5363). So Hub publishes again until
+# a governor hears it, for at most this long, then gives up at once.
+NO_LISTENER_WAIT_SEC = 120.0
+NO_LISTENER_RETRY_SEC = 3.0
+
 
 async def _get_message_within(pubsub, timeout: float) -> dict | None:
     """pubsub.get_message() performs exactly one read per call: if that single read
@@ -233,6 +240,33 @@ class HarnessGovernorClient:
             return HarnessRunV1.model_validate(payload)
         return None
 
+    async def _publish_until_heard(self, request_channel: str, envelope: BaseEnvelope, correlation_id: str) -> bool:
+        """Publish the request; while no governor is subscribed, publish it again every few seconds.
+        False when none heard it within NO_LISTENER_WAIT_SEC. A request that reached nobody is safe to
+        send again: no governor holds it."""
+        publish_counting = getattr(self.bus, "_publish_counting_listeners", None)
+        if publish_counting is None:
+            await self.bus.publish(request_channel, envelope)
+            return True
+        started = perf_counter()
+        while True:
+            heard = await publish_counting(request_channel, envelope)
+            # None: the bus cannot count (disabled), so trust the publish as before.
+            if not isinstance(heard, int) or heard > 0:
+                return True
+            waited = perf_counter() - started
+            if waited >= NO_LISTENER_WAIT_SEC:
+                logger.error(
+                    "[%s] harness governor not listening on %s after %.0fs: giving up on this turn",
+                    correlation_id, request_channel, waited,
+                )
+                return False
+            logger.warning(
+                "[%s] harness governor not listening on %s (restarting?): publishing again in %.0fs",
+                correlation_id, request_channel, NO_LISTENER_RETRY_SEC,
+            )
+            await asyncio.sleep(NO_LISTENER_RETRY_SEC)
+
     async def _run_via_worker(
         self,
         envelope: BaseEnvelope,
@@ -253,7 +287,8 @@ class HarnessGovernorClient:
         try:
             async with self.bus._rpc_lock:
                 await self.bus._rpc_subscribe(reply_to)
-            await self.bus.publish(request_channel, envelope)
+            if not await self._publish_until_heard(request_channel, envelope, correlation_id):
+                return None
             wait = poll_sec
             while True:
                 try:
@@ -301,7 +336,8 @@ class HarnessGovernorClient:
         started: float,
     ) -> dict | None:
         async with self.bus.subscribe(reply_to) as pubsub:
-            await self.bus.publish(request_channel, envelope)
+            if not await self._publish_until_heard(request_channel, envelope, correlation_id):
+                return None
             wait = poll_sec
             while True:
                 # _get_message_within's own timeout (not asyncio.wait_for cancelling an

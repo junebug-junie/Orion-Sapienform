@@ -99,7 +99,7 @@ async def test_every_cut_turn_gets_one_failed_reply_even_one_still_queued(runnin
     first, second = bus.replies("reply:1"), bus.replies("reply:2")
     assert len(first) == len(second) == 1
     assert first[0]["grounding_status"] == "interrupted_resumable"
-    assert "send the message again" in second[0]["grounding_status"]
+    assert second[0]["grounding_status"] == "governor_restart_cut"
     assert {r["compliance_verdict"] for r in first + second} == {"failed"}
 
 
@@ -117,6 +117,37 @@ async def test_a_turn_already_answered_gets_no_second_reply(running, monkeypatch
     monkeypatch.setattr(bus_listener, "handle_harness_run_request", answered_then_busy)
     await _stop_with(bus, running, _msg(1))
     assert [r["final_text"] for r in bus.replies("reply:1")] == ["done"]
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_landing_on_the_reply_publish_sends_no_second_reply(running, monkeypatch):
+    # Orion's review, PR #5364: the reply is out, the cancel lands on its await, and the cut-turn
+    # pass must still see the turn as answered.
+    class _SlowReplyBus(_Bus):
+        async def publish(self, channel, envelope) -> None:
+            await super().publish(channel, envelope)
+            if channel == "reply:1":
+                running.set()
+                await asyncio.Event().wait()
+
+    bus = _SlowReplyBus()
+
+    async def answer(bus_, request, *, reply_to, correlation_id, causality_chain):
+        run = bus_listener.HarnessRunV1(correlation_id=correlation_id, final_text="done", finalize_ran=True,
+                                        step_count=1, compliance_verdict="completed", grounding_status="grounded")
+        await bus_listener._reply_and_artifact(bus_, run, reply_to=reply_to, corr=correlation_id, causality=[])
+
+    monkeypatch.setattr(bus_listener, "handle_harness_run_request", answer)
+    await _stop_with(bus, running, _msg(1))
+    assert [r["final_text"] for r in bus.replies("reply:1")] == ["done"]
+
+
+@pytest.mark.asyncio
+async def test_a_cut_reply_claims_no_recall(running):
+    bus = _Bus()
+    await _stop_with(bus, running, _msg(1))
+    (reply,) = bus.replies("reply:1")
+    assert not reply.get("recall_debug") and not reply.get("memory_digest")
 
 
 @pytest.mark.asyncio

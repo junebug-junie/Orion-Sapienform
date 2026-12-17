@@ -199,6 +199,32 @@ def test_cancel_reasons_for_turns_that_never_run_here_stay_bounded() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_kill_takes_the_cli_tool_children_with_it(tmp_path) -> None:
+    # Orion's review, PR #5364: a Bash tool's child outlived a plain proc.kill() and could keep
+    # writing to the sandbox after the turn lock was released.
+    import os
+
+    pidfile = tmp_path / "child.pid"
+    proc = await asyncio.create_subprocess_exec(
+        "sh", "-c", f"sleep 60 & echo $! > {pidfile}; wait", start_new_session=True)
+    for _ in range(200):
+        if pidfile.exists() and pidfile.read_text().strip():
+            break
+        await asyncio.sleep(0.01)
+    child = int(pidfile.read_text())
+    motor._kill_tree(proc)
+    await asyncio.wait_for(proc.wait(), 5)
+    for _ in range(200):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        await asyncio.sleep(0.01)
+    else:
+        raise AssertionError("the tool child outlived the kill")
+
+
+@pytest.mark.asyncio
 async def test_a_turn_cut_by_a_restart_kills_its_process(monkeypatch: pytest.MonkeyPatch) -> None:
     # The turn lock is released as the turn unwinds: a live CLI could still write to the sandbox.
     proc = _KillableProc()

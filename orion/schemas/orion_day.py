@@ -365,8 +365,7 @@ class PrimeThoughtDayV1(_Model):
     at: datetime
     woke: str
     reading: str | None = None
-    withheld: bool = False  # a blind test was in view, so the words are left out (both groups alike)
-    took_up: list[str] = Field(default_factory=list)
+    took_up: list[str] = Field(default_factory=list)  # quoted; a promise carries what became of it
     let_go: list[str] = Field(default_factory=list)
     let_go_why: list[str] = Field(default_factory=list)  # one per let_go; "" = no reason kept
     did: str | None = None
@@ -383,8 +382,13 @@ class PrimeEventDayV1(_Model):
 class PrimeDayV1(_Model):
     thoughts: list[PrimeThoughtDayV1] = Field(default_factory=list)
     events: list[PrimeEventDayV1] = Field(default_factory=list)
-    still_held: list[str] = Field(default_factory=list)  # after the day's last thought with a kept reading
-    closed_untold: int = 0  # held things that closed with no line (never a test question's: that would name its group)
+    # After the day's last thought with a kept reading; None when there is none, or a blind test was in its view.
+    still_held: list[str] | None = None
+    still_held_at: datetime | None = None  # that thought's time, when later thoughts kept no words
+    withheld_thoughts: int = 0  # a blind test was in view (both groups alike): only the count, because hours hint at the group
+    cut_short: int = 0  # the model was reached, then a Juniper turn started
+    failed: int = 0
+    closed_untold: int = 0  # held things that closed with no line (never one a question was about: that would name its group)
     readings_error: str | None = None  # the kept readings could not be read (the thoughts still show)
 
 

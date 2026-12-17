@@ -207,6 +207,20 @@ def test_each_thought_keeps_its_own_words_for_the_letter():
     assert [h.text for h in rec.took_up] == ["afternoon heat"] == [h.text for h in rec.still_held] and rec.let_go == []
 
 
+def test_a_held_promise_reaches_the_kept_words_with_its_own_sentence():
+    from orion.prime.readings import PRIME_READINGS_KEY, parse_readings
+    from orion.prime.state import PrimeConcernV1
+
+    rt = runtime(answer=MOVE)
+    said = 'a promise I made in a chat with Juniper: "I will look at the lamp again"'
+    held = PrimeConcernV1(concern_id="bbbbbbbbbbbb2222", text="a promise I made in a chat with Juniper", opened_at=T0,
+                          last_evidence_at=T0, promise_text=said)
+    rt.state = rt.state.model_copy(update={"concerns": [held]})
+    asyncio.run(rt.tick())
+    [rec], _ = parse_readings(rt.bus.redis.kv[PRIME_READINGS_KEY])
+    assert [(h.text, h.promise) for h in rec.still_held if h.concern_id == held.concern_id] == [(held.text, said)]
+
+
 def test_a_held_back_question_is_an_act_but_never_sent():
     rt = runtime(answer=MOVE, holdback=1.0)
     asyncio.run(rt.tick())

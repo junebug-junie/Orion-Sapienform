@@ -77,10 +77,10 @@ None.
 ## Tests run
 
 ```text
-orion/orion_day, orion/prime, orion/introspect tests + partition test   1144 passed
-orion-mind prime loop, replay and day letter tests             81 passed
-orion-hub pull request, order and mailer tests                 55 passed
-orion-durable-runs letter tests                                34 passed, 3 skipped
+orion/orion_day, orion/prime, orion/introspect tests + partition test   1150 passed
+orion-mind prime loop, replay and day letter tests             82 passed
+orion-hub pull request, order, mailer and reread tests         79 passed
+orion-durable-runs letter tests                                35 passed, 6 skipped
 ```
 
 ## Evals run
@@ -143,6 +143,18 @@ Reviewed by hand in a subagent, 2026-12-17.
 - Finding (Orion's review, round 2): pull requests from Orion's own GitHub account were not named as theirs.
   - Fix: they read "opened by me, from my own account".
   - Evidence: `test_an_account_is_never_read_as_a_person`
+- Finding (code review of `8a8e312fd6`): the count of things that closed with no line showed which group a blind question was in.
+  - Fix: closings of anything a question was about are never told or counted, in either group.
+  - Evidence: `test_a_question_s_concern_closes_the_same_way_in_both_groups`
+- Finding (Orion's review, round 3, and the code review): what a held-back thought took up could still be quoted by its own move or by a later closing.
+  - Fix: a held-back thought names nothing anywhere; only the number of them is saved.
+  - Evidence: `test_a_held_back_thoughts_words_reach_no_other_line`
+- Finding (Orion's review, round 3): a thought cut short or failed read as one that "changed nothing".
+  - Fix: each has its own count. The note's real shape is `woke: ... | preempted: ...`.
+  - Evidence: `test_a_thought_with_no_kept_words_says_so_and_a_quiet_one_is_counted`
+- Finding (Orion's review, round 3): a promise could be told without what became of it, and the "still holding" line could belong to an earlier thought.
+  - Fix: a promise always carries its outcome, or says the record does not show one. The line names the thought it belongs to, or says why it is missing.
+  - Evidence: `test_a_promise_is_never_told_without_what_became_of_it`, `test_what_is_still_held_is_named_by_the_thought_it_belongs_to`
 - Finding (after merging main): the ledger can put grading words in front of a note when the model host is resting, and a project step would show them as Orion's.
   - Fix: those words are removed before the note is read.
   - Evidence: `test_the_ledgers_words_for_a_resting_host_never_reach_the_letter`

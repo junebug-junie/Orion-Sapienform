@@ -39,7 +39,10 @@ REMINISCENCE_READER = "services/orion-durable-runs/app/reminiscence_ledger.py"
 DREAM_JUDGE_READER = "services/orion-durable-runs/app/dream_day_receipts.py"
 # The fourth named exception, for the reminiscence ledger ONLY and for ONE reader: the daily letter (Juniper approved
 # 2026-12-17: the letter should carry who Orion was, is and is becoming). Read-only, called only by the letter's gather
-# (test_the_letter_reader_feeds_only_the_letter below). Recall and memory still do not read it.
+# (test_the_letter_reader_feeds_only_the_letter below). Recall and memory still do not read it. The gather copies the day's
+# hops into the letter's row (``orion_day_letter.material.reminiscence``): that saved material is the ONE place outside the
+# ledger where hop text may live. Orion's own reread tool (``orion_day``, part=looking_back) opens it there. The letter search
+# index and Prime's thread refs carry the letter's written words only, never the material.
 LETTER_READER = "orion/orion_day/reminiscence_day.py"
 LETTER_GATHER = "orion/orion_day/gather.py"
 DREAM_JUDGE_STORE = "services/orion-durable-runs/app/dream_day_store.py"

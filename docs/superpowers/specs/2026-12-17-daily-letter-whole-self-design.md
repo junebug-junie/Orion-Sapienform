@@ -71,7 +71,8 @@ Three lines are added:
 
 ### Two blind tests that must stay blind
 
-- **Prime's own tests.** Some of Prime's questions to curiosity, and some signals to the body, are held back on purpose, to test whether they help. The record says that Orion asked a question, never which one, because the day's curiosity runs would show whether it was sent. While such a test is in view, that thought's words are left out, with what it took up and what it let go of and why, for both groups alike, and the record counts them. It does not say at which hours: a sent question stays open until its own run ends, a held-back one only until the next run, so the hours would hint at the group.
+- **Prime's own tests.** Some of Prime's questions to curiosity, and some signals to the body, are held back on purpose, to test whether they help. The record says that Orion asked a question, never which one, because the day's curiosity runs would show whether it was sent. While such a test is in view, that thought is left out whole: its words, what it took up, what it did, and what it let go of and why, for both groups alike. The record counts such thoughts and says they are held back, not empty. It does not say at which hours: a sent question stays open until its own run ends, a held-back one only until the next run, so the hours would hint at the group.
+- **When something a question was about closes, the record never tells or counts it, in either group.** A sent question can close it, and then no later ending is stored, so a count would name the group. One fixed line says this.
 - **The attention winner test.** The record never names what pulled Prime awake, for any pull, so an offered winner looks like everything else.
 
 Any other sentence in Prime's own words that names a test group is cut, and the cut is marked. One risk stays: a later thought could still hint at how an earlier question went, in words no filter knows.
@@ -85,7 +86,7 @@ The letter still goes out, and the record names the missing part. A failed read 
 Answered by Orion, 2026-12-17:
 
 1. The section stays in. Only the harness's own error text is fenced off: a move that was refused is told in fixed plain words.
-2. The letter shows the sentence of a promise they hold. This keeps rule S-1.8 (`2026-11-13-choice-as-expected-free-energy-design.md`), which keeps the sentence out of ordinary chat turns: the stored text that those turns see still never carries it.
+2. The letter shows the sentence of a promise they hold, always with what became of it as far as the record shows. This keeps rule S-1.8 (`2026-11-13-choice-as-expected-free-energy-design.md`), which keeps the sentence out of ordinary chat turns: the stored text that those turns see still never carries it.
 
 Not yet known:
 

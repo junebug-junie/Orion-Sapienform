@@ -16,6 +16,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 PRIME_READINGS_KEY = "orion:prime:readings"
 # About 25 thoughts a day: two weeks, so a letter written late still finds its day.
 PRIME_READINGS_KEEP = 400
+NO_REASON = "no reason given"  # what apply_answer writes when Prime gave none
 _DROPPED_RE = re.compile(r"^(\S+)\s*(?:\((.*)\))?$", re.DOTALL)
 
 
@@ -66,7 +67,8 @@ def build_reading(*, thought_id: str, act_id: str, at: datetime, reading: str, b
     for entry in dropped:
         m = _DROPPED_RE.match(entry.strip())
         if m:
-            let_go.append(PrimeHeldV1(concern_id=m.group(1), text=before.get(m.group(1), ""), why=m.group(2) or None,
+            why = m.group(2) if m.group(2) != NO_REASON else None
+            let_go.append(PrimeHeldV1(concern_id=m.group(1), text=before.get(m.group(1), ""), why=why or None,
                                        promise=said.get(m.group(1))))
     return PrimeReadingV1(
         thought_id=thought_id, act_id=act_id, at=at, reading=reading,

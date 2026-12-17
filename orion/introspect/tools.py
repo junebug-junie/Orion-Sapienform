@@ -101,7 +101,7 @@ ORION_DAY_DESCRIPTION = (
     "ids, quotes) with found_in = the records of that day containing it verbatim. This is "
     "string evidence only, not a verdict: an empty found_in means not in that day's records "
     "verbatim (it may be derived, from another day, or wrong), and a match is not proof the "
-    "sentence around it is right. A carry item comes with extra.citations: each [ref] it "
+    "sentence around it is right (for a PR number: only that the PR is on that day's list). A carry item comes with extra.citations: each [ref] it "
     "cites resolved against that day's records with an excerpt, or resolved=false when that "
     "day holds no such record. part=section with section=curiosity|self_sense|readings|"
     "dreams|code_changes|conversations|world_news|reveries|my_thoughts|looking_back returns that section's records "

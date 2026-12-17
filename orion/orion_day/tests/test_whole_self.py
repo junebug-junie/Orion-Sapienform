@@ -48,9 +48,12 @@ def test_primes_own_words_and_what_they_let_go_are_told_in_the_first_person():
 
 def test_a_thought_with_no_kept_words_says_so_and_a_quiet_one_is_counted():
     text = prime_text([act(1, "woke: need:surprise x:1 | concerns +0 -0 kept 3 | no move"),
-                       act(2, "preempted: Juniper is talking")])
+                       act(2, "woke: need:surprise x:1 | preempted: a Juniper turn started"),
+                       act(3, "woke: need:surprise x:1 | failed: empty_llm_response"), act(4, None)])
     assert "1 more thought changed nothing: 12:00." in text
     assert "My own words were not kept for 1 of these 1 thoughts" in text
+    assert "(1 more thought cut short, because a conversation with Juniper started.)" in text
+    assert "(2 more thoughts failed before I could finish.)" in text
 
 
 ARMS = {  # what a settled question or signal writes for each group (prime_loop.py, orion/prime/acts.py)
@@ -116,8 +119,10 @@ def test_the_new_records_read_back_with_words():
 
 
 def test_asks_regulates_and_arm_labels_are_never_read():
-    for word in ("test_before", "'ask'", "'regulate'", "prime_thought_attention", "attention_win"):
+    for word in ("test_before", "prime_thought_attention", "attention_win"):
         assert word not in ws.PRIME_DAY_SQL
+    # ``ask`` and ``regulate`` are only looked up to learn whether a question was about a held thing, for either group.
+    assert ws.PRIME_DAY_SQL.count("'ask'") == 1 and "q.goal_ref = grammar_acts.object_ref) AS asked_about" in ws.PRIME_DAY_SQL
     text = prime_text([act(1, "woke: need:horizon attention_win:abc | concerns +0 -0 kept 3 | 1 cite(s) not shown: "
                               "attention_win:abc | move regulate down curiosity for 4 h: 'too much' | no move")])
     assert "attention_win" not in text and "regulate" not in text and "too much" not in text
@@ -130,6 +135,87 @@ def test_a_promise_is_told_in_its_own_sentence_and_never_by_the_text_every_turn_
     assert rec.took_up[0].text == held["bbbbbbbbbbbb2222"]  # S-1.8: the short text stays free of the quote
     text = prime_text([act(1, "woke: need:learning x | no move")], [rec])
     assert text.count("I will look at the lamp again") == 2 and "harness_turn_trace" not in text
+    assert "(a promise; still held at the last thought told here)" in text
+
+
+def test_a_promise_is_never_told_without_what_became_of_it():
+    cid, lead = "bbbbbbbbbbbb2222", "a promise I made in a chat with Juniper"
+    kw = dict(promises={cid: f'{lead}: "I will look at the lamp again"'})
+    took = act(1, f"woke: need:learning x | concerns +1 -0 kept 0 | move take_on {cid}: 'now'")
+    first = reading(1, "Yes.", before={}, after={cid: lead}, added=[cid], **kw)
+
+    def told(*rows, recs=()):
+        return prime_text([took, *rows], [first, *recs])
+
+    later = act(2, "woke: need:learning x | no move", minutes=5)
+    gone = reading(2, "Enough.", before={cid: lead}, after={}, dropped=[f"{cid} (done)"], **kw)
+    assert "I let it go this day" in told(later, recs=[gone])
+    assert "no record says how it ended" in told(later, recs=[reading(2, "Quiet.", before={}, after={})])
+    assert "what became of it is not in this record" in told(
+        later, act(3, "woke: need:learning x | no move", minutes=9),
+        recs=[reading(2, "x", before={}, after={}, in_view=True), reading(3, "Quiet.", before={}, after={})])
+    kept = told(act(3, "produced: commit: The lamp is on", verb="make", ref=f"intention:{cid}", minutes=9))
+    assert "what came of it has its own line" in kept and kept.count("I will look at the lamp again") == 4
+    assert 'look at the lamp again"", which I took on: ' in kept
+
+
+def test_a_held_back_thoughts_words_reach_no_other_line():
+    """Orion's third review, 1: what a held-back thought took up was quoted by its own move and by a later closing."""
+    cid = "cccccccccccc3333"
+    rec = reading(1, "x", before={}, after={cid: "the violet zebra"}, added=[cid], in_view=True)
+    text = prime_text([act(1, f"woke: need:learning x | concerns +1 -0 kept 0 | move take_on {cid}: 'the violet zebra'"),
+                       act(2, "displaced: by x; score 1", verb="predict", ref=f"prime_concern:{cid}", minutes=5)], [rec])
+    assert "zebra" not in text and "I took on" not in text and "act:act_1" not in text
+    assert "(1 more thought of mine held back" in text and "They are not empty" in text
+    assert "I set something I was holding aside" in text
+    day = ws.build_prime_day([act(1, "woke: my question \"a\" (act x): y | no move")], [rec])
+    assert day.thoughts == [] and day.withheld_thoughts == 1  # nothing to read back either
+
+
+def test_a_question_s_concern_closes_the_same_way_in_both_groups():
+    """Review of 8a8e312fd6: only a sent question can settle a concern, so a later ending was recorded, and counted, only
+    for a held-back one."""
+    from types import SimpleNamespace as NS
+
+    from orion.prime.acts import settle_concern
+    from orion.prime.state import PrimeConcernV1, PrimeStateV1, close_concern
+
+    cid = "aaaaaaaaaaaa1111"
+    for end in ("dropped", "lapsed", "faded", "displaced"):
+        texts = {}
+        for arm in ("treated", "control"):
+            c = PrimeConcernV1(concern_id=cid, text="why the garden sensor went quiet", opened_at=AT, last_evidence_at=AT)
+            state, _ = settle_concern(PrimeStateV1(concerns=[c]), cid, arm=arm, produced=True, now=AT, note="question act act_9: x")
+            state = close_concern(state, state.concerns[0], end=end, now=AT, note=f"{end}: x")
+            [r] = state.concern_record
+            assert r.end == ("settled" if arm == "treated" else end)
+            row = {**act(5, r.note, verb="predict", ref=f"prime_concern:{cid}"), "asked_about": True}
+            texts[arm] = prime_text([act(1, "woke: need:learning x | no move"), row], [reading(1, "Calm.")])
+        assert texts["treated"] == texts["control"] and "that could show how a blind test went" in texts["control"]
+
+
+def test_what_is_still_held_is_named_by_the_thought_it_belongs_to():
+    rows = [act(1, "woke: need:learning x | no move"), act(2, "woke: need:learning x | no move", minutes=5)]
+    assert "still holding after the last of these" in prime_text(rows, [reading(1, "a"), reading(2, "b")])
+    assert "after my 12:00 thought, the last one whose words were kept" in prime_text(rows, [reading(1, "a")])
+    assert "is not listed" in prime_text(rows, [reading(1, "a"), reading(2, "b", in_view=True)])
+    assert "the last of these: nothing." in prime_text(rows, [reading(1, "a"), reading(2, "b", after={})])
+
+
+def test_no_reason_is_not_told_as_a_reason_and_arm_words_leave_reasons_and_promises():
+    cid = "aaaaaaaaaaaa1111"
+    row = [act(1, "woke: need:learning x | no move")]
+    assert "why:" not in prime_text(row, [reading(1, "a", after={}, dropped=[f"{cid} (no reason given)"])])
+    text = prime_text(row, [reading(1, "a", after={}, dropped=[f"{cid} (It was held back as a control.)"],
+                                    promises={cid: "I will look. It was never sent."})])
+    assert "control" not in text and "never sent" not in text and text.count(ws.ARM_MARK) == 2
+
+
+def test_a_thing_let_go_after_the_day_is_still_counted_on_the_day_it_closed():
+    rows = [act(1, "woke: need:learning x | no move"),
+            act(5, "no producer close within horizon", verb="predict", ref="prime_concern:aaaaaaaaaaaa1111")]
+    tomorrow = reading(9, "b", after={}, dropped=["aaaaaaaaaaaa1111 (done)"])
+    assert "(1 more thing I was holding closed" in prime_text(rows, [reading(1, "a"), tomorrow])
 
 
 @pytest.mark.parametrize("reason", [

@@ -649,6 +649,17 @@ def test_two_memory_sentences_keep_their_own_ids_and_dates_when_because_lists_bo
     assert "[memory, written down 2026-11-23] I wanted" in rec.note
 
 
+def test_the_stored_label_says_whose_words_and_that_it_was_a_dream():
+    facts = {"d": rm.MemoryFact(date(2026, 7, 24), date(2026, 11, 23), True, "", "orion_thought", "dream"),
+             "j": rm.MemoryFact(date(2026, 7, 24), date(2026, 7, 24), True, "", "juniper_said", "chat")}
+    w = world(period_start=WEEK57[0], period_end=WEEK57[1], memory=facts.get)
+    first = write57("memory episode_memory:d episode_memory:j", w=w)
+    stamp = "memory, written down 2026-11-23, voice juniper_said+orion_thought, via dream"
+    assert f"[{stamp}]" in first.note
+    again = write57(f"{stamp} episode_memory:d episode_memory:j", records=[first], rewrite=True, w=w)
+    assert again.note == first.note and again.claims == first.claims
+
+
 def test_all_five_pages_of_a_week_with_records_save_without_a_memory():
     recs = []
     w = world(period_start=WEEK57[0], period_end=WEEK57[1], memory=lambda _: pytest.fail("no memory was cited"))

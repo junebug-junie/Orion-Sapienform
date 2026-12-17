@@ -180,7 +180,8 @@ def test_the_week_view_counts_the_memories_and_names_the_command_but_prints_none
 
 def test_the_check_reads_one_memory_by_id_and_fails_closed():
     fact = dig._memory_fact(uid(1), runner=Runner([row(1)]))
-    assert fact == rm.MemoryFact(day=date(2026, 7, 24), written=date(2026, 11, 23), stands=True, why="")
+    assert fact == rm.MemoryFact(day=date(2026, 7, 24), written=date(2026, 11, 23), stands=True, why="",
+                                 voice="juniper_said", channel="chat")
     assert dig._memory_fact(uid(1), runner=Runner([])) is None
     untouched = Runner([row(1)])
     assert dig._memory_fact("x' or '1", runner=untouched) is None and untouched.seen == []
@@ -191,6 +192,7 @@ def test_the_check_reads_one_memory_by_id_and_fails_closed():
 
 
 @pytest.mark.parametrize("over, stands, why", [
+    ({"expired_day": "2026-08-02"}, True, "its date passed 2026-08-02"),
     ({"status": "superseded", "invalid_reason": "update", "invalid_day": "2026-09-01", "replaced_by": uid(9)}, True,
      f"changed later (2026-09-01), now episode_memory:{uid(9)}"),
     ({"status": "superseded", "confirmation_state": "corrected", "replaced_by": uid(9)}, False,

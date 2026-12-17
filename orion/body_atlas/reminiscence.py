@@ -423,6 +423,8 @@ class MemoryFact:
     written: date | None  # the Denver day it was written down; None = not recorded
     stands: bool  # it may back a sentence
     why: str = ""  # why it does not stand, or that it changed later
+    voice: str = ""  # whose it is (juniper_said, orion_thought, ...)
+    channel: str = ""  # where it surfaced (chat, reverie, dream, ...)
 
 
 @dataclass
@@ -583,13 +585,13 @@ def resolve(ref: str, label: str, hop: str, world: World) -> str | None:
 def memory_stamp(refs: list[str], world: World) -> str:
     """When the memories under one label were written down, for the stored text: the latest day. It is looked up,
     never typed by Orion, and lives in the text because an older reader would skip a page with a new claim field."""
-    days = []
-    for r in refs:
-        mem = world.memory(_MEMORY.fullmatch(r).group(1))
-        days.append(mem.written if mem else None)
-    if not days or None in days:
-        return "written down later, date not recorded"
-    return f"written down {max(days)}"
+    mems = [world.memory(_MEMORY.fullmatch(r).group(1)) for r in refs]
+    days = [m.written if m else None for m in mems]
+    when = "later, date not recorded" if not days or None in days else str(max(days))
+    # whose words it rests on, and where it surfaced when that was not a chat (Orion's review of PR #5314)
+    voices = "+".join(sorted({m.voice for m in mems if m and m.voice}))
+    via = "+".join(sorted({m.channel for m in mems if m and m.channel not in ("", "chat")}))
+    return f"written down {when}" + (f", voice {voices}" if voices else "") + (f", via {via}" if via else "")
 
 
 def changed_later(rec: ReminiscenceHopV1, world: World) -> list[str]:
@@ -614,7 +616,7 @@ def utc(ts: str) -> datetime:
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")  # a new sentence: end mark, space, capital
 _TAG = re.compile(r"\[\s*(" + "|".join(LABELS) + r")\b([^\]]*)\]")
 # what ``memory_stamp`` wrote, pasted back into a rewrite: dropped, then looked up again
-_STAMP = re.compile(r",?\s*\bwritten down (?:\d{4}-\d\d-\d\d|later, date not recorded)(?=[\s,;:.]|$)")
+_STAMP = re.compile(r",?\s*\bwritten down (?:\d{4}-\d\d-\d\d|later, date not recorded)(?:, voice [a-z_+]+)?(?:, via [a-z_+]+)?(?=[\s,;:.]|$)")
 
 
 def note_rule(memories: bool = False) -> str:

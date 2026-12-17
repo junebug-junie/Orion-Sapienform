@@ -111,6 +111,10 @@ Read-only, on the live database, from this branch, 2026-12-16:
   - Fix: all three.
   - Evidence: tests for each.
 
+- Finding (Orion's first review): the stored label did not say whose words a memory rests on, or that it came from a dream. A memory past its date gave no sign of that on the page. The cut did not say how many high-stakes memories it hid.
+  - Fix: the label carries the voice, and the channel when it is not chat; the page notes a passed date; the footer counts hidden high-stakes memories.
+  - Evidence: `test_the_stored_label_says_whose_words_and_that_it_was_a_dream`, `test_where_a_memory_stands`
+
 ## Restart required
 
 After the merge, with Juniper's yes, between 10:00 and 22:00 Denver. Only orion-durable-runs.

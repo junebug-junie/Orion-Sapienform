@@ -146,7 +146,7 @@ def fact(m: Memory) -> MemoryFact:
     """What the reminiscence check needs to know about one memory."""
     newer = f"; see {m.replaced_by}" if m.replaced_by else ""
     why = {
-        "active": "",
+        "active": f"its date passed {m.expired}" if m.expired else "",
         "changed": f"changed later{f' ({m.changed_day})' if m.changed_day else ''}"
                    + (f", now {m.replaced_by}" if m.replaced_by else ""),
         "corrected": f"corrected, it was never true{newer}",
@@ -155,7 +155,8 @@ def fact(m: Memory) -> MemoryFact:
         "rejected": "rejected, it was judged not true",
         "unknown": f"status not known ({m.standing_value[:40]})",
     }[m.standing]
-    return MemoryFact(day=_day(m.day), written=_day(m.written), stands=m.standing in SHOWN_STANDINGS, why=why)
+    return MemoryFact(day=_day(m.day), written=_day(m.written), stands=m.standing in SHOWN_STANDINGS, why=why,
+                      voice=m.voice, channel=m.channel)
 
 
 @dataclass
@@ -238,7 +239,7 @@ def render(r: MemoriesRead, path: str) -> str:
     lines = [line(m, r.start, r.end) for m in r.memories]
     for k in range(len(lines), -1, -1):
         rest = r.memories[k:]
-        text = "\n".join([*head, *lines[:k], f"not shown: {len(rest)} ({_by_voice(rest)})", *gone,
+        text = "\n".join([*head, *lines[:k], f"not shown: {len(rest)} ({_by_voice(rest)}); high stakes {sum(m.high_stakes for m in rest)}", *gone,
                           f"all of them, with whole statements and every chat: {path}"])
         if len(text) <= MAX_CHARS and text.count("\n") < MAX_LINES:
             break

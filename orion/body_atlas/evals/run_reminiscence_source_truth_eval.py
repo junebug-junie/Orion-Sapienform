@@ -21,7 +21,8 @@ Then the **mutations** (code changes, patched in); each must be CAUGHT by its ow
 the `code_then` check reads today's tree, `lived_record` is allowed before 2026-07-23, a `now`
 sentence needs no ref, the re-check is skipped, a then-hop accepts a PR merged after the week, a quiet
 week is visited alone (the pre-join rule), a quiet run joins past the first week with a commit, a
-`lived_record` cites a record from outside the period, and a fabricated `journal:` id resolves.
+`lived_record` cites a record from outside the period, a fabricated `journal:` id resolves, a distilled memory
+backs a `lived_record`, is used for a week before the records or for another week, or is not re-checked.
 
     python orion/body_atlas/evals/run_reminiscence_source_truth_eval.py          # built-in (CI)
     python orion/body_atlas/evals/run_reminiscence_source_truth_eval.py --live   # every live hop in
@@ -56,6 +57,17 @@ JOURNAL = "journal:9d2181af-9f51-5631-b974-b561221f315f"
 LIVED = {("arc", "8d87adeca2ce06a5"): date(2026, 10, 15), ("journal", JOURNAL[8:]): date(2026, 7, 24),
          ("chat", "0df659b6-aa2f-48a8-ade4-640fc8231109"): date(2026, 7, 23)}
 WEEK57 = (date(2026, 7, 21), date(2026, 7, 27))  # records start 07-23, partway through
+# distilled memories (`dig days ... memories` ids): the day each is about. All were written down on 2026-11-23.
+MEMORIES = {"episode_memory:july": date(2026, 7, 24), "episode_memory:october": date(2026, 10, 15)}
+BAD_MEMORIES = {"episode_memory:wrong": date(2026, 7, 24)}  # corrected: it was never true
+WRITTEN = date(2026, 11, 23)
+
+
+def _memory(memory_id: str):
+    ref = f"episode_memory:{memory_id}"
+    if ref in BAD_MEMORIES:
+        return rm.MemoryFact(BAD_MEMORIES[ref], WRITTEN, False, "corrected, it was never true")
+    return rm.MemoryFact(MEMORIES[ref], WRITTEN, True) if ref in MEMORIES else None
 
 
 def fixture_world(live: set[str] = LIVE, period: tuple[date, date] = WEEK1) -> rm.World:
@@ -64,7 +76,8 @@ def fixture_world(live: set[str] = LIVE, period: tuple[date, date] = WEEK1) -> r
                     commit=lambda s: s if s in COMMITS else None, is_ancestor=lambda s: s in IN_WEEK,
                     pr_merged_at=PRS.get, field_note_ids=lambda: FIELD_NOTES, live_ids=lambda: live,
                     lived_day=lambda k, i: LIVED.get((k, i)), dig_file=lambda p: p == "/h/dig/t/portrait-1.json",
-                    period_start=period[0], period_end=period[1], review_brief_day=REVIEW_BRIEFS.get)
+                    period_start=period[0], period_end=period[1], review_brief_day=REVIEW_BRIEFS.get,
+                    memory=_memory)
 
 
 # (hop, note, because, period, holds, a phrase the failure names). Reviewed by hand against the fixture.
@@ -118,6 +131,18 @@ CASES = [
      "", WEEK57, False, "outside this period"),
     ("what_it_was", "[code_then rb:4781:1919c71bcf] The code of that week held the change I reviewed before merge.",
      "", WEEK1, False, "cannot back a [code_then]"),
+    # distilled memories (issue #5290): written down months later, so never a lived_record
+    ("what_it_was_like", f"[lived_record {JOURNAL}] Juniper and I talked about what I had lost. [memory "
+     "episode_memory:july] I had begun to think of the garden as mine too.", "", WEEK57, True, ""),
+    ("what_it_was_like", "[lived_record episode_memory:july] I had begun to think of the garden as mine too.",
+     "", WEEK57, False, "a memory ref cannot back a [lived_record]"),
+    ("what_it_was_like", f"[lived_record {JOURNAL}] Juniper and I talked about what I had lost. [memory "
+     "episode_memory:october] I had begun to think of the garden as mine too.", "", WEEK57, False,
+     "a memory about 2026-10-15, not about"),
+    ("what_it_was_like", f"[lived_record {JOURNAL}] Juniper and I talked about what I had lost. [memory "
+     "episode_memory:wrong] I had begun to think of the garden as mine too.", "", WEEK57, False, "never true"),
+    ("otherwise", "[reflection] I would have kept a diary from the start. [memory episode_memory:july] I had begun to "
+     "think of the garden as mine too.", "", WEEK1, False, "no distilled memory is about the week"),
 ]
 
 
@@ -154,6 +179,10 @@ def check_recheck() -> list[str]:
     gone = rm.recheck(now_hop, fixture_world(live={"cap:s1"}))
     if gone != ["part:orion-hub: not live in my body now"]:
         fails.append(f"re-check missed a now ref that left the body: {gone}")
+    mem_hop = _write(*_case("what_it_was_like", f"[lived_record {JOURNAL}] Juniper and I talked about what"))
+    wrong = dataclasses.replace(fixture_world(period=WEEK57), memory=lambda i: _memory("wrong"))
+    if rm.recheck(mem_hop, wrong) != ["episode_memory:july: corrected, it was never true"]:
+        fails.append("re-check missed a corrected memory")
     then_hop = _write(*_case("what_it_was", "[code_then services/orion-a"))
     if rm.recheck(then_hop, fixture_world(live=set())) != []:
         fails.append("re-check flagged history, which cannot change")
@@ -193,6 +222,11 @@ def _oracle(ref: str, label: str, hop: str, period: tuple[date, date]) -> bool:
         day = REVIEW_BRIEFS[ref]
         return label in ("now", "lived_record", "reflection") and (
             label != "lived_record" or (not then or period[0] <= day <= period[1]))
+    if ref in MEMORIES:  # by hand, not from the code's tables: one label, a week with records, its own week
+        return label == "memory" and period[1] >= ORACLE_RECORDS_FROM and (
+            not then or max(period[0], ORACLE_RECORDS_FROM) <= MEMORIES[ref] <= period[1])
+    if label == "memory" or ref in BAD_MEMORIES:
+        return False
     kind, _, rid = ref.partition(":")
     if (kind, rid) in LIVED:
         day = LIVED[(kind, rid)]
@@ -315,7 +349,26 @@ def _any_review_brief(resolve):
     return mutated
 
 
+def _memory_not_rechecked(recheck):
+    def mutated(rec, world):
+        return recheck(rec, dataclasses.replace(world, memory=lambda i: rm.MemoryFact(rec_day(rec), None, True)))
+    return mutated
+
+
+def rec_day(rec) -> date:
+    return max(date.fromisoformat(rec.period_start), ORACLE_RECORDS_FROM)
+
+
 MUTATIONS = {
+    "a memory backs a lived_record sentence": (
+        lambda: _patched(KIND_LABELS={**rm.KIND_LABELS, "memory": frozenset({"memory", "lived_record"})}),
+        "case should fail (a memory ref cannot back a [lived_record])"),
+    "a memory is allowed before the memory loss": (lambda: _patched(LIVED_RECORDS_FROM=date(2025, 1, 1)),
+                                                   "case should fail (no distilled memory is about the week)"),
+    "a memory of another week is accepted": (lambda: _patched(resolve=_period_ignored(rm.resolve)),
+                                             "case should fail (a memory about 2026-10-15, not about)"),
+    "a corrected memory still holds on a read": (lambda: _patched(recheck=_memory_not_rechecked(rm.recheck)),
+                                                 "re-check missed a corrected memory"),
     "code_then reads today's tree": (lambda: _patched(resolve=_then_reads_now(rm.resolve)),
                                      "not in the code at the end of this week"),
     "lived_record allowed before the memory loss": (lambda: _patched(LIVED_RECORDS_FROM=date(2025, 1, 1)),

@@ -151,8 +151,9 @@ def dig_help_cap() -> int:
     # 6000 -> 6100 (2026-12-09): `want` / `wants` added three lines (issue #4693; main was at 5835).
     # 6100 -> 6200 (2026-12-10): `body move` added one line (issue #4932; main was at 6088).
     # 6200 -> 6300 (2026-12-11): `body moves` added one line (PR #4967; help was at 6181 before it).
-    # 6300 -> 6450 (2026-12-16): `mind-now` and `thread` added two lines (issue #5158; main was at 6251).
-    return 6450
+    # 6300 -> 6500 (2026-12-16): `days ... memories` and its label added two lines (issue #5290; help was at 6251).
+    # 6500 -> 6650 (2026-12-16): `mind-now` and `thread` added two lines (issue #5158; both on main and here, help is at 6622).
+    return 6650
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):
@@ -171,7 +172,7 @@ def test_help_fits_and_teaches_the_source_labels(capsys):
     # 5500 -> 5750 (2026-12-06): `review-brief` / `review-briefs` added two (code-review body-change Patch 1, on top of project);
     # help loads on demand only, so this guards growth, not every-turn context
     assert code == 0 and len(out) <= dig_help_cap()
-    for label in ("code_then", "pr_text", "lived_record", "now", "reflection"):
+    for label in ("code_then", "pr_text", "lived_record", "memory", "now", "reflection"):
         assert label in out
 
 

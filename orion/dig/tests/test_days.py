@@ -46,6 +46,8 @@ class Runner:
         self.seen.append(sql)
         if self.fail:
             return self.fail, 1
+        if "episode_memory" in sql:
+            return "", 0
         if "count(*)" in sql:
             return _csv(COUNTS), 0
         if "FROM journal_entries" in sql:
@@ -102,7 +104,7 @@ def test_cmd_days_prints_each_day_cites_ids_and_writes_the_full_file(tmp_path: P
     path = Path(text.rsplit("full record (bodies, every entry and chat): ", 1)[1].strip())
     saved = json.loads(path.read_text())
     assert saved["start"] == "2026-07-23" and len(saved["entries"]) == 2 and len(saved["chats"]) == 2
-    assert len(runner.seen) == 3
+    assert len(runner.seen) == 4 and saved["memories"] == 0  # three record reads and the memory count
 
 
 def test_cmd_days_reads_arcs_from_temporal_self_and_says_when_unread(tmp_path: Path, monkeypatch):

@@ -17,6 +17,7 @@ on:
       - "orion/refs.py"
       - "orion/self_inventory.py"
       - "orion/body_atlas/**"
+      - "scripts/backfill_episode_memory_jul_sep.py"   # test_memories.py pins its run_id prefix
       - "orion/privacy/**"
       - "orion/schemas/reminiscence_run.py"   # test_reminisce_cmd.py pins the daily run's receipt contract
       - "orion/schemas/dream_day.py"          # test_dream_day_cmd.py pins the day dream's read receipt
@@ -65,6 +66,7 @@ on:
       - "orion/refs.py"
       - "orion/self_inventory.py"
       - "orion/body_atlas/**"
+      - "scripts/backfill_episode_memory_jul_sep.py"   # test_memories.py pins its run_id prefix
       - "orion/privacy/**"
       - "orion/schemas/reminiscence_run.py"   # test_reminisce_cmd.py pins the daily run's receipt contract
       - "orion/schemas/dream_day.py"          # test_dream_day_cmd.py pins the day dream's read receipt

@@ -119,9 +119,13 @@ Read-only, on the live database, from this branch, 2026-12-16:
   - Fix: high-stakes memories are kept first, in the same printed order; notices say how many more there are; the two tables now come from the repo's copy of the live columns, and the test's text says so.
   - Evidence: `test_a_cut_drops_no_high_stakes_memory_while_a_low_one_prints_and_keeps_the_voice_order`, `test_long_notices_say_how_many_more_and_the_read_keeps_its_tail`, `test_memories_pg.py`
 
+- Finding (Orion's third review): a page about today could cite an old memory and not say which day it was about.
+  - Fix: the label carries that day, or the range.
+  - Evidence: `test_a_memory_must_be_about_the_week_and_the_week_must_have_records`
+
 ## Differences from the design in PR #5293
 
-Both come from Orion's reviews of this build: the stored label also carries the voice and channel, and high stakes decides what survives a cut (the printed order is still by voice).
+Both come from Orion's reviews of this build: the stored label also carries the day the memory is about, the voice and the channel, and high stakes decides what survives a cut (the printed order is still by voice).
 
 ## Restart required
 
@@ -138,7 +142,8 @@ The dig command needs no restart: Orion's turns run it from a copy that follows 
 - Severity: medium. It must be **merged** before the night of 2026-12-26. If all five pages are saved that night without it, the week closes for good. The merge alone gives Orion the list, its count line, the label and the rule, because their copy of the code follows main by itself (every 30 minutes by default). The restart only adds the invitation to the nightly prompt. Juniper has not yet chosen whether to pause the nightly look-back if the merge is late.
 - Severity: low. A week with many memories does not fit on screen. The rest is counted by voice and is in the file.
 - Severity: low. A revert leaves pages that cite a memory unchecked, and they do not say so.
-- Opened: issue #5312 (the nightly printout already cuts off the gap changes) and issue #5313 (`dig open` can hang).
+- Severity: low until mid-January 2027. On the busiest weeks only high-stakes memories fit on screen: issue #5323.
+- Opened: issue #5323, issue #5317 (a future backfill could show a false written-down date), issue #5312 (the nightly printout already cuts off the gap changes) and issue #5313 (`dig open` can hang).
 
 ## PR link
 

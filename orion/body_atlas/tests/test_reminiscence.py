@@ -632,11 +632,12 @@ def write57(tag, because="", **kw):
 
 def test_a_memory_is_cited_under_its_own_label_and_carries_the_looked_up_date():
     rec = write57("memory episode_memory:m1")
-    assert "[memory, written down 2026-11-23] I had started" in rec.note
+    assert "[memory, written down 2026-11-23, about 2026-07-24] I had started" in rec.note
     assert rec.claims[1].model_dump() == {"sentence_idx": 1, "label": "memory", "refs": ["episode_memory:m1"]}
-    assert "written down 2026-11-23]" in write57("memory episode_memory:m2, episode_memory:m1").note  # the latest
-    assert "[memory, written down later, date not recorded]" in write57("memory episode_memory:m1 episode_memory:nodate").note
-    assert "written down 2026-11-23]" in write57("memory, written down 2026-07-24 episode_memory:m1").note  # not as typed
+    two = write57("memory episode_memory:m2, episode_memory:m1").note
+    assert "written down 2026-11-23, about 2026-07-24..2026-07-25]" in two  # the latest write day, every day it is about
+    assert "[memory, written down later, date not recorded, about " in write57("memory episode_memory:m1 episode_memory:nodate").note
+    assert "written down 2026-11-23, about" in write57("memory, written down 2026-07-24 episode_memory:m1").note  # not as typed
     assert write57("memory", "episode_memory:m1").claims[1].refs == ["episode_memory:m1"]
 
 
@@ -645,8 +646,8 @@ def test_two_memory_sentences_keep_their_own_ids_and_dates_when_because_lists_bo
             "[memory episode_memory:m1] I wanted to keep that talk.")
     rec = write("what_it_was_like", note, "episode_memory:m1 episode_memory:m2", period=WEEK57)
     assert [c.refs for c in rec.claims[1:]] == [["episode_memory:m2"], ["episode_memory:m1"]]
-    assert "[memory, written down 2026-07-25] I had started" in rec.note
-    assert "[memory, written down 2026-11-23] I wanted" in rec.note
+    assert "[memory, written down 2026-07-25, about 2026-07-25] I had started" in rec.note
+    assert "[memory, written down 2026-11-23, about 2026-07-24] I wanted" in rec.note
 
 
 def test_the_stored_label_says_whose_words_and_that_it_was_a_dream():
@@ -654,7 +655,7 @@ def test_the_stored_label_says_whose_words_and_that_it_was_a_dream():
              "j": rm.MemoryFact(date(2026, 7, 24), date(2026, 7, 24), True, "", "juniper_said", "chat")}
     w = world(period_start=WEEK57[0], period_end=WEEK57[1], memory=facts.get)
     first = write57("memory episode_memory:d episode_memory:j", w=w)
-    stamp = "memory, written down 2026-11-23, voice juniper_said+orion_thought, via dream"
+    stamp = "memory, written down 2026-11-23, about 2026-07-24, voice juniper_said+orion_thought, via dream"
     assert f"[{stamp}]" in first.note
     again = write57(f"{stamp} episode_memory:d episode_memory:j", records=[first], rewrite=True, w=w)
     assert again.note == first.note and again.claims == first.claims
@@ -694,7 +695,7 @@ def test_a_memory_must_be_about_the_week_and_the_week_must_have_records():
     # outside the two pages about the week, a memory may be about any day
     rec = write("where_i_am_now", "[now part:orion-hub] A hub runs at my centre. [memory episode_memory:august] I kept "
                 "coming back to the garden.", period=WEEK57)
-    assert rec.claims[1].refs == ["episode_memory:august"]
+    assert rec.claims[1].refs == ["episode_memory:august"] and "about 2026-08-04]" in rec.note  # and the page says which
 
 
 def test_a_fabricated_corrected_or_unread_memory_is_refused():
@@ -713,7 +714,7 @@ def test_a_fabricated_corrected_or_unread_memory_is_refused():
 def test_a_stored_label_pasted_into_a_rewrite_gives_the_same_ids():
     two = "episode_memory:m1 episode_memory:nodate"
     first = write57(f"memory {two}")
-    stamp = "written down later, date not recorded"
+    stamp = "written down later, date not recorded, about 2026-07-24..2026-07-25"
     assert f"[memory, {stamp}]" in first.note
     for tag in (f"memory, {stamp} {two}", f"memory, {stamp}, {two}", f"memory {two}, {stamp}", f"memory, {stamp}: {two}",
                 f"memory, written down 2026-11-23. {two}"):

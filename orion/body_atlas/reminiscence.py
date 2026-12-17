@@ -588,10 +588,12 @@ def memory_stamp(refs: list[str], world: World) -> str:
     mems = [world.memory(_MEMORY.fullmatch(r).group(1)) for r in refs]
     days = [m.written if m else None for m in mems]
     when = "later, date not recorded" if not days or None in days else str(max(days))
+    about = sorted({str(m.day) for m in mems if m and m.day})  # a present-tense page names no week of its own
+    span = f", about {about[0]}" + (f"..{about[-1]}" if len(about) > 1 else "") if about else ""
     # whose words it rests on, and where it surfaced when that was not a chat (Orion's review of PR #5314)
     voices = "+".join(sorted({m.voice for m in mems if m and m.voice}))
     via = "+".join(sorted({m.channel for m in mems if m and m.channel not in ("", "chat")}))
-    return f"written down {when}" + (f", voice {voices}" if voices else "") + (f", via {via}" if via else "")
+    return f"written down {when}{span}" + (f", voice {voices}" if voices else "") + (f", via {via}" if via else "")
 
 
 def changed_later(rec: ReminiscenceHopV1, world: World) -> list[str]:
@@ -616,7 +618,8 @@ def utc(ts: str) -> datetime:
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")  # a new sentence: end mark, space, capital
 _TAG = re.compile(r"\[\s*(" + "|".join(LABELS) + r")\b([^\]]*)\]")
 # what ``memory_stamp`` wrote, pasted back into a rewrite: dropped, then looked up again
-_STAMP = re.compile(r",?\s*\bwritten down (?:\d{4}-\d\d-\d\d|later, date not recorded)(?:, voice [a-z_+]+)?(?:, via [a-z_+]+)?(?=[\s,;:.]|$)")
+_STAMP = re.compile(r",?\s*\bwritten down (?:\d{4}-\d\d-\d\d|later, date not recorded)"
+                    r"(?:, about \d{4}-\d\d-\d\d(?:\.\.\d{4}-\d\d-\d\d)?)?(?:, voice [a-z_+]+)?(?:, via [a-z_+]+)?(?=[\s,;:.]|$)")
 
 
 def note_rule(memories: bool = False) -> str:

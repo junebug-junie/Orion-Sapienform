@@ -1811,7 +1811,8 @@ async def prime_thought_attention(body: dict) -> dict[str, bool]:
         return {"stored": await store_thought(_checkpointer_cm, rec)}
     except (UndefinedColumn, InvalidColumnReference) as exc:  # an older table, which IF NOT EXISTS keeps as it was
         raise HTTPException(503, "prime_thought_attention has an old shape (a missing column or key); compare it with "
-                                 "services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql") from exc
+                                 "services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql and "
+                                 "manual_migration_prime_thought_attention_reads_v1.sql") from exc
     except (UndefinedTable, InsufficientPrivilege) as exc:
         raise HTTPException(503, "apply services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql, then "
                                  "scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql") from exc

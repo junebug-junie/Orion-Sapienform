@@ -1,0 +1,77 @@
+"""What Prime can read in a thought, as a short list of names (issue #5334).
+
+The attention winner test compares how often Prime acts. If what Prime reads changes while the test runs, the result mixes two
+different Primes. So orion-mind stores this list with every thought (``PrimeThoughtAttentionV1.prime_reads``), and
+orion-durable-runs stops the test when the list differs from the one it started with.
+
+The list holds the headers of the frame's sections, and the switches that change Prime without adding a section. It is built from
+the switches, plus the sections this thought was really shown. A section that shows only sometimes (a game sitting, the now) is
+therefore listed always while its switch is on, so an ordinary quiet hour is not a change. The words inside a section, and the
+wording of the prompt, are NOT compared. Neither is the model behind a route.
+
+Pure: no I/O.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Sequence
+
+from orion.prime.state import PrimeStateV1
+from orion.prime.thought import FrameInputs, frame_sections
+
+# name in the list -> the setting. These change what wakes Prime, or what the prompt says, without a section of their own.
+SWITCHES = {
+    "switch: a ripe thread wakes Prime": "AGENDA_WAKES",
+    "switch: a kept concern still ages": "PRIME_CONCERN_EVIDENCE_CLOCK_ENABLED",
+    "switch: presence": "PRIME_PRESENCE_ENABLED",
+    "switch: the dream's day plan": "PRIME_DREAM_DAY_ENABLED",
+}
+# Shown only while something is true, so the switch lists them: (setting, the headers it can give).
+SOMETIMES = (("PRIME_SITTING_WAKE_ENABLED", ("GAME SITTING", "A GAME SITTING IS OPEN")),)
+
+
+def header_name(section: str) -> str:
+    """'YOUR CONCERNS' for 'YOUR CONCERNS:\\n(none)'. What follows a bracket or a colon explains the header; it is not its name."""
+    first = section.split("\n", 1)[0]
+    cut = min((i for i in (first.find(" ("), first.find(":")) if i >= 0), default=len(first))
+    return first[:cut].strip()
+
+
+def _on(settings: Any, name: str) -> bool:
+    return bool(getattr(settings, name, False))
+
+
+def _text(settings: Any, name: str) -> str:
+    return str(getattr(settings, name, "") or "").strip()
+
+
+def possible_inputs(settings: Any) -> FrameInputs:
+    """A frame's inputs with every section these settings allow. A new section needs a line here (the test says so)."""
+    line = ["x"]
+    return FrameInputs(
+        now=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        event_mode=_on(settings, "PRIME_CONCERNS_FROM_EVENT_WANTS"),
+        receptors={} if _on(settings, "PRIME_REGULATE_ENABLED") else None,
+        organ_replies_on=_on(settings, "CURIOSITY_REPLICA_ENABLED") and _on(settings, "CURIOSITY_REPLICA_ANSWERS_ENABLED"),
+        turns=line if _on(settings, "PRIME_TURN_HANDBACK_ENABLED") else None,
+        take_on=_on(settings, "PRIME_INTENTION_TAKE_ON_ENABLED"),
+        intentions=line if _on(settings, "PRIME_INTENTION_TAKE_ON_ENABLED") else None,
+        waiting=line if _on(settings, "PRIME_CONCERN_CONTEST_ENABLED") else None,
+        tending=[] if _on(settings, "PRIME_PERSONALITY_LINE_ENABLED") else None,
+        orion_now={"shown_id": "x", "items": []},  # its switch is in orion-durable-runs, so it is always listed
+        stretch_on=_on(settings, "PRIME_CATCHUP_ENABLED"),
+        needs=line if _on(settings, "PRIME_HUNGER_NEEDS_ENABLED") else None,
+        attention_schema="x" if _on(settings, "PRIME_ATTENTION_SCHEMA_LINE_ENABLED") else None,
+        processes=line if _text(settings, "PRIME_EXPLORER_URL") else None,
+    )
+
+
+def prime_reads(settings: Any, state: PrimeStateV1, shown: Sequence[str] = ()) -> list[str]:
+    """The sorted list for one thought. ``shown``: the sections it really had (``frame_sections``). No header depends on ``state``."""
+    names = {header_name(s) for s in (*frame_sections(state, possible_inputs(settings)), *shown)}
+    for switch, headers in SOMETIMES:
+        if _on(settings, switch):
+            names.update(headers)
+    names.update(name for name, switch in SWITCHES.items() if _on(settings, switch))
+    names.add(f"route: {_text(settings, 'PRIME_LLM_ROUTE') or 'unset'}")
+    return sorted(names)

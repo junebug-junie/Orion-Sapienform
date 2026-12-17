@@ -254,6 +254,7 @@ from orion.prime.state import (
     trim_record,
     wants_to_think,
 )
+from orion.prime.reads import prime_reads
 from orion.prime.wake import WAKE_DATA_CAP, WAKE_MARK, wake_fields, wake_note
 from orion.prime.thought import (
     CommissionLookMoveV1,
@@ -265,6 +266,7 @@ from orion.prime.thought import (
     apply_answer,
     build_frame,
     event_ids,
+    frame_sections,
     held_now_refs,
     parse_answer,
     shown_experience_ids,
@@ -1916,7 +1918,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             self._thought_attention = {
                 "thought_id": self._thought_id, "thought_at": now.isoformat(), "woke_ref": need.ref if need else None,
                 "event_refs": [r[:hg.REF_CAP] for r in event_ids(inputs)] if inputs.event_mode and inputs.events is not None else None,
-                "did_something": None, **self._line_facts}
+                "did_something": None, "prime_reads": self._prime_reads(inputs), **self._line_facts}
         self._now_after_call(orion_now, reached=reply.kind == "model")
         self._stretch_after_call(inputs.stretch, reached=reply.kind == "model")
         reply.context.update(focus_pending=focus_pending, focus_unread=focus_unread,
@@ -1927,6 +1929,15 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                              event_families=event_families(inputs.events) if inputs.event_mode else {},
                              care_promoted_events=care_promoted_events(inputs.events) if inputs.event_mode else set())
         return reply
+
+    def _prime_reads(self, inputs: FrameInputs) -> Optional[list[str]]:
+        """What this thought could read, by name (orion/prime/reads.py). It stops the attention winner test when it changes
+        (issue #5334). None when it could not be worked out: the record never costs a thought."""
+        try:
+            return prime_reads(self.s, self.state, frame_sections(self.state, inputs))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("prime_reads_unknown err=%s: %s", type(exc).__name__, str(exc)[:160])
+            return None
 
     # --- the attention schema (choice-as-EFE Step 2a; orion/prime/attention_line.py) -----------
     def _attention_schema_on(self) -> bool:

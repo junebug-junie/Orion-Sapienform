@@ -49,6 +49,15 @@ SELECT min(t.thought_at) AS at FROM attention_win_offer o JOIN prime_thought_att
  WHERE o.test_id = %(test_id)s AND o.proof AND o.market_outcome = 'funded'
    AND t.thought_at >= o.offered_at AND t.thought_at <= o.offered_at + %(soon)s
 """
+# The first thought since the clock started is what the test measures; the first later one that could read something else ends it.
+# NULL is "not recorded", never a change.
+READS_SQL = """
+WITH seen AS (SELECT thought_at, prime_reads FROM prime_thought_attention WHERE thought_at >= %(since)s AND prime_reads IS NOT NULL),
+     base AS (SELECT prime_reads FROM seen ORDER BY thought_at LIMIT 1)
+SELECT base.prime_reads AS before, later.at, later.prime_reads AS after
+  FROM base LEFT JOIN LATERAL (SELECT thought_at AS at, prime_reads FROM seen WHERE prime_reads <> base.prime_reads
+                                ORDER BY thought_at LIMIT 1) later ON true
+"""
 GAP_ROWS_SQL = "SELECT started_at, ended_at FROM attention_contest_gap"
 # Prime's thoughts only: claude_tools rows also carry actor prime.
 THOUGHTS_SQL = """
@@ -98,11 +107,13 @@ class AttentionWinOffers:
         self._errors: dict[str, int] = {}
         self._last_tick: Optional[datetime] = None
         self._state = "starting"
+        self._reads: dict[str, Any] = {"state": "not_started"}
 
     def health(self) -> dict[str, Any]:
         return {"enabled": True, "last_tick_at": self._last_tick.isoformat() if self._last_tick else None,
                 "wins_seen_today": self._seen_today, "errors": dict(self._errors),
-                "clock_started": self._state in ("running", "over"), "stopped": self._state in ("failed", "over")}
+                "clock_started": self._state in ("running", "over"), "stopped": self._state in ("failed", "over", "changed"),
+                "prime_reads": dict(self._reads)}
 
     async def run(self, stop: asyncio.Event) -> None:
         logger.info("attention_win_reader_started")
@@ -135,14 +146,16 @@ class AttentionWinOffers:
             proven_at = (await rows(PROVEN_SQL, test_id=self._test_id, prefix=wo.REF_PREFIX, soon=wo.PROOF_WAKE))[0]["at"]
             first_proof = min((r["won_at"] for r in mine if r["proof"]), default=None)
             state = wo.proof_state(first_proof_at=first_proof, proven_at=proven_at, now=now)
+            changed_at = None
             if state == "running":
+                changed_at = self._watch_reads(await rows(READS_SQL, since=proven_at))
                 gaps = [(g["started_at"], g["ended_at"]) for g in await rows(GAP_ROWS_SQL)]
                 last_row = (await rows(LAST_ROW_SQL))[0]["at"]
                 if last_row is not None:
                     gaps.append((last_row, now))  # a silence still going on
-                if wo.trial_is_over(started_at=proven_at, now=now, counted=sum(1 for r in mine if r["counted"]), gaps=gaps):
-                    state = "over"
-            if state in ("failed", "over") and state != self._state:
+                state = wo.trial_state(started_at=proven_at, now=now, counted_at=[r["won_at"] for r in mine if r["counted"]],
+                                       gaps=gaps, changed_at=changed_at)
+            if state in ("failed", "over", "changed") and state != self._state:
                 logger.warning("attention_win_reader_stopped state=%s", state)
             self._state = state
             if self._state in ("proving", "running"):
@@ -168,6 +181,22 @@ class AttentionWinOffers:
                     await self._bid(conn, r, now)
         self._last_tick = now
         return self._state
+
+    def _watch_reads(self, got: list[Any]) -> Optional[datetime]:
+        """When what Prime reads first differed from the test's first thought, or None. ``unrecorded``: no thought since the
+        start says what it could read, so a change would not be seen. Names only: they say nothing about a win."""
+        if not got:
+            now_reads: dict[str, Any] = {"state": "unrecorded"}
+        elif got[0]["at"] is None:
+            now_reads = {"state": "same"}
+        else:
+            before, after = set(got[0]["before"]), set(got[0]["after"])
+            now_reads = {"state": "changed", "at": got[0]["at"].isoformat(), "added": sorted(after - before),
+                         "removed": sorted(before - after)}
+        if now_reads != self._reads and now_reads["state"] != "same":
+            logger.warning("attention_win_prime_reads %s", json.dumps(now_reads))
+        self._reads = now_reads
+        return got[0]["at"] if got else None
 
     def _roll_day(self, now: datetime) -> None:
         day = now.strftime("%Y-%m-%d")

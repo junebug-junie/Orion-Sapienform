@@ -158,6 +158,8 @@ class PrimeThoughtAttentionV1(BaseModel):
     line_absent: Optional[str] = Field(default=None, max_length=300)
     # A move tried (a refused one counts) or a concern added or dropped. None: the thought never concluded, so unknown.
     did_something: Optional[bool] = None
+    # What Prime could read (orion/prime/reads.py), sorted. None: not recorded, which is not "nothing changed" (issue #5334).
+    prime_reads: Optional[list[str]] = Field(default=None, min_length=1, max_length=80)
 
     @model_validator(mode="after")
     def _winner_or_reason(self) -> "PrimeThoughtAttentionV1":

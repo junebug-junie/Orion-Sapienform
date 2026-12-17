@@ -53,6 +53,9 @@ class Facts:
     looked: Sequence[datetime] = ()                     # steps of Orion's turns that show a read of a table of the test
     other_wants: Sequence[Mapping[str, Any]] = ()       # funded reads and asks: family, opens, closes
     focus: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)  # focus_id -> question, why
+    changed_at: Optional[datetime] = None               # what Prime could read changed then, which ended the test (issue #5334)
+    reads_before: Optional[Sequence[str]] = None        # None: never recorded
+    reads_after: Optional[Sequence[str]] = None
 
 
 # --- the two questions -----------------------------------------------------------------------
@@ -475,6 +478,7 @@ def build(facts: Facts, q2: Mapping[str, Any], *, grader: str, skipped: Mapping[
         "could_see": {rise: chances(*size, rise) for rise in (0.0, 0.10, 0.20)} if all(size) else {},
         "could_see_measured": (chances(*size, 0.20, base) if all(size) and (base := q1["held_back"][0] / size[1]) <= 0.80 else {}),
         "acts": {"distinct": len(acts_seen), "in_windows": sum(moved.values()), "wins_with_one": sum(1 for n in moved.values() if n)},
+        "one_prime": one_prime(facts),
         "test_id": facts.test_id, "started_at": facts.started_at, "ended_at": facts.ended_at, "counted": len(wins),
         "q1": q1, "q2": dict(q2), "decision": decision(q1["verdict"], q2["verdict"]), "grader": grader, "ungraded": dict(skipped),
         "without_letter": both_arms(wins, lambda w: chosen[w["win_id"]] > 0),
@@ -495,6 +499,19 @@ def build(facts: Facts, q2: Mapping[str, Any], *, grader: str, skipped: Mapping[
 
 
 # --- words -----------------------------------------------------------------------------------
+
+def one_prime(facts: Facts) -> str:
+    """Whether every counted win was read by the same Prime, in words."""
+    if facts.reads_before is None:
+        return "**Not known: no thought of this test says what Prime could read. The result may mix two versions of Prime.**"
+    if facts.changed_at is None:
+        return "Yes: every recorded thought could read the same sections, with the same switches. The wording inside them is not compared."
+    before, after = set(facts.reads_before), set(facts.reads_after or ())
+    cut = sum(1 for w in facts.wins if w["why_not"] == "prime_changed")
+    return (f"Yes, because the test stopped at {facts.changed_at:%Y-%m-%d %H:%MZ}, when what Prime could read changed (added: "
+            f"{', '.join(sorted(after - before)) or 'nothing'}; removed: {', '.join(sorted(before - after)) or 'nothing'}). "
+            f"Wins whose two hours had not passed by then are left out: {cut}.")
+
 
 def _share(k: int, n: int) -> str:
     return f"{k} of {n} ({k / n:.0%})" if n else "0 of 0"
@@ -539,6 +556,7 @@ def render(r: Mapping[str, Any]) -> str:
         "# Does what wins Orion's attention change what Orion does?", "",
         f"**Decision: {r['decision']}**", "",
         f"Test {r['test_id']}, {r['started_at']:%Y-%m-%d %H:%MZ} to {r['ended_at']:%Y-%m-%d %H:%MZ}. Counted wins: {r['counted']}.", "",
+        f"One version of Prime? {r['one_prime']}", "",
         size, "",
         f"## Question 1: does being offered the winner make Orion act? {q1['verdict'].upper()}", "",
         f"- Offered: {_share(*q1['offered'])} were followed by a move within 2 hours.",

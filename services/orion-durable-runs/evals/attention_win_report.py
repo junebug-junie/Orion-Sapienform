@@ -33,7 +33,7 @@ from uuid import uuid4
 sys.path[:0] = [str(Path(__file__).resolve().parents[3]), str(Path(__file__).resolve().parents[1]),
                 str(Path(__file__).resolve().parent)]
 
-from app.attention_win_offers import GAP_ROWS_SQL, LAST_ROW_SQL, PROVEN_SQL  # noqa: E402
+from app.attention_win_offers import GAP_ROWS_SQL, LAST_ROW_SQL, PROVEN_SQL, READS_SQL  # noqa: E402
 from attention_win_replay import literal  # noqa: E402
 from orion.attention import win_offers as wo  # noqa: E402
 from orion.attention import win_report as wr  # noqa: E402
@@ -63,6 +63,7 @@ TOTALS_SQL = """
 SELECT count(*) AS wins, count(*) FILTER (WHERE counted) AS counted, max(won_at) AS last_win FROM attention_win_offer
  WHERE test_id = %(test_id)s
 """
+COUNTED_AT_SQL = "SELECT won_at FROM attention_win_offer WHERE test_id = %(test_id)s AND counted ORDER BY won_at"  # no arm
 WINS_SQL = """
 SELECT win_id, source, loop_id, won_at, what_happened, salience, counted, why_not, arm, proof, offered_at, market_outcome,
        market_reason, question2_choices FROM attention_win_offer WHERE test_id = %(test_id)s ORDER BY won_at
@@ -133,15 +134,23 @@ async def standing(rows: Rows, test_id: str, now: datetime) -> dict[str, Any]:
     last_row = (await rows(LAST_ROW_SQL))[0]["at"]
     if last_row is not None:
         gaps.append((last_row, now))
-    over = started is not None and wo.trial_is_over(started_at=started, now=now, counted=totals["counted"], gaps=gaps)
+    reads = await rows(READS_SQL, since=started) if started is not None else []
+    changed_at = reads[0]["at"] if reads else None
+    state = "proving" if started is None else wo.trial_state(
+        started_at=started, now=now, counted_at=[r["won_at"] for r in await rows(COUNTED_AT_SQL, test_id=test_id)],
+        gaps=gaps, changed_at=changed_at)
+    over = state in ("over", "changed")
     settled = totals["last_win"] is None or now >= totals["last_win"] + wr.WINDOW + SETTLE
     return {"started_at": started, "wins": totals["wins"], "counted": totals["counted"], "last_win": totals["last_win"],
-            "over": over, "settled": settled}
+            "over": over, "settled": settled, "state": state, "changed_at": changed_at,
+            "reads_before": reads[0]["before"] if reads else None, "reads_after": reads[0]["after"] if reads else None}
 
 
 def _span(st: dict[str, Any], now: datetime) -> dict[str, datetime]:
     """What the facts are read over: from a day before the start, so the first win's earlier steps are in."""
     end = min(now, st["last_win"] + wr.WINDOW) if st["last_win"] else now
+    if st["changed_at"] is not None:
+        end = min(end, st["changed_at"])
     return {"since": st["started_at"] - wo.DAY, "until": end}
 
 
@@ -150,7 +159,10 @@ async def dry_run(rows: Rows, test_id: str, now: datetime) -> list[str]:
     if st["started_at"] is None:
         return ["the clock has not started"]
     out = [f"clock started {st['started_at']:%Y-%m-%d %H:%MZ}; wins seen {st['wins']}; counted {st['counted']} of "
-           f"{wo.TARGET_COUNTED}; over: {st['over']}"]
+           f"{wo.TARGET_COUNTED}; over: {st['over']}",
+           "what Prime reads: " + ("not recorded, so a change would not be seen" if st["reads_before"] is None
+                                   else "the same since the start" if st["changed_at"] is None
+                                   else f"changed {st['changed_at']:%Y-%m-%d %H:%MZ}, which ended the test")]
 
     async def total(sql: str, **p: Any) -> int:
         return (await rows(f"SELECT count(*) AS n FROM ({sql.strip()}) counted_only", **p))[0]["n"]
@@ -166,7 +178,10 @@ async def dry_run(rows: Rows, test_id: str, now: datetime) -> list[str]:
 async def load_facts(rows: Rows, test_id: str, st: dict[str, Any], now: datetime) -> wr.Facts:
     span = _span(st, now)
     got = {name: await rows(sql, **span, **({"names": TEST_TABLES} if name == "looked" else {})) for name, sql in FACT_SQLS.items()}
-    return wr.Facts(test_id=test_id, started_at=st["started_at"], ended_at=span["until"], wins=await rows(WINS_SQL, test_id=test_id),
+    wins = [w if not w["counted"] or wo.read_by_one_prime(w["won_at"], st["changed_at"])
+            else {**w, "counted": False, "why_not": "prime_changed"} for w in await rows(WINS_SQL, test_id=test_id)]
+    return wr.Facts(test_id=test_id, started_at=st["started_at"], ended_at=span["until"], wins=wins,
+                    changed_at=st["changed_at"], reads_before=st["reads_before"], reads_after=st["reads_after"],
                     acts=got["acts"], thoughts=got["thoughts"], woke=got["woke"], looked=[r["at"] for r in got["looked"]],
                     other_wants=got["other_wants"], focus={r["focus_id"]: r for r in got["focus"]})
 

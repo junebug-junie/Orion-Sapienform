@@ -774,8 +774,8 @@ def _tending_lines(inputs: FrameInputs) -> list[str]:
     return [f"- {line}" for line in inputs.tending or []] or [TENDING_NONE_YET]
 
 
-def build_frame(state: PrimeStateV1, inputs: FrameInputs) -> str:
-    """The user prompt: a few thousand characters, every section marked with its freshness."""
+def frame_sections(state: PrimeStateV1, inputs: FrameInputs) -> list[str]:
+    """The frame's sections, each starting with its header line (orion/prime/reads.py names them)."""
     sections = [
         "WHAT CHANGED SINCE YOUR LAST THOUGHT:\n" + ("\n".join(f"- {c.text}" for c in state.pending_changes) or "(nothing)"),
         *([STRETCH_HEADER + "\n" + "\n".join(stretch_lines(inputs.stretch, inputs.stretch_error))]
@@ -828,7 +828,12 @@ def build_frame(state: PrimeStateV1, inputs: FrameInputs) -> str:
     if shows_organ_replies(inputs):
         sections.append(f"ORGAN REPLIES (last {ORGAN_REPLIES_WINDOW_H} h, newest first):\n"
                         + "\n".join(_organ_reply_lines(state, inputs)))
-    return f"Now: {inputs.now.isoformat()}\n\n" + "\n\n".join(sections)
+    return sections
+
+
+def build_frame(state: PrimeStateV1, inputs: FrameInputs) -> str:
+    """The user prompt: a few thousand characters, every section marked with its freshness."""
+    return f"Now: {inputs.now.isoformat()}\n\n" + "\n\n".join(frame_sections(state, inputs))
 
 
 def _readable_concerns(raw: Any) -> tuple[dict[str, list[Any]], list[str]]:

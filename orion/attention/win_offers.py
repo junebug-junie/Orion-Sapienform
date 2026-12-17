@@ -156,6 +156,21 @@ def proof_state(*, first_proof_at: Optional[datetime], proven_at: Optional[datet
     return "proving"
 
 
+def trial_state(*, started_at: datetime, now: datetime, counted_at: Sequence[datetime],
+                gaps: Sequence[tuple[datetime, datetime]], changed_at: Optional[datetime]) -> str:
+    """``running``, ``over``, or ``changed``: what Prime reads changed while the test ran (issue #5334), so it stops for good. A
+    test that had already ended before the change is over, and stays over."""
+    end = now if changed_at is None else min(now, changed_at)
+    if trial_is_over(started_at=started_at, now=end, counted=sum(1 for at in counted_at if at <= end), gaps=gaps):
+        return "over"
+    return "running" if changed_at is None else "changed"
+
+
+def read_by_one_prime(won_at: datetime, changed_at: Optional[datetime]) -> bool:
+    """The win's whole two hours passed before Prime changed."""
+    return changed_at is None or won_at + OFFER_LIFE <= changed_at
+
+
 def trial_is_over(*, started_at: datetime, now: datetime, counted: int,
                   gaps: Sequence[tuple[datetime, datetime]]) -> bool:
     """166 counted wins, or 45 days. A day (24 h from the start) that the contest was silent for over 6 hours of is not

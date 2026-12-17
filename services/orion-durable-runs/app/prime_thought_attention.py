@@ -12,9 +12,10 @@ from orion.prime.attention_line import PrimeThoughtAttentionV1
 
 INSERT_SQL = """
 INSERT INTO prime_thought_attention
-    (thought_id, thought_at, woke_ref, event_refs, line_loop_id, line_label, line_absent, did_something)
+    (thought_id, thought_at, woke_ref, event_refs, line_loop_id, line_label, line_absent, did_something,
+     prime_reads)
 VALUES (%(thought_id)s, %(thought_at)s, %(woke_ref)s, %(event_refs)s, %(line_loop_id)s, %(line_label)s, %(line_absent)s,
-        %(did_something)s)
+        %(did_something)s, %(prime_reads)s)
 ON CONFLICT (thought_id) DO NOTHING
 """
 

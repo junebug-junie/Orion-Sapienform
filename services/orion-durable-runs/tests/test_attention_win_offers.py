@@ -22,7 +22,7 @@ from orion.attention import win_offers as wo  # noqa: E402
 T = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
 M, H = timedelta(minutes=1), timedelta(hours=1)
 MIGRATIONS = ["manual_migration_prime_thought_attention_v1.sql", "manual_migration_attention_win_offer_v1.sql",
-              "manual_migration_prime_presence_v1.sql"]
+              "manual_migration_prime_presence_v1.sql", "manual_migration_prime_thought_attention_reads_v1.sql"]
 SOURCES = """
 CREATE TABLE substrate_attention_broadcast_log (log_id text, generated_at timestamptz, projection_json jsonb);
 CREATE TABLE prediction_forecast (forecast_id bigserial, series_id text, role text, score_status text, horizon_min int,
@@ -114,6 +114,11 @@ class Bench:
     async def thought(self, win_id, did):
         await self.sql("INSERT INTO prime_thought_attention (thought_id, thought_at, woke_ref, event_refs, line_absent,"
                        " did_something) VALUES (%s, %s, %s, '{}', 'x', %s)", f"th-{win_id}", self.now, wo.offer_ref(win_id), did)
+
+    async def thinks(self, at, reads):
+        """A thought that no offer woke, and what it could read."""
+        await self.sql("INSERT INTO prime_thought_attention (thought_id, thought_at, line_absent, prime_reads) VALUES (%s, %s, 'x', %s)",
+                       f"free-{at.isoformat()}", at, reads)
 
     async def rows(self):
         return await self.sql("SELECT * FROM attention_win_offer ORDER BY won_at")
@@ -404,4 +409,46 @@ def test_no_coin_while_prime_is_switched_off_and_the_newest_click_decides():
         await b.win(T + 14 * H)
         await b.reader.tick()
         assert (await b.rows())[-1]["counted"] and b.draws == 1
+    run(go)
+
+
+# --- one test, one Prime (issue #5334) --------------------------------------------------------
+
+def test_the_test_stops_for_good_when_what_prime_reads_changes(caplog):
+    async def go(b):
+        await b.prove()
+        await b.thinks(T + 3 * M, ["A", "B"])
+        await b.win(T + 3 * H, source=BODY)
+        assert await b.reader.tick() == "running" and b.reader.health()["prime_reads"] == {"state": "same"}
+        await b.thinks(T + 4 * H, ["A", "C"])
+        await b.win(T + 7 * H)
+        with caplog.at_level(logging.WARNING):
+            assert await b.reader.tick() == "changed"
+        assert len(await b.rows()) == 2  # no coin after the change
+        health = b.reader.health()
+        assert health["stopped"] and health["prime_reads"] == {
+            "state": "changed", "at": (T + 4 * H).isoformat(), "added": ["C"], "removed": ["B"]}
+        assert "attention_win_reader_stopped state=changed" in caplog.text and '"added": ["C"]' in caplog.text
+        await b.thinks(T + 8 * H, ["A", "B"])  # changed back: the days between are still another Prime's
+        b.now = T + 60 * 24 * H
+        assert await b.new_reader().tick() == "changed"
+    run(go)
+
+
+def test_a_thought_that_recorded_nothing_is_not_a_change_and_is_said_to_be_unrecorded():
+    async def go(b):
+        await b.prove()
+        assert await b.reader.tick() == "running" and b.reader.health()["prime_reads"] == {"state": "unrecorded"}
+        await b.thinks(T + 1 * H, ["A"])
+        await b.thinks(T + 2 * H, None)
+        assert await b.reader.tick() == "running" and b.reader.health()["prime_reads"] == {"state": "same"}
+    run(go)
+
+
+def test_what_prime_read_before_the_clock_started_does_not_matter():
+    async def go(b):
+        await b.thinks(T - 3 * H, ["OLD"])
+        await b.prove()
+        await b.thinks(T + 1 * H, ["A"])
+        assert await b.reader.tick() == "running"
     run(go)

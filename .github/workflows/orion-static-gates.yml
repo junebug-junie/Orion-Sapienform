@@ -144,6 +144,13 @@ jobs:
       # orion-durable-runs ahead of its migration twice). The gate only knows what
       # migrations declare, so every newly added manual_migration_*.sql must declare
       # REQUIRED-BY <services> or REQUIRED-BY none <reason>.
+      # Issue #5334: the attention winner test measures one version of Prime. A pull request that changes the sections Prime
+      # reads, or its switches, while the test is open must also set a new test id. Here, so it runs on every pull request.
+      - name: What Prime reads does not change under an open attention winner test
+        run: |
+          python -m pytest tests/scripts/test_check_attention_test_reads.py -q -p no:cacheprovider
+          python scripts/check_attention_test_reads.py --base origin/main
+
       - name: New SQL migrations declare which services need them
         run: |
           python scripts/check_migration_required_by.py --base origin/main

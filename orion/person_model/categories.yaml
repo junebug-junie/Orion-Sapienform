@@ -7,6 +7,8 @@
 #   about_animal: the question when the card is an animal (absent = not asked)
 #   only_for:     the roles this may be asked of, added to or kept for (absent = everyone).
 #                 Anything else is refused, and what is already there is taken off the card.
+#                 "self" only stops the taking off: Orion is never asked about themself, and the
+#                 Hub writes nothing on their card, so no path fills these for them today.
 #   sensitive:    stated only, never inferred. Orion may ASK (the interlocutor, 2026-10-14:
 #                 "Orion is welcome to ask anything about anything"); a value is
 #                 stored only from the answer or their own words.

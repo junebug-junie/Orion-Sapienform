@@ -98,8 +98,9 @@ WHERE source_kind = $2 AND status = 'open' AND (expires_at IS NULL OR expires_at
 
 
 # Walkway stories where her latest answer about one walker or companion is this animal's name
-# (or an earlier name joined to it). Never a cluster match: a camera cluster mixes dogs. An answer
-# about a person's cluster is about a person, even one with the same name.
+# (or an earlier name joined to it). Never a cluster match: a camera cluster mixes dogs. The answer
+# must be about an animal's cluster (or one since deleted): a person, or a bicycle with its rider's
+# name, can share the name. The kinds are walkway_rollup.LIVING_KINDS without "person".
 _ANIMAL_SIGHTINGS_SQL = """
 WITH said AS (
   SELECT DISTINCT ON (a.answer_detail->>'story_id', a.source_ref)
@@ -114,7 +115,8 @@ SELECT coalesce(p.merged_into, p.person_id) AS person_id, s.started_at, said.ima
 FROM said JOIN vision_motion_story s ON s.story_id = said.story_id
 JOIN person p ON p.role = 'animal' AND lower(btrim(p.display_name)) = lower(btrim(said.name))
 LEFT JOIN vision_individual i ON i.individual_id = said.individual_id
-WHERE said.action IN ('name', 'confirm', 'someone_else') AND i.kind IS DISTINCT FROM 'person'
+WHERE said.action IN ('name', 'confirm', 'someone_else')
+  AND (i.kind IS NULL OR i.kind IN ('dog', 'cat', 'bird', 'horse', 'animal'))
   AND coalesce(p.merged_into, p.person_id) = ANY($1::text[])
 ORDER BY s.started_at DESC, s.story_id
 """

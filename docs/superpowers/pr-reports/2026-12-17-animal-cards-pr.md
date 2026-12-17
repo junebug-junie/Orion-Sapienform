@@ -31,7 +31,8 @@ None of this is verified on the running system.
 - A new animal can only be added in `config/person_model/people.yaml`, not on the Hub.
 - Only walkway story answers count as a sighting. A plain "Who is this?" answer does not, and neither does something she said in chat.
 - It does not recognise animals.
-- It does not take the claim off the page Orion keeps about Juniper. One sentence on `page:juniper` version 18 cites one of the 3 facts. Three dry runs of the nightly rewrite without those facts (2026-12-17, nothing written) all kept the claim. Two of the three passed the page check, and those two cite it to records that do not say it. A fix is put to Juniper.
+- It does not take the claim off the page Orion keeps about Juniper. One sentence on `page:juniper` version 18 cites one of the 3 facts. Three dry runs of the nightly rewrite without those facts (2026-12-17, nothing written) all kept the claim. Two of the three passed the page check, and those two cite it to records that do not say it. A fix is put to Juniper: issue #5328.
+- It gives Orion no way to fill gender or goals on their own card. `self` on those lists only stops the rule from taking them off.
 - It closes neither issue #4428 nor issue #4670.
 
 ## Summary
@@ -137,7 +138,7 @@ No image was built. The people panel was driven in a real browser with test data
   - Fix: `answer_detail.refused` on the row, and the question card says the answer was not kept when the question was already withdrawn.
   - Evidence: the second test above, and `vision-asks.test.js`.
 - Finding (Orion's review round 2, question 3): an answer about a person with the same name as an animal would count as a sighting of the animal.
-  - Fix: an answer about a person's camera cluster is never an animal sighting.
+  - Fix: only an answer about an animal's camera cluster (or one since deleted) is a sighting. Round 3 tightened this: bicycle clusters carry people's names too.
   - Evidence: `test_an_animals_days_are_only_stories_where_she_named_it`; it fails without the fix.
 - Finding: a stale comment listing the roles in the migration.
   - Fix: updated.

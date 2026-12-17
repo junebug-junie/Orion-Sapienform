@@ -319,6 +319,11 @@ def test_an_animals_days_are_only_stories_where_she_named_it() -> None:
         await _said(pool, "n6", "st6", "d1", "name", "Biscuit", 7, via="card")          # not a story answer
         await _story(pool, "st7", "2026-12-08T18:00:00+00:00")
         await _said(pool, "n7", "st7", "sam-2", "confirm", "Biscuit", 8)                # a person with the same name
+        await pool.execute("INSERT INTO vision_individual (individual_id, stream_id, kind, centroid, centroid_n, "
+                           "first_seen_at, last_seen_at, sighting_count, distinct_days, label) VALUES "
+                           "('bike-1', 'walkway', 'bicycle', '{1,0}', 1, now(), now(), 1, 1, 'Biscuit')")
+        await _story(pool, "st8", "2026-12-09T18:00:00+00:00")
+        await _said(pool, "n8", "st8", "bike-1", "name", "Biscuit", 9)                  # a bicycle with the same name
         people = {p["name"]: p for p in (await client.get("/api/people")).json()["people"]}
         dog, cat = people["Biscuit"], people["Miso"]
         assert (dog["role"], dog["days"], dog["last_seen_at"], dog["image_ref"]) == (

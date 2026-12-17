@@ -267,7 +267,7 @@ jobs:
       packages: read
     services:
       postgres:
-        image: ghcr.io/junebug-junie/postgres:16  # private GHCR copy of postgres:16
+        image: ghcr.io/junebug-junie/postgres:15  # private GHCR copy of postgres:15 (live is 15)
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}

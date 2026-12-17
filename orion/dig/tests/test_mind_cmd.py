@@ -186,6 +186,14 @@ def test_a_thread_that_left_the_live_agenda_is_read_from_the_stored_items(out):
     text = dig.cmd_thread("gone-1", out, Psql(stored=STORED), get)
     assert "from the stored items: it is no longer on the live agenda" in text and "Which findings shared a source is not stored." in text
     assert "“the dock” has been silent" in text and 'set aside 2026-12-01 11:00Z; Juniper said: set it aside, because "old news"' in text
+    assert "closed before any answer" not in text
+
+
+def test_a_stored_item_says_that_nobody_answered_before_its_work_closed(out):
+    late = {**STORED[0], "prime_answer": "none_before_close"}
+    nobody = {**late, "outcome": "expired", "direction": ""}
+    assert 'because "old news"; its work had closed before any answer' in dig.cmd_thread("gone-1", out, Psql(stored=[late]), get)
+    assert "no answer; its work had closed before any answer" in dig.cmd_thread("gone-1", out, Psql(stored=[nobody]), get)
 
 
 def test_no_such_thread_is_said_only_when_both_places_were_read(out):

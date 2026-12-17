@@ -144,6 +144,8 @@ orion-static-gates.yml commands: 53 passed, 2 failed. One was the missing regist
   The other could not make its folder on this machine; the same Hub frontend tests passed when run by hand.
 ```
 
+CI on head `97da1af9ae`: 78 checks passed, the static gates among them, and 2 failed. Both are fixed: the Prime HTTP tests did not run on CI's older Starlette, and the view `mind_run_phase` (PR #5277) was not listed, which was red on main too. The closed loop now runs on Postgres 15 in CI, as the live server does.
+
 The full suites of orion-hub, orion-cortex-exec and orion-prediction were not run again after the merge. Before the merge, 32 tests of orion-cortex-exec failed, and the same 32 fail on main.
 
 While building, one subagent ran the whole Hub suite twice. One of its files opens the live database as superuser. It rolled back, and a read afterwards found nothing changed (issue #5308).
@@ -196,6 +198,11 @@ Each step waits for Juniper's yes. Steps 1 and 2 come before the pull. The gate 
 To stop it later: `AGENDA_WAKES=false`, or Prime's own switch.
 
 ## Risks / concerns
+
+- Severity: low
+- Concern: an expired thread's stored items do not say that it had been ripe, or what held it back.
+- Mitigation: issue #5320. orion-mind's log says it, for about 18 hours.
+
 
 - Severity: medium
 - Concern: threads may ripen by chance and spend up to 8 thoughts a day on nothing.

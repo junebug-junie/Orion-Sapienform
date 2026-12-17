@@ -280,6 +280,7 @@ def _stored(tid: str, rows: Rows, unread: list[str]) -> tuple[list[str], dict[st
             said = f"{str(d['by']).capitalize()} said: {av.ANSWERED[d['action']]}" + (f", because \"{d['reason']}\"" if d.get("reason") else "") if d else "no answer"
         except (ValueError, KeyError, TypeError):
             said = "its answer is stored in a form dig does not understand"
-        lines.append(_cut(f"    {end}; {said}"))
+        late = "; its work had closed before any answer" if i["prime_answer"] == "none_before_close" else ""
+        lines.append(_cut(f"    {end}; {said}{late}"))
         lines += _evidence_lines(found, i["finding_id"], words)
     return [f"COULD NOT READ {u}" for u in unread] + lines, {"stored_items": items, "evidence": found, "unread": unread}

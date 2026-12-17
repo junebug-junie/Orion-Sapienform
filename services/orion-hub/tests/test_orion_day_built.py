@@ -53,7 +53,7 @@ def test_no_token_raises_and_a_failed_commit_read_only_loses_the_names():
     with pytest.raises(RuntimeError, match="no_token"):
         asyncio.run(BuiltDayReader(Reader([], why="no_token"))(START, END))
     day = asyncio.run(BuiltDayReader(Reader([pull(1, merged_at=IN)], commits_fail=True))(START, END))
-    assert day.prs[0].made_with == []
+    assert day.prs[0].made_with == [] and day.prs[0].made_with_unread
 
 
 def test_an_account_is_never_read_as_a_person():

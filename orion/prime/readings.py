@@ -48,8 +48,10 @@ class PrimeReadingV1(BaseModel):
 
 
 def test_in_view(state: Any) -> bool:
-    """Whether this thought could see which group one of Prime's own tests put something in: a question or a signal still
-    open, or one whose result is among the changes it woke to. True for both groups alike. ``state``: before the answer."""
+    """Whether a question or a signal of Prime's own tests was still open in this thought, or its result was among the changes
+    it woke to. True for both groups alike. ``state``: before the answer. Not covered: ``recent_outcomes``, which shows how the
+    last moves ended for many thoughts after. Almost every thought sees one, so there the letter's sentence filter is the only
+    guard (``orion/orion_day/whole_self.py`` ``_ARM_RE``)."""
     return bool(state.open_nominations or state.open_regulations) or any(
         c.code == "question_settled" or c.text.startswith("my question")
         or (c.code == "act_settled" and " signal to " in c.text) for c in state.pending_changes)

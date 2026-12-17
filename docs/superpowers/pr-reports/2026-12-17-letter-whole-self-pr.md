@@ -77,9 +77,9 @@ None.
 ## Tests run
 
 ```text
-orion/orion_day, orion/prime, orion/introspect tests + partition test   1150 passed
-orion-mind prime loop, replay and day letter tests             82 passed
-orion-hub pull request, order, mailer and reread tests         79 passed
+orion/orion_day, orion/prime, orion/introspect tests + partition test   1166 passed
+orion-mind prime loop tests                                    56 passed
+orion-hub pull request and order tests                         18 passed
 orion-durable-runs letter tests                                35 passed, 6 skipped
 ```
 
@@ -158,6 +158,21 @@ Reviewed by hand in a subagent, 2026-12-17.
 - Finding (after merging main): the ledger can put grading words in front of a note when the model host is resting, and a project step would show them as Orion's.
   - Fix: those words are removed before the note is read.
   - Evidence: `test_the_ledgers_words_for_a_resting_host_never_reach_the_letter`
+- Finding (code review of `20340f564d`): "a chat answered it" or "it ran out of time" as a wake could only follow a question that was not sent.
+  - Fix: one phrase for every ending, and a thought woken by something a question was about is held back. On 30 days of live data that is 2 of 416 thoughts.
+  - Evidence: `test_a_thought_woken_by_something_a_question_was_about_is_held_back`
+- Finding (same review): plain ways of saying how a test went, such as "it was the control" or "my question did not go out", passed the filter.
+  - Fix: a wider filter, which cuts "it went out" as well as "it did not". The comment on `test_in_view` now says what it does not cover.
+  - Evidence: `test_a_sentence_that_says_how_a_test_went_is_left_out`, `test_ordinary_sentences_are_kept`
+- Finding (same review): a thought with no kept words that did change something was counted as having "changed nothing".
+  - Fix: it has its own line.
+  - Evidence: `test_a_thought_that_changed_something_is_never_counted_as_quiet`
+- Finding (same review): a promise could say "no record says how it ended" beside the line that said it, and "I took on" when the act ledger had refused it.
+  - Fix: it points at that line, and a refused start is told as one.
+  - Evidence: `test_a_promise_that_closed_points_at_its_line_and_one_asked_about_says_nothing`
+- Finding (same review): a failed read of a pull request's commits left out who made them without a word.
+  - Fix: the line says they could not be read.
+  - Evidence: `test_commits_that_could_not_be_read_are_said`
 - Finding: a day with only Prime's thoughts counted as empty.
   - Fix: it now gets a letter.
 
@@ -170,7 +185,8 @@ Only after Juniper's yes. orion-durable-runs and orion-hub together, outside 07:
 - The letter's closing threads become things Prime holds, so a different record can change what Orion thinks about next.
 - Prime's words are private thinking and the letter is emailed. Orion was asked and wants them in.
 - A 65,000-token record has not been through the real letter turn. The largest so far was about 42,000. By the settings it fits with about 10,000 tokens to spare before the turn would be summarised. UNVERIFIED.
-- A later thought could still hint at how an earlier test question went, in words no filter knows.
+- A later thought could still hint at how an earlier test question went, in words no filter knows. Prime reads how the last moves ended in almost every thought.
+- The number of held-back thoughts may differ a little between the two groups. Not measured. No line links the number to a question.
 - Whether the letter email and page show the new references properly is UNVERIFIED.
 - Checked 2026-12-17 in the running Hub container: GitHub answers with Orion's token (about 2 s) and the reminiscence file is readable. The new reader itself has not run there. If a read fails, the letter still goes out and names the gap.
 

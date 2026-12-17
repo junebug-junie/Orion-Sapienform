@@ -71,11 +71,11 @@ Three lines are added:
 
 ### Two blind tests that must stay blind
 
-- **Prime's own tests.** Some of Prime's questions to curiosity, and some signals to the body, are held back on purpose, to test whether they help. The record says that Orion asked a question, never which one, because the day's curiosity runs would show whether it was sent. While such a test is in view, that thought is left out whole: its words, what it took up, what it did, and what it let go of and why, for both groups alike. The record counts such thoughts and says they are held back, not empty. It does not say at which hours: a sent question stays open until its own run ends, a held-back one only until the next run, so the hours would hint at the group.
-- **When something a question was about closes, the record never tells or counts it, in either group.** A sent question can close it, and then no later ending is stored, so a count would name the group. One fixed line says this.
+- **Prime's own tests.** Some of Prime's questions to curiosity, and some signals to the body, are held back on purpose, to test whether they help. The record says that Orion asked a question, never which one, because the day's curiosity runs would show whether it was sent. While such a test is in view, that thought is left out whole: its words, what it took up, what it did, and what it let go of and why, for both groups alike. The record counts such thoughts and says they are held back, not empty. It does not say at which hours: a sent question stays open until its own run ends, a held-back one only until the next run, so the hours would hint at the group. A thought woken by something a question was about is held back in the same way.
+- **When something a question was about closes, the record never tells or counts it, in either group.** A sent question can close it, and then no later ending is stored, so a count would name the group. One fixed line says this. A promise a question was about says only that its outcome is not told. What woke a thought says "something I was holding had changed" for every ending, because some endings can only follow a question that was not sent.
 - **The attention winner test.** The record never names what pulled Prime awake, for any pull, so an offered winner looks like everything else.
 
-Any other sentence in Prime's own words that names a test group is cut, and the cut is marked. One risk stays: a later thought could still hint at how an earlier question went, in words no filter knows.
+Any other sentence in Prime's own words that names a test group is cut, and the cut is marked. One risk stays: Prime still reads how the last moves ended in many later thoughts, so a later thought could hint at how an earlier question went, in words no filter knows. Holding back every thought that sees this would hold back almost all of them.
 
 ### When something cannot be read
 

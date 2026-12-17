@@ -369,6 +369,7 @@ class PrimeThoughtDayV1(_Model):
     let_go: list[str] = Field(default_factory=list)
     let_go_why: list[str] = Field(default_factory=list)  # one per let_go; "" = no reason kept
     did: str | None = None
+    changed: bool = False  # its note says it moved something, so it is never counted as a thought that changed nothing
 
 
 class PrimeEventDayV1(_Model):
@@ -424,6 +425,7 @@ class BuiltPrV1(_Model):
     state: Literal["merged", "opened", "closed"]  # what happened to it that day; "opened" = still not merged at day's end
     opened_by: str
     made_with: list[str] = Field(default_factory=list)  # co-author names in its commits
+    made_with_unread: bool = False  # its commits could not be read, so the names may be missing
     changed: str | None = None  # its own "What this changes"
 
 

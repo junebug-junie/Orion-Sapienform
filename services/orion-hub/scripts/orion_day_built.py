@@ -3,7 +3,7 @@
 The nightly repo digest lands hours after the letter is written, so it was missing from every letter since 2026-11-12.
 This asks GitHub directly. Read-only, on the configured repo, through the backfill's reader. Raises when the list cannot
 be read (the letter then names the gap). Only pull requests from the repo's own branches: the repo is public, and a
-stranger's words must not reach Orion's letter prompt. A failed commit read only leaves out who the commits were made with."""
+stranger's words must not reach Orion's letter prompt. A failed commit read only leaves out who the commits were made with, and says so."""
 
 from __future__ import annotations
 
@@ -74,13 +74,15 @@ class BuiltDayReader:
 
             async def one(p: dict[str, Any], state: str) -> BuiltPrV1:
                 names: list[str] = []
+                unread = False
                 try:
                     async with gate:
                         names = made_with(await self.reader.commit_messages(client, p["number"]))
                 except Exception as exc:  # noqa: BLE001
+                    unread = True
                     logger.warning("orion_day_built_commits_failed pr=%s err=%s", p["number"], type(exc).__name__)
                 return BuiltPrV1(number=p["number"], title=p["title"], state=state, opened_by=opened_by(p["opened_by"]),
-                                 made_with=names, changed=what_changed(p["body"]))
+                                 made_with=names, made_with_unread=unread, changed=what_changed(p["body"]))
 
             prs = await asyncio.gather(*(one(p, s) for p, s in day))
         return BuiltDayV1(prs=list(prs)) if prs else None

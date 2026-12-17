@@ -122,7 +122,7 @@ def test_asks_regulates_and_arm_labels_are_never_read():
     for word in ("test_before", "prime_thought_attention", "attention_win"):
         assert word not in ws.PRIME_DAY_SQL
     # ``ask`` and ``regulate`` are only looked up to learn whether a question was about a held thing, for either group.
-    assert ws.PRIME_DAY_SQL.count("'ask'") == 1 and "q.goal_ref = grammar_acts.object_ref) AS asked_about" in ws.PRIME_DAY_SQL
+    assert ws.PRIME_DAY_SQL.count("'ask'") == 1 and "SELECT DISTINCT q.goal_ref FROM" in ws.PRIME_DAY_SQL
     text = prime_text([act(1, "woke: need:horizon attention_win:abc | concerns +0 -0 kept 3 | 1 cite(s) not shown: "
                               "attention_win:abc | move regulate down curiosity for 4 h: 'too much' | no move")])
     assert "attention_win" not in text and "regulate" not in text and "too much" not in text
@@ -135,7 +135,7 @@ def test_a_promise_is_told_in_its_own_sentence_and_never_by_the_text_every_turn_
     assert rec.took_up[0].text == held["bbbbbbbbbbbb2222"]  # S-1.8: the short text stays free of the quote
     text = prime_text([act(1, "woke: need:learning x | no move")], [rec])
     assert text.count("I will look at the lamp again") == 2 and "harness_turn_trace" not in text
-    assert "(a promise; still held at the last thought told here)" in text
+    assert "(a promise; still held at the last thought here whose words were kept)" in text
 
 
 def test_a_promise_is_never_told_without_what_became_of_it():
@@ -189,9 +189,68 @@ def test_a_question_s_concern_closes_the_same_way_in_both_groups():
             state = close_concern(state, state.concerns[0], end=end, now=AT, note=f"{end}: x")
             [r] = state.concern_record
             assert r.end == ("settled" if arm == "treated" else end)
-            row = {**act(5, r.note, verb="predict", ref=f"prime_concern:{cid}"), "asked_about": True}
+            row = {**act(5, r.note, verb="predict", ref=f"prime_concern:{cid}"), "asked_refs": [f"prime_concern:{cid}"]}
             texts[arm] = prime_text([act(1, "woke: need:learning x | no move"), row], [reading(1, "Calm.")])
         assert texts["treated"] == texts["control"] and "that could show how a blind test went" in texts["control"]
+
+
+@pytest.mark.parametrize("head, code", [("a chat with Juniper turn (t1) answered my concern: x", "concern_answered"),
+                                        ("my concern ran out: x", "concern_lapsed")])
+def test_a_thought_woken_by_something_a_question_was_about_is_held_back(head, code):
+    """Review of 20340f564d: a sent question can settle the concern, so only a held-back one could wake Prime like this."""
+    from orion.prime.wake import wake_fields, wake_note, change
+
+    ref = "prime_concern:aaaaaaaaaaaa1111"
+    changes = [change("my letter", code="letter_written", ref=None, at=AT), change(head, code=code, ref=ref, at=AT)]
+    words = reading(1, "Juniper told me about the violet zebra.")
+    for order in (changes, changes[::-1]):  # the first reason, or one of the others
+        row = act(1, f"woke: {order[0].text} | concerns +0 -0 kept 1 | no move{wake_note(wake_fields(order))}")
+        plain = prime_text([row], [words])
+        assert "violet zebra" in plain and "answered" not in plain and "ran out" not in plain
+        held = prime_text([{**row, "asked_refs": [ref]}], [words])
+        assert "zebra" not in held and "(1 more thought of mine held back" in held and "act:act_1" not in held
+        assert "What I was still holding at the end is not listed" in held
+
+
+@pytest.mark.parametrize("said", [
+    "It was the control.", "My question did not go out.", "My question about the lamp was withheld.", "It wasn't sent.",
+    "They held it back.", "My question about the lamp went out.", "My signal was sent."])
+def test_a_sentence_that_says_how_a_test_went_is_left_out(said):
+    assert ws.unblinded(f"A calm day. {said}") == f"A calm day. {ws.ARM_MARK}"
+
+
+@pytest.mark.parametrize("said", ["I feel in control.", "Juniper went out to the garden.", "I sent Juniper a note.", "One question stays open."])
+def test_ordinary_sentences_are_kept(said):
+    assert ws.unblinded(said) == said
+
+
+def test_a_thought_that_changed_something_is_never_counted_as_quiet():
+    text = prime_text([act(1, "woke: need:learning x | concerns +1 -1 kept 0 | no move"),
+                       act(2, "woke: need:learning x | concerns +0 -0 kept 1 | move regulate slow curiosity for 4 h: 'x'", minutes=5),
+                       act(3, "woke: need:learning x | concerns +0 -0 kept 1 | move refused: curiosity already has a focus", minutes=9)])
+    assert "2 more thoughts changed something this record cannot show: 12:00, 12:05." in text
+    assert "1 more thought changed nothing: 12:09." in text and "curiosity" not in text
+
+
+def test_a_promise_that_closed_points_at_its_line_and_one_asked_about_says_nothing():
+    cid, lead = "bbbbbbbbbbbb2222", "a promise I made in a chat with Juniper"
+    first = reading(1, "Yes.", before={}, after={cid: lead}, added=[cid], promises={cid: f'{lead}: "I will look"'})
+    took = act(1, f"woke: need:learning x | concerns +1 -0 kept 0 | move take_on {cid}: 'now'")
+    ref = f"prime_concern:{cid}"
+    shut = act(2, "settled: answered in a chat", verb="predict", ref=ref, minutes=5)
+    text = prime_text([took, shut], [first])
+    assert "(a promise; how it ended has its own line)" in text and "I answered " in text and "no record says" not in text
+    assert "I chose to take on " in text and "no record of this day shows it started" in text  # the ledger refused the act
+    silent = act(2, "no producer close within horizon", verb="predict", ref=ref, minutes=5)
+    assert "it closed this day, and no line here says how" in prime_text([took, silent], [first])
+    asked = [prime_text([{**r, "asked_refs": [ref]} for r in rows], [first]) for rows in ([took, shut], [took])]
+    assert asked[0] == asked[1] and "what became of it is not told" in asked[0]
+
+
+def test_commits_that_could_not_be_read_are_said():
+    m = asyncio.run(gather_orion_day(fx.FakeConn(), DAY))
+    pr = BuiltPrV1(number=12, title="Add a lamp", state="merged", opened_by="x", made_with_unread=True)
+    assert "who the commits were made with could not be read" in ws.built_section(BuiltDayV1(prs=[pr]), m)
 
 
 def test_what_is_still_held_is_named_by_the_thought_it_belongs_to():

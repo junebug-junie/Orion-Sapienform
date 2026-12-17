@@ -34,6 +34,7 @@ on:
       - "orion/memory/episode/name_aliases.py"
       - "orion/memory/episode/tests/test_name_aliases.py"
       - "services/orion-durable-runs/tests/test_core_page_fold_referents.py"
+      - "services/orion-durable-runs/tests/test_core_page_fold_removed_facts.py"
       - "orion/memory/lived_memory.py"
       - "orion/memory/tests/test_mesh_edge.py"
       - "scripts/core_page_dry_run.py"
@@ -70,6 +71,7 @@ on:
       - "orion/memory/episode/name_aliases.py"
       - "orion/memory/episode/tests/test_name_aliases.py"
       - "services/orion-durable-runs/tests/test_core_page_fold_referents.py"
+      - "services/orion-durable-runs/tests/test_core_page_fold_removed_facts.py"
       - "orion/memory/lived_memory.py"
       - "orion/memory/tests/test_mesh_edge.py"
       - "scripts/core_page_dry_run.py"
@@ -116,7 +118,7 @@ jobs:
             orion/memory/episode/tests/test_name_aliases.py
       - name: orion-durable-runs nightly fold tick
         working-directory: services/orion-durable-runs
-        run: python -m pytest -q -p no:cacheprovider tests/test_core_page_fold.py tests/test_core_page_fold_referents.py
+        run: python -m pytest -q -p no:cacheprovider tests/test_core_page_fold.py tests/test_core_page_fold_referents.py tests/test_core_page_fold_removed_facts.py
 
   cortex-exec:
     name: page:juniper on the grounding capsule (orion-cortex-exec)

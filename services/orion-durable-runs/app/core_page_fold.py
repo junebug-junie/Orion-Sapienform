@@ -41,11 +41,11 @@ from zoneinfo import ZoneInfo
 from orion.memory.pages import juniper as _juniper
 from orion.memory.pages.registry import FOLD_SPECS, selected_specs  # noqa: F401 -- re-exported for main.py
 from orion.memory.pages.fold import (
-    CURRENT_PAGE_SQL, MAX_VERSION_SQL, PRODUCED_BY, FoldSpec, PageCheck, current_page_from_row, handle_map,
+    CURRENT_PAGE_SQL, MAX_VERSION_SQL, PERSON_FACT_KIND, PRODUCED_BY, FoldSpec, PageCheck, current_page_from_row, handle_map,
     retry_note, with_retry_note,
 )
 from orion.memory.pages.guard import (
-    GuardReport, PageVersion, PinCheck, Veto, drop_vetoed, guard_report, page_refs, page_sentences, pin_check, pin_note, pin_retry_note, pins_for,
+    GuardReport, PageVersion, PinCheck, Veto, drop_removed, drop_vetoed, guard_report, page_refs, page_sentences, pin_check, pin_note, pin_retry_note, pins_for,
     veto_check, veto_note, veto_retry_note,
 )
 from orion.memory.pages.referents import (
@@ -55,8 +55,8 @@ from orion.memory.pages.referents import (
 from orion.memory.pages.guard_sql import (
     ATTEMPT_INSERT_SQL, ATTEMPTS_TODAY_SQL, VETO_REFUSED_TODAY_SQL, GUARD_UPSERT_SQL, TICK_UPSERT_SQL, VETO_TABLE_MISSING,
     VETO_VALVE_SQL, HISTORY_SQL, PROMPT_QUOTES_SQL, RECORD_SQL, REVIEWED_BEFORE_SQL, REVIEWED_SQL, LAST_ATTEMPT_BEFORE_SQL,
-    HER_WORDS_UNREADABLE, VETO_NEWEST_SQL, VETO_SQL, episode_ids, error_counts, error_kinds, guard_row,
-    history_params, ids_by_kind, prompt_quotes_from_rows,
+    HER_WORDS_UNREADABLE, REMOVED_FACT_PAGE_ALL_DROPPED, REMOVED_FACT_SENTENCES_DROPPED, VETO_NEWEST_SQL, VETO_SQL,
+    episode_ids, error_counts, error_kinds, facts_to_check, gone_refs, guard_row, history_params, ids_by_kind, prompt_quotes_from_rows,
     records_from_rows, versions_from_rows, vetoes_from_rows, with_prompt_quotes,
 )
 
@@ -129,6 +129,8 @@ class FoldResult:
     # stored-page sentences that named one as two and were kept out of the prompt.
     name_aliases: int = 0
     alias_sentences_dropped: int = 0
+    # Issue #5328: stored-page sentences that cite a removed person fact, kept out of the prompt.
+    removed_fact_sentences_dropped: int = 0
 
     def as_dict(self, *, with_text: bool = True) -> dict[str, Any]:
         out = dict(self.__dict__)
@@ -393,6 +395,12 @@ class CorePageFolder:
         if not sources:
             result.decision = "no_sources"
             return result
+        try:
+            gone = await self._gone_facts(current, sources, now)
+        except Exception as exc:  # noqa: BLE001 -- cannot tell what was removed: never fold on a guess
+            result.decision, result.error = "db_unreadable", f"{type(exc).__name__}: {exc}"[:300]
+            logger.warning("core_page_fold_db_unreadable page=%s %s", self.spec.concept_id, result.error)
+            return result
         handles = handle_map(sources)
         note = self._retry_note[1] if self._retry_note and self._retry_note[0] == today else None
         pin_quotes = bool(getattr(s, "core_page_pin_quotes", True))
@@ -410,8 +418,14 @@ class CorePageFolder:
             result.notes.append(NAME_ALIASES_UNREADABLE)
         # The stored page is fed back as "my current page": a sentence on it that names one referent as two
         # would be copied again (#4428), so the prompt never sees it. Pins still read the whole stored page.
-        shown, result.alias_sentences_dropped = prompt_current(current, aliases, sources)
-        result.notes.extend(drop_notes(current, shown, result.alias_sentences_dropped))
+        # The same goes for a sentence that cites a person fact since removed (#5328).
+        kept, result.removed_fact_sentences_dropped = drop_removed(current, gone)
+        if result.removed_fact_sentences_dropped:
+            result.notes.append(REMOVED_FACT_SENTENCES_DROPPED)
+            if kept is None:
+                result.notes.append(REMOVED_FACT_PAGE_ALL_DROPPED)
+        shown, result.alias_sentences_dropped = prompt_current(kept, aliases, sources)
+        result.notes.extend(drop_notes(kept, shown, result.alias_sentences_dropped))
         prompt = self.spec.prompt(sources, shown)
         for line in (alias_note(aliases), veto_note(vetoes), pin_note(pins, fallback=pins.fallback), note):
             prompt = with_retry_note(prompt, line)
@@ -551,6 +565,17 @@ class CorePageFolder:
             await self._store_guard(report, hist.entry_id, now, result)
         logger.info("core_page_veto_fallback %s", json.dumps(result.as_dict(with_text=False)))
         return result
+
+    async def _gone_facts(self, current: Any, sources: list, now: datetime) -> set[str]:
+        """The person facts the stored page cites that are no longer live (issue #5328). Raises when the
+        database cannot say."""
+        refs = facts_to_check(current.content, sources) if current is not None else []
+        if not refs:
+            return set()
+        async with self.pool.connection() as conn:
+            rows = [dict(r) for r in await (await conn.execute(
+                RECORD_SQL[PERSON_FACT_KIND], {"ids": ids_by_kind(refs)[PERSON_FACT_KIND]})).fetchall()]
+        return gone_refs(refs, rows, now)
 
     async def _with_her_words(self, sources: list, result: FoldResult) -> list:
         """Episode sources with their verified chat_prompt evidence quotes (Juniper's own words), so the

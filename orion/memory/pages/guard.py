@@ -56,12 +56,12 @@ from __future__ import annotations
 
 import difflib
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Collection, Iterable, Mapping, Protocol, Sequence
 
 from orion.memory.pages.fold import (
-    _STORED_CITE, _clean, _norm, quoted_spans, render_text, split_sentences,
+    _STORED_CITE, CurrentPage, _clean, _norm, quoted_spans, render_text, split_sentences,
 )
 
 GUARD_VERSION = 1
@@ -447,11 +447,30 @@ def drop_vetoed(content: str, vetoes: Sequence[Veto]) -> tuple[str, int]:
     return drop_sentences(content, lambda piece: not veto_check(piece, vetoes).ok)
 
 
+def drop_removed(current: CurrentPage | None, gone: Collection[str]) -> tuple[CurrentPage | None, int]:
+    """The stored page as the fold prompt should see it once records it cites were removed (issue #5328),
+    and how many sentences were left out. A sentence citing any ref in ``gone`` goes, whole: handed back
+    as "my current page", the model copies the claim and cites live records that do not say it. What the
+    live records still support is written again from them. None when no sentence is left.
+
+    Cites are read as ``page_sentences`` reads them, so one written after the period counts for the
+    sentence before it."""
+    if current is None or not gone:
+        return current, 0
+    refused = {_norm(s.text) for s in page_sentences(current.content) if set(s.refs) & set(gone)}
+    content, dropped = drop_sentences(
+        current.content, lambda piece: _norm(_clean(_STORED_CITE.sub("", piece))) in refused)
+    if not dropped:
+        return current, 0
+    return (replace(current, content=content) if content.strip() else None), dropped
+
+
 def drop_sentences(content: str, refuse: Callable[[str], bool]) -> tuple[str, int]:
     """``content`` (a stored page) without the sentences ``refuse`` says yes to. ``refuse`` sees one
     sentence with its stored cites. Every other sentence stays word for word with its cites.
-    Returns (new content, sentences dropped). Shared by the veto fallback and the name-alias drop
-    (issue #4428: a stored sentence that names one referent as two is not handed back to the fold)."""
+    Returns (new content, sentences dropped). Shared by the veto fallback, the removed-fact drop
+    (``drop_removed``) and the name-alias drop (issue #4428: a stored sentence that names one referent
+    as two is not handed back to the fold)."""
     out_lines: list[str] = []
     dropped = 0
     for line in (content or "").splitlines():

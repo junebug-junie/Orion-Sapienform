@@ -139,6 +139,8 @@ def test_change_signal_uses_the_read_filter_and_the_prompt_drops_dead_rows():
                 await conn.execute("UPDATE person_fact SET removed_at = %s WHERE fact_id = 'f1'", (NOW,))
             again = await _folder(pool, prompts).tick_once()
             assert again.decision != "no_new_sources"
+            # ... and the stored sentence that cites it is not handed back (issue #5328).
+            assert again.removed_fact_sentences_dropped == 1 and "Old page" not in prompts[-1]
         finally:
             await _teardown(pool, schema)
 

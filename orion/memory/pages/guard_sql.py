@@ -33,7 +33,9 @@ from dataclasses import replace
 from orion.memory.pages.fold import (
     EPISODE_MEMORY_KIND, PERSON_FACT_KIND, PRODUCED_BY, STANCE_KIND, PageSource, juniper_words,
 )
-from orion.memory.pages.guard import EPOCH, GUARD_VERSION, GuardReport, PageVersion, RecordState, Veto
+from orion.memory.pages.guard import (
+    EPOCH, GUARD_VERSION, GuardReport, PageVersion, RecordState, Veto, page_refs,
+)
 
 HISTORY_SQL = (
     "SELECT version, content, created_at FROM self_concept_history "
@@ -240,6 +242,24 @@ def records_from_rows(refs: Iterable[str], rows: Iterable[Mapping[str, Any]]) ->
             ref = f"{kind}:{rid}"
             out[ref] = found.get(ref) or RecordState(ref=ref, gone_at=EPOCH)
     return out
+
+
+# Fold notes (memory_page_fold_attempt.error_kinds): stored sentences citing a removed person fact were
+# left out of the prompt (issue #5328), and whether that left nothing of the stored page.
+REMOVED_FACT_SENTENCES_DROPPED = "removed_fact_sentences_dropped"
+REMOVED_FACT_PAGE_ALL_DROPPED = "removed_fact_page_all_dropped"
+
+
+def facts_to_check(content: str, sources: Iterable[PageSource]) -> list[str]:
+    """The person facts a stored page cites that this fold did not read: the only ones that can be
+    removed. Look them up with ``RECORD_SQL[PERSON_FACT_KIND]``, then ``gone_refs``."""
+    live = {src.ref for src in sources}
+    return [r for r in page_refs(content) if r.startswith(f"{PERSON_FACT_KIND}:") and r not in live]
+
+
+def gone_refs(refs: Iterable[str], rows: Iterable[Mapping[str, Any]], at: datetime) -> set[str]:
+    """Which of ``refs`` are no longer servable, from their RECORD_SQL rows. A ref with no row is gone."""
+    return {ref for ref, rec in records_from_rows(refs, rows).items() if not rec.servable_at(at)}
 
 
 def vetoes_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[Veto]:

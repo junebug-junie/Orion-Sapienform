@@ -521,3 +521,21 @@ def test_drop_vetoed_keeps_a_cite_that_opens_a_line():
     before = [(s.text, s.refs) for s in page_sentences(page)]
     assert n == 1 and [(s.text, s.refs) for s in page_sentences(new)] == [before[0], before[2]]
     assert before[0][1] == ["episode_memory:a"]
+
+
+# --------------------------------------------------------------------------- removed facts (issue #5328)
+
+
+def test_drop_removed_reads_a_cite_after_the_period_as_the_sentence_before():
+    from orion.memory.pages.fold import CurrentPage
+    from orion.memory.pages.guard import drop_removed
+
+    page = CurrentPage(version=3, content=(
+        "She sings. [person_fact:live] Rowan plays the cello. [person_fact:gone, episode_memory:e1] "
+        "She bakes [person_fact:live].\n\nHe plays it daily [person_fact:gone]. She reads [episode_memory:e1]."))
+    shown, dropped = drop_removed(page, {"person_fact:gone"})
+    assert dropped == 2 and shown.version == 3
+    assert shown.content == ("She sings. [person_fact:live] She bakes [person_fact:live].\n\n"
+                             "She reads [episode_memory:e1].")
+    assert drop_removed(page, set()) == (page, 0)
+    assert drop_removed(None, {"person_fact:gone"}) == (None, 0)

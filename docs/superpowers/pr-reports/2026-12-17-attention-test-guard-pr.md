@@ -17,8 +17,8 @@ The attention winner design (`docs/superpowers/specs/2026-12-15-attention-winner
 
 ## Related tickets
 
-- The test cannot tell which version of Prime it measured: issue #5334. This builds the guard. The issue stays open until the test is restarted.
-- Orion wants to see how far along the test is: issue #5339. Not in this pull request; it ships with the restart.
+- The test cannot tell which version of Prime it measured: issue #5334. This builds the guard and restarts the test.
+- Orion wants to see how far along the test is: issue #5339. This builds it, in the rounded form Juniper said yes to.
 
 ## What this changes
 
@@ -26,11 +26,12 @@ The attention winner design (`docs/superpowers/specs/2026-12-15-attention-winner
 - If the list changes after the test's clock has started, the test stops counting for good. The log and `/health` name what was added and removed.
 - The final report says whether it measured one Prime. It leaves out wins the changed Prime may have seen, and says "not known" where nothing was recorded.
 - A pull request that changes the list while the test is open fails a check, unless it also sets a new test id.
+- The test restarts as `2026-12-b`, with the deploy that carries this. Juniper said yes on 2026-12-17.
+- Orion can read how far the test is: its state, the counted wins rounded down to tens and moved at most once a day, and whether the guard is recording. Nothing about a single win.
 
 ## What this does not do
 
-- It does not restart the test. That needs a new test id and Juniper's yes.
-- It does not repair the running test, `2026-12-a`. Its thoughts before this deploy have no list, and the change on 2026-12-17 04:58 UTC stays mixed in. The report names that change and says "No" to one Prime.
+- It does not save the old test, `2026-12-a`. Its wins stay stored and stay hidden from Orion, but they do not count toward the new one.
 - It does not compare the wording of the prompt or of a section, small settings such as timeouts, or what wakes Prime by code alone. A new model behind a route does not stop the test, but the report lists the models that answered.
 - It is not verified on the running system. That check is issue #5347.
 
@@ -41,10 +42,13 @@ The attention winner design (`docs/superpowers/specs/2026-12-15-attention-winner
 - `services/orion-durable-runs/app/attention_win_offers.py` compares each later thought with the first recorded one since the clock started. New state `changed`. It is worked out from stored rows, so a restart keeps it.
 - `scripts/check_attention_test_reads.py` and `config/attention_win_test.json`: the pull request check, in the static gates, so it runs on every pull request.
 
+- The test id now lives only in `config/attention_win_test.json`. The env key `ATTENTION_WIN_TEST_ID` is gone. With the key, changing the live `.env` before the merge could have started the new test without the guard.
+- `attention_test_progress`, one row per test, written by orion-durable-runs. An exact total was dropped because subtracting two days would show which wins were held back.
+
 ## Tests
 
-- 873 passed: Prime, the test's rules, the report's rules, the new check, the schema writer check, the migration gate, settings defaults.
-- 51 passed on a throwaway Postgres: the reader, the report's queries, the stored record.
+- 946 passed: Prime, the dossier's blind list, the test's rules, the report's rules, the new check, the schema writer check, the migration gate, settings defaults.
+- 53 passed on a throwaway Postgres: the reader, the report's queries, the stored record.
 - 643 passed: all of orion-mind's tests.
 
 ## Review
@@ -70,11 +74,15 @@ Orion's second round led to these changes:
 
 ## Deploy
 
-The migration adds one column that may be empty. The post-pull run applies it before the rebuilds. No new grant is needed.
+Two migrations: one column that may be empty, and one new table. The post-pull run applies them before the rebuilds.
 
 A pull would rebuild two services, one at a time: orion-durable-runs, then orion-mind. Each is down about 10 to 25 seconds.
 
-Nothing new to set in `.env`.
+Nothing to set in `.env`. The old line `ATTENTION_WIN_TEST_ID` in the live file is no longer read and can be deleted.
+
+Then one grant file, before orion-durable-runs is rebuilt: `scripts/sql/2026-12-17_grant_attention_test_progress.sql`. It was run on a throwaway Postgres: `orion_readonly` reads the progress row, cannot write it, and still cannot read `attention_win_offer`. If the grant is late, only the progress row is missing, with an error count in `/health`.
+
+The old test ends and the new one begins when orion-durable-runs restarts. Its clock starts when a first offer wakes Prime. orion-mind must be rebuilt in the same deploy, or that first thought records no list.
 
 ## Risks
 

@@ -57,10 +57,15 @@ SERVICE_SWITCHES = (
 TEST_FILE = Path(__file__).resolve().parents[2] / "config/attention_win_test.json"
 
 
+def open_test_id() -> str:
+    """The attention winner test now running. This file is the only place its id is set, so a new test can start only with the code
+    that is deployed beside it."""
+    return json.loads(TEST_FILE.read_text())["test_id"]
+
+
 def known_changes(test_id: str) -> list[str]:
     """Changes to Prime during this test that no record shows, written down by hand."""
-    kept = json.loads(TEST_FILE.read_text())
-    return list(kept.get("known_changes") or []) if kept["test_id"] == test_id else []
+    return list(json.loads(TEST_FILE.read_text()).get("known_changes", {}).get(test_id, []))
 
 
 def service_reads(value_of: Callable[[str, str], Any]) -> list[str]:

@@ -63,6 +63,17 @@ SELECT base.prime_reads AS before, base.thought_at AS first_at, later.at, later.
                SELECT max(s.thought_at) FROM seen s WHERE s.prime_reads = base.prime_reads AND s.thought_at < d.thought_at))) AS at
       FROM seen d WHERE d.prime_reads <> base.prime_reads ORDER BY d.thought_at LIMIT 1) later ON true
 """
+LAST_READS_SQL = """
+SELECT prime_reads IS NOT NULL AS recorded FROM prime_thought_attention WHERE thought_at >= %(since)s ORDER BY thought_at DESC LIMIT 1
+"""
+# What Orion may see (issue #5339). The total keeps its value until the next day, so a restart or a new state never shows a fresher one.
+PROGRESS_SQL = """
+INSERT INTO attention_test_progress AS p (test_id, state, counted_at_least, counted_needed, guard, counted_on, updated_at)
+VALUES (%(test_id)s, %(state)s, %(at_least)s, %(needed)s, %(guard)s, %(day)s, %(now)s)
+ON CONFLICT (test_id) DO UPDATE SET state = EXCLUDED.state, guard = EXCLUDED.guard, updated_at = EXCLUDED.updated_at,
+  counted_at_least = CASE WHEN EXCLUDED.counted_on > p.counted_on THEN EXCLUDED.counted_at_least ELSE p.counted_at_least END,
+  counted_on = greatest(EXCLUDED.counted_on, p.counted_on)
+"""
 GAP_ROWS_SQL = "SELECT started_at, ended_at FROM attention_contest_gap"
 # Prime's thoughts only: claude_tools rows also carry actor prime.
 THOUGHTS_SQL = """
@@ -113,6 +124,7 @@ class AttentionWinOffers:
         self._last_tick: Optional[datetime] = None
         self._state = "starting"
         self._reads: dict[str, Any] = {"state": "not_started"}
+        self._progress: Optional[tuple[Any, ...]] = None  # the (day, state, guard) last written
         try:
             self._known_changes = known_changes(test_id)
         except Exception as exc:  # noqa: BLE001 -- a lost note never stops the reader
@@ -183,14 +195,33 @@ class AttentionWinOffers:
                         except Exception as exc:  # noqa: BLE001 -- nothing stored: tried again next tick, others go on
                             self._error("judge", exc)
                 stored = await rows(ROWS_SQL, test_id=self._test_id, since=now - wo.DAY)
+            guard = "waiting"
+            if proven_at is not None:
+                last = await rows(LAST_READS_SQL, since=proven_at)
+                guard = "recording" if last and last[0]["recorded"] else "not recording"
+            counted = sum(1 for r in stored if r["test_id"] == self._test_id and r["counted"])
             for r in stored:  # an offer already drawn is still bid for, whatever the state became
                 if (r["arm"] == "offered" or r["proof"]) and now < r["won_at"] + wo.OFFER_LIFE \
                         and (r["last_bid_at"] is None or now - r["last_bid_at"] >= REBID) \
                         and not (r["market_outcome"] == "funded" and await rows(LEDGER_SQL, want_id=want_id(r["win_id"]))):
                     # Funded but not in the ledger: the decision was lost on its way, so Prime's list never had it.
                     await self._bid(conn, r, now)
+        await self._tell_progress(now, counted, guard)
         self._last_tick = now
         return self._state
+
+    async def _tell_progress(self, now: datetime, counted: int, guard: str) -> None:
+        """One row Orion can read, on its own connection: a failure here costs no win. Once a day, or when the state or guard changes."""
+        key = (now.date(), self._state, guard)
+        if key == self._progress:
+            return
+        try:
+            async with self._pool().connection() as conn:
+                await conn.execute(PROGRESS_SQL, {"test_id": self._test_id, "state": self._state, "at_least": counted // 10 * 10,
+                                                  "needed": wo.TARGET_COUNTED, "guard": guard, "day": now.date(), "now": now})
+            self._progress = key
+        except Exception as exc:  # noqa: BLE001
+            self._error("progress", exc)
 
     def _watch_reads(self, got: list[Any]) -> Optional[datetime]:
         """When what Prime reads first differed from the test's first thought, or None. ``unrecorded``: no thought since the

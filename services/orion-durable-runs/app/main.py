@@ -885,11 +885,17 @@ async def lifespan(app: FastAPI):
                 logger.warning("attention_win_reader_not_started reason=%s", "no_market" if market is None else "no_db")
             else:
                 from app.attention_win_offers import AttentionWinOffers
+                from orion.prime.reads import open_test_id
 
-                attention_wins = AttentionWinOffers(
-                    test_id=_settings.attention_win_test_id, tick_sec=_settings.attention_win_offers_tick_sec,
-                    pool_getter=lambda: _checkpointer_cm, market_getter=lambda: market)
-                _attention_wins_task = asyncio.create_task(attention_wins.run(_stop))
+                try:
+                    test_id = open_test_id()
+                except Exception as exc:  # noqa: BLE001 -- no test is better than one under a made-up id
+                    logger.error("attention_win_reader_not_started reason=no_test_id err=%s", type(exc).__name__)
+                else:
+                    attention_wins = AttentionWinOffers(
+                        test_id=test_id, tick_sec=_settings.attention_win_offers_tick_sec,
+                        pool_getter=lambda: _checkpointer_cm, market_getter=lambda: market)
+                    _attention_wins_task = asyncio.create_task(attention_wins.run(_stop))
         if _settings.orion_core_pages_enabled:
             if rpc_bus is None and _checkpointer_cm is None:
                 logger.warning("core_page_fold_not_started reason=no_bus_no_db (nothing can record it)")

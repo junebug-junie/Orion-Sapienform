@@ -38,11 +38,10 @@ from attention_win_replay import literal  # noqa: E402
 from orion.attention import win_offers as wo  # noqa: E402
 from orion.attention import win_report as wr  # noqa: E402
 from orion.attention import world_first as wf  # noqa: E402
-from orion.prime.reads import known_changes  # noqa: E402
+from orion.prime.reads import known_changes, open_test_id  # noqa: E402
 from orion.evals.leased_llm import OPERATOR_LANES, LaneRecalled, operator_lane  # noqa: E402
 from orion.substrate.prediction_error_freshness import node_signal_label  # noqa: E402
 
-TEST_ID = "2026-12-a"                # ATTENTION_WIN_TEST_ID
 SETTLE = timedelta(hours=1)          # after the last window closes: late ledger writes
 VERB = "attention_win_match"
 GRADER_MODEL = "27B"                 # the design fixes the local 27B
@@ -502,7 +501,7 @@ if __name__ == "__main__":
     mode.add_argument("--guard-check", action="store_true", help="would the test stop if Prime changed? Reads only; safe while it runs")
     mode.add_argument("--rehearse", action="store_true", help="grade made-up moves on the real path; safe while the test runs")
     mode.add_argument("--final", action="store_true")
-    p.add_argument("--test-id", default=TEST_ID)
+    p.add_argument("--test-id", default=open_test_id())
     p.add_argument("--out", type=Path)
     p.add_argument("--grader-model", default=GRADER_MODEL, help="part of the model's name; the report prints the full name")
     p.add_argument("--grader-lane", default=GRADER_LANE, choices=sorted(OPERATOR_LANES), help="the GPU seat that runs that model")

@@ -6,13 +6,11 @@ the running test stops itself on deploy (services/orion-durable-runs/app/attenti
 This is the early warning. config/attention_win_test.json holds the open test's id and what Prime reads. It fails when:
 
 1. the code and the .env_example of orion-mind and orion-durable-runs give another list than that file;
-2. that file, orion-durable-runs' .env_example and evals/attention_win_report.py name different test ids;
-3. the file's list differs from --base (default origin/main) under the same test id, while the test is open there.
-
-4. a pull request closes the test ("open": false) and changes the list at once.
+2. the file's list differs from --base (default origin/main) under the same test id, while the test is open there;
+3. a pull request closes the test ("open": false) and changes the list at once.
 
 A new test id starts the test again, so it needs Juniper's yes. After the test has ended, set "open" to false in a pull request of its
-own: from then on only 2 is checked.
+own: from then on nothing is checked.
 --write puts the list the code gives now into the file. Static: no database. Exit 0 clean, 1 problem, 2 could not check.
 """
 from __future__ import annotations
@@ -50,29 +48,21 @@ def reads_now(repo: Path = REPO_ROOT) -> list[str]:
                    *service_reads(lambda _, key: service.get(key, ""))})
 
 
-def ids_now(repo: Path = REPO_ROOT) -> dict[str, str]:
-    report = (repo / "services/orion-durable-runs/evals/attention_win_report.py").read_text()
-    found = re.search(r'^TEST_ID = "([^"]+)"', report, re.M)
-    return {"services/orion-durable-runs/.env_example ATTENTION_WIN_TEST_ID":
-            env_example(repo / "services/orion-durable-runs/.env_example").get("ATTENTION_WIN_TEST_ID", ""),
-            "services/orion-durable-runs/evals/attention_win_report.py TEST_ID": found.group(1) if found else ""}
-
-
 def _diff(old: list[str], new: list[str]) -> str:
     return f"added {sorted(set(new) - set(old)) or 'nothing'}, removed {sorted(set(old) - set(new)) or 'nothing'}"
 
 
-def problems(here: dict[str, Any], base: Optional[dict[str, Any]], reads: list[str], ids: dict[str, str]) -> list[str]:
+def problems(here: dict[str, Any], base: Optional[dict[str, Any]], reads: list[str]) -> list[str]:
     from orion.prime.attention_line import READS_CAP
 
-    out = [f"{where} is {got!r}, but {FILE} says {here['test_id']!r}" for where, got in ids.items() if got != here["test_id"]]
+    out = []
     if len(reads) > READS_CAP - 10:  # room for a section the list does not foresee
         out.append(f"Prime reads {len(reads)} named things. Past {READS_CAP} a thought's list is not recorded, so the guard goes blind. "
                    "Raise READS_CAP in orion/prime/attention_line.py, and deploy orion-durable-runs before orion-mind.")
     if here["open"] and reads != here["prime_reads"]:
         out.append(f"what Prime reads is not what {FILE} says ({_diff(here['prime_reads'], reads)}). Deploying this stops the running "
-                   "attention winner test. If that is meant: run this script with --write, and set a new test id in the file, "
-                   "orion-durable-runs' .env_example and settings.py, and the report's TEST_ID. That restarts the test, so ask Juniper.")
+                   "attention winner test. If that is meant: run this script with --write, and set a new test id in the file. "
+                   "That restarts the test on deploy, so ask Juniper.")
     same_test = base is not None and base["open"] and here["test_id"] == base["test_id"]
     if same_test and not here["open"] and reads != base["prime_reads"]:
         out.append(f"this closes test {base['test_id']!r} and changes what Prime reads ({_diff(base['prime_reads'], reads)}) at once. Close "
@@ -116,7 +106,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     except RuntimeError as exc:
         print(f"could not check: {exc}", file=sys.stderr)
         return 2
-    found = problems(here, base, reads, ids_now())
+    found = problems(here, base, reads)
     for line in found:
         print(f"FAIL {line}")
     if not found:

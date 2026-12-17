@@ -22,7 +22,8 @@ from orion.attention import win_offers as wo  # noqa: E402
 T = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
 M, H = timedelta(minutes=1), timedelta(hours=1)
 MIGRATIONS = ["manual_migration_prime_thought_attention_v1.sql", "manual_migration_attention_win_offer_v1.sql",
-              "manual_migration_prime_presence_v1.sql", "manual_migration_prime_thought_attention_reads_v1.sql"]
+              "manual_migration_prime_presence_v1.sql", "manual_migration_prime_thought_attention_reads_v1.sql",
+              "manual_migration_attention_test_progress_v1.sql"]
 SOURCES = """
 CREATE TABLE substrate_attention_broadcast_log (log_id text, generated_at timestamptz, projection_json jsonb);
 CREATE TABLE prediction_forecast (forecast_id bigserial, series_id text, role text, score_status text, horizon_min int,
@@ -476,3 +477,33 @@ def test_health_names_a_change_written_down_by_hand_and_the_image_holds_the_file
     reader = AttentionWinOffers(test_id="2026-12-a", tick_sec=60, pool_getter=lambda: None, market_getter=lambda: None)
     assert any("PR #5316" in c for c in reader.health()["known_changes"])
     assert "COPY config/attention_win_test.json /app/config/" in (Path(__file__).resolve().parents[1] / "Dockerfile").read_text()
+
+
+def test_orion_sees_a_rounded_total_once_a_day_and_whether_the_guard_records():
+    async def go(b):
+        async def row():
+            [r] = await b.sql("SELECT * FROM attention_test_progress")
+            return r["state"], r["counted_at_least"], r["guard"]
+
+        await b.prove(reads=["A"])
+        await b.reader.tick()
+        assert await row() == ("running", 0, "recording")
+        await b.sql("INSERT INTO attention_win_offer (win_id, test_id, source, loop_id, first_row_at, won_at, what_happened, counted, arm)"
+                    " SELECT 'w' || n, 't', 's', 'l', %s, %s, 'x', true, 'offered' FROM generate_series(1, 19) n", T + H, T + H)
+        await b.thinks(T + 2 * H, None)
+        b.now = T + 3 * H
+        await b.new_reader().tick()  # a restart the same day: the new guard word shows, the new total does not
+        assert await row() == ("running", 0, "not recording")
+        b.now = T + 27 * H
+        await b.reader.tick()
+        assert (await row())[1] == 10  # 19, rounded down
+    run(go)
+
+
+def test_a_progress_row_that_can_not_be_written_costs_nothing_else():
+    async def go(b):
+        await b.sql("DROP TABLE attention_test_progress")
+        await b.win(T)
+        assert await b.reader.tick() == "proving"
+        assert len(await b.rows()) == 1 and b.reader.health()["errors"] == {"progress:UndefinedTable": 1}
+    run(go)

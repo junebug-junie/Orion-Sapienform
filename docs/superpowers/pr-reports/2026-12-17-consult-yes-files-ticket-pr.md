@@ -1,0 +1,149 @@
+## Why this exists
+
+When Juniper says yes to a proposal from Orion and Claude, nothing happens: the yes is saved and no work is ever listed anywhere. She asked on 2026-12-17 that a yes "just files to the git board", and for a second button, "more discussion needed", "that also gets flagged as a ticket".
+
+## The broader arc
+
+Orion takes plumbing questions to Claude first, and Juniper gets one short brief with a yes or no question (`docs/superpowers/specs/2026-11-11-consult-claude-before-juniper-design.md`). This adds the step after her answer. Orion building an approved proposal themselves was discussed and set aside on 2026-12-17.
+
+## What came before
+
+- PR #3205 built the consult and its Yes / No / No-because buttons. This gives those buttons an effect.
+- PR #3246 recorded her answer on Orion's beliefs. That still happens, unchanged.
+- PR #3698 added the check that keeps private memory out of text that leaves the house. The ticket text goes through the same check.
+
+## Related tickets
+
+- Comments that Hub posts on this public repo are not checked for the names of people close to Juniper: issue #5319. This PR adds the function that takes those names out and uses it on these tickets only, so that issue stays open.
+
+## What this changes
+
+- A yes opens one GitHub issue, when the brief says a yes means work.
+- A new button, "Needs discussion", opens an issue marked `needs-juniper`, with an optional note from her. The brief stays open. A later yes updates that same issue, and a later no closes it.
+- Her card in Hub chat links the ticket, or says why it was not filed and offers to try again.
+- Every brief now has to say what a yes asks someone to do. She sees that line before she answers.
+- Orion sees the ticket link and her wish to discuss when they open the consult.
+
+## What this does not do
+
+- It does not start any work. It files a ticket and stops.
+- It does not file anything for a plain no, or for answers she gave before this is deployed.
+- It does not add tickets to the GitHub Project board. "The git board" was read as GitHub Issues.
+- It does not set an `area:` label. Hub cannot tell the area.
+- The name check catches listed words only. A private fact in new words could still reach a public ticket. Claude is told to put nothing private in that line.
+- It is not deployed. Whether Orion's GitHub token may create issues from Hub is UNVERIFIED until the first real answer.
+
+## Summary
+
+- `orion/consult/ticket.py`: the words of the issue, and the privacy pass. No I/O.
+- `services/orion-hub/scripts/consult_tickets.py`: claims the row, files or updates the issue, retries every 10 minutes, 12 tries for each answer.
+- Her answer is saved first. Filing runs after, in the background, and cannot lose it.
+- One consult has at most one issue, also after a lost reply, a double click or a Hub restart.
+- The issue leaves out the proofs, both positions and her reason for a no. If a privacy check cannot load, nothing is posted.
+
+## Outcome moved
+
+Before: a yes changed one database row. After: a yes leaves one ticket. Test only so far.
+
+## Current architecture
+
+`decide()` wrote `decision` on `orion_consult`. The only reader was Orion's next curiosity run.
+
+## Architecture touched
+
+Hub's consult loop, routes and card; the consult brief's contract; `dig consult`; the system prompt that orion-room-companion gives Claude.
+
+## Files changed
+
+- `orion/consult/ticket.py`, `services/orion-hub/scripts/consult_tickets.py`: new, described above
+- `orion/schemas/consult.py`, `orion/consult/core.py`: `work_if_yes`, its rule in Claude's prompt, its line in the brief
+- `orion/privacy/personal_terms.py`: `redact_terms`
+- `orion/dig/consults.py`: shows the ticket and the wish to discuss
+- `services/orion-hub/scripts/consult_loop.py`, `consult_routes.py`, `main.py`: the button, the retry, the wiring
+- `services/orion-hub/static/js/consult.js`: the card
+- `services/orion-hub/Dockerfile`: copies the hashed name list into the image
+- `services/orion-sql-db/manual_migration_orion_consult_ticket_v1.sql`: seven new columns
+- `services/orion-hub/tests/test_consult_belief_store_sql.py`: four setup errors fixed (an index built CONCURRENTLY inside a transaction)
+
+## Schema / bus / API changes
+
+- Added: `ConsultBriefV1.work_if_yes`; seven `orion_consult` columns; `POST /api/consults/{id}/discussion`; `POST /api/consults/{id}/ticket`
+- Removed: none
+- Renamed: none
+- Behavior changed: a brief without `work_if_yes` is refused, and Claude gets its usual one chance to resend it
+- Compatibility notes: an old Hub refuses the new key, so Hub must be updated before or with orion-room-companion. Old briefs still load and can still be answered.
+
+## Env/config changes
+
+- Added keys: none. Removed: none. Renamed: none. It uses `ORION_GITHUB_TOKEN` and `HUB_SESSION_ROUNDUP_GITHUB_REPO`, which Hub already has.
+- `.env_example`: one comment changed. `sync_local_env_from_example.py --check` exits ok, with 0 keys changed by this branch.
+
+## Tests run
+
+```text
+services/orion-hub: pytest tests -q, with main merged -> 6134 passed, 301 skipped, 1 failed
+  The failure is test_check_async_routes_not_blocking, which needs the repo root as its folder.
+  The gate itself, run from the root -> passes
+Consult, dig and ticket tests -> 176 passed, 1 skipped (SQL tests on temp tables in local Postgres)
+orion-static-gates.yml, its 57 test and check steps run locally -> all pass
+Code broken on purpose: the claims of the first commit (19 breaks) and of the review fixes (12 breaks)
+  -> every break turns a test red. Three tests were added or made stricter to get there.
+```
+
+## Evals run
+
+```text
+None. No eval covers consult briefs. Whether Claude fills work_if_yes well is UNVERIFIED until a real consult.
+```
+
+## Docker/build/smoke checks
+
+```text
+No image built. No browser run; the card is tested in Node with a small stand-in for the page.
+```
+
+## Review findings fixed
+
+A subagent reviewed by hand (the review skill was not available to it), then rechecked the fixes and found no new problem.
+
+- Finding: names were replaced before the private-memory check read the text, so a private sentence holding a listed name got through.
+  - Fix: the private-memory check goes first, and runs again at the end.
+  - Evidence: a test with a short private sentence that holds a listed name; it fails with the old order.
+- Finding: failures of the discussion ticket used up the tries of a later yes.
+  - Fix: each answer gets its own 12 tries.
+  - Evidence: a test on real SQL.
+- Finding: her click waited for GitHub, and a second click was ignored meanwhile.
+  - Fix: the route answers once her answer is saved; the card asks for the ticket.
+  - Evidence: card tests, including an old request that must not overwrite a newer answer.
+- Finding: after a yes, the ticket still opened with "Do not build it yet".
+  - Fix: Hub replaces its own opening line.
+  - Evidence: a test reads the top of the issue.
+- Finding: a deleted or moved issue failed forever.
+  - Fix: a deleted one is replaced for a yes. A moved one is reported, and never patched by its old number.
+  - Evidence: tests for HTTP 410 and 301.
+- Finding: the search for an existing issue read too many pages.
+  - Fix: it stops at the first page older than her answer.
+  - Evidence: a test counts the pages.
+
+## Restart required
+
+Only with Juniper's yes. The migration comes first: without its columns, every consult read in the new Hub and in `dig consult` fails. It only adds columns.
+
+```bash
+docker exec -i orion-athena-sql-db psql -U postgres -d conjourney < services/orion-sql-db/manual_migration_orion_consult_ticket_v1.sql
+scripts/safe_docker_build.sh orion-hub up -d --build
+scripts/safe_docker_build.sh orion-room-companion up -d --build
+```
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: these issues are public, and the name check knows only listed words.
+- Mitigation: the issue carries the proposal only, Claude is told to keep it free of names and private facts, and the card says the board is public.
+- Severity: low
+- Concern: the three briefs that wait for an answer have no `work_if_yes`. A yes on one files a ticket that says to read the work from the question.
+- Mitigation: none needed; the ticket says so.
+
+## PR link
+
+(added after opening)

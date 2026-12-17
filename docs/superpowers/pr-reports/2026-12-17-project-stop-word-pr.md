@@ -55,7 +55,7 @@ None.
 ## Tests run
 
 ```text
-orion/prime/tests + orion/dig/tests: ?
+orion/prime/tests + orion/dig/tests: 1199 passed, 3 skipped in 58 s (one earlier run of the same code gave no result in 8 minutes and was lost; cause not known, it did not repeat)
 orion-mind test_prime_project_concerns.py + test_prime_loop.py: 63 passed in 2.58s
 test_project_step_pg.py on a throwaway Postgres 15, with the real migrations: 1 passed
 4 deliberate breaks, each turned a test red: oldest verdict instead of newest, verdict not passed on, the old missing-table check, the note left in labels

@@ -74,7 +74,7 @@ from orion.grammar.act_cost_ids import (
     reading_hold_ids,
 )
 from orion.grammar.act_energy_fill import act_energy_cost
-from orion.grammar.acts import ACT_NOTE_MAX
+from orion.grammar.acts import ACT_NOTE_MAX, RESTING_VOID_NOTE
 from orion.grammar.promise_acts import (
     EXPIRED_NOTE as PROMISE_EXPIRED_NOTE,
     PROMISE_SIGNAL,
@@ -155,8 +155,6 @@ def act_surprise_nats(predicted: float, value: float, kl_nats: float, source: st
 # producer before the resolver records it as not produced. Covers bus + writer
 # lag only (grammar batches flush in seconds); it is not a second horizon.
 EXPIRY_GRACE_SEC = 120.0
-
-RESTING_VOID_NOTE = "void:host_resting Orion's model host was resting in this window (censored, not graded)"
 
 # (start, end) -> how much of that span Orion's model host was powered down on purpose, 0 to 1 (orion/rest_mode). Set
 # once by the process that owns the ledger (orion-sql-writer). Unset: rest is not consulted.

@@ -109,7 +109,7 @@ def test_render_speaks_plainly_and_names_unknown_answers():
     text = ro.render(out)
     assert "replica plan" in text and "RUNNING" in text and "Answers to Prime: UNKNOWN" in text
     assert ro.render(ro.build_report([], [], now=START, permutations=10)).count("has not started") == 1
-    assert "not blind to Orion" in ro.render(ro.build_report([], [], now=START, permutations=10))
+    assert "random draw is not live yet" in ro.render(ro.build_report([], [], now=START, permutations=10))
 
 
 def test_before_the_stop_the_outcome_numbers_are_hidden():
@@ -244,3 +244,18 @@ def test_no_cut_yet_is_left_out_and_a_failed_read_is_unknown_and_offsets_are_kep
     assert called == [START] and out["after"]["turns"] == 1
     assert ro.parse_cut("2026-10-30T00:00-06:00") == datetime(2026, 10, 30, 6, 0, tzinfo=timezone.utc)
     assert ro.parse_cut("2026-10-30T00:00") == datetime(2026, 10, 30, 0, 0, tzinfo=timezone.utc)
+
+
+def test_the_change_of_draw_is_read_from_the_rows_not_from_a_date():
+    """Orion's review of PR #5365: a row the old run-id rule does not explain is the proof the random draw is live."""
+    old = [dict(r, arm=ro.old_rule_arm(r)) for r in (run(i, UNC, 0.0, hours=i) for i in range(30))]
+    out = ro.build_report(old, [], now=START + timedelta(days=2), permutations=10, unrecorded=2)
+    assert out["draw"]["first_unexplained"] is None and "not live yet" in ro.render(out)
+    assert "2 finished runs since the start have no offer row" in ro.render(out)
+    wrong = {REP: VAL, VAL: UNC, UNC: REP}
+    new = [dict(r, arm=wrong[r["arm"]], decided_at=r["decided_at"] + timedelta(days=2)) for r in old[:6]]
+    census = ro.draw_census(old + new)
+    assert census == {"rows": 36, "first_unexplained": new[0]["decided_at"], "matched_before": 30, "after": 6,
+                      "matched_after": 0}
+    assert "explains all 30 runs before" in ro.render(ro.build_report(old + new, [], now=START + timedelta(days=3),
+                                                                     permutations=10))

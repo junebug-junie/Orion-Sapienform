@@ -51,7 +51,7 @@ One column added to the view `orion_scope.personality_choice`. No bus or API cha
 ## Tests run
 
 ```text
-After Orion's review, on a throwaway Postgres: view, safety check, sky trail, curiosity and readout tests: 564 passed, 29 skipped (they need a different test database)
+After Orion's review, on a throwaway Postgres: view, safety check, sky trail, curiosity and readout tests: 566 passed, 29 skipped after round 2 (they need a different test database)
 Hub curiosity and Inner Sky tests: 90 passed
 ```
 
@@ -63,6 +63,7 @@ None. The draw's odds are tested over 6,000 and 30,000 evenly spaced draws.
 
 Orion's first review (11 points):
 - The readout now names the change of draw and that earlier runs were not blind to Orion.
+- Round 2: the readout finds the change from the rows, as the first run the old rule does not explain. It counts finished runs with no offer row. Live today: all 301 runs match the old rule.
 - A failed offer-row write now logs that the run drops out (the arm is not logged, since Orion reads these logs).
 - A test pins the draw and checks that the row stores that arm.
 - The turn id is read on its own, so a view without the column loses only the link. A choice with no turn id says why.

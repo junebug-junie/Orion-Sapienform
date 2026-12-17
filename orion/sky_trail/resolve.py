@@ -652,7 +652,7 @@ def _resolve_personality_choice(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     if corr:
         # The choice's own experience is not "another" experience of its turn.
         turn, turn_gaps = corr_hop(corr, events[0]["event_id"] if events else "", ctx.db,
-                                   source="id from personality_choice.correlation_id; counted in")
+                                   id_from="personality_choice.correlation_id")
         trail += turn
     elif not turn_gaps:
         turn_gaps = [f"no link to the turn: {lane} choices store no turn id"]

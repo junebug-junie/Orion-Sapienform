@@ -107,3 +107,11 @@ def test_a_choice_with_no_turn_id_says_so_and_a_missing_column_loses_only_the_li
     d, _ = _go("personality_choice:reading:1", ("SELECT correlation_id FROM", no_column), pk("choice_id"),
                ("AS at FROM orion_scope.personality_choice", rows(row)), ("SELECT * FROM orion_scope.personality_choice", rows(row)))
     assert "from 2 options" in d.plain and any("correlation_id" in g for g in d.gaps)
+
+
+def test_the_link_names_where_its_counts_come_from():
+    from orion.sky_trail.hops import corr_hop
+
+    db = FakeDb([("AS m FROM", rows({"m": 3}))])
+    assert corr_hop("c", "e", db)[0][0].source == "temporal_self_event.correlation_id, cockpit_turn_sighting"
+    assert corr_hop("c", "e", db, id_from="t.c")[0][0].source == "id from t.c; counted in temporal_self_event, cockpit_turn_sighting"

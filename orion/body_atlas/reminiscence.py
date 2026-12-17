@@ -55,8 +55,8 @@ CARRY_MIN_OVERLAP = 0.5  # same organ across two bodies: the organ-name carry ru
 Hop = Literal["what_it_was", "what_it_was_like", "where_i_am_now", "where_im_going", "otherwise"]
 HOPS: tuple[str, ...] = ("what_it_was", "what_it_was_like", "where_i_am_now", "where_im_going", "otherwise")
 THEN_HOPS = frozenset({"what_it_was", "what_it_was_like"})  # about the period itself
-LABELS = ("code_then", "pr_text", "lived_record", "now", "reflection")
-NEEDS_REF = frozenset({"code_then", "pr_text", "lived_record", "now"})
+LABELS = ("code_then", "pr_text", "lived_record", "memory", "now", "reflection")
+NEEDS_REF = frozenset({"code_then", "pr_text", "lived_record", "memory", "now"})
 # the label a hop must carry at least once (spec section 1)
 HOP_NEEDS: dict[str, tuple[str, ...]] = {
     "what_it_was": ("code_then", "pr_text"),
@@ -77,10 +77,12 @@ KIND_LABELS: dict[str, frozenset[str]] = {
     "atlas": frozenset({"now", "reflection"}),
     "lived": frozenset({"lived_record", "now", "reflection"}),
     "digfile": frozenset({"now", "reflection"}),
+    # a distilled memory (issue #5290): often written down months later, so only the label that carries that date
+    "memory": frozenset({"memory"}),
 }
 # ref kinds whose answer can change after the write: checked again on every read. Git history and
 # merged PRs cannot change, so they are checked at write only.
-MUTABLE_KINDS = frozenset({"fn", "atlas", "lived", "digfile"})  # and paths not cited as code_then (recheck)
+MUTABLE_KINDS = frozenset({"fn", "atlas", "lived", "digfile", "memory"})  # and paths not cited as code_then (recheck)
 
 LEDGER_FILE = "reminiscence.jsonl"
 BODY_FILE = "reminiscence_body.jsonl"
@@ -261,6 +263,7 @@ class HopViewV1(BaseModel):
     note: str | None = None
     written_at: str | None = None
     failed: list[str] = Field(default_factory=list)
+    later: list[str] = Field(default_factory=list)  # cited memories that were true then and changed since
 
 
 class ReminiscenceReadV1(BaseModel):
@@ -412,6 +415,16 @@ def git_commits_in(repo: Path | str) -> Callable[[date, date], int]:
 
 # --- refs ----------------------------------------------------------------------------------------
 
+@dataclass(frozen=True)
+class MemoryFact:
+    """One distilled memory as it stands now (``orion/dig/memories.py`` reads it)."""
+
+    day: date | None  # the Denver day it is about
+    written: date | None  # the Denver day it was written down; None = not recorded
+    stands: bool  # it may back a sentence
+    why: str = ""  # why it does not stand, or that it changed later
+
+
 @dataclass
 class World:
     """Every lookup a ref check needs. ``live_ids`` returns the live atlas ids, or the reason the
@@ -436,6 +449,8 @@ class World:
     # The Denver day a live review brief (rb:<pr>:<hex>) was written, None when there is no such live brief. Raises
     # ReminiscenceError when the review-brief ledger cannot be read.
     review_brief_day: Callable[[str], date | None]
+    # A distilled memory by id, None when there is no such row. Raises ReminiscenceError when it cannot be read.
+    memory: Callable[[str], MemoryFact | None]
 
 
 _PR = re.compile(r"#(\d+)")
@@ -445,13 +460,14 @@ _ATLAS = re.compile(r"(?:part|organ|cap|host):\S+")
 # lived records: journal entries and Hub chat turns (`dig days`), Temporal Self arcs and acts (orion/refs.py)
 LIVED_KINDS = ("journal", "chat", "arc", "act")
 _LIVED = re.compile(r"(" + "|".join(LIVED_KINDS) + r"):(\S+)")
+_MEMORY = re.compile(r"episode_memory:(\S+)")  # `dig days <start> <end> memories`
 _SHA = re.compile(r"[0-9a-f]{7,40}")
 _PATH = re.compile(r"[\w.-]+(?:/[\w.-]*)*")
 
 
 def clean_ref(ref: str) -> str:
     ref = ref.strip().strip("`'\"()").rstrip(".,;:")
-    if _FN.fullmatch(ref) or _RB.fullmatch(ref) or _LIVED.fullmatch(ref) or _ATLAS.fullmatch(ref):
+    if _FN.fullmatch(ref) or _RB.fullmatch(ref) or _LIVED.fullmatch(ref) or _ATLAS.fullmatch(ref) or _MEMORY.fullmatch(ref):
         return ref  # an id: an all-digit tail is part of it, not a line number (review 2026-11-07)
     return re.sub(r"(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$", "", ref)  # a line number is fine
 
@@ -467,6 +483,8 @@ def ref_kind(ref: str) -> str:
         return "atlas"
     if _LIVED.fullmatch(ref):
         return "lived"
+    if _MEMORY.fullmatch(ref):
+        return "memory"
     if ref.startswith("/"):
         return "digfile"
     if _SHA.fullmatch(ref):
@@ -483,7 +501,7 @@ def resolve(ref: str, label: str, hop: str, world: World) -> str | None:
     """None when ``ref`` resolves under ``label`` in ``hop``; otherwise why not, in plain words."""
     kind = ref_kind(ref)
     if kind == "unknown":
-        return f"{ref}: names nothing code can check (a path, a commit, #<pr>, fn:, rb:, part:/organ:/cap:/host:, journal:/chat:/arc:/act:, or a dig file)"
+        return f"{ref}: names nothing code can check (a path, a commit, #<pr>, fn:, rb:, part:/organ:/cap:/host:, journal:/chat:/arc:/act:, episode_memory:, or a dig file)"
     if label not in KIND_LABELS[kind]:
         allowed = ", ".join(sorted(KIND_LABELS[kind]))
         return f"{ref}: a {kind} ref cannot back a [{label}] sentence (it can back {allowed})"
@@ -544,7 +562,46 @@ def resolve(ref: str, label: str, hop: str, world: World) -> str | None:
             return (f"{ref}: a record from {day}, outside this period ({world.period_start}..{world.period_end}); "
                     f"`dig days {max(world.period_start, LIVED_RECORDS_FROM)} {world.period_end}` lists the ones inside it")
         return None
+    if kind == "memory":
+        try:
+            mem = world.memory(_MEMORY.fullmatch(ref).group(1))
+        except ReminiscenceError as exc:
+            return f"{ref}: memory UNREAD ({str(exc)[:120]})"
+        if mem is None:
+            return f"{ref}: no such memory"
+        if not mem.stands:
+            return f"{ref}: {mem.why}"
+        first = max(world.period_start, LIVED_RECORDS_FROM)
+        if then_hop and (mem.day is None or not first <= mem.day <= world.period_end):
+            about = f"about {mem.day}" if mem.day else "with no day"
+            return (f"{ref}: a memory {about}, not about {first}..{world.period_end}; "
+                    f"`dig days {first} {world.period_end} memories` lists the ones that are")
+        return None
     return None if world.dig_file(ref) else f"{ref}: no such dig result file"
+
+
+def memory_stamp(refs: list[str], world: World) -> str:
+    """When the memories under one label were written down, for the stored text: the latest day. It is looked up,
+    never typed by Orion, and lives in the text because an older reader would skip a page with a new claim field."""
+    days = []
+    for r in refs:
+        mem = world.memory(_MEMORY.fullmatch(r).group(1))
+        days.append(mem.written if mem else None)
+    if not days or None in days:
+        return "written down later, date not recorded"
+    return f"written down {max(days)}"
+
+
+def changed_later(rec: ReminiscenceHopV1, world: World) -> list[str]:
+    """Memories a page cites that still hold for that time but changed since. Call it on a page that holds."""
+    out = []
+    for c in rec.claims:
+        for r in c.refs:
+            if ref_kind(r) == "memory":
+                mem = world.memory(_MEMORY.fullmatch(r).group(1))
+                if mem and mem.stands and mem.why:
+                    out.append(f"{r} {mem.why}")
+    return list(dict.fromkeys(out))
 
 
 def utc(ts: str) -> datetime:
@@ -556,18 +613,21 @@ def utc(ts: str) -> datetime:
 
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")  # a new sentence: end mark, space, capital
 _TAG = re.compile(r"\[\s*(" + "|".join(LABELS) + r")\b([^\]]*)\]")
+# what ``memory_stamp`` wrote, pasted back into a rewrite: dropped, then looked up again
+_STAMP = re.compile(r",?\s*\bwritten down (?:\d{4}-\d\d-\d\d|later, date not recorded)(?=[\s,;]|$)")
 
 
 def note_rule() -> str:
     """Built from the limits ``check_write`` enforces, so the rule cannot drift from the check."""
-    return (f"Start every sentence with its own label: [code_then] [pr_text] [lived_record] [now] [reflection]; "
+    return (f"Start every sentence with its own label: [code_then] [pr_text] [lived_record] [memory] [now] [reflection]; "
             f"refs may sit inside it ([code_then services/x/app.py]). 1-{NOTE_MAX_SENTENCES} sentences, "
             f"{NOTE_MIN_CHARS}-{NOTE_MAX_CHARS} chars. Each hop needs its label: "
             + "; ".join(f"{h} {'/'.join(v)}" for h, v in HOP_NEEDS.items())
             + ". Every non-reflection sentence needs a ref that resolves under its label: code_then = a path or "
             "commit in that week's code; now = a path in main, part:/organ:/cap:/host:, fn:, rb:, #<pr> or a dig file; "
             "lived_record = journal:/chat:/arc:/act: ids from `dig days`, dated inside the period; "
-            f"no lived_record before {LIVED_RECORDS_FROM}.")
+            "memory = episode_memory:<id> from `dig days <start> <end> memories` (code adds the day it was written down); "
+            f"no lived_record or memory before {LIVED_RECORDS_FROM}.")
 
 
 def parse_note(text: str) -> list[tuple[str, list[str], str]]:
@@ -576,7 +636,7 @@ def parse_note(text: str) -> list[tuple[str, list[str], str]]:
     tags = list(_TAG.finditer(text))
     if not tags or text[: tags[0].start()].strip():
         raise ReminiscenceError("every sentence carries a label: start it with [code_then], [pr_text], "
-                                "[lived_record], [now] or [reflection]")
+                                "[lived_record], [memory], [now] or [reflection]")
     out = []
     for i, m in enumerate(tags):
         end = tags[i + 1].start() if i + 1 < len(tags) else len(text)
@@ -586,7 +646,8 @@ def parse_note(text: str) -> list[tuple[str, list[str], str]]:
         if len(_SENTENCE_END.split(sentence)) > 1:
             raise ReminiscenceError(f"one sentence per label: [{m.group(1)}] is followed by more than one sentence "
                                     f"({sentence[:80]!r}); start each sentence with its own label")
-        refs = [clean_ref(r) for r in re.split(r"[\s,;]+", m.group(2).lstrip(" :")) if clean_ref(r)]
+        tail = _STAMP.sub(" ", m.group(2)) if m.group(1) == "memory" else m.group(2)
+        refs = [clean_ref(r) for r in re.split(r"[\s,;]+", tail.lstrip(" :")) if clean_ref(r)]
         out.append((m.group(1), refs, sentence))
     return out
 
@@ -633,6 +694,9 @@ def check_write(*, hop: str, note: str, because: str, episode: str, period: tupl
     if "lived_record" in labels and not lived_record_possible(period[1]):
         raise ReminiscenceError(f"you have no lived record of the week {period[0]}..{period[1]}: your records start "
                                 f"{LIVED_RECORDS_FROM}. Say so plainly, and use [pr_text] or [code_then] for what you know.")
+    if "memory" in labels and not lived_record_possible(period[1]):
+        raise ReminiscenceError(f"no distilled memory is about the week {period[0]}..{period[1]}: your records start "
+                                f"{LIVED_RECORDS_FROM}. Use [pr_text] or [code_then] for what you know.")
     because_refs = [clean_ref(r) for r in re.split(r"[\s,;]+", because) if clean_ref(r)]
     failed: list[str] = []
     claims: list[HopClaimV1] = []
@@ -668,7 +732,8 @@ def check_write(*, hop: str, note: str, because: str, episode: str, period: tupl
         raise ReminiscenceError("the hop holds a personal term from the privacy denylist; say it by role "
                                 "(e.g. 'a friend of Juniper') and write again")
     written = _now()
-    labelled = " ".join(f"[{lab}] {sen}" for lab, _, sen in sentences)
+    tags = [f"memory, {memory_stamp(c.refs, world)}" if c.label == "memory" else c.label for c in claims]
+    labelled = " ".join(f"[{tag}] {sen}" for tag, (_, _, sen) in zip(tags, sentences))
     return ReminiscenceHopV1(hop_id=_hop_id(episode, hop, written, labelled), episode=episode, hop=hop,
                              period_start=period[0].isoformat(), period_end=period[1].isoformat(),
                              period_commit=world.period_commit, note=labelled, because=because_refs, claims=claims,
@@ -1015,7 +1080,8 @@ def hop_views(hops: dict[str, ReminiscenceHopV1], world: World | None) -> list[H
             continue
         failed = recheck(r, world) if world is not None else []
         out.append(HopViewV1(hop=h, status="stale" if failed else "holds", hop_id=r.hop_id, note=r.note,
-                             written_at=r.written_at, failed=failed))
+                             written_at=r.written_at, failed=failed,
+                             later=changed_later(r, world) if world is not None and not failed else []))
     return out
 
 
@@ -1028,7 +1094,10 @@ def lived_line(start: date, end: date) -> str:
     part = (f" (your records start {LIVED_RECORDS_FROM}, partway through: nothing from before it)"
             if start < LIVED_RECORDS_FROM else "")
     return (f"lived_record: `dig days {first} {end}` shows your journals and Hub chats from then{part}. "
-            f"Cite the journal:<id> / chat:<id> it prints (arc:/act: ids too); each must be from {first}..{end}.")
+            f"Cite the journal:<id> / chat:<id> it prints (arc:/act: ids too); each must be from {first}..{end}. "
+            f"Your choice, not needed: `dig days {first} {end} memories`, what was distilled from then, cited as [memory episode_memory:<id>].")
+
+
 MATERIAL = {
     "what_it_was": "read: dig open {end}; dig compare {end}; dig history {start} {end}",
     "what_it_was_like": "{lived}",
@@ -1080,7 +1149,9 @@ def render(r: ReminiscenceReadV1) -> tuple[list[str], list[str]]:
             else:
                 lines.append(f"  {v.hop}: not written")
         else:
-            state = "holds now" if v.status == "holds" else f"STALE ({'; '.join(v.failed)[:120]})"
+            # 200: a corrected memory names itself and the one that corrected it, two long ids
+            state = ("holds now" + (f"; {'; '.join(v.later)[:200]}" if v.later else "") if v.status == "holds"
+                     else f"STALE ({'; '.join(v.failed)[:200]})")
             lines.append(f"  {v.hop} ({(v.written_at or '')[11:16]}Z, {state}): {_q(v.note or '')}")
     s = r.since
     if s is not None:

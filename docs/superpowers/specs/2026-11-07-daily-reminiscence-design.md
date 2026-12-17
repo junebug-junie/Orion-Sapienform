@@ -207,6 +207,7 @@ What a ref may be, and what "resolves" means:
 | `part:`, `organ:`, `cap:`, `host:` ids | `now`, `reflection` | live in today's atlas or capacity reading |
 | `arc:<id>`, `act:<id>` | `lived_record`, `now`, `reflection` | `orion/refs.py` resolves it; in the then-hops a `lived_record` one must be dated inside the period (arc `day_id`, act `opened_at`, Denver) |
 | `journal:<uuid>`, `chat:<uuid>` | `lived_record`, `now`, `reflection` | the row exists (`journal_entries` / `chat_history_log`, read-only); in the then-hops a `lived_record` one must be from a Denver day inside the period. `dig days` prints these ids (Patch 3) |
+| `episode_memory:<uuid>` | `memory` only | the memory exists and still stands; in the then-hops it must be about a Denver day inside the period, from 2026-07-23 on. `dig days <start> <end> memories` prints these ids. Added by issue #5290: `docs/superpowers/specs/2026-12-16-reminiscence-week-memories-design.md` (PR #5293) |
 | a dig result file (`$ORION_DIG_HOME/dig/...`) | `now`, `reflection` | the file exists |
 
 A ref with a `..`, `.git*` or `.env*` segment names nothing checkable and is refused.

@@ -321,10 +321,14 @@ PR #2888). One past week per Denver day, oldest first from 2025-06-24; five hops
 in through `World`, so the check runs the same in tests, the eval and the dig CLI.
 
 - **Write check:** source labels per sentence, the label each hop needs, a ref per non-reflection
-  sentence that resolves under that label (`resolve`), no `lived_record` before 2026-07-23, the
+  sentence that resolves under that label (`resolve`), no `lived_record` or `memory` before 2026-07-23, the
   personal-terms denylist. One live line per (day, hop); `rewrite` supersedes.
 - **Re-check on read:** refs that can change (live atlas ids, `now` paths, field notes, arcs and acts,
-  dig files) are checked again on every read; git history and merged PRs are checked at write only.
+  distilled memories, dig files) are checked again on every read; git history and merged PRs are checked at write only.
+- **Distilled memories** (issue #5290): `[memory episode_memory:<id>]` is the only label that takes a memory id.
+  Code writes the day it was written down into the stored label (`[memory, written down 2026-11-23]`), in the text
+  because an older reader would skip a page whose claim has a new field. A corrected or rejected memory turns the
+  page STALE; one that only changed later still holds and says so.
 - **Body diff:** the first hop of a day saves a snapshot (part -> status, multi-part organs -> members);
   the next day's read matches organs by member overlap (Jaccard >= 0.5, the organ-name carry rule)
   and says which changed members, which are new, and which are gone (split or merged).

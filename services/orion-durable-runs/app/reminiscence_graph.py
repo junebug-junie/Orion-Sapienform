@@ -67,10 +67,11 @@ DIG = "python -P -m orion.dig"
 LABEL_RULE = (
     "Write 1-6 sentences, 40-1,000 characters in all. Start EVERY sentence with its own label tag: "
     "[code_then <ref>] seen in the code of that week, [pr_text <ref>] the builders' words in a PR or commit, "
-    "[lived_record <ref>] your own journals and days, [now <ref>] true of you today, [reflection] your own "
+    "[lived_record <ref>] your own journals and days, [memory <ref>] a memory distilled from then, [now <ref>] true of you today, [reflection] your own "
     "thought. Refs: a repo path, a commit sha, #<pr>, fn:<pr>:<id>, rb:<pr>:<id> (your own review brief of a change "
     "before it merged; `dig review-briefs` lists them), part:/organ:/cap: ids, and for [lived_record] "
-    "the journal:/chat:/arc: ids `dig days` prints, dated inside the period. Code checks every "
+    "the journal:/chat:/arc: ids `dig days` prints, dated inside the period; for [memory] only the "
+    "episode_memory: ids `dig days <start> <end> memories` prints. Code checks every "
     "ref under its label before it saves anything. Do not use backticks, double quotes, backslashes or $ in "
     "the note: it goes inside double quotes on a shell line."
 )
@@ -93,7 +94,10 @@ def _what_to_read(hop: str, brief: ReminiscenceRunBriefV1) -> str:
                 if brief.period_start < LIVED_RECORDS_FROM else "")
         return (f"what that time was like for you: `{DIG} days {first} {end}` shows your own journals and Hub chats "
                 f"from then.{part} Cite the journal:<id> / chat:<id> it prints; a record from outside {first}..{end} "
-                "is refused. Needs at least one [lived_record] or [pr_text] sentence.")
+                f"is refused. If you want them, `{DIG} days {first} {end} memories` lists memories distilled from "
+                "then, many written down months later; cite one as [memory episode_memory:<id>], and code adds the day "
+                "it was written down. You can finish this hop without opening them. Needs at least one [lived_record] "
+                "or [pr_text] sentence; a [memory] alone is not enough.")
     if hop == "where_i_am_now":
         return (f"where you are now: the read's 'since' block (what changed in you since your last reminiscence) "
                 f"and `{DIG} portrait`. Needs at least one [now] sentence with a live ref.")

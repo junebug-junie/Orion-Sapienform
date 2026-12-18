@@ -196,3 +196,62 @@ def test_cancel_reasons_for_turns_that_never_run_here_stay_bounded() -> None:
         for i in range(motor._CANCEL_REASONS_MAX + 10):
             motor._unregister_process(f"corr-bound-{i}")
         motor._CANCEL_REASONS.clear()
+
+
+def test_a_kill_takes_the_cli_tool_children_with_it(tmp_path) -> None:
+    # Review, PR #5364: a Bash tool's child outlived a plain proc.kill() and could keep writing to the
+    # sandbox after the turn lock was released, also when the CLI itself had already exited.
+    import os
+    import subprocess
+    import time
+    from types import SimpleNamespace
+
+    pidfile = tmp_path / "child.pid"
+    leader = subprocess.Popen(["sh", "-c", f"sleep 60 & echo $! > {pidfile}"], start_new_session=True)
+    leader.wait(timeout=5)   # the CLI exited and was reaped; its tool child runs on
+    child = int(pidfile.read_text())
+
+    def gone() -> bool:
+        try:
+            with open(f"/proc/{child}/stat") as fh:
+                return fh.read().split(")")[-1].split()[0] == "Z"
+        except FileNotFoundError:
+            return True
+
+    assert not gone()
+    motor._kill_tree(SimpleNamespace(_orion_pgid=leader.pid, kill=lambda: None))
+    deadline = time.monotonic() + 5
+    while not gone() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert gone(), "the tool child outlived the kill"
+
+
+@pytest.mark.asyncio
+async def test_the_real_cli_spawn_leads_its_own_process_group(tmp_path) -> None:
+    # Orion's review round 2, PR #5364: without start_new_session the group kill falls through to a
+    # plain proc.kill() and the tool children live on. This runs the cold-spawn path itself.
+    import os
+
+    io = motor._SpawnTurnIO(["sh", "-c", "sleep 30"], cwd=str(tmp_path), env=dict(os.environ),
+                            limit=2**16, claude_bin="sh")
+    proc = await io.start()
+    try:
+        assert os.getpgid(proc.pid) == proc.pid == proc._orion_pgid
+    finally:
+        motor._kill_tree(proc)
+        await proc.wait()
+
+
+@pytest.mark.asyncio
+async def test_a_turn_cut_by_a_restart_kills_its_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The turn lock is released as the turn unwinds: a live CLI could still write to the sandbox.
+    proc = _KillableProc()
+    _patch_spawn(monkeypatch, proc)
+    task = asyncio.create_task(_run("corr-restart-1"))
+    while "corr-restart-1" not in {t["correlation_id"] for t in motor.active_fcc_turns()}:
+        await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert proc.killed is True

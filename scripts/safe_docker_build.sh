@@ -1,5 +1,5 @@
 #!/bin/sh
-# Before editing or running: read .agents/wiki/deployments.md (deploy gates, migration gate, chat drain, sandbox sync, kill switches).
+# Before editing or running: read .agents/wiki/deployments.md (deploy gates, migration gate, sandbox sync, kill switches).
 # safe_docker_build.sh — wrapper around `docker compose` that requires live
 # deployments to run from the clean, synchronized primary `main` checkout.
 #
@@ -299,8 +299,7 @@ if [ "$_GATE_UP" = "1" ] && [ -f "scripts/check_service_role_ready.py" ]; then
 fi
 
 # Check-only: every refusal above ran (deploy pin, migration gate, role gate); stop before
-# compose. rebuild_services_from_git_diff.sh asks this before it waits for chat
-# turns to drain, so it never waits for an `up` that would be refused.
+# compose. For asking whether an `up` would be allowed without running it.
 if [ "${ORION_SAFE_BUILD_PREFLIGHT_ONLY:-}" = "1" ]; then
     echo "safe_docker_build.sh: preflight only ($SERVICE $*): allowed" >&2
     exit 0

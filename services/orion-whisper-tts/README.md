@@ -67,8 +67,9 @@ separate hard-fail paths regressed the exact resilience this closes:
   same way mid-uptime-broken does, not worse.
 - **The CUDA watchdog** (`app/cuda_watchdog.py`), a background task started
   alongside the bus heartbeat (`HeartbeatOnly`) -- the single real enforcement path
-  for BOTH "broken at boot" and "broken mid-uptime". Polls
-  `torch.cuda.is_available()` (off the event loop, under a timeout -- a
+  for BOTH "broken at boot" and "broken mid-uptime". Checks
+  that a new process can open the GPU (`nvidia-smi -L`) and that
+  `torch.cuda.is_available()` is true (off the event loop, under a timeout -- a
   genuine NVML wedge can hang rather than fast-return, and an in-line
   synchronous call would freeze the heartbeat/`listener_task`/`stt_task`
   right along with itself) every `CUDA_WATCHDOG_POLL_SEC`. On
@@ -77,8 +78,7 @@ separate hard-fail paths regressed the exact resilience this closes:
   from the check itself does not), it sends itself `SIGTERM` -- not
   `os._exit()`, so `shutdown()` still runs cleanly first -- and
   `restart: unless-stopped` brings the container back with a fresh device
-  mapping. A GPU broken from the very first boot simply fails its first
-  check almost immediately and restarts on the normal threshold.
+  mapping. A GPU already broken at boot does not restart (see below).
 
 Neither closes the underlying host/driver quirk; that is outside this
 service's code entirely. What they do is turn a silent, multi-hour "TTS is
@@ -86,23 +86,22 @@ just broken and nobody noticed" outage into a self-healing, few-second one.
 Both are gated on `TTS_USE_GPU` -- a deliberate CPU-mode deployment is not
 forced to have a GPU by either.
 
-`GET /health` reports `cuda_available` (a fresh, direct check, `null` in
-CPU mode) and `cuda_watchdog_enabled` -- an operator no longer has to wait
+A new process is asked because the running one cannot tell: from 2026-12-16
+to 2026-12-17 the container had lost the GPU while `torch.cuda.is_available()`
+stayed true here, and the watchdog never fired (issue #5345).
+
+`GET /health` reports `cuda_available` (the same fresh check, `null` in
+CPU mode or when the check could not run) and `cuda_watchdog_enabled` -- an operator no longer has to wait
 for a log line to see CUDA state mid-outage.
 
-**Known, deliberately deferred risk**: the watchdog has no cross-restart
-rate limit. Each restart is a brand-new process with fresh in-memory state,
-so a genuinely PERMANENT GPU failure (not the transient staleness this was
-built for) would restart the container roughly every
-`poll_sec * failure_threshold` seconds indefinitely, with no backoff.
-`services/orion-mesh-guardian` already has exactly this kind of
-`cooldown_sec`/`max_attempts_per_hour` remediation state machine
-(`config/mesh_remediation_roster.yaml`) -- whisper-tts is not registered
-there. Not fixed here: mesh-guardian is an external, cross-restart-persistent
-supervisor and doing this properly means registering with it (or exposing
-CUDA state through a probe it can reach), not reinventing a second,
-in-process, un-persisted rate limiter. Left as a named follow-up rather
-than silently uncovered.
+One lost card is one restart. The watchdog restarts only a process that has had a
+working GPU. A process that boots without one stays up, so speech-to-text keeps
+working on the CPU; speech output fails. When the card comes back the process
+restarts once, because speech-to-text was loaded on the CPU and stays there. It logs
+`cuda_watchdog_staying_up_without_gpu` once, `/health` says `"status": "degraded"`,
+the container healthcheck fails, and the bus heartbeat carries
+`details.cuda_available: false`. The alert for unhealthy containers in
+orion-actions has not worked so far (issue #5362).
 
 ## Changing the voice
 
@@ -312,7 +311,7 @@ This service previously ran on circe (first the P100 at index 4, later
 "moonlighting" on a shared V100 after the P100 was pulled for a card
 upgrade). From 2026-09-21 it ran on athena's Tesla T10 16GB. Since
 2026-10-15 it runs on athena's Tesla P4 (7.68GB, PCI bus id
-`00000000:86:00.0`, `WHISPER_TTS_GPU_DEVICE_ID=00000000:86:00.0`), shared
+`00000000:86:00.0`; pinned by UUID in `WHISPER_TTS_GPU_DEVICE_ID`), shared
 with orion-vision-edge; vision-host took the T10. No fallback default — see
 `docker-compose.yml`'s own comment on why an unset var must fail loudly
 rather than silently grab GPU0. Pascal (sm_61) check, 2026-10-15: the

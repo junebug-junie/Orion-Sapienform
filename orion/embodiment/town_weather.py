@@ -19,8 +19,10 @@ COLD_F = 55
 HOT_F = 80
 
 # WMO codes for a real storm: heavy rain, heavy snow, violent showers,
-# thunderstorm. Light rain and ordinary cloud are not a storm.
+# thunderstorm. Light rain, slight snow, and ordinary cloud are not a storm.
+# Moderate snow (73) stays out of this set on purpose.
 STORM_CODES = frozenset({65, 67, 75, 82, 86, 95, 96, 99})
+MAX_AGE_SEC = 21600
 
 
 def _as_utc(raw: Any) -> Optional[datetime]:
@@ -64,3 +66,44 @@ def observation_from_forecast(payload: dict[str, Any]) -> Optional[dict[str, str
     if observed is None or condition is None:
         return None
     return {"observed_at": observed.isoformat(), "condition": condition}
+
+
+def forecast_skip_reason(payload: Any) -> str:
+    """Why a forecast did not become an observation."""
+    current = payload.get("current") if isinstance(payload, dict) else None
+    if not isinstance(current, dict):
+        return "no_current"
+    if _as_utc(current.get("time")) is None:
+        return "missing_time"
+    if condition_from_current(current) is None:
+        return "mild"
+    return "unknown"
+
+
+def reject_reason(observation: Any) -> str | None:
+    """Why the town mirror would drop this observation, or None when it would accept it.
+
+    A naive timestamp is not treated as UTC here. The forecast mapper does that
+    earlier, and only for a response we asked for in UTC.
+    """
+    if not isinstance(observation, dict):
+        return "missing"
+    raw = str(observation.get("observed_at") or "").strip()
+    if not raw:
+        return "missing_time"
+    text = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+    try:
+        observed = datetime.fromisoformat(text)
+    except ValueError:
+        return "bad_time"
+    if observed.tzinfo is None:
+        return "naive_time"
+    age = (datetime.now(timezone.utc) - observed.astimezone(timezone.utc)).total_seconds()
+    if age < 0:
+        return "future"
+    if age > MAX_AGE_SEC:
+        return "stale"
+    condition = str(observation.get("condition") or "")
+    if condition not in {"hot", "cold", "storm", "smoke"}:
+        return "bad_condition"
+    return None

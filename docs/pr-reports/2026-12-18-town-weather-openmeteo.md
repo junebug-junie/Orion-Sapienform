@@ -20,7 +20,7 @@ When the town has no custom weather URL, and the two coordinate keys are set, a 
 
 ## What this does not do
 
-It does not turn the path on by itself. The new keys were added empty. Empty keeps the poll off. It does not read the house situation brief. It does not emit smoke. It does not prove a live spell. That stays unverified until the restart after merge.
+It does not turn the path on by itself. The new keys were added empty, and the live town sim switch is off. A restart with both of those still off changes nothing you can see. It does not read the house situation brief. It does not emit smoke. It does not prove a live spell.
 
 ## Summary
 
@@ -28,7 +28,8 @@ It does not turn the path on by itself. The new keys were added empty. Empty kee
 - Storm wins over the temperature. The cuts are 55 F and 80 F, the same cuts chat uses for a jacket and a hot car.
 - The daily mirror cap is checked before the fetch.
 - A failed fetch posts nothing. A mild hour posts nothing.
-- The region label is the coordinates to four decimals when no region is set, so a place name is not stored.
+- The region label is the coordinates to four decimals when no region is set. The spoken title stays "The town has cold weather." The snapshot stores the public forecast URL, not the word openmeteo.
+- Each skip has its own log line: no coordinates, no spell, fetch failed, observation rejected.
 
 ## Outcome moved
 
@@ -75,7 +76,7 @@ The town mirror accepts one public observation: a time with a timezone, and a co
 
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest orion/embodiment/tests/test_town_weather.py services/orion-embodiment/tests/test_town_sim_bridge.py services/orion-embodiment/tests/test_town_mirror.py -q -p no:cacheprovider
-44 passed
+49 passed
 ```
 
 ## Evals run
@@ -92,9 +93,15 @@ Not run. No image was built. The live spell is UNVERIFIED.
 
 ## Review findings fixed
 
-- Finding: none in this pass. The daily cap still runs before the fetch. A custom URL still wins over the coordinates.
-  - Fix: none
-  - Evidence: `test_weather_daily_cap_skips_the_fetch` and `test_weather_custom_url_wins_over_coordinates`
+- Finding: Orion's first review. A restart alone cannot post a spell while the sim switch is false.
+  - Fix: the restart section says so. The switch stays off.
+  - Evidence: live `EMBODIMENT_TOWN_SIM_ENABLED=false`. `start()` returns before `weather_loop`.
+- Finding: a rejected observation was silent, including a future timestamp.
+  - Fix: each skip logs its own reason.
+  - Evidence: `test_weather_future_observation_logs_future` and `test_weather_openmeteo_mild_logs_its_own_reason`.
+- Finding: `providerUrl` stored the word openmeteo, and the fetch asked for two forecast days.
+  - Fix: the snapshot stores the public forecast URL. The fetch asks for one day.
+  - Evidence: `test_weather_openmeteo_hot_is_retained_and_published`.
 
 ## Restart required
 
@@ -102,14 +109,14 @@ Not run. No image was built. The live spell is UNVERIFIED.
 scripts/safe_docker_build.sh orion-embodiment up
 ```
 
-Run that from the primary checkout after merge, and only after the two coordinate keys in `services/orion-embodiment/.env` are copied from the chat service. Empty keys leave the poll off. No other service needs a restart.
+A restart alone changes nothing observable. Live `EMBODIMENT_TOWN_SIM_ENABLED` is false, so the weather loop is never started. The two coordinate keys in `services/orion-embodiment/.env` are empty. Copy them from `services/orion-cortex-exec/.env` first. Turning the sim switch on also starts the digest and the proposal loop, not only weather. That switch stays off until Juniper says to turn it on. Run the restart from the primary checkout after merge. No other service needs a restart.
 
 ## Risks / concerns
 
 - Severity: low
-- Concern: issue #4561 stays open. The live container does not have the coordinates yet, and smoke still has no producer on this feed.
-- Mitigation: the tests pin hot, cold, storm, mild, a failed fetch, the daily cap, and the custom URL. Copy the two keys before the restart, then trace one retained weather snapshot before closing issue #4561.
+- Concern: issue #4561 stays open. The sim switch is off and the coordinates are not in the embodiment env. A lasting cold hour can use all 3 shared mirror slots. Smoke has no producer on this feed. Moderate snow stays cold, not storm.
+- Mitigation: the tests pin hot, cold, storm, mild, a failed fetch, a future observation, the daily cap, and the custom URL. Close issue #4561 only after a retained snapshot whose provider URL is the public forecast and whose accepted event id is set.
 
 ## PR link
 
-Opened as a draft in this turn.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5400

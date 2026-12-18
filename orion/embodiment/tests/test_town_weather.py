@@ -45,6 +45,38 @@ def test_this_path_never_emits_smoke():
             ) != "smoke"
 
 
+def test_live_forecast_minute_is_read_as_utc():
+    """Open-Meteo with timezone=UTC returns timezone GMT and a naive minute."""
+    out = observation_from_forecast(
+        {
+            "timezone": "GMT",
+            "current": {
+                "time": "2026-12-18T08:15",
+                "interval": 900,
+                "weather_code": 0,
+                "temperature_2m": 90.0,
+            },
+        }
+    )
+    assert out == {
+        "observed_at": "2026-12-18T08:15:00+00:00",
+        "condition": "hot",
+    }
+
+
+def test_reject_reason_names_future_and_stale():
+    from datetime import datetime, timedelta, timezone
+
+    from orion.embodiment.town_weather import reject_reason
+
+    future = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+    stale = (datetime.now(timezone.utc) - timedelta(hours=7)).isoformat()
+    assert reject_reason({"observed_at": future, "condition": "hot"}) == "future"
+    assert reject_reason({"observed_at": stale, "condition": "cold"}) == "stale"
+    assert reject_reason({"observed_at": "2026-12-18T08:15", "condition": "hot"}) == "naive_time"
+    assert reject_reason({"observed_at": datetime.now(timezone.utc).isoformat(), "condition": "hot"}) is None
+
+
 def test_naive_time_is_read_as_utc():
     out = observation_from_forecast(
         {

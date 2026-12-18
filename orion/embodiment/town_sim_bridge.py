@@ -14,7 +14,11 @@ from orion.core.bus.bus_schemas import BaseEnvelope
 from orion.core.bus.resilience import publish_with_reconnect, run_subscription
 from orion.embodiment import aitown_client
 from orion.embodiment import town_mirror
-from orion.embodiment.town_weather import observation_from_forecast
+from orion.embodiment.town_weather import (
+    forecast_skip_reason,
+    observation_from_forecast,
+    reject_reason,
+)
 from orion.weather import openmeteo
 from orion.schemas.town_sim import (
     TownSimEventRequestV1,
@@ -492,6 +496,7 @@ class TownSimBridge:
             return body, url, region
         coords = self._weather_coords()
         if coords is None:
+            log.info("town weather off; no coordinates")
             return None
         lat, lon = coords
         try:
@@ -501,16 +506,21 @@ class TownSimBridge:
                 tz="UTC",
                 timeout=10,
                 temperature_unit="fahrenheit",
+                forecast_days=1,
             )
         except Exception:
             log.info("town weather fetch failed", exc_info=True)
             return None
         body = observation_from_forecast(payload if isinstance(payload, dict) else {})
         if body is None:
+            log.info(
+                "town weather no spell reason=%s",
+                forecast_skip_reason(payload if isinstance(payload, dict) else {}),
+            )
             return None
         if not region:
             region = f"{lat:.4f},{lon:.4f}"
-        return body, "openmeteo", region
+        return body, openmeteo.FORECAST_URL, region
 
     async def weather_once(self) -> None:
         if self._count("mirror") >= int(getattr(self.settings, "town_mirror_per_day", 3)):
@@ -522,6 +532,10 @@ class TownSimBridge:
         world_id = self.worker._world_id or "default"
         built = town_mirror.weather_request(body, world_id, provider, region)
         if built is None:
+            log.info(
+                "town weather observation rejected reason=%s",
+                reject_reason(body) or "unknown",
+            )
             return
         request, snapshot = built
         retained = await asyncio.to_thread(

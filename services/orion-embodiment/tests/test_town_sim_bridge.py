@@ -521,10 +521,11 @@ async def test_weather_openmeteo_hot_is_retained_and_published(monkeypatch):
     assert calls[0][1] == -105.50
     assert calls[0][2]["temperature_unit"] == "fahrenheit"
     assert calls[0][2]["tz"] == "UTC"
+    assert calls[0][2]["forecast_days"] == 1
     assert any(path == "sim/mirror:retainSnapshot" for path, _ in mutations)
     assert mutations[0][1]["fields"]["condition"] == "hot"
     assert mutations[0][1]["region"] == "40.2500,-105.5000"
-    assert mutations[0][1]["providerUrl"] == "openmeteo"
+    assert mutations[0][1]["providerUrl"] == "https://api.open-meteo.com/v1/forecast"
     assert len(publishes) == 1
     assert publishes[0].kind == "weather_spell"
 
@@ -548,6 +549,55 @@ async def test_weather_openmeteo_mild_publishes_nothing(monkeypatch):
     monkeypatch.setattr(openmeteo, "forecast", forecast)
     await b.weather_once()
     assert mutations == []
+
+
+@pytest.mark.asyncio
+async def test_weather_openmeteo_mild_logs_its_own_reason(monkeypatch, caplog):
+    from orion.weather import openmeteo
+
+    b = _bridge(town_weather_lat="40.25", town_weather_lon="-105.50")
+
+    def forecast(lat, lon, **kwargs):
+        return _forecast_now(1, 70)
+
+    monkeypatch.setattr(openmeteo, "forecast", forecast)
+    with caplog.at_level("INFO", logger="orion.embodiment.town_sim_bridge"):
+        await b.weather_once()
+    assert "town weather no spell reason=mild" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_weather_off_logs_when_coordinates_are_missing(caplog):
+    b = _bridge()
+    with caplog.at_level("INFO", logger="orion.embodiment.town_sim_bridge"):
+        await b.weather_once()
+    assert "town weather off; no coordinates" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_weather_future_observation_logs_future(monkeypatch, caplog):
+    from datetime import datetime, timedelta, timezone
+
+    from orion.embodiment import aitown_client
+    from orion.weather import openmeteo
+
+    b = _bridge(town_weather_lat="40.25", town_weather_lon="-105.50")
+    mutations = []
+    ahead = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+
+    def mutation(path, args):
+        mutations.append((path, args))
+        return {}
+
+    def forecast(lat, lon, **kwargs):
+        return {"timezone": "GMT", "current": {"time": ahead, "weather_code": 0, "temperature_2m": 90.0}}
+
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    monkeypatch.setattr(openmeteo, "forecast", forecast)
+    with caplog.at_level("INFO", logger="orion.embodiment.town_sim_bridge"):
+        await b.weather_once()
+    assert mutations == []
+    assert "town weather observation rejected reason=future" in caplog.text
 
 
 @pytest.mark.asyncio

@@ -99,6 +99,7 @@ def test_hub_writes_the_writable_mount_and_reports_the_sandbox_path(store, tmp_p
     sandbox = tmp_path / "sandbox"
     writable = tmp_path / "writable"
     sandbox.mkdir()
+    writable.mkdir()
     monkeypatch.setenv("HARNESS_ATTACHMENT_SANDBOX_ROOT", str(sandbox))
     monkeypatch.setenv("HUB_ATTACHMENT_STAGING_DIR", str(writable))
     out = stage_attachments([ref()], correlation_id="corr-1", source_dir=store)
@@ -134,17 +135,22 @@ def test_a_staging_dir_inside_the_sandbox_is_refused(store, tmp_path, monkeypatc
     sandbox = tmp_path / "sandbox"
     sandbox.mkdir()
     monkeypatch.setenv("HARNESS_ATTACHMENT_SANDBOX_ROOT", str(sandbox))
+    (sandbox / "repo").mkdir()
     monkeypatch.setenv("HUB_ATTACHMENT_STAGING_DIR", str(sandbox / "repo"))
-    out = stage_attachments([ref()], correlation_id="corr-1", source_dir=store)
-    staged = Path(out[0].path)
-    assert staged.is_file()
-    assert staged.is_relative_to(sandbox / "attachments")
-    assert not (sandbox / "repo").exists()
+    assert stage_attachments([ref()], correlation_id="corr-1", source_dir=store) == []
+    assert not (sandbox / "attachments").exists()
+    assert list((sandbox / "repo").iterdir()) == []
 
     monkeypatch.setenv("HUB_ATTACHMENT_STAGING_DIR", "attachments")
-    relative = stage_attachments([ref()], correlation_id="corr-2", source_dir=store)
-    assert Path(relative[0].path).is_relative_to(sandbox / "attachments")
-    assert Path(relative[0].path).is_file()
+    assert stage_attachments([ref()], correlation_id="corr-2", source_dir=store) == []
+    assert not (sandbox / "attachments").exists()
+
+    missing = tmp_path / "missing-mount"
+    monkeypatch.setenv("HUB_ATTACHMENT_STAGING_DIR", str(missing))
+    assert stage_attachments([ref()], correlation_id="corr-3", source_dir=store) == []
+    assert not missing.exists()
+    prune_staging("corr-1")
+    assert (sandbox / "repo").is_dir()
 
 
 @pytest.mark.parametrize(

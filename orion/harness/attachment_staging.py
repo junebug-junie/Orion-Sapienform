@@ -144,8 +144,7 @@ def _write_root_reaches_sandbox(write_root: Path) -> bool:
     """True when a writable mount would let Hub write the sandbox tree.
 
     Issue #4358: the sandbox tree stays read-only in Hub. A staging dir inside
-    it, or a parent of it, is refused and staging falls back to the reported
-    path (which then fails on the read-only mount, loudly).
+    it, or a parent of it, is not a place Hub may write.
     """
     try:
         sandbox = sandbox_root().resolve()
@@ -155,12 +154,15 @@ def _write_root_reaches_sandbox(write_root: Path) -> bool:
     return resolved == sandbox or sandbox in resolved.parents or resolved in sandbox.parents
 
 
-def staging_write_dir_for(correlation_id: str, *, root: Path | None = None) -> Path:
-    """Directory this process creates the file in.
+def staging_write_dir_for(correlation_id: str, *, root: Path | None = None) -> Path | None:
+    """Directory this process creates the file in, or None when staging must stop.
 
     An explicit ``root`` (tests) writes where the governor is told to look.
-    Live Hub sets ``HUB_ATTACHMENT_STAGING_DIR`` to the writable mount of the
-    same host directory. The name under that mount matches ``staging_dir_for``.
+    Unset ``HUB_ATTACHMENT_STAGING_DIR`` does the same. A set value is accepted
+    only when it is an existing absolute directory outside the sandbox tree:
+    the writable mount of the attachments host directory. Anything else stages
+    nothing. Falling back to the sandbox path would write the read-only tree
+    or hide a bad setting on a writable one.
     """
     reported = staging_dir_for(correlation_id, root=root)
     if root is not None:
@@ -169,12 +171,16 @@ def staging_write_dir_for(correlation_id: str, *, root: Path | None = None) -> P
     if not raw:
         return reported
     write_root = Path(raw)
-    if not write_root.is_absolute() or _write_root_reaches_sandbox(write_root):
+    if (
+        not write_root.is_absolute()
+        or not write_root.is_dir()
+        or _write_root_reaches_sandbox(write_root)
+    ):
         logger.error(
-            "%s=%s is not a directory outside the sandbox tree; refusing it",
+            "%s=%s is not an existing directory outside the sandbox tree; refusing it",
             STAGING_DIR_ENV, raw,
         )
-        return reported
+        return None
     return write_root / reported.name
 
 
@@ -439,6 +445,9 @@ def stage_attachments(
     src_dir = source_dir or store_dir()
     reported_dir = staging_dir_for(correlation_id, root=root)
     write_dir = staging_write_dir_for(correlation_id, root=root)
+    if write_dir is None:
+        logger.error("attachment staging refused corr=%s", correlation_id)
+        return []
     staged: list[StagedAttachment] = []
 
     for item in attachments:
@@ -506,6 +515,8 @@ def prune_staging(correlation_id: str, *, root: Path | None = None) -> None:
     a directory per turn with no signal that it was happening.
     """
     target = staging_write_dir_for(correlation_id, root=root)
+    if target is None:
+        return
     try:
         shutil.rmtree(target, ignore_errors=True)
     except Exception as exc:  # noqa: BLE001

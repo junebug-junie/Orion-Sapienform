@@ -792,3 +792,25 @@ def test_a_deadline_credit_or_yield_mark_emits_no_second_status_event():
         assert row["status"] == "granted" and row["deadline_at"] == moved
         assert (await rt.store.lease(waiting.lease_id))["reason"] == "body_session"
     run(go())
+
+
+def test_a_flapping_session_recalls_again_and_spends_no_attempt():
+    async def go():
+        rt, clock = make()
+        await boot(rt)
+        deadline = clock() + timedelta(seconds=900)
+        bg = await rt.acquire(hold_bg("agent", deadline_at=deadline))
+        grace = CFG.defaults.urgent_preempt_grace_sec
+        for _ in range(2):
+            rt.note_body_state(_body(clock()), clock())
+            await rt.tick()
+            assert (await rt.store.lease(bg.lease_id))["status"] == "recalling"
+            clock.advance(grace)
+            await rt.tick()
+            assert (await rt.store.lease(bg.lease_id))["status"] == "queued"
+            clock.advance(13)  # the Pi goes quiet past the 12 s freshness bound
+            await rt.tick()
+            row = await rt.store.lease(bg.lease_id)
+            assert row["status"] == "granted" and row["attempt"] == 1
+        assert row["deadline_at"] > deadline
+    run(go())

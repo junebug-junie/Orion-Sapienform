@@ -165,7 +165,7 @@ Do not restart until Juniper asks. The car is not commanded by this patch.
 ## Risks / concerns
 
 - Severity: low. A pool restart mid-session starts the credit clock at the next body state. The spec allows that.
-- Severity: low. A gap longer than 12 seconds ends the yield. The next fresh state starts it again, so a flapping session recalls sheddable holds again. That churn is accepted. The pool does not keep the 60 second attention blip. No attempt is spent. The call that was in flight is thrown away.
+- Severity: low. A gap longer than 12 seconds ends the yield. The next fresh state starts it again, so a flapping session recalls sheddable holds again. That churn is accepted. The pool does not keep the 60 second attention blip. No attempt is spent. The call that was in flight is thrown away. `test_a_flapping_session_recalls_again_and_spends_no_attempt` pins it over two flaps.
 - Severity: low. The pool adds the whole session length to every live sheddable lease, including one that appeared near the end. The spec calls that a harmless gift.
 - Severity: low. After three rejected extends the pool gives up on that lease and logs `gpu_pool_body_session_credit_gave_up`. The lease can then miss its deadline. A transient reject is retried.
 - Severity: low. The run-side credit is the wait until the next grant, not the session length, so a long queue after the session adds more than the session. Not capped here. Issue #5398.

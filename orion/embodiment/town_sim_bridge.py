@@ -14,6 +14,8 @@ from orion.core.bus.bus_schemas import BaseEnvelope
 from orion.core.bus.resilience import publish_with_reconnect, run_subscription
 from orion.embodiment import aitown_client
 from orion.embodiment import town_mirror
+from orion.embodiment.town_weather import observation_from_forecast
+from orion.weather import openmeteo
 from orion.schemas.town_sim import (
     TownSimEventRequestV1,
     TownSimEventResultV1,
@@ -453,24 +455,72 @@ class TownSimBridge:
             return
         await self._publish_mirror(request)
 
-    async def weather_once(self) -> None:
+    def _weather_coords(self) -> tuple[float, float] | None:
+        def coord(name: str) -> float | None:
+            text = str(getattr(self.settings, name, "") or "").strip()
+            if not text:
+                return None
+            try:
+                return float(text)
+            except ValueError:
+                return None
+
+        lat = coord("town_weather_lat")
+        lon = coord("town_weather_lon")
+        if lat is None or lon is None:
+            return None
+        return lat, lon
+
+    def _weather_observation(self) -> tuple[dict, str, str] | None:
+        """Public observation plus the provider and region labels.
+
+        A configured URL is the old path. Otherwise use the chat forecast
+        coordinates. Mild hours and a failed fetch return None.
+        """
         url = str(getattr(self.settings, "town_weather_provider_url", "") or "").strip()
         region = str(getattr(self.settings, "town_weather_region", "") or "").strip()
-        if not url or not region:
-            return
-        if self._count("mirror") >= int(getattr(self.settings, "town_mirror_per_day", 3)):
-            return
-        import urllib.request
+        if url and region:
+            import urllib.request
+            try:
+                with urllib.request.urlopen(url, timeout=10) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+            except Exception:
+                log.info("town weather fetch failed", exc_info=True)
+                return None
+            if not isinstance(body, dict):
+                return None
+            return body, url, region
+        coords = self._weather_coords()
+        if coords is None:
+            return None
+        lat, lon = coords
         try:
-            with urllib.request.urlopen(url, timeout=10) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
+            payload = openmeteo.forecast(
+                lat, lon,
+                current=("temperature_2m", "weather_code"),
+                tz="UTC",
+                timeout=10,
+                temperature_unit="fahrenheit",
+            )
         except Exception:
             log.info("town weather fetch failed", exc_info=True)
+            return None
+        body = observation_from_forecast(payload if isinstance(payload, dict) else {})
+        if body is None:
+            return None
+        if not region:
+            region = f"{lat:.4f},{lon:.4f}"
+        return body, "openmeteo", region
+
+    async def weather_once(self) -> None:
+        if self._count("mirror") >= int(getattr(self.settings, "town_mirror_per_day", 3)):
             return
-        if not isinstance(body, dict):
+        found = self._weather_observation()
+        if found is None:
             return
+        body, provider, region = found
         world_id = self.worker._world_id or "default"
-        built = town_mirror.weather_request(body, world_id, url, region)
+        built = town_mirror.weather_request(body, world_id, provider, region)
         if built is None:
             return
         request, snapshot = built

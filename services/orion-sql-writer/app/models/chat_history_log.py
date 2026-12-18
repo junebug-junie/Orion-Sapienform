@@ -22,7 +22,10 @@ class ChatHistoryLogSQL(Base):
     # orion-hub/scripts/chat_history.py::build_chat_turn_envelope.
     response_identity = Column(String, nullable=True)
     session_id = Column(String, nullable=True)
-    spark_meta = Column(JSONB, nullable=True)
+    # none_as_null, same reason as client_meta below. model_dump() emits None when a turn omits
+    # spark_meta, and coalesce() keeps a JSON null, so a later fill could never land. Callers send a
+    # dict today. The flag is what stops a later caller from opening that hole.
+    spark_meta = Column(JSONB(none_as_null=True), nullable=True)
     memory_status = Column(String, index=True, nullable=True)
     memory_tier = Column(String, index=True, nullable=True)
     memory_reason = Column(String, nullable=True)

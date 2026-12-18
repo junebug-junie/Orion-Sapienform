@@ -357,6 +357,20 @@ class TestMirrorTableSchemaParity:
                 f"aitown_chat_history_log is {mirror_type.__name__}"
             )
 
+    def test_jsonb_columns_bind_a_missing_value_as_sql_null(self):
+        """coalesce() treats the JSON value null as a value, so a missing JSONB field must bind as SQL NULL.
+
+        client_meta hit this on Hub turns (issue #5233): the turn's model_dump() emits None, and that
+        blocked the message's real object. spark_meta goes through the same merge. type() equality above
+        does not see none_as_null, so a mirror can drift on the flag and this is the check that catches it.
+        """
+        for model in (worker.ChatHistoryLogSQL, worker.AitownChatHistoryLogSQL):
+            for name in ("client_meta", "spark_meta"):
+                col = model.__table__.columns[name]
+                assert getattr(col.type, "none_as_null", False) is True, (
+                    f"{model.__tablename__}.{name} binds None as JSON null"
+                )
+
     def test_primary_key_matches(self):
         assert [c.name for c in worker.ChatHistoryLogSQL.__table__.primary_key] == ["id"]
         assert [c.name for c in worker.AitownChatHistoryLogSQL.__table__.primary_key] == ["id"]

@@ -39,7 +39,7 @@ class AitownChatHistoryLogSQL(Base):
     user_id = Column(String, nullable=True)
     response_identity = Column(String, nullable=True)
     session_id = Column(String, nullable=True)
-    spark_meta = Column(JSONB, nullable=True)
+    spark_meta = Column(JSONB(none_as_null=True), nullable=True)  # same as chat_history_log.spark_meta
     memory_status = Column(String, index=True, nullable=True)
     memory_tier = Column(String, index=True, nullable=True)
     memory_reason = Column(String, nullable=True)

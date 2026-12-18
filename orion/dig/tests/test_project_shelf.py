@@ -101,6 +101,15 @@ def test_migration_adds_the_tables_and_does_not_grant():
     assert auto_apply_refusals(sql, existing_tables={"orion_project"}) == []
 
 
+def test_the_grant_file_is_select_only():
+    sql = Path("scripts/sql/2026-12-18_grant_orion_readonly_project_shelf.sql").read_text()
+    assert "GRANT SELECT ON public.orion_project_idea TO orion_readonly" in sql
+    assert "GRANT SELECT ON public.orion_project_choice TO orion_readonly" in sql
+    assert "GRANT INSERT" not in sql
+    assert "GRANT UPDATE" not in sql
+    assert "GRANT ALL" not in sql
+
+
 def test_choices_lists_a_recorded_choice(monkeypatch):
     monkeypatch.setenv(pr.ENABLED_ENV, "true")
     runner = ShelfPsql(choices=[{

@@ -102,6 +102,15 @@ def test_the_clock_counts_a_backstop_from_the_note_not_from_who_the_turn_named()
     assert prime.idle_backstops == 2 and prime.quiet_until == NOW + 7 * DAY
 
 
+def test_the_prompt_says_to_pass_pick_nothing():
+    from orion.prime.intention_sources.project_choice import adapt
+
+    src = adapt("project_choice:1",
+                {"ideas": [], "projects": [], "endings": [], "last_shown_full": []}, why="because")
+    assert "--pick nothing" in src.prompt
+    assert "choose nothing --why" not in src.prompt
+
+
 def test_delivery_detail_names_whether_the_row_landed():
     from orion.prime.intention_sources.project_choice import delivery_detail
 

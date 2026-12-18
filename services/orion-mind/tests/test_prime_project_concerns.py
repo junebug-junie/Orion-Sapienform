@@ -238,6 +238,29 @@ def test_one_idea_and_no_project_seats_the_choosing_turn(monkeypatch):
     assert [c.event_ref for c in rt.state.concerns] == ["project_choice:1"]
 
 
+def test_an_unread_shelf_is_not_treated_as_an_empty_one(monkeypatch):
+    from datetime import timedelta
+
+    from orion.prime.project_choice import CHOICE_KEY, ChoiceClockV1
+
+    monkeypatch.setenv(ENABLED_ENV, "true")
+    rt = runtime(answer={})
+    rt.state = PrimeStateV1()
+    now = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+    born = now - timedelta(days=2)
+    rt.bus.redis.kv[CHOICE_KEY] = ChoiceClockV1(trigger_since=born).model_dump_json()
+    rt.read_active_projects = lambda: []
+
+    def unread():
+        raise RuntimeError("permission denied for table orion_project_idea")
+
+    rt.read_project_ideas = unread
+    asyncio.run(rt._open_project_concerns(now))
+    assert rt.state.concerns == []
+    saved = ChoiceClockV1.model_validate_json(rt.bus.redis.kv[CHOICE_KEY])
+    assert saved.trigger_since == born
+
+
 def test_an_empty_shelf_seats_no_choice(monkeypatch):
     monkeypatch.setenv(ENABLED_ENV, "true")
     rt = runtime(answer={})

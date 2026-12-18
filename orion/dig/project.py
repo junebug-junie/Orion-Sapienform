@@ -496,6 +496,39 @@ def _load_shelf(runner: PsqlRunner) -> tuple[list[dict[str, Any]], list[dict[str
     )
 
 
+def _pick_landed(loaded: tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]],
+                 pick: str, corr: str) -> bool:
+    """True when this turn's start or end is already in the mirror, or the pick does not need one."""
+    ideas, projects, _choices = loaded
+    if shelf.IDEA_ID_RE.fullmatch(pick):
+        idea = next((i for i in ideas if str(i.get("idea_id") or "") == pick), None)
+        return bool(idea and str(idea.get("started_corr") or "") == corr
+                    and str(idea.get("started_project_id") or ""))
+    if shelf.PROJECT_ID_RE.fullmatch(pick):
+        proj = next((p for p in projects if str(p.get("project_id") or "") == pick), None)
+        return bool(proj and str(proj.get("close_corr") or "") == corr)
+    return True
+
+
+def _load_shelf_for_pick(runner: PsqlRunner, pick: str, corr: str,
+                         ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Read the shelf, and wait briefly when this turn's start or end has not landed yet."""
+    import time
+
+    loaded = _load_shelf(runner)
+    if _pick_landed(loaded, pick, corr):
+        return loaded
+    start = time.monotonic()
+    for at_sec in MIRROR_RETRY_AT_SEC[1:]:
+        wait = at_sec - (time.monotonic() - start)
+        if wait > 0:
+            time.sleep(wait)
+        loaded = _load_shelf(runner)
+        if _pick_landed(loaded, pick, corr):
+            return loaded
+    return loaded
+
+
 def _flag_text(tail: list[str], name: str) -> str:
     if name not in tail:
         return ""
@@ -677,12 +710,14 @@ def cmd_end(tail: list[str], runner: PsqlRunner, *, publish: Optional[Callable[[
 def cmd_choose(tail: list[str], runner: PsqlRunner, *, publish: Optional[Callable[[Any], None]] = None,
                now: Optional[datetime] = None) -> tuple[list[str], dict[str, Any]]:
     _require_enabled("choose")
-    ideas, projects, choices = _load_shelf(runner)
+    pick = _flag_text(tail, "--pick")
+    corr = turn_correlation_id()
+    ideas, projects, choices = _load_shelf_for_pick(runner, pick, corr)
     try:
         event = shelf.build_choice(
-            ideas, projects, choices, pick=_flag_text(tail, "--pick"), why=_flag_text(tail, "--why"),
+            ideas, projects, choices, pick=pick, why=_flag_text(tail, "--why"),
             started_by=_flag_text(tail, "--by"), order=_flag_text(tail, "--order"),
-            corr=turn_correlation_id(), now=now or datetime.now(timezone.utc),
+            corr=corr, now=now or datetime.now(timezone.utc),
             active_n=_active_n(projects))
     except shelf.ShelfError as exc:
         raise _as_shelf(exc) from exc

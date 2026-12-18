@@ -237,8 +237,6 @@ def build_choice(ideas: list[dict[str, Any]], projects: list[dict[str, Any]],
             raise ShelfError(f"start {pick} in this turn before recording it, or pick nothing")
         if pick not in ranked:
             raise ShelfError("the pick must be in the order")
-        if ranked[0] != pick and not why:
-            raise ShelfError("the pick is not first, so --why must say why")
     elif pick == "nothing":
         pass
     elif PROJECT_ID_RE.fullmatch(pick):

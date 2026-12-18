@@ -96,6 +96,7 @@ def test_migration_adds_the_tables_and_does_not_grant():
     assert "ADD COLUMN IF NOT EXISTS close_note" in sql
     assert "GRANT SELECT" not in sql
     assert "TO orion_readonly" not in sql
+    assert "orion_project_idea_id_uq" in sql
 
 
 def test_idea_command_publishes_and_refuses_a_duplicate(monkeypatch):

@@ -1122,10 +1122,24 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             # intentions.done, source project_step, closed today. No new column.
             attempted = project_concerns.project_ids_attempted_today(self.intentions, rows or [], now)
         ideas: list[dict[str, Any]] = []
+        ideas_unread = False
         try:
             ideas = await asyncio.to_thread(self.read_project_ideas)
         except Exception as exc:  # noqa: BLE001 -- an unread shelf still seats a project
-            logger.warning("prime_project_ideas_unread err=%s", f"{type(exc).__name__}: {str(exc)[:160]}")
+            ideas_unread = True
+            logger.warning("prime_project_ideas_unread err=%s (not an empty shelf)",
+                           f"{type(exc).__name__}: {str(exc)[:160]}")
+        if ideas_unread:
+            # A failed read is not an empty shelf. Seating a project still happens. The clock stays.
+            self.state, added = project_concerns.open_missing_project_concerns(
+                self.state, rows or [], now, open_event_refs=open_refs, attempted_today=attempted,
+                used_ids=used, choice=None)
+            if added:
+                stops = [c.concern_id for c in (*self.state.concerns, *self.state.waiting)
+                         if c.concern_id in added and PROJECT_STOP_RE.search(c.text)]
+                logger.info("prime_project_concerns_opened n=%d ids=%s said_stop=%s", len(added), ",".join(added),
+                            ",".join(stops) or "none")
+            return
         active_n = sum(1 for r in (rows or []) if str(r.get("status") or "") == "active")
         newest = None
         for idea in ideas:

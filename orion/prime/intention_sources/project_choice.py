@@ -102,7 +102,7 @@ def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
         f"Why this choosing turn is happening: {why.strip() or '(no why)'}\n\n"
         "Answer with dig, not with a chat. One of: start an idea whose card is filled in "
         "(`dig project start <idea_id>`), fill a card (`dig project scope`), pause or drop or finish a project "
-        "(`dig project end`), or choose nothing (`dig project choose nothing --why \"...\"`). "
+        "(`dig project end`), or choose nothing (`dig project choose --pick nothing --why \"...\"`). "
         "Then `dig project choose --pick <id|nothing> --why \"...\" --by prime|backstop --order <id,id>` "
         "records the order and the reason. "
         "Pass --by backstop only when the why above says the shelf has waited. Otherwise pass --by prime. "

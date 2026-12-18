@@ -737,8 +737,11 @@ class IntentionDesk:
         try:
             async with pool.acquire() as conn:
                 row = await conn.fetchrow(project_choice_adapter.CHOICE_BY_CORR_SQL, req.correlation_id)
-                changed = bool(row["changed"]) if row is not None else await project_choice_adapter.turn_changed(
-                    conn, req.correlation_id)
+                changed = bool(row["changed"]) if row is not None else False
+                # The row can say changed=false when the mirror had not caught the start yet.
+                # By delivery the rows are the record. A false flag does not win over them.
+                if not changed:
+                    changed = await project_choice_adapter.turn_changed(conn, req.correlation_id)
         except Exception as exc:  # noqa: BLE001 -- a missing table is retried, never counted as choosing nothing
             return self._deliver_result(req, "unavailable", detail=f"choice read: {type(exc).__name__}: {exc}")
         stored = row is not None

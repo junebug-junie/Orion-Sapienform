@@ -422,6 +422,22 @@ def test_notes_only_project_choice_with_no_row_is_not_a_success():
     assert res.detail == "no choice row; changed=0"
 
 
+def test_notes_only_project_choice_trusts_a_landed_start_over_a_false_flag():
+    class _Conn(Conn):
+        async def fetchrow(self, sql, *args):
+            self.calls.append(("fetchrow", sql, args))
+            if "orion_project_choice" in sql:
+                return Record({"changed": False})
+            return Record({"hit": 1})
+
+    d = desk(run={"status": "completed", "carry": {"source": "project_choice"}}, row=None)
+    d.conn = _Conn(None)
+    d._pool_provider = lambda: Pool(d.conn)
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "already_delivered" and res.stored is True
+    assert res.detail == "choice recorded; changed=1"
+
+
 def test_notes_only_project_choice_counts_a_start_when_the_row_is_missing():
     class _Conn(Conn):
         async def fetchrow(self, sql, *args):

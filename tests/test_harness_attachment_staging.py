@@ -133,6 +133,56 @@ def test_hub_writes_the_writable_mount_and_reports_the_sandbox_path(store, tmp_p
     assert not (writable / "corr-p").exists()
 
 
+def test_a_production_write_counts_when_the_governor_path_is_that_file(store, tmp_path, monkeypatch):
+    """A symlink stands in for the bind mount: two paths, one inode.
+
+    Production calls pass neither root nor write_root. The result stays only
+    when the path the governor is told is the file just written.
+    """
+    import orion.harness.attachment_staging as staging
+
+    sandbox = tmp_path / "sandbox"
+    mount = tmp_path / "mount"
+    sandbox.mkdir()
+    mount.mkdir()
+    (sandbox / "attachments").symlink_to(mount)
+    monkeypatch.setenv("HARNESS_ATTACHMENT_SANDBOX_ROOT", str(sandbox))
+    monkeypatch.setattr(staging, "HUB_STAGING_MOUNT", str(mount))
+    monkeypatch.setenv("HUB_ATTACHMENT_STAGING_DIR", str(mount))
+    out = stage_attachments([ref()], correlation_id="corr-1", source_dir=store)
+    reported = Path(out[0].path)
+    written = mount / "corr-1" / f"{SHA_A}.png"
+    assert reported == sandbox / "attachments" / "corr-1" / f"{SHA_A}.png"
+    assert reported.stat().st_ino == written.stat().st_ino
+    assert reported.stat().st_dev == written.stat().st_dev
+    assert reported.read_bytes() == written.read_bytes()
+
+
+def test_a_production_write_the_governor_cannot_see_is_not_counted(store, tmp_path, monkeypatch):
+    """Two disks. The bytes land. The result is empty, so the turn says missing."""
+    import orion.harness.attachment_staging as staging
+
+    sandbox = tmp_path / "sandbox"
+    mount = tmp_path / "mount"
+    sandbox.mkdir()
+    mount.mkdir()
+    monkeypatch.setenv("HARNESS_ATTACHMENT_SANDBOX_ROOT", str(sandbox))
+    monkeypatch.setattr(staging, "HUB_STAGING_MOUNT", str(mount))
+    monkeypatch.setenv("HUB_ATTACHMENT_STAGING_DIR", str(mount))
+    assert stage_attachments([ref()], correlation_id="corr-1", source_dir=store) == []
+    written = mount / "corr-1" / f"{SHA_A}.png"
+    assert written.is_file()
+    assert written.read_bytes() == (store / f"{SHA_A}.bin").read_bytes()
+    assert not (sandbox / "attachments").exists()
+
+    reported_dir = sandbox / "attachments" / "corr-2"
+    reported_dir.mkdir(parents=True)
+    (reported_dir / f"{SHA_A}.png").write_bytes(b"not-the-picture")
+    assert stage_attachments([ref()], correlation_id="corr-2", source_dir=store) == []
+    assert (reported_dir / f"{SHA_A}.png").read_bytes() == b"not-the-picture"
+    assert (mount / "corr-2" / f"{SHA_A}.png").read_bytes() == (store / f"{SHA_A}.bin").read_bytes()
+
+
 def test_a_staging_dir_inside_the_sandbox_is_refused(store, tmp_path, monkeypatch):
     """A writable path under the sandbox tree would let Hub write .git."""
     sandbox = tmp_path / "sandbox"

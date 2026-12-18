@@ -26,7 +26,7 @@ The old staged files under the attachments directory are not deleted. issue #548
 
 ## What this changes
 
-After Hub is rebuilt, a picture for a turn is written on a mount of the attachments directory, and the governor is still told the path under `/mnt/orion-fcc/attachments`. Those are the same files. Orion can be shown the picture on a later send. This is not verified on the running system. This pull request does not deploy.
+After Hub is rebuilt, a picture for a turn is written on a mount of the attachments directory, and the governor is still told the path under `/mnt/orion-fcc/attachments`. Those are the same files. A write is counted only when Hub can see that path as the same file. Orion can be shown the picture on a later send. This is not verified on the running system. This pull request does not deploy.
 
 ## What this does not do
 
@@ -37,8 +37,10 @@ It does not make `/mnt/orion-fcc` writable in Hub. Hub may write one host direct
 - Hub bind-mounts the host directory `/mnt/orion-fcc/attachments` at `/var/lib/orion/sandbox-attachments`, not under `/mnt/orion-fcc`.
 - Staging writes that mount and reports the sandbox path the governor already reads.
 - A set `HUB_ATTACHMENT_STAGING_DIR` is accepted only when it is exactly `/var/lib/orion/sandbox-attachments` and that directory exists. Any other set value stages nothing.
+- A production write (no test `root` or `write_root`) is counted only when the path told to the governor is the same file just written. A different disk writes the bytes and reports nothing.
+- `orion-reading-tests` runs `tests/test_harness_attachment_staging.py` and `services/orion-harness-governor/tests/test_governor_docker_wall.py`. No other workflow named those files.
 
 ## Test plan
 
-- [x] `pytest tests/test_harness_attachment_staging.py services/orion-harness-governor/tests/test_governor_docker_wall.py` — 69 passed, including `test_attach_state_words_have_no_second_copy`. `pytest services/orion-hub/tests/test_daydream_frame.py services/orion-hub/tests/test_endogenous_outreach.py -k 'picture_generate or not_shown or repost or message'` — 34 passed.
-- [ ] After Juniper recreates Hub (compose up, not a restart): a later daydream send has no `Read-only file system` line, `staged_attachment_count` is above zero, and the file at `/mnt/orion-fcc/attachments/<corr>/<sha>.png` is the same inode as the file Hub wrote. Not the hash from 19:42Z. The running Hub has no `/var/lib/orion/sandbox-attachments` mount. Not verified.
+- [x] `pytest tests/test_harness_attachment_staging.py services/orion-harness-governor/tests/test_governor_docker_wall.py` — 71 passed, including `test_attach_state_words_have_no_second_copy`. Removing the same-file check made `test_a_production_write_the_governor_cannot_see_is_not_counted` fail and left the same-inode test passing. `pytest services/orion-hub/tests/test_daydream_frame.py services/orion-hub/tests/test_endogenous_outreach.py -k 'picture_generate or not_shown or repost or message'` — 34 passed, on the previous commit. Those two files were not edited again.
+- [ ] After Juniper pulls this onto the clean primary checkout and runs `scripts/rebuild_services_from_git_diff.sh` (hub-app is a build, so `docker compose up -d` without a build keeps the old image): a fresh daydream send, not sha `59f155a42b8a`. The two `Read-only file system` lines and the two `attachments present but none staged ... count=1` lines stop. The log shows `staged N attachment(s) for corr=... reported=... write=...`. The file at `/mnt/orion-fcc/attachments/<corr>/<sha>.png` is the same inode as the file Hub wrote. The running Hub has no `/var/lib/orion/sandbox-attachments` mount until that rebuild. Not verified. issue #5477.

@@ -14,7 +14,9 @@ Hub's mount of ``/mnt/orion-fcc`` stays read-only (issue #4358: Orion can write
 tree). The attachments directory is the same host folder, mounted in Hub at a
 path that is not under ``/mnt/orion-fcc`` (``HUB_ATTACHMENT_STAGING_DIR``, the
 shelf pattern). The path handed to the governor stays
-``/mnt/orion-fcc/attachments/<correlation_id>/``.
+``/mnt/orion-fcc/attachments/<correlation_id>/``. A production write is counted
+only when that path is the same file Hub just wrote. A mount of a different
+disk writes the bytes and reports nothing.
 
 Why outside the repo checkout:
 
@@ -188,6 +190,21 @@ def staging_write_dir_for(
         )
         return None
     return Path(raw) / reported.name
+
+
+def _governor_sees_written_file(reported: Path, written: Path) -> bool:
+    """True when the path the governor is told is the file just written.
+
+    Hub's read-only sandbox mount and the writable attachments mount are two
+    container paths of one host directory. A missing path, or a different
+    inode, means the governor would Read a file that is not the one Hub wrote.
+    """
+    try:
+        seen = reported.stat()
+        made = written.stat()
+    except OSError:
+        return False
+    return seen.st_dev == made.st_dev and seen.st_ino == made.st_ino
 
 
 def _safe_display_name(raw: Any) -> str | None:
@@ -421,6 +438,8 @@ def stage_attachments(
     ``staging_dir_for``: the path the governor opens. They are the same
     directory except in Hub, where the sandbox tree is read-only and the
     writable mount is a different container path of the same host directory.
+    When neither ``root`` nor ``write_root`` is passed, a result is kept only
+    if that governor path is the same file as the one just written.
 
     Accepts anything with ``sha256``/``mime``/``bytes``/``filename`` attributes
     (``AttachmentRefV1``) or the equivalent mapping keys.
@@ -504,6 +523,22 @@ def stage_attachments(
             )
         except OSError as exc:
             logger.warning("failed staging attachment %s corr=%s: %s", sha[:12], correlation_id, exc)
+
+    # Tests pass root or write_root and assert a reported path that is not on
+    # disk. Production calls pass neither, and Hub can stat the read-only
+    # sandbox path. Drop a file the governor would not see.
+    if root is None and write_root is None:
+        kept: list[StagedAttachment] = []
+        for item in staged:
+            written = write_dir / Path(item.path).name
+            if _governor_sees_written_file(Path(item.path), written):
+                kept.append(item)
+                continue
+            logger.error(
+                "governor path is not the staged file path=%s write=%s corr=%s",
+                item.path, written, correlation_id,
+            )
+        staged = kept
 
     if staged:
         logger.info(

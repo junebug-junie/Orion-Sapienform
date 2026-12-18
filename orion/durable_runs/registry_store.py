@@ -16,7 +16,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 from uuid import uuid4
 
 from psycopg.rows import dict_row
@@ -261,9 +261,21 @@ class DurableRunRegistryStore:
             )).fetchone()
             return int(row["n"]), row["first_at"], now
 
-    async def history(self, run_id: str, limit: int = 200) -> list[dict[str, Any]]:
+    async def history(self, run_id: str, limit: int = 200, *,
+                      events: Sequence[str] | None = None) -> list[dict[str, Any]]:
+        """Newest ``limit`` events, oldest first. ``events`` keeps only those names, so a yield
+        stamp is not pushed out of the window by unrelated rows."""
         async with self.pool.connection() as conn:
-            rows = await (await conn.execute("SELECT payload FROM durable_resource_events WHERE run_id=%s ORDER BY generated_at DESC,entry_id DESC LIMIT %s", (run_id, limit))).fetchall()
+            if events:
+                rows = await (await conn.execute(
+                    "SELECT payload FROM durable_resource_events WHERE run_id=%s AND event = ANY(%s) "
+                    "ORDER BY generated_at DESC,entry_id DESC LIMIT %s",
+                    (run_id, list(events), limit))).fetchall()
+            else:
+                rows = await (await conn.execute(
+                    "SELECT payload FROM durable_resource_events WHERE run_id=%s "
+                    "ORDER BY generated_at DESC,entry_id DESC LIMIT %s",
+                    (run_id, limit))).fetchall()
             return [row["payload"] for row in reversed(rows)]
 
     async def pending_outbox(self, limit: int = 100) -> list[dict[str, Any]]:

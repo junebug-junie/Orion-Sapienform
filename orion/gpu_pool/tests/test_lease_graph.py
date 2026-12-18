@@ -29,6 +29,13 @@ def fresh(kind="request", retryable=True):
     return initial_state("L", {"work_class": "metacog", "kind": kind, "retryable": retryable}, T0)
 
 
+def test_a_grant_clears_a_car_session_reason():
+    s = step(fresh(kind="hold"), ev("mark_yield", reason="body_session"))
+    assert s["status"] == "queued" and s["reason"] == "body_session"
+    s = step(s, ev("grant", role="agent"))
+    assert s["status"] == "granted" and s["reason"] is None
+
+
 def test_grant_then_release_ok_is_final():
     s = step(fresh(), ev("grant", role="metacog"), ev("release_ok", 3))
     assert s["status"] == "released" and s["generation"] == 1 and s["role"] == "metacog"
@@ -59,6 +66,26 @@ def test_operator_replay_of_dead_letter_resets_attempts():
 def test_heartbeat_extends_by_kind_ttl():
     s = step(fresh("hold"), ev("grant", role="agent"), ev("heartbeat", 50))
     assert datetime.fromisoformat(s["expires_at"]) == T0 + timedelta(seconds=50 + CFG.defaults.hold_lease_ttl_sec)
+
+
+def test_mark_yield_and_extend_deadline_keep_the_lease_where_it_is():
+    s = step(fresh("hold"), ev("mark_yield", reason="body_session"))
+    assert s["status"] == "queued" and s["reason"] == "body_session" and s["attempt"] == 1
+    later = (T0 + timedelta(hours=1)).isoformat()
+    s = step(s, ev("extend_deadline", 5, deadline_at=later))
+    assert s["status"] == "queued" and s["reason"] == "body_session"
+    assert s["request"]["deadline_at"] == later
+
+
+def test_a_body_session_abort_requeues_a_hold_in_place():
+    s = step(
+        fresh("hold"),
+        ev("grant", role="agent"),
+        ev("recall", 1, reason="body_session", recall_by=(T0 + timedelta(seconds=6)).isoformat()),
+        ev("abort", 6, reason="body_session"),
+    )
+    assert s["status"] == "queued" and s["attempt"] == 1 and s["reason"] == "body_session"
+    assert s["created_at"] == T0.isoformat()
 
 
 def test_illegal_transition_is_rejected():

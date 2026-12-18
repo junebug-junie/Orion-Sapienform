@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
 from app.graph import CuriosityRunState, Deps, failed_turn_meta, is_urgent, make_nodes
-from app.pool_hold import URGENT_PREEMPT
+from app.pool_hold import BODY_SESSION, URGENT_PREEMPT
 from orion.cognition.model_output import ModelOutputRejected
 from orion.core.bus.async_service import RpcNoListener, RpcPublishedToNobody
 from orion.schemas.durable_run import CURIOSITY_NODES
@@ -64,6 +64,13 @@ class HoldPreempted(HoldLost):
     records ``run.preempted`` (via release's pool read) and is released as ``urgent_preempt``."""
 
     release_reason = URGENT_PREEMPT
+
+
+class HoldYielded(HoldLost):
+    """A live car session took this run's slot. The pool re-queued the hold in its original place.
+    The node replays when the session ends. Not a failed attempt. Records ``run.yielded``."""
+
+    release_reason = BODY_SESSION
 
 
 # ``AdmissionDeps.lease`` outcomes (resource_wait's decision).

@@ -20,6 +20,10 @@ A daydream outreach should carry the image, not only its caption. issue #4059 st
 
 The host-reach census still misses a writable bind under `/mnt/orion-fcc`. issue #4441. This mount is another one the census does not see, the same as the shelf. This pull request does not close that.
 
+A refused stage is still recorded as missing, the same word as no picture. issue #5486. This pull request does not add a state.
+
+The old staged files under the attachments directory are not deleted. issue #5487. That delete waits on Juniper.
+
 ## What this changes
 
 After Hub is rebuilt, a picture for a turn is written on a mount of the attachments directory, and the governor is still told the path under `/mnt/orion-fcc/attachments`. Those are the same files. Orion can be shown the picture on a later send. This is not verified on the running system. This pull request does not deploy.

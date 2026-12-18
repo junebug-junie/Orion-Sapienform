@@ -1,0 +1,40 @@
+## Why this exists
+
+The first daydream outreach after the deploy sent the words and not the picture. Hub had the image and tried to write it into the sandbox, and that folder is read-only, so the write was refused.
+
+## The broader arc
+
+This sits in the safe-sandbox design (`docs/superpowers/specs/2026-12-03-orion-safe-sandbox-and-mesh-least-privilege-design.md`). Swing A keeps Hub's view of `/mnt/orion-fcc` read-only so a git config Orion writes from the governor cannot run inside Hub. Daydream outreach still has to put a picture where the governor can read it. The reference shelf is the existing way to write one host directory under that tree without mounting the tree writable.
+
+## What came before
+
+PR #4411 made Hub's sandbox mount read-only and moved sandbox git sync into the governor. This keeps that mount read-only. PR #5395 taught the governor the sentence for a picture the painting organ made. PR #5402 made an outreach message attach that picture. The attach was recorded missing because the write in this pull request did not exist yet.
+
+## Related tickets
+
+A daydream picture cannot be staged because Hub's sandbox is read-only. Fixes #5477.
+
+Hub must not write the sandbox or run git there, because Orion can plant a git config that would run inside Hub. issue #4358, closed by the read-only mount. This pull request does not reopen that.
+
+A daydream outreach should carry the image, not only its caption. issue #4059 stays open. This is the write that was missing. It does not draw the picture in the Hub chat.
+
+The host-reach census still misses a writable bind under `/mnt/orion-fcc`. issue #4441. This mount is another one the census does not see, the same as the shelf. This pull request does not close that.
+
+## What this changes
+
+After Hub is rebuilt, a picture for a turn is written on a mount of the attachments directory, and the governor is still told the path under `/mnt/orion-fcc/attachments`. Those are the same files. Orion can be shown the picture on a later send. This is not verified on the running system. This pull request does not deploy.
+
+## What this does not do
+
+It does not make `/mnt/orion-fcc` writable in Hub. It does not show the pixels in the Hub chat. It does not send the picture from 19:42Z again: that hash was already counted as re-posted. It does not restart Hub.
+
+## Summary
+
+- Hub bind-mounts the host directory `/mnt/orion-fcc/attachments` at `/var/lib/orion/sandbox-attachments`, not under `/mnt/orion-fcc`.
+- Staging writes that mount and reports the sandbox path the governor already reads.
+- A set `HUB_ATTACHMENT_STAGING_DIR` that is missing, relative, or inside the sandbox stages nothing. It does not fall back to writing the read-only tree.
+
+## Test plan
+
+- [x] `pytest tests/test_harness_attachment_staging.py services/orion-harness-governor/tests/test_governor_docker_wall.py -k 'not test_attach_state_words_have_no_second_copy'` — 68 passed. The skipped test fails on current main without these edits: `daydream_frame.py` still spells a set of attach states.
+- [ ] After a Hub rebuild Juniper asks for: a later daydream send has no `Read-only file system` line, and the sent row's `staged_attachment_count` is above zero. Not the hash from 19:42Z.

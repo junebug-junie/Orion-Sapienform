@@ -29,6 +29,9 @@ on:
       - 'tests/test_act_energy_measurements.py'
       - 'services/orion-biometrics/app/metrics.py'
       - 'services/orion-biometrics/app/settings.py'
+      - 'services/orion-biometrics/app/utils.py'
+      - 'orion/sensors/gpu_host_stats.sh'
+      - 'services/orion-biometrics/tests/test_gpu_collector.py'
       - 'services/orion-biometrics/tests/test_container_cpu.py'
       - '.github/workflows/biometrics-loop-tests.yml'
   push:
@@ -55,6 +58,9 @@ on:
       - 'tests/test_act_energy_measurements.py'
       - 'services/orion-biometrics/app/metrics.py'
       - 'services/orion-biometrics/app/settings.py'
+      - 'services/orion-biometrics/app/utils.py'
+      - 'orion/sensors/gpu_host_stats.sh'
+      - 'services/orion-biometrics/tests/test_gpu_collector.py'
       - 'services/orion-biometrics/tests/test_container_cpu.py'
       - '.github/workflows/biometrics-loop-tests.yml'
   workflow_dispatch:
@@ -88,13 +94,14 @@ jobs:
       # collector's cgroup read.
       - name: Per-card and per-container energy measurements
         run: python -m pytest -q -p no:cacheprovider tests/test_act_energy_measurements.py
-      - name: Collector per-container CPU
+      # test_gpu_collector.py: a failed or partial GPU read (issue #5345).
+      - name: Collector per-container CPU and GPU reads
         working-directory: services/orion-biometrics
         env:
           PYTHONPATH: .:../..
         run: |
           pip install -r requirements.txt
-          python -m pytest -q -p no:cacheprovider tests/test_container_cpu.py
+          python -m pytest -q -p no:cacheprovider tests/test_container_cpu.py tests/test_gpu_collector.py
       - uses: ./.github/actions/save-orion-pip-cache
         if: github.event_name != 'pull_request'
         with:

@@ -110,11 +110,15 @@ services:
     # VISION_DEVICES=cuda:0 and the VRAM admission gate all name the same
     # physical card. Same pattern as services/orion-whisper-tts.
     #
-    # The value is the HOST's PCI bus id (stable if a card is added; an
-    # nvidia-smi index shifts). Verified 2026-10-15 that docker accepts it
-    # (`docker run --gpus '"device=00000000:D8:00.0"'` -> Tesla T10 only).
-    # Do not add `runtime: nvidia`: in CDI mode that rejects a PCI bus id.
+    # The value is the HOST card's UUID (`nvidia-smi -L`; stable if a card is
+    # added, while an index shifts). Not a PCI bus id: `runtime: nvidia`
+    # below refuses one and the container does not start.
     # No default: an unset key fails the bring-up instead of guessing a card.
+    # `runtime: nvidia` is what puts the GPU on systemd's device list for this
+    # container. Without it, the next `systemctl daemon-reload` on the host takes
+    # the GPU away while the container keeps running (issue #5345). Gate:
+    # tests/test_compose_gpu_runtime.py.
+    runtime: nvidia
     deploy:
       resources:
         reservations:

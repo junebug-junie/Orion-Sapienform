@@ -33,7 +33,7 @@ orion-vision-edge moved to the Tesla P4 (`00000000:86:00.0`). Text below
 that says the shared instance is "on athena's P4" is history.
 
 The card is pinned by `docker-compose.yml`'s `device_ids` from
-`VISION_HOST_GPU_DEVICE_ID` (host PCI bus id, no default). The container
+`VISION_HOST_GPU_DEVICE_ID` (host GPU UUID from `nvidia-smi -L`, no default). The container
 then sees one card: NVML index 0 and torch `cuda:0` are the same card, so
 `CUDA_VISIBLE_DEVICES=0` and `VISION_DEVICES=cuda:0` stay container-relative.
 The scheduler maps each `cuda:N` through `CUDA_VISIBLE_DEVICES` to its NVML

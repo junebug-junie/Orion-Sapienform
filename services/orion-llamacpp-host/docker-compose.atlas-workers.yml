@@ -82,6 +82,11 @@ services:
       - "${ATLAS_CHAT_STRATA_DATA_DIR:-/mnt/telemetry/strata}:/data"
     ports:
       - "${ATLAS_CHAT_ENGINE_PUBLISH:-127.0.0.1:18011}:8080"
+    # `runtime: nvidia` is what puts the GPU on systemd's device list for this
+    # container. Without it, the next `systemctl daemon-reload` on the host takes
+    # the GPU away while the container keeps running (issue #5345). Gate:
+    # tests/test_compose_gpu_runtime.py.
+    runtime: nvidia
     deploy:
       resources:
         reservations:
@@ -223,6 +228,11 @@ services:
       - "${ATLAS_CHAT_STRATA_DATA_DIR:-/mnt/telemetry/strata}/Strata-data:/data/Strata-data"
     ports:
       - "${ATLAS_AGENT_ENGINE_PUBLISH:-127.0.0.1:18015}:8080"
+    # `runtime: nvidia` is what puts the GPU on systemd's device list for this
+    # container. Without it, the next `systemctl daemon-reload` on the host takes
+    # the GPU away while the container keeps running (issue #5345). Gate:
+    # tests/test_compose_gpu_runtime.py.
+    runtime: nvidia
     deploy:
       resources:
         reservations:

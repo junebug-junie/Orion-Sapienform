@@ -119,6 +119,10 @@ class BiometricsCollector:
             gpu_data = collect_gpu_stats()
             if gpu_data is None:
                 return {"status": "no_data", "gpus": []}
+            # collect_gpu_stats() never raises; count its error like every other
+            # reader's, so telemetry_error_rate shows the missing GPU reading.
+            if gpu_data.get("error"):
+                errors.append(f"gpu:{gpu_data['error']}")
             return gpu_data
         except Exception as exc:
             errors.append(f"gpu:{exc}")

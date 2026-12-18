@@ -42,6 +42,11 @@
 #                         false, dsn_from_root_env true) had backends logging in as postgres. Swing 1 (2026-12-11)
 #                         stops those six compose files from copying the root URL. The containers keep the
 #                         superuser until the role SQL is applied and the service is redeployed.
+#                         Swing 2 (2026-12-18) takes five readers off postgresql://postgres: in their own
+#                         .env_example: orion-actions, orion-equilibrium-service, orion-pageindex,
+#                         orion-state-service, orion-world-pulse. Four roles were applied that day.
+#                         orion_pageindex was not, and that service opens no journal connection.
+#                         None of the five was redeployed.
 #     dsn_from_root_env   its compose file takes POSTGRES_URI from the root .env (superuser today, NOT counted by
 #                         the ceiling, which only reads service .env_example files).
 #     tables[]            tables this service is the PRIMARY writer of. One primary per table.
@@ -120,9 +125,17 @@ services:
     writer: false
     access: read_only
     target_role: orion_actions
+    current_role: orion_actions
     read_ref: services/orion-actions/app/walkway_forecast.py
-    dsn_env_keys: [POSTGRES_URI]
-    superuser_dsn: true
+    # grammar_acts is the table in public, read by orion/self_monitor/gate.py. Not the orion_scope view.
+    reads:
+    - public.grammar_acts
+    - public.vision_percept_expectation
+    - public.vision_rollup
+    - public.vision_scene_inventory
+    - public.vision_unresolved
+    dsn_env_keys: [ACTIONS_PG_DSN]
+    superuser_dsn: false
   orion-attention-runtime:
     writer: true
     role: orion_attention_runtime
@@ -571,9 +584,20 @@ services:
     writer: false
     access: read_only
     target_role: orion_equilibrium_service
+    current_role: orion_equilibrium_service
     read_ref: services/orion-equilibrium-service/app/attention_self_model_reader.py
-    dsn_env_keys: [EQUILIBRIUM_METACOG_GENERATIVE_POSTGRES_URI]
-    superuser_dsn: true
+    # The two history tables are only named inside history_with_moved_source_sql(), so the grant
+    # scan does not see FROM {HISTORY_WITH_MOVED_SOURCE_SQL} in pe_history_reader.py.
+    reads:
+    - public.harness_turn_trace
+    - public.self_signal_hour
+    - public.self_signal_outcome_association
+    - public.substrate_attention_self_model
+    - public.substrate_node_prediction_error_history
+    - public.substrate_node_signal_history
+    - public.transport_baseline_hourly
+    dsn_env_keys: [EQUILIBRIUM_SERVICE_PG_DSN]
+    superuser_dsn: false
   orion-exo-exploration:
     writer: true
     role: orion_exo_exploration
@@ -1221,9 +1245,15 @@ services:
     writer: false
     access: read_only
     target_role: orion_pageindex
+    current_role: orion_pageindex
     read_ref: services/orion-pageindex/app/journal_repository.py
-    dsn_env_keys: [JOURNAL_PG_DSN, PAGEINDEX_SQL_DATABASE_URL, ENDOGENOUS_RUNTIME_SQL_DATABASE_URL, SQL_DATABASE_URL]
-    superuser_dsn: true
+    # SQL is FROM {self._table}. The table is JOURNAL_INDEX_TABLE, default journal_entry_index.
+    # PAGEINDEX_SQL_DATABASE_URL, ENDOGENOUS_RUNTIME_SQL_DATABASE_URL, and SQL_DATABASE_URL stay
+    # empty. Pointing them at this DSN would turn a path on that is off.
+    reads:
+    - public.journal_entry_index
+    dsn_env_keys: [PAGEINDEX_PG_DSN]
+    superuser_dsn: false
   orion-prediction:
     writer: true
     role: orion_prediction
@@ -1910,9 +1940,13 @@ services:
     writer: false
     access: read_only
     target_role: orion_state_service
+    current_role: orion_state_service
     read_ref: services/orion-state-service/app/pg.py
-    dsn_env_keys: [POSTGRES_URI]
-    superuser_dsn: true
+    # SQL is SELECT metadata FROM {t}. t is SPARK_TELEMETRY_TABLE, default spark_telemetry.
+    reads:
+    - public.spark_telemetry
+    dsn_env_keys: [STATE_SERVICE_PG_DSN]
+    superuser_dsn: false
   orion-substrate-runtime:
     writer: true
     role: orion_substrate_runtime
@@ -2125,9 +2159,13 @@ services:
     writer: false
     access: read_only
     target_role: orion_world_pulse
+    current_role: orion_world_pulse
     read_ref: services/orion-world-pulse/app/services/source_health.py
-    dsn_env_keys: [WORLD_PULSE_SOURCE_HEALTH_DB_URL, WORLD_PULSE_READ_HISTORY_DB_URL]
-    superuser_dsn: true
+    reads:
+    - public.world_pulse_read_seed
+    - public.world_pulse_run
+    dsn_env_keys: [WORLD_PULSE_PG_DSN]
+    superuser_dsn: false
 operator_writes:
 - table: public.memory_supersede_eval_run
   ref: scripts/memory_supersede_eval.py

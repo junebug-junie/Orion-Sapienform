@@ -348,7 +348,7 @@ class Settings(BaseSettings):
         30.0, alias="EQUILIBRIUM_METACOG_GENERATIVE_POLL_INTERVAL_SEC"
     )
     metacog_generative_postgres_uri: str = Field(
-        "postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney",
+        "",
         alias="EQUILIBRIUM_METACOG_GENERATIVE_POSTGRES_URI",
     )
     # Own cooldown lane, from day one. chat_turn shipped the shared-lane bug

@@ -6,7 +6,7 @@ Writes nothing, publishes nothing.
 
     PYTHONPATH=.:services/orion-world-pulse python \
         services/orion-world-pulse/evals/run_arxiv_source_eval.py \
-        --dsn postgresql://postgres:postgres@localhost:55432/conjourney
+        --dsn postgresql://orion_world_pulse:@localhost:55432/conjourney
 
 Exit 0 only when: the configured cap is met, every pick is a bare
 https://arxiv.org/abs/<id> page, no pick was already in the reading queue,

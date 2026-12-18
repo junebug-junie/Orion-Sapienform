@@ -29,6 +29,8 @@ services:
       # was already inert before this cleanup; not reintroduced here.
       - PYTHONUNBUFFERED=1
       - PYTHONFAULTHANDLER=1
+      # Own role orion_actions. Overrides env_file so a leftover POSTGRES_URI cannot stay the superuser.
+      - POSTGRES_URI=${ACTIONS_PG_DSN}
     networks:
       - app-net
     ports:

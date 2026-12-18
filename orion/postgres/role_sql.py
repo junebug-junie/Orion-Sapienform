@@ -86,12 +86,13 @@ def _schemas(grants: dict[str, set[str]]) -> list[str]:
 
 def render_role_sql(reg: dict[str, Any], service: str) -> str:
     entry = reg["services"][service]
-    role = entry["role"]
+    read_only = entry.get("writer") is False
+    role = entry["target_role"] if read_only else entry["role"]
     env_key = pg_dsn_env_key(service)
     grants = grants_for(reg, service)
     sequences = sequences_for(grants)
     schemas = _schemas(grants)
-    members = ROLE_MEMBERSHIP.get(service, ())
+    members = () if read_only else ROLE_MEMBERSHIP.get(service, ())
     grant_lines = [
         f"GRANT {', '.join(_ordered(privs))} ON {table} TO {role};"
         for table, privs in sorted(grants.items())
@@ -107,18 +108,40 @@ def render_role_sql(reg: dict[str, Any], service: str) -> str:
             "-- orion-prediction's finding-bet grader sets the role to orion_readonly for that\n"
             "-- one observable. Other connections stay on this role's own grants.\n"
         )
+    if read_only:
+        if service == "orion-pageindex":
+            lead = (
+                f"-- D1 swing 2: {role} can only read. {service} does not open this login.\n"
+                "-- JournalPageIndexService reads PAGEINDEX_SQL_DATABASE_URL,\n"
+                "-- ENDOGENOUS_RUNTIME_SQL_DATABASE_URL, or SQL_DATABASE_URL. Those stay empty.\n"
+                "-- This SELECT is for when one of those is pointed at this role.\n"
+            )
+        else:
+            lead = f"-- D1 swing 2: {service} logs in as {role}, and can only read.\n"
+        story = (
+            f"{lead}"
+            "-- Spec: docs/superpowers/specs/2026-12-06-orion-per-service-postgres-roles-d1-design.md\n"
+            "--\n"
+            "-- The service .env_example used to hold a Postgres superuser URL.\n"
+            "-- This role gets SELECT on the reads in config/integration/postgres_table_writers.yaml.\n"
+            "-- No INSERT, UPDATE, DELETE, or CREATE. It is not a member of orion_readonly.\n"
+            "-- tests/test_d1_swing2_role_sql.py keeps this file equal to the registry.\n"
+        )
+    else:
+        story = (
+            f"-- D1 swing 1: {service} logs in as {role}.\n"
+            "-- Spec: docs/superpowers/specs/2026-12-06-orion-per-service-postgres-roles-d1-design.md\n"
+            "--\n"
+            "-- The service's compose file used to copy the root superuser URL into POSTGRES_URI.\n"
+            "-- This role gets the privileges in config/integration/postgres_table_writers.yaml\n"
+            "-- (its tables, shared tables it writes, and SELECT on reads). No CREATE on any schema.\n"
+            "-- tests/test_d1_swing1_role_sql.py keeps this file equal to the registry.\n"
+        )
     undo_tables = ", ".join(sorted(grants))
     undo_seqs = ""
     if sequences:
         undo_seqs = "\n--   REVOKE ALL ON SEQUENCE " + ", ".join(sequences) + f" FROM {role};"
-    body = f"""-- D1 swing 1: {service} logs in as {role}.
--- Spec: docs/superpowers/specs/2026-12-06-orion-per-service-postgres-roles-d1-design.md
---
--- The service's compose file used to copy the root superuser URL into POSTGRES_URI.
--- This role gets the privileges in config/integration/postgres_table_writers.yaml
--- (its tables, shared tables it writes, and SELECT on reads). No CREATE on any schema.
--- tests/test_d1_swing1_role_sql.py keeps this file equal to the registry.
-{member_note}--
+    body = f"""{story}{member_note}--
 -- Hand-applied, after Juniper's yes. CREATE ROLE is not a post-pull migration. Idempotent: GRANT
 -- repeats are no-ops. Two ways to run it, both from the primary checkout root.
 --

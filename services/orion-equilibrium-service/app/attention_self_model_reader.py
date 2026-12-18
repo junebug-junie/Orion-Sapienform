@@ -86,9 +86,11 @@ class AttentionSelfModelReader:
     """Caches one psycopg2 connection across polls, reconnecting on failure."""
 
     def __init__(self, *, dsn: str) -> None:
-        self._dsn = dsn
+        self._dsn = dsn or ""
         self._conn: Any = None
         self._consecutive_failures: int = 0
+        if not self._dsn.strip():
+            logger.warning("equilibrium_pg_no_dsn reads off")
 
     def _log_failure(self, event: str) -> None:
         """First failure gets a full traceback; repeats get one warning line.
@@ -108,6 +110,8 @@ class AttentionSelfModelReader:
             )
 
     def _connect(self) -> Any:
+        if not (self._dsn or "").strip():
+            return None
         try:
             import psycopg2
         except Exception:

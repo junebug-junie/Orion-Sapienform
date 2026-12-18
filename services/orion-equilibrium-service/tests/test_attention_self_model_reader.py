@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.attention_self_model_reader import parse_confidence_samples
+from app.attention_self_model_reader import AttentionSelfModelReader, parse_confidence_samples
 
 T0 = datetime(2026, 7, 30, 12, 0, 0, tzinfo=timezone.utc)
 TICK = timedelta(seconds=30)
@@ -69,6 +69,30 @@ def test_null_timestamp_and_malformed_payloads_are_dropped() -> None:
     ]
     samples = parse_confidence_samples(rows)
     assert [s.value for s in samples] == [0.92]
+
+
+def test_blank_dsn_logs_reads_off_and_does_not_connect(caplog) -> None:
+    """A missing URL is the read switched off. It is not a failed login."""
+    caplog.set_level("WARNING")
+    reader = AttentionSelfModelReader(dsn="")
+    assert reader._connect() is None
+    assert "equilibrium_pg_no_dsn reads off" in caplog.text
+    assert "attention_self_model_reader_connect_failed" not in caplog.text
+
+
+def test_pe_history_blank_dsn_does_not_become_a_connect(caplog) -> None:
+    from app.pe_history_reader import NodePeHistoryReader
+
+    caplog.set_level("WARNING")
+    reader = NodePeHistoryReader(dsn="  ")
+    assert reader._connect() is None
+    assert "attention_self_model_reader_connect_failed" not in caplog.text
+
+
+def test_a_set_dsn_does_not_log_reads_off(caplog) -> None:
+    caplog.set_level("WARNING")
+    AttentionSelfModelReader(dsn="postgresql://orion_equilibrium_service:x@db/conjourney")
+    assert "equilibrium_pg_no_dsn reads off" not in caplog.text
 
 
 def test_naive_timestamp_is_treated_as_utc() -> None:

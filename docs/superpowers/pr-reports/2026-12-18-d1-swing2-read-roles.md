@@ -98,6 +98,8 @@ Each of the five env examples held `postgresql://postgres:postgres@orion-athena-
 139 passed
 tests/test_d1_swing2_role_sql.py and tests/test_d1_swing1_role_sql.py after the pageindex header correction: 15 passed
 tests/test_d1_swing2_role_sql.py after test_these_readers_do_not_carry_write_sql: 9 passed. That test is the pin that the five app trees, orion/self_monitor/gate.py, and the arXiv eval carry no write SQL. The actions module docstring that names ON CONFLICT describes durable-runs' store, and the test does not count docstrings.
+services/orion-state-service/tests/test_hydrate_blank_dsn.py: 1 passed. A blank POSTGRES_URI logs state_pg_no_dsn reads off and does not connect.
+services/orion-equilibrium-service/tests/test_attention_self_model_reader.py: 9 passed. A blank DSN logs equilibrium_pg_no_dsn reads off. The connect-failed line does not also fire. The equilibrium line is when the reader is built, on the first poll, not at process start.
 services/orion-pageindex/tests/test_service.py::test_journal_pg_dsn_does_not_open_the_journal_read plus the two missing-URL tests: 3 passed
 Wiring JOURNAL_PG_DSN into the resolver made that test fail (it returned the role URL). The resolver was restored.
 scripts/check_postgres_table_writers.py --require-base: ok (400 tables with a writer; merge base 30fb0b2c2e)
@@ -130,6 +132,10 @@ Live privileges re-read 2026-12-18 as orion_readonly: each of those four roles h
 
 ```text
 No restart was done. The four logging-in roles are applied. orion_pageindex is not. Do not deploy until Juniper says yes to that deploy.
+After that deploy, prove the container user without printing the password. docker inspect prints the whole URL (issue #3981). This prints the user only, and it was run on 2026-12-18 against the containers still on the old image: each user was postgres.
+docker exec <container> python3 -c 'import os,sys; from urllib.parse import urlsplit,unquote; k=sys.argv[1]; u=urlsplit(os.environ.get(k) or ""); print(k, "user="+unquote(u.username or ""), "pw_set="+str(bool(u.password)))' <KEY>
+Keys: orion-athena-actions POSTGRES_URI, orion-athena-equilibrium EQUILIBRIUM_METACOG_GENERATIVE_POSTGRES_URI, orion-athena-state-service POSTGRES_URI, orion-world-pulse WORLD_PULSE_SOURCE_HEALTH_DB_URL and WORLD_PULSE_READ_HISTORY_DB_URL.
+A usename census, before and after, is deploy evidence that the role has a session. It does not by itself close issue #4794, and it cannot prove a postgres session is not one of these services. That direction stays issue #4890. The census is one SELECT: SELECT usename, count(*) FROM pg_stat_activity GROUP BY usename.
 ```
 
 ## Risks / concerns
@@ -141,7 +147,8 @@ No restart was done. The four logging-in roles are applied. orion_pageindex is n
 - Mitigation: `test_tables_the_scanner_cannot_see_are_still_granted` pins the four names the scan misses today.
 - Concern: pageindex will not log in as `orion_pageindex` after this deploy. Filling one of the three SQL URLs with the superuser would open the journal as that login, and the role gate watches `PAGEINDEX_PG_DSN` only.
 - Mitigation: those three stay empty. Turning the journal read on is a later change, and that change has to point one of them at `orion_pageindex`.
-- Opened from Orion's first review, not fixed in this branch: issue #5405 (create `orion_pageindex` without opening the journal), issue #5406 (delete the leftover superuser assignment only after the four containers run as their roles), issue #5407 (separate a blank DSN, a 42501, and an empty result), issue #5408 (drift does not notice row-level security), issue #5409 (`scripts/smoke_notify.sh` skips the role gate; it does not start these five). Naming the session stays on issue #4890.
+- Opened from Orion's first review, not fixed in this branch: issue #5405 (create `orion_pageindex` without opening the journal), issue #5406 (delete the leftover superuser assignment only after the four containers run as their roles), issue #5407 (a 42501 and an empty result still share a path; the blank-DSN line for state and equilibrium is in this branch), issue #5408 (drift does not notice row-level security), issue #5409 (`scripts/smoke_notify.sh` skips the role gate; it does not start these five). Naming the session stays on issue #4890.
+- Issue #5406 is gated on that verification. After the old lines are deleted, rollback is fix-forward: stay on this compose and these roles. Putting a superuser URL back would reopen the hole in issue #4201. Before that deletion, a restart of current main still has the old lines.
 
 ## PR link
 

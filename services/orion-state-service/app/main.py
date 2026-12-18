@@ -47,6 +47,9 @@ def _cfg() -> ChassisConfig:
 
 
 async def _hydrate_from_postgres(store: StateStore) -> int:
+    if not (settings.postgres_uri or "").strip():
+        logger.warning("state_pg_no_dsn reads off")
+        return 0
     try:
         metas = await fetch_recent_spark_telemetry_metadata(
             postgres_uri=settings.postgres_uri,

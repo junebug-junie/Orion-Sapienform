@@ -32,6 +32,8 @@ class NodePeHistoryReader(AttentionSelfModelReader):
     STATEMENT_TIMEOUT_MS = 20000
 
     def _connect(self):
+        if not (self._dsn or "").strip():
+            return None
         dsn = self._dsn
         if "connect_timeout" not in dsn:
             dsn = f"{dsn}{'&' if '?' in dsn else '?'}connect_timeout={self.CONNECT_TIMEOUT_SEC}"

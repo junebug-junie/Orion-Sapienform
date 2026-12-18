@@ -3696,7 +3696,7 @@ def _frame(state: str, *, ref: bool = True):
 
 
 def _install_daydream_tick(monkeypatch, replies, frame, *, choice=True, image=True, extra_topic=False,
-                           lookup_error=False, staged=None):
+                           lookup_error=False, staged=None, generate_error=None):
     """A tick whose only material is one daydream, with the frame resolver replaced."""
     from scripts import endogenous_outreach_decisions as decisions
     from scripts.outreach_choice import OutreachTopic
@@ -3748,6 +3748,8 @@ def _install_daydream_tick(monkeypatch, replies, frame, *, choice=True, image=Tr
         debug = {"stub": True}
         if staged is not None:
             debug["staged_attachment_count"] = staged
+        if generate_error:
+            debug["error"] = generate_error
         return replies[len(generated) - 1], debug
 
     monkeypatch.setattr(EndogenousOutreach, "_generate", gen)
@@ -3892,6 +3894,11 @@ def test_an_unstamped_stage_count_is_not_recorded_live() -> None:
     assert _eo_mod._frame_if_unstaged(_frame("live"), debug).state == "missing"
     assert _eo_mod._frame_if_unstaged(_frame("live"), {"staged_attachment_count": None}).state == "missing"
     assert _eo_mod._frame_if_unstaged(_frame("live"), {"stub": True}).state == "live"
+    assert _eo_mod._frame_if_unstaged(_frame("live"), {"error": "no_final_frame"}).state == "missing"
+    assert _eo_mod._frame_if_unstaged(_frame("reposted"), {"error": "timeout"}).state == "missing"
+    assert _eo_mod._frame_if_unstaged(
+        _frame("live"), {"error": "timeout", "staged_attachment_count": 1},
+    ).state == "live"
 
 
 def test_the_cap_payload_is_the_row_the_repost_sql_reads() -> None:
@@ -3923,6 +3930,18 @@ def test_a_frame_staging_dropped_is_recorded_missing(monkeypatch) -> None:
     assert generated[0]["extras"]["attachments"] == [_REF]
     assert history[0]["meta_extra"]["attach"] == {"sha256": _SHA, "state": "missing"}
     assert looked == [{"sha": _SHA, "allow_repost": True}]
+
+
+def test_a_failed_generate_does_not_record_a_live_picture(monkeypatch) -> None:
+    """Both lanes can fail before any frame is staged. The outcome must not say live."""
+    outreach, _looked, _generated, history = _install_daydream_tick(
+        monkeypatch, [""], _frame("live"), generate_error="no_final_frame",
+    )
+    result = asyncio.run(outreach.maybe_outreach())
+    assert result["reason"] == "empty_generation"
+    assert result["attach"]["state"] == "missing"
+    assert result["attach"]["sha256"] == _SHA
+    assert history == []
 
 
 def test_a_missing_picture_still_sends_the_text(monkeypatch) -> None:
@@ -4026,6 +4045,7 @@ def test_a_failed_rewrite_still_sends_the_first_text(monkeypatch) -> None:
     result = asyncio.run(outreach.maybe_outreach())
     assert result["reason"] == "sent"
     assert result["attach"]["state"] == "reposted"
+    assert result["picture_generate"] == "not_shown"
     assert history[0]["text"] == "I keep picturing it."
     assert history[0]["meta_extra"] is None
     assert len(generated) == 2 and len(looked) == 1
@@ -4137,6 +4157,7 @@ def test_a_later_quiet_hour_keeps_the_first_text(monkeypatch) -> None:
     result = asyncio.run(outreach.maybe_outreach())
     assert result["reason"] == "sent"
     assert result["attach"]["state"] == "reposted"
+    assert result["picture_generate"] == "not_shown"
     assert history[0]["text"] == "I keep picturing it."
     assert history[0]["meta_extra"] is None
     assert len(generated) == 2
@@ -4162,6 +4183,7 @@ def test_her_speaking_during_the_rewrite_drops_the_send_and_keeps_the_repost(mon
     assert result["outreach"] is False
     assert result["reason"] == "juniper_spoke_after_generation"
     assert result["attach"]["state"] == "reposted"
+    assert result["picture_generate"] == "not_shown"
     assert history == []
     assert len(generated) == 2 and len(looked) == 1
 

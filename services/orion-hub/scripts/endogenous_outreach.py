@@ -984,32 +984,41 @@ def _daydream_parts(daydream: Any) -> Tuple[float, str, str]:
     return age, caption, sha
 
 
-def _frame_if_unstaged(frame: Any, debug: Any) -> Any:
-    """Lookup state is not what the turn staged.
-
-    The live generate always puts ``staged_attachment_count`` on its debug.
-    A number above zero is a file in the sandbox. Zero, or null, means that
-    stamp did not see a file, so the outcome says ``missing``. A caller that
-    omits the key entirely (a test stub) is left as it was. The early re-post
-    cap row is a different write and is not touched.
-    """
-    if frame is None or not getattr(frame, "ref", None):
-        return frame
-    if not isinstance(debug, dict) or "staged_attachment_count" not in debug:
-        return frame
-    raw = debug["staged_attachment_count"]
-    if raw is None:
-        count = 0
-    else:
-        try:
-            count = int(raw)
-        except (TypeError, ValueError):
-            return frame
-    if count > 0:
-        return frame
+def _missing_frame(frame: Any) -> Any:
     from scripts.daydream_frame import FrameResolve
 
     return FrameResolve(state="missing", sha256=str(getattr(frame, "sha256", "") or ""))
+
+
+def _frame_if_unstaged(frame: Any, debug: Any) -> Any:
+    """Lookup state is not what the turn staged.
+
+    A success debug always carries ``staged_attachment_count``. Above zero is
+    a file in the sandbox. Zero, or null, is ``missing``. A failed generate
+    carries ``error`` and no count: the turn never produced a frame that
+    could stage the file, so that is ``missing`` too. A caller that omits
+    both (a test stub) is left as it was. No live success path omits the
+    key. The early re-post cap row is a different write and is not touched.
+    """
+    if frame is None or not getattr(frame, "ref", None):
+        return frame
+    if not isinstance(debug, dict):
+        return frame
+    failed = bool(debug.get("error"))
+    if "staged_attachment_count" not in debug and not failed:
+        return frame
+    if "staged_attachment_count" in debug:
+        raw = debug["staged_attachment_count"]
+        if raw is None:
+            count = 0
+        else:
+            try:
+                count = int(raw)
+            except (TypeError, ValueError):
+                return _missing_frame(frame) if failed else frame
+        if count > 0:
+            return frame
+    return _missing_frame(frame)
 
 
 def _daydream_is_only_material(ctx: OutreachContext) -> bool:
@@ -2860,11 +2869,14 @@ class EndogenousOutreach:
         )
         frame = picture["frame"]
         if picture["drop"]:
-            return finish(
-                {**choice_fields, "outreach": False,
-                 "reason": f"{picture['reason']}_after_generation",
-                 "generation": picture["debug"]},
-            )
+            dropped = {
+                **choice_fields, "outreach": False,
+                "reason": f"{picture['reason']}_after_generation",
+                "generation": picture["debug"],
+            }
+            if picture.get("picture_generate"):
+                dropped["picture_generate"] = picture["picture_generate"]
+            return finish(dropped)
         text = picture["text"]
         why_juniper = picture["why"]
         gen_debug = picture["debug"]
@@ -2928,6 +2940,7 @@ class EndogenousOutreach:
         if picture.get("picture_generate"):
             # first: the only generate had the picture. rewrite: the delivered
             # text is the second generate. unseen: staging dropped the file.
+            # not_shown: the cap may be burned, and this message does not carry it.
             sent["picture_generate"] = picture["picture_generate"]
         return finish(sent)
 
@@ -3643,7 +3656,8 @@ class EndogenousOutreach:
         speaking during the rewrite drops the send. The frame comes back either way, so the
         decision row still records a re-post. ``missing`` and ``repost_refused`` go on the
         message so a later reader can see the picture was not there. A rewrite that staging
-        dropped is recorded ``unseen``, not ``live``.
+        dropped is recorded ``unseen``, not ``live``. A kept or dropped send that never
+        put the file on the message is ``not_shown``.
         """
         rewrote = False
         if (
@@ -3672,6 +3686,7 @@ class EndogenousOutreach:
                         return {
                             "drop": True, "reason": outcome["reason"],
                             "debug": outcome.get("debug") or gen_debug, "frame": frame,
+                            "picture_generate": "not_shown",
                         }
                     if outcome["kind"] == "use":
                         text = outcome["text"]
@@ -3687,10 +3702,14 @@ class EndogenousOutreach:
             if shown or frame.state in ("missing", "repost_refused"):
                 message_attach = frame.message()
         picture_generate = None
-        if shown and frame is not None:
+        sending = frame is not None and _sending_daydream(chosen_topic, topics, ctx)
+        if sending and shown:
             picture_generate = (
                 "unseen" if not frame.ref else "rewrite" if rewrote else "first"
             )
+        elif sending and frame.ref and frame.state in ("live", "reposted"):
+            # Looked, and the cap may already be burned. This message does not carry the file.
+            picture_generate = "not_shown"
         return {
             "drop": False, "text": text, "why": why_juniper, "debug": gen_debug,
             "correlation_id": correlation_id, "prompt": prompt,

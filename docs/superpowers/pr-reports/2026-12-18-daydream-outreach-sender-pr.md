@@ -23,6 +23,7 @@ This is the sender half of the design in PR #4061, the spec for a daydream messa
 - Orion can read the outreach decision log, which is what the once-ever re-post cap queries: issue #4285. That grant is closed. The query is a seq scan today: issue #5426. A later prune of that table would reset the cap: issue #5427.
 - The frame's expiry is a copied 3600 seconds, not a read of the running store: issue #5428.
 - The seeing-versus-blind check has not been run: issue #5429.
+- The decision row does not record the seat's task type. The stored model label is a served-model string or a route alias, not a profile id: issue #5456.
 
 ## What this changes
 
@@ -92,7 +93,7 @@ cd services/orion-hub
   tests/test_daydream_frame.py \
   tests/test_endogenous_outreach.py \
   tests/test_outreach_choice.py -q
-298 passed
+301 passed
 ```
 
 ## Evals run
@@ -124,6 +125,9 @@ No image build. Not verified inside a container.
 - Finding: a lookup can say `live` and Hub staging can still drop the frame, and the sent row would still say `live`.
   - Fix: when the turn reports `staged_attachment_count` 0, the outcome frame is `missing`. The early re-post cap row is not rewritten.
   - Evidence: `test_a_frame_staging_dropped_is_recorded_missing`, `test_a_frame_that_staged_stays_live`, and `test_an_unstamped_stage_count_is_not_recorded_live`. A null count is treated as unstaged. Commit `608085b062` and the follow-up on this branch.
+- Finding: a failed generate has no `staged_attachment_count`, so an `empty_generation` row could still say `live` or `reposted`. A kept first text said `reposted` with no mark that the picture was not on the message.
+  - Fix: an error debug with no positive stage count records `missing`. A sent or dropped message that never carried the file sets `picture_generate` to `not_shown`. The early cap row stays `reposted`. A debug that omits both the count and `error` (a test stub) is left as it was. No live success path omits the key: the success debug always sets it, and null is already `missing`.
+  - Evidence: `test_a_failed_generate_does_not_record_a_live_picture`, `test_a_failed_rewrite_still_sends_the_first_text`, `test_a_later_quiet_hour_keeps_the_first_text`, and `test_her_speaking_during_the_rewrite_drops_the_send_and_keeps_the_repost`. The three files above passed, 301.
 
 ## Restart required
 
@@ -139,7 +143,7 @@ The first daydream send after that should have `attach` in its chat_turn payload
 
 - Severity: high.
 - Concern: merging this before the readers are live makes an old governor call the painting Juniper's upload.
-- Mitigation: this pull request stays draft, based on the readers branch. Do not merge it first.
+- Mitigation: this pull request is ready. Its base is still the readers branch, so it is not on main. Do not merge it until PR #5395 is deployed and the running governor has said the painting-organ sentence (issue #5420). Rebuilding Hub alone does not update that sentence. The governor image copies `orion/` at build time, and `orion/harness/runner.py` is what the model hears. A check inside Hub that imports `describe_for_prompt` passes on this branch even while that governor image is old.
 - Severity: medium.
 - Concern: if the early cap write fails after the bytes were posted, a later tick can post that hash again. The warning is `endogenous_outreach_repost_commit_failed`.
 - Mitigation: the message still goes. The spec says a failed attach must not block delivery.
@@ -151,7 +155,7 @@ The first daydream send after that should have `attach` in its chat_turn payload
 - Mitigation: correct them on that issue before merge if they are wrong.
 - Severity: low.
 - Concern: the re-post lookup seq-scans the decision log, the expiry constant can drift from the store, and a future prune would reset the cap.
-- Mitigation: issue #5426, issue #5427, and issue #5428. The seeing check is issue #5429.
+- Mitigation: issue #5426, issue #5427, and issue #5428. The seeing check is issue #5429. The seat's task type is issue #5456. This patch does not guess it from the served-model string.
 
 ## PR link
 

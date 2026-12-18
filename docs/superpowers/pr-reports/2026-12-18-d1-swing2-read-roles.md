@@ -19,7 +19,7 @@ Safe sandbox and mesh least privilege, Swing D, item D1. The parent design is `d
 
 - An allowed Docker exec can still reach the Postgres superuser through env URLs: issue #4201. This swing prepares five reader URLs. It does not close the issue.
 - Orion's turns can reach Postgres as superuser through the docker socket: issue #3680. Same arc, not closed here.
-- Read-only services get their own role, not `orion_readonly`: issue #4794. This swing is those five. The governor stays on `orion_readonly`. The roles are not applied, so the issue stays open.
+- Read-only services get their own role, not `orion_readonly`: issue #4794. This swing is those five. The governor stays on `orion_readonly`. Four roles exist and the services still log in as `postgres`, and `orion_pageindex` does not exist, so the issue stays open.
 - D1 is the tracking ticket for retiring mesh superuser DSNs: issue #4515. This is swing 2. Not closed.
 - A role swap can rebuild a service before the role exists: issue #5039. The role gate from swing 1 refuses `up` when the role file exists and the role or the password is missing. This swing relies on that gate. It does not close the issue.
 - Local `postgres` should need the OS user `postgres`: issue #4833. Not this swing. `pg_hba` was not read and was not changed.
@@ -30,11 +30,11 @@ After the role SQL is applied and these five services are redeployed, actions, e
 
 Pageindex is the exception. Its journal code reads `PAGEINDEX_SQL_DATABASE_URL`, `ENDOGENOUS_RUNTIME_SQL_DATABASE_URL`, or `SQL_DATABASE_URL`. Those three stay empty, so the service opens no database connection. Compose puts the new role URL in `JOURNAL_PG_DSN`, and the service does not read that key. The `orion_pageindex` grant is the SELECT for `journal_entry_index` when a connection is opened later. This pull request does not open it.
 
-Nothing of the role swap is on the running system yet. The database was not changed. UNVERIFIED for login and for a successful SELECT.
+On 2026-12-18 the four logging-in roles were created in the live database and granted SELECT only. Each logged in and read one table; INSERT was refused (`42501`). `orion_pageindex` was not created. Nothing was redeployed. The running containers still log in as `postgres`.
 
 ## What this does not do
 
-- It does not apply the role SQL. It does not change `pg_hba`. It does not deploy or restart.
+- It does not create `orion_pageindex`. It does not change `pg_hba`. It does not deploy or restart. The other four roles were applied on 2026-12-18, after Juniper said apply.
 - It does not close issue #4201 or issue #3680. The root `.env` still has the operator superuser URL. The next writer swing is still unstarted.
 - It does not change `orion_readonly`, the blind-arm views, or `orion_scope`. None of these five roles is a member of `orion_readonly`.
 - It does not give these roles INSERT, UPDATE, DELETE, or CREATE.
@@ -51,7 +51,7 @@ Nothing of the role swap is on the running system yet. The database was not chan
 
 ## Outcome moved
 
-Five service env examples can no longer hand out the superuser login, and two compose files can no longer fall back to it. A future deploy of actions, equilibrium, state, and world-pulse will not receive that login. Pageindex's journal read stays closed. The running containers still have the old login until the role SQL is applied and Juniper says yes to the deploy.
+Five service env examples can no longer hand out the superuser login, and two compose files can no longer fall back to it. The four logging-in roles exist. A future deploy of actions, equilibrium, state, and world-pulse will use them. Pageindex's journal read stays closed. The running containers still have the old login until that deploy.
 
 ## Current architecture
 
@@ -62,13 +62,13 @@ Each of the five env examples held `postgresql://postgres:postgres@orion-athena-
 - Registry: `config/integration/postgres_table_writers.yaml` (`current_role`, `reads`, one new DSN key, `superuser_dsn: false`). No writer `role:` key.
 - Ceiling: `config/integration/host_reach.yaml` count 23 to 18.
 - Role SQL renderer: `orion/postgres/role_sql.py`. A reader uses `target_role` and a swing-2 header. Writer output stays byte-identical.
-- Five hand-applied files under `scripts/sql/`. Not applied.
+- Five hand-applied files under `scripts/sql/`. Four are applied. `orion_pageindex` is not.
 - No bus channel and no schema registry change.
 
 ## Files changed
 
 - `services/orion-actions/`, `services/orion-equilibrium-service/`, `services/orion-pageindex/`, `services/orion-state-service/`, `services/orion-world-pulse/`: env example, compose, and the three settings defaults that were the superuser URL.
-- `scripts/sql/2026-12-11_create_role_orion_actions.sql` and the four sibling files. Not applied.
+- `scripts/sql/2026-12-11_create_role_orion_actions.sql` and the equilibrium, state, and world-pulse files. Applied 2026-12-18. The pageindex file is not applied.
 - `tests/test_d1_swing2_role_sql.py`: the role file equals the registry, SELECT only, ceiling 18.
 - `tests/test_d1_swing1_role_sql.py`: no longer claims the ceiling stays 23 forever.
 - `services/orion-world-pulse/evals/run_arxiv_source_eval.py`: the usage line no longer shows a superuser password.
@@ -115,6 +115,7 @@ Live drift was not run as a pass. current_role is set and the five roles are not
 
 ```text
 Not deployed. No image build. No container was started. pg_hba was not read.
+Live, after the apply: orion_actions, orion_equilibrium_service, orion_state_service, and orion_world_pulse exist, are not superuser, have no schema CREATE, and are not members of orion_readonly. Each logged in and read one table. INSERT returned 42501. orion_pageindex does not exist. The running containers still show user postgres.
 ```
 
 ## Review findings fixed
@@ -126,14 +127,14 @@ Not deployed. No image build. No container was started. pg_hba was not read.
 ## Restart required
 
 ```text
-No restart required. Do not apply the role SQL and do not deploy until Juniper says yes after she has seen the grants.
+No restart was done. The four logging-in roles are applied. orion_pageindex is not. Do not deploy until Juniper says yes to that deploy.
 ```
 
 ## Risks / concerns
 
-- Severity: high until the SQL is applied and the five are redeployed. The running containers still log in as `postgres`.
-- Concern: `make check-postgres-live-drift` will fail on this branch until the five roles exist, because `current_role` must match the example user.
-- Mitigation: apply the five files with command 2 in each header, write the password into the new key, then deploy those five. Do not re-run an older role file.
+- Severity: high until the four are redeployed. The running containers still log in as `postgres`. The roles exist.
+- Concern: `make check-postgres-live-drift` will still fail on this branch for `orion_pageindex`, because `current_role` is set and that role was not created.
+- Mitigation: leave pageindex's journal connection closed. Create `orion_pageindex` only when that connection is meant to open, and point one of the three SQL URLs at it. Do not re-run the four applied role files. Command 2 would reset the password.
 - Concern: the grant scan does not see placeholder table names. A later edit of those readers can start reading a table the role cannot see, and the scan will not say so until the SQL names the table in a literal.
 - Mitigation: `test_tables_the_scanner_cannot_see_are_still_granted` pins the four names the scan misses today.
 - Concern: pageindex will not log in as `orion_pageindex` after this deploy. Filling one of the three SQL URLs with the superuser would open the journal as that login, and the role gate watches `PAGEINDEX_PG_DSN` only.

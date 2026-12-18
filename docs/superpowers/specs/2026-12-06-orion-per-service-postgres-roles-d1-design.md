@@ -10,7 +10,7 @@ Patch 1 (registry + gate) built 2026-12-09: `config/integration/postgres_table_w
 
 Patch 2 (pilot) built 2026-12-09 on `orion-exo-exploration` (Juniper's choice over `orion-recall`): role SQL `scripts/sql/2026-12-09_create_role_orion_exo_exploration.sql`, DSN swap, boot DDL skips satisfied statements (issue #4795), per-service read roles in the registry (issue #4794), live drift check `scripts/check_postgres_live_drift.py` (issue #4793), ceiling 24 -> 23. pg_hba `peer` stays out of patch 2 (follow-up). PR report: `docs/superpowers/pr-reports/2026-12-09-d1-patch2-exo-pilot.md`.
 
-Swing 2 (five readers) is written on 2026-12-18 and not applied. `orion-actions`, `orion-equilibrium-service`, `orion-pageindex`, `orion-state-service`, and `orion-world-pulse` each get a SELECT-only role (`orion_actions`, `orion_equilibrium_service`, `orion_pageindex`, `orion_state_service`, `orion_world_pulse`). No INSERT, UPDATE, DELETE, or CREATE, and none of them join `orion_readonly`. The ceiling drops by those five `.env_example` files. The role SQL is hand-applied after Juniper sees the grants. That change does not deploy. Issues #4201 and #3680 stay open.
+Swing 2 (five readers) was written on 2026-12-18. That day Juniper said apply the four roles that log in: `orion_actions`, `orion_equilibrium_service`, `orion_state_service`, and `orion_world_pulse` were created and granted SELECT only. Each logged in and read one table; INSERT was refused (`42501`). `orion_pageindex` was not created, and pageindex's journal connection stays closed. None of the five was redeployed, so the running containers still log in as `postgres`. The ceiling drop is on the branch and is not on main. Issues #4201 and #3680 stay open.
 
 ## Arsonist summary
 

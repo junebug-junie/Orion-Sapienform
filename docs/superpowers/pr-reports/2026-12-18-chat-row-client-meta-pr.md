@@ -23,7 +23,7 @@ After this writer is deployed, a new Hub chat row can keep the id the message ca
 
 - It does not rewrite rows already stored as JSON null. Orion counted 715 of those. Turning them into SQL NULL would not put the link back: the link was dropped when the row was written. Lifetime, Orion counted one row with `in_reply_to` and none with `rest_transition_id`.
 - It does not read `chat_message.meta`, which is where a later recovery would look. That would be a production write.
-- It does not deploy or restart the writer. The running writer still has the bug.
+- The writer was rebuilt at 2026-12-18 05:17:30 UTC from merge commit ec74cdcde. The running file binds a missing `client_meta` and `spark_meta` as SQL NULL. One Hub row since then, `a4f11ae1-3de5-485e-a985-d4f5fb33365c` at 05:44:03 UTC, carries an object in both columns, including `in_reply_to`. That shows a stamp can land. It does not show the empty-field path, and it does not carry `rest_transition_id`.
 - It does not make check 5 pass, and it does not close issue #5233.
 - It is not verified on the running system. This session did not read `aitown_chat_history_log` live.
 

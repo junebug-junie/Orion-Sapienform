@@ -140,6 +140,63 @@ def test_partner_echo_retries_then_skips(caplog):
     assert "do not copy them" in nudge
 
 
+def test_negation_of_the_partner_line_is_posted(caplog):
+    """A one-word denial is not a copy, so it is injected and not retried."""
+    w = _worker()
+    partner = "the mesh hum is fine orion"
+    denial = "the mesh hum is not fine orion"
+    perc = _perception_in_convo()
+    perc.active_conversation["messages"] = [
+        {"author_id": "p9", "author": "Sofia", "text": partner},
+    ]
+    req = AsyncMock(return_value=denial)
+    with caplog.at_level(logging.INFO, logger="orion.embodiment.worker"), \
+         patch.object(w, "_request_utterance", new=req), \
+         patch.object(w, "_inject_utterance") as inject, \
+         patch.object(w, "_fetch_participant_continuity", return_value=None):
+        asyncio.run(w._speak_once(perc))
+    assert "embodiment_speech_partner_echo_skipped" not in caplog.text
+    assert "embodiment_speech_partner_denial_posted" in caplog.text
+    assert "overlap=0.86" in caplog.text
+    assert req.await_count == 1
+    inject.assert_called_once()
+    assert inject.call_args.args[-1] == denial
+
+
+def test_dropping_not_is_posted_without_the_denial_log(caplog):
+    """Taking the partner's "not" out is not a denial, and a failed inject does not count."""
+    w = _worker()
+    partner = "the mesh hum is not fine orion"
+    reply = "the mesh hum is fine orion"
+    perc = _perception_in_convo()
+    perc.active_conversation["messages"] = [
+        {"author_id": "p9", "author": "Sofia", "text": partner},
+    ]
+    req = AsyncMock(return_value=reply)
+    with caplog.at_level(logging.INFO, logger="orion.embodiment.worker"), \
+         patch.object(w, "_request_utterance", new=req), \
+         patch.object(w, "_inject_utterance") as inject, \
+         patch.object(w, "_fetch_participant_continuity", return_value=None):
+        asyncio.run(w._speak_once(perc))
+    assert "embodiment_speech_partner_denial_posted" not in caplog.text
+    inject.assert_called_once()
+
+    caplog.clear()
+    inject.side_effect = RuntimeError("down")
+    denial = "the mesh hum is not fine orion"
+    perc.active_conversation["messages"] = [
+        {"author_id": "p9", "author": "Sofia", "text": reply},
+    ]
+    req2 = AsyncMock(return_value=denial)
+    with caplog.at_level(logging.INFO, logger="orion.embodiment.worker"), \
+         patch.object(w, "_request_utterance", new=req2), \
+         patch.object(w, "_inject_utterance", side_effect=RuntimeError("down")), \
+         patch.object(w, "_fetch_participant_continuity", return_value=None):
+        asyncio.run(w._speak_once(perc))
+    assert "embodiment_speech_partner_denial_posted" not in caplog.text
+    assert "embodiment_speech_inject_failed" in caplog.text
+
+
 def test_worker_does_not_send_finish_sending_message_directly():
     """The 'void' regression, corrected: the worker must NOT send `finishSendingMessage`
     itself. `messages:writeMessage` already enqueues it server-side with a numeric

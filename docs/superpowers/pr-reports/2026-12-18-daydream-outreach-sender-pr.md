@@ -83,7 +83,7 @@ Outreach speaks the newest daydream as a caption. The picture bytes live in the 
 - Renamed keys: none.
 - `.env_example` updated: yes, `services/orion-hub/.env_example`.
 - local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys orion-hub`, then `--check`, exit 0. The pre-push env check on this branch recorded ok. `ORION_BUS_URL` was not written.
-- skipped keys requiring operator action: none. Pre-existing diverged keys (weather coordinates, Ogden, retro, explore-talk) were left as they were.
+- skipped keys requiring operator action: none. Pre-existing diverged keys, including weather coordinates, were left as they were.
 
 ## Tests run
 

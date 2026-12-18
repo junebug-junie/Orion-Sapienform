@@ -96,7 +96,21 @@ def test_migration_adds_the_tables_and_does_not_grant():
     assert "ADD COLUMN IF NOT EXISTS close_note" in sql
     assert "GRANT SELECT" not in sql
     assert "TO orion_readonly" not in sql
-    assert "orion_project_idea_id_uq" in sql
+    assert "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS orion_project_idea_id_uq" in sql
+    from orion.sql_migration_drift import auto_apply_refusals
+    assert auto_apply_refusals(sql, existing_tables={"orion_project"}) == []
+
+
+def test_choices_lists_a_recorded_choice(monkeypatch):
+    monkeypatch.setenv(pr.ENABLED_ENV, "true")
+    runner = ShelfPsql(choices=[{
+        "choice_id": "choice_aaaaaaaaaaaa", "pick": "nothing", "reason": "not now",
+        "changed": False, "correlation_id": "turn-2",
+    }])
+    lines, body = pr.cmd_choices(runner)
+    assert lines[0] == "1 choice(s)"
+    assert "nothing" in lines[1] and "not now" in lines[1]
+    assert body["rows"][0]["pick"] == "nothing"
 
 
 def test_idea_command_publishes_and_refuses_a_duplicate(monkeypatch):

@@ -35,7 +35,8 @@ ALTER TABLE orion_project ADD COLUMN IF NOT EXISTS idea_id text;
 ALTER TABLE orion_project ADD COLUMN IF NOT EXISTS close_note text;
 ALTER TABLE orion_project ADD COLUMN IF NOT EXISTS close_corr text;
 -- One idea opens one project. A second start can still make a folder before this row lands.
-CREATE UNIQUE INDEX IF NOT EXISTS orion_project_idea_id_uq
+-- CONCURRENTLY: orion_project already exists, so a plain index would block its writers.
+CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS orion_project_idea_id_uq
     ON orion_project (idea_id) WHERE idea_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS orion_project_choice (

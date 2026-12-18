@@ -53,11 +53,11 @@ def _preserve_links(sess, out: dict) -> dict:
     if not pid:
         return out
     row = sess.execute(text(
-        "SELECT idea_id, close_note, close_corr FROM orion_project WHERE project_id = :pid"
+        "SELECT idea_id, close_note, close_corr, last_step_corr FROM orion_project WHERE project_id = :pid"
     ), {"pid": pid}).fetchone()
     if row is None:
         return out
-    for i, key in enumerate(("idea_id", "close_note", "close_corr")):
+    for i, key in enumerate(("idea_id", "close_note", "close_corr", "last_step_corr")):
         if not out.get(key) and row[i]:
             out[key] = row[i]
     return out

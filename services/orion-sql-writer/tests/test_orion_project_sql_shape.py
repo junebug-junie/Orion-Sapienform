@@ -95,11 +95,12 @@ def test_prepare_assigns_a_free_slot_and_clears_on_close():
     closed = prepare_project_write(_Sess([]), {"status": "closed", "project_id": "proj_a"})
     assert closed["active_slot"] is None
     kept_link = prepare_project_write(
-        _Sess([[("idea_aaaaaaaaaaaa", "done: finished", "turn-9")]]),
-        {"status": "closed", "project_id": "proj_a"})
+        _Sess([[("idea_aaaaaaaaaaaa", "done: finished", "turn-9", "step-1")]]),
+        {"status": "closed", "project_id": "proj_a", "last_step_corr": ""})
     assert kept_link["idea_id"] == "idea_aaaaaaaaaaaa"
     assert kept_link["close_note"] == "done: finished"
     assert kept_link["close_corr"] == "turn-9"
+    assert kept_link["last_step_corr"] == "step-1"
 
     # Script order: stored links, lock, existing row, used slots, active count.
     fresh = _Sess([[], [], [], [], [(0,)]])

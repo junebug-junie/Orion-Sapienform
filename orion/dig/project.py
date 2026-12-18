@@ -61,7 +61,7 @@ USAGE = (
     f"       {USAGE_IDEA}\n       {USAGE_SCOPE}\n       project start <idea_id>\n"
     f"       {USAGE_END}\n       {USAGE_CHOOSE}"
 )
-_SHELF_CMDS = ("idea", "scope", "start", "end", "choose")
+_SHELF_CMDS = ("idea", "scope", "start", "end", "choose", "choices")
 
 
 class ProjectError(ValueError):
@@ -473,7 +473,7 @@ def _shelf_rows(runner: PsqlRunner, sql: str) -> list[dict[str, Any]]:
     out, code = runner.run(sql, ["-q", "-At"])
     if code != 0:
         msg = " ".join(out.split())[:240] or f"psql exit {code}"
-        if "does not exist" in out and "orion_project_" in out:
+        if "does not exist" in out and "orion_project" in out:
             raise ProjectError("the shelf is not there yet. The migration has not been applied.")
         denied = re.search(r"permission denied for (?:table|relation) (\w+)", out)
         if denied:
@@ -698,7 +698,7 @@ def cmd_end(tail: list[str], runner: PsqlRunner, *, publish: Optional[Callable[[
         status=status, workdir=str(row.get("workdir") or ""),
         opened_at=_dt(row.get("opened_at"), fallback=at),
         closed_at=at if status == "closed" else None,
-        last_step_corr=str(row.get("last_step_corr") or ""),
+        last_step_corr="",
         opened_corr=str(row.get("opened_corr") or ""),
         idea_id=str(row.get("idea_id") or "") or None,
         close_note=close_note, close_corr=turn_correlation_id(),
@@ -721,9 +721,42 @@ def cmd_choose(tail: list[str], runner: PsqlRunner, *, publish: Optional[Callabl
             active_n=_active_n(projects))
     except shelf.ShelfError as exc:
         raise _as_shelf(exc) from exc
+    if not event.changed:
+        # A card or an end may still be on its way to the mirror. Wait, then trust the rows.
+        import time
+        start = time.monotonic()
+        for at_sec in MIRROR_RETRY_AT_SEC[1:]:
+            wait = at_sec - (time.monotonic() - start)
+            if wait > 0:
+                time.sleep(wait)
+            ideas, projects, choices = _load_shelf(runner)
+            if not shelf.rows_changed(ideas, projects, corr):
+                continue
+            try:
+                event = shelf.build_choice(
+                    ideas, projects, choices, pick=pick, why=_flag_text(tail, "--why"),
+                    started_by=_flag_text(tail, "--by"), order=_flag_text(tail, "--order"),
+                    corr=corr, now=now or datetime.now(timezone.utc),
+                    active_n=_active_n(projects))
+            except shelf.ShelfError:
+                break
+            break
     _publish_model(ORION_PROJECT_CHOICE_CHANNEL, ORION_PROJECT_CHOICE_KIND, event, publish)
     changed = "changed" if event.changed else "changed nothing"
     return [f"chose {event.pick} ({changed})"], event.model_dump(mode="json")
+
+
+def cmd_choices(runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:
+    """The choosing records, oldest first. This is the read. It does not choose."""
+    _require_enabled("choices")
+    _ideas, _projects, choices = _load_shelf(runner)
+    if not choices:
+        return ["no choices yet"], {"rows": []}
+    lines = [f"{len(choices)} choice(s)"]
+    for row in choices[-10:]:
+        mark = "changed" if row.get("changed") else "changed nothing"
+        lines.append(f"{row.get('pick')} ({mark}): {row.get('reason')}")
+    return lines, {"rows": choices}
 
 
 def _run_shelf(cmd: str, tail: list[str], runner: PsqlRunner, dig_home: Path, **kwargs: Any,
@@ -738,6 +771,8 @@ def _run_shelf(cmd: str, tail: list[str], runner: PsqlRunner, dig_home: Path, **
         return cmd_end(tail, runner, publish=kwargs.get("publish"), now=kwargs.get("now"))
     if cmd == "choose":
         return cmd_choose(tail, runner, publish=kwargs.get("publish"), now=kwargs.get("now"))
+    if cmd == "choices":
+        return cmd_choices(runner)
     raise ProjectError(USAGE)
 
 

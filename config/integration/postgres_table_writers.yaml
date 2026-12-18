@@ -1639,6 +1639,11 @@ services:
         select_only:
           why: Hub reads the shelf to build the choosing turn. sql-writer is the only insert.
         ref: orion/dig/project_shelf.py
+      - service: orion-mind
+        privileges: [SELECT]
+        select_only:
+          why: Prime's tick reads unstarted ideas to decide whether a choosing turn is due. sql-writer is the only insert.
+        ref: orion/prime/project_choice.py
     - name: public.orion_project_choice
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/orion_project_shelf.py

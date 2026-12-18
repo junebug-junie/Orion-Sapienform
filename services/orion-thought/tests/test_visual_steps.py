@@ -1362,7 +1362,6 @@ async def test_asked_empty_caption_is_a_retry_and_is_not_cached(env, monkeypatch
 
 
 @pytest.mark.asyncio
-@pytest.mark.asyncio
 async def test_an_asked_picture_opens_its_act_at_generate_and_keeps_it_through_an_empty_caption(env, monkeypatch):
     monkeypatch.setattr(env.steps.settings, "thought_act_ledger_enabled", True, raising=False)
     _fake_abandon(env, monkeypatch)
@@ -1381,6 +1380,7 @@ async def test_an_asked_picture_opens_its_act_at_generate_and_keeps_it_through_a
     assert bus.act_kinds() == ["act_opened", "act_closed"]
 
 
+@pytest.mark.asyncio
 async def test_a_clock_request_does_not_receive_an_asked_picture(env, monkeypatch):
     prepared = await _run(env, _asked_req("prepare"))
     clockish = _asked_req("generate", attempt_id=prepared.attempt_id).model_copy(update={"turn_paint": None})

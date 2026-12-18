@@ -9,6 +9,8 @@ production. Never point this at a real database: every caller creates a fresh sc
 Reverse mappings that are not one-to-one (stated so a mismatch is never a surprise):
 
 * ``chat_turn``: ``has_prompt`` -> ``prompt`` 'x' or ''; ``unsolicited`` -> ``client_meta``.
+  ``attach`` is copied as ``{sha256, state}`` only when the sha is 64 hex and the
+  state is one of live, reposted, repost_refused, missing, off (``ATTACH_STATES``).
 * ``reverie_chain`` thoughts, ``oracle_thought_chain`` and ``expectation_verdict`` rows are merged
   by ``thought_id`` into ``substrate_reverie_thought`` (``thought_json.chain_id``). History only: no
   reader reads those tables since 2026-11-24 (reveries that ask); old exports still load.
@@ -24,11 +26,33 @@ from __future__ import annotations
 
 import gzip
 import json
+import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Iterable
 
 from psycopg.types.json import Jsonb
+
+# Same five words as orion.temporal_self.sources.ATTACH_STATES. Kept here so this
+# loader does not import the adapter module.
+_ATTACH_STATES = frozenset({"live", "reposted", "repost_refused", "missing", "off"})
+_ATTACH_SHA = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _attach_pair(attach: Any) -> dict[str, str] | None:
+    """sha256 and state, or nothing. A caption and any other key stay out."""
+    if not isinstance(attach, dict):
+        return None
+    sha = attach.get("sha256")
+    state = attach.get("state")
+    if not isinstance(sha, str) or not isinstance(state, str):
+        return None
+    sha = sha.strip().lower()
+    state = state.strip().lower()
+    if _ATTACH_SHA.fullmatch(sha) is None or state not in _ATTACH_STATES:
+        return None
+    return {"sha256": sha, "state": state}
+
 
 HERE = Path(__file__).resolve().parent
 SOURCE_DDL = HERE / "fixtures" / "temporal_self_source_tables.sql"
@@ -116,10 +140,14 @@ def table_rows(rows: dict[str, list[dict]]) -> dict[str, list[dict]]:
     chat_corr = set()
     for r in rows.get("chat_turn", []):
         chat_corr.add(r.get("correlation_id"))
+        meta: dict[str, Any] = {"unsolicited": bool(r.get("unsolicited"))}
+        attach = _attach_pair(r.get("attach"))
+        if attach is not None:
+            meta["attach"] = attach
         out["chat_history_log"].append({
             "id": r["id"], "correlation_id": r.get("correlation_id"), "session_id": r.get("session_id"),
             "source": r.get("source"), "created_at": r["created_at"], "prompt": "x" if r.get("has_prompt") else "",
-            "client_meta": {"unsolicited": bool(r.get("unsolicited"))}})
+            "client_meta": meta})
     for r in rows.get("curiosity_run", []):
         out["curiosity_offer_decisions"].append({k: r.get(k) for k in ("run_id", "decided_at", "turn_started_at", "arm", "offered")})
         if r.get("completed_at"):

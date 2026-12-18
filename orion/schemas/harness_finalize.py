@@ -337,10 +337,15 @@ class HarnessAttachmentV1(BaseModel):
     mime: str
     sha256: str
     filename: str | None = None
-    # "game_screen": a still of a game screen staged from orion-percept-store (game company patch 3); the prompt
-    # names it as a frame of the game, never as something Juniper attached. None: a person's upload. Optional
-    # and ignored by an older reader (this model does not forbid extra fields).
+    # "game_screen": a still of a game screen staged from orion-percept-store (game company patch 3).
+    # "daydream": a picture Orion's painting organ made, staged the same way. The prompt names each one.
+    # None: a person's upload. Any other value is an image this build does not name, and the prompt
+    # must not call it Juniper's. Optional; an older reader keeps the string and may mislabel a daydream
+    # until it is restarted (this model does not forbid extra fields).
     source: str | None = None
+    # Minutes between the painting and staging. Set for a daydream when painted_at was readable.
+    # None otherwise, so the prompt never invents an age. Optional; an older governor drops it.
+    painted_minutes_ago: int | None = None
 
 
 from orion.schemas.reading import ReadingToolBindingV1

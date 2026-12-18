@@ -32,7 +32,7 @@ from orion.harness.cut_short import GOVERNOR_RESTART_CUT_CODE, GOVERNOR_RESTART_
 from orion.schemas.context_exec import ContextExecPermissionV1
 from orion.gpu_pool.placement import discovered_role, placement_from_lease
 from orion.situational.context import build_situation_for_ctx, hub_settings_to_runtime_namespace
-from orion.harness.attachment_staging import prune_staging, stage_attachments
+from orion.harness.attachment_staging import harness_attachment_fields, prune_staging, stage_attachments
 from orion.harness.repair import map_repair_pressure_contract
 from orion.harness.prompt_build import build_harness_prompt
 from orion.harness.prefix import format_recent_turns
@@ -1738,10 +1738,7 @@ async def _execute_unified_turn_body(
                 stage_attachments, raw_attachments, correlation_id=correlation_id
             )
             staged_attachments = [
-                HarnessAttachmentV1(
-                    path=item.path, mime=item.mime, sha256=item.sha256, filename=item.filename,
-                    source=item.source,
-                )
+                HarnessAttachmentV1(**harness_attachment_fields(item))
                 for item in staged
             ]
         except Exception:  # noqa: BLE001 -- staging must never take the turn down

@@ -1146,6 +1146,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             at = idea.get("created_at")
             if isinstance(at, datetime) and (newest is None or at > newest):
                 newest = at
+        clock_unread = False
         try:
             raw_clock = await self.bus.redis.get(project_choice.CHOICE_KEY)
             if isinstance(raw_clock, bytes):
@@ -1153,8 +1154,20 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             clock = (project_choice.ChoiceClockV1.model_validate_json(raw_clock)
                      if raw_clock else project_choice.ChoiceClockV1())
         except Exception as exc:  # noqa: BLE001
-            logger.warning("prime_project_choice_clock_unread err=%s", type(exc).__name__)
-            clock = project_choice.ChoiceClockV1()
+            # A failed read is not a new clock. Writing a fresh one would restart the 7-day wait.
+            clock_unread = True
+            logger.warning("prime_project_choice_clock_unread err=%s (the wait stays)",
+                           type(exc).__name__)
+        if clock_unread:
+            self.state, added = project_concerns.open_missing_project_concerns(
+                self.state, rows or [], now, open_event_refs=open_refs, attempted_today=attempted,
+                used_ids=used, choice=None)
+            if added:
+                stops = [c.concern_id for c in (*self.state.concerns, *self.state.waiting)
+                         if c.concern_id in added and PROJECT_STOP_RE.search(c.text)]
+                logger.info("prime_project_concerns_opened n=%d ids=%s said_stop=%s", len(added), ",".join(added),
+                            ",".join(stops) or "none")
+            return
         clock, due = project_choice.advance(
             clock, now, active_n=active_n, idea_n=len(ideas), newest_idea_at=newest)
         choice_open = any(op.source == "project_choice" for op in self.intentions.open)

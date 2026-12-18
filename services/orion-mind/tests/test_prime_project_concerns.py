@@ -261,6 +261,32 @@ def test_an_unread_shelf_is_not_treated_as_an_empty_one(monkeypatch):
     assert saved.trigger_since == born
 
 
+def test_an_unread_clock_is_not_replaced_with_a_fresh_one(monkeypatch):
+    """A failed Redis read must not start the 7-day wait over, and must not seat a choice."""
+    from datetime import timedelta
+
+    from orion.prime.project_choice import CHOICE_KEY, ChoiceClockV1
+
+    monkeypatch.setenv(ENABLED_ENV, "true")
+    rt = runtime(answer={})
+    rt.state = PrimeStateV1()
+    now = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+    quiet = ChoiceClockV1(quiet_until=now + timedelta(days=3), nothing_at=now - timedelta(days=4),
+                          active_at_nothing=0, trigger_since=None)
+    stored = quiet.model_dump_json()
+    rt.bus.redis.kv[CHOICE_KEY] = stored
+    rt.read_active_projects = lambda: []
+    rt.read_project_ideas = lambda: [{"idea_id": "idea_aaaaaaaaaaaa", "created_at": now - timedelta(days=8)}]
+
+    async def boom(_key):
+        raise RuntimeError("redis down")
+
+    rt.bus.redis.get = boom
+    asyncio.run(rt._open_project_concerns(now))
+    assert rt.state.concerns == []
+    assert rt.bus.redis.kv[CHOICE_KEY] == stored
+
+
 def test_an_empty_shelf_seats_no_choice(monkeypatch):
     monkeypatch.setenv(ENABLED_ENV, "true")
     rt = runtime(answer={})

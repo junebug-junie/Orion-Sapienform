@@ -37,7 +37,8 @@
     if (!body) return "The board did not load.";
     const cards = body.cards || [];
     if (body.issues_error && !cards.length) return String(body.issues_error);
-    const n = cards.length;
+    // A merged card can stay after its issue closes. It is not still an open issue.
+    const n = cards.filter(function (card) { return (card.column || "open") !== "done"; }).length;
     const over = (body.orion_overrode || []).length;
     let line = n + (n === 1 ? " open issue" : " open issues") + " on the board.";
     if (over) line += " Orion's order leads on " + over + ".";
@@ -96,7 +97,17 @@
     function cardsIn(order) {
       const byNumber = {};
       (body.cards || []).forEach(function (card) { byNumber[card.number] = card; });
-      return order.map(function (number) { return byNumber[number]; }).filter(Boolean);
+      const listed = order.map(function (number) { return byNumber[number]; }).filter(Boolean);
+      const seen = {};
+      listed.forEach(function (card) { seen[card.number] = true; });
+      // A merged issue leaves the open list, so it is in neither order. Done still paints it.
+      (body.cards || []).forEach(function (card) {
+        if (!card || seen[card.number]) return;
+        if ((card.column || "open") !== "done") return;
+        seen[card.number] = true;
+        listed.push(card);
+      });
+      return listed;
     }
 
     function paint() {
@@ -166,6 +177,13 @@
         title.textContent = label;
       }
       handle.appendChild(title);
+      if (issueHref(card.pr)) {
+        const pr = el(doc, "a", "block text-[11px] text-gray-400 underline", "Pull request");
+        pr.href = issueHref(card.pr);
+        pr.target = "_blank";
+        pr.rel = "noopener noreferrer";
+        handle.appendChild(pr);
+      }
       if (card.orion_overrode && view !== "mine") {
         handle.appendChild(el(doc, "div", "text-[11px] text-amber-200", "Orion ranked this"));
       }

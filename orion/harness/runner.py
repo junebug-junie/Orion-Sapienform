@@ -176,6 +176,10 @@ class HarnessMotorResult:
     # reads the run artifact; it does not ask which row is current then.
     self_definition_entry_id: str | None = None
     self_definition_hydrated_version: int | None = None
+    # Whether the CLI continued the session this attempt asked to resume.
+    # Shape: session_resume.continuation_record. None when this drive had no
+    # resume key. Chat has none, including a chat reply that resumes a held final.
+    session_continuation: dict[str, Any] | None = None
 
 
 def _default_harness_node_name() -> str:
@@ -195,6 +199,15 @@ def _served_model_from_metadata(meta: object) -> str | None:
         return None
     raw = raw.strip()
     return raw or None
+
+
+def _session_continuation_from_metadata(meta: object) -> dict[str, Any] | None:
+    """The motor's requested-vs-reported session record, or None when this turn named no session."""
+    if not isinstance(meta, dict):
+        return None
+    from orion.harness.session_resume import stored_continuation
+
+    return stored_continuation(meta.get("session_continuation"))
 
 
 def _record_recall_gate_from_debug(
@@ -690,6 +703,7 @@ class HarnessRunner:
         exit_code: int | None = None
         stop_reason: str | None = None
         fcc_served_model: str | None = None
+        session_continuation: dict[str, Any] | None = None
         compliance_verdict = "completed"
         grounding_status = "grounded"
         motor_failed = False
@@ -848,6 +862,9 @@ class HarnessRunner:
                     seen_served_model = _served_model_from_metadata(meta)
                     if seen_served_model:
                         fcc_served_model = seen_served_model
+                    seen_continuation = _session_continuation_from_metadata(meta)
+                    if seen_continuation is not None:
+                        session_continuation = seen_continuation
                     text_call = (
                         None if getattr(request, "reading_only", False) else text_tool_call(draft_text)
                     )
@@ -895,6 +912,9 @@ class HarnessRunner:
                     seen_served_model = _served_model_from_metadata(err_meta)
                     if seen_served_model:
                         fcc_served_model = seen_served_model
+                    seen_continuation = _session_continuation_from_metadata(err_meta)
+                    if seen_continuation is not None:
+                        session_continuation = seen_continuation
                     # fcc_nonzero_exit carries the real exit code (negative = killed by a
                     # signal, e.g. a Hub cancel's SIGKILL); keep it instead of None.
                     if isinstance(err_meta, dict) and isinstance(err_meta.get("exit_code"), int):
@@ -1086,6 +1106,7 @@ class HarnessRunner:
                 source_fetches=reading_tracker.source_fetches(),
                 self_definition_entry_id=self_definition_entry_id,
                 self_definition_hydrated_version=self_definition_hydrated_version,
+                session_continuation=session_continuation,
             )
 
         await _publish_motor_lifecycle(
@@ -1157,4 +1178,5 @@ class HarnessRunner:
             source_fetches=reading_tracker.source_fetches(),
             self_definition_entry_id=self_definition_entry_id,
             self_definition_hydrated_version=self_definition_hydrated_version,
+            session_continuation=session_continuation,
         )

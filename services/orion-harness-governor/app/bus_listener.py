@@ -14,6 +14,8 @@ from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.resilience import run_subscription
 from orion.harness.cortex_client import HarnessCortexClient
+from orion.observability.otel_ids import valid_trace_id
+from orion.observability.turn_span import motor_span
 from orion.harness.cut_short import (
     FCC_CONTEXT_CEILING_ERROR_CODE,
     GOVERNOR_RESTART_CUT_CODE,
@@ -494,6 +496,8 @@ async def handle_harness_run_request(
     runner: HarnessRunner | None = None,
     cortex_client: HarnessCortexClient | None = None,
     substrate_client: HarnessSubstrateClient | None = None,
+    otel_trace_id: str | None = None,
+    otel_span_id: str | None = None,
 ) -> HarnessRunV1:
     """Orion capability: governor saga for one unified-turn run.
 
@@ -542,6 +546,7 @@ async def handle_harness_run_request(
         fcc_timeout_sec=settings.fcc_timeout_sec,
         node_name=settings.node_name,
     )
+    bound_trace_id = valid_trace_id(otel_trace_id)
     cortex = cortex_client or HarnessCortexClient(
         bus,
         request_channel=settings.channel_cortex_exec_request,
@@ -549,7 +554,10 @@ async def handle_harness_run_request(
         source_name=settings.service_name,
         timeout_sec=settings.finalize_reflect_timeout_sec,
         response_repair_timeout_sec=settings.response_repair_timeout_sec,
+        otel_trace_id=bound_trace_id,
     )
+    if cortex_client is not None and hasattr(cortex, "otel_trace_id"):
+        cortex.otel_trace_id = bound_trace_id
     substrate = substrate_client or HarnessSubstrateClient(
         bus,
         request_channel=settings.channel_finalize_appraisal_request,
@@ -565,11 +573,12 @@ async def handle_harness_run_request(
     request, digest_name_hits = rewrite_request(request, name_aliases)
     # Turn-end review (issue #4769): the Stop hook's per-turn record, written before the motor starts.
     await _write_turn_end_record(request)
-    motor = await motor_runner.run(
-        request,
-        repair_overlay=repair_overlay,
-        recall_debug=recall_debug,
-    )
+    with motor_span(trace_id=otel_trace_id, parent_span_id=otel_span_id):
+        motor = await motor_runner.run(
+            request,
+            repair_overlay=repair_overlay,
+            recall_debug=recall_debug,
+        )
     # The reply gate's pairs: none when Juniper's own message says a former name (a turn about the name).
     reply_name_aliases = reply_aliases(name_aliases, getattr(request, "user_message", None))
     user_named_former = bool(name_aliases) and not reply_name_aliases
@@ -1290,12 +1299,15 @@ async def _handle_bus_message(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> No
         request = HarnessRunRequestV1.model_validate(payload)
         if not request.correlation_id:
             request = request.model_copy(update={"correlation_id": corr})
+        trace = env.trace if isinstance(env.trace, dict) else {}
         await handle_harness_run_request(
             bus,
             request,
             reply_to=reply_channel,
             correlation_id=corr,
             causality_chain=causality,
+            otel_trace_id=trace.get("otel_trace_id") if isinstance(trace.get("otel_trace_id"), str) else None,
+            otel_span_id=trace.get("otel_span_id") if isinstance(trace.get("otel_span_id"), str) else None,
         )
     except Exception as exc:
         logger.error("harness run error corr=%s err=%s", corr, exc)

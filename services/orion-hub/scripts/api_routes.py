@@ -6717,7 +6717,29 @@ async def api_cognition_trace(correlation_id: str) -> Dict[str, Any]:
     body = await cache.get_debug(correlation_id) if debug else await cache.get_redacted(correlation_id)
     if body is None:
         raise HTTPException(status_code=404, detail="cognition_trace_not_cached")
+    url = _cognition_trace_grafana_url(body)
+    if url:
+        body = {**body, "grafana_explore_trace_url": url}
     return body
+
+
+def _cognition_trace_grafana_url(body: Dict[str, Any]) -> str | None:
+    """Explore link for this turn. Empty when the base URL or the trace id is missing."""
+    tid = body.get("otel_trace_id")
+    if not isinstance(tid, str) or not tid.strip():
+        meta = body.get("metadata")
+        tid = meta.get("otel_trace_id") if isinstance(meta, dict) else None
+    if not isinstance(tid, str):
+        return None
+    base = str(settings.HUB_OTEL_GRAFANA_BASE_URL or "").strip()
+    if not base:
+        return None
+    return build_grafana_tempo_trace_explore_url(
+        grafana_base_url=base,
+        trace_id=tid,
+        datasource_uid=str(settings.HUB_OTEL_GRAFANA_DATASOURCE_UID or "tempo"),
+        grafana_org_id=int(settings.HUB_OTEL_GRAFANA_ORG_ID or 1),
+    )
 
 
 @router.get("/api/observability/grafana-tempo-trace/{trace_id}")

@@ -178,28 +178,6 @@
     return 'border-gray-600 bg-gray-800/80 text-gray-200';
   }
 
-  function wireExecutionStepsPanelActions(host) {
-    if (!host || typeof host.querySelector !== 'function') return;
-    host.querySelectorAll('[data-orion-action="open-organ-signals"]').forEach((btn) => {
-      if (btn.dataset.orionWired === '1') return;
-      btn.dataset.orionWired = '1';
-      btn.addEventListener('click', (event) => {
-        event.preventDefault();
-        const corr = cleanText(btn.getAttribute('data-correlation-id'));
-        if (!corr) return;
-        const opener = global.OrionHubOpenOrganSignals;
-        if (typeof opener === 'function') {
-          opener(corr);
-          return;
-        }
-        const url = new URL(global.location.href);
-        url.searchParams.set('correlation_id', corr);
-        url.hash = '#signals';
-        global.location.assign(`${url.pathname}${url.search}${url.hash}`);
-      });
-    });
-  }
-
   function buildExecutionStepsPanel({ correlationId, apiBaseUrl, trace, debug, error, loading }) {
     const corr = cleanText(correlationId) || '--';
     const traceObj = asObject(trace) || {};
@@ -264,10 +242,14 @@
       ].join('');
     }
 
+    const grafanaUrl = cleanText(traceObj.grafana_explore_trace_url);
+    const grafanaLink = /^https?:\/\//i.test(grafanaUrl)
+      ? `<a class="text-[11px] text-indigo-300 hover:text-indigo-100 underline-offset-2 hover:underline" href="${escapeHtml(grafanaUrl)}" target="_blank" rel="noopener noreferrer">Open in Grafana</a>`
+      : '';
     const footer = [
       '<div class="mt-3 border-t border-gray-800 pt-2 space-y-1.5">',
       `<div class="text-[10px] text-gray-500 font-mono break-all">correlation_id: ${escapeHtml(corr)}</div>`,
-      `<button type="button" class="text-[11px] text-indigo-300 hover:text-indigo-100 underline-offset-2 hover:underline" data-orion-action="open-organ-signals" data-correlation-id="${escapeHtml(corr)}">View in Organ Signals</button>`,
+      grafanaLink,
       '</div>',
     ].join('');
 
@@ -293,7 +275,6 @@
       debug,
       loading: true,
     });
-    wireExecutionStepsPanelActions(host);
     parent.appendChild(host);
 
     try {
@@ -305,7 +286,6 @@
         debug,
         error: result.error || null,
       });
-      wireExecutionStepsPanelActions(host);
     } catch (_err) {
       host.innerHTML = buildExecutionStepsPanel({
         correlationId,
@@ -314,7 +294,6 @@
         debug,
         error: 'fetch_failed',
       });
-      wireExecutionStepsPanelActions(host);
     }
     return host;
   }

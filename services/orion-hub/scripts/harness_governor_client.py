@@ -10,6 +10,7 @@ from typing import Callable, Optional
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.llm.routes import is_agent_route_model_label
+from orion.observability.otel_ids import valid_span_id, valid_trace_id
 from orion.schemas.harness_finalize import HarnessRunCancelV1, HarnessRunRequestV1, HarnessRunV1
 from scripts.settings import settings
 
@@ -120,6 +121,8 @@ class HarnessGovernorClient:
         correlation_id: Optional[str] = None,
         timeout_sec: float | None = None,
         liveness_check: LivenessCheckFn | None = None,
+        otel_trace_id: Optional[str] = None,
+        otel_span_id: Optional[str] = None,
     ) -> HarnessRunV1 | None:
         """Dispatch a harness run and wait for its reply.
 
@@ -162,12 +165,20 @@ class HarnessGovernorClient:
         # would otherwise make the check either too lenient (early, large poll_sec) or too
         # strict (late, poll_sec shrunk toward the ceiling).
         liveness_window_sec = max(0.1, float(settings.HUB_HARNESS_GOVERNOR_LIVENESS_WINDOW_SEC))
+        # Both ids, or neither. The span id is the Hub span so the governor can
+        # start a child. It does not continue onto the cortex-exec request.
+        trace_id = valid_trace_id(otel_trace_id)
+        span_id = valid_span_id(otel_span_id)
+        envelope_kwargs = {}
+        if trace_id and span_id:
+            envelope_kwargs["trace"] = {"otel_trace_id": trace_id, "otel_span_id": span_id}
         envelope = BaseEnvelope(
             kind="harness.run.request.v1",
             source=self._source,
             correlation_id=correlation_id,
             reply_to=reply_to,
             payload=request.model_dump(mode="json"),
+            **envelope_kwargs,
         )
 
         started = perf_counter()

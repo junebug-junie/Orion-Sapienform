@@ -116,8 +116,28 @@ test('buildExecutionStepsPanel returns collapsible section', () => {
   assert.ok(panel.includes('Execution Steps'));
   assert.ok(panel.includes('collect_metacog_context'));
   assert.ok(panel.includes('correlation_id: corr-1'));
-  assert.ok(panel.includes('data-orion-action="open-organ-signals"'));
-  assert.ok(panel.includes('data-correlation-id="corr-1"'));
+  assert.ok(!panel.includes('open-organ-signals'));
+  assert.ok(!panel.includes('Open in Grafana'));
+});
+
+test('buildExecutionStepsPanel links Grafana only for an http url', () => {
+  const url = 'http://127.0.0.1:3001/explore?orgId=1&left=abc';
+  const panel = thoughtProcess.buildExecutionStepsPanel({
+    correlationId: 'corr-1',
+    trace: { grafana_explore_trace_url: url, steps: [] },
+  });
+  assert.ok(panel.includes('Open in Grafana'));
+  assert.ok(panel.includes('href="http://127.0.0.1:3001/explore?orgId=1&amp;left=abc"'));
+  assert.ok(panel.includes('target="_blank"'));
+  assert.ok(panel.includes('rel="noopener noreferrer"'));
+  assert.ok(!panel.includes('open-organ-signals'));
+
+  const blocked = thoughtProcess.buildExecutionStepsPanel({
+    correlationId: 'corr-1',
+    trace: { grafana_explore_trace_url: 'javascript:alert(1)', steps: [] },
+  });
+  assert.ok(!blocked.includes('Open in Grafana'));
+  assert.ok(!blocked.includes('javascript:'));
 });
 
 test('normalizeOutboundPayload preserves orion unified turn mode', () => {

@@ -1177,6 +1177,27 @@ def turn_workflow_label(
     return None
 
 
+async def dispatch_unified_harness_run(
+    harness_bus: Any,
+    harness_req: HarnessRunRequestV1,
+    *,
+    correlation_id: str,
+    liveness_check: Any,
+) -> HarnessRunV1 | None:
+    """One chat span around the governor RPC. Other callers of that client do not use this."""
+    from orion.observability.turn_span import chat_turn_span
+    from scripts.harness_governor_client import HarnessGovernorClient
+
+    with chat_turn_span() as (otel_trace_id, otel_span_id):
+        return await HarnessGovernorClient(harness_bus).run(
+            harness_req,
+            correlation_id=correlation_id,
+            liveness_check=liveness_check,
+            otel_trace_id=otel_trace_id,
+            otel_span_id=otel_span_id,
+        )
+
+
 async def _execute_unified_turn_body(
     *,
     bus: Any,
@@ -1390,7 +1411,6 @@ async def _execute_unified_turn_body(
             }
         ]
 
-    from scripts.harness_governor_client import HarnessGovernorClient
     from scripts.thought_client import ThoughtClient
 
     # Reuses build_turn_window (already the appraisal call above's normalizer)
@@ -1933,7 +1953,8 @@ async def _execute_unified_turn_body(
     )
     activity_outcome: dict[str, Any] = {"run": None, "error": "interrupted"}
     try:
-        run = await HarnessGovernorClient(harness_bus).run(
+        run = await dispatch_unified_harness_run(
+            harness_bus,
             harness_req,
             correlation_id=correlation_id,
             liveness_check=liveness_check,

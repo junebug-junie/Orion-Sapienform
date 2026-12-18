@@ -40,11 +40,7 @@ processors:
     timeout: 10s
     send_batch_size: 1000
 
-  resource:
-    attributes:
-      - key: service.name
-        value: "orion-signal-gateway"
-        action: upsert
+  # No resource processor. A span keeps the service.name its process set.
 
   memory_limiter:
     check_interval: 5s
@@ -74,10 +70,10 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, batch, resource]
+      processors: [memory_limiter, batch]
       exporters: [debug, otlp/tempo]
 
     metrics:
       receivers: [otlp, hostmetrics]
-      processors: [memory_limiter, batch, resource]
+      processors: [memory_limiter, batch]
       exporters: [debug, prometheus]

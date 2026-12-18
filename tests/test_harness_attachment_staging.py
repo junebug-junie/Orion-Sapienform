@@ -101,8 +101,10 @@ def test_hub_writes_the_writable_mount_and_reports_the_sandbox_path(store, tmp_p
     sandbox.mkdir()
     writable.mkdir()
     monkeypatch.setenv("HARNESS_ATTACHMENT_SANDBOX_ROOT", str(sandbox))
-    monkeypatch.setenv("HUB_ATTACHMENT_STAGING_DIR", str(writable))
-    out = stage_attachments([ref()], correlation_id="corr-1", source_dir=store)
+    monkeypatch.delenv("HUB_ATTACHMENT_STAGING_DIR", raising=False)
+    out = stage_attachments(
+        [ref()], correlation_id="corr-1", source_dir=store, write_root=writable,
+    )
     staged = Path(out[0].path)
     assert staged == sandbox / "attachments" / "corr-1" / f"{SHA_A}.png"
     assert not staged.exists()
@@ -116,6 +118,7 @@ def test_hub_writes_the_writable_mount_and_reports_the_sandbox_path(store, tmp_p
           "frames_expire_at": "2026-11-18T12:00:00+00:00", "origin": "daydream",
           "painted_at": "2026-11-18T11:00:00+00:00"}],
         correlation_id="corr-p",
+        write_root=writable,
         fetch=lambda _s: b"\x89PNG-bytes",
         now=datetime(2026, 11, 18, 11, 30, tzinfo=timezone.utc),
     )
@@ -124,8 +127,8 @@ def test_hub_writes_the_writable_mount_and_reports_the_sandbox_path(store, tmp_p
     assert (writable / "corr-p" / f"{sha}.png").read_bytes() == b"\x89PNG-bytes"
     assert not Path(percept[0].path).exists()
 
-    prune_staging("corr-1")
-    prune_staging("corr-p")
+    prune_staging("corr-1", write_root=writable)
+    prune_staging("corr-p", write_root=writable)
     assert not (writable / "corr-1").exists()
     assert not (writable / "corr-p").exists()
 
@@ -149,6 +152,12 @@ def test_a_staging_dir_inside_the_sandbox_is_refused(store, tmp_path, monkeypatc
     monkeypatch.setenv("HUB_ATTACHMENT_STAGING_DIR", str(missing))
     assert stage_attachments([ref()], correlation_id="corr-3", source_dir=store) == []
     assert not missing.exists()
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setenv("HUB_ATTACHMENT_STAGING_DIR", str(elsewhere))
+    assert stage_attachments([ref()], correlation_id="corr-4", source_dir=store) == []
+    assert list(elsewhere.iterdir()) == []
     prune_staging("corr-1")
     assert (sandbox / "repo").is_dir()
 

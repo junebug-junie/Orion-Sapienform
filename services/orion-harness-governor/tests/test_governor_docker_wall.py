@@ -131,9 +131,19 @@ def test_hub_attachment_staging_mount_is_not_the_fcc_tree() -> None:
     source, _, target = mounts[0].rpartition(":")
     assert target == HUB_STAGING_MOUNT
     assert not target.startswith("/mnt/orion-fcc")
-    assert source.rstrip("/}").endswith("attachments")
     fcc = [v for v in _volumes(hub) if ":/mnt/orion-fcc" in v]
     assert len(fcc) == 1 and fcc[0].endswith(":ro")
+
+    def _host_default(volume: str) -> str:
+        marker = ":-"
+        start = volume.find(marker)
+        assert start != -1, volume
+        rest = volume[start + len(marker):]
+        return rest.split("}", 1)[0]
+
+    # The host path is the sandbox root plus /attachments, not any folder
+    # whose name ends in "attachments" (that would allow the git checkout).
+    assert _host_default(mounts[0]) == _host_default(fcc[0]) + "/attachments"
     staging_dir = _env(hub)["HUB_ATTACHMENT_STAGING_DIR"].rstrip("}")
     assert staging_dir.endswith(HUB_STAGING_MOUNT)
 

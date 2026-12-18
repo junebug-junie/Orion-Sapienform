@@ -154,34 +154,40 @@ def _write_root_reaches_sandbox(write_root: Path) -> bool:
     return resolved == sandbox or sandbox in resolved.parents or resolved in sandbox.parents
 
 
-def staging_write_dir_for(correlation_id: str, *, root: Path | None = None) -> Path | None:
+def staging_write_dir_for(
+    correlation_id: str,
+    *,
+    root: Path | None = None,
+    write_root: Path | None = None,
+) -> Path | None:
     """Directory this process creates the file in, or None when staging must stop.
 
-    An explicit ``root`` (tests) writes where the governor is told to look.
-    Unset ``HUB_ATTACHMENT_STAGING_DIR`` does the same. A set value is accepted
-    only when it is an existing absolute directory outside the sandbox tree:
-    the writable mount of the attachments host directory. Anything else stages
-    nothing. Falling back to the sandbox path would write the read-only tree
-    or hide a bad setting on a writable one.
+    ``write_root`` is the test seam for the split between the write and the
+    path the governor is told. An explicit ``root`` with no ``write_root``
+    writes where the governor is told to look. Unset ``HUB_ATTACHMENT_STAGING_DIR``
+    does the same. A set value is accepted only when it is exactly
+    ``HUB_STAGING_MOUNT`` and that directory exists. Any other set value
+    stages nothing: a write to some other directory would still report the
+    sandbox path, and the governor would Read a file that is not there.
     """
     reported = staging_dir_for(correlation_id, root=root)
+    if write_root is not None:
+        if not write_root.is_dir():
+            logger.error("staging write root %s is not a directory", write_root)
+            return None
+        return write_root / reported.name
     if root is not None:
         return reported
     raw = os.environ.get(STAGING_DIR_ENV, "").strip()
     if not raw:
         return reported
-    write_root = Path(raw)
-    if (
-        not write_root.is_absolute()
-        or not write_root.is_dir()
-        or _write_root_reaches_sandbox(write_root)
-    ):
+    if raw != HUB_STAGING_MOUNT or not Path(raw).is_dir() or _write_root_reaches_sandbox(Path(raw)):
         logger.error(
-            "%s=%s is not an existing directory outside the sandbox tree; refusing it",
-            STAGING_DIR_ENV, raw,
+            "%s=%s is not the attachments mount %s; refusing it",
+            STAGING_DIR_ENV, raw, HUB_STAGING_MOUNT,
         )
         return None
-    return write_root / reported.name
+    return Path(raw) / reported.name
 
 
 def _safe_display_name(raw: Any) -> str | None:
@@ -404,6 +410,7 @@ def stage_attachments(
     correlation_id: str,
     source_dir: Path | None = None,
     root: Path | None = None,
+    write_root: Path | None = None,
     max_items: int | None = None,
     fetch: Callable[[str], bytes | None] | None = None,
     now: Optional[datetime] = None,
@@ -444,7 +451,7 @@ def stage_attachments(
 
     src_dir = source_dir or store_dir()
     reported_dir = staging_dir_for(correlation_id, root=root)
-    write_dir = staging_write_dir_for(correlation_id, root=root)
+    write_dir = staging_write_dir_for(correlation_id, root=root, write_root=write_root)
     if write_dir is None:
         logger.error("attachment staging refused corr=%s", correlation_id)
         return []
@@ -506,7 +513,9 @@ def stage_attachments(
     return staged
 
 
-def prune_staging(correlation_id: str, *, root: Path | None = None) -> None:
+def prune_staging(
+    correlation_id: str, *, root: Path | None = None, write_root: Path | None = None,
+) -> None:
     """Drop a turn's staged images. Never raises -- cleanup must not fail a turn.
 
     ``ignore_errors=True`` keeps a cleanup problem from taking down a turn, but
@@ -514,8 +523,9 @@ def prune_staging(correlation_id: str, *, root: Path | None = None) -> None:
     survivor is logged. A prune that quietly does nothing would leak the sandbox
     a directory per turn with no signal that it was happening.
     """
-    target = staging_write_dir_for(correlation_id, root=root)
+    target = staging_write_dir_for(correlation_id, root=root, write_root=write_root)
     if target is None:
+        logger.error("staging prune refused corr=%s", correlation_id)
         return
     try:
         shutil.rmtree(target, ignore_errors=True)

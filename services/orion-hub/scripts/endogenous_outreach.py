@@ -293,6 +293,7 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from orion.cognition.cortex_payload_extract import looks_like_error_text
+from orion.temporal_self.attach_states import LEFT_OUT_STATES, UNSHOWN_RECORD_STATES
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.rest_mode.state import LLM_HOST
 from orion.rest_mode.store import RestReader
@@ -3699,7 +3700,7 @@ class EndogenousOutreach:
                         rewrote = True
         message_attach = None
         if frame is not None and _sending_daydream(chosen_topic, topics, ctx):
-            if shown or frame.state in ("missing", "repost_refused"):
+            if shown or frame.state in UNSHOWN_RECORD_STATES:
                 message_attach = frame.message()
         picture_generate = None
         sending = frame is not None and _sending_daydream(chosen_topic, topics, ctx)
@@ -3707,7 +3708,7 @@ class EndogenousOutreach:
             picture_generate = (
                 "unseen" if not frame.ref else "rewrite" if rewrote else "first"
             )
-        elif sending and frame.ref and frame.state in ("live", "reposted"):
+        elif sending and frame.ref and frame.state in LEFT_OUT_STATES:
             # Looked, and the cap may already be burned. This message does not carry the file.
             picture_generate = "not_shown"
         return {

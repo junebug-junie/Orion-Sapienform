@@ -12,7 +12,7 @@ PR #4411 made Hub's sandbox mount read-only and moved sandbox git sync into the 
 
 ## Related tickets
 
-A daydream picture cannot be staged because Hub's sandbox is read-only. Fixes #5477.
+A daydream picture cannot be staged because Hub's sandbox is read-only. issue #5477 stays open. This pull request is the write. The live check waits on a Hub recreate.
 
 Hub must not write the sandbox or run git there, because Orion can plant a git config that would run inside Hub. issue #4358, closed by the read-only mount. This pull request does not reopen that.
 
@@ -26,15 +26,15 @@ After Hub is rebuilt, a picture for a turn is written on a mount of the attachme
 
 ## What this does not do
 
-It does not make `/mnt/orion-fcc` writable in Hub. It does not show the pixels in the Hub chat. It does not send the picture from 19:42Z again: that hash was already counted as re-posted. It does not restart Hub.
+It does not make `/mnt/orion-fcc` writable in Hub. Hub may write one host directory, `<sandbox>/attachments`, and no other path under that tree. It does not show the pixels in the Hub chat. It does not send the picture from 19:42Z again: that hash was already counted as re-posted. It does not recreate Hub. It does not delete the 13 old correlation directories already on disk. It does not add a fifth attach state. A refused stage is still recorded as `missing`.
 
 ## Summary
 
 - Hub bind-mounts the host directory `/mnt/orion-fcc/attachments` at `/var/lib/orion/sandbox-attachments`, not under `/mnt/orion-fcc`.
 - Staging writes that mount and reports the sandbox path the governor already reads.
-- A set `HUB_ATTACHMENT_STAGING_DIR` that is missing, relative, or inside the sandbox stages nothing. It does not fall back to writing the read-only tree.
+- A set `HUB_ATTACHMENT_STAGING_DIR` is accepted only when it is exactly `/var/lib/orion/sandbox-attachments` and that directory exists. Any other set value stages nothing.
 
 ## Test plan
 
-- [x] `pytest tests/test_harness_attachment_staging.py services/orion-harness-governor/tests/test_governor_docker_wall.py -k 'not test_attach_state_words_have_no_second_copy'` — 68 passed. The skipped test fails on current main without these edits: `daydream_frame.py` still spells a set of attach states.
-- [ ] After a Hub rebuild Juniper asks for: a later daydream send has no `Read-only file system` line, and the sent row's `staged_attachment_count` is above zero. Not the hash from 19:42Z.
+- [x] `pytest tests/test_harness_attachment_staging.py services/orion-harness-governor/tests/test_governor_docker_wall.py` — 69 passed, including `test_attach_state_words_have_no_second_copy`. `pytest services/orion-hub/tests/test_daydream_frame.py services/orion-hub/tests/test_endogenous_outreach.py -k 'picture_generate or not_shown or repost or message'` — 34 passed.
+- [ ] After Juniper recreates Hub (compose up, not a restart): a later daydream send has no `Read-only file system` line, `staged_attachment_count` is above zero, and the file at `/mnt/orion-fcc/attachments/<corr>/<sha>.png` is the same inode as the file Hub wrote. Not the hash from 19:42Z. The running Hub has no `/var/lib/orion/sandbox-attachments` mount. Not verified.

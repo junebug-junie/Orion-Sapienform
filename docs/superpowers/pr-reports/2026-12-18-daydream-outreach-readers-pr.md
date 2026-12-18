@@ -141,3 +141,11 @@ Inside the governor, a staged attachment with source `daydream` must be the pain
 ## PR link
 
 Filled in after the draft is opened.
+
+
+## Orion review, round 1 (keep-up run, 2026-12-18)
+
+- Browser and `/api/chat` refs lose `origin` and `painted_at` before staging (`without_client_picture_origin`). Commit 3ac7337ac2.
+- An omitted paint age is logged. The five state words have one owner, `orion/temporal_self/attach_states.py`. The day export builds the row once. The now line names a chat row's picture.
+- Live check: the new export expression gives the same jsonb as the old one on all 1,828 `chat_history_log` rows; 0 rows carry `attach`.
+- Tickets: issue #5418 (check a daydream sha against the painting store), issue #5419 (outreach caption line must agree), issue #5420 (verify-live in the governor, then on the first real attach row).

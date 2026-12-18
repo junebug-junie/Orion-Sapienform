@@ -25,6 +25,8 @@ Issues #4190, #4085, #4123, #4278, #4279, #4280, #4302, #4303. Read-only. Checks
 Exit 0: all clear. Exit 1: prints each problem and the apply commands. Exit 2: could not read the database.
 --columns adds one line per swept column (rule, rows read, result) and a "LABELS" line that says whether any label was
 readable, apart from the grant problems that also make the run fail.
+Every run also prints HIDDEN lines (with --line, a hidden=<n> count): the public-table columns each orion_scope view of
+the same name leaves out. They are known blind spots, not a failure.
 --line prints one line for the post-pull log: "ok", "failed reason=<first problem kind> ...", or "skipped
 reason=no_sql_db_on_this_host" on a host whose deploy list has no orion-sql-db (a missing container on athena fails).
 Run: python3 scripts/check_orion_readonly_blind_live.py [--line] [--full] [--columns]
@@ -62,7 +64,11 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                # How far the attention winner test is, rounded, with no win in it (issue #5339).
                ROOT / "scripts/sql/2026-12-17_grant_attention_test_progress.sql",
                # Orion's own choices, with the experiment fields hidden.
-               ROOT / "scripts/sql/2026-12-17_grant_orion_readonly_personality_choice.sql")
+               ROOT / "scripts/sql/2026-12-17_grant_orion_readonly_personality_choice.sql",
+               # Which camera ids are one person, with no embeddings or picture boxes (issue #5360).
+               ROOT / "scripts/sql/2026-12-17_grant_orion_readonly_vision_identity.sql",
+               # Orion's own GPU queue state (issue #4286).
+               ROOT / "scripts/sql/2026-12-17_grant_orion_readonly_gpu_pool_leases.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
@@ -91,6 +97,19 @@ DEFAULT_ACL_SQL = ("SELECT count(*) FROM pg_default_acl WHERE defaclnamespace IN
 READABLE_SQL = ("SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE n.nspname IN ('public', 'orion_scope') AND c.relkind IN ('r', 'v', 'm', 'p') "
                 "AND has_table_privilege('orion_readonly', c.oid, 'SELECT') ORDER BY 1")
+# Known blind spots, not a failure (Orion's review of PR #5372, question 5): each column of a public table that its
+# orion_scope view of the same name leaves out. A column added to the table later lands here, so a hidden lane shows
+# up as a named gap instead of silence. Run as postgres, which sees every column. Only views named like their table
+# are covered (bus_fallback_log_meta and other public views are not). "#hidden" marks the query for the test fakes.
+HIDDEN_COLUMNS_SQL = r"""
+SELECT 'public.' || t.table_name || '.' || t.column_name  -- #hidden
+  FROM information_schema.columns t
+  JOIN pg_views v ON v.schemaname = 'orion_scope' AND v.viewname = t.table_name
+ WHERE t.table_schema = 'public'
+   AND NOT EXISTS (SELECT 1 FROM information_schema.columns c
+                    WHERE c.table_schema = 'orion_scope' AND c.table_name = t.table_name AND c.column_name = t.column_name)
+ ORDER BY 1
+"""
 # Plain text, so the JSON arm sweep does not cover it. position() is not a regex.
 # length(error) > 300 cannot fire while the view applies left(..., 300). It fires if that left()
 # is removed and a long body comes back. The quoted forms catch a Python repr the JSON needles miss.
@@ -415,7 +434,7 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     detail: list[str] = []
     found, unswept, rows_read = sweep(cols, run_section, full=full, detail=detail) if cols else ([], [], 0)
     if stats is not None:
-        stats.update(columns=len(cols), rows=rows_read, detail=detail)
+        stats.update(columns=len(cols), rows=rows_read, detail=detail, hidden=read(HIDDEN_COLUMNS_SQL))
     out += [("arm_key", f"orion_readonly can read an arm key: {f}") for f in found]
     if read(DEFAULT_ACL_SQL) != ["0"]:
         out.append(("default_grant", "a default privilege grants every new public table to orion_readonly"))
@@ -509,7 +528,8 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
         print(f"failed reason=db_unreadable {why}" if line_mode else f"UNKNOWN could not read the live database: {why}")
         return 2
     if line_mode:
-        cover = f" columns={stats.get('columns', 0)} rows_read={stats.get('rows', 0)}"
+        cover = (f" columns={stats.get('columns', 0)} rows_read={stats.get('rows', 0)}"
+                 f" hidden={len(stats.get('hidden', []))}")
         print(f"ok{cover}" if not found
               else f"failed reason={found[0][0]} problems={len(found)} first={found[0][1][:160]}{cover}")
         return 1 if found else 0
@@ -521,6 +541,9 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
         clean = not bad and stats.get("columns", 0) > 0
         print(f"LABELS {'clean' if clean else 'NOT clean'}: {len(bad)} label problems, "
               f"{stats.get('columns', 0)} columns, {stats.get('rows', 0)} rows read")
+    # Not a failure: what the views leave out, so a column added later is a known gap, not silence.
+    for column in stats.get("hidden", []):
+        print(f"HIDDEN {column} (its orion_scope view leaves it out)")
     if not found:
         print("ok orion_readonly: no arm column or arm key readable, no default grant, every grant written down "
               f"({stats.get('columns', 0)} JSON columns, {stats.get('rows', 0)} rows read)")

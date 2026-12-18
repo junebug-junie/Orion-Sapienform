@@ -76,11 +76,12 @@ GRANT USAGE ON SCHEMA public TO orion_graph_compression;
 GRANT SELECT, INSERT, UPDATE ON public.compression_artifacts TO orion_graph_compression;
 GRANT SELECT, INSERT, UPDATE ON public.compression_jobs TO orion_graph_compression;
 GRANT SELECT, INSERT, DELETE ON public.stale_queue TO orion_graph_compression;
-
+GRANT USAGE, SELECT ON SEQUENCE public.stale_queue_id_seq TO orion_graph_compression;
 COMMIT;
 
 -- Undo (after the service is back on another DSN):
 --   REVOKE ALL ON public.compression_artifacts, public.compression_jobs, public.stale_queue FROM orion_graph_compression;
+--   REVOKE ALL ON SEQUENCE public.stale_queue_id_seq FROM orion_graph_compression;
 --   REVOKE USAGE ON SCHEMA public FROM orion_graph_compression;
 --   REVOKE CONNECT ON DATABASE conjourney FROM orion_graph_compression;
 --   DROP ROLE orion_graph_compression;

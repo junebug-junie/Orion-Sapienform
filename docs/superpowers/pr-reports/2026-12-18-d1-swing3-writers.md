@@ -144,7 +144,10 @@ The live env files hold the new keys with an empty password, and they still hold
 - Finding: each swing-3 SQL file says "Hand-applied" twice, once in the swing header and once in the shared template.
   - Fix: left both sentences. They are true, and the file is pinned equal to `render_role_sql`.
   - Evidence: `tests/test_d1_swing3_role_sql.py`.
-- Finding: no material behavior bug in this pass. Boot skips use the existing `to_regclass` pattern. A CREATE still runs when an object is missing, and it fails for the limited role.
+- Finding: `orion_graph_compression` INSERT into `public.stale_queue` omits `id`, and that column is `SERIAL`. The role file granted the table and not `stale_queue_id_seq`. The equality test compared the file to `sequences_for`, which only walks `SERIAL_BY_TABLE`, so it passed with the sequence missing. Live `pg_attrdef` on 2026-12-18: among tables a role file's service INSERTs, this was the only serial the map lacked.
+  - Fix: `SERIAL_BY_TABLE` now names `public.stale_queue_id_seq`. The graph-compression role file grants `USAGE, SELECT` on it. A test reads CREATE TABLE text, not the map, and fails if a role-file service INSERTs a serial the map lacks.
+  - Evidence: `tests/test_d1_swing3_role_sql.py` `test_a_serial_insert_target_is_granted_its_sequence`. `scripts/check_service_role_ready.py` still asks `pg_depend` at `up`, so a sequence that exists only in the live database and not in a CREATE TABLE in this repo is refused there.
+- Finding: boot skips use the existing `to_regclass` pattern. A CREATE still runs when an object is missing, and it fails for the limited role. The skip itself does not log. A failed `ensure_tables` in graph-compression logs `ensure_tables_failed` and the process still starts.
 
 ## Restart required
 

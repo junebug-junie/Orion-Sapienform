@@ -15,7 +15,9 @@ import yaml
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
+from orion.postgres.role_ready import role_sql_files  # noqa: E402
 from orion.postgres.role_sql import (  # noqa: E402
+    SERIAL_BY_TABLE,
     grants_for,
     pg_dsn_env_key,
     render_role_sql,
@@ -203,3 +205,62 @@ def test_the_ceiling_is_4_and_only_swing_4_files_remain() -> None:
     assert set(files) == REMAINING_SUPERUSER_EXAMPLES
     for service in SERVICES:
         assert f"services/{service}/.env_example" not in files
+
+
+_CREATE_TABLE = re.compile(
+    r"CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+(?:ONLY\s+)?"
+    r"(?:(?P<schema>public|gpu_pool)\s*\.\s*)?(?P<name>[a-zA-Z_][a-zA-Z0-9_]*)\s*\(",
+    re.IGNORECASE,
+)
+_SERIAL_MARK = re.compile(r"\b(?:BIG)?SERIAL\b|nextval\s*\(|\bAS\s+IDENTITY\b", re.IGNORECASE)
+
+
+def _column_body(text: str, open_at: int) -> str:
+    depth = 0
+    for index in range(open_at, len(text)):
+        char = text[index]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return text[open_at:index]
+    return ""
+
+
+def test_a_serial_insert_target_is_granted_its_sequence() -> None:
+    """The sequence map is not the oracle. CREATE TABLE text is.
+
+    sequences_for only walks SERIAL_BY_TABLE, so a test that compares the file
+    to sequences_for stays green when the map forgets a serial. This one fails
+    instead. The 2026-12-18 live census (pg_attrdef, read-only) found one such
+    table on a role this pull request renders: public.stale_queue.
+    """
+    reg = yaml.safe_load(REGISTRY.read_text(encoding="utf-8"))
+    insert_tables: set[str] = set()
+    for service, entry in (reg.get("services") or {}).items():
+        role = str((entry or {}).get("current_role") or "")
+        if not role_sql_files(REPO, role):
+            continue
+        for table, privs in grants_for(reg, service).items():
+            if "INSERT" in privs:
+                insert_tables.add(table)
+    found: dict[str, Path] = {}
+    for root in (REPO / "services", REPO / "orion", REPO / "scripts" / "sql"):
+        for path in root.rglob("*"):
+            if path.suffix not in {".py", ".sql"} or "tests" in path.parts:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for match in _CREATE_TABLE.finditer(text):
+                schema = (match.group("schema") or "public").lower()
+                qualified = f"{schema}.{match.group('name').lower()}"
+                if qualified not in insert_tables:
+                    continue
+                if _SERIAL_MARK.search(_column_body(text, match.end() - 1)):
+                    found.setdefault(qualified, path)
+    missing = sorted(table for table in found if table not in SERIAL_BY_TABLE)
+    assert missing == []
+    assert found["public.stale_queue"] == REPO / "services/orion-graph-compression/app/store.py"
+    assert SERIAL_BY_TABLE["public.stale_queue"] == "public.stale_queue_id_seq"
+    sql = (REPO / "scripts/sql/2026-12-11_create_role_orion_graph_compression.sql").read_text(encoding="utf-8")
+    assert "GRANT USAGE, SELECT ON SEQUENCE public.stale_queue_id_seq TO orion_graph_compression;" in sql

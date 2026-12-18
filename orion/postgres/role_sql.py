@@ -8,14 +8,21 @@ from __future__ import annotations
 
 from typing import Any
 
-# pg_depend, 2026-12-11, read-only on conjourney. A serial default needs USAGE
-# on the sequence or INSERT fails even when the table grant is present.
+# pg_depend, read-only on conjourney. 2026-12-11: the prediction and
+# substrate_action_outcomes sequences. 2026-12-18: public.stale_queue, whose
+# INSERT omits id (services/orion-graph-compression/app/store.py). A serial
+# default needs USAGE on the sequence or INSERT fails even when the table
+# grant is present. The map is not a live lookup. tests/test_d1_swing3_role_sql.py
+# fails when a role-file service INSERTs a table whose CREATE TABLE in this
+# repo marks a serial or identity column and this map lacks that table.
+# scripts/check_service_role_ready.py asks pg_depend again at `up`.
 SERIAL_BY_TABLE = {
     "public.prediction_exceedance": "public.prediction_exceedance_exceedance_id_seq",
     "public.prediction_forecast": "public.prediction_forecast_forecast_id_seq",
     "public.prediction_joint_surprise": "public.prediction_joint_surprise_joint_id_seq",
     "public.prediction_shadow_forecast": "public.prediction_shadow_forecast_shadow_id_seq",
     "public.substrate_action_outcomes": "public.substrate_action_outcomes_id_seq",
+    "public.stale_queue": "public.stale_queue_id_seq",
 }
 
 # NOINHERIT on the role: membership does nothing until the session runs SET ROLE.

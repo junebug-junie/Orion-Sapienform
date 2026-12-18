@@ -348,6 +348,17 @@ services:
       at: orion/body_atlas/sources.py:SQL_REDUCERS
       why: the body atlas runs its queries through ReadOnlyPsql, which logs in as orion_readonly
         (tests/test_sql_grant_scan.py checks that)
+    - table: public.orion_project_idea
+      at: orion/prime/project_choice.py:IDEAS_SQL
+      why: needs_reader calls horizon_for, which holds the choosing adapter. That tick never
+        runs this query. Prime reads it on the mind role (shared_writers on this table).
+    - table: public.orion_project_idea
+      at: orion/dig/project_shelf.py:TURN_CHANGED_IDEA_SQL
+      why: the same reach. The physiology tick does not ask whether a turn changed an idea.
+        Hub reads that row on its own SELECT.
+    - table: public.orion_project_choice
+      at: orion/prime/intention_sources/project_choice.py:LAST_SHOWN_SQL
+      why: the same reach. The physiology tick does not read the last choice. Hub reads it.
     tables:
     - name: public.physiology_need_relief
       privileges: [INSERT, SELECT]
@@ -1629,6 +1640,31 @@ services:
       - service: orion-mind
         privileges: [INSERT, UPDATE, SELECT]
         ref: orion/dig/project.py
+    - name: public.orion_project_idea
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/orion_project_shelf.py
+      primary_basis: migration REQUIRED-BY
+      shared_writers:
+      - service: orion-hub
+        privileges: [SELECT]
+        select_only:
+          why: Hub reads the shelf to build the choosing turn. sql-writer is the only insert.
+        ref: orion/dig/project_shelf.py
+      - service: orion-mind
+        privileges: [SELECT]
+        select_only:
+          why: Prime's tick reads unstarted ideas to decide whether a choosing turn is due. sql-writer is the only insert.
+        ref: orion/prime/project_choice.py
+    - name: public.orion_project_choice
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/orion_project_shelf.py
+      primary_basis: migration REQUIRED-BY
+      shared_writers:
+      - service: orion-hub
+        privileges: [SELECT]
+        select_only:
+          why: Hub reads the choice row to close the choosing turn. sql-writer is the only insert.
+        ref: orion/dig/project_shelf.py
     - name: public.orion_turn_step
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/orion_record.py

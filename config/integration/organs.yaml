@@ -308,7 +308,9 @@ organs:
     # produced, artifact, plan not updated, review, note). The now read does not choose the step and it does
     # not set produced. Produced comes from git HEAD and the file names the step's commits changed: a commit of
     # PLAN.md alone is not_produced.
-    intention_sources: [project_step]
+    # project_choice is the choosing turn (issue #5273). It belongs to this organ: the shelf
+    # and the choice row are the record, and the lived step is still project_step.
+    intention_sources: [project_step, project_choice]
     temporal_sources: [project_step]
     reads_now: orion/dig/project_now.py
   wants:
@@ -375,3 +377,5 @@ exempt_channels:
   "orion:prime:presence": "measurement, not experience: whether Prime is present and how active (issue #5156), one row per change in prime_presence_event. The thoughts themselves are Prime's experience and are already prime_thought rows. Writing presence too would tell each thought twice"
   "orion:temporal_self:surprise": "transport, not a new experience: the ids of Temporal Self rows that were just stored, so Prime reads them sooner (issue #5156)"
   "orion:dig:project": "lifecycle mirror of dig project open/close (orion_project via sql-writer). Experience is the closed step (orion_project_step, organ projects), not this channel."
+  "orion:dig:project_idea": "lifecycle mirror of the idea shelf (orion_project_idea via sql-writer, issue #5273). An idea has no folder and holds no slot. Experience is the closed step, not this channel."
+  "orion:dig:project_choice": "lifecycle mirror of one choosing turn (orion_project_choice via sql-writer, issue #5273). The record is the answer. Experience is the closed step, not this channel."

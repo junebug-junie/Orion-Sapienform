@@ -152,6 +152,12 @@ from orion.schemas.docker_door import (
 )
 from orion.schemas.rhythm import RHYTHM_CLOCK_MEASURE_KIND, RhythmClockMeasureV1
 from orion.schemas.orion_project import ORION_PROJECT_KIND, OrionProjectV1
+from orion.schemas.orion_project_shelf import (
+    ORION_PROJECT_CHOICE_KIND,
+    ORION_PROJECT_IDEA_KIND,
+    OrionProjectChoiceV1,
+    OrionProjectIdeaV1,
+)
 from orion.schemas.orion_want import ORION_WANT_KIND, OrionWantEventV1
 from orion.schemas.physiology_run_cap import RUN_CAP_OVERRIDE_KIND, RunCapOverrideV1
 from orion.schemas.llm_call_usage import LLM_CALL_USAGE_KIND, LlmCallUsageV1
@@ -1814,6 +1820,8 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "DoorFaultV1": DoorFaultV1,
     "HostReachCensusV1": HostReachCensusV1,
     "OrionProjectV1": OrionProjectV1,
+    "OrionProjectIdeaV1": OrionProjectIdeaV1,
+    "OrionProjectChoiceV1": OrionProjectChoiceV1,
     # Orion's wants (issue #4693): dig want publishes, sql-writer appends orion_want_event.
     "OrionWantEventV1": OrionWantEventV1,
     # Family C Experiment 1 (2026-11-16): a run-cap override on one family's start gate. Redis only
@@ -2598,6 +2606,8 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
         kind=RHYTHM_CLOCK_MEASURE_KIND,
     ),
     "OrionProjectV1": SchemaRegistration(model=OrionProjectV1, kind=ORION_PROJECT_KIND),
+    "OrionProjectIdeaV1": SchemaRegistration(model=OrionProjectIdeaV1, kind=ORION_PROJECT_IDEA_KIND),
+    "OrionProjectChoiceV1": SchemaRegistration(model=OrionProjectChoiceV1, kind=ORION_PROJECT_CHOICE_KIND),
     "OrionWantEventV1": SchemaRegistration(model=OrionWantEventV1, kind=ORION_WANT_KIND),
 }
 

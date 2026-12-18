@@ -1928,7 +1928,7 @@ def town_speech_surface(ctx: Any) -> bool:
     digest. The brief is the cabinet, the walkway camera, local weather, and
     Juniper's affect. Live 2026-12-10, after the scene writer was unblocked:
     26 of 37 town openers narrated the walkway camera, because chat_quick put
-    that brief in the prompt and the speech line asks for one concrete thing
+    that brief in the prompt and the speech line asked for one concrete thing
     nearby. Town speech sends no session_id, so the skipped build would have
     written the fallback key "global". Hub chat carries its own session id.
     """

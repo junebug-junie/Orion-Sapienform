@@ -77,6 +77,7 @@ from orion.dig.project_plan import (
 )
 from orion.dig.project_now import read_project_now
 from orion.prime.intention import MIN_RUN_ROOM_SEC, adapter_for, carry_prompt
+from orion.prime.intention_sources import project_choice as project_choice_adapter
 from orion.prime.intention_sources import project_step as project_step_adapter
 from orion.schemas.intention import (
     INTENTION_CARRY_STEP_KEY,
@@ -668,6 +669,8 @@ class IntentionDesk:
         if status != "completed":
             return self._deliver_result(req, "not_ready", detail=f"run {status or 'unknown'}")
         facts = _merge_carry(self._carry_facts.get(req.run_id), run.get("carry"))
+        if facts.get("source") == "project_choice":
+            return await self._deliver_project_choice(req)
         if facts.get("source") != "project_step":
             return self._deliver_result(
                 req, "refused",
@@ -725,6 +728,26 @@ class IntentionDesk:
             detail += "; no chat ping"
         return self._deliver_result(req, "already_delivered", stored=True, pinged=False, step_produced=produced,
                                     detail=detail)
+
+    async def _deliver_project_choice(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
+        """The choice row is the delivery. No chat ping. A missing row still reports whether the turn changed one."""
+        pool = self._pool_provider()
+        if pool is None:
+            return self._deliver_result(req, "unavailable", detail="postgres_pool_unavailable")
+        try:
+            async with pool.acquire() as conn:
+                row = await conn.fetchrow(project_choice_adapter.CHOICE_BY_CORR_SQL, req.correlation_id)
+                changed = bool(row["changed"]) if row is not None else False
+                # The row can say changed=false when the mirror had not caught the start yet.
+                # By delivery the rows are the record. A false flag does not win over them.
+                if not changed:
+                    changed = await project_choice_adapter.turn_changed(conn, req.correlation_id)
+        except Exception as exc:  # noqa: BLE001 -- a missing table is retried, never counted as choosing nothing
+            return self._deliver_result(req, "unavailable", detail=f"choice read: {type(exc).__name__}: {exc}")
+        stored = row is not None
+        return self._deliver_result(
+            req, "already_delivered" if stored else "failed", stored=stored, pinged=False,
+            detail=project_choice_adapter.delivery_detail(stored=stored, changed=changed))
 
     def _remember(self, req: IntentionDeliverV1, result: IntentionDeliverResultV1) -> IntentionDeliverResultV1:
         self._published[req.run_id] = result

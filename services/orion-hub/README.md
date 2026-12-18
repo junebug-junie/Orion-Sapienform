@@ -4937,6 +4937,15 @@ The Vision panel's camera dropdown has polled "live" views: **Carbon (live)** (e
 - Changing the mount needs a Hub recreate, not just a restart.
 - Tests: `tests/test_vision_live_frame.py`, `tests/test_vision_frame_cache.py`, `tests/test_vision_affect_capture_api.py`.
 
+## Chores
+
+A board of open GitHub issues, the card above People Orion knows (`#choresCard`, `static/js/chores.js`, `scripts/chore_routes.py`, spec `docs/superpowers/specs/2026-12-18-orion-chores-design.md`).
+
+- `GET /api/chores`: the 100 most recently updated open issues in `HUB_SESSION_ROUNDUP_GITHUB_REPO` (GitHub's issue API, same token as the pull-request reader; pull requests are left out), plus the two saved orders. The order Prime would see puts Orion's whole ranked list first, not interleaved with Juniper's. `prime_chose` is null and `taken_today` is false until a later change records a choice. `not_running` says the two-hour turn is not built. The home card says that too, so a closed modal is not a live queue. If GitHub stops answering after the first page, the issues already read stay up and `issues_error` says the list is only part of it. A saved issue number that is not in this window stays stored and is named in `outside_window`. It is not shown as a card. The open modal asks again once a minute. A closed modal does not. Nothing writes Orion's Redis string in this change.
+- `PUT /api/chores/order` `{"actor": "juniper", "issue_numbers": [int, ...]}`: replaces Juniper's Redis string `orion:chores:board:juniper` and returns `{saved, juniper_order, orion_order}`. It does not read GitHub again. Any other actor is 422. Orion's list is the separate string `orion:chores:board:orion`, read when something else has written it, never written by this route. A down bus still returns the issues and refuses the save (503).
+
+Dragging is Juniper's order. When Orion has ranked, the board shows Orion's order in front and her drag is on "Show my order", so she cannot overwrite Orion's places by dragging the board Prime sees. Tests: `tests/test_chore_routes.py`, `tests/test_chore_board.py`.
+
 ## People Orion knows
 
 One card per person (`#peopleCard`, under "Orion is asking"; `static/js/people.js`, routes in `scripts/people_routes.py`, spec `docs/superpowers/specs/2026-10-22-people-one-record-design.md`). Reads the person record orion-sql-writer keeps from the camera names (`person`, `person_link`, `person_fact`):

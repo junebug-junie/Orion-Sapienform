@@ -67,6 +67,7 @@ from .physiology_state import PhysiologyStateSQL
 from .want_ledger import WantLedgerSQL
 from .orion_record import OrionDockerCallSQL, OrionHostReachCensusSQL, OrionTurnStepSQL
 from .orion_project import OrionProjectSQL
+from .orion_project_shelf import OrionProjectChoiceSQL, OrionProjectIdeaSQL
 from .orion_want import OrionWantEventSQL
 from .claude_tool_call_log import ClaudeToolCallLogSQL
 from .llm_call_usage import LlmCallUsageSQL
@@ -191,6 +192,8 @@ __all__ = [
     "OrionTurnStepSQL",
     "OrionHostReachCensusSQL",
     "OrionProjectSQL",
+    "OrionProjectIdeaSQL",
+    "OrionProjectChoiceSQL",
     "OrionWantEventSQL",
     "ClaudeToolCallLogSQL",
     "LlmCallUsageSQL",

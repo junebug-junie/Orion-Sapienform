@@ -27,3 +27,7 @@ class OrionProjectV1(BaseModel):
     closed_at: Optional[datetime] = None
     last_step_corr: str = ""
     opened_corr: str = ""  # turn correlation id that opened the project (slice 1)
+    # Choosing turn (issue #5273). Absent on an older event. The writer keeps a stored value when these arrive empty.
+    idea_id: Optional[str] = None
+    close_note: Optional[str] = None
+    close_corr: Optional[str] = None

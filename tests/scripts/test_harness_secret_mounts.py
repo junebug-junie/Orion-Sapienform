@@ -8,8 +8,10 @@ from __future__ import annotations
 import errno
 import importlib.util
 import os
+import re
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -267,3 +269,75 @@ def test_compose_and_wrapper_name_the_cover() -> None:
     readme = (ROOT / "services" / "orion-harness-governor" / "README.md").read_text(encoding="utf-8")
     assert "scripts/safe_docker_build.sh orion-harness-governor config" in readme
     assert "scripts/safe_docker_build.sh orion-harness-governor up -d --build" in readme
+    for root in mounts.CONTAINER_ROOTS:
+        assert f":{root}:ro" in compose
+    assert ":/root/.fcc:ro" in compose
+
+
+def test_check_covered_cli_refuses_a_missing_mount(tmp_path: Path) -> None:
+    override = tmp_path / "override.yml"
+    override.write_text('      - "/tmp/blank:/repo/.env:ro"\n', encoding="utf-8")
+    missing = subprocess.run(
+        [sys.executable, str(SCRIPT), "--check-covered", "--out", str(override)],
+        input="/repo\n",
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert missing.returncode == 1
+    present = subprocess.run(
+        [sys.executable, str(SCRIPT), "--check-covered", "--out", str(override)],
+        input="/repo/.env\n",
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert present.returncode == 0, present.stderr
+
+
+def test_missing_cover_mount_is_reported() -> None:
+    text = 'services:\n  harness-governor:\n    volumes:\n      - "/tmp/blank:/repo/.env:ro"\n'
+    assert mounts.missing_cover_targets(text, ["/repo/.env"]) == []
+    missing = mounts.missing_cover_targets(text, ["/repo"])
+    assert missing == ["/repo/.env"]
+
+
+def test_compose_merge_keeps_the_checkout_mounts(tmp_path: Path) -> None:
+    if subprocess.run(["docker", "compose", "version"], capture_output=True).returncode != 0:
+        pytest.skip("docker compose is not available")
+    base = tmp_path / "docker-compose.yml"
+    override = tmp_path / "override.yml"
+    base.write_text(
+        "services:\n"
+        "  harness-governor:\n"
+        "    image: busybox\n"
+        "    volumes:\n"
+        "      - /tmp/checkout:/repo:ro\n"
+        "      - /tmp/checkout:/mnt/scripts/Orion-Sapienform:ro\n"
+        "      - /tmp/fcc:/root/.fcc:ro\n",
+        encoding="utf-8",
+    )
+    override.write_text(
+        "services:\n"
+        "  harness-governor:\n"
+        "    volumes:\n"
+        '      - "/tmp/blank:/repo/.env:ro"\n',
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        ["docker", "compose", "-f", str(base), "-f", str(override), "config"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    targets = re.findall(r"target: (\S+)", proc.stdout)
+    sources = re.findall(r"source: (\S+)", proc.stdout)
+    assert targets.count("/repo") == 1
+    assert "/mnt/scripts/Orion-Sapienform" in targets
+    assert "/root/.fcc" in targets
+    assert "/repo/.env" in targets
+    assert sources.count("/tmp/checkout") == 2
+    assert "/tmp/fcc" in sources
+    assert "/tmp/blank" in sources
+    assert proc.stdout.count("read_only: true") >= 4

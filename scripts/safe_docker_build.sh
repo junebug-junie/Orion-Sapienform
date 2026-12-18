@@ -475,6 +475,38 @@ if [ "$SERVICE" = "orion-harness-governor" ] && [ "$COMPOSE_FILE_NAME" = "docker
 fi
 
 if [ -n "$_secret_mounts" ]; then
+    _cover_check=0
+    for _arg in "$@"; do
+        if [ "$_arg" = "up" ]; then
+            _cover_check=1
+        fi
+    done
+    if [ "$_cover_check" = "1" ]; then
+        docker compose \
+            --env-file .env \
+            --env-file "services/$SERVICE/.env" \
+            -f "services/$SERVICE/$COMPOSE_FILE_NAME" \
+            -f "$_secret_mounts" \
+            "$@"
+        _rc=$?
+        if [ "$_rc" -ne 0 ]; then
+            exit "$_rc"
+        fi
+        _cid=$(docker compose \
+            --env-file .env \
+            --env-file "services/$SERVICE/.env" \
+            -f "services/$SERVICE/$COMPOSE_FILE_NAME" \
+            -f "$_secret_mounts" \
+            ps -q harness-governor)
+        if [ -z "$_cid" ]; then
+            echo "safe_docker_build.sh: REFUSING: the governor is up but its container id is missing, so the secret-file cover was not checked." >&2
+            exit 1
+        fi
+        docker inspect -f '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' "$_cid" \
+            | python3 "$_SCRIPT_DIR_FOR_BOARD/harness_secret_mounts.py" \
+                --check-covered --out "$_secret_mounts"
+        exit $?
+    fi
 exec docker compose \
     --env-file .env \
     --env-file "services/$SERVICE/.env" \

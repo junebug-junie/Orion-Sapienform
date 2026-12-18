@@ -112,6 +112,29 @@ def render_override(rel_paths: list[str], blank: Path) -> str:
     return "\n".join(lines)
 
 
+def cover_targets(override_text: str) -> list[str]:
+    """Container paths the override covers. The line is "blank:target:ro"."""
+    targets: list[str] = []
+    for raw in override_text.splitlines():
+        line = raw.strip()
+        if not line.startswith("- "):
+            continue
+        item = line[2:].strip()
+        if len(item) >= 2 and item[0] == item[-1] and item[0] in {'"', "'"}:
+            item = item[1:-1]
+        parts = item.split(":")
+        if len(parts) < 3:
+            continue
+        targets.append(parts[-2])
+    return targets
+
+
+def missing_cover_targets(override_text: str, destinations: list[str]) -> list[str]:
+    """Cover paths from the override that the container's mount list does not have."""
+    have = set(destinations)
+    return [target for target in cover_targets(override_text) if target not in have]
+
+
 def ensure_blank(blank: Path) -> None:
     blank.parent.mkdir(parents=True, exist_ok=True)
     blank.write_bytes(b"")
@@ -152,8 +175,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--checkout", type=Path, default=None)
     parser.add_argument("--env-file", action="append", default=[], type=Path)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--blank", type=Path, required=True)
+    parser.add_argument("--blank", type=Path, required=False)
+    parser.add_argument("--check-covered", action="store_true")
     args = parser.parse_args(argv)
+    if args.check_covered:
+        text = args.out.read_text(encoding="utf-8")
+        destinations = [line.strip() for line in sys.stdin if line.strip()]
+        missing = missing_cover_targets(text, destinations)
+        if missing:
+            print(
+                f"harness_secret_mounts: secret-file cover is missing "
+                f"{len(missing)} mount(s); first: {missing[0]}",
+                file=sys.stderr,
+            )
+            return 1
+        print(
+            f"harness_secret_mounts: secret-file cover is on the container "
+            f"({len(cover_targets(text))} mount(s))",
+            file=sys.stderr,
+        )
+        return 0
+    if args.blank is None:
+        raise SystemExit("harness_secret_mounts: --blank is required when writing the override")
     if args.checkout is not None:
         checkout = args.checkout
     else:

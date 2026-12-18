@@ -138,6 +138,9 @@ No image was built. No container was restarted.
 - Finding: a hold already pausing for the car did not count as the seat a waiting urgent lease was owed, so that lease could load a swap seat on top of the pause.
   - Fix: a recalling or re-queued `body_session` hold, including one whose call is still on the slot, pays that debt the same way `urgent_preempt` does.
   - Evidence: `test_a_car_session_pause_is_the_seat_an_urgent_lease_is_already_owed` and `test_a_requeued_car_session_hold_keeps_its_in_flight_call_as_that_pause`. Scheduler yield and urgent tests: 67 passed.
+- Finding: a queued child of a sheddable hold could still be marked unavailable for its own deadline during the session.
+  - Fix: the deadline spare includes that child. A child whose hold is not granted is `hold_not_granted`, not `deadline`. Children are still not recalled, and a waiting child is not relabeled `body_session`.
+  - Evidence: `test_a_queued_child_does_not_miss_its_deadline_during_the_session`, `test_a_child_of_a_yielded_hold_is_hold_not_granted_not_a_deadline`, and `test_a_waiting_child_keeps_its_deadline_and_is_not_relabeled`. 19 passed.
 - Finding: after a restart the open yield was read from the newest 40 events of any kind, so a long run could lose the stamp and fail on the old deadline mid-session.
   - Fix: the read asks for `run.yielded` and `run.yield_resumed` by name.
   - Evidence: `test_an_open_yield_is_read_by_event_name_past_a_40_row_window`. Durable yield and urgent-preemption tests: 57 passed.
@@ -159,6 +162,7 @@ Do not restart until Juniper asks. The car is not commanded by this patch.
 ## Risks / concerns
 
 - Severity: low. A pool restart mid-session starts the credit clock at the next body state. The spec allows that.
+- Severity: low. A gap longer than 12 seconds ends the yield. The next fresh state starts it again, so a flapping session recalls sheddable holds again. That churn is accepted. The pool does not keep the 60 second attention blip. No attempt is spent. The call that was in flight is thrown away.
 - Severity: low. The pool adds the whole session length to every live sheddable lease, including one that appeared near the end. The spec calls that a harmless gift.
 - Severity: low. After three rejected extends the pool gives up on that lease and logs `gpu_pool_body_session_credit_gave_up`. The lease can then miss its deadline. A transient reject is retried.
 - Severity: low. The run-side credit is the wait until the next grant, not the session length, so a long queue after the session adds more than the session. Not capped here. Issue #5398.

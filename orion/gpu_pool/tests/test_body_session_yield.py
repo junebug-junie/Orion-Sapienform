@@ -178,6 +178,38 @@ def test_a_car_session_pause_is_the_seat_an_urgent_lease_is_already_owed():
     assert [r for r in of(Recall, decisions) if r.reason == "urgent_preempt"] == []
 
 
+def test_a_queued_child_does_not_miss_its_deadline_during_the_session():
+    hold = lease("agent", "granted", "agent", priority="background", kind="hold", lease_id="h")
+    child = lease("agent", priority="background", hold_lease_id="h", lease_id="c",
+                  deadline_at=T0 - timedelta(seconds=1))
+    during = decide([hold, child], body_session=True)
+    assert [d.lease_id for d in of(Unavailable, during)] == []
+    assert {d.lease_id: d.role for d in of(Grant, during)} == {"c": "agent"}
+    off = decide([hold, child])
+    assert [(d.lease_id, d.reason) for d in of(Unavailable, off)] == [("c", "deadline")]
+
+
+def test_a_child_of_a_yielded_hold_is_hold_not_granted_not_a_deadline():
+    hold = lease("agent", priority="background", kind="hold", lease_id="h", reason=BODY_SESSION)
+    child = lease("agent", priority="background", hold_lease_id="h", lease_id="c",
+                  deadline_at=T0 - timedelta(seconds=1))
+    decisions = decide([hold, child], body_session=True)
+    assert [(d.lease_id, d.reason) for d in of(Unavailable, decisions)] == [("c", "hold_not_granted")]
+    assert of(YieldMark, decisions) == []
+
+
+def test_a_waiting_child_keeps_its_deadline_and_is_not_relabeled():
+    hold = lease("agent", "granted", "agent", priority="interactive", kind="hold", lease_id="h")
+    first = lease("agent", priority="background", hold_lease_id="h", lease_id="a")
+    waiting = lease("agent", priority="background", hold_lease_id="h", lease_id="b",
+                    deadline_at=T0 - timedelta(seconds=1))
+    decisions = decide([hold, first, waiting], body_session=True)
+    assert [d.lease_id for d in of(Grant, decisions)] == ["a"]
+    assert of(Unavailable, decisions) == []
+    assert of(YieldMark, decisions) == []
+    assert of(Recall, decisions) == []
+
+
 def test_a_requeued_car_session_hold_keeps_its_in_flight_call_as_that_pause():
     held = lease("agent", priority="background", kind="hold", retryable=True, lease_id="v",
                  reason=BODY_SESSION)

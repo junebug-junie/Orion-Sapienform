@@ -113,12 +113,14 @@ Rest mode (docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md):
 
 Car session (docs/superpowers/specs/2026-12-18-body-session-gpu-yield.md):
   B1 ``body_session``: a live car session. Sheddable leases (background, system, starved) that are not
-     operator and not a child are not granted, and they do not miss a deadline while the session is
-     live. A granted sheddable hold is recalled with reason body_session and urgent_preempt_grace_sec,
-     then re-queued in place. Chat, interactive, urgent, perception, operator and child leases stay.
-     A spared lease is not demand: it does not drain a swap seat and it does not block a child.
-     A queued, backlogged or retrying sheddable lease is marked once (YieldMark) so its reason is
-     body_session. False is the old behavior exactly. The session length is credited onto the deadline
+     operator and not a child are not granted. No sheddable non-operator lease, child included, misses
+     a deadline while the session is live. A granted sheddable hold is recalled with reason
+     body_session and urgent_preempt_grace_sec, then re-queued in place. Chat, interactive, urgent,
+     perception and operator stay, and a child is still granted when its hold is. A child whose hold
+     is not granted is ``hold_not_granted``, not ``deadline``. A spared hold or one-off is not demand:
+     it does not drain a swap seat and it does not block a child. A queued, backlogged or retrying
+     sheddable hold or one-off is marked once (YieldMark) so its reason is body_session. A child is
+     not marked. False is the old behavior exactly. The session length is credited onto the deadline
      by the runtime when the session ends, not by this function.
 
 Warm standby (2026-10-14, Juniper: "gpu2 should not sit idle while agent work exists"):
@@ -680,14 +682,26 @@ def schedule(
     shed_of.update({lease_id: HOST_RESTING for lease_id in resting_held})
     rank = cfg.priority_rank
 
-    def _spared(lease: LeaseView) -> bool:
-        """B1: a sheddable non-operator non-child lease steps aside for the live car session."""
-        return bool(body_session) and lease.hold_lease_id is None and not lease.operator \
+    def _sheddable(lease: LeaseView) -> bool:
+        """A sheddable non-operator lease during a live session, child included."""
+        return bool(body_session) and not lease.operator \
             and original_priority.get(lease.lease_id, lease.priority) in PREEMPTIBLE
 
+    def _spared(lease: LeaseView) -> bool:
+        """B1: a sheddable non-operator hold or one-off steps aside. A child does not.
+
+        Placement, demand and YieldMark stay on holds and one-offs. Recall is its own pass.
+        A child whose hold is granted this tick is still granted. A child whose hold is not
+        granted is still ``hold_not_granted``.
+        """
+        return _sheddable(lease) and lease.hold_lease_id is None
+
     def deadline_hit(lease: LeaseView) -> str | None:
-        """Why this lease has missed its deadline, or None. A spared lease does not miss one."""
-        if lease.deadline_at is None or lease.deadline_at > now or _spared(lease):
+        """Why this lease has missed its deadline, or None.
+
+        A sheddable non-operator lease does not miss one during the session, child included.
+        """
+        if lease.deadline_at is None or lease.deadline_at > now or _sheddable(lease):
             return None
         if lease.lease_id in resting_held:
             return f"shed:{HOST_RESTING}"

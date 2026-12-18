@@ -25,6 +25,10 @@ the next tick after it ends would fail the run.
 
 The attention hold is a different reader. It may keep a session for 60 seconds
 after the body goes quiet. The pool must not. A silent Pi stops the yield.
+A gap longer than 12 seconds ends it, and the next fresh live state starts a
+new one. A flapping session recalls sheddable holds again. That churn is
+accepted. Each flap does not spend an attempt. It does throw away the call
+that was in flight.
 
 ## Missing questions
 
@@ -98,7 +102,7 @@ block the next call of a hold that is borrowing a role.
 1. A fresh state with `orion_session.status == live` and `now < expires_at` yields. Pending, ended, expired, stale, unreachable, or no session does not.
 2. A granted background, system, or starved hold is recalled with reason `body_session` and the urgent preempt grace. An interactive hold and an operator hold are not.
 3. A queued sheddable lease is not granted, is marked once, and is granted again when the yield is off.
-4. A sheddable lease whose deadline is already past does not go `unavailable` while the session is live. The same leases do when the yield is off.
+4. A sheddable lease whose deadline is already past does not go `unavailable` while the session is live, and that includes a child. The same leases do when the yield is off. A child whose hold is not granted is `hold_not_granted`, not `deadline`. A waiting child is not marked `body_session`.
 5. A child of a hold that is still granted this tick is still granted.
 6. `mark_yield` keeps status and sets the reason. `extend_deadline` keeps status and reason and moves `deadline_at`. An abort for `body_session` re-queues a retryable hold in place.
 7. Durable-runs treats `body_session` like an in-place pause: `HoldYielded`, `run.yielded`, no attempt spent. The next grant adds the wait to `admission.deadline_at` and clears the stamp. While the stamp is open, the driver, the node guard, and the turn timer do not fail the run on the old admission deadline.

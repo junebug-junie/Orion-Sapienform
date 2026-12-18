@@ -96,7 +96,11 @@ def test_recorded_tick_sequences_replay_identically():
     (checked by script; 1 part changed, 0 after mapping: now_section_and_one_cite.llm_calls).
     Re-recorded 2026-12-16 (#5156, why a thought woke is stored as data): with the close notes' last part
     (``wake_data:``) removed and each waiting change record mapped back to its sentence, every part of every scenario
-    equals the previous golden (checked by script; only notes and 9 saved states changed)."""
+    equals the previous golden (checked by script; only notes and 9 saved states changed).
+    Re-recorded 2026-12-18 (issue #5273, the choosing clock): the only change is a
+    ``save orion:prime:project_choice`` timeline line each time a tick opens project concerns
+    (44 lines across the 21 scenarios). Acts, bids, model calls, saved state and log lines
+    are unchanged."""
     proc = subprocess.run([sys.executable, "-W", "ignore", str(HERE / "prime_replay_scenarios.py")],
                           capture_output=True, text=True, timeout=120, check=False)
     assert proc.returncode == 0, proc.stderr[-2000:]
@@ -133,8 +137,11 @@ def test_a_second_instance_beside_prime_keeps_its_own_key_family_and_actor():
     asyncio.run(prime.tick())
     prime_saved = bus.redis.kv[STATE_KEY]
     asyncio.run(echo.tick())
-    # Prime's only other keys: the published concerns view, and each thought's own words for the daily letter.
-    assert set(bus.redis.kv) == {STATE_KEY, ECHO_KEY, PRIME_CONCERNS_KEY, PRIME_READINGS_KEY} and bus.redis.kv[STATE_KEY] == prime_saved
+    # Prime's other keys: the published concerns view, each thought's words for the daily letter,
+    # and the choosing clock (its own key, not a field of the saved state). Echo does not write it.
+    from orion.prime.project_choice import CHOICE_KEY
+    assert set(bus.redis.kv) == {STATE_KEY, ECHO_KEY, PRIME_CONCERNS_KEY, PRIME_READINGS_KEY, CHOICE_KEY}
+    assert bus.redis.kv[STATE_KEY] == prime_saved
     assert EchoStateV1.model_validate_json(bus.redis.kv[ECHO_KEY]).answers == ["hi"]
     assert [w.family for w in prime.bids] == ["prime"] and [w.family for w in echo.bids] == ["test.echo"]
     actors = [a["actor"] for _, a in bus.acts()]

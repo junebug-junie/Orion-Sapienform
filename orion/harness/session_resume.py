@@ -112,10 +112,16 @@ def continuation_record(
     replace it: ``drives`` is 2 on that second process, and ``requested`` is
     the id that process was given (the first process's last ``session_id``).
     ``reason`` and ``resumes`` are the plan's, so a fresh start can be told
-    from a resume that was refused. ``result_is_error`` is true or false only
+    from a resume that was refused. A held-final second process asks to
+    resume even when the plan started fresh. ``resumes`` 0 on that row means
+    the plan did not resume a previous attempt, and ``continued`` true is
+    only the second process matching the first process's id.
+    ``result_is_error`` is true or false only
     when the result event says so. Omitted, and no result event, are null.
     A missing or blank id is stored as None. A chat turn has no resume key,
     so the motor writes no record, including when chat resumes a held final.
+    A cut stores the key and leaves the ids and the generation null. That
+    pairs the row to the run, not to one attempt.
     """
 
     def _id(value: object) -> str | None:

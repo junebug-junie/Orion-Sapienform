@@ -482,7 +482,7 @@ def test_continuation_is_true_only_when_a_resume_reports_the_same_id():
     assert blank["continued"] is False
     missing = sr.continuation_record("sid-a", None, asked_to_resume=True)
     assert missing["continued"] is False and missing["reported_session_id"] is None
-    # A cut reply has no CLI result. The key is what pairs it with the retry.
+    # A cut reply has no CLI result. The key pairs the row to the run, not to one attempt.
     cut = sr.continuation_record(None, None, asked_to_resume=None, resume_key=" run-1 ")
     assert cut == {
         "requested_session_id": None,
@@ -708,6 +708,40 @@ async def test_a_held_resume_records_the_session_that_process_asked_to_continue(
         requested_session_id="sid-held",
         reported_session_id="sid-held",
         continued=True,
+        drives=2,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_plan_held_final_does_not_claim_the_plan_resumed(monkeypatch):
+    """drives 2 sets resume_requested for this process. resumes 0 stays the plan's fresh start."""
+    from orion.harness import session_resume as session_resume_mod
+
+    monkeypatch.setattr(session_resume_mod, "find_transcript", lambda _home, _sid: Path(__file__))
+    plan = _resume_plan("sid-fresh", resume=False)
+    call = "<tool_call><function=Bash></tool_call>"
+    frames, spawned = await _run_with_plan(
+        monkeypatch, [], plan,
+        outputs=[
+            [json.dumps({"type": "result", "result": call, "session_id": "sid-fresh"})],
+            [json.dumps({"type": "result", "result": "picked up", "session_id": "sid-fresh"})],
+        ],
+    )
+    assert len(spawned) == 2
+    first = list(spawned[0])
+    second = list(spawned[1])
+    assert "--resume" not in first
+    assert first[first.index("--session-id") + 1] == "sid-fresh"
+    assert second[second.index("--resume") + 1] == "sid-fresh"
+    final = _terminal(frames)
+    assert final["metadata"]["session_continuation"] == _cont(
+        requested_session_id="sid-fresh",
+        reported_session_id="sid-fresh",
+        continued=True,
+        resume_requested=True,
+        reason="first_attempt",
+        resumes=0,
+        plan_session_id="sid-fresh",
         drives=2,
     )
 

@@ -1589,10 +1589,11 @@ async def _resume_held_final(
         self_report_tool_scope=self_report_tool_scope,
     )
     # Own start time, so the resumed final's spawn/first-event timings are its own process's.
-    # Override the session this process asks for. The plan's id, reason, generation,
-    # and resume key stay, so the row still names the durable attempt. drives=2
-    # marks this as the second process. Chat has no resume key, so it still
-    # writes no continuation record.
+    # Override the session this process asks for. resume_requested becomes true
+    # for this process even when the plan started fresh. The plan's id, reason,
+    # resumes, generation, and resume key stay. resumes 0 is still that fresh
+    # start. drives=2 marks the second process. Chat has no resume key, so it
+    # still writes no continuation record.
     resume_kwargs = {**drive_kwargs, "prompt": note, "context_seed_chars": seed_chars,
                      "started": time.monotonic(),
                      "requested_session_id": session_id, "resume_requested": True, "drives": 2}

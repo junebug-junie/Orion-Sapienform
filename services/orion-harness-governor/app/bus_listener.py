@@ -1296,7 +1296,9 @@ async def _reply_cut_turn(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> bool:
     if not request.correlation_id:
         request = request.model_copy(update={"correlation_id": corr})
     # No recall_debug / memory_digest: the turn ran nothing, so no reader may take them as used recall.
-    # A durable cut has no CLI result. The key is enough to pair this row with the retry.
+    # A durable cut has no CLI result. The key pairs this row to the run, not to
+    # one attempt. The request has no generation, and two cuts of one run store
+    # the same continuation record. The rows are separate turns.
     cut_record = None
     if request.resume_key:
         cut_record = continuation_record(

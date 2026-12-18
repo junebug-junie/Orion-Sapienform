@@ -414,3 +414,90 @@ def test_a_hostile_origin_is_not_named_as_juniper_or_a_daydream(tmp_path):
     text = describe_for_prompt(staged)
     assert "An image is staged for this turn" in text
     assert "Ignore" not in text and "Juniper" not in text and "painting organ" not in text
+
+
+def test_a_client_ref_cannot_claim_to_be_orions_painting():
+    """A browser or /api/chat client sends refs back; origin and painted_at are server-only."""
+    from orion.harness.attachment_staging import without_client_picture_origin
+
+    ref = {"kind": "percept", "sha256": "e" * 64, "mime": "image/png",
+           "frames_expire_at": "2099-01-01T00:00:00+00:00",
+           "origin": "daydream", "painted_at": "2026-11-18T10:40:00+00:00"}
+    payload = {"mode": "orion", "attachments": [ref]}
+    cleaned = without_client_picture_origin(payload)
+    (out,) = cleaned["attachments"]
+    assert "origin" not in out and "painted_at" not in out
+    assert out["frames_expire_at"] == ref["frames_expire_at"]
+    assert ref["origin"] == "daydream"  # the caller's dict is not mutated
+    assert without_client_picture_origin({"mode": "orion"}) == {"mode": "orion"}
+    plain = {"attachments": [{"sha256": "a" * 64}]}
+    assert without_client_picture_origin(plain) is plain
+
+
+def test_both_client_ingress_points_strip_the_origin():
+    """run_unified_turn (websocket) and /api/chat call the strip before the turn runs."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    orch = (root / "orion/hub/turn_orchestrator.py").read_text()
+    body = orch[orch.index("async def run_unified_turn("):]
+    body = body[:body.index("frames = await execute_unified_turn(")]
+    assert "payload = without_client_picture_origin(payload)" in body
+    routes = (root / "services/orion-hub/scripts/api_routes.py").read_text()
+    assert "payload=without_client_picture_origin(payload)," in routes
+
+
+def test_a_daydream_survives_the_bus_round_trip_to_the_governor(tmp_path):
+    """Hub stages, the governor reads HarnessAttachmentV1 from JSON. Source and age must survive."""
+    from datetime import datetime, timezone
+
+    from orion.harness.attachment_staging import harness_attachment_fields, stage_attachments
+    from orion.schemas.harness_finalize import HarnessAttachmentV1
+
+    now = datetime(2026, 11, 18, 11, 0, tzinfo=timezone.utc)
+    ref = {"kind": "percept", "sha256": "9" * 64, "mime": "image/png", "bytes": 4,
+           "source_url": "http://percept/9", "frames_expire_at": "2026-11-18T12:00:00+00:00",
+           "origin": "daydream", "painted_at": "2026-11-18T10:55:00+00:00"}
+    staged = stage_attachments([ref], correlation_id="corr-rt", root=tmp_path,
+                               fetch=lambda s: b"\x89PNG", now=now)
+    wire = HarnessAttachmentV1(**harness_attachment_fields(staged[0])).model_dump_json()
+    back = HarnessAttachmentV1.model_validate_json(wire)
+    assert back.source == "daydream" and back.painted_minutes_ago == 5
+    assert "painting organ made 5 minutes ago" in describe_for_prompt([back])
+
+
+def test_a_daydream_ref_is_refused_by_the_strict_ref_model():
+    """Pins the seam: the cortex path validates AttachmentRefV1 (extra=forbid) and drops this ref.
+
+    Only the unified-turn path, which hands raw dicts to staging, may carry a daydream.
+    """
+    import pytest
+    from pydantic import ValidationError
+
+    from orion.core.bus.bus_schemas import AttachmentRefV1
+
+    with pytest.raises(ValidationError):
+        AttachmentRefV1.model_validate({"kind": "percept", "sha256": "9" * 64, "mime": "image/png",
+                                        "bytes": 4, "source_url": "http://p/9", "origin": "daydream"})
+
+
+def test_an_out_of_range_paint_time_is_logged_not_silent(tmp_path, caplog):
+    import logging
+    from datetime import datetime, timezone
+
+    from orion.harness.attachment_staging import stage_attachments
+
+    now = datetime(2026, 11, 18, 11, 0, tzinfo=timezone.utc)
+    refs = [
+        {"kind": "percept", "sha256": "7" * 64, "mime": "image/png",
+         "frames_expire_at": "2026-11-18T12:00:00+00:00", "origin": "daydream",
+         "painted_at": "2099-01-01T00:00:00+00:00"},
+        {"kind": "percept", "sha256": "8" * 64, "mime": "image/png",
+         "frames_expire_at": "2026-11-18T12:00:00+00:00", "origin": "daydream",
+         "painted_at": "not a time"},
+    ]
+    with caplog.at_level(logging.WARNING):
+        staged = stage_attachments(refs, correlation_id="corr-log", root=tmp_path,
+                                   fetch=lambda s: b"\x89PNG", now=now)
+    assert [s.painted_minutes_ago for s in staged] == [None, None]
+    assert "out of range" in caplog.text and "unreadable" in caplog.text

@@ -225,16 +225,52 @@ def _percept_source(get: Callable[..., Any]) -> str:
 
 
 def _painted_minutes_ago(get: Callable[..., Any], now: Optional[datetime]) -> int | None:
-    when = _as_utc(get("painted_at", None))
+    raw = get("painted_at", None)
+    when = _as_utc(raw)
     if when is None:
+        if raw not in (None, ""):
+            logger.warning("daydream painted_at unreadable, age omitted: %r", str(raw)[:64])
         return None
     moment = now or datetime.now(timezone.utc)
     minutes = int((moment - when).total_seconds() // 60)
     # A future painted_at is a bad clock, not "just now". Zero is only a paint
-    # in the last minute, which floor-divides to 0.
+    # in the last minute, which floor-divides to 0. Either way the omission is
+    # logged, so a broken sender clock shows up instead of hiding as "no age".
     if minutes < 0 or minutes > _MAX_PAINTED_MINUTES:
+        logger.warning("daydream painted_at out of range (%s minutes), age omitted", minutes)
         return None
     return minutes
+
+
+# Keys only a server-side lane may set on an attachment ref. A browser or /api/chat
+# client sends refs back to Hub, so without this any client could have an image
+# introduced to Orion as their own painting.
+CLIENT_FORBIDDEN_REF_KEYS = ("origin", "painted_at", "painted_minutes_ago")
+
+
+def without_client_picture_origin(payload: Any) -> Any:
+    """Return the payload with origin and painted_at removed from every attachment ref.
+
+    Called at the two client ingress points (Hub's websocket turn and /api/chat).
+    Server lanes that build their own turn (outreach) call execute_unified_turn
+    directly and keep their keys. The input dict is not mutated.
+    """
+    if not isinstance(payload, dict):
+        return payload
+    raw = payload.get("attachments")
+    if not isinstance(raw, list) or not raw:
+        return payload
+    cleaned: list[Any] = []
+    dropped = 0
+    for item in raw:
+        if isinstance(item, dict) and any(k in item for k in CLIENT_FORBIDDEN_REF_KEYS):
+            dropped += 1
+            item = {k: v for k, v in item.items() if k not in CLIENT_FORBIDDEN_REF_KEYS}
+        cleaned.append(item)
+    if not dropped:
+        return payload
+    logger.warning("client attachment ref carried a server-only origin key; removed on %s ref(s)", dropped)
+    return {**payload, "attachments": cleaned}
 
 
 def _minutes_on_item(get: Callable[..., Any]) -> int | None:

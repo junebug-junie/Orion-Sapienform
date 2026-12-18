@@ -307,7 +307,7 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     "hub_browse": lambda p: (f"Hub browse ({p['path']})" if p.get("path") else "Hub browse"),
     "memory_episode": lambda p: f"memory episode ({p.get('purpose') or 'no purpose'})",
     "consolidation_window_close": lambda p: f"memory window closed ({p.get('close_reason')})",
-    "chat_turn": lambda p: f"chat turn by {p.get('speaker') or 'unknown'}",
+    "chat_turn": lambda p: f"chat turn by {p.get('speaker') or 'unknown'}" + _attach_words(p),
     "attention_row": lambda p: f"attention: {p.get('process')} {p.get('reason') or ''}".rstrip(),
     "visual_deferral": lambda p: f"painting deferred ({p.get('reason') or p.get('thermal_state') or 'no reason'})",
     "field_dominance_run": lambda p: f"held attention for {p.get('tick_count')} ticks",
@@ -360,6 +360,14 @@ def _act_surprise_unit(p: Mapping[str, Any]) -> str:
     else:
         basis = ""
     return f"; surprise = -ln chance{basis}"
+
+
+def _attach_words(p: Mapping[str, Any]) -> str:
+    """A chat row's picture, by short hash and state word. The adapter already allowlisted both."""
+    a = p.get("attach")
+    if not isinstance(a, Mapping) or not a.get("sha256") or not a.get("state"):
+        return ""
+    return f", with picture {str(a['sha256'])[:12]} ({a['state']})"
 
 
 def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], payload: Mapping[str, Any]) -> str:

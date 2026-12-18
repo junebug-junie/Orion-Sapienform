@@ -32,7 +32,12 @@ from orion.harness.cut_short import GOVERNOR_RESTART_CUT_CODE, GOVERNOR_RESTART_
 from orion.schemas.context_exec import ContextExecPermissionV1
 from orion.gpu_pool.placement import discovered_role, placement_from_lease
 from orion.situational.context import build_situation_for_ctx, hub_settings_to_runtime_namespace
-from orion.harness.attachment_staging import harness_attachment_fields, prune_staging, stage_attachments
+from orion.harness.attachment_staging import (
+    harness_attachment_fields,
+    prune_staging,
+    stage_attachments,
+    without_client_picture_origin,
+)
 from orion.harness.repair import map_repair_pressure_contract
 from orion.harness.prompt_build import build_harness_prompt
 from orion.harness.prefix import format_recent_turns
@@ -2548,6 +2553,9 @@ async def run_unified_turn(
     """
     from scripts.settings import settings as hub_settings
 
+    # A browser turn's attachment refs are client-controlled: only a server lane may
+    # say a picture is Orion's own painting.
+    payload = without_client_picture_origin(payload)
     turn_started = time.monotonic()
     draft_first = bool(getattr(hub_settings, "HUB_UNIFIED_DRAFT_FIRST_ENABLED", False)) and (
         harness_step_relay is not None

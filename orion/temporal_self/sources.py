@@ -30,6 +30,7 @@ from orion.embodiment.body_motion_table import words_for_speeds
 from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
 from orion.schemas.temporal_self import LABEL_MAX, NOW_LABEL_MAX, TemporalSelfEventV1
+from orion.temporal_self.attach_states import ATTACH_STATES
 from orion.temporal_self.day import DEFAULT_TZ, as_utc, day_id_for
 from orion.vision.motion_story_gate import gate_passed, tally_from_counts
 
@@ -112,10 +113,9 @@ def _speaker(row: Row) -> str:
     return "orion_outreach" if unsolicited else "orion"
 
 
-# Words the outreach sender writes on client_meta.attach.state. Anything else is
-# prose and stays out of the experience payload. Same five words as the day export
-# and the fixture loader.
-ATTACH_STATES = frozenset({"live", "reposted", "repost_refused", "missing", "off"})
+# Words the outreach sender writes on client_meta.attach.state (owned by
+# orion.temporal_self.attach_states). Anything else is prose and stays out of the
+# experience payload.
 
 
 def _attach_record(row: Row) -> dict[str, str] | None:

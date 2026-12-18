@@ -63,3 +63,15 @@ def test_only_the_five_attach_states_are_copied():
         assert event.payload["attach"] == {"sha256": SHA, "state": state}
     faded = chat_turn(_row(attach={"sha256": SHA, "state": "faded"}))
     assert faded is not None and "attach" not in faded.payload
+
+
+def test_the_now_label_shows_the_picture_hash_and_state():
+    """The chronicle record has a reader: the now line names the picture."""
+    from orion.temporal_self.now import now_label
+
+    event = chat_turn(_row(attach={"sha256": SHA, "state": "reposted"}))
+    assert event is not None
+    text = now_label("chat_turn", event.label, None, event.payload)
+    assert text == f"chat turn by orion_outreach, with picture {SHA[:12]} (reposted)"
+    plain = chat_turn(_row())
+    assert now_label("chat_turn", plain.label, None, plain.payload) == "chat turn by orion_outreach"

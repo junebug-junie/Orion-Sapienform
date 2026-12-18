@@ -33,9 +33,10 @@ from typing import Any, Iterable
 
 from psycopg.types.json import Jsonb
 
-# Same five words as orion.temporal_self.sources.ATTACH_STATES. Kept here so this
-# loader does not import the adapter module.
-_ATTACH_STATES = frozenset({"live", "reposted", "repost_refused", "missing", "off"})
+# The words have one owner (orion.temporal_self.attach_states, no imports). The
+# filter below stays this loader's own, so a bug in the adapter's filter cannot
+# hide by being copied into the replay.
+from orion.temporal_self.attach_states import ATTACH_STATES as _ATTACH_STATES  # noqa: E402
 _ATTACH_SHA = re.compile(r"^[0-9a-f]{64}$")
 
 

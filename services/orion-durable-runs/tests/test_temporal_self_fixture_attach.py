@@ -61,16 +61,20 @@ def test_the_day_export_emits_attach_as_sha_and_state_only():
     states = ("live", "reposted", "repost_refused", "missing", "off")
     for state in states:
         assert f"'{state}'" in block
-    assert block.count("json_build_object") >= 2
-    # The adapter and the loader name the same five words. A sixth word in one
-    # of them, or a missing word, is a drift.
-    sources = (sql_path.parent.parent / "sources.py").read_text()
-    adapter = sources[sources.index("ATTACH_STATES = frozenset("):]
-    adapter = adapter[:adapter.index(")") + 1]
-    loader = (Path(__file__).resolve().parents[1] / "evals" / "temporal_self_fixture_db.py").read_text()
-    loader_set = loader[loader.index("_ATTACH_STATES = frozenset("):]
-    loader_set = loader_set[:loader_set.index(")") + 1]
-    for state in states:
-        assert f'"{state}"' in adapter
-        assert f'"{state}"' in loader_set
-    assert adapter.count('"') == loader_set.count('"')
+    # One object: the attach key is joined on with ||, not a second copy of the row.
+    assert block.count("'k','chat_turn'") == 0  # the row object starts before the attach check
+    assert sql.count("'k','chat_turn'") == 1
+    # The words have one owner. The SQL IN list is parsed as a set, so a sixth word,
+    # a missing word, or all three drifting together against the owner fails here.
+    import re
+
+    from orion.temporal_self import sources
+    from orion.temporal_self.attach_states import ATTACH_STATES
+    import temporal_self_fixture_db as loader
+
+    in_list = re.search(r"IN \(([^)]*)\)", block)
+    assert in_list is not None
+    assert set(re.findall(r"'([a-z_]+)'", in_list.group(1))) == set(ATTACH_STATES)
+    assert sources.ATTACH_STATES is ATTACH_STATES
+    assert loader._ATTACH_STATES is ATTACH_STATES
+    assert ATTACH_STATES == frozenset(states)

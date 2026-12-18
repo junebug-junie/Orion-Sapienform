@@ -8,10 +8,43 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import sys
+import types
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+
+
+class _Sql:
+    """Stand-in for sqlalchemy.text when the static-gates job has no SQLAlchemy."""
+
+    def __init__(self, sql: str) -> None:
+        self.sql = sql
+
+    def __str__(self) -> str:
+        return self.sql
+
+
+def _stub_missing_drivers() -> None:
+    """The Postgres gate job does not install service drivers. The boot functions
+    only need sqlalchemy.text and an importable asyncpg name."""
+    try:
+        __import__("sqlalchemy")
+    except ModuleNotFoundError:
+        sa = types.ModuleType("sqlalchemy")
+        sa.create_engine = lambda *args, **kwargs: None
+        sa.text = _Sql
+        engine = types.ModuleType("sqlalchemy.engine")
+        engine.Engine = object
+        sys.modules["sqlalchemy"] = sa
+        sys.modules["sqlalchemy.engine"] = engine
+    try:
+        __import__("asyncpg")
+    except ModuleNotFoundError:
+        sys.modules["asyncpg"] = types.ModuleType("asyncpg")
+
+
+_stub_missing_drivers()
 
 
 def _load(name: str, rel: str):

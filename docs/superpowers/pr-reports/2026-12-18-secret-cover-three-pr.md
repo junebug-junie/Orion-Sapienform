@@ -81,7 +81,7 @@ The governor already bind-mounts an empty file over each checkout secret path. M
 
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest tests/scripts/test_harness_secret_mounts.py -q --tb=short -p no:cacheprovider
-23 passed in 4.30s
+24 passed in 4.36s
 ```
 
 ## Evals run
@@ -93,6 +93,8 @@ No eval. This changes compose mounts, not a model or a scorer.
 ## Review findings fixed
 
 The code review found no material findings. Accepted leftover: each service's own secrets stay in its process environment, so `printenv` inside the container still shows them.
+
+Orion's third round: the README said `/proc/mounts` lists the blank file. On the live governor that search is empty; the disk name is on that line, and `/proc/1/mountinfo` plus `docker inspect` `Mounts.Source` are what name the blank file. The README now says that, and names one mount per service so a missing path is not read as a zero.
 
 ## Deploy note
 

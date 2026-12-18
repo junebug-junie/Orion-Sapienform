@@ -513,3 +513,14 @@ def test_one_declared_root_is_enough_for_the_post_up_check(tmp_path: Path) -> No
     )
     assert missing_root.returncode == 1
     assert "checkout_mounts_absent=/dig-root" in missing_root.stderr
+
+
+def test_readme_names_the_check_that_shows_the_blank_file() -> None:
+    """A search for the blank name in /proc/mounts is empty on a covered container."""
+    readme = (ROOT / "services" / "orion-harness-governor" / "README.md").read_text(encoding="utf-8")
+    assert "/proc/mounts` inside the container lists the blank file" not in readme
+    assert "/proc/1/mountinfo" in readme
+    assert "Mounts.Source" in readme
+    assert "wc -c` failing is an error, not a zero" in readme
+    assert "ORION_DIG_NOW_ROOT" in readme
+    assert "COCREATION_SIGNALS_REPO_PATH" in readme

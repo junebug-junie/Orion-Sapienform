@@ -26,5 +26,7 @@ GRANT SELECT (choice_id, shown_full, shown_title, rank_order, unranked, pick, re
               started_by, created_at, changed)
   ON public.orion_project_choice TO orion_readonly;
 COMMIT;
--- Undo (a table-level REVOKE also removes column grants):
+-- Undo. A table-level REVOKE clears the column grants too (checked 2026-12-18 on
+-- orion-athena-sql-db: after REVOKE SELECT ON the table, both columns' attacl were
+-- null and has_column_privilege was false. The probe table was rolled back).
 --   REVOKE SELECT ON public.orion_project_idea, public.orion_project_choice FROM orion_readonly;

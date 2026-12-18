@@ -4,11 +4,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from orion.dream.introspect_sql import BLIND_FORBIDDEN_COLUMNS
+
 ROOT = Path(__file__).resolve().parents[1]
 SQL = (ROOT / "scripts/sql/2026-12-18_grant_orion_readonly_project_shelf.sql").read_text()
 BODY = "\n".join(line for line in SQL.splitlines() if not line.lstrip().startswith("--"))
 DDL = (ROOT / "services/orion-sql-db/manual_migration_orion_project_v6.sql").read_text()
-FORBIDDEN = {"arm", "ref_a", "ref_b", "cycle_json"}
 
 
 def _table_columns(table: str) -> list[str]:
@@ -36,7 +37,7 @@ def test_each_grant_is_exactly_the_columns_the_migration_creates():
 
 def test_no_forbidden_column_and_no_table_wide_grant():
     granted = set(_granted("orion_project_idea")) | set(_granted("orion_project_choice"))
-    assert not granted & FORBIDDEN
+    assert not granted & set(BLIND_FORBIDDEN_COLUMNS)
     assert "GRANT SELECT ON " not in BODY
     assert "REVOKE SELECT ON public.orion_project_idea, public.orion_project_choice FROM orion_readonly" in BODY
     for word in ("INSERT", "UPDATE", "DELETE", "TRUNCATE", "ALL"):

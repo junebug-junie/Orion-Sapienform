@@ -48,7 +48,7 @@ One writer test and one sentence in the merged report. No schema, bus, or env ch
 
 ## Files changed
 
-- `services/orion-sql-writer/tests/test_aitown_chat_history_dual_write.py`: every JSONB column, not a fixed pair
+- `services/orion-sql-writer/tests/test_aitown_chat_history_dual_write.py`: every JSON and JSONB column, not a fixed pair
 - `docs/superpowers/pr-reports/2026-12-18-chat-row-client-meta-pr.md`: the deploy sentence
 - `docs/superpowers/pr-reports/2026-12-18-chat-row-jsonb-guard-pr.md`: this report
 
@@ -72,9 +72,20 @@ One writer test and one sentence in the merged report. No schema, bus, or env ch
 ## Tests run
 
 ```text
+Negative proof. none_as_null was taken off chat_history_log.spark_meta only.
+client_meta and the mirror table stayed flagged. The line was put back.
+That removal is not in this commit.
+
 /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest -q \
   tests/test_aitown_chat_history_dual_write.py::TestMirrorTableSchemaParity
-4 passed in 2.69s
+
+FAILED tests/test_aitown_chat_history_dual_write.py::TestMirrorTableSchemaParity::test_jsonb_columns_bind_a_missing_value_as_sql_null
+tests/test_aitown_chat_history_dual_write.py:377: AssertionError: chat_history_log.spark_meta binds None as JSON null
+1 failed, 3 passed, 1 warning in 2.79s
+
+After the flag was restored, the same command:
+
+4 passed, 1 warning in 3.11s
 ```
 
 ## Evals run
@@ -91,9 +102,9 @@ None. The running writer was not rebuilt for this change.
 
 ## Review findings fixed
 
-- Finding: the merged test names only `client_meta` and `spark_meta`, so a third JSONB column would not be checked.
-  - Fix: the test enumerates every JSONB column on both models.
-  - Evidence: the parity class passed, 4 tests, in 3.35s. This session did not remove the flag and re-run.
+- Finding: the merged test names only `client_meta` and `spark_meta`, so a later JSON column would not be checked. A pass only shows the filter found the columns that already exist.
+  - Fix: the test enumerates every JSON and JSONB column on both models.
+  - Evidence: with `none_as_null` removed from `chat_history_log.spark_meta` only, `TestMirrorTableSchemaParity` failed at `tests/test_aitown_chat_history_dual_write.py:377` with `AssertionError: chat_history_log.spark_meta binds None as JSON null`. 1 failed, 3 passed, in 2.79s. The flag was restored. The same class then passed, 4 tests, in 3.11s.
 
 ## Restart required
 

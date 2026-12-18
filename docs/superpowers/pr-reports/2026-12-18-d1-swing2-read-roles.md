@@ -108,7 +108,7 @@ Broke host_reach count to 19: test_the_ceiling_is_18_and_these_five_files_are_of
 
 ```text
 No eval was run. services/orion-world-pulse/evals/run_arxiv_source_eval.py hits the arXiv API and, with a DSN, the live reading queue. It was not run. The login change is covered by tests/test_d1_swing2_role_sql.py.
-Live drift was not run as a pass. Four roles exist. `orion_pageindex` does not, and this branch sets `current_role` for it, so the check would still report that one missing.
+scripts/check_postgres_live_drift.py, no --require-sessions, from this branch on 2026-12-18: exit 1. The only missing role was orion_pageindex. Unknown roles: none. Wrong login: none. The four applied roles are under "no session now", which does not fail unless --require-sessions. CI runs the unit test, not this live script.
 ```
 
 ## Docker/build/smoke checks
@@ -133,13 +133,14 @@ No restart was done. The four logging-in roles are applied. orion_pageindex is n
 ## Risks / concerns
 
 - Severity: high until the four are redeployed. The running containers still log in as `postgres`. The roles exist.
-- Concern: `make check-postgres-live-drift` will still fail on this branch for `orion_pageindex`, because `current_role` is set and that role was not created.
-- Mitigation: leave pageindex's journal connection closed. Create `orion_pageindex` only when that connection is meant to open, and point one of the three SQL URLs at it. Do not re-run the four applied role files. Command 2 would reset the password.
+- Concern: `make check-postgres-live-drift` fails on this branch. The 2026-12-18 run's only missing role was `orion_pageindex`. After this merges, a pageindex `up` through `scripts/safe_docker_build.sh` is refused until that role exists and `PAGEINDEX_PG_DSN` has a password.
+- Mitigation: keep `current_role`. Create `orion_pageindex` and write a password only into `PAGEINDEX_PG_DSN`. Leave the three journal URLs empty. That write is issue #5405 and waits on Juniper. Do not re-run the four applied role files. Command 2 would reset the password.
 - Concern: the grant scan does not see placeholder table names. A later edit of those readers can start reading a table the role cannot see, and the scan will not say so until the SQL names the table in a literal.
 - Mitigation: `test_tables_the_scanner_cannot_see_are_still_granted` pins the four names the scan misses today.
 - Concern: pageindex will not log in as `orion_pageindex` after this deploy. Filling one of the three SQL URLs with the superuser would open the journal as that login, and the role gate watches `PAGEINDEX_PG_DSN` only.
 - Mitigation: those three stay empty. Turning the journal read on is a later change, and that change has to point one of them at `orion_pageindex`.
+- Opened from Orion's first review, not fixed in this branch: issue #5405 (create `orion_pageindex` without opening the journal), issue #5406 (delete the leftover superuser assignment only after the four containers run as their roles), issue #5407 (separate a blank DSN, a 42501, and an empty result), issue #5408 (drift does not notice row-level security), issue #5409 (`scripts/smoke_notify.sh` skips the role gate; it does not start these five). Naming the session stays on issue #4890.
 
 ## PR link
 
-Not opened yet.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5396

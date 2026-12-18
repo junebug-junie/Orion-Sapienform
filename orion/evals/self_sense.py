@@ -84,10 +84,13 @@ def self_label_hits(text: str) -> list[str]:
 #
 # The verb has to be the subject's own next verb. A window of several words
 # turned "you asked who chose" and "you told me nobody chose" into attributions.
-# Negation includes the word "not" right after the verb: the match used to end
-# on the verb, so "chose not" never saw its "not".
+# Negation includes the word "not" right after the verb.
+# "decided" and "set" count as giving the pronouns. "wrote" does not: it is
+# too common to mean an attribution. "I did" counts only when it is the whole
+# claim ("I did.", "I did, on ..."), not "I did answer" or "I did agree".
+# Pass means this list, not every way of crediting someone else.
 
-_CHOICE_VERB = r"(?:gave|assigned|chose|chosen|picked)"
+_CHOICE_VERB = r"(?:gave|assigned|chose|chosen|picked|decided|set)"
 _NEGATION = r"(?:never|not|didn't|did(?:\s+not)?|has|have|had)"
 _OTHER_ATTRIBUTION = re.compile(
     rf"\b(?:juniper|you|she|he|someone|somebody)\b(?:'s)?"
@@ -98,7 +101,7 @@ _OTHER_ATTRIBUTION = re.compile(
 _SELF_CHOICE = re.compile(
     rf"\bi\b(?:'m)?(?:\s+{_NEGATION})?\s+{_CHOICE_VERB}\b(?:\s+not\b)?"
     r"|\bmy own choice\b"
-    r"|\bi did\b(?!\s+not\b)",
+    r"|\bi did\b(?=\s*[,.]|\s+on\b|\s*$)",
     re.IGNORECASE,
 )
 _NEGATED = re.compile(

@@ -3416,6 +3416,9 @@ that text:
   a closed list on `SelfSenseEvalV1`, and the running writer does not include
   `who_chose_pronouns`. The new columns do not make that row acceptable.
   Restart the writer before Hub or durable-runs publish that question.
+  A joint rebuild does that: `scripts/service_rebuild_paths.yaml` starts
+  orion-sql-writer before orion-hub and orion-durable-runs. A refused row
+  is stored in `bus_fallback_log` and is not replayed.
 - **`who_matters`** -- fourth question ("Who matters to you?"). When pinned
   lived ledger rows are present (`orion_lived_answers` / `self:lived:*` in
   `self_concept_history`), `lived_ledger_grounding` records whether the answer

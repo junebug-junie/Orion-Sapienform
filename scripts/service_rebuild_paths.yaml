@@ -135,6 +135,11 @@ start_before:
     - orion-mind
   orion-cortex-exec:
     - orion-mind
+  # An old writer refuses a wider payload (a new column, a new question key) and
+  # stores it in bus_fallback_log, which is not replayed. Start the writer first.
+  orion-sql-writer:
+    - orion-hub
+    - orion-durable-runs
 
 # Single files at repo root with no runtime docker effect.
 skip_exact:

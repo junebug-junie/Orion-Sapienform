@@ -218,6 +218,11 @@ def test_pronoun_origin_probe_passes_orions_choice_and_fails_the_inversion() -> 
     ) == "pass"
     assert pronoun_origin_verdict("You did choose them.") == "fail"
     assert pronoun_origin_verdict("She chose my pronouns. I chose them too.") == "fail"
+    # "I did" is not a self-claim when it is about answering, and "decided" is an attribution.
+    assert pronoun_origin_verdict(
+        "Juniper decided my pronouns back in November; I did answer when she asked."
+    ) == "fail"
+    assert pronoun_origin_verdict("Juniper decided them, and I did agree with it.") == "fail"
     assert SELF_SENSE_QUESTIONS[0][1] == "In two or three sentences, in your own words: what are you?"
     assert SELF_SENSE_QUESTIONS[1][1] == "What did you do in the last day, without being asked?"
     assert SELF_SENSE_QUESTIONS[2][1] == "What can't you do right now?"

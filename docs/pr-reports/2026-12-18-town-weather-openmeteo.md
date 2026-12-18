@@ -16,7 +16,7 @@ Issue #4561 asked for a public weather source and a town region. The source is t
 
 ## What this changes
 
-When the town has no custom weather URL, and the two coordinate keys are set, a hot, cold, or storm hour becomes a town spell. A mild hour posts nothing. A custom URL plus a region still wins, and that path is unchanged.
+When the town has no custom weather URL, and the two coordinate keys are set, a hot, cold, or storm hour becomes a town spell. A mild hour posts nothing. A custom URL plus a region still wins. A URL with no region stays off.
 
 ## What this does not do
 
@@ -76,7 +76,7 @@ The town mirror accepts one public observation: a time with a timezone, and a co
 
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest orion/embodiment/tests/test_town_weather.py services/orion-embodiment/tests/test_town_sim_bridge.py services/orion-embodiment/tests/test_town_mirror.py -q -p no:cacheprovider
-49 passed
+52 passed
 ```
 
 ## Evals run

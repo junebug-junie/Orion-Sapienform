@@ -571,7 +571,8 @@ async def test_weather_off_logs_when_coordinates_are_missing(caplog):
     b = _bridge()
     with caplog.at_level("INFO", logger="orion.embodiment.town_sim_bridge"):
         await b.weather_once()
-    assert "town weather off; no coordinates" in caplog.text
+        await b.weather_once()
+    assert caplog.text.count("town weather off; no coordinates") == 1
 
 
 @pytest.mark.asyncio
@@ -622,7 +623,7 @@ async def test_weather_openmeteo_fetch_failure_publishes_nothing(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_weather_daily_cap_skips_the_fetch(monkeypatch):
+async def test_weather_daily_cap_skips_the_fetch(monkeypatch, caplog):
     from orion.weather import openmeteo
 
     b = _bridge(
@@ -635,7 +636,72 @@ async def test_weather_daily_cap_skips_the_fetch(monkeypatch):
         raise AssertionError("fetch")
 
     monkeypatch.setattr(openmeteo, "forecast", forecast)
-    await b.weather_once()
+    with caplog.at_level("INFO", logger="orion.embodiment.town_sim_bridge"):
+        await b.weather_once()
+    assert "town weather skipped reason=cap count=0 parts=none" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_weather_url_without_region_does_not_use_the_forecast(monkeypatch, caplog):
+    from orion.weather import openmeteo
+
+    b = _bridge(
+        town_weather_provider_url="https://weather.example/obs",
+        town_weather_lat="40.25",
+        town_weather_lon="-105.50",
+    )
+
+    def forecast(lat, lon, **kwargs):
+        raise AssertionError("forecast")
+
+    monkeypatch.setattr(openmeteo, "forecast", forecast)
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("urlopen")),
+    )
+    with caplog.at_level("INFO", logger="orion.embodiment.town_sim_bridge"):
+        await b.weather_once()
+    assert "town weather off; url without region" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_refused_mirror_inject_does_not_spend_a_slot(monkeypatch):
+    from orion.embodiment import aitown_client
+    from orion.schemas.town_sim import TownSourceRefV1
+
+    b = _bridge()
+
+    def mutation(path, args):
+        assert path == "sim/events:inject"
+        return {"accepted": False, "reason": "refused"}
+
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    with pytest.raises(ValueError, match="refused"):
+        await b.inject(
+            _request(source="mirror", source_ref=TownSourceRefV1(kind="weather", id="snap-1")),
+            "orion-embodiment",
+        )
+    assert b._count("mirror") == 0
+    assert b._mirror_parts() == "none"
+
+
+@pytest.mark.asyncio
+async def test_accepted_mirror_inject_records_the_kind(monkeypatch):
+    from orion.embodiment import aitown_client
+    from orion.schemas.town_sim import TownSourceRefV1
+
+    b = _bridge()
+
+    def mutation(path, args):
+        return {"accepted": True, "eventId": "e1"}
+
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    await b.inject(
+        _request(source="mirror", source_ref=TownSourceRefV1(kind="weather", id="snap-1")),
+        "orion-embodiment",
+    )
+    assert b._count("mirror") == 1
+    assert b._mirror_parts() == "delivery=1"
 
 
 @pytest.mark.asyncio

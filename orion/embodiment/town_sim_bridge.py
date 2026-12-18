@@ -55,6 +55,8 @@ class TownSimBridge:
         self.settings = worker._settings
         self.tasks: list[asyncio.Task] = []
         self._day_counts: dict[str, dict[str, int]] = {}
+        self._logged_weather_off = False
+        self._logged_weather_url_half = False
 
     def start(self) -> None:
         if not getattr(self.settings, "town_sim_enabled", False):
@@ -147,6 +149,8 @@ class TownSimBridge:
         if not result or not result.get("accepted"):
             raise ValueError((result or {}).get("reason") or "inject refused")
         self._bump(request.source)
+        if request.source == "mirror":
+            self._bump(f"mirror:{request.kind}")
         if request.quest:
             # Open a quest forecast slot (legal = success). State/beliefs for the
             # cortex call are attached at forecast() time from sim/state:snapshot.
@@ -432,7 +436,12 @@ class TownSimBridge:
         if request is None:
             return
         if self._count("mirror") >= int(getattr(self.settings, "town_mirror_per_day", 3)):
-            log.info("mirror daily cap reached; dropping digest %s", request.source_ref.id if request.source_ref else "")
+            log.info(
+                "mirror daily cap reached; dropping digest %s count=%s parts=%s",
+                request.source_ref.id if request.source_ref else "",
+                self._count("mirror"),
+                self._mirror_parts(),
+            )
             return
         # Retain digest provenance before inject. created:false = already mirrored.
         retained = await asyncio.to_thread(
@@ -483,6 +492,11 @@ class TownSimBridge:
         """
         url = str(getattr(self.settings, "town_weather_provider_url", "") or "").strip()
         region = str(getattr(self.settings, "town_weather_region", "") or "").strip()
+        if url and not region:
+            if not self._logged_weather_url_half:
+                log.info("town weather off; url without region")
+                self._logged_weather_url_half = True
+            return None
         if url and region:
             import urllib.request
             try:
@@ -496,7 +510,9 @@ class TownSimBridge:
             return body, url, region
         coords = self._weather_coords()
         if coords is None:
-            log.info("town weather off; no coordinates")
+            if not self._logged_weather_off:
+                log.info("town weather off; no coordinates")
+                self._logged_weather_off = True
             return None
         lat, lon = coords
         try:
@@ -522,8 +538,23 @@ class TownSimBridge:
             region = f"{lat:.4f},{lon:.4f}"
         return body, openmeteo.FORECAST_URL, region
 
+    def _mirror_parts(self) -> str:
+        bucket = self._day_counts.get(self._game_day(), {})
+        parts = [
+            f"{key.split(':', 1)[1]}={value}"
+            for key, value in sorted(bucket.items())
+            if key.startswith("mirror:")
+        ]
+        return ",".join(parts) or "none"
+
     async def weather_once(self) -> None:
-        if self._count("mirror") >= int(getattr(self.settings, "town_mirror_per_day", 3)):
+        count = self._count("mirror")
+        if count >= int(getattr(self.settings, "town_mirror_per_day", 3)):
+            log.info(
+                "town weather skipped reason=cap count=%s parts=%s",
+                count,
+                self._mirror_parts(),
+            )
             return
         found = self._weather_observation()
         if found is None:

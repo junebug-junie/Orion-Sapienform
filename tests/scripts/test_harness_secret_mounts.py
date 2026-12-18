@@ -1,7 +1,8 @@
-"""The governor checkout stays mounted, and secret files on it read as empty.
+"""Checkout mounts stay, and secret files on them read as empty.
 
 scripts/harness_secret_mounts.py writes the compose override. scripts/safe_docker_build.sh
-passes that override for orion-harness-governor only. File contents never enter the override.
+passes that override for the governor, mind, durable-runs, and cocreation-signals.
+File contents never enter the override.
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ WRAPPER = ROOT / "scripts" / "safe_docker_build.sh"
 _spec = importlib.util.spec_from_file_location("harness_secret_mounts", SCRIPT)
 assert _spec and _spec.loader
 mounts = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = mounts
 _spec.loader.exec_module(mounts)
 
 
@@ -76,7 +78,10 @@ def test_empty_tree_writes_a_merge_that_adds_nothing(tmp_path: Path) -> None:
     checkout.mkdir()
     (checkout / ".env_example").write_text("only an example\n", encoding="utf-8")
     text = mounts.render_override([], tmp_path / "blank")
-    assert text == "services:\n  harness-governor: {}\n"
+    assert text == (
+        "# orion-secret-cover-roots: /repo /mnt/scripts/Orion-Sapienform\n"
+        "services:\n  harness-governor: {}\n"
+    )
 
 
 def test_repo_mount_is_the_last_assignment_and_nothing_else(tmp_path: Path) -> None:
@@ -265,6 +270,11 @@ def test_compose_and_wrapper_name_the_cover() -> None:
     wrapper = WRAPPER.read_text(encoding="utf-8")
     assert "harness_secret_mounts.py" in compose
     assert "harness_secret_mounts.py" in wrapper
+    for service in ("orion-mind", "orion-durable-runs", "orion-cocreation-signals"):
+        assert service in wrapper
+        other = (ROOT / "services" / service / "docker-compose.yml").read_text(encoding="utf-8")
+        assert "harness_secret_mounts.py" in other
+    assert "orion-mesh-guardian" not in wrapper.split("case \"$SERVICE\" in", 1)[1].split("esac", 1)[0]
     assert "docker-compose.secret-mounts.yml" in (ROOT / ".gitignore").read_text(encoding="utf-8")
     readme = (ROOT / "services" / "orion-harness-governor" / "README.md").read_text(encoding="utf-8")
     assert "scripts/safe_docker_build.sh orion-harness-governor config" in readme
@@ -352,3 +362,113 @@ def test_compose_merge_keeps_the_checkout_mounts(tmp_path: Path) -> None:
     assert "/tmp/fcc" in sources
     assert "/tmp/blank" in sources
     assert proc.stdout.count("read_only: true") >= 4
+
+
+def _cover_via_wrapper(tmp_path: Path, service: str, env_line: str) -> tuple[subprocess.CompletedProcess[str], str]:
+    primary = tmp_path / "primary"
+    primary.mkdir()
+    _git_repo(primary, service)
+    checkout = tmp_path / "checkout"
+    (checkout / "services" / "hub").mkdir(parents=True)
+    (checkout / "services" / "hub" / ".env").write_text("CANARY_SECRET_VALUE_XYZ\n", encoding="utf-8")
+    (primary / "services" / service / ".env").write_text(env_line, encoding="utf-8")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    _fake_docker(fake_bin)
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        **os.environ,
+        "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
+        "HOME": str(home),
+        "ORION_AGENT_BOARD_PATH": str(tmp_path / "board.jsonl"),
+    }
+    env.pop("CLAUDECODE", None)
+    env.pop("ORION_DEPLOY_ASK", None)
+    proc = subprocess.run(
+        ["sh", str(WRAPPER), service, "config"],
+        cwd=primary,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    written = ""
+    override = primary / "services" / service / "docker-compose.secret-mounts.yml"
+    if override.is_file():
+        written = override.read_text(encoding="utf-8")
+    return proc, written
+
+
+def test_wrapper_covers_mind_on_both_checkout_paths(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    proc, written = _cover_via_wrapper(
+        tmp_path, "orion-mind", f"ORION_HOST_REPO_ROOT={checkout}\n"
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "CANARY_SECRET_VALUE_XYZ" not in written
+    assert "mind:" in written
+    assert "/repo/services/hub/.env:ro" in written
+    assert "/mnt/scripts/Orion-Sapienform/services/hub/.env:ro" in written
+
+
+def test_wrapper_covers_durable_runs_on_its_one_checkout_path(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    proc, written = _cover_via_wrapper(
+        tmp_path,
+        "orion-durable-runs",
+        f"ORION_DIG_NOW_ROOT_HOST={checkout}\nORION_DIG_NOW_ROOT=/dig-root\n",
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "durable-runs:" in written
+    assert "/dig-root/services/hub/.env:ro" in written
+    assert "/repo/services/hub/.env:ro" not in written
+    assert "/mnt/scripts/Orion-Sapienform/services/hub/.env:ro" not in written
+
+
+def test_wrapper_covers_cocreation_on_repo_only(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    proc, written = _cover_via_wrapper(
+        tmp_path,
+        "orion-cocreation-signals",
+        f"COCREATION_SIGNALS_REPO_HOST_PATH={checkout}\nCOCREATION_SIGNALS_REPO_PATH=/repo\n",
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "cocreation-signals:" in written
+    assert "/repo/services/hub/.env:ro" in written
+    assert "/mnt/scripts/Orion-Sapienform/" not in written
+
+
+def test_cocreation_without_a_host_path_refuses(tmp_path: Path) -> None:
+    proc, written = _cover_via_wrapper(tmp_path, "orion-cocreation-signals", "OTHER=1\n")
+    assert proc.returncode != 0
+    assert "fake-docker" not in proc.stdout
+    assert "COCREATION_SIGNALS_REPO_HOST_PATH is unset" in proc.stderr
+    assert written == ""
+
+
+def test_one_declared_root_is_enough_for_the_post_up_check(tmp_path: Path) -> None:
+    override = tmp_path / "override.yml"
+    override.write_text(
+        "# orion-secret-cover-roots: /dig-root\n"
+        "services:\n  durable-runs:\n    volumes:\n"
+        '      - "/tmp/blank:/dig-root/.env:ro"\n',
+        encoding="utf-8",
+    )
+    present = subprocess.run(
+        [sys.executable, str(SCRIPT), "--check-covered", "--out", str(override)],
+        input="/dig-root\n/dig-root/.env\n",
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert present.returncode == 0, present.stderr
+    missing_root = subprocess.run(
+        [sys.executable, str(SCRIPT), "--check-covered", "--out", str(override)],
+        input="/dig-root/.env\n",
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert missing_root.returncode == 1
+    assert "checkout_mounts_absent=/dig-root" in missing_root.stderr

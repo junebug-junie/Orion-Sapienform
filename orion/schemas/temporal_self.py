@@ -212,7 +212,8 @@ TemporalSourceKind = Literal[
     # Experience only (no arc folds it). No magnitude: salience NULL. ADDITIVE on TemporalNowItemV1 (forbid).
     # Deploy orion-thought, orion-prediction, and orion-mind first. Then orion-durable-runs, which can
     # put this kind on the now. Hub is last: it accepts the order and writes the first row. An older
-    # now reader fails to validate a now that holds this kind and drops it. An older Hub 422s the order; Prime retries.
+    # now reader drops a chore item and keeps the rest of the now. It does not answer 422.
+    # An older Hub 422s the order; Prime retries.
     "chore",
 ]
 

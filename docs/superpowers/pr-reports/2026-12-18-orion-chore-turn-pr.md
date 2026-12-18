@@ -85,7 +85,7 @@ The board (PR #5375) reads two Redis strings and paints every card in Open. A ca
 - Removed: nothing.
 - Renamed: nothing.
 - Behavior changed: `GET /api/chores` paints columns from progress. A chore order may send `timeout_sec` 7200. The order and the carry brief accept up to 7200. The default stays 3600. Settings still refuse a default above 3600.
-- Compatibility notes: an older now reader (orion-thought `temporal_self_cue.py`) does not answer 422. It fails to validate a now that holds kind `chore` and goes on without that now. An older Hub answers 422 on route `chore_pr`. An older durable-runs answers 422 on timeout 7200; Hub returns `unavailable` before it writes the rank, so the rank is not collapsed. Prime retries both. Deploy orion-thought, orion-prediction, and orion-mind first, then orion-durable-runs, then orion-hub.
+- Compatibility notes: an older now reader (orion-thought `temporal_self_cue.py`, `coerce_temporal_now`) does not answer 422. It drops the chore item and keeps the rest of the now. An older Hub answers 422 on route `chore_pr`. An older durable-runs answers 422 on timeout 7200; Hub returns `unavailable` before it writes the rank, so the rank is not collapsed. Prime retries both. Deploy orion-thought, orion-prediction, and orion-mind first, then orion-durable-runs, then orion-hub.
 
 ## Env/config changes
 

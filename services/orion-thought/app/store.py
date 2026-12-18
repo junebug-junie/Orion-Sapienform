@@ -461,6 +461,8 @@ def load_latest_visual_chain_continuity_state(*, with_identity: bool = False):
     rotation and `prior_description` to a cold start. Skipping (rather than
     copying the prior state onto those rows) also keeps a deadline row from
     shadowing a production row its abandoned body committed just before it.
+    An asked picture (`chain_json.asked_turn` true) is skipped too: it keeps
+    its caption, and it must not become the clock's next prompt.
     """
     try:
         from sqlalchemy import text
@@ -472,6 +474,7 @@ def load_latest_visual_chain_continuity_state(*, with_identity: bool = False):
                     text(
                         "SELECT chain_id, prior_description, chain_json FROM reverie_visual_chain "
                         "WHERE chain_json ? 'continuity_streak' "
+                        "AND COALESCE(chain_json->>'asked_turn','') <> 'true' "
                         "ORDER BY created_at DESC LIMIT 1"
                     )
                 )
@@ -977,7 +980,8 @@ WITH production AS (
     SELECT c.chain_id, a.sha256, c.chain_json->'production_receipt' AS receipt,
            CASE WHEN c.chain_json ? 'production_receipt'
                 THEN (c.chain_json->'production_receipt'->>'produced_at')::timestamptz
-                ELSE a.created_at END AS produced_at
+                ELSE a.created_at END AS produced_at,
+           CASE WHEN COALESCE(c.chain_json->>'asked_turn','') = 'true' THEN true ELSE false END AS asked_turn
     FROM reverie_visual_chain c
     JOIN reverie_visual_artifact a ON a.sha256=c.chain_json->>'artifact_sha256'
     WHERE c.terminal_reason='max_steps' AND a.bytes>0 AND length(trim(a.path))>0
@@ -996,7 +1000,8 @@ WITH production AS (
 """
 _VISUAL_ACTIVITY_SQL = _VISUAL_PRODUCTION_SQL + """
 , latest AS (
-    SELECT * FROM production ORDER BY produced_at DESC, chain_id DESC LIMIT 1
+    SELECT * FROM production WHERE NOT asked_turn
+    ORDER BY produced_at DESC, chain_id DESC LIMIT 1
 ), attempt AS (
     SELECT created_at, terminal_reason, chain_json FROM reverie_visual_chain
     ORDER BY created_at DESC, chain_id DESC LIMIT 1

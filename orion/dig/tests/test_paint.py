@@ -1,0 +1,161 @@
+"""`paint` queues through Hub. It does not call diffusion, and it never prints queued on its own."""
+from __future__ import annotations
+
+import io
+import urllib.error
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from orion.dig.brief import DIG_BRIEF_LINE, MAX_BRIEF_CHARS
+from orion.dig.paint import PaintError, cmd_paint
+
+ENV = {"ORION_TURN_CORRELATION_ID": "turn-7-full", "ORION_DIG_HUB_URL": "http://hub.test:8080"}
+PAINT_SENTENCE = (
+    'To paint from this turn: `orion.dig paint "<prompt>"`. It queues. '
+    "The picture comes back in this chat and by email, with this turn's id."
+)
+PNG = b"\x89PNG\r\n\x1a\n" + b"x" * 20
+SHA = "ab" * 32
+
+
+def test_the_brief_ends_with_the_paint_sentence_at_the_measured_length():
+    assert DIG_BRIEF_LINE.endswith(PAINT_SENTENCE)
+    assert len(PAINT_SENTENCE) == 136
+    assert len(DIG_BRIEF_LINE) == 1491
+    assert MAX_BRIEF_CHARS == 1540
+
+
+def test_no_turn_and_an_empty_prompt_do_not_call_the_hub():
+    posts = []
+
+    def post(*args):
+        posts.append(args)
+
+    no_turn = cmd_paint(["a blue stair"], post=post, environ={"ORION_DIG_HUB_URL": "http://hub.test"})
+    empty = cmd_paint([], post=post, environ=ENV)
+    blank = cmd_paint(["   "], post=post, environ=ENV)
+    assert no_turn == "not queued: this only works inside a turn"
+    assert empty == "not queued: paint needs the words of the picture"
+    assert blank == empty
+    assert posts == []
+
+
+def test_a_queued_receipt_quotes_the_hub_prompt_and_the_full_turn_id():
+    seen = []
+
+    def post(url, payload, timeout):
+        seen.append((url, payload, timeout))
+        return {
+            "status": "queued", "turn_correlation_id": "turn-7-full", "run_id": "run-1",
+            "prompt": "a blue stair",
+        }
+
+    text = cmd_paint(["a", "blue", "stair"], post=post, environ=ENV)
+    assert seen[0][0] == "http://hub.test:8080/api/paint"
+    assert seen[0][1] == {"turn_id": "turn-7-full", "prompt": "a blue stair"}
+    assert text == "\n".join([
+        "queued",
+        "correlation id: turn-7-full",
+        "run: run-1",
+        "prompt: a blue stair",
+        "The picture is not ready. It will come back in this chat and by email.",
+    ])
+
+
+def test_paint_last_night_is_a_prompt():
+    def post(url, payload, timeout):
+        return {
+            "status": "queued", "turn_correlation_id": "turn-7-full", "run_id": "run-1",
+            "prompt": payload["prompt"],
+        }
+
+    text = cmd_paint(["last", "night"], post=post, environ=ENV)
+    assert text.startswith("queued\n")
+    assert "prompt: last night" in text
+
+
+def test_already_queued_and_the_day_cap_and_an_unreachable_hub():
+    already = cmd_paint(["a blue stair"], post=lambda *a: {
+        "status": "already_queued", "turn_correlation_id": "turn-7-full", "run_id": "run-1",
+    }, environ=ENV)
+    assert already == "\n".join([
+        "already queued this turn",
+        "correlation id: turn-7-full",
+        "run: run-1",
+    ])
+    cap = cmd_paint(["a blue stair"], post=lambda *a: {
+        "status": "refused", "reason": "day_cap", "count": 6,
+    }, environ=ENV)
+    assert cap == "not queued: 6 pictures already asked for today\ncount: 6"
+
+    def down(*args):
+        raise urllib.error.URLError("down")
+
+    text = cmd_paint(["a blue stair"], post=down, environ=ENV)
+    assert text.startswith("not queued:")
+    assert not text.startswith("queued")
+
+
+def test_paint_last_copies_the_file_into_the_dig_home_and_does_not_post(tmp_path):
+    posts = []
+
+    def get(url, timeout):
+        if url.endswith("/api/paint/last"):
+            return {
+                "status": "ready", "run_id": "run-9", "turn_correlation_id": "turn-9",
+                "prompt": "a blue stair", "caption": "blue glass", "file_sha256": SHA,
+            }
+        if url.endswith("/file/run-9"):
+            return PNG
+        raise AssertionError(url)
+
+    text = cmd_paint(["last"], post=lambda *a: posts.append(a), get=get, environ=ENV, home=tmp_path)
+    day = datetime.now(ZoneInfo("America/Denver")).date().isoformat()
+    dest = tmp_path / "paint" / day / f"{SHA}.png"
+    assert dest.read_bytes() == PNG
+    assert f"saved: {dest} (1 KB, sha256 {SHA[:12]})" in text
+    assert "To see it, open that path with your Read tool." in text
+    assert "seen: blue glass" in text
+    assert posts == []
+
+
+def test_paint_last_waiting_failed_and_none_write_no_file(tmp_path):
+    def ask(body):
+        return cmd_paint(["last"], get=lambda *a: body, environ=ENV, home=tmp_path)
+
+    waiting = ask({
+        "status": "waiting", "turn_correlation_id": "turn-9", "run_id": "run-9", "prompt": "a blue stair",
+    })
+    failed = ask({
+        "status": "failed", "turn_correlation_id": "turn-9", "run_id": "run-9",
+        "prompt": "a blue stair", "failure_reason": "no picture",
+    })
+    assert "still waiting" in waiting and "The picture is not ready." in waiting
+    assert "failed: no picture" in failed
+    assert ask({"status": "none"}) == "no picture yet"
+    assert list(tmp_path.rglob("*")) == []
+
+
+def test_paint_last_says_when_the_file_is_missing(tmp_path):
+    def get(url, timeout):
+        if url.endswith("/last"):
+            return {
+                "status": "ready", "run_id": "run-9", "turn_correlation_id": "turn-9",
+                "prompt": "a blue stair", "caption": "blue glass", "file_sha256": SHA,
+            }
+        raise urllib.error.HTTPError(url, 404, "missing", {}, io.BytesIO(b""))
+
+    text = cmd_paint(["last"], get=get, environ=ENV, home=tmp_path)
+    assert "file: the file was missing" in text
+    assert list(tmp_path.rglob("*.png")) == []
+
+
+def test_paint_last_raises_when_the_hub_cannot_be_heard(tmp_path):
+    def get(url, timeout):
+        raise urllib.error.URLError("down")
+
+    with pytest.raises(PaintError, match="could not reach the Hub"):
+        cmd_paint(["last"], get=get, environ=ENV, home=tmp_path)

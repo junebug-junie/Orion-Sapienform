@@ -1696,7 +1696,8 @@ class AdmissionRuntime:
             await self.store.record_event(run_id, ABANDON_PENDING_EVENT, entry, event_id=f"abandon_pending:{run_id}")
         except Exception:  # noqa: BLE001 -- still tried (and retried) from memory; not durable
             logger.exception("reverie_visual_abandon_record_failed run=%s", run_id)
-        return {**entry, "visual_request": brief.get("visual_request"), "dream_hop": brief.get("dream_hop")}
+        return {**entry, "visual_request": brief.get("visual_request"), "dream_hop": brief.get("dream_hop"),
+                "turn_paint": brief.get("turn_paint")}
 
     def _spawn_abandon(self, run_id: str) -> asyncio.Task:
         """At most one abandon RPC in flight per run, off the reconcile loop's critical path."""
@@ -1716,7 +1717,8 @@ class AdmissionRuntime:
             return False
         ok, req = False, None
         try:
-            req = abandon_request(run_id, entry["visual_request"], entry.get("attempt_id"), entry.get("dream_hop"))
+            req = abandon_request(run_id, entry["visual_request"], entry.get("attempt_id"), entry.get("dream_hop"),
+                                  turn_paint=entry.get("turn_paint"))
             ok = await send_abandon(self._reverie_step, req, reason=entry["reason"])
             if ok:
                 await self.store.record_event(run_id, ABANDON_ACKED_EVENT, {
@@ -1754,6 +1756,7 @@ class AdmissionRuntime:
                 self._abandons.setdefault(row["run_id"], {
                     "attempt_id": detail.get("attempt_id"), "reason": detail.get("reason") or "terminal",
                     "visual_request": brief.get("visual_request"), "dream_hop": brief.get("dream_hop"),
+                    "turn_paint": brief.get("turn_paint"),
                     "failures": 0, "due": 0.0,
                     "pending_since": generated_at.timestamp() if isinstance(generated_at, datetime) else time.time()})
             self._abandons_loaded_at = time.monotonic()
@@ -1922,7 +1925,10 @@ class AdmissionRuntime:
                     "generate_elapsed_sec": values.get("generate_elapsed_sec"),
                     "visual_elapsed_sec": values.get("visual_elapsed_sec"),
                     "started_at": values.get("started_at"), "finished_at": values.get("finished_at"),
-                    "deadline_at": (row["request"]["admission"] or {}).get("deadline_at")},
+                    "deadline_at": (row["request"]["admission"] or {}).get("deadline_at"),
+                    # Clock status stays without this key. Hub reads it for the notice.
+                    **({"caption": values.get("caption")}
+                       if ((values.get("brief") or {}).get("turn_paint")) else {})},
                     "error": values.get("last_error"),
                     "work_started": await self.store.first_event_at(run_id, "run.started") is not None}
                    if workflow == REVERIE_VISUAL_WORKFLOW else {}),

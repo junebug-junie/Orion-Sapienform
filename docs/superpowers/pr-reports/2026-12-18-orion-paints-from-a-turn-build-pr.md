@@ -1,0 +1,149 @@
+## Why this exists
+
+During a turn, Orion can paint on a clock and from a dream, and cannot aim the painter at something they are doing right then. A chat, a curiosity run, or a project had no command that queues a picture and brings it back later in that chat and by email, with the turn's correlation id.
+
+## The broader arc
+
+No epic ticket was found. Searched open and closed issues for paint, painting, diffusion, and reverie visual, and the spec folder for the visual chain and the camera-look dig. This builds the design in `docs/superpowers/specs/2026-12-18-orion-paints-from-a-turn-design.md`. That design continues the painter in `docs/superpowers/specs/2026-08-20-reverie-visual-chain-design.md` and the rule that a turn learns a command from the dig line (`docs/superpowers/specs/2026-11-13-camera-look-design.md`).
+
+## What came before
+
+- PR #5382 wrote the design this pull request builds. The spec stays a proposal.
+- PR #1873 built the visual chain that stores a picture and captions it. An asked picture uses that same chain.
+- PR #3134 made Orion start their own paintings. Skills stay off. The door is a dig.
+- PR #2586 made a dream's picture one hop of a durable run. An asked picture uses that same run, with a turn field instead of a dream hop.
+- PR #3322 put `dig look` on the line a turn is shown. Paint is the same kind of sentence, and the character cap rises with it.
+- PR #4960 lets a chat turn post `body move` to Hub, which was issue #4932. Paint posts the same way and does not call diffusion itself.
+- PR #5341 emails the daily letter on the notify path. The picture mail uses that path and is not a paragraph in the letter.
+- PR #4061 (open) designs attaching a daydream's picture to outreach. This is a different door.
+
+## Related tickets
+
+- When Orion speaks first from a daydream, Juniper gets the caption and not the picture. This does not send through that lane: issue #4059.
+- Three choices about attaching a daydream picture to outreach still wait on Juniper. This does not answer them: issue #4232.
+- orion-notify stores a dedupe key and still sends a second email. This commits an attempt mark before it calls notify, and does not fix notify: issue #5386.
+
+## What this changes
+
+In a turn, Orion can run `orion.dig paint "<prompt>"`. Hub queues the existing painter. When the picture ends, the same words go to that chat and by email, including the conversation and the full correlation id. A failure is sent too. `paint last` copies the newest asked picture into the dig home.
+
+## What this does not do
+
+- It does not change when the clock paints, or how a dream paints.
+- It does not send the notice through outreach, and it does not fold the picture into the next day letter.
+- It does not teach orion-notify to honor a dedupe key. That remains issue #5386.
+- It does not redraw the Hub thread on a browser refresh. The page does not put any older thread back on screen. The notice is stored in chat history, so the next turn can read it. Email is the copy that arrives if the tab is closed.
+- The first live chat-and-email pair is not verified. No picture was queued on the running system, and no email was sent. The browser was not exercised against live Hub.
+
+## Summary
+
+- The door is `python -P -m orion.dig paint "<prompt>"`. It queues and returns. `paint last` copies the file into the dig home.
+- Hub submits the existing `reverie.visual` run with `turn_paint` and no visual baseline. The prompt is clipped to 45 words. Clock continuity and last success skip rows marked as asked.
+- One accepted ask per turn, under the day lock, so a full day is refused before a run is submitted. At most 6 accepted asks per Denver day. A failure still counts. Clock paintings do not.
+- The notice waits until the turn's prompt and reply are stored, or the run artifact is stored, or two hours after the picture run ended. Then chat and email get the same words.
+- This is 27 files, past the usual split. She asked for one pull request of the whole path. Deploy durable-runs and thought first. They still accept a clock brief. Deploy Hub last. Hub is the only sender of `turn_paint`.
+
+## Outcome moved
+
+A turn can queue a picture and later receive it in chat and by email, with that turn's correlation id. A clock painting's next prompt and its due time stay on the clock's own pictures.
+
+## Current architecture
+
+The painter is organ `thought.painting`, workflow `reverie.visual`. The clock starts a run about every 90 minutes. A dream can hop one picture on the same run. Diffusion is one background slot. Hub emails the day letter through orion-notify. A turn learns commands from one dig line. Skills stay off.
+
+## Architecture touched
+
+- Dig: `paint` and `paint last`. The brief line grows, and `MAX_BRIEF_CHARS` goes from 1380 to 1540. The line is 1491 characters. The help cap goes from 6800 to 7100. Help is 6965 characters.
+- Durable-runs: the brief and each step may carry `turn_paint`. A clock or dream step omits it when it is unset.
+- Thought: an asked step paints the prompt as written, requires a caption, and writes `asked_turn` on the chain. Continuity and last success skip those rows. An open asked attempt still blocks the clock.
+- Hub: `POST /api/paint`, the notice loop, chat kind `orion_paint`, and the email. The abilities catalog gains `paint-from-turn`.
+- SQL: new table `orion_paint_notice`. Additive. No new bus channel. No new env key. No GPU pool change.
+
+## Files changed
+
+- `orion/dig/paint.py`, `orion/dig/__main__.py`, `orion/dig/brief.py`, `orion/dig/README.md`: the command, the receipt, and the brief sentence.
+- `orion/dig/tests/test_paint.py`, `orion/dig/tests/test_dig.py`, `orion/dig/tests/test_know_cmd.py`: receipts, help cap, and the brief line.
+- `.agents/wiki/digs.md`, `tests/test_agents_wiki.py`: `paint` is a writer. `paint last` only reads.
+- `orion/schemas/reverie_visual_run.py`: `TurnPaintV1`. A run cannot be both a dream hop and an asked picture.
+- `services/orion-durable-runs/app/reverie_visual_graph.py`, `runner.py`, `admission_runtime.py`: carry `turn_paint`, omit it when unset, and put the caption on an asked run's status.
+- `services/orion-durable-runs/tests/test_reverie_visual_dream_hop.py`: asked steps and the clock payload stay without the field.
+- `services/orion-thought/app/visual_steps.py`, `visual_chain.py`, `store.py`: verbatim prompt, caption required, continuity skip.
+- `services/orion-thought/tests/test_visual_steps.py`, `test_visual_steps_db.py`: asked steps, and the skipped Postgres proof.
+- `services/orion-hub/scripts/paint_notice.py`, `paint_routes.py`, `main.py`: the route, the loop, and startup.
+- `services/orion-hub/tests/test_paint_notice.py`: cap, notice words, chat, and email marks. No live SMTP.
+- `services/orion-hub/static/js/app.js`: live `orion_paint` draws the message, without the outreach flag.
+- `services/orion-hub/static/catalog/orion-abilities.json`: the dig command is in the catalog.
+- `services/orion-sql-db/manual_migration_orion_paint_notice_v1.sql`: the notice table. The header is not an apply script (`header_apply_script` returns `(None, None)`).
+
+## Schema / bus / API changes
+
+- Added: `TurnPaintV1` on the visual brief and step request. Table `orion_paint_notice`. `POST /api/paint`, `GET /api/paint/last`, `GET /api/paint/file/{run_id}`. Websocket kind `orion_paint`. Event kind `orion.paint.ready`.
+- Removed: nothing.
+- Renamed: nothing.
+- Behavior changed: clock continuity and last success ignore asked chain rows. An open asked attempt blocks the next clock start, the same way a dream hop does. The clock's due time still comes from the last clock success.
+- Compatibility notes: an old thought service would refuse a brief that carries `turn_paint`. Deploy durable-runs and thought before Hub. A clock brief still omits the field.
+
+## Env/config changes
+
+- Added keys: none.
+- Removed keys: none.
+- Renamed keys: none.
+- `.env_example` updated: no. There is no new env key.
+- local `.env` synced: skipped. There is no new env key.
+- skipped keys requiring operator action: none.
+
+The one-per-turn rule, the 6 asks per Denver day, and the two-hour wait are constants in the Hub paint module.
+
+## Tests run
+
+```text
+cd services/orion-hub && python -m pytest -p no:cacheprovider -q tests/test_paint_notice.py tests/test_orion_abilities_catalog.py
+35 passed
+
+cd services/orion-hub && python -m pytest -p no:cacheprovider -q tests/test_paint_notice.py
+25 passed
+(after the review fixes: the day lock stays held across submit, and a second explicit email failure keeps the mark)
+
+cd services/orion-durable-runs && python -m pytest -p no:cacheprovider -q tests/test_reverie_visual_dream_hop.py
+12 passed
+
+python -m pytest -p no:cacheprovider -q services/orion-thought/tests/test_visual_steps.py \
+  services/orion-thought/tests/test_visual_steps_db.py::test_an_asked_picture_does_not_become_clock_continuity_or_last_success \
+  orion/dig/tests/test_paint.py orion/dig/tests/test_dig.py orion/dig/tests/test_know_cmd.py tests/test_agents_wiki.py
+148 passed, 1 skipped
+```
+
+The skipped test is `test_an_asked_picture_does_not_become_clock_continuity_or_last_success`. `ORION_VISUAL_TEST_DATABASE_URL` is unset. The SQL text pin checks that continuity names `asked_turn` and that only the latest-success query skips those rows. That pin is not the row-level proof.
+
+## Evals run
+
+```text
+No asked-picture eval exists.
+services/orion-thought/evals/painting_self_start_replay.py was not re-run.
+The clock request still omits turn_paint, and the scratch database URL is unset.
+```
+
+## Docker/build/smoke checks
+
+```text
+No image was built. No service was restarted. The browser was not opened against live Hub.
+```
+
+## Review findings fixed
+
+- Finding: a seventh ask could be submitted and then told `not queued`, leaving a diffusion run with no notice row (`paint_routes.py` released the day lock before `post_run`).
+  - Fix: the day lock stays held across the cap check, the submit, and the insert. A full day returns before `post_run`.
+  - Evidence: `test_the_day_cap_is_refused_before_submit_and_submit_holds_the_lock` (25 passed).
+- Finding: an explicit email failure cleared the attempt mark on every tick, so notify was called again every 20 seconds.
+  - Fix: `email_sends` counts attempts. The first explicit failure clears the mark so one later pass can try. A second explicit failure leaves the mark. Timeout, skip, and an exception still keep it.
+  - Evidence: `test_a_marked_email_is_not_sent_again_and_a_real_failure_is` expects two sends and then a kept mark.
+- Finding: a browser reload does not draw the picture. `session_hello` restores chat history into the model only.
+  - Fix: not changed. The page already does not put an older thread back on screen. The history row is what the next turn reads. Email is the copy that arrives if the tab is closed.
+
+## Restart required
+
+```bash
+# No restart this turn. Not deployed.
+# When a deploy is asked for: durable-runs and thought first, Hub last.
+# The new table is additive and applies on pull. Do not grant orion_readonly.
+```

@@ -11840,6 +11840,20 @@ let chatTurnTimer = null;
             }
             return;
           }
+          if (d.kind === 'orion_paint') {
+            // A picture Orion queued earlier in a turn. Same bubble as a reply,
+            // without the outreach flag, so it does not train an outreach belief.
+            const paintText = String(d.llm_response || '').trim();
+            if (paintText) {
+              appendMessage('Orion', paintText, 'text-white', {
+                correlationId: d.correlation_id,
+                messageId: d.message_id || null,
+                turnId: d.turn_correlation_id || d.correlation_id,
+                mode: d.mode || 'orion',
+              });
+            }
+            return;
+          }
           if (d.type === 'draft_preview') {
             // Draft-first (spec L8): show the reply writer's draft now; the
             // final frame for the same turn replaces it in place.

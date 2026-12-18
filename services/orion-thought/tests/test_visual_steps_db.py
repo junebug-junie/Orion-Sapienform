@@ -19,7 +19,7 @@ from sqlalchemy import create_engine, text
 from orion.gpu_pool.client import durable_run_holder
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.reverie_visual import ReverieVisualChainV1, VisualRunRequestV1
-from orion.schemas.reverie_visual_run import ReverieVisualStepRequestV1
+from orion.schemas.reverie_visual_run import ReverieVisualStepRequestV1, TurnPaintV1
 
 NOW = datetime(2026, 9, 28, 12, 0, tzinfo=timezone.utc)
 RUN_ID = "reverie-visual-db"
@@ -80,14 +80,19 @@ def db(monkeypatch, tmp_path):
     engine.dispose()
 
 
-def _req(step, dispatch_id="dispatch-1", attempt_id=None):
+def _req(step, dispatch_id="dispatch-1", attempt_id=None, *, turn_paint=None):
     lease = None
     if step == "generate":
         lease = GpuLeaseRefV1(lease_id="lease-1", generation=1, role="diffusion",
                               holder=durable_run_holder(RUN_ID))
+    visual = VisualRunRequestV1(
+        dispatch_id=dispatch_id,
+        proposal_id=None if turn_paint is not None else "proposal-1",
+        correlation_id=None if turn_paint is None else turn_paint.turn_correlation_id,
+    )
     return ReverieVisualStepRequestV1(
         run_id=RUN_ID, correlation_id=f"{step}-corr", step=step, attempt_id=attempt_id, gpu_lease=lease,
-        visual_request=VisualRunRequestV1(dispatch_id=dispatch_id, proposal_id="proposal-1"),
+        visual_request=visual, turn_paint=turn_paint,
     )
 
 
@@ -389,3 +394,49 @@ async def test_generate_for_foreign_attempt_is_refused(db):
     assert (abandon.status, abandon.reason) == ("terminal", "attempt_mismatch")
     assert _attempt(db.engine, prepared.attempt_id)["outcome"] == "active"
     assert db.renders == []
+
+
+ASKED_PROMPT = "a staircase of blue glass"
+ASKED_PAINT = TurnPaintV1(turn_correlation_id="turn-asked", prompt=ASKED_PROMPT)
+
+
+@pytest.mark.asyncio
+async def test_an_asked_picture_does_not_become_clock_continuity_or_last_success(db):
+    """Row-level proof. The continuity WHERE and the latest filter are what keep the clock's next
+    prompt and its last success on the clock picture. Policy retry_sec is 600, so the asked claim
+    waits past that cooldown; an open asked attempt then blocks the clock."""
+    clock_id, _ = await _produce(db)
+    asked_at = NOW + timedelta(seconds=601)
+    prepared = await _step(
+        db, "prepare", dispatch_id="turn-paint:turn-asked", at=asked_at, turn_paint=ASKED_PAINT,
+    )
+    assert prepared.status == "done", prepared
+    blocked = await _step(db, "prepare", dispatch_id="clock-next", at=asked_at)
+    assert (blocked.status, blocked.reason) == ("retry", "attempt_unresolved")
+
+    attempt_id = prepared.attempt_id
+    generated = await _step(
+        db, "generate", dispatch_id="turn-paint:turn-asked", attempt_id=attempt_id,
+        at=asked_at, turn_paint=ASKED_PAINT,
+    )
+    assert generated.status == "done", generated
+    captioned = await _step(
+        db, "caption", dispatch_id="turn-paint:turn-asked", attempt_id=attempt_id,
+        at=asked_at, turn_paint=ASKED_PAINT,
+    )
+    assert (captioned.status, captioned.caption) == ("done", "embers under a low sky")
+    assert ASKED_PROMPT in db.renders and db.renders[-1] == ASKED_PROMPT
+
+    with db.engine.connect() as conn:
+        asked = conn.execute(text(
+            "SELECT prior_description, chain_json->>'asked_turn' AS asked_turn, "
+            "chain_json->>'turn_correlation_id' AS turn_id FROM reverie_visual_chain WHERE chain_id=:id"
+        ), {"id": attempt_id}).mappings().one()
+    assert asked["prior_description"] is None
+    assert asked["asked_turn"] == "true"
+    assert asked["turn_id"] == "turn-asked"
+    assert db.store.load_latest_visual_chain_continuity_state()[0] == "embers under a low sky"
+    assert db.store.load_visual_activity().last_success_chain_id == clock_id
+    next_plan = await db.vc.compute_visual_plan(None, chain_id="clock-after")
+    assert next_plan.prior_chain_id == clock_id
+    assert "staircase" not in next_plan.prompt

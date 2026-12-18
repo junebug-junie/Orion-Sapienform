@@ -78,6 +78,16 @@
           "source": "orion/dig/look.py; orion/dig/__main__.py:cmd_look"
         },
         {
+          "id": "paint-from-turn",
+          "title": "Paint a picture from this turn",
+          "description": "Orion queues one picture in their own words. It comes back later in this chat and by email, with this turn's id, what you said, and what Orion replied. At most one ask this turn and six in a Denver day.",
+          "message": "If you want to paint something from this conversation, queue it in your own words and tell me the prompt you used.",
+          "hint": "(dig: `python -P -m orion.dig paint \"<prompt>\"`; later `paint last` copies the file here)",
+          "keywords": ["paint", "picture", "image", "diffusion"],
+          "covers": {"dig": ["paint"]},
+          "source": "orion/dig/paint.py; orion/dig/__main__.py:cmd_paint"
+        },
+        {
           "id": "camera-look-check",
           "title": "Check your camera records against your eyes",
           "description": "Orion looks through a camera, reads what their vision pipeline wrote about that moment, and says whether it matches the picture. Matches and mismatches are graded, so Orion learns how far to trust their own camera records.",

@@ -135,6 +135,12 @@ def missing_cover_targets(override_text: str, destinations: list[str]) -> list[s
     return [target for target in cover_targets(override_text) if target not in have]
 
 
+def missing_checkout_roots(destinations: list[str]) -> list[str]:
+    """Checkout mount targets that the merge dropped."""
+    have = set(destinations)
+    return [root for root in CONTAINER_ROOTS if root not in have]
+
+
 def ensure_blank(blank: Path) -> None:
     blank.parent.mkdir(parents=True, exist_ok=True)
     blank.write_bytes(b"")
@@ -181,17 +187,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.check_covered:
         text = args.out.read_text(encoding="utf-8")
         destinations = [line.strip() for line in sys.stdin if line.strip()]
+        targets = cover_targets(text)
         missing = missing_cover_targets(text, destinations)
-        if missing:
+        roots = missing_checkout_roots(destinations)
+        if not targets or missing or roots:
             print(
-                f"harness_secret_mounts: secret-file cover is missing "
-                f"{len(missing)} mount(s); first: {missing[0]}",
+                "harness_secret_mounts: secret-file cover check failed: "
+                f"covers={len(targets)} missing={len(missing)} "
+                f"checkout_mounts_absent={','.join(roots) or 'none'}",
                 file=sys.stderr,
             )
             return 1
         print(
             f"harness_secret_mounts: secret-file cover is on the container "
-            f"({len(cover_targets(text))} mount(s))",
+            f"({len(targets)} mount(s))",
             file=sys.stderr,
         )
         return 0

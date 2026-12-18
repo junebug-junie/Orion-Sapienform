@@ -287,12 +287,23 @@ def test_check_covered_cli_refuses_a_missing_mount(tmp_path: Path) -> None:
     assert missing.returncode == 1
     present = subprocess.run(
         [sys.executable, str(SCRIPT), "--check-covered", "--out", str(override)],
-        input="/repo/.env\n",
+        input="/repo\n/mnt/scripts/Orion-Sapienform\n/repo/.env\n",
         capture_output=True,
         text=True,
         timeout=15,
     )
     assert present.returncode == 0, present.stderr
+    empty = tmp_path / "empty.yml"
+    empty.write_text("services:\n  harness-governor: {}\n", encoding="utf-8")
+    zero = subprocess.run(
+        [sys.executable, str(SCRIPT), "--check-covered", "--out", str(empty)],
+        input="/repo\n/mnt/scripts/Orion-Sapienform\n",
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert zero.returncode == 1
+    assert "covers=0" in zero.stderr
 
 
 def test_missing_cover_mount_is_reported() -> None:

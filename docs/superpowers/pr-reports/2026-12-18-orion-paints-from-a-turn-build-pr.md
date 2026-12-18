@@ -166,6 +166,12 @@ No image was built. No service was restarted. The browser was not opened against
 - Finding: the loop tests mock attach, so nothing showed the chat URL serving the stored bytes.
   - Fix: no production change. `_attach` already calls `store_bytes`.
   - Evidence: `test_paint_notice_stores_the_picture_where_the_chat_url_reads_it` fetches that URL and gets the same PNG. 26 passed with the paint notice tests.
+- Finding (CI): in the full Hub suite that test wrote to the default `/mnt/orion-chat-attachments`. It patched this file's copy of `chat_attachments`, and `_attach` imports the module again when it runs.
+  - Fix: the test also patches the module that `_attach` imports.
+  - Evidence: the full Hub tests folder with `HUB_CHAT_ATTACHMENT_DIR=/proc/no-attachments` runs the paint test green. 17 tests fail on this host without node or outside the repo root. None is a paint test, and CI passed all 17.
+- Finding (CI): `orion_paint_notice` had no writer in `config/integration/postgres_table_writers.yaml`.
+  - Fix: orion-hub writes it (INSERT, UPDATE, SELECT), ref `paint_routes.py`.
+  - Evidence: `scripts/check_postgres_table_writers.py --require-base` ok. 36 passed in `tests/test_check_postgres_table_writers.py`.
 
 ## Restart required
 

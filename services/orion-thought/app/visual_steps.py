@@ -20,6 +20,7 @@ body runs back to back, so both paths write identical chain rows and receipts.
     deferrals              the last _DEFERRAL_HISTORY retries {at, step, reason}
     abandoned_at, abandon_reason
     dream_hop              {carry_run_id, hop_index} of a dream.carry image hop (prepare)
+    turn_paint             {turn_correlation_id, prompt} of a picture Orion asked for (prepare)
 
 Dream hop mode (`req.dream_hop`, design 2026-10-10-dream-carry-through): the same claim,
 generate and caption, but prepare freezes the hop's prompt verbatim (no context, continuity,
@@ -122,15 +123,31 @@ def _dream_hop_identity(hop: DreamHopImageV1 | None) -> dict | None:
     return None if hop is None else {"carry_run_id": hop.carry_run_id, "hop_index": hop.hop_index}
 
 
-def _dream_plan(hop: DreamHopImageV1) -> vc.VisualPlan:
-    """The hop's prompt verbatim with neutral continuity: nothing read, nothing advanced."""
+def _verbatim_plan(prompt: str) -> vc.VisualPlan:
+    """A prompt with neutral continuity: nothing read, nothing advanced."""
     return vc.VisualPlan(
-        prompt=hop.prompt, prior_description=None, prior_chain_id=None, effective_prior=None,
+        prompt=prompt, prior_description=None, prior_chain_id=None, effective_prior=None,
         continuity_fallback=None, continuity_streak=0, continuity_reset=False,
         context_slot_used=None, context_slot_rotation=0, context_slot_interpreted=None,
         context_text=None, self_study_text=None, memory_text=None, memory_source_kind=None,
         context_selection=None,
     )
+
+
+def _dream_plan(hop: DreamHopImageV1) -> vc.VisualPlan:
+    """The hop's prompt verbatim with neutral continuity: nothing read, nothing advanced."""
+    return _verbatim_plan(hop.prompt)
+
+
+def _asked_plan(paint) -> vc.VisualPlan:
+    """The turn's clipped prompt verbatim. The clock's continuity and slot do not rewrite it."""
+    return _verbatim_plan(paint.prompt)
+
+
+def _turn_paint_identity(paint) -> dict | None:
+    if paint is None:
+        return None
+    return {"turn_correlation_id": paint.turn_correlation_id, "prompt": paint.prompt}
 
 
 def _dream_hop_mismatch(req: ReverieVisualStepRequestV1, stage: dict) -> bool:
@@ -141,6 +158,15 @@ def _dream_hop_mismatch(req: ReverieVisualStepRequestV1, stage: dict) -> bool:
     if stage.get("dream_hop") != _dream_hop_identity(req.dream_hop):
         return True
     return req.dream_hop is not None and plan.prompt != req.dream_hop.prompt
+
+
+def _picture_mode_mismatch(req: ReverieVisualStepRequestV1, stage: dict) -> bool:
+    """True when the frozen plan was made for a different hop, or a different asked prompt."""
+    if _dream_hop_mismatch(req, stage):
+        return True
+    if _frozen_plan(stage) is None:
+        return False
+    return stage.get("turn_paint") != _turn_paint_identity(req.turn_paint)
 
 
 def _frozen_plan(stage: dict) -> vc.VisualPlan | None:
@@ -216,10 +242,28 @@ def _result_chain_id(row: dict) -> str | None:
     return result.get("chain_id") or row["attempt_id"]
 
 
-def _result_caption(row: dict) -> str | None:
-    """What a produced dream hop saw; None for every waking painting."""
+def _same_produced_picture(row: dict, req: ReverieVisualStepRequestV1) -> bool:
+    """True when this produced row is the same picture this request asked for.
+
+    A clock replay, a dream hop, and an asked turn each match only themselves.
+    Same dispatch is not enough: an asked picture must not close as a clock run.
+    """
     result = row.get("result_json") or {}
-    if result.get("dream_hop") is None:
+    if result.get("dream_hop") != _dream_hop_identity(req.dream_hop):
+        return False
+    asked = bool(result.get("asked_turn"))
+    if asked != (req.turn_paint is not None):
+        return False
+    if req.turn_paint is None:
+        return True
+    stage_paint = (row.get("stage_json") or {}).get("turn_paint")
+    return stage_paint == _turn_paint_identity(req.turn_paint)
+
+
+def _result_caption(row: dict) -> str | None:
+    """What a produced dream hop or asked picture saw. A clock painting leaves it unset."""
+    result = row.get("result_json") or {}
+    if result.get("dream_hop") is None and not result.get("asked_turn"):
         return None
     caption = result.get("caption")
     if not caption:
@@ -231,7 +275,7 @@ def _attempt_guard(step: _Step, row: dict | None) -> ReverieVisualStepResultV1 |
     """None when `row` is this request's open attempt; otherwise the result to return."""
     if row is None or row["dispatch_id"] != step.req.visual_request.dispatch_id:
         return step.terminal("failed", "attempt_mismatch")
-    if _dream_hop_mismatch(step.req, row["stage_json"]):
+    if _picture_mode_mismatch(step.req, row["stage_json"]):
         # Same dispatch, different hop (or a waking request on a dream attempt): never
         # report another hop's picture as this one's.
         return step.terminal("failed", "dispatch_request_mismatch")
@@ -305,7 +349,7 @@ async def prepare_step(bus, req: ReverieVisualStepRequestV1, *,
                 return step.retry("attempt_missing")
     if row.get("request_mismatch"):
         return step.terminal("failed", "dispatch_request_mismatch")
-    if _dream_hop_mismatch(req, row["stage_json"]):
+    if _picture_mode_mismatch(req, row["stage_json"]):
         return step.terminal("failed", "dispatch_request_mismatch")
     if row["outcome"] not in _OPEN_OUTCOMES:
         return _closed_attempt(step, row)
@@ -315,13 +359,19 @@ async def prepare_step(bus, req: ReverieVisualStepRequestV1, *,
         return step.result("done", attempt_id=attempt_id,
                            elapsed_sec=float(stage.get("prepare_elapsed_sec") or 0.0))
 
+    if req.dream_hop is not None and req.turn_paint is not None:
+        return step.terminal("failed", "dream_and_asked")
     if req.dream_hop is not None:
         # Never compute_visual_plan: a dream picture neither reads nor advances waking
         # continuity or slot rotation, and its prompt is the dream's, not interpreted.
         plan = _dream_plan(req.dream_hop)
+    elif req.turn_paint is not None:
+        # Same freeze: the words Orion asked for, not the clock's continuity or slot.
+        plan = _asked_plan(req.turn_paint)
     else:
         plan = await vc.compute_visual_plan(bus, chain_id=attempt_id, cortex_client=cortex_client)
     dream_hop = _dream_hop_identity(req.dream_hop)
+    turn_paint = _turn_paint_identity(req.turn_paint)
     elapsed = time.monotonic() - step.started
     now = now_fn()
 
@@ -336,6 +386,8 @@ async def prepare_step(bus, req: ReverieVisualStepRequestV1, *,
         # (_mark_generating), like a read opens on its run's first run.started.
         if dream_hop is not None:
             current["dream_hop"] = dream_hop
+        if turn_paint is not None:
+            current["turn_paint"] = turn_paint
         # Re-freezing an unreadable plan must not rewind a generating/generated attempt:
         # that would skip the in-flight guard or discard a recorded image.
         current.setdefault("stage", "prepared")
@@ -688,7 +740,7 @@ async def _generate_gated(bus, req: ReverieVisualStepRequestV1, step: _Step, att
     task = asyncio.create_task(_generate_work(attempt_id, plan, observed, req.gpu_lease, bus, thermal_gate, now_fn,
                                               on_act_open=lambda: _publish_painting_open(bus, req),
                                               gpu_started=trace.gpu_started, act_opened=trace.act_opened,
-                                              act_correlation_id=req.correlation_id))
+                                              act_correlation_id=_act_correlation(req)))
     trace.task = task
     _generate_tasks.add(task)
     task.add_done_callback(_generate_task_done)
@@ -732,7 +784,7 @@ async def caption_step(bus, req: ReverieVisualStepRequestV1, *, now_fn: Any = _n
     request = req.visual_request
     row = await asyncio.to_thread(store.load_visual_attempt, attempt_id)
     if (row is not None and row["dispatch_id"] == request.dispatch_id and row["outcome"] == "produced"
-            and (row.get("result_json") or {}).get("dream_hop") == _dream_hop_identity(req.dream_hop)):
+            and _same_produced_picture(row, req)):
         return _produced_result(step, row)
     refused = _attempt_guard(step, row)
     if refused is not None:
@@ -758,9 +810,10 @@ async def caption_step(bus, req: ReverieVisualStepRequestV1, *, now_fn: Any = _n
         return step.retry(NEEDS_GENERATE)
     stored, png_bytes = recorded
 
+    needs_caption = req.dream_hop is not None or req.turn_paint is not None
     cached = stage.get("caption")
     if isinstance(cached, dict) and "description" in cached and (
-            req.dream_hop is None or _has_text(cached["description"])):
+            not needs_caption or _has_text(cached["description"])):
         description = cached["description"]
     else:
         try:
@@ -777,9 +830,9 @@ async def caption_step(bus, req: ReverieVisualStepRequestV1, *, now_fn: Any = _n
             bus, upload_result, chain_id=attempt_id, sha256=stored.sha256
         )
         captioned_at = now_fn()
-        if req.dream_hop is not None and not _has_text(description):
-            # The carry continues from what was seen: no caption is a retry, never a blank
-            # hop, and it is not cached, so the retry captions again.
+        if needs_caption and not _has_text(description):
+            # A dream hop and an asked picture both continue from what was seen.
+            # No caption is a retry, never a blank, and it is not cached.
             await _record_deferral(attempt_id, "caption", "caption_empty", captioned_at)
             return step.retry("caption_empty")
 
@@ -792,10 +845,12 @@ async def caption_step(bus, req: ReverieVisualStepRequestV1, *, now_fn: Any = _n
     if req.dream_hop is not None:
         return await _finish_dream_hop(step, attempt_id, stored, description)
 
+    asked_turn = None if req.turn_paint is None else req.turn_paint.turn_correlation_id
     thermal_gate = stage["artifact"].get("thermal_gate")
     chain = vc.build_production_chain(
         attempt_id, plan, artifact_sha256=stored.sha256, description=description,
         thermal_gate=thermal_gate, run_request=request.model_dump(mode="json"), now_fn=now_fn,
+        asked_turn=asked_turn,
     )
     chain_persisted, production = await vc.persist_visual_production(chain, stored, description)
     if not chain_persisted:
@@ -812,6 +867,10 @@ async def caption_step(bus, req: ReverieVisualStepRequestV1, *, now_fn: Any = _n
               "artifact_persisted": True, "artifact_sha256": stored.sha256,
               "produced_at": production.produced_at.isoformat(),
               "execution_receipt": receipt.model_dump(mode="json"), "durable_run_id": req.run_id}
+    if asked_turn is not None:
+        result["asked_turn"] = True
+        result["caption"] = description
+        result["turn_correlation_id"] = asked_turn
 
     def record_elapsed(current: dict, _row: dict) -> dict:
         current["caption_elapsed_sec"] = round(elapsed, 3)
@@ -821,9 +880,12 @@ async def caption_step(bus, req: ReverieVisualStepRequestV1, *, now_fn: Any = _n
     await asyncio.to_thread(store.finish_visual_attempt, attempt_id, result)
     logger.info("visual step produced attempt=%s sha=%s described=%s",
                 attempt_id, stored.sha256[:12], bool(description))
-    return step.result("done", outcome="produced", reason=receipt.gate_reason,
-                       chain_id=attempt_id, artifact_sha256=stored.sha256,
-                       execution_receipt=result["execution_receipt"], elapsed_sec=elapsed)
+    return step.result(
+        "done", outcome="produced", reason=receipt.gate_reason,
+        chain_id=attempt_id, artifact_sha256=stored.sha256,
+        execution_receipt=result["execution_receipt"], elapsed_sec=elapsed,
+        caption=description if asked_turn is not None else None,
+    )
 
 
 def _has_text(description: Any) -> bool:
@@ -944,9 +1006,16 @@ def painting_act_transition(req: ReverieVisualStepRequestV1,
     return "none", None, ""
 
 
+def _act_correlation(req: ReverieVisualStepRequestV1) -> str:
+    """Clock steps keep the step id. An asked picture carries the turn's correlation id."""
+    if req.turn_paint is not None:
+        return req.turn_paint.turn_correlation_id
+    return req.correlation_id
+
+
 def _act_common(req: ReverieVisualStepRequestV1) -> dict[str, Any]:
     return dict(source_service="orion-thought", source_component="visual_steps.act",
-                correlation_id=req.correlation_id)
+                correlation_id=_act_correlation(req))
 
 
 def _act_ledger_on(bus) -> bool:

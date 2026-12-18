@@ -971,6 +971,9 @@ services:
     - name: public.orion_day_correction
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/orion_day/corrections.py
+    - name: public.orion_paint_notice
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/paint_routes.py
     - name: public.orion_project_step
       privileges: [INSERT, SELECT]
       ref: orion/dig/project.py

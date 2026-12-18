@@ -92,6 +92,8 @@ path of a file with the full result; read only what you need from that file.
   library <words>        passages on that shelf that share a word with <words>. No shared word: no hits.
   library open <id>      one passage and where it sits in the document.
   look [<camera>|check]  see a camera now (office/walkway/doorbell), Read the path; check a record.
+  paint "<prompt>"       queue one picture from this turn (at most 6 a Denver day). It comes back
+                         in this chat and by email, with this turn's id. `paint last`: copy the newest one here.
   watch [off|on] --why "..."  watch a person's game or decline.
   arc|act <id>           open a cited arc/act.  consult [<id>]: a Claude consult by its Hub ref.
   sky <ref>              open a "> sky:" line.
@@ -672,6 +674,18 @@ def cmd_body_car(args: list[str], out: Out, runner=None) -> str:
     path = out.write("body-car", {"embodied_action": actions, "embodied_body_event": events,
                                   "temporal_self_event": felt})
     return capped(body_car.render(actions, events, n, felt), tail=f"full result: {path}")
+
+
+def cmd_paint(args: list[str], out: Out, post=None, get=None) -> str:
+    """`paint "<prompt>"` queues a picture. `paint last` copies the newest one here."""
+    from orion.dig import paint as paint_mod
+
+    try:
+        text = paint_mod.cmd_paint(args, post=post, get=get, home=home())
+    except paint_mod.PaintError as exc:
+        raise DigError(str(exc)) from exc
+    path = out.write("paint", {"text": text})
+    return capped(text, tail=f"full result: {path}")
 
 
 def cmd_body_move(args: list[str], out: Out, post=None) -> str:
@@ -2866,6 +2880,8 @@ def main(argv: list[str] | None = None) -> int:
             raise DigError('usage: look check <act> matches|differs|cannot-tell "<what you see>" because <record id>')
         elif ns.command == "look" and len(a) <= 1:
             text = cmd_look(a[0] if a else None, out)
+        elif ns.command == "paint":
+            text = cmd_paint(a, out)
         elif ns.command == "watch":
             text = cmd_watch(a, out)
         elif ns.command == "consult" and len(a) <= 1:

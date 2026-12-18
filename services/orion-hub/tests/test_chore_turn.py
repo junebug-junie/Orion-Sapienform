@@ -52,7 +52,8 @@ def _issues():
     ], None)
 
 
-def _client(redis, *, writer=None, pull_reader=None, issue_reader=None, lister=None):
+def _client(redis, *, writer=None, pull_reader=None, issue_reader=None, lister=None,
+            budget=None):
     app = FastAPI()
     app.state.chore_redis = redis
     app.state.chore_lister = lister or _issues
@@ -63,6 +64,8 @@ def _client(redis, *, writer=None, pull_reader=None, issue_reader=None, lister=N
         app.state.chore_pull_reader = pull_reader
     if issue_reader is not None:
         app.state.chore_issue_reader = issue_reader
+    if budget is not None:
+        app.state.chore_settle_budget_sec = budget
     app.include_router(chore_routes.router)
     return TestClient(app), redis
 
@@ -734,3 +737,51 @@ def test_a_lost_done_event_is_tried_again_without_asking_github():
     assert seen[0]["verdict"] == "done"
     assert calls == [PR]
     assert turn.progress_from_raw(store.values[PROGRESS_KEY])["cards"]["4991"]["done_event"] is True
+
+
+OTHER_PR = "https://github.com/junebug-junie/Orion-Sapienform/pull/5375"
+
+
+def _two_reviews():
+    progress = _review_progress()
+    progress["cards"]["4992"] = {
+        "column": "review",
+        "emailed": False,
+        "pr": OTHER_PR,
+        "title": "Second",
+    }
+    return progress
+
+
+def test_a_slow_merge_check_stops_and_the_next_card_waits():
+    redis = FakeRedis({PROGRESS_KEY: turn.dump_progress(_two_reviews())})
+    asked = []
+
+    async def pulls(url):
+        asked.append(url)
+        await asyncio.sleep(1)
+        return MERGED_AT
+
+    client, redis = _client(
+        redis, writer=lambda body: True, pull_reader=pulls, budget=0.05)
+    client.get("/api/chores")
+    stored = turn.progress_from_raw(redis.values[PROGRESS_KEY])
+    assert stored["cards"]["4991"]["column"] == "review"
+    assert stored["cards"]["4992"]["column"] == "review"
+    assert asked == [PR]
+
+
+def test_a_fast_unmerged_card_does_not_block_the_next_merge():
+    redis = FakeRedis({PROGRESS_KEY: turn.dump_progress(_two_reviews())})
+    asked = []
+
+    def pulls(url):
+        asked.append(url)
+        return MERGED_AT if url == OTHER_PR else ""
+
+    client, redis = _client(redis, writer=lambda body: True, pull_reader=pulls)
+    client.get("/api/chores")
+    stored = turn.progress_from_raw(redis.values[PROGRESS_KEY])
+    assert stored["cards"]["4991"]["column"] == "review"
+    assert stored["cards"]["4992"]["column"] == "done"
+    assert asked == [PR, OTHER_PR]

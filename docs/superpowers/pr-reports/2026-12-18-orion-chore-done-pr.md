@@ -28,7 +28,7 @@ The curiosity findings letter stays a different letter. issue #5340.
 
 ## What this changes
 
-Juniper can open the chore board and see a card in Done after its draft pull request merges, including when the issue has closed. The inner sky and the daily letter can read one more chore moment, verdict `done`, once the readers that know that word are deployed. A second look does not write a second row.
+Juniper can open the chore board and see a card in Done after its draft pull request merges, including when the issue has closed. Hub writes one chore row, verdict `done`. The inner sky and the daily letter's organ roundup read that stored row. They do not wait on the verdict list. The chronicle does: an image that does not know `done` skips that one item while it folds. A second look does not write a second row.
 
 ## What this does not do
 
@@ -42,6 +42,7 @@ It does not merge the pull request, deploy, or send an email. A closed pull requ
 - A merged issue that has left the open list still appears in Done. The status line does not count it as an open issue.
 - A progress write that lands while GitHub is being read is kept. Only the cards this read changed are copied onto the latest string.
 - A later reply does not move a Done card backward.
+- One board read spends at most 2 seconds asking GitHub. A slow pull request stays In review until a later read.
 
 ## Outcome moved
 
@@ -64,7 +65,9 @@ Hub's `GET /api/chores` paints columns from Redis progress. Delivery of route `c
 - `orion/chores/turn.py`: merge decision, done-row retry, faces remembered for a closed issue, overlay so a concurrent write is not dropped.
 - `orion/chores/board.py`: Done column sentence.
 - `orion/chores/experience.py`: verdict `done`.
-- `services/orion-hub/scripts/chore_routes.py`: GitHub read on the board GET, event write, closed-issue card.
+- `services/orion-hub/scripts/chore_routes.py`: GitHub read on the board GET, at most 2 seconds of that read, event write, closed-issue card.
+- `services/orion-mind/app/prime_loop.py`: Prime's chores read waits 8 seconds. Other reads stay at 4.
+- `services/orion-hub/README.md`: the board GET can move a card to Done, and who wakes that check.
 - `services/orion-hub/static/js/chores.js`: pull request link, the count skips Done, and a Done card that is not in either order is still painted.
 - `orion/schemas/temporal_self.py`, `orion/temporal_self/catchup.py`, `config/rhythm/clocks.yaml`: the same kind, with the new verdict named.
 - `docs/superpowers/specs/2026-12-18-orion-chores-design.md`: this patch is no longer "later".
@@ -76,7 +79,7 @@ Hub's `GET /api/chores` paints columns from Redis progress. Delivery of route `c
 - Removed: none.
 - Renamed: none.
 - Behavior changed: `GET /api/chores` may move a review card to Done and write one temporal row. The response can include a card that is not in the open-issue window.
-- Compatibility notes: `done` is not a new source kind. An older now reader drops that one item and keeps the rest. It does not answer 422. No deploy order is required for safety. The letter and the sky show the merge after the readers that import `VERDICTS` are deployed.
+- Compatibility notes: `done` is not a new source kind. The chronicle adapter drops a verdict it does not know and keeps the rest of that read. The sky, the letter's organ roundup, the now, and catch-up read the stored row and do not use that list. It does not answer 422. No deploy order is required for safety. Hub has to be deployed before any of them can see a row, because Hub is what writes it.
 
 ## Env/config changes
 
@@ -94,7 +97,11 @@ PYTHONPATH=services/orion-hub:. /mnt/scripts/Orion-Sapienform/.venv/bin/python -
   services/orion-hub/tests/test_chore_turn.py \
   services/orion-hub/tests/test_chore_board.py \
   services/orion-hub/tests/test_chore_routes.py -q --tb=short
-38 passed, 4 warnings (datetime.utcnow in NotificationRequest, not this change)
+39 passed, 4 warnings (datetime.utcnow in NotificationRequest, not this change)
+
+cd services/orion-mind && PYTHONPATH=.:../.. /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
+  tests/test_prime_loop.py::test_the_chore_board_read_has_its_own_longer_timeout -q --tb=short
+1 passed
 
 /mnt/scripts/Orion-Sapienform/.venv/bin/python scripts/check_rhythm_registry.py
 check_rhythm_registry: OK (158 period keys, 49 source kinds, 19 kinds on clocks, 163 exemptions)
@@ -129,8 +136,8 @@ No restart required. Do not deploy this until Juniper asks. Hub is the service t
 ## Risks / concerns
 
 - Severity: low
-- Concern: while the chore modal is open, the page reads the board once a minute, and each review card asks GitHub once per read.
-- Mitigation: only review cards with a stored pull request URL are asked. Done cards are not asked again. A miss leaves the card in review.
+- Concern: while the chore modal is open, the page reads the board once a minute, and that read also asks GitHub about review cards. Prime uses the same read, and gives up after 4 seconds of silence.
+- Mitigation: the merge check stops after 2 seconds. Prime waits 8 seconds for this one read. A card that does not answer stays in review and is asked on the next read. Cards already answered in this read are still saved. Done cards are not asked again.
 
 - Severity: low
 - Concern: a merged pull request in some other repo would still move the card, because this patch does not do issue #5447.
@@ -138,4 +145,4 @@ No restart required. Do not deploy this until Juniper asks. Hub is the service t
 
 ## PR link
 
-Opened as a draft after this report is committed. The link replaces this sentence.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5461

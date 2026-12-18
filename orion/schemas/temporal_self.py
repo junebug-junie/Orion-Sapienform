@@ -213,8 +213,10 @@ TemporalSourceKind = Literal[
     # Deploy orion-thought, orion-prediction, and orion-mind first. Then orion-durable-runs, which can
     # put this kind on the now. Hub is last: it accepts the order and writes the first row. An older
     # now reader drops a chore item and keeps the rest of the now. It does not answer 422.
-    # `done` is a verdict on this same kind, not a new kind. An older reader that does not
-    # know the word drops that one item and keeps the rest. It does not answer 422.
+    # `done` is a verdict on this same kind, not a new kind. The chronicle adapter
+    # drops a verdict it does not know and keeps the rest of that read. The sky,
+    # the letter's organ roundup, the now, and catch-up read the stored row and
+    # do not use that list. It does not answer 422.
     # An older Hub 422s the order; Prime retries.
     "chore",
 ]

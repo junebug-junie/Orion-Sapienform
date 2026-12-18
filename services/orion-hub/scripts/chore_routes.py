@@ -5,7 +5,10 @@ GET /api/chores
     and the order Prime would see (Orion's ranked issues first). Card columns
     come from the progress string. A review card whose stored pull request
     has merged moves to Done. A closed pull request that did not merge stays
-    in review. If that read fails, the card stays in review.
+    in review. If that read fails, or it does not answer within SETTLE_BUDGET_SEC,
+    the card stays in review. Prime reads this route every 15 minutes while
+    intention take-on is on, and waits up to 8 seconds. The open
+    modal reads it once a minute. If both are quiet, a merge stays unwritten.
 
 PUT /api/chores/order
     {"actor": "juniper", "issue_numbers": [int, ...]}
@@ -25,8 +28,10 @@ A save does not read GitHub again.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+import time
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
@@ -354,25 +359,79 @@ async def _closed_issue_face(request: Request, number: int) -> Optional[tuple[st
     return _face_pair(payload)
 
 
+# Prime's chores read waits 8 seconds (prime_loop.CHORE_HTTP_TIMEOUT_SEC). The issue list
+# already uses part of that. This caps only the merge check, so one slow GitHub call
+# cannot turn into one 8 second wait per review card.
+SETTLE_BUDGET_SEC = 2.0
+
+
+def _settle_budget(request: Request) -> float:
+    raw = getattr(request.app.state, "chore_settle_budget_sec", SETTLE_BUDGET_SEC)
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return SETTLE_BUDGET_SEC
+
+
+async def _within_budget(request: Request, deadline: float, call, *args):
+    """The call's result, or None when the read has used its GitHub budget."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    try:
+        return await asyncio.wait_for(call(request, *args), timeout=remaining)
+    except asyncio.TimeoutError:
+        logger.warning("chore_settle_budget")
+        return None
+
+
 async def _settle_merged(request: Request, progress: dict[str, Any],
                          issues: list[dict[str, Any]]) -> dict[str, Any]:
-    """Move each review card whose pull request has merged, and write the done row once."""
+    """Move each review card whose pull request has merged, and write the done row once.
+
+    GitHub is asked only until the budget runs out. A card that does not answer
+    stays in review and is asked on the next read. Cards already answered in
+    this read are still saved.
+    """
     before = progress
     progress = remember_faces(progress, issues)
     today = denver_day(_now(request))
+    deadline = time.monotonic() + _settle_budget(request)
+    budget_spent = False
     for item in reviews_to_check(progress):
-        merged_at = await _ask_merged_at(request, item["url"])
+        if budget_spent:
+            break
+        merged_at = await _within_budget(request, deadline, _ask_merged_at, item["url"])
+        if merged_at is None and deadline - time.monotonic() <= 0:
+            budget_spent = True
+            break
         if not merged_at:
             continue
         day = denver_day_of_merge(merged_at, fallback=today)
         progress = note_merged(
             progress, item["issue"], day=day, pr_url=item["url"], merged_at=merged_at)
-        card = (progress.get("cards") or {}).get(str(item["issue"])) or {}
-        if not card.get("title"):
-            face = await _closed_issue_face(request, item["issue"])
-            if face:
-                progress = remember_faces(progress, [{
-                    "number": item["issue"], "title": face[0], "url": face[1]}])
+    untitled: list[int] = []
+    for key, card in (progress.get("cards") or {}).items():
+        if not isinstance(card, dict) or card.get("column") != "done":
+            continue
+        if str(card.get("title") or "").strip():
+            continue
+        try:
+            number = int(key)
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            untitled.append(number)
+    for number in sorted(untitled):
+        if budget_spent:
+            break
+        face = await _within_budget(request, deadline, _closed_issue_face, number)
+        if face is None and deadline - time.monotonic() <= 0:
+            budget_spent = True
+            break
+        if face:
+            progress = remember_faces(progress, [{
+                "number": number, "title": face[0], "url": face[1]}])
     writer = getattr(request.app.state, "chore_event_writer", None)
     now = _now(request)
     for pending in unwritten_done(progress):

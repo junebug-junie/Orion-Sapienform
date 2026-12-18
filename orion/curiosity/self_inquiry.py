@@ -867,6 +867,20 @@ def rendered_definition_run_id(
     return run_id or None
 
 
+def _same_shown_definition(content: str, prior_content: str) -> bool:
+    """Whitespace is not a move. Neither is a fit that only applies the character cap.
+
+    The stored row is sometimes the full text and sometimes that text cut at
+    SELF_DEFINITION_TEXT_CAP. Comparing both sides after the same cut keeps
+    that pair unchanged. A rewrite whose words differ still moves. Issue #5414.
+    """
+    if normalize_definition_text(content) == normalize_definition_text(prior_content):
+        return True
+    capped_now = normalize_definition_text(fit_to_budget(content, SELF_DEFINITION_TEXT_CAP))
+    capped_prior = normalize_definition_text(fit_to_budget(prior_content, SELF_DEFINITION_TEXT_CAP))
+    return bool(capped_now) and capped_now == capped_prior
+
+
 def definition_retest(
     *,
     content: str,
@@ -877,12 +891,15 @@ def definition_retest(
     """(prior_entry_id, retest_outcome) measured from the prompt, never from the model's `revises`.
 
     A rendered run that was never mirrored is no_prior and the edge stays NULL.
-    No rendered run is the same outcome."""
+    No rendered run is the same outcome. A row that exists whose text could not
+    be read is unreadable, and the edge stays so the link is not dropped."""
     rendered = str(rendered_run_id or "").strip()
     if not rendered or not prior_exists:
         return None, "no_prior"
     prior_entry_id = f"self-definition:{rendered}"
-    if normalize_definition_text(content) == normalize_definition_text(prior_content or ""):
+    if prior_content is None:
+        return prior_entry_id, "unreadable"
+    if _same_shown_definition(content, prior_content):
         return prior_entry_id, "unchanged"
     return prior_entry_id, "moved"
 

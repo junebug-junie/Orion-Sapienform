@@ -25,7 +25,7 @@ from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
 from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResultV1  # noqa: E402
 from orion.schemas.self_sense import SELF_SENSE_QUESTIONS  # noqa: E402
 
-from app.self_sense_graph import Deps, build_self_sense_graph, finish_detail  # noqa: E402
+from app.self_sense_graph import Deps, build_self_sense_graph, finish_detail, question_share_sec  # noqa: E402
 
 _QUESTION_BY_TEXT = {text: key for key, text in SELF_SENSE_QUESTIONS}
 
@@ -78,6 +78,14 @@ def _brief() -> dict:
 
 def _cfg(run_id: str) -> dict:
     return {"configurable": {"thread_id": run_id}}
+
+
+def test_a_fifth_question_does_not_shrink_the_share_below_four():
+    four = {"timeout_sec": 8840.0, "questions": [["a", "q"]] * 4}
+    five = {"timeout_sec": 8840.0, "questions": [["a", "q"]] * 5}
+    one = {"timeout_sec": 8840.0, "questions": [["a", "q"]]}
+    assert question_share_sec(five) == question_share_sec(four) == 2210.0
+    assert question_share_sec(one) == 8840.0
 
 
 def test_a_full_run_asks_every_question_once_and_publishes_one_row_each():

@@ -792,6 +792,7 @@ CORTEX_LANES="cortex-exec cortex-exec-chat cortex-exec-spark cortex-exec-backgro
 ANALYTICS="orion-analytics"
 
 FAILED=""
+BLOCKED=""
 REBUILT=0
 
 # Interrupted runs. Before this, a run killed mid-step just stopped: the log
@@ -1087,14 +1088,59 @@ EOF_EXTRA
     fi
 }
 
+# Ask whether $1 must wait for a start_before predecessor. Prints the reason
+# (empty when it may start). A second argument of "failed-only" ignores BLOCKED:
+# a skipped service is not a failure, and treating it as one lets the next
+# dependent start while its predecessor is still only queued for retry.
+# Returns non-zero when the checker itself failed. The caller must not start $1 then.
+predecessor_block_reason() {
+    local svc="$1" mode="${2:-}" rc reason
+    set +e
+    if [ "$mode" = "failed-only" ]; then
+        # shellcheck disable=SC2086
+        reason=$(python3 "$PY" --predecessor-block "$svc" --failed $FAILED 2>/dev/null)
+    else
+        # shellcheck disable=SC2086
+        reason=$(python3 "$PY" --predecessor-block "$svc" --failed $FAILED $BLOCKED 2>/dev/null)
+    fi
+    rc=$?
+    set -e
+    if [ "$rc" -ne 0 ]; then
+        return "$rc"
+    fi
+    printf '%s\n' "$reason"
+}
+
 # rebuild_queue <services...>: rebuild each in order; QUEUED always holds the
 # ones not started yet, CURRENT_SVC the one in progress (for on_abort).
 rebuild_queue() {
     QUEUED="$*"
+    local block_reason block_rc
     for svc in "$@"; do
         QUEUED="${QUEUED#"$svc"}"
         QUEUED="${QUEUED# }"
         CURRENT_SVC="$svc"
+        # A failed start_before predecessor must not be followed by the services
+        # that read its new shape. Pageindex failing does not block anyone (#5451).
+        # A crashed checker must not fail open and start the dependent anyway.
+        set +e
+        block_reason=$(predecessor_block_reason "$svc")
+        block_rc=$?
+        set -e
+        if [ "$block_rc" -ne 0 ]; then
+            echo "rebuild_services_from_git_diff.sh: FAILED $svc -- predecessor check exit $block_rc; not starting" >&2
+            rebuild_log "FAIL $svc predecessor-check rc=$block_rc"
+            FAILED="$FAILED $svc"
+            CURRENT_SVC=""
+            continue
+        fi
+        if [ -n "$block_reason" ]; then
+            echo "rebuild_services_from_git_diff.sh: SKIP $svc -- $block_reason" >&2
+            rebuild_log "SKIP $svc $block_reason"
+            BLOCKED="$BLOCKED $svc"
+            CURRENT_SVC=""
+            continue
+        fi
         rebuild_one "$svc"
         CURRENT_SVC=""
     done
@@ -1129,6 +1175,45 @@ if [ "$DEFERRED_RAN" = "1" ] && [ -n "${FAILED//[$'\n\r\t ']}" ]; then
         # shellcheck disable=SC2086
         rebuild_queue $RETRY
     fi
+fi
+
+# The retry above can bring a predecessor back. Services skipped only because
+# it was down get one pass, in the order they were skipped (the queue order).
+# Drop them from BLOCKED before that pass: the check would otherwise treat a
+# skipped predecessor as already down and start its dependent beside it.
+if [ "$DEFERRED_RAN" = "1" ] && [ -n "${BLOCKED//[$'\n\r\t ']}" ]; then
+    RELEASED=""
+    STILL_BLOCKED=""
+    for svc in $BLOCKED; do
+        set +e
+        block_reason=$(predecessor_block_reason "$svc" failed-only)
+        block_rc=$?
+        set -e
+        if [ "$block_rc" -ne 0 ]; then
+            echo "rebuild_services_from_git_diff.sh: FAILED $svc -- predecessor check exit $block_rc; not starting" >&2
+            rebuild_log "FAIL $svc predecessor-check rc=$block_rc"
+            FAILED="$FAILED $svc"
+            continue
+        fi
+        if [ -n "$block_reason" ]; then
+            STILL_BLOCKED="$STILL_BLOCKED $svc"
+        else
+            RELEASED="$RELEASED $svc"
+        fi
+    done
+    BLOCKED="$STILL_BLOCKED"
+    if [ -n "${RELEASED//[$'\n\r\t ']}" ]; then
+        echo ""
+        echo "rebuild_services_from_git_diff.sh: rebuilding services skipped until a predecessor came back:$RELEASED"
+        rebuild_log "RETRY-AFTER-PREDECESSOR services=${RELEASED# }"
+        # shellcheck disable=SC2086
+        rebuild_queue $RELEASED
+    fi
+fi
+
+if [ -n "${BLOCKED//[$'\n\r\t ']}" ]; then
+    echo "rebuild_services_from_git_diff.sh: still skipped:$BLOCKED" >&2
+    FAILED="$FAILED $BLOCKED"
 fi
 
 echo ""

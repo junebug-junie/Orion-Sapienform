@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
 
@@ -141,6 +142,60 @@ def test_orions_own_pronoun_fact_is_labelled_as_orions_choice():
     assert rec.text == f"Orion (me), pronouns, my own choice (source: {ref}): they/them"
     assert rec.text != "Orion, pronouns: they/them"
     assert rec.record_id == "f-self"
+    assert rec.role == "self"
+
+
+def test_own_claim_matches_the_category_not_the_label():
+    from app.lived_memory import own_claim_matches
+    own = store.record_from_row("person_fact", _row(
+        "f-self", "they/them", purpose="pronouns", label="Orion", role="self",
+        source_ref="chat_response:abc"))
+    other = store.record_from_row("person_fact", _row(
+        "f-other", "she/her", purpose="pronouns", label="Juniper", role="interlocutor"))
+    assert own_claim_matches(own, {"pronouns"})
+    assert not own_claim_matches(own, {"they", "them", "own", "choice"})
+    assert not own_claim_matches(other, {"pronouns"})
+
+
+def test_reserve_own_claim_replaces_another_persons_fact_not_an_episode():
+    from app.lived_memory import reserve_own_claim, Scored
+    own = store.record_from_row("person_fact", _row(
+        "f-self", "they/them", purpose="pronouns", label="Orion", role="self",
+        source_ref="chat_response:abc"))
+    others = [
+        Scored(rec=store.record_from_row("person_fact", _row(
+            f"p{i}", "she/her", purpose="pronouns", label=f"Person{i}", role="friend")),
+               fit=0.9, score=1.0)
+        for i in range(4)
+    ]
+    kept = reserve_own_claim(others, own, 0.4, limit=4)
+    assert [s.rec.record_id for s in kept] == ["p0", "p1", "p2", "f-self"]
+    episodes = [Scored(rec=_rec(f"e{i}", "a memory about pronouns"), fit=0.9, score=1.0) for i in range(4)]
+    assert reserve_own_claim(episodes, own, 0.4, limit=4) == episodes
+    short = reserve_own_claim(others[:2], own, 0.4, limit=4)
+    assert [s.rec.record_id for s in short] == ["p0", "p1", "f-self"]
+
+
+def test_a_pronoun_search_keeps_orions_fact_when_shorter_rows_fill_the_cap(no_dense):
+    others = [
+        _row(f"p{i}", "she/her", purpose="pronouns", label=f"Person{i}", role="friend")
+        for i in range(12)
+    ]
+    own = _row("f-self", "they/them", purpose="pronouns", label="Orion", role="self",
+               source_ref="chat_response:abc")
+
+    async def fits(_query, docs):
+        return [2.0 for _ in docs]
+
+    cfg = replace(_cfg(max_lines=4), link_top_k=0)
+    reader = LivedMemoryRecall(FakePool({"person_fact": others + [own]}), cfg, reranker=fits, clock=lambda: NOW)
+    got = asyncio.run(reader.know("pronouns"))
+    assert "f-self" in [s.rec.record_id for s in got.strong]
+    assert got.recall.debug.get("own_claim_reserved") == "person_fact:f-self"
+    assert "person_fact:f-self" not in got.recall.debug.get("candidate_ids", [])
+    missed = asyncio.run(reader.know("lunch"))
+    assert "f-self" not in [s.rec.record_id for s in missed.strong + missed.weak]
+    assert "own_claim_reserved" not in missed.recall.debug
 
 
 def test_serving_sql_excludes_superseded_rejected_and_expired_memories():

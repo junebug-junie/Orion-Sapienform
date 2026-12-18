@@ -576,6 +576,38 @@ def lexical_fallback(recs: Sequence[LivedRecord], lexical_scores: Dict[str, floa
     return kept[: max(0, min(int(max_lines), DEGRADED_MAX_LINES))]
 
 
+def own_claim_matches(rec: LivedRecord, query_tokens: set[str]) -> bool:
+    """True when this is Orion's own person fact and the query names its category.
+
+    The rendered line always says "my own choice", and the value may be a
+    common word ("they"). Neither is a search for the fact. The category word
+    ("pronouns") is. Issue #5458.
+    """
+    if rec.kind != KIND_PERSON_FACT or rec.role != "self":
+        return False
+    category = set(tokenize(str(rec.purpose or "").replace("_", " ")))
+    return bool(category & set(query_tokens))
+
+
+def reserve_own_claim(chosen: List[Scored], own: LivedRecord, lexical: float, *, limit: int) -> List[Scored]:
+    """Keep one lexically matching self fact inside the cap.
+
+    Shorter "Name, pronouns: she/her" rows outrank the longer self line on
+    BM25, so the top-k cut never shows it. Append when there is room. Otherwise
+    replace the last other person's fact. Do not drop an episode to make room.
+    """
+    if lexical <= 0 or any(s.rec.doc_id == own.doc_id for s in chosen):
+        return list(chosen)
+    slot = Scored(rec=own, fit=0.0, score=float(lexical), lexical=float(lexical))
+    if len(chosen) < max(0, int(limit)):
+        return [*chosen, slot]
+    for i in range(len(chosen) - 1, -1, -1):
+        rec = chosen[i].rec
+        if rec.kind == KIND_PERSON_FACT and rec.role != "self":
+            return [*chosen[:i], slot, *chosen[i + 1:]]
+    return list(chosen)
+
+
 @dataclass(frozen=True)
 class LivedMemoryConfig:
     search: SearchConfig
@@ -697,6 +729,49 @@ class LivedMemoryRecall:
             key=lambda x: -x[1],
         )
         return ranked[:k]
+
+    def _matching_own_claim(self, query: str, allowed: Callable[[LivedRecord], bool],
+                            ) -> tuple[LivedRecord, float] | None:
+        """The best self person-fact whose category the query names, or None.
+
+        Scored over the whole snapshot, not the lexical top-k: the top-k is
+        exactly what drops this row (issue #5458)."""
+        if self._bm25 is None:
+            return None
+        qtoks = tokenize(query)
+        if not qtoks:
+            return None
+        weights = {t: NAME_WEIGHT for t in name_tokens(query, self._names)}
+        scores = self._bm25.scores(qtoks, weights)
+        best: LivedRecord | None = None
+        best_s = 0.0
+        qset = set(qtoks)
+        for rec, score in zip(self._snapshot, scores):
+            if score <= 0 or not allowed(rec) or not own_claim_matches(rec, qset):
+                continue
+            if best is None or score > best_s or (score == best_s and rec.doc_id < best.doc_id):
+                best, best_s = rec, float(score)
+        if best is None:
+            return None
+        return best, best_s
+
+    def _reserve_own_claim(self, chosen: List[Scored], query: str,
+                           allowed: Callable[[LivedRecord], bool], *,
+                           in_window: Callable[[LivedRecord], bool] | None,
+                           limit: int, debug: Dict[str, Any],
+                           lexical_best: Dict[str, float]) -> List[Scored]:
+        own_hit = self._matching_own_claim(query, allowed)
+        if own_hit is None:
+            return chosen
+        rec, score = own_hit
+        if in_window is not None and not in_window(rec):
+            return chosen
+        lexical_best[rec.doc_id] = max(lexical_best.get(rec.doc_id, 0.0), score)
+        before = {s.rec.doc_id for s in chosen}
+        chosen = reserve_own_claim(chosen, rec, score, limit=limit)
+        if rec.doc_id not in before and any(s.rec.doc_id == rec.doc_id for s in chosen):
+            debug["own_claim_reserved"] = rec.doc_id
+        return chosen
 
     async def _dense(self, client: httpx.AsyncClient, query: str, k: int, *, replay: bool) -> List[tuple[str, float]]:
         vector, _model = await embed(client, self.cfg.search, query, doc_prefix="lived-memory-query")
@@ -1137,6 +1212,9 @@ class LivedMemoryRecall:
                 chosen = lexical_fallback([r for r in recs if r.doc_id not in link_ids], lexical_best,
                                           all_tokens, names, max_lines=self.cfg.max_lines,
                                           now=ref_now, refs_of=refs_of, moved=moved)
+            chosen = self._reserve_own_claim(
+                chosen, query, allowed, in_window=in_window, limit=self.cfg.max_lines,
+                debug=out.debug, lexical_best=lexical_best)
             finish_backend()
             if not chosen:
                 return out
@@ -1280,6 +1358,10 @@ class LivedMemoryRecall:
         chosen = lexical_fallback(recs, lexical_best, qtoks,
                                   name_tokens(query, self._names) | self.entity_name_tokens(query),
                                   max_lines=self.cfg.max_lines, now=now, refs_of=refs_of, moved=moved)
+        in_window = (lambda rec: window.contains(rec.occurred_at)) if window is not None else None
+        chosen = self._reserve_own_claim(
+            chosen, query, lambda _rec: True, in_window=in_window, limit=self.cfg.max_lines,
+            debug=out.debug, lexical_best=lexical_best)
         if chosen:
             try:
                 chosen = await asyncio.wait_for(self._recheck(chosen, out, timings), timeout=timeout_sec)

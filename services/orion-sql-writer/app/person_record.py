@@ -41,7 +41,7 @@ import json
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
@@ -118,9 +118,29 @@ def sync_links(conn, people) -> Tuple[pr.Plan, Dict[str, int]]:
                   "links_revoked": len(plan.revoke), "link_conflicts": len(plan.conflicts)}
 
 
-def seed_stated_facts(conn, people) -> int:
+# An authored pronoun claim replaces the previous authored row for that person.
+# fact_id includes source_ref, so a new chat source inserts a second live row
+# and recall serves both. removed_at on the older one; no unique index, because
+# how_you_could_tell legitimately has many live rows. Issue #5413.
+_RETIRE_REPLACED_PRONOUN_SQL = """
+UPDATE person_fact
+SET removed_at = :t
+WHERE person_id = :person_id
+  AND category = :category
+  AND voice = :voice
+  AND removed_at IS NULL
+  AND fact_id <> :fact_id
+  AND EXISTS (
+      SELECT 1 FROM person_fact AS kept
+      WHERE kept.fact_id = :fact_id AND kept.removed_at IS NULL
+  )
+"""
+
+
+def seed_stated_facts(conn, people, now: datetime | None = None) -> int:
     from sqlalchemy import text
 
+    when = now if now is not None else datetime.now(timezone.utc)
     n = 0
     for f in pf.stated_pronoun_facts(people):
         n += conn.execute(text(
@@ -128,6 +148,8 @@ def seed_stated_facts(conn, people) -> int:
             "SELECT :fact_id, :person_id, :category, :value_text, :voice, :source_ref "
             "WHERE EXISTS (SELECT 1 FROM person WHERE person_id = :person_id) "
             "ON CONFLICT DO NOTHING"), f).rowcount or 0
+        if f["voice"] == pf.VOICE_AUTHORED and f["category"] == "pronouns":
+            conn.execute(text(_RETIRE_REPLACED_PRONOUN_SQL), {**f, "t": when})
     return n
 
 
@@ -450,7 +472,7 @@ def run_person_record(conn, now: datetime, cfg: PersonRecordConfig) -> Tuple[Dic
         return {"person_record": "migration_missing"}, []
     people = _people()
     _plan, summary = sync_links(conn, people)
-    summary["facts_seeded"] = seed_stated_facts(conn, people)
+    summary["facts_seeded"] = seed_stated_facts(conn, people, now)
     summary["facts_applied"] = apply_fact_answers(conn, now)
     summary["facts_retired"], summary["asks_retired"] = retire_disallowed(conn, now)
     # Its own savepoint: a failing reason never rolls back the links and answers above.

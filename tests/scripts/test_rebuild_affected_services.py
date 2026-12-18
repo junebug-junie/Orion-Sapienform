@@ -1290,6 +1290,24 @@ def test_start_before_cycle_fails_loudly() -> None:
         _module().apply_start_before(["a", "b"], {"a": ["b"], "b": ["a"]})
 
 
+def test_a_failed_writer_blocks_hub_and_a_failed_pageindex_blocks_nobody() -> None:
+    mod = _module()
+    order = {
+        "orion-sql-writer": ["orion-hub", "orion-durable-runs"],
+        "orion-hub": ["orion-mind"],
+    }
+    assert mod.blocked_by_predecessor("orion-hub", ["orion-sql-writer"], order) == (
+        "start_before predecessor orion-sql-writer failed")
+    # Hub was only skipped, so mind still names the writer. Once hub is in the
+    # failed set itself, mind names hub.
+    assert mod.blocked_by_predecessor("orion-mind", ["orion-sql-writer"], order) == (
+        "start_before predecessor orion-sql-writer failed")
+    assert mod.blocked_by_predecessor("orion-mind", ["orion-sql-writer", "orion-hub"], order) == (
+        "start_before predecessor orion-hub failed")
+    assert mod.blocked_by_predecessor("orion-pageindex", ["orion-sql-writer"], order) == ""
+    assert mod.blocked_by_predecessor("orion-hub", ["orion-pageindex"], order) == ""
+
+
 def test_mapping_starts_the_writer_before_hub_and_durable_runs() -> None:
     import yaml
 

@@ -253,6 +253,9 @@ class LivedRecord:
     invalid_at: datetime | None = None
     # Set only by EPISODE_ENDED_SQL: when the state it describes ended (its expires_at).
     ended_at: datetime | None = None
+    # person.role for a person fact ("" for memories). Recall uses "self" to keep
+    # Orion's own claim when shorter facts would fill the cap (issue #5458).
+    role: str = ""
 
     @property
     def doc_id(self) -> str:
@@ -322,6 +325,7 @@ def record_from_row(kind: str, row: Mapping[str, Any]) -> LivedRecord | None:
         created_at=_aware(row.get("created_at")),
         invalid_at=_aware(row.get("invalid_at")),
         ended_at=_aware(row.get("ended_at")),
+        role=str(row.get("role") or ""),
     )
 
 

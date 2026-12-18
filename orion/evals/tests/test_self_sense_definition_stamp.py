@@ -29,6 +29,17 @@ def test_the_row_stamps_the_turns_entry_and_notes_a_mid_eval_move() -> None:
     assert "self_definition_moved_mid_eval" in (row.notes or "")
 
 
+def test_a_cached_older_version_is_not_a_mid_eval_move() -> None:
+    row = build_row(
+        **_COMMON,
+        self_definition_version=116,
+        self_definition_entry_id="self-definition:dispatch",
+        hydrated_definition_version=115,
+    )
+    assert row.self_definition_entry_id == "self-definition:dispatch"
+    assert "self_definition_moved_mid_eval" not in (row.notes or "")
+
+
 def test_a_matching_version_stamps_the_entry_without_the_move_note() -> None:
     row = build_row(
         **_COMMON,

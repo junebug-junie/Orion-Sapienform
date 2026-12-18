@@ -190,9 +190,14 @@ def build_row(
     dispatch_version = _optional_int(self_definition_version)
     hydrated_version = _optional_int(hydrated_definition_version)
     entry_id = str(self_definition_entry_id or "").strip() or None
-    # Both stamps exist and name different versions: the turn saw a definition
-    # the dispatch read had already been replaced (or not yet written).
-    if dispatch_version is not None and hydrated_version is not None and dispatch_version != hydrated_version:
+    # A higher hydrated version means a definition was written after dispatch
+    # read. A lower one is the felt-state cache lag (300s), not a mid-eval move.
+    # Issue #5416.
+    if (
+        dispatch_version is not None
+        and hydrated_version is not None
+        and hydrated_version > dispatch_version
+    ):
         notes.append("self_definition_moved_mid_eval")
 
     return SelfSenseEvalV1(

@@ -18,7 +18,7 @@ No epic. These are two standing read grants, decided in Orion's consults 77690f0
 
 ## What this changes
 
-Orion can query `orion_scope.vision_individual`, `orion_scope.vision_individual_pair_verdict` and `orion_scope.gpu_pool_leases`. They can see which ids share a label, Juniper's same/different verdicts, and for each lane which funded wants got a seat. The grants were applied live on 2026-12-17 at 22:30Z, after Juniper's yes. This PR puts the files on main, so the live blind check keeps them in place.
+Orion can query `orion_scope.vision_individual`, `orion_scope.vision_individual_pair_verdict` and `orion_scope.gpu_pool_leases`. They can see which ids share a label, Juniper's same/different verdicts, and which durable runs held a seat on each lane, with the net their shadow bid got (the market's outcome is not obeyed, so a deferred want still gets its hold). The grants were applied live on 2026-12-17 at 22:30Z, after Juniper's yes. This PR puts the files on main, so the live blind check keeps them in place.
 
 ## What this does not do
 
@@ -31,7 +31,8 @@ Orion can query `orion_scope.vision_individual`, `orion_scope.vision_individual_
 - `scripts/sql/2026-12-17_grant_orion_readonly_vision_identity.sql`: two views. 12 columns of `vision_individual` (no `centroid`, `face_centroid`, `still_box`), all of the pair verdicts.
 - `scripts/sql/2026-12-17_grant_orion_readonly_gpu_pool_leases.sql`: one view naming all 29 lease columns.
 - Both files REVOKE the public tables from `orion_readonly` and are idempotent.
-- `scripts/check_orion_readonly_blind_live.py`: both files in `GRANT_FILES`, so a lost grant fails the live gate.
+- `scripts/check_orion_readonly_blind_live.py`: both files in `GRANT_FILES`, so a lost grant fails the live gate. Every run also prints a `HIDDEN` line for each public-table column its `orion_scope` view leaves out (`--line`: a `hidden=<n>` count), so a column added later is a named blind spot, not silence. Not a failure. Live 2026-12-18: 33 hidden columns, none in `gpu_pool_leases`.
+- Both grant files now say what `want_id`, `operator`, `face_cosine` and `label_copied` mean (Orion's review).
 - A new test, also run in the `orion_readonly blind-arm guard` workflow on a real Postgres.
 
 ## Outcome moved
@@ -50,7 +51,8 @@ Postgres grants for `orion_readonly`, the `orion_scope` schema, the live blind g
 
 - `scripts/sql/2026-12-17_grant_orion_readonly_vision_identity.sql`: the vision views and grant
 - `scripts/sql/2026-12-17_grant_orion_readonly_gpu_pool_leases.sql`: the lease view and grant
-- `scripts/check_orion_readonly_blind_live.py`: both files checked forward
+- `scripts/check_orion_readonly_blind_live.py`: both files checked forward; HIDDEN column list
+- `tests/test_orion_readonly_blind_and_sky_sources_sql.py`: the HIDDEN list is printed and never fails the gate
 - `tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py`: shape, gate, and real-Postgres tests
 - `.github/workflows/orion-readonly-blind-guard.yml`: runs the new test
 - `docs/superpowers/pr-reports/2026-12-18-orion-readonly-vision-gpu-grants-pr.md`: this report

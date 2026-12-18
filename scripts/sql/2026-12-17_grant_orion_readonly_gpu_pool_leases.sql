@@ -10,6 +10,18 @@
 -- Every column of 2026-12-17 is named. No prompt text is stored here. reason holds short status words and upstream
 -- error codes (read 2026-12-17: ok, completed, heartbeat_lost, release_failed:_UpstreamStatus: http_400, ...).
 -- durable_admission_runs.request stays closed: it holds prompts.
+--
+-- What some columns mean (Orion's review of PR #5372, read 2026-12-18):
+-- * want_id is the durable run's own run_id (services/orion-durable-runs/app/run_bids.py want_for_run). The run bids in
+--   the want market in shadow (want_ledger.shadow is true on every row): the bid sets want_net, which orders the
+--   pool's background queue, but its outcome is not obeyed. A "deferred" want still gets its hold. So want_id says
+--   which run held the seat and what the market thought of it, not that the market funded it. Only durable-run holds
+--   carry it. One-shot model calls (kind 'request': chat, fast, metacog, judge) never bid; join them to a turn by
+--   turn_correlation_id.
+-- * operator is true only for a hold an operator takes through the pool's control verb "hold" (holder
+--   'operator:<actor>', services/orion-gpu-pool/app/runtime.py). It was false on all 51,441 rows on 2026-12-18. The
+--   operator_* work classes (evals) set it false: they are operator work, but not operator holds.
+-- * The view shows every holder, not only Orion's: Juniper's yes (consult 452fa8de6a90) was for the whole table.
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 CREATE SCHEMA IF NOT EXISTS orion_scope;

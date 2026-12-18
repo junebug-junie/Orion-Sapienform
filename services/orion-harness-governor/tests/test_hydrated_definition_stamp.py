@@ -36,6 +36,10 @@ def test_session_continuation_is_copied_onto_the_run() -> None:
             "result_is_error": None,
             "resume_key": "run-1",
             "generation": 2,
+            "reason": "resumed_after_running",
+            "resumes": 1,
+            "plan_session_id": "sid-asked",
+            "drives": 2,
         },
     ))
     assert stamped["session_continuation"] == {
@@ -46,6 +50,10 @@ def test_session_continuation_is_copied_onto_the_run() -> None:
         "result_is_error": None,
         "resume_key": "run-1",
         "generation": 2,
+        "reason": "resumed_after_running",
+        "resumes": 1,
+        "plan_session_id": "sid-asked",
+        "drives": 2,
     }
     # A dict that only has the first three keys is an older shape. Leave it off.
     assert "session_continuation" not in _hydrated_definition_kwargs(SimpleNamespace(

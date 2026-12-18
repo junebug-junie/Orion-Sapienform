@@ -1414,6 +1414,10 @@ async def run_fcc_turn(
             drive_kwargs["resume_requested"] = bool(session_plan.resume)
             drive_kwargs["resume_key"] = str(resume_key)
             drive_kwargs["generation"] = int(session_plan.generation)
+            drive_kwargs["plan_session_id"] = session_plan.session_id
+            drive_kwargs["resume_reason"] = session_plan.reason
+            drive_kwargs["resumes"] = int(session_plan.resumes)
+            drive_kwargs["drives"] = 1
     argv = build_claude_argv(
         claude_bin=claude_bin,
         model_id=model_id,
@@ -1585,11 +1589,13 @@ async def _resume_held_final(
         self_report_tool_scope=self_report_tool_scope,
     )
     # Own start time, so the resumed final's spawn/first-event timings are its own process's.
-    # Override the outer plan's session: this process is `--resume <held session>`.
-    # resume_key and generation stay the durable run's, so the row still names it.
+    # Override the session this process asks for. The plan's id, reason, generation,
+    # and resume key stay, so the row still names the durable attempt. drives=2
+    # marks this as the second process. Chat has no resume key, so it still
+    # writes no continuation record.
     resume_kwargs = {**drive_kwargs, "prompt": note, "context_seed_chars": seed_chars,
                      "started": time.monotonic(),
-                     "requested_session_id": session_id, "resume_requested": True}
+                     "requested_session_id": session_id, "resume_requested": True, "drives": 2}
     held_meta = held_final.get("metadata") or {}
     resume_record: Dict[str, Any] = {
         "session_id": session_id,
@@ -2087,6 +2093,10 @@ async def _drive_fcc_turn(
     resume_requested: bool = False,
     resume_key: Optional[str] = None,
     generation: Optional[int] = None,
+    plan_session_id: Optional[str] = None,
+    resume_reason: Optional[str] = None,
+    resumes: Optional[int] = None,
+    drives: Optional[int] = None,
 ) -> AsyncIterator[Dict[str, object]]:
     """Read one turn's stream-json and yield Orion frames. Shared by spawn and warm modes."""
     steps_seen = 0
@@ -2100,9 +2110,12 @@ async def _drive_fcc_turn(
     served_model: Optional[str] = None
 
     def _stamp_continuation(meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Attach requested-vs-reported session ids. Empty when this drive named no session."""
+        """Attach requested-vs-reported session ids. Empty unless this drive has a resume key.
+
+        A chat reply, including one that resumes a held final, has no resume key.
+        """
         out = dict(meta or {})
-        if requested_session_id is None and not resume_requested and not resume_key:
+        if not isinstance(resume_key, str) or not resume_key.strip():
             return out
         from orion.harness.session_resume import continuation_record
 
@@ -2113,10 +2126,14 @@ async def _drive_fcc_turn(
             result_is_error=result_is_error,
             resume_key=resume_key,
             generation=generation,
+            reason=resume_reason,
+            resumes=resumes,
+            plan_session_id=plan_session_id,
+            drives=drives,
         )
         logger.info(
             "fcc_session_continued corr=%s requested=%s reported=%s continued=%s "
-            "resume_requested=%s result_is_error=%s key=%s generation=%s",
+            "resume_requested=%s result_is_error=%s key=%s generation=%s reason=%s drives=%s",
             correlation_id,
             record["requested_session_id"] or "-",
             record["reported_session_id"] or "-",
@@ -2125,6 +2142,8 @@ async def _drive_fcc_turn(
             record["result_is_error"],
             record["resume_key"] or "-",
             record["generation"] if record["generation"] is not None else "-",
+            record["reason"] or "-",
+            record["drives"] if record["drives"] is not None else "-",
         )
         out["session_continuation"] = record
         return out
@@ -2419,9 +2438,10 @@ async def _drive_fcc_turn(
                 # earlier assistant event carried the id we asked for.
                 reported_session_id = sid
                 # The session can continue and then fail. is_error stays on its own
-                # field so continued keeps meaning "same session id".
+                # field so continued keeps meaning "same session id". An omitted
+                # flag is null: false is only what the event itself said.
                 flag = parsed.get("is_error")
-                result_is_error = flag if isinstance(flag, bool) else False
+                result_is_error = flag if isinstance(flag, bool) else None
             if ptype == "assistant":
                 seen_model = _served_model_from_assistant(parsed)
                 if seen_model:

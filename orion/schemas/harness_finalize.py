@@ -622,16 +622,21 @@ class HarnessRunV1(BaseModel):
     self_definition_entry_id: str | None = None
     self_definition_hydrated_version: int | None = None
     # Whether the CLI continued the session this attempt passed to --resume.
-    # requested_session_id is that id (or the id passed to --session-id).
-    # reported_session_id is the id on the CLI result event. continued is true
-    # only when resume_requested is true and the two ids are present and equal.
-    # That is a session-id match: a failed result stays continued true and sets
-    # result_is_error true. result_is_error is null when no result event arrived.
-    # resume_requested is false for a fresh --session-id, true for --resume, and
-    # null on a governor cut that never started the CLI. resume_key and
-    # generation name the durable run. A cut reply with a resume_key stores the
-    # key and leaves the ids null. The field itself is null when the turn named
-    # no session (chat) or the governor predates it.
+    # requested_session_id is the id this drive passed to --resume or --session-id.
+    # reported_session_id is the id on that drive's result event. continued is
+    # true only when resume_requested is true and those two ids are present and
+    # equal. A failed result stays continued true and sets result_is_error true.
+    # result_is_error is null when no result arrived or the result omitted is_error.
+    # plan_session_id, reason, resumes, and generation are the durable plan's.
+    # drives is 1, or 2 when a held final was resumed in a second process.
+    # On that second process, requested_session_id is the first process's last
+    # session_id, and plan_session_id is still the plan's. resume_key is the
+    # durable key: "{run_id}:{purpose}" joins durable_run_workflow on the first
+    # field when that field is the run id. A key that starts with "eval:" is
+    # not a durable run and does not join. A cut reply with a resume_key stores
+    # the key and leaves the ids null. The field itself is null for chat,
+    # including a chat reply that resumes a held final, and for a governor
+    # that predates it.
     # Query run_artifact->'session_continuation'->>'continued'.
     # No consumer validates this model with extra="forbid", so old readers drop the key.
     session_continuation: dict[str, Any] | None = None

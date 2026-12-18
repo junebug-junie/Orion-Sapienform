@@ -20,22 +20,22 @@ Deploy plumbing, after PR #5364. A deploy cuts a running turn, and the retry is 
 
 ## What this changes
 
-The turn record, and a log line, now keep the session id the attempt asked for, the session id on the CLI's result, whether this attempt asked to resume, whether that result was an error, and the durable run's key and generation. A deploy cut that had a resume key stores the key on the cut row, with the session ids empty, so the cut and the retry can be paired. The record is on `harness_turn_trace.run_artifact`. Read it with `run_artifact->'session_continuation'`.
+The turn record, and a log line, now keep the session id the attempt asked for, the session id on the CLI's result, whether this attempt asked to resume, whether that result said it failed, and the durable plan: its key, generation, reason, resume count, and session id. A held final's second process is marked drives 2, and the plan's session id stays on the row. A chat reply writes no record, including when chat resumes a held final. A deploy cut that had a resume key stores the key on the cut row, with the session ids empty, so the cut and the retry can be paired. The record is on `harness_turn_trace.run_artifact`. Read it with `run_artifact->'session_continuation'`.
 
 ## What this does not do
 
-The resume choice stays as it is. A mismatch stays a finished turn. A transcript cut mid-line still resumes, because the file exists. `continued` means the result event reported the same session id. A failed result can still be continued, and `result_is_error` says so. Issue #5371 stays open. The bill of rights stays as it is. Hub's websocket frame does not gain the field. No new dig command. The running system is unchanged until the governor is rebuilt.
+The resume choice stays as it is. A mismatch stays a finished turn. A transcript cut mid-line still resumes, because the file exists. `continued` means the result event reported the same session id as the id that drive passed. A failed result can still be continued. `result_is_error` is false only when the result event says false. An omitted flag is null. The first process of a held final is not its own row. Issue #5371 stays open. The bill of rights stays as it is. Hub's websocket frame does not gain the field. No new dig command. The running system is unchanged until the governor is rebuilt.
 
 ## Summary
 
-- `continuation_record` in `orion/harness/session_resume.py` compares the id passed to `--resume` with the id on the CLI `result` event. `continued` is true only when `resume_requested` is true and the two ids are present and equal. A fresh `--session-id` stores the ids with `resume_requested` false. A blank id is stored as null. `result_is_error` is the result event's `is_error`, or null when no result arrived. `resume_key` and `generation` name the durable run.
+- `continuation_record` in `orion/harness/session_resume.py` compares the id this drive passed to `--resume` with the id on that drive's CLI `result` event. `continued` is true only when `resume_requested` is true and the two ids are present and equal. A fresh `--session-id` stores the ids with `resume_requested` false. A blank id is stored as null. `result_is_error` is true or false only when the result event says so. Omitted, and no result, are null. `reason`, `resumes`, `generation`, and `plan_session_id` are the durable plan's. `drives` is 1, or 2 on the process that resumes a held final. The motor writes no record unless the drive has a resume key, so chat stays null.
 - `stored_continuation` rebuilds that shape. A dict with no `resume_requested` is dropped, so an older three-key record is not read as this one.
-- The motor stamps the record on the turn's final and error frames, including a stall, a line-limit cut, a context ceiling, and a missing `claude` binary. An assistant event still updates `claude_session_id`. It does not count as the reported id. A result that omits `session_id` leaves the reported id null. A result with `is_error` true keeps `continued` as the id match and sets `result_is_error` true.
-- A held-final resume (`--resume` of the session the first process reported) records that session. The durable run's key and generation stay the outer run's.
-- Chat does not plan a resume. A chat reply with a resume key still gets no record.
+- The motor stamps the record on the turn's final and error frames, including a stall, a line-limit cut, a context ceiling, and a missing `claude` binary. An assistant event still updates `claude_session_id`. It does not count as the reported id. A result that omits `session_id` leaves the reported id null. A result with `is_error` true keeps `continued` as the id match and sets `result_is_error` true. A result that omits `is_error` leaves that field null.
+- A held-final resume (`--resume` of the session the first process reported) records that session as `requested_session_id`, with `drives` 2. `plan_session_id`, `reason`, `resumes`, the key, and the generation stay the outer plan's. The first process is not its own row. That requested id is the first process's last `session_id`, which can be an assistant event's id when the result omitted one. The resume still uses it. This patch does not change which id is resumed.
+- Chat does not plan a resume. A chat reply with a resume key still gets no record, including when chat resumes a held final. The stamp requires a resume key, and chat never sets one.
 - `HarnessRunV1.session_continuation` is optional. The runner copies it onto `HarnessMotorResult`, including the empty-draft return. The governor copies it onto every motor-backed run record through `_hydrated_definition_kwargs`. A deploy cut does not use that helper. When the cut request has a resume key, the cut reply writes its own record: the key, `resume_requested` null, both ids null, generation null, `continued` false. A cut with no resume key leaves the field null.
 - The refusal before the motor, and the outer `err_run` in `_handle_bus_message`, have no motor object. Finalize failures inside `handle_harness_run_request` do copy the record. A raise on the success path after that try still hits `err_run` and drops the motor's fields. That is issue #5469.
-- Log line: `fcc_session_continued corr=... requested=... reported=... continued=... resume_requested=... result_is_error=... key=... generation=...`.
+- Log line: `fcc_session_continued corr=... requested=... reported=... continued=... resume_requested=... result_is_error=... key=... generation=... reason=... drives=...`.
 - A test writes a normal transcript, appends a JSON line cut mid-way, and checks that the retry still passes `--resume` for that session id and that the digest keeps the earlier tool call and drops the broken line.
 
 Fixes #5370
@@ -65,7 +65,7 @@ No new bus event, channel, or env key. sql-writer stores the payload dict as JSO
 - `orion/harness/runner.py`: carry the record out of the motor, including a killed turn with an empty draft.
 - `orion/schemas/harness_finalize.py`: the artifact field.
 - `services/orion-harness-governor/app/bus_listener.py`: copy onto the run the governor already stores, and stamp a cut that has a resume key.
-- `orion/harness/tests/test_session_resume.py`: the cut transcript, a matching result, a different result, a result that omits the id, a kill with no result, a failed result that still continued, a chat reply that must not stamp, and the held-final override.
+- `orion/harness/tests/test_session_resume.py`: the cut transcript, a matching result, a different result, a result that omits the id, a kill with no result, a failed result that still continued, an explicit `is_error` false, a chat reply that must not stamp, a chat held-final that must not stamp, and the held-final override (`drives` 2, plan id kept).
 - `orion/harness/tests/test_harness_runner.py`: the empty-draft return keeps the record.
 - `services/orion-harness-governor/tests/test_hydrated_definition_stamp.py`: the governor copy, and an older three-key dict left off.
 - `services/orion-harness-governor/tests/test_shutdown.py`: the cut reply's record. The test envelope now has `trace`, and the two answer fakes accept the extra handler arguments, so the cut reply is reached.
@@ -73,7 +73,7 @@ No new bus event, channel, or env key. sql-writer stores the payload dict as JSO
 
 ## Schema / bus / API changes
 
-- Added: `HarnessRunV1.session_continuation`, a dict or null. Keys: `requested_session_id`, `reported_session_id`, `continued`, `resume_requested`, `result_is_error`, `resume_key`, `generation`.
+- Added: `HarnessRunV1.session_continuation`, a dict or null. Keys: `requested_session_id`, `reported_session_id`, `continued`, `resume_requested`, `result_is_error`, `resume_key`, `generation`, `reason`, `resumes`, `plan_session_id`, `drives`.
 - Removed: none.
 - Renamed: none.
 - Behavior changed: none in the resume choice. The new field is written on turns that named a session, and on a deploy cut that has a resume key.
@@ -98,14 +98,18 @@ No new bus event, channel, or env key. sql-writer stores the payload dict as JSO
   orion/harness/tests/test_fcc_motor_cancel.py \
   services/orion-harness-governor/tests/test_hydrated_definition_stamp.py \
   services/orion-harness-governor/tests/test_shutdown.py -q
-138 passed
+140 passed
+
+Mutation, this round: the stamp guard was widened so a drive with resume_requested and no resume key still wrote a record.
+test_a_chat_held_final_records_no_continuation failed.
+Restored to "no resume key, no record". The command above then passed, 140 tests.
 
 Mutation, first commit: reported_session_id was set from claude_session_id.
 test_an_assistant_session_id_is_not_proof_the_cli_continued failed.
 test_a_matching_result_session_is_a_continue passed.
 Restored to the result event's id.
 
-Mutation, this commit: result_is_error was left null on a result event.
+Mutation, commit 6dfe737e58: result_is_error was left null on a result event.
 test_a_failed_result_in_the_same_session_still_counts_as_continued failed.
 test_a_matching_result_session_is_a_continue failed.
 Restored. The full command above then passed, 138 tests.
@@ -134,9 +138,12 @@ No image build. Not verified on the running governor. issue #5468 tracks that pr
 - Finding: Orion's review of PR #5460. `continued` false hid four cases, a failed result still looked like a success, the cut row could not be paired with the retry, and a chat reply with a key was untested.
   - Fix: `resume_requested`, `result_is_error`, `resume_key`, and `generation` on the record. The cut reply stores the key. A chat test locks the warm path.
   - Evidence: the tests in the section above.
-- Finding: the second code review (orion-repo-agent, code-review skill, this uncommitted diff) said the report still described the three-key record and a null cut.
-  - Fix: this report.
+- Finding: the second code review (orion-repo-agent, code-review skill, commit 6dfe737e58's diff) said the report still described the three-key record and a null cut.
+  - Fix: the report in that commit.
   - Evidence: the review said APPROVE, with that one nit.
+- Finding: Orion's second pass. A chat held-final was stamping a continuation, `result_is_error` false was written when the event omitted the flag, and the row could not show the plan's reason or that two processes ran.
+  - Fix: the stamp requires a resume key. Omitted `is_error` stays null. The record keeps `reason`, `resumes`, `plan_session_id`, and `drives`.
+  - Evidence: with the old stamp guard, `test_a_chat_held_final_records_no_continuation` failed. After the restore, the suite below passed.
 
 ## Restart required
 

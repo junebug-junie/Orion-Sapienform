@@ -177,8 +177,8 @@ class HarnessMotorResult:
     self_definition_entry_id: str | None = None
     self_definition_hydrated_version: int | None = None
     # Whether the CLI continued the session this attempt asked to resume.
-    # Shape: session_resume.continuation_record. None when this drive named no
-    # session (chat, warm pool).
+    # Shape: session_resume.continuation_record. None when this drive had no
+    # resume key. Chat has none, including a chat reply that resumes a held final.
     session_continuation: dict[str, Any] | None = None
 
 

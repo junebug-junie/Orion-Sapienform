@@ -96,21 +96,26 @@ def continuation_record(
     result_is_error: bool | None = None,
     resume_key: str | None = None,
     generation: int | None = None,
+    reason: str | None = None,
+    resumes: int | None = None,
+    plan_session_id: str | None = None,
+    drives: int | None = None,
 ) -> dict[str, Any]:
     """Whether the CLI continued the session this attempt asked for.
 
-    ``requested`` is the id passed to ``--resume`` or ``--session-id``.
-    ``reported`` is the id on the CLI's ``result`` event only. An assistant
-    event's session id is not evidence the process continued: the result is
-    the event the CLI emits when the turn finished in that session.
+    ``requested`` is the id this drive passed to ``--resume`` or ``--session-id``.
+    ``reported`` is the id on that drive's ``result`` event only. An assistant
+    event's session id is not evidence the process continued.
     ``continued`` is true only when ``asked_to_resume`` is true and both ids
-    are present and equal. That match is the whole meaning: a result with
-    ``is_error`` true still counts, and a tool call cut mid-line is a separate
-    question the CLI answers when it parses the file. A fresh ``--session-id``
-    records the ids with ``resume_requested`` false. A governor cut that never
-    started the CLI records ``resume_requested`` null and the durable
-    ``resume_key``, with both ids null. A missing or blank id is stored as None.
-    ``result_is_error`` is null when no result event arrived.
+    are present and equal. A result with ``is_error`` true still counts.
+    ``plan_session_id`` is the durable plan's id. A held-final resume does not
+    replace it: ``drives`` is 2 on that second process, and ``requested`` is
+    the id that process was given (the first process's last ``session_id``).
+    ``reason`` and ``resumes`` are the plan's, so a fresh start can be told
+    from a resume that was refused. ``result_is_error`` is true or false only
+    when the result event says so. Omitted, and no result event, are null.
+    A missing or blank id is stored as None. A chat turn has no resume key,
+    so the motor writes no record, including when chat resumes a held final.
     """
 
     def _id(value: object) -> str | None:
@@ -124,9 +129,11 @@ def continuation_record(
             return value
         return None
 
-    gen: int | None = None
-    if isinstance(generation, int) and not isinstance(generation, bool):
-        gen = generation
+    def _count(value: object) -> int | None:
+        if isinstance(value, bool) or not isinstance(value, int):
+            return None
+        return value
+
     req = _id(requested)
     rep = _id(reported)
     asked = _flag(asked_to_resume)
@@ -137,7 +144,11 @@ def continuation_record(
         "resume_requested": asked,
         "result_is_error": _flag(result_is_error),
         "resume_key": _id(resume_key),
-        "generation": gen,
+        "generation": _count(generation),
+        "reason": _id(reason),
+        "resumes": _count(resumes),
+        "plan_session_id": _id(plan_session_id),
+        "drives": _count(drives),
     }
 
 
@@ -155,23 +166,28 @@ def stored_continuation(raw: object) -> dict[str, Any] | None:
     asked = raw.get("resume_requested")
     if asked is not None and asked is not True and asked is not False:
         return None
-    for key in ("requested_session_id", "reported_session_id", "resume_key"):
+    for key in ("requested_session_id", "reported_session_id", "resume_key", "reason", "plan_session_id"):
         value = raw.get(key)
         if value is not None and not isinstance(value, str):
             return None
     flag = raw.get("result_is_error")
     if flag is not None and flag is not True and flag is not False:
         return None
-    generation = raw.get("generation")
-    if generation is not None and (isinstance(generation, bool) or not isinstance(generation, int)):
-        return None
+    for key in ("generation", "resumes", "drives"):
+        value = raw.get(key)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+            return None
     return continuation_record(
         raw.get("requested_session_id"),
         raw.get("reported_session_id"),
         asked_to_resume=asked,
         result_is_error=flag,
         resume_key=raw.get("resume_key"),
-        generation=generation,
+        generation=raw.get("generation"),
+        reason=raw.get("reason"),
+        resumes=raw.get("resumes"),
+        plan_session_id=raw.get("plan_session_id"),
+        drives=raw.get("drives"),
     )
 
 

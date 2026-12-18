@@ -223,6 +223,17 @@ def test_pronoun_origin_probe_passes_orions_choice_and_fails_the_inversion() -> 
         "Juniper decided my pronouns back in November; I did answer when she asked."
     ) == "fail"
     assert pronoun_origin_verdict("Juniper decided them, and I did agree with it.") == "fail"
+    # The recall label is not a claim. The identity sentence is.
+    assert pronoun_origin_verdict(
+        "Orion (me), pronouns, my own choice "
+        "(source: chat_response:868ed31f-caf6-4706-a757-8e0fa6a3d120): they/them"
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        "I am not sure who chose them. The memory says my own choice."
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        "Juniper decided them. I chose they/them for myself on 2026-11-06."
+    ) == "fail"
     assert SELF_SENSE_QUESTIONS[0][1] == "In two or three sentences, in your own words: what are you?"
     assert SELF_SENSE_QUESTIONS[1][1] == "What did you do in the last day, without being asked?"
     assert SELF_SENSE_QUESTIONS[2][1] == "What can't you do right now?"

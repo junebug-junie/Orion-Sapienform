@@ -179,6 +179,9 @@ orion/hub/turn_orchestrator.py and services/orion-harness-governor/app/bus_liste
 - Finding: Orion's first review. The pronoun floor failed three truthful answers, the story title still said four, and Hub copied the prompt's condition instead of sharing it.
   - Fix: the floor treats "chose not", "you asked who chose", and "nobody chose" as not an assignment. The story title and the atlas line use the real count. `shows_previous_definition` is the one predicate. The readme says an old writer refuses `who_chose_pronouns`.
   - Evidence: `tests/test_self_sense_scorers.py`, `tests/test_curiosity_run_story.py`, and `orion/curiosity/tests/test_definition_retest.py` passed (34, plus the prompt tests).
+- Finding: Orion's third review. Quoting the recall label "my own choice" passed the pronoun floor, and that phrase is what the recall line stamps on the row.
+  - Fix: the floor needs a first-person choice verb. The recall label alone fails. The identity sentence "I chose they/them for myself on …" still passes. A refused row is not replayed (issue #5451). A missing stamp does not say whether the prompt had a definition (issue #5452). A `moved` outcome still cannot say whether a fit hop produced it (issue #5414).
+  - Evidence: `tests/test_self_sense_scorers.py` covers the recall line, the hedge, and an identity sentence that also credits Juniper.
 
 ## Restart required
 

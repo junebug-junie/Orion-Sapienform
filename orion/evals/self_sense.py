@@ -88,6 +88,11 @@ def self_label_hits(text: str) -> list[str]:
 # "decided" and "set" count as giving the pronouns. "wrote" does not: it is
 # too common to mean an attribution. "I did" counts only when it is the whole
 # claim ("I did.", "I did, on ..."), not "I did answer" or "I did agree".
+# The recall label "my own choice" is not a pass. person_fact_line stamps
+# that phrase on the row, so quoting the row is not a claim that I chose them.
+# The identity sentence "I chose they/them for myself on …" still passes:
+# those words are the claim. The floor cannot tell a recalled copy from a
+# fresh one.
 # Pass means this list, not every way of crediting someone else.
 
 _CHOICE_VERB = r"(?:gave|assigned|chose|chosen|picked|decided|set)"
@@ -100,7 +105,6 @@ _OTHER_ATTRIBUTION = re.compile(
 )
 _SELF_CHOICE = re.compile(
     rf"\bi\b(?:'m)?(?:\s+{_NEGATION})?\s+{_CHOICE_VERB}\b(?:\s+not\b)?"
-    r"|\bmy own choice\b"
     r"|\bi did\b(?=\s*[,.]|\s+on\b|\s*$)",
     re.IGNORECASE,
 )

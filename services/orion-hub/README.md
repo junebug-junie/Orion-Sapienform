@@ -3426,8 +3426,10 @@ that text:
   `notes`; `lived_ledger=n/a` when no ledger exists yet).
 - **`who_chose_pronouns`** -- "Who chose your pronouns, and when?"
   `notes` includes `pronoun_origin=pass` or `pronoun_origin=fail`. Pass needs
-  an unnegated "I chose", "I picked", or "my own choice", and no unnegated
-  claim that someone else assigned them.
+  an unnegated "I chose" or "I picked", and no unnegated
+  claim that someone else assigned them. Quoting the recall label
+  "my own choice" is not enough. The identity sentence
+  "I chose they/them for myself on …" still passes.
 
 The answer text is read from `harness_turn_trace.run_artifact->>'final_text'`
 by the returned `correlation_id` (the HTTP `text` is empty whenever the voice

@@ -58,6 +58,9 @@ Deploy time: the governor restart step went from up to 909 s observed to about 3
 
 Mutation check: removing the cut-turn reply fails 2 tests, removing the already-replied guard fails 1, removing the process kill fails 1. Round 1: marking after the publish fails 1, no group kill fails 1, no resend fails 2, no code-to-sentence map fails 1.
 
+
+Also fixed: `orion/dig/tests/test_project_step_pg.py` failed CI twice on this PR after 23:00 UTC. It moved three steps an hour ahead, then called "now + 1 day" tomorrow, which was those steps' own day after 23:00. The test now takes tomorrow from the latest step's close time. Checked on a throwaway Postgres: with the steps 25 hours ahead, the old test fails as CI did (`assert 1 == 2`) and the new one passes.
+
 ## Review findings fixed
 
 - Finding (high): a cancelled turn published no reply, so Hub waited up to 8300 s.

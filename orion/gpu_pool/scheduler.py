@@ -111,6 +111,16 @@ Rest mode (docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md):
      wait was a decision. No seat on a resting host is loaded or unloaded. A resting host's role that still answers is
      not in ``resting`` and serves as before. A run's hold on a role that went to rest is recalled and queues again
 
+Car session (docs/superpowers/specs/2026-12-18-body-session-gpu-yield.md):
+  B1 ``body_session``: a live car session. Sheddable leases (background, system, starved) that are not
+     operator and not a child are not granted, and they do not miss a deadline while the session is
+     live. A granted sheddable hold is recalled with reason body_session and urgent_preempt_grace_sec,
+     then re-queued in place. Chat, interactive, urgent, perception, operator and child leases stay.
+     A spared lease is not demand: it does not drain a swap seat and it does not block a child.
+     A queued, backlogged or retrying sheddable lease is marked once (YieldMark) so its reason is
+     body_session. False is the old behavior exactly. The session length is credited onto the deadline
+     by the runtime when the session ends, not by this function.
+
 Warm standby (2026-10-14, Juniper: "gpu2 should not sit idle while agent work exists"):
   W1 a swap seat with ``swap.standby: warm`` loads with no demand (SwapLoad reason="standby") once
      every role it evicts has no lease, none waiting, and none held for standby_after_idle_sec
@@ -130,7 +140,7 @@ from orion.gpu_pool.config import PoolConfig, RoleSpec
 from orion.gpu_pool.value_order import VALUE_PRIORITY, ValueOrderConfig, is_operator_class, sequence
 from orion.physiology.scale import H6_HOLD_CAP_PRIORITIES, SHEDDABLE as PREEMPTIBLE
 from orion.schemas.gpu_pool import BACKGROUND_MAX_HOLD as BACKGROUND_MAX_HOLD
-from orion.schemas.gpu_pool import URGENT_PREEMPT as PREEMPT
+from orion.schemas.gpu_pool import BODY_SESSION, URGENT_PREEMPT as PREEMPT
 
 ACTIVE = ("granted", "recalling")
 # The shed reason of a lease only a resting host could serve (rule R1). Readers know "shed:" as "not a failure".
@@ -246,6 +256,14 @@ class Requeue:
 
 
 @dataclass(frozen=True)
+class YieldMark:
+    """Name a sheddable lease as waiting out a live car session. Once, not every tick."""
+
+    lease_id: str
+    reason: str = BODY_SESSION
+
+
+@dataclass(frozen=True)
 class DeadLetter:
     lease_id: str
     reason: str
@@ -306,7 +324,7 @@ class Reordered:
 
 
 Decision = Union[Grant, Recall, Abort, Expire, Unavailable, Backlog, Requeue, DeadLetter, SwapLoad, SwapUnload,
-                 SwapBlocked, Serialized, Shed, Reordered]
+                 SwapBlocked, Serialized, Shed, Reordered, YieldMark]
 
 
 def _one_shot(cfg: PoolConfig, lease: LeaseView) -> bool:
@@ -596,6 +614,7 @@ def schedule(
     value: ValueOrderConfig | None = None,
     operator_last: bool = True,
     resting: Collection[str] | None = None,
+    body_session: bool = False,
 ) -> list[Decision]:
     """``seen_ctx``: each role's last-seen per-slot context, kept by the caller across restarts of
     the role. Used ONLY to decide "too big for this class" -- a briefly-down big role must not make
@@ -619,9 +638,13 @@ def schedule(
     reported as ``Reordered``. None or disabled: arrival order, exactly as before.
 
     ``operator_last``: operator-class background leases (evals) queue after every other background
-    lease (rule 6). False: plain arrival order for them too (the rollback, GPU_POOL_OPERATOR_LAST)."""
+    lease (rule 6). False: plain arrival order for them too (the rollback, GPU_POOL_OPERATOR_LAST).
+
+    ``body_session``: a live car session (B1). False is the old behavior exactly."""
     d = cfg.defaults
     out: list[Decision] = []
+    # B1 uses the original priority, same as U4: the urgent rollback must not make urgent sheddable.
+    original_priority = {l.lease_id: l.priority for l in leases}
     # U4, on the ORIGINAL priority (before the urgent rollback below rewrites urgent to background).
     shed_of = {l.lease_id: shed[l.priority] for l in leases
                if shed and l.hold_lease_id is None and l.priority in shed
@@ -655,6 +678,19 @@ def schedule(
     shed_of.update({lease_id: HOST_RESTING for lease_id in resting_held})
     rank = cfg.priority_rank
 
+    def _spared(lease: LeaseView) -> bool:
+        """B1: a sheddable non-operator non-child lease steps aside for the live car session."""
+        return bool(body_session) and lease.hold_lease_id is None and not lease.operator \
+            and original_priority.get(lease.lease_id, lease.priority) in PREEMPTIBLE
+
+    def deadline_hit(lease: LeaseView) -> str | None:
+        """Why this lease has missed its deadline, or None. A spared lease does not miss one."""
+        if lease.deadline_at is None or lease.deadline_at > now or _spared(lease):
+            return None
+        if lease.lease_id in resting_held:
+            return f"shed:{HOST_RESTING}"
+        return "deadline"
+
     # --- 1. timeouts that need no placement -----------------------------------------
     queued: list[LeaseView] = []
     children: list[LeaseView] = []
@@ -667,9 +703,9 @@ def schedule(
             out.append(Unavailable(lease.lease_id, f"shed:{HOST_RESTING}"))
             continue
         if lease.status == "retry_wait":
-            if lease.deadline_at is not None and lease.deadline_at <= now:
-                out.append(Unavailable(lease.lease_id, f"shed:{HOST_RESTING}" if lease.lease_id in resting_held
-                                       else "deadline"))
+            why = deadline_hit(lease)
+            if why is not None:
+                out.append(Unavailable(lease.lease_id, why))
             elif lease.hold_lease_id is not None and lease.hold_lease_id not in hold_by_id:
                 out.append(Unavailable(lease.lease_id, "hold_not_granted"))   # never re-queue for a gone run
             elif lease.not_before is None or lease.not_before <= now:
@@ -677,8 +713,9 @@ def schedule(
                 (children if lease.hold_lease_id else queued).append(lease)
             continue
         if lease.status == "queued" and lease.hold_lease_id is not None:
-            if lease.deadline_at is not None and lease.deadline_at <= now:
-                out.append(Unavailable(lease.lease_id, "deadline"))
+            why = deadline_hit(lease)
+            if why is not None:
+                out.append(Unavailable(lease.lease_id, why))
             elif lease.hold_lease_id not in hold_by_id:
                 out.append(Unavailable(lease.lease_id, "hold_not_granted"))
             else:
@@ -686,9 +723,9 @@ def schedule(
             continue
         if lease.status == "queued":
             too_big = _exceeds_class(cfg, roles, lease, seen_ctx or {})
-            if lease.deadline_at is not None and lease.deadline_at <= now:
-                out.append(Unavailable(lease.lease_id, f"shed:{HOST_RESTING}" if lease.lease_id in resting_held
-                                       else "deadline"))
+            why = deadline_hit(lease)
+            if why is not None:
+                out.append(Unavailable(lease.lease_id, why))
             elif too_big is not None:
                 # No card this class can use has a slot that big: say so now, naming the biggest,
                 # instead of queueing until the deadline for a placement that can never happen.
@@ -704,7 +741,8 @@ def schedule(
             else:
                 backlogged.append(lease)
         elif lease.status == "recalling" and lease.recall_by is not None and lease.recall_by <= now:
-            out.append(Abort(lease.lease_id, PREEMPT) if lease.reason == PREEMPT else Abort(lease.lease_id))
+            out.append(Abort(lease.lease_id, lease.reason) if lease.reason in (PREEMPT, BODY_SESSION)
+                       else Abort(lease.lease_id))
         elif lease.status in ACTIVE and lease.expires_at is not None and lease.expires_at <= now:
             out.append(Expire(lease.lease_id))
             expiring.add(lease.lease_id)
@@ -722,7 +760,9 @@ def schedule(
             continue
         if ctx.loaded(seat):
             # A resident owner that could actually run there wants its card back: the seat drains.
-            demand = [q for q in queued + backlogged if q.lease_id not in shed_of
+            # B1: a spared waiter is not demand. It must not drain this seat out from under
+            # urgent, perception, or operator work that is staying.
+            demand = [q for q in queued + backlogged if q.lease_id not in shed_of and not _spared(q)
                       and any(ctx.cfg.owns(q.work_class, ev) and ctx.fits(q, ev)
                               for ev in cfg.evicted_by(seat))]
             if not spec.operator_only and demand:
@@ -769,6 +809,10 @@ def schedule(
 
     # --- 3. grants: a run's own calls first, then owners on their own roles, then the rest
     order = _order(cfg, queued, now, value, operator_last)
+    # B1: sheddable work is not placed and is not demand. The child loop below still grants a
+    # call whose hold is granted this tick, so the node in flight can finish inside the grace.
+    if body_session:
+        order = [lease for lease in order if not _spared(lease)]
     granted: set[str] = set()
     granted_role: dict[str, str] = {}
     urgent_n = [sum(1 for l in active_now if l.hold_lease_id is None and l.priority == URGENT)]
@@ -818,7 +862,8 @@ def schedule(
     # steps back, and a call that has itself waited owner_gap_wait_sec goes (no unbounded run stall).
     owner_queue: dict[str, int] = {}
     if d.owner_gap_wait_sec:
-        for q in queued:
+        # order, not queued: a spared owner one-off is not in order, so it does not block a child.
+        for q in order:
             if q.kind == "request" and q.hold_lease_id is None and not capped(q):
                 role = next((r for r in cfg.classes[q.work_class].roles if cfg.owns(q.work_class, r)
                              and ctx.placeable(q, r) and ctx.free_for(q, r) > 0), None)
@@ -916,7 +961,8 @@ def schedule(
             l.priority == VALUE_PRIORITY and l.want_net is not None for l in order if l.lease_id in granted_role):
         arrival = {d_.lease_id: d_.role for d_ in schedule(cfg, roles, cards, leases, now, seen_ctx=seen_ctx,
                                                            guards=guards, shed=shed, frozen=frozen, value=None,
-                                                           operator_last=operator_last)
+                                                           operator_last=operator_last, resting=resting,
+                                                           body_session=body_session)
                    if isinstance(d_, Grant)}
         by_id = {l.lease_id: l for l in queued}
         displaced = [by_id[lid] for lid, r in arrival.items()
@@ -944,7 +990,7 @@ def schedule(
     def recall(lease: LeaseView, reason: str) -> None:
         if lease.lease_id not in recalled:
             recalled.add(lease.lease_id)
-            if reason == PREEMPT:
+            if reason in (PREEMPT, BODY_SESSION):
                 grace = d.urgent_preempt_grace_sec
             elif reason == "draining" and lease.kind == "hold" and lease.role in ctx.background_drain:
                 # H5: background owner waiting -> let the running node finish (own reason, so a
@@ -954,6 +1000,12 @@ def schedule(
             else:
                 grace = d.hold_clawback_grace_sec if lease.kind == "hold" else d.clawback_grace_sec
             out.append(Recall(lease.lease_id, now + timedelta(seconds=grace), reason))
+
+    # B1 first, so the reason is body_session rather than a seat limit that happened to fire the same tick.
+    if body_session:
+        for lease in active:
+            if lease.kind == "hold" and not lease.operator and original_priority.get(lease.lease_id, lease.priority) in PREEMPTIBLE:
+                recall(lease, BODY_SESSION)
 
     # R1: a run cannot go on where its host rests. Given back, it queues again in its place and starts after the wake.
     for lease in active:
@@ -1145,7 +1197,7 @@ def schedule(
             out.append(Unavailable(lease.lease_id, "no_serviceable_role"))
 
     # --- 6. swap seats ----------------------------------------------------------------
-    waiting = [q for q in order if q.lease_id not in granted] + backlogged
+    waiting = [q for q in order if q.lease_id not in granted] + [q for q in backlogged if not _spared(q)]
     for seat in swap_roles:
         spec = cfg.roles[seat]
         seat_cards = [cards[c] for c in spec.cards]
@@ -1204,6 +1256,14 @@ def schedule(
             continue
         blocked = _load_blocked(spec.swap.guards if spec.swap else [], seat_cards, now, guards)
         out.append(SwapBlocked(seat, *blocked) if blocked else SwapLoad(seat, "demand"))
+    # B1: name a sheddable lease once. Skip any lease this tick already moved (one transition).
+    if body_session:
+        moved = {d.lease_id for d in out if isinstance(d, (Grant, Recall, Abort, Expire, Unavailable, Backlog, Requeue, DeadLetter))}
+        for lease in leases:
+            if _spared(lease) and lease.status in ("queued", "backlogged", "retry_wait") \
+                    and lease.reason != BODY_SESSION and lease.lease_id not in moved:
+                out.append(YieldMark(lease.lease_id))
+                moved.add(lease.lease_id)
     return out
 
 

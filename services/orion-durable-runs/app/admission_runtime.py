@@ -83,9 +83,10 @@ from orion.schemas.journal_compose_run import JOURNAL_COMPOSE_WORKFLOW
 from app.admitted_self_sense_graph import build_admitted_self_sense_graph
 from app.graph import failed_turn_meta, finish_detail, recorded_turn_correlation_id, turn_correlation_id, urgent_detail
 from app.pool_hold import (
-    BACKGROUND_MAX_HOLD, HELD, URGENT_PREEMPT, WAITING as POOL_WAITING, PoolHolds, UnknownRoute,
+    BACKGROUND_MAX_HOLD, BODY_SESSION, HELD, URGENT_PREEMPT, WAITING as POOL_WAITING, PoolHolds, UnknownRoute,
     is_hold_ref, is_pool_trouble, hold_placement, ref_dict, refusal_is_terminal,
 )
+from orion.gpu_pool.body_session import extend_iso_deadline
 from app.run_acts import RunActEmitter
 from app.run_bids import HOLD_EVENT, RELEASE_EVENT, RunBidder
 from app.orion_day_graph import (
@@ -242,11 +243,16 @@ def _role_dsn(uri: str) -> str:
     )
 
 
-from app.admitted_graph import LISTENER_WAIT_HOLD_KEY, HoldLost
+from app.admitted_graph import LISTENER_WAIT_HOLD_KEY, HoldLost, HoldYielded
 
-# release() reasons of a pool take-back (HoldLost / HoldPreempted): the node goes straight back to
-# resource_wait, so a hold the pool already re-granted is kept for it.
-TAKEBACK_RELEASE_REASONS = frozenset({HoldLost.release_reason, URGENT_PREEMPT})
+# release() reasons of a pool take-back (HoldLost / HoldPreempted / HoldYielded): the node goes
+# straight back to resource_wait, so a hold the pool already re-granted is kept for it.
+TAKEBACK_RELEASE_REASONS = frozenset({HoldLost.release_reason, URGENT_PREEMPT, BODY_SESSION})
+
+
+def _in_place(reason: str | None) -> bool:
+    """A recall the pool re-queued in place: urgent work, or a live car session."""
+    return reason in (URGENT_PREEMPT, BODY_SESSION)
 
 
 class AdmissionRuntime:
@@ -258,6 +264,11 @@ class AdmissionRuntime:
         self.lock_pool = lock_pool
         self.store = store or DurableRunRegistryStore(pool)
         self.now = clock or (lambda: datetime.now(timezone.utc))
+        # run_id -> yielded_at iso. The graph interrupt drops a waiting update, so the stamp also
+        # lives here and in the run.yielded event. Cleared on the next grant.
+        self._body_yielded: dict[str, str] = {}
+        # Runs whose event log has no open yield. One history read per run, not one per grant.
+        self._body_yield_checked: set[str] = set()
         self.holds = holds or PoolHolds(runner._bus, source=settings.service_name)
         # Body economy A5: want-family runs open an act at their first grant, close it at terminal.
         self.acts = RunActEmitter(
@@ -802,6 +813,93 @@ class AdmissionRuntime:
                 "hold": {"request_id": request_id, "lease_id": hold.get("lease_id"),
                          "retry_at": retry_at, "refusals": refusals}}
 
+    def _yielded_map(self) -> dict[str, str]:
+        found = getattr(self, "_body_yielded", None)
+        if found is None:
+            found = {}
+            self._body_yielded = found
+        return found
+
+    def _yield_checked(self) -> set[str]:
+        found = getattr(self, "_body_yield_checked", None)
+        if found is None:
+            found = set()
+            self._body_yield_checked = found
+        return found
+
+    async def _stored_open_yield(self, run_id: str) -> str | None:
+        """The open run.yielded stamp, if a later run.yield_resumed has not closed it.
+
+        Fake stores without ``history`` return None. A restart then keeps the in-memory stamp
+        only when this process wrote it.
+        """
+        history = getattr(self.store, "history", None)
+        if history is None:
+            return None
+        try:
+            rows = await history(run_id, limit=40)
+        except Exception:  # noqa: BLE001 -- a stamp we cannot read is the same as none
+            logger.warning("durable_yield_history_failed run=%s", run_id)
+            return None
+        for payload in reversed(rows or []):
+            if not isinstance(payload, dict):
+                continue
+            event = payload.get("event")
+            if event == "run.yield_resumed":
+                return None
+            if event == "run.yielded":
+                return (payload.get("detail") or {}).get("yielded_at")
+        return None
+
+    async def _open_yield(self, state) -> str | None:
+        run_id = state["run_id"]
+        stamped = (state.get("hold") or {}).get("yielded_at") or self._yielded_map().get(run_id)
+        if stamped:
+            return stamped
+        if run_id in self._yield_checked():
+            return None
+        found = await self._stored_open_yield(run_id)
+        if found:
+            self._yielded_map()[run_id] = found
+            return found
+        self._yield_checked().add(run_id)
+        return None
+
+    async def _stamp_yield(self, state, lease_id: str | None) -> str:
+        """First sight of body_session. Later sights keep the same instant."""
+        existing = await self._open_yield(state)
+        if existing:
+            self._yielded_map()[state["run_id"]] = existing
+            return existing
+        stamped = self.now().isoformat()
+        self._yielded_map()[state["run_id"]] = stamped
+        try:
+            await self.store.record_event(state["run_id"], "run.yielded", {
+                "lease_id": lease_id, "reason": BODY_SESSION, "yielded_at": stamped,
+            }, event_id=f"yielded:{lease_id}:{stamped}")
+        except Exception:  # noqa: BLE001 -- the memory stamp still credits this process
+            logger.warning("durable_yield_stamp_failed run=%s lease=%s", state["run_id"], lease_id)
+        return stamped
+
+    async def _clear_yield(self, state) -> dict | None:
+        """On the grant after a yield, add the wait to the admission deadline and close the stamp."""
+        stamped = await self._open_yield(state)
+        if not stamped:
+            return None
+        admission = dict(state.get("admission") or {})
+        deadline = admission.get("deadline_at")
+        if deadline:
+            admission["deadline_at"] = extend_iso_deadline(deadline, stamped, self.now())
+        self._yielded_map().pop(state["run_id"], None)
+        self._yield_checked().add(state["run_id"])
+        try:
+            await self.store.record_event(state["run_id"], "run.yield_resumed", {
+                "yielded_at": stamped, "deadline_at": admission.get("deadline_at"),
+            }, event_id=f"yield_resumed:{state['run_id']}:{stamped}")
+        except Exception:  # noqa: BLE001
+            logger.warning("durable_yield_resume_failed run=%s", state["run_id"])
+        return admission if deadline else None
+
     async def lease(self, state) -> tuple[str, dict]:
         """resource_wait: what the pool says about the run's hold right now."""
         hold = state.get("hold") or {}
@@ -832,16 +930,27 @@ class AdmissionRuntime:
                 await acts.on_grant(state, granted)
             if (bids := getattr(self, "bids", None)) is not None:
                 bids.on_grant(run_id, self.now())
-            return GRANTED, {"status": "admitted", "lease": ref, "hold": _without_backoff(hold)}
+            resumed = await self._clear_yield(state)
+            granted_update = {"status": "admitted", "lease": ref, "hold": _without_backoff(hold)}
+            granted_update["hold"].pop("yielded_at", None)
+            if resumed is not None:
+                granted_update["admission"] = resumed
+            return GRANTED, granted_update
         if reply.status in POOL_WAITING:
             self._checked[run_id] = time.monotonic()   # just read: the poll fallback starts from here
+            if reply.reason == BODY_SESSION:
+                stamped = await self._stamp_yield(state, hold.get("lease_id"))
+                return WAITING, {**waiting, "hold": {**hold, "yielded_at": stamped}}
             return WAITING, waiting
         if reply.status == "recall":
-            if reply.reason == URGENT_PREEMPT and await self._await_requeue(hold["lease_id"], reply):
-                # Paused for an urgent run and back in line in its original place: wait for it again.
-                await self._record_preempted(state, hold["lease_id"], reply.grant.generation if reply.grant else None,
-                                             reply.grant.role if reply.grant else None, reply)
-                return WAITING, waiting
+            if _in_place(reply.reason) and await self._await_requeue(hold["lease_id"], reply):
+                # Paused in place: urgent work, or a live car session. Wait for the same hold.
+                if reply.reason == URGENT_PREEMPT:
+                    await self._record_preempted(state, hold["lease_id"], reply.grant.generation if reply.grant else None,
+                                                 reply.grant.role if reply.grant else None, reply)
+                    return WAITING, waiting
+                stamped = await self._stamp_yield(state, hold.get("lease_id"))
+                return WAITING, {**waiting, "hold": {**hold, "yielded_at": stamped}}
             # Recalled before the run started: give the seat back now and queue afresh.
             await self._end_hold(state, hold["lease_id"], None, "recalled_before_start")
             return GONE, {**waiting, "hold": None}
@@ -890,6 +999,7 @@ class AdmissionRuntime:
         """What a mid-node pool answer that is no longer "yours at this generation" means for the node.
 
         * re-queued for an urgent run -> HoldPreempted;
+        * re-queued for a live car session -> HoldYielded;
         * re-queued for any other reason (a recall past its grace: max_hold, owner reclaim, unlend;
           a lost heartbeat), or already re-granted at a newer generation -> HoldLost: same hold,
           the run waits for it again. Not an attempt;
@@ -901,6 +1011,8 @@ class AdmissionRuntime:
         detail = f"{reply.status}" + (f":{reply.reason}" if reply.reason else "")
         if reply.status in POOL_WAITING and reply.reason == URGENT_PREEMPT:
             return HoldPreempted(f"gpu_hold_preempted:{lease['lease_id']}")
+        if reply.status in POOL_WAITING and reply.reason == BODY_SESSION:
+            return HoldYielded(f"gpu_hold_yielded:{lease['lease_id']}")
         if reply.status in POOL_WAITING or reply.status in HELD:
             return HoldLost(f"gpu_hold_lost:{detail}")
         reason = str(reply.reason or reply.status)
@@ -925,7 +1037,10 @@ class AdmissionRuntime:
         beat = await self._beat(lease, state.get("admission"))
         if beat is not None and beat.status == "recall":
             # Already being recalled: never start a long turn on it. Not a failed attempt either way.
-            if beat.reason == URGENT_PREEMPT and await self._await_requeue(lease["lease_id"], beat):
+            if _in_place(beat.reason) and await self._await_requeue(lease["lease_id"], beat):
+                if beat.reason == BODY_SESSION:
+                    await self._stamp_yield(state, lease["lease_id"])
+                    raise HoldYielded(f"gpu_hold_yielded_before_start:{lease['lease_id']}")
                 raise HoldPreempted(f"gpu_hold_preempted_before_start:{lease['lease_id']}")
             # Any other recall (or a pool that never re-queued it): give it back now, queue afresh.
             await self._end_hold(state, lease["lease_id"], lease, "recalled_before_start")
@@ -949,7 +1064,10 @@ class AdmissionRuntime:
         # one question's share), so one hung step cannot hold the GPU for the whole run's budget.
         timeout = float(state.get("node_timeout_sec") or state["brief"]["timeout_sec"])
         deadline = state["admission"].get("deadline_at")
-        if deadline:
+        # The grant that moves admission.deadline_at has not happened yet. Clamping to the old
+        # one turns a yielded run into an immediate WorkflowDeadline.
+        yielding = await self._open_yield(state) is not None
+        if deadline and not yielding:
             timeout = min(timeout, max(0, (datetime.fromisoformat(deadline)-self.now()).total_seconds()))
         # The reason the harness cancel carries (orion/harness/stop_reason.py). A lost/recalled hold,
         # an operator control or a worker shutdown stops the turn from outside; the attempt's own time
@@ -984,11 +1102,11 @@ class AdmissionRuntime:
                             recalled_max_hold = True
                             break
                         wait = min(PREEMPT_POLL_SEC, steady) \
-                            if beat.status == "recall" and beat.reason == URGENT_PREEMPT \
+                            if beat.status == "recall" and _in_place(beat.reason) \
                             else steady
         except TimeoutError as exc:
             stop_reason = "durable_attempt_timeout"
-            if deadline and self.now() >= datetime.fromisoformat(deadline):
+            if deadline and not yielding and self.now() >= datetime.fromisoformat(deadline):
                 raise WorkflowDeadline("workflow_deadline") from exc
             raise
         finally:
@@ -1007,7 +1125,7 @@ class AdmissionRuntime:
                 try:
                     return await self._settled(work, lease, state.get("admission"))
                 except TimeoutError as exc:
-                    if deadline and self.now() >= datetime.fromisoformat(deadline):
+                    if deadline and not yielding and self.now() >= datetime.fromisoformat(deadline):
                         raise WorkflowDeadline("workflow_deadline") from exc
                     raise
             raise HoldRecalled("gpu_hold_recalled_max_hold")
@@ -1015,7 +1133,7 @@ class AdmissionRuntime:
         try:
             return await self._settled(work, lease, state.get("admission"))
         except TimeoutError as exc:
-            if deadline and self.now() >= datetime.fromisoformat(deadline):
+            if deadline and not yielding and self.now() >= datetime.fromisoformat(deadline):
                 raise WorkflowDeadline("workflow_deadline") from exc
             raise
 
@@ -1044,7 +1162,7 @@ class AdmissionRuntime:
                 reply = None
             if reply is not None and not is_pool_trouble(reply):
                 if reply.status in POOL_WAITING:
-                    return reply.reason == URGENT_PREEMPT
+                    return _in_place(reply.reason)
                 if reply.status != "recall":
                     return False
             left = end - time.monotonic()
@@ -1109,7 +1227,7 @@ class AdmissionRuntime:
         the pool still grants it; a recalled hold is released right here (the boundary its
         clawback grace waits for) and a lost one is ended; either way None. Never waits."""
         deadline = state["admission"].get("deadline_at")
-        if deadline and self.now() >= datetime.fromisoformat(deadline):
+        if deadline and self.now() >= datetime.fromisoformat(deadline) and not await self._open_yield(state):
             raise WorkflowDeadline("workflow_deadline")
         row = await self.store.get_run(state["run_id"])
         if row.get("control"):
@@ -1161,11 +1279,14 @@ class AdmissionRuntime:
                 and reply.status in HELD and reply.grant is not None \
                 and lease is not None and reply.grant.generation != lease["generation"]
             if reply is not None and (reply.status in POOL_WAITING or regranted) and not is_pool_trouble(reply):
+                kept = {**_without_backoff(hold), "lease_id": lease_id}
                 if lease and reply.status in POOL_WAITING and reply.reason == URGENT_PREEMPT:
                     await self._record_preempted(state, lease_id, lease["generation"], lease.get("role"), reply)
+                elif reply.status in POOL_WAITING and reply.reason == BODY_SESSION:
+                    kept["yielded_at"] = await self._stamp_yield(state, lease_id)
                 elif lease:
                     await self._record_lost(state, lease, reply.status, reply.reason)
-                return {"lease": None, "hold": {**_without_backoff(hold), "lease_id": lease_id}}
+                return {"lease": None, "hold": kept}
         await self._end_hold(state, lease_id, lease, reason)
         return {"lease": None, "hold": None}
 
@@ -1485,7 +1606,8 @@ class AdmissionRuntime:
                 snap = await graph.aget_state(cfg)
                 state = dict(snap.values)
             deadline = self._driver_deadline(workflow, state)
-            if deadline and self.now() >= deadline:
+            # Open yield: admission.deadline_at is still the pre-session one. The grant extends it.
+            if deadline and self.now() >= deadline and not await self._open_yield(state):
                 released = await self.release(state, "deadline")
                 error = self._deadline_error(workflow)
                 if workflow == DREAM_CARRY_WORKFLOW and state.get("last_error"):

@@ -39,6 +39,8 @@ from orion.schemas.hardware_watch import (
     HARDWARE_WATCH_INCIDENT_CHANNEL, HARDWARE_WATCH_REFLEX_SHED_CHANNEL, HardwareWatchIncidentV1,
     HardwareWatchReflexShedV1,
 )
+from orion.gpu_pool.body_session import BODY_STATE_CHANNEL
+from orion.schemas.physical_body import PhysicalBodyStateV1
 
 from app.controller_alert import build_fault_request, build_perception_request, make_notify_alert
 from app.guards import GuardReader
@@ -200,6 +202,16 @@ async def _guards_forever(reader: GuardReader) -> None:
                 await asyncio.wait_for(_stop.wait(), timeout=_settings.guard_refresh_sec)
             except asyncio.TimeoutError:
                 pass
+
+
+async def _on_body_state(env: BaseEnvelope) -> None:
+    """Body state -> yield long GPU jobs while the car session is live. Does not command the car."""
+    try:
+        state = PhysicalBodyStateV1.model_validate(env.payload or {})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("gpu_pool_body_state_invalid err=%s", str(exc)[:300])
+        return
+    runtime.note_body_state(state, runtime.now())
 
 
 async def _on_incident(env: BaseEnvelope) -> None:
@@ -390,7 +402,8 @@ async def lifespan(app: FastAPI):
         perception_alert_held_sec_per_hour=_settings.perception_alert_held_sec_per_hour,
         perception_realert_sec=_settings.perception_realert_sec,
         event_stream=event_sink,
-        short_system_cap_armed=_settings.short_system_cap_armed)
+        short_system_cap_armed=_settings.short_system_cap_armed,
+        body_session_yield=_settings.body_session_yield)
     # Stage 5.7: every swap seat with a launch block is actuated; pause_actuation is the only stop.
     logger.info("gpu_pool_actuation mode=%s seats=%s", _settings.mode, sorted(runtime.actuated) or "none")
     from orion.gpu_pool.short_system_cap import below_system_hold_floor, SYSTEM_MAX_HOLD_FLOOR_SEC
@@ -431,8 +444,13 @@ async def lifespan(app: FastAPI):
     reflex = Hunter(_cfg(), handler=_on_reflex_shed, patterns=[HARDWARE_WATCH_REFLEX_SHED_CHANNEL])
     await reflex.start_background()
     _chassis.append(reflex)
+    body = Hunter(_cfg(), handler=_on_body_state, patterns=[BODY_STATE_CHANNEL])
+    await body.start_background()
+    _chassis.append(body)
     logger.info("gpu_pool_shed enabled=%s orion_shed_enabled=%s channels=%s", _settings.shed_enabled,
                 _settings.orion_shed_enabled, [HARDWARE_WATCH_INCIDENT_CHANNEL, HARDWARE_WATCH_REFLEX_SHED_CHANNEL])
+    logger.info("gpu_pool_body_session_yield enabled=%s channel=%s", _settings.body_session_yield,
+                BODY_STATE_CHANNEL)
     _stop.clear()
     if any(spec.swap and spec.swap.guards for spec in cfg.roles.values()):
         _tasks.append(asyncio.create_task(_guards_forever(GuardReader(cabinet_url=_settings.cabinet_url))))

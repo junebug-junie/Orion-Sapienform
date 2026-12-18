@@ -49,6 +49,7 @@ def _service_code_publishes_channel() -> bool:
 def test_substrate_runtime_reads_body_state_and_is_named() -> None:
     consumers = list(_channel_entry().get("consumer_services") or [])
     assert "orion-substrate-runtime" in consumers
+    assert "orion-gpu-pool" in consumers
     assert "*" not in consumers
 
 

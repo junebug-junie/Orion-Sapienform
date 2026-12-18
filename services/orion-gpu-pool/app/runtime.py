@@ -36,10 +36,14 @@ from orion.gpu_pool.priority_ceiling import (TURN_CAP_EXEMPT_CLASSES, TURN_CAPPA
 from orion.gpu_pool.config import PoolConfig, launch_digest
 from orion.gpu_pool.discovery import Probe, resolve_roles
 from orion.gpu_pool.lease_graph import FINAL, InvalidTransition, initial_state, transition
+from orion.embodiment.physical_body_freshness import newer as body_state_newer
+from orion.gpu_pool.body_session import body_session_yields
+from orion.physiology.scale import SHEDDABLE
+from orion.schemas.physical_body import PhysicalBodyStateV1
 from orion.gpu_pool.scheduler import (
     BACKGROUND_MAX_HOLD,
     Abort, Backlog, CardLive, DeadLetter, Expire, Grant, LeaseView, Recall, Requeue, RoleLive,
-    Reordered, Serialized, Shed, SwapBlocked, SwapLoad, SwapUnload, Unavailable, hold_cap, queue_position, schedule,
+    Reordered, Serialized, Shed, SwapBlocked, SwapLoad, SwapUnload, Unavailable, YieldMark, hold_cap, queue_position, schedule,
     resting_classes,
 )
 from orion.gpu_pool.value_order import ValueOrderConfig, is_operator_class
@@ -55,6 +59,7 @@ from orion.gpu_pool.controller_health import ControllerHealth
 from orion.gpu_pool.perception_load import PerceptionLoad
 from orion.rest_mode.store import RestReader
 from orion.schemas.gpu_pool import (
+    BODY_SESSION,
     GPU_ACTUATE_KIND, GPU_POOL_ACTUATE_REQUEST_CHANNEL, GPU_POOL_EVENT_CHANNEL, GPU_POOL_EVENT_KIND,
     GPU_POOL_STATE_CHANNEL, GPU_POOL_STATE_KIND,
     DiscoveredRoleV1, GpuActuateResultV1, GpuActuateV1, GpuCardStateV1, GpuLeaseGrantV1, GpuLeaseReplyV1,
@@ -186,6 +191,7 @@ class PoolRuntime:
                  perception_alert_held_sec_per_hour: float = 3360.0,
                  perception_realert_sec: float = 21600.0,
                  value_order: ValueOrderConfig | None = None, operator_last: bool = True,
+                 body_session_yield: bool = True,
                  event_stream: Callable[[BaseEnvelope], Awaitable[Any]] | None = None,
                  short_system_cap_armed: bool = False):
         if mode not in POOL_MODES:
@@ -206,6 +212,17 @@ class PoolRuntime:
         # Rest mode (orion/rest_mode): hosts powered down on purpose, re-read once per tick.
         self._rest = RestReader()
         self.resting_hosts: frozenset[str] = frozenset()
+        # Car session (B1): long sheddable jobs step aside while the body session is live.
+        # False is the rollback. The listener may still note state; schedule() is called with it off.
+        self.body_session_yield = bool(body_session_yield)
+        self._body_reading: tuple[PhysicalBodyStateV1, datetime] | None = None
+        self._body_yield_since: datetime | None = None
+        # Falling-edge credit that has not finished. Cleared only after every selected lease
+        # is extended (or given up). A retry skips leases already in ``_body_yield_credited``.
+        self._body_yield_delta: timedelta | None = None
+        self._body_yield_targets: list[str] | None = None
+        self._body_yield_credited: set[str] = set()
+        self._body_yield_attempts: dict[str, int] = {}
         # Attention patch 3b: the background class is served by value (None: arrival order).
         self.value_order = value_order
         # Leased evals (2026-11-12): operator-class background leases queue behind all of Orion's own.
@@ -827,9 +844,121 @@ class PoolRuntime:
                 await self.publish_state()
                 self._phase("publish_state", t)
 
+    def note_body_state(self, state: PhysicalBodyStateV1, received_at: datetime) -> None:
+        """Remember the newest body state. Outbox replay of an older observed_at is dropped.
+
+        One assignment, so a tick cannot see a state from one message and a clock from another.
+        """
+        current = self._body_reading
+        if current is not None and not body_state_newer(current[0], state):
+            return
+        self._body_reading = (state, received_at)
+
+    def body_session_live(self) -> bool:
+        """The yield is on and the newest state is a fresh live session that has not expired."""
+        if not self.body_session_yield:
+            return False
+        reading = self._body_reading
+        if reading is None:
+            return False
+        state, received_at = reading
+        return body_session_yields(state, now=self.now(), last_received_at=received_at)
+
+    @staticmethod
+    def _lease_gets_body_credit(row: dict) -> bool:
+        """A live sheddable non-operator lease with a deadline. Children included. The others stay."""
+        if row.get("operator") or row.get("priority") not in SHEDDABLE:
+            return False
+        if row.get("status") not in ("queued", "granted", "recalling", "backlogged", "retry_wait"):
+            return False
+        return row.get("deadline_at") is not None
+
+    async def _credit_body_session(self, delta: timedelta) -> bool:
+        """Add the session length onto each selected lease. True when every one is done.
+
+        The set of leases is fixed on the first try. A later try skips a lease already extended,
+        so the wait is not added twice. A rejected extend is tried again, up to three times, then
+        given up so one dead thread cannot hold the clock. An exception is the same shape: the
+        others still run, and the failed lease is tried on the next tick.
+        """
+        if delta.total_seconds() <= 0:
+            return True
+        if self._body_yield_targets is None:
+            try:
+                rows = await self.store.live_leases()
+            except Exception:
+                logger.exception("gpu_pool_body_session_credit_failed")
+                return False
+            self._body_yield_targets = [row["lease_id"] for row in rows if self._lease_gets_body_credit(row)]
+        pending = [lid for lid in self._body_yield_targets if lid not in self._body_yield_credited]
+        if not pending:
+            return True
+        try:
+            rows = await self.store.live_leases()
+        except Exception:
+            logger.exception("gpu_pool_body_session_credit_failed")
+            return False
+        by_id = {row["lease_id"]: row for row in rows}
+        finished = True
+        for lease_id in pending:
+            row = by_id.get(lease_id)
+            if row is None or not self._lease_gets_body_credit(row):
+                self._body_yield_credited.add(lease_id)
+                continue
+            deadline = row["deadline_at"]
+            if isinstance(deadline, str):
+                deadline = datetime.fromisoformat(deadline)
+            try:
+                result = await self._resume(lease_id, {
+                    "type": "extend_deadline",
+                    "deadline_at": (deadline + delta).isoformat(),
+                })
+            except Exception:
+                logger.exception("gpu_pool_body_session_credit_failed lease=%s", lease_id)
+                finished = False
+                continue
+            if result is None:
+                tries = self._body_yield_attempts.get(lease_id, 0) + 1
+                self._body_yield_attempts[lease_id] = tries
+                if tries >= 3:
+                    logger.warning("gpu_pool_body_session_credit_gave_up lease=%s", lease_id)
+                    self._body_yield_credited.add(lease_id)
+                else:
+                    finished = False
+                continue
+            self._body_yield_credited.add(lease_id)
+        return finished
+
+    def _clear_body_credit(self) -> None:
+        self._body_yield_since = None
+        self._body_yield_delta = None
+        self._body_yield_targets = None
+        self._body_yield_credited = set()
+        self._body_yield_attempts = {}
+
+    async def _body_session_for_schedule(self) -> bool:
+        """Rising edge starts the credit clock. Falling edge credits before this tick places work.
+
+        The clock stays until every selected lease has been extended. Until then this tick still
+        schedules as a live session, so a deadline that passed during the session is not an
+        Unavailable on the tick the credit missed.
+        """
+        live = self.body_session_live()
+        if not live and self._body_yield_since is not None and self._body_yield_delta is None:
+            self._body_yield_delta = self.now() - self._body_yield_since
+        pending = False
+        if self._body_yield_delta is not None:
+            pending = not await self._credit_body_session(self._body_yield_delta)
+            if not pending:
+                self._clear_body_credit()
+        if live and self._body_yield_since is None:
+            self._body_yield_since = self.now()
+        return live or pending
+
     async def _schedule_and_apply(self) -> None:
         rows = []
         t = time.monotonic()
+        body_session = await self._body_session_for_schedule()
         live = await self.store.live_leases()
         self._phase("live_leases", t)
         for row in live:
@@ -848,7 +977,7 @@ class PoolRuntime:
                              seen_ctx=self._ctx_seen, guards=self.guard_states, shed=shed.blocked,
                              frozen=(self.actuated if self.paused is not None else frozenset()) | set(self._reconciling),
                              value=self.value_order, operator_last=self.operator_last,
-                             resting=self._resting_roles())
+                             resting=self._resting_roles(), body_session=body_session)
         self._phase("schedule", t)
         self._phases["decisions"] = self._phases.get("decisions", 0) + len(decisions)
         swaps: set[tuple] = set()
@@ -867,6 +996,9 @@ class PoolRuntime:
                 if isinstance(d, Serialized):
                     serialized.add((d.lease_id, d.reason))
                     await self._report_serialized(d, by_id.get(d.lease_id))
+                    continue
+                if isinstance(d, YieldMark):
+                    await self._resume(d.lease_id, {"type": "mark_yield", "reason": BODY_SESSION})
                     continue
                 if isinstance(d, (SwapLoad, SwapUnload, SwapBlocked)):
                     # Keep the key _swap actually reported under: it may rewrite the decision

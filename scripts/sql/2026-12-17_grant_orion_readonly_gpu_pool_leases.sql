@@ -17,8 +17,12 @@
 --   - orion-durable-runs.admission (most families): a shadow bid. The outcome is not obeyed; a deferred want still
 --     gets its hold.
 --   - ...admission.binding (curiosity investigate, consult turns, intention carry) and ...admission.reading.binding
---     (reading): an obeyed bid. A deferred run is held (run.economy_held) and bids again. It reaches the pool when a
---     later bid is funded, when the market gives no answer, or at the end of its family's window anyway.
+--     (reading): an obeyed bid. A deferred run is held (run.economy_held) and bids again. It reaches the pool when
+--     the market reserves capacity and the net is positive (verdict queued_at_pool: the ledger stays deferred, and
+--     the pool's own queue is the queue), when a later bid is funded, when the market gives no answer, or at the
+--     end of its family's window anyway. The why is durable_resource_events event run.economy_admitted, at
+--     payload->'detail'->>'verdict'. A row here is the seat. outcome=funded is not the only way a binding want
+--     got capacity.
 --   So a lease with a want_id says which run held the seat, not that the market funded it. Only durable-run holds
 --   carry it. One-shot model calls (kind 'request': chat, fast, metacog, judge) never bid; join them to a turn by
 --   turn_correlation_id.

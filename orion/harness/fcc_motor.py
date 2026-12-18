@@ -1407,6 +1407,10 @@ async def run_fcc_turn(
                 correlation_id, resume_key, session_plan.resume, session_plan.resumes, session_plan.reason,
                 drive_kwargs.get("context_seed_chars", 0), len(session_plan.carry),
             )
+            # The decision above is made before the CLI starts. The drive compares it
+            # with the session id the CLI's result event reports.
+            drive_kwargs["requested_session_id"] = session_plan.session_id
+            drive_kwargs["resume_requested"] = bool(session_plan.resume)
     argv = build_claude_argv(
         claude_bin=claude_bin,
         model_id=model_id,
@@ -1578,8 +1582,11 @@ async def _resume_held_final(
         self_report_tool_scope=self_report_tool_scope,
     )
     # Own start time, so the resumed final's spawn/first-event timings are its own process's.
+    # Override the outer plan: this process is `--resume <held session>`, and copying
+    # drive_kwargs would record the spawn's session instead.
     resume_kwargs = {**drive_kwargs, "prompt": note, "context_seed_chars": seed_chars,
-                     "started": time.monotonic()}
+                     "started": time.monotonic(),
+                     "requested_session_id": session_id, "resume_requested": True}
     held_meta = held_final.get("metadata") or {}
     resume_record: Dict[str, Any] = {
         "session_id": session_id,
@@ -2073,12 +2080,40 @@ async def _drive_fcc_turn(
     workspace: str,
     context_seed_chars: int = 0,
     task_anchor_chars: int = 0,
+    requested_session_id: Optional[str] = None,
+    resume_requested: bool = False,
 ) -> AsyncIterator[Dict[str, object]]:
     """Read one turn's stream-json and yield Orion frames. Shared by spawn and warm modes."""
     steps_seen = 0
     accumulated = ""
     claude_session_id: Optional[str] = None
+    # Set only from a `result` event. Assistant events also carry session_id and
+    # still update claude_session_id; they are not proof the CLI continued.
+    reported_session_id: Optional[str] = None
     served_model: Optional[str] = None
+
+    def _stamp_continuation(meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Attach requested-vs-reported session ids. Empty when this drive named no session."""
+        out = dict(meta or {})
+        if requested_session_id is None and not resume_requested:
+            return out
+        from orion.harness.session_resume import continuation_record
+
+        record = continuation_record(
+            requested_session_id,
+            reported_session_id,
+            asked_to_resume=bool(resume_requested),
+        )
+        logger.info(
+            "fcc_session_continued corr=%s requested=%s reported=%s continued=%s",
+            correlation_id,
+            record["requested_session_id"] or "-",
+            record["reported_session_id"] or "-",
+            record["continued"],
+        )
+        out["session_continuation"] = record
+        return out
+
     exit_code = 1
     # Estimated chars currently in the model's context, NOT a lifetime total:
     # rebased to the post-compaction size on every CLI `compact_boundary`.
@@ -2154,7 +2189,9 @@ async def _drive_fcc_turn(
                         correlation_id, accumulated, pre_block_answer, False, rule="ceiling",
                     )
                 ) or None,
-                "metadata": {"fcc_served_model": served_model, "fcc_result_seen": False},
+                "metadata": _stamp_continuation(
+                    {"fcc_served_model": served_model, "fcc_result_seen": False}
+                ),
             }
 
         while True:
@@ -2196,7 +2233,9 @@ async def _drive_fcc_turn(
                     # known (see the identical carry-forward on the ceiling-
                     # exceeded and line-limit error yields below, and the
                     # authoritative one on the "final"/fcc_nonzero_exit yields).
-                    "metadata": {"fcc_served_model": served_model, "fcc_result_seen": saw_result},
+                    "metadata": _stamp_continuation(
+                        {"fcc_served_model": served_model, "fcc_result_seen": saw_result}
+                    ),
                 }
                 return
             except asyncio.LimitOverrunError as exc:
@@ -2206,7 +2245,9 @@ async def _drive_fcc_turn(
                     "error": f"fcc stream line exceeded read limit: {exc}",
                     "error_code": "fcc_stream_line_limit",
                     "llm_response": (await _resolve_cut_answer(correlation_id, accumulated, pre_block_answer, saw_result)) or None,
-                    "metadata": {"fcc_served_model": served_model, "fcc_result_seen": saw_result},
+                    "metadata": _stamp_continuation(
+                        {"fcc_served_model": served_model, "fcc_result_seen": saw_result}
+                    ),
                 }
                 return
 
@@ -2320,11 +2361,11 @@ async def _drive_fcc_turn(
                     "error_code": FCC_CONTEXT_CEILING_ERROR_CODE,
                     "steps_seen": steps_seen,
                     "llm_response": (await _resolve_cut_answer(correlation_id, accumulated, pre_block_answer, saw_result)) or None,
-                    "metadata": {
+                    "metadata": _stamp_continuation({
                         "fcc_served_model": served_model,
                         "fcc_compactions": compactions,
                         "fcc_degenerate_compactions": degenerate_compactions,
-                    },
+                    }),
                 }
                 return
 
@@ -2359,6 +2400,9 @@ async def _drive_fcc_turn(
                 claude_session_id = sid
             if ptype == "result":
                 saw_result = True
+                # A result that omits session_id leaves reported empty, even when an
+                # earlier assistant event carried the id we asked for.
+                reported_session_id = sid
             if ptype == "assistant":
                 seen_model = _served_model_from_assistant(parsed)
                 if seen_model:
@@ -2366,11 +2410,15 @@ async def _drive_fcc_turn(
 
         exit_code = await io.wait()
     except FileNotFoundError:
-        yield {
+        missing = {
             "type": "error",
             "error": f"claude binary not found: {getattr(io, 'claude_bin', 'claude')!r}",
             "error_code": "fcc_spawn_failed",
         }
+        stamped = _stamp_continuation()
+        if stamped:
+            missing["metadata"] = stamped
+        yield missing
         return
     except asyncio.CancelledError:
         # A governor restart cuts the turn: the CLI must not keep writing to the sandbox once
@@ -2419,7 +2467,7 @@ async def _drive_fcc_turn(
     stderr_snippet = await io.stderr_snippet()
 
     duration_ms = int((time.monotonic() - started) * 1000)
-    metadata = {
+    metadata = _stamp_continuation({
         "fcc_model_label": label,
         # Real served model, when the CLI's stream-json "assistant" events
         # echoed one back (see _served_model_from_assistant). None when the
@@ -2442,7 +2490,7 @@ async def _drive_fcc_turn(
         "fcc_spawn_mode": io.mode,
         "fcc_spawn_or_acquire_ms": init_ms,
         "fcc_first_event_ms": first_event_ms,
-    }
+    })
 
     if pre_block_answer is not None:
         resolved = turn_end_review.keep_answer(

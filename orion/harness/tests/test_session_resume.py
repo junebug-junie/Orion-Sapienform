@@ -440,3 +440,204 @@ async def test_motor_sends_the_task_plus_digest_and_stamps_the_reason(tmp_path, 
     final = [f for f in frames if f["type"] == "final"][0]
     assert final["metadata"]["session_resume"]["reason"] == "compacted_transcript"
     assert final["metadata"]["session_resume"]["carry_chars"] == len(plan.carry)
+    # A fresh session id is not a continue, even when the CLI reports that same id.
+    assert final["metadata"]["session_continuation"] == {
+        "requested_session_id": "sid-new",
+        "reported_session_id": "sid-new",
+        "continued": False,
+    }
+
+
+def test_continuation_is_true_only_when_a_resume_reports_the_same_id():
+    same = sr.continuation_record(" sid-a ", "sid-a", asked_to_resume=True)
+    assert same == {
+        "requested_session_id": "sid-a",
+        "reported_session_id": "sid-a",
+        "continued": True,
+    }
+    other = sr.continuation_record("sid-a", "sid-b", asked_to_resume=True)
+    assert other["continued"] is False and other["reported_session_id"] == "sid-b"
+    fresh = sr.continuation_record("sid-a", "sid-a", asked_to_resume=False)
+    assert fresh["continued"] is False and fresh["requested_session_id"] == "sid-a"
+    blank = sr.continuation_record("  ", "", asked_to_resume=True)
+    assert blank == {
+        "requested_session_id": None,
+        "reported_session_id": None,
+        "continued": False,
+    }
+    missing = sr.continuation_record("sid-a", None, asked_to_resume=True)
+    assert missing["continued"] is False and missing["reported_session_id"] is None
+
+
+def test_a_transcript_cut_mid_line_still_resumes_that_session(tmp_path, monkeypatch):
+    """SIGKILL can cut the JSONL mid-line. The file still exists, so the retry resumes it.
+
+    The digest skips the broken line and still sees the tool call that finished."""
+    monkeypatch.delenv("HARNESS_FCC_RESUME_COMPACT_MAX_CHARS", raising=False)
+    first = sr.plan_attempt("run-cut", home=tmp_path)
+    path = _real_transcript(tmp_path, first.session_id)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(
+            '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"cut",'
+            '"name":"Bash","input":{"command":"gh pr diff 99"}'
+        )
+    plan = sr.plan_attempt("run-cut", home=tmp_path, window_chars=1_000_000)
+    assert plan.resume is True and plan.session_id == first.session_id
+    argv = build_claude_argv(
+        claude_bin="claude", model_id="m", prompt="THE TASK", correlation_id="c", session_plan=plan,
+    )
+    assert argv[argv.index("--resume") + 1] == first.session_id
+    digest = sr.transcript_digest(path, 20000)
+    assert "gh pr diff 1" in digest
+    assert "gh pr diff 99" not in digest
+
+
+def _resume_plan(session_id: str, *, resume: bool) -> sr.ResumePlan:
+    return sr.ResumePlan(
+        session_id=session_id, resume=resume, resumes=1 if resume else 0,
+        reason="resumed_after_running" if resume else "first_attempt", token="tok",
+    )
+
+
+async def _run_with_plan(monkeypatch, lines, plan, *, returncode=0, resume_key="run-cont", outputs=None):
+    """Drive run_fcc_turn with a fixed resume plan and one or more fake CLI processes."""
+    import asyncio as _asyncio
+
+    from orion.harness import fcc_motor as motor
+    from orion.harness.tests.test_fcc_motor_cancel import _FakeProc
+
+    monkeypatch.setattr(motor, "_preflight_fcc_server", lambda *a, **k: None)
+    monkeypatch.setattr(motor, "load_fcc_env", lambda _p: {"MODEL_CHAT": "x"})
+    monkeypatch.setattr(motor, "label_to_claude_model_id", lambda *_a, **_k: "llamacpp/chat")
+    monkeypatch.setattr(motor, "_maybe_render_mcp_config", lambda **_k: None)
+    if plan is not None:
+        monkeypatch.setattr(sr, "plan_attempt", lambda key, **kw: plan)
+    spawned: list = []
+    batches = outputs if outputs is not None else [lines]
+
+    async def fake_exec(*args, **_kw):
+        spawned.append(args)
+        batch = batches[len(spawned) - 1]
+        return _FakeProc(batch, hang=False, returncode=returncode)
+
+    monkeypatch.setattr(_asyncio, "create_subprocess_exec", fake_exec)
+    kwargs = dict(
+        prompt="REVIEW THESE PRS", correlation_id="corr-cont", workspace="/tmp",
+        fcc_server_url="http://127.0.0.1:8082", auth_token="tok", claude_bin="claude",
+        timeout_sec=300.0,
+    )
+    if resume_key is not None:
+        kwargs["resume_key"] = resume_key
+    frames = [f async for f in motor.run_fcc_turn(**kwargs)]
+    return frames, spawned
+
+
+def _terminal(frames):
+    ends = [f for f in frames if f["type"] in ("final", "error")]
+    assert len(ends) == 1
+    return ends[0]
+
+
+@pytest.mark.asyncio
+async def test_a_result_from_another_session_is_not_a_continue(monkeypatch):
+    plan = _resume_plan("sid-asked", resume=True)
+    frames, spawned = await _run_with_plan(monkeypatch, [
+        json.dumps({"type": "result", "result": "Review done.", "session_id": "sid-other"}),
+    ], plan)
+    argv = list(spawned[0])
+    assert argv[argv.index("--resume") + 1] == "sid-asked"
+    final = _terminal(frames)
+    assert final["type"] == "final" and final["llm_response"] == "Review done."
+    assert final["metadata"]["session_continuation"] == {
+        "requested_session_id": "sid-asked",
+        "reported_session_id": "sid-other",
+        "continued": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_matching_result_session_is_a_continue(monkeypatch):
+    plan = _resume_plan("sid-asked", resume=True)
+    frames, _spawned = await _run_with_plan(monkeypatch, [
+        json.dumps({"type": "result", "result": "Review done.", "session_id": "sid-asked"}),
+    ], plan)
+    final = _terminal(frames)
+    assert final["type"] == "final"
+    assert final["metadata"]["session_continuation"]["continued"] is True
+    assert final["metadata"]["session_continuation"]["reported_session_id"] == "sid-asked"
+
+
+@pytest.mark.asyncio
+async def test_an_assistant_session_id_is_not_proof_the_cli_continued(monkeypatch):
+    """The result event is the proof. An earlier assistant event carrying the asked id is not."""
+    plan = _resume_plan("sid-asked", resume=True)
+    frames, _spawned = await _run_with_plan(monkeypatch, [
+        json.dumps({
+            "type": "assistant", "session_id": "sid-asked",
+            "message": {"content": [{"type": "text", "text": "still working"}]},
+        }),
+        json.dumps({"type": "result", "result": "Review done."}),
+    ], plan)
+    final = _terminal(frames)
+    assert final["metadata"]["claude_session_id"] == "sid-asked"
+    assert final["metadata"]["session_continuation"] == {
+        "requested_session_id": "sid-asked",
+        "reported_session_id": None,
+        "continued": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_killed_turn_with_no_result_did_not_continue(monkeypatch):
+    plan = _resume_plan("sid-asked", resume=True)
+    frames, _spawned = await _run_with_plan(monkeypatch, [
+        json.dumps({
+            "type": "assistant", "session_id": "sid-asked",
+            "message": {"content": [{"type": "text", "text": "still working"}]},
+        }),
+    ], plan, returncode=-9)
+    end = _terminal(frames)
+    assert end["type"] == "error"
+    assert end["metadata"]["session_continuation"] == {
+        "requested_session_id": "sid-asked",
+        "reported_session_id": None,
+        "continued": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_turn_with_no_resume_key_records_no_continuation(monkeypatch):
+    frames, _spawned = await _run_with_plan(monkeypatch, [
+        json.dumps({"type": "result", "result": "hello", "session_id": "sid-chat"}),
+    ], plan=None, resume_key=None)
+    final = _terminal(frames)
+    assert "session_continuation" not in final["metadata"]
+
+
+@pytest.mark.asyncio
+async def test_a_held_resume_records_the_session_that_process_asked_to_continue(monkeypatch):
+    """The inner `--resume` must not inherit the outer plan's session id."""
+    from orion.harness import session_resume as session_resume_mod
+
+    monkeypatch.setattr(session_resume_mod, "find_transcript", lambda _home, _sid: Path(__file__))
+    plan = _resume_plan("sid-asked", resume=True)
+    call = "<tool_call><function=Bash></tool_call>"
+    frames, spawned = await _run_with_plan(
+        monkeypatch, [], plan,
+        outputs=[
+            [json.dumps({"type": "result", "result": call, "session_id": "sid-held"})],
+            [json.dumps({"type": "result", "result": "picked up", "session_id": "sid-held"})],
+        ],
+    )
+    assert len(spawned) == 2
+    first = list(spawned[0])
+    second = list(spawned[1])
+    assert first[first.index("--resume") + 1] == "sid-asked"
+    assert second[second.index("--resume") + 1] == "sid-held"
+    final = _terminal(frames)
+    assert final["type"] == "final" and final["llm_response"] == "picked up"
+    assert final["metadata"]["session_continuation"] == {
+        "requested_session_id": "sid-held",
+        "reported_session_id": "sid-held",
+        "continued": True,
+    }

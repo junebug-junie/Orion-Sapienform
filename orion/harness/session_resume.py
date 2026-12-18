@@ -88,6 +88,38 @@ class ResumePlan:
         return out
 
 
+def continuation_record(
+    requested: str | None,
+    reported: str | None,
+    *,
+    asked_to_resume: bool,
+) -> dict[str, Any]:
+    """Whether the CLI continued the session this attempt asked for.
+
+    ``requested`` is the id passed to ``--resume`` or ``--session-id``.
+    ``reported`` is the id on the CLI's ``result`` event only. An assistant
+    event's session id is not evidence the process continued: the result is
+    the event the CLI emits when the turn finished in that session.
+    ``continued`` is true only when this attempt asked to resume and both ids
+    are present and equal. A fresh ``--session-id`` records the ids with
+    ``continued`` false. A missing or blank id is stored as None.
+    """
+
+    def _id(value: str | None) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
+
+    req = _id(requested)
+    rep = _id(reported)
+    return {
+        "requested_session_id": req,
+        "reported_session_id": rep,
+        "continued": bool(asked_to_resume and req and rep and req == rep),
+    }
+
+
 def claude_home() -> Path:
     from orion.fcc.context_budget import orion_fcc_claude_config_dir
 

@@ -490,6 +490,18 @@ def _hydrated_definition_kwargs(motor: Any) -> dict[str, Any]:
         out["self_definition_entry_id"] = entry.strip()
     if isinstance(version, int) and not isinstance(version, bool):
         out["self_definition_hydrated_version"] = version
+    # Same spread as the definition stamp: every motor-backed HarnessRunV1 copies
+    # this helper. A second call site is how a field gets left off one path.
+    # The governor cut reply does not use this helper; that turn has no CLI result.
+    raw_continuation = getattr(motor, "session_continuation", None)
+    if isinstance(raw_continuation, dict) and isinstance(raw_continuation.get("continued"), bool):
+        requested = raw_continuation.get("requested_session_id")
+        reported = raw_continuation.get("reported_session_id")
+        out["session_continuation"] = {
+            "requested_session_id": requested if isinstance(requested, str) and requested else None,
+            "reported_session_id": reported if isinstance(reported, str) and reported else None,
+            "continued": raw_continuation["continued"],
+        }
     return out
 
 

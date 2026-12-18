@@ -621,3 +621,12 @@ class HarnessRunV1(BaseModel):
     # reading whichever definition is current at score time.
     self_definition_entry_id: str | None = None
     self_definition_hydrated_version: int | None = None
+    # Whether the CLI continued the session this attempt passed to --resume.
+    # requested_session_id is that id (or the id passed to --session-id).
+    # reported_session_id is the id on the CLI result event. continued is true
+    # only when this attempt asked to resume and the two ids are present and
+    # equal. None when the turn named no session: chat, a governor cut before
+    # the CLI reported a result, or a governor that predates the field.
+    # Query run_artifact->'session_continuation'->>'continued'.
+    # No consumer validates this model with extra="forbid", so old readers drop the key.
+    session_continuation: dict[str, Any] | None = None

@@ -91,6 +91,8 @@ from app.models import (
     OrionDockerCallSQL,
     OrionHostReachCensusSQL,
     OrionProjectSQL,
+    OrionProjectIdeaSQL,
+    OrionProjectChoiceSQL,
     OrionWantEventSQL,
     OrionTurnStepSQL,
     ClaudeToolCallLogSQL,
@@ -159,9 +161,13 @@ from app.models.orion_record import (
     orion_turn_step_row,
 )
 from app.models.orion_project import orion_project_row, prepare_project_write
+from app.models.orion_project_shelf import (
+    orion_project_choice_row, orion_project_idea_row, prepare_idea_write,
+)
 from app.models.orion_want import orion_want_event_row
 from orion.schemas.docker_door import DockerDoorCallV1, HostReachCensusV1
 from orion.schemas.orion_project import OrionProjectV1
+from orion.schemas.orion_project_shelf import OrionProjectChoiceV1, OrionProjectIdeaV1
 from orion.schemas.orion_want import OrionWantEventV1
 from orion.schemas.harness_finalize import HarnessRunStepV1
 from orion.schemas.physiology_want import WantDecisionV1
@@ -633,6 +639,8 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "OrionTurnStepSQL": (OrionTurnStepSQL, HarnessRunStepV1),
     "OrionHostReachCensusSQL": (OrionHostReachCensusSQL, HostReachCensusV1),
     "OrionProjectSQL": (OrionProjectSQL, OrionProjectV1),
+    "OrionProjectIdeaSQL": (OrionProjectIdeaSQL, OrionProjectIdeaV1),
+    "OrionProjectChoiceSQL": (OrionProjectChoiceSQL, OrionProjectChoiceV1),
     "OrionWantEventSQL": (OrionWantEventSQL, OrionWantEventV1),
     "ClaudeToolCallLogSQL": (ClaudeToolCallLogSQL, ClaudeToolCallV1),
     "LlmCallUsageSQL": (LlmCallUsageSQL, LlmCallUsageV1),
@@ -2187,6 +2195,9 @@ def _write_row(sql_model_cls, data: dict) -> bool:
             # Live open is the bus event, not PsqlStore.insert. Assign the slot here,
             # under the same advisory lock, before the merge writes the row.
             filtered_data = prepare_project_write(sess, filtered_data)
+        elif sql_model_cls is OrionProjectIdeaSQL:
+            # A redelivered idea or scope event is empty where a later start filled the row.
+            filtered_data = prepare_idea_write(sess, filtered_data)
 
         try:
             if sql_model_cls is ChatHistoryLogSQL:
@@ -2444,6 +2455,8 @@ async def _write(
                 orion_turn_step_row(obj) if sql_model_cls is OrionTurnStepSQL else
                 orion_host_reach_census_row(obj) if sql_model_cls is OrionHostReachCensusSQL else
                 orion_project_row(obj) if sql_model_cls is OrionProjectSQL else
+                orion_project_idea_row(obj) if sql_model_cls is OrionProjectIdeaSQL else
+                orion_project_choice_row(obj) if sql_model_cls is OrionProjectChoiceSQL else
                 orion_want_event_row(obj) if sql_model_cls is OrionWantEventSQL else
                 obj.model_dump() if hasattr(obj, "model_dump") else obj.dict())
         # Cockpit markers (step_index < 0) are not durable audit rows.

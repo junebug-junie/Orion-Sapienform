@@ -4433,6 +4433,26 @@ channels:
     since: "2026-12-05"
     description: "One Orion project row on open or close (folder under /mnt/orion-fcc/projects/<id>/). Bus mirror; list reads Postgres as orion_readonly."
 
+  - name: "orion:dig:project_idea"
+    kind: "event"
+    schema_id: "OrionProjectIdeaV1"
+    message_kind: "orion.project_idea.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-18"
+    description: "One idea on the project shelf (title, why, card). No folder and no slot. sql-writer merges orion_project_idea. Experience is the closed step, not this channel."
+
+  - name: "orion:dig:project_choice"
+    kind: "event"
+    schema_id: "OrionProjectChoiceV1"
+    message_kind: "orion.project_choice.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-18"
+    description: "One choosing turn's record: what was shown, the order, the pick or nothing, and whether the turn changed a row. sql-writer inserts orion_project_choice."
+
   # Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md). dig want
   # publishes one event per spoke / changed / dropped; sql-writer appends it to orion_want_event.
   - name: "orion:dig:want"

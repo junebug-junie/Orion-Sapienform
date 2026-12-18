@@ -49,7 +49,8 @@ CONCERN_ID_PATTERN = r"^[0-9a-f]{16}$"
 
 # One value per adapter. ``letter_thread`` is declared so the letter adapter is one file plus one map entry
 # (acceptance check S-1.9). ``project_step`` is the Swing B project-folder carry (slice 2).
-IntentionSource = Literal["turn_promise", "letter_thread", "project_step"]
+# ``project_choice`` is the choosing turn (issue #5273).
+IntentionSource = Literal["turn_promise", "letter_thread", "project_step", "project_choice"]
 IntentionRoute = Literal["chat_thread", "next_letter", "notes_only"]
 
 

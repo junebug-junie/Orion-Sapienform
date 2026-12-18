@@ -441,13 +441,15 @@ async def accept_paint(
     turn_id: str,
     prompt: str,
     now: datetime,
+    lookup: Callable[[str], Any] | None = None,
 ) -> dict[str, Any]:
     """Check the cap, submit, then insert, all under the day lock.
 
     A second ask waits until this one commits, so it sees the row or a full
-    day before it spends a diffusion run.     A refused submit is not inserted.
+    day before it spends a diffusion run. A refused submit is not inserted.
     ``http_409`` with no row means durable-runs already has this run and the
-    notice never committed. Insert the notice, and report it as already queued.
+    notice never committed. A timeout is the same when ``lookup`` finds that
+    run. Insert the notice, and report it as already queued.
     """
     turn_id = (turn_id or "").strip()
     clipped = clip_prompt(prompt)
@@ -465,6 +467,10 @@ async def accept_paint(
             return _refused("day_cap", turn_id, clipped, count=count)
         request = build_paint_run(turn_id, clipped, now)
         reason = await submit(request)
+        if isinstance(reason, str) and reason.startswith("unreachable:") and lookup is not None:
+            found = await lookup(request.run_id)
+            if isinstance(found, dict) and not found.get("_missing"):
+                reason = "http_409"
         if reason not in (None, "http_409"):
             logger.info("paint_not_accepted turn=%s run=%s reason=%s", turn_id, request.run_id, reason)
             return _refused("not_accepted", turn_id, clipped, detail=reason, run_id=request.run_id)
@@ -531,8 +537,12 @@ async def post_paint(body: PaintAsk, request: Request) -> dict[str, Any]:
     async def submit(run: DurableRunRequestV1) -> str | None:
         return await asyncio.to_thread(post_run, settings.HUB_CURIOSITY_DURABLE_RUNS_URL, run)
 
+    async def lookup(run_id: str) -> dict[str, Any] | None:
+        return await asyncio.to_thread(fetch_run, settings.HUB_CURIOSITY_DURABLE_RUNS_URL, run_id)
+
     return await accept_paint(
         store, submit, turn_id=body.turn_id, prompt=body.prompt, now=datetime.now(timezone.utc),
+        lookup=lookup,
     )
 
 

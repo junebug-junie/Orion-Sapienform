@@ -316,6 +316,45 @@ def test_a_refused_submit_is_not_inserted_and_a_conflict_without_a_row_is_alread
     assert len(failed_calls) == 1 and len(conflict_calls) == 1
 
 
+def test_a_timeout_inserts_the_notice_when_the_run_is_already_there():
+    async def go():
+        store = MemoryPaintStore()
+        calls, submit = _submit("unreachable:TimeoutError")
+        seen = []
+
+        async def lookup(run_id):
+            seen.append(run_id)
+            return {"status": "running", "run_id": run_id}
+
+        body = await accept_paint(
+            store, submit, turn_id=TURN, prompt="a blue stair", now=TODAY, lookup=lookup,
+        )
+        return body, store, seen, calls
+
+    body, store, seen, calls = _run(go())
+    assert body["status"] == "already_queued" and body["run_id"] == calls[0].run_id
+    assert seen == [calls[0].run_id]
+    assert list(store.rows) == [calls[0].run_id]
+
+
+def test_a_timeout_with_no_run_does_not_insert():
+    async def go():
+        store = MemoryPaintStore()
+        calls, submit = _submit("unreachable:TimeoutError")
+
+        async def lookup(_run_id):
+            return {"_missing": True}
+
+        body = await accept_paint(
+            store, submit, turn_id=TURN, prompt="a blue stair", now=TODAY, lookup=lookup,
+        )
+        return body, store, calls
+
+    body, store, calls = _run(go())
+    assert body["status"] == "refused" and body["detail"] == "unreachable:TimeoutError"
+    assert store.rows == {} and len(calls) == 1
+
+
 def test_the_day_cap_is_refused_before_submit_and_submit_holds_the_lock():
     async def go():
         store = MemoryPaintStore()

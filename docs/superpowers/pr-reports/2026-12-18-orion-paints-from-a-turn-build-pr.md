@@ -24,7 +24,7 @@ No epic ticket was found. Searched open and closed issues for paint, painting, d
 - orion-notify stores a dedupe key and still sends a second email. This commits an attempt mark before it calls notify, and does not fix notify: issue #5386.
 - A paint notice can enter the topic-foundry concept corpus, because that query does not skip a chat row whose source is `orion_paint`. This pull request does not change that query: issue #5435.
 - A notice sent before the chat row exists is not rewritten when the row arrives. This pull request keeps the design's send rule: issue #5454.
-- A timed-out submit that is never asked again can leave a run with no notice. A later 409 for that turn now inserts the row. Nothing scans for the rest: issue #5455.
+- A timed-out submit now looks up the deterministic run id. If that run exists, Hub inserts the notice and says already queued. A crash after durable-runs accepts and before that lookup can still leave a run with no notice. Nothing scans in the background: issue #5455.
 
 ## What this changes
 
@@ -37,7 +37,7 @@ In a turn, Orion can run `orion.dig paint "<prompt>"`. Hub queues the existing p
 - It does not teach orion-notify to honor a dedupe key. That remains issue #5386.
 - It does not keep a paint notice out of the topic-foundry concept corpus. That is issue #5435.
 - It does not redraw the Hub thread on a browser refresh. The page does not put any older thread back on screen. The notice is stored in chat history, so the next turn can read it. Email is the copy that arrives if the tab is closed.
-- A crash after durable-runs accepts the run and before the notice row commits can leave a run with no notice. The next ask for that turn gets HTTP 409 and does not insert a row.
+- A crash after durable-runs accepts the run and before the lookup or the notice insert can leave a run with no notice. A timeout whose lookup finds the run inserts the row. A 409 with no row inserts it too. A crash before that lookup is still issue #5455.
 - The row-level proof that an asked picture does not become clock continuity ran on a throwaway Postgres. It did not run on the live database.
 - The first live chat-and-email pair is not verified. No picture was queued on the running system, and no email was sent. The browser was not exercised against live Hub.
 
@@ -141,6 +141,14 @@ ORION_VISUAL_TEST_DATABASE_URL='postgresql://postgres:visual_test_only@127.0.0.1
   python -m pytest -p no:cacheprovider -q \
   services/orion-thought/tests/test_visual_steps_db.py::test_an_asked_picture_does_not_become_clock_continuity_or_last_success
 1 passed in 2.71s
+
+cd services/orion-hub && python -m pytest -p no:cacheprovider -q tests/test_paint_notice.py
+28 passed, 11 warnings in 0.97s
+(the two new tests: a timeout whose lookup finds the run inserts the notice; a timeout whose lookup is missing does not)
+
+python -m pytest -p no:cacheprovider -q \
+  services/orion-thought/tests/test_visual_steps.py::test_an_asked_picture_opens_its_act_at_generate_and_keeps_it_through_an_empty_caption
+1 passed in 2.06s
 ```
 
 ## Evals run
@@ -188,6 +196,12 @@ No image was built. No service was restarted. The browser was not opened against
 - Finding (CI): `orion_paint_notice` had no writer in `config/integration/postgres_table_writers.yaml`.
   - Fix: orion-hub writes it (INSERT, UPDATE, SELECT), ref `paint_routes.py`.
   - Evidence: `scripts/check_postgres_table_writers.py --require-base` ok. 36 passed in `tests/test_check_postgres_table_writers.py`.
+- Finding: a submit that times out can leave a picture painting with the dig saying `not queued`.
+  - Fix: after `unreachable:`, Hub looks up that run id. If the payload is a run, the reason becomes `http_409`, the notice is inserted, and the dig says already queued. A missing run still refuses and inserts nothing.
+  - Evidence: `test_a_timeout_inserts_the_notice_when_the_run_is_already_there` and `test_a_timeout_with_no_run_does_not_insert`. 28 passed.
+- Finding: an asked picture that fails the caption might never file `thought.painting` / `make`.
+  - Fix: no production change. The act opens at the first real generation and stays open through an empty caption. Abandon closes it. The correlation id is the turn id.
+  - Evidence: `test_an_asked_picture_opens_its_act_at_generate_and_keeps_it_through_an_empty_caption`. 1 passed.
 
 ## Restart required
 

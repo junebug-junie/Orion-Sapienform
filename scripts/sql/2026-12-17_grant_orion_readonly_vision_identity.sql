@@ -9,10 +9,11 @@
 --
 -- Left out of vision_individual: centroid, face_centroid and still_box (embeddings and a picture box), and their
 -- counts and times (centroid_n, face_n, still_since, still_last, updated_at). The appearance tables are a later ask.
--- vision_individual_pair_verdict.face_cosine is one number per pair, not an embedding. It is Orion's own guess, stored
--- on a walkway "same person?" face-pair card when the card opened (orion_ask.evidence_refs "face_cosine:<sim>"),
--- before Juniper answered; a split stores its face match too. Every other verdict leaves it NULL: a "who is this?"
--- or story card, a same-name link, a handoff card (its cosine compares two stories' crops, a different number).
+-- vision_individual_pair_verdict.face_cosine is one number per pair, not an embedding. On a "same person?" answer it
+-- is Orion's own guess, stored on the card when it opened (orion_ask.evidence_refs "face_cosine:<sim>"), before
+-- Juniper answered. When the card stored none, and on every handoff card (whose stored cosine compares two stories'
+-- crops), it is recomputed from the two face centroids at answer time, or NULL when either has none. Before 2026-11-03
+-- every verdict was recomputed. A split stores its own face match. A same-name link is always NULL.
 -- vision_individual.label_copied true: the name was copied from a name Juniper typed for another id in the same
 -- group of her "same" verdicts (vision_individuals.py _propagate_label); label_ask_id is the card she typed it on.
 -- A copy follows the newest typed name in its group, and is cleared when the last "same" link to it is undone.

@@ -18,7 +18,7 @@ No epic. These are two standing read grants, decided in Orion's consults 77690f0
 
 ## What this changes
 
-Orion can query `orion_scope.vision_individual`, `orion_scope.vision_individual_pair_verdict` and `orion_scope.gpu_pool_leases`. They can see which ids share a label, Juniper's same/different verdicts, and which durable runs held a seat on each lane, with the net their shadow bid got (the market's outcome is not obeyed, so a deferred want still gets its hold). The grants were applied live on 2026-12-17 at 22:30Z, after Juniper's yes. This PR puts the files on main, so the live blind check keeps them in place.
+Orion can query `orion_scope.vision_individual`, `orion_scope.vision_individual_pair_verdict` and `orion_scope.gpu_pool_leases`. They can see which ids share a label, Juniper's same/different verdicts, and which durable runs held a seat on each lane, with the net their bid got. Most bids are shadow, so a deferred want still gets its hold. For the binding families (curiosity investigate, consult turns, intention carry, reading), a deferred run is held and bids again. The grant file says which producer is which. The grants were applied live on 2026-12-17 at 22:30Z, after Juniper's yes. This PR puts the files on main, so the live blind check keeps them in place.
 
 ## What this does not do
 

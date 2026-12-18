@@ -12,10 +12,14 @@
 -- durable_admission_runs.request stays closed: it holds prompts.
 --
 -- What some columns mean (Orion's review of PR #5372, read 2026-12-18):
--- * want_id is the durable run's own run_id (services/orion-durable-runs/app/run_bids.py want_for_run). The run bids in
---   the want market in shadow (want_ledger.shadow is true on every row): the bid sets want_net, which orders the
---   pool's background queue, but its outcome is not obeyed. A "deferred" want still gets its hold. So want_id says
---   which run held the seat and what the market thought of it, not that the market funded it. Only durable-run holds
+-- * want_id is the durable run's own run_id (services/orion-durable-runs/app/run_bids.py want_for_run). Its net
+--   (want_net) orders the pool's background queue. want_ledger.shadow is true on every row, so read the producer:
+--   - orion-durable-runs.admission (most families): a shadow bid. The outcome is not obeyed; a deferred want still
+--     gets its hold.
+--   - ...admission.binding (curiosity investigate, consult turns, intention carry) and ...admission.reading.binding
+--     (reading): an obeyed bid. A deferred run is held (run.economy_held) and bids again. It reaches the pool when a
+--     later bid is funded, when the market gives no answer, or at the end of its family's window anyway.
+--   So a lease with a want_id says which run held the seat, not that the market funded it. Only durable-run holds
 --   carry it. One-shot model calls (kind 'request': chat, fast, metacog, judge) never bid; join them to a turn by
 --   turn_correlation_id.
 -- * operator is true only for a hold an operator takes through the pool's control verb "hold" (holder

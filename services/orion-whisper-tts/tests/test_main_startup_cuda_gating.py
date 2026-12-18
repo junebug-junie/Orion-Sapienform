@@ -171,6 +171,7 @@ def test_health_endpoint_reports_cuda_state(monkeypatch):
     'status: ok' the whole time. This is the fix, tested directly against
     the real FastAPI route function, not a reimplementation of it."""
     module, _ = _load_main_module(monkeypatch, cuda_available=False)
+    monkeypatch.setattr(module, "gpu_opens_in_a_new_process", lambda: True)
     module.settings.tts_use_gpu = True
     module.settings.cuda_watchdog_enabled = True
 
@@ -226,3 +227,131 @@ def test_watchdog_disabled_flag_suppresses_the_task_even_with_gpu_on(monkeypatch
         await module.shutdown()
 
     asyncio.run(_run())
+
+
+def _health_body(module) -> dict:
+    import json
+
+    return json.loads(bytes(asyncio.run(module.health()).body))
+
+
+def test_gpu_lost_while_torch_still_says_true_is_seen(monkeypatch):
+    """Issue #5345, the real fault: this process's torch said True for 42 hours
+    after the container lost the GPU."""
+    module, fake_torch = _load_main_module(monkeypatch, cuda_available=True)
+    monkeypatch.setattr(module, "gpu_opens_in_a_new_process", lambda: False)
+    module.settings.tts_use_gpu = True
+    assert fake_torch.cuda.is_available() is True
+    assert _health_body(module)["cuda_available"] is False
+
+
+def test_startup_gives_the_watchdog_the_new_process_check(monkeypatch):
+    """The watchdog that startup() really starts must fire on that same fault."""
+    module, _ = _load_main_module(monkeypatch, cuda_available=True)
+    module.settings.tts_use_gpu = True
+    module.settings.cuda_watchdog_enabled = True
+    monkeypatch.setattr(module.settings, "cuda_watchdog_poll_sec", 0.01)
+    answers = [True]  # fine at boot, lost after
+    monkeypatch.setattr(
+        module, "gpu_opens_in_a_new_process", lambda: answers.pop() if answers else False
+    )
+    restarts = []
+    monkeypatch.setattr(module, "restart_process", lambda: restarts.append(1))
+    bus_cls, _bus = _fake_bus_cls()
+    monkeypatch.setattr(module, "OrionBusAsync", bus_cls)
+
+    async def _hang(*a, **k):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(module, "listener_worker", _hang)
+    monkeypatch.setattr(module, "stt_listener_worker", _hang)
+
+    async def _run():
+        await module.startup()
+        await asyncio.wait_for(module.cuda_watchdog_task, timeout=5.0)
+        await module.shutdown()
+
+    asyncio.run(_run())
+    assert restarts == [1]
+    assert module._heartbeat_details() == {"cuda_available": False}
+
+
+def test_startup_without_a_gpu_never_restarts(monkeypatch):
+    """The restart that follows a permanent loss must be the last one."""
+    module, _ = _load_main_module(monkeypatch, cuda_available=False)
+    module.settings.tts_use_gpu = True
+    module.settings.cuda_watchdog_enabled = True
+    monkeypatch.setattr(module.settings, "cuda_watchdog_poll_sec", 0.01)
+    monkeypatch.setattr(module, "gpu_opens_in_a_new_process", lambda: False)
+    restarts = []
+    monkeypatch.setattr(module, "restart_process", lambda: restarts.append(1))
+    bus_cls, _bus = _fake_bus_cls()
+    monkeypatch.setattr(module, "OrionBusAsync", bus_cls)
+
+    async def _hang(*a, **k):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(module, "listener_worker", _hang)
+    monkeypatch.setattr(module, "stt_listener_worker", _hang)
+
+    async def _run():
+        await module.startup()
+        await asyncio.sleep(0.5)
+        assert not module.cuda_watchdog_task.done()
+        await module.shutdown()
+
+    asyncio.run(_run())
+    assert restarts == []
+
+
+def test_one_bad_probe_at_boot_does_not_turn_the_watchdog_off(monkeypatch):
+    module, _ = _load_main_module(monkeypatch, cuda_available=True)
+    answers = [True, False]
+    monkeypatch.setattr(module, "gpu_opens_in_a_new_process", lambda: answers.pop())
+    assert asyncio.run(module._gpu_worked_at_boot()) is True
+
+
+def test_a_boot_check_that_cannot_run_trusts_torch(monkeypatch):
+    def _no_tool():
+        raise FileNotFoundError("nvidia-smi")
+
+    for torch_says in (True, False):
+        module, _ = _load_main_module(monkeypatch, cuda_available=torch_says)
+        monkeypatch.setattr(module, "gpu_opens_in_a_new_process", _no_tool)
+        assert asyncio.run(module._gpu_worked_at_boot()) is torch_says
+
+
+def test_the_container_healthcheck_fails_when_the_gpu_is_lost(monkeypatch):
+    """Runs the compose file's own pattern on the real /health bytes."""
+    import re
+
+    compose = (SERVICE_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    pattern = re.search(r"/health \| grep -q '(.+?)'", compose).group(1).replace('\\"', '"')
+    module, _ = _load_main_module(monkeypatch, cuda_available=True)
+    module.settings.tts_use_gpu = True
+    for opens, healthy in ((True, True), (False, False)):
+        monkeypatch.setattr(module, "gpu_opens_in_a_new_process", lambda o=opens: o)
+        body = bytes(asyncio.run(module.health()).body).decode()
+        assert (pattern in body) is healthy
+
+
+def test_health_says_unknown_when_the_check_cannot_run(monkeypatch):
+    module, _ = _load_main_module(monkeypatch, cuda_available=True)
+
+    def _no_tool():
+        raise FileNotFoundError("nvidia-smi")
+
+    monkeypatch.setattr(module, "gpu_opens_in_a_new_process", _no_tool)
+    module.settings.tts_use_gpu = True
+    assert _health_body(module)["cuda_available"] is None
+
+
+def test_torch_false_counts_even_when_nvidia_smi_is_missing(monkeypatch):
+    """No tool to ask with is not a reason to ignore torch's own "no"."""
+    module, _ = _load_main_module(monkeypatch, cuda_available=False)
+
+    def _no_tool():
+        raise FileNotFoundError("nvidia-smi")
+
+    monkeypatch.setattr(module, "gpu_opens_in_a_new_process", _no_tool)
+    assert module._gpu_usable() is False

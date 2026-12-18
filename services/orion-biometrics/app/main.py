@@ -335,7 +335,8 @@ async def publish_metrics(bus: OrionBusAsync) -> None:
         return
 
     try:
-        sample_data = collect_biometrics()
+        # Off the event loop: a stuck GPU driver must not freeze the heartbeat too.
+        sample_data = await asyncio.to_thread(collect_biometrics)
         secondary_cabinet_path = (settings.CABINET_SENSORS_B_PATH or "").strip() or None
         sensors = load_cabinet_sensors_snapshot(
             settings.CABINET_SENSORS_PATH,

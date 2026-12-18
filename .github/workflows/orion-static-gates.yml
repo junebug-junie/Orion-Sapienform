@@ -127,6 +127,11 @@ jobs:
       - name: Every compose service logs to journald and declares a restart policy
         run: python -m pytest tests/test_compose_logging_journald.py tests/test_compose_restart_policy.py -q -p no:cacheprovider
 
+      # Without `runtime: nvidia` a systemd reload on the host takes the GPU from
+      # the running container (issue #5345).
+      - name: Every GPU compose service uses the nvidia runtime
+        run: python -m pytest tests/test_compose_gpu_runtime.py -q -p no:cacheprovider
+
       # Pure logic of the substrate ladder liveness gate, including the replay
       # of the 2026-09-20 FieldStateV1 extra_forbidden incident. The live check
       # itself (make substrate-ladder-check) needs Postgres + docker, so it runs

@@ -231,6 +231,9 @@ def test_no_self_fact_is_not_read_as_the_category_not_named(no_dense):
     assert got.recall.debug.get("own_claim_blocked") == "no_self_fact"
     from app.lived_memory import trace_of
     assert trace_of(got.recall.debug)["own_claim_blocked"] == "no_self_fact"
+    # A query that names no person-fact category says nothing.
+    lunch = asyncio.run(reader.know("lunch"))
+    assert "own_claim_blocked" not in lunch.recall.debug
 
 
 def test_matching_own_claim_names_each_reason_it_could_not_run(no_dense):
@@ -241,6 +244,18 @@ def test_matching_own_claim_names_each_reason_it_could_not_run(no_dense):
     assert not isinstance(hit, str) and hit[0].record_id == "f-self"
     assert reader._matching_own_claim("lunch", lambda _r: True) is None  # category not named
     assert reader._matching_own_claim("pronouns", lambda r: r.role != "self") == "self_fact_not_allowed"
+    # The category is the purpose; BM25 scores the text. A zero score is its own reason.
+    reader._bm25.scores = lambda toks, weights=None: [0.0 for _ in reader._snapshot]
+    assert reader._matching_own_claim("pronouns", lambda _r: True) == "self_fact_no_lexical_score"
+
+
+def test_an_eviction_stays_named_when_the_reserved_row_is_dropped(no_dense):
+    pool, others, reader = _pronoun_reader()
+    asyncio.run(reader.know("pronouns"))
+    pool.live["person_fact"] = others  # Orion's row removed after the snapshot
+    got = asyncio.run(reader.know("pronouns"))
+    assert got.recall.debug.get("own_claim_blocked") == "recheck_dropped"
+    assert got.recall.debug.get("own_claim_evicted", "").startswith("person_fact:p")
 
 
 def test_a_query_that_names_someone_else_does_not_take_their_slot(no_dense):

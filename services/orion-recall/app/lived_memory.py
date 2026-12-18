@@ -647,6 +647,9 @@ def settle_own_claim(debug: Dict[str, Any], served: Sequence[Scored]) -> None:
     The reservation runs before the serving gate. When the gate drops the row,
     the key moves to ``own_claim_blocked = "recheck_dropped"``, so a reservation
     that never reached the turn does not read as one that did.
+
+    "own_claim_evicted" stays: that row was replaced and is still not served.
+    Evicted together with dropped reads as a slot spent for nothing.
     """
     doc_id = debug.get("own_claim_reserved")
     if not doc_id or any(s.rec.doc_id == doc_id for s in served):
@@ -806,10 +809,12 @@ class LivedMemoryRecall:
 
         None means only that the query did not name the category. A string says
         why the check could not run or found the fact out of reach:
-        "no_lexical_index" (no BM25 snapshot yet), "no_self_fact" (no role=self
-        person fact is loaded) or "self_fact_not_allowed" (the query names its
-        category but the caller's filter rejects it). Orion's PR #5467 review,
-        question 2.
+        "no_lexical_index" (no BM25 snapshot yet), "no_self_fact" (the query
+        names a person-fact category, such as "pronouns", and no role=self fact
+        is loaded), "self_fact_not_allowed" (the caller's filter rejects the
+        fact; in a replay that filter is created-before-as_of, so it means the
+        fact did not exist yet) or "self_fact_no_lexical_score" (its category is
+        named but its text does not score). Orion's PR #5467 review, question 2.
 
         Scored over the whole snapshot, not the lexical top-k: the top-k is
         exactly what drops this row (issue #5458)."""
@@ -818,11 +823,14 @@ class LivedMemoryRecall:
             return None
         if self._bm25 is None:
             return "no_lexical_index"
+        qset = set(qtoks)
         own = [i for i, rec in enumerate(self._snapshot)
                if rec.kind == KIND_PERSON_FACT and rec.role == "self"]
         if not own:
-            return "no_self_fact"
-        qset = set(qtoks)
+            # Only a query that names some person-fact category could have reserved.
+            asked = any(rec.kind == KIND_PERSON_FACT and _category_tokens(rec) & qset
+                        for rec in self._snapshot)
+            return "no_self_fact" if asked else None
         named = [i for i in own if own_claim_matches(self._snapshot[i], qset)]
         if not named:
             return None
@@ -830,14 +838,18 @@ class LivedMemoryRecall:
         scores = self._bm25.scores(qtoks, weights)
         best: LivedRecord | None = None
         best_s = 0.0
+        rejected = False
         for i in named:
             rec, score = self._snapshot[i], scores[i]
-            if score <= 0 or not allowed(rec):
+            if not allowed(rec):
+                rejected = True
+                continue
+            if score <= 0:
                 continue
             if best is None or score > best_s or (score == best_s and rec.doc_id < best.doc_id):
                 best, best_s = rec, float(score)
         if best is None:
-            return "self_fact_not_allowed"
+            return "self_fact_not_allowed" if rejected else "self_fact_no_lexical_score"
         return best, best_s
 
     def _reserve_own_claim(self, chosen: List[Scored], query: str,
@@ -1642,7 +1654,7 @@ def trace_of(debug: Dict[str, Any] | None) -> Dict[str, Any]:
     if d.get("own_claim_reserved"):  # #5458: the self fact was kept past the lexical top-k
         out["own_claim_reserved"] = str(d["own_claim_reserved"])[:200]
     if d.get("own_claim_blocked"):  # other_person, outside_window, nothing_evictable, recheck_dropped,
-        # not_served, no_lexical_index, no_self_fact, self_fact_not_allowed
+        # not_served, no_lexical_index, no_self_fact, self_fact_not_allowed, self_fact_no_lexical_score
         out["own_claim_blocked"] = str(d["own_claim_blocked"])[:40]
     if d.get("own_claim_cue"):  # the word that pointed at another person
         out["own_claim_cue"] = str(d["own_claim_cue"])[:40]

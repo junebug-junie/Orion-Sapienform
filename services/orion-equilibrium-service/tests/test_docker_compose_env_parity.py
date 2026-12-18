@@ -19,10 +19,10 @@ _RETIRED_KEY_FRAGMENTS = (
 )
 
 # Keys present in .env_example that are intentionally NOT container env vars
-# (compose-only interpolation, host-side config, etc). Empty for now -- kept
-# so a future genuine exception has an obvious place to go rather than
-# weakening the assertion below inline.
-_COMPOSE_ONLY_KEYS: frozenset[str] = frozenset()
+# (compose-only interpolation, host-side config, etc).
+# EQUILIBRIUM_SERVICE_PG_DSN is host interpolation. Compose copies it into
+# EQUILIBRIUM_METACOG_GENERATIVE_POSTGRES_URI. The app does not read this key.
+_COMPOSE_ONLY_KEYS: frozenset[str] = frozenset({"EQUILIBRIUM_SERVICE_PG_DSN"})
 
 
 def _compose_environment_list() -> list[str]:

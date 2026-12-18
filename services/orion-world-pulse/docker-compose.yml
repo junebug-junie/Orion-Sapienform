@@ -11,6 +11,11 @@ services:
     container_name: orion-world-pulse
     env_file:
       - .env
+    environment:
+      # Own role orion_world_pulse. Overrides env_file so a leftover superuser URL cannot stay.
+      # Empty disables the stuck-source detector and the arXiv dedupe.
+      - WORLD_PULSE_SOURCE_HEALTH_DB_URL=${WORLD_PULSE_PG_DSN}
+      - WORLD_PULSE_READ_HISTORY_DB_URL=${WORLD_PULSE_PG_DSN}
     ports:
       - "8628:8628"
     restart: unless-stopped

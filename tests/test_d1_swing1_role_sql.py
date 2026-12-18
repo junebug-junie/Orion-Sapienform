@@ -1,7 +1,7 @@
 """Swing 1 role SQL matches the registry, and the six root-env writers stop copying the superuser URL.
 
-The SQL files are hand-applied. They are not applied by this test. The ceiling stays 23: these
-six .env_example files never contained postgresql://postgres:.
+The SQL files are hand-applied. They are not applied by this test. These six .env_example files
+never contained postgresql://postgres:, so this swing did not lower the ceiling. A later swing may.
 """
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ from orion.postgres.role_sql import (  # noqa: E402
 )
 
 REGISTRY = REPO / "config" / "integration" / "postgres_table_writers.yaml"
-HOST_REACH = REPO / "config" / "integration" / "host_reach.yaml"
 
 SERVICES = (
     "orion-durable-runs",
@@ -117,9 +116,11 @@ def test_compose_stops_copying_the_root_superuser_url() -> None:
         assert f"POSTGRES_URI=${{{short}_PG_DSN}}" in text
 
 
-def test_the_ceiling_stays_23() -> None:
-    doc = yaml.safe_load(HOST_REACH.read_text(encoding="utf-8"))
-    assert doc["superuser_dsn_ceiling"]["count"] == 23
+def test_these_six_env_examples_are_not_what_the_ceiling_counts() -> None:
+    """Swing 1 did not lower the ceiling. These six files were never on it."""
+    for service in SERVICES:
+        env = (REPO / "services" / service / ".env_example").read_text(encoding="utf-8")
+        assert "postgresql://postgres:" not in env
 
 
 def test_the_checkpoint_ledger_is_select_only() -> None:

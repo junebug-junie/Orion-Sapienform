@@ -233,7 +233,7 @@ Shipped **disabled**, same standard as `transport`'s (since retired) bus_synapti
 |-----|---------|---------|
 | `EQUILIBRIUM_METACOG_INSIGHT_TRIGGER_ENABLE` | `true` | Master gate for the insight trigger |
 | `EQUILIBRIUM_METACOG_GENERATIVE_POLL_INTERVAL_SEC` | `30` | Shared poll cadence; matches the ~30s tick that writes the rows |
-| `EQUILIBRIUM_METACOG_GENERATIVE_POSTGRES_URI` | `postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney` | Read-only connection for `substrate_attention_self_model` |
+| `EQUILIBRIUM_METACOG_GENERATIVE_POSTGRES_URI` | empty; compose sets it from `EQUILIBRIUM_SERVICE_PG_DSN` (`orion_equilibrium_service`) | Read-only connection for `substrate_attention_self_model` |
 | `EQUILIBRIUM_METACOG_GENERATIVE_WINDOW_TICKS` | `20` | Trailing rows read per poll; the service takes the max of this and what the insight detector needs, so setting it too low cannot silently disable the gate |
 | `EQUILIBRIUM_METACOG_GENERATIVE_MAX_AGE_SEC` | `120` | Staleness guard: reject a window whose newest row is older than this |
 | `EQUILIBRIUM_METACOG_GENERATIVE_EXPECTED_TICK_SEC` | `30` | Real cadence of the writing tick, used to derive wall-clock span bounds |

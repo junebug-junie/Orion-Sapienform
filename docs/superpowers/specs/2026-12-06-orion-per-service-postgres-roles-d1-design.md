@@ -10,6 +10,8 @@ Patch 1 (registry + gate) built 2026-12-09: `config/integration/postgres_table_w
 
 Patch 2 (pilot) built 2026-12-09 on `orion-exo-exploration` (Juniper's choice over `orion-recall`): role SQL `scripts/sql/2026-12-09_create_role_orion_exo_exploration.sql`, DSN swap, boot DDL skips satisfied statements (issue #4795), per-service read roles in the registry (issue #4794), live drift check `scripts/check_postgres_live_drift.py` (issue #4793), ceiling 24 -> 23. pg_hba `peer` stays out of patch 2 (follow-up). PR report: `docs/superpowers/pr-reports/2026-12-09-d1-patch2-exo-pilot.md`.
 
+Swing 2 (five readers) is written on 2026-12-18 and not applied. `orion-actions`, `orion-equilibrium-service`, `orion-pageindex`, `orion-state-service`, and `orion-world-pulse` each get a SELECT-only role (`orion_actions`, `orion_equilibrium_service`, `orion_pageindex`, `orion_state_service`, `orion_world_pulse`). No INSERT, UPDATE, DELETE, or CREATE, and none of them join `orion_readonly`. The ceiling drops by those five `.env_example` files. The role SQL is hand-applied after Juniper sees the grants. That change does not deploy. Issues #4201 and #3680 stay open.
+
 ## Arsonist summary
 
 Thirty-five running containers still carry a Postgres superuser URL in env. The door now refuses `docker exec` into sql-db as `postgres`, but any allowed path that can read another container's env — or any service that still holds `postgresql://postgres:` — can run arbitrary SQL over TCP. That is issue #4201's remaining hole and the moral hazard behind issue #3680.

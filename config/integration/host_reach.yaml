@@ -29,7 +29,10 @@ superuser_dsn_ceiling:
   # (23 under services/*/ plus the root .env_example). D1 (per-service Postgres roles) lowers it.
   # 23 on 2026-12-09: D1 patch 2 moved orion-exo-exploration to its own role, orion_exo_exploration
   # (22 under services/*/ plus the root .env_example).
-  count: 23
+  # 18 on 2026-12-18: D1 swing 2 moved five readers off postgresql://postgres: in their own
+  # .env_example (orion-actions, orion-equilibrium-service, orion-pageindex, orion-state-service,
+  # orion-world-pulse). 17 under services/*/ plus the root .env_example.
+  count: 18
   why: 'Seeded at today''s count so it cannot grow. A new service gets its own Postgres role (D1), not the superuser.'
   ref: '#4360'
   decided_by: Juniper

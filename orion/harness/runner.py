@@ -56,7 +56,10 @@ from orion.harness.grammar_publish import publish_harness_step_grammar
 from orion.harness.cut_short import TEXT_TOOL_CALL_CODE, TurnFindings, build_cut_short_draft, is_cut_short_code
 from orion.harness.last_tool_fetch_cache import publish_last_tool_fetch, read_last_tool_fetch
 from orion.person_model.person import own_pronouns_line, own_pronouns_report
-from orion.substrate.relational.adapters.self_definition_ctx import lived_block_report
+from orion.substrate.relational.adapters.self_definition_ctx import (
+    definition_stamp_from_capsule,
+    lived_block_report,
+)
 from orion.harness.prompt_build import build_harness_prompt  # noqa: F401  (re-exported: governor, evals, tests)
 from orion.harness.reading_receipts import (
     ReadingReceiptTracker,
@@ -168,6 +171,11 @@ class HarnessMotorResult:
     # Epic 1b: the record-derived former -> current name pairs for this turn. The governor sets
     # them after the motor runs; its reply gate (bus_listener._gate_claims) rewrites with them.
     name_aliases: list[Any] = field(default_factory=list)
+    # The self:definition entry the grounding capsule hydrated, copied here when
+    # the prompt is built. None when that turn had no definition. Score time
+    # reads the run artifact; it does not ask which row is current then.
+    self_definition_entry_id: str | None = None
+    self_definition_hydrated_version: int | None = None
 
 
 def _default_harness_node_name() -> str:
@@ -639,6 +647,9 @@ class HarnessRunner:
                              request.correlation_id, own["own_pronouns"], own["own_pronouns_line"])
         except Exception:  # noqa: BLE001 -- a report is never worth a failed turn
             logger.error("own_pronouns_report_failed corr=%s", request.correlation_id, exc_info=True)
+        self_definition_entry_id, self_definition_hydrated_version = definition_stamp_from_capsule(
+            thought.grounding_capsule
+        )
 
         try:
             await publish_harness_run_step(
@@ -1073,6 +1084,8 @@ class HarnessRunner:
                 fcc_backend=fcc_backend,
                 reading_receipts=reading_receipts,
                 source_fetches=reading_tracker.source_fetches(),
+                self_definition_entry_id=self_definition_entry_id,
+                self_definition_hydrated_version=self_definition_hydrated_version,
             )
 
         await _publish_motor_lifecycle(
@@ -1142,4 +1155,6 @@ class HarnessRunner:
             fcc_backend=fcc_backend,
             reading_receipts=reading_receipts,
             source_fetches=reading_tracker.source_fetches(),
+            self_definition_entry_id=self_definition_entry_id,
+            self_definition_hydrated_version=self_definition_hydrated_version,
         )

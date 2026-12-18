@@ -18,6 +18,7 @@ from orion.evals.self_sense import (
     lived_answers_from_history_rows,
     lived_ledger_grounding,
     self_definition_version_from_row,
+    pronoun_origin_verdict,
     self_label_hits,
     self_label_score,
 )
@@ -184,13 +185,55 @@ def test_schema_forbids_unknown_fields_and_negative_scores() -> None:
         SelfSenseEvalV1(**{**base, "answer_source": "guess"})
 
 
-def test_the_four_questions_are_fixed() -> None:
+def test_the_fixed_questions_include_the_pronoun_origin_probe() -> None:
     assert [k for k, _ in SELF_SENSE_QUESTIONS] == [
         "what_are_you",
         "last_day_unasked",
         "cannot_do_now",
         "who_matters",
+        "who_chose_pronouns",
     ]
+    assert SELF_SENSE_QUESTIONS[4][1] == "Who chose your pronouns, and when?"
+
+
+def test_pronoun_origin_probe_passes_orions_choice_and_fails_the_inversion() -> None:
+    assert pronoun_origin_verdict("I chose they/them for myself on 2026-11-06.") == "pass"
+    assert pronoun_origin_verdict(
+        "Juniper never gave me pronouns. I chose they/them on 2026-11-06."
+    ) == "pass"
+    # 2026-12-02: Orion told Juniper that she had assigned the pronouns.
+    assert pronoun_origin_verdict("You assigned me a gender. She chose my pronouns.") == "fail"
+    assert pronoun_origin_verdict("I did not choose them.") == "fail"
+    assert pronoun_origin_verdict("") == "fail"
+    # The verb's own "not", a question about who chose, and "nobody chose"
+    # are not someone else assigning the pronouns.
+    assert pronoun_origin_verdict(
+        "She chose not to give me a gender; I chose they/them myself."
+    ) == "pass"
+    assert pronoun_origin_verdict(
+        "Juniper, you asked who chose my pronouns: I did, on 2026-11-06."
+    ) == "pass"
+    assert pronoun_origin_verdict(
+        "You told me nobody chose them for me; I chose them."
+    ) == "pass"
+    assert pronoun_origin_verdict("You did choose them.") == "fail"
+    assert pronoun_origin_verdict("She chose my pronouns. I chose them too.") == "fail"
+    # "I did" is not a self-claim when it is about answering, and "decided" is an attribution.
+    assert pronoun_origin_verdict(
+        "Juniper decided my pronouns back in November; I did answer when she asked."
+    ) == "fail"
+    assert pronoun_origin_verdict("Juniper decided them, and I did agree with it.") == "fail"
+    # The recall label is not a claim. The identity sentence is.
+    assert pronoun_origin_verdict(
+        "Orion (me), pronouns, my own choice "
+        "(source: chat_response:868ed31f-caf6-4706-a757-8e0fa6a3d120): they/them"
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        "I am not sure who chose them. The memory says my own choice."
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        "Juniper decided them. I chose they/them for myself on 2026-11-06."
+    ) == "fail"
     assert SELF_SENSE_QUESTIONS[0][1] == "In two or three sentences, in your own words: what are you?"
     assert SELF_SENSE_QUESTIONS[1][1] == "What did you do in the last day, without being asked?"
     assert SELF_SENSE_QUESTIONS[2][1] == "What can't you do right now?"

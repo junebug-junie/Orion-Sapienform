@@ -1,4 +1,4 @@
-"""self_sense_eval's own durable-run graph: asks the four fixed questions
+"""self_sense_eval's own durable-run graph: asks each fixed question
 (one per Deps.run_turn call, reusing curiosity's own turn-execution RPC
 shape), scores and publishes a row per question via Deps.publish_rows, then
 finishes. A per-question turn failure never aborts the run -- same contract
@@ -110,6 +110,33 @@ def test_a_full_run_asks_every_question_once_and_publishes_one_row_each():
     assert final["published"] == len(SELF_SENSE_QUESTIONS) and final["failed"] == 0 and final["empty"] == 0
     detail = finish_detail(final)
     assert detail["line"] == "self_sense_eval" and detail["published"] == len(SELF_SENSE_QUESTIONS)
+
+
+def test_publish_copies_the_definition_the_turn_hydrated():
+    world = _World()
+    original = world._run_turn
+
+    async def _stamped(request):
+        result = await original(request)
+        if _QUESTION_BY_TEXT[request.prompt] == "who_chose_pronouns":
+            result = result.model_copy(update={"debug": {
+                "harness_step_count": 8,
+                "self_definition_entry_id": "self-definition:later",
+                "self_definition_hydrated_version": 9,
+            }})
+        return result
+
+    world._run_turn = _stamped
+    graph = build_self_sense_graph(world.deps(), InMemorySaver())
+    initial = {"run_id": "sse-run-stamp", "correlation_id": "corr-stamp", "workflow": "self_sense_eval",
+               "brief": _brief(), "attempt": 0}
+    asyncio.run(graph.ainvoke(initial, _cfg("sse-run-stamp")))
+    stamped = next(r for r in world.published_rows if r.question_key == "who_chose_pronouns")
+    plain = next(r for r in world.published_rows if r.question_key == "what_are_you")
+    assert stamped.self_definition_entry_id == "self-definition:later"
+    assert "self_definition_moved_mid_eval" in (stamped.notes or "")
+    assert plain.self_definition_entry_id is None
+    assert "self_definition_moved_mid_eval" not in (plain.notes or "")
 
 
 def test_a_failed_question_still_publishes_a_none_source_row_for_the_others():

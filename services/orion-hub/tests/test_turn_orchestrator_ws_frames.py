@@ -1559,6 +1559,36 @@ def test_the_final_frame_passes_an_unknown_leg_through_as_unknown() -> None:
     assert final["harness_fcc_elapsed_sec"] is None
 
 
+def test_the_final_frame_carries_the_definition_the_turn_hydrated() -> None:
+    run = HarnessRunV1(
+        correlation_id="c-def",
+        final_text="answer",
+        finalize_ran=True,
+        step_count=4,
+        compliance_verdict="completed",
+        grounding_status="grounded",
+        self_definition_entry_id="self-definition:abc",
+        self_definition_hydrated_version=116,
+    )
+    final = next(f for f in _success_frames(run, correlation_id="c-def") if f["type"] == "final")
+    assert final["self_definition_entry_id"] == "self-definition:abc"
+    assert final["self_definition_hydrated_version"] == 116
+
+
+def test_the_final_frame_omits_a_definition_the_turn_did_not_hydrate() -> None:
+    run = HarnessRunV1(
+        correlation_id="c-none",
+        final_text="answer",
+        finalize_ran=True,
+        step_count=4,
+        compliance_verdict="completed",
+        grounding_status="grounded",
+    )
+    final = next(f for f in _success_frames(run, correlation_id="c-none") if f["type"] == "final")
+    assert "self_definition_entry_id" not in final
+    assert "self_definition_hydrated_version" not in final
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("context,run_id", [("unified_chat", _CORR_ID), ("curiosity", "actual-curiosity-run")])
 async def test_reading_binding_is_runtime_context_not_model_payload(context, run_id):

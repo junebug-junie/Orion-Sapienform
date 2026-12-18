@@ -399,6 +399,7 @@ def finish_detail(state: CuriosityRunState) -> dict[str, Any]:
     elif str(brief.get("line") or "") == "self_inquiry":
         # Anatomy self-inquiry writes SelfDefinition; lived writes LivedAnswer.
         family = "anatomy" if state.get("self_definition") else ""
+    rendered_prior = str(brief.get("rendered_prior_run_id") or "").strip()
     return {
         "line": str(brief.get("line") or "investigate"),
         "self_definition": state.get("self_definition"),
@@ -418,6 +419,9 @@ def finish_detail(state: CuriosityRunState) -> dict[str, Any]:
         ),
         **harness_meta_detail(state),
         **_urgent_finish_detail(state),
+        # Present only when the prompt showed a previous definition. Absent means
+        # the run showed none, or the runner predates the brief key.
+        **({"rendered_prior_run_id": rendered_prior} if rendered_prior else {}),
     }
 
 

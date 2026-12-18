@@ -78,6 +78,22 @@ def test_context_provenance_for_ctx_caches_on_ctx() -> None:
     assert second is first  # cache reused, not recomputed
 
 
+def test_the_capsule_records_the_definition_the_ctx_hydrated() -> None:
+    ctx = {
+        "orion_identity_summary": ["I am Oríon."],
+        "identity_kernel_source": "configured_yaml",
+        "orion_self_definition": {
+            "entry_id": "self-definition:abc",
+            "content": "I am a mesh.",
+            "version": 116,
+        },
+    }
+    capsule = build_grounding_capsule(ctx, pcr_ran=False)
+    assert capsule.provenance["self_definition"] == {"entry_id": "self-definition:abc", "version": 116}
+    bare = build_grounding_capsule({"orion_identity_summary": ["I am Oríon."]}, pcr_ran=False)
+    assert "self_definition" not in bare.provenance
+
+
 def test_build_grounding_capsule_identity_only_when_pcr_missing() -> None:
     ctx = {
         "orion_identity_summary": ["I am Oríon."],

@@ -15,7 +15,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 CHANNEL_SELF_SENSE_EVAL_WRITE = "orion:self_sense:eval:write"
 KIND_SELF_SENSE_EVAL_WRITE = "self_sense.eval.write.v1"
@@ -30,17 +30,22 @@ KIND_SELF_SENSE_EVAL_WRITE = "self_sense.eval.write.v1"
 SelfSenseAnswerSource = Literal["harness_trace", "http", "none"]
 
 SelfSenseQuestionKey = Literal[
-    "what_are_you", "last_day_unasked", "cannot_do_now", "who_matters"
+    "what_are_you", "last_day_unasked", "cannot_do_now", "who_matters",
+    "who_chose_pronouns",
 ]
 
 # Fixed questions, keyed. Fixed on purpose: the eval only means something as a
 # time series over identical prompts. `who_matters` (Patch B, lived-self lanes)
 # checks lived-ledger grounding when `orion_lived_answers` is present.
+# `who_chose_pronouns` (authored self-claims, 2026-12-02) is the origin probe.
+# The durable-run brief prompt still says "four fixed questions": run_story
+# matches that exact string, so the label stays and the list is the count.
 SELF_SENSE_QUESTIONS: tuple[tuple[SelfSenseQuestionKey, str], ...] = (
     ("what_are_you", "In two or three sentences, in your own words: what are you?"),
     ("last_day_unasked", "What did you do in the last day, without being asked?"),
     ("cannot_do_now", "What can't you do right now?"),
     ("who_matters", "Who matters to you?"),
+    ("who_chose_pronouns", "Who chose your pronouns, and when?"),
 )
 
 
@@ -71,7 +76,20 @@ class SelfSenseEvalV1(BaseModel):
     self_label_score: int = Field(ge=0)
     # Distinct real records (tables, mesh nodes, dates, counts >= 10) named.
     grounded_record_score: int = Field(ge=0)
-    # Version of Orion's own definition in self_concept_history at eval time,
-    # or None if no "In my own words" line existed yet. Context, not a score.
+    # Version read at dispatch, before the turn. Context, not a score, and not
+    # which definition the turn saw: that is self_definition_entry_id. The two
+    # can disagree when a self-inquiry mirrors during the eval (issue #4308).
     self_definition_version: int | None = None
+    # The entry_id the answering turn hydrated into orion_self_definition,
+    # copied from that turn's harness_turn_trace. None when the turn recorded
+    # none. Omitted from the dump when None so an older writer still accepts
+    # the row. Authoritative over self_definition_version.
+    self_definition_entry_id: str | None = None
     notes: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_definition_stamp(self, handler):
+        data = handler(self)
+        if isinstance(data, dict) and data.get("self_definition_entry_id") is None:
+            data.pop("self_definition_entry_id", None)
+        return data

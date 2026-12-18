@@ -80,9 +80,42 @@ def test_answers_are_kept_verbatim_only_whitespace_collapsed() -> None:
     assert pf.answer_value("   ") is None
 
 
-def test_stated_pronouns_become_facts_but_not_for_orion() -> None:
-    people = [PersonRefV1(node_id="r-you", display_name="Alex", role="interlocutor", pronouns="she/her"),
-              PersonRefV1(node_id="r-self", display_name="Orion", role="self", pronouns="they/them"),
-              PersonRefV1(node_id="r-x", display_name="Sam")]
-    facts = pf.stated_pronoun_facts(people)
-    assert [(f["person_id"], f["value_text"], f["voice"]) for f in facts] == [("r-you", "she/her", "authored_profile")]
+_ORION_REF = "chat_response:868ed31f-caf6-4706-a757-8e0fa6a3d120"
+
+
+def test_stated_pronouns_include_orion_and_skip_anyone_with_none() -> None:
+    people = [
+        PersonRefV1(node_id="r-you", display_name="Alex", role="interlocutor", pronouns="she/her",
+                    pronouns_evidence=[{"source_kind": "chat_prompt", "source_ref": "chat_prompt:juniper",
+                                        "quote": "she/her"}]),
+        PersonRefV1(node_id="r-self", display_name="Orion", role="self", pronouns="they/them",
+                    pronouns_evidence=[{"source_kind": "chat_response", "source_ref": _ORION_REF,
+                                        "quote": "Pronouns — they/them"}]),
+        PersonRefV1(node_id="r-x", display_name="Sam"),
+    ]
+    facts = {f["person_id"]: f for f in pf.stated_pronoun_facts(people)}
+    assert set(facts) == {"r-you", "r-self"}
+    self_fact = facts["r-self"]
+    assert self_fact["value_text"] == "they/them"
+    assert self_fact["voice"] == "authored_profile"
+    assert self_fact["source_ref"] == _ORION_REF
+    assert "AGENTS.md" not in self_fact["source_ref"]
+    assert not self_fact["source_ref"].startswith("chat_prompt:")
+    assert self_fact["source_ref"] != "config/person_model/people.yaml"
+
+
+def test_orions_real_file_emits_one_pronoun_fact_from_the_chat_response() -> None:
+    """Acceptance check 1: against today's people.yaml, not a hand-built row."""
+    from orion.person_model.person import load_people
+
+    people = load_people()
+    self_row = next(p for p in people if p.role == "self")
+    facts = [f for f in pf.stated_pronoun_facts(people) if f["person_id"] == self_row.node_id]
+    assert len(facts) == 1
+    fact = facts[0]
+    assert fact["voice"] == "authored_profile"
+    assert fact["value_text"] == "they/them"
+    assert fact["source_ref"] == _ORION_REF
+    assert "AGENTS.md" not in fact["source_ref"]
+    assert not fact["source_ref"].startswith("chat_prompt:")
+    assert "people.yaml" not in fact["source_ref"]

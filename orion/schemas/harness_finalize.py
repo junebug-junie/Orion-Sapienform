@@ -613,3 +613,11 @@ class HarnessRunV1(BaseModel):
     # Orion r3 on PR #4680, q5: True when the stance JSON carried the flag key,
     # False when invites_emergence above is only the default.
     invites_emergence_supplied: bool | None = None
+    # The self:definition entry_id this turn's ctx hydrated, copied from the
+    # grounding capsule when the motor prompt was built. None when the lane was
+    # empty or the governor predates the field. Query
+    # run_artifact->>'self_definition_entry_id'. The version beside it is the
+    # version on that same row, so a scorer can see a mid-turn move without
+    # reading whichever definition is current at score time.
+    self_definition_entry_id: str | None = None
+    self_definition_hydrated_version: int | None = None

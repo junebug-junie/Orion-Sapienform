@@ -1290,6 +1290,18 @@ def test_start_before_cycle_fails_loudly() -> None:
         _module().apply_start_before(["a", "b"], {"a": ["b"], "b": ["a"]})
 
 
+def test_mapping_starts_the_writer_before_hub_and_durable_runs() -> None:
+    import yaml
+
+    mapping = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))
+    planned = _module().apply_start_before(
+        ["orion-durable-runs", "orion-hub", "orion-sql-writer"],
+        mapping["start_before"],
+    )
+    assert planned.index("orion-sql-writer") < planned.index("orion-hub")
+    assert planned.index("orion-sql-writer") < planned.index("orion-durable-runs")
+
+
 def test_mapping_orders_the_door_before_the_governor() -> None:
     import yaml
 

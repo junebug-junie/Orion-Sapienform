@@ -228,6 +228,9 @@ from orion.curiosity.self_inquiry import (
     SelfDefinition,
     build_lived_answer_history_write,
     build_self_definition_history_write,
+    definition_retest,
+    rendered_definition_run_id,
+    shows_previous_definition,
     accept_fit_text,
     fit_source_hash,
     lived_answer_from_detail,
@@ -4223,6 +4226,14 @@ class CuriosityInvestigation:
             voice_readout=voice_readout,
             current_gists=await self._read_current_gists_for_prompt(run_id),
         )
+        # The run id the previous-definition section actually rendered. Lived
+        # questions and a graph-off prompt do not show it, so the id stays None.
+        rendered_prior = rendered_definition_run_id(
+            latest,
+            shows_definition=shows_previous_definition(
+                graph_enabled=bool(self.graph_enabled), family=picked.family,
+            ),
+        )
         # Claim is unset at kickoff (Orion has not chosen). Continuation note
         # rides on Mind; the SelfDefinition / HelpRequest teach stays on the
         # harness prompt. Same subject builder as world-curiosity.
@@ -4240,6 +4251,7 @@ class CuriosityInvestigation:
         stop, text, debug = await self._run_self_turn(
             run_id=run_id, correlation_id=correlation_id, prompt=prompt, material=material,
             retrieval_query=retrieval_query, previous_stamp=previous_stamp,
+            rendered_prior_run_id=rendered_prior,
         )
         if stop is not None:
             return stop or None
@@ -4277,6 +4289,7 @@ class CuriosityInvestigation:
             family=picked.family,
             definition=definition,
             lived_answer=lived_answer,
+            rendered_prior_run_id=rendered_prior,
         )
         await self._upsert_orion_minted_questions(run_id)
         write_label = "lived_answer" if picked.family == "lived" else "definition"
@@ -4314,6 +4327,7 @@ class CuriosityInvestigation:
         material: StudyMaterial,
         retrieval_query: Optional[str],
         previous_stamp: Optional[str],
+        rendered_prior_run_id: Optional[str] = None,
     ) -> tuple[Optional[str], str, dict]:
         """Run one self-inquiry turn: durable dispatch first, in-process as the fallback.
 
@@ -4329,6 +4343,7 @@ class CuriosityInvestigation:
                     material=material,
                     line=LINE_SELF_INQUIRY,
                     retrieval_query=retrieval_query,
+                    rendered_prior_run_id=rendered_prior_run_id,
                 )
             except asyncio.CancelledError:
                 if not self.durable_admission_enabled:
@@ -4686,6 +4701,7 @@ class CuriosityInvestigation:
         *,
         run_id: str,
         correlation_id: str,
+        rendered_prior_run_id: Optional[str] = None,
     ) -> bool:
         """Append the run's `:SelfDefinition` to self_concept_history, or say
         exactly why not. True only when a row was published.
@@ -4701,7 +4717,16 @@ class CuriosityInvestigation:
             return False
         definition = await self._with_stored_fit(run_id, SELF_FIT_DEFINITION_FIELD, definition)
         version = await self._next_self_concept_version("self:definition")
-        row = build_self_definition_history_write(definition, version=version)
+        prior_entry_id = None
+        outcome = None
+        if definition is not None and definition.is_substantive:
+            prior_entry_id, outcome = await self._measure_definition_retest(
+                rendered_run_id=rendered_prior_run_id,
+                content=mirrored_content(definition),
+            )
+        row = build_self_definition_history_write(
+            definition, version=version, prior_entry_id=prior_entry_id, retest_outcome=outcome,
+        )
         if row is None:
             logger.warning(
                 "curiosity_self_definition_not_mirrored run=%s reason=no_evidence chars=%s -- "
@@ -4726,12 +4751,15 @@ class CuriosityInvestigation:
             )
             return False
         logger.info(
-            "curiosity_self_definition_mirrored run=%s version=%s chars=%s evidence=%s revises=%s corr=%s",
+            "curiosity_self_definition_mirrored run=%s version=%s chars=%s evidence=%s revises=%s "
+            "prior=%s outcome=%s corr=%s",
             run_id,
             row.version,
             len(row.content),
             len(row.evidence_refs),
             definition.revises or "-",
+            row.prior_entry_id or "-",
+            row.retest_outcome or "-",
             correlation_id,
         )
         return True
@@ -5629,6 +5657,41 @@ class CuriosityInvestigation:
             "model_label": str((debug or {}).get("fcc_model_label") or ""),
         }
 
+    async def _self_concept_content(self, entry_id: str) -> Optional[str]:
+        """The stored text of one row, or None when it is missing or unreadable."""
+        pool = self._pool_provider()
+        if pool is None:
+            return None
+        try:
+            async with pool.acquire() as conn:
+                value = await conn.fetchval(SELF_CONCEPT_CONTENT_SQL, entry_id)
+            return None if value is None else str(value)
+        except Exception as exc:  # noqa: BLE001
+            logger.info("curiosity_self_concept_content_lookup_failed entry=%s err=%s", entry_id, exc)
+            return None
+
+    async def _measure_definition_retest(self, *, rendered_run_id: Optional[str], content: str):
+        """The edge Hub stores. The model's revises field is not read here."""
+        rendered = str(rendered_run_id or "").strip()
+        entry_id = f"self-definition:{rendered}" if rendered else ""
+        exists = bool(entry_id) and await self._self_concept_entry_exists(entry_id)
+        prior = await self._self_concept_content(entry_id) if exists else None
+        if exists and prior is None:
+            logger.info(
+                "curiosity_self_definition_prior_unreadable rendered=%s entry=%s",
+                rendered, entry_id,
+            )
+            exists = False
+        elif rendered and not exists:
+            logger.info(
+                "curiosity_self_definition_prior_unmirrored rendered=%s entry=%s",
+                rendered, entry_id,
+            )
+        return definition_retest(
+            content=content, rendered_run_id=rendered or None,
+            prior_exists=exists, prior_content=prior,
+        )
+
     async def _self_concept_entry_exists(self, entry_id: str) -> bool:
         """True when this row is already mirrored. False on any read failure:
         the write is keyed on entry_id (primary key), so a repeat is refused
@@ -5679,19 +5742,21 @@ class CuriosityInvestigation:
         family: str,
         definition: Optional[SelfDefinition] = None,
         lived_answer: Optional[LivedAnswer] = None,
+        rendered_prior_run_id: Optional[str] = None,
     ) -> bool:
         if family == "lived":
             return await self._mirror_lived_answer(
                 lived_answer, run_id=run_id, correlation_id=correlation_id
             )
         return await self._mirror_self_definition(
-            definition, run_id=run_id, correlation_id=correlation_id
+            definition, run_id=run_id, correlation_id=correlation_id,
+            rendered_prior_run_id=rendered_prior_run_id,
         )
 
     # --- the self-sense eval line -------------------------------------------
     #
     # orion/evals/self_sense_runner.py / orion/schemas/self_sense.py. The
-    # daily 4-question identity check -- previously only run by hand
+    # daily identity check -- previously only run by hand
     # (`make eval-self-sense`) and dark for 9+ days, which Orion itself
     # flagged in a 2026-09-18 self-description. No graph write, no new grants:
     # this reads `self_concept_history` (already granted) and publishes
@@ -5895,6 +5960,8 @@ class CuriosityInvestigation:
                 self_definition_version=self_definition_version,
                 lived_answers=lived_answers,
                 motor_steps=(debug or {}).get("harness_step_count"),
+                self_definition_entry_id=(debug or {}).get("self_definition_entry_id"),
+                hydrated_definition_version=(debug or {}).get("self_definition_hydrated_version"),
             )
             if self._bus is None:
                 failed += 1
@@ -6203,13 +6270,20 @@ class CuriosityInvestigation:
                 "harness_grounding_status": grounding,
                 "elapsed_sec": elapsed,
             }
-        return text, {
+        debug = {
             "elapsed_sec": elapsed,
             "fcc_elapsed_sec": fcc_elapsed,
             "harness_step_count": step_count,
             "harness_grounding_status": grounding,
             "fcc_model_label": final.get("fcc_model_label"),
         }
+        # The same stamp the run artifact stores. Present only when this turn
+        # hydrated a definition, so the eval row can copy it without a later read.
+        if final.get("self_definition_entry_id"):
+            debug["self_definition_entry_id"] = final.get("self_definition_entry_id")
+        if final.get("self_definition_hydrated_version") is not None:
+            debug["self_definition_hydrated_version"] = final.get("self_definition_hydrated_version")
+        return text, debug
 
     # --- the second turn ---------------------------------------------------
 
@@ -6541,6 +6615,7 @@ class CuriosityInvestigation:
         retrieval_query: Optional[str] = None,
         focus: Optional[CuriosityFocusAnchorV1] = None,
         operator_forced: bool = False,
+        rendered_prior_run_id: Optional[str] = None,
     ) -> CuriosityRunBriefV1:
         # An urgent run is shown no study material: the brief's counts stay zero.
         material_brief = (
@@ -6567,6 +6642,7 @@ class CuriosityInvestigation:
             retrieval_query=cap_retrieval_query(retrieval_query),
             focus=focus,
             operator_forced=True if operator_forced else None,
+            rendered_prior_run_id=(str(rendered_prior_run_id).strip() or None) if rendered_prior_run_id else None,
         )
 
     async def _dispatch_via_cortex(
@@ -6650,6 +6726,7 @@ class CuriosityInvestigation:
         retrieval_query: Optional[str] = None,
         focus: Optional[CuriosityFocusAnchorV1] = None,
         operator_forced: bool = False,
+        rendered_prior_run_id: Optional[str] = None,
     ) -> bool:
         """Hand the run to cortex. True only when cortex replied `accepted`."""
         if self._bus is None:
@@ -6661,6 +6738,7 @@ class CuriosityInvestigation:
             brief=self._run_brief(
                 prompt=prompt, material=material, line=line, urgent=urgent, timeout_sec=timeout_sec,
                 retrieval_query=retrieval_query, focus=focus, operator_forced=operator_forced,
+                rendered_prior_run_id=rendered_prior_run_id,
             ),
             admission=(ResourceRequirementV1(
                 preferred_lane=self.llm_route or "agent",
@@ -7119,6 +7197,7 @@ class CuriosityInvestigation:
                     correlation_id=state.correlation_id,
                     family="anatomy",
                     definition=definition,
+                    rendered_prior_run_id=str(detail.get("rendered_prior_run_id") or "").strip() or None,
                 )
             await self._upsert_orion_minted_questions(state.run_id)
         if not detail.get("reach_out"):

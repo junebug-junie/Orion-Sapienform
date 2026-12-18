@@ -5,11 +5,11 @@ from datetime import datetime, timezone
 
 import pytest
 
+from orion.memory.pages.guard import pins_for
 from orion.memory.pages.juniper import (
-    CTX_KEY_JUNIPER, PAGE_JUNIPER, PRODUCED_BY, WORD_CAP, PageSource, build_fold_prompt, check_page,
-    core_page_from_payload, current_page_from_row, handle_map, history_row, misgendered_sentences, quoted_spans,
-    render_text,
-    sources_from_rows, split_sentences,
+    CTX_KEY_JUNIPER, NEWEST_SOURCE_SQL, NOT_SELF_SQL, PAGE_JUNIPER, PERSON_FACT_SQL, PRODUCED_BY, WORD_CAP,
+    PageSource, build_fold_prompt, check_page, core_page_from_payload, current_page_from_row, handle_map,
+    history_row, misgendered_sentences, quoted_spans, render_text, sources_from_rows, split_sentences,
 )
 
 T = datetime(2026, 10, 6, tzinfo=timezone.utc)
@@ -35,6 +35,21 @@ EPISODES = [
 
 def _handles():
     return handle_map(sources_from_rows(PEOPLE, EPISODES))
+
+
+def test_a_self_fact_is_not_a_page_source_and_cannot_reage_or_pin():
+    """Orion's pronoun claim is not Juniper's words. Dropped in Python and in both SQL reads."""
+    assert NOT_SELF_SQL in PERSON_FACT_SQL and NOT_SELF_SQL in NEWEST_SOURCE_SQL
+    quote = "I chose they them myself"
+    self_row = {"fact_id": "f-self", "display_name": "Orion", "role": "self", "category": "pronouns",
+                "value_text": quote, "created_at": T}
+    assert sources_from_rows([self_row], []) == []
+    previous = f'Orion wrote "{quote}" and I kept that sentence. [person_fact:f-self]'
+    assert pins_for(previous, sources_from_rows([self_row], [])).pinned == []
+    other = {**self_row, "role": "other", "fact_id": "f-other", "display_name": "Sam"}
+    sources = sources_from_rows([other], [])
+    assert [s.ref for s in sources] == ["person_fact:f-other"]
+    assert pins_for(previous, sources).pinned == [quote]
 
 
 def test_sources_number_people_first_then_memories_oldest_first():
@@ -262,7 +277,7 @@ def test_change_signal_and_read_share_one_episode_predicate():
     from orion.memory.pages.juniper import EPISODE_MEMORY_SQL, EPISODE_SCOPE_SQL, NEWEST_SOURCE_SQL
 
     assert EPISODE_SCOPE_SQL in EPISODE_MEMORY_SQL and EPISODE_SCOPE_SQL in NEWEST_SOURCE_SQL
-    assert "FROM person)" in NEWEST_SOURCE_SQL
+    assert "FROM person p" in NEWEST_SOURCE_SQL and NOT_SELF_SQL in NEWEST_SOURCE_SQL
 
 
 # --- Juniper uses she/her: a page that calls her he/him never ships (issue #3460) ---

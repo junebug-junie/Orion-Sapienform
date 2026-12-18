@@ -146,8 +146,9 @@ CURIOSITY_NODES: tuple[str, ...] = (
 )
 
 # self_sense_eval's own graph (services/orion-durable-runs/app/self_sense_graph.py):
-# no material/worldview read, no journal, no outreach -- ask the four fixed
-# questions, score and publish self_sense_eval_log rows, done.
+# no material/worldview read, no journal, no outreach -- ask the fixed
+# self-sense questions, score and publish self_sense_eval_log rows, done.
+# The brief prompt string stays "four fixed questions": run_story matches it.
 SELF_SENSE_EVAL_NODES: tuple[str, ...] = ("ask_questions", "publish", "finish")
 
 DurableRunStatusV1 = Literal[
@@ -157,7 +158,9 @@ DurableRunStatusV1 = Literal[
 
 
 # Additive optional keys an older `forbid` reader would reject even as null.
-_OPTIONAL_ADDITIVE_KEYS = ("retrieval_query", "focus", "require_lookup", "workdir")
+_OPTIONAL_ADDITIVE_KEYS = (
+    "retrieval_query", "focus", "require_lookup", "workdir", "rendered_prior_run_id",
+)
 
 
 def _omit_none_keys(data: Any, keys: tuple[str, ...]) -> Any:
@@ -238,6 +241,13 @@ class CuriosityRunBriefV1(BaseModel):
     # runner forwards it on CuriosityTurnRequestV1. ADDITIVE ON A `forbid`
     # MODEL: deploy orion-durable-runs before orion-hub.
     retrieval_query: str | None = Field(default=None, max_length=1000)
+    # Additive, self-inquiry anatomy only: the run id `_previous_section` put in the
+    # prompt ("WHAT YOU LAST WROTE ABOUT YOURSELF … run <id>"). Hub's completion
+    # hook turns it into prior_entry_id. Omitted when None, so a run that showed
+    # no prior stays valid for an older runner. ADDITIVE ON A `forbid` MODEL:
+    # deploy orion-durable-runs before orion-hub, or a run that did show a prior
+    # is rejected and Hub falls back in-process, which still has the id.
+    rendered_prior_run_id: str | None = Field(default=None, max_length=200)
     # Additive, investigate only: the curiosity focus this run took (orion/schemas/curiosity_focus.py),
     # forwarded on CuriosityTurnRequestV1 so the governor anchors it through compaction. ADDITIVE ON
     # A `forbid` MODEL: deploy orion-cortex-orch and orion-durable-runs before orion-hub.

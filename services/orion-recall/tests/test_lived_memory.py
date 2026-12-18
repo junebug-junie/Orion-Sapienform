@@ -53,6 +53,7 @@ def _row(rid: str, text: str, **kw: Any) -> Dict[str, Any]:
     return {"record_id": rid, "purpose": kw.get("purpose", "happened"), "text": text,
             "occurred_at": kw.get("at", NOW - timedelta(days=2)), "importance": kw.get("importance", 0.8),
             "is_correction": kw.get("correction", False), "confirmed": False, "label": kw.get("label"),
+            "role": kw.get("role"), "source_ref": kw.get("source_ref"),
             "created_at": kw.get("at", NOW - timedelta(days=2))}
 
 
@@ -131,6 +132,15 @@ def test_render_line_names_kind_record_id_and_date():
 def test_person_fact_text_names_who_it_is_about():
     rec = store.record_from_row("person_fact", _row("f1", "she/her", purpose="pronouns", label="Robin Vale"))
     assert rec.text == "Robin Vale, pronouns: she/her"
+
+
+def test_orions_own_pronoun_fact_is_labelled_as_orions_choice():
+    ref = "chat_response:868ed31f-caf6-4706-a757-8e0fa6a3d120"
+    rec = store.record_from_row("person_fact", _row(
+        "f-self", "they/them", purpose="pronouns", label="Orion", role="self", source_ref=ref))
+    assert rec.text == f"Orion (me), pronouns, my own choice (source: {ref}): they/them"
+    assert rec.text != "Orion, pronouns: they/them"
+    assert rec.record_id == "f-self"
 
 
 def test_serving_sql_excludes_superseded_rejected_and_expired_memories():

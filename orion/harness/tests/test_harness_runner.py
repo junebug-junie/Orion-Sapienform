@@ -82,6 +82,26 @@ async def test_harness_runner_collects_grammar_receipts_and_draft() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_run_record_names_the_definition_the_capsule_hydrated() -> None:
+    from orion.harness.tests.test_core_page_relationship_block import make_grounding_capsule
+
+    capsule = make_grounding_capsule().model_copy(update={
+        "provenance": {
+            **make_grounding_capsule().provenance,
+            "self_definition": {"entry_id": "self-definition:abc", "version": 116},
+        },
+    })
+    thought = make_thought().model_copy(update={"grounding_capsule": capsule})
+    request = HarnessRunRequestV1(
+        correlation_id="c-def", thought_event=thought, user_message="hi",
+        permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(),
+    )
+    result = await HarnessRunner(AsyncMock(), fcc_runner=_mock_fcc_runner).run(request)
+    assert result.self_definition_entry_id == "self-definition:abc"
+    assert result.self_definition_hydrated_version == 116
+
+
+@pytest.mark.asyncio
 async def test_the_run_record_says_whether_orions_own_pronouns_reached_the_prompt(monkeypatch) -> None:
     """PR #5260, Orion's review Q4 and Q5: Hub's stored prompt is Hub's own build, so the governor reports its own."""
     from orion.harness import prefix

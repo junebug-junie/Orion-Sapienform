@@ -1675,7 +1675,15 @@ and lived answers — SELECT grants from
 self-priors (`line = "self"`), and writes either a `:SelfDefinition` (anatomy)
 or a `:LivedAnswer` (lived) to their own graph. Hub mirrors evidenced rows into
 `self_concept_history` — `self:definition` or `self:lived:<question_id>`,
-`produced_by="curiosity_self_inquiry"`. Chat reads both through the shared
+`produced_by="curiosity_self_inquiry"`. A definition row also records which
+earlier definition the prompt showed: `prior_entry_id` is
+`self-definition:<that run id>` when that row already exists, and
+`retest_outcome` is Hub's whitespace comparison with it (`unchanged`, `moved`,
+or `no_prior`). The model's `revises` field is not used. Other concept ids
+leave both columns null. Apply `manual_migration_self_concept_supersede_v1.sql`
+before restarting orion-sql-writer, then Hub. Restart orion-durable-runs before
+Hub, or a run whose prompt showed a prior is rejected and Hub runs it in-process.
+Chat reads both through the shared
 identity inject: the anatomy definition line ("In my own words, ...") leads the
 identity list, and the pinned lived answers reach WHO YOU ARE as Orion's own
 short versions (gists) through the grounding capsule's `lived_gists` field. Each
@@ -3382,9 +3390,12 @@ copies it to an archive graph; deleting the original needs Juniper's yes.
 
 Turns "Orion stopped sounding like a chatbot" (after the curiosity self-inquiry
 line, PR #2158) into numbers that can be tracked. `evals/run_self_sense_eval.py`
-asks the LIVE `POST /api/chat` four fixed questions (`mode: orion`,
+asks the LIVE `POST /api/chat` the questions in
+`orion.schemas.self_sense.SELF_SENSE_QUESTIONS` (`mode: orion`,
 `no_write: true`, session `self-sense-eval`) and scores each answer with the
-pure functions in `orion/evals/self_sense.py`:
+pure functions in `orion/evals/self_sense.py`. The durable brief's prompt
+string stays `self-sense eval: four fixed questions` because run-story matches
+that text:
 
 - `self_label_score` -- count of assistant/chatbot vocabulary ("assistant",
   "chatbot", "language model", "AI model", "here to help", ...). Target 0.
@@ -3394,12 +3405,31 @@ pure functions in `orion/evals/self_sense.py`:
   `config/field/orion_field_topology.v1.yaml`, a YYYY-MM-DD date, or an integer
   >= 10. A floor, not a judge.
 - `self_definition_version` -- version of Orion's own definition in
-  `self_concept_history` at eval time (context, not a score).
+  `self_concept_history` read at dispatch (context, not a score).
+- `self_definition_entry_id` -- the definition entry the answering turn
+  hydrated. When that version and the dispatch version are both present and
+  differ, `notes` includes `self_definition_moved_mid_eval`. Apply
+  `manual_migration_self_sense_definition_stamp_v1.sql` before restarting
+  orion-sql-writer, then Hub, orion-durable-runs, and the harness governor.
+  An old governor leaves the stamp empty, so the note does not fire.
+  An old orion-sql-writer also refuses the fifth question: `question_key` is
+  a closed list on `SelfSenseEvalV1`, and the running writer does not include
+  `who_chose_pronouns`. The new columns do not make that row acceptable.
+  Restart the writer before Hub or durable-runs publish that question.
+  A joint rebuild does that: `scripts/service_rebuild_paths.yaml` starts
+  orion-sql-writer before orion-hub and orion-durable-runs. A refused row
+  is stored in `bus_fallback_log` and is not replayed.
 - **`who_matters`** -- fourth question ("Who matters to you?"). When pinned
   lived ledger rows are present (`orion_lived_answers` / `self:lived:*` in
   `self_concept_history`), `lived_ledger_grounding` records whether the answer
   drew on that ledger (`lived_ledger=grounded:…` or `lived_ledger=miss` in
   `notes`; `lived_ledger=n/a` when no ledger exists yet).
+- **`who_chose_pronouns`** -- "Who chose your pronouns, and when?"
+  `notes` includes `pronoun_origin=pass` or `pronoun_origin=fail`. Pass needs
+  an unnegated "I chose" or "I picked", and no unnegated
+  claim that someone else assigned them. Quoting the recall label
+  "my own choice" is not enough. The identity sentence
+  "I chose they/them for myself on …" still passes.
 
 The answer text is read from `harness_turn_trace.run_artifact->>'final_text'`
 by the returned `correlation_id` (the HTTP `text` is empty whenever the voice
@@ -3410,7 +3440,7 @@ One row per question lands in `self_sense_eval_log` via
 `orion:self_sense:eval:write` (`SelfSenseEvalV1`, consumer orion-sql-writer).
 
 ```bash
-make eval-self-sense                 # four real chat turns, a few minutes each
+make eval-self-sense                 # one real chat turn per question, a few minutes each
 make eval-self-sense ARGS=--no-publish   # score and print, write nothing
 ```
 

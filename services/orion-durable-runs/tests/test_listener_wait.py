@@ -611,9 +611,10 @@ def test_self_sense_unheard_question_waits_then_is_answered_without_spending_an_
         world.grant()
         done = await world.graph(saver).ainvoke(Command(resume=True), SS_CFG)
         # max_attempts=1 in this World: had the unheard turn spent an attempt, its question was given up.
-        assert done["status"] == "completed" and len(world.published) == 4
+        from orion.schemas.self_sense import SELF_SENSE_QUESTIONS
+        assert done["status"] == "completed" and len(world.published) == len(SELF_SENSE_QUESTIONS)
         assert all(not a.get("error") for a in done["answers"].values())
-        assert len(world.turn_calls) == 5
+        assert len(world.turn_calls) == len(SELF_SENSE_QUESTIONS) + 1   # one unheard try, then each question
 
     asyncio.run(scenario())
 

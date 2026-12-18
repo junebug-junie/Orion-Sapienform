@@ -152,4 +152,14 @@ def test_investigation_run_still_reports_its_line_and_journal() -> None:
 def test_brief_defaults_keep_old_runs_valid() -> None:
     brief = CuriosityRunBriefV1(prompt="p", session_id="s", timeout_sec=1.0)
     assert brief.line == "investigate"
+    assert "rendered_prior_run_id" not in brief.model_dump(mode="json")
+    old = {"prompt": "p", "session_id": "s", "timeout_sec": 1.0}
+    assert CuriosityRunBriefV1.model_validate(old).rendered_prior_run_id is None
+
+
+def test_finish_detail_carries_the_rendered_prior_only_when_the_prompt_showed_one() -> None:
+    shown = finish_detail({"brief": {"line": "self_inquiry", "rendered_prior_run_id": "priorrun0001"}, "self_definition": {}})
+    assert shown["rendered_prior_run_id"] == "priorrun0001"
+    hidden = finish_detail({"brief": {"line": "self_inquiry"}, "self_definition": {}})
+    assert "rendered_prior_run_id" not in hidden
     assert CURIOSITY_NODES == ("harness_turn", "read_turn_result", "publish_attention_row", "journal", "finish") or len(CURIOSITY_NODES) == 5

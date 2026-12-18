@@ -259,6 +259,8 @@ class SocialMemoryService:
     async def start(self) -> None:
         if _needs_create_all(engine):
             Base.metadata.create_all(bind=engine)
+        else:
+            logger.info("boot_ddl_skipped store=social_memory reason=objects_present")
         if self.bus is None and self.settings.orion_bus_enabled:
             self.bus = OrionBusAsync(
                 self.settings.orion_bus_url,

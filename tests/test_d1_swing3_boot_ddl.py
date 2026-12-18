@@ -90,13 +90,16 @@ class _Engine:
         return self._conn
 
 
-def test_graph_compression_skips_create_when_all_three_tables_exist() -> None:
+def test_graph_compression_skips_create_when_all_three_tables_exist(caplog) -> None:
     store_mod = _load("gc_store_swing3", "services/orion-graph-compression/app/store.py")
     store = store_mod.CompressionStore.__new__(store_mod.CompressionStore)
     conn = _Conn(["stale_queue", "compression_artifacts", "compression_jobs"])
     store._engine = _Engine(conn)
-    store.ensure_tables()
+    with caplog.at_level("INFO"):
+        store.ensure_tables()
     assert not any("CREATE TABLE" in sql for sql in conn.sql)
+    # A skip says so in the log, so a skip is not confused with a silent failure.
+    assert "boot_ddl_skipped store=graph_compression" in caplog.text
 
 
 def test_graph_compression_creates_when_one_table_is_missing() -> None:
@@ -108,7 +111,7 @@ def test_graph_compression_creates_when_one_table_is_missing() -> None:
     assert any("CREATE TABLE" in sql for sql in conn.sql)
 
 
-def test_substrate_telemetry_skips_create_when_table_and_index_exist() -> None:
+def test_substrate_telemetry_skips_create_when_table_and_index_exist(caplog) -> None:
     db = _load("substrate_telemetry_db_swing3", "services/orion-substrate-telemetry/app/db.py")
 
     class Conn:
@@ -123,8 +126,10 @@ def test_substrate_telemetry_skips_create_when_table_and_index_exist() -> None:
             self.executed.append(sql)
 
     conn = Conn()
-    asyncio.run(db.ensure_schema(conn))
+    with caplog.at_level("INFO"):
+        asyncio.run(db.ensure_schema(conn))
     assert conn.executed == []
+    assert "boot_ddl_skipped store=substrate_telemetry" in caplog.text
 
 
 def test_substrate_telemetry_creates_when_the_index_is_missing() -> None:
@@ -146,14 +151,16 @@ def test_substrate_telemetry_creates_when_the_index_is_missing() -> None:
     assert conn.executed == [db.CREATE_TABLE_SQL]
 
 
-def test_control_surface_skips_create_when_the_relations_exist() -> None:
+def test_control_surface_skips_create_when_the_relations_exist(caplog) -> None:
     from orion.substrate.mutation_control_surface import RuntimeControlSurfaceStore
 
     store = RuntimeControlSurfaceStore(sql_db_path=":memory:")
     conn = _Conn(["a", "b", "c"])
     store.postgres_url = "postgresql://orion_cortex_orch:@orion-athena-sql-db:5432/conjourney"
     store._engine = lambda: _Engine(conn)
-    store._ensure_postgres_schema()
+    with caplog.at_level("INFO"):
+        store._ensure_postgres_schema()
+    assert "boot_ddl_skipped store=runtime_control_surface" in caplog.text
     assert any("to_regclass" in sql for sql in conn.sql)
     assert not any("CREATE TABLE" in sql for sql in conn.sql)
     assert not any("CREATE INDEX" in sql for sql in conn.sql)

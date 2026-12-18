@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 from uuid import UUID
 
 import asyncpg
+
+logger = logging.getLogger("orion-substrate-telemetry.db")
 
 # DDL for fixed table `substrate_tier_outcomes_events` (v1).
 CREATE_TABLE_SQL = """
@@ -72,6 +75,7 @@ async def ensure_schema(conn: asyncpg.Connection) -> None:
     table = await conn.fetchval("SELECT to_regclass('public.substrate_tier_outcomes_events')")
     index = await conn.fetchval("SELECT to_regclass('public.idx_substrate_tier_corr_received')")
     if table is not None and index is not None:
+        logger.info("boot_ddl_skipped store=substrate_telemetry reason=objects_present")
         return
     await conn.execute(CREATE_TABLE_SQL)
 

@@ -123,7 +123,7 @@ def services_importing_control_surface() -> dict[str, list[Path]]:
     return hits
 
 
-def _nonempty_assignment(text: str, key: str) -> bool:
+def _nonempty_assignment(text: str, key: str, env_example: str = "") -> bool:
     """True only if the key resolves to something non-empty.
 
     Presence is not enough. `_resolve_postgres_url()` strips each value and falls
@@ -146,8 +146,14 @@ def _nonempty_assignment(text: str, key: str) -> bool:
         if not value:
             continue
         # ${VAR} / ${VAR:-} with no default resolves to empty when VAR is unset.
-        bare = re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*(:-\s*)?\}", value)
+        bare = re.fullmatch(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(:-\s*)?\}", value)
         if bare:
+            # A bare reference to a different key (swing 3: the control-plane URL
+            # copies the service's own role DSN) resolves when that key is set in
+            # the service's .env_example. One level only, never the key itself.
+            ref = bare.group(1)
+            if ref != key and env_example and _nonempty_assignment(env_example, ref):
+                return True
             continue
         return True
     return False
@@ -163,9 +169,10 @@ def compose_configures_a_resolver_key(service: str) -> tuple[bool, str | None]:
     env_example = SERVICES / service / ".env_example"
     if env_example.exists():
         sources.append((".env_example", env_example.read_text(encoding="utf-8", errors="ignore")))
+    example_text = sources[1][1] if len(sources) > 1 else ""
     for key in RESOLVER_KEYS:
         for origin, text in sources:
-            if _nonempty_assignment(text, key):
+            if _nonempty_assignment(text, key, example_text):
                 return True, f"{key} ({origin})"
     return False, None
 

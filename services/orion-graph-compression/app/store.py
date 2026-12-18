@@ -30,6 +30,7 @@ class CompressionStore:
                         missing = True
                         break
                 if not missing:
+                    logger.info("boot_ddl_skipped store=graph_compression reason=objects_present objects=%s", ",".join(names))
                     return
             conn.execute(text("""
                 CREATE TABLE IF NOT EXISTS stale_queue (

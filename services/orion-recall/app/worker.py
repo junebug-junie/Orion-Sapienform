@@ -2075,7 +2075,9 @@ def _ensure_telemetry_schema(cur: Any) -> None:
         # still runs only for columns that are missing.
         cur.execute("SELECT to_regclass('public.recall_telemetry')")
         relation = cur.fetchone()
-        if relation is None or relation[0] is None:
+        if relation is not None and relation[0] is not None:
+            logger.info("boot_ddl_skipped store=recall_telemetry reason=table_present")
+        else:
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS recall_telemetry (

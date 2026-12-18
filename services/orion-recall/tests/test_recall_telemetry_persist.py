@@ -98,14 +98,16 @@ def test_insert_binds_json_columns_psycopg2_can_adapt(monkeypatch) -> None:
     assert inserts[0][1][9] == 812
 
 
-def test_existing_table_skips_create(monkeypatch) -> None:
+def test_existing_table_skips_create(monkeypatch, caplog) -> None:
     """CREATE TABLE IF NOT EXISTS is permission-denied for a role without CREATE,
     even when the table is already there. Skip it once to_regclass finds it."""
     log = _install(monkeypatch)
     monkeypatch.setattr(_AdaptingCursor, "relation_exists", True)
     monkeypatch.setattr(_AdaptingCursor, "existing", set(_NEW_COLS) | {"id", "query"})
-    worker._persist_decision(_decision())
+    with caplog.at_level("INFO"):
+        worker._persist_decision(_decision())
     assert not any("CREATE TABLE" in e[0] for e in log)
+    assert "boot_ddl_skipped store=recall_telemetry" in caplog.text
     assert any("INSERT INTO recall_telemetry" in e[0] for e in log)
 
 

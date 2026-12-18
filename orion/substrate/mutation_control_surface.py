@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
+
+_logger = logging.getLogger(__name__)
 
 
 def _utc_now() -> datetime:
@@ -481,6 +484,7 @@ class RuntimeControlSurfaceStore:
                     present = False
                     break
             if present:
+                _logger.info("boot_ddl_skipped store=runtime_control_surface reason=objects_present")
                 return
             conn.execute(
                 text(

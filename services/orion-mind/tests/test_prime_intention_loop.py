@@ -146,6 +146,20 @@ def test_the_order_carries_the_carry_turn_budget_from_settings():
     assert order.timeout_sec == 2400.0
 
 
+def test_a_chore_order_is_two_hours_even_when_the_promise_budget_is_shorter():
+    """A chore sends TIMEOUT_SEC. The settings cap stays 3600 and does not shrink this order."""
+    opened = T0 - timedelta(hours=2)
+    chore = PrimeConcernV1(concern_id=CID, text="Taking one a day is strongly encouraged.",
+                           event_ref="chore:4991", opened_at=opened, last_evidence_at=opened)
+    rt = rt_with(take_on())
+    rt.state = PrimeStateV1(concerns=[chore], pending_changes=["a chore was offered"])
+    rt.s = SimpleNamespace(**{**vars(rt.s), "PRIME_INTENTION_TURN_TIMEOUT_SEC": 2400.0})
+    asyncio.run(rt.tick())
+    [order] = rt.orders
+    assert order.event_ref == "chore:4991"
+    assert order.timeout_sec == 7200.0
+
+
 def test_the_settings_default_matches_the_contract_default():
     from app.settings import Settings
 

@@ -305,6 +305,8 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     # Used only when a stored finding has an empty label, which the adapter never writes.
     "exploration_finding": lambda p: f"a finding of the explorers ({p.get('finding_id') or 'its id is missing'})",
     "hub_browse": lambda p: (f"Hub browse ({p['path']})" if p.get("path") else "Hub browse"),
+    "chore": lambda p: (f"{p.get('verdict') or 'chore'} issue #{p.get('issue')}"
+                        if p.get("issue") is not None else "a chore"),
     "memory_episode": lambda p: f"memory episode ({p.get('purpose') or 'no purpose'})",
     "consolidation_window_close": lambda p: f"memory window closed ({p.get('close_reason')})",
     "chat_turn": lambda p: f"chat turn by {p.get('speaker') or 'unknown'}" + _attach_words(p),

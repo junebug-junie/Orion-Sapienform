@@ -50,8 +50,14 @@ CONCERN_ID_PATTERN = r"^[0-9a-f]{16}$"
 # One value per adapter. ``letter_thread`` is declared so the letter adapter is one file plus one map entry
 # (acceptance check S-1.9). ``project_step`` is the Swing B project-folder carry (slice 2).
 # ``project_choice`` is the choosing turn (issue #5273).
-IntentionSource = Literal["turn_promise", "letter_thread", "project_step", "project_choice"]
-IntentionRoute = Literal["chat_thread", "next_letter", "notes_only"]
+# ``chore`` is one open GitHub issue (orion/prime/intention_sources/chore.py). Route ``chore_pr``.
+# ADDITIVE on these Literals (extra=forbid). An older Hub rejects route chore_pr, and an older
+# durable-runs rejects timeout 7200. Prime retries both. Deploy orion-thought, orion-prediction,
+# and orion-mind first: an older now reader drops a chore item and keeps the rest of the now.
+# It does not answer 422. Then orion-durable-runs. Hub is last: it accepts the order and writes
+# the first chore row.
+IntentionSource = Literal["turn_promise", "letter_thread", "project_step", "project_choice", "chore"]
+IntentionRoute = Literal["chat_thread", "next_letter", "notes_only", "chore_pr"]
 
 
 def intention_run_id(concern_id: str) -> str:
@@ -100,7 +106,14 @@ class IntentionOrderV1(_Model):
     correlation_id: str = Field(min_length=1, max_length=200)
     prime_act_id: str = Field(min_length=1, max_length=200)
     why: str = Field(min_length=1, max_length=600)
-    timeout_sec: float = Field(default=INTENTION_TURN_TIMEOUT_SEC, ge=60.0, le=3600.0)
+    # 7200 is a chore order only (adapter TIMEOUT_SEC). The default stays 3600, and
+    # PRIME_INTENTION_TURN_TIMEOUT_SEC stays le=3600, so an env bump cannot make every carry two hours.
+    # An older orion-hub or orion-durable-runs still has le=3600 and answers 422, which Prime retries.
+    # Deploy orion-thought, orion-prediction, and orion-mind before Hub writes the first chore row
+    # (an older now reader drops a chore item and keeps the rest; it does not answer 422). Deploy
+    # orion-durable-runs before
+    # Hub puts 7200 on the brief. Hub is last: it accepts the order and writes the row.
+    timeout_sec: float = Field(default=INTENTION_TURN_TIMEOUT_SEC, ge=60.0, le=7200.0)
 
 
 IntentionOrderStatus = Literal["submitted", "exists", "refused", "unavailable"]
@@ -137,7 +150,9 @@ class IntentionCarryBriefV1(_Model):
     quote_ref: Optional[str] = Field(default=None, max_length=300)
     horizon_at: AwareDatetime
     retrieval_query: Optional[str] = Field(default=None, max_length=1000)
-    timeout_sec: float = Field(default=INTENTION_TURN_TIMEOUT_SEC, ge=60.0, le=3600.0)
+    # Same ceiling as IntentionOrderV1.timeout_sec. Only a chore brief sends 7200. Deploy
+    # orion-durable-runs before orion-hub puts 7200 on this brief (an older image answers 422).
+    timeout_sec: float = Field(default=INTENTION_TURN_TIMEOUT_SEC, ge=60.0, le=7200.0)
     # IntentionSourceV1.promised_at: the want's opened_at in orion-durable-runs (app/run_bids.py, #3640). ROLLOUT:
     # additive on an extra=forbid model -- deploy orion-durable-runs before orion-hub (an older durable-runs answers
     # 422, which Hub reports as ``unavailable`` and Prime re-sends).

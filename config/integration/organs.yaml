@@ -353,6 +353,16 @@ organs:
     reads_now: null
     exempt_read: "Code would pick the cite: no model reads the list. A use row is not harmless: the first one settles an open output_used act as used (orion/grammar/output_used.py), so a chance meeting of a look and a shown row would grade Orion's real acts. It comes once such a use is kept out of that grade (issue #5266)."
     channels: ["orion:exploration:finding"]
+  chores:
+    # Daily chore (docs/superpowers/specs/2026-12-18-orion-chores-design.md). Hub writes one
+    # temporal_self_event of kind chore (source_table hub) when an issue is offered, refused,
+    # taken, in review, or blocked. No magnitude: salience NULL. Prime reads the now before
+    # seating the offer. Hub reads it when a chore order clears the room check. The now hides
+    # this organ's own events, so the cite list is often empty. An empty cite is honest.
+    # Family durable.intention stays on organ intention. This organ does not claim it.
+    intention_sources: [chore]
+    temporal_sources: [chore]
+    reads_now: orion/chores/now_read.py
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:

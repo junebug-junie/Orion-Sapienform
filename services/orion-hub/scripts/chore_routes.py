@@ -1,24 +1,32 @@
-"""Chores board: open GitHub issues, two saved orders.
+"""Chores board: open GitHub issues, two saved orders, and the day's progress.
 
 GET /api/chores
     The 100 most recently updated open issues, Juniper's order, Orion's order,
-    and the order Prime would see (Orion's ranked issues first).
+    and the order Prime would see (Orion's ranked issues first). Card columns
+    come from the progress string.
 
 PUT /api/chores/order
     {"actor": "juniper", "issue_numbers": [int, ...]}
     Replaces Juniper's list. Any other actor is refused. Orion's list is only read.
 
+POST /api/chores/lived
+    {"verb": "offered" | "refused", "issue": int, "day": "YYYY-MM-DD"}
+    Prime tells Hub the offer or the refusal happened. Hub writes the temporal
+    row first, then the day on the progress string. The page does not call this.
+
 Juniper's list is the Redis string orion:chores:board:juniper. Orion's list is
-orion:chores:board:orion. A save writes only Juniper's string, so it cannot
-replace Orion's. A down bus still returns the issues and says the order was
-not saved. This route does not start a turn. A save does not read GitHub again.
+orion:chores:board:orion. Progress is orion:chores:board:progress. A save writes
+only Juniper's string, so it cannot replace Orion's. A down bus still returns
+the issues and says the order was not saved. This route does not start a turn.
+A save does not read GitHub again.
 """
 
 from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Optional
+from datetime import datetime, timezone
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -27,12 +35,24 @@ from orion.chores.board import (
     ISSUE_WINDOW,
     JUNIPER_KEY,
     ORION_KEY,
+    PROGRESS_KEY,
     assemble,
     dump_order,
     merge_juniper_save,
     order_from_raw,
     parse_issues,
 )
+from orion.chores.turn import (
+    denver_day,
+    dump_progress,
+    empty_progress,
+    mark_rank_event,
+    note_lived,
+    paint,
+    progress_from_raw,
+    unwritten_taken,
+)
+from scripts.chore_events import write_chore_event
 
 # A later page failed after some issues were already in hand. The first page's
 # failure keeps the full-error sentences below.
@@ -48,6 +68,14 @@ class OrderBody(BaseModel):
 
     actor: str
     issue_numbers: list[int] = Field(default_factory=list, max_length=200)
+
+
+class LivedBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    verb: Literal["offered", "refused"]
+    issue: int = Field(gt=0)
+    day: str
 
 
 def _token() -> str:
@@ -142,25 +170,101 @@ async def _issues(request: Request) -> tuple[list[dict[str, Any]], Optional[str]
     return result
 
 
-async def _load(request: Request) -> tuple[dict[str, list[int]], Optional[str]]:
+def _now(request: Request) -> datetime:
+    clock = getattr(request.app.state, "chore_clock", None)
+    if clock is None:
+        return datetime.now(timezone.utc)
+    return clock()
+
+
+def _empty_state() -> dict[str, Any]:
+    return {"juniper_order": [], "orion_order": [], "progress": empty_progress()}
+
+
+async def _load(request: Request) -> tuple[dict[str, Any], Optional[str]]:
     redis = _redis(request)
     if redis is None:
-        return {"juniper_order": [], "orion_order": []}, "The bus is down, so the saved order could not be read."
+        return _empty_state(), "The bus is down, so the saved order could not be read."
     try:
         juniper_raw = await redis.get(JUNIPER_KEY)
         orion_raw = await redis.get(ORION_KEY)
+        progress_raw = await redis.get(PROGRESS_KEY)
     except Exception as exc:  # noqa: BLE001
         logger.warning("chore_order_unread err=%s", type(exc).__name__)
-        return {"juniper_order": [], "orion_order": []}, "The saved order could not be read."
-    return {"juniper_order": order_from_raw(juniper_raw), "orion_order": order_from_raw(orion_raw)}, None
+        return _empty_state(), "The saved order could not be read."
+    return {
+        "juniper_order": order_from_raw(juniper_raw),
+        "orion_order": order_from_raw(orion_raw),
+        "progress": progress_from_raw(progress_raw),
+    }, None
+
+
+def _already_lived(progress: dict[str, Any], verb: str, issue: int, day: str) -> bool:
+    if verb == "offered":
+        return progress.get("offered_day") == day and progress.get("offered_issue") == issue
+    return progress.get("refused_day") == day and progress.get("refused_issue") == issue
+
+
+async def _retry_taken_row(request: Request, progress: dict[str, Any]) -> dict[str, Any]:
+    """Write a taken row that the order saved without its event. A miss leaves the board readable."""
+    pending = unwritten_taken(progress)
+    if pending is None:
+        return progress
+    redis = _redis(request)
+    if redis is None:
+        return progress
+    writer = getattr(request.app.state, "chore_event_writer", None)
+    wrote = write_chore_event(
+        issue=pending["issue"], verdict="taken", day=pending["day"], occurred_at=_now(request),
+        act_id=pending["act_id"], writer=writer)
+    if not wrote:
+        return progress
+    progress = mark_rank_event(progress, pending["issue"], pending["act_id"])
+    try:
+        await redis.set(PROGRESS_KEY, dump_progress(progress))
+    except Exception as exc:  # noqa: BLE001 — the next read tries the insert again
+        logger.warning("chore_taken_event_unwritten err=%s", type(exc).__name__)
+    return progress
 
 
 @router.get("")
 async def get_board(request: Request) -> dict[str, Any]:
     issues, issues_error = await _issues(request)
     state, order_error = await _load(request)
-    return assemble(issues, juniper_order=state["juniper_order"], orion_order=state["orion_order"],
+    state["progress"] = await _retry_taken_row(request, state["progress"])
+    body = assemble(issues, juniper_order=state["juniper_order"], orion_order=state["orion_order"],
                     issues_error=issues_error, order_error=order_error)
+    return paint(body, state["progress"], today=denver_day(_now(request)))
+
+
+@router.post("/lived")
+async def post_lived(body: LivedBody, request: Request) -> dict[str, Any]:
+    """Prime's offer or refusal. The page does not call this. The event lands before the day does."""
+    now = _now(request)
+    today = denver_day(now)
+    if body.day != today:
+        raise HTTPException(status_code=422, detail="the day is not today in Denver")
+    redis = _redis(request)
+    if redis is None:
+        raise HTTPException(status_code=503, detail="the bus is down, so the day was not stored")
+    try:
+        progress = progress_from_raw(await redis.get(PROGRESS_KEY))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("chore_progress_unread err=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="the saved day could not be read") from exc
+    if _already_lived(progress, body.verb, body.issue, body.day):
+        return {"stored": True, "idempotent": True}
+    writer = getattr(request.app.state, "chore_event_writer", None)
+    wrote = write_chore_event(
+        issue=body.issue, verdict=body.verb, day=body.day, occurred_at=now, writer=writer)
+    if not wrote:
+        return {"stored": False}
+    try:
+        await redis.set(PROGRESS_KEY, dump_progress(note_lived(progress, body.verb, body.issue, body.day)))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("chore_progress_unwritten err=%s", type(exc).__name__)
+        return {"stored": False}
+    return {"stored": True}
 
 
 @router.put("/order")

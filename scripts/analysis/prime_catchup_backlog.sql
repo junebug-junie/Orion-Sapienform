@@ -20,7 +20,7 @@ WITH floor AS (
   FROM temporal_self_event e CROSS JOIN floor f LEFT JOIN closed c ON c.id = e.event_id
   WHERE e.ingested_at > f.at
     AND e.source_kind IN (
-      'body_change_review', 'chat_turn', 'curiosity_run', 'day_letter', 'dream_day', 'embodied_action',
+      'body_change_review', 'chat_turn', 'chore', 'curiosity_run', 'day_letter', 'dream_day', 'embodied_action',
       'embodied_body_event', 'experiment_result', 'exploration_finding', 'finding_bet', 'goal_episode', 'intention_close',
       'memory_episode', 'office_session', 'orion_want', 'personality_choice', 'project_step', 'reading_turn',
       'replica_thought', 'rest_transition', 'retro_play', 'reverie_question', 'room_arrival', 'street_event',

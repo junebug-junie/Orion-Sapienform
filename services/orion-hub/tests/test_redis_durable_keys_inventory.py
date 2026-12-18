@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 
-from orion.chores.board import JUNIPER_KEY, ORION_KEY
+from orion.chores.board import JUNIPER_KEY, ORION_KEY, PROGRESS_KEY
 from scripts.topic_foundry_aitown_ledger import LAST_TRAIN_DECISION_KEY, LAST_TRAIN_OK_KEY
 
 INVENTORY = Path(__file__).resolve().parents[1] / "redis_durable_keys.yaml"
@@ -19,6 +19,7 @@ def test_aitown_ledger_keys_are_inventoried() -> None:
     assert LAST_TRAIN_OK_KEY in keys
     assert JUNIPER_KEY in keys
     assert ORION_KEY in keys
+    assert PROGRESS_KEY in keys
     for row in doc["keys"]:
         assert row["ttl"] == "none"
         assert row["owner_module"]

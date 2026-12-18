@@ -1,24 +1,24 @@
 # Orion chores
 
-Status: the Hub board is in this change. The turn is not built.
+Status: the Hub board shipped in PR #5375. This change is the turn: the daily offer, the rank write, the two-hour carry, the draft pull request or the one email, and the temporal row. Marking a card done when the pull request merges is still later.
 
 Juniper's ask: a board of GitHub issues in Hub, above People Orion knows. She and Orion can each sort it. Orion's sort leads. Prime decides whether to take one. One a day is strongly encouraged and not required. A yes goes to the tier-1 GPU queue. A chore gets up to two hours, then a pull request. A hard block sends her an email. The choice shows in the temporal record, the inner sky, and the daily letter, and the act is tracked through cortex.
 
 ## Arsonist summary
 
-A chore is an open GitHub issue Prime may take on. The board is how the two of them say what they care about. The work, once Prime says yes, is the same follow-through turn Prime already uses for a promise (`intention.carry`, family `durable.intention`, tier 1, system priority, agent lanes). It is not a new mind and not a second queue.
+A chore is an open GitHub issue Prime may take on. The board is how the two of them say what they care about. The work, once Prime says yes, is the same follow-through turn Prime already uses for a promise (`intention.carry`, family `durable.intention`, tier 1, system priority, agent lanes). The GPU lease for a chore is `system`, the agent route's own priority. A promise's lease stays `background`. It is not a new mind and not a second queue.
 
 ## Current architecture
 
-Prime already takes a concern on and Hub orders one `intention.carry` run. That family is tier 1 by Juniper's decision on 2026-11-13: once the choice is made, doing it is upkeep, and the reserved share keeps other runs from crowding it out. The pool queue orders by priority, then age. This family's priority is `system`.
+Prime already takes a concern on and Hub orders one `intention.carry` run. That family is tier 1 by Juniper's decision on 2026-11-13: once the choice is made, doing it is upkeep, and the reserved share keeps other runs from crowding it out. The family bid is priority `system`, and the family binds. The GPU lease is a different field (`admission.priority`). The agent route's own priority is `system`. An explicit `background` demotes the lease, and a shed that names only background can drop it. A chore sets the lease to `system`. A promise and a project step stay `background`. Cooling that sheds `system` can still shed a chore.
 
-The carry turn's own cap is 3600 seconds (`INTENTION_TURN_TIMEOUT_SEC`). Prime will not take a concern on when fewer than two hours remain before the concern's horizon (`MIN_RUN_ROOM_SEC`). A GPU hold renews in short leases. The one-hour cap is the turn, not the lease.
+The carry turn's default cap is 3600 seconds (`INTENTION_TURN_TIMEOUT_SEC`). A chore order sends 7200 (`TIMEOUT_SEC` on the chore adapter). The settings field stays at most 3600, so an environment bump cannot make every carry two hours. Prime will not take a concern on when fewer than two hours remain before the concern's horizon (`MIN_RUN_ROOM_SEC`). Hub uses the same check: `now >= horizon_at - 7200` refuses the order. A GPU hold renews in short leases. The cap is the turn, not the lease.
 
 People Orion knows is the card `#peopleCard` on the Hub home. The inner sky draws one dot per `temporal_self_event`. The daily letter already reads the organ roundup. A chosen act is a cortex verb or an act on the ledger. Prime's take-on is already a `make` act.
 
 ## Missing questions
 
-None that change the shape. The two-hour budget cannot be one of today's one-hour turns, so the next change raises the carry ceiling to 7200 seconds for a chore only. Other carries stay at 3600. The concern itself lives 24 hours from the offer, so the two-hour room check still leaves a same-day yes possible. The run's own deadline is the moment of the yes plus two hours.
+None that change the shape. The two-hour budget is `timeout_sec` on the chore order (7200). It is not `order_horizon`. Hub refuses an order when now is within two hours of `horizon_at`. If `adapt` set `horizon_at` to the yes plus 7200, the order would be refused immediately (`now >= now`). So `horizon_at` stays about 24 hours from the offer (`horizon_from`), and a yes in the last two hours of that window is refused. Promises and project steps stay at 3600. There is no attribute named `order_horizon` on the chore adapter. A resend pins the stored deadline with `ordered_horizon` (the order time plus 24 hours) so a retry does not push Prime's deadline out.
 
 ## Proposed schema / API changes
 
@@ -31,22 +31,23 @@ Built now:
 
 Order Prime sees: Orion's whole list leads. It is not interleaved with Juniper's. Every issue Orion ranked that is on the board, in Orion's order, comes before every issue only Juniper ranked, then anything neither ranked, newest update first. `orion_overrode` is that whole leading run: every in-window issue Orion ranked, not a pairwise swap with her first choice. A saved number that is not in the window stays in Redis and is named on the card (`outside_window`). It is not a card.
 
-Not built yet, and named so the next change does not invent a second path:
+This change:
 
-- The only writer of `orion:chores:board:orion` will be `record_orion_rank` in `orion/prime/intention_sources/chore.py`, called from Prime's chore offer, never from the Hub page. Nothing writes that key today, so an empty list is the truth and the board shows no Orion rank. One call writes the Redis string, emits one `temporal_self_event` of kind `chore` carrying the ranked issue numbers, and keeps the act id from the ledger write beside that rank. The take-on stays Prime's existing `make` act. The rank is not a second model verb. Tracked as issue #5379.
-- A Prime concern `chore:<issue number>`, opened at most once a Denver day, only when nothing is already chosen or working. The text is the encouragement. Prime may take it on or say no. A no is stored and is not offered again that day. The next issue is not silently started.
-- Adapter `orion/prime/intention_sources/chore.py` on the existing `ADAPTERS` map. Route `chore_pr` (new value on `IntentionRoute`). `order_horizon` is the yes plus 7200 seconds. `timeout_sec` on that order is 7200. The schema ceiling moves from 3600 to 7200. The default stays 3600.
-- The turn works in a worktree, then opens a draft pull request, or stops and says it is blocked. Hub's deliver path reads that result. A pull request moves the card to In review. A block sends one email on the daily letter's notification path and moves the card to Blocked. No second mail account.
-- One temporal kind `chore` for the yes and for the close, organ `chores`, so the inner sky draws it and the daily letter's organ roundup has a line. No separate letter. Curiosity's issues letter (issue #5340) stays a different letter.
+- The only writer of `orion:chores:board:orion` is `record_orion_rank`, called from Hub when a chore order is submitted or already exists, never from the page. One call replaces Orion's list with that one issue, moves the card to Working, and emits one `temporal_self_event` of kind `chore` and verdict `taken`. The act id is stored on the card when the order is accepted. The landed flag is set only after that write succeeds, so a lost event is tried again on the next board read and on delivery. The row's `verdict` column is the same word as the payload. A refusal does not call it. A failed rank write does not refuse the order. This is the writer issue #5379 asked for.
+- A Prime concern `chore:<issue number>`, opened at most once a Denver day, when no chore concern is already open. The text is the encouragement plus the issue. Prime may take it on or say no. A no is stored and is not offered again that day. The next issue is not silently started. Silence (the concern fades) is not a no.
+- Mind has no Postgres. It POSTs `POST /api/chores/lived` so Hub writes the offer or the refusal. The event is written before the day is stored. The page does not call that route.
+- Adapter `orion/prime/intention_sources/chore.py` on the existing `ADAPTERS` map. Route `chore_pr`. No `order_horizon`. `timeout_sec` on that order is 7200. The schema ceiling on the order and the carry brief moves from 3600 to 7200. The default, and the settings ceiling, stay 3600.
+- The carry prompt tells the existing turn to work in a new worktree, not the primary checkout, for at most two hours, then end with a draft pull request URL or a line that starts with `BLOCKED:`. Hub's deliver path reads only the last non-empty line of that reply. A last line that starts with `BLOCKED:` is a block even when that same line ends with a pull request URL. It sends one email on the existing notification path and moves the card to Blocked. Otherwise a last line that ends with a pull request URL moves the card to In review. A URL earlier in the reply is not this chore's pull request. An unclear last line leaves the card Working and sends no email. No second mail account and no second runner.
+- One temporal kind `chore`, organ `chores`, so the inner sky draws it and the daily letter's organ roundup has a line. Verdicts: offered, refused, taken, review, blocked. No separate letter. Curiosity's issues letter (issue #5340) stays a different letter.
 - Cortex: Prime's existing `make` act is the choice. The carry's existing run act is the work. No new model verb that only renames those.
 
-Columns on the board, in order: Open, Chosen, Working, In review, Blocked, Done. This change fills Open only. The other columns are on the board so the shape is visible, and the board says the turn is not running.
+Columns on the board, in order: Open, Chosen, Working, In review, Blocked, Done. A yes moves the card to Working. A pull request moves it to In review. A block moves it to Blocked. Done stays empty until a later change marks a merged pull request.
 
 ## Files likely to touch
 
-This change: `orion/chores/board.py`, Hub `scripts/chore_routes.py`, `static/js/chores.js`, `templates/index.html`, `scripts/main.py`.
+Board (shipped): `orion/chores/board.py`, Hub `scripts/chore_routes.py`, `static/js/chores.js`, `templates/index.html`, `scripts/main.py`.
 
-Next change: `orion/schemas/intention.py`, `orion/prime/intention.py`, `orion/prime/intention_sources/chore.py`, `services/orion-mind/app/prime_loop.py`, `services/orion-hub/scripts/intention_order.py`, `orion/schemas/temporal_self.py`, `orion/temporal_self/sources.py`, `config/integration/organs.yaml`, the daily-letter roundup only if a new organ does not already appear there.
+This change also touches `orion/chores/turn.py`, `orion/chores/experience.py`, `orion/chores/now_read.py`, `orion/prime/intention_sources/chore.py`, `orion/prime/intention.py`, `orion/schemas/intention.py`, `orion/schemas/temporal_self.py`, `orion/temporal_self/sources.py`, `services/orion-mind/app/prime_loop.py`, `services/orion-hub/scripts/intention_order.py`, `services/orion-hub/scripts/chore_events.py`, `config/integration/organs.yaml`. The letter roundup already lists every organ. No new family.
 
 ## Non-goals
 
@@ -61,9 +62,12 @@ Next change: `orion/schemas/intention.py`, `orion/prime/intention.py`, `orion/pr
 - With both orders set, the board's first cards are Orion's, in Orion's order, and her order still fills the rest.
 - The page can save her order and cannot submit `actor: orion`.
 - The payload says `taken_today: false` and `prime_chose: null` until a choice exists.
-- The payload names the two-hour budget and says the turn is not running.
+- The payload names the two-hour budget and says Prime is offered one open issue a day.
 - A missing bus still shows the issues and says the order was not saved.
+- A chore order's timeout is 7200 even when the promise budget is shorter. Its horizon is about 24 hours, and the adapter has no `order_horizon`.
+- A submitted chore order replaces Orion's list with that issue. A refusal does not.
+- Only the last non-empty line of the reply counts. A last line that starts with `BLOCKED:` sends one email, even when that line also ends with a pull request URL. Otherwise a line that ends with a pull request URL moves the card to In review. A URL quoted earlier does not. An unclear reply does not.
 
 ## Recommended next patch
 
-Wire the daily offer into Prime, including `record_orion_rank` (issue #5379), raise the chore turn to two hours, deliver the draft pull request or the one email, and emit the temporal event the sky and the letter already know how to read.
+Mark the card done when the draft pull request merges. Do not start that in this change.

@@ -217,8 +217,10 @@ class Settings(BaseSettings):
     # (PRIME_HUB_URL); the reply goes back into the originating chat thread. false = no move, no frame section, no
     # order, nothing watched (runs already ordered finish or expire). Shipped ON.
     PRIME_INTENTION_TAKE_ON_ENABLED: bool = Field(default=True, alias="PRIME_INTENTION_TAKE_ON_ENABLED")
-    # The carry turn's budget per attempt (the order's timeout_sec; the run's attempt timer and the FCC motor's limit
-    # derive from it). 3600 (#3354): a dig-style promise on the agent lane needed ~1,757 s of FCC work live.
+    # The carry turn's budget per attempt for a promise or a project step (the order's timeout_sec; the run's
+    # attempt timer and the FCC motor's limit derive from it). 3600 (#3354): a dig-style promise on the agent
+    # lane needed ~1,757 s of FCC work live. A chore does not use this field: its order sends 7200 from the
+    # chore adapter (turn_timeout_sec). The ceiling stays 3600 so an env bump cannot make every carry two hours.
     PRIME_INTENTION_TURN_TIMEOUT_SEC: float = Field(default=3600.0, ge=60.0, le=3600.0,
                                                     alias="PRIME_INTENTION_TURN_TIMEOUT_SEC")
     # Game company patch 4 (orion/prime/sitting.py): a game sitting wakes Prime twice at most (open past 3 min, end),

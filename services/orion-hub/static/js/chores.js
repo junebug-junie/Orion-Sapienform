@@ -122,21 +122,24 @@
       }
       columns.textContent = "";
       const order = showingMine ? mine : prime;
-      const openCards = cardsIn(order);
+      const listed = cardsIn(order);
       (body && body.columns ? body.columns : []).forEach(function (col) {
         const box = el(doc, "section", "min-w-[16rem] max-w-xs flex-1 rounded-xl border border-gray-800 bg-gray-900 p-2 space-y-2");
         box.appendChild(el(doc, "h3", "text-sm font-semibold text-white", col.title));
         box.appendChild(el(doc, "p", "text-xs text-gray-500", col.detail));
-        if (col.id !== "open") {
-          columns.appendChild(box);
-          return;
-        }
+        const inColumn = listed.filter(function (card) {
+          return (card.column || "open") === col.id;
+        });
         const list = el(doc, "ol", "space-y-2 max-h-[60vh] overflow-y-auto pr-1");
-        if (!openCards.length) {
-          list.appendChild(el(doc, "li", "text-xs text-gray-500", body && body.issues_error ? body.issues_error : "No open issues in this window."));
+        const columnDrag = col.id === "open" && drag;
+        if (!inColumn.length) {
+          const empty = col.id === "open"
+            ? (body && body.issues_error ? body.issues_error : "No open issues in this window.")
+            : "Nothing here.";
+          list.appendChild(el(doc, "li", "text-xs text-gray-500", empty));
         }
-        openCards.forEach(function (card, index) {
-          list.appendChild(renderCard(card, index, openCards.length, drag));
+        inColumn.forEach(function (card, index) {
+          list.appendChild(renderCard(card, index, inColumn.length, columnDrag));
         });
         box.appendChild(list);
         columns.appendChild(box);

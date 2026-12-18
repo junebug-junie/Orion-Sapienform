@@ -691,8 +691,13 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
     return found, sorted(unswept), rows_read, retried
 
 
-def _psql(query: str) -> list[str]:
-    out = subprocess.run(PSQL + ["-At", "-c", query], capture_output=True, text=True, check=True, timeout=120)
+# Shorter than the session-start hook timeout, so a stalled census raises here and the hook
+# prints its failure line. The content sweep keeps the longer per-query bounds.
+CENSUS_TIMEOUT_S = 8
+
+
+def _psql(query: str, timeout: int = 120) -> list[str]:
+    out = subprocess.run(PSQL + ["-At", "-c", query], capture_output=True, text=True, check=True, timeout=timeout)
     return [line.strip() for line in out.stdout.splitlines() if line.strip()]
 
 
@@ -811,8 +816,13 @@ def _failure_text(exc: BaseException) -> str:
     return text[:150]
 
 
-def unnamed_grant_texts(read: Callable[[str], list[str]] = _psql, named: set[str] | None = None) -> list[str]:
-    """Relations the role can read that no grant file names. No content sweep."""
+def unnamed_grant_texts(read: Callable[[str], list[str]] | None = None, named: set[str] | None = None) -> list[str]:
+    """Relations the role can read that no grant file names. No content sweep.
+
+    The live read gives up at CENSUS_TIMEOUT_S. A caller that passes read keeps its own.
+    """
+    if read is None:
+        read = lambda query: _psql(query, timeout=CENSUS_TIMEOUT_S)
     readable = set(read(READABLE_SQL))
     named = named_anywhere() if named is None else named
     return [f"orion_readonly can read {r}, but no grant file names it"

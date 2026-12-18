@@ -33,7 +33,7 @@
           {
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/session_start_readonly_grants.py\"",
-            "timeout": 10
+            "timeout": 20
           },
           {
             "type": "command",

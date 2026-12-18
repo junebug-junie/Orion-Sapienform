@@ -45,3 +45,31 @@ def test_a_census_that_does_not_finish_is_not_silence():
 def test_session_start_settings_names_the_hook():
     text = (ROOT / ".claude" / "settings.json").read_text()
     assert "scripts/hooks/session_start_readonly_grants.py" in text
+
+
+def test_a_stalled_census_prints_before_the_hook_is_killed():
+    """A harness kill writes nothing, the same shape as a clean census. The query gives up first."""
+    import json
+
+    settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
+    hook_timeout = None
+    for group in settings["hooks"]["SessionStart"]:
+        for hook in group["hooks"]:
+            if hook["command"].endswith("session_start_readonly_grants.py\""):
+                hook_timeout = hook["timeout"]
+    assert hook_timeout == 20
+    spec = importlib.util.spec_from_file_location(
+        "blind_gate_census_timeout", ROOT / "scripts" / "check_orion_readonly_blind_live.py")
+    gate = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(gate)
+    assert gate.CENSUS_TIMEOUT_S < hook_timeout
+    seen = []
+
+    def fake(query, timeout=120):
+        seen.append(timeout)
+        return []
+
+    gate._psql = fake
+    assert gate.unnamed_grant_texts() == []
+    assert seen == [gate.CENSUS_TIMEOUT_S]

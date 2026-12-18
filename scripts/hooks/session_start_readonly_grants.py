@@ -3,7 +3,9 @@
 
 The full content sweep is too slow for session start (issue #4921). This asks only
 the grant inventory. Silence means no unnamed grant. A census that did not finish
-says so, instead of looking like a clean result.
+says so, instead of looking like a clean result. The query gives up inside this
+process, and the hook timeout in settings is longer than that, so a stall prints
+the failure line instead of the harness killing the process first.
 """
 from __future__ import annotations
 

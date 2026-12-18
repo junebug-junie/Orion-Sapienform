@@ -81,7 +81,7 @@ The governor already bind-mounts an empty file over each checkout secret path. M
 
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest tests/scripts/test_harness_secret_mounts.py -q --tb=short -p no:cacheprovider
-21 passed in 4.43s
+23 passed in 4.30s
 ```
 
 ## Evals run

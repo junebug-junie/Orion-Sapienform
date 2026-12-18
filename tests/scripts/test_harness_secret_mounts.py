@@ -265,6 +265,47 @@ def test_other_services_do_not_get_the_cover(tmp_path: Path) -> None:
     assert "docker-compose.secret-mounts.yml" not in proc.stdout
 
 
+def _compose_service_key(text: str) -> str:
+    in_services = False
+    for line in text.splitlines():
+        if line.startswith("services:"):
+            in_services = True
+            continue
+        if not in_services or not line.startswith("  ") or line.startswith("    "):
+            continue
+        if line.rstrip().endswith(":"):
+            key = line.strip()[:-1]
+            if key != "app-net":
+                return key
+    raise AssertionError("compose file has no service key")
+
+
+def test_cover_spec_matches_the_compose_binds() -> None:
+    """The hand list has to match the service key and the bind destinations."""
+    expected = {
+        "orion-harness-governor": ("harness-governor", ("/repo", "/mnt/scripts/Orion-Sapienform")),
+        "orion-mind": ("mind", ("/repo", "/mnt/scripts/Orion-Sapienform")),
+        "orion-durable-runs": ("durable-runs", ("/mnt/scripts/Orion-Sapienform",)),
+        "orion-cocreation-signals": ("cocreation-signals", ("/repo",)),
+    }
+    assert set(expected) == set(mounts.COVERS)
+    for service, (key, roots) in expected.items():
+        text = (ROOT / "services" / service / "docker-compose.yml").read_text(encoding="utf-8")
+        assert _compose_service_key(text) == key
+        assert mounts.COVERS[service].compose_key == key
+        assert mounts.container_roots(service, []) == roots
+        for root in roots:
+            # Literal dest (:/repo:ro) or a default inside ${VAR:-/repo}:ro.
+            assert f":{root}:ro" in text or f":-{root}}}:ro" in text
+
+
+def test_wrapper_case_is_exactly_the_cover_map() -> None:
+    wrapper = WRAPPER.read_text(encoding="utf-8")
+    block = wrapper.split('case "$SERVICE" in', 1)[1].split("esac", 1)[0]
+    names = set(re.findall(r"orion-[a-z0-9-]+", block))
+    assert names == set(mounts.COVERS)
+
+
 def test_compose_and_wrapper_name_the_cover() -> None:
     compose = (ROOT / "services" / "orion-harness-governor" / "docker-compose.yml").read_text(encoding="utf-8")
     wrapper = WRAPPER.read_text(encoding="utf-8")

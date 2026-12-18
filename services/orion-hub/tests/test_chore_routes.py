@@ -65,9 +65,11 @@ def test_routes_are_mounted_and_the_card_sits_above_people():
     assert 'id="choresModal"' in html
     assert '<script src="/static/js/chores.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>' in html
     assert "Prime chooses whether to take one" not in html
-    assert "are not running yet" in html
+    assert "are not running yet" not in html
+    assert "A yes gets up to two hours" in html
     # The page never claims to be Orion. The only actor it sends is Juniper.
     js = JS.read_text()
+    assert "/api/chores/lived" not in js
     assert 'actor: "juniper"' in js
     assert "actor: \"orion\"" not in js and "actor:'orion'" not in js
 
@@ -93,7 +95,8 @@ def test_get_uses_orion_order_first_and_says_prime_has_not_chosen():
     assert body["prime_chose"] is None
     assert body["taken_today"] is False
     assert body["dev_budget_sec"] == 7200
-    assert "not running yet" in body["not_running"]
+    assert "not running yet" not in body["not_running"]
+    assert "one open issue a day" in body["not_running"]
 
 
 def test_juniper_put_does_not_wipe_orion_and_a_bad_actor_is_refused():

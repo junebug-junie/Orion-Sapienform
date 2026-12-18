@@ -38,7 +38,10 @@ none. Every 5th step is told to start with a review and leave REVIEW.json. At de
 the commits before and after: a step that changed only the plan closes produced=0 ("plan only"), and a step that
 changed work but not the plan is marked, so the next prompt says the plan is behind. A review the prompt asked for is stored only when
 its quote is in the project's why and its commits can be read; otherwise the row says why it was refused.
-``next_letter`` is still refused.
+``next_letter`` is still refused. ``chore_pr`` reads the carry reply: a pull request URL moves the card to
+review, a ``BLOCKED:`` line sends one email and moves the card to blocked, and anything else leaves the card
+working. A chore order also writes Orion's rank (``record_orion_rank``). A failed rank write does not refuse
+the order.
 """
 
 from __future__ import annotations
@@ -52,6 +55,22 @@ from typing import Any, Callable, Mapping, Optional
 
 from fastapi import APIRouter
 
+from orion.chores.board import ORION_KEY, PROGRESS_KEY, dump_order, order_from_raw
+from orion.chores.now_read import read_chore_now
+from orion.chores.turn import (
+    apply_reply,
+    blocker_email,
+    delivery_detail,
+    denver_day,
+    dump_progress,
+    issue_number,
+    mark_emailed,
+    mark_rank_event,
+    progress_from_raw,
+    read_carry_reply,
+    repo_name,
+    unwritten_taken,
+)
 from orion.dig.project import (
     LEDGER_SQL,
     PROJECTS_ROOT_ENV,
@@ -79,6 +98,7 @@ from orion.dig.project_now import read_project_now
 from orion.prime.intention import MIN_RUN_ROOM_SEC, adapter_for, carry_prompt
 from orion.prime.intention_sources import project_choice as project_choice_adapter
 from orion.prime.intention_sources import project_step as project_step_adapter
+from orion.prime.intention_sources.chore import record_orion_rank
 from orion.schemas.intention import (
     INTENTION_CARRY_STEP_KEY,
     INTENTION_CARRY_TAG,
@@ -92,6 +112,7 @@ from orion.schemas.intention import (
     IntentionOrderV1,
     IntentionSourceV1,
 )
+from scripts.chore_events import write_chore_event
 from scripts.orion_day_order import DurableUnavailable
 
 logger = logging.getLogger("orion-hub.intention_order")
@@ -293,13 +314,19 @@ class IntentionDesk:
     def __init__(self, *, pool_provider: Callable[[], Any], durable: Any,
                  outreach_provider: Callable[[], Any], clock: Callable[[], datetime] | None = None,
                  project_store: Any = None, head_reader: Callable[[str], Optional[str]] | None = None,
-                 durable_runs_url: str = "", now_reader: Callable[..., Any] | None = None) -> None:
+                 durable_runs_url: str = "", now_reader: Callable[..., Any] | None = None,
+                 chore_redis_provider: Callable[[], Any] | None = None,
+                 notify_provider: Callable[[], Any] | None = None,
+                 chore_event_writer: Callable[..., bool] | None = None) -> None:
         self._pool_provider = pool_provider
         self.durable = durable
         self._outreach_provider = outreach_provider
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._durable_runs_url = str(durable_runs_url or "").strip()
         self._now_reader = now_reader or read_project_now
+        self._chore_redis_provider = chore_redis_provider
+        self._notify_provider = notify_provider
+        self._chore_event_writer = chore_event_writer
         self._locks: dict[str, asyncio.Lock] = {}
         # run_id -> the ``published`` answer already given (no second send or write in this process).
         self._published: dict[str, IntentionDeliverResultV1] = {}
@@ -357,12 +384,23 @@ class IntentionDesk:
                 from_order = getattr(adapter, "order_horizon", None)
                 if ordered_at is not None and from_order is not None:
                     src = src.model_copy(update={"horizon_at": from_order(ordered_at)})
+                elif ordered_at is not None and src.source == "chore":
+                    # A resend must not push the day-long deadline out. This is not order_horizon:
+                    # Prime's act still uses the concern's own 24 h, and the two hours stay the timeout.
+                    pinned = getattr(adapter, "ordered_horizon", None)
+                    if pinned is not None:
+                        src = src.model_copy(update={"horizon_at": pinned(ordered_at)})
+                if src.source == "chore":
+                    await self._record_chore_rank(order)
                 return self._result(order, "exists", src=src)
         except DurableUnavailable as exc:
             return self._result(order, "unavailable", detail=f"durable_runs: {exc}")
         if self._clock() >= src.horizon_at - timedelta(seconds=MIN_RUN_ROOM_SEC):
             return self._result(order, "refused", src=src,
                                 detail=f"the concern's horizon ({src.horizon_at.isoformat()}) leaves no room for a run")
+        if src.source == "chore":
+            read_chore_now(self._durable_runs_url, issue=int(src.route_target or 0),
+                           citing_ref=f"correlation:{order.correlation_id}")
         head_before, head_ok = self._remember_project_step(order, src)
         lived = self._read_project_now(order, src)
         if src.source == "project_step":
@@ -393,6 +431,8 @@ class IntentionDesk:
         except DurableUnavailable as exc:
             return self._result(order, "unavailable", detail=f"durable_runs: {exc}")
         if status == 409:
+            if src.source == "chore":
+                await self._record_chore_rank(order)
             return self._result(order, "exists", src=src, detail=body or "http_409")
         if status >= 500 or status == 422:
             # 422: an orion-durable-runs older than this contract (deploy-order window): try again, never lose it.
@@ -401,6 +441,8 @@ class IntentionDesk:
             return self._result(order, "refused", detail=f"http_{status}: {body}")
         logger.info("intention_submitted run=%s corr=%s source=%s horizon=%s route=%s", order.run_id,
                     order.correlation_id, src.source, src.horizon_at.isoformat(), src.route)
+        if src.source == "chore":
+            await self._record_chore_rank(order)
         return self._result(order, "submitted", src=src)
 
     # --- delivery ----------------------------------------------------------------------------------------------
@@ -600,6 +642,8 @@ class IntentionDesk:
                 "last_verdict": rows[0].get("last_verdict") if rows else None}
 
     async def _deliver_locked(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
+        if req.route == "chore_pr":
+            return await self._deliver_chore(req)
         if req.route == "notes_only":
             return await self._deliver_notes_only(req)
         if req.route != "chat_thread" or not req.route_target:
@@ -654,6 +698,151 @@ class IntentionDesk:
                                         detail="chat history is not published (no bus, or PUBLISH_CHAT_HISTORY_LOG off)")
         return self._remember(req, self._deliver_result(req, "published", pinged=False, ping_reason=reason,
                                                         reply_chars=len(text)))
+
+    def _chore_redis(self) -> Any:
+        if self._chore_redis_provider is None:
+            return None
+        try:
+            return self._chore_redis_provider()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chore_redis_unread err=%s", type(exc).__name__)
+            return None
+
+    async def _stamp_taken_event(self, progress: dict[str, Any]) -> dict[str, Any]:
+        """Write a taken row the order saved without its event. Delivery does not wait on a board read."""
+        pending = unwritten_taken(progress)
+        if pending is None:
+            return progress
+        wrote = write_chore_event(
+            issue=pending["issue"], verdict="taken", day=pending["day"], occurred_at=self._clock(),
+            act_id=pending["act_id"], writer=self._chore_event_writer)
+        if not wrote:
+            return progress
+        progress = mark_rank_event(progress, pending["issue"], pending["act_id"])
+        redis = self._chore_redis()
+        if redis is None:
+            return progress
+        try:
+            await redis.set(PROGRESS_KEY, dump_progress(progress))
+        except Exception:  # noqa: BLE001 — the next board read tries again
+            logger.warning("chore_taken_event_unwritten issue=%s", pending["issue"], exc_info=True)
+        return progress
+
+    async def _record_chore_rank(self, order: IntentionOrderV1) -> None:
+        """Write Orion's rank after a chore order is accepted. A failure is logged and the order still stands."""
+        issue = issue_number(order.event_ref)
+        if issue is None:
+            return
+        redis = self._chore_redis()
+        if redis is None:
+            logger.warning("chore_rank_unwritten run=%s reason=no_redis", order.run_id)
+            return
+        try:
+            progress = progress_from_raw(await redis.get(PROGRESS_KEY))
+            current = order_from_raw(await redis.get(ORION_KEY))
+            day = denver_day(self._clock())
+            progress, ranked, event = record_orion_rank(
+                progress, current, issue=issue, act_id=order.prime_act_id, day=day)
+            if event is not None:
+                wrote = write_chore_event(
+                    issue=issue, verdict="taken", day=day, occurred_at=self._clock(),
+                    act_id=order.prime_act_id, label=event.get("label"), writer=self._chore_event_writer)
+                if wrote:
+                    progress = mark_rank_event(progress, issue, order.prime_act_id)
+                else:
+                    logger.warning("chore_rank_event_unwritten run=%s issue=%s", order.run_id, issue)
+            await redis.set(ORION_KEY, dump_order(ranked))
+            await redis.set(PROGRESS_KEY, dump_progress(progress))
+        except Exception:  # noqa: BLE001 -- the carry is already ordered
+            logger.warning("chore_rank_unwritten run=%s", order.run_id, exc_info=True)
+
+    async def _email_chore_block(self, issue: int, reason: str, day: str) -> bool:
+        if self._notify_provider is None:
+            return False
+        try:
+            notify = self._notify_provider()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chore_block_email_unread issue=%s err=%s", issue, type(exc).__name__)
+            return False
+        if notify is None:
+            return False
+        from orion.schemas.notify import NotificationRequest
+
+        request = NotificationRequest(**blocker_email(issue=issue, reason=reason, day=day, repo=repo_name()))
+        try:
+            accepted = await asyncio.to_thread(notify.send, request)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chore_block_email_failed issue=%s err=%s", issue, type(exc).__name__)
+            return False
+        # Only "sent" means SMTP accepted it. "skipped" is no transport or a
+        # policy decline: nothing left, so Prime must not close the card as emailed.
+        # Notify stores dedupe_key after the send, so it does not stop a retry.
+        if getattr(accepted, "ok", False) and getattr(accepted, "email_status", None) == "sent":
+            return True
+        return False
+
+    async def _deliver_chore(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
+        """A pull request, one blocker email, or an unclear ending. No second runner."""
+        try:
+            number = int(req.route_target or 0)
+        except (TypeError, ValueError):
+            number = 0
+        if number <= 0:
+            return self._deliver_result(req, "refused", detail="chore delivery has no issue number")
+        try:
+            run = await self.durable.get_run(req.run_id)
+        except DurableUnavailable as exc:
+            return self._deliver_result(req, "unavailable", detail=f"durable_runs: {exc}")
+        if run is None:
+            return self._deliver_result(req, "failed", detail=f"run {req.run_id} not found")
+        status = str(run.get("status") or "")
+        if status in FAILED_RUN:
+            return self._deliver_result(req, "failed", detail=f"the run ended {status}: {run.get('error') or '-'}")
+        if status != "completed":
+            return self._deliver_result(req, "not_ready", detail=f"run {status or 'unknown'}")
+        step = (run.get("harness_steps") or {}).get(INTENTION_CARRY_STEP_KEY) or {}
+        text = str(step.get("text") or "").strip()
+        if not text:
+            return self._deliver_result(req, "failed", detail="the run completed with no reply text")
+        reply = read_carry_reply(text)
+        redis = self._chore_redis()
+        if redis is None:
+            return self._deliver_result(req, "unavailable", detail="chore_board_unavailable")
+        try:
+            progress = progress_from_raw(await redis.get(PROGRESS_KEY))
+        except Exception as exc:  # noqa: BLE001
+            return self._deliver_result(req, "unavailable", detail=f"chore progress: {type(exc).__name__}")
+        day = denver_day(self._clock())
+        progress = await self._stamp_taken_event(progress)
+        card = (progress.get("cards") or {}).get(str(number)) or {}
+        emailed = bool(card.get("emailed"))
+        if reply.get("kind") == "blocked" and not emailed:
+            if not await self._email_chore_block(number, str(reply.get("reason") or ""), day):
+                return self._deliver_result(req, "unavailable", detail="the blocker email was not sent")
+            emailed = True
+            # Store the flag before the temporal row. A lost event must not send a second email,
+            # and the column stays put so the retry still writes the row.
+            progress = mark_emailed(progress, number)
+            try:
+                await redis.set(PROGRESS_KEY, dump_progress(progress))
+            except Exception as exc:  # noqa: BLE001
+                return self._deliver_result(req, "unavailable", detail=f"chore progress: {type(exc).__name__}")
+        progress, event = apply_reply(progress, number, reply, emailed=emailed)
+        if event is not None:
+            wrote = write_chore_event(
+                issue=number, verdict=str(event["verdict"]), day=day, occurred_at=self._clock(),
+                act_id=event.get("act_id"), pr_url=event.get("pr_url"), label=event.get("label"),
+                writer=self._chore_event_writer)
+            if not wrote:
+                return self._deliver_result(req, "unavailable", detail="the chore event was not stored")
+        try:
+            await redis.set(PROGRESS_KEY, dump_progress(progress))
+        except Exception as exc:  # noqa: BLE001
+            return self._deliver_result(req, "unavailable", detail=f"chore progress: {type(exc).__name__}")
+        detail = delivery_detail(reply, emailed=emailed)
+        pinged = reply.get("kind") == "blocked" and emailed
+        return self._deliver_result(req, "already_delivered", stored=True, pinged=pinged, detail=detail,
+                                    reply_chars=len(text))
 
     async def _deliver_notes_only(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
         """project_step only: the step row is the delivery. No outreach, no chat history."""

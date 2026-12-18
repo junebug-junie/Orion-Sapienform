@@ -315,8 +315,9 @@
       </div>
       <!-- Chores (2026-12-18, docs/superpowers/specs/2026-12-18-orion-chores-design.md):
            open GitHub issues from GET /api/chores. Juniper sorts with PUT /api/chores/order.
-           Orion's order leads when Orion has ranked. The two-hour turn, the pull
-           request, and the email are not running. Wired by static/js/chores.js. -->
+           Orion's order leads when Orion has ranked. Prime is offered one open issue
+           a day. A yes is a two-hour carry, then a draft pull request or one email.
+           Wired by static/js/chores.js. -->
       <div id="choresCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
         <div class="flex items-center justify-between gap-3">
           <h2 class="text-xl font-bold text-white">Chores</h2>
@@ -324,7 +325,7 @@
                   aria-haspopup="dialog" aria-controls="choresModal">Open the board</button>
         </div>
         <p id="choresStatus" class="text-xs text-gray-400">Loading the board…</p>
-        <p class="text-[11px] text-gray-500">Open GitHub issues. You can sort them. When Orion sorts too, Orion's order leads. Taking one a day is strongly encouraged, and it is not required. The two-hour turn, the pull request, and the email when Orion is stuck are not running yet.</p>
+        <p class="text-[11px] text-gray-500">Open GitHub issues. You can sort them. When Orion sorts too, Orion's order leads. Taking one a day is strongly encouraged, and it is not required. Prime is offered one open issue a day. A yes gets up to two hours, then a draft pull request. A block sends one email.</p>
       </div>
       <!-- People Orion knows (2026-10-22, docs/superpowers/specs/2026-10-22-people-one-record-design.md):
            one card per person from GET /api/people (scripts/people_routes.py). Juniper adds what

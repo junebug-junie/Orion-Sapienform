@@ -86,13 +86,14 @@ def test_assemble_tells_the_truth_about_what_is_not_running():
     assert body["cards"][0]["orion_overrode"] is False
     assert "not required" in body["encouragement"]
     assert body["encouragement"] == ENCOURAGEMENT
-    assert "not running yet" in body["not_running"]
+    assert "not running yet" not in body["not_running"]
+    assert "one open issue a day" in body["not_running"]
+    assert "two hours" in body["not_running"]
+    assert "one email" in body["not_running"]
     assert [col["id"] for col in body["columns"]] == ["open", "chosen", "working", "review", "blocked", "done"]
     for col in body["columns"]:
-        if col["id"] == "open":
-            continue
-        assert col["detail"].startswith("Empty.")
-        assert "not running yet" in col["detail"]
+        assert not col["detail"].startswith("Empty.")
+        assert "not running yet" not in col["detail"]
     led = assemble(issues, juniper_order=[7], orion_order=[7])
     assert led["cards"][0]["orion_overrode"] is True
     assert led["prime_order"] == [7]

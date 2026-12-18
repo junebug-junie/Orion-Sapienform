@@ -5,9 +5,9 @@ cared about most. The order Prime will see puts every issue Orion ranked first,
 in Orion's order, then the rest in Juniper's order, then anything neither ranked,
 most recently updated first.
 
-This module does not fetch GitHub and does not start a turn. The two-hour turn,
-the pull request and the blocker email are specified in
-docs/superpowers/specs/2026-12-18-orion-chores-design.md and are not built here.
+This module does not fetch GitHub and does not start a turn. The turn lives in
+orion/chores/turn.py: a daily offer, a two-hour carry, a draft pull request or
+one email. Column placement is painted from the progress string after assemble.
 """
 
 from __future__ import annotations
@@ -15,31 +15,34 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
-# One chore, once Prime has said yes: two hours of the agent turn. The carry
-# timeout is still 3600s, so this number is the budget the next change spends,
-# not a lease this board holds.
+# One chore, once Prime has said yes: two hours of the carry turn (TIMEOUT_SEC
+# on that order). The concern horizon stays about a day. This is not a GPU lease.
 DEV_BUDGET_SEC = 2 * 60 * 60
 ISSUE_WINDOW = 100
 STORED_ORDER_LIMIT = 200
 # Two strings, not one document. A save of Juniper's list must not replace Orion's.
 JUNIPER_KEY = "orion:chores:board:juniper"
 ORION_KEY = "orion:chores:board:orion"
+# Offer, refusal, the card column, and whether the blocker email already went.
+# Orion's rank stays on ORION_KEY. A Juniper save does not write this string.
+PROGRESS_KEY = "orion:chores:board:progress"
 ACTORS = ("juniper", "orion")
 
 COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("open", "Open", "Drag a card, or use the arrows, to say what you care about."),
-    ("chosen", "Chosen", "Empty. Prime taking a chore is not running yet."),
-    ("working", "Working", "Empty. The two-hour turn is not running yet."),
-    ("review", "In review", "Empty. A pull request from a chore is not running yet."),
-    ("blocked", "Blocked", "Empty. Emailing when Orion is stuck is not running yet."),
-    ("done", "Done", "Empty. Marking a chore done is not running yet."),
+    ("chosen", "Chosen", "Prime said yes, and the turn has not started."),
+    ("working", "Working", "The turn is running. It stops at two hours."),
+    ("review", "In review", "A draft pull request shows up here."),
+    ("blocked", "Blocked", "A block shows up here after one email."),
+    ("done", "Done", "A merged pull request is not marked done yet."),
 )
 
 ENCOURAGEMENT = (
     "Taking one a day is strongly encouraged. It is not required. Prime chooses, and a no is a no."
 )
 NOT_RUNNING = (
-    "The two-hour turn, the pull request, and the email when Orion is stuck are not running yet."
+    "Prime is offered one open issue a day. A yes gets up to two hours, then a draft pull request. "
+    "A block sends one email."
 )
 
 

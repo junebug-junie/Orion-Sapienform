@@ -157,6 +157,8 @@ from datetime import datetime, timedelta
 from typing import Any, Awaitable, Callable, Optional
 from uuid import uuid4
 
+from orion.chores import turn as chore_turn
+from orion.chores.now_read import read_chore_now
 from orion.core.bus.bus_schemas import BaseEnvelope
 from orion.curiosity.focus import PENDING_FOCUS_PATH
 from orion.introspect.transport import (
@@ -540,6 +542,10 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         # Intentions (Step -1): its own record, saved under it.INTENTIONS_KEY. concern_id -> last look.
         self.intentions = it.PrimeIntentionsStateV1()
         self._intention_checked_at: dict[str, datetime] = {}
+        # One look at the chore board per CHECK_SEC. A lived POST that failed is tried again without that wait.
+        # The list keeps an unstored offer and an unstored refusal. One slot would let the no drop the offer.
+        self._chore_offer_checked_at: Optional[datetime] = None
+        self._chore_lived_pending: list[tuple[str, int, str]] = []
         # concern_id -> when its bet was last refused (re-check throttle; also: never a late bet for it).
         self._bet_refused_at: dict[str, datetime] = {}
         self._last_settle: Optional[datetime] = None
@@ -1085,6 +1091,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             await self._intention_upkeep(now)
         if dig_project.enabled():
             await self._open_project_concerns(now)
+        if self._intentions_on():
+            await self._chore_offer(now)
         # The concern contest (orion/prime/slots.py): after every path that opens, ends or queues a concern this tick,
         # before the concern acts are flushed, so a seated concern opens its act and a displaced one closes on this tick.
         self._run_contest(now)
@@ -1852,11 +1860,69 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         self.intentions = it.update_open(self.intentions, op)
         await self._deliver_intention(op, now)
 
+    async def _chore_offer(self, now: datetime) -> None:
+        """At most one open issue a Denver day. A failed read seats nothing. Never raises into the tick."""
+        try:
+            await self._chore_offer_step(now)
+        except Exception:  # noqa: BLE001
+            logger.warning("prime_chore_offer_failed", exc_info=True)
+
+    async def _chore_offer_step(self, now: datetime) -> None:
+        if self._chore_lived_pending:
+            await self._flush_chore_lived(now)
+        last = self._chore_offer_checked_at
+        if last is not None and (now - last).total_seconds() < chore_turn.CHECK_SEC:
+            return
+        self._chore_offer_checked_at = now
+        data, _err = await self._read(f"{self.s.PRIME_HUB_URL.rstrip('/')}/api/chores")
+        if not isinstance(data, dict) or "prime_order" not in data:
+            return
+        today = chore_turn.denver_day(now)
+        retry = chore_turn.lived_retry_issue(data, self.state, today)
+        if retry is not None:
+            await self._remember_chore_lived("offered", retry, today)
+        if chore_turn.chore_is_open(self.state, self.intentions):
+            return
+        issue = chore_turn.decide(data, today=today, chore_open=False)
+        if issue is None:
+            return
+        known = slots.known_ids(self.state)
+        concern = chore_turn.concern_for(issue, chore_turn.card_title(data, issue), today, known, now)
+        read_chore_now(
+            str(getattr(self.s, "PRIME_DURABLE_RUNS_URL", "") or ""),
+            issue=issue, citing_ref=f"prime_concern:{concern.concern_id}")
+        self.state, _seated = slots.seat_or_wait(self.state, concern, now)
+        logger.info("prime_chore_offered issue=%s concern=%s", issue, concern.concern_id)
+        await self._remember_chore_lived("offered", issue, today)
+
+    async def _remember_chore_lived(self, verb: str, issue: int, day: str) -> None:
+        ok = await self._post_chore_lived(verb, issue, day)
+        self._chore_lived_pending = chore_turn.queue_lived(
+            self._chore_lived_pending, verb, issue, day, stored=ok)
+
+    async def _flush_chore_lived(self, now: datetime) -> None:
+        today = chore_turn.denver_day(now)
+        kept: list[tuple[str, int, str]] = []
+        for verb, issue, day in chore_turn.lived_still_due(self._chore_lived_pending, today):
+            if not await self._post_chore_lived(verb, issue, day):
+                kept.append((verb, int(issue), day))
+        self._chore_lived_pending = kept
+
+    async def _post_chore_lived(self, verb: str, issue: int, day: str) -> bool:
+        data, err = await self._post(
+            f"{self.s.PRIME_HUB_URL.rstrip('/')}/api/chores/lived",
+            {"verb": verb, "issue": int(issue), "day": day})
+        if data is None or data.get("stored") is not True:
+            logger.info("prime_chore_lived_unstored verb=%s issue=%s err=%s", verb, issue, err or data)
+            return False
+        return True
+
     async def _order_intention(self, op: it.PrimeIntentionOpenV1, now: datetime) -> None:
         order = IntentionOrderV1(concern_id=op.concern_id, event_ref=op.event_ref, run_id=op.run_id,
                                  correlation_id=op.correlation_id, prime_act_id=op.act_id, why=op.why or "taken on",
-                                 timeout_sec=float(getattr(self.s, "PRIME_INTENTION_TURN_TIMEOUT_SEC",
-                                                           INTENTION_TURN_TIMEOUT_SEC)))
+                                 timeout_sec=it.turn_timeout_sec(
+                                     op.event_ref, float(getattr(self.s, "PRIME_INTENTION_TURN_TIMEOUT_SEC",
+                                                                 INTENTION_TURN_TIMEOUT_SEC))))
         data, err = await self._post(f"{self.s.PRIME_HUB_URL.rstrip('/')}{INTENTION_ORDER_PATH}",
                                      order.model_dump(mode="json"))
         result: Optional[IntentionOrderResultV1] = None
@@ -1896,6 +1962,9 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         if op.source == "project_step" and (op.route or "") == "notes_only":
             await self._close_project_step_delivery(op, now, result, err)
             return
+        if op.source == "chore" or (op.route or "") == "chore_pr":
+            await self._close_chore_delivery(op, now, result, err)
+            return
         if op.source == "project_choice" and (op.route or "") == "notes_only":
             await self._close_project_choice_delivery(op, now, result, err)
             return
@@ -1924,6 +1993,29 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         pinged = bool(op.deliver_detail and "Juniper was told" in op.deliver_detail) if stored else None
         await self._close_intention(op, now, outcome="carried" if stored else "not_carried", produced=stored,
                                     note=note, pinged=pinged)
+
+    async def _close_chore_delivery(self, op: it.PrimeIntentionOpenV1, now: datetime,
+                                    result: Optional[IntentionDeliverResultV1], err: Optional[str]) -> None:
+        """A pull request is produced 1. A blocked email is produced 0 and pinged. Unclear is carried and not produced."""
+        if result is None or result.status in ("unavailable", "not_ready"):
+            detail = (err if result is None else (result.detail or result.status)) or "unavailable"
+            if it.past_horizon(op, now):
+                await self._close_intention(op, now, outcome="not_carried", produced=False,
+                                            note=f"the chore was not delivered before the horizon: {detail}")
+                return
+            self.intentions = it.update_open(self.intentions, op.model_copy(update={
+                "deliver_status": "unavailable" if result is None else result.status,
+                "deliver_detail": detail[:500]}))
+            return
+        if result.status == "already_delivered" and result.stored:
+            closed = chore_turn.close_from_detail(result.detail)
+            await self._close_intention(
+                op, now, outcome=closed["outcome"], produced=bool(closed["produced"]),
+                note=(result.detail or "chore delivered")[:300], pinged=closed.get("pinged"))
+            return
+        await self._close_intention(
+            op, now, outcome="not_carried", produced=False,
+            note=f"the chore was not delivered: {result.status} ({result.detail or 'no detail'})")
 
     async def _close_project_step_delivery(self, op: it.PrimeIntentionOpenV1, now: datetime,
                                           result: Optional[IntentionDeliverResultV1], err: Optional[str]) -> None:
@@ -2591,6 +2683,9 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         receptors = reply.context.get("receptors")
         # From the cheap pending-focus read (_read_pending_focus), never the dashboard (#3366).
         focus_pending = reply.context.get("focus_pending")
+        # The concern is gone after apply_answer. A drop of a seated chore that was not taken on is a no.
+        chore_refusal = (chore_turn.refusal_from_answer(self.state, self.intentions, answer)
+                         if self._intentions_on() else None)
         # Two shown reads, one cite list: a cite must be in one of them, and is posted against the one that held it.
         now_ids, stretch_ids = reply.context.get("now_event_ids"), self._stretch_note_ids
         processes_shown = reply.context.get("shown_processes")
@@ -2624,6 +2719,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             in_view=in_view, promises=promises))
         if self._intentions_on():
             await self._let_go_dropped(answer, now)
+            if chore_refusal is not None:
+                await self._remember_chore_lived("refused", chore_refusal, chore_turn.denver_day(now))
         threads_note = await self._answer_threads(answer.threads, processes_shown, thought_id)
         if isinstance(applied.move, (CommissionLookMoveV1, SteerMoveV1)):
             # Asked again: an answer of this same thought can have closed the thread it is about.

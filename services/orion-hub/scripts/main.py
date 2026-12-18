@@ -2415,6 +2415,9 @@ intention_desk = IntentionDesk(
     durable=DurableRunsClient(settings.HUB_CURIOSITY_DURABLE_RUNS_URL),
     outreach_provider=lambda: endogenous_outreach,
     durable_runs_url=settings.HUB_CURIOSITY_DURABLE_RUNS_URL,
+    # Read at call time: startup assigns the module global later.
+    chore_redis_provider=lambda: bus.redis if bus is not None and getattr(bus, "enabled", False) else None,
+    notify_provider=lambda: NotifyClient(settings.NOTIFY_BASE_URL, settings.NOTIFY_API_TOKEN or None),
 )
 app.include_router(build_intention_router(lambda: intention_desk))
 app.include_router(motion_story_router)

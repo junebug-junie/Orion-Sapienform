@@ -327,6 +327,12 @@ SELECT event_id, occurred_at, payload_json FROM temporal_self_event
 WHERE source_kind = 'hub_browse' AND source_table = 'hub'
   AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
 """),
+    # Chores: the rows Hub wrote (scripts/chore_events.py). Same table as hub_browse, own kind.
+    SourceQuery("chore", """
+SELECT event_id, occurred_at, payload_json FROM temporal_self_event
+WHERE source_kind = 'chore' AND source_table = 'hub'
+  AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
+"""),
     # Rest mode: the rows app/rest_transitions.py wrote itself.
     SourceQuery("rest_transition", """
 SELECT event_id, occurred_at, payload_json FROM temporal_self_event

@@ -68,7 +68,7 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "personality_choice", "goal_episode", "project_step", "rhythm_measure",
                                        "hub_browse", "room_arrival", "finding_bet", "orion_want",
                                        "replica_thought", "body_change_review", "rest_transition",
-                                       "exploration_finding"}
+                                       "exploration_finding", "chore"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -97,7 +97,18 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
 
     # rest_transition reads the same event-table columns as hub_browse with its own id prefix and payload.
     rest = {**base, "event_id": "rest_transition:circe:resting:t", "payload_json": {"host": "circe", "to": "resting"}}
-    tables = {S.ADAPTERS[k](rest if k == "rest_transition" else base).source_table for k in S.EXPERIENCE_ONLY_KINDS}
+    # chore does too: a hub_browse id is not a chore, so the shared base row would return None.
+    chore_row = {**base, "event_id": "chore:2026-12-18:7:offered",
+                 "payload_json": {"verdict": "offered", "issue": 7, "day": "2026-12-18"}}
+
+    def _row(kind: str) -> dict:
+        if kind == "rest_transition":
+            return rest
+        if kind == "chore":
+            return chore_row
+        return base
+
+    tables = {S.ADAPTERS[k](_row(k)).source_table for k in S.EXPERIENCE_ONLY_KINDS}
     # room_arrival reuses vision_events (also street/office arc rows), so that table stays
     # arc-eligible and is not listed in EXPERIENCE_ONLY_TABLES.
     assert S.EXPERIENCE_ONLY_TABLES <= tables

@@ -19,6 +19,7 @@ import pytest
 
 from orion.harness.attachment_staging import (
     StagedAttachment,
+    attachments_the_governor_can_open,
     describe_for_prompt,
     prune_staging,
     stage_attachments,
@@ -181,6 +182,33 @@ def test_a_production_write_the_governor_cannot_see_is_not_counted(store, tmp_pa
     assert stage_attachments([ref()], correlation_id="corr-2", source_dir=store) == []
     assert (reported_dir / f"{SHA_A}.png").read_bytes() == b"not-the-picture"
     assert (mount / "corr-2" / f"{SHA_A}.png").read_bytes() == (store / f"{SHA_A}.bin").read_bytes()
+
+
+def test_the_governor_drops_a_path_it_cannot_open(tmp_path, caplog):
+    """The motor prompt is built in the governor. A missing file must not be named."""
+    import logging
+
+    present = tmp_path / "here.png"
+    present.write_bytes(b"png")
+    missing = tmp_path / "gone.png"
+    items = [
+        {"path": str(present)},
+        {"path": str(missing)},
+        {"path": ""},
+    ]
+    with caplog.at_level(logging.ERROR, logger="orion.harness.attachment-staging"):
+        kept = attachments_the_governor_can_open(items, correlation_id="corr-g")
+    assert kept == [items[0]]
+    assert "staged path missing" in caplog.text
+    assert str(missing) in caplog.text
+    assert caplog.text.count("staged path missing") == 1
+
+
+def test_the_governor_prompt_checks_the_path_before_it_is_named():
+    text = (Path(__file__).resolve().parents[1] / "orion/harness/runner.py").read_text(encoding="utf-8")
+    call = text.find("attachments_the_governor_can_open")
+    build = text.find("prompt = build_harness_prompt(")
+    assert call != -1 and build != -1 and call < build
 
 
 def test_a_staging_dir_inside_the_sandbox_is_refused(store, tmp_path, monkeypatch):

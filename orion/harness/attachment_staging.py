@@ -192,6 +192,25 @@ def staging_write_dir_for(
     return Path(raw) / reported.name
 
 
+def attachments_the_governor_can_open(attachments: Iterable[Any], *, correlation_id: str = "") -> list[Any]:
+    """The attachments this process can open. The prompt must not name the rest.
+
+    Hub's stat proves Hub's two mounts are one file. The governor is the
+    process that Reads, and its sandbox mount can be a different disk. A
+    missing path is logged and left out. The turn still runs.
+    """
+    kept: list[Any] = []
+    for item in attachments:
+        get = item.get if isinstance(item, dict) else (lambda k, d=None: getattr(item, k, d))
+        path = str(get("path", "") or "").strip()
+        if path and Path(path).is_file():
+            kept.append(item)
+            continue
+        if path:
+            logger.error("staged path missing path=%s corr=%s", path, correlation_id)
+    return kept
+
+
 def _governor_sees_written_file(reported: Path, written: Path) -> bool:
     """True when the path the governor is told is the file just written.
 

@@ -622,6 +622,15 @@ class HarnessRunner:
 
         # Refuse a project folder outside the projects root before the prompt or the motor.
         fcc_workspace = resolve_fcc_workspace(getattr(request, "workspace", None))
+        # Hub already required the reported path to be the file it wrote. This
+        # process is the one that Reads. A path it cannot open stays out of the
+        # prompt. The turn still runs.
+        from orion.harness.attachment_staging import attachments_the_governor_can_open
+
+        governor_attachments = attachments_the_governor_can_open(
+            list(getattr(request, "attachments", None) or []),
+            correlation_id=str(getattr(request, "correlation_id", "") or ""),
+        )
         prompt = build_harness_prompt(
             thought=thought,
             user_message=request.user_message,
@@ -629,7 +638,7 @@ class HarnessRunner:
             answer_contract=request.answer_contract,
             workspace=fcc_workspace if fcc_workspace is not None else os.environ.get("HARNESS_FCC_WORKSPACE"),
             prior_tool_fetch_names=prior_tool_fetch_names,
-            attachments=list(getattr(request, "attachments", None) or []),
+            attachments=governor_attachments,
             serving_placement=serving_placement,
             recent_turns=list(getattr(request, "recent_turns", None) or []),
             situation_prompt_fragment=getattr(request, "situation_prompt_fragment", None),

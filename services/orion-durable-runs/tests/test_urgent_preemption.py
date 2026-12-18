@@ -265,7 +265,8 @@ def test_a_self_sense_question_that_came_back_empty(preempted):
         else:
             # A real empty answer: published as before, the run completes.
             assert snap.next == () and snap.values["status"] == "completed"
-            assert len(published) == len(asked) == 4
+            from orion.schemas.self_sense import SELF_SENSE_QUESTIONS
+            assert len(published) == len(asked) == len(SELF_SENSE_QUESTIONS)
             assert admission.release_calls == [("completed", False)]
     asyncio.run(scenario())
 

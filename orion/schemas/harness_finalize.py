@@ -624,9 +624,14 @@ class HarnessRunV1(BaseModel):
     # Whether the CLI continued the session this attempt passed to --resume.
     # requested_session_id is that id (or the id passed to --session-id).
     # reported_session_id is the id on the CLI result event. continued is true
-    # only when this attempt asked to resume and the two ids are present and
-    # equal. None when the turn named no session: chat, a governor cut before
-    # the CLI reported a result, or a governor that predates the field.
+    # only when resume_requested is true and the two ids are present and equal.
+    # That is a session-id match: a failed result stays continued true and sets
+    # result_is_error true. result_is_error is null when no result event arrived.
+    # resume_requested is false for a fresh --session-id, true for --resume, and
+    # null on a governor cut that never started the CLI. resume_key and
+    # generation name the durable run. A cut reply with a resume_key stores the
+    # key and leaves the ids null. The field itself is null when the turn named
+    # no session (chat) or the governor predates it.
     # Query run_artifact->'session_continuation'->>'continued'.
     # No consumer validates this model with extra="forbid", so old readers drop the key.
     session_continuation: dict[str, Any] | None = None

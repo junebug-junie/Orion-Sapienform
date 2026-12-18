@@ -92,7 +92,10 @@ def continuation_record(
     requested: str | None,
     reported: str | None,
     *,
-    asked_to_resume: bool,
+    asked_to_resume: bool | None = False,
+    result_is_error: bool | None = None,
+    resume_key: str | None = None,
+    generation: int | None = None,
 ) -> dict[str, Any]:
     """Whether the CLI continued the session this attempt asked for.
 
@@ -100,24 +103,76 @@ def continuation_record(
     ``reported`` is the id on the CLI's ``result`` event only. An assistant
     event's session id is not evidence the process continued: the result is
     the event the CLI emits when the turn finished in that session.
-    ``continued`` is true only when this attempt asked to resume and both ids
-    are present and equal. A fresh ``--session-id`` records the ids with
-    ``continued`` false. A missing or blank id is stored as None.
+    ``continued`` is true only when ``asked_to_resume`` is true and both ids
+    are present and equal. That match is the whole meaning: a result with
+    ``is_error`` true still counts, and a tool call cut mid-line is a separate
+    question the CLI answers when it parses the file. A fresh ``--session-id``
+    records the ids with ``resume_requested`` false. A governor cut that never
+    started the CLI records ``resume_requested`` null and the durable
+    ``resume_key``, with both ids null. A missing or blank id is stored as None.
+    ``result_is_error`` is null when no result event arrived.
     """
 
-    def _id(value: str | None) -> str | None:
-        if value is None:
+    def _id(value: object) -> str | None:
+        if not isinstance(value, str):
             return None
-        text = str(value).strip()
+        text = value.strip()
         return text or None
 
+    def _flag(value: object) -> bool | None:
+        if value is True or value is False:
+            return value
+        return None
+
+    gen: int | None = None
+    if isinstance(generation, int) and not isinstance(generation, bool):
+        gen = generation
     req = _id(requested)
     rep = _id(reported)
+    asked = _flag(asked_to_resume)
     return {
         "requested_session_id": req,
         "reported_session_id": rep,
-        "continued": bool(asked_to_resume and req and rep and req == rep),
+        "continued": asked is True and req is not None and rep is not None and req == rep,
+        "resume_requested": asked,
+        "result_is_error": _flag(result_is_error),
+        "resume_key": _id(resume_key),
+        "generation": gen,
     }
+
+
+def stored_continuation(raw: object) -> dict[str, Any] | None:
+    """The continuation record, rebuilt, or None when ``raw`` is not that shape.
+
+    ``resume_requested`` has to be present (true, false, or null). A dict from
+    a governor that only stored the two ids and ``continued`` is left off, so
+    a reader cannot mistake it for this shape. ``continued`` is recomputed.
+    """
+    if not isinstance(raw, dict) or "resume_requested" not in raw:
+        return None
+    if not isinstance(raw.get("continued"), bool):
+        return None
+    asked = raw.get("resume_requested")
+    if asked is not None and asked is not True and asked is not False:
+        return None
+    for key in ("requested_session_id", "reported_session_id", "resume_key"):
+        value = raw.get(key)
+        if value is not None and not isinstance(value, str):
+            return None
+    flag = raw.get("result_is_error")
+    if flag is not None and flag is not True and flag is not False:
+        return None
+    generation = raw.get("generation")
+    if generation is not None and (isinstance(generation, bool) or not isinstance(generation, int)):
+        return None
+    return continuation_record(
+        raw.get("requested_session_id"),
+        raw.get("reported_session_id"),
+        asked_to_resume=asked,
+        result_is_error=flag,
+        resume_key=raw.get("resume_key"),
+        generation=generation,
+    )
 
 
 def claude_home() -> Path:

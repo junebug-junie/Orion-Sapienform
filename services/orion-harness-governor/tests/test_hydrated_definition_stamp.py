@@ -32,13 +32,29 @@ def test_session_continuation_is_copied_onto_the_run() -> None:
             "requested_session_id": "sid-asked",
             "reported_session_id": "",
             "continued": False,
+            "resume_requested": True,
+            "result_is_error": None,
+            "resume_key": "run-1",
+            "generation": 2,
         },
     ))
     assert stamped["session_continuation"] == {
         "requested_session_id": "sid-asked",
         "reported_session_id": None,
         "continued": False,
+        "resume_requested": True,
+        "result_is_error": None,
+        "resume_key": "run-1",
+        "generation": 2,
     }
+    # A dict that only has the first three keys is an older shape. Leave it off.
     assert "session_continuation" not in _hydrated_definition_kwargs(SimpleNamespace(
-        session_continuation={"continued": "yes"},
+        session_continuation={
+            "requested_session_id": "sid-asked",
+            "reported_session_id": "sid-asked",
+            "continued": True,
+        },
+    ))
+    assert "session_continuation" not in _hydrated_definition_kwargs(SimpleNamespace(
+        session_continuation={"continued": "yes", "resume_requested": True},
     ))

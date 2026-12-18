@@ -177,8 +177,8 @@ class HarnessMotorResult:
     self_definition_entry_id: str | None = None
     self_definition_hydrated_version: int | None = None
     # Whether the CLI continued the session this attempt asked to resume.
-    # Shape: session_resume.continuation_record. None when this turn named no
-    # session (chat, warm pool, a cut before the CLI reported a result).
+    # Shape: session_resume.continuation_record. None when this drive named no
+    # session (chat, warm pool).
     session_continuation: dict[str, Any] | None = None
 
 
@@ -205,20 +205,9 @@ def _session_continuation_from_metadata(meta: object) -> dict[str, Any] | None:
     """The motor's requested-vs-reported session record, or None when this turn named no session."""
     if not isinstance(meta, dict):
         return None
-    raw = meta.get("session_continuation")
-    if not isinstance(raw, dict) or not isinstance(raw.get("continued"), bool):
-        return None
-    requested = raw.get("requested_session_id")
-    reported = raw.get("reported_session_id")
-    if requested is not None and not isinstance(requested, str):
-        return None
-    if reported is not None and not isinstance(reported, str):
-        return None
-    return {
-        "requested_session_id": requested or None,
-        "reported_session_id": reported or None,
-        "continued": raw["continued"],
-    }
+    from orion.harness.session_resume import stored_continuation
+
+    return stored_continuation(meta.get("session_continuation"))
 
 
 def _record_recall_gate_from_debug(

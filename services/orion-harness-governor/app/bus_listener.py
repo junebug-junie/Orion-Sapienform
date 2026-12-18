@@ -48,6 +48,7 @@ from orion.harness.runner import (
     self_report_artifact_fields,
     stance_contract_artifact_fields,
 )
+from orion.harness.session_resume import continuation_record, stored_continuation
 from orion.harness.step_stream import publish_harness_run_draft_preview
 from orion.harness.stop_reason import GOVERNOR_RESTART, turn_stop_reason
 from orion.harness.substrate_client import HarnessSubstrateClient
@@ -492,16 +493,11 @@ def _hydrated_definition_kwargs(motor: Any) -> dict[str, Any]:
         out["self_definition_hydrated_version"] = version
     # Same spread as the definition stamp: every motor-backed HarnessRunV1 copies
     # this helper. A second call site is how a field gets left off one path.
-    # The governor cut reply does not use this helper; that turn has no CLI result.
-    raw_continuation = getattr(motor, "session_continuation", None)
-    if isinstance(raw_continuation, dict) and isinstance(raw_continuation.get("continued"), bool):
-        requested = raw_continuation.get("requested_session_id")
-        reported = raw_continuation.get("reported_session_id")
-        out["session_continuation"] = {
-            "requested_session_id": requested if isinstance(requested, str) and requested else None,
-            "reported_session_id": reported if isinstance(reported, str) and reported else None,
-            "continued": raw_continuation["continued"],
-        }
+    # The cut reply does not use this helper. When that request has a resume_key
+    # it writes its own record, with the key and no CLI ids.
+    kept = stored_continuation(getattr(motor, "session_continuation", None))
+    if kept is not None:
+        out["session_continuation"] = kept
     return out
 
 
@@ -1300,6 +1296,15 @@ async def _reply_cut_turn(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> bool:
     if not request.correlation_id:
         request = request.model_copy(update={"correlation_id": corr})
     # No recall_debug / memory_digest: the turn ran nothing, so no reader may take them as used recall.
+    # A durable cut has no CLI result. The key is enough to pair this row with the retry.
+    cut_record = None
+    if request.resume_key:
+        cut_record = continuation_record(
+            None,
+            None,
+            asked_to_resume=None,
+            resume_key=str(request.resume_key),
+        )
     run = HarnessRunV1(
         correlation_id=corr,
         final_text=None,
@@ -1310,6 +1315,7 @@ async def _reply_cut_turn(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> bool:
         grounding_status=INTERRUPTED_RESUMABLE if request.resume_key else GOVERNOR_RESTART_CUT_CODE,
         # Also on a durable cut: tells a deploy cut from a GPU-pool recall in harness_turn_trace.
         stop_reason=turn_stop_reason(cancel_reason=GOVERNOR_RESTART, error_code=None),
+        session_continuation=cut_record,
     )
     logger.warning("governor_cut_turn_replied corr=%s resumable=%s", corr, bool(request.resume_key))
     await _reply_and_artifact(bus, run, reply_to=reply_channel, corr=corr,

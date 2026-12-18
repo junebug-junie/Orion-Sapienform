@@ -65,7 +65,7 @@ def _msg(n: int, resume_key: str | None = None) -> dict:
     payload = _request(resume_key).model_copy(update={"correlation_id": f"{CORR}{n}"}).model_dump(mode="json")
     return {"type": "message", "data": SimpleNamespace(
         payload=payload, reply_to=f"reply:{n}", kind="harness.run.request.v1",
-        correlation_id=f"{CORR}{n}", causality_chain=[])}
+        correlation_id=f"{CORR}{n}", causality_chain=[], trace=None)}
 
 
 @pytest.fixture
@@ -106,13 +106,23 @@ async def test_every_cut_turn_gets_one_failed_reply_even_one_still_queued(runnin
     assert first[0]["grounding_status"] == "interrupted_resumable"
     assert second[0]["grounding_status"] == "governor_restart_cut"
     assert {r["compliance_verdict"] for r in first + second} == {"failed"}
+    assert first[0]["session_continuation"] == {
+        "requested_session_id": None,
+        "reported_session_id": None,
+        "continued": False,
+        "resume_requested": None,
+        "result_is_error": None,
+        "resume_key": "run-1",
+        "generation": None,
+    }
+    assert second[0]["session_continuation"] is None
 
 
 @pytest.mark.asyncio
 async def test_a_turn_already_answered_gets_no_second_reply(running, monkeypatch):
     bus = _Bus()
 
-    async def answered_then_busy(bus_, request, *, reply_to, correlation_id, causality_chain):
+    async def answered_then_busy(bus_, request, *, reply_to, correlation_id, causality_chain, **_extra):
         run = bus_listener.HarnessRunV1(correlation_id=correlation_id, final_text="done", finalize_ran=True,
                                         step_count=1, compliance_verdict="completed", grounding_status="grounded")
         await bus_listener._reply_and_artifact(bus_, run, reply_to=reply_to, corr=correlation_id, causality=[])
@@ -137,7 +147,7 @@ async def test_a_cancel_landing_on_the_reply_publish_sends_no_second_reply(runni
 
     bus = _SlowReplyBus()
 
-    async def answer(bus_, request, *, reply_to, correlation_id, causality_chain):
+    async def answer(bus_, request, *, reply_to, correlation_id, causality_chain, **_extra):
         run = bus_listener.HarnessRunV1(correlation_id=correlation_id, final_text="done", finalize_ran=True,
                                         step_count=1, compliance_verdict="completed", grounding_status="grounded")
         await bus_listener._reply_and_artifact(bus_, run, reply_to=reply_to, corr=correlation_id, causality=[])

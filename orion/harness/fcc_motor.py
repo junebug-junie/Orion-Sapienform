@@ -1408,9 +1408,12 @@ async def run_fcc_turn(
                 drive_kwargs.get("context_seed_chars", 0), len(session_plan.carry),
             )
             # The decision above is made before the CLI starts. The drive compares it
-            # with the session id the CLI's result event reports.
+            # with the session id the CLI's result event reports, and keeps the
+            # durable run's key and generation on that same record.
             drive_kwargs["requested_session_id"] = session_plan.session_id
             drive_kwargs["resume_requested"] = bool(session_plan.resume)
+            drive_kwargs["resume_key"] = str(resume_key)
+            drive_kwargs["generation"] = int(session_plan.generation)
     argv = build_claude_argv(
         claude_bin=claude_bin,
         model_id=model_id,
@@ -1582,8 +1585,8 @@ async def _resume_held_final(
         self_report_tool_scope=self_report_tool_scope,
     )
     # Own start time, so the resumed final's spawn/first-event timings are its own process's.
-    # Override the outer plan: this process is `--resume <held session>`, and copying
-    # drive_kwargs would record the spawn's session instead.
+    # Override the outer plan's session: this process is `--resume <held session>`.
+    # resume_key and generation stay the durable run's, so the row still names it.
     resume_kwargs = {**drive_kwargs, "prompt": note, "context_seed_chars": seed_chars,
                      "started": time.monotonic(),
                      "requested_session_id": session_id, "resume_requested": True}
@@ -2082,6 +2085,8 @@ async def _drive_fcc_turn(
     task_anchor_chars: int = 0,
     requested_session_id: Optional[str] = None,
     resume_requested: bool = False,
+    resume_key: Optional[str] = None,
+    generation: Optional[int] = None,
 ) -> AsyncIterator[Dict[str, object]]:
     """Read one turn's stream-json and yield Orion frames. Shared by spawn and warm modes."""
     steps_seen = 0
@@ -2090,12 +2095,14 @@ async def _drive_fcc_turn(
     # Set only from a `result` event. Assistant events also carry session_id and
     # still update claude_session_id; they are not proof the CLI continued.
     reported_session_id: Optional[str] = None
+    # Null until a result event. False when that event omits is_error.
+    result_is_error: Optional[bool] = None
     served_model: Optional[str] = None
 
     def _stamp_continuation(meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Attach requested-vs-reported session ids. Empty when this drive named no session."""
         out = dict(meta or {})
-        if requested_session_id is None and not resume_requested:
+        if requested_session_id is None and not resume_requested and not resume_key:
             return out
         from orion.harness.session_resume import continuation_record
 
@@ -2103,13 +2110,21 @@ async def _drive_fcc_turn(
             requested_session_id,
             reported_session_id,
             asked_to_resume=bool(resume_requested),
+            result_is_error=result_is_error,
+            resume_key=resume_key,
+            generation=generation,
         )
         logger.info(
-            "fcc_session_continued corr=%s requested=%s reported=%s continued=%s",
+            "fcc_session_continued corr=%s requested=%s reported=%s continued=%s "
+            "resume_requested=%s result_is_error=%s key=%s generation=%s",
             correlation_id,
             record["requested_session_id"] or "-",
             record["reported_session_id"] or "-",
             record["continued"],
+            record["resume_requested"],
+            record["result_is_error"],
+            record["resume_key"] or "-",
+            record["generation"] if record["generation"] is not None else "-",
         )
         out["session_continuation"] = record
         return out
@@ -2403,6 +2418,10 @@ async def _drive_fcc_turn(
                 # A result that omits session_id leaves reported empty, even when an
                 # earlier assistant event carried the id we asked for.
                 reported_session_id = sid
+                # The session can continue and then fail. is_error stays on its own
+                # field so continued keeps meaning "same session id".
+                flag = parsed.get("is_error")
+                result_is_error = flag if isinstance(flag, bool) else False
             if ptype == "assistant":
                 seen_model = _served_model_from_assistant(parsed)
                 if seen_model:

@@ -277,6 +277,10 @@ async def test_harness_runner_keeps_session_continuation_from_final_and_error() 
                     "requested_session_id": "sid-asked",
                     "reported_session_id": "sid-asked",
                     "continued": True,
+                    "resume_requested": True,
+                    "result_is_error": False,
+                    "resume_key": "run-cont",
+                    "generation": 0,
                 },
             },
         }
@@ -293,6 +297,10 @@ async def test_harness_runner_keeps_session_continuation_from_final_and_error() 
                     "requested_session_id": "sid-asked",
                     "reported_session_id": None,
                     "continued": False,
+                    "resume_requested": True,
+                    "result_is_error": None,
+                    "resume_key": "run-cont",
+                    "generation": 0,
                 },
             },
         }
@@ -312,12 +320,20 @@ async def test_harness_runner_keeps_session_continuation_from_final_and_error() 
         "requested_session_id": "sid-asked",
         "reported_session_id": "sid-asked",
         "continued": True,
+        "resume_requested": True,
+        "result_is_error": False,
+        "resume_key": "run-cont",
+        "generation": 0,
     }
     assert killed.draft_text == ""
     assert killed.session_continuation == {
         "requested_session_id": "sid-asked",
         "reported_session_id": None,
         "continued": False,
+        "resume_requested": True,
+        "result_is_error": None,
+        "resume_key": "run-cont",
+        "generation": 0,
     }
 
 

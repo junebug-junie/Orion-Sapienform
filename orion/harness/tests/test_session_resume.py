@@ -445,28 +445,68 @@ async def test_motor_sends_the_task_plus_digest_and_stamps_the_reason(tmp_path, 
         "requested_session_id": "sid-new",
         "reported_session_id": "sid-new",
         "continued": False,
+        "resume_requested": False,
+        "result_is_error": False,
+        "resume_key": "session-roundup-x:session_roundup:x",
+        "generation": 1,
     }
 
 
 def test_continuation_is_true_only_when_a_resume_reports_the_same_id():
-    same = sr.continuation_record(" sid-a ", "sid-a", asked_to_resume=True)
+    same = sr.continuation_record(
+        " sid-a ", "sid-a", asked_to_resume=True, resume_key="run-1", generation=0,
+    )
     assert same == {
         "requested_session_id": "sid-a",
         "reported_session_id": "sid-a",
         "continued": True,
+        "resume_requested": True,
+        "result_is_error": None,
+        "resume_key": "run-1",
+        "generation": 0,
     }
     other = sr.continuation_record("sid-a", "sid-b", asked_to_resume=True)
     assert other["continued"] is False and other["reported_session_id"] == "sid-b"
     fresh = sr.continuation_record("sid-a", "sid-a", asked_to_resume=False)
-    assert fresh["continued"] is False and fresh["requested_session_id"] == "sid-a"
+    assert fresh["continued"] is False and fresh["resume_requested"] is False
     blank = sr.continuation_record("  ", "", asked_to_resume=True)
-    assert blank == {
+    assert blank["requested_session_id"] is None and blank["reported_session_id"] is None
+    assert blank["continued"] is False
+    missing = sr.continuation_record("sid-a", None, asked_to_resume=True)
+    assert missing["continued"] is False and missing["reported_session_id"] is None
+    # A cut reply has no CLI result. The key is what pairs it with the retry.
+    cut = sr.continuation_record(None, None, asked_to_resume=None, resume_key=" run-1 ")
+    assert cut == {
         "requested_session_id": None,
         "reported_session_id": None,
         "continued": False,
+        "resume_requested": None,
+        "result_is_error": None,
+        "resume_key": "run-1",
+        "generation": None,
     }
-    missing = sr.continuation_record("sid-a", None, asked_to_resume=True)
-    assert missing["continued"] is False and missing["reported_session_id"] is None
+    # The CLI can continue the session and then fail. continued stays the id match.
+    failed = sr.continuation_record(
+        "sid-a", "sid-a", asked_to_resume=True, result_is_error=True, resume_key="run-1", generation=2,
+    )
+    assert failed["continued"] is True and failed["result_is_error"] is True
+    assert sr.continuation_record("sid-a", "sid-a", asked_to_resume=True, generation=True)["generation"] is None
+    assert sr.continuation_record("sid-a", "sid-a", asked_to_resume=True, result_is_error="yes")["result_is_error"] is None
+    assert sr.stored_continuation(failed) == failed
+    assert sr.stored_continuation(cut) == cut
+    assert sr.stored_continuation({
+        "requested_session_id": "sid-a",
+        "reported_session_id": "sid-a",
+        "continued": True,
+    }) is None
+    assert sr.stored_continuation({"continued": "yes", "resume_requested": True}) is None
+    assert sr.stored_continuation({**failed, "generation": True}) is None
+    assert sr.stored_continuation({**failed, "result_is_error": "yes"}) is None
+    assert sr.stored_continuation({**failed, "resume_key": 3}) is None
+    assert sr.stored_continuation({k: v for k, v in failed.items() if k != "resume_requested"}) is None
+    wiped = sr.stored_continuation({**failed, "reported_session_id": "  "})
+    assert wiped is not None
+    assert wiped["reported_session_id"] is None and wiped["continued"] is False
 
 
 def test_a_transcript_cut_mid_line_still_resumes_that_session(tmp_path, monkeypatch):
@@ -499,7 +539,9 @@ def _resume_plan(session_id: str, *, resume: bool) -> sr.ResumePlan:
     )
 
 
-async def _run_with_plan(monkeypatch, lines, plan, *, returncode=0, resume_key="run-cont", outputs=None):
+async def _run_with_plan(
+    monkeypatch, lines, plan, *, returncode=0, resume_key="run-cont", outputs=None, chat_reply=False,
+):
     """Drive run_fcc_turn with a fixed resume plan and one or more fake CLI processes."""
     import asyncio as _asyncio
 
@@ -528,6 +570,8 @@ async def _run_with_plan(monkeypatch, lines, plan, *, returncode=0, resume_key="
     )
     if resume_key is not None:
         kwargs["resume_key"] = resume_key
+    if chat_reply:
+        kwargs["chat_reply"] = True
     frames = [f async for f in motor.run_fcc_turn(**kwargs)]
     return frames, spawned
 
@@ -536,6 +580,21 @@ def _terminal(frames):
     ends = [f for f in frames if f["type"] in ("final", "error")]
     assert len(ends) == 1
     return ends[0]
+
+
+def _cont(**overrides):
+    """The record a resume of run-cont, generation 0, writes before a result arrives."""
+    base = {
+        "requested_session_id": "sid-asked",
+        "reported_session_id": None,
+        "continued": False,
+        "resume_requested": True,
+        "result_is_error": None,
+        "resume_key": "run-cont",
+        "generation": 0,
+    }
+    base.update(overrides)
+    return base
 
 
 @pytest.mark.asyncio
@@ -548,11 +607,9 @@ async def test_a_result_from_another_session_is_not_a_continue(monkeypatch):
     assert argv[argv.index("--resume") + 1] == "sid-asked"
     final = _terminal(frames)
     assert final["type"] == "final" and final["llm_response"] == "Review done."
-    assert final["metadata"]["session_continuation"] == {
-        "requested_session_id": "sid-asked",
-        "reported_session_id": "sid-other",
-        "continued": False,
-    }
+    assert final["metadata"]["session_continuation"] == _cont(
+        reported_session_id="sid-other", result_is_error=False,
+    )
 
 
 @pytest.mark.asyncio
@@ -563,8 +620,9 @@ async def test_a_matching_result_session_is_a_continue(monkeypatch):
     ], plan)
     final = _terminal(frames)
     assert final["type"] == "final"
-    assert final["metadata"]["session_continuation"]["continued"] is True
-    assert final["metadata"]["session_continuation"]["reported_session_id"] == "sid-asked"
+    assert final["metadata"]["session_continuation"] == _cont(
+        reported_session_id="sid-asked", continued=True, result_is_error=False,
+    )
 
 
 @pytest.mark.asyncio
@@ -580,11 +638,7 @@ async def test_an_assistant_session_id_is_not_proof_the_cli_continued(monkeypatc
     ], plan)
     final = _terminal(frames)
     assert final["metadata"]["claude_session_id"] == "sid-asked"
-    assert final["metadata"]["session_continuation"] == {
-        "requested_session_id": "sid-asked",
-        "reported_session_id": None,
-        "continued": False,
-    }
+    assert final["metadata"]["session_continuation"] == _cont(result_is_error=False)
 
 
 @pytest.mark.asyncio
@@ -598,11 +652,7 @@ async def test_a_killed_turn_with_no_result_did_not_continue(monkeypatch):
     ], plan, returncode=-9)
     end = _terminal(frames)
     assert end["type"] == "error"
-    assert end["metadata"]["session_continuation"] == {
-        "requested_session_id": "sid-asked",
-        "reported_session_id": None,
-        "continued": False,
-    }
+    assert end["metadata"]["session_continuation"] == _cont()
 
 
 @pytest.mark.asyncio
@@ -636,8 +686,51 @@ async def test_a_held_resume_records_the_session_that_process_asked_to_continue(
     assert second[second.index("--resume") + 1] == "sid-held"
     final = _terminal(frames)
     assert final["type"] == "final" and final["llm_response"] == "picked up"
-    assert final["metadata"]["session_continuation"] == {
-        "requested_session_id": "sid-held",
-        "reported_session_id": "sid-held",
-        "continued": True,
-    }
+    assert final["metadata"]["session_continuation"] == _cont(
+        requested_session_id="sid-held",
+        reported_session_id="sid-held",
+        continued=True,
+        result_is_error=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_failed_result_in_the_same_session_still_counts_as_continued(monkeypatch):
+    """continued is the session-id match. result_is_error says the CLI then failed."""
+    plan = _resume_plan("sid-asked", resume=True)
+    frames, _spawned = await _run_with_plan(monkeypatch, [
+        json.dumps({
+            "type": "result",
+            "result": "No conversation found",
+            "session_id": "sid-asked",
+            "is_error": True,
+        }),
+    ], plan)
+    final = _terminal(frames)
+    assert final["metadata"]["session_continuation"] == _cont(
+        reported_session_id="sid-asked", continued=True, result_is_error=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_chat_reply_with_a_resume_key_records_no_continuation(monkeypatch):
+    """Chat is warm-pooled and does not plan a resume, even if a key was passed."""
+    from orion.harness import fcc_warm_pool
+
+    monkeypatch.setattr(fcc_warm_pool, "get_warm_pool", lambda: None)
+
+    def _boom(*_a, **_k):
+        raise AssertionError("a chat reply must not plan a resume")
+
+    monkeypatch.setattr(sr, "plan_attempt", _boom)
+    frames, spawned = await _run_with_plan(
+        monkeypatch,
+        [json.dumps({"type": "result", "result": "hello", "session_id": "sid-chat"})],
+        plan=None,
+        resume_key="run-cont",
+        chat_reply=True,
+    )
+    final = _terminal(frames)
+    assert "session_continuation" not in final["metadata"]
+    argv = list(spawned[0])
+    assert "--resume" not in argv and "--session-id" not in argv

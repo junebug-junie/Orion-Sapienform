@@ -138,6 +138,9 @@ No image was built. No container was restarted.
 - Finding: a hold already pausing for the car did not count as the seat a waiting urgent lease was owed, so that lease could load a swap seat on top of the pause.
   - Fix: a recalling or re-queued `body_session` hold, including one whose call is still on the slot, pays that debt the same way `urgent_preempt` does.
   - Evidence: `test_a_car_session_pause_is_the_seat_an_urgent_lease_is_already_owed` and `test_a_requeued_car_session_hold_keeps_its_in_flight_call_as_that_pause`. Scheduler yield and urgent tests: 67 passed.
+- Finding: a grant after the session could have left `reason=body_session` on a lease that was already back on a seat, so a read of that reason could not tell waiting from running.
+  - Fix: a grant writes the event's reason, and a grant carries none, so the reason becomes empty. `extend_deadline` still keeps the reason while the lease is waiting.
+  - Evidence: `test_a_grant_clears_a_car_session_reason`. The flap test asserts `reason is None` after each re-grant.
 - Finding: a queued child of a sheddable hold could still be marked unavailable for its own deadline during the session.
   - Fix: the deadline spare includes that child. A child whose hold is not granted is `hold_not_granted`, not `deadline`. Children are still not recalled, and a waiting child is not relabeled `body_session`.
   - Evidence: `test_a_queued_child_does_not_miss_its_deadline_during_the_session`, `test_a_child_of_a_yielded_hold_is_hold_not_granted_not_a_deadline`, and `test_a_waiting_child_keeps_its_deadline_and_is_not_relabeled`. 19 passed.

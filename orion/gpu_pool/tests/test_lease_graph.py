@@ -29,6 +29,13 @@ def fresh(kind="request", retryable=True):
     return initial_state("L", {"work_class": "metacog", "kind": kind, "retryable": retryable}, T0)
 
 
+def test_a_grant_clears_a_car_session_reason():
+    s = step(fresh(kind="hold"), ev("mark_yield", reason="body_session"))
+    assert s["status"] == "queued" and s["reason"] == "body_session"
+    s = step(s, ev("grant", role="agent"))
+    assert s["status"] == "granted" and s["reason"] is None
+
+
 def test_grant_then_release_ok_is_final():
     s = step(fresh(), ev("grant", role="metacog"), ev("release_ok", 3))
     assert s["status"] == "released" and s["generation"] == 1 and s["role"] == "metacog"

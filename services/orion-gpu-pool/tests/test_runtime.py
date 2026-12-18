@@ -811,6 +811,6 @@ def test_a_flapping_session_recalls_again_and_spends_no_attempt():
             clock.advance(13)  # the Pi goes quiet past the 12 s freshness bound
             await rt.tick()
             row = await rt.store.lease(bg.lease_id)
-            assert row["status"] == "granted" and row["attempt"] == 1
+            assert row["status"] == "granted" and row["attempt"] == 1 and row["reason"] is None
         assert row["deadline_at"] > deadline
     run(go())

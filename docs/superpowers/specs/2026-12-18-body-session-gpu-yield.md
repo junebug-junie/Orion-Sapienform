@@ -104,7 +104,7 @@ block the next call of a hold that is borrowing a role.
 3. A queued sheddable lease is not granted, is marked once, and is granted again when the yield is off.
 4. A sheddable lease whose deadline is already past does not go `unavailable` while the session is live, and that includes a child. The same leases do when the yield is off. A child whose hold is not granted is `hold_not_granted`, not `deadline`. A waiting child is not marked `body_session`.
 5. A child of a hold that is still granted this tick is still granted.
-6. `mark_yield` keeps status and sets the reason. `extend_deadline` keeps status and reason and moves `deadline_at`. An abort for `body_session` re-queues a retryable hold in place.
+6. `mark_yield` keeps status and sets the reason. `extend_deadline` keeps status and reason and moves `deadline_at`. A later grant clears the reason, so a lease back on a seat is not still marked waiting. An abort for `body_session` re-queues a retryable hold in place.
 7. Durable-runs treats `body_session` like an in-place pause: `HoldYielded`, `run.yielded`, no attempt spent. The next grant adds the wait to `admission.deadline_at` and clears the stamp. While the stamp is open, the driver, the node guard, and the turn timer do not fail the run on the old admission deadline.
 8. Flag off: `schedule()` matches the old behavior. The default in settings, `.env_example`, and compose is true.
 9. A spared diffusion waiter does not drain a loaded swap seat. Urgent and operator holds on that seat stay. A spared owner one-off does not block the borrowing hold's next call.

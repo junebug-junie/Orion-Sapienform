@@ -13,7 +13,9 @@ Rest mode: a machine can be turned off on purpose, the button goes through corte
 
 ## Related tickets
 
-- One live rest press is still unproved on the running system. Check 6 failed on the rows already written, and check 5 failed because hecate was marked resting and never shut down: issue #5233.
+- One live rest press is still unproved on the running system. Check 6 failed on the rows already written, and check 5 failed because hecate was marked resting and never shut down: issue #5233. After the writer is rebuilt, Juniper presses Rest. The check is a count of at least one new row whose `client_meta` contains `rest_transition_id`.
+- The 715 rows already stored stay wrong. The timeline has the rest ids, and it does not say which chat row they belong to. The reply ids need `chat_message.metadata`, which the read-only role cannot see: issue #5388.
+- Chat envelopes published while the writer is down are not kept. That loss is already tracked, and this change does not move those channels: issue #3935.
 
 ## What this changes
 
@@ -22,7 +24,7 @@ After this writer is deployed, a new Hub chat row can keep the id the message ca
 ## What this does not do
 
 - It does not rewrite rows already stored as JSON null. Orion counted 715 of those. Turning them into SQL NULL would not put the link back: the link was dropped when the row was written. Lifetime, Orion counted one row with `in_reply_to` and none with `rest_transition_id`.
-- It does not read `chat_message.meta`, which is where a later recovery would look. That would be a production write.
+- It does not read `chat_message.metadata`, which is where a later recovery would look. The read-only role cannot see that column. A repair is a production write: issue #5388.
 - It does not deploy or restart the writer. The running writer still has the bug.
 - It does not make check 5 pass, and it does not close issue #5233.
 - It is not verified on the running system. This session did not read `aitown_chat_history_log` live.
@@ -34,7 +36,7 @@ After this writer is deployed, a new Hub chat row can keep the id the message ca
 - A real object still stores as JSON.
 - A JSON null already stored is still a value. A later message does not replace it.
 - A throwaway-Postgres test covers both merge orders, a turn alone, the already-stored JSON null, and both tables.
-- A unit test checks the binding flag on both JSONB columns of both models. It runs with no database.
+- A unit test checks the binding flag on every JSONB column of both models. It runs with no database.
 - CI runs the Postgres test in `sql-writer-integration`, and fails the job if that test is skipped.
 
 ## Outcome moved
@@ -54,7 +56,7 @@ orion-sql-writer, the two chat-row models, the Postgres test, the column-parity 
 - `services/orion-sql-writer/app/models/chat_history_log.py`: missing `client_meta` and `spark_meta` bind as SQL NULL
 - `services/orion-sql-writer/app/models/aitown_chat_history_log.py`: the mirror columns use the same binding
 - `services/orion-sql-writer/tests/test_chat_history_client_meta_pg.py`: both merge orders, both tables, against a real Postgres
-- `services/orion-sql-writer/tests/test_aitown_chat_history_dual_write.py`: the binding flag on both JSONB columns of both models
+- `services/orion-sql-writer/tests/test_aitown_chat_history_dual_write.py`: the binding flag on every JSONB column of both models
 - `.github/workflows/orion-sql-writer-tests.yml`: the Postgres test runs in the integration job and must not skip
 
 ## Schema / bus / API changes
@@ -129,7 +131,7 @@ No Docker on this machine. Postgres 16.6 was the embedded binary, started with i
   - Evidence: the Postgres test is the pre-deploy check. The live check waits on a new row.
 
 - Finding: `spark_meta` uses the same merge and had no `none_as_null`. Live it is clean because callers send a dict. Nothing stopped the hole from coming back.
-  - Fix: the same binding, and a unit test that both JSONB columns on both models have the flag. The Postgres test writes `spark_meta: None` and reads SQL NULL.
+  - Fix: the same binding, and a unit test that every JSONB column on both models has the flag. The Postgres test writes `spark_meta: None` and reads SQL NULL.
   - Evidence: with the flag removed, the unit test and the turn-then-message Postgres test both failed. With the flag restored, 8 Postgres tests passed.
 
 - Finding: no CI job ran `test_chat_history_client_meta_pg.py`. The unit job collects it and skips it, because `ORION_TEST_PG_URI` is unset there. The integration job lists other Postgres files and did not list this one.
@@ -147,7 +149,7 @@ No Docker on this machine. Postgres 16.6 was the embedded binary, started with i
 ## Restart required
 
 ```text
-Not run. After merge, a pull on the primary checkout rebuilds orion-athena-sql-writer. That is a deploy. Chat-row writes stop while that container is down. This session did not measure how long.
+Not run. After merge, a pull on the primary checkout rebuilds orion-athena-sql-writer. That is a deploy. Chat history is pub/sub (orion:chat:history:log and orion:chat:history:turn). A message published while that container is down is not stored and is not replayed. The only stream this service reclaims on boot is the gpu-pool stream, which is not the chat row. How long this rebuild takes is UNVERIFIED. An older rebuild's time is on issue #3935 and is not this one.
 ```
 
 ## Risks / concerns
@@ -158,7 +160,7 @@ Not run. After merge, a pull on the primary checkout rebuilds orion-athena-sql-w
 
 - Severity: the post-deploy check is not run by this change.
 - Concern: the running writer still drops the link until it is rebuilt.
-- Mitigation: after that rebuild, the acceptance check is one new row. A new `hub_rest_note` row has `rest_transition_id` in `client_meta`. A new `hub_orion` row whose message carried `in_reply_to` has that key. New rows do not store `jsonb_typeof(client_meta) = 'null'` or the same on `spark_meta`. A missing value is SQL NULL. Old JSON nulls are not part of this check.
+- Mitigation: after Juniper rebuilds the writer and presses Rest once, the check is `count(*) WHERE client_meta ? 'rest_transition_id'` at least 1, and that id with `rest_transition:` in front equals the new timeline event. The two rows already stored cannot pass it. If nobody presses Rest, check 6 stays open. This session does not press it. The same check is on issue #5233.
 
 - Severity: low.
 - Concern: the Postgres test builds the table from the model. A live trigger, default, or generated column would not show up here.

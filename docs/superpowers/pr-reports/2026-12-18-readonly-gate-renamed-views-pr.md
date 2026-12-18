@@ -100,6 +100,7 @@ env -u DATABASE_URL BLIND_ARM_GUARD_TEST_POSTGRES_URI=<throwaway postgres:16-alp
 After Orion's review, the same command again: 24 passed in 0.56s
 tests/test_orion_readonly_turn_record_arm_blind_sql.py with it: 38 passed in 1.48s
 After the relation-level edge, the same two files: 38 passed in 2.35s (Postgres 16, 127.0.0.1:32818)
+After collapsing the dependency scan into one CTE: 38 passed in 1.94s (Postgres 16, 127.0.0.1:32819)
 
 During the change, two deliberate breaks failed and were restored before the first green run:
 - the renamed-view branch removed: public.hidden_gate_src.secret was not listed
@@ -142,6 +143,9 @@ Ungranted orion_scope views: none. aitown_chat_history_log: 24 columns.
 - Finding: Orion's third review. A read view whose only edge to a closed table is relation-level (`refobjsubid = 0`: `count(*)`, `SELECT 1 FROM t`) was in neither list.
   - Fix: that edge is an UNCOVERED line. The gate does not invent a column list for it.
   - Evidence: throwaway `hidden_gate_rel_n` is `SELECT count(*)` and its only dependency on the table is `refobjsubid = 0`. UNCOVERED names it. `secret` stays off HIDDEN. 38 passed. Live UNCOVERED is still the three lines above.
+- Finding: the maintainability review of that change. `bases`, `other_bases`, and `relation_edges` each repeated the `pg_depend` join.
+  - Fix: one `deps` scan. The three lists are filters of it. What HIDDEN and UNCOVERED report is unchanged.
+  - Evidence: 38 passed again. The live UNCOVERED query after the collapse is still those three lines.
 - Finding: Orion asked which query links a reading GPU lease to a `hub.world_pulse_read` look act. Joining `correlation_id` to `lease.request_id` or `turn_correlation_id` is 0. `public.world_pulse_read_seed` is not granted, so the act's `correlation_id` (the seed's `request_id`) is not a column on the lease.
   - Fix: none. The link is already in the granted tables. No issue.
   - Evidence: 371 of 371 `admission.reading.binding` want ids on a lease join, reaching 368 distinct acts (3 seeds have two leased runs). Read as `orion_readonly` on 2026-12-18:

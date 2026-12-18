@@ -108,6 +108,10 @@ PYTHONPATH=<worktree>:<worktree>/services/orion-signal-gateway pytest \
   orion/signals/adapters/tests/test_biometrics_adapter.py
 44 passed, 2 skipped
 The 2 skips are async tests in test_intake_log_volume.py that have no asyncio mark. They were already skipped before this patch.
+
+/mnt/scripts/Orion-Sapienform/.venv/bin/python scripts/check_definition_drift.py --gate
+definition drift gate: PASS
+767 metric definitions (0 changed, 0 high severity)
 ```
 
 ## Evals run
@@ -132,7 +136,10 @@ No container was built, started, or stopped. bash -n on the three launcher scrip
   - Evidence: 8 passed in `tests/test_observability_api.py`.
 - Finding: the gateway directory README still described a running process, port 8879, bundled Redis, and parent otel ids the processor no longer copies. The channel comment said `*` keeps an old publisher known.
   - Fix: the README now says the container is gone and names the compose keys that remain. The channel comment says the producer line `orion-signal-gateway` is what keeps an old publisher on a known channel.
-  - Evidence: the README and `orion/bus/channels.yaml` in this commit. The launcher README also has the `--remove-orphans` command and says not to pass `-v`.
+  - Evidence: the README and `orion/bus/channels.yaml`. The launcher README also has the `--remove-orphans` command and says not to pass `-v`.
+- Finding: Orion's first review. The metric lock still listed the deleted `orion:signals:memory_consolidation` channel and the old consumers. The drift gate fails on that. The bridge docstring still said a process feeds the projection.
+  - Fix: `scripts/check_definition_drift.py --update` records three high-severity lines: the memory-consolidation signal metric removed, and both `orion:signals` consumer lists narrowed to `*`. The bridge docstring no longer says the roster feeds it. The old analysis note no longer points at `signal_bus_worker.py` as a live rail.
+  - Evidence: `python scripts/check_definition_drift.py --gate` passes, 767 definitions, 0 changed.
 
 ## Restart required
 
@@ -166,4 +173,4 @@ That variable is the ask for a later command. This patch does not run it.
 
 ## PR link
 
-The draft URL is written here after `gh pr create`.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5466

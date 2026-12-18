@@ -1,9 +1,8 @@
 """Substrate signal bridge — project OrionSignalV1 into SubstrateMoleculeV1.
 
 This module is a pure projection. It does not subscribe to a bus, does not
-persist anything, and does not introduce a new signal schema. It exists so the
-substrate can consume the existing organ signal stream through one well-defined
-seam.
+persist anything, and does not introduce a new signal schema. Nothing in the
+roster runs a process that feeds it.
 
 Supported inputs (MVP):
     (organ_id="cortex_exec", signal_kind="cognition_run")

@@ -77,7 +77,8 @@ Hub's `GET /api/chores` paints columns from Redis progress. Delivery of route `c
 - `orion/chores/turn.py`: merge decision, done-row retry, faces remembered for a closed issue, overlay so a concurrent write is not dropped, and a check that the pull request URL is in this repo.
 - `orion/temporal_self/sources.py`: an unknown chore verdict is dropped and logged as `chore_verdict_unlisted`.
 - `orion/chores/board.py`: Done column sentence.
-- `orion/chores/experience.py`: verdict `done`.
+- `orion/chores/experience.py`: verdict `done`, and `merged_at` / `noticed_at` on its payload.
+- `services/orion-hub/scripts/chore_events.py`: passes the merge time and the read time into the payload.
 - `services/orion-hub/scripts/chore_routes.py`: GitHub read on the board GET, at most 2 seconds of that read, event write, closed-issue card, skip another repo, and a watched save of the settle.
 - `services/orion-mind/app/prime_loop.py`: Prime's chores read waits 8 seconds. Other reads stay at 4.
 - `services/orion-hub/README.md`: the board GET can move a card to Done, and who wakes that check.
@@ -88,7 +89,7 @@ Hub's `GET /api/chores` paints columns from Redis progress. Delivery of route `c
 
 ## Schema / bus / API changes
 
-- Added: verdict `done` on source kind `chore`. Payload shape is unchanged. Event id `chore:{day}:{issue}:done`.
+- Added: verdict `done` on source kind `chore`. Event id `chore:{day}:{issue}:done`. A `done` row's payload also carries `merged_at` (GitHub's time) and `noticed_at` (the board read that wrote the row, UTC). Other verdicts' payloads are unchanged. The chronicle adapter copies both keys when present.
 - Removed: none.
 - Renamed: none.
 - Behavior changed: `GET /api/chores` may move a review card to Done and write one temporal row. The response can include a card that is not in the open-issue window.
@@ -133,6 +134,10 @@ No image build. Not deployed. Not verified on the running Hub.
 ```
 
 ## Review findings fixed
+
+- Finding (Orion, round 2, question 6): a merge noticed hours late read as on time; the row only had `occurred_at` and `day_id`.
+  - Fix: the done payload keeps `merged_at` and `noticed_at`, so the gap is in the row.
+  - Evidence: `test_reading_the_board_marks_a_merged_pull_request_done_once` checks both keys on the written payload, and the chronicle adapter test checks they survive `sources.chore`.
 
 - Finding: a merged issue that has left the open list was stored as Done and never drawn. The page builds each column from `prime_order` or `my_order` only, and that issue is in neither.
   - Fix: the page also paints a Done card that is not in the order being shown. It does this on Juniper's view and on the order Prime sees. A Done card that is still in the order is not drawn twice.

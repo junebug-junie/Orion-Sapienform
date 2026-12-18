@@ -569,10 +569,13 @@ def test_a_merged_pull_request_moves_the_card_to_done_once():
     assert outside[0]["number"] == 4991
     assert turn.done_cards_outside([{"number": 4991}], marked, repo="") == []
     row = {"event_id": "chore:2026-12-18:4991:done", "occurred_at": NOW,
-           "payload_json": {"verdict": "done", "issue": 4991, "day": TODAY, "pr_url": PR},
+           "payload_json": {"verdict": "done", "issue": 4991, "day": TODAY, "pr_url": PR,
+                            "merged_at": MERGED_AT, "noticed_at": "2026-12-19T09:00:00Z"},
            "label": "done issue #4991"}
     event = temporal_sources.chore(row)
     assert event is not None and event.verdict == "done"
+    assert event.payload["merged_at"] == MERGED_AT
+    assert event.payload["noticed_at"] == "2026-12-19T09:00:00Z"
     assert event.event_id == "chore:2026-12-18:4991:done"
 
 
@@ -602,6 +605,8 @@ def test_reading_the_board_marks_a_merged_pull_request_done_once():
     assert seen[0]["event_id"] == "chore:2026-12-18:4991:done"
     assert seen[0]["payload"]["pr_url"] == PR
     assert seen[0]["payload"]["act_id"] == "act-1"
+    assert seen[0]["payload"]["merged_at"] == MERGED_AT
+    assert seen[0]["payload"]["noticed_at"].endswith("Z")
     detail = next(col["detail"] for col in board["columns"] if col["id"] == "done")
     assert "not marked done" not in detail
     client.get("/api/chores")

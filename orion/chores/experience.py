@@ -26,11 +26,22 @@ def label(verdict: str, issue: int) -> str:
 
 
 def payload(*, issue: int, verdict: str, day: str, act_id: Optional[str] = None,
-            pr_url: Optional[str] = None) -> dict[str, Any]:
-    return {
+            pr_url: Optional[str] = None, merged_at: Optional[str] = None,
+            noticed_at: Optional[str] = None) -> dict[str, Any]:
+    """The stored body. A done row also keeps GitHub's merge time and when Hub saw it.
+
+    occurred_at is the merge. noticed_at is the board read that wrote the row,
+    so a merge seen hours later says so in the row itself.
+    """
+    body: dict[str, Any] = {
         "issue": int(issue),
         "verdict": verdict,
         "act_id": act_id,
         "pr_url": pr_url,
         "day": day,
     }
+    if merged_at:
+        body["merged_at"] = str(merged_at)[:40]
+    if noticed_at:
+        body["noticed_at"] = str(noticed_at)[:40]
+    return body

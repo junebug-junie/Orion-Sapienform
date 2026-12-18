@@ -480,7 +480,7 @@ async def _settle_merged(request: Request, progress: dict[str, Any],
         wrote = write_chore_event(
             issue=pending["issue"], verdict="done", day=pending["day"], occurred_at=when,
             act_id=pending.get("act_id"), pr_url=pending.get("pr_url"), label=pending.get("label"),
-            writer=writer)
+            merged_at=pending.get("merged_at"), noticed_at=now, writer=writer)
         if wrote:
             progress = mark_done_event(progress, pending["issue"])
         else:

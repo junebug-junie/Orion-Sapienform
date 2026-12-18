@@ -22,8 +22,12 @@ from uuid import uuid4
 
 logger = logging.getLogger(__name__)
 
+from orion.dig import project_shelf as shelf
 from orion.dig.record import SOCKET_PATHS, _is_socket
 from orion.schemas.orion_project import ORION_PROJECT_CHANNEL, ORION_PROJECT_KIND, OrionProjectV1
+from orion.schemas.orion_project_shelf import (
+    ORION_PROJECT_CHOICE_CHANNEL, ORION_PROJECT_CHOICE_KIND, ORION_PROJECT_IDEA_CHANNEL, ORION_PROJECT_IDEA_KIND,
+)
 
 DOCKER_DOOR_HOST = "tcp://orion-athena-docker-door:2375"
 MAX_ACTIVE = 3
@@ -47,7 +51,17 @@ _PROJECT_SELECT = (
     "last_step_corr, opened_corr FROM orion_project"
 )
 USAGE_OPEN = 'usage: project open "<title>" --why "<why>"'
-USAGE = f"{USAGE_OPEN}\n       project list\n       project steps\n       project close <project_id>"
+USAGE_IDEA = 'usage: project idea "<title>" --why "<why>" [--from <want_id>]'
+USAGE_SCOPE = ("usage: project scope <idea_id> --first \"...\" --done \"...\" --stop \"...\" --hecate \"...\"")
+USAGE_END = 'usage: project end <project_id> --as done|paused|dropped --note "..."'
+USAGE_CHOOSE = ('usage: project choose --pick <idea_id|project_id|nothing> --why "..." '
+                "--by prime|backstop --order <id,id>")
+USAGE = (
+    f"{USAGE_OPEN}\n       project list\n       project steps\n       project close <project_id>\n"
+    f"       {USAGE_IDEA}\n       {USAGE_SCOPE}\n       project start <idea_id>\n"
+    f"       {USAGE_END}\n       {USAGE_CHOOSE}"
+)
+_SHELF_CMDS = ("idea", "scope", "start", "end", "choose", "choices")
 
 
 class ProjectError(ValueError):
@@ -123,7 +137,7 @@ def parse_subcommand(args: list[str]) -> tuple[str, list[str]]:
     if not args:
         raise ProjectError(USAGE)
     cmd, tail = args[0], args[1:]
-    if cmd not in ("open", "list", "steps", "close"):
+    if cmd not in ("open", "list", "steps", "close", *_SHELF_CMDS):
         raise ProjectError(f"unknown project command {cmd!r}. {USAGE}")
     if cmd in ("list", "steps") and tail:
         raise ProjectError(f"project {cmd} takes no arguments")
@@ -226,7 +240,7 @@ def _git_init(workdir: Path) -> None:
     subprocess.run(["git", "init"], cwd=workdir, check=True, capture_output=True, text=True)
 
 
-def _publish_bus(project: OrionProjectV1) -> None:
+def _publish_bus_payload(channel: str, kind: str, payload: dict[str, Any]) -> None:
     from orion.core.bus.async_service import OrionBusAsync
     from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 
@@ -239,21 +253,34 @@ def _publish_bus(project: OrionProjectV1) -> None:
         await bus.connect()
         try:
             envelope = BaseEnvelope(
-                kind=ORION_PROJECT_KIND,
+                kind=kind,
                 source=ServiceRef(name="orion-harness-governor"),
                 correlation_id=uuid4(),
-                payload=project.model_dump(mode="json"),
+                payload=payload,
             )
-            await bus.publish(ORION_PROJECT_CHANNEL, envelope)
+            await bus.publish(channel, envelope)
         finally:
             await bus.close()
 
     asyncio.run(asyncio.wait_for(go(), timeout=PUBLISH_TIMEOUT_SEC))
 
 
+def _publish_model(channel: str, kind: str, model: Any, publish: Optional[Callable[[Any], None]]) -> None:
+    if publish is not None:
+        publish(model)
+        return
+    _publish_bus_payload(channel, kind, model.model_dump(mode="json"))
+
+
+def _publish_bus(project: OrionProjectV1) -> None:
+    _publish_bus_payload(ORION_PROJECT_CHANNEL, ORION_PROJECT_KIND, project.model_dump(mode="json"))
+
+
 def _publish(project: OrionProjectV1, publish: Optional[PublishFn]) -> None:
-    fn = publish or _publish_bus
-    fn(project)
+    if publish is not None:
+        publish(project)
+        return
+    _publish_bus(project)
 
 
 def projects_root(dig_home: Optional[Path] = None) -> Path:
@@ -280,7 +307,8 @@ def assert_workdir_under_root(workdir: Path, root: Path) -> None:
 
 def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *,
              publish: Optional[PublishFn] = None, now: Optional[datetime] = None,
-             socket_paths: Optional[Iterable[str]] = None) -> tuple[list[str], dict[str, Any]]:
+             socket_paths: Optional[Iterable[str]] = None,
+             idea_id: Optional[str] = None) -> tuple[list[str], dict[str, Any]]:
     if not enabled():
         raise ProjectError(f"project open is disabled ({ENABLED_ENV}=false)")
     if not wall_up(socket_paths):
@@ -305,6 +333,7 @@ def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *,
     opened_corr = turn_correlation_id()
     project = OrionProjectV1(
         title=title, why=why, workdir="", opened_at=opened_at, opened_corr=opened_corr,
+        idea_id=idea_id,
     )
     workdir = root / project.project_id
     if workdir.exists():
@@ -434,6 +463,316 @@ def run(cmd: str, tail: list[str], runner: PsqlRunner, dig_home: Path, **kwargs:
         return cmd_steps(runner)
     if cmd == "close":
         return cmd_close(tail[0], runner, **kwargs)
+    if cmd in _SHELF_CMDS:
+        return _run_shelf(cmd, tail, runner, dig_home, **kwargs)
+    raise ProjectError(USAGE)
+
+
+def _shelf_rows(runner: PsqlRunner, sql: str) -> list[dict[str, Any]]:
+    """row_to_json rows, keeping lists and nulls (the project reader stringifies both)."""
+    out, code = runner.run(sql, ["-q", "-At"])
+    if code != 0:
+        msg = " ".join(out.split())[:240] or f"psql exit {code}"
+        if "does not exist" in out and "orion_project" in out:
+            raise ProjectError("the shelf is not there yet. The migration has not been applied.")
+        denied = re.search(r"permission denied for (?:table|relation) (\w+)", out)
+        if denied:
+            raise ProjectError(
+                f"needs GRANT SELECT ON {denied.group(1)} TO orion_readonly. "
+                "This change does not add that grant.")
+        raise ProjectError(msg)
+    rows: list[dict[str, Any]] = []
+    for ln in out.splitlines():
+        if ln.startswith("{"):
+            rows.append(json.loads(ln))
+    return rows
+
+
+def _load_shelf(runner: PsqlRunner) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    return (
+        _shelf_rows(runner, shelf.IDEAS_READ_SQL),
+        _shelf_rows(runner, shelf.PROJECTS_READ_SQL),
+        _shelf_rows(runner, shelf.CHOICES_READ_SQL),
+    )
+
+
+def _pick_landed(loaded: tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]],
+                 pick: str, corr: str) -> bool:
+    """True when this turn's start or end is already in the mirror, or the pick does not need one."""
+    ideas, projects, _choices = loaded
+    if shelf.IDEA_ID_RE.fullmatch(pick):
+        idea = next((i for i in ideas if str(i.get("idea_id") or "") == pick), None)
+        return bool(idea and str(idea.get("started_corr") or "") == corr
+                    and str(idea.get("started_project_id") or ""))
+    if shelf.PROJECT_ID_RE.fullmatch(pick):
+        proj = next((p for p in projects if str(p.get("project_id") or "") == pick), None)
+        return bool(proj and str(proj.get("close_corr") or "") == corr)
+    return True
+
+
+def _load_shelf_for_pick(runner: PsqlRunner, pick: str, corr: str,
+                         ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Read the shelf, and wait briefly when this turn's start or end has not landed yet."""
+    import time
+
+    loaded = _load_shelf(runner)
+    if _pick_landed(loaded, pick, corr):
+        return loaded
+    start = time.monotonic()
+    for at_sec in MIRROR_RETRY_AT_SEC[1:]:
+        wait = at_sec - (time.monotonic() - start)
+        if wait > 0:
+            time.sleep(wait)
+        loaded = _load_shelf(runner)
+        if _pick_landed(loaded, pick, corr):
+            return loaded
+    return loaded
+
+
+def _flag_text(tail: list[str], name: str) -> str:
+    if name not in tail:
+        return ""
+    i = tail.index(name)
+    parts: list[str] = []
+    for tok in tail[i + 1:]:
+        if tok.startswith("--"):
+            break
+        parts.append(tok)
+    return " ".join(parts).strip()
+
+
+def _require_enabled(cmd: str) -> None:
+    if not enabled():
+        raise ProjectError(f"project {cmd} is disabled ({ENABLED_ENV}=false)")
+
+
+def _as_shelf(exc: shelf.ShelfError) -> ProjectError:
+    return ProjectError(str(exc))
+
+
+def _active_n(projects: list[dict[str, Any]]) -> int:
+    return sum(1 for p in projects if str(p.get("status") or "") == "active")
+
+
+def _find_idea(ideas: list[dict[str, Any]], idea_id: str) -> dict[str, Any]:
+    if not shelf.IDEA_ID_RE.fullmatch(idea_id):
+        raise ProjectError(f"idea id must match idea_<12 hex>, got {idea_id!r}")
+    idea = next((i for i in ideas if str(i.get("idea_id") or "") == idea_id), None)
+    if idea is None:
+        raise ProjectError(f"no idea {idea_id}")
+    return idea
+
+
+def _dt(value: Any, *, fallback: datetime) -> datetime:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    text = str(value or "").strip()
+    if not text:
+        return fallback
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def _want_exists(runner: PsqlRunner, want_id: str) -> bool:
+    sql = ("SELECT row_to_json(t) FROM ("
+           f"SELECT want_id FROM orion_want_event WHERE want_id = '{want_id}' LIMIT 1) t")
+    try:
+        return bool(_shelf_rows(runner, sql))
+    except ProjectError as exc:
+        if "orion_want_event" in str(exc):
+            raise
+        raise ProjectError(f"could not read orion_want_event: {exc}") from exc
+
+
+def cmd_idea(tail: list[str], runner: PsqlRunner, *, publish: Optional[Callable[[Any], None]] = None,
+             now: Optional[datetime] = None) -> tuple[list[str], dict[str, Any]]:
+    _require_enabled("idea")
+    if "--why" not in tail:
+        raise ProjectError(USAGE_IDEA)
+    why_at = tail.index("--why")
+    title = " ".join(tail[:why_at]).strip()
+    rest = tail[why_at + 1:]
+    want = None
+    if "--from" in rest:
+        at = rest.index("--from")
+        why = " ".join(rest[:at]).strip()
+        if at + 1 >= len(rest) or rest[at + 1].startswith("--"):
+            raise ProjectError(USAGE_IDEA)
+        want = rest[at + 1].strip()
+    else:
+        why = " ".join(rest).strip()
+    ideas, _projects, _choices = _load_shelf(runner)
+    exists = False
+    if want:
+        if not shelf.WANT_ID_RE.fullmatch(want):
+            raise ProjectError(f"--from must be a want id (want_<12 hex>), got {want!r}")
+        exists = _want_exists(runner, want)
+    try:
+        event = shelf.build_idea(
+            ideas, title=title, why=why, want_id=want, want_exists=exists,
+            corr=turn_correlation_id(), now=now or datetime.now(timezone.utc))
+    except shelf.ShelfError as exc:
+        raise _as_shelf(exc) from exc
+    _publish_model(ORION_PROJECT_IDEA_CHANNEL, ORION_PROJECT_IDEA_KIND, event, publish)
+    return [f"idea {event.idea_id}: {event.title}"], event.model_dump(mode="json")
+
+
+def cmd_scope(tail: list[str], runner: PsqlRunner, *, publish: Optional[Callable[[Any], None]] = None,
+              ) -> tuple[list[str], dict[str, Any]]:
+    _require_enabled("scope")
+    if not tail or tail[0].startswith("--"):
+        raise ProjectError(USAGE_SCOPE)
+    ideas, _projects, _choices = _load_shelf(runner)
+    idea = _find_idea(ideas, tail[0])
+    try:
+        event = shelf.apply_scope(
+            idea, first=_flag_text(tail, "--first"), done=_flag_text(tail, "--done"),
+            stop=_flag_text(tail, "--stop"), hecate=_flag_text(tail, "--hecate"),
+            corr=turn_correlation_id())
+    except shelf.ShelfError as exc:
+        raise _as_shelf(exc) from exc
+    _publish_model(ORION_PROJECT_IDEA_CHANNEL, ORION_PROJECT_IDEA_KIND, event, publish)
+    return [f"card {event.idea_id}"], event.model_dump(mode="json")
+
+
+def cmd_start(tail: list[str], runner: PsqlRunner, dig_home: Path, **kwargs: Any) -> tuple[list[str], dict[str, Any]]:
+    _require_enabled("start")
+    if len(tail) != 1:
+        raise ProjectError("usage: project start <idea_id>")
+    ideas, projects, _choices = _load_shelf(runner)
+    idea = _find_idea(ideas, tail[0])
+    if str(idea.get("started_project_id") or "").strip():
+        raise ProjectError(f"idea {idea['idea_id']} already started as {idea['started_project_id']}")
+    if not shelf.card_complete(idea):
+        raise ProjectError(f"idea {idea['idea_id']} needs a card before it can start")
+    already = next((p for p in projects if str(p.get("idea_id") or "") == idea["idea_id"]
+                    and str(p.get("status") or "") != "closed"), None)
+    publish = kwargs.get("publish")
+    if already is None:
+        lines, body = cmd_open(
+            str(idea.get("title") or ""), str(idea.get("why") or ""), runner, dig_home,
+            publish=publish, now=kwargs.get("now"), socket_paths=kwargs.get("socket_paths"),
+            idea_id=str(idea["idea_id"]))
+        project_id = str(body["project_id"])
+        corr = str(body.get("opened_corr") or "")
+    else:
+        project_id = str(already["project_id"])
+        corr = turn_correlation_id()
+        lines, body = [f"idea {idea['idea_id']} already has project {project_id}"], {"project_id": project_id}
+    try:
+        marked = shelf.mark_started(idea, project_id, corr)
+    except shelf.ShelfError as exc:
+        raise _as_shelf(exc) from exc
+    try:
+        _publish_model(ORION_PROJECT_IDEA_CHANNEL, ORION_PROJECT_IDEA_KIND, marked, publish)
+    except Exception as exc:  # noqa: BLE001 -- the project is open; say the idea pointer did not land
+        lines.append(f"UNCONFIRMED: idea {idea['idea_id']} was not marked started ({exc})")
+        body["idea_marked"] = False
+        return lines, body
+    lines.append(f"started from idea {idea['idea_id']}")
+    body["idea_id"] = idea["idea_id"]
+    body["idea_marked"] = True
+    return lines, body
+
+
+def cmd_end(tail: list[str], runner: PsqlRunner, *, publish: Optional[Callable[[Any], None]] = None,
+            now: Optional[datetime] = None) -> tuple[list[str], dict[str, Any]]:
+    _require_enabled("end")
+    if not tail or tail[0].startswith("--"):
+        raise ProjectError(USAGE_END)
+    pid = check_project_id(tail[0])
+    how = _flag_text(tail, "--as")
+    note = _flag_text(tail, "--note")
+    try:
+        status, close_note = shelf.end_fields(how, note)
+    except shelf.ShelfError as exc:
+        raise _as_shelf(exc) from exc
+    _ideas, projects, _choices = _load_shelf(runner)
+    row = next((p for p in projects if str(p.get("project_id") or "") == pid), None)
+    if row is None:
+        raise ProjectError(f"no project {pid}")
+    if str(row.get("status") or "") == "closed":
+        raise ProjectError(f"project {pid} is already closed")
+    at = now or datetime.now(timezone.utc)
+    project = OrionProjectV1(
+        project_id=pid, title=str(row.get("title") or ""), why=str(row.get("why") or ""),
+        status=status, workdir=str(row.get("workdir") or ""),
+        opened_at=_dt(row.get("opened_at"), fallback=at),
+        closed_at=at if status == "closed" else None,
+        last_step_corr="",
+        opened_corr=str(row.get("opened_corr") or ""),
+        idea_id=str(row.get("idea_id") or "") or None,
+        close_note=close_note, close_corr=turn_correlation_id(),
+    )
+    _publish(project, publish)
+    return [f"{how} {pid}: {close_note}"], project.model_dump(mode="json")
+
+
+def cmd_choose(tail: list[str], runner: PsqlRunner, *, publish: Optional[Callable[[Any], None]] = None,
+               now: Optional[datetime] = None) -> tuple[list[str], dict[str, Any]]:
+    _require_enabled("choose")
+    pick = _flag_text(tail, "--pick")
+    corr = turn_correlation_id()
+    ideas, projects, choices = _load_shelf_for_pick(runner, pick, corr)
+    try:
+        event = shelf.build_choice(
+            ideas, projects, choices, pick=pick, why=_flag_text(tail, "--why"),
+            started_by=_flag_text(tail, "--by"), order=_flag_text(tail, "--order"),
+            corr=corr, now=now or datetime.now(timezone.utc),
+            active_n=_active_n(projects))
+    except shelf.ShelfError as exc:
+        raise _as_shelf(exc) from exc
+    if not event.changed:
+        # A card or an end may still be on its way to the mirror. Wait, then trust the rows.
+        import time
+        start = time.monotonic()
+        for at_sec in MIRROR_RETRY_AT_SEC[1:]:
+            wait = at_sec - (time.monotonic() - start)
+            if wait > 0:
+                time.sleep(wait)
+            ideas, projects, choices = _load_shelf(runner)
+            if not shelf.rows_changed(ideas, projects, corr):
+                continue
+            try:
+                event = shelf.build_choice(
+                    ideas, projects, choices, pick=pick, why=_flag_text(tail, "--why"),
+                    started_by=_flag_text(tail, "--by"), order=_flag_text(tail, "--order"),
+                    corr=corr, now=now or datetime.now(timezone.utc),
+                    active_n=_active_n(projects))
+            except shelf.ShelfError:
+                break
+            break
+    _publish_model(ORION_PROJECT_CHOICE_CHANNEL, ORION_PROJECT_CHOICE_KIND, event, publish)
+    changed = "changed" if event.changed else "changed nothing"
+    return [f"chose {event.pick} ({changed})"], event.model_dump(mode="json")
+
+
+def cmd_choices(runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:
+    """The choosing records, oldest first. This is the read. It does not choose."""
+    _require_enabled("choices")
+    _ideas, _projects, choices = _load_shelf(runner)
+    if not choices:
+        return ["no choices yet"], {"rows": []}
+    lines = [f"{len(choices)} choice(s)"]
+    for row in choices[-10:]:
+        mark = "changed" if row.get("changed") else "changed nothing"
+        lines.append(f"{row.get('pick')} ({mark}): {row.get('reason')}")
+    return lines, {"rows": choices}
+
+
+def _run_shelf(cmd: str, tail: list[str], runner: PsqlRunner, dig_home: Path, **kwargs: Any,
+               ) -> tuple[list[str], dict[str, Any]]:
+    if cmd == "idea":
+        return cmd_idea(tail, runner, publish=kwargs.get("publish"), now=kwargs.get("now"))
+    if cmd == "scope":
+        return cmd_scope(tail, runner, publish=kwargs.get("publish"))
+    if cmd == "start":
+        return cmd_start(tail, runner, dig_home, **kwargs)
+    if cmd == "end":
+        return cmd_end(tail, runner, publish=kwargs.get("publish"), now=kwargs.get("now"))
+    if cmd == "choose":
+        return cmd_choose(tail, runner, publish=kwargs.get("publish"), now=kwargs.get("now"))
+    if cmd == "choices":
+        return cmd_choices(runner)
     raise ProjectError(USAGE)
 
 

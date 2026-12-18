@@ -100,10 +100,12 @@ def test_the_real_insert_fails_before_v5_and_round_trips_after_it() -> None:
             now = latest + timedelta(days=1)
             state, added = open_missing_project_concerns(PrimeStateV1(), list(seen.values()), now)
             lines = [_concern_line(c, now, take_on=True) for c in state.concerns]
-            assert len(added) == 2
+            # One family slot (issue #4913). Neither project has held it, and the rows carry no
+            # opened_at, so the earlier project id is seated. The other project gets no line.
+            assert len(added) == 1 and len(lines) == 1
+            assert state.concerns[0].event_ref == f"project:{PID}"
             assert (f"Ridge (my review of {stopped_on:%Y-%m-%d} said stop; my own judgement, not checked): "
                     "map the ridge well") in lines[0]
-            assert "said stop" not in lines[1]
 
             # A newer review clears it. Everything before is moved into the past, then the real writer closes a step.
             async with pool.acquire() as conn:

@@ -313,6 +313,19 @@
         <div id="visionAsksStatus" class="text-xs text-gray-400">Loading Orion's questions…</div>
         <div id="visionAsksList" class="space-y-2 overflow-y-auto pr-1"></div>
       </div>
+      <!-- Chores (2026-12-18, docs/superpowers/specs/2026-12-18-orion-chores-design.md):
+           open GitHub issues from GET /api/chores. Juniper sorts with PUT /api/chores/order.
+           Orion's order leads when Orion has ranked. Prime has not chosen yet. The two-hour
+           turn is not running. Wired by static/js/chores.js. -->
+      <div id="choresCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+        <div class="flex items-center justify-between gap-3">
+          <h2 class="text-xl font-bold text-white">Chores</h2>
+          <button type="button" id="choresOpen" class="text-sm px-3 py-1 rounded-lg bg-gray-800 text-white border border-gray-600"
+                  aria-haspopup="dialog" aria-controls="choresModal">Open the board</button>
+        </div>
+        <p id="choresStatus" class="text-xs text-gray-400">Loading the board…</p>
+        <p class="text-[11px] text-gray-500">Open GitHub issues. You can sort them. When Orion sorts too, Orion's order leads. Prime chooses whether to take one. One a day is strongly encouraged, and it is not required.</p>
+      </div>
       <!-- People Orion knows (2026-10-22, docs/superpowers/specs/2026-10-22-people-one-record-design.md):
            one card per person from GET /api/people (scripts/people_routes.py). Juniper adds what
            she knows, removes a fact, or marks a name as not a person. Wired by static/js/people.js. -->
@@ -5132,6 +5145,7 @@
   <script src="/static/js/hub-clock.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/session-threads.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/people.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/chores.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/memory-pages.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/projects.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/wants.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
@@ -5180,6 +5194,25 @@
     See static/js/vendor/README.md. `defer` preserves order, so both are loaded
     before chat-markdown.js checks for them.
   -->
+  <div id="choresModal" role="dialog" aria-modal="true" aria-labelledby="choresModalTitle" hidden
+       class="fixed inset-0 z-[80] bg-black/70 p-4 md:p-8 overflow-y-auto">
+    <div id="choresPanel" class="mx-auto max-w-6xl bg-gray-950 border border-gray-700 rounded-2xl shadow-2xl p-4 md:p-5 space-y-3">
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <h2 id="choresModalTitle" class="text-xl font-bold text-white">Chores</h2>
+          <p id="choresModalLead" class="text-sm text-gray-300 mt-1"></p>
+        </div>
+        <button type="button" id="choresClose" class="text-sm px-3 py-1 rounded-lg border border-gray-600 text-gray-200">Close</button>
+      </div>
+      <p id="choresModalNote" class="text-xs text-amber-200/90"></p>
+      <div class="flex items-center gap-2">
+        <button type="button" id="choresMyOrder" class="text-xs px-2 py-1 rounded border border-gray-600 text-gray-200">Show my order</button>
+        <span id="choresViewLabel" class="text-xs text-gray-500"></span>
+      </div>
+      <div id="choresColumns" class="flex gap-3 overflow-x-auto pb-2"></div>
+    </div>
+  </div>
+
   <div id="imageLightbox" class="hidden fixed inset-0 z-[9999] items-center justify-center bg-black/80 p-6" aria-hidden="true" role="dialog" aria-label="Attachment viewer">
     <button id="imageLightboxClose" type="button" class="absolute top-4 right-5 text-3xl leading-none text-gray-300 hover:text-white" aria-label="Close viewer">&times;</button>
     <figure class="max-h-full max-w-full flex flex-col items-center gap-2">

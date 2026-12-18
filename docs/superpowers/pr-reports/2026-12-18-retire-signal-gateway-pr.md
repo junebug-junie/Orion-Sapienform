@@ -12,7 +12,7 @@ PR #5032 recorded the proposal and named the wrong hops for a live Orion-mode ch
 
 ## Related tickets
 
-No related ticket found. Searched open and closed issues for the signal gateway, the Organ Signals tab, and retiring that launcher. The hits were other signal systems.
+No earlier ticket turned up for this retirement. Searched open and closed issues for the signal gateway, the Organ Signals tab, and retiring that launcher. The hits were other signal systems. Three leftovers were filed from the review. Issue #5474 asks to stop the leftover gateway and bundled Redis containers without deleting the Tempo volume. Issue #5475 asks to set `HUB_OTEL_GRAFANA_BASE_URL` so a trace can open. Issue #5485 asks, after that stop, whether `orion:signals` stays in the catalog.
 
 ## What this changes
 
@@ -140,6 +140,9 @@ No container was built, started, or stopped. bash -n on the three launcher scrip
 - Finding: Orion's first review. The metric lock still listed the deleted `orion:signals:memory_consolidation` channel and the old consumers. The drift gate fails on that. The bridge docstring still said a process feeds the projection.
   - Fix: `scripts/check_definition_drift.py --update` records three high-severity lines: the memory-consolidation signal metric removed, and both `orion:signals` consumer lists narrowed to `*`. The bridge docstring no longer says the roster feeds it. The old analysis note no longer points at `signal_bus_worker.py` as a live rail.
   - Evidence: `python scripts/check_definition_drift.py --gate` passes, 767 definitions, 0 changed.
+- Finding: `orion/signals/adapters/__init__.py` still called `ADAPTERS` the live registry.
+  - Fix: the module says the roster does not start the process, `processor.py` still imports the list, and the package stays so the tests run.
+  - Evidence: that docstring.
 
 ## Restart required
 

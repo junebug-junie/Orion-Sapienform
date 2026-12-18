@@ -1,6 +1,10 @@
 """
 All signal adapters, exported from one place.
-``ADAPTERS`` is the live registry used by the gateway.
+
+``ADAPTERS`` is the list the retired gateway process used. The roster does not
+start that process. ``services/orion-signal-gateway/app/processor.py`` still
+imports this list, and the adapter tests import the modules directly. The
+package stays so those tests keep running.
 """
 from .cortex_gateway import CortexGatewayAdapter
 from .cortex_orch import CortexOrchAdapter

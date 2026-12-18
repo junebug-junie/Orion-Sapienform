@@ -315,6 +315,8 @@ def test_hidden_columns_follow_the_view_definition_not_a_hand_list():
     assert "pg_depend" in sql and "#hidden" in sql
     assert "bus_fallback_log" not in sql and "viewname =" not in sql
     assert "has_table_privilege('orion_readonly', v.oid, 'SELECT')" in sql
+    uncovered = _gate().UNCOVERED_SQL
+    assert "refobjsubid = 0" in uncovered and "#uncovered" in uncovered
 
 
 def test_an_uncovered_base_is_named_and_an_ungranted_scope_view_fails(capsys):
@@ -444,6 +446,31 @@ def test_a_renamed_view_hides_its_source_columns_and_a_filter_table_does_not():
             cur.execute(gate.HIDDEN_COLUMNS_SQL)
             walked = {row[0] for row in cur.fetchall()}
             assert "public.hidden_gate_under.secret" not in walked
+
+            cur.execute("CREATE TABLE public.hidden_gate_rel (id int, secret text)")
+            cur.execute("""
+                CREATE VIEW public.hidden_gate_rel_n AS
+                  SELECT count(*)::int AS n FROM public.hidden_gate_rel
+            """)
+            cur.execute("GRANT SELECT ON public.hidden_gate_rel_n TO orion_readonly")
+            cur.execute("""
+                SELECT dep.refobjsubid
+                  FROM pg_class v
+                  JOIN pg_rewrite rw ON rw.ev_class = v.oid
+                  JOIN pg_depend dep ON dep.classid = 'pg_rewrite'::regclass
+                   AND dep.objid = rw.oid
+                   AND dep.refclassid = 'pg_class'::regclass
+                   AND dep.deptype = 'n'
+                  JOIN pg_class src ON src.oid = dep.refobjid
+                 WHERE v.relname = 'hidden_gate_rel_n' AND src.relname = 'hidden_gate_rel'
+            """)
+            assert {row[0] for row in cur.fetchall()} == {0}
+            cur.execute(gate.UNCOVERED_SQL)
+            rel_lines = [row[0] for row in cur.fetchall()]
+            assert any("hidden_gate_rel_n" in row and "closed bases not assessed" in row
+                       and "hidden_gate_rel" in row for row in rel_lines)
+            cur.execute(gate.HIDDEN_COLUMNS_SQL)
+            assert "public.hidden_gate_rel.secret" not in {row[0] for row in cur.fetchall()}
     finally:
         conn.rollback()
         conn.close()

@@ -32,12 +32,17 @@ same edges), not from a list of names. A view named like its table still counts 
 table. A view with another name counts when that table is its only source (public.bus_fallback_log_meta over
 bus_fallback_log). A column Orion can already select on the table is not listed. hidden=<n> is not a census:
 a closed base the rule does not pair prints as UNCOVERED (uncovered=<n> on --line), not as a column list.
-That is a renamed view with two or more bases, or a second base of a same-named view. A base that is
-itself a view or a materialized view is named the same way and is not walked through to its table.
+That is a renamed view with two or more bases, a second base of a same-named view, or a closed table the
+view touches only as a whole (pg_depend refobjsubid = 0: count(*), SELECT 1 FROM t, a whole-row reference).
+That whole-table edge is not a column list. A base that is itself a view or a materialized view is named
+the same way and is not walked through to its table.
 Neither line is a failure.
 An orion_scope view orion_readonly cannot select does not count as showing its columns, and it fails the gate.
---line prints one line for the post-pull log: "ok", "failed reason=<first problem kind> ...", or "skipped
-reason=no_sql_db_on_this_host" on a host whose deploy list has no orion-sql-db (a missing container on athena fails).
+--line on a run that finishes (exit 0 or 1) always carries hidden=<n> uncovered=<n>, on ok and on failed.
+The post-pull log stores that stdout as BLIND_GATE. That line is the record that those two queries ran,
+including when the run is red for another reason. Exit 2 prints failed reason=db_unreadable and does not
+carry the counts: a statement did not return. A host whose deploy list has no orion-sql-db prints
+skipped reason=no_sql_db_on_this_host (a missing container on athena fails).
 Run: python3 scripts/check_orion_readonly_blind_live.py [--line] [--full] [--columns]
 """
 
@@ -115,7 +120,8 @@ READABLE_SQL = ("SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_na
 # join used as a filter does not mark every other column hidden). A column is listed when no such view shows
 # that name and orion_readonly cannot select it on the table. A summary view over a table Orion can already
 # read is not a blind spot. An output alias still counts as left out. A closed base the rule does not pair
-# is one UNCOVERED line, not a column list.
+# is one UNCOVERED line, not a column list. A table the view depends on only at relation level
+# (refobjsubid = 0, no column edge) is that same line.
 _VIEW_MAP_SQL = r"""
 WITH views AS (
   SELECT v.oid AS view_oid, v.relname AS view_name,
@@ -180,11 +186,30 @@ SELECT 'public.' || c.relname || '.' || t.attname  -- #hidden
  ORDER BY 1
 """
 UNCOVERED_SQL = _VIEW_MAP_SQL + r"""
+, relation_edges AS (
+  SELECT DISTINCT vi.view_oid, src.oid AS table_oid, src.relname AS table_name
+    FROM views vi
+    JOIN pg_rewrite rw ON rw.ev_class = vi.view_oid
+    JOIN pg_depend dep ON dep.classid = 'pg_rewrite'::regclass
+     AND dep.objid = rw.oid
+     AND dep.refclassid = 'pg_class'::regclass
+     AND dep.deptype = 'n'
+     AND dep.refobjsubid = 0
+    JOIN pg_class src ON src.oid = dep.refobjid AND src.relkind IN ('r', 'p')
+    JOIN pg_namespace sn ON sn.oid = src.relnamespace AND sn.nspname = 'public'
+   WHERE NOT EXISTS (
+         SELECT 1 FROM bases b
+          WHERE b.view_oid = vi.view_oid AND b.table_oid = src.oid)
+)
 SELECT line FROM (
   SELECT vi.view_label || ' (closed bases not assessed: ' ||
          string_agg(DISTINCT b.table_name, ', ' ORDER BY b.table_name) || ')' AS line
     FROM views vi
-    JOIN bases b ON b.view_oid = vi.view_oid
+    JOIN (
+      SELECT view_oid, table_oid, table_name FROM bases
+      UNION
+      SELECT view_oid, table_oid, table_name FROM relation_edges
+    ) b ON b.view_oid = vi.view_oid
    WHERE NOT has_table_privilege('orion_readonly', b.table_oid, 'SELECT')
      AND NOT EXISTS (
            SELECT 1 FROM paired p

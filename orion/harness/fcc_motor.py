@@ -7,11 +7,13 @@ import json
 import logging
 import os
 import re
+import signal
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, Iterable, List, Mapping, Optional, Tuple
 
@@ -71,14 +73,24 @@ _CANCEL_REASONS: Dict[str, str] = {}
 _CANCEL_REASONS_MAX = 512
 
 
+def _kill_tree(proc: Any) -> None:
+    """SIGKILL the CLI and, when it leads its own process group, every tool child it started
+    (a Bash tool's subprocess can outlive its parent and keep writing to the sandbox)."""
+    # The group id recorded at spawn. Also after the CLI itself was reaped: Linux does not reuse
+    # a pid while it is still a live group's id, so this reaches only the CLI's own leftovers.
+    pgid = getattr(proc, "_orion_pgid", None)
+    if isinstance(pgid, int) and pgid > 1:
+        with suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(pgid, signal.SIGKILL)
+    with suppress(ProcessLookupError):
+        proc.kill()
+
+
 def _register_process(correlation_id: str, proc: asyncio.subprocess.Process) -> None:
     cid = str(correlation_id)
     if cid in _PENDING_CANCEL:
         _PENDING_CANCEL.discard(cid)
-        try:
-            proc.kill()
-        except ProcessLookupError:
-            pass
+        _kill_tree(proc)
         logger.info("fcc_motor_cancelled_on_register corr=%s", cid)
         return
     _ACTIVE[cid] = proc
@@ -121,10 +133,7 @@ def cancel_fcc_turn(correlation_id: str, reason: Optional[str] = None) -> bool:
         _PENDING_CANCEL.add(cid)
         logger.info("fcc_motor_cancel_pending corr=%s", cid)
         return True
-    try:
-        proc.kill()
-    except ProcessLookupError:
-        pass
+    _kill_tree(proc)
     _unregister_process(cid)
     logger.info("fcc_motor_cancelled corr=%s", cid)
     return True
@@ -1962,8 +1971,11 @@ class _SpawnTurnIO:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             limit=self.limit,
+            # Its own process group, so a kill reaches the tool children too (_kill_tree).
+            start_new_session=True,
             **stdin_kw,
         )
+        self.proc._orion_pgid = getattr(self.proc, "pid", None)  # start_new_session: its pid is its group id
         assert self.proc.stdout is not None
         if self.stdin_prompt is not None:
             logger.info("fcc_prompt_on_stdin bytes=%s", len(self.stdin_prompt))
@@ -1988,7 +2000,7 @@ class _SpawnTurnIO:
         return await self.proc.stdout.readline()
 
     def kill(self) -> None:
-        self.proc.kill()
+        _kill_tree(self.proc)
 
     async def wait(self) -> int:
         return await self.proc.wait()
@@ -2360,6 +2372,12 @@ async def _drive_fcc_turn(
             "error_code": "fcc_spawn_failed",
         }
         return
+    except asyncio.CancelledError:
+        # A governor restart cuts the turn: the CLI must not keep writing to the sandbox once
+        # the turn lock below is released.
+        with suppress(Exception):
+            io.kill()
+        raise
     finally:
         _unregister_process(correlation_id)
         # Taken on every exit path (the motor's own kills return early), so a

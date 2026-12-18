@@ -97,7 +97,10 @@ Patch 1: schema + durable-runs graph + Hub `persist_as` path behind
 `HUB_CHAT_DURABLE_ENABLED`, with the idempotent-write tests. Patch 2: browser delivery on
 reconnect and the retry progress frame, then cutover.
 
-## Patch 0 (shipped with this doc)
+## Patch 0 (shipped with this doc, removed 2026-12-17)
+
+Removed: a deploy no longer waits for turns. The text below is history. Patch 1 is now the only
+thing that would save a chat reply from a restart.
 
 `scripts/rebuild_services_from_git_diff.sh` builds orion-hub and orion-harness-governor
 first, then waits (max `ORION_REBUILD_CHAT_DRAIN_WAIT_S`, default 600 s) until Hub's

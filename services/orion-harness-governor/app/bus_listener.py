@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import time
+import weakref
 from contextlib import suppress
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -15,6 +16,7 @@ from orion.core.bus.resilience import run_subscription
 from orion.harness.cortex_client import HarnessCortexClient
 from orion.harness.cut_short import (
     FCC_CONTEXT_CEILING_ERROR_CODE,
+    GOVERNOR_RESTART_CUT_CODE,
     LEGACY_FCC_CONTEXT_CEILING_ERROR_CODE,
     ensure_cut_short_marked,
     is_cut_short_code,
@@ -45,6 +47,7 @@ from orion.harness.runner import (
     stance_contract_artifact_fields,
 )
 from orion.harness.step_stream import publish_harness_run_draft_preview
+from orion.harness.stop_reason import GOVERNOR_RESTART, turn_stop_reason
 from orion.harness.substrate_client import HarnessSubstrateClient
 from orion.llm.routes import DEEP_THINKER_ROUTE, turn_route_for_model_label
 from orion.schemas.harness_finalize import HarnessRunRequestV1, HarnessRunV1
@@ -118,6 +121,10 @@ _FCC_SELF_KILL_CODES = frozenset(
 
 
 INTERRUPTED_RESUMABLE = "interrupted_resumable"
+# All cut turns together get this long to tell their callers.
+CUT_REPLY_BUDGET_SEC = 5.0
+# Turn tasks whose reply is already out, so a restart never sends a second one.
+_replied_tasks: "weakref.WeakSet[asyncio.Task]" = weakref.WeakSet()
 
 
 def _gate_claims(text: str | None, motor: Any, corr: str) -> str | None:
@@ -1029,6 +1036,11 @@ async def _reply_and_artifact(
         causality_chain=causality,
         payload=payload,
     )
+    # Marked before the publish: a restart's cancel can land on that await after the reply went
+    # out, and a second, failed reply for the same turn must not follow it.
+    task = asyncio.current_task()
+    if task is not None:
+        _replied_tasks.add(task)
     await bus.publish(reply_to, envelope)
     await bus.publish(settings.channel_harness_run_artifact, envelope)
     logger.info(
@@ -1056,12 +1068,12 @@ async def run_bus_worker(
     *,
     lane: str = "chat",
     bus: OrionBusAsync | None = None,
-    drain_sec: float = 0.0,
 ) -> None:
     """Consume one harness-run-request channel to completion, one turn at a time.
 
-    `drain_sec`: when `stop_event` is set the loop stops taking new requests, then waits up to
-    this long for turns already running to finish before cancelling the rest. 0 cancels at once.
+    When `stop_event` is set the loop stops taking requests and cancels running turns at once:
+    a deploy never waits for a turn. Each cut turn's caller gets a failed reply, or Hub would
+    wait out its own timeout (8300 s live) for an answer that cannot come.
 
     `main.py`'s lifespan runs TWO of these concurrently -- one per lane -- so a
     long agent-lane turn (curiosity, Mode=Agent+Compute=Agent) can never make a
@@ -1111,7 +1123,7 @@ async def run_bus_worker(
     # A deep thinker turn arrives on the chat queue but runs entirely on hecate, so it waits only
     # for other deep thinker turns and no chat turn waits for it (issue #5154).
     deep_thinker_lock = asyncio.Lock()
-    tasks: set[asyncio.Task] = set()
+    tasks: dict[asyncio.Task, dict[str, Any]] = {}  # turn -> its request message
     admitted_inflight: dict[str, asyncio.Task] = {}
 
     async def dispatch(msg: dict[str, Any], admitted: bool, lock: asyncio.Lock) -> None:
@@ -1127,7 +1139,7 @@ async def run_bus_worker(
             logger.exception("unhandled bus worker error lane=%s", lane)
 
     def finished(task: asyncio.Task) -> None:
-        tasks.discard(task)
+        tasks.pop(task, None)
         for key in [key for key, running in admitted_inflight.items() if running is task]:
             admitted_inflight.pop(key, None)
 
@@ -1152,7 +1164,7 @@ async def run_bus_worker(
                     return
             deep = turn_route_for_model_label(body.get("fcc_model_label")) == DEEP_THINKER_ROUTE
             task = asyncio.create_task(dispatch(msg, admitted, deep_thinker_lock if deep else legacy_lock))
-            tasks.add(task)
+            tasks[task] = msg
             task.add_done_callback(finished)
             if key is not None:
                 admitted_inflight[key] = task
@@ -1168,25 +1180,88 @@ async def run_bus_worker(
     except asyncio.CancelledError:
         raise
     finally:
-        if tasks and drain_sec > 0:
-            logger.info("governor_drain_begin lane=%s in_flight=%s budget_sec=%s", lane, len(tasks), drain_sec)
-            try:
-                _, pending = await asyncio.wait(set(tasks), timeout=drain_sec)
-            except asyncio.CancelledError:
-                # Lifespan gave up on this lane: do not orphan the turns, cancel them below.
-                pending = {task for task in tasks if not task.done()}
-                logger.warning("governor_drain_interrupted lane=%s cancelled=%s", lane, len(pending))
-            else:
-                logger.info(
-                    "governor_drain_end lane=%s finished=%s cancelled=%s",
-                    lane, len(tasks) - len(pending), len(pending),
-                )
-        for task in tasks:
+        if tasks:
+            logger.warning("governor_shutdown_cancelled_turns lane=%s count=%s", lane, len(tasks))
+        cut = dict(tasks)
+        for task in cut:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        # Before the turns' own cleanup, which can outlast the lane's stop budget.
+        await _reply_to_cut_turns(bus, cut)
+        await asyncio.gather(*cut, return_exceptions=True)
         if owns_bus:
             with suppress(Exception):
                 await bus.close()
+
+
+async def _reply_to_cut_turns(bus: OrionBusAsync, cut: dict[asyncio.Task, dict[str, Any]]) -> None:
+    """Tell each cut turn's caller it failed, unless its reply already went out. Never raises."""
+    waiting = [msg for task, msg in cut.items() if task not in _replied_tasks]
+    if not waiting:
+        return
+    # Concurrent, each on its own task: one slow reply does not hold back the others.
+    replies = {asyncio.ensure_future(_reply_cut_turn(bus, msg)): msg for msg in waiting}
+    try:
+        done, late = await asyncio.wait(replies, timeout=CUT_REPLY_BUDGET_SEC)
+    except asyncio.CancelledError:
+        # The lifespan's own stop wait ran out first: say which callers were left without a reply.
+        unsent = [t for t in replies if not t.done()]
+        for task in unsent:
+            task.cancel()
+        logger.error("governor_cut_turn_reply_abandoned turns=%s corrs=%s", len(unsent),
+                     ",".join(_msg_corr(bus, replies[t]) for t in unsent))
+        raise
+    for task in late:
+        task.cancel()
+    answered = sum(1 for t in done if not t.cancelled() and t.exception() is None and t.result())
+    logger.warning("governor_cut_turns_answered replied=%s of=%s", answered, len(waiting))
+    if late:
+        logger.error("governor_cut_turn_reply_timeout turns=%s budget_sec=%s corrs=%s", len(late),
+                     CUT_REPLY_BUDGET_SEC, ",".join(_msg_corr(bus, replies[t]) for t in late))
+    for task in done:
+        if not task.cancelled() and task.exception() is not None:
+            logger.error("governor_cut_turn_reply_failed corr=%s err=%r", _msg_corr(bus, replies[task]), task.exception())
+
+
+def _msg_corr(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> str:
+    with suppress(Exception):
+        decoded = bus.codec.decode(raw_msg.get("data"))
+        if decoded.ok:
+            return str(decoded.envelope.correlation_id or "?")
+    return "?"
+
+
+async def _reply_cut_turn(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> bool:
+    """True when the cut turn's caller was told; False (logged) when it has no one to tell."""
+    decoded = bus.codec.decode(raw_msg.get("data"))
+    if not decoded.ok:
+        logger.warning("governor_cut_turn_unanswerable reason=undecodable err=%s", decoded.error)
+        return False
+    env = decoded.envelope
+    payload = env.payload or {}
+    reply_channel = env.reply_to or payload.get("reply_channel")
+    if not reply_channel:
+        logger.warning("governor_cut_turn_unanswerable reason=no_reply_channel corr=%s", env.correlation_id)
+        return False
+    corr = str(env.correlation_id or uuid4())
+    request = HarnessRunRequestV1.model_validate(payload)
+    if not request.correlation_id:
+        request = request.model_copy(update={"correlation_id": corr})
+    # No recall_debug / memory_digest: the turn ran nothing, so no reader may take them as used recall.
+    run = HarnessRunV1(
+        correlation_id=corr,
+        final_text=None,
+        finalize_ran=False,
+        step_count=0,
+        compliance_verdict="failed",
+        # A durable run retries under the same resume_key and picks its session back up.
+        grounding_status=INTERRUPTED_RESUMABLE if request.resume_key else GOVERNOR_RESTART_CUT_CODE,
+        # Also on a durable cut: tells a deploy cut from a GPU-pool recall in harness_turn_trace.
+        stop_reason=turn_stop_reason(cancel_reason=GOVERNOR_RESTART, error_code=None),
+    )
+    logger.warning("governor_cut_turn_replied corr=%s resumable=%s", corr, bool(request.resume_key))
+    await _reply_and_artifact(bus, run, reply_to=reply_channel, corr=corr,
+                              causality=list(env.causality_chain or []), workflow=request.workflow, request=request)
+    return True
 
 
 async def _handle_bus_message(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> None:

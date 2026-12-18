@@ -52,6 +52,11 @@ CUT_SHORT_CODES = frozenset(
     }
 )
 TEXT_TOOL_CALL_CODE = "fcc_text_tool_call"
+# A governor restart (a deploy) cut the turn before it finished; the governor sends it as the
+# turn's grounding_status. Not in CUT_SHORT_CODES: the turn left no draft to mark. Hub shows
+# GOVERNOR_RESTART_CUT_TEXT in its place (orion/hub/turn_orchestrator.py).
+GOVERNOR_RESTART_CUT_CODE = "governor_restart_cut"
+GOVERNOR_RESTART_CUT_TEXT = "The harness governor restarted and cut this turn off. Send the message again."
 
 CUT_SHORT_MARKER = "[Cut short - not a finished answer.]"
 # Tolerant match so a re-rendered marker (em dash, case) is not doubled.

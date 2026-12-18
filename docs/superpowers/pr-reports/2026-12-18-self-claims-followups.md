@@ -155,3 +155,9 @@ No restart required from this branch. Nothing was deployed.
 ## PR link
 
 Opened as a draft. The GitHub description is this file.
+
+## Keep-up run, 2026-12-18 (Orion's review round)
+
+- Commit 4ef3bc5be5 and commit c1e40fb67d: `lived_trace` now names the row a reservation evicted (`own_claim_evicted`). It also names why the self-fact check could not run: `no_lexical_index`, `no_self_fact`, `self_fact_not_allowed` or `self_fact_no_lexical_score`.
+- Two recall tests also fail on clean main at f66a57d31a: `test_recall_policy_harness` and `test_recall_vector_amputation`. Issue #3569 tracks them. On this branch the recall suite is 2 failed, 797 passed, 1 skipped.
+- New tickets: issue #5491 (a self-sense deadline would throw away the answers in hand; no live run has a deadline today) and issue #5492 (a hand deploy of Hub alone can run ahead of orion-sql-writer).

@@ -44,7 +44,9 @@
 #                         superuser until the role SQL is applied and the service is redeployed.
 #                         Swing 2 (2026-12-18) takes five readers off postgresql://postgres: in their own
 #                         .env_example: orion-actions, orion-equilibrium-service, orion-pageindex,
-#                         orion-state-service, orion-world-pulse. Their role SQL is written and not applied.
+#                         orion-state-service, orion-world-pulse. Four roles were applied that day.
+#                         orion_pageindex was not, and that service opens no journal connection.
+#                         None of the five was redeployed.
 #     dsn_from_root_env   its compose file takes POSTGRES_URI from the root .env (superuser today, NOT counted by
 #                         the ceiling, which only reads service .env_example files).
 #     tables[]            tables this service is the PRIMARY writer of. One primary per table.

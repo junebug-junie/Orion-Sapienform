@@ -97,6 +97,7 @@ Each of the five env examples held `postgresql://postgres:postgres@orion-athena-
 .venv/bin/python -c pytest.main tests/test_d1_swing2_role_sql.py tests/test_d1_swing1_role_sql.py tests/test_d1_exo_role_sql.py tests/test_check_postgres_table_writers.py tests/test_sql_grant_scan.py services/orion-equilibrium-service/tests/test_docker_compose_env_parity.py services/orion-equilibrium-service/tests/test_settings_empty_env.py
 139 passed
 tests/test_d1_swing2_role_sql.py and tests/test_d1_swing1_role_sql.py after the pageindex header correction: 15 passed
+tests/test_d1_swing2_role_sql.py after test_these_readers_do_not_carry_write_sql: 9 passed. That test is the pin that the five app trees, orion/self_monitor/gate.py, and the arXiv eval carry no write SQL. The actions module docstring that names ON CONFLICT describes durable-runs' store, and the test does not count docstrings.
 services/orion-pageindex/tests/test_service.py::test_journal_pg_dsn_does_not_open_the_journal_read plus the two missing-URL tests: 3 passed
 Wiring JOURNAL_PG_DSN into the resolver made that test fail (it returned the role URL). The resolver was restored.
 scripts/check_postgres_table_writers.py --require-base: ok (400 tables with a writer; merge base 30fb0b2c2e)
@@ -116,6 +117,7 @@ scripts/check_postgres_live_drift.py, no --require-sessions, from this branch on
 ```text
 Not deployed. No image build. No container was started. pg_hba was not read.
 Live, after the apply: orion_actions, orion_equilibrium_service, orion_state_service, and orion_world_pulse exist, are not superuser, have no schema CREATE, and are not members of orion_readonly. Each logged in and read one table. INSERT returned 42501. orion_pageindex does not exist. The running containers still show user postgres.
+Live privileges re-read 2026-12-18 as orion_readonly: each of those four roles has SELECT on exactly its own reads, and INSERT, UPDATE, and DELETE false, across the 15 reader tables. CI does not connect to the database. The file-versus-registry grant match is tests/test_d1_swing2_role_sql.py.
 ```
 
 ## Review findings fixed

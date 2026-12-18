@@ -5,6 +5,7 @@ because these five .env_example files lose postgresql://postgres:.
 """
 from __future__ import annotations
 
+import ast
 import re
 import subprocess
 import sys
@@ -47,6 +48,10 @@ COMPOSE_LINE = {
 
 GRANT_RE = re.compile(r"^GRANT ([A-Z, ]+) ON ((?:public|gpu_pool)\.\w+) TO (\w+);$", re.M)
 WRITE_PRIV = re.compile(r"\b(INSERT|UPDATE|DELETE|TRUNCATE|REFERENCES|TRIGGER)\b")
+_WRITE_SQL = re.compile(
+    r"\bINSERT\s+INTO\b|\bDELETE\s+FROM\b|\bON\s+CONFLICT\b|\bUPDATE\s+\w+\s+SET\b",
+    re.IGNORECASE,
+)
 
 
 def _reg() -> dict:
@@ -172,3 +177,56 @@ def test_the_ceiling_is_18_and_these_five_files_are_off_it() -> None:
     assert ".env_example" in files
     for service in SERVICES:
         assert f"services/{service}/.env_example" not in files
+
+
+def _sql_strings(path: Path) -> list[str]:
+    """String constants that are not docstrings. A docstring can name another service's write."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    docs: set[int] = set()
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if not isinstance(body, list) or not body:
+            continue
+        first = body[0]
+        if (
+            isinstance(first, ast.Expr)
+            and isinstance(first.value, ast.Constant)
+            and isinstance(first.value.value, str)
+        ):
+            docs.add(id(first.value))
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
+            found.append(node.value)
+        elif isinstance(node, ast.JoinedStr):
+            parts: list[str] = []
+            for value in node.values:
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    parts.append(value.value)
+                else:
+                    parts.append(" ")
+            found.append("".join(parts))
+    return found
+
+
+def test_these_readers_do_not_carry_write_sql() -> None:
+    """A SELECT-only role is a lie if the service's own code writes. Docstrings do not count.
+
+    services/orion-actions/app/world_pulse_journal.py names ON CONFLICT in its module docstring.
+    That sentence is about durable-runs' store, not a statement actions runs.
+    """
+    paths = [REPO / "orion" / "self_monitor" / "gate.py"]
+    for service in SERVICES:
+        paths.extend(sorted((REPO / "services" / service / "app").rglob("*.py")))
+    hits = [
+        f"{path.relative_to(REPO)}: {text.strip()[:80]}"
+        for path in paths
+        for text in _sql_strings(path)
+        if _WRITE_SQL.search(text)
+    ]
+    assert hits == []
+    eval_text = (REPO / "services/orion-world-pulse/evals/run_arxiv_source_eval.py").read_text(encoding="utf-8")
+    assert "text(ax.SEEN_ARXIV_URLS_SQL)" in eval_text
+    assert _WRITE_SQL.search(eval_text) is None
+    adapter = (REPO / "services/orion-world-pulse/app/services/ingest/arxiv_api_adapter.py").read_text(encoding="utf-8")
+    assert "SELECT url FROM world_pulse_read_seed" in adapter

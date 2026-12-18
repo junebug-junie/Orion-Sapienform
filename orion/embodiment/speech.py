@@ -281,6 +281,23 @@ def _negation_only_change(reply_words: set[str], partner_words: set[str]) -> boo
     return bool((extra_reply | extra_partner) & allowed)
 
 
+def reply_adds_negation(
+    reply_text: Optional[str], perception: WorldPerceptionV1, own_player_id: str,
+) -> bool:
+    """True when the reply's new words are a negation, not a dropped one.
+
+    Taking "not" out of the partner's line is not a denial. The live count
+    uses this so an affirmation is not logged as one.
+    """
+    partner = latest_partner_line(perception, own_player_id) or ""
+    extra_reply = _word_set(str(reply_text or "")) - _word_set(partner)
+    extra_partner = _word_set(partner) - _word_set(str(reply_text or ""))
+    allowed = set(_NEGATION_TOKENS)
+    if not ((extra_reply | extra_partner) & _CONTRACTION_STEMS):
+        allowed.discard("t")
+    return bool(extra_reply & allowed)
+
+
 def is_partner_echo(reply_text: Optional[str], perception: WorldPerceptionV1, own_player_id: str) -> bool:
     """True when the reply copies the partner's latest line.
 

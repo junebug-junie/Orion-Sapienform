@@ -151,6 +151,12 @@ def test_partner_echo_posts_a_denial_and_still_drops_a_copy():
     assert partner_echo_overlap(denial, p, "orion") >= 0.7
     assert is_partner_echo(denial, p, "orion") is False
     assert is_partner_echo("the mesh hum isn't fine orion", p, "orion") is False
+    long_line = "the mesh hum is fine orion today friend"
+    p.active_conversation["messages"] = [{"author": "Sofia", "text": long_line}]
+    long_denial = "the mesh hum isn't fine orion today friend"
+    assert partner_echo_overlap(long_denial, p, "orion") >= 0.7
+    assert is_partner_echo(long_denial, p, "orion") is False
+    p.active_conversation["messages"] = [{"author": "Sofia", "text": line}]
     assert is_partner_echo(line, p, "orion") is True
     assert is_partner_echo(line + " t", p, "orion") is True
     longer = "i think the mesh hum is fine right now orion"

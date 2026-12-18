@@ -1,4 +1,4 @@
-"""Admitted self_sense_eval graph: wait for the pool's hold, ask the four questions under it,
+"""Admitted self_sense_eval graph: wait for the pool's hold, ask each question under it,
 publish score rows, finish -- never the curiosity harness/journal path.
 """
 
@@ -126,11 +126,11 @@ def test_admitted_self_sense_waits_then_asks_all_four_and_publishes():
         world.grant()
         result = await world.graph(saver).ainvoke(Command(resume=True), CFG)
         assert result["status"] == "completed"
-        assert len(world.turn_calls) == 4
-        assert { _QUESTION_BY_TEXT[c.prompt] for c in world.turn_calls } == {
-            "what_are_you", "last_day_unasked", "cannot_do_now", "who_matters"
+        assert len(world.turn_calls) == len(SELF_SENSE_QUESTIONS)
+        assert {_QUESTION_BY_TEXT[c.prompt] for c in world.turn_calls} == {
+            key for key, _ in SELF_SENSE_QUESTIONS
         }
-        assert len(world.published) == 4
+        assert len(world.published) == len(SELF_SENSE_QUESTIONS)
         # Every question attached to the run's hold; the hold's role is never a route label.
         assert all(c.gpu_lease is not None and c.gpu_lease.model_dump() == REF for c in world.turn_calls)
         assert all(c.assigned_lane is None for c in world.turn_calls)
@@ -234,7 +234,7 @@ def test_admitted_run_with_every_answer_empty_fails_with_the_turns_error():
         world, saver = FailWorld(), InMemorySaver()
         world.grant()
         result = await asyncio.wait_for(world.graph(saver).ainvoke(initial(), CFG), 2)
-        assert len(world.turn_calls) == 4
+        assert len(world.turn_calls) == len(SELF_SENSE_QUESTIONS)
         assert result["status"] == "failed"
         assert result["last_error"] == f"self_sense_no_answers: {err}"
         assert world.published == []
@@ -306,10 +306,10 @@ def test_a_node_timeout_goes_retrying_keeps_answers_and_resumes_at_the_next_ques
         assert world.releases == ["attempt_failed"] and world.published == []
 
         done = await asyncio.wait_for(_resume_after_backoff(world, saver), 2)
-        assert done["status"] == "completed" and len(world.published) == 4
-        # The first question was asked once; the resume asked only the three still unanswered.
+        assert done["status"] == "completed" and len(world.published) == len(SELF_SENSE_QUESTIONS)
+        # The first question was asked once; the resume asked only the ones still unanswered.
         asked = [_QUESTION_BY_TEXT[c.prompt] for c in world.turn_calls]
-        assert asked.count(first_key) == 1 and len(asked) == 4
+        assert asked.count(first_key) == 1 and len(asked) == len(SELF_SENSE_QUESTIONS)
         assert world.releases == ["attempt_failed", "completed"]
 
     asyncio.run(scenario())
@@ -321,7 +321,7 @@ def test_each_question_gets_its_share_of_the_budget_not_the_whole_budget():
         world.grant()
         await asyncio.wait_for(world.graph(saver).ainvoke(initial(), CFG), 2)
         share = 600.0 / len(SELF_SENSE_QUESTIONS)
-        assert [e["node_timeout_sec"] for e in world.executes] == [share] * 4
+        assert [e["node_timeout_sec"] for e in world.executes] == [share] * len(SELF_SENSE_QUESTIONS)
         # Hub's turn limit sits inside the node's slice, so Hub answers before the timer cancels it.
         assert all(c.timeout_sec < share for c in world.turn_calls)
         # Every question turn ran under the id logged for its step.
@@ -345,16 +345,18 @@ def test_a_deterministic_error_gives_up_that_question_at_once_and_the_run_goes_o
 
         world.grant()
         done = await asyncio.wait_for(world.graph(saver).ainvoke(Command(resume=True), CFG), 2)
-        assert done["status"] == "completed" and len(world.executes) == 4
-        assert len(world.published) == 4 and len(world.turn_calls) == 3
+        assert done["status"] == "completed" and len(world.executes) == len(SELF_SENSE_QUESTIONS)
+        assert len(world.published) == len(SELF_SENSE_QUESTIONS)
+        assert len(world.turn_calls) == len(SELF_SENSE_QUESTIONS) - 1
 
     asyncio.run(scenario())
 
 
 def test_a_deterministic_error_on_every_question_fails_without_a_retry_loop():
     async def scenario():
-        world, saver = FlakyWorld(ValueError("brief malformed"), fail_calls={1, 2, 3, 4}), InMemorySaver()
-        for _ in range(4):
+        n = len(SELF_SENSE_QUESTIONS)
+        world, saver = FlakyWorld(ValueError("brief malformed"), fail_calls=set(range(1, n + 1))), InMemorySaver()
+        for _ in range(n):
             world.grant()
             snap = await world.graph(saver).aget_state(CFG)
             await asyncio.wait_for(world.graph(saver).ainvoke(initial() if not snap.values else Command(resume=True),
@@ -362,7 +364,7 @@ def test_a_deterministic_error_on_every_question_fails_without_a_retry_loop():
         result = (await world.graph(saver).aget_state(CFG)).values
         assert result["status"] == "failed" and result["last_error"].startswith("self_sense_no_answers")
         assert "deterministic: ValueError: brief malformed" in result["last_error"]
-        assert len(world.executes) == 4 and world.turn_calls == [] and world.published == []
+        assert len(world.executes) == len(SELF_SENSE_QUESTIONS) and world.turn_calls == [] and world.published == []
         assert (await world.graph(saver).aget_state(CFG)).next == ()
 
     asyncio.run(scenario())
@@ -379,11 +381,11 @@ def test_a_question_that_spends_its_retries_is_recorded_and_the_rest_are_publish
         world.grant()
         done = await asyncio.wait_for(world.graph(saver).ainvoke(Command(resume=True), CFG), 2)
         second_key = SELF_SENSE_QUESTIONS[1][0]
-        assert done["status"] == "completed" and len(world.published) == 4
+        assert done["status"] == "completed" and len(world.published) == len(SELF_SENSE_QUESTIONS)
         assert done["answers"][second_key]["error"].startswith("TimeoutError")
         assert done["answers"][second_key]["attempts"] == 2 and done["answers"][second_key]["text"] == ""
-        # Questions 1, 3, 4 were each asked once; question 2 never got a turn back.
-        assert len(world.turn_calls) == 3
+        # Every question except the one that never returned a turn was asked once.
+        assert len(world.turn_calls) == len(SELF_SENSE_QUESTIONS) - 1
 
     asyncio.run(scenario())
 
@@ -398,7 +400,7 @@ def test_the_question_turn_id_derives_from_the_checkpoint():
         await asyncio.wait_for(world.graph(saver).ainvoke(initial(), CFG), 2)
         first_key = SELF_SENSE_QUESTIONS[0][0]
         assert world.turn_calls[0].correlation_id == question_turn_id({"run_id": "ss-001", "hold_seq": 1}, first_key)
-        assert len({c.correlation_id for c in world.turn_calls}) == 4
+        assert len({c.correlation_id for c in world.turn_calls}) == len(SELF_SENSE_QUESTIONS)
         # A replay of the same question (a failed attempt, a fence, a take-back) gets a new id.
         base = {"run_id": "ss-001", "hold_seq": 1}
         ids = {question_turn_id({**base, **change}, first_key)
@@ -420,7 +422,7 @@ def test_near_the_deadline_the_rest_are_skipped_and_the_answers_in_hand_are_publ
         state["admission"] = {**state["admission"], "deadline_at": (world.now + timedelta(seconds=share * 0.9)).isoformat()}
         done = await asyncio.wait_for(world.graph(saver).ainvoke(state, CFG), 2)
         first, second = SELF_SENSE_QUESTIONS[0][0], SELF_SENSE_QUESTIONS[1][0]
-        assert done["status"] == "completed" and len(world.published) == 4
+        assert done["status"] == "completed" and len(world.published) == len(SELF_SENSE_QUESTIONS)
         assert done["answers"][first]["text"] and done["answers"][second]["error"].startswith("retry_skipped")
         assert all(done["answers"][k]["error"].startswith("skipped_insufficient_time")
                    for k, _ in SELF_SENSE_QUESTIONS[2:])

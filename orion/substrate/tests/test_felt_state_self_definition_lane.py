@@ -82,6 +82,9 @@ def test_where_clause_and_aliases_are_rendered_into_the_query() -> None:
     assert "WHERE concept_id = 'self:definition' AND produced_by = 'curiosity_self_inquiry'" in sql
     assert "AS payload" in sql and "AS ts" in sql
     assert "ORDER BY created_at DESC LIMIT 1" in sql
+    # Lineage columns do not choose which row is current.
+    assert "prior_entry_id" not in sql
+    assert "retest_outcome" not in sql
     assert ctx["orion_self_definition"] == payload
 
 

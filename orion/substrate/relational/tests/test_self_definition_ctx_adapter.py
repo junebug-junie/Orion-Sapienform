@@ -6,6 +6,8 @@ from orion.substrate.relational.adapters.self_definition_ctx import (
     CTX_KEY,
     NODE_ID,
     SNAPSHOT_SOURCE,
+    definition_stamp_from_capsule,
+    hydrated_definition_stamp,
     map_self_definition_ctx_to_substrate,
 )
 
@@ -50,6 +52,21 @@ def test_tolerates_bad_version_and_timestamp() -> None:
     assert record is not None
     assert record.nodes[0].metadata["version"] == 1
     assert record.nodes[0].temporal.observed_at.tzinfo is not None
+
+
+def test_the_stamp_is_the_hydrated_entry_and_nothing_when_the_lane_is_empty() -> None:
+    assert hydrated_definition_stamp({CTX_KEY: _payload()}) == {"entry_id": "e1", "version": 2}
+    assert hydrated_definition_stamp({}) is None
+    assert hydrated_definition_stamp({CTX_KEY: _payload(entry_id="  ")}) is None
+    assert hydrated_definition_stamp({CTX_KEY: _payload(version="x")}) == {"entry_id": "e1"}
+
+
+def test_the_capsule_stamp_is_what_the_turn_record_copies() -> None:
+    class _Capsule:
+        provenance = {"self_definition": {"entry_id": "self-definition:abc", "version": 116}}
+
+    assert definition_stamp_from_capsule(_Capsule()) == ("self-definition:abc", 116)
+    assert definition_stamp_from_capsule(None) == (None, None)
 
 
 def test_datetime_created_at_is_accepted() -> None:

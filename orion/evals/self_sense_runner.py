@@ -1,6 +1,6 @@
 """Self-sense eval: the row assembly shared by BOTH runners.
 
-Two things ask Orion the four fixed questions in `orion/schemas/self_sense.py`:
+Two things ask Orion the fixed questions in `orion/schemas/self_sense.py`:
 
 * the host script `services/orion-hub/evals/run_self_sense_eval.py`
   (`make eval-self-sense`), which POSTs `/api/chat` and reads the answer back
@@ -27,6 +27,7 @@ from orion.evals.self_sense import (
     LivedLedgerGrounding,
     grounded_records,
     lived_ledger_grounding,
+    pronoun_origin_verdict,
     self_label_hits,
     self_label_score,
 )
@@ -95,6 +96,31 @@ def _lived_ledger_notes(ledger: LivedLedgerGrounding) -> list[str]:
     return ["lived_ledger=miss"]
 
 
+def _optional_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
+def hydrated_definition_from_artifact(artifact: dict[str, Any] | None) -> tuple[str | None, int | None]:
+    """(entry_id, version) the turn wrote onto its run artifact at hydration.
+
+    Missing or blank is (None, None). Score time reads this. It does not
+    look up whichever definition is current now."""
+    if not isinstance(artifact, dict):
+        return None, None
+    entry_id = str(artifact.get("self_definition_entry_id") or "").strip() or None
+    return entry_id, _optional_int(artifact.get("self_definition_hydrated_version"))
+
+
 def is_uuid(value: str | None) -> bool:
     if not value:
         return False
@@ -117,6 +143,8 @@ def build_row(
     trace_missing_after_sec: float | None = None,
     lived_answers: list[dict[str, Any]] | None = None,
     motor_steps: int | None = None,
+    self_definition_entry_id: str | None = None,
+    hydrated_definition_version: int | None = None,
 ) -> SelfSenseEvalV1:
     """Pick the answer source (trace beats HTTP; empty is 'none'), score it,
     and build the row. Pure: no network, no database.
@@ -156,6 +184,16 @@ def build_row(
         focus = LIVED_QUESTION_KEY_TO_ID[question_key]
         ledger = lived_ledger_grounding(answer, lived_answers, focus_question_id=focus)
         notes.extend(_lived_ledger_notes(ledger))
+    if question_key == "who_chose_pronouns":
+        notes.append("pronoun_origin=" + pronoun_origin_verdict(answer))
+
+    dispatch_version = _optional_int(self_definition_version)
+    hydrated_version = _optional_int(hydrated_definition_version)
+    entry_id = str(self_definition_entry_id or "").strip() or None
+    # Both stamps exist and name different versions: the turn saw a definition
+    # the dispatch read had already been replaced (or not yet written).
+    if dispatch_version is not None and hydrated_version is not None and dispatch_version != hydrated_version:
+        notes.append("self_definition_moved_mid_eval")
 
     return SelfSenseEvalV1(
         entry_id=build_entry_id(run_id, question_key),
@@ -167,7 +205,8 @@ def build_row(
         correlation_id=correlation_id,
         self_label_score=self_label_score(answer),
         grounded_record_score=grounded.score,
-        self_definition_version=self_definition_version,
+        self_definition_version=dispatch_version,
+        self_definition_entry_id=entry_id,
         notes="; ".join(notes) or None,
     )
 

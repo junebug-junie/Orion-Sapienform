@@ -1,0 +1,13 @@
+-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer
+-- Authored self-claims, seam 3 (docs/superpowers/specs/2026-12-02-authored-self-claims-design.md).
+-- One nullable column on self_sense_eval_log. No backfill. Old rows stay NULL, which means
+-- the turn did not record which definition it hydrated.
+-- self_definition_version stays the dispatch-time read. This column is the entry_id the turn saw.
+-- Apply before restarting orion-sql-writer. Restart Hub and orion-durable-runs after the writer,
+-- or the writer rejects an eval row that carries the new field.
+-- Table-level SELECT already covers the new column (scripts/sql/2026-09-08). No new grant.
+-- Apply (the post-pull rebuild applies it automatically: additive DDL only):
+--   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
+--     < services/orion-sql-db/manual_migration_self_sense_definition_stamp_v1.sql
+-- Check: python3 scripts/check_sql_migrations_applied.py --file manual_migration_self_sense_definition_stamp_v1.sql
+ALTER TABLE self_sense_eval_log ADD COLUMN IF NOT EXISTS self_definition_entry_id text;

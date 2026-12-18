@@ -20,6 +20,7 @@ from orion.personality.voice_mirror import (
     voice_note_status,
 )
 from orion.schemas.thought import CorePageV1, GroundingCapsuleV1
+from orion.substrate.relational.adapters.self_definition_ctx import hydrated_definition_stamp
 from orion.curiosity.self_question_pool import is_voice_question
 from orion.schemas.thought import CorePageV1, GroundingCapsuleV1, LivedFullAnswerV1, LivedGistV1
 from orion.thought.json_extract import extract_first_json_object_text
@@ -294,6 +295,27 @@ def build_grounding_capsule(
 ) -> GroundingCapsuleV1:
     """Assemble the capsule from identity summaries + PCR digests + lived gists already in ctx."""
     lived_full = lived_full_for_ctx(ctx)
+    provenance: Dict[str, Any] = {
+        "identity_source": str(ctx.get("identity_kernel_source") or "unknown"),
+        "pcr_ran": bool(pcr_ran),
+        # v<N> | absent | stale:<days>d | off -- copied to the motor_boot trace by Hub. v<N> means
+        # "on the capsule"; the prefix skips the whole self block when identity_summary is empty,
+        # so the measurement (Patch 4) reads the header from the prompt itself, not this value.
+        "voice_note": voice_note_status(ctx, enabled=voice_note_enabled),
+        "lived": lived_trace_for_ctx(ctx, lived_full),
+        # Epic 4: who wrote the continuity thread + whether the self-echo bound fired
+        # (orion-recall app/continuity_authorship.py). Absent when phase 1 did not run.
+        **(
+            {"continuity_authorship": dict(ctx["continuity_authorship"])}
+            if isinstance(ctx.get("continuity_authorship"), dict)
+            else {}
+        ),
+    }
+    # The definition this turn hydrated. Absent when the lane was empty, so an
+    # old reader of provenance sees no new key on those turns.
+    stamp = hydrated_definition_stamp(ctx)
+    if stamp is not None:
+        provenance["self_definition"] = stamp
     return GroundingCapsuleV1(
         core_pages=core_pages_for_ctx(ctx, enabled=core_pages_enabled, voice_note_enabled=voice_note_enabled),
         lived_gists=lived_gists_for_ctx(ctx),
@@ -304,22 +326,7 @@ def build_grounding_capsule(
         continuity_digest=_clean(ctx.get("continuity_digest")),
         belief_digest=_clean(ctx.get("belief_digest")),
         memory_digest=_clean(ctx.get("memory_digest")),
-        provenance={
-            "identity_source": str(ctx.get("identity_kernel_source") or "unknown"),
-            "pcr_ran": bool(pcr_ran),
-            # v<N> | absent | stale:<days>d | off -- copied to the motor_boot trace by Hub. v<N> means
-            # "on the capsule"; the prefix skips the whole self block when identity_summary is empty,
-            # so the measurement (Patch 4) reads the header from the prompt itself, not this value.
-            "voice_note": voice_note_status(ctx, enabled=voice_note_enabled),
-            "lived": lived_trace_for_ctx(ctx, lived_full),
-            # Epic 4: who wrote the continuity thread + whether the self-echo bound fired
-            # (orion-recall app/continuity_authorship.py). Absent when phase 1 did not run.
-            **(
-                {"continuity_authorship": dict(ctx["continuity_authorship"])}
-                if isinstance(ctx.get("continuity_authorship"), dict)
-                else {}
-            ),
-        },
+        provenance=provenance,
         context_provenance=_rendered_provenance(
             ctx, core_pages_enabled=core_pages_enabled, voice_note_enabled=voice_note_enabled),
     )

@@ -843,8 +843,47 @@ def with_fit_text(answer, fit_text: str):
     return replace(answer, fit_text=str(fit_text or "").strip())
 
 
+def normalize_definition_text(text: str) -> str:
+    """Whitespace-only comparison for a re-test. Spacing is not a move."""
+    return " ".join(str(text or "").split())
+
+
+def rendered_definition_run_id(
+    latest: Optional[SelfDefinition], *, shows_definition: bool
+) -> Optional[str]:
+    """The run id `_previous_section` put in the prompt, or None when that section was not shown."""
+    if not shows_definition or latest is None:
+        return None
+    run_id = str(latest.run_id or "").strip()
+    return run_id or None
+
+
+def definition_retest(
+    *,
+    content: str,
+    rendered_run_id: Optional[str],
+    prior_exists: bool,
+    prior_content: Optional[str],
+) -> tuple[Optional[str], str]:
+    """(prior_entry_id, retest_outcome) measured from the prompt, never from the model's `revises`.
+
+    A rendered run that was never mirrored is no_prior and the edge stays NULL.
+    No rendered run is the same outcome."""
+    rendered = str(rendered_run_id or "").strip()
+    if not rendered or not prior_exists:
+        return None, "no_prior"
+    prior_entry_id = f"self-definition:{rendered}"
+    if normalize_definition_text(content) == normalize_definition_text(prior_content or ""):
+        return prior_entry_id, "unchanged"
+    return prior_entry_id, "moved"
+
+
 def build_self_definition_history_write(
-    definition: Optional[SelfDefinition], *, version: int
+    definition: Optional[SelfDefinition],
+    *,
+    version: int,
+    prior_entry_id: Optional[str] = None,
+    retest_outcome: Optional[str] = None,
 ) -> Optional[SelfConceptHistoryV1]:
     """The append-only row, or None when there is nothing substantive to
     append. `None` is a refusal, not an error: the caller logs which."""
@@ -865,6 +904,8 @@ def build_self_definition_history_write(
         content=mirrored_content(definition),
         evidence_refs=evidence[: SELF_DEFINITION_EVIDENCE_CAP + 1],
         produced_by=SELF_DEFINITION_PRODUCER,
+        prior_entry_id=prior_entry_id,
+        retest_outcome=retest_outcome,
     )
 
 

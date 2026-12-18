@@ -48,10 +48,13 @@ CTX_KEY_JUNIPER = "orion_core_page_juniper"
 MAX_HAPPENED_ROWS = 300
 
 # Juniper's People page: her own words about herself and the people in her life.
+# One predicate, shared with the freshness probe: Orion's row is not her words.
+NOT_SELF_SQL = "p.role <> 'self'"
 PERSON_FACT_SQL = (
-    "SELECT f.fact_id, p.display_name, f.category, f.voice, f.value_text, f.created_at "
+    "SELECT f.fact_id, p.display_name, p.role, f.category, f.voice, f.value_text, f.created_at "
     "FROM person_fact f JOIN person p ON p.person_id = f.person_id "
     "WHERE f.removed_at IS NULL AND p.status = 'active' AND p.merged_into IS NULL "
+    f"AND {NOT_SELF_SQL} "
     "ORDER BY (p.display_name <> 'Juniper'), p.display_name, f.created_at"
 )
 # The episode rows the page may read: about_juniper, plus happened rows that name her. ONE
@@ -70,8 +73,10 @@ EPISODE_MEMORY_SQL = (
 # renamed / retired / merged (person.updated_at).
 NEWEST_SOURCE_SQL = (
     "SELECT greatest("
-    "(SELECT max(greatest(created_at, coalesce(removed_at, created_at))) FROM person_fact), "
-    "(SELECT max(updated_at) FROM person), "
+    "(SELECT max(greatest(f.created_at, coalesce(f.removed_at, f.created_at))) "
+    "FROM person_fact f JOIN person p ON p.person_id = f.person_id "
+    f"WHERE {NOT_SELF_SQL}), "
+    f"(SELECT max(p.updated_at) FROM person p WHERE {NOT_SELF_SQL}), "
     f"(SELECT max(greatest(created_at, updated_at)) FROM episode_memory WHERE {EPISODE_SCOPE_SQL})"
     ") AS newest"
 )
@@ -83,6 +88,8 @@ def sources_from_rows(person_rows: Iterable[Mapping[str, Any]],
     happened row that carries a correction."""
     out: list[PageSource] = []
     for row in person_rows:
+        if str(row.get("role") or "") == "self":
+            continue
         text = str(row.get("value_text") or "").strip()
         if not text:
             continue

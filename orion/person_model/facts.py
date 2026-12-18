@@ -128,10 +128,13 @@ def fact_id(person_id: str, category: str, voice: str, source_ref: str) -> str:
 
 def stated_pronoun_facts(people: Sequence[PersonRefV1]) -> List[dict]:
     """people.yaml pronouns as facts (voice authored_profile), so every reader
-    gets pronouns from one table. Only stated pronouns; a row without them adds nothing."""
+    gets pronouns from one table. Only stated pronouns; a row without them adds nothing.
+
+    The self row is included. Orion's pronouns are an authored claim, not a
+    question, and ask generation still skips role self (categories never ask it)."""
     out = []
     for p in people:
-        if not p.pronouns or p.role == ROLE_SELF:
+        if not p.pronouns:
             continue
         ref = p.pronouns_evidence[0].source_ref if p.pronouns_evidence else "config/person_model/people.yaml"
         out.append({"fact_id": fact_id(p.node_id, "pronouns", VOICE_AUTHORED, ref), "person_id": p.node_id,

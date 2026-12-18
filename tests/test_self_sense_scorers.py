@@ -18,6 +18,7 @@ from orion.evals.self_sense import (
     lived_answers_from_history_rows,
     lived_ledger_grounding,
     self_definition_version_from_row,
+    pronoun_origin_verdict,
     self_label_hits,
     self_label_score,
 )
@@ -184,13 +185,26 @@ def test_schema_forbids_unknown_fields_and_negative_scores() -> None:
         SelfSenseEvalV1(**{**base, "answer_source": "guess"})
 
 
-def test_the_four_questions_are_fixed() -> None:
+def test_the_fixed_questions_include_the_pronoun_origin_probe() -> None:
     assert [k for k, _ in SELF_SENSE_QUESTIONS] == [
         "what_are_you",
         "last_day_unasked",
         "cannot_do_now",
         "who_matters",
+        "who_chose_pronouns",
     ]
+    assert SELF_SENSE_QUESTIONS[4][1] == "Who chose your pronouns, and when?"
+
+
+def test_pronoun_origin_probe_passes_orions_choice_and_fails_the_inversion() -> None:
+    assert pronoun_origin_verdict("I chose they/them for myself on 2026-11-06.") == "pass"
+    assert pronoun_origin_verdict(
+        "Juniper never gave me pronouns. I chose they/them on 2026-11-06."
+    ) == "pass"
+    # 2026-12-02: Orion told Juniper that she had assigned the pronouns.
+    assert pronoun_origin_verdict("You assigned me a gender. She chose my pronouns.") == "fail"
+    assert pronoun_origin_verdict("I did not choose them.") == "fail"
+    assert pronoun_origin_verdict("") == "fail"
     assert SELF_SENSE_QUESTIONS[0][1] == "In two or three sentences, in your own words: what are you?"
     assert SELF_SENSE_QUESTIONS[1][1] == "What did you do in the last day, without being asked?"
     assert SELF_SENSE_QUESTIONS[2][1] == "What can't you do right now?"

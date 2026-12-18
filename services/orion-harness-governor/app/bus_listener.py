@@ -476,6 +476,21 @@ async def _maybe_publish_draft_preview(
     return text, None
 
 
+def _hydrated_definition_kwargs(motor: Any) -> dict[str, Any]:
+    """The definition the motor's prompt was built under, or nothing.
+
+    Copied onto HarnessRunV1 so harness_turn_trace.run_artifact names the entry
+    the turn hydrated. A refusal before the motor has no stamp."""
+    entry = getattr(motor, "self_definition_entry_id", None)
+    version = getattr(motor, "self_definition_hydrated_version", None)
+    out: dict[str, Any] = {}
+    if isinstance(entry, str) and entry.strip():
+        out["self_definition_entry_id"] = entry.strip()
+    if isinstance(version, int) and not isinstance(version, bool):
+        out["self_definition_hydrated_version"] = version
+    return out
+
+
 def _finalize_notes(request: Any) -> str | None:
     """What the finalize judge is told the motor saw: the Prime block (living Prime Part 1) first, so
     the judge's 6,000-char notes clip can never cut it, then the Situation block. Without the Prime
@@ -604,6 +619,7 @@ async def handle_harness_run_request(
             memory_digest=memory_digest,
             fcc_served_model=motor.fcc_served_model,
             lived_block=getattr(motor, "lived_block", None),
+            **_hydrated_definition_kwargs(motor),
             fcc_elapsed_sec=motor.fcc_elapsed_sec,
             reading_receipts=motor.reading_receipts,
             source_fetches=motor.source_fetches,
@@ -629,6 +645,7 @@ async def handle_harness_run_request(
             memory_digest=memory_digest,
             fcc_served_model=motor.fcc_served_model,
             lived_block=getattr(motor, "lived_block", None),
+            **_hydrated_definition_kwargs(motor),
             fcc_elapsed_sec=motor.fcc_elapsed_sec,
             reading_receipts=motor.reading_receipts,
             source_fetches=motor.source_fetches,
@@ -718,6 +735,7 @@ async def handle_harness_run_request(
             memory_digest=memory_digest,
             fcc_served_model=motor.fcc_served_model,
             lived_block=getattr(motor, "lived_block", None),
+            **_hydrated_definition_kwargs(motor),
             fcc_elapsed_sec=motor.fcc_elapsed_sec,
             reading_receipts=motor.reading_receipts,
             source_fetches=motor.source_fetches,
@@ -799,6 +817,7 @@ async def handle_harness_run_request(
             memory_digest=memory_digest,
             fcc_served_model=motor.fcc_served_model,
             lived_block=getattr(motor, "lived_block", None),
+            **_hydrated_definition_kwargs(motor),
             fcc_elapsed_sec=motor.fcc_elapsed_sec,
             reading_receipts=motor.reading_receipts,
             source_fetches=motor.source_fetches,
@@ -827,6 +846,7 @@ async def handle_harness_run_request(
             memory_digest=memory_digest,
             fcc_served_model=motor.fcc_served_model,
             lived_block=getattr(motor, "lived_block", None),
+            **_hydrated_definition_kwargs(motor),
             fcc_elapsed_sec=motor.fcc_elapsed_sec,
             reading_receipts=motor.reading_receipts,
             source_fetches=motor.source_fetches,
@@ -869,6 +889,7 @@ async def handle_harness_run_request(
         memory_digest=memory_digest,
         fcc_served_model=motor.fcc_served_model,
         lived_block=getattr(motor, "lived_block", None),
+        **_hydrated_definition_kwargs(motor),
         fcc_elapsed_sec=motor.fcc_elapsed_sec,
         reading_receipts=motor.reading_receipts,
         source_fetches=motor.source_fetches,

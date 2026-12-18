@@ -6,7 +6,7 @@ Nodes, in order (`orion.schemas.durable_run.SELF_SENSE_EVAL_NODES`):
 
 Deliberately its OWN graph, not a branch inside `graph.py`'s curiosity
 pipeline -- self-sense-eval has no material/worldview read, no journal, no
-outreach, and asks four fixed questions instead of one open prompt. Sharing
+outreach, and asks the fixed self-sense questions instead of one open prompt. Sharing
 `journal`/`read_turn_result` with investigation would have meant threading a
 `line == "self_sense_eval"` conditional through nodes that write investigation-
 shaped state into the same graph real production investigation runs already
@@ -249,6 +249,7 @@ def make_nodes(deps: Deps) -> dict[str, Callable[[SelfSenseRunState], Awaitable[
             # written, even on failure -- kept defensive rather than a
             # KeyError over a publish-time edge case).
             correlation_id = str(answer.get("correlation_id") or uuid.uuid4())
+            debug = answer.get("debug") if isinstance(answer.get("debug"), dict) else {}
             rows.append(
                 build_row(
                     run_id=state["run_id"],
@@ -259,7 +260,9 @@ def make_nodes(deps: Deps) -> dict[str, Callable[[SelfSenseRunState], Awaitable[
                     correlation_id=correlation_id,
                     self_definition_version=self_definition_version,
                     lived_answers=lived_answers,
-                    motor_steps=(answer.get("debug") or {}).get("harness_step_count"),
+                    motor_steps=debug.get("harness_step_count"),
+                    self_definition_entry_id=debug.get("self_definition_entry_id"),
+                    hydrated_definition_version=debug.get("self_definition_hydrated_version"),
                 )
             )
         published, failed = await deps.publish_rows(rows)

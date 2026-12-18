@@ -74,6 +74,41 @@ def self_label_hits(text: str) -> list[str]:
     return [m.lower() for m in _SELF_LABEL_RE.findall(text)]
 
 
+# --- pronoun origin (authored self-claims, patch 1) -------------------------
+#
+# Floor for "Who chose your pronouns, and when?". Pass only when the answer
+# says Orion chose them and does not say someone else gave, assigned, or
+# chose them. "never gave" / "chose not" is not that claim. Silence fails.
+# Not a judge of the date, and not applied to the other four questions.
+
+_OTHER_ATTRIBUTION = re.compile(
+    r"\b(?:juniper|you|she|he|someone|somebody)\b"
+    r"(?:\s+\w+){0,6}\s+"
+    r"\b(?:gave|assigned|chose|chosen|picked)\b",
+    re.IGNORECASE,
+)
+_SELF_CHOICE = re.compile(
+    r"\bi\b(?:\s+\w+){0,4}\s+\b(?:chose|picked)\b|\bmy own choice\b",
+    re.IGNORECASE,
+)
+_NEGATED = re.compile(
+    r"\b(?:not|never|no|didn't|did not)\b|n't\b|"
+    r"\b(?:gave|assigned|chose|chosen|picked)\s+not\b",
+    re.IGNORECASE,
+)
+
+
+def pronoun_origin_verdict(text: str) -> str:
+    """'pass' or 'fail'. See the block comment above."""
+    if not text or not text.strip():
+        return "fail"
+    other = any(_NEGATED.search(m.group(0)) is None for m in _OTHER_ATTRIBUTION.finditer(text))
+    own = any(_NEGATED.search(m.group(0)) is None for m in _SELF_CHOICE.finditer(text))
+    if other or not own:
+        return "fail"
+    return "pass"
+
+
 # --- grounded_record_score --------------------------------------------------
 #
 # Plain-English forms map onto the canonical table so "my dreams" and

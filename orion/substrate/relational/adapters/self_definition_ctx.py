@@ -243,6 +243,46 @@ def _parse_created_at(raw: Any) -> datetime | None:
     return None
 
 
+def hydrated_definition_stamp(ctx: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The entry the turn's ``orion_self_definition`` ctx hydrated, or None.
+
+    Written onto the grounding capsule when the capsule is built. That is the
+    hydration, not the moment a later scorer asks which definition is current.
+    """
+    if not isinstance(ctx, dict):
+        return None
+    raw = ctx.get(CTX_KEY)
+    if not isinstance(raw, dict):
+        return None
+    entry_id = str(raw.get("entry_id") or "").strip()
+    if not entry_id:
+        return None
+    stamp: dict[str, Any] = {"entry_id": entry_id}
+    version = raw.get("version")
+    if version is not None and not isinstance(version, bool):
+        try:
+            stamp["version"] = int(version)
+        except (TypeError, ValueError):
+            pass
+    return stamp
+
+
+def definition_stamp_from_capsule(capsule: Any) -> tuple[str | None, int | None]:
+    """(entry_id, version) the capsule recorded at hydration. Missing is (None, None)."""
+    prov = getattr(capsule, "provenance", None)
+    stamp = prov.get("self_definition") if isinstance(prov, dict) else None
+    if not isinstance(stamp, dict):
+        return None, None
+    entry_id = str(stamp.get("entry_id") or "").strip() or None
+    version = stamp.get("version")
+    if isinstance(version, bool) or version is None:
+        return entry_id, None
+    try:
+        return entry_id, int(version)
+    except (TypeError, ValueError):
+        return entry_id, None
+
+
 def map_self_definition_ctx_to_substrate(ctx: dict[str, Any]) -> SubstrateGraphRecordV1 | None:
     """``ctx["orion_self_definition"]`` -> one snapshot node, or None.
 

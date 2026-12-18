@@ -296,22 +296,24 @@ def test_can_reply_is_false_when_not_recorded_or_not_wanted() -> None:
 
 def test_a_self_sense_run_comes_from_its_score_rows_alone() -> None:
     """The self-sense line writes no graph and no journal; today it does not
-    even write a lifecycle row. Its four score rows are the whole run."""
+    even write a lifecycle row. One score row per catalogue question is the whole run."""
     rows = RunStoryRows(self_sense=[
         {"run_id": "20260921T174910Z-10faa7", "created_at": _at(i * 300), "question_key": k, "question": q,
          "answer_text": "...", "answer_source": "chat", "self_label_score": 3, "grounded_record_score": 2,
          "self_definition_version": 24}
-        for i, (k, q) in enumerate([("what_are_you", "What are you?"), ("unasked", "..."), ("cant", "..."), ("who_matters", "...")])
+        for i, (k, q) in enumerate(SELF_SENSE_QUESTIONS)
     ])
     story = build_stories(rows)["20260921T174910Z-10faa7"]
     run = story.run
+    last_ms = (len(SELF_SENSE_QUESTIONS) - 1) * 300
     assert run.line == "self_sense_eval" and run.plain_line_label == "Self-sense check"
     assert run.status == STATUS_COMPLETED
     assert run.started_from == "self_sense"
-    assert run.started_at == _ms(0) and run.finished_at == _ms(900)
-    assert run.self_sense["questions_answered"] == 4
+    assert run.started_at == _ms(0) and run.finished_at == _ms(last_ms)
+    assert run.self_sense["questions_answered"] == len(SELF_SENSE_QUESTIONS)
+    assert run.self_sense["questions_expected"] == len(SELF_SENSE_QUESTIONS)
     assert run.self_sense["self_definition_version"] == 24
-    assert [it.kind for it in story.timeline] == ["self_sense_answer"] * 4
+    assert [it.kind for it in story.timeline] == ["self_sense_answer"] * len(SELF_SENSE_QUESTIONS)
     assert run.outcome_kind == OUTCOME_FINISHED
 
 

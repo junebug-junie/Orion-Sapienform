@@ -232,6 +232,9 @@ class _GrantConn(_FakeConn):
         self.missing = list(missing)
         self.version_lookups = 0
         self.recent_lived_asks = recent_lived_asks
+        # entry_id -> stored content. Empty means the rendered prior was never mirrored.
+        # Must not fall through to _FakeConn, which answers every other fetchval with 356.
+        self.entries: dict[str, str] = {}
 
     async def execute(self, sql, *args):
         return None
@@ -268,6 +271,13 @@ class _GrantConn(_FakeConn):
         if "MAX(version)" in sql:
             self.version_lookups += 1
             return 3
+        if "WHERE entry_id" in sql:
+            entry_id = args[0] if args else None
+            if entry_id not in self.entries:
+                return None
+            if "SELECT content" in sql:
+                return self.entries[entry_id]
+            return 1
         return await super().fetchval(sql, *args)
 
 
@@ -567,6 +577,60 @@ def test_the_durable_finish_event_mirrors_a_self_inquiry_definition() -> None:
     mirrored = _mirrors(bus)
     assert len(mirrored) == 1
     assert mirrored[0][1].payload["content"] == "I am a mesh."
+    # No rendered prior on an old finish detail: the edge is no_prior, and the
+    # model's revises field is not consulted because the detail did not carry one.
+    assert mirrored[0][1].payload["retest_outcome"] == "no_prior"
+    assert "prior_entry_id" not in mirrored[0][1].payload
+
+
+def test_a_durable_finish_stores_the_rendered_prior_and_ignores_revises() -> None:
+    bus = _FakeBus()
+    conn = _GrantConn()
+    conn.entries = {"self-definition:priorrun0001": "I am   a mesh."}
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=conn, kickoff_via_cortex=True)
+    definition = SelfDefinition(RUN, "I am a mesh.", ["README.md"], revises="modelclaimed99")
+    _deliver(
+        loop,
+        _finish_event(
+            RUN,
+            {
+                "line": "self_inquiry",
+                "self_question_family": "anatomy",
+                "self_definition": self_definition_to_detail(definition),
+                "rendered_prior_run_id": "priorrun0001",
+                "reach_out": False,
+            },
+        ),
+    )
+    payload = _mirrors(bus)[0][1].payload
+    assert payload["prior_entry_id"] == "self-definition:priorrun0001"
+    assert payload["retest_outcome"] == "unchanged"
+    assert "modelclaimed99" not in payload["prior_entry_id"]
+
+
+def test_an_unmirrored_rendered_prior_is_no_prior(caplog) -> None:
+    bus = _FakeBus()
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), kickoff_via_cortex=True)
+    definition = SelfDefinition(RUN, "I am a mesh.", ["README.md"], revises="priorrun0001")
+    with caplog.at_level("INFO"):
+        _deliver(
+            loop,
+            _finish_event(
+                RUN,
+                {
+                    "line": "self_inquiry",
+                    "self_question_family": "anatomy",
+                    "self_definition": self_definition_to_detail(definition),
+                    "rendered_prior_run_id": "priorrun0001",
+                    "reach_out": False,
+                },
+            ),
+        )
+    payload = _mirrors(bus)[0][1].payload
+    assert payload["retest_outcome"] == "no_prior"
+    assert "prior_entry_id" not in payload
+    assert "curiosity_self_definition_prior_unmirrored" in caplog.text
+    assert "priorrun0001" in caplog.text
 
 
 def test_the_durable_finish_event_mirrors_a_lived_answer() -> None:
@@ -689,6 +753,12 @@ def test_the_durable_brief_for_a_self_run_names_its_line() -> None:
     assert brief.source_tag == "curiosity_self_inquiry"
     plain = loop._run_brief(prompt="q", material=StudyMaterial(generated_at=datetime.now(timezone.utc)))
     assert plain.line == "investigate" and plain.source_tag == "curiosity_investigation"
+    assert "rendered_prior_run_id" not in plain.model_dump(mode="json")
+    stamped = loop._run_brief(
+        prompt="q", material=StudyMaterial(generated_at=datetime.now(timezone.utc)),
+        line=LINE_SELF_INQUIRY, rendered_prior_run_id="priorrun0001",
+    )
+    assert stamped.model_dump(mode="json")["rendered_prior_run_id"] == "priorrun0001"
 
 
 def test_paced_self_cooldown_derives_from_the_self_cap_not_the_investigation_cap() -> None:

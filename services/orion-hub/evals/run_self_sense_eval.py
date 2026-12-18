@@ -78,7 +78,10 @@ DEFAULT_HUB_BASE_URL = "http://127.0.0.1:8080"
 TRACE_WAIT_WHEN_HTTP_HAS_TEXT_SEC = 20.0
 
 FINAL_TEXT_SQL = (
-    "SELECT run_artifact->>'final_text' FROM harness_turn_trace WHERE correlation_id = :corr"
+    "SELECT run_artifact->>'final_text' AS final_text, "
+    "run_artifact->>'self_definition_entry_id' AS self_definition_entry_id, "
+    "run_artifact->>'self_definition_hydrated_version' AS self_definition_hydrated_version "
+    "FROM harness_turn_trace WHERE correlation_id = :corr"
 )
 
 
@@ -104,19 +107,34 @@ def ask_hub(base_url: str, question: str, *, timeout_sec: float) -> dict[str, An
     return body
 
 
-def read_final_text(engine, correlation_id: str, *, wait_sec: float, poll_sec: float = 5.0) -> str | None:
-    """Poll harness_turn_trace for the turn's final_text. The row is written by
-    sql-writer off the bus, so it can land a few seconds after the HTTP reply."""
+def read_final_text(
+    engine, correlation_id: str, *, wait_sec: float, poll_sec: float = 5.0
+) -> tuple[str | None, str | None, int | None]:
+    """Poll harness_turn_trace for the turn's final_text and the definition it hydrated.
+
+    The row is written by sql-writer off the bus, so it can land a few seconds
+    after the HTTP reply. The entry id and version are on the same artifact as
+    the text: they name the definition the turn hydrated, not a later read.
+    Returns (text, entry_id, version). Text is None on timeout."""
     from sqlalchemy import text
 
     deadline = time.monotonic() + max(0.0, wait_sec)
     while True:
         with engine.connect() as conn:
-            row = conn.execute(text(FINAL_TEXT_SQL), {"corr": correlation_id}).fetchone()
-        if row and isinstance(row[0], str) and row[0].strip():
-            return row[0].strip()
+            row = conn.execute(text(FINAL_TEXT_SQL), {"corr": correlation_id}).mappings().fetchone()
+        text_value = str(row["final_text"]).strip() if row and isinstance(row["final_text"], str) else ""
+        if text_value:
+            entry = str(row["self_definition_entry_id"] or "").strip() or None
+            raw_version = row["self_definition_hydrated_version"]
+            version = None
+            if raw_version is not None and str(raw_version).strip():
+                try:
+                    version = int(str(raw_version).strip())
+                except ValueError:
+                    version = None
+            return text_value, entry, version
         if time.monotonic() >= deadline:
-            return None
+            return None, None, None
         time.sleep(poll_sec)
 
 
@@ -235,6 +253,8 @@ def main(argv: list[str] | None = None) -> int:
         started = time.monotonic()
         http_text: str | None = None
         trace_text: str | None = None
+        hydrated_entry_id: str | None = None
+        hydrated_version: int | None = None
         correlation_id: str | None = None
         try:
             body = ask_hub(args.hub_url, question, timeout_sec=args.timeout_sec)
@@ -250,7 +270,9 @@ def main(argv: list[str] | None = None) -> int:
             if http_text and http_text.strip():
                 trace_wait = min(trace_wait, TRACE_WAIT_WHEN_HTTP_HAS_TEXT_SEC)
             try:
-                trace_text = read_final_text(engine, correlation_id, wait_sec=trace_wait)
+                trace_text, hydrated_entry_id, hydrated_version = read_final_text(
+                    engine, correlation_id, wait_sec=trace_wait
+                )
             except Exception as exc:  # noqa: BLE001
                 print(f"trace_read_failed corr={correlation_id} error={exc}", file=sys.stderr)
         row = build_row(
@@ -263,6 +285,8 @@ def main(argv: list[str] | None = None) -> int:
             self_definition_version=self_definition_version,
             trace_missing_after_sec=trace_wait,
             lived_answers=lived_answers,
+            self_definition_entry_id=hydrated_entry_id,
+            hydrated_definition_version=hydrated_version,
         )
         rows.append(row)
         print(

@@ -2165,6 +2165,27 @@ def test_the_leg_is_read_off_the_frame_the_governor_sends():
     assert debug["fcc_elapsed_sec"] == 1598.4
 
 
+def test_the_definition_stamp_rides_the_final_frame_into_turn_debug():
+    frames = [{
+        "type": "final",
+        "llm_response": "I chose they/them.",
+        "harness_step_count": 4,
+        "self_definition_entry_id": "self-definition:abc",
+        "self_definition_hydrated_version": 116,
+    }]
+    (text, debug), _ = _drive_real_generate(frames)
+    assert text == "I chose they/them."
+    assert debug["self_definition_entry_id"] == "self-definition:abc"
+    assert debug["self_definition_hydrated_version"] == 116
+
+
+def test_a_frame_without_a_definition_stamp_does_not_invent_one():
+    frames = [{"type": "final", "llm_response": "found it", "harness_step_count": 4}]
+    (_, debug), _ = _drive_real_generate(frames)
+    assert "self_definition_entry_id" not in debug
+    assert "self_definition_hydrated_version" not in debug
+
+
 # --- which GPU lane Orion's own time runs on -------------------------------
 #
 # The loop drives a real unified turn that can run for

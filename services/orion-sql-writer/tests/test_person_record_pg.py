@@ -31,8 +31,11 @@ from orion.schemas.person_model import PersonRefV1  # noqa: E402
 PG = os.getenv("ORION_TEST_PG_URI", "")
 needs_pg = pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)")
 NOW = datetime(2026, 10, 22, 18, 0, tzinfo=timezone.utc)
+_ORION_REF = "chat_response:868ed31f-caf6-4706-a757-8e0fa6a3d120"
 PEOPLE = [PersonRefV1(node_id="referent-you", display_name="Alex", role="interlocutor", pronouns="she/her"),
-          PersonRefV1(node_id="referent-self", display_name="Orion", role="self", pronouns="they/them")]
+          PersonRefV1(node_id="referent-self", display_name="Orion", role="self", pronouns="they/them",
+                      pronouns_evidence=[{"source_kind": "chat_response", "source_ref": _ORION_REF,
+                                          "quote": "Pronouns — they/them"}])]
 
 
 @pytest.fixture()
@@ -113,8 +116,11 @@ def test_names_become_one_person_each_with_links_and_questions(pg) -> None:
                       "ORDER BY source_ref")
     assert links == [("bike", "vision_belonging", persons["Sam"]), ("sam-1", "vision_individual", persons["Sam"]),
                      ("sam-2", "vision_individual", persons["Sam"]), ("you-1", "vision_individual", "referent-you")]
-    assert _rows(pg, "SELECT person_id, category, value_text, voice FROM person_fact") == [
-        ("referent-you", "pronouns", "she/her", "authored_profile")]
+    assert set(_rows(pg, "SELECT person_id, category, value_text, voice FROM person_fact")) == {
+        ("referent-you", "pronouns", "she/her", "authored_profile"),
+        ("referent-self", "pronouns", "they/them", "authored_profile")}
+    assert summary["facts_seeded"] == 2
+    assert _rows(pg, "SELECT source_ref FROM person_fact WHERE person_id = 'referent-self'") == [(_ORION_REF,)]
     # One question per person, most-seen first, never about Orion. Sam's shows only the picture
     # she named Sam, not the cluster's newest sighting nor the card's other picture.
     assert [(a["source_ref"], a["question"]) for a in opened] == [
@@ -124,6 +130,9 @@ def test_names_become_one_person_each_with_links_and_questions(pg) -> None:
     # Re-running changes nothing and opens nothing (one open question per person).
     summary2, opened2 = _run(pg, NOW + timedelta(minutes=1))
     assert (summary2["persons_added"], summary2["links_added"], summary2["links_revoked"], opened2) == (0, 0, 0, [])
+    # Orion's pronoun fact is written once. A second individuals cycle does not add another row.
+    assert summary2["facts_seeded"] == 0
+    assert _rows(pg, "SELECT count(*) FROM person_fact WHERE person_id = 'referent-self'") == [(1,)]
 
 
 @needs_pg

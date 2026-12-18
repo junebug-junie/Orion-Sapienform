@@ -8,7 +8,9 @@
 -- The options shown are ones Orion was already shown. Sampled 2026-12-17: reading, curiosity and outreach options are in
 -- the turn's own prompt, readable in cockpit_turn_sighting. If those prompts are ever closed, look at this view again.
 -- A prime option is stored as a short stand-in ("... the words stay in my own thinking"), not as the concern's words.
--- Also left out: care_promoted, picks_in_decision, act_id, correlation_id, written_by. Nothing Orion cites needs them.
+-- Also left out: care_promoted, picks_in_decision, act_id, written_by. Nothing Orion cites needs them.
+-- correlation_id is the turn the choice was made in (Juniper's yes, 2026-12-17, issue #5351). Reading and outreach choices
+-- have one; prime and curiosity choices store none. It comes last, because a replaced view can only add columns at the end.
 -- Options are built from three named fields, so a field added to them later stays hidden until this file lists it.
 --
 -- The attention winner test: an option's words can name a win Orion was offered. want_ledger shows those already. The
@@ -26,7 +28,8 @@ CREATE OR REPLACE VIEW orion_scope.personality_choice AS
                    ORDER BY (o->>'key') COLLATE "C", (o->>'text') COLLATE "C"), '[]'::jsonb)
             FROM jsonb_array_elements(
                  CASE WHEN jsonb_typeof(c.alternatives) = 'array' THEN c.alternatives ELSE '[]'::jsonb END) o
-         ) AS alternatives
+         ) AS alternatives,
+         c.correlation_id
     FROM public.personality_choice c;
 REVOKE ALL ON public.personality_choice FROM orion_readonly;
 GRANT USAGE ON SCHEMA orion_scope TO orion_readonly;

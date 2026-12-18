@@ -153,7 +153,7 @@ def source_row(table: str, ref: str, db: SkyDb) -> tuple[Optional[SkyRowV1], lis
     return SkyRowV1(table=table, key=f"{col}={ref}", fields={k: clip_value(v) for k, v in fields.items()}), gaps
 
 
-def corr_hop(corr: Any, event_id: str, db: SkyDb) -> tuple[list[SkyHopV1], list[str]]:
+def corr_hop(corr: Any, event_id: str, db: SkyDb, id_from: Optional[str] = None) -> tuple[list[SkyHopV1], list[str]]:
     if not corr:
         return [], ["no correlation id on this row"]
     gaps: list[str] = []
@@ -169,7 +169,8 @@ def corr_hop(corr: Any, event_id: str, db: SkyDb) -> tuple[list[SkyHopV1], list[
         return [], gaps or [f"correlation id {corr} is on no other experience and no turn stage"]
     return [SkyHopV1(ref=f"corr:{corr}", relation="same correlation",
                      label=f"{n} other experiences and {stages} turn stages share this correlation id",
-                     source="temporal_self_event.correlation_id, cockpit_turn_sighting")], gaps
+                     source=(f"id from {id_from}; counted in temporal_self_event, cockpit_turn_sighting" if id_from
+                             else "temporal_self_event.correlation_id, cockpit_turn_sighting"))], gaps
 
 
 def arc_hop(subject_ref: Any, db: SkyDb) -> tuple[list[SkyHopV1], list[str]]:

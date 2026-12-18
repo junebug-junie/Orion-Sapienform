@@ -135,7 +135,7 @@ SELECT CASE
   WHEN (SELECT count(*) FROM {CHOICE_VIEW}) <> (SELECT count(*) FROM public.personality_choice) THEN 'missing rows'
   WHEN (SELECT string_agg(column_name, ',' ORDER BY ordinal_position) FROM information_schema.columns
          WHERE table_schema = 'orion_scope' AND table_name = 'personality_choice')
-       IS DISTINCT FROM 'choice_id,lane,occurred_at,declined_all,chosen,alternatives' THEN 'columns'
+       IS DISTINCT FROM 'choice_id,lane,occurred_at,declined_all,chosen,alternatives,correlation_id' THEN 'columns'
   WHEN EXISTS (SELECT 1 FROM field WHERE name NOT IN ('key', 'text', 'detail')) THEN 'option fields'
   WHEN EXISTS (SELECT 1 FROM option WHERE coalesce(key, '') = '') THEN 'option without a key'
   WHEN EXISTS (SELECT 1 FROM {CHOICE_VIEW} WHERE alternatives = '[]'::jsonb) THEN 'choice without options'

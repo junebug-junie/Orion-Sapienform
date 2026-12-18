@@ -260,6 +260,6 @@ def test_a_prime_focus_is_never_juniper_origin_in_the_request() -> None:
 def test_the_arm_draw_cannot_be_edited_after_the_fact() -> None:
     from orion.curiosity.value import draw_offer_arm
 
-    draw = draw_offer_arm("abc123", value_enabled=True, value_propensity=0.5)
+    draw = draw_offer_arm(value_enabled=True, value_propensity=0.5)
     with pytest.raises(TypeError):
         draw.propensities[ARM_REPLICA_ORDER] = 1.0  # type: ignore[index]

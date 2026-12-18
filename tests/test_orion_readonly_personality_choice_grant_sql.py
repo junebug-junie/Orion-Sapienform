@@ -22,7 +22,7 @@ def test_only_the_view_is_granted_and_the_table_stays_closed() -> None:
 def test_the_view_reads_only_the_named_columns() -> None:
     select = BODY.split("CREATE OR REPLACE VIEW", 1)[1].split("REVOKE", 1)[0]
     assert set(re.findall(r"\bc\.(\w+)", select)) == {
-        "choice_id", "lane", "occurred_at", "declined_all", "chosen", "alternatives"}
+        "choice_id", "lane", "occurred_at", "declined_all", "chosen", "alternatives", "correlation_id"}
     assert set(re.findall(r"->>'(\w+)'", select)) == {"key", "text", "detail"}
     assert "*" not in select
 
@@ -63,14 +63,16 @@ def test_the_real_file_on_the_real_table_and_the_live_check_that_guards_it() -> 
             cur.execute(table)
             for cid, chosen, alternatives, declined in rows:
                 cur.execute("INSERT INTO public.personality_choice (choice_id, lane, occurred_at, chosen, alternatives, "
-                            "declined_all, situation, written_by) VALUES (%s, 'curiosity', now(), %s, %s, %s, %s, 'bus')",
+                            "declined_all, situation, written_by, correlation_id) VALUES (%s, 'curiosity', now(), %s, %s, %s, %s, 'bus', %s)",
                             (cid, None if chosen is None else json.dumps(chosen), json.dumps(alternatives), declined,
-                             json.dumps({"secret": cid})))
+                             json.dumps({"secret": cid}), f"turn-{cid}"))
             cur.execute(grant)
             cur.execute(grant)  # safe to run twice
             cur.execute("SELECT has_table_privilege('orion_readonly', 'public.personality_choice', 'SELECT')")
             assert cur.fetchone() == (False,)
             cur.execute("SET LOCAL ROLE orion_readonly")
+            cur.execute("SELECT correlation_id FROM orion_scope.personality_choice ORDER BY choice_id")
+            assert [r[0] for r in cur.fetchall()] == ["turn-1", "turn-2", "turn-3"]
             cur.execute("SELECT chosen, alternatives, declined_all FROM orion_scope.personality_choice ORDER BY choice_id")
             one, two, passed = cur.fetchall()
             cur.execute("RESET ROLE")

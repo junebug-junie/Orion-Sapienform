@@ -67,6 +67,10 @@ from orion.regulation.juniper_turns import JUNIPER_INGRESS_PREDICATE  # noqa: E4
 
 DEFAULT_POSTGRES_URI = "postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney"
 
+# Until the new draw went live, the order was computed from the run id, which Orion can read, so Orion could know a
+# run's order before it ran. The code went public on 2026-12-17 at 22:17 UTC; when the draw really changed is read
+# from the rows (`draw_census`), not from a date.
+DRAW_PUBLIC_AT = datetime(2026, 12, 17, 22, 17, tzinfo=timezone.utc)
 # Pre-registered (design section 6). Changing any of these after the start invalidates the test.
 STOP_RUNS_PER_ARM = 250
 STOP_DAYS = 180
@@ -102,6 +106,31 @@ def replica_propensity(row: dict[str, Any]) -> float:
         return float((props or {}).get(ARM_REPLICA_ORDER) or 0.0)
     except (TypeError, ValueError, AttributeError):
         return 0.0
+
+
+def old_rule_arm(row: dict[str, Any]) -> Optional[str]:
+    """The order the old run-id rule gives this row, from its own stored odds. None when its odds cannot be read."""
+    import hashlib
+
+    props = row.get("arm_propensities")
+    try:
+        props = json.loads(props) if isinstance(props, str) else props
+        pv, pr = float(props[ARM_VALUE_ORDER]), float(props[ARM_REPLICA_ORDER])
+    except (TypeError, ValueError, KeyError):
+        return None
+    u = int(hashlib.sha256(f"curiosity-offer-arm:{row['run_id']}".encode("utf-8")).hexdigest()[:8], 16) / float(2**32)
+    return ARM_VALUE_ORDER if u < pv else ARM_REPLICA_ORDER if u < pv + pr else ARM_UNCERTAINTY_ORDER
+
+
+def draw_census(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Which rows the old run-id rule explains. Every row up to the change matches it; after a random draw about a third
+    still match by chance. The first row it does not explain is the earliest proof that the random draw is live."""
+    marks = [(r["decided_at"], old_rule_arm(r) == r.get("arm")) for r in rows if old_rule_arm(r) is not None]
+    first_random = next((at for at, same in marks if not same), None)
+    after = [same for at, same in marks if first_random is not None and at >= first_random]
+    return {"rows": len(marks), "first_unexplained": first_random,
+            "matched_before": sum(1 for at, same in marks if first_random is None or at < first_random),
+            "after": len(after), "matched_after": sum(after)}
 
 
 def three_arm_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -356,7 +385,7 @@ def blind(summary: dict[str, Any]) -> dict[str, Any]:
 
 def build_report(rows: Sequence[dict[str, Any]], answers: Optional[Sequence[dict[str, Any]]], *, now: datetime,
                  days: int = 14, permutations: int = PERMUTATIONS, unblind: bool = False,
-                 e9: Any = NOT_READ, weight: Any = NOT_READ) -> dict[str, Any]:
+                 e9: Any = NOT_READ, weight: Any = NOT_READ, unrecorded: Optional[int] = None) -> dict[str, Any]:
     """``e9`` and ``weight`` are the already-built sections: NOT_READ leaves them out, None means they could not be
     read (which goes to Juniper, like unreadable answers)."""
     live = three_arm_rows(rows)
@@ -372,6 +401,8 @@ def build_report(rows: Sequence[dict[str, Any]], answers: Optional[Sequence[dict
         "fallbacks": fallback_report(live, now=now, days=days),
         "as_treated": {k: shown(v) for k, v in as_treated(live).items()},
         "answers": answers_readout.summarize(answers, today=now) if answers is not None else None,
+        "draw": draw_census(live),
+        "unrecorded_outcomes": unrecorded,
     }
     for key, section in (("e9", e9), ("weight", weight)):
         if section is not NOT_READ:
@@ -400,6 +431,14 @@ WHERE d.arm_propensities IS NOT NULL
 ORDER BY d.decided_at ASC
 """
 
+# Finished runs since the test began with no offer row: a failed offer write. They are in no arm.
+UNRECORDED_SQL = """
+SELECT count(*) FROM curiosity_run_outcomes o
+WHERE NOT EXISTS (SELECT 1 FROM curiosity_offer_decisions d WHERE d.run_id = o.run_id)
+  AND o.completed_at >= (SELECT min(decided_at) FROM curiosity_offer_decisions
+                         WHERE (arm_propensities->>'replica_order')::float > 0)
+"""
+
 
 def read_pg(dsn: str) -> Optional[list[dict[str, Any]]]:
     conn = open_readonly_connection(dsn, connect_timeout=10, statement_timeout_ms=60_000)
@@ -410,6 +449,18 @@ def read_pg(dsn: str) -> Optional[list[dict[str, Any]]]:
             cur.execute(PG_SQL)
             cols = [c[0] for c in cur.description]
             return [dict(zip(cols, r)) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def read_unrecorded(dsn: str) -> Optional[int]:
+    conn = open_readonly_connection(dsn, connect_timeout=10, statement_timeout_ms=60_000)
+    if conn is None:
+        return None
+    try:
+        with conn.cursor() as cur:
+            cur.execute(UNRECORDED_SQL)
+            return int(cur.fetchone()[0] or 0)
     finally:
         conn.close()
 
@@ -520,6 +571,18 @@ def render(report: dict[str, Any]) -> str:
         per_arm = ", ".join(f"{names[a]} {n}" for a, n in stop["completed_per_arm"].items())
         lines.append(f"Stop rule: started {stop['start']:%Y-%m-%d}, day {stop['days']:.0f} of {STOP_DAYS};"
                      f" completed runs toward {STOP_RUNS_PER_ARM} per arm: {per_arm}.")
+    d = report["draw"]
+    if d["first_unexplained"] is None:
+        lines.append(f"  Assignment: all {d['rows']} runs match the old run-id rule, so the random draw is not live yet. Under"
+                     " that rule Orion could know a run's order before it ran.")
+    else:
+        lines.append(f"  Assignment: the old run-id rule explains all {d['matched_before']} runs before"
+                     f" {d['first_unexplained']:%Y-%m-%d %H:%M} UTC, the first run it does not explain; since then"
+                     f" {d['matched_after']} of {d['after']} match (about a third expected by chance). Before that,"
+                     f" Orion could know a run's order before it ran. The new code was public from {DRAW_PUBLIC_AT:%Y-%m-%d %H:%M} UTC.")
+    if report.get("unrecorded_outcomes"):
+        lines.append(f"  {report['unrecorded_outcomes']} finished runs since the start have no offer row, so no recorded"
+                     " order: they are not in any arm.")
     if prim["read"]:
         lines.append(f"  Stopped because {stop['reason']}. p (replica beats value) = {_num(prim['p'][ARM_VALUE_ORDER], '.4f')},"
                      f" p (replica beats uncertainty) = {_num(prim['p'][ARM_UNCERTAINTY_ORDER], '.4f')}.")
@@ -622,7 +685,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     e9 = build_e9(dsn, three_arm_rows(rows), cut_arg=args.e9_cut, now=now)
     weight_rows = read_weights(dsn)
     report = build_report(rows, answers, now=now, days=args.days, unblind=args.unblind, e9=e9,
-                          weight=weight_report(weight_rows) if weight_rows is not None else None)
+                          weight=weight_report(weight_rows) if weight_rows is not None else None,
+                          unrecorded=read_unrecorded(dsn))
     print(json.dumps(report, indent=1, default=str) if args.json else render(report))
     return 3 if report["needs_juniper"] else 0
 

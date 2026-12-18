@@ -196,8 +196,8 @@ def test_the_live_propensities_give_three_equal_arms():
     assert s.HUB_CURIOSITY_REPLICA_PLAN_DEADLINE_SEC == 90.0
     counts = {ARM_VALUE_ORDER: 0, ARM_REPLICA_ORDER: 0, ARM_UNCERTAINTY_ORDER: 0}
     for i in range(30000):
-        d = draw_offer_arm(f"{i:012x}", value_enabled=True, value_propensity=0.3333, replica_enabled=True,
-                           replica_propensity=0.3333)
+        d = draw_offer_arm(value_enabled=True, value_propensity=0.3333, replica_enabled=True,
+                           replica_propensity=0.3333, u=i / 30000)
         counts[d.arm] += 1
     assert d.propensities[ARM_UNCERTAINTY_ORDER] == pytest.approx(0.3334)
     for n in counts.values():

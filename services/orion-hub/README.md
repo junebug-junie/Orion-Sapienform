@@ -1522,7 +1522,7 @@ order changes, and the prompt describes the order in the same words on every
 arm (`ORDER_SENTENCE` in `orion/curiosity/kickoff_prompt.py`: "a presentation
 choice made before this run, not a recommendation" -- it names no rule, so it
 stays true when the curiosity replica's plan sets the order). Each run draws its
-arm from a deterministic per-run draw (`draw_offer_arm`, `orion/curiosity/value.py`)
+arm at random (`draw_offer_arm`, `orion/curiosity/value.py`; the run's offer row is the only record)
 with P(value) = `HUB_CURIOSITY_VALUE_ORDER_PROPENSITY`, so the orders can be
 compared on real outcomes. The draw has a third band for the curiosity replica
 (`replica_order`, docs/superpowers/specs/2026-11-04-curiosity-replica-design.md),

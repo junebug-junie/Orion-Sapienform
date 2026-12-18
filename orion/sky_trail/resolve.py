@@ -17,7 +17,7 @@ from orion.schemas.sky_dossier import SkyDossierV1, SkyFactV1, SkyHopV1, SkyRowV
 from orion.schemas.temporal_self import split_citing_ref
 from orion.sky_trail.blind import hidden_gap, keeps_arm, scrub
 from orion.sky_trail.db import NoGrant, SkyDb, SkyDbError
-from orion.sky_trail.hops import GENERIC_HOP, HOPS, HopResult, clip_value, detail_of, gap_of, soft_query, source_row
+from orion.sky_trail.hops import GENERIC_HOP, HOPS, HopResult, clip_value, corr_hop, detail_of, gap_of, soft_query, source_row
 from orion.sky_trail.refs import SkyRef, check_shape, parse_sky_ref
 from orion.sky_trail.relations import rel
 from orion.sky_trail.retention import retention_gap
@@ -645,6 +645,18 @@ def _resolve_personality_choice(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
                       label=str(e["event_id"]), source="temporal_self_event.payload_json") for e in events]
     if not events:
         gaps.append(_no_choice_event_gap(lane, at, ctx, gaps))
+    # A read of its own: a view without the column loses only this link, not the whole choice.
+    turn_gaps: list[str] = []
+    corr = (soft_query(ctx.db, f"SELECT correlation_id FROM {rel('personality_choice')} WHERE choice_id = :id",
+                       {"id": ref.id}, turn_gaps) or [{}])[0].get("correlation_id")
+    if corr:
+        # The choice's own experience is not "another" experience of its turn.
+        turn, turn_gaps = corr_hop(corr, events[0]["event_id"] if events else "", ctx.db,
+                                   id_from="personality_choice.correlation_id")
+        trail += turn
+    elif not turn_gaps:
+        turn_gaps = [f"no link to the turn: {lane} choices store no turn id"]
+    gaps += turn_gaps
     words = {_choice_words(o) for o in shown}
     if len(words) < len(shown):
         gaps.append(f"the same words were offered more than once, under different keys: {len(shown)} options, "

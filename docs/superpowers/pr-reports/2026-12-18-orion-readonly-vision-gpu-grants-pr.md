@@ -120,6 +120,6 @@ No restart required. The grants are already applied live.
 
 ## PR link
 
-Filled in after opening.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5372
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -116,6 +116,105 @@ def test_one_slow_column_costs_only_itself():
     assert found == ["public.a.j key curiosity_arm (3 matches)"] and unswept == ["public.b.j"] and rows == 15
 
 
+def test_an_unswept_column_is_tried_once_more_and_a_second_miss_stays_unswept():
+    """Issue #4356: one slow column fails the gate, then the same column passes a minute later."""
+    g = _gate()
+    cols = [("public.a", "j", "", "table"), ("public.b", "j", "", "table")]
+    calls = {"public.a": 0, "public.b": 0}
+
+    def run(sql, full=False):
+        rel = "public.a" if "FROM public.a " in sql else "public.b"
+        calls[rel] += 1
+        if rel == "public.b" and calls[rel] == 1:
+            return False, []
+        if rel == "public.b":
+            return True, ["#rows|4", "arm|2"]
+        return True, ["#rows|3"]
+
+    found, unswept, rows = g.sweep(cols, run, workers=4)
+    assert calls == {"public.a": 1, "public.b": 2}
+    assert unswept == [] and rows == 7
+    assert found == ["public.b.j key arm (2 matches)"]
+
+    calls["public.b"] = 0
+
+    def always_slow(sql, full=False):
+        rel = "public.b" if "FROM public.b " in sql else "public.a"
+        calls[rel] = calls.get(rel, 0) + 1
+        if rel == "public.b":
+            return False, []
+        return True, ["#rows|1"]
+
+    found, unswept, rows = g.sweep(cols, always_slow, workers=4)
+    assert calls["public.b"] == 2 and unswept == ["public.b.j"] and found == [] and rows == 1
+
+
+def test_fold_hides_an_omitted_output_column_and_leaves_the_filter_table():
+    """Issue #5434: SELECT a.id AS renamed FROM a, b WHERE b.id = a.id assesses a, not b."""
+    import base64
+
+    g = _gate()
+    tree = (
+        "({QUERY :rtable ({RANGETBLENTRY :rtekind 0 :relid 9 :relkind v} "
+        "{RANGETBLENTRY :rtekind 0 :relid 9 :relkind v} "
+        "{RANGETBLENTRY :rtekind 0 :relid 10 :relkind r} "
+        "{RANGETBLENTRY :rtekind 0 :relid 11 :relkind r}) "
+        ":targetList ({TARGETENTRY :expr {VAR :varno 3 :varattno 1 :varlevelsup 0} "
+        ":resname renamed :resjunk false}) "
+        ":jointree {FROMEXPR :quals {VAR :varno 4 :varattno 1 :varlevelsup 0}}})"
+    )
+    blob = base64.b64encode(tree.encode()).decode()
+    rows = [
+        f"a|1|public.both|{blob}",
+        "c|1|public.both|aa|1|id|10",
+        "c|1|public.both|aa|2|a_only|10",
+        "c|1|public.both|bb|1|id|11",
+        "c|1|public.both|bb|2|b_only|11",
+        "not a target row",
+    ]
+    hidden, uncovered = g.fold_target_list(
+        ["public.aa.kept"],
+        ["public.both (closed bases not assessed: aa, bb)",
+         "orion_scope.outer (base is a view, not assessed: public.mid)"],
+        rows,
+    )
+    assert hidden == ["public.aa.a_only", "public.aa.kept"]
+    assert uncovered == [
+        "public.both (closed bases not assessed: bb)",
+        "orion_scope.outer (base is a view, not assessed: public.mid)",
+    ]
+    assert g.fold_target_list(["public.aa.kept"], ["leave me"], []) == (["public.aa.kept"], ["leave me"])
+
+
+def test_a_database_error_names_the_database_line():
+    g = _gate()
+
+    class _Boom(Exception):
+        stderr = "ERROR: canceling statement due to statement timeout\n"
+
+    class _BoomBytes(Exception):
+        stderr = b"ERROR: canceling statement due to statement timeout\n"
+
+    assert g._failure_text(_Boom()) == "ERROR: canceling statement due to statement timeout"
+    assert g._failure_text(_BoomBytes()) == "ERROR: canceling statement due to statement timeout"
+    assert g._failure_text(RuntimeError("Command ['docker', 'exec']")).startswith("Command")
+
+
+def test_grants_mode_names_a_readable_relation_no_file_has(capsys):
+    g = _gate()
+    named = {"public.kept"}
+
+    def read(q):
+        return ["public.kept", "public.scratch", "public.pg_stat_statements"]
+
+    assert g.main(["--grants"], read=read, named=named) == 1
+    out = capsys.readouterr().out
+    assert "failed reason=unnamed_grant" in out and "public.scratch" in out
+    assert "pg_stat_statements" not in out
+    assert g.main(["--grants"], read=lambda _q: ["public.kept"], named=named) == 0
+    assert capsys.readouterr().out.strip() == "ok grants"
+
+
 def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
     g = _gate()
     sql = ("GRANT SELECT ON a, b TO writer;\nGRANT SELECT ON c TO orion_readonly;\n"
@@ -128,6 +227,8 @@ def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), fallbac
           view_strip=(), window="closed|0|7", mode="open|7|7", choices="ok", hidden=(), uncovered=(),
           ungranted_scope=()):
     def read(q: str) -> list[str]:
+        if "#targetlist" in q:
+            return []
         if "#uncovered" in q:
             return list(uncovered)
         if "#scope_ungranted" in q:
@@ -379,7 +480,7 @@ def test_a_renamed_view_hides_its_source_columns_and_a_filter_table_does_not():
             cur.execute("CREATE TABLE public.hidden_gate_b (id int, b_only text)")
             cur.execute("""
                 CREATE VIEW public.hidden_gate_both AS
-                  SELECT a.id FROM public.hidden_gate_a a, public.hidden_gate_b b WHERE b.id = a.id
+                  SELECT a.id AS renamed FROM public.hidden_gate_a a, public.hidden_gate_b b WHERE b.id = a.id
             """)
             cur.execute("GRANT SELECT ON public.hidden_gate_both TO orion_readonly")
             cur.execute("CREATE TABLE public.hidden_gate_closed (id int, hole text)")
@@ -471,6 +572,42 @@ def test_a_renamed_view_hides_its_source_columns_and_a_filter_table_does_not():
                        and "hidden_gate_rel" in row for row in rel_lines)
             cur.execute(gate.HIDDEN_COLUMNS_SQL)
             assert "public.hidden_gate_rel.secret" not in {row[0] for row in cur.fetchall()}
+
+            cur.execute("CREATE TABLE public.hidden_gate_expr (id int, body text, secret text)")
+            cur.execute("CREATE TABLE public.hidden_gate_expr_b (id int, noise text)")
+            cur.execute("""
+                CREATE VIEW public.hidden_gate_expr_v AS
+                  SELECT left(a.body, 10) AS chopped
+                    FROM public.hidden_gate_expr a, public.hidden_gate_expr_b b
+                   WHERE b.id = a.id
+            """)
+            cur.execute("GRANT SELECT ON public.hidden_gate_expr_v TO orion_readonly")
+
+            def cover():
+                cur.execute(gate.HIDDEN_COLUMNS_SQL)
+                hidden_rows = [row[0] for row in cur.fetchall()]
+                cur.execute(gate.UNCOVERED_SQL)
+                uncovered_rows = [row[0] for row in cur.fetchall()]
+                cur.execute(gate.TARGET_LIST_SQL)
+                target_rows = [row[0] for row in cur.fetchall()]
+                return gate.fold_target_list(hidden_rows, uncovered_rows, target_rows)
+
+            folded_h, folded_u = cover()
+            assert "public.hidden_gate_a.a_only" in folded_h
+            assert "public.hidden_gate_a.id" not in folded_h
+            assert "public.hidden_gate_b.b_only" not in folded_h
+            assert any(row.startswith("public.hidden_gate_both ") and "hidden_gate_b" in row
+                       and "hidden_gate_a" not in row for row in folded_u)
+            assert "public.hidden_gate_expr.secret" in folded_h
+            assert "public.hidden_gate_expr.id" in folded_h
+            assert "public.hidden_gate_expr.body" not in folded_h
+            assert "public.hidden_gate_expr_b.noise" not in folded_h
+            assert "public.hidden_gate_expr_b.id" not in folded_h
+            assert any("hidden_gate_expr_v" in row and "hidden_gate_expr_b" in row for row in folded_u)
+            assert not any(row.endswith("hidden_gate_expr)") or "hidden_gate_expr," in row for row in folded_u)
+            assert "public.hidden_gate_rel.secret" not in folded_h
+            assert any("hidden_gate_rel_n" in row and "hidden_gate_rel" in row for row in folded_u)
+            assert any("hidden_gate_join_filter" in row for row in folded_u)
     finally:
         conn.rollback()
         conn.close()

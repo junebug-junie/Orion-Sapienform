@@ -198,6 +198,49 @@ def test_a_pronoun_search_keeps_orions_fact_when_shorter_rows_fill_the_cap(no_de
     assert "own_claim_reserved" not in missed.recall.debug
     from app.lived_memory import trace_of
     assert trace_of(got.recall.debug)["own_claim_reserved"] == "person_fact:f-self"
+    # The cap was full of other people's facts: the trace names the one replaced.
+    evicted = got.recall.debug.get("own_claim_evicted")
+    assert evicted and evicted.startswith("person_fact:p")
+    assert evicted not in [s.rec.doc_id for s in got.recall.chosen]
+    assert trace_of(got.recall.debug)["own_claim_evicted"] == evicted
+
+
+def test_a_reservation_with_room_evicts_nothing(no_dense):
+    own = _row("f-self", "they/them", purpose="pronouns", label="Orion", role="self",
+               source_ref="chat_response:abc")
+
+    async def fits(_query, docs):
+        return [2.0 for _ in docs]
+
+    cfg = replace(_cfg(max_lines=4), link_top_k=0)
+    reader = LivedMemoryRecall(FakePool({"person_fact": [own]}), cfg, reranker=fits, clock=lambda: NOW)
+    got = asyncio.run(reader.know("pronouns"))
+    assert "f-self" in [s.rec.record_id for s in got.recall.chosen]
+    assert "own_claim_evicted" not in got.recall.debug
+
+
+def test_no_self_fact_is_not_read_as_the_category_not_named(no_dense):
+    others = [_row(f"p{i}", "she/her", purpose="pronouns", label=f"Person{i}", role="friend") for i in range(3)]
+
+    async def fits(_query, docs):
+        return [2.0 for _ in docs]
+
+    cfg = replace(_cfg(max_lines=4), link_top_k=0)
+    reader = LivedMemoryRecall(FakePool({"person_fact": others}), cfg, reranker=fits, clock=lambda: NOW)
+    got = asyncio.run(reader.know("pronouns"))
+    assert got.recall.debug.get("own_claim_blocked") == "no_self_fact"
+    from app.lived_memory import trace_of
+    assert trace_of(got.recall.debug)["own_claim_blocked"] == "no_self_fact"
+
+
+def test_matching_own_claim_names_each_reason_it_could_not_run(no_dense):
+    _pool, _others, reader = _pronoun_reader()
+    assert reader._matching_own_claim("pronouns", lambda _r: True) == "no_lexical_index"
+    asyncio.run(reader.know("pronouns"))  # snapshot loaded
+    hit = reader._matching_own_claim("pronouns", lambda _r: True)
+    assert not isinstance(hit, str) and hit[0].record_id == "f-self"
+    assert reader._matching_own_claim("lunch", lambda _r: True) is None  # category not named
+    assert reader._matching_own_claim("pronouns", lambda r: r.role != "self") == "self_fact_not_allowed"
 
 
 def test_a_query_that_names_someone_else_does_not_take_their_slot(no_dense):

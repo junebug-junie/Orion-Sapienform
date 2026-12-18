@@ -801,28 +801,43 @@ class LivedMemoryRecall:
         return ranked[:k]
 
     def _matching_own_claim(self, query: str, allowed: Callable[[LivedRecord], bool],
-                            ) -> tuple[LivedRecord, float] | None:
-        """The best self person-fact whose category the query names, or None.
+                            ) -> tuple[LivedRecord, float] | str | None:
+        """The best self person-fact whose category the query names.
+
+        None means only that the query did not name the category. A string says
+        why the check could not run or found the fact out of reach:
+        "no_lexical_index" (no BM25 snapshot yet), "no_self_fact" (no role=self
+        person fact is loaded) or "self_fact_not_allowed" (the query names its
+        category but the caller's filter rejects it). Orion's PR #5467 review,
+        question 2.
 
         Scored over the whole snapshot, not the lexical top-k: the top-k is
         exactly what drops this row (issue #5458)."""
-        if self._bm25 is None:
-            return None
         qtoks = tokenize(query)
         if not qtoks:
+            return None
+        if self._bm25 is None:
+            return "no_lexical_index"
+        own = [i for i, rec in enumerate(self._snapshot)
+               if rec.kind == KIND_PERSON_FACT and rec.role == "self"]
+        if not own:
+            return "no_self_fact"
+        qset = set(qtoks)
+        named = [i for i in own if own_claim_matches(self._snapshot[i], qset)]
+        if not named:
             return None
         weights = {t: NAME_WEIGHT for t in name_tokens(query, self._names)}
         scores = self._bm25.scores(qtoks, weights)
         best: LivedRecord | None = None
         best_s = 0.0
-        qset = set(qtoks)
-        for rec, score in zip(self._snapshot, scores):
-            if score <= 0 or not allowed(rec) or not own_claim_matches(rec, qset):
+        for i in named:
+            rec, score = self._snapshot[i], scores[i]
+            if score <= 0 or not allowed(rec):
                 continue
             if best is None or score > best_s or (score == best_s and rec.doc_id < best.doc_id):
                 best, best_s = rec, float(score)
         if best is None:
-            return None
+            return "self_fact_not_allowed"
         return best, best_s
 
     def _reserve_own_claim(self, chosen: List[Scored], query: str,
@@ -832,6 +847,9 @@ class LivedMemoryRecall:
                            lexical_best: Dict[str, float]) -> List[Scored]:
         own_hit = self._matching_own_claim(query, allowed)
         if own_hit is None:
+            return chosen
+        if isinstance(own_hit, str):
+            debug["own_claim_blocked"] = own_hit
             return chosen
         rec, score = own_hit
         if in_window is not None and not in_window(rec):
@@ -856,6 +874,11 @@ class LivedMemoryRecall:
         chosen = reserve_own_claim(chosen, rec, score, limit=limit)
         if rec.doc_id not in before and any(s.rec.doc_id == rec.doc_id for s in chosen):
             debug["own_claim_reserved"] = rec.doc_id
+            # What the reservation cost: the other person's fact it replaced, if any.
+            # Orion's PR #5467 review, question 1.
+            evicted = sorted(before - {s.rec.doc_id for s in chosen})
+            if evicted:
+                debug["own_claim_evicted"] = evicted[0]
         elif rec.doc_id not in {s.rec.doc_id for s in chosen}:
             # Nothing in the cap may be evicted: episodes, Orion's own facts, or
             # other kinds. own_claim_cap says which.
@@ -1618,12 +1641,15 @@ def trace_of(debug: Dict[str, Any] | None) -> Dict[str, Any]:
         out["recheck_dropped"] = [str(x) for x in d["recheck_dropped"]][:TRACE_MAX_IDS]
     if d.get("own_claim_reserved"):  # #5458: the self fact was kept past the lexical top-k
         out["own_claim_reserved"] = str(d["own_claim_reserved"])[:200]
-    if d.get("own_claim_blocked"):  # other_person, outside_window, nothing_evictable, recheck_dropped, not_served
+    if d.get("own_claim_blocked"):  # other_person, outside_window, nothing_evictable, recheck_dropped,
+        # not_served, no_lexical_index, no_self_fact, self_fact_not_allowed
         out["own_claim_blocked"] = str(d["own_claim_blocked"])[:40]
     if d.get("own_claim_cue"):  # the word that pointed at another person
         out["own_claim_cue"] = str(d["own_claim_cue"])[:40]
     if d.get("own_claim_cap"):  # what filled the cap when nothing could be evicted
         out["own_claim_cap"] = {str(k)[:40]: int(v) for k, v in dict(d["own_claim_cap"]).items()}
+    if d.get("own_claim_evicted"):  # the other person's fact the reservation replaced
+        out["own_claim_evicted"] = str(d["own_claim_evicted"])[:200]
     if d.get("own_claim_dropped"):  # reserved, then removed by the serving gate
         out["own_claim_dropped"] = str(d["own_claim_dropped"])[:200]
     if d.get("rerank_partial"):  # #3662: the deadline stopped the rerank after some chunks

@@ -131,17 +131,22 @@ WITH views AS (
    WHERE v.relkind = 'v'
      AND vn.nspname IN ('public', 'orion_scope')
      AND has_table_privilege('orion_readonly', v.oid, 'SELECT')
-), bases AS (
-  SELECT DISTINCT vi.view_oid, src.oid AS table_oid, src.relname AS table_name
+), deps AS (
+  SELECT DISTINCT vi.view_oid, vi.view_label, src.oid AS src_oid, src.relname AS src_name,
+         src.relkind, sn.nspname AS src_schema, dep.refobjsubid
     FROM views vi
     JOIN pg_rewrite rw ON rw.ev_class = vi.view_oid
     JOIN pg_depend dep ON dep.classid = 'pg_rewrite'::regclass
      AND dep.objid = rw.oid
      AND dep.refclassid = 'pg_class'::regclass
      AND dep.deptype = 'n'
-     AND dep.refobjsubid > 0
-    JOIN pg_class src ON src.oid = dep.refobjid AND src.relkind IN ('r', 'p')
-    JOIN pg_namespace sn ON sn.oid = src.relnamespace AND sn.nspname = 'public'
+    JOIN pg_class src ON src.oid = dep.refobjid AND src.relkind IN ('r', 'p', 'v', 'm')
+    JOIN pg_namespace sn ON sn.oid = src.relnamespace
+     AND sn.nspname IN ('public', 'orion_scope')
+), bases AS (
+  SELECT DISTINCT view_oid, src_oid AS table_oid, src_name AS table_name
+    FROM deps
+   WHERE refobjsubid > 0 AND relkind IN ('r', 'p') AND src_schema = 'public'
 ), paired AS (
   SELECT b.view_oid, b.table_oid
     FROM bases b
@@ -155,20 +160,11 @@ WITH views AS (
       ON one.view_oid = b.view_oid
    WHERE vi.view_name <> b.table_name
 ), other_bases AS (
-  SELECT DISTINCT vi.view_label,
-         sn.nspname || '.' || src.relname AS base_label,
-         src.relkind
-    FROM views vi
-    JOIN pg_rewrite rw ON rw.ev_class = vi.view_oid
-    JOIN pg_depend dep ON dep.classid = 'pg_rewrite'::regclass
-     AND dep.objid = rw.oid
-     AND dep.refclassid = 'pg_class'::regclass
-     AND dep.deptype = 'n'
-     AND dep.refobjsubid > 0
-    JOIN pg_class src ON src.oid = dep.refobjid AND src.relkind IN ('v', 'm')
-    JOIN pg_namespace sn ON sn.oid = src.relnamespace
-     AND sn.nspname IN ('public', 'orion_scope')
-   WHERE src.oid <> vi.view_oid
+  SELECT DISTINCT view_label,
+         src_schema || '.' || src_name AS base_label,
+         relkind
+    FROM deps
+   WHERE refobjsubid > 0 AND relkind IN ('v', 'm') AND src_oid <> view_oid
 )
 """
 HIDDEN_COLUMNS_SQL = _VIEW_MAP_SQL + r"""
@@ -187,19 +183,12 @@ SELECT 'public.' || c.relname || '.' || t.attname  -- #hidden
 """
 UNCOVERED_SQL = _VIEW_MAP_SQL + r"""
 , relation_edges AS (
-  SELECT DISTINCT vi.view_oid, src.oid AS table_oid, src.relname AS table_name
-    FROM views vi
-    JOIN pg_rewrite rw ON rw.ev_class = vi.view_oid
-    JOIN pg_depend dep ON dep.classid = 'pg_rewrite'::regclass
-     AND dep.objid = rw.oid
-     AND dep.refclassid = 'pg_class'::regclass
-     AND dep.deptype = 'n'
-     AND dep.refobjsubid = 0
-    JOIN pg_class src ON src.oid = dep.refobjid AND src.relkind IN ('r', 'p')
-    JOIN pg_namespace sn ON sn.oid = src.relnamespace AND sn.nspname = 'public'
-   WHERE NOT EXISTS (
-         SELECT 1 FROM bases b
-          WHERE b.view_oid = vi.view_oid AND b.table_oid = src.oid)
+  SELECT DISTINCT d.view_oid, d.src_oid AS table_oid, d.src_name AS table_name
+    FROM deps d
+   WHERE d.refobjsubid = 0 AND d.relkind IN ('r', 'p') AND d.src_schema = 'public'
+     AND NOT EXISTS (
+           SELECT 1 FROM bases b
+            WHERE b.view_oid = d.view_oid AND b.table_oid = d.src_oid)
 )
 SELECT line FROM (
   SELECT vi.view_label || ' (closed bases not assessed: ' ||

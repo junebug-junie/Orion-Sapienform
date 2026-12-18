@@ -25,12 +25,15 @@ Issues #4190, #4085, #4123, #4278, #4279, #4280, #4302, #4303. Read-only. Checks
 Exit 0: all clear. Exit 1: prints each problem and the apply commands. Exit 2: could not read the database.
 --columns adds one line per swept column (rule, rows read, result) and a "LABELS" line that says whether any label was
 readable, apart from the grant problems that also make the run fail.
-Every run also prints HIDDEN lines (with --line, a hidden=<n> count): public columns that no read view shows.
-A read view is an orion_scope view, or a public view orion_readonly can select. The source table comes from the
-view definition (pg_depend on the rewrite rule; information_schema.view_table_usage lists the same edges), not
-from a list of names. A view named like its table still counts when it also reads a second table. A view with
-another name counts when that table is its only source (public.bus_fallback_log_meta over bus_fallback_log).
-A column Orion can already select on the table is not listed. They are known blind spots, not a failure.
+Every run also prints HIDDEN lines (with --line, a hidden=<n> count): public columns that no read view on
+that table shows. A read view is one orion_readonly can select, in orion_scope or in public. The source table
+comes from the view definition (pg_depend on the rewrite rule; information_schema.view_table_usage lists the
+same edges), not from a list of names. A view named like its table still counts when it also reads a second
+table. A view with another name counts when that table is its only source (public.bus_fallback_log_meta over
+bus_fallback_log). A column Orion can already select on the table is not listed. hidden=<n> is not a census:
+a closed base the rule does not pair prints as UNCOVERED (uncovered=<n> on --line), not as a column list.
+That is a renamed view with two or more bases, or a second base of a same-named view. Neither line is a failure.
+An orion_scope view orion_readonly cannot select does not count as showing its columns, and it fails the gate.
 --line prints one line for the post-pull log: "ok", "failed reason=<first problem kind> ...", or "skipped
 reason=no_sql_db_on_this_host" on a host whose deploy list has no orion-sql-db (a missing container on athena fails).
 Run: python3 scripts/check_orion_readonly_blind_live.py [--line] [--full] [--columns]
@@ -103,21 +106,23 @@ READABLE_SQL = ("SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_na
                 "AND has_table_privilege('orion_readonly', c.oid, 'SELECT') ORDER BY 1")
 # Known blind spots, not a failure (Orion's review of PR #5372, question 5). A column added to the table later
 # lands here, so a hidden lane shows up as a named gap instead of silence. Run as postgres, which sees every
-# column. "#hidden" marks the query for the test fakes.
-# The source table is whatever the view definition depends on (pg_depend of the rewrite rule). A same-named view
-# covers that table even when the definition also reads a filter table. A differently named view covers its table
-# only when that table is the only one (so a join used as a filter does not mark every other column hidden).
-# A column is listed when no such view shows that name and orion_readonly cannot select it on the table.
-# A summary view over a table Orion can already read is not a blind spot. An output alias still counts as left out.
-HIDDEN_COLUMNS_SQL = r"""
+# column. "#hidden" marks the column query for the test fakes, "#uncovered" the declined-base query.
+# The source table is whatever the view definition depends on (pg_depend of the rewrite rule). A view counts
+# only when orion_readonly can select it. A same-named view covers that table even when the definition also
+# reads a filter table. A differently named view covers its table only when that table is the only one (so a
+# join used as a filter does not mark every other column hidden). A column is listed when no such view shows
+# that name and orion_readonly cannot select it on the table. A summary view over a table Orion can already
+# read is not a blind spot. An output alias still counts as left out. A closed base the rule does not pair
+# is one UNCOVERED line, not a column list.
+_VIEW_MAP_SQL = r"""
 WITH views AS (
-  SELECT v.oid AS view_oid, v.relname AS view_name
+  SELECT v.oid AS view_oid, v.relname AS view_name,
+         vn.nspname || '.' || v.relname AS view_label
     FROM pg_class v
     JOIN pg_namespace vn ON vn.oid = v.relnamespace
    WHERE v.relkind = 'v'
      AND vn.nspname IN ('public', 'orion_scope')
-     AND (vn.nspname = 'orion_scope'
-          OR has_table_privilege('orion_readonly', v.oid, 'SELECT'))
+     AND has_table_privilege('orion_readonly', v.oid, 'SELECT')
 ), bases AS (
   SELECT DISTINCT vi.view_oid, src.oid AS table_oid, src.relname AS table_name
     FROM views vi
@@ -141,7 +146,10 @@ WITH views AS (
     JOIN (SELECT view_oid FROM bases GROUP BY view_oid HAVING count(*) = 1) one
       ON one.view_oid = b.view_oid
    WHERE vi.view_name <> b.table_name
-), shown AS (
+)
+"""
+HIDDEN_COLUMNS_SQL = _VIEW_MAP_SQL + r"""
+, shown AS (
   SELECT DISTINCT p.table_oid, a.attname
     FROM paired p
     JOIN pg_attribute a ON a.attrelid = p.view_oid AND a.attnum > 0 AND NOT a.attisdropped
@@ -152,6 +160,28 @@ SELECT 'public.' || c.relname || '.' || t.attname  -- #hidden
   JOIN pg_attribute t ON t.attrelid = c.oid AND t.attnum > 0 AND NOT t.attisdropped
  WHERE NOT EXISTS (SELECT 1 FROM shown sh WHERE sh.table_oid = t.attrelid AND sh.attname = t.attname)
    AND NOT has_column_privilege('orion_readonly', t.attrelid, t.attname, 'SELECT')
+ ORDER BY 1
+"""
+UNCOVERED_SQL = _VIEW_MAP_SQL + r"""
+SELECT vi.view_label || ' (closed bases not assessed: ' ||
+       string_agg(DISTINCT b.table_name, ', ' ORDER BY b.table_name) || ')'  -- #uncovered
+  FROM views vi
+  JOIN bases b ON b.view_oid = vi.view_oid
+ WHERE NOT has_table_privilege('orion_readonly', b.table_oid, 'SELECT')
+   AND NOT EXISTS (
+         SELECT 1 FROM paired p
+          WHERE p.view_oid = b.view_oid AND p.table_oid = b.table_oid)
+ GROUP BY vi.view_label
+ ORDER BY 1
+"""
+# An orion_scope view with no grant would otherwise look like coverage. It fails the gate instead.
+UNGRANTED_SCOPE_SQL = """
+SELECT 'orion_scope.' || c.relname  -- #scope_ungranted
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE c.relkind = 'v'
+   AND n.nspname = 'orion_scope'
+   AND NOT has_table_privilege('orion_readonly', c.oid, 'SELECT')
  ORDER BY 1
 """
 # Plain text, so the JSON arm sweep does not cover it. position() is not a regex.
@@ -478,7 +508,8 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     detail: list[str] = []
     found, unswept, rows_read = sweep(cols, run_section, full=full, detail=detail) if cols else ([], [], 0)
     if stats is not None:
-        stats.update(columns=len(cols), rows=rows_read, detail=detail, hidden=read(HIDDEN_COLUMNS_SQL))
+        stats.update(columns=len(cols), rows=rows_read, detail=detail, hidden=read(HIDDEN_COLUMNS_SQL),
+                     uncovered=read(UNCOVERED_SQL))
     out += [("arm_key", f"orion_readonly can read an arm key: {f}") for f in found]
     if read(DEFAULT_ACL_SQL) != ["0"]:
         out.append(("default_grant", "a default privilege grants every new public table to orion_readonly"))
@@ -490,6 +521,8 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     for f in GRANT_FILES:
         out += [("grant_missing", f"orion_readonly cannot read {r} ({f.name})")
                 for r in granted_relations(f.read_text()) if r not in readable]
+    out += [("scope_view_ungranted", f"orion_readonly cannot read {v}; an ungranted orion_scope view is not coverage")
+            for v in read(UNGRANTED_SCOPE_SQL)]
     named = named_anywhere() if named is None else named
     out += [("unnamed_grant", f"orion_readonly can read {r}, but no grant file names it")
             for r in sorted(readable - named - PUBLIC_BY_EXTENSION)]
@@ -573,7 +606,7 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
         return 2
     if line_mode:
         cover = (f" columns={stats.get('columns', 0)} rows_read={stats.get('rows', 0)}"
-                 f" hidden={len(stats.get('hidden', []))}")
+                 f" hidden={len(stats.get('hidden', []))} uncovered={len(stats.get('uncovered', []))}")
         print(f"ok{cover}" if not found
               else f"failed reason={found[0][0]} problems={len(found)} first={found[0][1][:160]}{cover}")
         return 1 if found else 0
@@ -587,7 +620,9 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
               f"{stats.get('columns', 0)} columns, {stats.get('rows', 0)} rows read")
     # Not a failure: what the views leave out, so a column added later is a known gap, not silence.
     for column in stats.get("hidden", []):
-        print(f"HIDDEN {column} (no read view shows it)")
+        print(f"HIDDEN {column} (no read view on that table shows it)")
+    for row in stats.get("uncovered", []):
+        print(f"UNCOVERED {row}")
     if not found:
         print("ok orion_readonly: no arm column or arm key readable, no default grant, every grant written down "
               f"({stats.get('columns', 0)} JSON columns, {stats.get('rows', 0)} rows read)")

@@ -125,8 +125,13 @@ def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
 
 
 def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), fallback="0", viewdef="ok",
-          view_strip=(), window="closed|0|7", mode="open|7|7", choices="ok", hidden=()):
+          view_strip=(), window="closed|0|7", mode="open|7|7", choices="ok", hidden=(), uncovered=(),
+          ungranted_scope=()):
     def read(q: str) -> list[str]:
+        if "#uncovered" in q:
+            return list(uncovered)
+        if "#scope_ungranted" in q:
+            return list(ungranted_scope)
         if "#hidden" in q:
             return list(hidden)
         if "orion_scope.personality_choice" in q:
@@ -163,7 +168,7 @@ def test_gate_passes_when_all_clear(capsys):
     read, run = _fake([], readable=sorted(rel))
     assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
     assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
-    assert capsys.readouterr().out.strip().splitlines()[-1] == "ok columns=1 rows_read=1 hidden=0"
+    assert capsys.readouterr().out.strip().splitlines()[-1] == "ok columns=1 rows_read=1 hidden=0 uncovered=0"
 
 
 def test_gate_skips_only_where_no_sql_db_should_run(capsys):
@@ -297,11 +302,11 @@ def test_hidden_columns_are_listed_but_never_fail_the_gate(capsys):
         "public.gpu_pool_leases.new_lane", "public.bus_fallback_log.payload"])
     assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
     out = capsys.readouterr().out
-    assert "HIDDEN public.gpu_pool_leases.new_lane (no read view shows it)" in out
-    assert "HIDDEN public.bus_fallback_log.payload (no read view shows it)" in out
+    assert "HIDDEN public.gpu_pool_leases.new_lane (no read view on that table shows it)" in out
+    assert "HIDDEN public.bus_fallback_log.payload (no read view on that table shows it)" in out
     assert "FAIL" not in out
     assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
-    assert capsys.readouterr().out.strip() == "ok columns=1 rows_read=1 hidden=2"
+    assert capsys.readouterr().out.strip() == "ok columns=1 rows_read=1 hidden=2 uncovered=0"
 
 
 def test_hidden_columns_follow_the_view_definition_not_a_hand_list():
@@ -309,6 +314,23 @@ def test_hidden_columns_follow_the_view_definition_not_a_hand_list():
     sql = _gate().HIDDEN_COLUMNS_SQL
     assert "pg_depend" in sql and "#hidden" in sql
     assert "bus_fallback_log" not in sql and "viewname =" not in sql
+    assert "has_table_privilege('orion_readonly', v.oid, 'SELECT')" in sql
+
+
+def test_an_uncovered_base_is_named_and_an_ungranted_scope_view_fails(capsys):
+    """Orion's review of PR #5401: a declined base is a line, and an ungranted orion_scope view is not coverage."""
+    g = _gate()
+    rel = _all_granted()
+    line = "orion_scope.memory_crystallizations (closed bases not assessed: aitown_chat_history_log)"
+    read, run = _fake([], readable=sorted(rel), uncovered=[line])
+    assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
+    out = capsys.readouterr().out
+    assert f"UNCOVERED {line}" in out
+    assert "FAIL" not in out
+    read, run = _fake([], readable=sorted(rel), ungranted_scope=["orion_scope.left_out"])
+    assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+    failed = capsys.readouterr().out
+    assert "FAIL orion_readonly cannot read orion_scope.left_out; an ungranted orion_scope view is not coverage" in failed
 
 
 def test_a_renamed_view_hides_its_source_columns_and_a_filter_table_does_not():
@@ -337,6 +359,10 @@ def test_a_renamed_view_hides_its_source_columns_and_a_filter_table_does_not():
             cur.execute("GRANT SELECT ON public.hidden_gate_meta TO orion_readonly")
             cur.execute("CREATE TABLE public.hidden_gate_same (id int, extra text)")
             cur.execute("CREATE VIEW orion_scope.hidden_gate_same AS SELECT id FROM public.hidden_gate_same")
+            cur.execute(gate.HIDDEN_COLUMNS_SQL)
+            before_grant = {row[0] for row in cur.fetchall()}
+            assert "public.hidden_gate_same.extra" not in before_grant
+            cur.execute("GRANT SELECT ON orion_scope.hidden_gate_same TO orion_readonly")
             cur.execute("CREATE TABLE public.hidden_gate_join_main (id int, kept text, dropped text)")
             cur.execute("CREATE TABLE public.hidden_gate_join_filter (window_id text, closes_at timestamptz, noise text)")
             cur.execute("""
@@ -345,6 +371,7 @@ def test_a_renamed_view_hides_its_source_columns_and_a_filter_table_does_not():
                   CROSS JOIN (SELECT EXISTS (SELECT 1 FROM public.hidden_gate_join_filter f
                                               WHERE f.closes_at > now()) AS hidden) h
             """)
+            cur.execute("GRANT SELECT ON orion_scope.hidden_gate_join_main TO orion_readonly")
             cur.execute("CREATE TABLE public.hidden_gate_a (id int, a_only text)")
             cur.execute("CREATE TABLE public.hidden_gate_b (id int, b_only text)")
             cur.execute("""
@@ -382,8 +409,16 @@ def test_a_renamed_view_hides_its_source_columns_and_a_filter_table_does_not():
                  WHERE view_schema = 'public' AND view_name = 'hidden_gate_meta' AND table_schema = 'public'
             """)
             assert {row[0] for row in cur.fetchall()} == {"hidden_gate_src"}
+            cur.execute(gate.UNCOVERED_SQL)
+            uncovered = [row[0] for row in cur.fetchall()]
+            assert any(row.startswith("public.hidden_gate_both ") and "hidden_gate_a" in row and "hidden_gate_b" in row
+                       for row in uncovered)
+            assert any("hidden_gate_join_filter" in row for row in uncovered)
+            assert not any("hidden_gate_src" in row or "hidden_gate_same" in row for row in uncovered)
 
             cur.execute("CREATE VIEW orion_scope.hidden_gate_src AS SELECT id, body, secret FROM public.hidden_gate_src")
+            assert "public.hidden_gate_src.secret" in hidden()
+            cur.execute("GRANT SELECT ON orion_scope.hidden_gate_src TO orion_readonly")
             assert "public.hidden_gate_src.secret" not in hidden()
             cur.execute("DROP VIEW orion_scope.hidden_gate_src")
             cur.execute("REVOKE SELECT ON public.hidden_gate_meta FROM orion_readonly")

@@ -6,6 +6,7 @@ from orion.embodiment.speech import (
     is_partner_echo,
     is_self_repeat,
     latest_partner_line,
+    partner_echo_overlap,
     should_speak,
 )
 from orion.schemas.embodiment import WorldPerceptionV1
@@ -123,6 +124,39 @@ def test_partner_echo_catches_a_copied_line_and_spares_a_real_answer():
         "orion",
     ) is False
     assert is_self_repeat(sofia, p, "orion") is False
+
+
+def test_opener_does_not_require_a_nearby_place():
+    # Issue #4991: "one concrete thing nearby" made every opener name the
+    # same landmark. The Nearby list stays as reference. It is not the subject.
+    p = _perception_in_convo()
+    p.active_conversation["messages"] = []
+    p.nearby_landmarks = [
+        {"name": "campfire", "position": {"x": 2.0, "y": 0.0}, "distance": 2.0, "is_visible": True},
+    ]
+    prompt = build_speech_prompt(p, "orion")
+    assert "Say your opening line to Juniper" in prompt
+    assert "Nearby: campfire.\n" in prompt
+    assert "one concrete" not in prompt
+    assert "something you can see nearby" not in prompt
+    assert "A nearby place is optional, not the subject." in prompt
+
+
+def test_partner_echo_posts_a_denial_and_still_drops_a_copy():
+    # Issue #5016: inserting "not" scores 6/7, over the 0.7 copy cut.
+    p = _perception_in_convo()
+    line = "the mesh hum is fine orion"
+    p.active_conversation["messages"] = [{"author": "Sofia", "text": line}]
+    denial = "the mesh hum is not fine orion"
+    assert partner_echo_overlap(denial, p, "orion") >= 0.7
+    assert is_partner_echo(denial, p, "orion") is False
+    assert is_partner_echo("the mesh hum isn't fine orion", p, "orion") is False
+    assert is_partner_echo(line, p, "orion") is True
+    swapped = "you think the mesh hum is fine now"
+    p.active_conversation["messages"] = [
+        {"author": "Sofia", "text": "i think the mesh hum is fine now"},
+    ]
+    assert is_partner_echo(swapped, p, "orion") is True
 
 
 def test_partner_echo_after_a_question_is_exact_only():

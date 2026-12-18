@@ -40,7 +40,7 @@ The curiosity findings letter stays a different letter. issue #5340.
 
 ## What this changes
 
-Juniper can open the chore board and see a card in Done after its draft pull request merges, including when the issue has closed. Hub writes one chore row, verdict `done`. The inner sky and the daily letter's organ roundup read that stored row. They do not wait on the verdict list. The chronicle does: an image that does not know `done` skips that one item while it folds. This patch logs that skip. durable-runs has to be deployed with Hub, or before it, or a watermark that passes first misses the fold. A second look does not write a second row. A pull request in another repo stays In review.
+Juniper can open the chore board and see a card in Done after its draft pull request merges, including when the issue has closed. Hub writes one chore row, verdict `done`. That row keeps GitHub's merge time and the time of the board read that wrote it. The sky still uses the merge time. The inner sky and the daily letter's organ roundup read that stored row. They do not wait on the verdict list. The chronicle does: an image that does not know `done` skips that one item while it folds. This patch logs that skip. durable-runs has to be deployed with Hub, or before it, or a watermark that passes first misses the fold. A second look does not write a second row. A pull request in another repo stays In review.
 
 ## What this does not do
 

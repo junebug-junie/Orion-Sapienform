@@ -1,0 +1,112 @@
+## Why this exists
+
+The chat-row merge walks every column. A later JSON column that forgets to store a missing value as a real empty field would block the message's id again. The test that was merged only names the two columns that exist today, so that later column would pass. The merged report also still says the writer is not deployed. The writer was rebuilt at 2026-12-18 05:17:30 UTC.
+
+## The broader arc
+
+Rest mode: a machine can be turned off on purpose, the button goes through cortex, and Orion is told. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`. Issue #5233 is the live proof of one press. PR #5385 made a missing link store as empty so the real one can land. This is the guard that stops the same hole opening on the next JSON column. Real power off and on is still not built.
+
+## What came before
+
+- PR #5385 (merged, commit ec74cdcde) made a missing `client_meta` and `spark_meta` store as SQL NULL. The test that enumerates every JSON column was committed after that merge and is not on main.
+- PR #1651 (merged) made one chat row out of three events, and a later event fills only what is still empty. A JSON null counts as filled.
+
+## Related tickets
+
+- One live rest press is still unproved. The writer is rebuilt and no new chat row exists yet. Juniper presses Rest, or replies to one of Orion's outreach messages. The row ids get filed on the issue: issue #5233.
+- The 715 older rows stay wrong. The timeline does not say which chat row gets which rest id, and the reply ids need a column the read-only role cannot see: issue #5388.
+- Chat envelopes published while the writer is down are still not kept: issue #3935.
+
+## What this changes
+
+The test fails if any JSON column on either chat table stores a missing value as JSON null. The old report no longer says the running writer still has the bug.
+
+## What this does not do
+
+- It does not deploy or restart anything. The running writer already has the binding from PR #5385. It does not have this test.
+- It does not write a new chat row, press Rest, or reply to an outreach message.
+- It does not repair the 715 older rows, and it does not close issue #5233.
+- It does not prove the live link. No chat row exists since 2026-12-18 05:17:30 UTC.
+
+## Summary
+
+- `test_jsonb_columns_bind_a_missing_value_as_sql_null` walks every JSONB column on both chat models and requires `none_as_null`.
+- It still requires `client_meta` and `spark_meta` to be among those columns, and the two tables to carry the same set.
+- The merged report's deploy sentence now names 2026-12-18 05:17:30 UTC.
+
+## Outcome moved
+
+A new JSON column on the chat row cannot ship without the empty-field binding.
+
+## Current architecture
+
+`_chat_history_conflict_updates` applies `coalesce` to every column of the row. Only string columns get `nullif`. JSON columns need `none_as_null` or Python None becomes the JSON value null, which `coalesce` keeps.
+
+## Architecture touched
+
+One writer test and one sentence in the merged report. No schema, bus, or env change.
+
+## Files changed
+
+- `services/orion-sql-writer/tests/test_aitown_chat_history_dual_write.py`: every JSONB column, not a fixed pair
+- `docs/superpowers/pr-reports/2026-12-18-chat-row-client-meta-pr.md`: the deploy sentence
+- `docs/superpowers/pr-reports/2026-12-18-chat-row-jsonb-guard-pr.md`: this report
+
+## Schema / bus / API changes
+
+- Added: none
+- Removed: none
+- Renamed: none
+- Behavior changed: none in the writer. The running binding is unchanged.
+- Compatibility notes: none
+
+## Env/config changes
+
+- Added keys: none
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: no
+- local `.env` synced: not needed
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+/mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest -q \
+  tests/test_aitown_chat_history_dual_write.py::TestMirrorTableSchemaParity
+4 passed in 3.35s
+```
+
+## Evals run
+
+```text
+No eval covers this flag. The unit test is the check.
+```
+
+## Docker/build/smoke checks
+
+```text
+None. The running writer was not rebuilt for this change.
+```
+
+## Review findings fixed
+
+- Finding: the merged test names only `client_meta` and `spark_meta`, so a third JSONB column would not be checked.
+  - Fix: the test enumerates every JSONB column on both models.
+  - Evidence: the parity class passed, 4 tests, in 3.35s. This session did not remove the flag and re-run.
+
+## Restart required
+
+```text
+Not run. This change is a test and a report sentence.
+```
+
+## Risks / concerns
+
+- Severity: low.
+- Concern: the running image was built from main before this test. The binding is in that image. The enumeration is not.
+- Mitigation: this pull request. Issue #5233 stays open until a new row carries the link.
+
+## PR link
+
+Filled in after the pull request opens.

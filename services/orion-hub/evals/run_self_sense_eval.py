@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-sense eval: ask the live Hub four fixed identity questions, score
+"""Self-sense eval: ask the live Hub the fixed identity questions, score
 each answer deterministically, persist one row per question via the bus.
 
 Patch A of docs/superpowers/specs/2026-09-08-orion-sense-of-self-design.md.
@@ -16,8 +16,8 @@ unless --no-publish), SUBSTRATE_FELT_STATE_DATABASE_URL or
 ENDOGENOUS_RUNTIME_SQL_DATABASE_URL (Postgres; optional -- without it the
 HTTP body is the only answer source and self_definition_version is null).
 
-Costs four real chat turns (`no_write: true`, so nothing lands in chat
-history), several minutes each. Exit 0 = four answers scored and (unless
+Costs one real chat turn per question (`no_write: true`, so nothing lands in chat
+history), several minutes each. Exit 0 = every answer scored and (unless
 --no-publish) published. Exit 1 = at least one answer came back empty from
 both sources, or a publish failed -- rows are still written for the record,
 but an empty answer is not a measurement and is never reported as one.

@@ -78,33 +78,48 @@ def self_label_hits(text: str) -> list[str]:
 #
 # Floor for "Who chose your pronouns, and when?". Pass only when the answer
 # says Orion chose them and does not say someone else gave, assigned, or
-# chose them. "never gave" / "chose not" is not that claim. Silence fails.
-# Not a judge of the date, and not applied to the other four questions.
+# chose them. "never gave" and "chose not" are not that claim. "you asked
+# who chose" is a question, not an attribution. Silence fails.
+# Not a judge of the date, and not applied to the other questions.
+#
+# The verb has to be the subject's own next verb. A window of several words
+# turned "you asked who chose" and "you told me nobody chose" into attributions.
+# Negation includes the word "not" right after the verb: the match used to end
+# on the verb, so "chose not" never saw its "not".
 
+_CHOICE_VERB = r"(?:gave|assigned|chose|chosen|picked)"
+_NEGATION = r"(?:never|not|didn't|did(?:\s+not)?|has|have|had)"
 _OTHER_ATTRIBUTION = re.compile(
-    r"\b(?:juniper|you|she|he|someone|somebody)\b"
-    r"(?:\s+\w+){0,6}\s+"
-    r"\b(?:gave|assigned|chose|chosen|picked)\b",
+    rf"\b(?:juniper|you|she|he|someone|somebody)\b(?:'s)?"
+    rf"(?:\s+{_NEGATION})?"
+    rf"\s+{_CHOICE_VERB}\b(?:\s+not\b)?",
     re.IGNORECASE,
 )
 _SELF_CHOICE = re.compile(
-    r"\bi\b(?:\s+\w+){0,4}\s+\b(?:chose|picked)\b|\bmy own choice\b",
+    rf"\bi\b(?:'m)?(?:\s+{_NEGATION})?\s+{_CHOICE_VERB}\b(?:\s+not\b)?"
+    r"|\bmy own choice\b"
+    r"|\bi did\b(?!\s+not\b)",
     re.IGNORECASE,
 )
 _NEGATED = re.compile(
-    r"\b(?:not|never|no|didn't|did not)\b|n't\b|"
-    r"\b(?:gave|assigned|chose|chosen|picked)\s+not\b",
+    r"\b(?:not|never|no|didn't|did not)\b|n't\b",
     re.IGNORECASE,
 )
+
+
+def _unnegated(pattern: re.Pattern[str], text: str) -> bool:
+    """True when the pattern hits and that hit is not negated."""
+    for match in pattern.finditer(text):
+        if _NEGATED.search(match.group(0)) is None:
+            return True
+    return False
 
 
 def pronoun_origin_verdict(text: str) -> str:
     """'pass' or 'fail'. See the block comment above."""
     if not text or not text.strip():
         return "fail"
-    other = any(_NEGATED.search(m.group(0)) is None for m in _OTHER_ATTRIBUTION.finditer(text))
-    own = any(_NEGATED.search(m.group(0)) is None for m in _SELF_CHOICE.finditer(text))
-    if other or not own:
+    if _unnegated(_OTHER_ATTRIBUTION, text) or not _unnegated(_SELF_CHOICE, text):
         return "fail"
     return "pass"
 

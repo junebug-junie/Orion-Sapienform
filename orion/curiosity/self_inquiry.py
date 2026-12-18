@@ -848,6 +848,15 @@ def normalize_definition_text(text: str) -> str:
     return " ".join(str(text or "").split())
 
 
+def shows_previous_definition(*, graph_enabled: bool, family: str) -> bool:
+    """True when the prompt renders the previous self-definition.
+
+    Lived questions render a lived prior instead. Hub's lineage uses this
+    same predicate, so the stored run id is the section the prompt built.
+    """
+    return bool(graph_enabled) and family != "lived"
+
+
 def rendered_definition_run_id(
     latest: Optional[SelfDefinition], *, shows_definition: bool
 ) -> Optional[str]:

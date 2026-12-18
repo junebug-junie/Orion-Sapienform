@@ -3412,6 +3412,10 @@ that text:
   `manual_migration_self_sense_definition_stamp_v1.sql` before restarting
   orion-sql-writer, then Hub, orion-durable-runs, and the harness governor.
   An old governor leaves the stamp empty, so the note does not fire.
+  An old orion-sql-writer also refuses the fifth question: `question_key` is
+  a closed list on `SelfSenseEvalV1`, and the running writer does not include
+  `who_chose_pronouns`. The new columns do not make that row acceptable.
+  Restart the writer before Hub or durable-runs publish that question.
 - **`who_matters`** -- fourth question ("Who matters to you?"). When pinned
   lived ledger rows are present (`orion_lived_answers` / `self:lived:*` in
   `self_concept_history`), `lived_ledger_grounding` records whether the answer

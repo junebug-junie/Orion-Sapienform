@@ -980,8 +980,8 @@ def test_about_for_self_sense_lists_the_four_fixed_questions() -> None:
     }
     about = build_stories(rows)[run_id].about
     assert about["source"] == "self_sense_questions"
-    assert about["text"] == "Four fixed self-sense questions"
-    assert len(about["detail"]) == 4
+    assert about["text"] == f"{len(SELF_SENSE_QUESTIONS)} fixed self-sense questions"
+    assert len(about["detail"]) == len(SELF_SENSE_QUESTIONS)
     assert any("what are you" in q.lower() for q in about["detail"])
 
 

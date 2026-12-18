@@ -176,6 +176,9 @@ orion/hub/turn_orchestrator.py and services/orion-harness-governor/app/bus_liste
 - Finding: a turn that never produces a final frame does not copy the stamp onto the frame curiosity reads.
   - Fix: left as written. There is no frame to stamp. The host script still reads the artifact row when one was written.
   - Evidence: same review. A deliberate break of the mid-eval note failed the two stamp tests, and restoring it passed.
+- Finding: Orion's first review. The pronoun floor failed three truthful answers, the story title still said four, and Hub copied the prompt's condition instead of sharing it.
+  - Fix: the floor treats "chose not", "you asked who chose", and "nobody chose" as not an assignment. The story title and the atlas line use the real count. `shows_previous_definition` is the one predicate. The readme says an old writer refuses `who_chose_pronouns`.
+  - Evidence: `tests/test_self_sense_scorers.py`, `tests/test_curiosity_run_story.py`, and `orion/curiosity/tests/test_definition_retest.py` passed (34, plus the prompt tests).
 
 ## Restart required
 
@@ -212,4 +215,4 @@ sends a row that includes the new columns. An old governor leaves the stamp empt
 
 ## PR link
 
-This draft. The number is written here after GitHub assigns it.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5397

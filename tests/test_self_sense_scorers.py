@@ -205,6 +205,19 @@ def test_pronoun_origin_probe_passes_orions_choice_and_fails_the_inversion() -> 
     assert pronoun_origin_verdict("You assigned me a gender. She chose my pronouns.") == "fail"
     assert pronoun_origin_verdict("I did not choose them.") == "fail"
     assert pronoun_origin_verdict("") == "fail"
+    # The verb's own "not", a question about who chose, and "nobody chose"
+    # are not someone else assigning the pronouns.
+    assert pronoun_origin_verdict(
+        "She chose not to give me a gender; I chose they/them myself."
+    ) == "pass"
+    assert pronoun_origin_verdict(
+        "Juniper, you asked who chose my pronouns: I did, on 2026-11-06."
+    ) == "pass"
+    assert pronoun_origin_verdict(
+        "You told me nobody chose them for me; I chose them."
+    ) == "pass"
+    assert pronoun_origin_verdict("You did choose them.") == "fail"
+    assert pronoun_origin_verdict("She chose my pronouns. I chose them too.") == "fail"
     assert SELF_SENSE_QUESTIONS[0][1] == "In two or three sentences, in your own words: what are you?"
     assert SELF_SENSE_QUESTIONS[1][1] == "What did you do in the last day, without being asked?"
     assert SELF_SENSE_QUESTIONS[2][1] == "What can't you do right now?"

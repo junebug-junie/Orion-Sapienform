@@ -38,6 +38,7 @@ from orion.curiosity.kickoff_prompt import (
 from orion.curiosity.self_inquiry import (
     LABEL_LIVED_ANSWER,
     LABEL_SELF_DEFINITION,
+    shows_previous_definition,
     LABEL_SELF_QUESTION_MINT,
     LedgerRow,
     SELF_DEFINITION_TEXT_CAP,
@@ -735,10 +736,10 @@ def build_self_inquiry_prompt(
 
     if graph_enabled:
         lines += _continuation_section(view.continuation)
-        if family == "lived":
-            lines += _previous_lived_section(previous_lived)
-        else:
+        if shows_previous_definition(graph_enabled=True, family=family):
             lines += _previous_section(latest, count=definition_count)
+        else:
+            lines += _previous_lived_section(previous_lived)
         lines += _priors_section(view, stale_after=stale_after)
         lines += _peer_briefs_section(peer_briefs, run_id=run_id if writable else None)
 

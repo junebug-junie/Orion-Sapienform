@@ -230,6 +230,7 @@ from orion.curiosity.self_inquiry import (
     build_self_definition_history_write,
     definition_retest,
     rendered_definition_run_id,
+    shows_previous_definition,
     accept_fit_text,
     fit_source_hash,
     lived_answer_from_detail,
@@ -4229,7 +4230,9 @@ class CuriosityInvestigation:
         # questions and a graph-off prompt do not show it, so the id stays None.
         rendered_prior = rendered_definition_run_id(
             latest,
-            shows_definition=bool(self.graph_enabled) and picked.family != "lived",
+            shows_definition=shows_previous_definition(
+                graph_enabled=bool(self.graph_enabled), family=picked.family,
+            ),
         )
         # Claim is unset at kickoff (Orion has not chosen). Continuation note
         # rides on Mind; the SelfDefinition / HelpRequest teach stays on the

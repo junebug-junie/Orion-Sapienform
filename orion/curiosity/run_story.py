@@ -998,7 +998,7 @@ def _about_for(
         if not detail:
             detail = [text for _, text in SELF_SENSE_QUESTIONS]
         return {
-            "text": "Four fixed self-sense questions",
+            "text": f"{len(detail)} fixed self-sense questions",
             "detail": detail,
             "source": "self_sense_questions",
             "prior_id": None,

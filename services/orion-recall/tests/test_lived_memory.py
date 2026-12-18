@@ -202,8 +202,8 @@ def test_a_pronoun_search_keeps_orions_fact_when_shorter_rows_fill_the_cap(no_de
 
 def test_a_query_that_names_someone_else_does_not_take_their_slot(no_dense):
     others = [
-        _row("p-amanda" if i == 0 else f"p{i}", "she/her", purpose="pronouns",
-             label="Amanda" if i == 0 else f"Person{i}", role="friend")
+        _row("p-robin" if i == 0 else f"p{i}", "she/her", purpose="pronouns",
+             label="Robin" if i == 0 else f"Person{i}", role="friend")
         for i in range(12)
     ]
     own = _row("f-self", "they/them", purpose="pronouns", label="Orion", role="self",
@@ -214,7 +214,7 @@ def test_a_query_that_names_someone_else_does_not_take_their_slot(no_dense):
 
     cfg = replace(_cfg(max_lines=4), link_top_k=0)
     reader = LivedMemoryRecall(FakePool({"person_fact": others + [own]}), cfg, reranker=fits, clock=lambda: NOW)
-    got = asyncio.run(reader.know("What are Amanda's pronouns"))
+    got = asyncio.run(reader.know("What are Robin's pronouns"))
     assert "person_fact:f-self" not in got.recall.debug.get("candidate_ids", [])
     assert "f-self" not in [s.rec.record_id for s in got.recall.chosen]
     assert got.recall.debug.get("own_claim_blocked") == "other_person"
@@ -234,7 +234,74 @@ def test_episodes_filling_the_cap_say_why_the_claim_stayed_out(no_dense):
         FakePool({"episode_memory": episodes, "person_fact": [own]}), cfg, reranker=fits, clock=lambda: NOW)
     got = asyncio.run(reader.know("pronouns"))
     assert "f-self" not in [s.rec.record_id for s in got.recall.chosen]
-    assert got.recall.debug.get("own_claim_blocked") == "episodes"
+    assert got.recall.debug.get("own_claim_blocked") == "nothing_evictable"
+    assert got.recall.debug.get("own_claim_cap") == {"episode_memory": 4}
+
+
+def _pronoun_reader(max_lines: int = 4):
+    others = [
+        _row(f"p{i}", "she/her", purpose="pronouns", label=f"Person{i}", role="friend")
+        for i in range(12)
+    ]
+    own = _row("f-self", "they/them", purpose="pronouns", label="Orion", role="self",
+               source_ref="chat_response:abc")
+
+    async def fits(_query, docs):
+        return [2.0 for _ in docs]
+
+    pool = FakePool({"person_fact": others + [own]})
+    cfg = replace(_cfg(max_lines=max_lines), link_top_k=0)
+    return pool, others, LivedMemoryRecall(pool, cfg, reranker=fits, clock=lambda: NOW)
+
+
+@pytest.mark.parametrize("query, cue", [
+    ("what are her pronouns", "her"),
+    ("what are his pronouns", "his"),
+    ("what are my wife's pronouns", "wife's"),
+])
+def test_a_relation_query_with_no_name_does_not_take_their_slot(no_dense, query, cue):
+    _pool, _others, reader = _pronoun_reader()
+    got = asyncio.run(reader.know(query))
+    assert "f-self" not in [s.rec.record_id for s in got.recall.chosen]
+    assert got.recall.debug.get("own_claim_blocked") == "other_person"
+    assert got.recall.debug.get("own_claim_cue") == cue
+    assert "own_claim_reserved" not in got.recall.debug
+
+
+@pytest.mark.parametrize("query", ["what are your pronouns", "what are Orion's pronouns", "what's your pronouns"])
+def test_a_query_about_orion_still_reserves(no_dense, query):
+    _pool, _others, reader = _pronoun_reader()
+    got = asyncio.run(reader.know(query))
+    # "Orion" is a name, so that row may rank on its own; either way it is served.
+    assert "f-self" in [s.rec.record_id for s in got.recall.chosen]
+    assert "own_claim_cue" not in got.recall.debug
+    assert got.recall.debug.get("own_claim_blocked") is None
+
+
+def test_a_reserved_row_the_serving_gate_drops_is_not_reported_as_reserved(no_dense):
+    pool, others, reader = _pronoun_reader()
+    first = asyncio.run(reader.know("pronouns"))
+    assert first.recall.debug.get("own_claim_reserved") == "person_fact:f-self"
+    pool.live["person_fact"] = others  # removed after the snapshot was read
+    got = asyncio.run(reader.know("pronouns"))
+    assert "f-self" not in [s.rec.record_id for s in got.recall.chosen]
+    assert "own_claim_reserved" not in got.recall.debug
+    assert got.recall.debug.get("own_claim_blocked") == "recheck_dropped"
+    assert got.recall.debug.get("own_claim_dropped") == "person_fact:f-self"
+    from app.lived_memory import trace_of
+    tr = trace_of(got.recall.debug)
+    assert tr["own_claim_blocked"] == "recheck_dropped" and "own_claim_reserved" not in tr
+
+
+def test_settle_own_claim_keeps_a_row_that_reached_the_turn():
+    from app.lived_memory import Scored, settle_own_claim
+    own = store.record_from_row("person_fact", _row("f-self", "they/them", purpose="pronouns", label="Orion",
+                                                    role="self", source_ref="chat_response:abc"))
+    debug = {"own_claim_reserved": own.doc_id}
+    settle_own_claim(debug, [Scored(rec=own, fit=0.0, score=1.0, lexical=1.0)])
+    assert debug == {"own_claim_reserved": own.doc_id}
+    settle_own_claim(debug, [])
+    assert debug["own_claim_blocked"] == "recheck_dropped" and "own_claim_reserved" not in debug
 
 
 def test_serving_sql_excludes_superseded_rejected_and_expired_memories():

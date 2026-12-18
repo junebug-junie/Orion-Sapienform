@@ -348,6 +348,17 @@ services:
       at: orion/body_atlas/sources.py:SQL_REDUCERS
       why: the body atlas runs its queries through ReadOnlyPsql, which logs in as orion_readonly
         (tests/test_sql_grant_scan.py checks that)
+    - table: public.orion_project_idea
+      at: orion/prime/project_choice.py:IDEAS_SQL
+      why: needs_reader calls horizon_for, which holds the choosing adapter. That tick never
+        runs this query. Prime reads it on the mind role (shared_writers on this table).
+    - table: public.orion_project_idea
+      at: orion/dig/project_shelf.py:TURN_CHANGED_IDEA_SQL
+      why: the same reach. The physiology tick does not ask whether a turn changed an idea.
+        Hub reads that row on its own SELECT.
+    - table: public.orion_project_choice
+      at: orion/prime/intention_sources/project_choice.py:LAST_SHOWN_SQL
+      why: the same reach. The physiology tick does not read the last choice. Hub reads it.
     tables:
     - name: public.physiology_need_relief
       privileges: [INSERT, SELECT]

@@ -610,12 +610,13 @@ class OutreachContext:
     # NOT part of is_empty() below: an empty room with nothing else happening
     # must never be a reason to interrupt Juniper on its own.
     embodied_presence: Optional[Dict[str, Any]] = None
-    # (age_sec, caption) for the newest usable reverie diffusion, or None --
-    # see `_fetch_current_daydream`. Enrichment only, and for the same reason
-    # `embodied_presence` above is: having been daydreaming is never on its
-    # own a reason to interrupt Juniper, so this is deliberately NOT part of
-    # `is_empty()`.
-    daydream: Optional[Tuple[float, str]] = None
+    # (age_sec, caption) or (age_sec, caption, artifact_sha256) for the newest
+    # usable reverie diffusion, or None -- see `_fetch_current_daydream`.
+    # A 2-tuple still works: the sha is optional. Enrichment only, and for the
+    # same reason `embodied_presence` above is: having been daydreaming is never
+    # on its own a reason to interrupt Juniper, so this is deliberately NOT part
+    # of `is_empty()`.
+    daydream: Optional[Tuple] = None
     # Stable id of the daydream caption (``outreach_door_policy.daydream_content_id``), for the
     # "already said" ledger (door policy, 2026-11-10). "" when there is no daydream.
     daydream_id: str = ""
@@ -881,8 +882,8 @@ def _clean_daydream(raw: Any) -> str:
     return text
 
 
-def _fetch_current_daydream() -> Optional[Tuple[float, str]]:
-    """Newest usable reverie-diffusion caption as (age_sec, caption), or None.
+def _fetch_current_daydream() -> Optional[Tuple[float, str, str]]:
+    """Newest usable reverie caption as (age_sec, caption, sha), or None.
 
     Raises on a DB failure; the caller's `_safe` wrapper degrades that to
     None, so an unreachable table just means no daydream block in the
@@ -906,11 +907,16 @@ def _fetch_current_daydream() -> Optional[Tuple[float, str]]:
     would silently re-surface a stale daydream as if it were current.
     `chain_json->>'description'` correctly yields NULL there.
 
-    Only ONE key of `chain_json` is read (`description`; `created_at` is a
-    real table column, not part of the blob). Its siblings
+    Two keys of `chain_json` are read: `description` and `artifact_sha256`.
+    `created_at` is a real table column, not part of the blob. The hash names
+    the painting's bytes; it does not reveal them. The other siblings
     (`context_text`, `self_study_text`, `memory_text`, `prompt`) carry
     Recall-crystallization and self-study seed material and are deliberately
     left alone -- that is a privacy boundary, not an oversight.
+
+    Returns ``(age_sec, caption, sha)``. ``sha`` is "" when the row has no
+    64-hex hash. Callers that still carry a 2-tuple keep working: read the
+    parts through ``_daydream_parts``.
     """
     from scripts.pg_engine import get_engine
 
@@ -924,7 +930,9 @@ def _fetch_current_daydream() -> Optional[Tuple[float, str]]:
             conn.execute(
                 text(
                     """
-                    SELECT created_at, chain_json->>'description' AS description
+                    SELECT created_at,
+                           chain_json->>'description' AS description,
+                           chain_json->>'artifact_sha256' AS artifact_sha256
                     FROM reverie_visual_chain
                     WHERE created_at > now() - make_interval(secs => :max_age)
                     ORDER BY created_at DESC LIMIT :lim
@@ -952,8 +960,52 @@ def _fetch_current_daydream() -> Optional[Tuple[float, str]]:
             created = created.replace(tzinfo=timezone.utc)
         # Clamp: a row stamped slightly ahead of this container's clock must
         # not render as a negative ("-2 minutes ago") age.
-        return max(0.0, (now - created).total_seconds()), caption
+        age = max(0.0, (now - created).total_seconds())
+        raw_sha = str(row.get("artifact_sha256") or "").strip().lower()
+        sha = raw_sha if _SHA256_RE.fullmatch(raw_sha) else ""
+        return age, caption, sha
     return None
+
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _daydream_parts(daydream: Any) -> Tuple[float, str, str]:
+    """(age_sec, caption, sha) from a 2-tuple or a 3-tuple. Sha is "" when absent or not 64 hex."""
+    if not daydream:
+        return 0.0, "", ""
+    age = max(0.0, float(daydream[0]))
+    caption = str(daydream[1] or "")
+    sha = ""
+    if len(daydream) > 2 and daydream[2]:
+        raw = str(daydream[2]).strip().lower()
+        if _SHA256_RE.fullmatch(raw):
+            sha = raw
+    return age, caption, sha
+
+
+def _daydream_is_only_material(ctx: OutreachContext) -> bool:
+    """Choice-off: the daydream is the only thing this tick could speak from."""
+    return bool(ctx.daydream) and not ctx.open_prior_previews and not ctx.curiosity_summaries
+
+
+def _sole_daydream_topic(topics: Sequence[Any]) -> Any:
+    """The one shown topic, when it is a daydream that names a painting. Else None."""
+    if len(topics) != 1:
+        return None
+    topic = topics[0]
+    if getattr(topic, "kind", "") != "daydream":
+        return None
+    if not getattr(topic, "artifact_sha256", ""):
+        return None
+    return topic
+
+
+def _sending_daydream(chosen: Any, topics: Sequence[Any], ctx: OutreachContext) -> bool:
+    """True when the message about to go out is about the daydream, not another topic."""
+    if chosen is not None:
+        return getattr(chosen, "kind", "") == "daydream"
+    return not topics and _daydream_is_only_material(ctx)
 
 
 def _daydream_age_phrase(age_sec: float) -> str:
@@ -1412,7 +1464,7 @@ def build_outreach_prompt(
         # Named as Orion's own, explicitly, on purpose: without that framing a
         # bare image description reads like something Juniper sent, and the
         # generated outreach thanks her for a picture she never shared.
-        age_sec, caption = ctx.daydream
+        age_sec, caption, _sha = _daydream_parts(ctx.daydream)
         lines.append(
             f"What you were picturing on your own {_daydream_age_phrase(age_sec)} -- "
             f"your reverie diffusions generate an image from whatever you are "
@@ -1670,10 +1722,14 @@ class EndogenousOutreach:
         # (HUB_ENDOGENOUS_OUTREACH_CHOICE_ENABLED, HUB_ENDOGENOUS_OUTREACH_CHOICE_MAX_OPTIONS).
         choice_enabled: bool = False,
         choice_max_options: int = 4,
+        # Attach the daydream's painting when this tick speaks about that daydream.
+        # On. Settings pass ORION_OUTREACH_DAYDREAM_IMAGE. False leaves the caption-only tick.
+        daydream_image: bool = True,
     ) -> None:
         self.enabled = enabled
         self.choice_enabled = bool(choice_enabled)
         self.choice_max_options = int(choice_max_options)
+        self.daydream_image = bool(daydream_image)
         # Other doors' pending material offered as tick topics (main.py appends the readings
         # door's ``outreach_topics``). Each returns a list of ``outreach_choice.OutreachTopic``.
         self.topic_sources: List[Callable[[], Any]] = []
@@ -2204,7 +2260,7 @@ class EndogenousOutreach:
 
         topics: List[Any] = []
         if ctx.daydream and ctx.daydream_id:
-            age_sec, caption = ctx.daydream
+            age_sec, caption, sha = _daydream_parts(ctx.daydream)
             topics.append(OutreachTopic(
                 subject=ctx.daydream_id,
                 kind="daydream",
@@ -2215,6 +2271,7 @@ class EndogenousOutreach:
                     f"image from whatever you are thinking about, then look at what came out. It is "
                     f"yours, not something Juniper showed you; do not just describe it back: {caption}"
                 ),
+                artifact_sha256=sha,
             ))
         for source in list(self.topic_sources):
             try:
@@ -2620,9 +2677,17 @@ class EndogenousOutreach:
             from orion.cognition.recall_query import cap_retrieval_query
 
             retrieval_query = cap_retrieval_query("; ".join(t.option_text for t in topics)) or retrieval_query
+        # The picture goes on the generate only when the daydream is the only thing
+        # this tick can speak about. Among several topics the pick is not known yet,
+        # and a re-post before that pick would burn the once-ever cap on a message
+        # about something else. That case looks again after the pick, below.
+        frame, prompt, gen_extra, shown, looked_before = await self._picture_before_generate(
+            ctx, topics, prompt, correlation_id,
+        )
         raw_text, gen_debug = await self._generate(
             prompt, session_id, correlation_id,
             **({"retrieval_query": retrieval_query} if retrieval_query else {}),
+            **({"payload_extras": gen_extra} if gen_extra else {}),
         )
         # _generate() may have fallen back to a SECOND attempt on a fresh
         # correlation_id (agent-lane timeout -> chat retry, see its own
@@ -2632,16 +2697,25 @@ class EndogenousOutreach:
         # to the original local var for callers/tests that stub _generate()
         # and never set this key.
         correlation_id = str(gen_debug.get("correlation_id") or correlation_id)
+
+        def finish(result: Dict[str, Any]) -> Dict[str, Any]:
+            # ``frame`` and ``correlation_id`` are the ones this tick settled on, including a
+            # re-post that happened after the pick. A re-post's cap row was written before the
+            # generate; this row is the outcome, and it still carries the attach.
+            row = frame.decision(correlation_id) if frame is not None else None
+            if row:
+                result = {**result, "attach": row}
+            return self._record(
+                result, forced=force, tension_reason=tension_reason, grounding=grounding,
+            )
+
         # Strip here as well as in _generate: this is where the ship/drop
         # decision is made, so whitespace-only output must not slip past on the
         # assumption that the producer already normalized it.
         text = str(raw_text or "").strip()
         if not text:
-            return self._record(
+            return finish(
                 {"outreach": False, "reason": "empty_generation", "generation": gen_debug},
-                forced=force,
-                tension_reason=tension_reason,
-                grounding=grounding,
             )
         # The choice point: which topic Orion picked, or none. Fields every later row of this
         # tick carries (the subject ledger reads ``choice`` back; the readings door reads
@@ -2655,28 +2729,21 @@ class EndogenousOutreach:
                 tension_reason=tension_reason,
                 care_promoted=bool(isinstance(economy_now, dict) and economy_now.get("care_promoted")))
             if early is not None:
-                return self._record({**choice_fields, **early, "generation": gen_debug}, forced=force,
-                                    tension_reason=tension_reason, grounding=grounding)
+                return finish({**choice_fields, **early, "generation": gen_debug})
         elif is_pass_response(text):
-            return self._record(
+            return finish(
                 {"outreach": False, "reason": "orion_passed", "pass_shape": pass_shape(text),
                  "generation": gen_debug},
-                forced=force,
-                tension_reason=tension_reason,
-                grounding=grounding,
             )
         # Door policy (2026-11-10): the composer says why this is for Juniper on its last line.
         # Missing or empty -> not sent. Checked here, before the vocabulary guard reads the body.
         text, why_juniper = split_why_juniper(text)
         if text and is_pass_response(text):
             # "... PASS" then a Why Juniper line: the line hid the trailing PASS (review finding).
-            return self._record(
+            return finish(
                 {**choice_fields, "outreach": False,
                  "reason": ORION_DECLINED_REASON if topics else "orion_passed",
                  "pass_shape": pass_shape(text), "generation": gen_debug},
-                forced=force,
-                tension_reason=tension_reason,
-                grounding=grounding,
             )
         # The chosen read's finding ids go on the rows the readings door counts as told (sent,
         # no_why_juniper) and on no other row: a tick compose failure is not that door's failure.
@@ -2684,12 +2751,9 @@ class EndogenousOutreach:
         if chosen_topic is not None and getattr(chosen_topic, "finding_ids", None):
             told_fields = {"finding_ids": list(chosen_topic.finding_ids), "seed_id": chosen_topic.seed_id}
         if not why_juniper or not text:
-            return self._record(
+            return finish(
                 {**choice_fields, **told_fields, "outreach": False, "reason": NO_WHY_JUNIPER_REASON,
                  "generation": gen_debug},
-                forced=force,
-                tension_reason=tension_reason,
-                grounding=grounding,
             )
 
         # Closed-vocabulary grounding guard (2026-09-08) -- see module
@@ -2709,7 +2773,7 @@ class EndogenousOutreach:
             + ([chosen_topic.option_text] if chosen_topic is not None else []),
         )
         if offending_terms:
-            return self._record(
+            return finish(
                 {
                     **choice_fields,
                     "outreach": False,
@@ -2717,9 +2781,6 @@ class EndogenousOutreach:
                     "generation": gen_debug,
                     "offending_terms": offending_terms,
                 },
-                forced=force,
-                tension_reason=tension_reason,
-                grounding=grounding,
             )
 
         # Re-gate immediately before delivery. Generation is a bus RPC bounded
@@ -2748,17 +2809,37 @@ class EndogenousOutreach:
                 blocked_now,
                 len(text),
             )
-            return self._record(
+            return finish(
                 {
                     **choice_fields,
                     "outreach": False,
                     "reason": f"{blocked_now}_after_generation",
                     "generation": gen_debug,
                 },
-                forced=force,
-                tension_reason=tension_reason,
-                grounding=grounding,
             )
+
+        # Delivery is certain. One helper looks (only if this tick has not already),
+        # rewrites when a picture comes back, and decides what the message records.
+        picture = await self._picture_after_pick(
+            frame=frame, shown=shown, looked_before=looked_before, ctx=ctx, topics=topics,
+            chosen_topic=chosen_topic, prompt=prompt, text=text, why_juniper=why_juniper,
+            gen_debug=gen_debug, correlation_id=correlation_id, retrieval_query=retrieval_query,
+            tension_reason=tension_reason, compose_started_at=compose_started_at,
+            session_id=session_id,
+        )
+        frame = picture["frame"]
+        if picture["drop"]:
+            return finish(
+                {**choice_fields, "outreach": False,
+                 "reason": f"{picture['reason']}_after_generation",
+                 "generation": picture["debug"]},
+            )
+        text = picture["text"]
+        why_juniper = picture["why"]
+        gen_debug = picture["debug"]
+        correlation_id = picture["correlation_id"]
+        prompt = picture["prompt"]
+        message_attach = picture["message_attach"]
 
         # Mint decision_id + capsule only once delivery is certain (after
         # abandoned agent-lane retries inside `_generate`, after PASS /
@@ -2781,6 +2862,7 @@ class EndogenousOutreach:
             correlation_id=correlation_id,
             model=gen_debug.get("fcc_model_label"),
             provenance=provenance,
+            meta_extra={"attach": message_attach} if message_attach else None,
         )
         if chosen_topic is not None and chosen_topic.on_sent is not None:
             try:
@@ -2799,7 +2881,7 @@ class EndogenousOutreach:
             len(text),
             self._sent_today,
         )
-        return self._record(
+        return finish(
             {
                 **choice_fields,
                 **told_fields,
@@ -2813,9 +2895,6 @@ class EndogenousOutreach:
                 "provenance": provenance,
                 "why_juniper": why_juniper,
             },
-            forced=force,
-            tension_reason=tension_reason,
-            grounding=grounding,
         )
 
     # -- the strain report door (strain loop part 3) -------------------------
@@ -3487,6 +3566,226 @@ class EndogenousOutreach:
             daydream_id=daydream_content_id(daydream[1]) if daydream else "",
         )
 
+    async def _picture_before_generate(
+        self, ctx: OutreachContext, topics: Sequence[Any], prompt: str, correlation_id: str,
+    ) -> Tuple[Any, str, Dict[str, Any], bool, bool]:
+        """Look when the daydream is the only subject. Otherwise leave the picture for the pick.
+
+        Returns ``(frame, prompt, gen_extra, shown, looked)``. A re-post is on the decision
+        log before this returns, so the wait inside ``_generate`` cannot lose the cap.
+        """
+        frame = None
+        gen_extra: Dict[str, Any] = {}
+        shown = False
+        looked = False
+        if not self.daydream_image:
+            return frame, prompt, gen_extra, shown, looked
+        sole = _sole_daydream_topic(topics)
+        only_material = (not topics) and _daydream_is_only_material(ctx)
+        if sole is None and not only_material:
+            return frame, prompt, gen_extra, shown, looked
+        looked = True
+        age_sec, _caption, sha = _daydream_parts(ctx.daydream)
+        if sole is not None and sole.artifact_sha256:
+            sha = sole.artifact_sha256
+        frame = await self._look_daydream(sha, age_sec, allow_repost=True, correlation_id=correlation_id)
+        if frame is not None and frame.ref:
+            from scripts.daydream_frame import SEEING_NOTE
+
+            prompt = prompt.rstrip() + "\n\n" + SEEING_NOTE
+            gen_extra = {"attachments": [frame.ref]}
+            shown = True
+        return frame, prompt, gen_extra, shown, looked
+
+    async def _picture_after_pick(
+        self, *, frame: Any, shown: bool, looked_before: bool, ctx: OutreachContext,
+        topics: Sequence[Any], chosen_topic: Any, prompt: str, text: str, why_juniper: str,
+        gen_debug: Dict[str, Any], correlation_id: str, retrieval_query: Optional[str],
+        tension_reason: Optional[Any], compose_started_at: float, session_id: str,
+    ) -> Dict[str, Any]:
+        """Delivery is already certain. Look once if this tick has not, then use, keep, or drop.
+
+        A failed rewrite keeps the first text and leaves the picture off that message. Juniper
+        speaking during the rewrite drops the send. The frame comes back either way, so the
+        decision row still records a re-post.
+        """
+        if (
+            _sending_daydream(chosen_topic, topics, ctx)
+            and self.daydream_image
+            and not shown
+            and not looked_before
+            and (frame is None or getattr(frame, "state", "") == "faded")
+        ):
+            age_sec, _caption, sha = _daydream_parts(ctx.daydream)
+            if chosen_topic is not None and getattr(chosen_topic, "artifact_sha256", ""):
+                sha = chosen_topic.artifact_sha256
+            if sha:
+                looked = await self._look_daydream(
+                    sha, age_sec, allow_repost=True, correlation_id=correlation_id,
+                )
+                if looked is not None:
+                    frame = looked
+                if frame is not None and frame.ref:
+                    outcome = await self._compose_seen(
+                        prompt, session_id, frame.ref,
+                        retrieval_query=retrieval_query, topics=topics, chosen_topic=chosen_topic,
+                        ctx=ctx, tension_reason=tension_reason, compose_started_at=compose_started_at,
+                    )
+                    if outcome["kind"] == "drop":
+                        return {
+                            "drop": True, "reason": outcome["reason"],
+                            "debug": outcome.get("debug") or gen_debug, "frame": frame,
+                        }
+                    if outcome["kind"] == "use":
+                        text = outcome["text"]
+                        why_juniper = outcome["why"]
+                        gen_debug = outcome["debug"]
+                        correlation_id = outcome["correlation_id"]
+                        prompt = outcome["prompt"]
+                        shown = True
+        message_attach = None
+        if frame is not None and _sending_daydream(chosen_topic, topics, ctx):
+            if shown or frame.state in ("missing", "repost_refused"):
+                message_attach = frame.message()
+        return {
+            "drop": False, "text": text, "why": why_juniper, "debug": gen_debug,
+            "correlation_id": correlation_id, "prompt": prompt,
+            "message_attach": message_attach, "frame": frame,
+        }
+
+    async def _look_daydream(
+        self, sha: str, age_sec: float, *, allow_repost: bool, correlation_id: str,
+    ):
+        """Resolve off the event loop. A re-post is committed before this returns."""
+        frame = await asyncio.to_thread(
+            self._safe_daydream_frame, sha, age_sec, allow_repost=allow_repost,
+        )
+        if frame is not None and frame.state == "reposted":
+            await self._commit_repost(frame, correlation_id)
+        return frame
+
+    async def _commit_repost(self, frame: Any, correlation_id: str) -> None:
+        """The once-ever cap, written before the generate that can take minutes.
+
+        ``finish`` still writes the outcome later. This row exists so a restart during
+        that wait cannot post the same sha again. A dark log does not block the message.
+        """
+        from scripts.endogenous_outreach_decisions import decision_log_enabled, record_decision_now
+
+        if not decision_log_enabled():
+            return
+        attach = frame.decision(correlation_id)
+        if not attach:
+            return
+        payload = {
+            "outreach": False,
+            "reason": "daydream_repost_committed",
+            "correlation_id": str(correlation_id or ""),
+            "attach": attach,
+            "at": datetime.now(timezone.utc).isoformat(),
+        }
+        ok = await asyncio.to_thread(record_decision_now, payload)
+        if not ok:
+            logger.warning(
+                "endogenous_outreach_repost_commit_failed sha=%s", str(frame.sha256)[:12],
+            )
+
+    def _safe_daydream_frame(self, sha: str, age_sec: float, *, allow_repost: bool):
+        """One frame, or None. A store failure is None: the text still goes out."""
+        if not self.daydream_image or not sha:
+            return None
+        try:
+            frame = self._look_up_daydream_frame(sha, age_sec, allow_repost=allow_repost)
+        except Exception as exc:  # noqa: BLE001 -- attaching must never block the tick
+            logger.warning("endogenous_outreach_daydream_frame_failed sha=%s err=%s", sha[:12], exc)
+            return None
+        if frame is not None:
+            logger.info(
+                "endogenous_outreach_daydream_frame sha=%s state=%s repost=%s",
+                sha[:12], frame.state, allow_repost,
+            )
+        return frame
+
+    def _look_up_daydream_frame(self, sha: str, age_sec: float, *, allow_repost: bool):
+        from scripts.daydream_frame import live_frame_io, resolve_daydream_frame
+
+        io = live_frame_io()
+        return resolve_daydream_frame(
+            sha256=sha, age_sec=age_sec, enabled=True, now=datetime.now(timezone.utc),
+            percept_get=io.percept_get, load_bytes=io.load_bytes,
+            already_reposted=io.already_reposted,
+            repost=io.repost if allow_repost else None, base_url=io.base_url,
+        )
+
+    async def _compose_seen(
+        self, prompt: str, session_id: str, ref: Dict[str, Any], *,
+        retrieval_query: Optional[str], topics: Sequence[Any], chosen_topic: Any,
+        ctx: OutreachContext, tension_reason: Optional[Any], compose_started_at: float,
+    ) -> Dict[str, Any]:
+        """Write the message again with the picture attached.
+
+        ``kind`` is ``use`` (replace the text), ``keep`` (the first text stands; a re-post
+        still counts), or ``drop`` (Juniper's moment changed during this generate).
+        """
+        from scripts.daydream_frame import ALREADY_CHOSEN_NOTE, SEEING_NOTE
+        from scripts.outreach_choice import parse_pick
+
+        seen_prompt = prompt.rstrip() + "\n\n" + SEEING_NOTE + "\n" + ALREADY_CHOSEN_NOTE
+        correlation_id = str(uuid4())
+        raw, debug = await self._generate(
+            seen_prompt, session_id, correlation_id,
+            **({"retrieval_query": retrieval_query} if retrieval_query else {}),
+            payload_extras={"attachments": [ref]},
+        )
+        correlation_id = str(debug.get("correlation_id") or correlation_id)
+        raw = str(raw or "").strip()
+        if not raw:
+            return {"kind": "keep", "debug": debug}
+        if topics:
+            pick = parse_pick(raw, len(topics), is_pass=is_pass_response)
+            if pick.kind in ("declined", "invalid"):
+                return {"kind": "keep", "debug": debug}
+            if pick.kind == "chosen" and getattr(topics[pick.index], "kind", "") != "daydream":
+                return {"kind": "keep", "debug": debug}
+            body = pick.body if pick.kind == "chosen" else raw
+        elif is_pass_response(raw):
+            return {"kind": "keep", "debug": debug}
+        else:
+            body = raw
+        body, why = split_why_juniper(body)
+        if not body or not why or is_pass_response(body):
+            return {"kind": "keep", "debug": debug}
+        offending = self._named_ungrounded_terms(
+            body, tension_reason, correlation_id,
+            context_texts=list(ctx.open_prior_previews) + list(ctx.curiosity_summaries)
+            + ([chosen_topic.option_text] if chosen_topic is not None else []),
+        )
+        if offending:
+            return {"kind": "keep", "debug": debug}
+        if self.arousal_reader is not None:
+            await self.arousal_reader.refresh(self._bus)
+        blocked = outreach_block_reason(self._gate_inputs())
+        # Her speaking drops the send: the first text would answer a conversation that moved.
+        # A later quiet hour, arousal hold, or cap does not. That text already passed those
+        # gates, and failing the rewrite must not throw it away.
+        spoke = False
+        try:
+            spoke = bool(await asyncio.to_thread(_juniper_spoke_since, compose_started_at))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("endogenous_outreach_spoke_since_read_failed err=%s", exc)
+        if spoke or blocked in {"juniper_spoke", "recent_chat"}:
+            return {"kind": "drop", "reason": "juniper_spoke" if spoke else blocked, "debug": debug}
+        if blocked:
+            logger.info(
+                "endogenous_outreach_rewrite_kept_first_text corr=%s reason=%s",
+                correlation_id, blocked,
+            )
+            return {"kind": "keep", "debug": debug}
+        return {
+            "kind": "use", "text": body, "why": why, "debug": debug,
+            "correlation_id": correlation_id, "prompt": seen_prompt,
+        }
+
     async def _generate(
         self, prompt: str, session_id: str, correlation_id: str,
         retrieval_query: Optional[str] = None, lane: str = "agent_first",
@@ -3569,6 +3868,10 @@ class EndogenousOutreach:
             fcc_model_label=AGENT_ROUTE_FCC_MODEL_LABEL,
             timeout_sec=self.agent_lane_timeout_sec,
             retrieval_query=retrieval_query,
+            # A daydream frame has to ride this attempt too. The chat branch already
+            # forwarded extras; the agent attempt was dropping them, so the picture
+            # never reached the lane that writes the message.
+            **({"payload_extras": payload_extras} if payload_extras else {}),
         )
         debug["lane"] = "agent"
         debug["correlation_id"] = correlation_id
@@ -3599,6 +3902,7 @@ class EndogenousOutreach:
             fcc_model_label=None,
             timeout_sec=self.timeout_sec,
             retrieval_query=retrieval_query,
+            **({"payload_extras": payload_extras} if payload_extras else {}),
         )
         fb_debug["lane"] = "chat_fallback"
         fb_debug["correlation_id"] = fallback_correlation_id
@@ -3781,6 +4085,7 @@ class EndogenousOutreach:
         notification_title: Optional[str] = None,
         notification_type: Optional[str] = None,
         provenance: Optional[Dict[str, Any]] = None,
+        meta_extra: Optional[Dict[str, Any]] = None,
     ) -> None:
         message_id = str(uuid4())
         self._push_to_sockets(
@@ -3800,6 +4105,7 @@ class EndogenousOutreach:
             unsolicited=unsolicited,
             tags=tags,
             provenance=provenance,
+            meta_extra=meta_extra,
         )
         await self._publish_notification(
             text=text,

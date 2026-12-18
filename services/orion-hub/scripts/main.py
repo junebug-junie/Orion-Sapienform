@@ -656,6 +656,7 @@ async def startup_event():
                 # The choice point: Orion picks among the tick's topics, or says nothing.
                 choice_enabled=settings.HUB_ENDOGENOUS_OUTREACH_CHOICE_ENABLED,
                 choice_max_options=settings.HUB_ENDOGENOUS_OUTREACH_CHOICE_MAX_OPTIONS,
+                daydream_image=settings.ORION_OUTREACH_DAYDREAM_IMAGE,
                 daily_cap=JUNIPER_DAILY_CAP,
                 quiet_start_hour=settings.HUB_ENDOGENOUS_OUTREACH_QUIET_START_HOUR,
                 quiet_end_hour=settings.HUB_ENDOGENOUS_OUTREACH_QUIET_END_HOUR,

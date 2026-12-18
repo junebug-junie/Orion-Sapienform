@@ -205,6 +205,13 @@ class Settings(BaseSettings):
         default=4,
         alias="HUB_CHAT_ATTACHMENT_MAX_PER_TURN",
     )
+    # When an outreach tick speaks about a daydream, attach that painting so Orion looks at it
+    # before writing. On. False sends the caption only. Re-posting a faded frame is code in the
+    # resolver, not a second position of this flag.
+    ORION_OUTREACH_DAYDREAM_IMAGE: bool = Field(
+        default=True,
+        alias="ORION_OUTREACH_DAYDREAM_IMAGE",
+    )
 
     # ── Room companion (Claude as a third social-room participant) ────
     # Hub publishes an invite and relays the reply; it never spawns `claude`

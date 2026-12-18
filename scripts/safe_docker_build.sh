@@ -449,15 +449,23 @@ if [ -f "$_SCRIPT_DIR_FOR_BOARD/agent_board.py" ] && command -v python3 >/dev/nu
     fi
 fi
 
-# Cover checkout .env files before the governor container is created. Turns run
-# as root, so a mode bit does not hide those files. Fail closed: a checkout we
-# cannot list must not start with the secrets still readable. Other services
-# are unchanged. The generated file is gitignored.
+# Cover checkout .env files before these containers are created. Turns run as
+# root, so a mode bit does not hide those files. Fail closed: a checkout we
+# cannot list must not start with the secrets still readable. These four are
+# the containers whose checkout bind a turn can read. mesh-guardian and the
+# gpu lane read services/*/.env to run compose, so they stay uncovered. The
+# generated file is gitignored.
 _secret_mounts=""
-# Only the main compose file. This service has no docker-compose.<name>.yml.
-# A variant file that does not define the harness-governor service would gain
-# that service from the override, so the cover stays on the file that has it.
-if [ "$SERVICE" = "orion-harness-governor" ] && [ "$COMPOSE_FILE_NAME" = "docker-compose.yml" ]; then
+# Only the main compose file. A variant file that does not define the service
+# would gain that service from the override, so the cover stays on the file
+# that has it.
+_cover_service=0
+case "$SERVICE" in
+    orion-harness-governor|orion-mind|orion-durable-runs|orion-cocreation-signals)
+        _cover_service=1
+        ;;
+esac
+if [ "$_cover_service" = 1 ] && [ "$COMPOSE_FILE_NAME" = "docker-compose.yml" ]; then
     if [ -z "${HOME:-}" ]; then
         echo "safe_docker_build.sh: REFUSING $SERVICE: HOME is unset, so the secret-file cover has nowhere to live." >&2
         exit 1
@@ -468,6 +476,7 @@ if [ "$SERVICE" = "orion-harness-governor" ] && [ "$COMPOSE_FILE_NAME" = "docker
     fi
     _secret_mounts="services/$SERVICE/docker-compose.secret-mounts.yml"
     python3 "$_SCRIPT_DIR_FOR_BOARD/harness_secret_mounts.py" \
+        --service "$SERVICE" \
         --env-file .env \
         --env-file "services/$SERVICE/.env" \
         --out "$_secret_mounts" \
@@ -492,14 +501,16 @@ if [ -n "$_secret_mounts" ]; then
         if [ "$_rc" -ne 0 ]; then
             exit "$_rc"
         fi
+        _compose_key=$(python3 "$_SCRIPT_DIR_FOR_BOARD/harness_secret_mounts.py" \
+            --service "$SERVICE" --print-compose-key) || exit 1
         _cid=$(docker compose \
             --env-file .env \
             --env-file "services/$SERVICE/.env" \
             -f "services/$SERVICE/$COMPOSE_FILE_NAME" \
             -f "$_secret_mounts" \
-            ps -q harness-governor)
+            ps -q "$_compose_key")
         if [ -z "$_cid" ]; then
-            echo "safe_docker_build.sh: REFUSING: the governor is up but its container id is missing, so the secret-file cover was not checked." >&2
+            echo "safe_docker_build.sh: REFUSING: $SERVICE is up but its container id is missing, so the secret-file cover was not checked." >&2
             exit 1
         fi
         docker inspect -f '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' "$_cid" \

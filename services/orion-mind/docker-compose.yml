@@ -144,6 +144,10 @@ services:
       # identical gap (see channel_glossary.py's own docstring).
       - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}:/repo:ro
       - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}:/mnt/scripts/Orion-Sapienform:ro
+      # Secret files on this checkout (.env and .env.*) are covered at container
+      # create, not by a line here. scripts/safe_docker_build.sh runs
+      # scripts/harness_secret_mounts.py. A read returns nothing. .env_example
+      # stays. A file added after create stays visible until the next create.
     networks:
       app-net:
         aliases:

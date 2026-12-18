@@ -27,7 +27,10 @@ class ChatHistoryLogSQL(Base):
     memory_tier = Column(String, index=True, nullable=True)
     memory_reason = Column(String, nullable=True)
     thought_process = Column(Text, nullable=True)
-    client_meta = Column(JSONB, nullable=True)
+    # none_as_null: a turn event with no client_meta must store SQL NULL. The JSON value null is a value to
+    # coalesce(), so the turn's empty field blocked (turn first) or erased (turn last) the message events' real
+    # client_meta on every Hub row (issue #5233 check 6). tests/test_chat_history_client_meta_pg.py.
+    client_meta = Column(JSONB(none_as_null=True), nullable=True)
     # Issue #5034 (explore-talk spec): on a car-session turn row, how the
     # spoken line entered -- car_clock / car_voice / typed (see explore_talk.TURN_ORIGINS).
     # NULL for lanes that do not stamp and for every row written before this

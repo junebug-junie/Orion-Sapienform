@@ -40,3 +40,59 @@ def test_non_dict_metadata_is_not_invented() -> None:
         {"correlation_id": "c1", "metadata": "nope"},
     )
     assert "metadata_" not in row
+
+
+def test_external_room_message_keeps_metadata_on_the_attribute() -> None:
+    from app.models.external_room_message import ExternalRoomMessageSQL
+
+    row = worker._row_kwargs(
+        ExternalRoomMessageSQL,
+        {
+            "event_id": "e1",
+            "platform": "hub",
+            "room_id": "room",
+            "direction": "inbound",
+            "event_type": "message",
+            "transport_message_id": "t1",
+            "sender_id": "s1",
+            "sender_kind": "peer_ai",
+            "text": "hi",
+            "source": "test",
+            "observed_at": "2026-12-18T00:00:00Z",
+            "metadata": {"room": "kept"},
+        },
+    )
+    assert row["metadata_"]["room"] == "kept"
+    assert "metadata" not in row
+
+
+def test_write_row_inserts_the_trace_metadata(monkeypatch) -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    engine = create_engine("sqlite://")
+    CognitionTraceSQL.__table__.create(engine)
+    Session = sessionmaker(bind=engine)
+
+    def _open():
+        return Session()
+
+    monkeypatch.setattr(worker, "get_session", _open)
+    monkeypatch.setattr(worker, "remove_session", lambda: None)
+    assert worker._write_row(
+        CognitionTraceSQL,
+        {
+            "correlation_id": "c-insert",
+            "mode": "brain",
+            "verb": "chat",
+            "timestamp": "2026-12-18T00:00:00+00:00",
+            "metadata": {"otel_trace_id": TRACE},
+        },
+    ) is True
+    check = Session()
+    try:
+        stored = check.get(CognitionTraceSQL, "c-insert")
+        assert stored is not None
+        assert stored.metadata_["otel_trace_id"] == TRACE
+    finally:
+        check.close()

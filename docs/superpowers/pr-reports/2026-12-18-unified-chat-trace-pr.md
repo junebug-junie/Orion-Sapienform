@@ -20,7 +20,7 @@ After Hub, the harness governor, and the collector are restarted, a unified turn
 
 ## What this does not do
 
-It does not stop the gateway, remove the Organ Signals tab, or start the collector under a new roster id. It does not set `HUB_OTEL_GRAFANA_BASE_URL`. It does not add spans for cortex-orch, cortex-exec, or `orion-llm-gateway`. It does not show a live chat in Grafana. That proof waits on a restart Juniper has not approved.
+It does not stop the gateway, remove the Organ Signals tab, or start the collector under a new roster id. It does not set `HUB_OTEL_GRAFANA_BASE_URL`. It does not add spans for cortex-orch, cortex-exec, or `orion-llm-gateway`. It does not rebuild or recreate Hub, the governor, the sql writer, or cortex-exec. It does not show a live chat in Grafana. That proof waits on a rebuild Juniper has not approved. A turn that defers or refuses before the governor call has no trace.
 
 ## Summary
 
@@ -56,7 +56,7 @@ A unified chat can be one Tempo trace whose spans keep their own service names, 
 - `services/orion-harness-governor/app/bus_listener.py`: child span around the motor; trace id onto the cortex client.
 - `orion/harness/cortex_client.py`: exec envelope gets `otel_trace_id` only.
 - `services/orion-cortex-exec/app/main.py`: metadata write from the request envelope.
-- `services/orion-sql-writer/app/worker.py`: that payload key `metadata` is copied onto the column attribute `metadata_`. The generic filter was dropping it.
+- `services/orion-sql-writer/app/worker.py`: a payload key `metadata` is copied onto the attribute `metadata_` for every model that uses that rename, not only cognition traces. The generic filter was dropping it. Chat rows use `meta` and are left on their own copy.
 - `services/orion-hub/scripts/cognition_trace_cache.py`: store the id from metadata.
 - `services/orion-hub/scripts/api_routes.py`: Grafana URL on the cognition-trace response.
 - `services/orion-hub/static/js/thought-process.js`: "Open in Grafana" replaces "View in Organ Signals".
@@ -138,12 +138,20 @@ No image rebuild. No container restart. OpenTelemetry 1.27.0 was already install
 
 ## Restart required
 
-Not run. These wait for an explicit yes, after this merges and the primary checkout is updated. They do not set the Grafana base URL.
+Not run. These images bake the Python. A restart of the old container does not load it. This waits for an explicit yes, after this merges and the primary checkout is updated. It does not set the Grafana base URL.
 
-- `orion-hub` and `orion-harness-governor`, so the new code and the exporter endpoints load. The running images do not import `turn_span`, and neither image has the SDK (Hub has no OpenTelemetry API; the governor has the API only, required by FastAPI).
-- `orion-signal-gateway-otel-collector-1`. Its config is bind-mounted read-only from the primary checkout, and that file still has the `service.name` upsert. The collector has been up for weeks, so it keeps the old config until it restarts, and a restart before the pull still stamps the gateway name.
+Rebuild and recreate:
 
-The exporter env keys are already in the running Hub and governor containers (started 2026-12-18 05:16 UTC). Nothing in those images reads them yet. `HUB_OTEL_GRAFANA_BASE_URL` is set and empty.
+- `orion-hub`. Static files are bind-mounted, so the panel script follows the checkout. The span and the API are in the image.
+- `orion-harness-governor`.
+- `orion-athena-sql-writer`.
+- The cortex-exec image, then recreate `orion-athena-cortex-exec-background` only. The governor's finalize RPC goes to `orion:cortex:exec:request:background`. The legacy, chat, and spark containers listen on other channels. They share the image, and they do not need a recreate for this patch.
+
+Restart, no rebuild:
+
+- `orion-signal-gateway-otel-collector-1`. Its config is bind-mounted from the primary checkout, and that file still has the `service.name` upsert. A restart before the pull still stamps the gateway name.
+
+The exporter env keys are already in the running Hub and governor containers (started 2026-12-18 05:16 UTC). Nothing in those images reads them yet. `HUB_OTEL_GRAFANA_BASE_URL` is set and empty. From inside the governor, TCP to `host.docker.internal:4317` connected.
 
 ## Risks / concerns
 

@@ -1945,8 +1945,9 @@ def _row_kwargs(sql_model_cls, write_data: dict) -> dict:
 
     ``metadata_ = Column("metadata")`` keeps ``column.key`` as ``metadata`` and
     the attribute key as ``metadata_``. A payload key ``metadata`` then matches
-    neither, and the generic loop drops the dict. Cognition traces publish
-    that key. Spark and chat already copy theirs in their own blocks.
+    neither, and the generic loop drops the dict. Any model with that attribute
+    gets the dict back. Chat rows use ``meta``, not ``metadata_``, and keep
+    their own copy.
     """
     mapper = inspect(sql_model_cls)
     col_key_by_name = {col.name: col.key for col in mapper.columns}
@@ -1957,8 +1958,7 @@ def _row_kwargs(sql_model_cls, write_data: dict) -> dict:
         if mapped in valid_keys:
             filtered[mapped] = value
     if (
-        sql_model_cls is CognitionTraceSQL
-        and "metadata_" in valid_keys
+        "metadata_" in valid_keys
         and "metadata_" not in filtered
         and isinstance(write_data.get("metadata"), dict)
     ):

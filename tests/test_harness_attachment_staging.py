@@ -331,6 +331,8 @@ def test_a_daydream_percept_stages_as_orions_own_picture_with_its_real_age(tmp_p
     assert carried.source == DAYDREAM and carried.painted_minutes_ago == 20
     text = describe_for_prompt([carried])
     assert "This is a picture your own painting organ made 20 minutes ago." in text
+    # A blind seat swaps the Read result for a note; the sentence must not push past it.
+    assert "If the Read does not show you the picture, say you could not see it." in text
     assert "vision host, not by you" in text
     assert "game screen" not in text and "Juniper attached" not in text
     assert staged[0].path in text
@@ -434,17 +436,56 @@ def test_a_client_ref_cannot_claim_to_be_orions_painting():
     assert without_client_picture_origin(plain) is plain
 
 
-def test_both_client_ingress_points_strip_the_origin():
-    """run_unified_turn (websocket) and /api/chat call the strip before the turn runs."""
+def test_refs_to_stage_strips_the_origin_unless_the_caller_vouched():
+    """Default-deny: only picture_origin_trusted=True, set in code, keeps origin."""
+    from orion.harness.attachment_staging import refs_to_stage
+
+    ref = {"kind": "percept", "sha256": "e" * 64, "origin": "daydream",
+           "painted_at": "2026-11-18T10:40:00+00:00"}
+    payload = {"attachments": [ref], "picture_origin_trusted": True}  # a payload key is not a vouch
+    (untrusted,) = refs_to_stage(payload, picture_origin_trusted=False)
+    assert "origin" not in untrusted and "painted_at" not in untrusted
+    (trusted,) = refs_to_stage(payload, picture_origin_trusted=True)
+    assert trusted["origin"] == "daydream"
+    assert refs_to_stage(None, picture_origin_trusted=False) == []
+    assert refs_to_stage({"attachments": "x"}, picture_origin_trusted=False) == []
+
+
+def test_the_unified_turn_is_the_only_stager_and_defaults_to_untrusted():
+    """Origin trust has one choke point, so a new ingress cannot forget the strip.
+
+    Every non-test call of stage_attachments is in _execute_unified_turn_body, it is
+    fed by refs_to_stage, and the turn's picture_origin_trusted defaults to False.
+    """
+    import ast
+    import inspect
     from pathlib import Path
 
+    from orion.hub import turn_orchestrator
+
     root = Path(__file__).resolve().parents[1]
-    orch = (root / "orion/hub/turn_orchestrator.py").read_text()
-    body = orch[orch.index("async def run_unified_turn("):]
-    body = body[:body.index("frames = await execute_unified_turn(")]
-    assert "payload = without_client_picture_origin(payload)" in body
-    routes = (root / "services/orion-hub/scripts/api_routes.py").read_text()
-    assert "payload=without_client_picture_origin(payload)," in routes
+    callers = []
+    for base in ("orion", "services"):
+        for path in (root / base).rglob("*.py"):
+            rel = path.relative_to(root).as_posix()
+            if "/tests/" in rel or path.name.startswith("test_"):
+                continue
+            text = path.read_text(errors="ignore")
+            if "stage_attachments" not in text:
+                continue
+            tree = ast.parse(text)
+            for fn in ast.walk(tree):
+                if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                for node in ast.walk(fn):
+                    if isinstance(node, ast.Name) and node.id == "stage_attachments" and fn.name != "stage_attachments":
+                        callers.append((rel, fn.name))
+    assert set(callers) == {("orion/hub/turn_orchestrator.py", "_execute_unified_turn_body")}
+    src = inspect.getsource(turn_orchestrator._execute_unified_turn_body)
+    assert "refs_to_stage(payload, picture_origin_trusted=picture_origin_trusted)" in src
+    assert 'payload.get("attachments")' not in src
+    sig = inspect.signature(turn_orchestrator._execute_unified_turn_body)
+    assert sig.parameters["picture_origin_trusted"].default is False
 
 
 def test_a_daydream_survives_the_bus_round_trip_to_the_governor(tmp_path):

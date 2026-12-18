@@ -251,9 +251,8 @@ CLIENT_FORBIDDEN_REF_KEYS = ("origin", "painted_at", "painted_minutes_ago")
 def without_client_picture_origin(payload: Any) -> Any:
     """Return the payload with origin and painted_at removed from every attachment ref.
 
-    Called at the two client ingress points (Hub's websocket turn and /api/chat).
-    Server lanes that build their own turn (outreach) call execute_unified_turn
-    directly and keep their keys. The input dict is not mutated.
+    The input dict is not mutated. Callers use ``refs_to_stage``, which applies this
+    unless the turn's caller vouched for the origin.
     """
     if not isinstance(payload, dict):
         return payload
@@ -271,6 +270,22 @@ def without_client_picture_origin(payload: Any) -> Any:
         return payload
     logger.warning("client attachment ref carried a server-only origin key; removed on %s ref(s)", dropped)
     return {**payload, "attachments": cleaned}
+
+
+def refs_to_stage(payload: Any, *, picture_origin_trusted: bool) -> list[Any]:
+    """The attachment refs a unified turn stages. The one gate on picture origin.
+
+    ``picture_origin_trusted`` is a keyword argument of the turn, set in code by a
+    server lane (daydream outreach), never a payload key. Every other caller gets
+    the default False, so a ref from a browser, /api/chat or any later entry point
+    loses ``origin`` and ``painted_at`` before staging reads them. A new ingress
+    that forgets to strip cannot claim a painting, because stripping is the default.
+    """
+    if not isinstance(payload, dict):
+        return []
+    source = payload if picture_origin_trusted else without_client_picture_origin(payload)
+    raw = source.get("attachments") or []
+    return list(raw) if isinstance(raw, list) else []
 
 
 def _minutes_on_item(get: Callable[..., Any]) -> int | None:
@@ -440,7 +455,8 @@ def _daydream_block(items: list[tuple[str, int | None]]) -> str:
         head = (
             f"This is a picture your own painting organ made{when}. "
             "Any caption you saw was written by a vision host, not by you. "
-            "Read it before you speak about it."
+            "Read it before you speak about it. "
+            "If the Read does not show you the picture, say you could not see it."
         )
         return f"\n\n{head}\n- {path}"
     lines = []
@@ -450,7 +466,8 @@ def _daydream_block(items: list[tuple[str, int | None]]) -> str:
     head = (
         f"These are {n} pictures your own painting organ made. "
         "Any caption you saw was written by a vision host, not by you. "
-        "Read them before you speak about them."
+        "Read them before you speak about them. "
+        "If the Read does not show you a picture, say you could not see it."
     )
     return f"\n\n{head}\n" + "\n".join(lines)
 

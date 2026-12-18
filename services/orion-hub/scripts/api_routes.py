@@ -3284,16 +3284,13 @@ async def handle_chat_request(
             keep_timestamps=True,
         )
 
-        from orion.harness.attachment_staging import without_client_picture_origin
-
         frames = await execute_unified_turn(
             bus=bus,
             reading_context="unified_chat",
             correlation_id=corr_id,
             session_id=session_id,
             user_message=user_prompt,
-            # /api/chat refs are client-controlled: never a daydream on their word.
-            payload=without_client_picture_origin(payload),
+            payload=payload,
             continuity_messages=continuity_messages,
             harness_rpc_bus=rpc_bus or bus,
             harness_step_relay=harness_step_relay,

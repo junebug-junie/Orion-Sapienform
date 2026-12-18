@@ -56,13 +56,15 @@ def test_a_bad_sha_or_a_prose_state_is_left_out():
     assert junk is not None and "attach" not in junk.payload
 
 
-def test_only_the_five_attach_states_are_copied():
-    for state in ("live", "reposted", "repost_refused", "missing", "off"):
+def test_only_the_four_attach_states_are_copied():
+    for state in ("live", "reposted", "repost_refused", "missing"):
         event = chat_turn(_row(attach={"sha256": SHA, "state": state}))
         assert event is not None
         assert event.payload["attach"] == {"sha256": SHA, "state": state}
     faded = chat_turn(_row(attach={"sha256": SHA, "state": "faded"}))
     assert faded is not None and "attach" not in faded.payload
+    off = chat_turn(_row(attach={"sha256": SHA, "state": "off"}))
+    assert off is not None and "attach" not in off.payload
 
 
 def test_the_now_label_shows_the_picture_hash_and_state():

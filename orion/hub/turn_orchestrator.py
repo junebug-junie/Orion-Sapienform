@@ -36,7 +36,7 @@ from orion.harness.attachment_staging import (
     harness_attachment_fields,
     prune_staging,
     stage_attachments,
-    without_client_picture_origin,
+    refs_to_stage,
 )
 from orion.harness.repair import map_repair_pressure_contract
 from orion.harness.prompt_build import build_harness_prompt
@@ -1209,6 +1209,7 @@ async def _execute_unified_turn_body(
     draft_preview: bool = False,
     stance_view_message: str | None = None,
     turn_origin: str | None = None,
+    picture_origin_trusted: bool = False,
 ) -> list[dict[str, Any]]:
     """Orion capability: unified Hub chat turn.
 
@@ -1732,7 +1733,9 @@ async def _execute_unified_turn_body(
     # the copies already landed, `staged_attachments` is empty but there ARE
     # files on disk, and pruning on the empty list would leak them forever.
     staging_attempted = False
-    raw_attachments = payload.get("attachments") or []
+    # Default-deny on picture origin: only a server lane that passes
+    # picture_origin_trusted=True in code keeps origin/painted_at on its refs.
+    raw_attachments = refs_to_stage(payload, picture_origin_trusted=picture_origin_trusted)
     if raw_attachments:
         staging_attempted = True
         try:
@@ -2553,9 +2556,6 @@ async def run_unified_turn(
     """
     from scripts.settings import settings as hub_settings
 
-    # A browser turn's attachment refs are client-controlled: only a server lane may
-    # say a picture is Orion's own painting.
-    payload = without_client_picture_origin(payload)
     turn_started = time.monotonic()
     draft_first = bool(getattr(hub_settings, "HUB_UNIFIED_DRAFT_FIRST_ENABLED", False)) and (
         harness_step_relay is not None

@@ -58,7 +58,7 @@ def test_the_day_export_emits_attach_as_sha_and_state_only():
     block = sql[start:end]
     assert "'sha256'" in block and "'state'" in block
     assert "caption" not in block
-    states = ("live", "reposted", "repost_refused", "missing", "off")
+    states = ("live", "reposted", "repost_refused", "missing")
     for state in states:
         assert f"'{state}'" in block
     # One object: the attach key is joined on with ||, not a second copy of the row.

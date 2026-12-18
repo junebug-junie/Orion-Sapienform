@@ -10,7 +10,7 @@ Reverse mappings that are not one-to-one (stated so a mismatch is never a surpri
 
 * ``chat_turn``: ``has_prompt`` -> ``prompt`` 'x' or ''; ``unsolicited`` -> ``client_meta``.
   ``attach`` is copied as ``{sha256, state}`` only when the sha is 64 hex and the
-  state is one of live, reposted, repost_refused, missing, off (``ATTACH_STATES``).
+  state is one of live, reposted, repost_refused, missing (``ATTACH_STATES``).
 * ``reverie_chain`` thoughts, ``oracle_thought_chain`` and ``expectation_verdict`` rows are merged
   by ``thought_id`` into ``substrate_reverie_thought`` (``thought_json.chain_id``). History only: no
   reader reads those tables since 2026-11-24 (reveries that ask); old exports still load.

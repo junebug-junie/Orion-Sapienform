@@ -32,7 +32,7 @@ SELECT jsonb_build_object('k','chat_turn','id',id,'correlation_id',correlation_i
     WHEN jsonb_typeof(client_meta->'attach'->'sha256') = 'string'
      AND jsonb_typeof(client_meta->'attach'->'state') = 'string'
      AND (client_meta->'attach'->>'sha256') ~ '^[0-9a-fA-F]{64}$'
-     AND lower(client_meta->'attach'->>'state') IN ('live', 'reposted', 'repost_refused', 'missing', 'off')
+     AND lower(client_meta->'attach'->>'state') IN ('live', 'reposted', 'repost_refused', 'missing')
     THEN jsonb_build_object('attach', jsonb_build_object(
       'sha256', lower(client_meta->'attach'->>'sha256'),
       'state', lower(client_meta->'attach'->>'state')))

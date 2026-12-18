@@ -358,18 +358,26 @@ class TestMirrorTableSchemaParity:
             )
 
     def test_jsonb_columns_bind_a_missing_value_as_sql_null(self):
-        """coalesce() treats the JSON value null as a value, so a missing JSONB field must bind as SQL NULL.
+        """coalesce() treats the JSON value null as a value, so every JSONB column must bind None as SQL NULL.
 
-        client_meta hit this on Hub turns (issue #5233): the turn's model_dump() emits None, and that
-        blocked the message's real object. spark_meta goes through the same merge. type() equality above
-        does not see none_as_null, so a mirror can drift on the flag and this is the check that catches it.
+        The chat-row merge walks every column (`_chat_history_conflict_updates`). A later JSON
+        or JSONB column that forgets none_as_null inherits the hole that hit client_meta (issue #5233).
+        Naming only client_meta and spark_meta would miss it. type() equality above does not see the flag.
+        A generic JSON column has the same None-as-JSON-null binding, so the check is the JSON family,
+        not the JSONB name alone.
         """
-        for model in (worker.ChatHistoryLogSQL, worker.AitownChatHistoryLogSQL):
-            for name in ("client_meta", "spark_meta"):
-                col = model.__table__.columns[name]
+        models = (worker.ChatHistoryLogSQL, worker.AitownChatHistoryLogSQL)
+        names_by_table = []
+        for model in models:
+            cols = [col for col in model.__table__.columns if type(col.type).__name__ in {"JSON", "JSONB"}]
+            names = {col.name for col in cols}
+            assert {"client_meta", "spark_meta"} <= names
+            names_by_table.append(names)
+            for col in cols:
                 assert getattr(col.type, "none_as_null", False) is True, (
-                    f"{model.__tablename__}.{name} binds None as JSON null"
+                    f"{model.__tablename__}.{col.name} binds None as JSON null"
                 )
+        assert names_by_table[0] == names_by_table[1]
 
     def test_primary_key_matches(self):
         assert [c.name for c in worker.ChatHistoryLogSQL.__table__.primary_key] == ["id"]

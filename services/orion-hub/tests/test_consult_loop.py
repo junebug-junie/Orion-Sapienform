@@ -164,6 +164,7 @@ def brief_block(ending="agreed_proposal", **over):
                  "doing_nothing": {"unknown_reason": "no dig measures it"}},
         "recommendation": "Release the lease.",
         "question_for_juniper": "Should a dev session make this change?",
+        "work_if_yes": {"needed": True, "what": "Release the journal lease when a run ends."},
     }
     brief.update(over)
     return "I checked the code.\n```json\n" + json.dumps({"ending": ending, "brief": brief}) + "\n```"
@@ -269,6 +270,8 @@ async def test_a_refused_brief_gets_one_retry_then_is_never_sent(world):
     await world.loop.on_claude_utterance(utt(cid, bad))
     row = world.store.rows[cid]
     assert row["status"] == "brief_refused" and row["status_reason"] == "missing:cost.doing_the_work"
+    assert [p for p in world.pushed if p.get("speaker") == "Hub" and "cost.doing_the_work" in p["llm_response"]], \
+        "Hub chat says the consult stopped and which part was missing"
     assert world.notify.sent == []
 
 
@@ -510,9 +513,10 @@ async def test_recent_window_keeps_every_waiting_brief_however_old():
     await real.recent(pool, undecided_only=True, recent_hours=48)
     await real.recent(pool, undecided_only=True)
     (windowed, wargs), (plain, pargs) = pool.calls
-    assert "(status = 'brief_sent' AND decision IS NULL) OR updated_at >= $2" in windowed and len(wargs) == 2
+    assert "(status = 'brief_sent' AND decision IS NULL) OR ticket_state IS NOT DISTINCT FROM 'failed' OR updated_at >= $2" in windowed and len(wargs) == 2
     assert (real._now() - wargs[1]).total_seconds() == pytest.approx(48 * 3600, abs=60)
-    assert "ORDER BY (status = 'brief_sent' AND decision IS NULL) DESC, created_at DESC" in windowed
+    assert "ORDER BY (status = 'brief_sent' AND decision IS NULL) DESC, ticket_state IS NOT DISTINCT FROM 'failed' DESC, " \
+        "created_at DESC" in windowed
     assert "updated_at >=" not in plain and pargs == (20,)
 
 
@@ -692,6 +696,46 @@ async def test_a_mostly_withheld_prompt_stops_the_consult_unsent(world):
     assert row["pending_prompt"] is None
     notes = [p for p in world.pushed if p.get("kind") == cl.CONSULT_TURN_KIND and "most of its text" in json.dumps(p)]
     assert notes, "Hub chat says why it stopped"
+
+
+@pytest.mark.asyncio
+async def test_tickets_are_still_filed_while_consults_are_off(world):
+    tries = []
+
+    class Filer:
+        async def file_due(self, pool):
+            tries.append(pool)
+
+    world.loop.ticket_filer, world.loop.tick_sec, world.loop.enabled = Filer(), 0.001, False
+    await world.loop.start(object())
+    await _settle()
+    await world.loop.stop()
+    assert len(tries) >= 2
+
+
+@pytest.mark.asyncio
+async def test_the_running_loop_retries_tickets_and_a_broken_retry_never_stops_consults(world, monkeypatch):
+    """Started the way Hub starts it: nobody presses anything, and the tick still files what is due."""
+    tries, ticks = [], []
+
+    class Filer:
+        async def file_due(self, pool):
+            tries.append(pool)
+            raise RuntimeError("no table yet")
+
+    async def tick():
+        ticks.append(1)
+
+    async def no_meter():
+        return None
+
+    world.loop.ticket_filer, world.loop.tick_sec = Filer(), 0.001
+    monkeypatch.setattr(world.loop, "tick", tick)
+    monkeypatch.setattr(world.loop, "_meter_loop", no_meter)
+    await world.loop.start(object())
+    await _settle()
+    await world.loop.stop()
+    assert len(tries) >= 2 and len(ticks) >= 2
 
 
 def test_withheld_fraction_counts_readable_words_only():

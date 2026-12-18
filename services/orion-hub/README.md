@@ -383,9 +383,22 @@ reaches Juniper, as one brief. Design: `docs/superpowers/specs/2026-11-11-consul
   ignored. A lost reply (Hub down while Claude worked) is re-sent once after
   `HUB_CONSULT_CLAUDE_TIMEOUT_SEC`. A budget wait keeps the exact pending prompt.
 - **Endings.** `answered`: nothing goes to Juniper. `agreed_proposal` / `disagree`: the brief goes to
-  Hub chat (tagging her, with Yes / No / No-because buttons, `static/js/consult.js`) and to her
+  Hub chat (tagging her, with Yes / No / No-because / Needs-discussion buttons, `static/js/consult.js`) and to her
   email (orion-notify). A brief missing any part (`orion/schemas/consult.py`) is never sent. Claude
   gets one chance to resend it complete.
+- **Her answer files a ticket** (`scripts/consult_tickets.py`, words in `orion/consult/ticket.py`). A yes
+  opens one GitHub issue (`follow-up`) when the brief's `work_if_yes` says there is work. "Needs
+  discussion" opens one labeled `design` and `needs-juniper`, with her optional note, and leaves the brief
+  open. A later yes updates that same issue; a later no closes it. A plain no files nothing. Nothing is
+  built from here. The repo is public, so the issue leaves out the proofs, both positions and her reason
+  for a no, and the personal-terms list and the mesh-edge guard run on the rest; if either cannot load,
+  nothing is posted. Her answer is saved first, and her click does not wait for GitHub: the card asks for
+  the result. A failed filing shows why in Hub chat, retries every 10 minutes (12 tries for each answer,
+  also while consults are off), and has a button (`POST /api/consults/{id}/ticket`).
+  A token that may not file is named as that and not retried. Log line: `consult_ticket`.
+  It uses `ORION_GITHUB_TOKEN` and `HUB_SESSION_ROUNDUP_GITHUB_REPO`, like the round-up.
+  `GET /api/debug/consult/ticket-preview` runs the live privacy checks over every brief on record, as if each got
+  a yes and a "Needs discussion", and gives counts only (text left out, refused, generic titles). Nothing is posted.
 - **Volume.** One consult at a time. At most `HUB_CONSULT_WEEKLY_BRIEF_CAP` (3) briefs in any 7 days.
   A source that is not started within `HUB_CONSULT_SOURCE_MAX_AGE_HOURS` (72) expires.
 - **Learning.** Juniper's answer and an `answered` ending are offered to Orion's next curiosity run
@@ -396,7 +409,8 @@ reaches Juniper, as one brief. Design: `docs/superpowers/specs/2026-11-11-consul
   3 times at most; a claim no run settled is taken again after 12 h. Juniper's answer counts only
   when joined with `ABOUT` and does not move confidence; it is not proof the claim is true. Hub never writes `:Prior` nodes. Hub chat shows whether each outcome was recorded.
 - **Storage.** `orion_consult`, `orion_consult_turn` (`services/orion-sql-db/manual_migration_orion_consult_v1.sql`,
-  belief columns in `manual_migration_orion_consult_belief_v1.sql`).
+  belief columns in `manual_migration_orion_consult_belief_v1.sql`, ticket columns in
+  `manual_migration_orion_consult_ticket_v1.sql`).
   Turns are NOT written to `chat_history_log`. Only the brief is, as unsolicited (out of turn recall).
 - **API.** `GET /api/consults` (briefs awaiting an answer), `GET /api/consults/{id}` (with turns),
   `POST /api/consults/{id}/decision`, `GET /api/debug/consult` (last tick + meter).

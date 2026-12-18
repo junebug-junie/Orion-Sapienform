@@ -20,6 +20,7 @@ No epic ticket was found. Searched open and closed issues for paint, painting, d
 
 - When Orion speaks first from a daydream, Juniper gets the caption and not the picture. This design does not send through that lane, so it does not close that: issue #4059.
 - Three choices about attaching a daydream picture to outreach still wait on Juniper. This design does not answer them: issue #4232.
+- orion-notify stores a dedupe key and still sends a second email. This design does not call it twice, and does not fix notify: issue #5386.
 
 ## What this changes
 
@@ -34,11 +35,11 @@ Nothing on the running system. It adds a design page. If it is built, Orion can 
 
 ## Summary
 
-- The door is `python -P -m orion.dig paint "<prompt>"`. It queues and returns. The turn does not wait.
-- Hub submits the existing `reverie.visual` run with a new `turn_paint` field. The prompt is clipped to 45 words and painted as written. Clock continuity skips rows marked as asked.
-- One picture per turn. At most 6 asked pictures per Denver day. Clock paintings are not in that 6.
-- When the run ends, one chat message and one email carry the same words: the full correlation id, the conversation, the prompt, and the caption or the failure reason.
-- The email is a new notice, `orion.paint.ready`, on the day-letter notify path. It is stamped only when notify says sent.
+- The door is `python -P -m orion.dig paint "<prompt>"`. It queues and returns. The turn does not wait. `paint last` copies the file into the dig home and prints the path.
+- Hub submits the existing `reverie.visual` run with a new `turn_paint` field. The prompt is clipped to 45 words and painted as written. The run does not jump the diffusion queue. Clock continuity skips rows marked as asked.
+- One accepted ask per turn. At most 6 accepted asks per Denver day. A failure still counts. Clock paintings do not.
+- The notice waits until that turn's `run_artifact` is stored, or two hours. Then one chat message and one email carry the same words.
+- The email is a new notice, `orion.paint.ready`. Hub commits an attempt mark before it calls notify, and does not call twice. Notify itself does not dedupe (issue #5386).
 
 ## Outcome moved
 
@@ -91,7 +92,7 @@ None. No service changed.
 ## Review findings fixed
 
 - No code review was run, because there is no code.
-- Orion has not reviewed this draft yet.
+- Orion's first review asked 7 questions. The spec now answers them. The main changes: the ask waits in the same background diffusion queue and does not take the card; the notice waits for the turn's run artifact or two hours; the brief cap rises from 1380 to 1540 because the line becomes 1491 characters; an accepted ask counts against the 6 even if it fails, and the numbers are Hub constants; Hub does not call notify twice because notify does not dedupe; `paint last` copies the file the way `dig look` does; the clock's 5,400 seconds is the gap after a success, and `max_steps` is the normal produced reason; durable-runs and thought deploy before Hub.
 
 ## Restart required
 
@@ -105,9 +106,12 @@ No restart required.
 - Concern: `graphify prs --conflicts` shows broad overlap among open PR #5378, PR #5375, and PR #5373. This branch adds two markdown files and does not edit the files those three share.
 - Mitigation: docs only. Nothing deploys with this pull request.
 - Severity: low
-- Concern: the first real chat-and-email pair stays UNVERIFIED until a later build is deployed.
+- Concern: the first real chat-and-email pair stays UNVERIFIED until a later build is deployed. Whether `orion-diffusion-host` is up on Circe was not probed.
 - Mitigation: the spec says so, and this pull request does not claim a live send.
+- Severity: low
+- Concern: orion-notify stores `dedupe_key` and still sends a second email.
+- Mitigation: this design does not call notify twice. The gap is filed as issue #5386.
 
 ## PR link
 
-Filled in after the draft is opened.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5382

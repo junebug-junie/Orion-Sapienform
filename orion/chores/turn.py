@@ -29,6 +29,8 @@ COLUMN_IDS = frozenset(col[0] for col in COLUMNS)
 _LATER = frozenset({"review", "blocked", "done"})
 
 _PR_URL = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/\d+")
+_PR_COORDS = re.compile(
+    r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/(\d+)$")
 _BLOCKED = re.compile(r"(?m)^[ \t]*BLOCKED:[ \t]*(\S.*?)\s*$")
 
 
@@ -171,6 +173,58 @@ def _issue(value: Any) -> Optional[int]:
     return number if number > 0 else None
 
 
+def merged_when(merged_at: str, *, fallback: Optional[datetime] = None) -> Optional[datetime]:
+    """The timestamp GitHub put on a merge. ``fallback`` when the text is not one."""
+    text = (merged_at or "").strip()
+    if not text:
+        return fallback
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return fallback
+    if parsed.tzinfo is None:
+        return fallback
+    return parsed
+
+
+def merged_at_of(payload: Any) -> Optional[str]:
+    """The ``merged_at`` string, or None when the pull request is not merged.
+
+    A closed pull request that was not merged has no timestamp. A bare
+    ``merged: true`` without the timestamp does not count.
+    """
+    if not isinstance(payload, dict):
+        return None
+    raw = payload.get("merged_at")
+    if not isinstance(raw, str) or merged_when(raw) is None:
+        return None
+    return raw.strip()[:40]
+
+
+def denver_day_of_merge(merged_at: str, *, fallback: str) -> str:
+    when = merged_when(merged_at)
+    if when is None:
+        return fallback
+    return denver_day(when)
+
+
+def pull_coords(url: str) -> Optional[tuple[str, str, int]]:
+    """owner, repo, number. None when the stored text is not a pull request URL."""
+    match = _PR_COORDS.fullmatch((url or "").strip())
+    if not match:
+        return None
+    return match.group(1), match.group(2), int(match.group(3))
+
+
+def pull_in_repo(url: str, repo: str) -> bool:
+    """True when the pull request URL names ``owner/repo``."""
+    coords = pull_coords(url)
+    if coords is None:
+        return False
+    owner, name, _number = coords
+    return f"{owner}/{name}" == (repo or "").strip()
+
+
 def progress_from_raw(raw: Any) -> dict[str, Any]:
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8", "replace")
@@ -204,6 +258,20 @@ def progress_from_raw(raw: Any) -> dict[str, Any]:
                 card["act_id"] = value["act_id"].strip()[:200]
             if value.get("taken_event") is True:
                 card["taken_event"] = True
+            if value.get("done_event") is True:
+                card["done_event"] = True
+            done_day = _day(value.get("done_day"))
+            if done_day:
+                card["done_day"] = done_day
+            merged_at = value.get("merged_at")
+            if isinstance(merged_at, str) and merged_when(merged_at) is not None:
+                card["merged_at"] = merged_at.strip()[:40]
+            title = value.get("title")
+            if isinstance(title, str) and title.strip():
+                card["title"] = title.strip()[:300]
+            url = value.get("url")
+            if isinstance(url, str) and url.strip().startswith("https://github.com/"):
+                card["url"] = url.strip()[:500]
             cards[str(number)] = card
     base["cards"] = cards
     return base
@@ -320,6 +388,208 @@ def mark_rank_event(progress: dict[str, Any], issue: int, act_id: str) -> dict[s
     return nxt
 
 
+def reviews_to_check(progress: dict[str, Any]) -> list[dict[str, Any]]:
+    """Review cards with a stored pull request. Done cards are not asked again."""
+    waiting: list[dict[str, Any]] = []
+    for key, card in (progress.get("cards") or {}).items():
+        if not isinstance(card, dict) or card.get("column") != "review":
+            continue
+        url = card.get("pr")
+        number = _issue(key)
+        if number is None or not isinstance(url, str) or pull_coords(url) is None:
+            continue
+        waiting.append({"issue": number, "url": url})
+    waiting.sort(key=lambda item: item["issue"])
+    return waiting
+
+
+def note_merged(progress: dict[str, Any], issue: int, *, day: str, pr_url: str,
+                merged_at: str) -> dict[str, Any]:
+    """Move a review card to Done. The temporal flag stays unset until the row lands.
+
+    ``done_day`` is the Denver day of the merge, kept from the first time we saw it,
+    so a later read does not write a second event id.
+    """
+    if pull_coords(pr_url) is None or _day(day) is None or merged_when(merged_at) is None:
+        return progress
+    nxt = _copied(progress)
+    key = str(int(issue))
+    card = dict((nxt.get("cards") or {}).get(key) or {})
+    if card.get("column") not in ("review", "done"):
+        return progress
+    if card.get("pr") and card.get("pr") != pr_url:
+        return progress
+    card["column"] = "done"
+    card["pr"] = str(card.get("pr") or pr_url)[:500]
+    if not _day(card.get("done_day")):
+        card["done_day"] = day
+    if not card.get("merged_at"):
+        card["merged_at"] = merged_at.strip()[:40]
+    cards = dict(nxt.get("cards") or {})
+    cards[key] = card
+    nxt["cards"] = cards
+    return nxt
+
+
+def mark_done_event(progress: dict[str, Any], issue: int) -> dict[str, Any]:
+    """Call after the done row lands. A missing flag is what a later read retries."""
+    nxt = _copied(progress)
+    key = str(int(issue))
+    card = dict((nxt.get("cards") or {}).get(key) or {"column": "done", "emailed": False})
+    card["column"] = "done"
+    card["done_event"] = True
+    cards = dict(nxt.get("cards") or {})
+    cards[key] = card
+    nxt["cards"] = cards
+    return nxt
+
+
+def unwritten_done(progress: dict[str, Any]) -> list[dict[str, Any]]:
+    """Done cards whose temporal row has not landed."""
+    pending: list[dict[str, Any]] = []
+    for key, card in (progress.get("cards") or {}).items():
+        if not isinstance(card, dict) or card.get("column") != "done" or card.get("done_event"):
+            continue
+        number = _issue(key)
+        day = _day(card.get("done_day"))
+        pr_url = card.get("pr")
+        if number is None or day is None or not isinstance(pr_url, str) or not pr_url.strip():
+            continue
+        pending.append({
+            "issue": number,
+            "day": day,
+            "act_id": card.get("act_id") if isinstance(card.get("act_id"), str) else None,
+            "pr_url": pr_url,
+            "merged_at": card.get("merged_at") if isinstance(card.get("merged_at"), str) else None,
+            "label": experience_label("done", number),
+        })
+    pending.sort(key=lambda item: item["issue"])
+    return pending
+
+
+def remember_faces(progress: dict[str, Any], issues: list[dict[str, Any]]) -> dict[str, Any]:
+    """Keep a review or done card's title and URL after the issue leaves the open list."""
+    faces: dict[int, tuple[str, str]] = {}
+    for issue in issues or []:
+        if not isinstance(issue, dict):
+            continue
+        number = _issue(issue.get("number"))
+        if number is None:
+            continue
+        title = str(issue.get("title") or "").strip()[:300]
+        url = str(issue.get("url") or issue.get("html_url") or "").strip()[:500]
+        if not url.startswith("https://github.com/"):
+            url = ""
+        if title or url:
+            faces[number] = (title, url)
+    if not faces:
+        return progress
+    nxt = _copied(progress)
+    cards = dict(nxt.get("cards") or {})
+    changed = False
+    for key, card in cards.items():
+        if not isinstance(card, dict) or card.get("column") not in ("review", "done"):
+            continue
+        number = _issue(key)
+        face = faces.get(number) if number is not None else None
+        if face is None:
+            continue
+        title, url = face
+        updated = dict(card)
+        wrote = False
+        if title and updated.get("title") != title:
+            updated["title"] = title
+            wrote = True
+        if url and updated.get("url") != url:
+            updated["url"] = url
+            wrote = True
+        if wrote:
+            cards[key] = updated
+            changed = True
+    if not changed:
+        return progress
+    nxt["cards"] = cards
+    return nxt
+
+
+def done_cards_outside(issues: list[dict[str, Any]], progress: dict[str, Any], *,
+                       repo: str) -> list[dict[str, Any]]:
+    """Done cards whose issue is no longer open. They stay on the board, not in Prime's order."""
+    present: set[int] = set()
+    for issue in issues or []:
+        if isinstance(issue, dict):
+            number = _issue(issue.get("number"))
+            if number is not None:
+                present.add(number)
+    extras: list[dict[str, Any]] = []
+    parts = repo.split("/") if isinstance(repo, str) else []
+    safe_repo = ""
+    if len(parts) == 2 and all(part and part not in (".", "..") and " " not in part for part in parts):
+        safe_repo = "/".join(parts)
+    for key, card in (progress.get("cards") or {}).items():
+        if not isinstance(card, dict) or card.get("column") != "done":
+            continue
+        number = _issue(key)
+        if number is None or number in present:
+            continue
+        title = str(card.get("title") or "").strip() or f"Issue {number}"
+        url = str(card.get("url") or "").strip()
+        if not url.startswith("https://github.com/") and safe_repo:
+            url = f"https://github.com/{safe_repo}/issues/{number}"
+        pr_url = card.get("pr") if isinstance(card.get("pr"), str) else ""
+        extras.append({
+            "number": number,
+            "title": title[:300],
+            "url": url[:500],
+            "labels": [],
+            "updated_at": str(card.get("merged_at") or "")[:40],
+            "column": "done",
+            "pr": pr_url,
+            "orion_overrode": False,
+        })
+    extras.sort(key=lambda card: card["number"])
+    return extras
+
+
+_CARD_FIELDS = ("column", "pr", "act_id", "taken_event", "done_event", "done_day",
+                "merged_at", "title", "url", "emailed")
+
+
+def overlay_settled(latest: dict[str, Any], before: dict[str, Any],
+                    after: dict[str, Any]) -> dict[str, Any]:
+    """Copy the cards this read changed onto the latest progress.
+
+    The GitHub read takes long enough that a delivery can write the board in
+    between. Replacing the whole string would drop that write.
+    """
+    if dump_progress(before) == dump_progress(after):
+        return latest
+    before_cards = before.get("cards") or {}
+    after_cards = after.get("cards") or {}
+    nxt = _copied(latest)
+    cards = dict(nxt.get("cards") or {})
+    changed = False
+    for key, card in after_cards.items():
+        if not isinstance(card, dict):
+            continue
+        prior = before_cards.get(key) if isinstance(before_cards.get(key), dict) else {}
+        if card == prior:
+            continue
+        current = dict(cards.get(key) or {})
+        wrote = False
+        for field in _CARD_FIELDS:
+            if field in card and card.get(field) != prior.get(field):
+                current[field] = card[field]
+                wrote = True
+        if wrote:
+            cards[key] = current
+            changed = True
+    if not changed:
+        return latest
+    nxt["cards"] = cards
+    return nxt
+
+
 def _last_line(text: str) -> str:
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
     return lines[-1] if lines else ""
@@ -345,6 +615,12 @@ def apply_reply(progress: dict[str, Any], issue: int, reply: dict[str, Any], *,
     card = dict((nxt.get("cards") or {}).get(key) or {"column": "working", "emailed": False})
     kind = reply.get("kind")
     event = None
+    if card.get("column") == "done":
+        # A later reply must not move a merged card back to review, blocked, or working.
+        cards = dict(nxt.get("cards") or {})
+        cards[key] = card
+        nxt["cards"] = cards
+        return nxt, None
     if kind == "pr":
         url = str(reply.get("url") or "")
         already = card.get("column") == "review" and card.get("pr") == url

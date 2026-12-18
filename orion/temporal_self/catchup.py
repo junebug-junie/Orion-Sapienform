@@ -40,7 +40,7 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     "rest_transition",
     # Stage D (issue #5158): the explorers found something, and it came on the agenda.
     "exploration_finding",
-    # A chore moment Orion lived: offered, refused, taken, a draft pull request, or a block.
+    # A chore moment Orion lived: offered, refused, taken, a draft pull request, a block, or a merge.
     "chore",
 })
 SENSING_KINDS: frozenset[str] = frozenset({

@@ -332,6 +332,10 @@ STATE_KEY = "orion:prime:state"
 FAMILY = "prime"
 PRODUCER = "orion-mind.prime"
 HTTP_TIMEOUT_SEC = 4.0
+# GET /api/chores lists GitHub issues, then may spend chore_routes.SETTLE_BUDGET_SEC (2s) asking
+# whether a stored pull request merged. A read on 2026-12-18 took 2.1s from this process and 3.0s
+# on the host, with no review card. 8s covers that list plus the merge check. Other reads stay at 4s.
+CHORE_HTTP_TIMEOUT_SEC = 8.0
 # Hub's curiosity dashboard (/curiosity/api/runs) builds runs, stores and reach-outs and took 4-44 s live
 # (#3366); settling reads it with this longer timeout (PRIME_CURIOSITY_DASHBOARD_TIMEOUT_SEC). The frame does not
 # read it (integration patch 3: curiosity's runs arrive through the now), and the move check reads
@@ -526,6 +530,9 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                 settings, "PRIME_CURIOSITY_DASHBOARD_TIMEOUT_SEC", CURIOSITY_DASHBOARD_TIMEOUT_SEC)))
                 if get_json is _get_json else get_json)
         self.get_json_long = get_json_long
+        # The chores board. An injected get_json (tests) serves it too.
+        self.get_json_chore = (functools.partial(_get_json, timeout=CHORE_HTTP_TIMEOUT_SEC)
+                               if get_json is _get_json else get_json)
         self.post_json = post_json
         # The now's use POST: its own short timeout on the real client (an injected post_json, in tests, serves it).
         self._post_use = (functools.partial(_post_json, timeout=NOW_USE_TIMEOUT_SEC) if post_json is _post_json
@@ -1874,7 +1881,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         if last is not None and (now - last).total_seconds() < chore_turn.CHECK_SEC:
             return
         self._chore_offer_checked_at = now
-        data, _err = await self._read(f"{self.s.PRIME_HUB_URL.rstrip('/')}/api/chores")
+        data, _err = await self._read(
+            f"{self.s.PRIME_HUB_URL.rstrip('/')}/api/chores", get_json=self.get_json_chore)
         if not isinstance(data, dict) or "prime_order" not in data:
             return
         today = chore_turn.denver_day(now)
@@ -2300,9 +2308,10 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             return "publish_failed"
 
     # --- reads -----------------------------------------------------------------------------
-    async def _read(self, url: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    async def _read(self, url: str, *, get_json: Optional[Callable[[str], Any]] = None
+                    ) -> tuple[Optional[dict[str, Any]], Optional[str]]:
         try:
-            data = await asyncio.to_thread(self.get_json, url)
+            data = await asyncio.to_thread(get_json or self.get_json, url)
         except Exception as exc:  # noqa: BLE001
             return None, f"{type(exc).__name__}: {str(exc)[:120]}"
         if not isinstance(data, dict):

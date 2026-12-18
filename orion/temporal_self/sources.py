@@ -1001,7 +1001,12 @@ def chore(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     if not event_id.startswith(EVENT_PREFIX):
         return None
     body = _json(row.get("payload_json")) or {}
-    if not isinstance(body, dict) or body.get("verdict") not in VERDICTS:
+    if not isinstance(body, dict):
+        return None
+    verdict_word = body.get("verdict")
+    if verdict_word not in VERDICTS:
+        if verdict_word:
+            _log.warning("chore_verdict_unlisted verdict=%s", str(verdict_word)[:40])
         return None
     try:
         number = int(body.get("issue"))
@@ -1026,6 +1031,7 @@ def chore(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
             "act_id": body.get("act_id"),
             "pr_url": body.get("pr_url"),
             "day": body.get("day"),
+            **{key: body[key] for key in ("merged_at", "noticed_at") if body.get(key)},
         },
     )
 

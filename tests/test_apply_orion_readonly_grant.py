@@ -29,6 +29,22 @@ def test_a_file_missing_from_main_or_different_or_not_a_grant_is_refused():
         rel="scripts/sql/a.sql", main_blob="abc", local_blob="abc", text="SELECT 1;")
     assert "does not grant" in mod.refuse_reason(
         rel="scripts/sql/a.sql", main_blob="abc", local_blob="abc", text="GRANT SELECT ON t TO someone;")
+    assert "does not grant" in mod.refuse_reason(
+        rel="scripts/sql/a.sql", main_blob="abc", local_blob="abc",
+        text="GRANT SELECT ON t TO someone; -- orion_readonly")
+    assert mod.refuse_reason(
+        rel="scripts/sql/a.sql", main_blob="abc", local_blob="abc",
+        text="REVOKE ALL ON t FROM orion_readonly;\nGRANT SELECT ON v TO orion_readonly;") == ""
+    assert "does not grant" in mod.refuse_reason(
+        rel="scripts/sql/a.sql", main_blob="abc", local_blob="abc",
+        text="GRANT SELECT ON v TO orion_readonly;\nGRANT SELECT ON t TO someone;")
+
+
+def test_the_naming_file_grants_only_to_the_role_and_main_prints_it():
+    mod = _apply()
+    text = (ROOT / "scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql").read_text()
+    assert mod._grants_to_readonly(text)
+    assert "sys.stderr.write(text" in inspect.getsource(mod.main)
 
 
 def test_the_fetch_updates_origin_main_and_main_uses_it():

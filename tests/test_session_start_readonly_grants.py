@@ -31,6 +31,17 @@ def test_one_unnamed_grant_is_the_session_text_and_a_clear_list_is_silence():
     assert payload["hookSpecificOutput"]["hookEventName"] == "SessionStart"
 
 
+def test_a_census_that_does_not_finish_is_not_silence():
+    hook = _hook()
+    assert hook.census_text(lambda: []) == ""
+
+    def boom():
+        raise RuntimeError("db")
+
+    assert hook.census_text(boom) == hook.CENSUS_FAILED
+    assert "did not finish" in hook.CENSUS_FAILED
+
+
 def test_session_start_settings_names_the_hook():
     text = (ROOT / ".claude" / "settings.json").read_text()
     assert "scripts/hooks/session_start_readonly_grants.py" in text

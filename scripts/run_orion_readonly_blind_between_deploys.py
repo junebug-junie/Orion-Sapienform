@@ -18,6 +18,18 @@ LOCK = Path(os.environ.get("ORION_BLIND_GATE_LOCK", Path.home() / ".orion" / "bl
 LOG = Path(os.environ.get("ORION_REBUILD_LOG", Path.home() / ".orion" / "post_pull_rebuild.log"))
 
 
+def lock_paths() -> list[Path]:
+    """The deploy lock first, then this run's own lock.
+
+    scripts/rebuild_services_from_git_diff.sh holds the deploy lock for the whole
+    rebuild, including check_blind_gate. Taking it first means a cron sweep does
+    not run beside that sweep. Taking this run's lock while waiting on the deploy
+    lock would deadlock, so the deploy lock is never second.
+    """
+    deploy = Path(os.environ.get("ORION_REBUILD_LOCK", LOG.parent / "post_pull_rebuild.lock"))
+    return [deploy, LOCK]
+
+
 def format_log_line(ts: str, pid: int, head: str, rest: str) -> str:
     return f"{ts} pid={pid} head={head} BLIND_GATE {rest}\n"
 
@@ -25,12 +37,18 @@ def format_log_line(ts: str, pid: int, head: str, rest: str) -> str:
 def main() -> int:
     import fcntl
 
-    LOCK.parent.mkdir(parents=True, exist_ok=True)
-    lock = open(LOCK, "a", encoding="utf-8")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return 0
+    held = []
+    for path in lock_paths():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(path, "a", encoding="utf-8")
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.close()
+            for old in held:
+                old.close()
+            return 0
+        held.append(handle)
     helper = Path(REPO) / "scripts" / "check_orion_readonly_blind_live.py"
     try:
         proc = subprocess.run(

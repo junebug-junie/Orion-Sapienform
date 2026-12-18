@@ -25,7 +25,9 @@ No broader arc found. Searched `docs/superpowers/specs/` for a blind-gate spec (
 
 A column the content sweep does not finish is tried once more, by itself, before it counts as unswept. `--full` does not retry.
 
-A closed table a view only filters on stays one UNCOVERED line. A closed table the view's output list takes a column from is assessed: the columns that list leaves out, and that `orion_readonly` cannot select, become HIDDEN lines. The output name does not matter. `SELECT a.id AS renamed` took `id`. `count(*)` has no output column, so that table stays UNCOVERED.
+A closed table a view only filters on stays one UNCOVERED line. A closed table the view's output list takes a column from is assessed: the columns that list leaves out, and that `orion_readonly` cannot select, become HIDDEN lines. The output name does not matter. `SELECT a.id AS renamed` took `id`. A whole-row reference marks that table shown and lists no omitted column. `count(*)` has no output column, so that table stays UNCOVERED. Those are different paths.
+
+A finished `--line` ends with `retried=<n>`, including zero. A pass after a miss is visible. `--full` does not retry. The two-hour runner takes the deploy lock (`~/.orion/post_pull_rebuild.lock`) before its own lock, and if either is held it skips and writes nothing. Session start stays silent only when the census finishes with no unnamed grant. A census that does not finish says so.
 
 Four runs of the new script against the live database on 2026-12-18, from this worktree, not `--full`:
 
@@ -43,7 +45,8 @@ The camera-naming view is `orion_scope.vision_naming_answer`. Vision cards only 
 
 ## What this does not do
 
-- It does not grant the camera-naming view. The apply waits on a yes to this exact command, and only after the file is the copy on origin/main: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql`. It does not add that file to `GRANT_FILES`. Adding it before the apply makes the next deploy fail `grant_missing`.
+- It does not grant the camera-naming view. The apply waits on a yes to this exact command, and only after the file is the copy on origin/main: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql`. It does not add that file to `GRANT_FILES`. Adding it before the apply makes the next deploy fail `grant_missing`. After the apply, putting the file into `GRANT_FILES` is issue #5488.
+- It does not add `expires_at` to the naming view. `status` is how a card says it expired. Adding the deadline column waits on a yes.
 - It does not install the cron. After the script is on the primary checkout, the install is `scripts/install_orion_readonly_blind_gate_cron.sh`. The line is `17 */2 * * * PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin python3 /mnt/scripts/Orion-Sapienform/scripts/run_orion_readonly_blind_between_deploys.py >> /mnt/scripts/Orion-Sapienform/logs/orion-readonly-blind-gate.log 2>&1 # orion-readonly-blind-gate`. The cron line does not take the lock. The runner does. A second flock on the cron line would make every run skip.
 - It does not grant a scratch table, so the session-start check in issue #4921 is not shown on the live database. The unit test shows the text the hook would print.
 - It does not make three back-to-back live runs all print ok. Two did, the third exited 2 on the personality-choice check, and one rested run printed ok. The sweep was not the red reason.
@@ -53,11 +56,11 @@ The camera-naming view is `orion_scope.vision_naming_answer`. Vision cards only 
 
 ## Summary
 
-- `sweep()` retries a column that did not finish, once, with one worker. `--full` does not retry. A second miss stays unswept and fails the gate.
+- `sweep()` retries a column that did not finish, once, with one worker. `--full` does not retry. A second miss stays unswept and fails the gate. `--line` prints `retried=<n>`.
 - `scripts/pg_query_target.py` reads `pg_rewrite.ev_action` and returns the columns the output list takes. `fold_target_list` turns omitted columns into HIDDEN lines and drops assessed tables from UNCOVERED. A tree that does not parse leaves that UNCOVERED line as it was.
 - `--grants` and session start run `unnamed_grant_texts()` only. `public.pg_stat_statements` and `public.pg_stat_statements_info` stay excluded.
-- `scripts/run_orion_readonly_blind_between_deploys.py` flocks `~/.orion/blind-gate.lock`, runs `--line` with a 1500s timeout, and appends one `BLIND_GATE` line. A run still holding the lock is skipped and writes nothing.
-- `scripts/apply_orion_readonly_grant.py` fetches `refs/heads/main` into `refs/remotes/origin/main` and refuses the file unless that blob matches the working file and the file grants `orion_readonly`. A bare `git fetch origin main` would leave the tip stale. It was not run against the live database. Raw docker psql can still bypass it.
+- `scripts/run_orion_readonly_blind_between_deploys.py` takes `~/.orion/post_pull_rebuild.lock` and then `~/.orion/blind-gate.lock`, both without waiting. If either is held it skips and writes nothing. Otherwise it runs `--line` with a 1500s timeout and appends one `BLIND_GATE` line. A timeout logs `failed reason=helper_crashed TimeoutExpired`.
+- `scripts/apply_orion_readonly_grant.py` fetches `refs/heads/main` into `refs/remotes/origin/main` and refuses the file unless that blob matches the working file and every `GRANT` names `orion_readonly`. A comment does not count. It prints the file before it runs. A bare `git fetch origin main` would leave the tip stale. It was not run against the live database. Raw docker psql can still bypass it.
 - `scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql` is the camera-naming view. Not applied. Not in `GRANT_FILES`.
 - A database error prints stderr's first line, including when that stderr is bytes.
 
@@ -86,7 +89,7 @@ An unswept content column is no longer a one-shot failure. A two-table view's om
 - `scripts/run_orion_readonly_blind_between_deploys.py`: one `BLIND_GATE` line between deploys.
 - `scripts/install_orion_readonly_blind_gate_cron.sh`: the two-hour line. Not installed.
 - `scripts/apply_orion_readonly_grant.py`: refuse a grant file that is not the copy on origin/main.
-- `scripts/hooks/session_start_readonly_grants.py`: session start names an unrecorded grant, and stays quiet when there is none.
+- `scripts/hooks/session_start_readonly_grants.py`: session start names an unrecorded grant, stays quiet when the census is clean, and says so when the census does not finish.
 - `.claude/settings.json`: call that hook.
 - `.github/workflows/orion-readonly-blind-guard.yml`: run the new tests, and start the workflow when those scripts change.
 - `tests/test_orion_readonly_blind_and_sky_sources_sql.py`: retry, fold, `--grants`, and the database line.
@@ -117,18 +120,19 @@ An unswept content column is no longer a one-shot failure. A two-table view's om
 ## Tests run
 
 ```text
-BLIND_ARM_GUARD_TEST_POSTGRES_URI=postgresql://postgres@127.0.0.1:32820/postgres \
+BLIND_ARM_GUARD_TEST_POSTGRES_URI=postgresql://postgres@127.0.0.1:32821/postgres \
   /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest -q -p no:cacheprovider \
   tests/test_orion_readonly_blind_and_sky_sources_sql.py \
   tests/test_orion_readonly_turn_record_arm_blind_sql.py \
   tests/test_orion_readonly_blind_between_deploys.py \
   tests/test_apply_orion_readonly_grant.py \
   tests/test_session_start_readonly_grants.py \
-  tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py
-54 passed in 1.95s
+  tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py \
+  tests/scripts/test_check_rebuild_log.py
+90 passed in 2.27s
 ```
 
-Throwaway Postgres 15 (`postgres:15-alpine`, trust, database `postgres`, not `conjourney`). The naming-view test inserts the fixture name `ada` and an eval card, applies the file twice, and as `orion_readonly` sees only the vision card. `image_ref`, `answer_detail`, and `public.orion_ask` are denied. The fold test uses `SELECT a.id AS renamed` and an expression view. A filter table stays uncovered.
+Throwaway Postgres 15 (`postgres:15-alpine`, trust, database `postgres`, `127.0.0.1:32821`, not `conjourney`). The naming-view test inserts the fixture name `ada` and an eval card, runs the file's `BEGIN` / `SET LOCAL lock_timeout` / `COMMIT` twice, and as `orion_readonly` sees only the vision card. `image_ref`, `answer_detail`, and `public.orion_ask` are denied. The fold test uses `SELECT a.id AS renamed` and an expression view. A whole-row reference lists no omitted column. A filter table stays uncovered. The container was removed after this run.
 
 ## Evals run
 
@@ -139,7 +143,7 @@ No eval harness covers this script. The check is the pytest above. The workflow 
 ## Docker/build/smoke checks
 
 ```text
-Throwaway container c6471c028e89, postgres:15-alpine, 127.0.0.1:32820. Used for the pytest above.
+Throwaway container blind-gate-pg15-r1, postgres:15-alpine, 127.0.0.1:32821. Used for the pytest above, then removed.
 No service image was built. No live GRANT. No cron install. --full was not run.
 
 Live --line from this worktree, 2026-12-18, against orion-athena-sql-db:
@@ -163,6 +167,9 @@ ok columns=200 rows_read=228102 hidden=55 uncovered=2
 - Finding: the cron line must not flock. The runner takes the lock, and a second flock would make the child skip every time.
   - Fix: the installer does not flock. The test reads the script.
   - Evidence: `test_the_cron_line_does_not_take_the_lock_itself`.
+- Finding: Orion's first review on PR #5479. A pass after a retry left no trace. The cron lock was not the deploy lock, so the two sweeps could overlap. A census that did not finish looked like silence. The wrapper accepted any file that mentioned the role and contained a `GRANT`. The naming test stripped `BEGIN` and `COMMIT`, so `SET LOCAL` never ran inside the transaction.
+  - Fix: `--line` prints `retried=<n>`. The runner takes the deploy lock first, then its own, and skips if either is held. A failed census prints a distinct line. Every `GRANT` must name `orion_readonly`, and the wrapper prints the file before it runs. The naming test executes each statement, including `BEGIN` and `COMMIT`. A whole-row reference is a unit test.
+  - Evidence: 90 passed on throwaway Postgres 15, including those tests. The wrapper was not run against the live database. The cron is not installed.
 
 ## Restart required
 
@@ -183,11 +190,14 @@ The cron install and the camera-naming GRANT are not restarts. Both wait. The se
 - Concern: the two-hour cron and the session hook do nothing until this is on the primary checkout. Until then an unrecorded grant is still invisible between deploys.
 - Mitigation: the installer refuses to write the line when the runner is missing from that checkout. The wrapper refuses a file that is not the blob on origin/main. Raw docker psql can still apply a grant.
 - Severity: low
-- Concern: the camera-naming view includes `answer`, which can be a household name. The public pull request must not paste one. The test fixture is `ada`.
+- Concern: the camera-naming view includes `answer`, which can be a household name. The public pull request must not paste one. The test fixture is `ada`. For `vision_person_confirm`, the guessed name is the second half of `source_ref`, which the view shows in full.
 - Mitigation: the view is not applied. `answer_detail`, the picture columns, and the base table stay out. Applying it is a separate yes.
+- Severity: low
+- Concern: after that apply, `named_anywhere()` already names the view and `GRANT_FILES` still does not, so a dropped view is quiet on both checks.
+- Mitigation: issue #5488. Do not add the file in this pull request.
 
 `graphify prs --conflicts` on 2026-12-18: no community overlap among the open pull requests. No open pull request edits these gate files.
 
 ## PR link
 
-Not opened. Juniper has not asked for the pull request.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5479

@@ -35,15 +35,17 @@ A closed base the name rule does not pair is assessed when the view's output lis
 That is a VAR in the stored query tree (pg_rewrite.ev_action), including a VAR inside a function or inside
 a subquery that is itself in the output list. Columns of that table the output does not take are HIDDEN.
 The output name does not matter on this path: SELECT a.id AS renamed still took id. A base used only as a
-filter (WHERE, JOIN, EXISTS) stays one UNCOVERED line (uncovered=<n> on --line). So does a closed table the
-view touches only as a whole (pg_depend refobjsubid = 0: count(*), SELECT 1 FROM t), which has no output VAR.
+filter (WHERE, JOIN, EXISTS) stays one UNCOVERED line (uncovered=<n> on --line). A whole-row VAR (varattno 0)
+marks that table shown and lists no omitted column. A relation-level edge with no output VAR (count(*),
+SELECT 1 FROM t, pg_depend refobjsubid = 0) stays UNCOVERED. Those are different paths.
 A base that is itself a view or a materialized view is named the same way and is not walked through to its table.
 The paired path is unchanged: an output alias there still counts as left out.
 A column the content sweep does not finish is tried once more, alone, before it is reported as unswept.
+The line counts those columns as retried=<n>, including zero. --full does not retry.
 --grants skips that sweep and prints only a relation the role can read that no grant file names.
 Neither line is a failure.
 An orion_scope view orion_readonly cannot select does not count as showing its columns, and it fails the gate.
---line on a run that finishes (exit 0 or 1) always carries hidden=<n> uncovered=<n>, on ok and on failed.
+--line on a run that finishes (exit 0 or 1) always carries hidden=<n> uncovered=<n> retried=<n>, on ok and on failed.
 The post-pull log stores that stdout as BLIND_GATE. That line is the record that those two queries ran,
 including when the run is red for another reason. Exit 2 prints failed reason=db_unreadable and does not
 carry the counts: a statement did not return. A host whose deploy list has no orion-sql-db prints
@@ -628,11 +630,12 @@ def fold_target_list(hidden: list[str], uncovered: list[str], rows: list[str]) -
 
 
 def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, list[str]]] = _run_section,
-          *, full: bool = False, workers: int = 6, detail: list[str] | None = None) -> tuple[list[str], list[str], int]:
-    """(findings "rel.col key K (n matches)", unswept "rel.col", rows read). One psql call per column, a few at a time,
+          *, full: bool = False, workers: int = 6, detail: list[str] | None = None) -> tuple[list[str], list[str], int, int]:
+    """(findings, unswept, rows read, columns retried). One psql call per column, a few at a time,
     so one slow column costs only itself: what the others found is kept. detail collects one line per column.
     A column that does not finish is tried once more, by itself, before it counts as unswept. --full does not
-    retry: that pass already has hours."""
+    retry: that pass already has hours. The retry count stays on the line either way, so a pass after a miss
+    is not silent."""
     detail = [] if detail is None else detail
     found: list[str] = []
     rows_read = 0
@@ -671,12 +674,14 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
         return failed
 
     failed = run_pass(list(cols), workers)
+    retried = 0
     if failed and not full:
+        retried = len(failed)
         failed = run_pass(failed, 1)
     unswept = [f"{col[0]}.{col[1]}" for col in failed]
     for name in unswept:
         detail.append(f"{name} rule={rule_for(name)[0]} rows=unknown unswept")
-    return found, sorted(unswept), rows_read
+    return found, sorted(unswept), rows_read, retried
 
 
 def _psql(query: str) -> list[str]:
@@ -700,10 +705,12 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     out: list[tuple[str, str]] = [("arm_column", f"orion_readonly can read {c}") for c in read(ARM_COLUMNS_SQL)]
     cols = [tuple((r.split("|") + ["", "", "", "", ""])[:5]) for r in read(JSON_COLS_SQL)]
     detail: list[str] = []
-    found, unswept, rows_read = sweep(cols, run_section, full=full, detail=detail) if cols else ([], [], 0)
+    found, unswept, rows_read, retried = (
+        sweep(cols, run_section, full=full, detail=detail) if cols else ([], [], 0, 0))
     if stats is not None:
         hidden, uncovered = fold_target_list(read(HIDDEN_COLUMNS_SQL), read(UNCOVERED_SQL), read(TARGET_LIST_SQL))
-        stats.update(columns=len(cols), rows=rows_read, detail=detail, hidden=hidden, uncovered=uncovered)
+        stats.update(columns=len(cols), rows=rows_read, detail=detail, hidden=hidden, uncovered=uncovered,
+                     retried=retried)
     out += [("arm_key", f"orion_readonly can read an arm key: {f}") for f in found]
     if read(DEFAULT_ACL_SQL) != ["0"]:
         out.append(("default_grant", "a default privilege grants every new public table to orion_readonly"))
@@ -832,7 +839,8 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
         return 2
     if line_mode:
         cover = (f" columns={stats.get('columns', 0)} rows_read={stats.get('rows', 0)}"
-                 f" hidden={len(stats.get('hidden', []))} uncovered={len(stats.get('uncovered', []))}")
+                 f" hidden={len(stats.get('hidden', []))} uncovered={len(stats.get('uncovered', []))}"
+                 f" retried={stats.get('retried', 0)}")
         print(f"ok{cover}" if not found
               else f"failed reason={found[0][0]} problems={len(found)} first={found[0][1][:160]}{cover}")
         return 1 if found else 0

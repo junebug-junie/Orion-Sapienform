@@ -31,6 +31,12 @@ def test_two_identical_between_deploy_failures_surface_and_one_ok_clears_them():
     assert crl.stuck_steps([failed, ok]) == []
 
 
+def test_the_cron_takes_the_deploy_lock_before_its_own():
+    runner = _load("blind_between_locks", ROOT / "scripts" / "run_orion_readonly_blind_between_deploys.py")
+    paths = runner.lock_paths()
+    assert [path.name for path in paths] == ["post_pull_rebuild.lock", "blind-gate.lock"]
+
+
 def test_the_cron_line_does_not_take_the_lock_itself():
     text = (ROOT / "scripts" / "install_orion_readonly_blind_gate_cron.sh").read_text()
     assert "# orion-readonly-blind-gate" in text

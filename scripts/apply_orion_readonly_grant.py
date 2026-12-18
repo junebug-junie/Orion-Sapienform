@@ -18,12 +18,36 @@ PSQL = ["docker", "exec", "-u", "postgres", "-i", "orion-athena-sql-db", "psql",
         "-U", "postgres", "-d", "conjourney", "-v", "ON_ERROR_STOP=1"]
 
 
+def _sql_body(text: str) -> str:
+    """Drop block comments and line comments. A mention of the role in a comment does not count."""
+    stripped = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+    lines = []
+    for line in stripped.splitlines():
+        if line.lstrip().startswith("--"):
+            continue
+        lines.append(line.split("--", 1)[0])
+    return "\n".join(lines)
+
+
+def _grant_statements(text: str) -> list[str]:
+    body = _sql_body(text)
+    return [part.strip() for part in body.split(";") if re.search(r"\bGRANT\b", part, re.I)]
+
+
+def _grants_to_readonly(text: str) -> bool:
+    """Every GRANT names orion_readonly in its TO list. One grant to someone else refuses the file."""
+    grants = _grant_statements(text)
+    if not grants:
+        return False
+    return all(re.search(r"\bTO\b.*\borion_readonly\b", part, re.I | re.S) for part in grants)
+
+
 def refuse_reason(*, rel: str, main_blob: str | None, local_blob: str, text: str) -> str:
     if main_blob is None:
         return f"{rel} is not on origin/main"
     if main_blob != local_blob:
         return f"{rel} does not match origin/main"
-    if "orion_readonly" not in text.lower() or re.search(r"\bGRANT\b", text, re.I) is None:
+    if not _grants_to_readonly(text):
         return f"{rel} does not grant to orion_readonly"
     return ""
 
@@ -73,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
     if reason:
         print(f"refusing: {reason}", file=sys.stderr)
         return 1
+    sys.stderr.write(text if text.endswith("\n") else text + "\n")
     proc = subprocess.run(PSQL, input=text, text=True, check=False)
     return proc.returncode
 

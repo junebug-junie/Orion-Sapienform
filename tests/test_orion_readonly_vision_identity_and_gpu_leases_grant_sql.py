@@ -15,6 +15,15 @@ FILES = {
 NAMING = REPO / "scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql"
 
 
+def _statements(sql: str) -> list[str]:
+    kept = []
+    for line in sql.splitlines():
+        if line.lstrip().startswith("--"):
+            continue
+        kept.append(line.split("--", 1)[0])
+    return [part.strip() for part in "\n".join(kept).split(";") if part.strip()]
+
+
 def _body(name: str) -> str:
     return "\n".join(line.split("--", 1)[0] for line in FILES[name].read_text().splitlines())
 
@@ -136,10 +145,17 @@ def test_the_naming_file_opens_vision_cards_and_leaves_the_table_closed() -> Non
                   ('card-2', 'eval_label_review', 'no', 'pic-2')
             """)
             cur.execute("GRANT SELECT ON public.orion_ask TO orion_readonly")
-            sql = re.sub(r"\b(BEGIN|COMMIT);", "", "\n".join(
-                line.split("--", 1)[0] for line in NAMING.read_text().splitlines()))
-            cur.execute(sql)
-            cur.execute(sql)
+        conn.commit()
+        conn.autocommit = True
+        statements = _statements(NAMING.read_text())
+        assert statements[0] == "BEGIN" and statements[-1] == "COMMIT"
+        assert any(statement.startswith("SET LOCAL lock_timeout") for statement in statements)
+        with conn.cursor() as cur:
+            for _ in range(2):
+                for statement in statements:
+                    cur.execute(statement)
+        conn.autocommit = False
+        with conn.cursor() as cur:
             cur.execute("SET LOCAL ROLE orion_readonly")
             cur.execute("SELECT ask_id, answer FROM orion_scope.vision_naming_answer ORDER BY ask_id")
             assert cur.fetchall() == [("card-1", "ada")]
@@ -152,4 +168,8 @@ def test_the_naming_file_opens_vision_cards_and_leaves_the_table_closed() -> Non
                 cur.execute("ROLLBACK TO SAVEPOINT d")
     finally:
         conn.rollback()
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute("DROP VIEW IF EXISTS orion_scope.vision_naming_answer")
+            cur.execute("DROP TABLE IF EXISTS public.orion_ask CASCADE")
         conn.close()

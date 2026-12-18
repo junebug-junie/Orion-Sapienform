@@ -112,8 +112,9 @@ def test_one_slow_column_costs_only_itself():
     def run(sql, full=False):
         return answers[next(r for r in answers if f"FROM {r} " in sql)]
 
-    found, unswept, rows = g.sweep(cols, run)
+    found, unswept, rows, retried = g.sweep(cols, run)
     assert found == ["public.a.j key curiosity_arm (3 matches)"] and unswept == ["public.b.j"] and rows == 15
+    assert retried == 1
 
 
 def test_an_unswept_column_is_tried_once_more_and_a_second_miss_stays_unswept():
@@ -131,9 +132,9 @@ def test_an_unswept_column_is_tried_once_more_and_a_second_miss_stays_unswept():
             return True, ["#rows|4", "arm|2"]
         return True, ["#rows|3"]
 
-    found, unswept, rows = g.sweep(cols, run, workers=4)
+    found, unswept, rows, retried = g.sweep(cols, run, workers=4)
     assert calls == {"public.a": 1, "public.b": 2}
-    assert unswept == [] and rows == 7
+    assert unswept == [] and rows == 7 and retried == 1
     assert found == ["public.b.j key arm (2 matches)"]
 
     calls["public.b"] = 0
@@ -145,8 +146,9 @@ def test_an_unswept_column_is_tried_once_more_and_a_second_miss_stays_unswept():
             return False, []
         return True, ["#rows|1"]
 
-    found, unswept, rows = g.sweep(cols, always_slow, workers=4)
+    found, unswept, rows, retried = g.sweep(cols, always_slow, workers=4)
     assert calls["public.b"] == 2 and unswept == ["public.b.j"] and found == [] and rows == 1
+    assert retried == 1
 
 
 def test_fold_hides_an_omitted_output_column_and_leaves_the_filter_table():
@@ -184,6 +186,20 @@ def test_fold_hides_an_omitted_output_column_and_leaves_the_filter_table():
         "orion_scope.outer (base is a view, not assessed: public.mid)",
     ]
     assert g.fold_target_list(["public.aa.kept"], ["leave me"], []) == (["public.aa.kept"], ["leave me"])
+
+
+def test_a_whole_row_reference_shows_the_table_and_lists_no_omitted_column():
+    import base64
+
+    g = _gate()
+    g._taken_columns = lambda _text: {10: None}
+    blob = base64.b64encode(b"x").decode()
+    hidden, uncovered = g.fold_target_list(
+        [],
+        ["public.star (closed bases not assessed: star_t)"],
+        [f"a|1|public.star|{blob}", "c|1|public.star|star_t|1|secret|10"],
+    )
+    assert hidden == [] and uncovered == []
 
 
 def test_a_database_error_names_the_database_line():
@@ -269,7 +285,8 @@ def test_gate_passes_when_all_clear(capsys):
     read, run = _fake([], readable=sorted(rel))
     assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
     assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
-    assert capsys.readouterr().out.strip().splitlines()[-1] == "ok columns=1 rows_read=1 hidden=0 uncovered=0"
+    assert capsys.readouterr().out.strip().splitlines()[-1] == (
+        "ok columns=1 rows_read=1 hidden=0 uncovered=0 retried=0")
 
 
 def test_gate_skips_only_where_no_sql_db_should_run(capsys):
@@ -407,7 +424,7 @@ def test_hidden_columns_are_listed_but_never_fail_the_gate(capsys):
     assert "HIDDEN public.bus_fallback_log.payload (no read view on that table shows it)" in out
     assert "FAIL" not in out
     assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
-    assert capsys.readouterr().out.strip() == "ok columns=1 rows_read=1 hidden=2 uncovered=0"
+    assert capsys.readouterr().out.strip() == "ok columns=1 rows_read=1 hidden=2 uncovered=0 retried=0"
 
 
 def test_hidden_columns_follow_the_view_definition_not_a_hand_list():

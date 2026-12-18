@@ -445,9 +445,9 @@ async def accept_paint(
     """Check the cap, submit, then insert, all under the day lock.
 
     A second ask waits until this one commits, so it sees the row or a full
-    day before it spends a diffusion run. A refused submit is not inserted.
-    ``http_409`` with no row means durable-runs already has this run: report
-    it as already queued and do not insert another notice.
+    day before it spends a diffusion run.     A refused submit is not inserted.
+    ``http_409`` with no row means durable-runs already has this run and the
+    notice never committed. Insert the notice, and report it as already queued.
     """
     turn_id = (turn_id or "").strip()
     clipped = clip_prompt(prompt)
@@ -468,10 +468,10 @@ async def accept_paint(
         if reason not in (None, "http_409"):
             logger.info("paint_not_accepted turn=%s run=%s reason=%s", turn_id, request.run_id, reason)
             return _refused("not_accepted", turn_id, clipped, detail=reason, run_id=request.run_id)
-        if reason == "http_409":
-            return _queued("already_queued", {
-                "run_id": request.run_id, "turn_correlation_id": turn_id, "clipped_prompt": clipped,
-            }, clipped)
+        # A 409 with no notice row means durable-runs already accepted this run
+        # (a timed-out submit, or a crash before commit). Insert the notice now
+        # so the picture still comes back. The day lock is still held.
+        status = "already_queued" if reason == "http_409" else "queued"
         row = {
             "run_id": request.run_id,
             "turn_correlation_id": turn_id,
@@ -489,7 +489,7 @@ async def accept_paint(
             "run_ended_at": None,
         }
         await store.insert(row)
-    return _queued("queued", row, clipped)
+    return _queued(status, row, clipped)
 
 
 def last_view(row: dict[str, Any] | None) -> dict[str, Any]:
@@ -681,6 +681,9 @@ class PaintNoticeLoop:
                 sha = self.attach(raw)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("paint_attach_failed run=%s err=%s", row["run_id"], type(exc).__name__)
+                sha = None
+            if not sha:
+                text = text + "\nthe picture did not arrive in this chat"
         body = chat_body(text, sha)
         correlation_id = str(row.get("notify_id") or paint_notification_id(row["run_id"]))
         ok = await self.deliver_chat(
@@ -701,6 +704,9 @@ class PaintNoticeLoop:
                 jpeg = self.transcode(raw)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("paint_transcode_failed run=%s err=%s", row["run_id"], type(exc).__name__)
+                jpeg = None
+            if not jpeg:
+                text = text + "\nthe picture did not arrive by email"
         note = build_email(
             run_id=row["run_id"], turn_id=row["turn_correlation_id"], text=text, jpeg=jpeg,
             source_service=self.source_service,

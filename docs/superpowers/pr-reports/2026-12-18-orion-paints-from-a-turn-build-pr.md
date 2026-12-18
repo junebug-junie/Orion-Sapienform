@@ -23,6 +23,8 @@ No epic ticket was found. Searched open and closed issues for paint, painting, d
 - Three choices about attaching a daydream picture to outreach still wait on Juniper. This does not answer them: issue #4232.
 - orion-notify stores a dedupe key and still sends a second email. This commits an attempt mark before it calls notify, and does not fix notify: issue #5386.
 - A paint notice can enter the topic-foundry concept corpus, because that query does not skip a chat row whose source is `orion_paint`. This pull request does not change that query: issue #5435.
+- A notice sent before the chat row exists is not rewritten when the row arrives. This pull request keeps the design's send rule: issue #5454.
+- A timed-out submit that is never asked again can leave a run with no notice. A later 409 for that turn now inserts the row. Nothing scans for the rest: issue #5455.
 
 ## What this changes
 
@@ -127,7 +129,12 @@ python -m pytest -p no:cacheprovider -q orion/dig/tests/test_paint.py
 cd services/orion-hub && python -m pytest -p no:cacheprovider -q \
   tests/test_chat_attachments.py::test_paint_notice_stores_the_picture_where_the_chat_url_reads_it \
   tests/test_paint_notice.py
-26 passed
+27 passed
+(11 datetime.utcnow DeprecationWarnings from NotificationRequest; those warnings were already there)
+
+python -m pytest -p no:cacheprovider -q orion/dig/tests/test_paint.py \
+  orion/dig/tests/test_know_cmd.py::test_brief_says_a_search_that_could_not_run_is_not_no_memory
+10 passed
 (10 datetime.utcnow DeprecationWarnings from NotificationRequest; those warnings were already there)
 
 ORION_VISUAL_TEST_DATABASE_URL='postgresql://postgres:visual_test_only@127.0.0.1:54329/postgres' \
@@ -165,7 +172,16 @@ No image was built. No service was restarted. The browser was not opened against
   - Evidence: the dig test asserts `http://hub.test:8080/api/paint/file/run-9`. 9 passed.
 - Finding: the loop tests mock attach, so nothing showed the chat URL serving the stored bytes.
   - Fix: no production change. `_attach` already calls `store_bytes`.
-  - Evidence: `test_paint_notice_stores_the_picture_where_the_chat_url_reads_it` fetches that URL and gets the same PNG. 26 passed with the paint notice tests.
+  - Evidence: `test_paint_notice_stores_the_picture_where_the_chat_url_reads_it` fetches that URL and gets the same PNG.
+- Finding: a durable-runs 409 with no notice row left the picture with nothing to send.
+  - Fix: that conflict inserts the notice under the same day lock and reports `already_queued`.
+  - Evidence: `test_a_refused_submit_is_not_inserted_and_a_conflict_without_a_row_is_already_queued`.
+- Finding: an empty caption that hits the admission deadline was described two ways (`no picture` and `caption_empty`).
+  - Fix: no change to the words. The run status is `failed`, the stage reason stays `caption_empty`, and the notice drops the sha.
+  - Evidence: `test_observe_terminal_does_not_invent_a_failure_or_show_a_failed_file` expects `failed: caption_empty`.
+- Finding: an attach or transcode exception still stamped the send, with words that named a file the channel did not carry.
+  - Fix: the words say the picture did not arrive in that channel. The send stays stamped, so it is not posted again.
+  - Evidence: `test_a_copy_failure_says_the_picture_did_not_arrive_and_is_not_retried`.
 - Finding (CI): in the full Hub suite that test wrote to the default `/mnt/orion-chat-attachments`. It patched this file's copy of `chat_attachments`, and `_attach` imports the module again when it runs.
   - Fix: the test also patches the module that `_attach` imports.
   - Evidence: the full Hub tests folder with `HUB_CHAT_ATTACHMENT_DIR=/proc/no-attachments` runs the paint test green. 17 tests fail on this host without node or outside the repo root. None is a paint test, and CI passed all 17.

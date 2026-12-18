@@ -176,6 +176,22 @@ def test_observe_terminal_does_not_invent_a_failure_or_show_a_failed_file():
     }, NOW)
     assert failed["caption"] is None and failed["file_sha256"] is None
     assert failed["failure_reason"] == "diffusion down"
+    # An empty caption retries until the admission deadline. The graph keeps
+    # the stage reason (caption_empty) and the run status is failed, with the
+    # sha still on the payload. The notice drops the sha and names that reason.
+    deadline = observe_terminal({
+        "status": "failed",
+        "error": "retry_window_expired",
+        "reverie_visual": {"reason": "caption_empty", "artifact_sha256": SHA, "caption": None},
+    }, NOW)
+    assert deadline["caption"] is None and deadline["file_sha256"] is None
+    assert deadline["failure_reason"] == "caption_empty"
+    words = "\n".join(notice_lines(
+        turn_id=TURN, prompt="a blue stair", quote=_quote(), decision="send",
+        caption=None, failure_reason=deadline["failure_reason"], file_path="/var/paint/pic.png",
+    ))
+    assert "failed: caption_empty" in words
+    assert "file:" not in words and "seen:" not in words
 
 
 def test_email_subject_and_attachment_only_when_there_is_a_jpeg():
@@ -295,7 +311,9 @@ def test_a_refused_submit_is_not_inserted_and_a_conflict_without_a_row_is_alread
     assert refused["reason"] == "not_accepted" and refused["detail"] == "http_500"
     assert already["status"] == "already_queued"
     assert already["run_id"] == conflict_calls[0].run_id
-    assert store.rows == {} and len(failed_calls) == 1 and len(conflict_calls) == 1
+    assert list(store.rows) == [conflict_calls[0].run_id]
+    assert store.rows[conflict_calls[0].run_id]["turn_correlation_id"] == "turn-other"
+    assert len(failed_calls) == 1 and len(conflict_calls) == 1
 
 
 def test_the_day_cap_is_refused_before_submit_and_submit_holds_the_lock():
@@ -396,6 +414,36 @@ def test_a_finished_picture_is_one_chat_and_one_email_with_the_same_words():
     assert chats[0]["client_meta"]["turn_correlation_id"] == TURN
     assert "![painted](/api/chat/attachments/" + ("c" * 64) in chats[0]["text"]
     assert row["chat_sent_at"] == NOW and row["emailed_at"] == NOW
+
+
+def test_a_copy_failure_says_the_picture_did_not_arrive_and_is_not_retried():
+    async def go():
+        store = MemoryPaintStore()
+        await store.insert(_notice())
+        store.turns[TURN] = _quote()
+        notify = _Notify()
+        loop, chats = _loop(store, payload={
+            "status": "completed",
+            "reverie_visual": {"caption": "blue glass", "artifact_sha256": SHA,
+                               "finished_at": NOW.isoformat()},
+        }, notify=notify)
+
+        def boom(_data):
+            raise OSError("disk")
+
+        loop.attach = boom
+        loop.transcode = boom
+        await loop.tick()
+        await loop.tick()
+        return store, notify, chats
+
+    store, notify, chats = _run(go())
+    assert len(chats) == 1 and len(notify.sent) == 1
+    assert "the picture did not arrive in this chat" in chats[0]["text"]
+    assert "![painted]" not in chats[0]["text"]
+    assert "the picture did not arrive by email" in notify.sent[0].body_text
+    assert notify.sent[0].attachments is None
+    assert store.rows[RUN]["chat_sent_at"] == NOW and store.rows[RUN]["emailed_at"] == NOW
 
 
 def test_a_failure_notice_has_no_picture_and_a_missed_chat_still_emails():

@@ -34,7 +34,8 @@ The same read prints three UNCOVERED lines for closed tables the rule does not p
 - It does not treat an output alias as the source column. `secret` selected as `body` still counts as left out.
 - It does not follow a column into another table's JSON. Five of the seven `personality_choice` gaps (`act_id`, `chosen_market_rank`, `picks_in_decision`, `situation`, `care_promoted`) also appear as keys in `orion_scope.personality_evidence.meta` (2,722 to 12,299 rows). `market_rank` and `written_by` do not (0 rows). The HIDDEN line is about the table.
 - It does not list the columns of `orion_ask` or `eval_label_review_state`. Naming the view is the line. Listing the columns needs a parsed output list, because a shared column name would treat a filter table as a subject. That is issue #5434. It does not walk a view-over-a-view through to the table underneath. It names the inner view. Live, no read view has a view or materialized-view base.
-- It does not run the content sweep with `--full`. `--line` without `--full` was run once from this branch and exited 2 before it could print `hidden=`. The statement that did not finish is the existing personality-choice shape check (`WITH option AS`), not the new hidden-column query. The column counts above are the catalog reads.
+- It does not invent columns for a view that only touches a closed table as a whole (`count(*)`, `SELECT 1 FROM t`, a whole-row reference: `pg_depend` `refobjsubid = 0`, no column edge). That view gets the same UNCOVERED line. A catalog read of the new query as `orion_readonly` on 2026-12-18 still returns the same three lines. That shape is empty live.
+- It does not run the content sweep with `--full`. One `--line` from this branch exited 2 (`failed reason=db_unreadable`) and printed no counts. Exit 2 does not carry `hidden=` or `uncovered=`. A run that finishes does, on `ok` and on `failed`, and the post-pull log stores that stdout as `BLIND_GATE`. That finished line is the record that the two queries ran, including while issue #4356 keeps the run red. UNVERIFIED: a finished `--line` from this branch that prints the counts. The catalog reads are the evidence for the counts. Orion re-ran them on PostgreSQL 15.19 and matched.
 - The 441 figure is stale. A read as `orion_readonly` on 2026-12-18 found 438 binding want ids on a GPU lease, 424 of them with no `want_ledger` row whose outcome is `funded`. 423 were admitted `queued_at_pool` (the market answered `capacity_reserved` with a positive net, and the ledger stayed `deferred`). One reading want was `window_end`. None were `no_answer`. That is `bind_verdict` working as written. No issue filed. The grant note now names `queued_at_pool` as well. It is a comment. The live view is unchanged.
 
 ## Summary
@@ -47,6 +48,7 @@ The same read prints three UNCOVERED lines for closed tables the rule does not p
 - A closed base the rule does not pair prints `UNCOVERED <view> (closed bases not assessed: ...)`. Not a failure.
 - An `orion_scope` view `orion_readonly` cannot select fails the gate (`scope_view_ungranted`) and the failure names `GRANT SELECT ON <view> TO orion_readonly`. The post-pull script still does not stop the deploy. Two identical `BLIND_GATE` lines in a row are what session start reports.
 - A base that is a view or a materialized view prints `UNCOVERED <view> (base is a view, not assessed: ...)`. The columns of the table under it are not listed.
+- A closed table the view depends on only at relation level (`refobjsubid = 0`, and not already a column edge) prints on the same `closed bases not assessed` line. It is not a column list, and it does not fail the gate.
 - The GPU-lease grant note now names `queued_at_pool`. Comment only. The live view does not need to be applied again.
 - Tests: the query text must use `pg_depend` and must not name `bus_fallback_log` or match views with `viewname =`. A throwaway Postgres checks the renamed view, the same-name view, a filter join, a two-base renamed view, an ungranted public view, a column grant, and a whole-table grant.
 
@@ -76,7 +78,7 @@ A renamed read view no longer hides its omitted columns from the gate's list. Th
 - Added: none
 - Removed: none
 - Renamed: none
-- Behavior changed: the gate's informational HIDDEN list grows to cover renamed single-base views. UNCOVERED names closed bases that list does not assess. An ungranted `orion_scope` view is a new failure. None are ungranted live, so this does not newly turn the gate red by itself. The content sweep in issue #4356 is unchanged.
+- Behavior changed: the gate's informational HIDDEN list grows to cover renamed single-base views. UNCOVERED names closed bases that list does not assess, including a table the view touches only as a whole. An ungranted `orion_scope` view is a new failure. None are ungranted live, and the relation-level set is empty live, so this does not newly turn the gate red by itself. The content sweep in issue #4356 is unchanged.
 - Compatibility notes: the next full gate run will print a higher `hidden=` count. That count is not a failure. The gate stays red for issue #4356 until that sweep is fixed. Not verified by running the live gate.
 
 ## Env/config changes
@@ -97,6 +99,7 @@ env -u DATABASE_URL BLIND_ARM_GUARD_TEST_POSTGRES_URI=<throwaway postgres:16-alp
 23 passed in 0.42s
 After Orion's review, the same command again: 24 passed in 0.56s
 tests/test_orion_readonly_turn_record_arm_blind_sql.py with it: 38 passed in 1.48s
+After the relation-level edge, the same two files: 38 passed in 2.35s (Postgres 16, 127.0.0.1:32818)
 
 During the change, two deliberate breaks failed and were restored before the first green run:
 - the renamed-view branch removed: public.hidden_gate_src.secret was not listed
@@ -121,6 +124,7 @@ mind_runs 5, bus_fallback_log 3, dream_day 1, durable_admission_runs 1, substrat
 UNCOVERED 3 lines: orion_scope.memory_concept_relation_decisions and
 orion_scope.memory_crystallizations (aitown_chat_history_log), and
 public.eval_label_review_clear (eval_label_review_state, orion_ask).
+The same UNCOVERED query after the relation-level clause, again as orion_readonly: those same three lines, nothing added.
 Ungranted orion_scope views: none. aitown_chat_history_log: 24 columns.
 ```
 
@@ -135,6 +139,22 @@ Ungranted orion_scope views: none. aitown_chat_history_log: 24 columns.
 - Finding: the lease grant note named funded, no answer, and window end, and left out `queued_at_pool`, which is how 423 of the 424 unfunded binding leases were admitted.
   - Fix: the note in the grant file. Comment only. Not re-applied.
   - Evidence: the file diff. No test pinned the old sentence.
+- Finding: Orion's third review. A read view whose only edge to a closed table is relation-level (`refobjsubid = 0`: `count(*)`, `SELECT 1 FROM t`) was in neither list.
+  - Fix: that edge is an UNCOVERED line. The gate does not invent a column list for it.
+  - Evidence: throwaway `hidden_gate_rel_n` is `SELECT count(*)` and its only dependency on the table is `refobjsubid = 0`. UNCOVERED names it. `secret` stays off HIDDEN. 38 passed. Live UNCOVERED is still the three lines above.
+- Finding: Orion asked which query links a reading GPU lease to a `hub.world_pulse_read` look act. Joining `correlation_id` to `lease.request_id` or `turn_correlation_id` is 0. `public.world_pulse_read_seed` is not granted, so the act's `correlation_id` (the seed's `request_id`) is not a column on the lease.
+  - Fix: none. The link is already in the granted tables. No issue.
+  - Evidence: 371 of 371 `admission.reading.binding` want ids on a lease join, reaching 368 distinct acts (3 seeds have two leased runs). Read as `orion_readonly` on 2026-12-18:
+
+```sql
+SELECT l.want_id, a.act_id
+  FROM orion_scope.gpu_pool_leases l
+  JOIN public.reading_durable_turn t ON t.run_id = l.want_id
+  JOIN orion_scope.grammar_acts a
+    ON a.actor = 'hub.world_pulse_read'
+   AND a.verb = 'look'
+   AND a.test_before = 'read_seed:' || t.seed_id
+```
 
 ## Restart required
 
@@ -146,7 +166,7 @@ No restart required.
 
 - Severity: low
 - Concern: the next live gate print lists nine more columns. Someone reading `hidden=` as a failure would think the gate got worse. It did not. HIDDEN is not a failure.
-- Mitigation: the `--line` form stays `ok ... hidden=<n> uncovered=<n>` when nothing else is wrong. issue #4356 remains the reason a full run is red today. The count is written only when the post-pull script runs, as `BLIND_GATE` in the rebuild log. Nothing stores it between deploys. That is issue #4921, and it waits on Juniper. This pull request does not add a cron.
+- Mitigation: the `--line` form stays `ok ... hidden=<n> uncovered=<n>` when nothing else is wrong, and a finished `failed` line carries the same counts. Exit 2 (`failed reason=db_unreadable`) does not. issue #4356 remains the reason a full run is red today. The count is written only when the post-pull script runs, as `BLIND_GATE` in the rebuild log. Nothing stores it between deploys. That is issue #4921, and it waits on Juniper. This pull request does not add a cron.
 - Severity: low
 - Concern: a renamed view with two base tables does not report omitted columns of either. A column name that appears on the view from a different table can mask a same-named source column.
 - Mitigation: the throwaway test locks the two-base case as not hidden. Same-name views, which are the usual `orion_scope` grants, still cover a table that also joins a filter.

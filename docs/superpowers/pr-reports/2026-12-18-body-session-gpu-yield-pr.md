@@ -141,6 +141,9 @@ No image was built. No container was restarted.
 - Finding: a queued child of a sheddable hold could still be marked unavailable for its own deadline during the session.
   - Fix: the deadline spare includes that child. A child whose hold is not granted is `hold_not_granted`, not `deadline`. Children are still not recalled, and a waiting child is not relabeled `body_session`.
   - Evidence: `test_a_queued_child_does_not_miss_its_deadline_during_the_session`, `test_a_child_of_a_yielded_hold_is_hold_not_granted_not_a_deadline`, and `test_a_waiting_child_keeps_its_deadline_and_is_not_relabeled`. 19 passed.
+- Finding: a deadline credit on a granted lease emitted a second `granted` pool event, with a false `waited_ms` that also fed the wait hop. A credit on a recalling lease emitted a second `recalled`. A yield mark on a queued lease emitted a second `queued`.
+  - Fix: `mark_yield` and `extend_deadline` emit no pool event, like a heartbeat. The lease's checkpoint history keeps them.
+  - Evidence: `test_a_deadline_credit_or_yield_mark_emits_no_second_status_event` fails without the fix and passes with it. Pool service tests: 258 passed, 15 skipped. `orion/gpu_pool/tests`: 851 passed.
 - Finding: after a restart the open yield was read from the newest 40 events of any kind, so a long run could lose the stamp and fail on the old deadline mid-session.
   - Fix: the read asks for `run.yielded` and `run.yield_resumed` by name.
   - Evidence: `test_an_open_yield_is_read_by_event_name_past_a_40_row_window`. Durable yield and urgent-preemption tests: 57 passed.

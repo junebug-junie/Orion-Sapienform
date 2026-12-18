@@ -773,3 +773,22 @@ def test_a_dropped_deadline_credit_is_retried_once_and_not_applied_twice():
         assert (await rt.store.lease(other))["deadline_at"] == deadline + waited
         assert rt._body_yield_delta is None
     run(go())
+
+
+def test_a_deadline_credit_or_yield_mark_emits_no_second_status_event():
+    async def go():
+        rt, clock = make()
+        await boot(rt)
+        deadline = clock() + timedelta(seconds=900)
+        held = await rt.acquire(hold_bg("agent", deadline_at=deadline))
+        waiting = await rt.acquire(hold_bg("agent", deadline_at=deadline))
+        assert held.status == "granted" and waiting.status == "queued"
+        before = len(rt.bus.events())
+        moved = deadline + timedelta(seconds=30)
+        assert await rt._resume(held.lease_id, {"type": "extend_deadline", "deadline_at": moved.isoformat()})
+        assert await rt._resume(waiting.lease_id, {"type": "mark_yield", "reason": "body_session"})
+        assert len(rt.bus.events()) == before
+        row = await rt.store.lease(held.lease_id)
+        assert row["status"] == "granted" and row["deadline_at"] == moved
+        assert (await rt.store.lease(waiting.lease_id))["reason"] == "body_session"
+    run(go())

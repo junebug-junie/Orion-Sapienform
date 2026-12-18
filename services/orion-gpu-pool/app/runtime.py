@@ -81,6 +81,8 @@ _EVENT_FOR = {Grant: "grant", Recall: "recall", Abort: "abort", Expire: "expire"
 _PUBLIC = {"granted": "granted", "recalling": "recalled", "backlogged": "backlogged",
            "unavailable": "unavailable", "dead_letter": "dead_lettered", "released": "released",
            "retry_wait": "retried", "queued": "queued"}
+# Resume events that keep the lease's status. They emit no pool event; the checkpoint history keeps them.
+_SILENT_RESUMES = frozenset({"heartbeat", "mark_yield", "extend_deadline"})
 
 
 # A reflex signal (v2 cabinet_hot/cabinet_unknown, v1 cooling_incident) lasts until the producer's
@@ -1957,7 +1959,9 @@ class PoolRuntime:
             names.append("expired")
         elif event["type"] == "cancel":
             names.append("cancelled")
-        if event["type"] != "heartbeat" and (not names or row["status"] == "dead_letter"
+        # A heartbeat, a mark_yield or an extend_deadline keeps the status. Naming that status again
+        # would emit a second "granted" (with a false waited_ms), "recalled" or "queued" row.
+        if event["type"] not in _SILENT_RESUMES and (not names or row["status"] == "dead_letter"
                                              or (row["status"] == "released" and names != ["cancelled"])):
             outcome = _PUBLIC.get(row["status"])
             if outcome and outcome not in names:

@@ -9,6 +9,7 @@ from orion.chores.board import (
     dump_order,
     dump_state,
     effective_order,
+    merge_juniper_save,
     order_from_raw,
     parse_issues,
     state_from_raw,
@@ -44,6 +45,8 @@ def test_orion_order_leads_and_juniper_fills_the_rest():
     assert order == [2, 4, 3, 1]
     assert overrode == [2]
     assert 9 not in order
+    # Orion's whole list leads. Issue 2 was last in neither list; it still sits ahead of hers.
+    assert merge_juniper_save([4, 888, 10], [10, 4]) == [10, 4, 888]
 
 
 def test_neither_rank_follows_recent_updates():
@@ -94,3 +97,9 @@ def test_assemble_tells_the_truth_about_what_is_not_running():
     assert led["cards"][0]["orion_overrode"] is True
     assert led["prime_order"] == [7]
     assert led["my_order"] == [7]
+    held = assemble(issues, juniper_order=[7, 9], orion_order=[8])
+    assert held["outside_ranks"] == {"juniper": [9], "orion": [8]}
+    assert held["outside_window"]
+    assert "#8" in held["outside_window"] and "#9" in held["outside_window"]
+    assert "outside this window" in held["outside_window"]
+    assert 8 not in held["prime_order"] and 9 not in held["prime_order"]

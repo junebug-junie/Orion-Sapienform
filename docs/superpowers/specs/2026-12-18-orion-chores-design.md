@@ -26,12 +26,14 @@ Built now:
 
 - Two Redis strings, `orion:chores:board:juniper` and `orion:chores:board:orion`. Each is a list of issue numbers. First is cared about most. A save of one does not replace the other.
 - `GET /api/chores`: the 100 most recently updated open issues, both orders, and the order Prime would see. If a later GitHub page fails after some issues are already in hand, the board keeps that part and says the list is incomplete.
-- `PUT /api/chores/order`: `{actor: "juniper", issue_numbers: [...]}`. This route refuses any other actor. It writes only Juniper's string and answers `{saved, juniper_order, orion_order}`. It does not read GitHub again. Orion's list is read if a later act has stored it, and is not written from the page.
+- `PUT /api/chores/order`: `{actor: "juniper", issue_numbers: [...]}`. This route refuses any other actor. It writes only Juniper's string and answers `{saved, juniper_order, orion_order}`. It does not read GitHub again. A number already stored and not in this save stays at the end of her list, so a rank that has aged out of the window is not deleted. Nothing in this PR writes Orion's string.
+- While the modal is open, the page loads the board again once a minute. It does not load while the modal is closed. There is no cache.
 
-Order Prime sees: Orion's ranked issues, in Orion's order, then Juniper's order for the rest, then anything neither ranked, newest update first. An issue Orion did not rank keeps her place.
+Order Prime sees: Orion's whole list leads. It is not interleaved with Juniper's. Every issue Orion ranked that is on the board, in Orion's order, comes before every issue only Juniper ranked, then anything neither ranked, newest update first. `orion_overrode` is that whole leading run: every in-window issue Orion ranked, not a pairwise swap with her first choice. A saved number that is not in the window stays in Redis and is named on the card (`outside_window`). It is not a card.
 
 Not built yet, and named so the next change does not invent a second path:
 
+- The only writer of `orion:chores:board:orion` will be `record_orion_rank` in `orion/prime/intention_sources/chore.py`, called from Prime's chore offer, never from the Hub page. Nothing writes that key today, so an empty list is the truth and the board shows no Orion rank. One call writes the Redis string, emits one `temporal_self_event` of kind `chore` carrying the ranked issue numbers, and keeps the act id from the ledger write beside that rank. The take-on stays Prime's existing `make` act. The rank is not a second model verb. Tracked as issue #5379.
 - A Prime concern `chore:<issue number>`, opened at most once a Denver day, only when nothing is already chosen or working. The text is the encouragement. Prime may take it on or say no. A no is stored and is not offered again that day. The next issue is not silently started.
 - Adapter `orion/prime/intention_sources/chore.py` on the existing `ADAPTERS` map. Route `chore_pr` (new value on `IntentionRoute`). `order_horizon` is the yes plus 7200 seconds. `timeout_sec` on that order is 7200. The schema ceiling moves from 3600 to 7200. The default stays 3600.
 - The turn works in a worktree, then opens a draft pull request, or stops and says it is blocked. Hub's deliver path reads that result. A pull request moves the card to In review. A block sends one email on the daily letter's notification path and moves the card to Blocked. No second mail account.
@@ -64,4 +66,4 @@ Next change: `orion/schemas/intention.py`, `orion/prime/intention.py`, `orion/pr
 
 ## Recommended next patch
 
-Wire the daily offer into Prime, raise the chore turn to two hours, deliver the draft pull request or the one email, and emit the temporal event the sky and the letter already know how to read.
+Wire the daily offer into Prime, including `record_orion_rank` (issue #5379), raise the chore turn to two hours, deliver the draft pull request or the one email, and emit the temporal event the sky and the letter already know how to read.

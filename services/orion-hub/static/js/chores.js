@@ -42,6 +42,7 @@
     let line = n + (n === 1 ? " open issue" : " open issues") + " on the board.";
     if (over) line += " Orion's order leads on " + over + ".";
     if (body.not_running) line += " " + body.not_running;
+    if (body.outside_window) line += " " + body.outside_window;
     if (body.issues_error) line += " " + body.issues_error;
     if (body.order_error) line += " " + body.order_error;
     return line;

@@ -102,8 +102,44 @@ def clean_order(order: Any, *, limit: int = STORED_ORDER_LIMIT) -> list[int]:
     return out
 
 
+def merge_juniper_save(stored: Any, submitted: Any) -> list[int]:
+    """Her new order, then any saved numbers the page did not send.
+
+    The page only sends issues in the current window. A number that has aged
+    out of that window stays at the end, in its old order.
+    """
+    fresh = clean_order(submitted)
+    seen = set(fresh)
+    kept = [number for number in clean_order(stored) if number not in seen]
+    return fresh + kept
+
+
+def ranks_outside_window(issues: list[dict[str, Any]], order: Any) -> list[int]:
+    """Saved issue numbers that are not on the board right now."""
+    valid = {issue["number"] for issue in issues}
+    return [number for number in clean_order(order) if number not in valid]
+
+
+def outside_window_note(juniper_off: list[int], orion_off: list[int]) -> Optional[str]:
+    """One sentence for the card. None when every saved rank is on the board."""
+    parts: list[str] = []
+    if orion_off:
+        parts.append("Orion " + ", ".join(f"#{number}" for number in orion_off[:8]))
+    if juniper_off:
+        parts.append("Juniper " + ", ".join(f"#{number}" for number in juniper_off[:8]))
+    if not parts:
+        return None
+    more = len(orion_off) + len(juniper_off) - sum(min(len(group), 8) for group in (orion_off, juniper_off))
+    tail = f" and {more} more" if more else ""
+    return f"Saved ranks outside this window of {ISSUE_WINDOW}: " + "; ".join(parts) + tail + "."
+
+
 def effective_order(issues: list[dict[str, Any]], juniper: list[int], orion: list[int]) -> tuple[list[int], list[int]]:
-    """(order Prime sees, the issue numbers Orion placed ahead of Juniper)."""
+    """(order Prime sees, every in-window issue Orion ranked).
+
+    Orion's whole list leads. It is not interleaved with Juniper's. Every issue
+    Orion ranked that is on the board sits ahead of every issue only she ranked.
+    """
     valid = {issue["number"] for issue in issues}
     orion_placed = [number for number in clean_order(orion) if number in valid]
     placed = set(orion_placed)
@@ -183,6 +219,8 @@ def assemble(issues: list[dict[str, Any]], *, juniper_order: list[int], orion_or
              issues_error: Optional[str] = None, order_error: Optional[str] = None) -> dict[str, Any]:
     prime_numbers, overridden = effective_order(issues, juniper_order, orion_order)
     mine = juniper_order_view(issues, juniper_order)
+    outside_juniper = ranks_outside_window(issues, juniper_order)
+    outside_orion = ranks_outside_window(issues, orion_order)
     by_number = {issue["number"]: issue for issue in issues}
     overridden_set = set(overridden)
     cards = []
@@ -206,5 +244,7 @@ def assemble(issues: list[dict[str, Any]], *, juniper_order: list[int], orion_or
         "cards": cards,
         "issues_error": issues_error,
         "order_error": order_error,
+        "outside_ranks": {"juniper": outside_juniper, "orion": outside_orion},
+        "outside_window": outside_window_note(outside_juniper, outside_orion),
         "window": ISSUE_WINDOW,
     }

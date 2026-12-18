@@ -84,6 +84,12 @@ def test_get_uses_orion_order_first_and_says_prime_has_not_chosen():
     assert body["prime_order"] == [4, 10]
     assert body["my_order"] == [4, 10]
     assert body["orion_overrode"] == [4]
+    assert body["outside_window"] is None
+    redis.values[cr.ORION_KEY] = json.dumps([4, 999])
+    aged = client.get("/api/chores").json()
+    assert aged["prime_order"] == [4, 10]
+    assert aged["outside_ranks"]["orion"] == [999]
+    assert "#999" in aged["outside_window"]
     assert body["prime_chose"] is None
     assert body["taken_today"] is False
     assert body["dev_budget_sec"] == 7200
@@ -96,7 +102,14 @@ def test_juniper_put_does_not_wipe_orion_and_a_bad_actor_is_refused():
     assert res.status_code == 200
     assert json.loads(redis.values[cr.JUNIPER_KEY]) == [10, 4]
     assert json.loads(redis.values[cr.ORION_KEY]) == [10]
-    assert [key for key, _value in redis.sets] == [cr.JUNIPER_KEY]
+    kept = client.put("/api/chores/order", json={"actor": "juniper", "issue_numbers": [4, 10]})
+    assert kept.status_code == 200
+    assert json.loads(redis.values[cr.JUNIPER_KEY]) == [4, 10]
+    redis.values[cr.JUNIPER_KEY] = json.dumps([4, 888])
+    aged = client.put("/api/chores/order", json={"actor": "juniper", "issue_numbers": [10, 4]})
+    assert aged.status_code == 200
+    assert json.loads(redis.values[cr.JUNIPER_KEY]) == [10, 4, 888]
+    assert set(key for key, _value in redis.sets) == {cr.JUNIPER_KEY}
     body = res.json()
     assert body == {"saved": True, "juniper_order": [10, 4], "orion_order": [10]}
     board = client.get("/api/chores").json()

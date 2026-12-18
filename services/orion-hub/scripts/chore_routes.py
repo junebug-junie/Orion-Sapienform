@@ -29,6 +29,7 @@ from orion.chores.board import (
     ORION_KEY,
     assemble,
     dump_order,
+    merge_juniper_save,
     order_from_raw,
     parse_issues,
 )
@@ -171,8 +172,9 @@ async def put_order(body: OrderBody, request: Request) -> dict[str, Any]:
     redis = _redis(request)
     if redis is None:
         raise HTTPException(status_code=503, detail="the bus is down, so the order was not saved")
-    stored = dump_order(body.issue_numbers)
     try:
+        existing = order_from_raw(await redis.get(JUNIPER_KEY))
+        stored = dump_order(merge_juniper_save(existing, body.issue_numbers))
         await redis.set(JUNIPER_KEY, stored)
         orion_raw = await redis.get(ORION_KEY)
     except HTTPException:

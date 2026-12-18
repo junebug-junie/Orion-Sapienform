@@ -21,11 +21,11 @@ PR #4971 makes a refused project step name what it missed, the same kind of hone
 
 Issue #5379 says the board reads Orion's rank and nothing writes it. This writes that rank when a chore order is accepted, as the one issue Prime took, and it does not write the rank from the Hub page. Fixes #5379
 Issue #5340 asks for a separate letter of the problems Orion's curiosity found. This pull request does not write that letter.
-This opened issue #5443 (a rank without a yes), issue #5444 (a turn that ends with neither a pull request nor a block), and issue #5445 (a lost Redis restore). None of those are fixed here.
+This opened issue #5443 (a rank without a yes), issue #5444 (a turn that ends with neither a pull request nor a block), issue #5445 (a lost Redis restore), and issue #5457 (a chore lease outranks a promise lease). None of those are fixed here. Issue #5447, filed from the review, asks to check the pull request URL against GitHub. This pull request does not do that.
 
 ## What this changes
 
-Once each Denver day, Prime can be offered the first open issue in Orion's order, or in Juniper's order when Orion has not ranked. The offer is a concern Prime can see. A yes starts the existing carry turn for up to two hours, in a new worktree, and Orion's saved order becomes that one issue. Only the last non-empty line of the reply counts. A last line that ends with a pull request URL moves the card to In review. A last line that starts with BLOCKED sends one email and moves the card to Blocked. A URL earlier in the reply is not this chore's. An unclear ending leaves the card Working and sends no email. Each of those moments can show in the temporal record, the inner sky, and the daily letter. The row's verdict column is filled with the same word as the payload. The GPU lease for a chore is system, the same priority as the agent route. A promise and a project step stay background, so a shed that names only background can still drop those and not a chore.
+Once each Denver day, Prime can be offered the first open issue in Orion's order, or in Juniper's order when Orion has not ranked. The offer is a concern Prime can see. A yes starts the existing carry turn for up to two hours, in a new worktree, and Orion's saved order becomes that one issue. Only the last non-empty line of the reply counts. A last line that starts with BLOCKED sends one email and moves the card to Blocked, even when that same line ends with a pull request URL. Otherwise a last line that ends with a pull request URL moves the card to In review. A URL earlier in the reply is not this chore's. An unclear ending leaves the card Working and sends no email. Each of those moments can show in the temporal record, the inner sky, and the daily letter. The row's verdict column is filled with the same word as the payload. The GPU lease for a chore is system, the same priority as the agent route. A promise and a project step stay background, so a shed that names only background can still drop those and not a chore.
 
 ## What this does not do
 
@@ -36,7 +36,7 @@ It does not force a yes. A no is stored for that Denver day and that issue is no
 - Prime offers at most one open issue a Denver day, as a concern, and posts the offer or the refusal so Hub can write the temporal row.
 - A chore order is two hours (`timeout_sec` 7200). The concern's deadline stays about 24 hours. There is no `order_horizon`.
 - Hub writes `orion:chores:board:orion` as `[issue]` when that order is submitted, or when a resend finds the run already exists. A refusal does not write the rank.
-- The carry reply is parsed on the existing deliver path. Only the last non-empty line counts: a line that ends with a pull request URL, or a line that starts with BLOCKED. The email is one send, and only when SMTP accepted it.
+- The carry reply is parsed on the existing deliver path. Only the last non-empty line counts. A line that starts with BLOCKED is a block even if it ends with a pull request URL. Otherwise a line that ends with a pull request URL is the pull request. The email is one send, and only when SMTP accepted it.
 - Kind `chore` is an experience row on organ `chores`. The chronicle, the now, the catch-up, and the sky hop can read it.
 
 ## Outcome moved
@@ -157,6 +157,9 @@ Not run. This is not deployed. The live board still has the previous copy until 
 - Finding: any pull request URL in the reply was taken as this chore's pull request, including one quoted earlier. Orion asked this on PR #5425.
   - Fix: only the last non-empty line counts. That line is a pull request when it ends with the URL, and a block when it starts with BLOCKED. A URL on an earlier line is unclear.
   - Evidence: the quoted-URL and last-line BLOCKED cases in `test_a_pull_request_wins_and_an_unclear_reply_sends_no_email`.
+- Finding: a last line that starts with BLOCKED and also ends with a pull request URL was taken as the pull request, so the block email never went. Orion asked this on PR #5425. Issue #5447 checks the URL against GitHub and would not catch this.
+  - Fix: a line that starts with BLOCKED is a block, even when a URL ends that same line.
+  - Evidence: the same-line case in `test_a_pull_request_wins_and_an_unclear_reply_sends_no_email`.
 - Finding: the `verdict` column on `temporal_self_event` stayed null. The word lived only in the payload. Orion asked this on PR #5425.
   - Fix: the insert writes the same verdict into the column.
   - Evidence: `test_reading_the_board_writes_a_taken_row_the_order_lost` asserts the writer body and the insert bind `:verdict`.
@@ -190,6 +193,9 @@ No restart from this session. When Juniper deploys, the order is orion-thought a
 - Severity: low
 - Concern: the rank and the day marks live only in Redis. An empty restore paints every card Open.
 - Mitigation: issue #5445. AOF or RDB is the only copy today.
+- Severity: low
+- Concern: a chore lease is system and a promise lease stays background, so a chore outranks an owed promise and survives a background-only shed.
+- Mitigation: issue #5457. It waits on Juniper. This pull request does not raise promises.
 
 ## PR link
 

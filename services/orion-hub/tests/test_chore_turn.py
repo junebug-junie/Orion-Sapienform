@@ -145,6 +145,13 @@ def test_a_pull_request_wins_and_an_unclear_reply_sends_no_email():
         "BLOCKED: needs a decision from Juniper"
     )
     assert turn.read_carry_reply(ended_blocked)["kind"] == "blocked"
+    same_line = (
+        "BLOCKED: needs Juniper's call, see "
+        "https://github.com/junebug-junie/Orion-Sapienform/pull/5375"
+    )
+    same = turn.read_carry_reply(same_line)
+    assert same["kind"] == "blocked"
+    assert same["reason"].endswith("pull/5375")
     blocked = turn.read_carry_reply("BLOCKED: needs a decision from Juniper")
     assert blocked == {"kind": "blocked", "reason": "needs a decision from Juniper"}
     assert turn.read_carry_reply("I looked around.")["kind"] == "unclear"

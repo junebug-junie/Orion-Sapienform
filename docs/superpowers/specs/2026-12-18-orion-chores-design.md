@@ -37,7 +37,7 @@ This change:
 - A Prime concern `chore:<issue number>`, opened at most once a Denver day, when no chore concern is already open. The text is the encouragement plus the issue. Prime may take it on or say no. A no is stored and is not offered again that day. The next issue is not silently started. Silence (the concern fades) is not a no.
 - Mind has no Postgres. It POSTs `POST /api/chores/lived` so Hub writes the offer or the refusal. The event is written before the day is stored. The page does not call that route.
 - Adapter `orion/prime/intention_sources/chore.py` on the existing `ADAPTERS` map. Route `chore_pr`. No `order_horizon`. `timeout_sec` on that order is 7200. The schema ceiling on the order and the carry brief moves from 3600 to 7200. The default, and the settings ceiling, stay 3600.
-- The carry prompt tells the existing turn to work in a new worktree, not the primary checkout, for at most two hours, then end with a draft pull request URL or a line that starts with `BLOCKED:`. Hub's deliver path reads only the last non-empty line of that reply. A last line that ends with a pull request URL moves the card to In review. A last line that starts with `BLOCKED:` sends one email on the existing notification path and moves the card to Blocked. A URL earlier in the reply is not this chore's pull request. An unclear last line leaves the card Working and sends no email. No second mail account and no second runner.
+- The carry prompt tells the existing turn to work in a new worktree, not the primary checkout, for at most two hours, then end with a draft pull request URL or a line that starts with `BLOCKED:`. Hub's deliver path reads only the last non-empty line of that reply. A last line that starts with `BLOCKED:` is a block even when that same line ends with a pull request URL. It sends one email on the existing notification path and moves the card to Blocked. Otherwise a last line that ends with a pull request URL moves the card to In review. A URL earlier in the reply is not this chore's pull request. An unclear last line leaves the card Working and sends no email. No second mail account and no second runner.
 - One temporal kind `chore`, organ `chores`, so the inner sky draws it and the daily letter's organ roundup has a line. Verdicts: offered, refused, taken, review, blocked. No separate letter. Curiosity's issues letter (issue #5340) stays a different letter.
 - Cortex: Prime's existing `make` act is the choice. The carry's existing run act is the work. No new model verb that only renames those.
 
@@ -66,7 +66,7 @@ This change also touches `orion/chores/turn.py`, `orion/chores/experience.py`, `
 - A missing bus still shows the issues and says the order was not saved.
 - A chore order's timeout is 7200 even when the promise budget is shorter. Its horizon is about 24 hours, and the adapter has no `order_horizon`.
 - A submitted chore order replaces Orion's list with that issue. A refusal does not.
-- Only the last non-empty line of the reply counts. A line that ends with a pull request URL moves the card to In review. A last line that starts with `BLOCKED:` sends one email. A URL quoted earlier does not. An unclear reply does not.
+- Only the last non-empty line of the reply counts. A last line that starts with `BLOCKED:` sends one email, even when that line also ends with a pull request URL. Otherwise a line that ends with a pull request URL moves the card to In review. A URL quoted earlier does not. An unclear reply does not.
 
 ## Recommended next patch
 

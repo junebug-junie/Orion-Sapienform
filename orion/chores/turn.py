@@ -326,14 +326,14 @@ def _last_line(text: str) -> str:
 
 
 def read_carry_reply(text: str) -> dict[str, Any]:
-    """Only the last non-empty line counts. A quoted pull request earlier in the reply is not this chore's."""
+    """Only the last non-empty line counts. A line that starts with BLOCKED is a block even when it also ends with a pull request URL."""
     last = _last_line(text)
-    found = _PR_URL.search(last)
-    if found and last.endswith(found.group(0)):
-        return {"kind": "pr", "url": found.group(0)}
     blocked = _BLOCKED.search(last)
     if blocked:
         return {"kind": "blocked", "reason": " ".join(blocked.group(1).split())[:300]}
+    found = _PR_URL.search(last)
+    if found and last.endswith(found.group(0)):
+        return {"kind": "pr", "url": found.group(0)}
     return {"kind": "unclear"}
 
 

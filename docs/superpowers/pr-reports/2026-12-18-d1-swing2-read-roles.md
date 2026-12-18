@@ -26,7 +26,7 @@ Safe sandbox and mesh least privilege, Swing D, item D1. The parent design is `d
 
 ## What this changes
 
-After the role SQL is applied and these five services are redeployed, actions, equilibrium, state, and world-pulse log in as their own role and can only SELECT the tables in the role file. Compose no longer falls back to the superuser URL. An empty new key stops the next deploy of that service before compose runs. The container that is already running stays up.
+After a deploy, actions, equilibrium, state, and world-pulse log in as their own role and can only SELECT the tables in the role file. Their roles are already created. Compose no longer falls back to the superuser URL. An empty new key stops the next deploy of that service before compose runs. The container that is already running stays up.
 
 Pageindex is the exception. Its journal code reads `PAGEINDEX_SQL_DATABASE_URL`, `ENDOGENOUS_RUNTIME_SQL_DATABASE_URL`, or `SQL_DATABASE_URL`. Those three stay empty, so the service opens no database connection. Compose puts the new role URL in `JOURNAL_PG_DSN`, and the service does not read that key. The `orion_pageindex` grant is the SELECT for `journal_entry_index` when a connection is opened later. This pull request does not open it.
 
@@ -76,7 +76,7 @@ Each of the five env examples held `postgresql://postgres:postgres@orion-athena-
 
 ## Schema / bus / API changes
 
-- Added: nothing on the bus. Five roles exist only as SQL files.
+- Added: nothing on the bus. Four roles are in the live database. `orion_pageindex` exists only as a SQL file.
 - Removed: nothing.
 - Renamed: nothing.
 - Behavior changed: a later deploy of these five is refused before compose until the role exists and the new key has a password. The running container stays up. Settings defaults that were the superuser URL are now empty, so a process started without the new key does not log in as `postgres`.
@@ -88,8 +88,8 @@ Each of the five env examples held `postgresql://postgres:postgres@orion-athena-
 - Removed keys: the superuser assignment left each env example (`POSTGRES_URI` for actions and state, `EQUILIBRIUM_METACOG_GENERATIVE_POSTGRES_URI`, `JOURNAL_PG_DSN`, `WORLD_PULSE_SOURCE_HEALTH_DB_URL`, `WORLD_PULSE_READ_HISTORY_DB_URL`). Compose still sets those container variables from the new key. The live values were not deleted and were not blanked.
 - Renamed keys: none.
 - `.env_example` updated: yes, five services.
-- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys` for those five, then `--check` (exit 0). The new keys were added with an empty password. Do not `--force-keys` the old superuser keys. Pageindex also gained `ORION_BUS_ENABLED=true` and `HEARTBEAT_INTERVAL_SEC=10` because they were missing from the live file. Both already match the example and the compose default.
-- skipped keys requiring operator action: write a hex password into each new key before deploy. Do not commit it. Do not print it. Pageindex's `PAGEINDEX_SQL_DATABASE_URL`, `ENDOGENOUS_RUNTIME_SQL_DATABASE_URL`, and `SQL_DATABASE_URL` stay empty.
+- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys` for those five, then `--check` (exit 0). Do not `--force-keys` the old superuser keys. Pageindex also gained `ORION_BUS_ENABLED=true` and `HEARTBEAT_INTERVAL_SEC=10` because they were missing from the live file. Both already match the example and the compose default.
+- The four live keys now have a password, written when the roles were created. It was not printed and it is not in git. `PAGEINDEX_PG_DSN` is still an empty password. Pageindex's `PAGEINDEX_SQL_DATABASE_URL`, `ENDOGENOUS_RUNTIME_SQL_DATABASE_URL`, and `SQL_DATABASE_URL` stay empty.
 
 ## Tests run
 
@@ -108,7 +108,7 @@ Broke host_reach count to 19: test_the_ceiling_is_18_and_these_five_files_are_of
 
 ```text
 No eval was run. services/orion-world-pulse/evals/run_arxiv_source_eval.py hits the arXiv API and, with a DSN, the live reading queue. It was not run. The login change is covered by tests/test_d1_swing2_role_sql.py.
-Live drift was not run as a pass. current_role is set and the five roles are not created yet, so the check would report them missing. That alarm is expected until the SQL is applied.
+Live drift was not run as a pass. Four roles exist. `orion_pageindex` does not, and this branch sets `current_role` for it, so the check would still report that one missing.
 ```
 
 ## Docker/build/smoke checks

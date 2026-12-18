@@ -11,7 +11,7 @@ This is the sender half of the design in PR #4061, the spec for a daydream messa
 - PR #1927 put the newest daydream's caption into Orion's unprompted messages. This patch adds the picture beside that caption when the message is about the daydream.
 - PR #3727 lets Orion look at a game screen as percept frames. A daydream frame reuses that path, with origin `daydream` riding beside the percept reference.
 - PR #4061 is the design. It says this sender waits until the readers are live.
-- The readers pull request, opened with this one, teaches the governor sentence, the staged source, and the chronicle's `{sha256, state}` copy. This branch is stacked on that one so the diff here is only the sender.
+- PR #5395 teaches the governor sentence, the staged source, and the chronicle's `{sha256, state}` copy. This branch is stacked on that one so the diff here is only the sender. Do not merge this pull request until PR #5395 is deployed and the governor sentence has been checked.
 
 ## Related tickets
 
@@ -20,7 +20,9 @@ This is the sender half of the design in PR #4061, the spec for a daydream messa
 - A picture that lands on a model that cannot see is only a log line: issue #4233. This patch does not record that swap. The prompt tells Orion to say they could not see the picture.
 - Adding a field to a strict message format has no readers-before-sender check: issue #4311. This patch adds no field to AttachmentRefV1.
 - Turns that carry a picture never ask for a seat that can see: issue #4312. This patch does not wire that request.
-- Orion can read the outreach decision log, which is what the once-ever re-post cap queries: issue #4285. That grant is closed.
+- Orion can read the outreach decision log, which is what the once-ever re-post cap queries: issue #4285. That grant is closed. The query is a seq scan today: issue #5426. A later prune of that table would reset the cap: issue #5427.
+- The frame's expiry is a copied 3600 seconds, not a read of the running store: issue #5428.
+- The seeing-versus-blind check has not been run: issue #5429.
 
 ## What this changes
 
@@ -37,6 +39,7 @@ It does not show Juniper the image in Hub. That is the later Hub view. It does n
 - Lookup of the percept store, the decision log, and the reverie file runs off Hub's event loop.
 - If Juniper speaks during the second generate, the send is dropped and the re-post still counts. A later quiet hour, cap, or arousal hold keeps the first text and leaves the picture off that message.
 - Failure to attach never blocks delivery.
+- If the turn reports `staged_attachment_count` 0, the outcome and the message say `missing`. The early re-post row is left as it was. The sent row says `picture_generate`: `first`, `rewrite`, or `unseen`.
 
 ## Outcome moved
 
@@ -78,7 +81,7 @@ Outreach speaks the newest daydream as a caption. The picture bytes live in the 
 - Removed keys: none.
 - Renamed keys: none.
 - `.env_example` updated: yes, `services/orion-hub/.env_example`.
-- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys orion-hub`, then `--check`, exit 0. That check ran while the example line was still uncommitted, so it noted the uncommitted edit. A second `--check` after the commit was not run. `ORION_BUS_URL` was not written.
+- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys orion-hub`, then `--check`, exit 0. The pre-push env check on this branch recorded ok. `ORION_BUS_URL` was not written.
 - skipped keys requiring operator action: none. Pre-existing diverged keys (weather coordinates, Ogden, retro, explore-talk) were left as they were.
 
 ## Tests run
@@ -89,7 +92,7 @@ cd services/orion-hub
   tests/test_daydream_frame.py \
   tests/test_endogenous_outreach.py \
   tests/test_outreach_choice.py -q
-296 passed
+298 passed
 ```
 
 ## Evals run
@@ -117,7 +120,10 @@ No image build. Not verified inside a container.
   - Evidence: `test_a_later_quiet_hour_keeps_the_first_text`. The speaking-during-rewrite test still expects `juniper_spoke_after_generation`.
 - Finding: the look, the re-post, and the second generate were an open ladder in the tick.
   - Fix: `_picture_before_generate`, `_picture_after_pick`, `_look_daydream`, and `_commit_repost`.
-  - Evidence: the same 296 passed after that split.
+  - Evidence: the same tests passed after that split. A later run of the three files was 298 passed.
+- Finding: a lookup can say `live` and Hub staging can still drop the frame, and the sent row would still say `live`.
+  - Fix: when the turn reports `staged_attachment_count` 0, the outcome frame is `missing`. The early re-post cap row is not rewritten.
+  - Evidence: `test_a_frame_staging_dropped_is_recorded_missing` and `test_a_frame_that_staged_stays_live`. Commit `608085b062`.
 
 ## Restart required
 
@@ -143,7 +149,10 @@ The first daydream send after that should have `attach` in its chat_turn payload
 - Severity: low.
 - Concern: issue #4232 was not answered in writing. The three calls above are the ones this code makes.
 - Mitigation: correct them on that issue before merge if they are wrong.
+- Severity: low.
+- Concern: the re-post lookup seq-scans the decision log, the expiry constant can drift from the store, and a future prune would reset the cap.
+- Mitigation: issue #5426, issue #5427, and issue #5428. The seeing check is issue #5429.
 
 ## PR link
 
-Filled in after the draft is opened.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5402

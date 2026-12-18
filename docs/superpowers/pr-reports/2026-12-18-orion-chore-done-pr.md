@@ -34,6 +34,8 @@ The done row does not record who merged it or the merge sha. issue #5473.
 
 A failed merge check does not store a reason on the card. issue #5478.
 
+The open-issue list runs before the 2 second merge check, and each page may wait 15 seconds. Prime drops the whole read at 8 seconds, so a slow page can skip the merge check. One read on 2026-12-18 needed two pages and finished in about 2.2 seconds, which still fits. The slow page stays issue #5481.
+
 The curiosity findings letter stays a different letter. issue #5340.
 
 ## What this changes
@@ -168,6 +170,10 @@ Do not deploy until Juniper asks. Hub writes the row. Deploy durable-runs with H
 - Severity: low
 - Concern: a failed merge check (no token, HTTP 403, budget, another repo) stays In review with no reason on the card.
 - Mitigation: the logs name it. The card does not. issue #5478. Do not invent a verdict for it.
+
+- Severity: low
+- Concern: the open-issue list runs before the 2 second merge check. Each page may wait 15 seconds, and Prime drops the whole GET at 8 seconds, so a slow page can skip the merge check on that read.
+- Mitigation: a read on 2026-12-18 needed two pages (1.16 seconds, then 1.14 seconds). The live board GET returned in 2.2 seconds. The 2 second settle still fits in that read. The slow page stays issue #5481.
 
 ## PR link
 

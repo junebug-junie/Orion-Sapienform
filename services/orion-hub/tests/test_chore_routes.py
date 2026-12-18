@@ -245,3 +245,101 @@ def test_page_helpers_reorder_and_do_not_invent_a_choice():
     assert got[10]["send"] == [4, 10]
     assert got[11]["prime_order"] == [4, 10]
     assert got[11]["my_order"] == [10, 4]
+
+
+def test_an_arrow_is_not_a_drag_and_a_failed_save_stays_on_screen():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    script = r"""
+const api = require(process.argv[1]);
+class El {
+  constructor(tag) {
+    this.tag = tag;
+    this.children = [];
+    this.parent = null;
+    this.listeners = {};
+    this.className = "";
+    this.hidden = false;
+    this.draggable = false;
+    this.dataset = {};
+    this.id = "";
+    this.type = "";
+    this.disabled = false;
+    this.href = "";
+    this._text = "";
+  }
+  set textContent(value) {
+    this._text = value == null ? "" : String(value);
+    this.children = [];
+  }
+  get textContent() { return this._text; }
+  appendChild(child) { child.parent = this; this.children.push(child); return child; }
+  addEventListener(name, fn) { (this.listeners[name] = this.listeners[name] || []).push(fn); }
+  setAttribute(key, value) { this[key] = value; }
+  focus() {}
+  click() {
+    (this.listeners.click || []).forEach((fn) => fn({ target: this, preventDefault() {}, stopPropagation() {} }));
+  }
+}
+function walk(node, out) {
+  out.push(node);
+  node.children.forEach((child) => walk(child, out));
+}
+function insideDraggable(node) {
+  let current = node;
+  while (current) {
+    if (current.draggable) return true;
+    current = current.parent;
+  }
+  return false;
+}
+const ids = {};
+["choresStatus", "choresOpen", "choresModal", "choresPanel", "choresClose", "choresModalLead",
+ "choresModalNote", "choresMyOrder", "choresViewLabel", "choresColumns"].forEach((id) => {
+  const node = new El("div");
+  node.id = id;
+  ids[id] = node;
+});
+const doc = {
+  hidden: false,
+  getElementById(id) { return ids[id] || null; },
+  createElement(tag) { return new El(tag); },
+  addEventListener() {},
+};
+const board = {
+  cards: [
+    {number: 10, title: "Newer", url: "https://github.com/a/b/issues/10", labels: []},
+    {number: 4, title: "Older", url: "https://github.com/a/b/issues/4", labels: []},
+  ],
+  columns: [{id: "open", title: "Open", detail: "Drag a card."}, {id: "chosen", title: "Chosen", detail: "Empty."}],
+  prime_order: [10, 4], my_order: [10, 4], orion_overrode: [],
+  not_running: "The two-hour turn is not running yet.", encouragement: "It is not required.",
+};
+async function fetchImpl(_url, opts) {
+  if (opts && opts.method === "PUT") return {ok: false, status: 503, json: async () => ({})};
+  return {ok: true, status: 200, json: async () => board};
+}
+(async () => {
+  const mounted = api.mount(doc, fetchImpl);
+  await new Promise((resolve) => setImmediate(resolve));
+  const nodes = [];
+  walk(ids.choresColumns, nodes);
+  const down = nodes.find((node) => node.tag === "button" && node.textContent === "Down" && !node.disabled);
+  if (!down) throw new Error("no Down button");
+  const arrowInsideDrag = insideDraggable(down);
+  down.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  mounted.stop();
+  process.stdout.write(JSON.stringify({
+    arrowInsideDrag: arrowInsideDrag,
+    status: ids.choresStatus.textContent,
+  }));
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+    proc = subprocess.run([node, "-e", script, str(JS)], capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+    assert got["arrowInsideDrag"] is False
+    assert got["status"] == "That did not save. Please try again."

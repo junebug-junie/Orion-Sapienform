@@ -145,8 +145,11 @@
 
     function renderCard(card, index, total, drag) {
       const li = el(doc, "li", "rounded-lg border border-gray-700 bg-gray-800 p-2 space-y-1");
-      li.draggable = !!drag;
-      li.dataset.issue = String(card.number);
+      // The arrows sit outside the draggable handle. A dragstart on the handle
+      // reports the handle as its target, so a button check there never sees the click.
+      const handle = el(doc, "div", "space-y-1");
+      handle.draggable = !!drag;
+      handle.dataset.issue = String(card.number);
       const title = el(doc, "div", "text-sm text-white");
       const href = issueHref(card.url);
       const label = "#" + card.number + " " + (card.title || "");
@@ -159,13 +162,14 @@
       } else {
         title.textContent = label;
       }
-      li.appendChild(title);
+      handle.appendChild(title);
       if (card.orion_overrode && view !== "mine") {
-        li.appendChild(el(doc, "div", "text-[11px] text-amber-200", "Orion ranked this"));
+        handle.appendChild(el(doc, "div", "text-[11px] text-amber-200", "Orion ranked this"));
       }
       if ((card.labels || []).length) {
-        li.appendChild(el(doc, "div", "text-[11px] text-gray-400", card.labels.join(", ")));
+        handle.appendChild(el(doc, "div", "text-[11px] text-gray-400", card.labels.join(", ")));
       }
+      li.appendChild(handle);
       if (drag) {
         const row = el(doc, "div", "flex gap-2");
         const up = el(doc, "button", "text-[11px] px-2 py-0.5 rounded border border-gray-600 text-gray-200", "Up");
@@ -178,16 +182,8 @@
         down.setAttribute("aria-label", "Move issue " + card.number + " down");
         up.addEventListener("click", function () { saveOrder(reorder(currentNumbers(), index, index - 1)); });
         down.addEventListener("click", function () { saveOrder(reorder(currentNumbers(), index, index + 1)); });
-        li.addEventListener("dragstart", function (event) {
-          const target = event.target;
-          if (target && target.closest && target.closest("button")) {
-            event.preventDefault();
-            return;
-          }
-          dragging = true;
-          dragFrom = index;
-        });
-        li.addEventListener("dragend", function () { dragging = false; dragFrom = -1; });
+        handle.addEventListener("dragstart", function () { dragging = true; dragFrom = index; });
+        handle.addEventListener("dragend", function () { dragging = false; dragFrom = -1; });
         li.addEventListener("dragover", function (event) { event.preventDefault(); });
         li.addEventListener("drop", function (event) {
           event.preventDefault();
@@ -239,8 +235,11 @@
         return;
       }
       if (failed || !res || !res.ok) {
-        cardStatus.textContent = "That did not save. Please try again.";
         await refresh();
+        // paint() inside refresh writes the status line. Put the failure back after it.
+        if (!saveState.inflight && mine === epoch) {
+          cardStatus.textContent = "That did not save. Please try again.";
+        }
         return;
       }
       paint();

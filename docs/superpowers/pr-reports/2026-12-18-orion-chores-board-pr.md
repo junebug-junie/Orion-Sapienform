@@ -111,6 +111,12 @@ The page was not opened in a browser. The route tests and the node helpers cover
 - Finding: a stored rank outside the 100-issue window disappeared from the board with no sentence, and Juniper's next save deleted it.
   - Fix: the save keeps numbers the page did not send. The card names them in `outside_window`.
   - Evidence: `test_assemble_tells_the_truth_about_what_is_not_running` and the aged-out save in `test_juniper_put_does_not_wipe_orion_and_a_bad_actor_is_refused`.
+- Finding: Up and Down sat inside the draggable card, and a dragstart check never saw the button.
+  - Fix: the arrows are outside the draggable handle.
+  - Evidence: `test_an_arrow_is_not_a_drag_and_a_failed_save_stays_on_screen`.
+- Finding: a failed save said so, then the refresh painted over that sentence.
+  - Fix: the failure sentence is written again after the refresh.
+  - Evidence: the same test, with a save that the bus refuses.
 - Finding: nothing writes Orion's rank, so the board can claim a preference Orion has no record of.
   - Fix: not built here. The spec names `record_orion_rank` as the only writer, and issue #5379 tracks it. An empty key shows no Orion rank.
 

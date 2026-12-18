@@ -766,11 +766,20 @@ class LivedMemoryRecall:
         rec, score = own_hit
         if in_window is not None and not in_window(rec):
             return chosen
+        named = name_tokens(query, self._names)
+        mine = set(tokenize(str(rec.text or "").split(",", 1)[0]))
+        if named - mine:
+            # "Amanda's pronouns" names Amanda. Reserving would evict her row
+            # to make room for Orion. Issue #5458 is a search that names the category.
+            debug["own_claim_blocked"] = "other_person"
+            return chosen
         lexical_best[rec.doc_id] = max(lexical_best.get(rec.doc_id, 0.0), score)
         before = {s.rec.doc_id for s in chosen}
         chosen = reserve_own_claim(chosen, rec, score, limit=limit)
         if rec.doc_id not in before and any(s.rec.doc_id == rec.doc_id for s in chosen):
             debug["own_claim_reserved"] = rec.doc_id
+        elif rec.doc_id not in {s.rec.doc_id for s in chosen}:
+            debug["own_claim_blocked"] = "episodes"
         return chosen
 
     async def _dense(self, client: httpx.AsyncClient, query: str, k: int, *, replay: bool) -> List[tuple[str, float]]:
@@ -1523,6 +1532,10 @@ def trace_of(debug: Dict[str, Any] | None) -> Dict[str, Any]:
         out["weak_ids"] = [str(x) for x in d["weak_ids"]][:TRACE_MAX_IDS]
     if d.get("recheck_dropped"):  # the serving gate removed these after the snapshot
         out["recheck_dropped"] = [str(x) for x in d["recheck_dropped"]][:TRACE_MAX_IDS]
+    if d.get("own_claim_reserved"):  # #5458: the self fact was kept past the lexical top-k
+        out["own_claim_reserved"] = str(d["own_claim_reserved"])[:200]
+    if d.get("own_claim_blocked"):  # other_person, or episodes filled the cap
+        out["own_claim_blocked"] = str(d["own_claim_blocked"])[:40]
     if d.get("rerank_partial"):  # #3662: the deadline stopped the rerank after some chunks
         out["rerank_partial"] = dict(d["rerank_partial"])
     if "present_tense" in d:  # #3968: whether the ended-row yield applied to this turn

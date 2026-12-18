@@ -196,6 +196,45 @@ def test_a_pronoun_search_keeps_orions_fact_when_shorter_rows_fill_the_cap(no_de
     missed = asyncio.run(reader.know("lunch"))
     assert "f-self" not in [s.rec.record_id for s in missed.strong + missed.weak]
     assert "own_claim_reserved" not in missed.recall.debug
+    from app.lived_memory import trace_of
+    assert trace_of(got.recall.debug)["own_claim_reserved"] == "person_fact:f-self"
+
+
+def test_a_query_that_names_someone_else_does_not_take_their_slot(no_dense):
+    others = [
+        _row("p-amanda" if i == 0 else f"p{i}", "she/her", purpose="pronouns",
+             label="Amanda" if i == 0 else f"Person{i}", role="friend")
+        for i in range(12)
+    ]
+    own = _row("f-self", "they/them", purpose="pronouns", label="Orion", role="self",
+               source_ref="chat_response:abc")
+
+    async def fits(_query, docs):
+        return [2.0 for _ in docs]
+
+    cfg = replace(_cfg(max_lines=4), link_top_k=0)
+    reader = LivedMemoryRecall(FakePool({"person_fact": others + [own]}), cfg, reranker=fits, clock=lambda: NOW)
+    got = asyncio.run(reader.know("What are Amanda's pronouns"))
+    assert "person_fact:f-self" not in got.recall.debug.get("candidate_ids", [])
+    assert "f-self" not in [s.rec.record_id for s in got.recall.chosen]
+    assert got.recall.debug.get("own_claim_blocked") == "other_person"
+    assert "own_claim_reserved" not in got.recall.debug
+
+
+def test_episodes_filling_the_cap_say_why_the_claim_stayed_out(no_dense):
+    episodes = [_row(f"e{i}", "pronouns came up at lunch") for i in range(4)]
+    own = _row("f-self", "they/them", purpose="pronouns", label="Orion", role="self",
+               source_ref="chat_response:abc")
+
+    async def fits(_query, docs):
+        return [-8.0 if "Orion (me)" in d else 2.0 for d in docs]
+
+    cfg = replace(_cfg(max_lines=4), link_top_k=0)
+    reader = LivedMemoryRecall(
+        FakePool({"episode_memory": episodes, "person_fact": [own]}), cfg, reranker=fits, clock=lambda: NOW)
+    got = asyncio.run(reader.know("pronouns"))
+    assert "f-self" not in [s.rec.record_id for s in got.recall.chosen]
+    assert got.recall.debug.get("own_claim_blocked") == "episodes"
 
 
 def test_serving_sql_excludes_superseded_rejected_and_expired_memories():

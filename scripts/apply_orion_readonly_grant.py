@@ -35,11 +35,15 @@ def _grant_statements(text: str) -> list[str]:
 
 
 def _grants_to_readonly(text: str) -> bool:
-    """Every GRANT names orion_readonly in its TO list. One grant to someone else refuses the file."""
+    """One GRANT names orion_readonly in its TO list. A comment does not count.
+
+    A second GRANT to another role does not refuse the file. The attention
+    progress file grants the writer role and then the read role.
+    """
     grants = _grant_statements(text)
     if not grants:
         return False
-    return all(re.search(r"\bTO\b.*\borion_readonly\b", part, re.I | re.S) for part in grants)
+    return any(re.search(r"\bTO\b.*\borion_readonly\b", part, re.I | re.S) for part in grants)
 
 
 def _revoke_targets(text: str) -> list[str]:

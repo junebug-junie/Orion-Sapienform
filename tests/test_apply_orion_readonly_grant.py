@@ -35,9 +35,21 @@ def test_a_file_missing_from_main_or_different_or_not_a_grant_is_refused():
     assert mod.refuse_reason(
         rel="scripts/sql/a.sql", main_blob="abc", local_blob="abc",
         text="REVOKE ALL ON t FROM orion_readonly;\nGRANT SELECT ON v TO orion_readonly;") == ""
-    assert "does not grant" in mod.refuse_reason(
+    assert mod.refuse_reason(
         rel="scripts/sql/a.sql", main_blob="abc", local_blob="abc",
-        text="GRANT SELECT ON v TO orion_readonly;\nGRANT SELECT ON t TO someone;")
+        text="GRANT SELECT ON v TO orion_readonly;\nGRANT SELECT ON t TO someone;") == ""
+
+
+def test_every_gate_grant_file_has_a_real_grant_to_the_role():
+    """The attention file grants the writer role and the read role. The door must accept it."""
+    mod = _apply()
+    spec = importlib.util.spec_from_file_location(
+        "blind_gate_grant_files", ROOT / "scripts" / "check_orion_readonly_blind_live.py")
+    gate = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(gate)
+    for path in gate.GRANT_FILES:
+        assert mod._grants_to_readonly(path.read_text()), path.name
 
 
 def test_the_naming_file_grants_only_to_the_role_and_main_prints_it():

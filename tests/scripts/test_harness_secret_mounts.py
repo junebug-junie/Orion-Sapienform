@@ -248,3 +248,6 @@ def test_compose_and_wrapper_name_the_cover() -> None:
     assert "harness_secret_mounts.py" in compose
     assert "harness_secret_mounts.py" in wrapper
     assert "docker-compose.secret-mounts.yml" in (ROOT / ".gitignore").read_text(encoding="utf-8")
+    readme = (ROOT / "services" / "orion-harness-governor" / "README.md").read_text(encoding="utf-8")
+    assert "scripts/safe_docker_build.sh orion-harness-governor config" in readme
+    assert "scripts/safe_docker_build.sh orion-harness-governor up -d --build" in readme

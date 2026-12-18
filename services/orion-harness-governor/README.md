@@ -163,11 +163,10 @@ judge call accepts it from Juniper's next message.
 PYTHONPATH=services/orion-harness-governor:. ./orion_dev/bin/python -m pytest services/orion-harness-governor/tests/ -v
 PYTHONPATH=. ./orion_dev/bin/python -m pytest orion/harness/tests/ -v
 
-docker compose \
-  --env-file .env \
-  --env-file services/orion-harness-governor/.env \
-  -f services/orion-harness-governor/docker-compose.yml config
+scripts/safe_docker_build.sh orion-harness-governor config
 ```
+
+Raw `docker compose` skips the secret-file cover, so this check has to go through the wrapper.
 
 ## Turn-end review (Stop hook, issue #4769)
 
@@ -375,13 +374,10 @@ does). `tests/test_governor_docker_wall.py` fails if a socket, a writable `~/.fc
 HARNESS_FCC_MCP_ENABLED=true
 HARNESS_AITOWN_ENABLED=false   # optional
 
-docker compose \
-  --env-file services/orion-harness-governor/.env \
-  -f services/orion-harness-governor/docker-compose.yml \
-  up -d --build
+scripts/safe_docker_build.sh orion-harness-governor up -d --build
 ```
 
-Rebuild/restart after toggling MCP flags or changing `~/.fcc/.env` secrets.
+Rebuild/restart after toggling MCP flags or changing `~/.fcc/.env` secrets. Raw `docker compose up` recreates this container without the secret-file cover.
 
 ## General reading tools
 

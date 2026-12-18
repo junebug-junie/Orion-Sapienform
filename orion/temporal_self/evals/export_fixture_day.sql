@@ -21,9 +21,23 @@ SELECT json_build_object('k','broadcast','log_id',log_id,'generated_at',generate
          WHERE l->>'id' = projection_json->>'selected_open_loop_id' LIMIT 1))
 FROM substrate_attention_broadcast_log WHERE generated_at >= :start AND generated_at < :end;
 
-SELECT json_build_object('k','chat_turn','id',id,'correlation_id',correlation_id,'session_id',session_id,
+-- attach is {sha256, state} only, and only when both are text of the allowed
+-- shape. A missing picture is omitted (not null). A caption in the object is
+-- not selected. One object: the attach key is added with ||, so a new column
+-- goes in once. The state words are ATTACH_STATES (orion/temporal_self/attach_states.py).
+SELECT jsonb_build_object('k','chat_turn','id',id,'correlation_id',correlation_id,'session_id',session_id,
   'source',source,'created_at',created_at,'has_prompt',btrim(coalesce(prompt,'')) <> '',
   'unsolicited',coalesce((client_meta->>'unsolicited')::boolean, false))
+  || CASE
+    WHEN jsonb_typeof(client_meta->'attach'->'sha256') = 'string'
+     AND jsonb_typeof(client_meta->'attach'->'state') = 'string'
+     AND (client_meta->'attach'->>'sha256') ~ '^[0-9a-fA-F]{64}$'
+     AND lower(client_meta->'attach'->>'state') IN ('live', 'reposted', 'repost_refused', 'missing')
+    THEN jsonb_build_object('attach', jsonb_build_object(
+      'sha256', lower(client_meta->'attach'->>'sha256'),
+      'state', lower(client_meta->'attach'->>'state')))
+    ELSE '{}'::jsonb
+  END
 FROM chat_history_log WHERE created_at >= (:start)::timestamptz AT TIME ZONE 'UTC' AND created_at < (:end)::timestamptz AT TIME ZONE 'UTC';
 
 SELECT json_build_object('k','curiosity_run','run_id',d.run_id,'turn_started_at',d.turn_started_at,

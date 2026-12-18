@@ -20,6 +20,7 @@ Source drift found live on 2026-10-10 (recorded in the PR report):
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from datetime import date, datetime
@@ -30,6 +31,7 @@ from orion.embodiment.body_motion_table import words_for_speeds
 from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
 from orion.schemas.temporal_self import LABEL_MAX, NOW_LABEL_MAX, TemporalSelfEventV1
+from orion.temporal_self.attach_states import ATTACH_STATES
 from orion.temporal_self.day import DEFAULT_TZ, as_utc, day_id_for
 from orion.vision.motion_story_gate import gate_passed, tally_from_counts
 
@@ -39,6 +41,17 @@ Row = Mapping[str, Any]
 GPU_WAIT_THRESHOLD_MS = 500.0
 METACOG_SEVERITIES = frozenset({"degraded", "critical"})
 ROOM_STREAMS = frozenset({"cam0"})
+_log = logging.getLogger(__name__)
+
+# A real state word is one or two short lowercase words (live, repost_refused). Anything
+# else in the state field may be prose, so a drop logs only its length, never its text.
+_STATE_WORD_SHAPE = re.compile(r"[a-z]+(?:_[a-z]+)?")
+
+
+def _state_for_log(state: str) -> str:
+    if len(state) <= 16 and _STATE_WORD_SHAPE.fullmatch(state):
+        return repr(state)
+    return f"<not a word, {len(state)} chars>"
 
 
 def clip(text: Any, limit: int = LABEL_MAX) -> str:
@@ -112,21 +125,61 @@ def _speaker(row: Row) -> str:
     return "orion_outreach" if unsolicited else "orion"
 
 
+# Words the outreach sender writes on client_meta.attach.state (owned by
+# orion.temporal_self.attach_states). Anything else is prose and stays out of the
+# experience payload.
+
+
+def _attach_record(row: Row) -> dict[str, str] | None:
+    """The picture hash and a state word from ``client_meta.attach``. Never the caption.
+
+    A chat_turn stays text-free. A sha that is not 64 hex, or a state outside
+    ``ATTACH_STATES``, is dropped rather than copied into the experience payload.
+    """
+    raw = _json(row.get("attach"))
+    if not isinstance(raw, dict):
+        return None
+    sha = raw.get("sha256")
+    state = raw.get("state")
+    if not isinstance(sha, str) or not isinstance(state, str):
+        return None
+    sha = sha.strip().lower()
+    state = state.strip().lower()
+    # A drop is logged with the state word, never the caption, so a sender that writes a
+    # new word shows up here instead of the picture vanishing from the chronicle.
+    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        _log.warning("chat_turn attach dropped: sha256 is not 64 hex (state=%s) row=%s", _state_for_log(state), row.get("id"))
+        return None
+    if state not in ATTACH_STATES:
+        _log.warning("chat_turn attach dropped: unknown state word %s row=%s", _state_for_log(state), row.get("id"))
+        return None
+    return {"sha256": sha, "state": state}
+
+
 def chat_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """chat_history_log. Time: created_at (naive UTC). No text copied.
 
     Subject: session_id, for Juniper's turns only (a guest's turn on the game page is not hers). Orion's own rows (outreach, journal
     replies with no prompt) carry the session in ``related_refs`` and no subject, so they
     bind by time as context and never open or extend a conversation (danger mode 9: Orion's
-    outreach must not read as Juniper speaking)."""
+    outreach must not read as Juniper speaking).
+
+    When the row carries ``attach``, the payload gains ``{"sha256", "state"}`` only. The
+    caption stays out. A row with no attach (every row before daydream outreach) keeps
+    the payload it has today.
+    """
     session = row.get("session_id") or None
     speaker = _speaker(row)
+    payload: dict[str, Any] = {"source": row.get("source"), "speaker": speaker}
+    attach = _attach_record(row)
+    if attach is not None:
+        payload["attach"] = attach
     return _event(
         kind="chat_turn", table="chat_history_log", ref=row.get("id"), at=row.get("created_at"),
         tz_name=tz_name, correlation_id=row.get("correlation_id") or None,
         subject_ref=session if speaker == "juniper" else None,
         related_refs=[str(session)] if session else [],
-        privacy_class="juniper_chat", payload={"source": row.get("source"), "speaker": speaker},
+        privacy_class="juniper_chat", payload=payload,
     )
 
 

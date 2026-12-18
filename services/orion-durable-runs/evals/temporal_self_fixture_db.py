@@ -9,6 +9,8 @@ production. Never point this at a real database: every caller creates a fresh sc
 Reverse mappings that are not one-to-one (stated so a mismatch is never a surprise):
 
 * ``chat_turn``: ``has_prompt`` -> ``prompt`` 'x' or ''; ``unsolicited`` -> ``client_meta``.
+  ``attach`` is copied as ``{sha256, state}`` only when the sha is 64 hex and the
+  state is one of live, reposted, repost_refused, missing (``ATTACH_STATES``).
 * ``reverie_chain`` thoughts, ``oracle_thought_chain`` and ``expectation_verdict`` rows are merged
   by ``thought_id`` into ``substrate_reverie_thought`` (``thought_json.chain_id``). History only: no
   reader reads those tables since 2026-11-24 (reveries that ask); old exports still load.
@@ -24,11 +26,50 @@ from __future__ import annotations
 
 import gzip
 import json
+import logging
+import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Iterable
 
 from psycopg.types.json import Jsonb
+
+# The words have one owner (orion.temporal_self.attach_states). The filter below
+# stays this loader's own code, so a bug in the adapter's filter cannot hide by
+# being copied into the replay.
+from orion.temporal_self.attach_states import ATTACH_STATES as _ATTACH_STATES  # noqa: E402
+_ATTACH_SHA = re.compile(r"^[0-9a-f]{64}$")
+_log = logging.getLogger(__name__)
+
+# Same rule as orion.temporal_self.sources: a real state word is one or two short lowercase words (live, repost_refused). Anything
+# else in the state field may be prose, so a drop logs only its length, never its text.
+_STATE_WORD_SHAPE = re.compile(r"[a-z]+(?:_[a-z]+)?")
+
+
+def _state_for_log(state: str) -> str:
+    if len(state) <= 16 and _STATE_WORD_SHAPE.fullmatch(state):
+        return repr(state)
+    return f"<not a word, {len(state)} chars>"
+
+
+def _attach_pair(attach: Any) -> dict[str, str] | None:
+    """sha256 and state, or nothing. A caption and any other key stay out."""
+    if not isinstance(attach, dict):
+        return None
+    sha = attach.get("sha256")
+    state = attach.get("state")
+    if not isinstance(sha, str) or not isinstance(state, str):
+        return None
+    sha = sha.strip().lower()
+    state = state.strip().lower()
+    if _ATTACH_SHA.fullmatch(sha) is None:
+        _log.warning("fixture attach dropped: sha256 is not 64 hex (state=%s)", _state_for_log(state))
+        return None
+    if state not in _ATTACH_STATES:
+        _log.warning("fixture attach dropped: unknown state word %s", _state_for_log(state))
+        return None
+    return {"sha256": sha, "state": state}
+
 
 HERE = Path(__file__).resolve().parent
 SOURCE_DDL = HERE / "fixtures" / "temporal_self_source_tables.sql"
@@ -116,10 +157,14 @@ def table_rows(rows: dict[str, list[dict]]) -> dict[str, list[dict]]:
     chat_corr = set()
     for r in rows.get("chat_turn", []):
         chat_corr.add(r.get("correlation_id"))
+        meta: dict[str, Any] = {"unsolicited": bool(r.get("unsolicited"))}
+        attach = _attach_pair(r.get("attach"))
+        if attach is not None:
+            meta["attach"] = attach
         out["chat_history_log"].append({
             "id": r["id"], "correlation_id": r.get("correlation_id"), "session_id": r.get("session_id"),
             "source": r.get("source"), "created_at": r["created_at"], "prompt": "x" if r.get("has_prompt") else "",
-            "client_meta": {"unsolicited": bool(r.get("unsolicited"))}})
+            "client_meta": meta})
     for r in rows.get("curiosity_run", []):
         out["curiosity_offer_decisions"].append({k: r.get(k) for k in ("run_id", "decided_at", "turn_started_at", "arm", "offered")})
         if r.get("completed_at"):

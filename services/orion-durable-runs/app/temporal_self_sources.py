@@ -1,9 +1,10 @@
 """The chronicle's reads: every bound Temporal Self source, by the reducer's own clock.
 
 ``orion/temporal_self/evals/export_fixture_day.sql`` is the reference for every query and every
-flag column here (``has_prompt``, ``unsolicited``, the ``chat_turn`` EXISTS, the nested thought
-list, ``trigger_timestamp``); the replay eval loads that export into these same table shapes and
-checks that this module reproduces it.
+flag column here (``has_prompt``, ``unsolicited``, ``attach``, the ``chat_turn`` EXISTS, the nested
+thought list, ``trigger_timestamp``); the replay eval loads that export into these same table shapes
+and checks that this module reproduces it. ``attach`` is ``client_meta->'attach'`` (sha256 and state
+only; the adapter drops a caption). A recorded day with no attach stays the no-attach case.
 
 How a window is read. The reducer orders items by when they became AVAILABLE (a process event at
 its end, ``arcs._event_available_at``). Each query selects a SUPERSET by an indexed natural column
@@ -162,7 +163,8 @@ QUERIES: tuple[SourceQuery, ...] = (
     SourceQuery("chat_turn", """
 SELECT id, correlation_id, session_id, source, created_at,
   btrim(coalesce(prompt, '')) <> '' AS has_prompt,
-  coalesce((client_meta->>'unsolicited')::boolean, false) AS unsolicited
+  coalesce((client_meta->>'unsolicited')::boolean, false) AS unsolicited,
+  client_meta->'attach' AS attach
 FROM chat_history_log
 WHERE created_at >= (%(lo)s::timestamptz AT TIME ZONE 'UTC') AND created_at < (%(hi)s::timestamptz AT TIME ZONE 'UTC')
 """),

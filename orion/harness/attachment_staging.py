@@ -18,13 +18,13 @@ path. Staging lands in ``<sandbox>/attachments/<correlation_id>/`` instead --
 a sibling of ``repo`` that sync never touches.
 
 Two kinds of attachment are staged. ``kind: "image"`` (the default) is a file a person chose to upload, read
-from Hub's chat attachment store. ``kind: "percept"`` is a still of a game screen (game company patch 3,
-docs/superpowers/specs/2026-11-16-game-company-watch-and-commentary-design.md sections 2 and 5), read over HTTP
-from orion-percept-store, which keeps a frame one hour after its LAST post. A percept ref carries
-``frames_expire_at``: past it the frame is gone by design and staging answers "expired" from the ref without
-asking the store; before it a missing frame is a fault and is logged as lost. Staged percepts carry
-``source = "game_screen"`` so the prompt names them as frames of the game screen, never as something Juniper
-attached.
+from Hub's chat attachment store. ``kind: "percept"`` is a frame read over HTTP from orion-percept-store,
+which keeps a frame one hour after its LAST post. A percept ref carries ``frames_expire_at``: past it the
+frame is gone by design and staging answers "expired" from the ref without asking the store; before it a
+missing frame is a fault and is logged as lost. A percept with no ``origin`` is a still of a game screen
+(game company patch 3, ``source = "game_screen"``). ``origin: "daydream"`` is a picture Orion's painting
+organ made (``source = "daydream"``). The prompt has its own sentence for each, and only a missing source
+reads as something Juniper attached.
 
 Reading from there works: claude-code resolves absolute paths outside the
 project directory under the harness's permission mode, and its Read tool sniffs
@@ -58,7 +58,14 @@ _MIME_SUFFIX = {
     "image/gif": ".gif",
 }
 
-GAME_SCREEN = "game_screen"          # StagedAttachment.source of a percept (a still of a game screen)
+GAME_SCREEN = "game_screen"          # StagedAttachment.source of a percept with no origin (a game still)
+DAYDREAM = "daydream"                # StagedAttachment.source of a picture the painting organ made
+# origin written on a ref whose own origin key the default-deny gate stripped. No
+# sentence names it, so the prompt gives such a picture the neutral line: an unvouched
+# claim of a painting is never relabelled a game screen (Orion's third review, question 2).
+UNVOUCHED = "unvouched"
+# Older than this, the prompt omits the number instead of quoting a huge age a ref could carry.
+_MAX_PAINTED_MINUTES = 1_000_000
 PERCEPT_FETCH_TIMEOUT_SEC = 10.0
 
 DEFAULT_SANDBOX_ROOT = "/mnt/orion-fcc"
@@ -72,7 +79,24 @@ class StagedAttachment:
     mime: str
     sha256: str
     filename: str | None = None
-    source: str | None = None          # None: a person's upload; GAME_SCREEN: a still of a game screen
+    source: str | None = None          # None: a person's upload; GAME_SCREEN: a game still; DAYDREAM: own painting
+    painted_minutes_ago: int | None = None  # daydream only: minutes from painted_at to staging
+
+
+def harness_attachment_fields(item: StagedAttachment) -> dict[str, Any]:
+    """Fields Hub copies onto ``HarnessAttachmentV1``.
+
+    One dict so a new field on a staged image cannot be dropped on the way to
+    the governor, which is the process that tells Orion what the image is.
+    """
+    return {
+        "path": item.path,
+        "mime": item.mime,
+        "sha256": item.sha256,
+        "filename": item.filename,
+        "source": item.source,
+        "painted_minutes_ago": item.painted_minutes_ago,
+    }
 
 
 def _default_max_items() -> int:
@@ -193,6 +217,103 @@ def percept_state(expires_at: Any, now: Optional[datetime] = None) -> str:
     return "expired" if (now or datetime.now(timezone.utc)) >= when else "live"
 
 
+def _percept_source(get: Callable[..., Any]) -> str:
+    """``origin`` rides as a sibling key, not a field of ``AttachmentRefV1``.
+
+    No origin keeps today's meaning: a game screen. A daydream ref says
+    ``origin: "daydream"``. Anything else is copied through so the prompt can
+    refuse to call it Juniper's upload.
+    """
+    origin = str(get("origin", "") or "").strip().lower()
+    return origin or GAME_SCREEN
+
+
+def _painted_minutes_ago(get: Callable[..., Any], now: Optional[datetime]) -> int | None:
+    raw = get("painted_at", None)
+    when = _as_utc(raw)
+    if when is None:
+        if raw not in (None, ""):
+            logger.warning("daydream painted_at unreadable, age omitted: %r", str(raw)[:64])
+        return None
+    moment = now or datetime.now(timezone.utc)
+    minutes = int((moment - when).total_seconds() // 60)
+    # A future painted_at is a bad clock, not "just now". Zero is only a paint
+    # in the last minute, which floor-divides to 0. Either way the omission is
+    # logged, so a broken sender clock shows up instead of hiding as "no age".
+    if minutes < 0 or minutes > _MAX_PAINTED_MINUTES:
+        logger.warning("daydream painted_at out of range (%s minutes), age omitted", minutes)
+        return None
+    return minutes
+
+
+# Keys only a server-side lane may set on an attachment ref. A browser or /api/chat
+# client sends refs back to Hub, so without this any client could have an image
+# introduced to Orion as their own painting.
+CLIENT_FORBIDDEN_REF_KEYS = ("origin", "painted_at", "painted_minutes_ago")
+
+
+def without_client_picture_origin(payload: Any) -> Any:
+    """Return the payload with origin and painted_at removed from every attachment ref.
+
+    A ref that carried a non-empty ``origin`` gets ``origin: UNVOUCHED`` in its place, so
+    staging gives it the neutral line instead of calling it a game screen.
+
+    The input dict is not mutated. Callers use ``refs_to_stage``, which applies this
+    unless the turn's caller vouched for the origin.
+    """
+    if not isinstance(payload, dict):
+        return payload
+    raw = payload.get("attachments")
+    if not isinstance(raw, list) or not raw:
+        return payload
+    cleaned: list[Any] = []
+    dropped = 0
+    for item in raw:
+        if isinstance(item, dict) and any(k in item for k in CLIENT_FORBIDDEN_REF_KEYS):
+            dropped += 1
+            claimed = str(item.get("origin", "") or "").strip()
+            item = {k: v for k, v in item.items() if k not in CLIENT_FORBIDDEN_REF_KEYS}
+            if claimed:
+                item["origin"] = UNVOUCHED
+        cleaned.append(item)
+    if not dropped:
+        return payload
+    logger.warning("client attachment ref carried a server-only origin key; removed on %s ref(s)", dropped)
+    return {**payload, "attachments": cleaned}
+
+
+def refs_to_stage(payload: Any, *, picture_origin_trusted: bool) -> list[Any]:
+    """The attachment refs a unified turn stages. The one gate on picture origin.
+
+    ``picture_origin_trusted`` is a keyword argument of the turn, set in code by a
+    server lane (daydream outreach), never a payload key. Every other caller gets
+    the default False, so a ref from a browser, /api/chat or any later entry point
+    loses ``origin`` and ``painted_at`` before staging reads them. A new ingress
+    that forgets to strip cannot claim a painting, because stripping is the default.
+    """
+    if not isinstance(payload, dict):
+        return []
+    source = payload if picture_origin_trusted else without_client_picture_origin(payload)
+    raw = source.get("attachments") or []
+    return list(raw) if isinstance(raw, list) else []
+
+
+def _minutes_on_item(get: Callable[..., Any]) -> int | None:
+    raw = get("painted_minutes_ago", None)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    if raw != raw or raw < 0 or raw > _MAX_PAINTED_MINUTES:  # NaN, negative, or a bomb
+        return None
+    return int(raw)
+
+
+def _ago(minutes: int) -> str:
+    if minutes == 0:
+        return "just now"
+    unit = "minute" if minutes == 1 else "minutes"
+    return f"{minutes} {unit} ago"
+
+
 def _stage_percept(get: Callable[..., Any], sha: str, target_dir: Path, correlation_id: str,
                    fetch: Callable[[str], bytes | None], now: Optional[datetime]) -> StagedAttachment | None:
     state = percept_state(get("frames_expire_at", None), now)
@@ -213,7 +334,12 @@ def _stage_percept(get: Callable[..., Any], sha: str, target_dir: Path, correlat
         tmp = target.with_suffix(target.suffix + f".{os.getpid()}.part")
         tmp.write_bytes(data)
         tmp.replace(target)
-    return StagedAttachment(path=str(target), mime=mime, sha256=sha, filename=None, source=GAME_SCREEN)
+    source = _percept_source(get)
+    minutes = _painted_minutes_ago(get, now) if source == DAYDREAM else None
+    return StagedAttachment(
+        path=str(target), mime=mime, sha256=sha, filename=None,
+        source=source, painted_minutes_ago=minutes,
+    )
 
 
 def stage_attachments(
@@ -330,28 +456,74 @@ def prune_staging(correlation_id: str, *, root: Path | None = None) -> None:
         )
 
 
+def _daydream_block(items: list[tuple[str, int | None]]) -> str:
+    """One sentence for Orion's own painting. The age is omitted when we do not have it."""
+    n = len(items)
+    if n == 1:
+        path, minutes = items[0]
+        when = f" {_ago(minutes)}" if minutes is not None else ""
+        head = (
+            f"This is a picture your own painting organ made{when}. "
+            "Any caption you saw was written by a vision host, not by you. "
+            "Read it before you speak about it. "
+            "If the Read does not show you the picture, say you could not see it."
+        )
+        return f"\n\n{head}\n- {path}"
+    lines = []
+    for path, minutes in items:
+        age = f" ({_ago(minutes)})" if minutes is not None else ""
+        lines.append(f"- {path}{age}")
+    head = (
+        f"These are {n} pictures your own painting organ made. "
+        "Any caption you saw was written by a vision host, not by you. "
+        "Read them before you speak about them. "
+        "If the Read does not show you a picture, say you could not see it."
+    )
+    return f"\n\n{head}\n" + "\n".join(lines)
+
+
+def _unnamed_block(paths: list[str]) -> str:
+    """A source this build does not name. Never call it Juniper's upload."""
+    n = len(paths)
+    what = "An image is staged for this turn" if n == 1 else f"{n} images are staged for this turn"
+    look = "it" if n == 1 else "them"
+    where = "path" if n == 1 else "paths"
+    return (
+        f"\n\n{what}. Use your Read tool on the {where} below to look at {look} before you answer:\n"
+        + "\n".join(paths)
+    )
+
+
 def describe_for_prompt(attachments: Iterable[Any]) -> str:
     """Render the prompt block that tells Orion the images exist and where.
 
     Without this the images sit on disk, perfectly readable, and nothing ever
     mentions them -- which is precisely how they were being dropped before.
 
-    The sentence names the source (game company patch 3): frames of a game screen (``source ==
-    GAME_SCREEN``) are introduced as such, with their real count, never as something Juniper attached.
+    Only ``source is None`` is Juniper's upload. A game screen and a daydream
+    each have their own sentence. Any other source gets a neutral line, so an
+    old or unknown label is never introduced as something she attached.
     """
     uploads: list[str] = []
     frames: list[str] = []
+    daydreams: list[tuple[str, int | None]] = []
+    unnamed: list[str] = []
     for item in attachments:
         get = item.get if isinstance(item, dict) else (lambda k, d=None: getattr(item, k, d))
         path = str(get("path", "") or "").strip()
         if not path:
             continue
-        if get("source", None) == GAME_SCREEN:
+        source = get("source", None)
+        if source == GAME_SCREEN:
             frames.append(f"- {path}")
-            continue
-        name = get("filename", None)
-        label = f" (sent as {name})" if name else ""
-        uploads.append(f"- {path}{label}")
+        elif source == DAYDREAM:
+            daydreams.append((path, _minutes_on_item(get)))
+        elif source is None:
+            name = get("filename", None)
+            label = f" (sent as {name})" if name else ""
+            uploads.append(f"- {path}{label}")
+        else:
+            unnamed.append(f"- {path}")
     out = ""
     if uploads:
         plural = "images" if len(uploads) > 1 else "an image"
@@ -370,4 +542,8 @@ def describe_for_prompt(attachments: Iterable[Any]) -> str:
             f"{'them' if n > 1 else 'it'} before you answer -- you can see {'them' if n > 1 else 'it'} directly:\n"
             + "\n".join(frames)
         )
+    if daydreams:
+        out += _daydream_block(daydreams)
+    if unnamed:
+        out += _unnamed_block(unnamed)
     return out

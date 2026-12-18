@@ -99,6 +99,35 @@ def test_metadata_includes_repair_pressure_contract_from_ctx() -> None:
     assert meta["substrate_effect_summary"]["evidence_count"] == 7
 
 
+def test_metadata_keeps_only_a_valid_otel_trace_id() -> None:
+    from app.main import build_cognition_trace_metadata
+
+    res = PlanExecutionResult(
+        verb_name="chat_general",
+        status="success",
+        mode="brain",
+        steps=[],
+        final_text="hi",
+    )
+    tid = "ab" * 16
+    meta = build_cognition_trace_metadata(
+        res,
+        envelope_trace={
+            "otel_trace_id": tid,
+            "otel_span_id": "12" * 8,
+            "degraded": True,
+            "trace_id": "not-the-otel-id",
+        },
+    )
+    assert meta["otel_trace_id"] == tid
+    assert "otel_span_id" not in meta
+    assert "degraded" not in meta
+    assert "not-the-otel-id" not in meta.values()
+
+    bare = build_cognition_trace_metadata(res, envelope_trace={"otel_trace_id": "nope"})
+    assert "otel_trace_id" not in bare
+
+
 def test_metadata_repair_pressure_absent_when_not_attached() -> None:
     res = PlanExecutionResult(
         verb_name="chat_general",

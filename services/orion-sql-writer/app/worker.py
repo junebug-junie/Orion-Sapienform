@@ -1940,6 +1940,47 @@ def _replace_degraded_structure(sess, data: dict) -> bool:
     return replaced
 
 
+def _row_kwargs(sql_model_cls, write_data: dict) -> dict:
+    """Map a payload onto ORM attribute names.
+
+    ``metadata_ = Column("metadata")`` keeps ``column.key`` as ``metadata`` and
+    the attribute key as ``metadata_``. A payload key ``metadata`` then matches
+    neither, and the generic loop drops the dict. The same drop hits
+    ``metadata_json`` and ``meta``.
+
+    ``metadata_`` and ``metadata_json`` get the dict back on every model that
+    uses that attribute. ``meta`` is not one rule: ``ChatGptMessageSQL`` nests
+    the dict under ``message_metadata`` later in ``_write_row``, and
+    ``ChatMessageSQL`` has no ``metadata`` field on its schema. The three
+    ChatGPT tables that publish ``metadata`` and have no later copy get it here.
+    """
+    mapper = inspect(sql_model_cls)
+    col_key_by_name = {col.name: col.key for col in mapper.columns}
+    valid_keys = set(attr.key for attr in mapper.attrs)
+    filtered: dict = {}
+    for key, value in write_data.items():
+        mapped = col_key_by_name.get(key, key)
+        if mapped in valid_keys:
+            filtered[mapped] = value
+    payload_meta = write_data.get("metadata")
+    if isinstance(payload_meta, dict):
+        copied = _json_sanitize(deepcopy(payload_meta))
+        for attr in ("metadata_", "metadata_json"):
+            if attr in valid_keys and attr not in filtered:
+                filtered[attr] = copied
+        if (
+            sql_model_cls in (
+                ChatGptConversationSQL,
+                ChatGptDerivedExampleSQL,
+                ChatGptImportRunSQL,
+            )
+            and "meta" in valid_keys
+            and "meta" not in filtered
+        ):
+            filtered["meta"] = copied
+    return filtered
+
+
 def _write_row(sql_model_cls, data: dict) -> bool:
     sess = get_session()
     try:
@@ -1958,14 +1999,8 @@ def _write_row(sql_model_cls, data: dict) -> bool:
         if sql_model_cls is ClosetEnvSampleSQL:
             write_data = _normalize_closet_env_sample_payload(write_data)
 
-        col_key_by_name = {col.name: col.key for col in mapper.columns}
         valid_keys = set(attr.key for attr in mapper.attrs)
-
-        filtered_data: dict = {}
-        for k, v in write_data.items():
-            kk = col_key_by_name.get(k, k)
-            if kk in valid_keys:
-                filtered_data[kk] = v
+        filtered_data = _row_kwargs(sql_model_cls, write_data)
 
         # Ensure we never insert NULL primary keys when upstream omits them.
         if "telemetry_id" in valid_keys and not filtered_data.get("telemetry_id"):

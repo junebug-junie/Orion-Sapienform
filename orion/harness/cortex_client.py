@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef, SYSTEM_ERROR_KINDS
+from orion.observability.otel_ids import valid_trace_id
 from orion.schemas.cortex.schemas import PlanExecutionRequest
 
 logger = logging.getLogger("orion.harness.cortex")
@@ -23,6 +24,7 @@ class HarnessCortexClient:
         source_name: str = "orion-harness-governor",
         timeout_sec: float = 15.0,
         response_repair_timeout_sec: float | None = None,
+        otel_trace_id: str | None = None,
     ) -> None:
         self.bus = bus
         self.request_channel = request_channel
@@ -30,6 +32,8 @@ class HarnessCortexClient:
         self.source_name = source_name
         self.timeout_sec = timeout_sec
         self.response_repair_timeout_sec = response_repair_timeout_sec
+        # Trace id only. The Hub span id stays on the harness request.
+        self.otel_trace_id = valid_trace_id(otel_trace_id)
 
     async def execute_plan(
         self,
@@ -40,12 +44,17 @@ class HarnessCortexClient:
     ) -> dict[str, Any]:
         reply_channel = f"{self.result_prefix}:{uuid4()}"
         source = ServiceRef(name=self.source_name)
+        trace_id = valid_trace_id(self.otel_trace_id)
+        envelope_kwargs = {}
+        if trace_id:
+            envelope_kwargs["trace"] = {"otel_trace_id": trace_id}
         env = BaseEnvelope(
             kind=req.kind,
             source=source,
             correlation_id=correlation_id,
             reply_to=reply_channel,
             payload=req.model_dump(mode="json"),
+            **envelope_kwargs,
         )
         logger.info(
             "harness cortex RPC -> %s verb=%s corr=%s",

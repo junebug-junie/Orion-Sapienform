@@ -36,6 +36,7 @@ from orion.schemas.platform import CoreEventV1
 from orion.schemas.telemetry.cognition_trace import CognitionTracePayload
 from orion.cognition.cortex_payload_extract import looks_like_error_text
 from orion.schemas.metacognitive_trace import MetacognitiveTraceEnvelope, MetacognitiveTraceV1
+from orion.observability.otel_ids import valid_trace_id
 from orion.substrate.appraisal.contract import REPAIR_PRESSURE_CONTRACT_METADATA_KEY
 from .settings import settings
 from .router import PlanRouter
@@ -133,6 +134,7 @@ def build_cognition_trace_metadata(
     *,
     req_extra: dict | None = None,
     ctx: dict | None = None,
+    envelope_trace: dict | None = None,
 ) -> dict[str, Any]:
     extra = req_extra or {}
     incoming = _request_metadata_sources(req_extra=extra, ctx=ctx)
@@ -150,7 +152,7 @@ def build_cognition_trace_metadata(
         thought_source = "metacog_traces"
     elif res.inline_think_content:
         thought_source = "inline_think"
-    return {
+    meta = {
         "request_id": res.request_id,
         "status": res.status,
         "verb": res.verb_name,
@@ -169,6 +171,12 @@ def build_cognition_trace_metadata(
         "root_correlation_id": extra.get("root_correlation_id"),
         **_substrate_trace_fields(incoming),
     }
+    # The chat trace id only. Other envelope trace keys, including the
+    # degraded-reply marker and the Hub span id, stay off this row.
+    trace_id = valid_trace_id(envelope_trace)
+    if trace_id:
+        meta["otel_trace_id"] = trace_id
+    return meta
 
 
 async def _publish_cognition_trace_for_plan_result(
@@ -200,7 +208,9 @@ async def _publish_cognition_trace_for_plan_result(
         source_node=settings.node_name,
         recall_used=res.memory_used,
         recall_debug=res.recall_debug,
-        metadata=build_cognition_trace_metadata(res, req_extra=extra, ctx=ctx),
+        metadata=build_cognition_trace_metadata(
+            res, req_extra=extra, ctx=ctx, envelope_trace=env.trace
+        ),
     )
 
     trace_envelope = CognitionTraceEnvelope(

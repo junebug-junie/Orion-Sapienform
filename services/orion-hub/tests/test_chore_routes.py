@@ -26,18 +26,16 @@ MAIN = HUB_ROOT / "scripts" / "main.py"
 
 
 class FakeRedis:
-    def __init__(self, raw=None):
-        self.raw = raw
+    def __init__(self, values=None):
+        self.values = dict(values or {})
         self.sets = []
 
     async def get(self, key):
-        assert key == cr.BOARD_KEY
-        return self.raw
+        return self.values.get(key)
 
     async def set(self, key, value):
-        assert key == cr.BOARD_KEY
-        self.raw = value
-        self.sets.append(value)
+        self.values[key] = value
+        self.sets.append((key, value))
         return True
 
 
@@ -66,6 +64,8 @@ def test_routes_are_mounted_and_the_card_sits_above_people():
     assert html.index('id="visionAsksCard"') < html.index('id="choresCard"') < html.index('id="peopleCard"')
     assert 'id="choresModal"' in html
     assert '<script src="/static/js/chores.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>' in html
+    assert "Prime chooses whether to take one" not in html
+    assert "are not running yet" in html
     # The page never claims to be Orion. The only actor it sends is Juniper.
     js = JS.read_text()
     assert 'actor: "juniper"' in js
@@ -73,7 +73,10 @@ def test_routes_are_mounted_and_the_card_sits_above_people():
 
 
 def test_get_uses_orion_order_first_and_says_prime_has_not_chosen():
-    redis = FakeRedis(json.dumps({"juniper_order": [4, 10], "orion_order": [4]}))
+    redis = FakeRedis({
+        cr.JUNIPER_KEY: json.dumps([4, 10]),
+        cr.ORION_KEY: json.dumps([4]),
+    })
     client, _redis = _client(redis)
     res = client.get("/api/chores")
     assert res.status_code == 200
@@ -88,15 +91,17 @@ def test_get_uses_orion_order_first_and_says_prime_has_not_chosen():
 
 
 def test_juniper_put_does_not_wipe_orion_and_a_bad_actor_is_refused():
-    client, redis = _client(FakeRedis(json.dumps({"juniper_order": [], "orion_order": [10]})))
+    client, redis = _client(FakeRedis({cr.ORION_KEY: json.dumps([10])}))
     res = client.put("/api/chores/order", json={"actor": "juniper", "issue_numbers": [10, 4]})
     assert res.status_code == 200
-    stored = json.loads(redis.raw)
-    assert stored["juniper_order"] == [10, 4]
-    assert stored["orion_order"] == [10]
+    assert json.loads(redis.values[cr.JUNIPER_KEY]) == [10, 4]
+    assert json.loads(redis.values[cr.ORION_KEY]) == [10]
+    assert [key for key, _value in redis.sets] == [cr.JUNIPER_KEY]
     body = res.json()
-    assert body["prime_order"] == [10, 4]
-    assert body["cards"][0]["orion_overrode"] is True
+    assert body == {"saved": True, "juniper_order": [10, 4], "orion_order": [10]}
+    board = client.get("/api/chores").json()
+    assert board["prime_order"] == [10, 4]
+    assert board["cards"][0]["orion_overrode"] is True
     refused = client.put("/api/chores/order", json={"actor": "prime", "issue_numbers": [10]})
     assert refused.status_code == 422
     extra = client.put("/api/chores/order", json={"actor": "juniper", "issue_numbers": [4], "force": True})
@@ -104,10 +109,14 @@ def test_juniper_put_does_not_wipe_orion_and_a_bad_actor_is_refused():
 
 
 def test_the_page_route_refuses_to_write_orions_order():
-    client, redis = _client(FakeRedis(json.dumps({"juniper_order": [10], "orion_order": []})))
+    client, redis = _client(FakeRedis({
+        cr.JUNIPER_KEY: json.dumps([10]),
+        cr.ORION_KEY: json.dumps([]),
+    }))
     res = client.put("/api/chores/order", json={"actor": "orion", "issue_numbers": [4]})
     assert res.status_code == 422
-    assert json.loads(redis.raw)["orion_order"] == []
+    assert json.loads(redis.values[cr.ORION_KEY]) == []
+    assert redis.sets == []
 
 
 def test_a_down_bus_still_shows_issues_and_refuses_a_save():
@@ -150,13 +159,34 @@ async def test_github_failure_is_a_sentence_and_pull_requests_are_not_chores(mon
     assert [item["number"] for item in issues] == [3]
     assert issues[0]["url"] == "https://github.com/a/b/issues/3"
 
-    async def down(_repo, _token):
+    async def down(_repo, _token, _page=1):
         raise TimeoutError("slow")
 
     monkeypatch.setattr(cr, "fetch_issue_page", down)
     issues, err = await cr.list_open_issues("junebug-junie/Orion-Sapienform")
     assert issues == []
     assert err == "GitHub could not be reached, so the issues could not be read."
+    assert "slow" not in err
+
+    async def later_page(_repo, _token, page=1):
+        if page == 1:
+            rows = [{
+                "number": 3, "title": "A", "html_url": "https://github.com/a/b/issues/3",
+                "labels": [], "updated_at": "2026-12-18T00:00:00Z",
+            }]
+            rows.extend(
+                {"number": 1000 + n, "title": "A pull request", "html_url": "https://github.com/a/b/pull/9",
+                 "pull_request": {"url": "https://api.github.com/repos/a/b/pulls/9"},
+                 "labels": [], "updated_at": "2026-12-18T01:00:00Z"}
+                for n in range(cr.ISSUE_WINDOW - 1)
+            )
+            return 200, rows
+        raise TimeoutError("slow")
+
+    monkeypatch.setattr(cr, "fetch_issue_page", later_page)
+    issues, err = await cr.list_open_issues("junebug-junie/Orion-Sapienform")
+    assert [item["number"] for item in issues] == [3]
+    assert err == cr.PARTIAL_LIST
     assert "slow" not in err
 
 
@@ -179,8 +209,12 @@ def test_page_helpers_reorder_and_do_not_invent_a_choice():
       api.dragAllowed(0, "prime"),
       api.issueHref("https://github.com/a/b/issues/1"),
       api.issueHref("javascript:alert(1)"),
-      api.statusLine({cards: [{number: 4}], orion_overrode: [4], first_in_line: 4, issues_error: null}),
-      api.statusLine({issues_error: "GitHub did not return the issues.", cards: []})
+      api.statusLine({cards: [{number: 4}], orion_overrode: [4], first_in_line: 4,
+        not_running: "The two-hour turn is not running yet.", issues_error: null}),
+      api.statusLine({issues_error: "GitHub did not return the issues.", cards: []}),
+      api.savePlan({inflight: true, pending: null}, [4, 10]),
+      api.saveSettled({inflight: true, pending: [4, 10]}),
+      api.applyMineOrder({my_order: [10, 4], prime_order: [4, 10], orion_overrode: [4]}, [10, 4])
     ]""")
     assert got[0] == [4, 2, 10]
     assert got[1] == [4, 10]
@@ -189,6 +223,12 @@ def test_page_helpers_reorder_and_do_not_invent_a_choice():
     assert got[4] is True
     assert got[5] == "https://github.com/a/b/issues/1"
     assert got[6] == ""
-    assert "First in line for Prime: #4" in got[7]
-    assert "has not chosen" in got[7]
+    assert "not running yet" in got[7]
+    assert "First in line" not in got[7]
+    assert "has not chosen" not in got[7]
     assert got[8] == "GitHub did not return the issues."
+    assert got[9]["send"] is None
+    assert got[9]["pending"] == [4, 10]
+    assert got[10]["send"] == [4, 10]
+    assert got[11]["prime_order"] == [4, 10]
+    assert got[11]["my_order"] == [10, 4]

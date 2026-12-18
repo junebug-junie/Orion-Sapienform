@@ -21,16 +21,18 @@ from typing import Any, Optional
 DEV_BUDGET_SEC = 2 * 60 * 60
 ISSUE_WINDOW = 100
 STORED_ORDER_LIMIT = 200
-BOARD_KEY = "orion:chores:board"
+# Two strings, not one document. A save of Juniper's list must not replace Orion's.
+JUNIPER_KEY = "orion:chores:board:juniper"
+ORION_KEY = "orion:chores:board:orion"
 ACTORS = ("juniper", "orion")
 
 COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("open", "Open", "Drag a card, or use the arrows, to say what you care about."),
-    ("chosen", "Chosen", "Prime said yes. The turn has not started."),
-    ("working", "Working", "Orion is in the two-hour turn."),
-    ("review", "In review", "A pull request is up for review."),
-    ("blocked", "Blocked", "Orion emailed to get unstuck."),
-    ("done", "Done", "The issue is closed, or the pull request merged."),
+    ("chosen", "Chosen", "Empty. Prime taking a chore is not running yet."),
+    ("working", "Working", "Empty. The two-hour turn is not running yet."),
+    ("review", "In review", "Empty. A pull request from a chore is not running yet."),
+    ("blocked", "Blocked", "Empty. Emailing when Orion is stuck is not running yet."),
+    ("done", "Done", "Empty. Marking a chore done is not running yet."),
 )
 
 ENCOURAGEMENT = (
@@ -114,6 +116,28 @@ def effective_order(issues: list[dict[str, Any]], juniper: list[int], orion: lis
 def juniper_order_view(issues: list[dict[str, Any]], juniper: list[int]) -> list[int]:
     """Juniper's order alone, as if Orion had not ranked anything."""
     return effective_order(issues, juniper, [])[0]
+
+
+def dump_order(order: Any) -> str:
+    """One actor's list, as a Redis string."""
+    return json.dumps(clean_order(order), separators=(",", ":"))
+
+
+def order_from_raw(raw: Any) -> list[int]:
+    """A Redis string back into issue numbers. Junk is an empty list."""
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", "replace")
+    if raw is None or raw == "":
+        return []
+    if isinstance(raw, list):
+        return clean_order(raw)
+    if not isinstance(raw, str):
+        return []
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    return clean_order(data)
 
 
 def empty_state() -> dict[str, list[int]]:

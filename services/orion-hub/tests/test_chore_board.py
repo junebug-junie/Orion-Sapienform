@@ -6,8 +6,10 @@ from orion.chores.board import (
     ISSUE_WINDOW,
     assemble,
     clean_order,
+    dump_order,
     dump_state,
     effective_order,
+    order_from_raw,
     parse_issues,
     state_from_raw,
     with_order,
@@ -65,6 +67,9 @@ def test_stored_state_round_trip_and_one_actor_does_not_wipe_the_other():
     assert nxt["orion_order"] == [2]
     assert state_from_raw("not json")["juniper_order"] == []
     assert state_from_raw(None)["orion_order"] == []
+    assert order_from_raw(dump_order([8, 1, 1, True])) == [8, 1]
+    assert order_from_raw(None) == []
+    assert order_from_raw("not json") == []
 
 
 def test_assemble_tells_the_truth_about_what_is_not_running():
@@ -80,6 +85,11 @@ def test_assemble_tells_the_truth_about_what_is_not_running():
     assert body["encouragement"] == ENCOURAGEMENT
     assert "not running yet" in body["not_running"]
     assert [col["id"] for col in body["columns"]] == ["open", "chosen", "working", "review", "blocked", "done"]
+    for col in body["columns"]:
+        if col["id"] == "open":
+            continue
+        assert col["detail"].startswith("Empty.")
+        assert "not running yet" in col["detail"]
     led = assemble(issues, juniper_order=[7], orion_order=[7])
     assert led["cards"][0]["orion_overrode"] is True
     assert led["prime_order"] == [7]

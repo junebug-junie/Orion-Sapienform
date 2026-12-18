@@ -27,3 +27,19 @@ keys:
       run_id. Means "Hub got a run_id back", not "embeds ran this tick".
     written_by: record_aitown_train_decision
     ttl: none
+
+  - key: orion:chores:board:juniper
+    owner_module: services/orion-hub/scripts/chore_routes.py
+    purpose: >
+      Juniper's ranked GitHub issue numbers for the chore board, first is
+      cared about most. A save replaces only this string.
+    written_by: put_order
+    ttl: none
+
+  - key: orion:chores:board:orion
+    owner_module: services/orion-hub/scripts/chore_routes.py
+    purpose: >
+      Orion's ranked GitHub issue numbers for the chore board, first is
+      cared about most. The Hub page does not write this string.
+    written_by: a later Orion act, not this page
+    ttl: none

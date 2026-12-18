@@ -24,9 +24,9 @@ None that change the shape. The two-hour budget cannot be one of today's one-hou
 
 Built now:
 
-- Redis key `orion:chores:board`: `juniper_order` and `orion_order`, issue numbers, first is cared about most.
-- `GET /api/chores`: the 100 most recently updated open issues, both orders, and the order Prime would see.
-- `PUT /api/chores/order`: `{actor: "juniper", issue_numbers: [...]}`. This route refuses any other actor. Orion's list is read if a later act has stored it, and is not written from the page.
+- Two Redis strings, `orion:chores:board:juniper` and `orion:chores:board:orion`. Each is a list of issue numbers. First is cared about most. A save of one does not replace the other.
+- `GET /api/chores`: the 100 most recently updated open issues, both orders, and the order Prime would see. If a later GitHub page fails after some issues are already in hand, the board keeps that part and says the list is incomplete.
+- `PUT /api/chores/order`: `{actor: "juniper", issue_numbers: [...]}`. This route refuses any other actor. It writes only Juniper's string and answers `{saved, juniper_order, orion_order}`. It does not read GitHub again. Orion's list is read if a later act has stored it, and is not written from the page.
 
 Order Prime sees: Orion's ranked issues, in Orion's order, then Juniper's order for the rest, then anything neither ranked, newest update first. An issue Orion did not rank keeps her place.
 

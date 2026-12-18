@@ -1,6 +1,7 @@
 (function (global) {
   // Chores board (docs/superpowers/specs/2026-12-18-orion-chores-design.md).
   // GET /api/chores, PUT /api/chores/order with actor "juniper" only.
+  // The save answer is an ack. The new order is painted before the request returns.
   // Cards are textContent. A link is set only for a github.com https URL.
 
   const POLL_MS = 60000;
@@ -34,14 +35,36 @@
 
   function statusLine(body) {
     if (!body) return "The board did not load.";
-    if (body.issues_error) return String(body.issues_error);
-    const n = (body.cards || []).length;
+    const cards = body.cards || [];
+    if (body.issues_error && !cards.length) return String(body.issues_error);
+    const n = cards.length;
     const over = (body.orion_overrode || []).length;
     let line = n + (n === 1 ? " open issue" : " open issues") + " on the board.";
     if (over) line += " Orion's order leads on " + over + ".";
-    if (body.first_in_line) line += " First in line for Prime: #" + body.first_in_line + ". Prime has not chosen.";
+    if (body.not_running) line += " " + body.not_running;
+    if (body.issues_error) line += " " + body.issues_error;
     if (body.order_error) line += " " + body.order_error;
     return line;
+  }
+
+  // One save at a time. A second click waits, and the later list is the one that is sent.
+  function savePlan(state, numbers) {
+    const list = numbers.slice();
+    if (state && state.inflight) return { inflight: true, pending: list, send: null };
+    return { inflight: true, pending: null, send: list };
+  }
+
+  function saveSettled(state) {
+    if (state && state.pending) return { inflight: true, pending: null, send: state.pending.slice() };
+    return { inflight: false, pending: null, send: null };
+  }
+
+  // Her new order is on the board before GitHub answers. Orion's places stay put.
+  function applyMineOrder(current, numbers) {
+    const next = Object.assign({}, current || {});
+    next.my_order = numbers.slice();
+    if (!(next.orion_overrode || []).length) next.prime_order = numbers.slice();
+    return next;
   }
 
   function mount(doc, fetchImpl) {
@@ -61,6 +84,8 @@
     let view = "prime";
     let dragging = false;
     let dragFrom = -1;
+    let epoch = 0;
+    let saveState = { inflight: false, pending: null };
 
     function numbersFor(which) {
       if (!body) return [];
@@ -100,8 +125,8 @@
       (body && body.columns ? body.columns : []).forEach(function (col) {
         const box = el(doc, "section", "min-w-[16rem] max-w-xs flex-1 rounded-xl border border-gray-800 bg-gray-900 p-2 space-y-2");
         box.appendChild(el(doc, "h3", "text-sm font-semibold text-white", col.title));
+        box.appendChild(el(doc, "p", "text-xs text-gray-500", col.detail));
         if (col.id !== "open") {
-          box.appendChild(el(doc, "p", "text-xs text-gray-500", col.detail));
           columns.appendChild(box);
           return;
         }
@@ -152,7 +177,15 @@
         down.setAttribute("aria-label", "Move issue " + card.number + " down");
         up.addEventListener("click", function () { saveOrder(reorder(currentNumbers(), index, index - 1)); });
         down.addEventListener("click", function () { saveOrder(reorder(currentNumbers(), index, index + 1)); });
-        li.addEventListener("dragstart", function () { dragging = true; dragFrom = index; });
+        li.addEventListener("dragstart", function (event) {
+          const target = event.target;
+          if (target && target.closest && target.closest("button")) {
+            event.preventDefault();
+            return;
+          }
+          dragging = true;
+          dragFrom = index;
+        });
         li.addEventListener("dragend", function () { dragging = false; dragFrom = -1; });
         li.addEventListener("dragover", function (event) { event.preventDefault(); });
         li.addEventListener("drop", function (event) {
@@ -175,8 +208,19 @@
     }
 
     async function saveOrder(numbers) {
+      body = applyMineOrder(body, numbers);
+      const planned = savePlan(saveState, numbers);
+      saveState = { inflight: true, pending: planned.pending };
+      paint();
+      if (!planned.send) return;
+      await sendSave(planned.send);
+    }
+
+    async function sendSave(numbers) {
+      const mine = ++epoch;
       cardStatus.textContent = "Saving your order…";
-      let res;
+      let res = null;
+      let failed = false;
       try {
         res = await fetchImpl("/api/chores/order", {
           method: "PUT",
@@ -184,26 +228,35 @@
           body: JSON.stringify({ actor: "juniper", issue_numbers: numbers }),
         });
       } catch (err) {
-        cardStatus.textContent = "That did not save. Please try again.";
+        failed = true;
+      }
+      if (mine !== epoch) return;
+      const settled = saveSettled(saveState);
+      saveState = { inflight: settled.inflight, pending: settled.pending };
+      if (settled.send) {
+        await sendSave(settled.send);
         return;
       }
-      if (!res.ok) {
+      if (failed || !res || !res.ok) {
         cardStatus.textContent = "That did not save. Please try again.";
+        await refresh();
         return;
       }
-      body = await res.json();
-      view = "prime";
       paint();
     }
 
     async function refresh() {
+      if (saveState.inflight || dragging) return;
+      const seen = epoch;
       let res;
       try {
         res = await fetchImpl("/api/chores");
       } catch (err) {
+        if (seen !== epoch || saveState.inflight) return;
         cardStatus.textContent = "The board did not load.";
         return;
       }
+      if (seen !== epoch || saveState.inflight || dragging) return;
       if (!res.ok) {
         cardStatus.textContent = "The board did not load.";
         return;
@@ -235,13 +288,14 @@
     refresh();
     const timer = global.setInterval(function () {
       // One load paints the card. Further GitHub reads happen only while the board is open.
-      if (!doc.hidden && !dragging && !modal.hidden) refresh();
+      if (!doc.hidden && !dragging && !modal.hidden && !saveState.inflight) refresh();
     }, POLL_MS);
     return { refresh: refresh, stop: function () { global.clearInterval(timer); }, reorder: reorder, statusLine: statusLine };
   }
 
   const api = { reorder: reorder, dragAllowed: dragAllowed, issueHref: issueHref,
-                statusLine: statusLine, mount: mount };
+                statusLine: statusLine, savePlan: savePlan, saveSettled: saveSettled,
+                applyMineOrder: applyMineOrder, mount: mount };
   global.OrionChores = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof document !== "undefined" && typeof global.fetch === "function") {

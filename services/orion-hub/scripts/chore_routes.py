@@ -8,8 +8,10 @@ PUT /api/chores/order
     {"actor": "juniper", "issue_numbers": [int, ...]}
     Replaces Juniper's list. Any other actor is refused. Orion's list is only read.
 
-Orders live in Redis at orion:chores:board. A down bus still returns the issues
-and says the order was not saved. This route does not start a turn.
+Juniper's list is the Redis string orion:chores:board:juniper. Orion's list is
+orion:chores:board:orion. A save writes only Juniper's string, so it cannot
+replace Orion's. A down bus still returns the issues and says the order was
+not saved. This route does not start a turn. A save does not read GitHub again.
 """
 
 from __future__ import annotations
@@ -22,14 +24,18 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from orion.chores.board import (
-    BOARD_KEY,
     ISSUE_WINDOW,
+    JUNIPER_KEY,
+    ORION_KEY,
     assemble,
-    dump_state,
+    dump_order,
+    order_from_raw,
     parse_issues,
-    state_from_raw,
-    with_order,
 )
+
+# A later page failed after some issues were already in hand. The first page's
+# failure keeps the full-error sentences below.
+PARTIAL_LIST = "GitHub stopped answering, so this is only part of the list."
 
 logger = logging.getLogger("orion-hub.chores")
 
@@ -75,6 +81,7 @@ async def list_open_issues(repo: str) -> tuple[list[dict[str, Any]], Optional[st
     if not token:
         return [], "GitHub is not signed in, so the issues could not be read."
     cards: list[dict[str, Any]] = []
+    stopped = False
     # Five pages: pull requests share this list, and one page of 100 can be mostly those.
     for page in range(1, 6):
         try:
@@ -82,11 +89,13 @@ async def list_open_issues(repo: str) -> tuple[list[dict[str, Any]], Optional[st
         except Exception as exc:  # noqa: BLE001 — timeout, DNS, reset: a sentence, not a traceback
             logger.warning("chore_issues_unread err=%s", type(exc).__name__)
             if cards:
+                stopped = True
                 break
             return [], "GitHub could not be reached, so the issues could not be read."
         if status != 200 or not isinstance(payload, list):
             logger.warning("chore_issues_unread http=%s page=%s", status, page)
             if cards:
+                stopped = True
                 break
             return [], "GitHub did not return the issues."
         for row in payload:
@@ -96,7 +105,8 @@ async def list_open_issues(repo: str) -> tuple[list[dict[str, Any]], Optional[st
                           "labels": row.get("labels"), "updatedAt": row.get("updated_at")})
         if len(cards) >= ISSUE_WINDOW or len(payload) < ISSUE_WINDOW:
             break
-    return parse_issues(cards), None
+    note = PARTIAL_LIST if stopped else None
+    return parse_issues(cards), note
 
 
 def _repo() -> str:
@@ -134,13 +144,14 @@ async def _issues(request: Request) -> tuple[list[dict[str, Any]], Optional[str]
 async def _load(request: Request) -> tuple[dict[str, list[int]], Optional[str]]:
     redis = _redis(request)
     if redis is None:
-        return state_from_raw(None), "The bus is down, so the saved order could not be read."
+        return {"juniper_order": [], "orion_order": []}, "The bus is down, so the saved order could not be read."
     try:
-        raw = await redis.get(BOARD_KEY)
+        juniper_raw = await redis.get(JUNIPER_KEY)
+        orion_raw = await redis.get(ORION_KEY)
     except Exception as exc:  # noqa: BLE001
         logger.warning("chore_order_unread err=%s", type(exc).__name__)
-        return state_from_raw(None), "The saved order could not be read."
-    return state_from_raw(raw), None
+        return {"juniper_order": [], "orion_order": []}, "The saved order could not be read."
+    return {"juniper_order": order_from_raw(juniper_raw), "orion_order": order_from_raw(orion_raw)}, None
 
 
 @router.get("")
@@ -160,15 +171,13 @@ async def put_order(body: OrderBody, request: Request) -> dict[str, Any]:
     redis = _redis(request)
     if redis is None:
         raise HTTPException(status_code=503, detail="the bus is down, so the order was not saved")
+    stored = dump_order(body.issue_numbers)
     try:
-        raw = await redis.get(BOARD_KEY)
-        state = with_order(state_from_raw(raw), body.actor, body.issue_numbers)
-        await redis.set(BOARD_KEY, dump_state(state))
+        await redis.set(JUNIPER_KEY, stored)
+        orion_raw = await redis.get(ORION_KEY)
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001
         logger.warning("chore_order_unwritten err=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="the order was not saved") from exc
-    issues, issues_error = await _issues(request)
-    return assemble(issues, juniper_order=state["juniper_order"], orion_order=state["orion_order"],
-                    issues_error=issues_error, order_error=None)
+    return {"saved": True, "juniper_order": order_from_raw(stored), "orion_order": order_from_raw(orion_raw)}

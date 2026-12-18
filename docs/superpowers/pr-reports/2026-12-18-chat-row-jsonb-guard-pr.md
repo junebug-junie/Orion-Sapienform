@@ -13,24 +13,24 @@ Rest mode: a machine can be turned off on purpose, the button goes through corte
 
 ## Related tickets
 
-- One live rest press is still unproved. The writer is rebuilt and no new chat row exists yet. Juniper presses Rest, or replies to one of Orion's outreach messages. The row ids get filed on the issue: issue #5233.
+- One live rest press is still unproved. A Hub reply stamp did land after the rebuild, on row `a4f11ae1-3de5-485e-a985-d4f5fb33365c`. `rest_transition_id` is still absent. Juniper presses Rest for that check: issue #5233.
 - The 715 older rows stay wrong. The timeline does not say which chat row gets which rest id, and the reply ids need a column the read-only role cannot see: issue #5388.
 - Chat envelopes published while the writer is down are still not kept: issue #3935.
 
 ## What this changes
 
-The test fails if any JSON column on either chat table stores a missing value as JSON null. The old report no longer says the running writer still has the bug.
+The test fails if any JSON or JSONB column on either chat table stores a missing value as JSON null. The old report no longer says the running writer still has the bug.
 
 ## What this does not do
 
 - It does not deploy or restart anything. The running writer already has the binding from PR #5385. It does not have this test.
 - It does not write a new chat row, press Rest, or reply to an outreach message.
 - It does not repair the 715 older rows, and it does not close issue #5233.
-- It does not prove the live link. No chat row exists since 2026-12-18 05:17:30 UTC.
+- It does not prove the empty-field path. The one Hub row since the rebuild carries objects, not an empty `client_meta`. `rest_transition_id` has still never landed.
 
 ## Summary
 
-- `test_jsonb_columns_bind_a_missing_value_as_sql_null` walks every JSONB column on both chat models and requires `none_as_null`.
+- `test_jsonb_columns_bind_a_missing_value_as_sql_null` walks every JSON and JSONB column on both chat models and requires `none_as_null`.
 - It still requires `client_meta` and `spark_meta` to be among those columns, and the two tables to carry the same set.
 - The merged report's deploy sentence now names 2026-12-18 05:17:30 UTC.
 
@@ -74,7 +74,7 @@ One writer test and one sentence in the merged report. No schema, bus, or env ch
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest -q \
   tests/test_aitown_chat_history_dual_write.py::TestMirrorTableSchemaParity
-4 passed in 3.35s
+4 passed in 2.69s
 ```
 
 ## Evals run

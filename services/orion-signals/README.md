@@ -76,6 +76,18 @@ Reverse-order teardown:
 
 `down.sh` stops containers. It does not remove the Tempo volume `orion-signal-gateway_tempo-data`.
 
+`down.sh` then `up.sh core` leaves the old gateway and bundled Redis containers running. Their compose services are gone, and those containers still restart unless stopped. Drop them without deleting volumes:
+
+```bash
+docker compose \
+  --env-file services/orion-signal-gateway/.env \
+  --env-file services/orion-signals/.env \
+  -f services/orion-signal-gateway/docker-compose.yml \
+  up -d --remove-orphans otel-tempo otel-collector otel-grafana
+```
+
+Do not pass `-v`. That would delete `orion-signal-gateway_tempo-data`.
+
 ## Restart
 
 After `.env` or roster changes:

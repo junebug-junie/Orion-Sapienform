@@ -6,29 +6,15 @@ The Python package remains so the adapter tests still run. Nothing in the roster
 
 Chat traces are `chat.turn` on Hub and `fcc.motor` on the harness governor. The execution-steps panel prints the id. Open in Grafana appears when `HUB_OTEL_GRAFANA_BASE_URL` is set.
 
-## What it does
+## What the package still does
 
-Each organ publishes raw telemetry to the Orion bus (Redis pub/sub). This gateway subscribes,
-routes each event through the matching adapter, normalizes dimensions via EWMA bands, and emits
-a typed `OrionSignalV1` to `orion:signals` (and organ-specific sub-channels).
+Nothing starts this process. Adapter tests still build an `OrionSignalV1` from an organ event. They do not publish it. The model rejects `otel_trace_id`, `otel_span_id`, and `otel_parent_span_id`.
 
-## Architecture
+The old process subscribed to organ channels, adapted each event, and published `OrionSignalV1` on `orion:signals`. That container is gone.
 
-```
-Orion Bus (Redis)
-  └─ organ event (e.g. biometrics.induction.v1)
-       └─ AdapterRegistry.route()
-            └─ BiometricsAdapter.adapt()  →  OrionSignalV1
-                 └─ SignalWindow.put()
-                      └─ publish → orion:signals.*
-```
+### `rpc_health` adapter (tests only)
 
-Causal parents are resolved from the `SignalWindow` — the most recent non-stale signal per organ
-is available for endogenous/hybrid organs to reference.
-
-### `rpc_health` organ (Step 3 of the transport-domain RPC-health redesign)
-
-`docs/superpowers/specs/2026-07-23-rpc-health-signal-gateway-wiring-design.md`. Subscribes
+The container that subscribed is gone. This adapter remains so its tests still run. Design note: `docs/superpowers/specs/2026-07-23-rpc-health-signal-gateway-wiring-design.md`. It used to subscribe
 `orion:rpc_health:*` (added to `ORGAN_CHANNELS`); `RpcHealthAdapter`
 (`orion/signals/adapters/rpc_health.py`) maps `RpcHealthSnapshotV1` envelopes (published by
 `orion-cortex-exec`/`orion-cortex-orch` when `RPC_HEALTH_PUBLISH_ENABLED=true` there) into an
@@ -82,86 +68,12 @@ These services are the compose file (all on Docker network **`app-net`**):
 
 **Smoke:** With the trace stack up, `services/orion-signals/scripts/smoke.sh` checks Tempo `/ready`, Grafana `/api/health`, and collector metrics. A real check is a Hub `chat.turn` with a child `fcc.motor` span in Tempo. `scripts/e2e_otel_phase1.py` only posts a synthetic span and does not count.
 
-## Key endpoints
+## Retired process
 
-| Method | Path             | Description                              |
-|--------|------------------|------------------------------------------|
-| GET    | `/health`        | Liveness check — returns `{"status":"ok"}` |
-| GET    | `/signals/active`| All non-stale signals in the current window |
-
-## Environment variables
-
-Copy `.env_example` to `.env` and adjust:
-
-| Variable               | Default                      | Description                       |
-|------------------------|------------------------------|-----------------------------------|
-| `SIGNAL_GATEWAY_HTTP_PORT` | `8879`                   | Host port mapped to container `8000` (compose / curl) |
-| `SERVICE_NAME`         | `orion-signal-gateway`       | Reported in OTEL spans            |
-| `SERVICE_VERSION`      | `0.1.0`                      |                                   |
-| `NODE_NAME`            | `athena`                     | Physical node identifier          |
-| `ORION_BUS_URL`        | `redis://orion-redis:6379/0` | Redis connection string           |
-| `ORION_BUS_ENABLED`    | `true`                       | Set `false` to disable bus I/O    |
-| `LOG_LEVEL`            | `INFO`                       |                                   |
-| `SIGNAL_WINDOW_SEC`    | `30.0`                       | TTL for the in-memory signal window |
-| `SIGNALS_OUTPUT_CHANNEL` | `orion:signals`            | Base pub/sub channel for output   |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | _(unset)_             | OTLP gRPC endpoint (e.g. `http://otel-collector:4317`) |
-| `OTEL_CONSOLE_EXPORT`    | `false`                      | Log spans to stdout (dev only)    |
-| `OTEL_DIMENSION_ALLOWLIST` | JSON list (see defaults in `app/settings.py`) | Keys permitted on spans as `dim.*`; metric keys ending in `_level`, `_trend`, `_volatility` are also emitted. Never attaches `summary`, raw payload fields, or `notes` to spans. |
-| `TEMPO_HTTP_PORT` | `3200` | Compose only: host port for Tempo HTTP/query API. |
-| `TEMPO_OTLP_GRPC_PORT` | `14317` | Compose only: host OTLP gRPC (differs from collector `4317` to avoid clashes). |
-| `TEMPO_OTLP_HTTP_PORT` | `14318` | Compose only: host OTLP HTTP. |
-| `GRAFANA_HTTP_PORT` | `3001` | Compose only: host port for Grafana. |
-| `GRAFANA_ANONYMOUS_ENABLED` | `true` | Compose only: Grafana anonymous login (set `false` + admin password on shared networks). |
+Compose does not publish `/health` or `/signals/active`, and it does not map port 8879. The bundled Redis hostname `orion-redis` is gone. `.env_example` still lists the unused package keys so a copied file does not surprise the tests. The keys compose still reads are `TEMPO_HTTP_PORT` (3200), `TEMPO_OTLP_GRPC_PORT` (14317), `TEMPO_OTLP_HTTP_PORT` (14318), `GRAFANA_HTTP_PORT` (3001), and `GRAFANA_ANONYMOUS_ENABLED` (true).
 
 ## OpenTelemetry
 
-Adapter-emitted signals get a span named `signal.{organ_id}.{signal_kind}` with attributes
-`organ_id`, `organ_class`, `signal_kind`, `correlation_id`, and `dim.*` (spec §5). Hybrid and
-endogenous signals inherit `trace_id` from the **first registry-listed parent** (``causal_parent_organs`` order) that has
-`otel_trace_id` / `otel_span_id` in the current `SignalWindow`. Exogenous signals start a new trace.
-If multiple parents carry OTEL context and **trace_ids disagree**, the gateway keeps first-wins for span linkage, emits a structured **warning** log (`orion_signal_parent_trace_disagreement`), and appends a **note** to the signal when a slot is free under the five-note cap.
+A processor test starts a local span named `signal.{organ_id}.{signal_kind}`. That span is not exported by a running gateway, and the published signal does not carry `otel_trace_id`, `otel_span_id`, or `otel_parent_span_id`. Chat traces are `chat.turn` and `fcc.motor`, recorded by the collector in this directory.
 
-## Multi-instance deployment (operator checklist)
-
-Supported models:
-
-- **(A) Singleton writer:** one gateway replica consumes organ bus traffic and publishes `orion:signals:{organ_id}` (recommended default).
-- **(B) N replicas:** only with **downstream dedupe** by `signal_id` **and** gateway-side partitioning or leader election so **at most one** replica adapts a given raw channel.
-
-**Unsupported:** multiple full subscribers republishing the same raw events with no dedupe or partitioning (duplicate `signal_id` / conflicting parent resolution).
-
-Compose / Helm comments should state which model applies. Do not advertise multi-replica HA without meeting **(B)**.
-
-### Cognition trace adapter removed (2026-07-28)
-`CognitionTraceAdapter` (`cognition_run`/`cognition_step` signals from `orion:cognition:trace`)
-and the `orion:cognition:*` entry in `ORGAN_CHANNELS` were removed. Its only real consumer was
-`orion-hub`'s debug-only `SignalsInspectCache`; `orion-substrate-runtime`'s
-`execution_trajectory` reducer (built from `GrammarEventV1`, the doctrinal substrate trace —
-see `docs/context-engineering/00_substrate_trace_doctrine.md`) already does this job for real
-and has a real consumer (`orion-spark-introspector`'s `inner_state.py`). See
-`docs/superpowers/specs/2026-07-28-cognition-trace-signal-gateway-consumer-audit.md`.
-
-## Bus semantics (Redis)
-
-Default wiring uses Redis **pub/sub** (see mesh compose). Expect **at-most-once** delivery per subscriber and **no cross-channel ordering** guarantee. Under load, the gateway processes envelopes inline; slow adapters increase lag and can affect **parent resolution** inside `SIGNAL_WINDOW_SEC` (stale or missing parents if the window is exceeded). Reordering across channels can break lineage expectations—size the window and organ publish rates accordingly.
-
-## Signal window vs `ttl_ms` vs Hub
-
-| Concept | Role |
-|--------|------|
-| `ttl_ms` on `OrionSignalV1` | Hint for consumers (default 15s in schema). |
-| `SIGNAL_WINDOW_SEC` | Gateway in-memory horizon for `prior_signals` / parent lookup (default 30s). |
-| Hub cache (phase 2b) | Should be **≥** gateway window or explicitly aligned so operators do not see newer gateway state than Hub. |
-
-## Graduation / dedupe
-
-First-party consumers should treat **`signal_id`** (and when present **`source_event_id`**) as the idempotency key. Set **`SUPPRESS_ADAPTED_WHEN_PASSTHROUGH=true`** (with **`PASSTHROUGH_DEDUPE_WINDOW_SEC`**) to skip adapter emits when a passthrough for the same **`(organ_id, source_event_id)`** was seen recently; otherwise consumers dedupe on ingest.
-
-## Self-hardening graduation
-
-An organ publishes a validated `OrionSignalV1` payload using envelope kind
-`signal.{organ_id}.{signal_kind}` on `orion:signals:{organ_id}`. The gateway treats that as
-passthrough (no adapter), re-emits it, and skips adapter spans. Events whose kind is not this
-prefix (for example `spark.signal.v1`) continue through organ adapters.
-
-**Collector vs organ-bus biometrics:** the mesh causal chain uses **gateway-emitted biometrics signals**; Prometheus / DCGM sidecars remain parallel infra telemetry unless explicitly wired as parents in the registry.
+The old operator checklist for running gateway replicas is retired with the container. Do not add a replica back.

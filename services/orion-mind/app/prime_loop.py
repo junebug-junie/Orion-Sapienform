@@ -203,6 +203,7 @@ from orion.prime import day_dream as dd
 from orion.prime import day_letter as dl
 from orion.prime import hunger as hg
 from orion.prime import intention as it
+from orion.prime import project_choice as project_choice
 from orion.prime import project_concerns as project_concerns
 from orion.prime import sitting as sw
 from orion.schemas.agenda import PRIME_AGENDA_KEY, REQUEST_REF, THREAD_REF
@@ -430,6 +431,27 @@ def _fetch_active_projects(cur: Any) -> list[dict[str, Any]]:
     return [dict(row) for row in cur.fetchall()]
 
 
+def _project_idea_rows(dsn: str) -> list[dict[str, Any]]:
+    """Unstarted ideas, or [] when the shelf table is not there yet. A real failure raises."""
+    if not (dsn or "").strip():
+        return []
+    import psycopg2
+    conn = psycopg2.connect(dsn)
+    try:
+        with conn.cursor() as cur:
+            try:
+                cur.execute(project_choice.IDEAS_SQL)
+            except Exception as exc:
+                conn.rollback()
+                if "orion_project_idea" in str(exc).lower() and "does not exist" in str(exc).lower():
+                    return []
+                raise
+            cols = [d[0] for d in cur.description]
+            return [dict(zip(cols, row)) for row in cur.fetchall()]
+    finally:
+        conn.close()
+
+
 def _active_project_rows(dsn: str) -> list[dict[str, Any]]:
     """Active orion_project rows, read-only, or [] when no DSN. Raises on a failed read.
 
@@ -580,6 +602,9 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         # Injectable so a test never opens a socket. Empty DSN reads as no projects.
         self.read_active_projects: Callable[[], list[dict[str, Any]]] = (
             lambda: _active_project_rows(_schema_dsn))
+        # Ideas on the shelf. A missing table reads as none, so the project slot still seats.
+        self.read_project_ideas: Callable[[], list[dict[str, Any]]] = (
+            lambda: _project_idea_rows(_schema_dsn))
         # What this thought was woken by and what its attention line named; posted when it ends (_after_think). None: no
         # thought reached the model.
         self._line_facts: dict[str, Optional[str]] = al.no_winner("the line is off")
@@ -1096,8 +1121,70 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             open_refs = project_concerns.open_intention_project_refs(self.intentions, self.state)
             # intentions.done, source project_step, closed today. No new column.
             attempted = project_concerns.project_ids_attempted_today(self.intentions, rows or [], now)
+        ideas: list[dict[str, Any]] = []
+        try:
+            ideas = await asyncio.to_thread(self.read_project_ideas)
+        except Exception as exc:  # noqa: BLE001 -- an unread shelf still seats a project
+            logger.warning("prime_project_ideas_unread err=%s", f"{type(exc).__name__}: {str(exc)[:160]}")
+        active_n = sum(1 for r in (rows or []) if str(r.get("status") or "") == "active")
+        newest = None
+        for idea in ideas:
+            at = idea.get("created_at")
+            if isinstance(at, datetime) and (newest is None or at > newest):
+                newest = at
+        try:
+            raw_clock = await self.bus.redis.get(project_choice.CHOICE_KEY)
+            if isinstance(raw_clock, bytes):
+                raw_clock = raw_clock.decode()
+            clock = (project_choice.ChoiceClockV1.model_validate_json(raw_clock)
+                     if raw_clock else project_choice.ChoiceClockV1())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("prime_project_choice_clock_unread err=%s", type(exc).__name__)
+            clock = project_choice.ChoiceClockV1()
+        clock, due = project_choice.advance(
+            clock, now, active_n=active_n, idea_n=len(ideas), newest_idea_at=newest)
+        choice_open = any(op.source == "project_choice" for op in self.intentions.open)
+        if choice_open and not clock.turn_open:
+            # The clock write was lost. The turn is already open, so nothing seats or orders another.
+            clock = project_choice.note_turn_opened(clock, now)
+        offer = None
+        # A choosing turn already open does not seat a second one beside it.
+        if (not clock.turn_open and project_choice.trigger_on(
+                active_n, len(ideas), quiet_until=clock.quiet_until, now=now)):
+            born = newest or now
+            offer = project_choice.ChoiceOffer(
+                n=clock.choice_n + 1, idea_n=len(ideas), born=born,
+                text=f"{len(ideas)} idea{'s' if len(ideas) != 1 else ''} on the shelf, and a project slot is free")
         self.state, added = project_concerns.open_missing_project_concerns(
-            self.state, rows or [], now, open_event_refs=open_refs, attempted_today=attempted, used_ids=used)
+            self.state, rows or [], now, open_event_refs=open_refs, attempted_today=attempted,
+            used_ids=used, choice=offer)
+        if offer is not None and any(
+                (c.event_ref or "").startswith(project_choice.CHOICE_PREFIX)
+                for c in (*self.state.concerns, *self.state.waiting) if c.concern_id in added):
+            clock = clock.model_copy(update={"choice_n": offer.n})
+        if due and not clock.turn_open:
+            if self._intentions_on() and offer is not None:
+                held_choice = next((c for c in self.state.concerns
+                                    if (c.event_ref or "").startswith(project_choice.CHOICE_PREFIX)), None)
+                # Seated: Prime's own take-on path. Not seated (a project holds the one slot): order
+                # directly, the way the day letter does, so a full list cannot starve the shelf.
+                concern = held_choice or project_concerns.choice_concern(
+                    offer, now, project_concerns.known_ids(self.state) | used)
+                opened = await self._open_taken_on(
+                    concern, "the shelf has waited 7 days", "backstop", None, now)
+                if opened:
+                    clock = project_choice.note_turn_opened(clock, now)
+                    if clock.choice_n < offer.n:
+                        clock = clock.model_copy(update={"choice_n": offer.n})
+                    logger.info("prime_project_choice_backstop ideas=%d active=%d seated=%s",
+                                len(ideas), active_n, held_choice is not None)
+            elif clock.backstop_said_at is None or now - clock.backstop_said_at >= timedelta(days=1):
+                clock = clock.model_copy(update={"backstop_said_at": now})
+                logger.info("prime_project_choice_backstop_waiting ideas=%d active=%d", len(ideas), active_n)
+        try:
+            await self.bus.redis.set(project_choice.CHOICE_KEY, clock.model_dump_json())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("prime_project_choice_clock_unwritten err=%s", type(exc).__name__)
         if added:
             stops = [c.concern_id for c in (*self.state.concerns, *self.state.waiting)
                      if c.concern_id in added and PROJECT_STOP_RE.search(c.text)]
@@ -1622,8 +1709,20 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         adapter = it.adapter_for(concern.event_ref if concern else None)
         if concern is None or adapter is None:  # checked in apply_answer; a gate wait cannot change it
             return
+        await self._open_taken_on(concern, move.why, thought_id, move.not_before, now)
+
+    async def _open_taken_on(self, concern: PrimeConcernV1, why: str, thought_id: str,
+                             not_before_raw: Any, now: datetime) -> bool:
+        """Open the act and the intention, then order when it is due. False when the act was not recorded."""
+        adapter = it.adapter_for(concern.event_ref)
+        if adapter is None:
+            return False
+        if adapter.SOURCE == "project_choice" and any(
+                op.source == "project_choice" for op in self.intentions.open):
+            logger.info("prime_project_choice_already_open concern=%s", concern.concern_id)
+            return False
         horizon = it.horizon_for(concern)
-        not_before, _ = it.parse_not_before(move.not_before, now, horizon)
+        not_before, _ = it.parse_not_before(not_before_raw, now, horizon)
         # The act must outlive the run it orders: a project step's deadline counts from the order, not the concern.
         horizon = it.order_horizon_for(concern, not_before or now)
         hsec = it.act_horizon_sec(horizon, now)
@@ -1632,19 +1731,22 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             self._tell(f"my take-on of concern {concern.concern_id} was not recorded (the act ledger did not take "
                        "it); nothing was ordered")
             logger.info("prime_intention_open_failed concern=%s", concern.concern_id)
-            return
-        self.intentions = it.take_on(self.intentions, concern, why=move.why, thought_id=thought_id, act=act,
+            return False
+        self.intentions = it.take_on(self.intentions, concern, why=why, thought_id=thought_id, act=act,
                                      horizon_sec=hsec, not_before=not_before, now=now)
         self.state = it.keep_taken_on(self.state, self.intentions, now)
         logger.info("prime_intention_taken concern=%s act=%s source=%s not_before=%s horizon=%s why=%r",
                     concern.concern_id, act.act_id, adapter.SOURCE, not_before.isoformat() if not_before else "-",
-                    horizon.isoformat(), move.why[:160])
+                    horizon.isoformat(), why[:160])
         when = f"not before {not_before.strftime('%Y-%m-%d %H:%MZ')}" if not_before else "now"
         self._tell(f"I took on concern {concern.concern_id} (act {act.act_id}); it runs {when}")
         op = it.find_open(self.intentions, concern.concern_id)
         if it.order_due(op, now):
             self._intention_checked_at[op.concern_id] = now
             await self._order_intention(op, now)
+        if adapter.SOURCE == "project_choice":
+            await self._note_choice_opened(now)
+        return True
 
     async def _let_go_dropped(self, answer: Any, now: datetime) -> None:
         """A concern Prime dropped while it was taken on: let go. Its act closes 0 with Prime's why, the run is
@@ -1767,6 +1869,9 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         if op.source == "project_step" and (op.route or "") == "notes_only":
             await self._close_project_step_delivery(op, now, result, err)
             return
+        if op.source == "project_choice" and (op.route or "") == "notes_only":
+            await self._close_project_choice_delivery(op, now, result, err)
+            return
         if result is None or result.status in ("unavailable", "not_ready", "published"):
             # "published": the reply is on the bus; only the chat_history_log row closes the act 1 (review M3).
             # Keep the first answer's ping facts: a later "already_delivered" does not repeat them.
@@ -1816,6 +1921,66 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             op, now, outcome="not_carried", produced=False,
             note=f"the project step was not closed: {result.status} ({result.detail or 'no detail'})")
 
+    async def _close_project_choice_delivery(self, op: it.PrimeIntentionOpenV1, now: datetime,
+                                             result: Optional[IntentionDeliverResultV1], err: Optional[str]) -> None:
+        """A choosing turn closes from its choice row. Choosing nothing is carried and changed nothing."""
+        if result is None or result.status in ("unavailable", "not_ready"):
+            detail = (err if result is None else (result.detail or result.status)) or "unavailable"
+            if it.past_horizon(op, now):
+                note = f"the choosing turn was not closed before the horizon: {detail}"
+                if "changed=" not in note:
+                    note = f"{note}; {project_choice.changed_mark(False)}"
+                await self._close_intention(op, now, outcome="not_carried", produced=False, note=note)
+                return
+            self.intentions = it.update_open(self.intentions, op.model_copy(update={
+                "deliver_status": "unavailable" if result is None else result.status,
+                "deliver_detail": detail[:500]}))
+            return
+        note = result.detail or project_choice.changed_mark(False)
+        if "changed=" not in note:
+            note = f"{note}; {project_choice.changed_mark(False)}"
+        carried = result.status == "already_delivered" and result.stored
+        await self._close_intention(
+            op, now, outcome="carried" if carried else "not_carried",
+            produced=carried and project_choice.note_says_changed(note), note=note, pinged=False)
+
+    async def _note_choice_opened(self, now: datetime) -> None:
+        """A choosing turn was ordered, by Prime or by the backstop. A second one waits."""
+        try:
+            raw = await self.bus.redis.get(project_choice.CHOICE_KEY)
+            if isinstance(raw, bytes):
+                raw = raw.decode()
+            clock = (project_choice.ChoiceClockV1.model_validate_json(raw)
+                     if raw else project_choice.ChoiceClockV1())
+            clock = project_choice.note_turn_opened(clock, now)
+            await self.bus.redis.set(project_choice.CHOICE_KEY, clock.model_dump_json())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("prime_project_choice_clock_unwritten err=%s", type(exc).__name__)
+
+    async def _note_choice_closed(self, op: it.PrimeIntentionOpenV1, now: datetime, note: str) -> None:
+        try:
+            rows = await asyncio.to_thread(self.read_active_projects)
+            active_n: Optional[int] = sum(1 for r in (rows or []) if str(r.get("status") or "") == "active")
+        except Exception:  # noqa: BLE001
+            active_n = None
+        try:
+            raw = await self.bus.redis.get(project_choice.CHOICE_KEY)
+            if isinstance(raw, bytes):
+                raw = raw.decode()
+            clock = (project_choice.ChoiceClockV1.model_validate_json(raw)
+                     if raw else project_choice.ChoiceClockV1())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("prime_project_choice_clock_unread err=%s", type(exc).__name__)
+            clock = project_choice.ChoiceClockV1()
+        if active_n is None:
+            active_n = clock.active_at_nothing if clock.active_at_nothing is not None else 0
+        clock = project_choice.close_from_note(
+            clock, note=note, thought_id=op.thought_id, active_n=active_n, at=now)
+        try:
+            await self.bus.redis.set(project_choice.CHOICE_KEY, clock.model_dump_json())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("prime_project_choice_clock_unwritten err=%s", type(exc).__name__)
+
     async def _close_intention(self, op: it.PrimeIntentionOpenV1, now: datetime, *, outcome: it.IntentionOutcome,
                                produced: bool, note: str, pinged: Optional[bool] = None) -> None:
         """Close the make act (kept open and retried next check if the publish fails), then record the end."""
@@ -1839,6 +2004,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                     op.act_id, outcome, produced, note)
         self.state = note_outcome(self.state, f"what I took on (concern {op.concern_id}, act {op.act_id}): {note}",
                                   code="taken_on_moved", ref=f"prime_concern:{op.concern_id}", at=now, detail=outcome)
+        if op.source == "project_choice":
+            await self._note_choice_closed(op, now, note)
 
     # --- organ replies (curiosity replica patch 4) --------------------------------------------
     def _organ_replies_on(self) -> bool:

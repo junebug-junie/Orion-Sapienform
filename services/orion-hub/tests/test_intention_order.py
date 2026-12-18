@@ -408,6 +408,36 @@ def test_notes_only_without_a_project_step_source_is_still_refused():
     assert asyncio.run(d.deliver(nxt)).status == "refused"
 
 
+def test_notes_only_project_choice_reads_the_choice_row():
+    d = desk(run={"status": "completed", "carry": {"source": "project_choice"}}, row={"changed": True})
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "already_delivered" and res.stored is True and res.pinged is False
+    assert res.detail == "choice recorded; changed=1"
+
+
+def test_notes_only_project_choice_with_no_row_is_not_a_success():
+    d = desk(run={"status": "completed", "carry": {"source": "project_choice"}}, row=None)
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "failed" and res.stored is False
+    assert res.detail == "no choice row; changed=0"
+
+
+def test_notes_only_project_choice_counts_a_start_when_the_row_is_missing():
+    class _Conn(Conn):
+        async def fetchrow(self, sql, *args):
+            self.calls.append(("fetchrow", sql, args))
+            if "orion_project_choice" in sql:
+                return None
+            return Record({"hit": 1})
+
+    d = desk(run={"status": "completed", "carry": {"source": "project_choice"}}, row=None)
+    d.conn = _Conn(None)
+    d._pool_provider = lambda: Pool(d.conn)
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "failed" and res.stored is False
+    assert res.detail == "no choice row; changed=1"
+
+
 def test_order_captures_head_before_the_project_step_is_spawned(monkeypatch, tmp_path):
     monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
     monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))

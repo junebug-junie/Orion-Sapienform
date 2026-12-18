@@ -211,3 +211,136 @@ def test_a_take_on_act_outlives_the_run_it_orders(monkeypatch):
     [op] = rt.intentions.open
     assert op.horizon_at == now + timedelta(days=7)
     assert op.act_horizon_sec == timedelta(days=7, hours=1).total_seconds()
+
+
+def test_two_active_projects_seat_one_concern(monkeypatch):
+    monkeypatch.setenv(ENABLED_ENV, "true")
+    rt = runtime(answer={})
+    rt.state = PrimeStateV1()
+    rt.read_active_projects = lambda: [
+        ROW,
+        {**ROW, "project_id": "proj_bbbbbbbbbbbb", "title": "Other ridge"},
+    ]
+    rt.read_project_ideas = lambda: []
+    asyncio.run(rt._open_project_concerns(datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)))
+    assert len(rt.state.concerns) == 1 and rt.state.waiting == []
+    assert rt.state.concerns[0].event_ref.startswith("project:")
+
+
+def test_one_idea_and_no_project_seats_the_choosing_turn(monkeypatch):
+    monkeypatch.setenv(ENABLED_ENV, "true")
+    rt = runtime(answer={})
+    rt.state = PrimeStateV1()
+    rt.read_active_projects = lambda: []
+    born = datetime(2026, 12, 18, 11, 0, tzinfo=timezone.utc)
+    rt.read_project_ideas = lambda: [{"idea_id": "idea_aaaaaaaaaaaa", "title": "Ridge", "created_at": born}]
+    asyncio.run(rt._open_project_concerns(datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)))
+    assert [c.event_ref for c in rt.state.concerns] == ["project_choice:1"]
+
+
+def test_an_empty_shelf_seats_no_choice(monkeypatch):
+    monkeypatch.setenv(ENABLED_ENV, "true")
+    rt = runtime(answer={})
+    rt.state = PrimeStateV1()
+    rt.read_active_projects = lambda: []
+    rt.read_project_ideas = lambda: []
+    asyncio.run(rt._open_project_concerns(datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)))
+    assert rt.state.concerns == []
+
+
+def test_a_held_project_still_gets_the_weekly_backstop(monkeypatch):
+    """The one family slot is full, so the choice is not seated. The 7-day backstop orders it anyway."""
+    from datetime import timedelta
+
+    from orion.prime.project_choice import CHOICE_KEY, ChoiceClockV1
+    from orion.prime.state import PrimeConcernV1
+
+    monkeypatch.setenv(ENABLED_ENV, "true")
+    rt = runtime(answer={})
+    rt.s = SimpleNamespace(**{**vars(rt.s), "PRIME_INTENTION_TAKE_ON_ENABLED": True})
+    now = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+    held = PrimeConcernV1(
+        concern_id="0123456789abcdef", text="Ridge map", event_ref=f"project:{PID}",
+        opened_at=now - timedelta(hours=1), last_evidence_at=now)
+    rt.state = PrimeStateV1(concerns=[held])
+    rt.read_active_projects = lambda: [ROW]
+    born = now - timedelta(days=8)
+    rt.read_project_ideas = lambda: [{"idea_id": "idea_aaaaaaaaaaaa", "created_at": born}]
+    rt.bus.redis.kv[CHOICE_KEY] = ChoiceClockV1(trigger_since=born).model_dump_json()
+
+    async def opened(*_a, **_k):
+        return True
+
+    async def ordered(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(rt, "_open", opened)
+    monkeypatch.setattr(rt, "_order_intention", ordered)
+    asyncio.run(rt._open_project_concerns(now))
+    assert [c.event_ref for c in rt.state.concerns] == [f"project:{PID}"]
+    [op] = rt.intentions.open
+    assert op.thought_id == "backstop"
+    assert op.event_ref == "project_choice:1"
+    assert op.source == "project_choice"
+    saved = ChoiceClockV1.model_validate_json(rt.bus.redis.kv[CHOICE_KEY])
+    assert saved.turn_open is True
+
+
+def test_an_open_choosing_turn_is_not_ordered_again(monkeypatch):
+    from datetime import timedelta
+
+    from orion.prime.intention import PrimeIntentionOpenV1, PrimeIntentionsStateV1
+    from orion.prime.project_choice import CHOICE_KEY, ChoiceClockV1
+
+    monkeypatch.setenv(ENABLED_ENV, "true")
+    rt = runtime(answer={})
+    rt.s = SimpleNamespace(**{**vars(rt.s), "PRIME_INTENTION_TAKE_ON_ENABLED": True})
+    now = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+    rt.state = PrimeStateV1()
+    rt.read_active_projects = lambda: []
+    rt.read_project_ideas = lambda: [{"idea_id": "idea_aaaaaaaaaaaa", "created_at": now - timedelta(days=8)}]
+    rt.intentions = PrimeIntentionsStateV1(open=[PrimeIntentionOpenV1(
+        concern_id="fedcba9876543210", event_ref="project_choice:1", source="project_choice",
+        why="the shelf has waited 7 days", thought_id="backstop", act_id="act-1",
+        act_horizon_sec=3600, taken_at=now - timedelta(days=1), horizon_at=now + timedelta(days=6),
+        run_id="run-1", correlation_id="corr-1")])
+    rt.bus.redis.kv[CHOICE_KEY] = ChoiceClockV1(trigger_since=now - timedelta(days=8)).model_dump_json()
+
+    async def opened(*_a, **_k):
+        raise AssertionError("a second choosing turn was ordered")
+
+    monkeypatch.setattr(rt, "_open", opened)
+    asyncio.run(rt._open_project_concerns(now))
+    assert len(rt.intentions.open) == 1
+    assert rt.state.concerns == []
+    saved = ChoiceClockV1.model_validate_json(rt.bus.redis.kv[CHOICE_KEY])
+    assert saved.turn_open is True
+
+
+def test_taking_the_choice_on_marks_the_turn_open(monkeypatch):
+    from datetime import timedelta
+
+    from orion.prime.project_choice import CHOICE_KEY, ChoiceClockV1
+    from orion.prime.state import PrimeConcernV1
+
+    rt = runtime(answer={})
+    now = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+    cid = "0123456789abcdef"
+    rt.state = PrimeStateV1(concerns=[PrimeConcernV1(
+        concern_id=cid, text="one idea on the shelf", event_ref="project_choice:1",
+        opened_at=now, last_evidence_at=now)])
+    rt.bus.redis.kv[CHOICE_KEY] = ChoiceClockV1(trigger_since=now - timedelta(days=8)).model_dump_json()
+
+    async def opened(*_a, **_k):
+        return True
+
+    async def ordered(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(rt, "_open", opened)
+    monkeypatch.setattr(rt, "_order_intention", ordered)
+    asyncio.run(rt._take_on(SimpleNamespace(concern_id=cid, not_before=None, why="pick one"),
+                            thought_id="thought-1", now=now))
+    saved = ChoiceClockV1.model_validate_json(rt.bus.redis.kv[CHOICE_KEY])
+    assert saved.turn_open is True
+    assert rt.intentions.open[0].source == "project_choice"

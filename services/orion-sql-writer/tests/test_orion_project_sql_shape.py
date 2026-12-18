@@ -21,15 +21,23 @@ GRANT = REPO / "scripts/sql/2026-12-05_grant_orion_readonly_orion_project.sql"
 def test_subscribed_and_routed() -> None:
     stale = Settings(SQL_WRITER_SUBSCRIBE_CHANNELS=[])
     assert "orion:dig:project" in stale.effective_subscribe_channels
+    assert "orion:dig:project_idea" in stale.effective_subscribe_channels
+    assert "orion:dig:project_choice" in stale.effective_subscribe_channels
     assert DEFAULT_ROUTE_MAP["orion.project.v1"] == "OrionProjectSQL"
+    assert DEFAULT_ROUTE_MAP["orion.project_idea.v1"] == "OrionProjectIdeaSQL"
+    assert DEFAULT_ROUTE_MAP["orion.project_choice.v1"] == "OrionProjectChoiceSQL"
     assert Settings(SQL_WRITER_ROUTE_MAP_JSON="{}").route_map["orion.project.v1"] == "OrionProjectSQL"
     env = (REPO / "services/orion-sql-writer/.env_example").read_text(encoding="utf-8")
     assert "orion:dig:project" in env
+    assert "orion:dig:project_idea" in env
+    assert "orion:dig:project_choice" in env
 
 
 def test_channels_catalogued() -> None:
     text = CHANNELS.read_text(encoding="utf-8")
     assert 'name: "orion:dig:project"' in text
+    assert 'name: "orion:dig:project_idea"' in text
+    assert 'name: "orion:dig:project_choice"' in text
     assert 'schema_id: "OrionProjectV1"' in text
     assert 'message_kind: "orion.project.v1"' in text
     assert "orion-sql-writer" in text
@@ -86,21 +94,44 @@ def test_prepare_assigns_a_free_slot_and_clears_on_close():
     assert ACTIVE_SLOT_LOCK == DIG_LOCK
     closed = prepare_project_write(_Sess([]), {"status": "closed", "project_id": "proj_a"})
     assert closed["active_slot"] is None
+    kept_link = prepare_project_write(
+        _Sess([[("idea_aaaaaaaaaaaa", "done: finished", "turn-9")]]),
+        {"status": "closed", "project_id": "proj_a"})
+    assert kept_link["idea_id"] == "idea_aaaaaaaaaaaa"
+    assert kept_link["close_note"] == "done: finished"
+    assert kept_link["close_corr"] == "turn-9"
 
-    # Script order: lock, existing row, used slots, active count.
-    fresh = _Sess([[], [], [], [(0,)]])
+    # Script order: stored links, lock, existing row, used slots, active count.
+    fresh = _Sess([[], [], [], [], [(0,)]])
     row = prepare_project_write(fresh, {"status": "active", "project_id": "proj_new"})
     assert row["active_slot"] == 1
     assert any("pg_advisory_xact_lock" in sql for sql in fresh.calls)
 
-    kept = _Sess([[], [("active", 2)]])
+    kept = _Sess([[], [], [("active", 2)]])
     again = prepare_project_write(kept, {"status": "active", "project_id": "proj_old"})
     assert again["active_slot"] == 2
 
-    full = _Sess([[], [], [(1,), (2,), (3,)], [(3,)]])
+    full = _Sess([[], [], [], [(1,), (2,), (3,)], [(3,)]])
     try:
         prepare_project_write(full, {"status": "active", "project_id": "proj_fourth"})
     except ProjectSlotFull:
         pass
     else:
         raise AssertionError("a fourth active project must be refused")
+
+
+def test_a_redelivered_idea_keeps_a_later_start():
+    from app.models.orion_project_shelf import prepare_idea_write
+
+    stored = [("proj_aaaaaaaaaaaa", "turn-9", "turn-8", "read the map", "drawn", "lost", "no")]
+    wiped = {
+        "idea_id": "idea_aaaaaaaaaaaa", "title": "Ridge", "why": "because",
+        "started_project_id": None, "started_corr": None, "card_corr": None,
+        "first_step": "", "done_when": "", "stop_when": "", "needs_hecate": "",
+    }
+    kept = prepare_idea_write(_Sess([stored]), wiped)
+    assert kept["started_project_id"] == "proj_aaaaaaaaaaaa"
+    assert kept["started_corr"] == "turn-9" and kept["card_corr"] == "turn-8"
+    assert kept["first_step"] == "read the map"
+    fresh = prepare_idea_write(_Sess([[]]), dict(wiped))
+    assert fresh["started_project_id"] is None and fresh["first_step"] == ""

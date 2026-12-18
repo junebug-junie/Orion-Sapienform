@@ -1,4 +1,4 @@
-"""Prime opens one concern per active project that does not already have one held or waiting."""
+"""Prime opens one concern for the project family. A second live project does not take another slot."""
 from __future__ import annotations
 
 import hashlib
@@ -67,6 +67,7 @@ def test_a_held_or_waiting_concern_on_the_same_project_is_not_opened_again():
 
 
 def test_paused_and_closed_rows_are_skipped_and_a_fourth_active_row_is_not_considered():
+    """Three active projects are considered. Only one is seated (issue #4913). The fourth is not a candidate."""
     rows = [
         _row(status="paused"),
         _row(status="closed"),
@@ -76,9 +77,9 @@ def test_paused_and_closed_rows_are_skipped_and_a_fourth_active_row_is_not_consi
         _row("proj_eeeeeeeeeeee"),
     ]
     state, added = open_missing_project_concerns(PrimeStateV1(), rows, NOW)
-    refs = {c.event_ref for c in state.concerns}
-    assert len(added) == 3
-    assert refs == {"project:proj_bbbbbbbbbbbb", "project:proj_cccccccccccc", "project:proj_dddddddddddd"}
+    refs = {c.event_ref for c in (*state.concerns, *state.waiting)}
+    assert len(added) == 1
+    assert refs == {"project:proj_bbbbbbbbbbbb"}
     assert "project:proj_eeeeeeeeeeee" not in refs
 
 

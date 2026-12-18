@@ -1629,6 +1629,26 @@ services:
       - service: orion-mind
         privileges: [INSERT, UPDATE, SELECT]
         ref: orion/dig/project.py
+    - name: public.orion_project_idea
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/orion_project_shelf.py
+      primary_basis: migration REQUIRED-BY
+      shared_writers:
+      - service: orion-hub
+        privileges: [SELECT]
+        select_only:
+          why: Hub reads the shelf to build the choosing turn. sql-writer is the only insert.
+        ref: orion/dig/project_shelf.py
+    - name: public.orion_project_choice
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/orion_project_shelf.py
+      primary_basis: migration REQUIRED-BY
+      shared_writers:
+      - service: orion-hub
+        privileges: [SELECT]
+        select_only:
+          why: Hub reads the choice row to close the choosing turn. sql-writer is the only insert.
+        ref: orion/dig/project_shelf.py
     - name: public.orion_turn_step
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/orion_record.py

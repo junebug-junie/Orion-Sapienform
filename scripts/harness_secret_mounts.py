@@ -14,6 +14,7 @@ The override is gitignored. scripts/safe_docker_build.sh regenerates it.
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import sys
 from pathlib import Path
@@ -42,6 +43,10 @@ def secret_env_files(checkout: Path) -> list[str]:
     found: list[str] = []
 
     def onerror(err: OSError) -> None:
+        # A worktree deleted mid-walk is gone. An unlistable directory can hide
+        # a secret file, so that still refuses the deploy.
+        if err.errno == errno.ENOENT:
+            return
         raise SystemExit(f"harness_secret_mounts: cannot list {err.filename}: {err.strerror}")
 
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=onerror):
@@ -50,7 +55,8 @@ def secret_env_files(checkout: Path) -> list[str]:
             if not is_secret_env_name(name):
                 continue
             path = Path(dirpath) / name
-            if path.is_dir():
+            # Gone between listing the directory and stating the name.
+            if path.is_dir() or not path.exists():
                 continue
             rel = path.relative_to(root).as_posix()
             if _unsafe_rel(rel):

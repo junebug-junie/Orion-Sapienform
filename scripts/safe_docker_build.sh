@@ -454,6 +454,9 @@ fi
 # cannot list must not start with the secrets still readable. Other services
 # are unchanged. The generated file is gitignored.
 _secret_mounts=""
+# Only the main compose file. This service has no docker-compose.<name>.yml.
+# A variant file that does not define the harness-governor service would gain
+# that service from the override, so the cover stays on the file that has it.
 if [ "$SERVICE" = "orion-harness-governor" ] && [ "$COMPOSE_FILE_NAME" = "docker-compose.yml" ]; then
     if [ -z "${HOME:-}" ]; then
         echo "safe_docker_build.sh: REFUSING $SERVICE: HOME is unset, so the secret-file cover has nowhere to live." >&2

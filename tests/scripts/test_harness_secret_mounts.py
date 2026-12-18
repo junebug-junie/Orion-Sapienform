@@ -5,6 +5,7 @@ passes that override for orion-harness-governor only. File contents never enter 
 """
 from __future__ import annotations
 
+import errno
 import importlib.util
 import os
 import stat
@@ -112,6 +113,21 @@ def test_unreadable_pycache_is_skipped_and_other_dirs_refuse(tmp_path: Path) -> 
             mounts.secret_env_files(checkout)
     finally:
         os.chmod(hidden, 0o755)
+
+
+def test_a_directory_that_vanishes_mid_walk_is_skipped(tmp_path: Path, monkeypatch) -> None:
+    checkout = tmp_path / "checkout"
+    (checkout / "services").mkdir(parents=True)
+    (checkout / ".env").write_text("x\n", encoding="utf-8")
+    real_walk = os.walk
+
+    def walk(root, followlinks=False, onerror=None):
+        if onerror is not None:
+            onerror(FileNotFoundError(errno.ENOENT, "No such file or directory", str(checkout / "gone")))
+        yield from real_walk(root, followlinks=followlinks, onerror=onerror)
+
+    monkeypatch.setattr(mounts.os, "walk", walk)
+    assert mounts.secret_env_files(checkout) == [".env"]
 
 
 def test_missing_checkout_is_refused(tmp_path: Path) -> None:

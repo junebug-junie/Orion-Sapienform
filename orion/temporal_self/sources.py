@@ -20,6 +20,7 @@ Source drift found live on 2026-10-10 (recorded in the PR report):
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from datetime import date, datetime
@@ -40,6 +41,17 @@ Row = Mapping[str, Any]
 GPU_WAIT_THRESHOLD_MS = 500.0
 METACOG_SEVERITIES = frozenset({"degraded", "critical"})
 ROOM_STREAMS = frozenset({"cam0"})
+_log = logging.getLogger(__name__)
+
+# A real state word is one or two short lowercase words (live, repost_refused). Anything
+# else in the state field may be prose, so a drop logs only its length, never its text.
+_STATE_WORD_SHAPE = re.compile(r"[a-z]+(?:_[a-z]+)?")
+
+
+def _state_for_log(state: str) -> str:
+    if len(state) <= 16 and _STATE_WORD_SHAPE.fullmatch(state):
+        return repr(state)
+    return f"<not a word, {len(state)} chars>"
 
 
 def clip(text: Any, limit: int = LABEL_MAX) -> str:
@@ -133,9 +145,13 @@ def _attach_record(row: Row) -> dict[str, str] | None:
         return None
     sha = sha.strip().lower()
     state = state.strip().lower()
+    # A drop is logged with the state word, never the caption, so a sender that writes a
+    # new word shows up here instead of the picture vanishing from the chronicle.
     if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        _log.warning("chat_turn attach dropped: sha256 is not 64 hex (state=%s) row=%s", _state_for_log(state), row.get("id"))
         return None
     if state not in ATTACH_STATES:
+        _log.warning("chat_turn attach dropped: unknown state word %s row=%s", _state_for_log(state), row.get("id"))
         return None
     return {"sha256": sha, "state": state}
 

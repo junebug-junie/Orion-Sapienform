@@ -60,6 +60,10 @@ _MIME_SUFFIX = {
 
 GAME_SCREEN = "game_screen"          # StagedAttachment.source of a percept with no origin (a game still)
 DAYDREAM = "daydream"                # StagedAttachment.source of a picture the painting organ made
+# origin written on a ref whose own origin key the default-deny gate stripped. No
+# sentence names it, so the prompt gives such a picture the neutral line: an unvouched
+# claim of a painting is never relabelled a game screen (Orion's third review, question 2).
+UNVOUCHED = "unvouched"
 # Older than this, the prompt omits the number instead of quoting a huge age a ref could carry.
 _MAX_PAINTED_MINUTES = 1_000_000
 PERCEPT_FETCH_TIMEOUT_SEC = 10.0
@@ -251,6 +255,9 @@ CLIENT_FORBIDDEN_REF_KEYS = ("origin", "painted_at", "painted_minutes_ago")
 def without_client_picture_origin(payload: Any) -> Any:
     """Return the payload with origin and painted_at removed from every attachment ref.
 
+    A ref that carried a non-empty ``origin`` gets ``origin: UNVOUCHED`` in its place, so
+    staging gives it the neutral line instead of calling it a game screen.
+
     The input dict is not mutated. Callers use ``refs_to_stage``, which applies this
     unless the turn's caller vouched for the origin.
     """
@@ -264,7 +271,10 @@ def without_client_picture_origin(payload: Any) -> Any:
     for item in raw:
         if isinstance(item, dict) and any(k in item for k in CLIENT_FORBIDDEN_REF_KEYS):
             dropped += 1
+            claimed = str(item.get("origin", "") or "").strip()
             item = {k: v for k, v in item.items() if k not in CLIENT_FORBIDDEN_REF_KEYS}
+            if claimed:
+                item["origin"] = UNVOUCHED
         cleaned.append(item)
     if not dropped:
         return payload

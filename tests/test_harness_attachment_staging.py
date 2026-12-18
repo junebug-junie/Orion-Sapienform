@@ -428,7 +428,8 @@ def test_a_client_ref_cannot_claim_to_be_orions_painting():
     payload = {"mode": "orion", "attachments": [ref]}
     cleaned = without_client_picture_origin(payload)
     (out,) = cleaned["attachments"]
-    assert "origin" not in out and "painted_at" not in out
+    # The claim is replaced by a neutral marker, not removed, so it cannot fall to GAME_SCREEN.
+    assert out["origin"] == "unvouched" and "painted_at" not in out
     assert out["frames_expire_at"] == ref["frames_expire_at"]
     assert ref["origin"] == "daydream"  # the caller's dict is not mutated
     assert without_client_picture_origin({"mode": "orion"}) == {"mode": "orion"}
@@ -444,7 +445,7 @@ def test_refs_to_stage_strips_the_origin_unless_the_caller_vouched():
            "painted_at": "2026-11-18T10:40:00+00:00"}
     payload = {"attachments": [ref], "picture_origin_trusted": True}  # a payload key is not a vouch
     (untrusted,) = refs_to_stage(payload, picture_origin_trusted=False)
-    assert "origin" not in untrusted and "painted_at" not in untrusted
+    assert untrusted["origin"] == "unvouched" and "painted_at" not in untrusted
     (trusted,) = refs_to_stage(payload, picture_origin_trusted=True)
     assert trusted["origin"] == "daydream"
     assert refs_to_stage(None, picture_origin_trusted=False) == []
@@ -548,3 +549,116 @@ def test_an_out_of_range_paint_time_is_logged_not_silent(tmp_path, caplog):
                                    fetch=lambda s: b"\x89PNG", now=now)
     assert [s.painted_minutes_ago for s in staged] == [None, None]
     assert "out of range" in caplog.text and "unreadable" in caplog.text
+
+
+def test_a_stripped_daydream_claim_stages_with_the_neutral_line(tmp_path):
+    """An unvouched origin is never introduced as a game screen or as Orion's painting.
+
+    Orion's third review of PR #5395, question 2: a daydream ref from a lane that forgot
+    picture_origin_trusted=True must not read "frames of the game screen".
+    """
+    from datetime import datetime, timezone
+
+    from orion.harness.attachment_staging import (
+        GAME_SCREEN, UNVOUCHED, describe_for_prompt, refs_to_stage, stage_attachments,
+    )
+
+    now = datetime(2026, 11, 18, 11, 0, tzinfo=timezone.utc)
+    painted = {"kind": "percept", "sha256": "7" * 64, "mime": "image/png",
+               "frames_expire_at": "2026-11-18T12:00:00+00:00",
+               "origin": "daydream", "painted_at": "2026-11-18T10:40:00+00:00"}
+    game = {"kind": "percept", "sha256": "8" * 64, "mime": "image/png",
+            "frames_expire_at": "2026-11-18T12:00:00+00:00", "painted_at": "2026-11-18T10:40:00+00:00"}
+    refs = refs_to_stage({"attachments": [painted, game]}, picture_origin_trusted=False)
+    staged = stage_attachments(refs, correlation_id="corr-unvouched", root=tmp_path,
+                               fetch=lambda sha: b"\x89PNG", now=now)
+    assert [s.source for s in staged] == [UNVOUCHED, GAME_SCREEN]  # no origin claimed stays a game still
+    text = describe_for_prompt(staged[:1])
+    assert "game screen" not in text and "painting" not in text and "Juniper" not in text
+    assert "An image is staged for this turn" in text
+
+
+# Callers allowed to pass picture_origin_trusted to the unified turn, as (file, function).
+# Empty on this branch: PR #5402 (the daydream sender) adds its one outreach caller here,
+# with a test that it passes True. Anything else that vouches fails the scan below.
+_PICTURE_ORIGIN_VOUCHERS: set[tuple[str, str]] = set()
+
+
+def test_only_listed_callers_vouch_for_a_picture_origin():
+    """The voucher list is as closed as the stager list (Orion's third review, question 1).
+
+    execute_unified_turn forwards **kwargs to the body, so any of its callers could pass
+    picture_origin_trusted. Every non-test keyword use of that name, and every dict key or
+    string naming it, must sit in _PICTURE_ORIGIN_VOUCHERS. The one exception is the body's
+    own refs_to_stage call, which forwards its parameter.
+    """
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    found: set[tuple[str, str]] = set()
+    for base in ("orion", "services", "scripts"):
+        for path in (root / base).rglob("*.py"):
+            rel = path.relative_to(root).as_posix()
+            if "/tests/" in rel or path.name.startswith("test_"):
+                continue
+            text = path.read_text(errors="ignore")
+            if "picture_origin_trusted" not in text:
+                continue
+            tree = ast.parse(text)
+            # Every node, module level and class bodies included, named by its innermost function.
+            owner_of: dict[int, str] = {}
+
+            def _mark(scope: ast.AST, name: str) -> None:
+                for child in ast.iter_child_nodes(scope):
+                    inner = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else name
+                    owner_of[id(child)] = inner
+                    _mark(child, inner)
+
+            _mark(tree, "<module>")
+            for node in ast.walk(tree):
+                fn_name = owner_of.get(id(node), "<module>")
+                if isinstance(node, ast.Call):
+                    for kw in node.keywords:
+                        if kw.arg != "picture_origin_trusted":
+                            continue
+                        forwards = (isinstance(node.func, ast.Name) and node.func.id == "refs_to_stage"
+                                    and isinstance(kw.value, ast.Name)
+                                    and kw.value.id == "picture_origin_trusted"
+                                    and rel == "orion/hub/turn_orchestrator.py"
+                                    and fn_name == "_execute_unified_turn_body")
+                        if not forwards:
+                            found.add((rel, fn_name))
+                elif isinstance(node, ast.Constant) and node.value == "picture_origin_trusted":
+                    found.add((rel, fn_name))  # a **{"picture_origin_trusted": ...} or kwargs[...] write
+    assert found == _PICTURE_ORIGIN_VOUCHERS
+
+
+def test_attach_state_words_have_no_second_copy():
+    """No non-test file but attach_states.py spells two or more state words in one literal.
+
+    Orion's third review, question 3: a sender that hardcodes its own set drifts from the
+    one owner. Writing a single word (state="live") is fine; a set, list or tuple of them is not.
+    """
+    import ast
+    from pathlib import Path
+
+    from orion.temporal_self.attach_states import ATTACH_STATES
+
+    root = Path(__file__).resolve().parents[1]
+    owner = "orion/temporal_self/attach_states.py"
+    copies = []
+    for base in ("orion", "services", "scripts"):
+        for path in (root / base).rglob("*.py"):
+            rel = path.relative_to(root).as_posix()
+            if rel == owner or "/tests/" in rel or path.name.startswith("test_"):
+                continue
+            text = path.read_text(errors="ignore")
+            if "repost_refused" not in text and "reposted" not in text:
+                continue
+            for node in ast.walk(ast.parse(text)):
+                if isinstance(node, (ast.Set, ast.List, ast.Tuple)):
+                    words = {e.value for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)}
+                    if len(words & ATTACH_STATES) >= 2:
+                        copies.append((rel, node.lineno))
+    assert copies == []

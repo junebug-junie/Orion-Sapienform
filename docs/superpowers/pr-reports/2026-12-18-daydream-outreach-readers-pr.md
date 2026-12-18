@@ -162,3 +162,15 @@ Keep-up run (unattended stand-in, fresh start). Commit 7530480d8f.
 6. `off` removed from `ATTACH_STATES`, the export SQL and the tests: the sender's `decision()` and `message()` return None for `off`.
 
 Tests: `tests/test_harness_attachment_staging.py` + `orion/temporal_self/tests/test_chat_turn_attach.py` 58 passed; durable-runs fixture attach 4 passed; `tests/test_attachment_contract_end_to_end.py`, `tests/test_*unified_turn*.py` 51 passed; Hub chat attachment and `handle_chat_request` tests 52 passed.
+
+## Orion review round 3
+
+Keep-up run (unattended stand-in, fresh start).
+
+1. Voucher list closed. `test_only_listed_callers_vouch_for_a_picture_origin` scans every non-test module (module level and class bodies too) for a `picture_origin_trusted` keyword or string. The allowed set `_PICTURE_ORIGIN_VOUCHERS` is empty here; PR #5402 adds its one outreach caller. Checked by a probe file that passed the flag: the test failed.
+2. A stripped `origin` becomes `origin: "unvouched"` (`UNVOUCHED`), so the prompt gives that picture the neutral line, never "frames of the game screen". Test: `test_a_stripped_daydream_claim_stages_with_the_neutral_line`. A percept that never claimed an origin is still a game screen.
+3. `test_attach_state_words_have_no_second_copy`: no non-test file but `attach_states.py` may hold two or more state words in one set, list or tuple. Run against the sender head 3af86869b7, it flags `daydream_frame.py` lines 68 and 82.
+4. `_attach_record` and `_attach_pair` log a drop. The state word is logged only when it looks like a state word (one or two lowercase words, 16 characters or fewer); anything else logs its length only, so a caption in the state field never reaches a log.
+5. Issue #5418, #5430 and #5431 block PR #5402 (comment on PR #5402). The issue #5420 baseline probe is posted on that issue.
+
+Tests: `tests/test_harness_attachment_staging.py` + `orion/temporal_self/tests/test_chat_turn_attach.py` 62 passed; durable-runs fixture attach 5 passed.

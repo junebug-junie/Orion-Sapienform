@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import logging
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -38,6 +39,17 @@ from psycopg.types.json import Jsonb
 # being copied into the replay.
 from orion.temporal_self.attach_states import ATTACH_STATES as _ATTACH_STATES  # noqa: E402
 _ATTACH_SHA = re.compile(r"^[0-9a-f]{64}$")
+_log = logging.getLogger(__name__)
+
+# Same rule as orion.temporal_self.sources: a real state word is one or two short lowercase words (live, repost_refused). Anything
+# else in the state field may be prose, so a drop logs only its length, never its text.
+_STATE_WORD_SHAPE = re.compile(r"[a-z]+(?:_[a-z]+)?")
+
+
+def _state_for_log(state: str) -> str:
+    if len(state) <= 16 and _STATE_WORD_SHAPE.fullmatch(state):
+        return repr(state)
+    return f"<not a word, {len(state)} chars>"
 
 
 def _attach_pair(attach: Any) -> dict[str, str] | None:
@@ -50,7 +62,11 @@ def _attach_pair(attach: Any) -> dict[str, str] | None:
         return None
     sha = sha.strip().lower()
     state = state.strip().lower()
-    if _ATTACH_SHA.fullmatch(sha) is None or state not in _ATTACH_STATES:
+    if _ATTACH_SHA.fullmatch(sha) is None:
+        _log.warning("fixture attach dropped: sha256 is not 64 hex (state=%s)", _state_for_log(state))
+        return None
+    if state not in _ATTACH_STATES:
+        _log.warning("fixture attach dropped: unknown state word %s", _state_for_log(state))
         return None
     return {"sha256": sha, "state": state}
 

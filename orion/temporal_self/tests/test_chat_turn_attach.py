@@ -77,3 +77,24 @@ def test_the_now_label_shows_the_picture_hash_and_state():
     assert text == f"chat turn by orion_outreach, with picture {SHA[:12]} (reposted)"
     plain = chat_turn(_row())
     assert now_label("chat_turn", plain.label, None, plain.payload) == "chat turn by orion_outreach"
+
+
+def test_a_dropped_attach_is_logged_with_its_state_word_never_the_caption(caplog):
+    """Orion's third review, question 4: a fifth word must not vanish without a trace."""
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="orion.temporal_self.sources"):
+        off = chat_turn(_row(attach={"sha256": SHA, "state": "off", "caption": "the sea at dusk"}))
+        bad = chat_turn(_row(attach={"sha256": "nope", "state": "live", "caption": "the sea at dusk"}))
+        # A caption written into the state field itself is logged by length only.
+        swapped = chat_turn(_row(attach={"sha256": SHA, "state": "the sea at dusk"}))
+        underscored = chat_turn(_row(attach={"sha256": SHA, "state": "the_sea_at_dusk_private"}))
+    assert swapped is not None and "attach" not in swapped.payload
+    assert underscored is not None and "attach" not in underscored.payload
+    assert "<not a word, 15 chars>" in caplog.text
+    assert off is not None and "attach" not in off.payload
+    assert bad is not None and "attach" not in bad.payload
+    text = caplog.text
+    assert "unknown state word 'off'" in text
+    assert "not 64 hex (state='live')" in text
+    assert "sea" not in text

@@ -78,3 +78,22 @@ def test_the_day_export_emits_attach_as_sha_and_state_only():
     assert sources.ATTACH_STATES is ATTACH_STATES
     assert loader._ATTACH_STATES is ATTACH_STATES
     assert ATTACH_STATES == frozenset(states)
+
+
+def test_a_dropped_fixture_attach_is_logged_with_its_state_word_never_the_caption(caplog):
+    """Orion's third review of PR #5395, question 4: the replay logs a drop the way the adapter does."""
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="temporal_self_fixture_db"):
+        rows = table_rows({"chat_turn": [{
+            "id": "1", "created_at": "2026-10-09T12:00:00", "has_prompt": False, "unsolicited": True,
+            "attach": {"sha256": SHA, "state": "off", "caption": "a private scene"},
+        }]})
+        table_rows({"chat_turn": [{
+            "id": "2", "created_at": "2026-10-09T12:00:00", "has_prompt": False, "unsolicited": True,
+            "attach": {"sha256": SHA, "state": "a private scene"},
+        }]})
+    assert "attach" not in rows["chat_history_log"][0]["client_meta"]
+    assert "unknown state word 'off'" in caplog.text
+    assert "<not a word, 15 chars>" in caplog.text
+    assert "private" not in caplog.text

@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SQL = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql").read_text()
@@ -290,9 +293,101 @@ def test_hidden_columns_are_listed_but_never_fail_the_gate(capsys):
     """Orion's review of PR #5372, question 5: a column a view leaves out is a named blind spot, not silence."""
     g = _gate()
     rel = _all_granted()
-    read, run = _fake([], readable=sorted(rel), hidden=["public.gpu_pool_leases.new_lane"])
+    read, run = _fake([], readable=sorted(rel), hidden=[
+        "public.gpu_pool_leases.new_lane", "public.bus_fallback_log.payload"])
     assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
     out = capsys.readouterr().out
-    assert "HIDDEN public.gpu_pool_leases.new_lane (its orion_scope view leaves it out)" in out
+    assert "HIDDEN public.gpu_pool_leases.new_lane (no read view shows it)" in out
+    assert "HIDDEN public.bus_fallback_log.payload (no read view shows it)" in out
+    assert "FAIL" not in out
     assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
-    assert capsys.readouterr().out.strip() == "ok columns=1 rows_read=1 hidden=1"
+    assert capsys.readouterr().out.strip() == "ok columns=1 rows_read=1 hidden=2"
+
+
+def test_hidden_columns_follow_the_view_definition_not_a_hand_list():
+    """A renamed view is mapped by pg_depend, not by writing its name into the gate."""
+    sql = _gate().HIDDEN_COLUMNS_SQL
+    assert "pg_depend" in sql and "#hidden" in sql
+    assert "bus_fallback_log" not in sql and "viewname =" not in sql
+
+
+def test_a_renamed_view_hides_its_source_columns_and_a_filter_table_does_not():
+    """public.bus_fallback_log_meta is the shape: one source, a different name. A joined filter table is not."""
+    uri = os.environ.get("BLIND_ARM_GUARD_TEST_POSTGRES_URI", "").strip()
+    if not uri:
+        if os.environ.get("GITHUB_WORKFLOW") == "orion_readonly blind-arm guard":
+            pytest.fail("the workflow lost BLIND_ARM_GUARD_TEST_POSTGRES_URI")
+        pytest.skip("no throwaway Postgres")
+    if "55432" in uri or "/conjourney" in uri:
+        pytest.fail("BLIND_ARM_GUARD_TEST_POSTGRES_URI points at the live database")
+    import psycopg2
+
+    gate = _gate()
+    conn = psycopg2.connect(uri)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DO $$ BEGIN CREATE ROLE orion_readonly; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+            cur.execute("CREATE SCHEMA IF NOT EXISTS orion_scope")
+            cur.execute("CREATE TABLE public.hidden_gate_src (id int, body text, secret text)")
+            cur.execute("""
+                CREATE VIEW public.hidden_gate_meta
+                  WITH (security_barrier = true, security_invoker = false) AS
+                  SELECT id, left(coalesce(body, ''), 10) AS body FROM public.hidden_gate_src
+            """)
+            cur.execute("GRANT SELECT ON public.hidden_gate_meta TO orion_readonly")
+            cur.execute("CREATE TABLE public.hidden_gate_same (id int, extra text)")
+            cur.execute("CREATE VIEW orion_scope.hidden_gate_same AS SELECT id FROM public.hidden_gate_same")
+            cur.execute("CREATE TABLE public.hidden_gate_join_main (id int, kept text, dropped text)")
+            cur.execute("CREATE TABLE public.hidden_gate_join_filter (window_id text, closes_at timestamptz, noise text)")
+            cur.execute("""
+                CREATE VIEW orion_scope.hidden_gate_join_main AS
+                  SELECT m.id, m.kept FROM public.hidden_gate_join_main m
+                  CROSS JOIN (SELECT EXISTS (SELECT 1 FROM public.hidden_gate_join_filter f
+                                              WHERE f.closes_at > now()) AS hidden) h
+            """)
+            cur.execute("CREATE TABLE public.hidden_gate_a (id int, a_only text)")
+            cur.execute("CREATE TABLE public.hidden_gate_b (id int, b_only text)")
+            cur.execute("""
+                CREATE VIEW public.hidden_gate_both AS
+                  SELECT a.id FROM public.hidden_gate_a a, public.hidden_gate_b b WHERE b.id = a.id
+            """)
+            cur.execute("GRANT SELECT ON public.hidden_gate_both TO orion_readonly")
+            cur.execute("CREATE TABLE public.hidden_gate_closed (id int, hole text)")
+            cur.execute("CREATE VIEW public.hidden_gate_peek AS SELECT id FROM public.hidden_gate_closed")
+
+            def hidden() -> set[str]:
+                cur.execute(gate.HIDDEN_COLUMNS_SQL)
+                return {row[0] for row in cur.fetchall()}
+
+            found = hidden()
+            assert "public.hidden_gate_src.secret" in found
+            assert "public.hidden_gate_src.id" not in found and "public.hidden_gate_src.body" not in found
+            assert "public.hidden_gate_same.extra" in found and "public.hidden_gate_same.id" not in found
+            assert "public.hidden_gate_join_main.dropped" in found
+            assert "public.hidden_gate_join_filter.noise" not in found
+            assert "public.hidden_gate_join_filter.closes_at" not in found
+            assert "public.hidden_gate_a.a_only" not in found and "public.hidden_gate_b.b_only" not in found
+            assert "public.hidden_gate_closed.hole" not in found
+            cur.execute("GRANT SELECT (id) ON public.hidden_gate_src TO orion_readonly")
+            granted_id = hidden()
+            assert "public.hidden_gate_src.secret" in granted_id
+            assert "public.hidden_gate_src.id" not in granted_id
+            cur.execute("REVOKE SELECT (id) ON public.hidden_gate_src FROM orion_readonly")
+            cur.execute("GRANT SELECT ON public.hidden_gate_src TO orion_readonly")
+            assert "public.hidden_gate_src.secret" not in hidden()
+            cur.execute("REVOKE SELECT ON public.hidden_gate_src FROM orion_readonly")
+            assert "public.hidden_gate_src.secret" in hidden()
+            cur.execute("""
+                SELECT table_name FROM information_schema.view_table_usage
+                 WHERE view_schema = 'public' AND view_name = 'hidden_gate_meta' AND table_schema = 'public'
+            """)
+            assert {row[0] for row in cur.fetchall()} == {"hidden_gate_src"}
+
+            cur.execute("CREATE VIEW orion_scope.hidden_gate_src AS SELECT id, body, secret FROM public.hidden_gate_src")
+            assert "public.hidden_gate_src.secret" not in hidden()
+            cur.execute("DROP VIEW orion_scope.hidden_gate_src")
+            cur.execute("REVOKE SELECT ON public.hidden_gate_meta FROM orion_readonly")
+            assert "public.hidden_gate_src.secret" not in hidden()
+    finally:
+        conn.rollback()
+        conn.close()

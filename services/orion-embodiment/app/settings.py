@@ -88,6 +88,9 @@ class Settings(BaseSettings):
     town_orion_propose_enabled: bool = Field(False, alias="EMBODIMENT_TOWN_ORION_PROPOSE_ENABLED")
     town_weather_provider_url: str = Field("", alias="EMBODIMENT_TOWN_WEATHER_PROVIDER_URL")
     town_weather_region: str = Field("", alias="EMBODIMENT_TOWN_WEATHER_REGION")
+    # Same coordinates the chat prompt already uses. Empty leaves this path off.
+    town_weather_lat: str = Field("", alias="ORION_SITUATION_WEATHER_LAT")
+    town_weather_lon: str = Field("", alias="ORION_SITUATION_WEATHER_LON")
     speech_enabled: bool = Field(False, alias="EMBODIMENT_SPEECH_ENABLED")
     speech_lane: str = Field("quick", alias="EMBODIMENT_SPEECH_LANE")
     # The actual LLM gateway route override for _request_utterance_quick (the

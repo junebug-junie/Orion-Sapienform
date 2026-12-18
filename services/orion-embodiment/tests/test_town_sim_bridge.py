@@ -473,6 +473,288 @@ async def test_weather_retries_when_retained_but_not_accepted(monkeypatch):
     assert len(publishes) == 1
 
 
+def _forecast_now(code: int, temp_f: float) -> dict:
+    from datetime import datetime, timezone
+
+    return {
+        "current": {
+            "time": datetime.now(timezone.utc).isoformat(),
+            "weather_code": code,
+            "temperature_2m": temp_f,
+        }
+    }
+
+
+@pytest.mark.asyncio
+async def test_weather_openmeteo_hot_is_retained_and_published(monkeypatch):
+    """Coordinates and no custom URL use the public forecast, not urlopen."""
+    from orion.embodiment import aitown_client
+    from orion.weather import openmeteo
+
+    b = _bridge(town_weather_lat="40.25", town_weather_lon="-105.50")
+    publishes = []
+    mutations = []
+    calls = []
+
+    def mutation(path, args):
+        mutations.append((path, args))
+        if path == "sim/mirror:retainSnapshot":
+            return {"ok": True, "created": True, "snapshotId": args["snapshotId"]}
+        raise AssertionError(path)
+
+    async def publish_mirror(request):
+        publishes.append(request)
+
+    def forecast(lat, lon, **kwargs):
+        calls.append((lat, lon, kwargs))
+        return _forecast_now(0, 90)
+
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    monkeypatch.setattr(b, "_publish_mirror", publish_mirror)
+    monkeypatch.setattr(openmeteo, "forecast", forecast)
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("urlopen")),
+    )
+    await b.weather_once()
+    assert calls[0][0] == 40.25
+    assert calls[0][1] == -105.50
+    assert calls[0][2]["temperature_unit"] == "fahrenheit"
+    assert calls[0][2]["tz"] == "UTC"
+    assert calls[0][2]["forecast_days"] == 1
+    assert any(path == "sim/mirror:retainSnapshot" for path, _ in mutations)
+    assert mutations[0][1]["fields"]["condition"] == "hot"
+    assert mutations[0][1]["region"] == "40.2500,-105.5000"
+    assert mutations[0][1]["providerUrl"] == "https://api.open-meteo.com/v1/forecast"
+    assert len(publishes) == 1
+    assert publishes[0].kind == "weather_spell"
+
+
+@pytest.mark.asyncio
+async def test_weather_openmeteo_mild_publishes_nothing(monkeypatch):
+    from orion.embodiment import aitown_client
+    from orion.weather import openmeteo
+
+    b = _bridge(town_weather_lat="40.25", town_weather_lon="-105.50")
+    mutations = []
+
+    def mutation(path, args):
+        mutations.append((path, args))
+        return {}
+
+    def forecast(lat, lon, **kwargs):
+        return _forecast_now(1, 70)
+
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    monkeypatch.setattr(openmeteo, "forecast", forecast)
+    await b.weather_once()
+    assert mutations == []
+
+
+@pytest.mark.asyncio
+async def test_weather_openmeteo_mild_logs_its_own_reason(monkeypatch, caplog):
+    from orion.weather import openmeteo
+
+    b = _bridge(town_weather_lat="40.25", town_weather_lon="-105.50")
+
+    def forecast(lat, lon, **kwargs):
+        return _forecast_now(1, 70)
+
+    monkeypatch.setattr(openmeteo, "forecast", forecast)
+    with caplog.at_level("INFO", logger="orion.embodiment.town_sim_bridge"):
+        await b.weather_once()
+    assert "town weather no spell reason=mild" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_weather_off_logs_when_coordinates_are_missing(caplog):
+    b = _bridge()
+    with caplog.at_level("INFO", logger="orion.embodiment.town_sim_bridge"):
+        await b.weather_once()
+        await b.weather_once()
+    assert caplog.text.count("town weather off; no coordinates") == 1
+
+
+@pytest.mark.asyncio
+async def test_weather_future_observation_logs_future(monkeypatch, caplog):
+    from datetime import datetime, timedelta, timezone
+
+    from orion.embodiment import aitown_client
+    from orion.weather import openmeteo
+
+    b = _bridge(town_weather_lat="40.25", town_weather_lon="-105.50")
+    mutations = []
+    ahead = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+
+    def mutation(path, args):
+        mutations.append((path, args))
+        return {}
+
+    def forecast(lat, lon, **kwargs):
+        return {"timezone": "GMT", "current": {"time": ahead, "weather_code": 0, "temperature_2m": 90.0}}
+
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    monkeypatch.setattr(openmeteo, "forecast", forecast)
+    with caplog.at_level("INFO", logger="orion.embodiment.town_sim_bridge"):
+        await b.weather_once()
+    assert mutations == []
+    assert "town weather observation rejected reason=future" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_weather_openmeteo_fetch_failure_publishes_nothing(monkeypatch):
+    from orion.embodiment import aitown_client
+    from orion.weather import openmeteo
+
+    b = _bridge(town_weather_lat="40.25", town_weather_lon="-105.50")
+    mutations = []
+
+    def mutation(path, args):
+        mutations.append((path, args))
+        return {}
+
+    def forecast(lat, lon, **kwargs):
+        raise TimeoutError("down")
+
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    monkeypatch.setattr(openmeteo, "forecast", forecast)
+    await b.weather_once()
+    assert mutations == []
+
+
+@pytest.mark.asyncio
+async def test_weather_daily_cap_skips_the_fetch(monkeypatch, caplog):
+    from orion.weather import openmeteo
+
+    b = _bridge(
+        town_weather_lat="40.25",
+        town_weather_lon="-105.50",
+        town_mirror_per_day=0,
+    )
+
+    def forecast(lat, lon, **kwargs):
+        raise AssertionError("fetch")
+
+    monkeypatch.setattr(openmeteo, "forecast", forecast)
+    with caplog.at_level("INFO", logger="orion.embodiment.town_sim_bridge"):
+        await b.weather_once()
+    assert "town weather skipped reason=cap count=0 parts=none" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_weather_url_without_region_does_not_use_the_forecast(monkeypatch, caplog):
+    from orion.weather import openmeteo
+
+    b = _bridge(
+        town_weather_provider_url="https://weather.example/obs",
+        town_weather_lat="40.25",
+        town_weather_lon="-105.50",
+    )
+
+    def forecast(lat, lon, **kwargs):
+        raise AssertionError("forecast")
+
+    monkeypatch.setattr(openmeteo, "forecast", forecast)
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("urlopen")),
+    )
+    with caplog.at_level("INFO", logger="orion.embodiment.town_sim_bridge"):
+        await b.weather_once()
+    assert "town weather off; url without region" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_refused_mirror_inject_does_not_spend_a_slot(monkeypatch):
+    from orion.embodiment import aitown_client
+    from orion.schemas.town_sim import TownSourceRefV1
+
+    b = _bridge()
+
+    def mutation(path, args):
+        assert path == "sim/events:inject"
+        return {"accepted": False, "reason": "refused"}
+
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    with pytest.raises(ValueError, match="refused"):
+        await b.inject(
+            _request(source="mirror", source_ref=TownSourceRefV1(kind="weather", id="snap-1")),
+            "orion-embodiment",
+        )
+    assert b._count("mirror") == 0
+    assert b._mirror_parts() == "none"
+
+
+@pytest.mark.asyncio
+async def test_accepted_mirror_inject_records_the_kind(monkeypatch):
+    from orion.embodiment import aitown_client
+    from orion.schemas.town_sim import TownSourceRefV1
+
+    b = _bridge()
+
+    def mutation(path, args):
+        return {"accepted": True, "eventId": "e1"}
+
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    await b.inject(
+        _request(source="mirror", source_ref=TownSourceRefV1(kind="weather", id="snap-1")),
+        "orion-embodiment",
+    )
+    assert b._count("mirror") == 1
+    assert b._mirror_parts() == "delivery=1"
+
+
+@pytest.mark.asyncio
+async def test_weather_custom_url_wins_over_coordinates(monkeypatch):
+    from orion.embodiment import aitown_client
+    from orion.weather import openmeteo
+
+    b = _bridge(
+        town_weather_provider_url="https://weather.example/obs",
+        town_weather_region="town",
+        town_weather_lat="40.25",
+        town_weather_lon="-105.50",
+    )
+    publishes = []
+
+    def mutation(path, args):
+        if path == "sim/mirror:retainSnapshot":
+            return {"ok": True, "created": True, "snapshotId": args["snapshotId"]}
+        raise AssertionError(path)
+
+    async def publish_mirror(request):
+        publishes.append(request)
+
+    def forecast(lat, lon, **kwargs):
+        raise AssertionError("forecast")
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            import json
+            from datetime import datetime, timezone
+
+            return json.dumps(
+                {
+                    "observed_at": datetime.now(timezone.utc).isoformat(),
+                    "condition": "cold",
+                }
+            ).encode()
+
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    monkeypatch.setattr(b, "_publish_mirror", publish_mirror)
+    monkeypatch.setattr(openmeteo, "forecast", forecast)
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: _Resp())
+    await b.weather_once()
+    assert len(publishes) == 1
+    assert publishes[0].title == "The town has cold weather."
+
+
 @pytest.mark.asyncio
 async def test_digest_publish_reaches_handle_inject(monkeypatch):
     """Digest retain → publish → own REQUEST handler → inject (self-delivery path)."""

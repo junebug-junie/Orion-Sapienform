@@ -14,6 +14,12 @@ from orion.core.bus.bus_schemas import BaseEnvelope
 from orion.core.bus.resilience import publish_with_reconnect, run_subscription
 from orion.embodiment import aitown_client
 from orion.embodiment import town_mirror
+from orion.embodiment.town_weather import (
+    forecast_skip_reason,
+    observation_from_forecast,
+    reject_reason,
+)
+from orion.weather import openmeteo
 from orion.schemas.town_sim import (
     TownSimEventRequestV1,
     TownSimEventResultV1,
@@ -49,6 +55,8 @@ class TownSimBridge:
         self.settings = worker._settings
         self.tasks: list[asyncio.Task] = []
         self._day_counts: dict[str, dict[str, int]] = {}
+        self._logged_weather_off = False
+        self._logged_weather_url_half = False
 
     def start(self) -> None:
         if not getattr(self.settings, "town_sim_enabled", False):
@@ -141,6 +149,8 @@ class TownSimBridge:
         if not result or not result.get("accepted"):
             raise ValueError((result or {}).get("reason") or "inject refused")
         self._bump(request.source)
+        if request.source == "mirror":
+            self._bump(f"mirror:{request.kind}")
         if request.quest:
             # Open a quest forecast slot (legal = success). State/beliefs for the
             # cortex call are attached at forecast() time from sim/state:snapshot.
@@ -426,7 +436,12 @@ class TownSimBridge:
         if request is None:
             return
         if self._count("mirror") >= int(getattr(self.settings, "town_mirror_per_day", 3)):
-            log.info("mirror daily cap reached; dropping digest %s", request.source_ref.id if request.source_ref else "")
+            log.info(
+                "mirror daily cap reached; dropping digest %s count=%s parts=%s",
+                request.source_ref.id if request.source_ref else "",
+                self._count("mirror"),
+                self._mirror_parts(),
+            )
             return
         # Retain digest provenance before inject. created:false = already mirrored.
         retained = await asyncio.to_thread(
@@ -453,25 +468,105 @@ class TownSimBridge:
             return
         await self._publish_mirror(request)
 
-    async def weather_once(self) -> None:
+    def _weather_coords(self) -> tuple[float, float] | None:
+        def coord(name: str) -> float | None:
+            text = str(getattr(self.settings, name, "") or "").strip()
+            if not text:
+                return None
+            try:
+                return float(text)
+            except ValueError:
+                return None
+
+        lat = coord("town_weather_lat")
+        lon = coord("town_weather_lon")
+        if lat is None or lon is None:
+            return None
+        return lat, lon
+
+    def _weather_observation(self) -> tuple[dict, str, str] | None:
+        """Public observation plus the provider and region labels.
+
+        A configured URL is the old path. Otherwise use the chat forecast
+        coordinates. Mild hours and a failed fetch return None.
+        """
         url = str(getattr(self.settings, "town_weather_provider_url", "") or "").strip()
         region = str(getattr(self.settings, "town_weather_region", "") or "").strip()
-        if not url or not region:
-            return
-        if self._count("mirror") >= int(getattr(self.settings, "town_mirror_per_day", 3)):
-            return
-        import urllib.request
+        if url and not region:
+            if not self._logged_weather_url_half:
+                log.info("town weather off; url without region")
+                self._logged_weather_url_half = True
+            return None
+        if url and region:
+            import urllib.request
+            try:
+                with urllib.request.urlopen(url, timeout=10) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+            except Exception:
+                log.info("town weather fetch failed", exc_info=True)
+                return None
+            if not isinstance(body, dict):
+                return None
+            return body, url, region
+        coords = self._weather_coords()
+        if coords is None:
+            if not self._logged_weather_off:
+                log.info("town weather off; no coordinates")
+                self._logged_weather_off = True
+            return None
+        lat, lon = coords
         try:
-            with urllib.request.urlopen(url, timeout=10) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
+            payload = openmeteo.forecast(
+                lat, lon,
+                current=("temperature_2m", "weather_code"),
+                tz="UTC",
+                timeout=10,
+                temperature_unit="fahrenheit",
+                forecast_days=1,
+            )
         except Exception:
             log.info("town weather fetch failed", exc_info=True)
+            return None
+        body = observation_from_forecast(payload if isinstance(payload, dict) else {})
+        if body is None:
+            log.info(
+                "town weather no spell reason=%s",
+                forecast_skip_reason(payload if isinstance(payload, dict) else {}),
+            )
+            return None
+        if not region:
+            region = f"{lat:.4f},{lon:.4f}"
+        return body, openmeteo.FORECAST_URL, region
+
+    def _mirror_parts(self) -> str:
+        bucket = self._day_counts.get(self._game_day(), {})
+        parts = [
+            f"{key.split(':', 1)[1]}={value}"
+            for key, value in sorted(bucket.items())
+            if key.startswith("mirror:")
+        ]
+        return ",".join(parts) or "none"
+
+    async def weather_once(self) -> None:
+        count = self._count("mirror")
+        if count >= int(getattr(self.settings, "town_mirror_per_day", 3)):
+            log.info(
+                "town weather skipped reason=cap count=%s parts=%s",
+                count,
+                self._mirror_parts(),
+            )
             return
-        if not isinstance(body, dict):
+        found = self._weather_observation()
+        if found is None:
             return
+        body, provider, region = found
         world_id = self.worker._world_id or "default"
-        built = town_mirror.weather_request(body, world_id, url, region)
+        built = town_mirror.weather_request(body, world_id, provider, region)
         if built is None:
+            log.info(
+                "town weather observation rejected reason=%s",
+                reject_reason(body) or "unknown",
+            )
             return
         request, snapshot = built
         retained = await asyncio.to_thread(

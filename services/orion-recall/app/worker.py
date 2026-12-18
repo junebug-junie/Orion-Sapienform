@@ -2070,23 +2070,29 @@ def _ensure_telemetry_schema(cur: Any) -> None:
     try:
         cur.execute("SET lock_timeout = '2s'")
         cur.execute("SET statement_timeout = '5s'")
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS recall_telemetry (
-                id uuid primary key,
-                corr_id text,
-                session_id text,
-                node_id text,
-                verb text,
-                profile text,
-                query text,
-                selected_ids jsonb,
-                backend_counts jsonb,
-                latency_ms integer,
-                created_at timestamptz default now()
+        # CREATE TABLE IF NOT EXISTS still needs CREATE on the schema when the
+        # table already exists. orion_recall does not have it. ALTER below
+        # still runs only for columns that are missing.
+        cur.execute("SELECT to_regclass('public.recall_telemetry')")
+        relation = cur.fetchone()
+        if relation is None or relation[0] is None:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS recall_telemetry (
+                    id uuid primary key,
+                    corr_id text,
+                    session_id text,
+                    node_id text,
+                    verb text,
+                    profile text,
+                    query text,
+                    selected_ids jsonb,
+                    backend_counts jsonb,
+                    latency_ms integer,
+                    created_at timestamptz default now()
+                )
+                """
             )
-            """
-        )
         cur.execute(
             "SELECT column_name FROM information_schema.columns "
             "WHERE table_schema = current_schema() AND table_name = 'recall_telemetry'"

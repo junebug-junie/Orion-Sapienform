@@ -1,7 +1,8 @@
 """Swing 2 role SQL matches the registry, and five readers stop shipping a superuser URL.
 
-The SQL files are hand-applied. They are not applied by this test. The ceiling drops from 23 to 18
-because these five .env_example files lose postgresql://postgres:.
+The SQL files are hand-applied. They are not applied by this test. These five .env_example files
+lost postgresql://postgres:. A later swing lowers the ceiling further; this test only checks that
+these five stay off it and that the count matches the registry.
 """
 from __future__ import annotations
 
@@ -163,7 +164,7 @@ def test_tables_the_scanner_cannot_see_are_still_granted() -> None:
         assert f"GRANT SELECT ON {table} TO {role};" in code
 
 
-def test_the_ceiling_is_18_and_these_five_files_are_off_it() -> None:
+def test_these_five_files_stay_off_the_ceiling() -> None:
     doc = yaml.safe_load(HOST_REACH.read_text(encoding="utf-8"))
     listed = subprocess.run(
         ["git", "ls-files", "*.env_example"], cwd=REPO, check=True, capture_output=True, text=True,
@@ -172,8 +173,7 @@ def test_the_ceiling_is_18_and_these_five_files_are_off_it() -> None:
         rel for rel in listed.stdout.splitlines()
         if "postgresql://postgres:" in (REPO / rel).read_text(encoding="utf-8")
     ]
-    assert len(files) == 18
-    assert doc["superuser_dsn_ceiling"]["count"] == 18
+    assert len(files) == doc["superuser_dsn_ceiling"]["count"]
     assert ".env_example" in files
     for service in SERVICES:
         assert f"services/{service}/.env_example" not in files

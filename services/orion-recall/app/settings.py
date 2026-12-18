@@ -78,7 +78,7 @@ class Settings(BaseSettings):
 
     # ── Postgres / SQL ────────────────────────────────────────────────
     RECALL_PG_DSN: str = Field(
-        default="postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney",
+        default="postgresql://orion_recall:@orion-athena-sql-db:5432/conjourney",
         validation_alias=AliasChoices("RECALL_PG_DSN", "POSTGRES_URI", "POSTGRES_DSN"),
     )
 

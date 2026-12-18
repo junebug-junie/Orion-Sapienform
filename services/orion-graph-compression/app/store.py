@@ -15,7 +15,22 @@ class CompressionStore:
         self._engine: Engine = create_engine(postgres_uri, pool_pre_ping=True)
 
     def ensure_tables(self) -> None:
+        # CREATE TABLE IF NOT EXISTS still needs CREATE on the schema when the
+        # table already exists. orion_graph_compression does not have it.
+        names = ("stale_queue", "compression_artifacts", "compression_jobs")
         with self._engine.begin() as conn:
+            if self._engine.dialect.name == "postgresql":
+                missing = False
+                for name in names:
+                    found = conn.execute(
+                        text("SELECT to_regclass(:rel)"),
+                        {"rel": f"public.{name}"},
+                    ).scalar()
+                    if found is None:
+                        missing = True
+                        break
+                if not missing:
+                    return
             conn.execute(text("""
                 CREATE TABLE IF NOT EXISTS stale_queue (
                     id SERIAL PRIMARY KEY,

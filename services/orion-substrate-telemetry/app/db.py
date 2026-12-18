@@ -67,6 +67,12 @@ LIMIT $2::int;
 
 
 async def ensure_schema(conn: asyncpg.Connection) -> None:
+    # CREATE TABLE IF NOT EXISTS and CREATE INDEX IF NOT EXISTS need ownership
+    # when the object already exists. orion_substrate_telemetry does not have it.
+    table = await conn.fetchval("SELECT to_regclass('public.substrate_tier_outcomes_events')")
+    index = await conn.fetchval("SELECT to_regclass('public.idx_substrate_tier_corr_received')")
+    if table is not None and index is not None:
+        return
     await conn.execute(CREATE_TABLE_SQL)
 
 

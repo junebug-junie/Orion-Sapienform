@@ -32,7 +32,36 @@ PRIV_ORDER = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", 
 SQL_DATE = "2026-12-11"
 
 
+# orion-recall's .env_example already uses RECALL_PG_DSN as the superuser URL.
+# A second key is what the env check can add. --force-keys would overwrite the
+# live superuser URL (the swing 2 lesson).
+_PG_DSN_ENV_KEY = {
+    "orion-recall": "RECALL_SERVICE_PG_DSN",
+}
+
+# These fourteen still had postgresql://postgres: in their own .env_example.
+# topic-foundry, sql-writer, hub, and the root file are swing 4.
+SWING3_SERVICES = frozenset({
+    "orion-attention-runtime",
+    "orion-cortex-exec",
+    "orion-cortex-orch",
+    "orion-dream",
+    "orion-field-digester",
+    "orion-graph-compression",
+    "orion-graphiti-adapter",
+    "orion-memory-crystallizer",
+    "orion-mind",
+    "orion-recall",
+    "orion-social-memory",
+    "orion-substrate-runtime",
+    "orion-substrate-telemetry",
+    "orion-thought",
+})
+
+
 def pg_dsn_env_key(service: str) -> str:
+    if service in _PG_DSN_ENV_KEY:
+        return _PG_DSN_ENV_KEY[service]
     short = service.removeprefix("orion-").replace("-", "_").upper()
     return f"{short}_PG_DSN"
 
@@ -126,6 +155,17 @@ def render_role_sql(reg: dict[str, Any], service: str) -> str:
             "-- This role gets SELECT on the reads in config/integration/postgres_table_writers.yaml.\n"
             "-- No INSERT, UPDATE, DELETE, or CREATE. It is not a member of orion_readonly.\n"
             "-- tests/test_d1_swing2_role_sql.py keeps this file equal to the registry.\n"
+        )
+    elif service in SWING3_SERVICES:
+        story = (
+            f"-- D1 swing 3: {service} logs in as {role}.\n"
+            "-- Spec: docs/superpowers/specs/2026-12-06-orion-per-service-postgres-roles-d1-design.md\n"
+            "--\n"
+            "-- The service .env_example used to hold a Postgres superuser URL.\n"
+            "-- This role gets the privileges in config/integration/postgres_table_writers.yaml\n"
+            "-- (its tables, shared tables it writes, and SELECT on reads). No CREATE on any schema.\n"
+            "-- tests/test_d1_swing3_role_sql.py keeps this file equal to the registry.\n"
+            "-- Hand-applied. This file does not create the role by itself.\n"
         )
     else:
         story = (

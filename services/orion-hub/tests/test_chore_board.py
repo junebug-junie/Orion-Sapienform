@@ -91,6 +91,9 @@ def test_assemble_tells_the_truth_about_what_is_not_running():
     assert "two hours" in body["not_running"]
     assert "one email" in body["not_running"]
     assert [col["id"] for col in body["columns"]] == ["open", "chosen", "working", "review", "blocked", "done"]
+    done = next(col for col in body["columns"] if col["id"] == "done")
+    assert done["detail"] == "A merged pull request shows up here."
+    assert "not marked done" not in done["detail"]
     for col in body["columns"]:
         assert not col["detail"].startswith("Empty.")
         assert "not running yet" not in col["detail"]

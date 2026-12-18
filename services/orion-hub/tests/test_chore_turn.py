@@ -52,13 +52,17 @@ def _issues():
     ], None)
 
 
-def _client(redis, *, writer=None):
+def _client(redis, *, writer=None, pull_reader=None, issue_reader=None, lister=None):
     app = FastAPI()
     app.state.chore_redis = redis
-    app.state.chore_lister = _issues
+    app.state.chore_lister = lister or _issues
     app.state.chore_clock = lambda: NOW
     if writer is not None:
         app.state.chore_event_writer = writer
+    if pull_reader is not None:
+        app.state.chore_pull_reader = pull_reader
+    if issue_reader is not None:
+        app.state.chore_issue_reader = issue_reader
     app.include_router(chore_routes.router)
     return TestClient(app), redis
 
@@ -187,6 +191,7 @@ def test_paint_puts_a_working_card_in_working_and_the_page_filters_by_column():
     js = JS.read_text()
     assert '(card.column || "open") === col.id' in js
     assert 'col.id === "open" && drag' in js
+    assert "issueHref(card.pr)" in js
     assert "/api/chores/lived" not in js
     assert 'actor: "orion"' not in js
 
@@ -498,3 +503,234 @@ def test_a_lost_review_event_does_not_save_the_column():
     assert result.status == "unavailable"
     assert PROGRESS_KEY not in store.values
     assert result.detail == "the chore event was not stored"
+
+
+PR = "https://github.com/junebug-junie/Orion-Sapienform/pull/5425"
+MERGED_AT = "2026-12-18T16:36:24Z"
+
+
+def _review_progress(*, title="Let Prime take a chore"):
+    progress = turn.empty_progress()
+    card = {
+        "column": "review",
+        "emailed": False,
+        "pr": PR,
+        "act_id": "act-1",
+        "url": "https://github.com/junebug-junie/Orion-Sapienform/issues/4991",
+    }
+    if title:
+        card["title"] = title
+    progress["cards"] = {"4991": card}
+    return progress
+
+
+def test_a_merged_pull_request_moves_the_card_to_done_once():
+    progress = _review_progress()
+    assert turn.reviews_to_check(progress) == [{"issue": 4991, "url": PR}]
+    assert turn.pull_coords(PR) == ("junebug-junie", "Orion-Sapienform", 5425)
+    assert turn.pull_coords("https://github.com/junebug-junie/Orion-Sapienform/issues/4991") is None
+    assert turn.merged_at_of({"merged_at": MERGED_AT, "state": "closed", "merged": True}) == MERGED_AT
+    assert turn.merged_at_of({"merged_at": None, "state": "closed", "merged": False}) is None
+    assert turn.merged_at_of({"state": "open", "merged": False}) is None
+    assert turn.merged_at_of({"merged": True}) is None
+    assert turn.denver_day_of_merge("2026-12-19T08:00:00Z", fallback=TODAY) == "2026-12-19"
+    assert turn.denver_day_of_merge("not a time", fallback=TODAY) == TODAY
+    moved = turn.note_merged(progress, 4991, day=TODAY, pr_url=PR, merged_at=MERGED_AT)
+    card = moved["cards"]["4991"]
+    assert card["column"] == "done"
+    assert card["done_day"] == TODAY
+    assert card.get("done_event") is not True
+    assert turn.unwritten_done(moved)[0]["day"] == TODAY
+    later = turn.note_merged(moved, 4991, day="2026-12-19", pr_url=PR, merged_at=MERGED_AT)
+    assert later["cards"]["4991"]["done_day"] == TODAY
+    marked = turn.mark_done_event(moved, 4991)
+    assert turn.unwritten_done(marked) == []
+    assert turn.reviews_to_check(marked) == []
+    stored = turn.progress_from_raw(turn.dump_progress(marked))
+    assert stored["cards"]["4991"]["done_event"] is True
+    assert stored["cards"]["4991"]["title"] == "Let Prime take a chore"
+    stayed, quiet = turn.apply_reply(marked, 4991, {"kind": "pr", "url": PR})
+    assert quiet is None and stayed["cards"]["4991"]["column"] == "done"
+    blocked, _quiet = turn.apply_reply(marked, 4991, {"kind": "blocked"}, emailed=True)
+    assert blocked["cards"]["4991"]["column"] == "done"
+    held = turn.empty_progress()
+    held["cards"] = {"4991": {"column": "working", "emailed": False, "pr": PR}}
+    assert turn.note_merged(
+        held, 4991, day=TODAY, pr_url=PR, merged_at=MERGED_AT)["cards"]["4991"]["column"] == "working"
+    assert turn.reviews_to_check(held) == []
+    outside = turn.done_cards_outside([], marked, repo="junebug-junie/Orion-Sapienform")
+    assert outside[0]["column"] == "done"
+    assert outside[0]["title"] == "Let Prime take a chore"
+    assert outside[0]["number"] == 4991
+    assert turn.done_cards_outside([{"number": 4991}], marked, repo="") == []
+    row = {"event_id": "chore:2026-12-18:4991:done", "occurred_at": NOW,
+           "payload_json": {"verdict": "done", "issue": 4991, "day": TODAY, "pr_url": PR},
+           "label": "done issue #4991"}
+    event = temporal_sources.chore(row)
+    assert event is not None and event.verdict == "done"
+    assert event.event_id == "chore:2026-12-18:4991:done"
+
+
+def test_reading_the_board_marks_a_merged_pull_request_done_once():
+    redis = FakeRedis({PROGRESS_KEY: turn.dump_progress(_review_progress())})
+    seen = []
+    calls = []
+
+    def writer(body):
+        seen.append(body)
+        return True
+
+    def pulls(url):
+        calls.append(url)
+        return MERGED_AT
+
+    client, redis = _client(redis, writer=writer, pull_reader=pulls)
+    board = client.get("/api/chores").json()
+    done = [card for card in board["cards"] if card["number"] == 4991]
+    assert len(done) == 1
+    assert done[0]["column"] == "done"
+    assert done[0]["title"] == "Let Prime take a chore"
+    assert done[0]["pr"] == PR
+    assert 4991 not in board["prime_order"]
+    assert turn.decide(board, today=TODAY, chore_open=False) != 4991
+    assert seen[0]["verdict"] == "done"
+    assert seen[0]["event_id"] == "chore:2026-12-18:4991:done"
+    assert seen[0]["payload"]["pr_url"] == PR
+    assert seen[0]["payload"]["act_id"] == "act-1"
+    detail = next(col["detail"] for col in board["columns"] if col["id"] == "done")
+    assert "not marked done" not in detail
+    client.get("/api/chores")
+    assert len(seen) == 1
+    assert calls == [PR]
+
+
+def test_a_closed_pull_request_that_did_not_merge_stays_in_review():
+    redis = FakeRedis({PROGRESS_KEY: turn.dump_progress(_review_progress())})
+    seen = []
+
+    def writer(body):
+        seen.append(body)
+        return True
+
+    client, redis = _client(redis, writer=writer, pull_reader=lambda _url: "")
+    board = client.get("/api/chores").json()
+    assert [card for card in board["cards"] if card["number"] == 4991] == []
+    stored = turn.progress_from_raw(redis.values[PROGRESS_KEY])
+    assert stored["cards"]["4991"]["column"] == "review"
+    assert seen == []
+
+
+def test_a_github_miss_leaves_the_review_card_where_it_is():
+    redis = FakeRedis({PROGRESS_KEY: turn.dump_progress(_review_progress())})
+    seen = []
+    client, redis = _client(
+        redis, writer=lambda body: seen.append(body) or True, pull_reader=lambda _url: None)
+    assert client.get("/api/chores").status_code == 200
+    stored = turn.progress_from_raw(redis.values[PROGRESS_KEY])
+    assert stored["cards"]["4991"]["column"] == "review"
+    assert seen == []
+
+    def boom(_url):
+        raise RuntimeError("github down")
+
+    down, down_store = _client(
+        FakeRedis({PROGRESS_KEY: turn.dump_progress(_review_progress())}),
+        writer=lambda body: seen.append(body) or True, pull_reader=boom)
+    assert down.get("/api/chores").status_code == 200
+    assert turn.progress_from_raw(down_store.values[PROGRESS_KEY])["cards"]["4991"]["column"] == "review"
+
+
+def test_a_merged_issue_that_left_the_list_keeps_the_title_github_still_has():
+    bare = _review_progress(title="")
+    redis = FakeRedis({PROGRESS_KEY: turn.dump_progress(bare)})
+    seen = []
+    faces = []
+
+    def writer(body):
+        seen.append(body)
+        return True
+
+    def issue_face(number):
+        faces.append(number)
+        return {"title": "Closed chore", "url": "https://github.com/junebug-junie/Orion-Sapienform/issues/4991"}
+
+    client, redis = _client(
+        redis, writer=writer, pull_reader=lambda _url: MERGED_AT, issue_reader=issue_face)
+    board = client.get("/api/chores").json()
+    done = [card for card in board["cards"] if card["number"] == 4991]
+    assert done[0]["column"] == "done"
+    assert done[0]["title"] == "Closed chore"
+    assert faces == [4991]
+    assert seen[0]["event_id"] == "chore:2026-12-18:4991:done"
+    client.get("/api/chores")
+    assert faces == [4991]
+    assert len(seen) == 1
+
+
+def test_an_open_issue_whose_pull_request_merged_leaves_the_open_column():
+    def lister():
+        issues, err = _issues()
+        return issues + [{
+            "number": 4991, "title": "From the list",
+            "url": "https://github.com/junebug-junie/Orion-Sapienform/issues/4991",
+            "labels": [], "updatedAt": "2026-12-18T12:00:00Z",
+        }], err
+
+    redis = FakeRedis({PROGRESS_KEY: turn.dump_progress(_review_progress(title=""))})
+    seen = []
+
+    def issue_face(_number):
+        raise AssertionError("the open list already has the title")
+
+    client, _redis = _client(
+        redis, writer=lambda body: seen.append(body) or True, pull_reader=lambda _url: MERGED_AT,
+        issue_reader=issue_face, lister=lister)
+    board = client.get("/api/chores").json()
+    done = [card for card in board["cards"] if card["number"] == 4991]
+    assert done[0]["column"] == "done"
+    assert done[0]["title"] == "From the list"
+    assert 4991 in board["prime_order"]
+    assert turn.decide(board, today=TODAY, chore_open=False) != 4991
+    assert len(seen) == 1
+
+
+def test_a_merge_check_does_not_drop_a_card_written_while_github_was_reading():
+    redis = FakeRedis({PROGRESS_KEY: turn.dump_progress(_review_progress())})
+
+    def pulls(_url):
+        current = turn.progress_from_raw(redis.values[PROGRESS_KEY])
+        current["cards"]["10"] = {"column": "working", "emailed": False, "act_id": "act-10"}
+        redis.values[PROGRESS_KEY] = turn.dump_progress(current)
+        return MERGED_AT
+
+    client, redis = _client(redis, writer=lambda body: True, pull_reader=pulls)
+    client.get("/api/chores")
+    stored = turn.progress_from_raw(redis.values[PROGRESS_KEY])
+    assert stored["cards"]["4991"]["column"] == "done"
+    assert stored["cards"]["4991"]["done_event"] is True
+    assert stored["cards"]["10"]["column"] == "working"
+    assert stored["cards"]["10"]["act_id"] == "act-10"
+
+
+def test_a_lost_done_event_is_tried_again_without_asking_github():
+    calls = []
+
+    def pulls(url):
+        calls.append(url)
+        return MERGED_AT
+
+    redis = FakeRedis({PROGRESS_KEY: turn.dump_progress(_review_progress())})
+    missed, store = _client(redis, writer=lambda _body: False, pull_reader=pulls)
+    first = missed.get("/api/chores").json()
+    assert [card["column"] for card in first["cards"] if card["number"] == 4991] == ["done"]
+    naked = turn.progress_from_raw(store.values[PROGRESS_KEY])
+    assert naked["cards"]["4991"]["column"] == "done"
+    assert naked["cards"]["4991"].get("done_event") is not True
+    assert calls == [PR]
+    seen = []
+    recovered, store = _client(store, writer=lambda body: seen.append(body) or True, pull_reader=pulls)
+    recovered.get("/api/chores")
+    assert len(seen) == 1
+    assert seen[0]["verdict"] == "done"
+    assert calls == [PR]
+    assert turn.progress_from_raw(store.values[PROGRESS_KEY])["cards"]["4991"]["done_event"] is True

@@ -3,7 +3,9 @@
 GET /api/chores
     The 100 most recently updated open issues, Juniper's order, Orion's order,
     and the order Prime would see (Orion's ranked issues first). Card columns
-    come from the progress string.
+    come from the progress string. A review card whose stored pull request
+    has merged moves to Done. A closed pull request that did not merge stays
+    in review. If that read fails, the card stays in review.
 
 PUT /api/chores/order
     {"actor": "juniper", "issue_numbers": [int, ...]}
@@ -44,12 +46,23 @@ from orion.chores.board import (
 )
 from orion.chores.turn import (
     denver_day,
+    denver_day_of_merge,
+    done_cards_outside,
     dump_progress,
     empty_progress,
+    mark_done_event,
     mark_rank_event,
+    merged_at_of,
+    merged_when,
     note_lived,
+    note_merged,
+    overlay_settled,
     paint,
     progress_from_raw,
+    pull_coords,
+    remember_faces,
+    reviews_to_check,
+    unwritten_done,
     unwritten_taken,
 )
 from scripts.chore_events import write_chore_event
@@ -98,6 +111,38 @@ async def fetch_issue_page(repo: str, token: str, page: int = 1) -> tuple[int, A
                     "direction": "desc", "page": page},
         )
         return resp.status_code, resp.json()
+
+
+async def fetch_pull(owner: str, repo: str, number: int, token: str) -> tuple[int, Any]:
+    """One pull request. ``merged_at`` is set only after it merges."""
+    import httpx
+
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "orion-hub"}
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        resp = await client.get(
+            f"https://api.github.com/repos/{owner}/{repo}/pulls/{int(number)}", headers=headers)
+        try:
+            body = resp.json()
+        except Exception:  # noqa: BLE001 — a non-JSON body is an unread pull request
+            body = None
+        return resp.status_code, body
+
+
+async def fetch_one_issue(repo: str, number: int, token: str) -> tuple[int, Any]:
+    """One issue, open or closed, so a merged chore can keep its title."""
+    import httpx
+
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "orion-hub"}
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        resp = await client.get(
+            f"https://api.github.com/repos/{repo}/issues/{int(number)}", headers=headers)
+        try:
+            body = resp.json()
+        except Exception:  # noqa: BLE001
+            body = None
+        return resp.status_code, body
 
 
 async def list_open_issues(repo: str) -> tuple[list[dict[str, Any]], Optional[str]]:
@@ -227,14 +272,150 @@ async def _retry_taken_row(request: Request, progress: dict[str, Any]) -> dict[s
     return progress
 
 
+def _face_pair(result: Any) -> Optional[tuple[str, str]]:
+    if not isinstance(result, dict):
+        return None
+    title = str(result.get("title") or "").strip()[:300]
+    url = str(result.get("url") or result.get("html_url") or "").strip()[:500]
+    if url and not url.startswith("https://github.com/"):
+        url = ""
+    if not title and not url:
+        return None
+    return title, url
+
+
+async def _ask_merged_at(request: Request, url: str) -> Optional[str]:
+    """A timestamp, ``""`` when GitHub says it is not merged, or None when unread.
+
+    None leaves the card in review. An empty string does too. Only a timestamp moves it.
+    """
+    reader = getattr(request.app.state, "chore_pull_reader", None)
+    if reader is not None:
+        try:
+            result = reader(url)
+            if hasattr(result, "__await__"):
+                result = await result
+        except Exception as exc:  # noqa: BLE001 — a bad reader is an unread pull request
+            logger.warning("chore_pr_unread err=%s", type(exc).__name__)
+            return None
+        if result is None or result == "":
+            return result
+        if isinstance(result, str) and merged_when(result) is not None:
+            return result.strip()[:40]
+        return None
+    coords = pull_coords(url)
+    if coords is None:
+        return None
+    token = _token()
+    if not token:
+        logger.warning("chore_pr_unread reason=no_token")
+        return None
+    owner, repo, number = coords
+    try:
+        status, payload = await fetch_pull(owner, repo, number, token)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("chore_pr_unread err=%s", type(exc).__name__)
+        return None
+    if status != 200:
+        logger.warning("chore_pr_unread http=%s", status)
+        return None
+    found = merged_at_of(payload)
+    return found if found else ""
+
+
+async def _closed_issue_face(request: Request, number: int) -> Optional[tuple[str, str]]:
+    """Title and URL for an issue that has already left the open list. None when unread."""
+    reader = getattr(request.app.state, "chore_issue_reader", None)
+    if reader is not None:
+        try:
+            result = reader(number)
+            if hasattr(result, "__await__"):
+                result = await result
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chore_issue_unread err=%s", type(exc).__name__)
+            return None
+        return _face_pair(result)
+    from scripts.session_pr_backfill import _REPO_RE
+
+    repo = _repo()
+    if not _REPO_RE.fullmatch(repo or ""):
+        return None
+    token = _token()
+    if not token:
+        return None
+    try:
+        status, payload = await fetch_one_issue(repo, number, token)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("chore_issue_unread err=%s", type(exc).__name__)
+        return None
+    if status != 200 or not isinstance(payload, dict):
+        logger.warning("chore_issue_unread http=%s", status)
+        return None
+    return _face_pair(payload)
+
+
+async def _settle_merged(request: Request, progress: dict[str, Any],
+                         issues: list[dict[str, Any]]) -> dict[str, Any]:
+    """Move each review card whose pull request has merged, and write the done row once."""
+    before = progress
+    progress = remember_faces(progress, issues)
+    today = denver_day(_now(request))
+    for item in reviews_to_check(progress):
+        merged_at = await _ask_merged_at(request, item["url"])
+        if not merged_at:
+            continue
+        day = denver_day_of_merge(merged_at, fallback=today)
+        progress = note_merged(
+            progress, item["issue"], day=day, pr_url=item["url"], merged_at=merged_at)
+        card = (progress.get("cards") or {}).get(str(item["issue"])) or {}
+        if not card.get("title"):
+            face = await _closed_issue_face(request, item["issue"])
+            if face:
+                progress = remember_faces(progress, [{
+                    "number": item["issue"], "title": face[0], "url": face[1]}])
+    writer = getattr(request.app.state, "chore_event_writer", None)
+    now = _now(request)
+    for pending in unwritten_done(progress):
+        when = merged_when(str(pending.get("merged_at") or ""), fallback=now) or now
+        wrote = write_chore_event(
+            issue=pending["issue"], verdict="done", day=pending["day"], occurred_at=when,
+            act_id=pending.get("act_id"), pr_url=pending.get("pr_url"), label=pending.get("label"),
+            writer=writer)
+        if wrote:
+            progress = mark_done_event(progress, pending["issue"])
+        else:
+            logger.warning("chore_done_event_unwritten issue=%s", pending["issue"])
+    redis = _redis(request)
+    if redis is None or dump_progress(before) == dump_progress(progress):
+        return progress
+    try:
+        stored = progress_from_raw(await redis.get(PROGRESS_KEY))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("chore_done_unread err=%s", type(exc).__name__)
+        return progress
+    settled = overlay_settled(stored, before, progress)
+    if dump_progress(settled) == dump_progress(stored):
+        return settled
+    try:
+        await redis.set(PROGRESS_KEY, dump_progress(settled))
+    except Exception as exc:  # noqa: BLE001 — the next read tries the row again
+        logger.warning("chore_done_unwritten err=%s", type(exc).__name__)
+    return settled
+
+
 @router.get("")
 async def get_board(request: Request) -> dict[str, Any]:
     issues, issues_error = await _issues(request)
     state, order_error = await _load(request)
     state["progress"] = await _retry_taken_row(request, state["progress"])
+    state["progress"] = await _settle_merged(request, state["progress"], issues)
     body = assemble(issues, juniper_order=state["juniper_order"], orion_order=state["orion_order"],
                     issues_error=issues_error, order_error=order_error)
-    return paint(body, state["progress"], today=denver_day(_now(request)))
+    painted = paint(body, state["progress"], today=denver_day(_now(request)))
+    extras = done_cards_outside(issues, state["progress"], repo=_repo())
+    if extras:
+        painted["cards"] = list(painted["cards"]) + extras
+    return painted
 
 
 @router.post("/lived")

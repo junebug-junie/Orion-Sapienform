@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-VERDICTS = ("offered", "refused", "taken", "review", "blocked")
+VERDICTS = ("offered", "refused", "taken", "review", "blocked", "done")
 SUBJECT_REF = "orion:chores"
 EVENT_PREFIX = "chore:"
 

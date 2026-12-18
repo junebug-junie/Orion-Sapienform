@@ -258,6 +258,8 @@ def _pronoun_reader(max_lines: int = 4):
     ("what are her pronouns", "her"),
     ("what are his pronouns", "his"),
     ("what are my wife's pronouns", "wife's"),
+    ("what are her preferred pronouns", "her"),
+    ("what are my wife's preferred pronouns", "wife's"),
 ])
 def test_a_relation_query_with_no_name_does_not_take_their_slot(no_dense, query, cue):
     _pool, _others, reader = _pronoun_reader()
@@ -293,6 +295,21 @@ def test_a_reserved_row_the_serving_gate_drops_is_not_reported_as_reserved(no_de
     assert tr["own_claim_blocked"] == "recheck_dropped" and "own_claim_reserved" not in tr
 
 
+def test_a_failed_recheck_is_not_reported_as_a_gate_drop(no_dense):
+    pool, _others, reader = _pronoun_reader()
+    asyncio.run(reader.know("pronouns"))  # snapshot loaded
+
+    async def broken(*_a, **_k):
+        raise ValueError("serving gate down")
+
+    pool.fetch = broken
+    got = asyncio.run(reader.recall("pronouns", min_query_tokens=1, rewrite=False))
+    assert got.chosen == []
+    assert "own_claim_reserved" not in got.debug
+    assert got.debug.get("own_claim_blocked") == "not_served"
+    assert got.debug.get("own_claim_dropped") == "person_fact:f-self"
+
+
 def test_settle_own_claim_keeps_a_row_that_reached_the_turn():
     from app.lived_memory import Scored, settle_own_claim
     own = store.record_from_row("person_fact", _row("f-self", "they/them", purpose="pronouns", label="Orion",
@@ -301,7 +318,10 @@ def test_settle_own_claim_keeps_a_row_that_reached_the_turn():
     settle_own_claim(debug, [Scored(rec=own, fit=0.0, score=1.0, lexical=1.0)])
     assert debug == {"own_claim_reserved": own.doc_id}
     settle_own_claim(debug, [])
-    assert debug["own_claim_blocked"] == "recheck_dropped" and "own_claim_reserved" not in debug
+    assert debug["own_claim_blocked"] == "not_served" and "own_claim_reserved" not in debug
+    debug = {"own_claim_reserved": own.doc_id, "recheck_dropped": [own.doc_id]}
+    settle_own_claim(debug, [])
+    assert debug["own_claim_blocked"] == "recheck_dropped"
 
 
 def test_serving_sql_excludes_superseded_rejected_and_expired_memories():

@@ -604,16 +604,29 @@ def other_person_cue(query: str, category: set[str], mine: set[str]) -> str:
     Orion's PR #5467 review, question 1.
     """
     words = _TOKEN.findall(query or "")
-    for prev, word in zip(words, words[1:]):
-        if not (set(tokenize(word)) & category):
-            continue
-        p = prev.lower().replace("’", "'")
+
+    def cue_of(word: str) -> str:
+        p = word.lower().replace("’", "'")
         if p in _OTHER_POSSESSORS:
             return p
         if p.endswith("'s") or p.endswith("s'"):
             stem = p[:-2] if p.endswith("'s") else p[:-1]
             if stem and stem not in mine:
                 return p
+        return ""
+
+    for j, word in enumerate(words):
+        if j == 0 or not (set(tokenize(word)) & category):
+            continue
+        cue = cue_of(words[j - 1])
+        if cue:
+            return cue
+        # One describing word may sit between: "her preferred pronouns".
+        # A stopword there ("your", "the") ends the look-back.
+        if j >= 2 and tokenize(words[j - 1]) and not (set(tokenize(words[j - 1])) & mine):
+            cue = cue_of(words[j - 2])
+            if cue:
+                return cue
     return ""
 
 
@@ -639,7 +652,10 @@ def settle_own_claim(debug: Dict[str, Any], served: Sequence[Scored]) -> None:
     if not doc_id or any(s.rec.doc_id == doc_id for s in served):
         return
     debug.pop("own_claim_reserved", None)
-    debug["own_claim_blocked"] = "recheck_dropped"
+    # recheck_dropped only when the gate named this row. A failed re-check, an
+    # error or a cut after recall (know's max_hits) is not_served.
+    gate_dropped = doc_id in [str(x) for x in (debug.get("recheck_dropped") or [])]
+    debug["own_claim_blocked"] = "recheck_dropped" if gate_dropped else "not_served"
     debug["own_claim_dropped"] = doc_id
 
 
@@ -1461,6 +1477,7 @@ class LivedMemoryRecall:
         max_hits = max(1, int(max_hits))
         out = await self.recall(words, min_query_tokens=1, rewrite=False, timeout_sec=timeout_sec)
         strong = list(out.chosen)[:max_hits]
+        settle_own_claim(out.debug, strong)
         taken = {s.rec.doc_id for s in strong}
         lex = out.lexical_scores
         more_strong: List[Scored] = []  # above the bar, past the chat turn's line cap
@@ -1601,7 +1618,7 @@ def trace_of(debug: Dict[str, Any] | None) -> Dict[str, Any]:
         out["recheck_dropped"] = [str(x) for x in d["recheck_dropped"]][:TRACE_MAX_IDS]
     if d.get("own_claim_reserved"):  # #5458: the self fact was kept past the lexical top-k
         out["own_claim_reserved"] = str(d["own_claim_reserved"])[:200]
-    if d.get("own_claim_blocked"):  # other_person, outside_window, nothing_evictable, recheck_dropped
+    if d.get("own_claim_blocked"):  # other_person, outside_window, nothing_evictable, recheck_dropped, not_served
         out["own_claim_blocked"] = str(d["own_claim_blocked"])[:40]
     if d.get("own_claim_cue"):  # the word that pointed at another person
         out["own_claim_cue"] = str(d["own_claim_cue"])[:40]

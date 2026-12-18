@@ -122,8 +122,10 @@ def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
 
 
 def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), fallback="0", viewdef="ok",
-          view_strip=(), window="closed|0|7", mode="open|7|7", choices="ok"):
+          view_strip=(), window="closed|0|7", mode="open|7|7", choices="ok", hidden=()):
     def read(q: str) -> list[str]:
+        if "#hidden" in q:
+            return list(hidden)
         if "orion_scope.personality_choice" in q:
             return [choices]
         if "exploration_mode" in q:
@@ -158,7 +160,7 @@ def test_gate_passes_when_all_clear(capsys):
     read, run = _fake([], readable=sorted(rel))
     assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
     assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
-    assert capsys.readouterr().out.strip().splitlines()[-1] == "ok columns=1 rows_read=1"
+    assert capsys.readouterr().out.strip().splitlines()[-1] == "ok columns=1 rows_read=1 hidden=0"
 
 
 def test_gate_skips_only_where_no_sql_db_should_run(capsys):
@@ -282,3 +284,15 @@ def test_the_graph_table_grant_is_checked_forward():
     assert set(graph) <= rel
     read, run = _fake([], readable=sorted(rel - {"public.grammar_edges"}))
     assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+
+
+def test_hidden_columns_are_listed_but_never_fail_the_gate(capsys):
+    """Orion's review of PR #5372, question 5: a column a view leaves out is a named blind spot, not silence."""
+    g = _gate()
+    rel = _all_granted()
+    read, run = _fake([], readable=sorted(rel), hidden=["public.gpu_pool_leases.new_lane"])
+    assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
+    out = capsys.readouterr().out
+    assert "HIDDEN public.gpu_pool_leases.new_lane (its orion_scope view leaves it out)" in out
+    assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
+    assert capsys.readouterr().out.strip() == "ok columns=1 rows_read=1 hidden=1"

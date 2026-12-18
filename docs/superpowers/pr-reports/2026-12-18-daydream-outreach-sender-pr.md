@@ -123,7 +123,7 @@ No image build. Not verified inside a container.
   - Evidence: the same tests passed after that split. A later run of the three files was 298 passed.
 - Finding: a lookup can say `live` and Hub staging can still drop the frame, and the sent row would still say `live`.
   - Fix: when the turn reports `staged_attachment_count` 0, the outcome frame is `missing`. The early re-post cap row is not rewritten.
-  - Evidence: `test_a_frame_staging_dropped_is_recorded_missing` and `test_a_frame_that_staged_stays_live`. Commit `608085b062`.
+  - Evidence: `test_a_frame_staging_dropped_is_recorded_missing`, `test_a_frame_that_staged_stays_live`, and `test_an_unstamped_stage_count_is_not_recorded_live`. A null count is treated as unstaged. Commit `608085b062` and the follow-up on this branch.
 
 ## Restart required
 

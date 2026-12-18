@@ -3882,6 +3882,34 @@ def test_a_frame_that_staged_stays_live(monkeypatch) -> None:
     assert history[0]["meta_extra"]["attach"]["state"] == "live"
 
 
+def test_an_unstamped_stage_count_is_not_recorded_live() -> None:
+    """The live debug always has the key. Null is the unstamped frame, not 'trust the lookup'."""
+    from orion.hub.turn_orchestrator import _with_staged_count
+
+    frames = _with_staged_count([{"type": "final", "llm_response": "x"}], [])
+    debug = {"staged_attachment_count": frames[0].get("staged_attachment_count")}
+    assert debug["staged_attachment_count"] == 0
+    assert _eo_mod._frame_if_unstaged(_frame("live"), debug).state == "missing"
+    assert _eo_mod._frame_if_unstaged(_frame("live"), {"staged_attachment_count": None}).state == "missing"
+    assert _eo_mod._frame_if_unstaged(_frame("live"), {"stub": True}).state == "live"
+
+
+def test_the_cap_payload_is_the_row_the_repost_sql_reads() -> None:
+    from scripts.daydream_frame import _REPOSTED_SQL
+
+    attach = _frame("reposted").decision("corr-1")
+    payload = {
+        "outreach": False,
+        "reason": "daydream_repost_committed",
+        "attach": attach,
+    }
+    assert "result_json->'attach'->>'state'" in _REPOSTED_SQL
+    assert "result_json->'attach'->>'sha256'" in _REPOSTED_SQL
+    assert payload["attach"]["state"] == "reposted"
+    assert payload["attach"]["sha256"] == _SHA
+    assert "caption" not in payload["attach"]
+
+
 def test_a_frame_staging_dropped_is_recorded_missing(monkeypatch) -> None:
     """The lookup said live. The turn staged nothing. The row must not say live."""
     outreach, looked, generated, history = _install_daydream_tick(

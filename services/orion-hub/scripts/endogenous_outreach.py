@@ -987,19 +987,24 @@ def _daydream_parts(daydream: Any) -> Tuple[float, str, str]:
 def _frame_if_unstaged(frame: Any, debug: Any) -> Any:
     """Lookup state is not what the turn staged.
 
-    ``staged_attachment_count`` is present only when the payload carried
-    attachments. Zero means the prompt never received the file, so the outcome
-    says ``missing``. A caller that omits the key (a test stub) is left as it
-    was. The early re-post cap row is a different write and is not touched.
+    The live generate always puts ``staged_attachment_count`` on its debug.
+    A number above zero is a file in the sandbox. Zero, or null, means that
+    stamp did not see a file, so the outcome says ``missing``. A caller that
+    omits the key entirely (a test stub) is left as it was. The early re-post
+    cap row is a different write and is not touched.
     """
     if frame is None or not getattr(frame, "ref", None):
         return frame
     if not isinstance(debug, dict) or "staged_attachment_count" not in debug:
         return frame
-    try:
-        count = int(debug["staged_attachment_count"])
-    except (TypeError, ValueError):
-        return frame
+    raw = debug["staged_attachment_count"]
+    if raw is None:
+        count = 0
+    else:
+        try:
+            count = int(raw)
+        except (TypeError, ValueError):
+            return frame
     if count > 0:
         return frame
     from scripts.daydream_frame import FrameResolve

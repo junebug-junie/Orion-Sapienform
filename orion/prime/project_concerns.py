@@ -1,4 +1,7 @@
-"""Open one Prime concern per active project that does not already have one.
+"""Open the one Prime concern the project family may hold.
+
+Projects and the choosing turn share one of Prime's three slots (issue #4913). Up to three projects
+can still be active. They take turns in that slot.
 
 Pure. The tick in ``services/orion-mind/app/prime_loop.py`` reads active ``orion_project`` rows and calls
 ``open_missing_project_concerns``. The kill switch ``ORION_DIG_PROJECT_ENABLED`` is the caller's: this
@@ -35,6 +38,9 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from orion.dig.project import MAX_ACTIVE, newest_review_sql
+from orion.prime.project_choice import (
+    CHOICE_HALF, CHOICE_PREFIX, ChoiceOffer, family_holding, last_held, pick_ref,
+)
 from orion.prime.slots import known_ids, seat_or_wait
 from orion.prime.state import (
     CONCERN_TEXT_CAP, PROJECT_EVENT_PREFIX, PrimeConcernV1, PrimeStateV1, close_concern, note_change,
@@ -243,20 +249,41 @@ def project_ids_attempted_today(intentions: Any, projects: Any, now: datetime) -
     return out
 
 
+def _born(row: Any, now: datetime) -> datetime:
+    at = _as_utc(_field(row, "opened_at"))
+    return at or now
+
+
+def choice_concern(offer: ChoiceOffer, now: datetime, taken: set[str]) -> PrimeConcernV1:
+    """The choosing concern, seated or ordered directly. The id's first half is the family."""
+    cid = CHOICE_HALF + _digest(f"{CHOICE_PREFIX}{offer.n}@{now.isoformat()}", 8)
+    while cid in taken:
+        cid = CHOICE_HALF + _digest(cid + "#", 8)
+    text = offer.text[:CONCERN_TEXT_CAP] or "choose a project"
+    return PrimeConcernV1(
+        concern_id=cid, text=text, event_ref=f"{CHOICE_PREFIX}{offer.n}",
+        opened_at=now, last_evidence_at=now)
+
+
 def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datetime,
                                   *, open_event_refs: Optional[set[str]] = None,
                                   attempted_today: Optional[set[str]] = None,
                                   used_ids: Optional[set[str]] = None,
+                                  choice: Optional[ChoiceOffer] = None,
                                   ) -> tuple[PrimeStateV1, list[str]]:
     """(state, concern ids newly held or waiting).
 
-    ``projects`` is active rows (dicts or objects with project_id, title, why, status). Non-active
-    rows are skipped. One concern per project id. A project that already has a held or waiting
-    concern on ``project:<id>``, or an open intention for that ref, is skipped. A project whose
-    latest step closed today (UTC), or whose id is in ``attempted_today``, is also skipped
-    (one attempt per project per day, until issue #4524). ``used_ids`` are ids already carried out:
-    the concern record forgets them after 20 ends, so the caller passes them in.
+    One concern for the whole family. Active projects and, when the caller passes ``choice``,
+    the choosing turn compete for it. The one that has gone longest without holding it wins.
+    A family concern already held or waiting keeps the slot: nothing else opens beside it.
+
+    A project that already has a held or waiting concern on ``project:<id>``, or an open
+    intention for that ref, is not a candidate. A project whose latest step closed today (UTC),
+    or whose id is in ``attempted_today``, is also skipped (one attempt per project per day,
+    until issue #4524). ``used_ids`` are ids already carried out.
     """
+    if family_holding(state.concerns, state.waiting):
+        return state, []
     seen: set[str] = set()
     chosen: list[tuple[str, str, str, Any]] = []
     for row in projects or []:
@@ -270,28 +297,55 @@ def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datet
         if len(chosen) >= MAX_ACTIVE:
             break
     blocking = _blocking_refs(state, open_event_refs=open_event_refs)
-    added: list[str] = []
+    eligible: list[tuple[str, str, str, Any]] = []
     for pid, title, why, row in chosen:
         ref = event_ref_for(pid)
         if ref in blocking:
             continue
         if _step_closed_today(row, now) or pid in (attempted_today or set()):
             continue
-        cid = concern_id_for(pid, now, known_ids(state) | (used_ids or set()))
-        text = concern_text(pid, title, why, _field(row, "last_verdict"), _field(row, "last_verdict_at"))
-        concern = PrimeConcernV1(
-            concern_id=cid, text=text, event_ref=ref, opened_at=now, last_evidence_at=now)
+        eligible.append((pid, title, why, row))
+    halves = {project_half(pid): event_ref_for(pid) for pid, _t, _w, _r in eligible}
+    if choice is not None:
+        halves[CHOICE_HALF] = CHOICE_PREFIX
+    held = last_held(state.concern_record, halves)
+    candidates: list[tuple[Optional[datetime], datetime, str]] = [
+        (held.get(event_ref_for(pid)), _born(row, now), event_ref_for(pid))
+        for pid, _title, _why, row in eligible
+    ]
+    if choice is not None:
+        candidates.append((held.get(CHOICE_PREFIX), choice.born, CHOICE_PREFIX))
+    winner = pick_ref(candidates)
+    if winner is None:
+        return state, []
+    taken = known_ids(state) | (used_ids or set())
+    if winner == CHOICE_PREFIX:
+        assert choice is not None
+        concern = choice_concern(choice, now, taken)
+        cid, ref, text = concern.concern_id, concern.event_ref or "", concern.text
+        line = f"ideas are waiting and a project slot is free: {text}"
         state, _seated = seat_or_wait(state, concern, now)
         if cid not in known_ids(state):
-            continue
-        added.append(cid)
-        blocking.add(ref)
-        state = note_change(state, f"a project of mine is waiting for a step: {text}", code="project_step", ref=ref, at=now)
-    return state, added
+            return state, []
+        state = note_change(state, line, code="project_choice", ref=ref, at=now)
+        return state, [cid]
+    pid, title, why, row = next(item for item in eligible if event_ref_for(item[0]) == winner)
+    cid = concern_id_for(pid, now, taken)
+    ref = winner
+    text = concern_text(pid, title, why, _field(row, "last_verdict"), _field(row, "last_verdict_at"))
+    line = f"a project of mine is waiting for a step: {text}"
+    concern = PrimeConcernV1(
+        concern_id=cid, text=text, event_ref=ref, opened_at=now, last_evidence_at=now)
+    state, _seated = seat_or_wait(state, concern, now)
+    if cid not in known_ids(state):
+        return state, []
+    state = note_change(state, line, code="project_step", ref=ref, at=now)
+    return state, [cid]
 
 
 __all__ = [
     "ACTIVE_PROJECTS_SQL", "PREFIX", "concern_id_for", "concern_ids_for", "concern_text",
     "end_reused_id_concerns", "event_ref_for", "finished_ids", "names_project", "project_half",
-    "open_intention_project_refs", "open_missing_project_concerns", "project_ids_attempted_today",
+    "choice_concern", "open_intention_project_refs", "open_missing_project_concerns",
+    "project_ids_attempted_today",
 ]

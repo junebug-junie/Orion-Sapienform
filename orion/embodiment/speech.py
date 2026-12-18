@@ -127,9 +127,9 @@ def build_speech_prompt(perception: WorldPerceptionV1, own_player_id: str) -> st
             f"You are Orion, embodied in the town. You just started a conversation with {interlocutor}.\n"
             f"{landmarks_clause}"
             f"Recent context, reference only:\n{context}\n\n"
-            f"Say your opening line to {interlocutor}, in character: a greeting plus one concrete "
-            f"thing — something you can see nearby, something you are doing, or a question for them. "
-            f"One or two short spoken sentences. Stay in-scene — no stage directions, no list."
+            f"Say your opening line to {interlocutor}, in character. A short greeting is enough. "
+            f"One or two short spoken sentences. Stay in-scene — no stage directions, no list. "
+            f"A nearby place is optional, not the subject."
         )
     latest_line = latest
     return (
@@ -204,8 +204,32 @@ def is_self_repeat(reply_text: Optional[str], perception: WorldPerceptionV1, own
 # 9,391 town turns: overlap >= 0.7 is a copy; below that is a shared topic.
 # Lines under 4 words are exempt. After a question only an exact copy counts,
 # because a real answer restates the question.
+# A negation-only change still scores over 0.7 ("is fine" vs "is not fine"
+# is 6/7) but it is a denial, not a copy. The score stays raw Jaccard.
 _PARTNER_ECHO_MIN_OVERLAP = 0.7
 _PARTNER_ECHO_MIN_WORDS = 4
+# Shapes left after the spoken-line normalizer strips the apostrophe.
+# "isn't" becomes "isn" and "t". "isn't" typed without an apostrophe stays "isnt".
+# A lone "t" is not a denial. It counts only when a contraction stem is in the
+# same difference, because that is the other half of "isn't".
+_NEGATION_TOKENS = frozenset({
+    "not", "no", "never", "nor", "neither", "t",
+    "isnt", "arent", "wasnt", "werent",
+    "dont", "doesnt", "didnt",
+    "cant", "couldnt", "wouldnt", "shouldnt",
+    "hasnt", "havent", "hadnt", "wont", "mustnt",
+    "isn", "aren", "wasn", "weren",
+    "don", "doesn", "didn",
+    "couldn", "wouldn", "shouldn",
+    "hasn", "haven", "hadn", "mustn", "needn", "won",
+})
+_CONTRACTION_STEMS = _NEGATION_TOKENS - {"not", "no", "never", "nor", "neither", "t"}
+_AUXILIARY_TOKENS = frozenset({
+    "is", "are", "was", "were",
+    "do", "does", "did",
+    "can", "could", "would", "should",
+    "have", "has", "had", "will", "must", "need",
+})
 
 
 def _word_set(text: str) -> set[str]:
@@ -219,8 +243,8 @@ def partner_echo_overlap(
 
     None when the gate does not apply (empty reply, under 4 words, or no
     partner line). Otherwise the Jaccard score, including a question, so a
-    drop can be counted later. The score does not know that "not" flipped
-    the meaning.
+    drop can be counted later. The score still counts "not" as just another
+    word. ``is_partner_echo`` is what spares a negation-only change.
     """
     if not is_injectable(reply_text):
         return None
@@ -236,12 +260,51 @@ def partner_echo_overlap(
     return shared / len(reply_words | partner_words)
 
 
+def _negation_only_change(reply_words: set[str], partner_words: set[str]) -> bool:
+    """True when the two lines differ only by a negation.
+
+    Inserting "not", or swapping "is" for "isn't", keeps almost every word.
+    That is a denial. Dropping or adding any other word is still a copy
+    when the overlap is high enough.
+    """
+    extra_reply = reply_words - partner_words
+    extra_partner = partner_words - reply_words
+    if not extra_reply and not extra_partner:
+        return False
+    allowed = set(_NEGATION_TOKENS)
+    if not ((extra_reply | extra_partner) & _CONTRACTION_STEMS):
+        allowed.discard("t")
+    if not extra_reply <= allowed:
+        return False
+    if not extra_partner <= (allowed | _AUXILIARY_TOKENS):
+        return False
+    return bool((extra_reply | extra_partner) & allowed)
+
+
+def reply_adds_negation(
+    reply_text: Optional[str], perception: WorldPerceptionV1, own_player_id: str,
+) -> bool:
+    """True when the reply's new words are a negation, not a dropped one.
+
+    Taking "not" out of the partner's line is not a denial. The live count
+    uses this so an affirmation is not logged as one.
+    """
+    partner = latest_partner_line(perception, own_player_id) or ""
+    extra_reply = _word_set(str(reply_text or "")) - _word_set(partner)
+    extra_partner = _word_set(partner) - _word_set(str(reply_text or ""))
+    allowed = set(_NEGATION_TOKENS)
+    if not ((extra_reply | extra_partner) & _CONTRACTION_STEMS):
+        allowed.discard("t")
+    return bool(extra_reply & allowed)
+
+
 def is_partner_echo(reply_text: Optional[str], perception: WorldPerceptionV1, own_player_id: str) -> bool:
     """True when the reply copies the partner's latest line.
 
     Live 2026-12-10: Orion posted Sofia's line back to her word for word
     ("The mesh hum is fine, Orion..."). Exact self-repeat does not see that,
-    because the line was hers, not Orion's.
+    because the line was hers, not Orion's. A one-word denial is not that
+    copy: "is fine" answered with "is not fine" stays in the conversation.
     """
     score = partner_echo_overlap(reply_text, perception, own_player_id)
     if score is None:
@@ -249,4 +312,6 @@ def is_partner_echo(reply_text: Optional[str], perception: WorldPerceptionV1, ow
     partner = latest_partner_line(perception, own_player_id) or ""
     if partner.rstrip().endswith("?"):
         return score == 1.0
-    return score >= _PARTNER_ECHO_MIN_OVERLAP
+    if score < _PARTNER_ECHO_MIN_OVERLAP:
+        return False
+    return not _negation_only_change(_word_set(str(reply_text)), _word_set(partner))

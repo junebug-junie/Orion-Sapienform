@@ -39,12 +39,12 @@ class AitownChatHistoryLogSQL(Base):
     user_id = Column(String, nullable=True)
     response_identity = Column(String, nullable=True)
     session_id = Column(String, nullable=True)
-    spark_meta = Column(JSONB, nullable=True)
+    spark_meta = Column(JSONB(none_as_null=True), nullable=True)  # same as chat_history_log.spark_meta
     memory_status = Column(String, index=True, nullable=True)
     memory_tier = Column(String, index=True, nullable=True)
     memory_reason = Column(String, nullable=True)
     thought_process = Column(Text, nullable=True)
-    client_meta = Column(JSONB, nullable=True)
+    client_meta = Column(JSONB(none_as_null=True), nullable=True)  # same as chat_history_log.client_meta
     # Column-for-column identical with ChatHistoryLogSQL (see that model):
     # issue #5034's car-turn origin stamp, added by
     # manual_migration_explore_talk_v1.sql to both tables.

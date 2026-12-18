@@ -330,7 +330,8 @@ def test_an_uncovered_base_is_named_and_an_ungranted_scope_view_fails(capsys):
     read, run = _fake([], readable=sorted(rel), ungranted_scope=["orion_scope.left_out"])
     assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
     failed = capsys.readouterr().out
-    assert "FAIL orion_readonly cannot read orion_scope.left_out; an ungranted orion_scope view is not coverage" in failed
+    assert ("FAIL orion_readonly cannot read orion_scope.left_out; an ungranted orion_scope view is not coverage. "
+            "fix: GRANT SELECT ON orion_scope.left_out TO orion_readonly") in failed
 
 
 def test_a_renamed_view_hides_its_source_columns_and_a_filter_table_does_not():
@@ -423,6 +424,26 @@ def test_a_renamed_view_hides_its_source_columns_and_a_filter_table_does_not():
             cur.execute("DROP VIEW orion_scope.hidden_gate_src")
             cur.execute("REVOKE SELECT ON public.hidden_gate_meta FROM orion_readonly")
             assert "public.hidden_gate_src.secret" not in hidden()
+
+            cur.execute("CREATE TABLE public.hidden_gate_under (id int, secret text)")
+            cur.execute("CREATE VIEW public.hidden_gate_mid AS SELECT id, secret FROM public.hidden_gate_under")
+            cur.execute("CREATE VIEW public.hidden_gate_outer AS SELECT id FROM public.hidden_gate_mid")
+            cur.execute("GRANT SELECT ON public.hidden_gate_outer TO orion_readonly")
+            cur.execute("""
+                CREATE MATERIALIZED VIEW public.hidden_gate_mat AS
+                  SELECT id, secret FROM public.hidden_gate_under
+            """)
+            cur.execute("CREATE VIEW public.hidden_gate_over_mat AS SELECT id FROM public.hidden_gate_mat")
+            cur.execute("GRANT SELECT ON public.hidden_gate_over_mat TO orion_readonly")
+            cur.execute(gate.UNCOVERED_SQL)
+            nested = [row[0] for row in cur.fetchall()]
+            assert any("hidden_gate_outer" in row and "a view" in row and "hidden_gate_mid" in row
+                       for row in nested)
+            assert any("hidden_gate_over_mat" in row and "a materialized view" in row
+                       and "hidden_gate_mat" in row for row in nested)
+            cur.execute(gate.HIDDEN_COLUMNS_SQL)
+            walked = {row[0] for row in cur.fetchall()}
+            assert "public.hidden_gate_under.secret" not in walked
     finally:
         conn.rollback()
         conn.close()

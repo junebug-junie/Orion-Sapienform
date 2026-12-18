@@ -33,7 +33,8 @@ The same read prints three UNCOVERED lines for closed tables the rule does not p
 - It does not treat a renamed view over two tables as covering either table, so a join used only as a filter does not mark every other column hidden. It names that view on an UNCOVERED line instead of listing every column. `aitown_chat_history_log` has 24 columns and is only touched inside `NOT EXISTS`. Those columns stay off the HIDDEN list.
 - It does not treat an output alias as the source column. `secret` selected as `body` still counts as left out.
 - It does not follow a column into another table's JSON. Five of the seven `personality_choice` gaps (`act_id`, `chosen_market_rank`, `picks_in_decision`, `situation`, `care_promoted`) also appear as keys in `orion_scope.personality_evidence.meta` (2,722 to 12,299 rows). `market_rank` and `written_by` do not (0 rows). The HIDDEN line is about the table.
-- It does not run the live gate with `--full`. That flag drops the time limit on the content sweep issue #4356 already fails. The HIDDEN and UNCOVERED queries were read on their own.
+- It does not list the columns of `orion_ask` or `eval_label_review_state`. Naming the view is the line. Listing the columns needs a parsed output list, because a shared column name would treat a filter table as a subject. That is issue #5434. It does not walk a view-over-a-view through to the table underneath. It names the inner view. Live, no read view has a view or materialized-view base.
+- It does not run the content sweep with `--full`. `--line` without `--full` was run once from this branch and exited 2 before it could print `hidden=`. The statement that did not finish is the existing personality-choice shape check (`WITH option AS`), not the new hidden-column query. The column counts above are the catalog reads.
 - The 441 figure is stale. A read as `orion_readonly` on 2026-12-18 found 438 binding want ids on a GPU lease, 424 of them with no `want_ledger` row whose outcome is `funded`. 423 were admitted `queued_at_pool` (the market answered `capacity_reserved` with a positive net, and the ledger stayed `deferred`). One reading want was `window_end`. None were `no_answer`. That is `bind_verdict` working as written. No issue filed. The grant note now names `queued_at_pool` as well. It is a comment. The live view is unchanged.
 
 ## Summary
@@ -44,7 +45,8 @@ The same read prints three UNCOVERED lines for closed tables the rule does not p
 - A column is listed only when no covering view outputs that name and `orion_readonly` cannot `SELECT` it on the table. A summary over a table Orion can already read is not a blind spot.
 - The print line is `HIDDEN <column> (no read view on that table shows it)`. `--line` reports `hidden=<n> uncovered=<n>` and still exits 0 when that is the only news.
 - A closed base the rule does not pair prints `UNCOVERED <view> (closed bases not assessed: ...)`. Not a failure.
-- An `orion_scope` view `orion_readonly` cannot select fails the gate (`scope_view_ungranted`) and does not count as showing columns.
+- An `orion_scope` view `orion_readonly` cannot select fails the gate (`scope_view_ungranted`) and the failure names `GRANT SELECT ON <view> TO orion_readonly`. The post-pull script still does not stop the deploy. Two identical `BLIND_GATE` lines in a row are what session start reports.
+- A base that is a view or a materialized view prints `UNCOVERED <view> (base is a view, not assessed: ...)`. The columns of the table under it are not listed.
 - The GPU-lease grant note now names `queued_at_pool`. Comment only. The live view does not need to be applied again.
 - Tests: the query text must use `pg_depend` and must not name `bus_fallback_log` or match views with `viewname =`. A throwaway Postgres checks the renamed view, the same-name view, a filter join, a two-base renamed view, an ungranted public view, a column grant, and a whole-table grant.
 

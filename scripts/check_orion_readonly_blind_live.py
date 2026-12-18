@@ -32,7 +32,9 @@ same edges), not from a list of names. A view named like its table still counts 
 table. A view with another name counts when that table is its only source (public.bus_fallback_log_meta over
 bus_fallback_log). A column Orion can already select on the table is not listed. hidden=<n> is not a census:
 a closed base the rule does not pair prints as UNCOVERED (uncovered=<n> on --line), not as a column list.
-That is a renamed view with two or more bases, or a second base of a same-named view. Neither line is a failure.
+That is a renamed view with two or more bases, or a second base of a same-named view. A base that is
+itself a view or a materialized view is named the same way and is not walked through to its table.
+Neither line is a failure.
 An orion_scope view orion_readonly cannot select does not count as showing its columns, and it fails the gate.
 --line prints one line for the post-pull log: "ok", "failed reason=<first problem kind> ...", or "skipped
 reason=no_sql_db_on_this_host" on a host whose deploy list has no orion-sql-db (a missing container on athena fails).
@@ -146,6 +148,21 @@ WITH views AS (
     JOIN (SELECT view_oid FROM bases GROUP BY view_oid HAVING count(*) = 1) one
       ON one.view_oid = b.view_oid
    WHERE vi.view_name <> b.table_name
+), other_bases AS (
+  SELECT DISTINCT vi.view_label,
+         sn.nspname || '.' || src.relname AS base_label,
+         src.relkind
+    FROM views vi
+    JOIN pg_rewrite rw ON rw.ev_class = vi.view_oid
+    JOIN pg_depend dep ON dep.classid = 'pg_rewrite'::regclass
+     AND dep.objid = rw.oid
+     AND dep.refclassid = 'pg_class'::regclass
+     AND dep.deptype = 'n'
+     AND dep.refobjsubid > 0
+    JOIN pg_class src ON src.oid = dep.refobjid AND src.relkind IN ('v', 'm')
+    JOIN pg_namespace sn ON sn.oid = src.relnamespace
+     AND sn.nspname IN ('public', 'orion_scope')
+   WHERE src.oid <> vi.view_oid
 )
 """
 HIDDEN_COLUMNS_SQL = _VIEW_MAP_SQL + r"""
@@ -163,15 +180,22 @@ SELECT 'public.' || c.relname || '.' || t.attname  -- #hidden
  ORDER BY 1
 """
 UNCOVERED_SQL = _VIEW_MAP_SQL + r"""
-SELECT vi.view_label || ' (closed bases not assessed: ' ||
-       string_agg(DISTINCT b.table_name, ', ' ORDER BY b.table_name) || ')'  -- #uncovered
-  FROM views vi
-  JOIN bases b ON b.view_oid = vi.view_oid
- WHERE NOT has_table_privilege('orion_readonly', b.table_oid, 'SELECT')
-   AND NOT EXISTS (
-         SELECT 1 FROM paired p
-          WHERE p.view_oid = b.view_oid AND p.table_oid = b.table_oid)
- GROUP BY vi.view_label
+SELECT line FROM (
+  SELECT vi.view_label || ' (closed bases not assessed: ' ||
+         string_agg(DISTINCT b.table_name, ', ' ORDER BY b.table_name) || ')' AS line
+    FROM views vi
+    JOIN bases b ON b.view_oid = vi.view_oid
+   WHERE NOT has_table_privilege('orion_readonly', b.table_oid, 'SELECT')
+     AND NOT EXISTS (
+           SELECT 1 FROM paired p
+            WHERE p.view_oid = b.view_oid AND p.table_oid = b.table_oid)
+   GROUP BY vi.view_label
+  UNION ALL
+  SELECT view_label || ' (base is ' ||
+         CASE relkind WHEN 'm' THEN 'a materialized view' ELSE 'a view' END ||
+         ', not assessed: ' || base_label || ')'
+    FROM other_bases
+) uncovered  -- #uncovered
  ORDER BY 1
 """
 # An orion_scope view with no grant would otherwise look like coverage. It fails the gate instead.
@@ -521,7 +545,9 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     for f in GRANT_FILES:
         out += [("grant_missing", f"orion_readonly cannot read {r} ({f.name})")
                 for r in granted_relations(f.read_text()) if r not in readable]
-    out += [("scope_view_ungranted", f"orion_readonly cannot read {v}; an ungranted orion_scope view is not coverage")
+    out += [("scope_view_ungranted",
+             f"orion_readonly cannot read {v}; an ungranted orion_scope view is not coverage. "
+             f"fix: GRANT SELECT ON {v} TO orion_readonly")
             for v in read(UNGRANTED_SCOPE_SQL)]
     named = named_anywhere() if named is None else named
     out += [("unnamed_grant", f"orion_readonly can read {r}, but no grant file names it")

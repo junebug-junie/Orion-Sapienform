@@ -72,10 +72,18 @@ def _missing_members(example_raw: str, local_raw: str) -> list[str]:
     return [str(k) for k in ex if k not in lo]
 
 
+def _has_env_bytes(path: Path) -> bool:
+    """A missing or empty env file is not a config. The governor cover is an empty file."""
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
 def check_service(service_dir: Path) -> tuple[list[str], list[str]]:
     """Return (blocking, warnings) for one service. Both empty = full parity."""
     example, local = service_dir / ".env_example", service_dir / ".env"
-    if not example.is_file() or not local.is_file():
+    if not example.is_file() or not _has_env_bytes(local):
         return [], []
     ex_kv, lo_kv = parse_kv(example), parse_kv(local)
 
@@ -138,7 +146,7 @@ def main() -> int:
     compared = 0
     no_env: list[str] = []
     for d in dirs:
-        if not (d / ".env").is_file() or not (d / ".env_example").is_file():
+        if not _has_env_bytes(d / ".env") or not (d / ".env_example").is_file():
             # A blanket scan of every services/* directory silently skips
             # non-services here and always has -- fine. But when a service
             # was NAMED explicitly (the real deploy-time call, from
@@ -148,7 +156,7 @@ def main() -> int:
             # for a branch-new service (2026-09-06, orion-durable-runs) whose
             # env is hand-bootstrapped outside the normal sync -- this is the
             # window where that bootstrap hasn't happened yet.
-            if argv and not (d / ".env").is_file():
+            if argv and not _has_env_bytes(d / ".env"):
                 no_env.append(d.name)
             continue
         compared += 1

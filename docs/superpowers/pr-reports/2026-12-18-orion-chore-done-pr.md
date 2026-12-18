@@ -18,21 +18,31 @@ Orion still cannot rank a chore without saying yes, and that replace stays. issu
 
 A turn that ends with neither a pull request nor a block stays Working. issue #5444.
 
-Hub still does not check that a reply's pull request URL exists, is in this repo, and names the issue. This patch only reads `merged_at` on the URL already stored. issue #5447.
+Hub still does not check, on the deliver path, that a reply's pull request URL exists, is open or draft, and names the issue. This patch does check that the stored URL is in this repo before it writes a done row. The rest stays issue #5447.
 
 The first live chore turn is still unverified. issue #5450. Its body still says PR #5425 is not deployed. That sentence is stale. The turn is on the running services. A taken chore had not been seen.
 
 A chore's GPU lease stays `system` and a promise's stays `background`. issue #5457.
 
+A plain Redis SET on chore progress can still drop another card's update. The settle writer in this patch watches the key. The other writers stay issue #5470.
+
+A reply that arrives after the card is Done is silent. issue #5471.
+
+A merge noticed late can miss the sky and the chronicle fold. issue #5472.
+
+The done row does not record who merged it or the merge sha. issue #5473.
+
+A failed merge check does not store a reason on the card. issue #5478.
+
 The curiosity findings letter stays a different letter. issue #5340.
 
 ## What this changes
 
-Juniper can open the chore board and see a card in Done after its draft pull request merges, including when the issue has closed. Hub writes one chore row, verdict `done`. The inner sky and the daily letter's organ roundup read that stored row. They do not wait on the verdict list. The chronicle does: an image that does not know `done` skips that one item while it folds. A second look does not write a second row.
+Juniper can open the chore board and see a card in Done after its draft pull request merges, including when the issue has closed. Hub writes one chore row, verdict `done`. The inner sky and the daily letter's organ roundup read that stored row. They do not wait on the verdict list. The chronicle does: an image that does not know `done` skips that one item while it folds. This patch logs that skip. durable-runs has to be deployed with Hub, or before it, or a watermark that passes first misses the fold. A second look does not write a second row. A pull request in another repo stays In review.
 
 ## What this does not do
 
-It does not merge the pull request, deploy, or send an email. A closed pull request that was not merged stays In review. If GitHub cannot be read, the card stays In review. It does not check that the URL belongs to this repo or to the issue. It does not give Orion a rank without a yes, and it does not move a stuck Working card. It is not verified on the running system.
+It does not merge the pull request, deploy, or send an email. A closed pull request that was not merged stays In review. If GitHub cannot be read, the card stays In review. A pull request URL in another repo stays In review and is not written as done. It does not check that the URL names the issue. It does not give Orion a rank without a yes, and it does not move a stuck Working card. It is not verified on the running system.
 
 ## Summary
 
@@ -43,6 +53,8 @@ It does not merge the pull request, deploy, or send an email. A closed pull requ
 - A progress write that lands while GitHub is being read is kept. Only the cards this read changed are copied onto the latest string.
 - A later reply does not move a Done card backward.
 - One board read spends at most 2 seconds asking GitHub. A slow pull request stays In review until a later read.
+- A stored pull request in another repo stays In review. GitHub is not asked, and no done row is written.
+- The settle write watches the progress key, so a delivery that lands during the save is kept. Other writers of that key still replace the whole string. issue #5470.
 
 ## Outcome moved
 
@@ -62,16 +74,17 @@ Hub's `GET /api/chores` paints columns from Redis progress. Delivery of route `c
 
 ## Files changed
 
-- `orion/chores/turn.py`: merge decision, done-row retry, faces remembered for a closed issue, overlay so a concurrent write is not dropped.
+- `orion/chores/turn.py`: merge decision, done-row retry, faces remembered for a closed issue, overlay so a concurrent write is not dropped, and a check that the pull request URL is in this repo.
+- `orion/temporal_self/sources.py`: an unknown chore verdict is dropped and logged as `chore_verdict_unlisted`.
 - `orion/chores/board.py`: Done column sentence.
 - `orion/chores/experience.py`: verdict `done`.
-- `services/orion-hub/scripts/chore_routes.py`: GitHub read on the board GET, at most 2 seconds of that read, event write, closed-issue card.
+- `services/orion-hub/scripts/chore_routes.py`: GitHub read on the board GET, at most 2 seconds of that read, event write, closed-issue card, skip another repo, and a watched save of the settle.
 - `services/orion-mind/app/prime_loop.py`: Prime's chores read waits 8 seconds. Other reads stay at 4.
 - `services/orion-hub/README.md`: the board GET can move a card to Done, and who wakes that check.
 - `services/orion-hub/static/js/chores.js`: pull request link, the count skips Done, and a Done card that is not in either order is still painted.
 - `orion/schemas/temporal_self.py`, `orion/temporal_self/catchup.py`, `config/rhythm/clocks.yaml`: the same kind, with the new verdict named.
 - `docs/superpowers/specs/2026-12-18-orion-chores-design.md`: this patch is no longer "later".
-- `services/orion-hub/tests/test_chore_turn.py`, `test_chore_board.py`, `test_chore_routes.py`: merged, closed-unmerged, unread, lost row, closed issue, concurrent write.
+- `services/orion-hub/tests/test_chore_turn.py`, `test_chore_board.py`, `test_chore_routes.py`: merged, closed-unmerged, unread, lost row, closed issue, concurrent write, another repo, a write that lands during the save, and an unknown verdict named in the log.
 
 ## Schema / bus / API changes
 
@@ -79,7 +92,7 @@ Hub's `GET /api/chores` paints columns from Redis progress. Delivery of route `c
 - Removed: none.
 - Renamed: none.
 - Behavior changed: `GET /api/chores` may move a review card to Done and write one temporal row. The response can include a card that is not in the open-issue window.
-- Compatibility notes: `done` is not a new source kind. The chronicle adapter drops a verdict it does not know and keeps the rest of that read. The sky, the letter's organ roundup, the now, and catch-up read the stored row and do not use that list. It does not answer 422. No deploy order is required for safety. Hub has to be deployed before any of them can see a row, because Hub is what writes it.
+- Compatibility notes: `done` is not a new source kind. The chronicle adapter drops a verdict it does not know, logs `chore_verdict_unlisted`, and keeps the rest of that read. The sky, the letter's organ roundup, the now, and catch-up read the stored row and do not use that list. It does not answer 422. Hub writes the row, so Hub has to be deployed before any of them can see one. durable-runs has to be deployed with Hub, or before it, so the chronicle folds `done`. An older chronicle that skips the row does not mark it read. If the watermark passes while durable-runs still has the old verdict list, the fold is missed (issue #5472). Catch-up still lists kind `chore` for 30 days by `ingested_at`. A pull request URL in another repo stays In review. The settle writer watches the progress key so a delivery during the save is kept.
 
 ## Env/config changes
 
@@ -97,7 +110,7 @@ PYTHONPATH=services/orion-hub:. /mnt/scripts/Orion-Sapienform/.venv/bin/python -
   services/orion-hub/tests/test_chore_turn.py \
   services/orion-hub/tests/test_chore_board.py \
   services/orion-hub/tests/test_chore_routes.py -q --tb=short
-39 passed, 4 warnings (datetime.utcnow in NotificationRequest, not this change)
+42 passed, 4 warnings (datetime.utcnow in NotificationRequest, not this change)
 
 cd services/orion-mind && PYTHONPATH=.:../.. /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
   tests/test_prime_loop.py::test_the_chore_board_read_has_its_own_longer_timeout -q --tb=short
@@ -130,18 +143,26 @@ The review also checked these and they held: only `merged_at` moves the card; a 
 ## Restart required
 
 ```text
-No restart required. Do not deploy this until Juniper asks. Hub is the service that would pick it up. An older reader drops a `done` item until it is deployed with the new verdict list. That drop is not an HTTP 422.
+Do not deploy until Juniper asks. Hub writes the row. Deploy durable-runs with Hub, or before it, so the chronicle folds verdict `done`. An older chronicle drops that one item and does not mark it read. That drop is not an HTTP 422. The sky, the letter, and the now read the stored row and do not need that verdict list. If Hub is deployed first and the watermark passes, the chronicle fold is missed (issue #5472). Catch-up still lists the row.
 ```
 
 ## Risks / concerns
 
 - Severity: low
-- Concern: while the chore modal is open, the page reads the board once a minute, and that read also asks GitHub about review cards. Prime uses the same read, and gives up after 4 seconds of silence.
+- Concern: while the chore modal is open, the page reads the board once a minute, and that read also asks GitHub about review cards. Prime uses the same read, and gives up after 8 seconds of silence.
 - Mitigation: the merge check stops after 2 seconds. Prime waits 8 seconds for this one read. A card that does not answer stays in review and is asked on the next read. Cards already answered in this read are still saved. Done cards are not asked again.
 
 - Severity: low
-- Concern: a merged pull request in some other repo would still move the card, because this patch does not do issue #5447.
-- Mitigation: the URL is the one delivery already stored. issue #5447 stays open.
+- Concern: the deliver path still does not check that the URL exists, is open or draft, or names the issue. The settle path now refuses a URL in another repo.
+- Mitigation: issue #5447 stays open for that deliver-path check.
+
+- Severity: low
+- Concern: the settle writer watches the key. A taken retry, a lived post, and the intention desk still replace the whole progress string, so one of those can still drop a card another writer just saved.
+- Mitigation: issue #5470. A failed watch logs `chore_done_contended` and the next read tries again.
+
+- Severity: low
+- Concern: a failed merge check (no token, HTTP 403, budget, another repo) stays In review with no reason on the card.
+- Mitigation: the logs name it. The card does not. issue #5478. Do not invent a verdict for it.
 
 ## PR link
 

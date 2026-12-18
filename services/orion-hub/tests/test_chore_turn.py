@@ -53,7 +53,7 @@ def _issues():
 
 
 def _client(redis, *, writer=None, pull_reader=None, issue_reader=None, lister=None,
-            budget=None):
+            budget=None, repo=None):
     app = FastAPI()
     app.state.chore_redis = redis
     app.state.chore_lister = lister or _issues
@@ -66,6 +66,8 @@ def _client(redis, *, writer=None, pull_reader=None, issue_reader=None, lister=N
         app.state.chore_issue_reader = issue_reader
     if budget is not None:
         app.state.chore_settle_budget_sec = budget
+    if repo is not None:
+        app.state.chore_repo = repo
     app.include_router(chore_routes.router)
     return TestClient(app), redis
 
@@ -785,3 +787,96 @@ def test_a_fast_unmerged_card_does_not_block_the_next_merge():
     assert stored["cards"]["4991"]["column"] == "review"
     assert stored["cards"]["4992"]["column"] == "done"
     assert asked == [PR, OTHER_PR]
+
+
+def test_a_merged_pull_request_in_another_repo_stays_in_review():
+    redis = FakeRedis({PROGRESS_KEY: turn.dump_progress(_review_progress())})
+    asked = []
+    seen = []
+
+    def pulls(url):
+        asked.append(url)
+        return MERGED_AT
+
+    client, redis = _client(
+        redis, writer=lambda body: seen.append(body) or True, pull_reader=pulls, repo="other/repo")
+    client.get("/api/chores")
+    stored = turn.progress_from_raw(redis.values[PROGRESS_KEY])
+    assert stored["cards"]["4991"]["column"] == "review"
+    assert asked == []
+    assert seen == []
+    assert turn.pull_in_repo(PR, "junebug-junie/Orion-Sapienform") is True
+    assert turn.pull_in_repo(PR, "other/repo") is False
+
+
+class _RaceRedis:
+    """WATCH/MULTI that loses the first write to a delivery, then keeps both."""
+
+    def __init__(self, raw, raced):
+        self.raw = raw
+        self.raced = raced
+
+    async def get(self, key):
+        return self.raw if key == PROGRESS_KEY else None
+
+    def pipeline(self, transaction=True):
+        return _RacePipe(self)
+
+
+class _RacePipe:
+    def __init__(self, redis):
+        self.r = redis
+        self.seen = None
+        self.queued = None
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def watch(self, key):
+        self.seen = self.r.raw
+
+    async def get(self, key):
+        return self.r.raw
+
+    def multi(self):
+        return None
+
+    def set(self, key, value):
+        self.queued = value
+
+    async def execute(self):
+        from redis.exceptions import WatchError
+
+        if self.r.raced is not None:
+            self.r.raw = self.r.raced
+            self.r.raced = None
+            raise WatchError()
+        if self.r.raw != self.seen:
+            raise WatchError()
+        self.r.raw = self.queued
+
+
+def test_a_write_that_lands_after_the_re_read_is_kept():
+    raced = _review_progress()
+    raced["cards"]["10"] = {
+        "column": "review", "emailed": False, "pr": OTHER_PR, "title": "Arrived late",
+    }
+    redis = _RaceRedis(turn.dump_progress(_review_progress()), turn.dump_progress(raced))
+    client, _redis = _client(redis, writer=lambda body: True, pull_reader=lambda _url: MERGED_AT)
+    client.get("/api/chores")
+    stored = turn.progress_from_raw(redis.raw)
+    assert stored["cards"]["4991"]["column"] == "done"
+    assert stored["cards"]["10"]["column"] == "review"
+    assert stored["cards"]["10"]["pr"] == OTHER_PR
+
+
+def test_an_unknown_chore_verdict_is_dropped_and_named(caplog):
+    row = {"event_id": "chore:2026-12-18:1:later", "occurred_at": NOW,
+           "payload_json": {"verdict": "later", "issue": 1}, "label": "later issue #1"}
+    with caplog.at_level("WARNING", logger="orion.temporal_self.sources"):
+        assert temporal_sources.chore(row) is None
+    assert "chore_verdict_unlisted" in caplog.text
+    assert "later" in caplog.text

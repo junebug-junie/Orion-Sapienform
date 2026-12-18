@@ -216,6 +216,15 @@ def pull_coords(url: str) -> Optional[tuple[str, str, int]]:
     return match.group(1), match.group(2), int(match.group(3))
 
 
+def pull_in_repo(url: str, repo: str) -> bool:
+    """True when the pull request URL names ``owner/repo``."""
+    coords = pull_coords(url)
+    if coords is None:
+        return False
+    owner, name, _number = coords
+    return f"{owner}/{name}" == (repo or "").strip()
+
+
 def progress_from_raw(raw: Any) -> dict[str, Any]:
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8", "replace")

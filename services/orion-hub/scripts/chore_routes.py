@@ -66,6 +66,7 @@ from orion.chores.turn import (
     progress_from_raw,
     pull_coords,
     remember_faces,
+    pull_in_repo,
     reviews_to_check,
     unwritten_done,
     unwritten_taken,
@@ -363,6 +364,7 @@ async def _closed_issue_face(request: Request, number: int) -> Optional[tuple[st
 # already uses part of that. This caps only the merge check, so one slow GitHub call
 # cannot turn into one 8 second wait per review card.
 SETTLE_BUDGET_SEC = 2.0
+SAVE_ATTEMPTS = 3
 
 
 def _settle_budget(request: Request) -> float:
@@ -385,6 +387,38 @@ async def _within_budget(request: Request, deadline: float, call, *args):
         return None
 
 
+async def _save_settled(redis: Any, before: dict[str, Any], progress: dict[str, Any]) -> dict[str, Any]:
+    """Write this read's card changes onto the latest string.
+
+    A client that can watch the key retries when another write lands after the
+    read. A plain client, which is what the route tests use, sets once.
+    """
+    if getattr(redis, "pipeline", None) is None:
+        stored = progress_from_raw(await redis.get(PROGRESS_KEY))
+        settled = overlay_settled(stored, before, progress)
+        if dump_progress(settled) != dump_progress(stored):
+            await redis.set(PROGRESS_KEY, dump_progress(settled))
+        return settled
+    from redis.exceptions import WatchError
+
+    for _attempt in range(SAVE_ATTEMPTS):
+        async with redis.pipeline(transaction=True) as pipe:
+            await pipe.watch(PROGRESS_KEY)
+            stored = progress_from_raw(await pipe.get(PROGRESS_KEY))
+            settled = overlay_settled(stored, before, progress)
+            if dump_progress(settled) == dump_progress(stored):
+                return settled
+            pipe.multi()
+            pipe.set(PROGRESS_KEY, dump_progress(settled))
+            try:
+                await pipe.execute()
+                return settled
+            except WatchError:
+                continue
+    logger.warning("chore_done_contended")
+    return progress
+
+
 async def _settle_merged(request: Request, progress: dict[str, Any],
                          issues: list[dict[str, Any]]) -> dict[str, Any]:
     """Move each review card whose pull request has merged, and write the done row once.
@@ -398,9 +432,16 @@ async def _settle_merged(request: Request, progress: dict[str, Any],
     today = denver_day(_now(request))
     deadline = time.monotonic() + _settle_budget(request)
     budget_spent = False
+    repo = getattr(request.app.state, "chore_repo", None)
+    if repo is None:
+        repo = _repo()
+    repo = str(repo or "")
     for item in reviews_to_check(progress):
         if budget_spent:
             break
+        if repo and not pull_in_repo(item["url"], repo):
+            logger.warning("chore_pr_other_repo issue=%s", item["issue"])
+            continue
         merged_at = await _within_budget(request, deadline, _ask_merged_at, item["url"])
         if merged_at is None and deadline - time.monotonic() <= 0:
             budget_spent = True
@@ -448,18 +489,10 @@ async def _settle_merged(request: Request, progress: dict[str, Any],
     if redis is None or dump_progress(before) == dump_progress(progress):
         return progress
     try:
-        stored = progress_from_raw(await redis.get(PROGRESS_KEY))
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("chore_done_unread err=%s", type(exc).__name__)
-        return progress
-    settled = overlay_settled(stored, before, progress)
-    if dump_progress(settled) == dump_progress(stored):
-        return settled
-    try:
-        await redis.set(PROGRESS_KEY, dump_progress(settled))
+        return await _save_settled(redis, before, progress)
     except Exception as exc:  # noqa: BLE001 — the next read tries the row again
         logger.warning("chore_done_unwritten err=%s", type(exc).__name__)
-    return settled
+        return progress
 
 
 @router.get("")

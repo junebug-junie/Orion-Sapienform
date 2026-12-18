@@ -42,10 +42,14 @@ A base that is itself a view or a materialized view is named the same way and is
 The paired path is unchanged: an output alias there still counts as left out.
 A column the content sweep does not finish is tried once more, alone, before it is reported as unswept.
 The line counts those columns as retried=<n>, including zero. --full does not retry.
+assessed=<n> is how many of those view trees parsed, including zero. It is not a failure.
+assessed=0 means the fold added nothing: no target-list rows, or every tree failed to parse,
+so the extra columns fall back to the paired path and the line still says ok.
 --grants skips that sweep and prints only a relation the role can read that no grant file names.
 Neither line is a failure.
 An orion_scope view orion_readonly cannot select does not count as showing its columns, and it fails the gate.
---line on a run that finishes (exit 0 or 1) always carries hidden=<n> uncovered=<n> retried=<n>, on ok and on failed.
+--line on a run that finishes (exit 0 or 1) always carries hidden=<n> uncovered=<n> retried=<n> assessed=<n>,
+on ok and on failed.
 The post-pull log stores that stdout as BLIND_GATE. That line is the record that those two queries ran,
 including when the run is red for another reason. Exit 2 prints failed reason=db_unreadable and does not
 carry the counts: a statement did not return. A host whose deploy list has no orion-sql-db prints
@@ -561,11 +565,12 @@ def _merge_taken(dst: dict[int, set[int] | None], src: dict[int, set[int] | None
             dst.setdefault(relid, set()).update(cols)
 
 
-def fold_target_list(hidden: list[str], uncovered: list[str], rows: list[str]) -> tuple[list[str], list[str]]:
+def fold_target_list(hidden: list[str], uncovered: list[str], rows: list[str]) -> tuple[list[str], list[str], int]:
     """Add HIDDEN columns a closed base's output list leaves out, and drop that base from UNCOVERED.
 
-    A row the fake does not understand is ignored, so a missing target-list read leaves the paired
-    path as it was. A tree that does not parse leaves that view's UNCOVERED line in place.
+    The third value is how many view trees parsed. A row the fake does not understand is ignored,
+    so a missing target-list read leaves the paired path as it was and counts zero. A tree that
+    does not parse leaves that view's UNCOVERED line in place and does not count.
     """
     views: dict[str, dict] = {}
     for row in rows:
@@ -578,9 +583,10 @@ def fold_target_list(hidden: list[str], uncovered: list[str], rows: list[str]) -
         elif len(parts) == 7:
             slot["cols"].append(parts[3:])
     if not views:
-        return list(hidden), list(uncovered)
+        return list(hidden), list(uncovered), 0
     extra: list[str] = []
     assessed: dict[str, set[str]] = {}
+    parsed_views = 0
     for slot in views.values():
         taken: dict[int, set[int] | None] = {}
         parsed = False
@@ -593,6 +599,7 @@ def fold_target_list(hidden: list[str], uncovered: list[str], rows: list[str]) -
             parsed = True
         if not parsed:
             continue
+        parsed_views += 1
         shown: set[str] = set()
         for table, attnum, attname, relid in slot["cols"]:
             try:
@@ -626,7 +633,7 @@ def fold_target_list(hidden: list[str], uncovered: list[str], rows: list[str]) -
             out_uncovered.append(line)
         else:
             out_uncovered.append(f"{label}{mark}{', '.join(left)})")
-    return out_hidden, out_uncovered
+    return out_hidden, out_uncovered, parsed_views
 
 
 def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, list[str]]] = _run_section,
@@ -708,9 +715,10 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     found, unswept, rows_read, retried = (
         sweep(cols, run_section, full=full, detail=detail) if cols else ([], [], 0, 0))
     if stats is not None:
-        hidden, uncovered = fold_target_list(read(HIDDEN_COLUMNS_SQL), read(UNCOVERED_SQL), read(TARGET_LIST_SQL))
+        hidden, uncovered, assessed = fold_target_list(
+            read(HIDDEN_COLUMNS_SQL), read(UNCOVERED_SQL), read(TARGET_LIST_SQL))
         stats.update(columns=len(cols), rows=rows_read, detail=detail, hidden=hidden, uncovered=uncovered,
-                     retried=retried)
+                     retried=retried, assessed=assessed)
     out += [("arm_key", f"orion_readonly can read an arm key: {f}") for f in found]
     if read(DEFAULT_ACL_SQL) != ["0"]:
         out.append(("default_grant", "a default privilege grants every new public table to orion_readonly"))
@@ -840,7 +848,7 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
     if line_mode:
         cover = (f" columns={stats.get('columns', 0)} rows_read={stats.get('rows', 0)}"
                  f" hidden={len(stats.get('hidden', []))} uncovered={len(stats.get('uncovered', []))}"
-                 f" retried={stats.get('retried', 0)}")
+                 f" retried={stats.get('retried', 0)} assessed={stats.get('assessed', 0)}")
         print(f"ok{cover}" if not found
               else f"failed reason={found[0][0]} problems={len(found)} first={found[0][1][:160]}{cover}")
         return 1 if found else 0

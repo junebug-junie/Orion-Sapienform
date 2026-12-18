@@ -42,6 +42,60 @@ def _grants_to_readonly(text: str) -> bool:
     return all(re.search(r"\bTO\b.*\borion_readonly\b", part, re.I | re.S) for part in grants)
 
 
+def _revoke_targets(text: str) -> list[str]:
+    """Relation names in REVOKE ... ON ... FROM statements. Comments are already gone."""
+    body = _sql_body(text)
+    targets: list[str] = []
+    for part in body.split(";"):
+        if not re.search(r"\bREVOKE\b", part, re.I):
+            continue
+        match = re.search(r"\bON\b\s+(?:TABLE\s+)?(.+?)\s+\bFROM\b", part, re.I | re.S)
+        if not match:
+            continue
+        for raw in match.group(1).split(","):
+            name = " ".join(raw.split())
+            if name:
+                targets.append(name)
+    return targets
+
+
+def revoke_refusal(targets: list[str], readable: set[str] | None) -> str:
+    """Refuse a REVOKE of a relation the role can select right now.
+
+    readable is None when that check did not run. That refuses too: an unread
+    privilege is not a reason to take a read away.
+    """
+    if not targets:
+        return ""
+    if readable is None:
+        return "could not check whether orion_readonly can still select a revoked relation"
+    for name in targets:
+        if name in readable:
+            return f"orion_readonly can still select {name}"
+    return ""
+
+
+def _currently_readable(targets: list[str]) -> set[str] | None:
+    """Which of these relations orion_readonly can SELECT. None: the check did not run."""
+    if not targets:
+        return set()
+    quoted = ", ".join("'" + name.replace("'", "''") + "'" for name in targets)
+    sql = (
+        "SELECT t FROM unnest(ARRAY[" + quoted + "]::text[]) AS t "
+        "WHERE has_table_privilege('orion_readonly', to_regclass(t), 'SELECT')"
+    )
+    try:
+        out = subprocess.run(
+            PSQL + ["-At", "-c", sql],
+            capture_output=True, text=True, check=False, timeout=30,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return None
+    if out.returncode != 0:
+        return None
+    return {line.strip() for line in out.stdout.splitlines() if line.strip()}
+
+
 def refuse_reason(*, rel: str, main_blob: str | None, local_blob: str, text: str) -> str:
     if main_blob is None:
         return f"{rel} is not on origin/main"
@@ -94,6 +148,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     text = path.read_text()
     reason = refuse_reason(rel=rel, main_blob=_blob(ROOT, rel), local_blob=_local_blob(path), text=text)
+    if reason:
+        print(f"refusing: {reason}", file=sys.stderr)
+        return 1
+    targets = _revoke_targets(text)
+    for name in targets:
+        print(f"revoke: {name}", file=sys.stderr)
+    reason = revoke_refusal(targets, _currently_readable(targets))
     if reason:
         print(f"refusing: {reason}", file=sys.stderr)
         return 1

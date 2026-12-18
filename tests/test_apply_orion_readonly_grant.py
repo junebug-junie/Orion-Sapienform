@@ -47,6 +47,23 @@ def test_the_naming_file_grants_only_to_the_role_and_main_prints_it():
     assert "sys.stderr.write(text" in inspect.getsource(mod.main)
 
 
+def test_a_revoke_of_a_relation_the_role_can_read_is_refused():
+    mod = _apply()
+    text = (ROOT / "scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql").read_text()
+    assert mod._revoke_targets(text) == ["public.orion_ask"]
+    assert mod._revoke_targets(
+        "-- REVOKE ALL ON public.secret FROM orion_readonly;\nGRANT SELECT ON v TO orion_readonly;") == []
+    assert mod._revoke_targets(
+        "REVOKE ALL ON TABLE public.a, public.b FROM orion_readonly;") == ["public.a", "public.b"]
+    assert mod.revoke_refusal(["public.orion_ask"], set()) == ""
+    assert mod.revoke_refusal([], None) == ""
+    assert "can still select public.orion_ask" in mod.revoke_refusal(
+        ["public.orion_ask"], {"public.orion_ask"})
+    assert "could not check" in mod.revoke_refusal(["public.orion_ask"], None)
+    source = inspect.getsource(mod.main)
+    assert "revoke:" in source and "revoke_refusal(" in source
+
+
 def test_the_fetch_updates_origin_main_and_main_uses_it():
     mod = _apply()
     argv = mod.fetch_argv(Path("/repo"))

@@ -174,7 +174,7 @@ def test_fold_hides_an_omitted_output_column_and_leaves_the_filter_table():
         "c|1|public.both|bb|2|b_only|11",
         "not a target row",
     ]
-    hidden, uncovered = g.fold_target_list(
+    hidden, uncovered, assessed = g.fold_target_list(
         ["public.aa.kept"],
         ["public.both (closed bases not assessed: aa, bb)",
          "orion_scope.outer (base is a view, not assessed: public.mid)"],
@@ -185,7 +185,8 @@ def test_fold_hides_an_omitted_output_column_and_leaves_the_filter_table():
         "public.both (closed bases not assessed: bb)",
         "orion_scope.outer (base is a view, not assessed: public.mid)",
     ]
-    assert g.fold_target_list(["public.aa.kept"], ["leave me"], []) == (["public.aa.kept"], ["leave me"])
+    assert assessed == 1
+    assert g.fold_target_list(["public.aa.kept"], ["leave me"], []) == (["public.aa.kept"], ["leave me"], 0)
 
 
 def test_a_whole_row_reference_shows_the_table_and_lists_no_omitted_column():
@@ -194,12 +195,24 @@ def test_a_whole_row_reference_shows_the_table_and_lists_no_omitted_column():
     g = _gate()
     g._taken_columns = lambda _text: {10: None}
     blob = base64.b64encode(b"x").decode()
-    hidden, uncovered = g.fold_target_list(
+    hidden, uncovered, assessed = g.fold_target_list(
         [],
         ["public.star (closed bases not assessed: star_t)"],
         [f"a|1|public.star|{blob}", "c|1|public.star|star_t|1|secret|10"],
     )
-    assert hidden == [] and uncovered == []
+    assert hidden == [] and uncovered == [] and assessed == 1
+
+
+def test_a_tree_that_does_not_parse_is_not_assessed():
+    g = _gate()
+    hidden, uncovered, assessed = g.fold_target_list(
+        ["public.aa.kept"],
+        ["public.both (closed bases not assessed: aa)"],
+        ["a|1|public.both|%%%not-base64%%%", "c|1|public.both|aa|1|id|10"],
+    )
+    assert assessed == 0
+    assert hidden == ["public.aa.kept"]
+    assert uncovered == ["public.both (closed bases not assessed: aa)"]
 
 
 def test_a_database_error_names_the_database_line():
@@ -286,7 +299,7 @@ def test_gate_passes_when_all_clear(capsys):
     assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
     assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
     assert capsys.readouterr().out.strip().splitlines()[-1] == (
-        "ok columns=1 rows_read=1 hidden=0 uncovered=0 retried=0")
+        "ok columns=1 rows_read=1 hidden=0 uncovered=0 retried=0 assessed=0")
 
 
 def test_gate_skips_only_where_no_sql_db_should_run(capsys):
@@ -424,7 +437,7 @@ def test_hidden_columns_are_listed_but_never_fail_the_gate(capsys):
     assert "HIDDEN public.bus_fallback_log.payload (no read view on that table shows it)" in out
     assert "FAIL" not in out
     assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
-    assert capsys.readouterr().out.strip() == "ok columns=1 rows_read=1 hidden=2 uncovered=0 retried=0"
+    assert capsys.readouterr().out.strip() == "ok columns=1 rows_read=1 hidden=2 uncovered=0 retried=0 assessed=0"
 
 
 def test_hidden_columns_follow_the_view_definition_not_a_hand_list():
@@ -609,7 +622,8 @@ def test_a_renamed_view_hides_its_source_columns_and_a_filter_table_does_not():
                 target_rows = [row[0] for row in cur.fetchall()]
                 return gate.fold_target_list(hidden_rows, uncovered_rows, target_rows)
 
-            folded_h, folded_u = cover()
+            folded_h, folded_u, assessed = cover()
+            assert assessed >= 1
             assert "public.hidden_gate_a.a_only" in folded_h
             assert "public.hidden_gate_a.id" not in folded_h
             assert "public.hidden_gate_b.b_only" not in folded_h
@@ -625,6 +639,63 @@ def test_a_renamed_view_hides_its_source_columns_and_a_filter_table_does_not():
             assert "public.hidden_gate_rel.secret" not in folded_h
             assert any("hidden_gate_rel_n" in row and "hidden_gate_rel" in row for row in folded_u)
             assert any("hidden_gate_join_filter" in row for row in folded_u)
+    finally:
+        conn.rollback()
+        conn.close()
+
+
+def test_a_real_query_tree_hides_the_column_the_output_leaves_out():
+    """Orion's review of PR #5479, round 2: fold a tree Postgres stored, not one written by hand.
+
+    The name rule pairs this view (one source, a different name), so the live target-list
+    query does not emit it. The rows here are that view's real pg_rewrite.ev_action, encoded
+    the same way TARGET_LIST_SQL encodes one.
+    """
+    uri = os.environ.get("BLIND_ARM_GUARD_TEST_POSTGRES_URI", "").strip()
+    if not uri:
+        if os.environ.get("GITHUB_WORKFLOW") == "orion_readonly blind-arm guard":
+            pytest.fail("the workflow lost BLIND_ARM_GUARD_TEST_POSTGRES_URI")
+        pytest.skip("no throwaway Postgres")
+    if "55432" in uri or "/conjourney" in uri:
+        pytest.fail("BLIND_ARM_GUARD_TEST_POSTGRES_URI points at the live database")
+    import psycopg2
+
+    gate = _gate()
+    conn = psycopg2.connect(uri)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DO $$ BEGIN CREATE ROLE orion_readonly; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+            cur.execute("CREATE SCHEMA IF NOT EXISTS orion_scope")
+            cur.execute("CREATE TABLE public.closed_base (id int, secret text)")
+            cur.execute("CREATE VIEW orion_scope.closed_view AS SELECT id FROM public.closed_base")
+            cur.execute("GRANT SELECT ON orion_scope.closed_view TO orion_readonly")
+            cur.execute(r"""
+                SELECT 'a|' || v.oid::text || '|orion_scope.closed_view|' ||
+                       replace(encode(convert_to(rw.ev_action::text, 'UTF8'), 'base64'), E'\n', '')
+                  FROM pg_class v
+                  JOIN pg_namespace n ON n.oid = v.relnamespace
+                  JOIN pg_rewrite rw ON rw.ev_class = v.oid AND rw.ev_type = '1'
+                 WHERE n.nspname = 'orion_scope' AND v.relname = 'closed_view'
+                UNION ALL
+                SELECT 'c|' || v.oid::text || '|orion_scope.closed_view|closed_base|' ||
+                       a.attnum::text || '|' || a.attname || '|' || c.oid::text
+                  FROM pg_class v
+                  JOIN pg_namespace n ON n.oid = v.relnamespace
+                  JOIN pg_class c ON c.relname = 'closed_base'
+                  JOIN pg_namespace cn ON cn.oid = c.relnamespace AND cn.nspname = 'public'
+                  JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+                 WHERE n.nspname = 'orion_scope' AND v.relname = 'closed_view'
+            """)
+            rows = [row[0] for row in cur.fetchall()]
+        assert sum(row.startswith("a|") for row in rows) == 1
+        hidden, uncovered, assessed = gate.fold_target_list(
+            [],
+            ["orion_scope.closed_view (closed bases not assessed: closed_base)"],
+            rows,
+        )
+        assert hidden == ["public.closed_base.secret"]
+        assert uncovered == []
+        assert assessed == 1
     finally:
         conn.rollback()
         conn.close()

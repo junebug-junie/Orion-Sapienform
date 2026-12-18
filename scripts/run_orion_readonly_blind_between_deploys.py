@@ -4,6 +4,11 @@
 The gate otherwise runs only inside a post-pull deploy (issue #4921).
 scripts/check_rebuild_log.py already reports two identical BLIND_GATE lines at
 session start. A run still going is skipped (flock). This is not --full.
+
+The sweep is capped at SWEEP_TIMEOUT_S. A rested run is about three minutes.
+The deploy holds the same lock and waits up to two hours, then runs anyway.
+The cap means this runner cannot hold that lock long enough to reach that wait.
+The lock is still held for the sweep, so two sweeps do not overlap.
 """
 from __future__ import annotations
 
@@ -16,6 +21,8 @@ from pathlib import Path
 REPO = os.environ.get("ORION_PRIMARY_CHECKOUT", "/mnt/scripts/Orion-Sapienform")
 LOCK = Path(os.environ.get("ORION_BLIND_GATE_LOCK", Path.home() / ".orion" / "blind-gate.lock"))
 LOG = Path(os.environ.get("ORION_REBUILD_LOG", Path.home() / ".orion" / "post_pull_rebuild.log"))
+# Below the deploy helper's 1500s, and well below its 7200s lock wait.
+SWEEP_TIMEOUT_S = 600
 
 
 def lock_paths() -> list[Path]:
@@ -53,7 +60,7 @@ def main() -> int:
     try:
         proc = subprocess.run(
             [sys.executable, str(helper), "--line"],
-            cwd=REPO, capture_output=True, text=True, timeout=1500, check=False,
+            cwd=REPO, capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S, check=False,
         )
     except (subprocess.SubprocessError, OSError) as exc:
         rest = f"failed reason=helper_crashed {type(exc).__name__}"

@@ -409,3 +409,23 @@ jobs:
             echo "act downstream use Postgres tests skipped -- ORION_TEST_PG_URI wiring is broken" >&2
             exit 1
           fi
+      # Chat-row client_meta (issue #5233 check 6): Python None must bind as SQL NULL
+      # so coalesce can keep the message's object. The test DROP TABLEs both chat
+      # tables, so it gets its own database.
+      - name: Run chat-row client_meta Postgres tests (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/chat_history_client_meta_test
+        run: |
+          set -o pipefail
+          python - <<'PY'
+          import psycopg2
+          conn = psycopg2.connect("postgresql://postgres:postgres@localhost:5432/conjourney")
+          conn.autocommit = True
+          conn.cursor().execute("CREATE DATABASE chat_history_client_meta_test")
+          PY
+          PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -rs -p no:cacheprovider \
+            services/orion-sql-writer/tests/test_chat_history_client_meta_pg.py | tee chat_history_client_meta_pg.out
+          if grep -q "SKIPPED" chat_history_client_meta_pg.out; then
+            echo "chat-row client_meta Postgres tests skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi

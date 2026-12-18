@@ -20,6 +20,7 @@ from orion.schemas.dream_carry import clip_image_prompt
 
 ASK_PATH = "/api/paint"
 LAST_PATH = "/api/paint/last"
+FILE_PATH = "/api/paint/file"
 HTTP_TIMEOUT_SEC = 20.0
 DENVER = ZoneInfo("America/Denver")
 
@@ -174,7 +175,7 @@ def _last(base: str, get: Get, home: Path) -> str:
     run_id = body.get("run_id") or ""
     sha = body.get("file_sha256") or ""
     try:
-        data = get(base + f"/file/{run_id}", HTTP_TIMEOUT_SEC)
+        data = get(f"{base}{FILE_PATH}/{run_id}", HTTP_TIMEOUT_SEC)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return render_last(body, saved=None)

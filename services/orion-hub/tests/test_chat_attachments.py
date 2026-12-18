@@ -116,6 +116,27 @@ def store(tmp_path, monkeypatch):
     return tmp_path
 
 
+def test_paint_notice_stores_the_picture_where_the_chat_url_reads_it(store):
+    """The notice loop's attach is store_bytes. The markdown URL is that file."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from scripts import paint_routes
+    from scripts.paint_notice import chat_body
+
+    data = make_png(8, 8)
+    sha = paint_routes._attach(data)
+    body = chat_body("seen: blue glass", sha)
+    assert body.endswith(f"![painted](/api/chat/attachments/{sha})")
+
+    app = FastAPI()
+    app.include_router(ca.router)
+    response = TestClient(app).get(f"/api/chat/attachments/{sha}")
+    assert response.status_code == 200
+    assert response.content == data
+    assert response.headers["content-type"].startswith("image/png")
+
+
 def test_store_round_trip_is_content_addressed(store):
     data = make_png(8, 8)
     ref = ca.store_bytes(data, filename="shot.png")

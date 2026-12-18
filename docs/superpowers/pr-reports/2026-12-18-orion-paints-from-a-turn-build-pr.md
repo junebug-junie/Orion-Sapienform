@@ -22,6 +22,7 @@ No epic ticket was found. Searched open and closed issues for paint, painting, d
 - When Orion speaks first from a daydream, Juniper gets the caption and not the picture. This does not send through that lane: issue #4059.
 - Three choices about attaching a daydream picture to outreach still wait on Juniper. This does not answer them: issue #4232.
 - orion-notify stores a dedupe key and still sends a second email. This commits an attempt mark before it calls notify, and does not fix notify: issue #5386.
+- A paint notice can enter the topic-foundry concept corpus, because that query does not skip a chat row whose source is `orion_paint`. This pull request does not change that query: issue #5435.
 
 ## What this changes
 
@@ -32,7 +33,10 @@ In a turn, Orion can run `orion.dig paint "<prompt>"`. Hub queues the existing p
 - It does not change when the clock paints, or how a dream paints.
 - It does not send the notice through outreach, and it does not fold the picture into the next day letter.
 - It does not teach orion-notify to honor a dedupe key. That remains issue #5386.
+- It does not keep a paint notice out of the topic-foundry concept corpus. That is issue #5435.
 - It does not redraw the Hub thread on a browser refresh. The page does not put any older thread back on screen. The notice is stored in chat history, so the next turn can read it. Email is the copy that arrives if the tab is closed.
+- A crash after durable-runs accepts the run and before the notice row commits can leave a run with no notice. The next ask for that turn gets HTTP 409 and does not insert a row.
+- The row-level proof that an asked picture does not become clock continuity ran on a throwaway Postgres. It did not run on the live database.
 - The first live chat-and-email pair is not verified. No picture was queued on the running system, and no email was sent. The browser was not exercised against live Hub.
 
 ## Summary
@@ -68,9 +72,10 @@ The painter is organ `thought.painting`, workflow `reverie.visual`. The clock st
 - `services/orion-durable-runs/app/reverie_visual_graph.py`, `runner.py`, `admission_runtime.py`: carry `turn_paint`, omit it when unset, and put the caption on an asked run's status.
 - `services/orion-durable-runs/tests/test_reverie_visual_dream_hop.py`: asked steps and the clock payload stay without the field.
 - `services/orion-thought/app/visual_steps.py`, `visual_chain.py`, `store.py`: verbatim prompt, caption required, continuity skip.
-- `services/orion-thought/tests/test_visual_steps.py`, `test_visual_steps_db.py`: asked steps, and the skipped Postgres proof.
+- `services/orion-thought/tests/test_visual_steps.py`, `test_visual_steps_db.py`: asked steps, and the Postgres proof that an asked picture does not become clock continuity or last success.
 - `services/orion-hub/scripts/paint_notice.py`, `paint_routes.py`, `main.py`: the route, the loop, and startup.
 - `services/orion-hub/tests/test_paint_notice.py`: cap, notice words, chat, and email marks. No live SMTP.
+- `services/orion-hub/tests/test_chat_attachments.py`: the stored PNG is the bytes the chat attachment URL returns.
 - `services/orion-hub/static/js/app.js`: live `orion_paint` draws the message, without the outreach flag.
 - `services/orion-hub/static/catalog/orion-abilities.json`: the dig command is in the catalog.
 - `services/orion-sql-db/manual_migration_orion_paint_notice_v1.sql`: the notice table. The header is not an apply script (`header_apply_script` returns `(None, None)`).
@@ -113,14 +118,30 @@ python -m pytest -p no:cacheprovider -q services/orion-thought/tests/test_visual
 148 passed, 1 skipped
 ```
 
-The skipped test is `test_an_asked_picture_does_not_become_clock_continuity_or_last_success`. `ORION_VISUAL_TEST_DATABASE_URL` is unset. The SQL text pin checks that continuity names `asked_turn` and that only the latest-success query skips those rows. That pin is not the row-level proof.
+That skip was `test_an_asked_picture_does_not_become_clock_continuity_or_last_success`, because `ORION_VISUAL_TEST_DATABASE_URL` was unset. It was run later on a throwaway Postgres 15 at `127.0.0.1:54329` (container `visual-test-asked-paint`, now stopped). The password is the public CI test password. That run is not a live row.
+
+```text
+python -m pytest -p no:cacheprovider -q orion/dig/tests/test_paint.py
+9 passed
+
+cd services/orion-hub && python -m pytest -p no:cacheprovider -q \
+  tests/test_chat_attachments.py::test_paint_notice_stores_the_picture_where_the_chat_url_reads_it \
+  tests/test_paint_notice.py
+26 passed
+(10 datetime.utcnow DeprecationWarnings from NotificationRequest; those warnings were already there)
+
+ORION_VISUAL_TEST_DATABASE_URL='postgresql://postgres:visual_test_only@127.0.0.1:54329/postgres' \
+  python -m pytest -p no:cacheprovider -q \
+  services/orion-thought/tests/test_visual_steps_db.py::test_an_asked_picture_does_not_become_clock_continuity_or_last_success
+1 passed in 2.71s
+```
 
 ## Evals run
 
 ```text
 No asked-picture eval exists.
 services/orion-thought/evals/painting_self_start_replay.py was not re-run.
-The clock request still omits turn_paint, and the scratch database URL is unset.
+The clock request still omits turn_paint. The continuity proof used a throwaway database. That eval was not pointed at it.
 ```
 
 ## Docker/build/smoke checks
@@ -139,6 +160,12 @@ No image was built. No service was restarted. The browser was not opened against
   - Evidence: `test_a_marked_email_is_not_sent_again_and_a_real_failure_is` expects two sends and then a kept mark.
 - Finding: a browser reload does not draw the picture. `session_hello` restores chat history into the model only.
   - Fix: not changed. The page already does not put an older thread back on screen. The history row is what the next turn reads. Email is the copy that arrives if the tab is closed.
+- Finding: `paint last` requested `/file/{run_id}`. The route is `/api/paint/file/{run_id}`.
+  - Fix: `FILE_PATH` is `/api/paint/file`.
+  - Evidence: the dig test asserts `http://hub.test:8080/api/paint/file/run-9`. 9 passed.
+- Finding: the loop tests mock attach, so nothing showed the chat URL serving the stored bytes.
+  - Fix: no production change. `_attach` already calls `store_bytes`.
+  - Evidence: `test_paint_notice_stores_the_picture_where_the_chat_url_reads_it` fetches that URL and gets the same PNG. 26 passed with the paint notice tests.
 
 ## Restart required
 

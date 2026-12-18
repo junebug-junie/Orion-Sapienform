@@ -103,12 +103,12 @@ def test_paint_last_copies_the_file_into_the_dig_home_and_does_not_post(tmp_path
     posts = []
 
     def get(url, timeout):
-        if url.endswith("/api/paint/last"):
+        if url == "http://hub.test:8080/api/paint/last":
             return {
                 "status": "ready", "run_id": "run-9", "turn_correlation_id": "turn-9",
                 "prompt": "a blue stair", "caption": "blue glass", "file_sha256": SHA,
             }
-        if url.endswith("/file/run-9"):
+        if url == "http://hub.test:8080/api/paint/file/run-9":
             return PNG
         raise AssertionError(url)
 

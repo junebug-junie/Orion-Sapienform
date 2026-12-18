@@ -74,6 +74,9 @@ def test_the_real_files_on_throwaway_tables() -> None:
             cur.execute("CREATE TABLE public.vision_individual_pair_verdict (" + ", ".join(f"{c} text" for c in sorted(pcols)) + ")")
             lcols = _view_columns(_body("leases"), "gpu_pool_leases")
             cur.execute("CREATE TABLE public.gpu_pool_leases (" + ", ".join(f"{c} text" for c in sorted(lcols)) + ")")
+            # As if an old grant were live: the files' REVOKE must close each table again.
+            cur.execute("GRANT SELECT ON public.vision_individual, public.vision_individual_pair_verdict, "
+                        "public.gpu_pool_leases TO orion_readonly")
             for name in FILES:
                 sql = re.sub(r"\b(BEGIN|COMMIT);", "", _body(name))
                 cur.execute(sql)
@@ -81,8 +84,9 @@ def test_the_real_files_on_throwaway_tables() -> None:
             cur.execute("SET LOCAL ROLE orion_readonly")
             for view in ("vision_individual", "vision_individual_pair_verdict", "gpu_pool_leases"):
                 cur.execute(f"SELECT count(*) FROM orion_scope.{view}")
+            # centroid fails because the view has no such column, not by privilege: the view is the wall.
             for denied in ("SELECT centroid FROM orion_scope.vision_individual", "SELECT 1 FROM public.vision_individual",
-                           "SELECT 1 FROM public.gpu_pool_leases"):
+                           "SELECT 1 FROM public.vision_individual_pair_verdict", "SELECT 1 FROM public.gpu_pool_leases"):
                 cur.execute("SAVEPOINT d")
                 with pytest.raises(psycopg2.Error):
                     cur.execute(denied)

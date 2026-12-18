@@ -984,6 +984,29 @@ def _daydream_parts(daydream: Any) -> Tuple[float, str, str]:
     return age, caption, sha
 
 
+def _frame_if_unstaged(frame: Any, debug: Any) -> Any:
+    """Lookup state is not what the turn staged.
+
+    ``staged_attachment_count`` is present only when the payload carried
+    attachments. Zero means the prompt never received the file, so the outcome
+    says ``missing``. A caller that omits the key (a test stub) is left as it
+    was. The early re-post cap row is a different write and is not touched.
+    """
+    if frame is None or not getattr(frame, "ref", None):
+        return frame
+    if not isinstance(debug, dict) or "staged_attachment_count" not in debug:
+        return frame
+    try:
+        count = int(debug["staged_attachment_count"])
+    except (TypeError, ValueError):
+        return frame
+    if count > 0:
+        return frame
+    from scripts.daydream_frame import FrameResolve
+
+    return FrameResolve(state="missing", sha256=str(getattr(frame, "sha256", "") or ""))
+
+
 def _daydream_is_only_material(ctx: OutreachContext) -> bool:
     """Choice-off: the daydream is the only thing this tick could speak from."""
     return bool(ctx.daydream) and not ctx.open_prior_previews and not ctx.curiosity_summaries
@@ -2697,6 +2720,9 @@ class EndogenousOutreach:
         # to the original local var for callers/tests that stub _generate()
         # and never set this key.
         correlation_id = str(gen_debug.get("correlation_id") or correlation_id)
+        # Staging can drop a frame the lookup just called live. The early re-post
+        # row, if any, is already written. The outcome follows what this generate staged.
+        frame = _frame_if_unstaged(frame, gen_debug)
 
         def finish(result: Dict[str, Any]) -> Dict[str, Any]:
             # ``frame`` and ``correlation_id`` are the ones this tick settled on, including a
@@ -2881,21 +2907,24 @@ class EndogenousOutreach:
             len(text),
             self._sent_today,
         )
-        return finish(
-            {
-                **choice_fields,
-                **told_fields,
-                "outreach": True,
-                "reason": "sent",
-                "correlation_id": correlation_id,
-                "session_id": session_id,
-                "chars": len(delivered),
-                "generation": gen_debug,
-                "decision_id": decision_id,
-                "provenance": provenance,
-                "why_juniper": why_juniper,
-            },
-        )
+        sent = {
+            **choice_fields,
+            **told_fields,
+            "outreach": True,
+            "reason": "sent",
+            "correlation_id": correlation_id,
+            "session_id": session_id,
+            "chars": len(delivered),
+            "generation": gen_debug,
+            "decision_id": decision_id,
+            "provenance": provenance,
+            "why_juniper": why_juniper,
+        }
+        if picture.get("picture_generate"):
+            # first: the only generate had the picture. rewrite: the delivered
+            # text is the second generate. unseen: staging dropped the file.
+            sent["picture_generate"] = picture["picture_generate"]
+        return finish(sent)
 
     # -- the strain report door (strain loop part 3) -------------------------
 
@@ -3607,8 +3636,11 @@ class EndogenousOutreach:
 
         A failed rewrite keeps the first text and leaves the picture off that message. Juniper
         speaking during the rewrite drops the send. The frame comes back either way, so the
-        decision row still records a re-post.
+        decision row still records a re-post. ``missing`` and ``repost_refused`` go on the
+        message so a later reader can see the picture was not there. A rewrite that staging
+        dropped is recorded ``unseen``, not ``live``.
         """
+        rewrote = False
         if (
             _sending_daydream(chosen_topic, topics, ctx)
             and self.daydream_image
@@ -3642,15 +3674,23 @@ class EndogenousOutreach:
                         gen_debug = outcome["debug"]
                         correlation_id = outcome["correlation_id"]
                         prompt = outcome["prompt"]
+                        frame = _frame_if_unstaged(frame, gen_debug)
                         shown = True
+                        rewrote = True
         message_attach = None
         if frame is not None and _sending_daydream(chosen_topic, topics, ctx):
             if shown or frame.state in ("missing", "repost_refused"):
                 message_attach = frame.message()
+        picture_generate = None
+        if shown and frame is not None:
+            picture_generate = (
+                "unseen" if not frame.ref else "rewrite" if rewrote else "first"
+            )
         return {
             "drop": False, "text": text, "why": why_juniper, "debug": gen_debug,
             "correlation_id": correlation_id, "prompt": prompt,
             "message_attach": message_attach, "frame": frame,
+            "picture_generate": picture_generate,
         }
 
     async def _look_daydream(

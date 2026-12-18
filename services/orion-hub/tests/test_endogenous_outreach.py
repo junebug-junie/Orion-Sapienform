@@ -3696,7 +3696,7 @@ def _frame(state: str, *, ref: bool = True):
 
 
 def _install_daydream_tick(monkeypatch, replies, frame, *, choice=True, image=True, extra_topic=False,
-                           lookup_error=False):
+                           lookup_error=False, staged=None):
     """A tick whose only material is one daydream, with the frame resolver replaced."""
     from scripts import endogenous_outreach_decisions as decisions
     from scripts.outreach_choice import OutreachTopic
@@ -3745,7 +3745,10 @@ def _install_daydream_tick(monkeypatch, replies, frame, *, choice=True, image=Tr
 
     async def gen(self, prompt, session_id, correlation_id, **kw):
         generated.append({"prompt": prompt, "extras": kw.get("payload_extras")})
-        return replies[len(generated) - 1], {"stub": True}
+        debug = {"stub": True}
+        if staged is not None:
+            debug["staged_attachment_count"] = staged
+        return replies[len(generated) - 1], debug
 
     monkeypatch.setattr(EndogenousOutreach, "_generate", gen)
     history: list = []
@@ -3865,6 +3868,33 @@ def test_a_lone_daydream_send_carries_one_live_picture(monkeypatch) -> None:
     _one_attachment(generated)
     assert history[0]["meta_extra"] == {"attach": {"sha256": _SHA, "state": "live"}}
     assert history[0]["text"] == "The missing planet is brass."
+    assert result["picture_generate"] == "first"
+
+
+def test_a_frame_that_staged_stays_live(monkeypatch) -> None:
+    outreach, _looked, _generated, history = _install_daydream_tick(
+        monkeypatch, ["The missing planet is brass.\nWhy Juniper: it is how the hour went."],
+        _frame("live"), staged=1,
+    )
+    result = asyncio.run(outreach.maybe_outreach())
+    assert result["attach"]["state"] == "live"
+    assert result["picture_generate"] == "first"
+    assert history[0]["meta_extra"]["attach"]["state"] == "live"
+
+
+def test_a_frame_staging_dropped_is_recorded_missing(monkeypatch) -> None:
+    """The lookup said live. The turn staged nothing. The row must not say live."""
+    outreach, looked, generated, history = _install_daydream_tick(
+        monkeypatch, ["The missing planet is brass.\nWhy Juniper: it is how the hour went."],
+        _frame("live"), staged=0,
+    )
+    result = asyncio.run(outreach.maybe_outreach())
+    assert result["reason"] == "sent"
+    assert result["attach"]["state"] == "missing"
+    assert result["picture_generate"] == "unseen"
+    assert generated[0]["extras"]["attachments"] == [_REF]
+    assert history[0]["meta_extra"]["attach"] == {"sha256": _SHA, "state": "missing"}
+    assert looked == [{"sha": _SHA, "allow_repost": True}]
 
 
 def test_a_missing_picture_still_sends_the_text(monkeypatch) -> None:
@@ -3953,6 +3983,7 @@ def test_picking_the_daydream_among_others_looks_once_then_rewrites(monkeypatch)
     _one_attachment(generated)
     assert history[0]["text"] == "The planet is missing and the desk is dark."
     assert history[0]["meta_extra"]["attach"] == {"sha256": _SHA, "state": "reposted"}
+    assert result["picture_generate"] == "rewrite"
 
 
 def test_a_failed_rewrite_still_sends_the_first_text(monkeypatch) -> None:

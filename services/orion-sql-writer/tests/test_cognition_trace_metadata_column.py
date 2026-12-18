@@ -96,3 +96,43 @@ def test_write_row_inserts_the_trace_metadata(monkeypatch) -> None:
         assert stored.metadata_["otel_trace_id"] == TRACE
     finally:
         check.close()
+
+
+def test_evidence_unit_keeps_metadata_on_metadata_json() -> None:
+    from app.models.evidence_unit import EvidenceUnitSQL
+
+    direct = worker._row_kwargs(
+        EvidenceUnitSQL,
+        {"unit_id": "u1", "metadata": {"source": "bus"}},
+    )
+    assert direct["metadata_json"]["source"] == "bus"
+    assert "metadata" not in direct
+
+    renamed = worker._row_kwargs(
+        EvidenceUnitSQL,
+        {"unit_id": "u1", "metadata_json": {"source": "adapter"}},
+    )
+    assert renamed["metadata_json"]["source"] == "adapter"
+
+
+def test_chatgpt_tables_without_their_own_copy_keep_metadata_on_meta() -> None:
+    from app.models.chat_gpt_conversation import ChatGptConversationSQL
+    from app.models.chat_gpt_derived_example import ChatGptDerivedExampleSQL
+    from app.models.chat_gpt_import_run import ChatGptImportRunSQL
+
+    for model in (ChatGptConversationSQL, ChatGptDerivedExampleSQL, ChatGptImportRunSQL):
+        row = worker._row_kwargs(model, {"metadata": {"kept": model.__tablename__}})
+        assert row["meta"]["kept"] == model.__tablename__
+        assert "metadata" not in row
+
+
+def test_chat_message_and_chatgpt_message_do_not_take_metadata_here() -> None:
+    from app.models.chat_gpt_message import ChatGptMessageSQL
+    from app.models.chat_message import ChatMessageSQL
+
+    for model in (ChatMessageSQL, ChatGptMessageSQL):
+        row = worker._row_kwargs(
+            model,
+            {"id": "m1", "role": "user", "content": "hi", "metadata": {"x": 1}},
+        )
+        assert "meta" not in row

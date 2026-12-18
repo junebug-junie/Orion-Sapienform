@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
+import logging
+
 import pytest
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
@@ -46,7 +48,7 @@ def _motor(thought) -> HarnessMotorResult:
 
 
 @pytest.mark.asyncio
-async def test_motor_runs_inside_the_child_span_and_finalize_keeps_the_trace_id() -> None:
+async def test_motor_runs_inside_the_child_span_and_finalize_keeps_the_trace_id(caplog) -> None:
     import asyncio
 
     from app import bus_listener
@@ -78,7 +80,8 @@ async def test_motor_runs_inside_the_child_span_and_finalize_keeps_the_trace_id(
     finalize = AsyncMock()
     tid = "ab" * 16
     sid = "cd" * 8
-    with patch.object(bus_listener, "motor_span", _span), \
+    with caplog.at_level(logging.INFO, logger="orion-harness-governor.bus"), \
+            patch.object(bus_listener, "motor_span", _span), \
             patch.object(bus_listener, "HarnessRunner", return_value=AsyncMock(run=_run)), \
             patch.object(bus_listener, "HarnessCortexClient", side_effect=_factory), \
             patch.object(bus_listener, "load_turn_aliases", AsyncMock(return_value=([], None))), \
@@ -94,6 +97,10 @@ async def test_motor_runs_inside_the_child_span_and_finalize_keeps_the_trace_id(
     assert seen["ids"] == (tid, sid)
     assert seen["correlation_id"] == "c-span"
     assert seen["ran_while_open"] is True
+    assert any(
+        rec.message == f"harness_motor_span corr=c-span otel_trace_id={tid} otel_span_id={sid}"
+        for rec in caplog.records
+    )
     assert made[0].otel_trace_id == tid
     finalize.assert_not_awaited()
 

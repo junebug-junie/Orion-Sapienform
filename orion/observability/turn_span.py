@@ -69,6 +69,7 @@ def attach_span_exporter(provider, *, endpoint: str | None) -> str:
             return "otlp-batch"
         except Exception as exc:
             logger.warning("OTEL OTLP exporter failed (%s); dropping spans", exc)
+    logger.info("OTEL tracing: dropping spans (no export)")
     provider.add_span_processor(SimpleSpanProcessor(_DropSpanExporter()))
     return "drop"
 

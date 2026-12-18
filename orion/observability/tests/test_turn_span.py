@@ -1,6 +1,8 @@
 """Two spans, one trace id, two service names. No collector stamp."""
 from __future__ import annotations
 
+import logging
+
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -90,9 +92,11 @@ def test_one_parent_id_does_not_start_a_root() -> None:
     assert hub_out.get_finished_spans() == ()
 
 
-def test_empty_endpoint_drops_and_keeps_ids() -> None:
+def test_empty_endpoint_drops_and_keeps_ids(caplog) -> None:
     provider = TracerProvider(resource=Resource.create({"service.name": "orion-hub"}))
-    assert attach_span_exporter(provider, endpoint=None) == "drop"
+    with caplog.at_level(logging.INFO, logger="orion.observability.turn_span"):
+        assert attach_span_exporter(provider, endpoint=None) == "drop"
+    assert any("dropping spans" in record.message for record in caplog.records)
     assert attach_span_exporter(provider, endpoint="  ") == "drop"
     with span_scope(provider.get_tracer("hub"), CHAT_TURN_SPAN) as (trace_id, span_id):
         assert valid_trace_id(trace_id) == trace_id

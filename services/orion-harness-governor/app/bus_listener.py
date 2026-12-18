@@ -14,7 +14,7 @@ from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.resilience import run_subscription
 from orion.harness.cortex_client import HarnessCortexClient
-from orion.observability.otel_ids import valid_trace_id
+from orion.observability.otel_ids import valid_span_id, valid_trace_id
 from orion.observability.turn_span import motor_span
 from orion.harness.cut_short import (
     FCC_CONTEXT_CEILING_ERROR_CODE,
@@ -547,6 +547,7 @@ async def handle_harness_run_request(
         node_name=settings.node_name,
     )
     bound_trace_id = valid_trace_id(otel_trace_id)
+    bound_span_id = valid_span_id(otel_span_id)
     cortex = cortex_client or HarnessCortexClient(
         bus,
         request_channel=settings.channel_cortex_exec_request,
@@ -573,6 +574,12 @@ async def handle_harness_run_request(
     request, digest_name_hits = rewrite_request(request, name_aliases)
     # Turn-end review (issue #4769): the Stop hook's per-turn record, written before the motor starts.
     await _write_turn_end_record(request)
+    logger.info(
+        "harness_motor_span corr=%s otel_trace_id=%s otel_span_id=%s",
+        corr,
+        bound_trace_id or "-",
+        bound_span_id or "-",
+    )
     with motor_span(
         trace_id=otel_trace_id,
         parent_span_id=otel_span_id,

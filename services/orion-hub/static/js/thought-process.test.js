@@ -140,6 +140,22 @@ test('buildExecutionStepsPanel links Grafana only for an http url', () => {
   assert.ok(!blocked.includes('javascript:'));
 });
 
+test('buildExecutionStepsPanel prints a real trace id and skips zeros', () => {
+  const tid = 'ab'.repeat(16);
+  const panel = thoughtProcess.buildExecutionStepsPanel({
+    correlationId: 'corr-1',
+    trace: { otel_trace_id: tid.toUpperCase(), steps: [] },
+  });
+  assert.ok(panel.includes(`otel_trace_id: ${tid}`));
+  assert.ok(!panel.includes('Open in Grafana'));
+
+  const zeros = thoughtProcess.buildExecutionStepsPanel({
+    correlationId: 'corr-1',
+    trace: { otel_trace_id: '0'.repeat(32), steps: [] },
+  });
+  assert.ok(!zeros.includes('otel_trace_id:'));
+});
+
 test('normalizeOutboundPayload preserves orion unified turn mode', () => {
   const lane = globalThis.OrionHubGroundedSmallLane;
   assert.ok(lane && typeof lane.normalizeOutboundPayload === 'function');

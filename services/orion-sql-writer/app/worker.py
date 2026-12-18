@@ -1945,9 +1945,14 @@ def _row_kwargs(sql_model_cls, write_data: dict) -> dict:
 
     ``metadata_ = Column("metadata")`` keeps ``column.key`` as ``metadata`` and
     the attribute key as ``metadata_``. A payload key ``metadata`` then matches
-    neither, and the generic loop drops the dict. Any model with that attribute
-    gets the dict back. Chat rows use ``meta``, not ``metadata_``, and keep
-    their own copy.
+    neither, and the generic loop drops the dict. The same drop hits
+    ``metadata_json`` and ``meta``.
+
+    ``metadata_`` and ``metadata_json`` get the dict back on every model that
+    uses that attribute. ``meta`` is not one rule: ``ChatGptMessageSQL`` nests
+    the dict under ``message_metadata`` later in ``_write_row``, and
+    ``ChatMessageSQL`` has no ``metadata`` field on its schema. The three
+    ChatGPT tables that publish ``metadata`` and have no later copy get it here.
     """
     mapper = inspect(sql_model_cls)
     col_key_by_name = {col.name: col.key for col in mapper.columns}
@@ -1957,12 +1962,22 @@ def _row_kwargs(sql_model_cls, write_data: dict) -> dict:
         mapped = col_key_by_name.get(key, key)
         if mapped in valid_keys:
             filtered[mapped] = value
-    if (
-        "metadata_" in valid_keys
-        and "metadata_" not in filtered
-        and isinstance(write_data.get("metadata"), dict)
-    ):
-        filtered["metadata_"] = _json_sanitize(deepcopy(write_data["metadata"]))
+    payload_meta = write_data.get("metadata")
+    if isinstance(payload_meta, dict):
+        copied = _json_sanitize(deepcopy(payload_meta))
+        for attr in ("metadata_", "metadata_json"):
+            if attr in valid_keys and attr not in filtered:
+                filtered[attr] = copied
+        if (
+            sql_model_cls in (
+                ChatGptConversationSQL,
+                ChatGptDerivedExampleSQL,
+                ChatGptImportRunSQL,
+            )
+            and "meta" in valid_keys
+            and "meta" not in filtered
+        ):
+            filtered["meta"] = copied
     return filtered
 
 

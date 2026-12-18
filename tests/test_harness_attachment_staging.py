@@ -86,6 +86,67 @@ def test_stages_outside_the_repo_checkout(store, sandbox):
     assert staged.is_relative_to(sandbox / "attachments")
 
 
+def test_hub_writes_the_writable_mount_and_reports_the_sandbox_path(store, tmp_path, monkeypatch):
+    """The sandbox tree stays read-only in Hub. Bytes go to the other mount.
+
+    The path on the result is the one the governor opens. Prune removes the
+    write directory, which is the only one Hub can delete.
+    """
+    from datetime import datetime, timezone
+
+    from orion.harness.attachment_staging import DAYDREAM
+
+    sandbox = tmp_path / "sandbox"
+    writable = tmp_path / "writable"
+    sandbox.mkdir()
+    monkeypatch.setenv("HARNESS_ATTACHMENT_SANDBOX_ROOT", str(sandbox))
+    monkeypatch.setenv("HUB_ATTACHMENT_STAGING_DIR", str(writable))
+    out = stage_attachments([ref()], correlation_id="corr-1", source_dir=store)
+    staged = Path(out[0].path)
+    assert staged == sandbox / "attachments" / "corr-1" / f"{SHA_A}.png"
+    assert not staged.exists()
+    written = writable / "corr-1" / f"{SHA_A}.png"
+    assert written.is_file()
+    assert written.read_bytes() == (store / f"{SHA_A}.bin").read_bytes()
+
+    sha = "c" * 64
+    percept = stage_attachments(
+        [{"kind": "percept", "sha256": sha, "mime": "image/png",
+          "frames_expire_at": "2026-11-18T12:00:00+00:00", "origin": "daydream",
+          "painted_at": "2026-11-18T11:00:00+00:00"}],
+        correlation_id="corr-p",
+        fetch=lambda _s: b"\x89PNG-bytes",
+        now=datetime(2026, 11, 18, 11, 30, tzinfo=timezone.utc),
+    )
+    assert percept[0].source == DAYDREAM
+    assert Path(percept[0].path) == sandbox / "attachments" / "corr-p" / f"{sha}.png"
+    assert (writable / "corr-p" / f"{sha}.png").read_bytes() == b"\x89PNG-bytes"
+    assert not Path(percept[0].path).exists()
+
+    prune_staging("corr-1")
+    prune_staging("corr-p")
+    assert not (writable / "corr-1").exists()
+    assert not (writable / "corr-p").exists()
+
+
+def test_a_staging_dir_inside_the_sandbox_is_refused(store, tmp_path, monkeypatch):
+    """A writable path under the sandbox tree would let Hub write .git."""
+    sandbox = tmp_path / "sandbox"
+    sandbox.mkdir()
+    monkeypatch.setenv("HARNESS_ATTACHMENT_SANDBOX_ROOT", str(sandbox))
+    monkeypatch.setenv("HUB_ATTACHMENT_STAGING_DIR", str(sandbox / "repo"))
+    out = stage_attachments([ref()], correlation_id="corr-1", source_dir=store)
+    staged = Path(out[0].path)
+    assert staged.is_file()
+    assert staged.is_relative_to(sandbox / "attachments")
+    assert not (sandbox / "repo").exists()
+
+    monkeypatch.setenv("HUB_ATTACHMENT_STAGING_DIR", "attachments")
+    relative = stage_attachments([ref()], correlation_id="corr-2", source_dir=store)
+    assert Path(relative[0].path).is_relative_to(sandbox / "attachments")
+    assert Path(relative[0].path).is_file()
+
+
 @pytest.mark.parametrize(
     "sniffed,expected",
     [

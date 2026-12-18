@@ -119,6 +119,25 @@ def test_hub_shelf_mount_is_not_the_fcc_tree() -> None:
     assert len(fcc) == 1 and fcc[0].endswith(":ro")
 
 
+def test_hub_attachment_staging_mount_is_not_the_fcc_tree() -> None:
+    """Hub writes staged pictures. The FCC tree itself stays read-only."""
+    from orion.harness.attachment_staging import HUB_STAGING_MOUNT
+
+    compose_path = REPO / "services" / "orion-hub" / "docker-compose.yml"
+    data = yaml.load(compose_path.read_text(encoding="utf-8"), Loader=_Loader) or {}
+    hub = data["services"]["hub-app"]
+    mounts = [v for v in _volumes(hub) if v.endswith(":" + HUB_STAGING_MOUNT)]
+    assert len(mounts) == 1, mounts
+    source, _, target = mounts[0].rpartition(":")
+    assert target == HUB_STAGING_MOUNT
+    assert not target.startswith("/mnt/orion-fcc")
+    assert source.rstrip("/}").endswith("attachments")
+    fcc = [v for v in _volumes(hub) if ":/mnt/orion-fcc" in v]
+    assert len(fcc) == 1 and fcc[0].endswith(":ro")
+    staging_dir = _env(hub)["HUB_ATTACHMENT_STAGING_DIR"].rstrip("}")
+    assert staging_dir.endswith(HUB_STAGING_MOUNT)
+
+
 def test_canary_switch_is_gone() -> None:
     assert not (REPO / "orion/harness/docker_door_canary.py").exists()
     hits = []

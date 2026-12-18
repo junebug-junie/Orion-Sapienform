@@ -22,7 +22,7 @@ from orion.chores import turn  # noqa: E402
 from orion.chores.board import ORION_KEY, PROGRESS_KEY, assemble, parse_issues  # noqa: E402
 from orion.schemas.intention import INTENTION_CARRY_STEP_KEY, IntentionDeliverV1, IntentionOrderV1  # noqa: E402
 from orion.temporal_self import sources as temporal_sources  # noqa: E402
-from scripts import chore_routes  # noqa: E402
+from scripts import chore_events, chore_routes  # noqa: E402
 from scripts.intention_order import IntentionDesk  # noqa: E402
 
 NOW = datetime(2026, 12, 18, 18, 0, tzinfo=timezone.utc)
@@ -135,6 +135,16 @@ def test_a_refusal_records_the_day_and_does_not_write_a_rank():
 def test_a_pull_request_wins_and_an_unclear_reply_sends_no_email():
     both = "BLOCKED: the build is red\nhttps://github.com/junebug-junie/Orion-Sapienform/pull/5400\n"
     assert turn.read_carry_reply(both)["kind"] == "pr"
+    quoted = (
+        "See https://github.com/junebug-junie/Orion-Sapienform/pull/5400 in passing.\n"
+        "I read the issue."
+    )
+    assert turn.read_carry_reply(quoted)["kind"] == "unclear"
+    ended_blocked = (
+        "https://github.com/junebug-junie/Orion-Sapienform/pull/5400\n"
+        "BLOCKED: needs a decision from Juniper"
+    )
+    assert turn.read_carry_reply(ended_blocked)["kind"] == "blocked"
     blocked = turn.read_carry_reply("BLOCKED: needs a decision from Juniper")
     assert blocked == {"kind": "blocked", "reason": "needs a decision from Juniper"}
     assert turn.read_carry_reply("I looked around.")["kind"] == "unclear"
@@ -222,7 +232,9 @@ def test_reading_the_board_writes_a_taken_row_the_order_lost():
 
     client, redis = _client(redis, writer=writer)
     client.get("/api/chores")
+    assert seen[0]["verdict"] == "taken"
     assert seen[0]["payload"]["verdict"] == "taken"
+    assert ":verdict" in chore_events.INSERT_SQL
     stored = turn.progress_from_raw(redis.values[PROGRESS_KEY])
     assert stored["cards"]["4991"]["taken_event"] is True
     client.get("/api/chores")

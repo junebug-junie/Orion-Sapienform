@@ -21,10 +21,11 @@ PR #4971 makes a refused project step name what it missed, the same kind of hone
 
 Issue #5379 says the board reads Orion's rank and nothing writes it. This writes that rank when a chore order is accepted, as the one issue Prime took, and it does not write the rank from the Hub page. Fixes #5379
 Issue #5340 asks for a separate letter of the problems Orion's curiosity found. This pull request does not write that letter.
+This opened issue #5443 (a rank without a yes), issue #5444 (a turn that ends with neither a pull request nor a block), and issue #5445 (a lost Redis restore). None of those are fixed here.
 
 ## What this changes
 
-Once each Denver day, Prime can be offered the first open issue in Orion's order, or in Juniper's order when Orion has not ranked. The offer is a concern Prime can see. A yes starts the existing carry turn for up to two hours, in a new worktree, and Orion's saved order becomes that one issue. A reply that names a pull request moves the card to In review. A reply that starts with BLOCKED sends one email and moves the card to Blocked. An unclear ending leaves the card Working and sends no email. Each of those moments can show in the temporal record, the inner sky, and the daily letter.
+Once each Denver day, Prime can be offered the first open issue in Orion's order, or in Juniper's order when Orion has not ranked. The offer is a concern Prime can see. A yes starts the existing carry turn for up to two hours, in a new worktree, and Orion's saved order becomes that one issue. Only the last non-empty line of the reply counts. A last line that ends with a pull request URL moves the card to In review. A last line that starts with BLOCKED sends one email and moves the card to Blocked. A URL earlier in the reply is not this chore's. An unclear ending leaves the card Working and sends no email. Each of those moments can show in the temporal record, the inner sky, and the daily letter. The row's verdict column is filled with the same word as the payload.
 
 ## What this does not do
 
@@ -35,7 +36,7 @@ It does not force a yes. A no is stored for that Denver day and that issue is no
 - Prime offers at most one open issue a Denver day, as a concern, and posts the offer or the refusal so Hub can write the temporal row.
 - A chore order is two hours (`timeout_sec` 7200). The concern's deadline stays about 24 hours. There is no `order_horizon`.
 - Hub writes `orion:chores:board:orion` as `[issue]` when that order is submitted, or when a resend finds the run already exists. A refusal does not write the rank.
-- The carry reply is parsed on the existing deliver path. A pull request wins over a BLOCKED line. The email is one send, and only when SMTP accepted it.
+- The carry reply is parsed on the existing deliver path. Only the last non-empty line counts: a line that ends with a pull request URL, or a line that starts with BLOCKED. The email is one send, and only when SMTP accepted it.
 - Kind `chore` is an experience row on organ `chores`. The chronicle, the now, the catch-up, and the sky hop can read it.
 
 ## Outcome moved
@@ -64,7 +65,7 @@ The board (PR #5375) reads two Redis strings and paints every card in Open. A ca
 - `services/orion-mind/app/settings.py`: the settings ceiling stays 3600. A chore does not raise it.
 - `services/orion-hub/scripts/intention_order.py`: rank on submit or exists, deliver `chore_pr`, store the email flag before the temporal row.
 - `services/orion-hub/scripts/chore_routes.py`: paint progress on GET, `POST /api/chores/lived`, and retry a taken row the order saved without its event.
-- `services/orion-hub/scripts/chore_events.py`: insert one `temporal_self_event` row. The same id is a no-op.
+- `services/orion-hub/scripts/chore_events.py`: insert one `temporal_self_event` row, including the `verdict` column. The same id is a no-op.
 - `services/orion-hub/scripts/main.py`: the desk reads Redis and the notifier at call time.
 - `orion/schemas/intention.py`: source `chore`, route `chore_pr`, timeout ceiling 7200, deploy order in the comments.
 - `orion/schemas/temporal_self.py`: kind `chore`.
@@ -115,6 +116,10 @@ OK (23 organs; 55 families, 20 workflows, 4 intention adapters, 49 source kinds 
 
 python scripts/check_rhythm_registry.py
 OK (158 period keys, 49 source kinds, 19 kinds on clocks, 163 exemptions)
+
+Follow-up, last-line parser and the verdict column:
+services/orion-hub: pytest tests/test_chore_turn.py
+14 passed
 ```
 
 ## Evals run
@@ -149,6 +154,12 @@ Not run. This is not deployed. The live board still has the previous copy until 
 - Finding: no test built the carry brief, so a horizon of yes plus two hours would still have passed the timeout assertion and then been refused by the room check.
   - Fix: a desk test submits a chore order and checks the brief. The horizon is 24 hours, the timeout is 7200, and the admission deadline is that same horizon. A horizon inside two hours is refused and nothing is submitted.
   - Evidence: `test_a_chore_brief_keeps_a_day_long_horizon_and_a_two_hour_timeout`.
+- Finding: any pull request URL in the reply was taken as this chore's pull request, including one quoted earlier. Orion asked this on PR #5425.
+  - Fix: only the last non-empty line counts. That line is a pull request when it ends with the URL, and a block when it starts with BLOCKED. A URL on an earlier line is unclear.
+  - Evidence: the quoted-URL and last-line BLOCKED cases in `test_a_pull_request_wins_and_an_unclear_reply_sends_no_email`.
+- Finding: the `verdict` column on `temporal_self_event` stayed null. The word lived only in the payload. Orion asked this on PR #5425.
+  - Fix: the insert writes the same verdict into the column.
+  - Evidence: `test_reading_the_board_writes_a_taken_row_the_order_lost` asserts the writer body and the insert bind `:verdict`.
 
 ## Restart required
 
@@ -165,9 +176,18 @@ No restart from this session. When Juniper deploys, the order is orion-thought a
 - Concern: after a yes, the run's deadline is about 24 hours from the order, which can outlast the offer's original window. The turn still stops at two hours.
 - Mitigation: accepted. The room check still refuses a yes in the last two hours of the offer.
 - Severity: low
-- Concern: the now read is a blocking call of up to 5 seconds inside the Prime tick and the Hub order lock, same as the project now read. A down pool still refuses the order before the rank write, because the desk requires a pool even though the chore fetch does not read SQL. The `verdict` column on the row stays null. The payload holds the verdict.
-- Mitigation: accepted. A failed now read does not block the offer or the order.
+- Concern: the now read is a blocking call of up to 5 seconds inside the Prime tick and the Hub order lock, same as the project now read. A down pool still refuses the order before the rank write, because the desk requires a pool even though the chore fetch does not read SQL.
+- Mitigation: accepted. A failed now read does not block the offer or the order. The `verdict` column is written by this change.
+- Severity: low
+- Concern: a chore that ends without a pull request or a block stays on Working, so that issue is not offered again, and there is no abandoned temporal row.
+- Mitigation: issue #5444. The spec keeps an unclear reply on Working. Do not invent a column here.
+- Severity: low
+- Concern: Orion has no lane to record a chore order without saying yes. The yes replaces the saved list with that one issue.
+- Mitigation: issue #5443. The replace stays. It waits on Juniper.
+- Severity: low
+- Concern: the rank and the day marks live only in Redis. An empty restore paints every card Open.
+- Mitigation: issue #5445. AOF or RDB is the only copy today.
 
 ## PR link
 
-Filled in after the draft is opened.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5425

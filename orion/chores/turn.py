@@ -320,12 +320,18 @@ def mark_rank_event(progress: dict[str, Any], issue: int, act_id: str) -> dict[s
     return nxt
 
 
+def _last_line(text: str) -> str:
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    return lines[-1] if lines else ""
+
+
 def read_carry_reply(text: str) -> dict[str, Any]:
-    """A pull request wins over a BLOCKED line. Anything else is unclear."""
-    found = _PR_URL.search(text or "")
-    if found:
+    """Only the last non-empty line counts. A quoted pull request earlier in the reply is not this chore's."""
+    last = _last_line(text)
+    found = _PR_URL.search(last)
+    if found and last.endswith(found.group(0)):
         return {"kind": "pr", "url": found.group(0)}
-    blocked = _BLOCKED.search(text or "")
+    blocked = _BLOCKED.search(last)
     if blocked:
         return {"kind": "blocked", "reason": " ".join(blocked.group(1).split())[:300]}
     return {"kind": "unclear"}

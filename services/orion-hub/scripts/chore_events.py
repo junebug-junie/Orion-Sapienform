@@ -21,10 +21,10 @@ logger = logging.getLogger("orion-hub.chore_events")
 INSERT_SQL = """
 INSERT INTO temporal_self_event (
     event_id, day_id, occurred_at, source_kind, source_table, source_ref,
-    subject_ref, label, payload_json
+    subject_ref, label, verdict, payload_json
 ) VALUES (
     :event_id, :day_id, :occurred_at, 'chore', 'hub', :source_ref,
-    :subject_ref, :label, CAST(:payload AS jsonb)
+    :subject_ref, :label, :verdict, CAST(:payload AS jsonb)
 ) ON CONFLICT (event_id) DO NOTHING
 """
 
@@ -40,6 +40,7 @@ def write_chore_event(*, issue: int, verdict: str, day: str, occurred_at: dateti
         "source_ref": source_ref(day, issue, verdict),
         "subject_ref": SUBJECT_REF,
         "label": label or f"{verdict} issue #{int(issue)}",
+        "verdict": verdict,
         "payload": payload(issue=issue, verdict=verdict, day=day, act_id=act_id, pr_url=pr_url),
     }
     if writer is not None:
@@ -66,6 +67,7 @@ def write_chore_event(*, issue: int, verdict: str, day: str, occurred_at: dateti
                 "source_ref": body["source_ref"],
                 "subject_ref": body["subject_ref"],
                 "label": body["label"],
+                "verdict": body["verdict"],
                 "payload": json.dumps(body["payload"]),
             })
         return True

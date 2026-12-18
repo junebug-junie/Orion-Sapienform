@@ -24,7 +24,10 @@ services:
       # Deployed main, read-only, for the review-brief body map. Decision recorded 2026-12-06
       # on PR #4495: keep the whole checkout. The live atlas reads channels, config, and
       # service compose across this tree; the importer scan reads services/**/*.py. A narrower
-      # bind drops the atlas. .env files in the tree are readable, including DSNs. The reach
+      # bind drops the atlas. .env and .env.* on this mount are covered when the
+      # container is created (scripts/harness_secret_mounts.py via
+      # scripts/safe_docker_build.sh). A read returns nothing. .env_example stays.
+      # The atlas still reads the rest of the tree. The reach
       # census cannot carry a line for this bind: the door flags a writable bind under
       # /mnt/scripts, and a read-only code checkout is not a data: memory root. A census key
       # the door does not emit fails the gate as stale. Only Juniper marks an entry decided.

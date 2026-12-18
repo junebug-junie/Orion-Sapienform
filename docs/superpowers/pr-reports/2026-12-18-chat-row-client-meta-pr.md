@@ -94,6 +94,18 @@ Removing `none_as_null` from `chat_history_log.client_meta` made the flag test f
 
 The earlier session on this branch reported the rest of the writer suite: 1,470 passed. This session did not re-run that suite.
 
+Keep-up run, 2026-12-18 04:53 UTC. A second copy of this fix had been committed in this worktree and never pushed. It was merged in, not rewritten. The pushed version was kept. One test only that copy had was added: a later turn with an empty value does not erase a stored object (`test_a_later_turn_with_empty_json_does_not_erase_the_objects`). origin/main was merged in.
+
+```text
+Throwaway Postgres 16 on 127.0.0.1:55533 (initdb in /tmp, removed after), not the live database.
+ORION_TEST_PG_URI=postgresql://postgres@127.0.0.1:55533/postgres PYTHONPATH=.:services/orion-sql-writer \
+  python -m pytest -q -p no:cacheprovider services/orion-sql-writer/tests/test_chat_history_client_meta_pg.py \
+  services/orion-sql-writer/tests/test_aitown_chat_history_dual_write.py services/orion-sql-writer/tests/test_chat_history_turn_coalesce.py
+45 passed
+
+With none_as_null taken off chat_history_log.client_meta: 5 failed, including the new later-turn test. Flag restored.
+```
+
 ## Evals run
 
 ```text

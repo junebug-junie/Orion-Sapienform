@@ -33,9 +33,9 @@ from typing import Any, Iterable
 
 from psycopg.types.json import Jsonb
 
-# The words have one owner (orion.temporal_self.attach_states, no imports). The
-# filter below stays this loader's own, so a bug in the adapter's filter cannot
-# hide by being copied into the replay.
+# The words have one owner (orion.temporal_self.attach_states). The filter below
+# stays this loader's own code, so a bug in the adapter's filter cannot hide by
+# being copied into the replay.
 from orion.temporal_self.attach_states import ATTACH_STATES as _ATTACH_STATES  # noqa: E402
 _ATTACH_SHA = re.compile(r"^[0-9a-f]{64}$")
 

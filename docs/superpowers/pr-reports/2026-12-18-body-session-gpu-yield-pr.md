@@ -38,7 +38,8 @@ While a car session is live and the body state is fresh, background, system, and
 - The GPU pool reads `orion:physical_body:state`. A fresh live session that has not expired yields. A stale, ended, pending, or missing session does not. The 60 second attention blip is not used.
 - Sheddable holds are recalled with reason `body_session` and the urgent-preempt grace, then re-queued in place. New sheddable grants wait. A spared waiter does not drain a swap seat and does not block a child.
 - On the falling edge the session length is added to each sheddable lease deadline. A failed credit is retried, a lease already extended is skipped, and until the credit lands the tick still treats the session as live so a past deadline is not an unavailable.
-- Durable-runs records `run.yielded`, keeps the hold, and on the next grant adds the wait to `admission.deadline_at`. While that stamp is open, the driver, the node guard, and the turn timer do not fail the run on the old deadline.
+- Durable-runs records `run.yielded`, keeps the hold, and on the next grant adds the wait to `admission.deadline_at`. While that stamp is open, the driver, the node guard, and the turn timer do not fail the run on the old deadline. A restart finds that stamp by event name.
+- A hold already waiting for the car counts as the seat a waiting urgent job is owed, so that job does not load another card on top of the pause.
 - `GPU_POOL_BODY_SESSION_YIELD` defaults true. False is the rollback.
 
 ## Outcome moved
@@ -99,7 +100,7 @@ The pool is the one lease queue. Urgent preemption already recalls a sheddable h
 
 cd services/orion-durable-runs
 PYTHONPATH=<worktree> pytest tests/test_body_session_yield.py tests/test_urgent_preemption.py
-56 passed.
+56 passed. After Orion's review, the same two files plus the urgent scheduler file: 67 passed (scheduler) and 57 passed (durable).
 
 pytest services/orion-gpu-pool/tests/test_runtime.py::test_a_live_car_session_steps_a_background_hold_aside_and_credits_the_deadline \
   services/orion-gpu-pool/tests/test_runtime.py::test_a_dropped_deadline_credit_is_retried_once_and_not_applied_twice
@@ -134,6 +135,12 @@ No image was built. No container was restarted.
 - Finding: the credit clock was cleared before the deadline extends finished, so a rejected extend was not retried and the next tick could mark the lease unavailable.
   - Fix: the clock clears only after every selected lease is extended or given up after three rejects. A retry skips a lease already extended. Until the credit lands, the tick still schedules as a live session.
   - Evidence: `test_a_dropped_deadline_credit_is_retried_once_and_not_applied_twice`. Both runtime tests passed.
+- Finding: a hold already pausing for the car did not count as the seat a waiting urgent lease was owed, so that lease could load a swap seat on top of the pause.
+  - Fix: a recalling or re-queued `body_session` hold, including one whose call is still on the slot, pays that debt the same way `urgent_preempt` does.
+  - Evidence: `test_a_car_session_pause_is_the_seat_an_urgent_lease_is_already_owed` and `test_a_requeued_car_session_hold_keeps_its_in_flight_call_as_that_pause`. Scheduler yield and urgent tests: 67 passed.
+- Finding: after a restart the open yield was read from the newest 40 events of any kind, so a long run could lose the stamp and fail on the old deadline mid-session.
+  - Fix: the read asks for `run.yielded` and `run.yield_resumed` by name.
+  - Evidence: `test_an_open_yield_is_read_by_event_name_past_a_40_row_window`. Durable yield and urgent-preemption tests: 57 passed.
 
 ## Restart required
 
@@ -154,8 +161,10 @@ Do not restart until Juniper asks. The car is not commanded by this patch.
 - Severity: low. A pool restart mid-session starts the credit clock at the next body state. The spec allows that.
 - Severity: low. The pool adds the whole session length to every live sheddable lease, including one that appeared near the end. The spec calls that a harmless gift.
 - Severity: low. After three rejected extends the pool gives up on that lease and logs `gpu_pool_body_session_credit_gave_up`. The lease can then miss its deadline. A transient reject is retried.
-- Severity: low. Open pull requests had no community overlap with this work (`graphify prs --conflicts`, 2026-12-18). The diff was still uncommitted then, so that check did not see these files in the graph.
+- Severity: low. The run-side credit is the wait until the next grant, not the session length, so a long queue after the session adds more than the session. Not capped here. Issue #5398.
+- Severity: low. Live behavior is UNVERIFIED. One armed session after a rebuild Juniper asks for is issue #5399.
+- Severity: low. Open pull requests had no community overlap with this work (`graphify prs --conflicts`, 2026-12-18, before this branch was pushed).
 
 ## PR link
 
-Not opened. Juniper did not ask for a pull request.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5392

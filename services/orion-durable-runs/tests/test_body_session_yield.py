@@ -180,3 +180,38 @@ def test_the_driver_does_not_fail_a_yielded_run_whose_deadline_passed():
         await plain._drive(plain.store.row)
         assert plain.released == ["deadline"] and plain.graph.updates == ["failed"]
     asyncio.run(scenario())
+
+
+class _YieldHistory(Store):
+    """The yield is older than a 40-event window of other rows. A name filter still finds it."""
+
+    def __init__(self, stamped, *, resumed=False):
+        super().__init__()
+        self.stamped = stamped
+        self.resumed = resumed
+        self.calls = []
+
+    async def history(self, run_id, limit=200, events=None):
+        self.calls.append((limit, events))
+        if events:
+            rows = [{"event": "run.yielded", "detail": {"yielded_at": self.stamped}}]
+            if self.resumed:
+                rows.append({"event": "run.yield_resumed", "detail": {"yielded_at": self.stamped}})
+            return rows
+        return [{"event": "run.heartbeat", "detail": {}} for _ in range(limit)]
+
+
+def test_an_open_yield_is_read_by_event_name_past_a_40_row_window():
+    async def scenario():
+        stamped = (NOW - timedelta(minutes=10)).isoformat()
+        store = _YieldHistory(stamped)
+        rt = bare_runtime(Holds(), store)
+        found = await rt._open_yield({"run_id": "study-001", "hold": {"lease_id": "hold-1"}})
+        assert found == stamped
+        assert store.calls[0][1] == ("run.yielded", "run.yield_resumed")
+        closed = _YieldHistory(stamped, resumed=True)
+        rt.store = closed
+        rt._yield_checked().clear()
+        rt._yielded_map().clear()
+        assert await rt._open_yield({"run_id": "study-001", "hold": {}}) is None
+    asyncio.run(scenario())

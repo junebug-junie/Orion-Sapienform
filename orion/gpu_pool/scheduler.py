@@ -66,9 +66,9 @@ Urgent (docs/superpowers/specs/2026-09-28-urgent-curiosity-and-hardware-watch-de
      durable-run hold on a role it could use: recall urgent_preempt with urgent_preempt_grace_sec;
      most recently granted first; never interactive, urgent, operator or request leases, and never
      the owner of a role the urgent lease only borrows (re-queued, the owner would win it back).
-     A pause under way (recalling urgent_preempt, or re-queued urgent_preempt with its last call
-     still on the slot) on a slot the lease could take serves it first. Only urgent leases the
-     cap has room for are owed a pause or count as waiting owners.
+     A pause under way (recalling or re-queued for urgent_preempt or body_session, including a
+     re-queued hold whose last call is still on the slot) on a slot the lease could take serves it
+     first. Only urgent leases the cap has room for are owed a pause or count as waiting owners.
      An urgent owner reclaiming its own role pauses that role's pausable borrowing hold whatever
      its priority (system as well as background, even if a background hold elsewhere could be
      paused instead): that is its pause (urgent_preempt, short grace), not owner_waiting with the
@@ -640,7 +640,9 @@ def schedule(
     ``operator_last``: operator-class background leases (evals) queue after every other background
     lease (rule 6). False: plain arrival order for them too (the rollback, GPU_POOL_OPERATOR_LAST).
 
-    ``body_session``: a live car session (B1). False is the old behavior exactly."""
+    ``body_session``: a live car session (B1). False grants the same leases as omitting it.
+    The value-order probe is also given ``resting``, so a Reordered note can name a resting host
+    that the probe used to ignore. That note is not a grant."""
     d = cfg.defaults
     out: list[Decision] = []
     # B1 uses the original priority, same as U4: the urgent rollback must not make urgent sheddable.
@@ -863,6 +865,8 @@ def schedule(
     owner_queue: dict[str, int] = {}
     if d.owner_gap_wait_sec:
         # order, not queued: a spared owner one-off is not in order, so it does not block a child.
+        # With the yield off, order is the same leases as queued, only re-ranked, and this loop
+        # counts them. Rank does not change which child steps back.
         for q in order:
             if q.kind == "request" and q.hold_lease_id is None and not capped(q):
                 role = next((r for r in cfg.classes[q.work_class].roles if cfg.owns(q.work_class, r)
@@ -1031,18 +1035,20 @@ def schedule(
                 out.append(Abort(lease.lease_id, BACKGROUND_DRAIN_CUT))
 
     # U1 bookkeeping, before any recall: each waiting urgent lease (up to the cap) is owed one
-    # pause. A pause already under way (recalling urgent_preempt) on a slot it could take pays
-    # that debt first, so the short grace is not re-spent every tick (including the tick it runs
-    # out and the hold is aborted). Greedy in queue order: <= urgent_max_concurrent leases.
-    # Recounted after this tick's grants, which took cap room.
+    # pause. A pause already under way (recalling urgent_preempt, or recalling body_session) on a
+    # slot it could take pays that debt first, so the short grace is not re-spent every tick
+    # (including the tick it runs out and the hold is aborted). Greedy in queue order:
+    # <= urgent_max_concurrent leases. Recounted after this tick's grants, which took cap room.
     waiting_urgent = admitted_urgent()
     admitted = {q.lease_id for q in waiting_urgent}
-    pausing = [l for l in leases if l.status == "recalling" and l.reason == PREEMPT and l.role
-               and l.hold_lease_id is None]
+    pausing = [l for l in leases if l.status == "recalling" and l.reason in (PREEMPT, BODY_SESSION)
+               and l.role and l.hold_lease_id is None]
     # Past the abort, a paused hold's call still in flight keeps the slot until it ends (durable-runs
-    # beats within the grace, then cancels it ~1 s after the abort). That call is still the pause: without this the urgent lease, not yet
-    # granted, would pause another hold every tick until it did. Matched on the call's role.
-    requeued = {l.lease_id: l for l in leases if l.status == "queued" and l.reason == PREEMPT
+    # beats within the grace, then cancels it ~1 s after the abort). That call is still the pause:
+    # without this the urgent lease, not yet granted, would pause another hold every tick until it
+    # did. A car-session yield is the same shape. Matched on the call's role.
+    requeued = {l.lease_id: l for l in leases if l.status == "queued"
+                and l.reason in (PREEMPT, BODY_SESSION)
                 and l.kind == "hold" and l.hold_lease_id is None}
     pausing += [replace(requeued[c.hold_lease_id], role=c.role) for c in active_now
                 if c.hold_lease_id in requeued and c.hold_lease_id not in hold_by_id]

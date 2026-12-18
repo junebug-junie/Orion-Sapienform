@@ -52,11 +52,23 @@ again. A lease already extended is skipped, so the wait is not added twice.
 Until that credit lands, the tick still schedules as a live session, so a
 deadline that passed during the session does not become unavailable in the gap.
 Durable-runs stamps `yielded_at` when it first sees `body_session`, and on the
-next grant adds that wait to `admission.deadline_at`. While that stamp is open
-the driver, the node guard, and the turn timer do not fail the run on the old
-admission deadline. The two clocks are separate. A few seconds of undercount
-on the run side is acceptable. A pool restart mid-session starts the credit
-clock at the next state message.
+next grant adds the time since that stamp to `admission.deadline_at`. That can
+include queue time after the session, and it is not capped. While that stamp
+is open the driver, the node guard, and the turn timer do not fail the run on
+the old admission deadline. The stamp closes on that grant. A restart finds
+the open stamp by the event names `run.yielded` and `run.yield_resumed`, not
+by the newest 40 events of any kind. The two clocks are separate. The pool
+adds the session length. The run adds stamp-to-grant. Capping the run credit
+at the session length is issue #5398. A pool restart
+mid-session starts the credit clock at the next state message.
+
+A recalling or re-queued `body_session` hold counts as the pause a waiting
+urgent lease is already owed, including when that hold's call is still on the
+slot. The urgent lease does not load a swap seat on top of that pause.
+
+`mark_yield` sets the reason to `body_session` even when the lease already
+carried another reason. The session is why it is still waiting, and only that
+reason opens the deadline skip. Earlier history keeps the old reason.
 
 A spared lease is not demand. It does not drain a swap seat, and it does not
 block the next call of a hold that is borrowing a role.
@@ -93,7 +105,9 @@ block the next call of a hold that is borrowing a role.
 8. Flag off: `schedule()` matches the old behavior. The default in settings, `.env_example`, and compose is true.
 9. A spared diffusion waiter does not drain a loaded swap seat. Urgent and operator holds on that seat stay. A spared owner one-off does not block the borrowing hold's next call.
 10. A deadline credit that does not land is tried again. A lease already extended is not extended twice. Until the credit lands, sheddable leases still do not miss the deadline.
+11. A recalling or re-queued `body_session` hold is the pause a waiting urgent lease is already owed. That lease does not get `urgent_preempt` as well, and it does not load a swap seat on top of the pause.
+12. An open `run.yielded` is found by event name after a restart, including when more than 40 later events of other kinds exist. A later `run.yield_resumed` closes it.
 
 ## Recommended next patch
 
-The live car checks that were waiting before this patch: labeled pairs (issue #4744), the physical stop (issue #4449), hearing the speaker (issue #5067), and one attended move (issue #4932). The roaming loop still waits until something can measure a place.
+The live car checks that were waiting before this patch: labeled pairs (issue #4744), the physical stop (issue #4449), hearing the speaker (issue #5067), and one attended move (issue #4932). After this merges, one armed session should show the yield rows (issue #5399). That waits on Juniper. The roaming loop still waits until something can measure a place.

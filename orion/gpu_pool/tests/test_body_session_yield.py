@@ -4,7 +4,9 @@ from __future__ import annotations
 from datetime import timedelta
 
 from orion.gpu_pool.body_session import BODY_STATE_CHANNEL, body_session_yields, extend_iso_deadline
-from orion.gpu_pool.scheduler import Abort, CardLive, Grant, Recall, SwapUnload, Unavailable, YieldMark
+from orion.gpu_pool.scheduler import (
+    Abort, CardLive, Grant, Recall, SwapLoad, SwapUnload, Unavailable, YieldMark,
+)
 from orion.gpu_pool.tests.test_scheduler import CFG, T0, cards, lease, live, of, schedule
 from orion.schemas.gpu_pool import BODY_SESSION
 from orion.schemas.physical_body import PhysicalBodyLeafV1, PhysicalBodyOrionSessionV1, PhysicalBodyStateV1
@@ -147,3 +149,40 @@ def test_urgent_rollback_does_not_make_an_urgent_hold_sheddable():
     cfg = CFG.model_copy(update={"defaults": CFG.defaults.model_copy(update={"urgent_max_concurrent": 0})})
     hold = lease("agent", "granted", "agent", priority="urgent", kind="hold", lease_id="u")
     assert of(Recall, decide([hold], cfg=cfg, body_session=True)) == []
+
+
+def test_flag_off_matches_the_call_that_omits_the_argument():
+    hold = lease("agent", "granted", "agent", priority="background", kind="hold", lease_id="bg")
+    late = lease("agent", priority="background", kind="hold", lease_id="late",
+                 deadline_at=T0 - timedelta(seconds=1))
+    chat = lease("chat", priority="interactive", lease_id="chat")
+    omitted = decide([hold, late, chat], resting=["agent-deep"])
+    explicit = decide([hold, late, chat], resting=["agent-deep"], body_session=False)
+    assert omitted == explicit
+    assert [d.lease_id for d in of(Unavailable, omitted)] == ["late"]
+    assert {d.lease_id: d.role for d in of(Grant, omitted)} == {"chat": "chat"}
+
+
+def _urgent_waiting():
+    return lease("agent", priority="urgent", kind="hold", retryable=True, lease_id="u", queued_since=T0)
+
+
+def test_a_car_session_pause_is_the_seat_an_urgent_lease_is_already_owed():
+    pausing = lease(
+        "agent", "recalling", "agent", priority="background", kind="hold", retryable=True,
+        lease_id="v", reason=BODY_SESSION, recall_by=T0 + timedelta(seconds=3),
+    )
+    decisions = schedule(CFG, live(), cards(), [pausing, _urgent_waiting()], T0,
+                         guards={"thermal": None}, body_session=True)
+    assert of(SwapLoad, decisions) == []
+    assert [r for r in of(Recall, decisions) if r.reason == "urgent_preempt"] == []
+
+
+def test_a_requeued_car_session_hold_keeps_its_in_flight_call_as_that_pause():
+    held = lease("agent", priority="background", kind="hold", retryable=True, lease_id="v",
+                 reason=BODY_SESSION)
+    child = lease("agent", "granted", "agent", priority="background", hold_lease_id="v", lease_id="c")
+    decisions = schedule(CFG, live(), cards(), [held, child, _urgent_waiting()], T0,
+                         guards={"thermal": None}, body_session=True)
+    assert of(SwapLoad, decisions) == []
+    assert [r for r in of(Recall, decisions) if r.reason == "urgent_preempt"] == []

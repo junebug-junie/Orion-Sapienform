@@ -830,14 +830,23 @@ class AdmissionRuntime:
     async def _stored_open_yield(self, run_id: str) -> str | None:
         """The open run.yielded stamp, if a later run.yield_resumed has not closed it.
 
-        Fake stores without ``history`` return None. A restart then keeps the in-memory stamp
-        only when this process wrote it.
+        The read asks for those two events by name. A fixed window of every event drops the
+        stamp once a long run writes more rows than the window (a weekly compaction wrote 61
+        in its first 15 minutes). Fake stores without ``history`` return None. A restart then
+        keeps the in-memory stamp only when this process wrote it.
         """
         history = getattr(self.store, "history", None)
         if history is None:
             return None
         try:
-            rows = await history(run_id, limit=40)
+            rows = await history(run_id, limit=20, events=("run.yielded", "run.yield_resumed"))
+        except TypeError:
+            # A store that predates the event filter. Still better than a 40-row window.
+            try:
+                rows = await history(run_id, limit=200)
+            except Exception:  # noqa: BLE001 -- a stamp we cannot read is the same as none
+                logger.warning("durable_yield_history_failed run=%s", run_id)
+                return None
         except Exception:  # noqa: BLE001 -- a stamp we cannot read is the same as none
             logger.warning("durable_yield_history_failed run=%s", run_id)
             return None

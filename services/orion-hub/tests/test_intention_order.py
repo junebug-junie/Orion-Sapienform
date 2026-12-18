@@ -242,6 +242,7 @@ def test_build_carry_request_is_a_valid_durable_request():
     assert src.horizon_at - NOW > timedelta(hours=40)
     # #3354: the carry turn's budget is the order's (3600 s by default), not a generic turn limit.
     assert req.brief.timeout_sec == 3600.0
+    assert req.admission.priority == "background"
     assert build_carry_request(order().model_copy(update={"timeout_sec": 2400.0}), src).brief.timeout_sec == 2400.0
 
 

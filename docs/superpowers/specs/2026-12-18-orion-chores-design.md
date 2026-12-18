@@ -6,11 +6,11 @@ Juniper's ask: a board of GitHub issues in Hub, above People Orion knows. She an
 
 ## Arsonist summary
 
-A chore is an open GitHub issue Prime may take on. The board is how the two of them say what they care about. The work, once Prime says yes, is the same follow-through turn Prime already uses for a promise (`intention.carry`, family `durable.intention`, tier 1, system priority, agent lanes). It is not a new mind and not a second queue.
+A chore is an open GitHub issue Prime may take on. The board is how the two of them say what they care about. The work, once Prime says yes, is the same follow-through turn Prime already uses for a promise (`intention.carry`, family `durable.intention`, tier 1, system priority, agent lanes). The GPU lease for a chore is `system`, the agent route's own priority. A promise's lease stays `background`. It is not a new mind and not a second queue.
 
 ## Current architecture
 
-Prime already takes a concern on and Hub orders one `intention.carry` run. That family is tier 1 by Juniper's decision on 2026-11-13: once the choice is made, doing it is upkeep, and the reserved share keeps other runs from crowding it out. The pool queue orders by priority, then age. This family's priority is `system`.
+Prime already takes a concern on and Hub orders one `intention.carry` run. That family is tier 1 by Juniper's decision on 2026-11-13: once the choice is made, doing it is upkeep, and the reserved share keeps other runs from crowding it out. The family bid is priority `system`, and the family binds. The GPU lease is a different field (`admission.priority`). The agent route's own priority is `system`. An explicit `background` demotes the lease, and a shed that names only background can drop it. A chore sets the lease to `system`. A promise and a project step stay `background`. Cooling that sheds `system` can still shed a chore.
 
 The carry turn's default cap is 3600 seconds (`INTENTION_TURN_TIMEOUT_SEC`). A chore order sends 7200 (`TIMEOUT_SEC` on the chore adapter). The settings field stays at most 3600, so an environment bump cannot make every carry two hours. Prime will not take a concern on when fewer than two hours remain before the concern's horizon (`MIN_RUN_ROOM_SEC`). Hub uses the same check: `now >= horizon_at - 7200` refuses the order. A GPU hold renews in short leases. The cap is the turn, not the lease.
 

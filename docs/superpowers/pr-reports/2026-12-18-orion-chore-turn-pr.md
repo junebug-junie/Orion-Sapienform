@@ -25,7 +25,7 @@ This opened issue #5443 (a rank without a yes), issue #5444 (a turn that ends wi
 
 ## What this changes
 
-Once each Denver day, Prime can be offered the first open issue in Orion's order, or in Juniper's order when Orion has not ranked. The offer is a concern Prime can see. A yes starts the existing carry turn for up to two hours, in a new worktree, and Orion's saved order becomes that one issue. Only the last non-empty line of the reply counts. A last line that ends with a pull request URL moves the card to In review. A last line that starts with BLOCKED sends one email and moves the card to Blocked. A URL earlier in the reply is not this chore's. An unclear ending leaves the card Working and sends no email. Each of those moments can show in the temporal record, the inner sky, and the daily letter. The row's verdict column is filled with the same word as the payload.
+Once each Denver day, Prime can be offered the first open issue in Orion's order, or in Juniper's order when Orion has not ranked. The offer is a concern Prime can see. A yes starts the existing carry turn for up to two hours, in a new worktree, and Orion's saved order becomes that one issue. Only the last non-empty line of the reply counts. A last line that ends with a pull request URL moves the card to In review. A last line that starts with BLOCKED sends one email and moves the card to Blocked. A URL earlier in the reply is not this chore's. An unclear ending leaves the card Working and sends no email. Each of those moments can show in the temporal record, the inner sky, and the daily letter. The row's verdict column is filled with the same word as the payload. The GPU lease for a chore is system, the same priority as the agent route. A promise and a project step stay background, so a shed that names only background can still drop those and not a chore.
 
 ## What this does not do
 
@@ -117,9 +117,9 @@ OK (23 organs; 55 families, 20 workflows, 4 intention adapters, 49 source kinds 
 python scripts/check_rhythm_registry.py
 OK (158 period keys, 49 source kinds, 19 kinds on clocks, 163 exemptions)
 
-Follow-up, last-line parser and the verdict column:
-services/orion-hub: pytest tests/test_chore_turn.py
-14 passed
+Follow-up, last-line parser, the verdict column, and the chore lease priority:
+services/orion-hub: pytest tests/test_chore_turn.py tests/test_intention_order.py::test_build_carry_request_is_a_valid_durable_request
+15 passed
 ```
 
 ## Evals run
@@ -160,6 +160,9 @@ Not run. This is not deployed. The live board still has the previous copy until 
 - Finding: the `verdict` column on `temporal_self_event` stayed null. The word lived only in the payload. Orion asked this on PR #5425.
   - Fix: the insert writes the same verdict into the column.
   - Evidence: `test_reading_the_board_writes_a_taken_row_the_order_lost` asserts the writer body and the insert bind `:verdict`.
+- Finding: every carry, including a chore, asked the GPU pool for priority background. That demotes the agent route, whose own priority is system, and a shed that names only background can drop it. The spec had called the chore tier 1 system. Orion asked this on PR #5425.
+  - Fix: a chore lease is system. A promise and a project step stay background.
+  - Evidence: `test_a_chore_brief_keeps_a_day_long_horizon_and_a_two_hour_timeout` asserts `admission.priority` is system. `test_build_carry_request_is_a_valid_durable_request` asserts a promise stays background.
 
 ## Restart required
 

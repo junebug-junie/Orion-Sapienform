@@ -460,6 +460,7 @@ def test_a_chore_brief_keeps_a_day_long_horizon_and_a_two_hour_timeout():
     horizon = datetime.fromisoformat(brief["horizon_at"])
     assert horizon - NOW == timedelta(hours=24)
     assert body["admission"]["deadline_at"] == brief["horizon_at"]
+    assert body["admission"]["priority"] == "system"
 
     from orion.prime.intention_sources import chore as chore_adapter
 

@@ -1000,8 +1000,13 @@ def build_carry_request(order: IntentionOrderV1, src: IntentionSourceV1, *,
             head_before_ok=head_before_ok if src.source == "project_step" else None,
             lived_source=lived_name),
         # The concern's horizon is the run's deadline: the binding family's window ``latest`` (hold end = it - 1800 s).
-        admission=ResourceRequirementV1(preferred_lane="agent", resource="llm.route.agent", priority="background",
-                                        deadline_at=src.horizon_at),
+        # The agent route's own pool priority is system. An explicit background demotes the lease,
+        # and a shed that names only background can drop it. A chore keeps system. A promise and a
+        # project step stay background.
+        admission=ResourceRequirementV1(
+            preferred_lane="agent", resource="llm.route.agent",
+            priority="system" if src.source == "chore" else "background",
+            deadline_at=src.horizon_at),
     )
 
 

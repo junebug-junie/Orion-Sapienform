@@ -465,7 +465,7 @@ def test_the_unified_turn_is_the_only_stager_and_defaults_to_untrusted():
 
     root = Path(__file__).resolve().parents[1]
     callers = []
-    for base in ("orion", "services"):
+    for base in ("orion", "services", "scripts"):
         for path in (root / base).rglob("*.py"):
             rel = path.relative_to(root).as_posix()
             if "/tests/" in rel or path.name.startswith("test_"):
@@ -478,8 +478,14 @@ def test_the_unified_turn_is_the_only_stager_and_defaults_to_untrusted():
                 if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     continue
                 for node in ast.walk(fn):
-                    if isinstance(node, ast.Name) and node.id == "stage_attachments" and fn.name != "stage_attachments":
+                    named = (isinstance(node, ast.Name) and node.id == "stage_attachments") or (
+                        isinstance(node, ast.Attribute) and node.attr == "stage_attachments")
+                    if named and fn.name != "stage_attachments":
                         callers.append((rel, fn.name))
+            for node in ast.walk(tree):  # an alias would hide the name from the scan above
+                if isinstance(node, ast.ImportFrom):
+                    for alias in node.names:
+                        assert not (alias.name == "stage_attachments" and alias.asname), rel
     assert set(callers) == {("orion/hub/turn_orchestrator.py", "_execute_unified_turn_body")}
     src = inspect.getsource(turn_orchestrator._execute_unified_turn_body)
     assert "refs_to_stage(payload, picture_origin_trusted=picture_origin_trusted)" in src

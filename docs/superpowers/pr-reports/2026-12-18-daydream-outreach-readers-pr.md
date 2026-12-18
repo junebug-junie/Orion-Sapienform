@@ -23,7 +23,7 @@ This is the reader half of the design in PR #4061, the spec for a daydream messa
 
 ## What this changes
 
-After the governor, Hub, and durable-runs are rebuilt, a staged daydream picture is described as Orion's own painting, with how many minutes ago it was painted when that age is known. A game frame with no origin stays a game screen. Any other origin, including a hostile string, is "an image is staged for this turn" and the origin text is not printed. A chronicle chat row can carry the picture hash and one of five state words, and never the caption. Nothing in this patch sends a picture.
+After the governor, Hub, and durable-runs are rebuilt, a staged daydream picture is described as Orion's own painting, with how many minutes ago it was painted when that age is known. A game frame with no origin stays a game screen. Any other origin, including a hostile string, is "an image is staged for this turn" and the origin text is not printed. A chronicle chat row can carry the picture hash and one of four state words, and never the caption. Nothing in this patch sends a picture.
 
 ## What this does not do
 
@@ -33,7 +33,7 @@ It does not attach a picture to a message, change how often Orion speaks, or sho
 
 - The governor prompt has four sentences: Juniper's upload, a game screen, Orion's own painting, and a neutral line for anything else.
 - Staging copies `painted_minutes_ago` onto the attachment the governor reads. A future or enormous age is omitted.
-- The chronicle copies `{sha256, state}` only when the hash is 64 hex and the state is `live`, `reposted`, `repost_refused`, `missing`, or `off`.
+- The chronicle copies `{sha256, state}` only when the hash is 64 hex and the state is `live`, `reposted`, `repost_refused`, or `missing`. `off` is not accepted: the sender writes no attach when its flag is off.
 - The day export and the fixture loader emit those two keys only, and omit the key when the picture is absent.
 
 ## Outcome moved
@@ -146,6 +146,19 @@ Filled in after the draft is opened.
 ## Orion review, round 1 (keep-up run, 2026-12-18)
 
 - Browser and `/api/chat` refs lose `origin` and `painted_at` before staging (`without_client_picture_origin`). Commit 3ac7337ac2.
-- An omitted paint age is logged. The five state words have one owner, `orion/temporal_self/attach_states.py`. The day export builds the row once. The now line names a chat row's picture.
+- An omitted paint age is logged. The four state words have one owner, `orion/temporal_self/attach_states.py`. The day export builds the row once. The now line names a chat row's picture.
 - Live check: the new export expression gives the same jsonb as the old one on all 1,828 `chat_history_log` rows; 0 rows carry `attach`.
 - Tickets: issue #5418 (check a daydream sha against the painting store), issue #5419 (outreach caption line must agree), issue #5420 (verify-live in the governor, then on the first real attach row).
+
+## Orion review round 2
+
+Keep-up run (unattended stand-in, fresh start). Commit 7530480d8f.
+
+1. Blind seat. The daydream sentence now ends "If the Read does not show you the picture, say you could not see it." On a blind seat the gateway already swaps the image for `BLIND_IMAGE_NOTE`. The seat request stays issue #4312 (comment added).
+2. One choke point. `refs_to_stage` in `orion/harness/attachment_staging.py` strips `origin` and `painted_at` unless the turn is called with `picture_origin_trusted=True` in code. The two ingress strips are removed. Tests: `test_refs_to_stage_strips_the_origin_unless_the_caller_vouched`, `test_the_unified_turn_is_the_only_stager_and_defaults_to_untrusted` (AST scan: the only non-test stager is `_execute_unified_turn_body`).
+3. Paint age owner: issue #5430 (sender takes `created_at` from the chain row for that sha).
+4. Runtime deploy-order guard: issue #5431. Issue #5420 step 1 now compares image ids and asks for the probe output as an issue comment.
+5. Reopening a past picture: issue #5432.
+6. `off` removed from `ATTACH_STATES`, the export SQL and the tests: the sender's `decision()` and `message()` return None for `off`.
+
+Tests: `tests/test_harness_attachment_staging.py` + `orion/temporal_self/tests/test_chat_turn_attach.py` 58 passed; durable-runs fixture attach 4 passed; `tests/test_attachment_contract_end_to_end.py`, `tests/test_*unified_turn*.py` 51 passed; Hub chat attachment and `handle_chat_request` tests 52 passed.

@@ -16,7 +16,7 @@ Issue #4990 is closed. After the December 11 restart, 873 town lines had no "wal
 
 ## What this changes
 
-An opening line is a short greeting. A nearby place is optional. A reply that only adds or swaps a negation is spoken. An exact copy of the other person's line is still dropped, and so is a near copy that changes a real word, such as swapping "i" for "you".
+An opening line is a short greeting. A nearby place is optional. A reply that only adds or swaps a negation is spoken, and that post logs `embodiment_speech_partner_denial_posted` with the overlap. An exact copy is still dropped. So is a near copy that changes a real word, and so is a reply that only adds a bare "t". A denial that also adds a real word stays on the 0.7 cut.
 
 ## What this does not do
 
@@ -89,9 +89,9 @@ Not run. The change is prompt text and a pure function. No image was built.
 
 ## Review findings fixed
 
-- Finding: a denial typed as "isn't" is split by the normalizer into "isn" and "t", so a check that only looks for the word "not" would still drop it.
-  - Fix: the negation set includes those leftover shapes, and the partner side may lose only an auxiliary such as "is".
-  - Evidence: `test_partner_echo_posts_a_denial_and_still_drops_a_copy` covers both "not" and "isn't", and still drops the pronoun swap.
+- Finding: a denial typed as "isn't" is split into "isn" and "t", and a lone "t" would then be spared even when it is not a denial.
+  - Fix: "t" counts only when a contraction stem is in the same difference. A posted denial logs its own line.
+  - Evidence: the speech test covers "not", "isn't", a bare "t", and a denial that also adds "checked". The worker test expects `embodiment_speech_partner_denial_posted` and `overlap=0.86`.
 
 ## Restart required
 
@@ -104,7 +104,7 @@ Run that from the primary checkout after merge. Cortex-exec does not need a rest
 ## Risks / concerns
 
 - Severity: low
-- Concern: live openers can still name one place out of habit. Issue #4991 stays open until a later window shows they do not cluster. A reply that adds only the stray token "t" is also treated as a negation, because that is how "isn't" is split.
+- Concern: live openers can still name one place out of habit. Issue #4991 stays open until opening lines after the embodiment restart are counted. Close it when there are at least 37 openers and no one place is in more than half of them. The camera failure was 26 of 37. A denial that also adds a real word is still dropped. That is the ticket's cut, not a miss.
 - Mitigation: the unit tests pin the denial, the exact copy, and the pronoun swap. The live cluster count stays on issue #4991.
 
 ## PR link

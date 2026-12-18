@@ -152,6 +152,12 @@ def test_partner_echo_posts_a_denial_and_still_drops_a_copy():
     assert is_partner_echo(denial, p, "orion") is False
     assert is_partner_echo("the mesh hum isn't fine orion", p, "orion") is False
     assert is_partner_echo(line, p, "orion") is True
+    assert is_partner_echo(line + " t", p, "orion") is True
+    longer = "i think the mesh hum is fine right now orion"
+    p.active_conversation["messages"] = [{"author": "Sofia", "text": longer}]
+    assert is_partner_echo(
+        "i think the mesh hum is not fine right now orion i checked", p, "orion",
+    ) is True
     swapped = "you think the mesh hum is fine now"
     p.active_conversation["messages"] = [
         {"author": "Sofia", "text": "i think the mesh hum is fine now"},

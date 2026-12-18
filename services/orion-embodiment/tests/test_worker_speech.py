@@ -156,6 +156,8 @@ def test_negation_of_the_partner_line_is_posted(caplog):
          patch.object(w, "_fetch_participant_continuity", return_value=None):
         asyncio.run(w._speak_once(perc))
     assert "embodiment_speech_partner_echo_skipped" not in caplog.text
+    assert "embodiment_speech_partner_denial_posted" in caplog.text
+    assert "overlap=0.86" in caplog.text
     assert req.await_count == 1
     inject.assert_called_once()
     assert inject.call_args.args[-1] == denial

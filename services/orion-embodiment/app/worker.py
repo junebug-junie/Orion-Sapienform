@@ -1254,6 +1254,19 @@ class EmbodimentWorker:
                     self._speech_exhausted_partner_lines.add(exhausted_key)
                     return None
 
+            score = partner_echo_overlap(reply, perception, own)
+            if (
+                score is not None
+                and score >= 0.7
+                and not is_partner_echo(reply, perception, own)
+            ):
+                # A negation-only reply is over the copy cut and still posted.
+                # The skip log never fires for it, so this line is the live count.
+                logger.info(
+                    "embodiment_speech_partner_denial_posted convo=%s overlap=%.2f",
+                    convo_id,
+                    score,
+                )
             try:
                 await asyncio.to_thread(self._inject_utterance, own, convo_id, reply)
             except Exception:

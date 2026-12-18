@@ -210,6 +210,8 @@ _PARTNER_ECHO_MIN_OVERLAP = 0.7
 _PARTNER_ECHO_MIN_WORDS = 4
 # Shapes left after the spoken-line normalizer strips the apostrophe.
 # "isn't" becomes "isn" and "t". "isn't" typed without an apostrophe stays "isnt".
+# A lone "t" is not a denial. It counts only when a contraction stem is in the
+# same difference, because that is the other half of "isn't".
 _NEGATION_TOKENS = frozenset({
     "not", "no", "never", "nor", "neither", "t",
     "isnt", "arent", "wasnt", "werent",
@@ -221,6 +223,7 @@ _NEGATION_TOKENS = frozenset({
     "couldn", "wouldn", "shouldn",
     "hasn", "haven", "hadn", "mustn", "needn", "won",
 })
+_CONTRACTION_STEMS = _NEGATION_TOKENS - {"not", "no", "never", "nor", "neither", "t"}
 _AUXILIARY_TOKENS = frozenset({
     "is", "are", "was", "were",
     "do", "does", "did",
@@ -268,11 +271,14 @@ def _negation_only_change(reply_words: set[str], partner_words: set[str]) -> boo
     extra_partner = partner_words - reply_words
     if not extra_reply and not extra_partner:
         return False
-    if not extra_reply <= _NEGATION_TOKENS:
+    allowed = set(_NEGATION_TOKENS)
+    if not ((extra_reply | extra_partner) & _CONTRACTION_STEMS):
+        allowed.discard("t")
+    if not extra_reply <= allowed:
         return False
-    if not extra_partner <= (_NEGATION_TOKENS | _AUXILIARY_TOKENS):
+    if not extra_partner <= (allowed | _AUXILIARY_TOKENS):
         return False
-    return bool((extra_reply | extra_partner) & _NEGATION_TOKENS)
+    return bool((extra_reply | extra_partner) & allowed)
 
 
 def is_partner_echo(reply_text: Optional[str], perception: WorldPerceptionV1, own_player_id: str) -> bool:

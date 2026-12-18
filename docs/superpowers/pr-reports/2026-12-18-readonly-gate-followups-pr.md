@@ -17,7 +17,7 @@ No broader arc found. Searched `docs/superpowers/specs/` for a blind-gate spec (
 - The content sweep times out, fails, then passes on a re-run: issue #4356. An unswept column is tried once more, alone. The written check is three back-to-back runs that all print ok. Two back-to-back runs printed ok, the third died later on the personality-choice check, and a rested fourth run printed ok. Not closed by this file.
 - A closed base is assessed only when the view's output list takes a column from it, and a filter-only base stays UNCOVERED: issue #5434.
 - A live grant can sit unrecorded because the gate runs only inside a deploy: issue #4921. The cron, the session-start line, and the grant wrapper are in this branch. The cron is not installed. A scratch grant was not applied.
-- Orion's read role cannot see who answered a camera naming card: issue #5374. The view file is written. It is not applied, and it is not in `GRANT_FILES`. Merging this file does not grant it.
+- Orion's read role cannot see who answered a camera naming card: issue #5374. The view file is written. It is not applied, and it is not in `GRANT_FILES`. Merging this file does not grant it. After the apply, adding the file to `GRANT_FILES` is issue #5488.
 - Camera-id identity, no pictures: issue #5360. Closed 2026-12-18 with the live read from PR #5372. Not changed here.
 - Orion's own GPU queue: issue #4286. Closed the same morning with the live read from PR #5372. Not changed here.
 

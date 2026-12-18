@@ -35,6 +35,12 @@ services:
     volumes:
       - ${HARNESS_REPO_MOUNT:-/mnt/scripts/Orion-Sapienform}:/repo:ro
       - ${HARNESS_REPO_MOUNT:-/mnt/scripts/Orion-Sapienform}:/mnt/scripts/Orion-Sapienform:ro
+      # Secret files on this checkout (.env and .env.*) are covered at container
+      # create, not by a line here. scripts/safe_docker_build.sh runs
+      # scripts/harness_secret_mounts.py, which writes the gitignored
+      # docker-compose.secret-mounts.yml: an empty file over each secret path
+      # on both mounts above. A read returns nothing. A file added after create
+      # stays visible until the next create. ~/.fcc/.env is a different mount.
       # Read-only (spec A1): orion-fcc, the model proxy, reads this folder at start, so a
       # writable mount let a turn rewrite the proxy's .env. Nothing in this container writes here;
       # entrypoint.sh used to and no longer does (Orion's GitHub token comes from env).

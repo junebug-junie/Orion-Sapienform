@@ -449,6 +449,36 @@ if [ -f "$_SCRIPT_DIR_FOR_BOARD/agent_board.py" ] && command -v python3 >/dev/nu
     fi
 fi
 
+# Cover checkout .env files before the governor container is created. Turns run
+# as root, so a mode bit does not hide those files. Fail closed: a checkout we
+# cannot list must not start with the secrets still readable. Other services
+# are unchanged. The generated file is gitignored.
+_secret_mounts=""
+if [ "$SERVICE" = "orion-harness-governor" ] && [ "$COMPOSE_FILE_NAME" = "docker-compose.yml" ]; then
+    if [ -z "${HOME:-}" ]; then
+        echo "safe_docker_build.sh: REFUSING $SERVICE: HOME is unset, so the secret-file cover has nowhere to live." >&2
+        exit 1
+    fi
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "safe_docker_build.sh: REFUSING $SERVICE: python3 is missing, so secret files would stay readable." >&2
+        exit 1
+    fi
+    _secret_mounts="services/$SERVICE/docker-compose.secret-mounts.yml"
+    python3 "$_SCRIPT_DIR_FOR_BOARD/harness_secret_mounts.py" \
+        --env-file .env \
+        --env-file "services/$SERVICE/.env" \
+        --out "$_secret_mounts" \
+        --blank "${HOME}/.orion/harness-secret-blank"
+fi
+
+if [ -n "$_secret_mounts" ]; then
+exec docker compose \
+    --env-file .env \
+    --env-file "services/$SERVICE/.env" \
+    -f "services/$SERVICE/$COMPOSE_FILE_NAME" \
+    -f "$_secret_mounts" \
+    "$@"
+fi
 exec docker compose \
     --env-file .env \
     --env-file "services/$SERVICE/.env" \

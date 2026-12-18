@@ -228,6 +228,7 @@ def test_page_helpers_reorder_and_do_not_invent_a_choice():
       api.statusLine({cards: [{number: 4}], orion_overrode: [4], first_in_line: 4,
         not_running: "The two-hour turn is not running yet.", issues_error: null}),
       api.statusLine({issues_error: "GitHub did not return the issues.", cards: []}),
+      api.statusLine({cards: [{number: 4, column: "open"}, {number: 9, column: "done"}]}),
       api.savePlan({inflight: true, pending: null}, [4, 10]),
       api.saveSettled({inflight: true, pending: [4, 10]}),
       api.applyMineOrder({my_order: [10, 4], prime_order: [4, 10], orion_overrode: [4]}, [10, 4])
@@ -243,11 +244,12 @@ def test_page_helpers_reorder_and_do_not_invent_a_choice():
     assert "First in line" not in got[7]
     assert "has not chosen" not in got[7]
     assert got[8] == "GitHub did not return the issues."
-    assert got[9]["send"] is None
-    assert got[9]["pending"] == [4, 10]
-    assert got[10]["send"] == [4, 10]
-    assert got[11]["prime_order"] == [4, 10]
-    assert got[11]["my_order"] == [10, 4]
+    assert got[9] == "1 open issue on the board."
+    assert got[10]["send"] is None
+    assert got[10]["pending"] == [4, 10]
+    assert got[11]["send"] == [4, 10]
+    assert got[12]["prime_order"] == [4, 10]
+    assert got[12]["my_order"] == [10, 4]
 
 
 def test_an_arrow_is_not_a_drag_and_a_failed_save_stays_on_screen():
@@ -346,3 +348,120 @@ async function fetchImpl(_url, opts) {
     got = json.loads(proc.stdout)
     assert got["arrowInsideDrag"] is False
     assert got["status"] == "That did not save. Please try again."
+
+
+def test_a_merged_issue_that_left_the_list_is_painted_in_done():
+    """The Done column is not prime_order. A closed issue has to be drawn from the card itself."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    script = r"""
+const api = require(process.argv[1]);
+class El {
+  constructor(tag) {
+    this.tag = tag;
+    this.children = [];
+    this.parent = null;
+    this.listeners = {};
+    this.className = "";
+    this.hidden = false;
+    this.draggable = false;
+    this.dataset = {};
+    this.id = "";
+    this.type = "";
+    this.disabled = false;
+    this.href = "";
+    this.target = "";
+    this.rel = "";
+    this._text = "";
+  }
+  set textContent(value) {
+    this._text = value == null ? "" : String(value);
+    this.children = [];
+  }
+  get textContent() { return this._text; }
+  appendChild(child) { child.parent = this; this.children.push(child); return child; }
+  addEventListener(name, fn) { (this.listeners[name] = this.listeners[name] || []).push(fn); }
+  setAttribute(key, value) { this[key] = value; }
+  focus() {}
+  click() {
+    (this.listeners.click || []).forEach((fn) => fn({ target: this, preventDefault() {}, stopPropagation() {} }));
+  }
+}
+function texts(node, out) {
+  if (node._text) out.push(node._text);
+  (node.children || []).forEach((child) => texts(child, out));
+  return out;
+}
+function columnTexts(root, title) {
+  const section = (root.children || []).find((node) =>
+    (node.children || []).some((child) => child.tag === "h3" && child._text === title));
+  if (!section) return [];
+  return texts(section, []);
+}
+const ids = {};
+["choresStatus", "choresOpen", "choresModal", "choresPanel", "choresClose", "choresModalLead",
+ "choresModalNote", "choresMyOrder", "choresViewLabel", "choresColumns"].forEach((id) => {
+  const node = new El("div");
+  node.id = id;
+  ids[id] = node;
+});
+const doc = {
+  hidden: false,
+  getElementById(id) { return ids[id] || null; },
+  createElement(tag) { return new El(tag); },
+  addEventListener() {},
+};
+const board = {
+  cards: [
+    {number: 10, title: "Still open", column: "open", url: "https://github.com/a/b/issues/10", labels: []},
+    {number: 4, title: "Juniper's card", column: "open", url: "https://github.com/a/b/issues/4", labels: []},
+    {number: 8, title: "Merged and still open", column: "done",
+     url: "https://github.com/a/b/issues/8", pr: "https://github.com/a/b/pull/8", labels: []},
+    {number: 4991, title: "Merged chore", column: "done",
+     url: "https://github.com/junebug-junie/Orion-Sapienform/issues/4991",
+     pr: "https://github.com/junebug-junie/Orion-Sapienform/pull/5425", labels: []},
+  ],
+  columns: [
+    {id: "open", title: "Open", detail: "Drag a card."},
+    {id: "done", title: "Done", detail: "A merged pull request shows up here."},
+  ],
+  prime_order: [10, 8],
+  my_order: [4],
+  orion_overrode: [10],
+  not_running: "Prime is offered one open issue a day.",
+  encouragement: "It is not required.",
+};
+(async () => {
+  const mounted = api.mount(doc, async () => ({ok: true, status: 200, json: async () => board}));
+  await new Promise((resolve) => setImmediate(resolve));
+  const primeDone = columnTexts(ids.choresColumns, "Done");
+  const primeOpen = columnTexts(ids.choresColumns, "Open");
+  ids.choresMyOrder.click();
+  const mineDone = columnTexts(ids.choresColumns, "Done");
+  const mineOpen = columnTexts(ids.choresColumns, "Open");
+  mounted.stop();
+  const joined = (lines) => lines.join("\n");
+  process.stdout.write(JSON.stringify({
+    primeDone: joined(primeDone),
+    primeOpen: joined(primeOpen),
+    mineDone: joined(mineDone),
+    mineOpen: joined(mineOpen),
+    doneCount: primeDone.filter((line) => line.indexOf("#4991") >= 0).length,
+    stillOpenCount: primeDone.filter((line) => line.indexOf("#8") >= 0).length,
+  }));
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+    proc = subprocess.run([node, "-e", script, str(JS)], capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+    assert "#4991 Merged chore" in got["primeDone"]
+    assert "Pull request" in got["primeDone"]
+    assert "Nothing here." not in got["primeDone"]
+    assert got["doneCount"] == 1
+    assert got["stillOpenCount"] == 1
+    assert "#10 Still open" in got["primeOpen"]
+    assert "4991" not in got["primeOpen"]
+    assert "#4991 Merged chore" in got["mineDone"]
+    assert "#4 Juniper's card" in got["mineOpen"]
+    assert "4991" not in got["mineOpen"]

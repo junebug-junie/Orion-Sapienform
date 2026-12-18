@@ -88,6 +88,115 @@ class ResumePlan:
         return out
 
 
+def continuation_record(
+    requested: str | None,
+    reported: str | None,
+    *,
+    asked_to_resume: bool | None = False,
+    result_is_error: bool | None = None,
+    resume_key: str | None = None,
+    generation: int | None = None,
+    reason: str | None = None,
+    resumes: int | None = None,
+    plan_session_id: str | None = None,
+    drives: int | None = None,
+) -> dict[str, Any]:
+    """Whether the CLI continued the session this attempt asked for.
+
+    ``requested`` is the id this drive passed to ``--resume`` or ``--session-id``.
+    ``reported`` is the id on that drive's ``result`` event only. An assistant
+    event's session id is not evidence the process continued.
+    ``continued`` is true only when ``asked_to_resume`` is true and both ids
+    are present and equal. A result with ``is_error`` true still counts.
+    ``plan_session_id`` is the durable plan's id. A held-final resume does not
+    replace it: ``drives`` is 2 on that second process, and ``requested`` is
+    the id that process was given (the first process's last ``session_id``).
+    ``reason`` and ``resumes`` are the plan's, so a fresh start can be told
+    from a resume that was refused. A held-final second process asks to
+    resume even when the plan started fresh. ``resumes`` 0 on that row means
+    the plan did not resume a previous attempt, and ``continued`` true is
+    only the second process matching the first process's id.
+    ``result_is_error`` is true or false only
+    when the result event says so. Omitted, and no result event, are null.
+    A missing or blank id is stored as None. A chat turn has no resume key,
+    so the motor writes no record, including when chat resumes a held final.
+    A cut stores the key and leaves the ids and the generation null. That
+    pairs the row to the run, not to one attempt.
+    """
+
+    def _id(value: object) -> str | None:
+        if not isinstance(value, str):
+            return None
+        text = value.strip()
+        return text or None
+
+    def _flag(value: object) -> bool | None:
+        if value is True or value is False:
+            return value
+        return None
+
+    def _count(value: object) -> int | None:
+        if isinstance(value, bool) or not isinstance(value, int):
+            return None
+        return value
+
+    req = _id(requested)
+    rep = _id(reported)
+    asked = _flag(asked_to_resume)
+    return {
+        "requested_session_id": req,
+        "reported_session_id": rep,
+        "continued": asked is True and req is not None and rep is not None and req == rep,
+        "resume_requested": asked,
+        "result_is_error": _flag(result_is_error),
+        "resume_key": _id(resume_key),
+        "generation": _count(generation),
+        "reason": _id(reason),
+        "resumes": _count(resumes),
+        "plan_session_id": _id(plan_session_id),
+        "drives": _count(drives),
+    }
+
+
+def stored_continuation(raw: object) -> dict[str, Any] | None:
+    """The continuation record, rebuilt, or None when ``raw`` is not that shape.
+
+    ``resume_requested`` has to be present (true, false, or null). A dict from
+    a governor that only stored the two ids and ``continued`` is left off, so
+    a reader cannot mistake it for this shape. ``continued`` is recomputed.
+    """
+    if not isinstance(raw, dict) or "resume_requested" not in raw:
+        return None
+    if not isinstance(raw.get("continued"), bool):
+        return None
+    asked = raw.get("resume_requested")
+    if asked is not None and asked is not True and asked is not False:
+        return None
+    for key in ("requested_session_id", "reported_session_id", "resume_key", "reason", "plan_session_id"):
+        value = raw.get(key)
+        if value is not None and not isinstance(value, str):
+            return None
+    flag = raw.get("result_is_error")
+    if flag is not None and flag is not True and flag is not False:
+        return None
+    for key in ("generation", "resumes", "drives"):
+        value = raw.get(key)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+            return None
+    return continuation_record(
+        raw.get("requested_session_id"),
+        raw.get("reported_session_id"),
+        asked_to_resume=asked,
+        result_is_error=flag,
+        resume_key=raw.get("resume_key"),
+        generation=raw.get("generation"),
+        reason=raw.get("reason"),
+        resumes=raw.get("resumes"),
+        plan_session_id=raw.get("plan_session_id"),
+        drives=raw.get("drives"),
+    )
+
+
 def claude_home() -> Path:
     from orion.fcc.context_budget import orion_fcc_claude_config_dir
 

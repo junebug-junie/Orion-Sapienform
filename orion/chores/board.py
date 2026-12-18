@@ -34,7 +34,7 @@ COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("working", "Working", "The turn is running. It stops at two hours."),
     ("review", "In review", "A draft pull request shows up here."),
     ("blocked", "Blocked", "A block shows up here after one email."),
-    ("done", "Done", "A merged pull request is not marked done yet."),
+    ("done", "Done", "A merged pull request shows up here."),
 )
 
 ENCOURAGEMENT = (

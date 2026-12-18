@@ -15,9 +15,7 @@ permanently unreachable as of 2026-07-28: their only producer,
 orion.signals.adapters.cognition_trace.CognitionTraceAdapter, was removed as
 redundant with orion-substrate-runtime's execution_trajectory reducer (see
 docs/superpowers/specs/2026-07-28-cognition-trace-signal-gateway-consumer-audit.md).
-Not cleaned up here because SubstrateSignalBusWorker (signal_bus_worker.py),
-the only consumer of this module, is itself never instantiated anywhere in the
-repo -- a separate, pre-existing dead-code question out of scope for that audit.
+Nothing subscribes this module to the bus.
 """
 
 from __future__ import annotations
@@ -149,8 +147,6 @@ def signal_to_molecule(signal: OrionSignalV1) -> SubstrateMoleculeV1:
             "signal_id": signal.signal_id,
             "signal_kind": signal.signal_kind,
             "source_event_id": signal.source_event_id,
-            "otel_trace_id": signal.otel_trace_id,
-            "otel_span_id": signal.otel_span_id,
         },
         payload={
             "dimensions": dict(signal.dimensions or {}),

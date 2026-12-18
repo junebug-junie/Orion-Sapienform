@@ -49,16 +49,7 @@ class OrionSignalV1(BaseModel):
 
     source_event_id: Optional[str] = None
     # Original bus event ID / correlation_id from the source organ.
-    # Preserved as otel span attribute for migration compatibility.
-
-    # OTEL trace context
-    otel_trace_id:       Optional[str] = None
-    otel_span_id:        Optional[str] = None
-    otel_parent_span_id: Optional[str] = None
-    # otel_trace_id propagates across the causal chain:
-    # exogenous signals start a new trace; endogenous/hybrid signals inherit
-    # parent span context from the first registry-ordered parent with OTEL ids
-    # (see gateway processor); disagreeing parent trace_ids are logged + noted.
+    # Chat-turn trace ids live on the envelope and the cognition row, not here.
 
     # Temporal
     observed_at: datetime   # when the source event occurred

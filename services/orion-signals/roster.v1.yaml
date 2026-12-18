@@ -6,9 +6,13 @@ core:
     compose_service: bus-core
     required: true
 
-  - id: orion-signal-gateway
+  - id: orion-otel-stack
     compose_dir: orion-signal-gateway
-    compose_service: orion-signal-gateway
+    compose_service: otel-collector
+    compose_services:
+      - otel-tempo
+      - otel-collector
+      - otel-grafana
     required: true
 
 tier1:

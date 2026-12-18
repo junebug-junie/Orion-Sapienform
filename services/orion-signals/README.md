@@ -1,6 +1,6 @@
-# Orion Signals — organ signal mesh launcher
+# Orion Signals — mesh launcher
 
-`orion-signals` is **not** a runtime service. It is a thin orchestration layer — a causal-spine mesh launcher — that brings up the organ-signal stack around `orion-signal-gateway` and the `orion:signals:*` bus channels.
+`orion-signals` is not a runtime service. It is the launcher for the bus and the trace stack, plus the organ services in the later tiers.
 
 The roster (`roster.v1.yaml`) is the machine-readable source of truth for which compose services belong to each tier.
 
@@ -8,13 +8,17 @@ The roster (`roster.v1.yaml`) is the machine-readable source of truth for which 
 
 | Tier | Includes | Purpose |
 |------|----------|---------|
-| **core** | `orion-bus` (bus-core), `orion-signal-gateway` | Redis bus + signal gateway spine |
-| **tier1** | core + organ producers | Biometrics, equilibrium, collapse-mirror, cortex-exec, recall, spark-introspector, memory-consolidation |
-| **tier2** | tier1 + spark-concept-induction | Downstream consumer of `orion:signals:biometrics`, `:spark`, `:equilibrium` |
+| **core** | `orion-bus` (bus-core), `orion-otel-stack` | Redis bus, plus the collector, Tempo, and Grafana |
+| **tier1** | core + organ producers | Biometrics, equilibrium, collapse-mirror, cortex-exec, recall, memory-consolidation |
+| **tier2** | tier1 + spark-concept-induction | Concept induction. It does not consume `orion:signals` |
 | **routing** | cortex-gateway, cortex-orchestrator, llm-gateway | Chat/cortex routing lane (additive — does not include tier1/tier2 unless you launch `full`) |
-| **full** | all tiers | Complete organ-signal mesh + routing |
+| **full** | all tiers | Organs plus the routing lane |
 
-Tiers are **cumulative**: `tier1` includes `core`, `tier2` includes `tier1`, and `full` includes everything.
+Tiers are cumulative: `tier1` includes `core`, `tier2` includes `tier1`, and `full` includes everything.
+
+`orion-otel-stack` uses compose directory `services/orion-signal-gateway`. That directory name stays. The gateway container and the bundled Redis are not in the compose file. Core starts `otel-tempo`, `otel-collector`, and `otel-grafana` only.
+
+Chat traces are the Hub span `chat.turn` and the harness governor span `fcc.motor`. The execution-steps panel prints the trace id and, when `HUB_OTEL_GRAFANA_BASE_URL` is set, an Open in Grafana link.
 
 ## Prerequisites
 
@@ -30,24 +34,9 @@ Tiers are **cumulative**: `tier1` includes `core`, `tier2` includes `tier1`, and
    python scripts/sync_local_env_from_example.py
    ```
 
-3. **`ORION_BUS_URL`** — set in `services/orion-signals/.env`. For mesh operation this **must** be `redis://<tailscale-node-ip>:6379/0` (not `bus-core` hostname from the host).
+3. **`ORION_BUS_URL`** — set in `services/orion-signals/.env`. For mesh operation this must be `redis://<tailscale-node-ip>:6379/0` (not `bus-core` hostname from the host).
 
-4. **Hub is external** — `orion-hub` uses `network_mode: host` and is **not** started by this stack. Start Hub separately when you need the Organ Signals UI or operator surfaces.
-
-## Redis dedupe (bus-core vs bundled redis)
-
-When you run `orion-bus` `bus-core` (included in `core` tier), point all services at the shared bus Redis — **do not** also start signal-gateway's bundled `orion-redis`.
-
-Default: `SIGNALS_USE_BUNDLED_REDIS=false` in `services/orion-signals/.env`.
-
-With bundled redis disabled, `scripts/up.sh` starts:
-
-- `otel-tempo`, `otel-collector`, `otel-grafana`
-- `orion-signal-gateway` with `--no-deps` (skips the compose `depends_on` for `orion-redis`)
-
-Set `ORION_BUS_URL` in both `services/orion-signals/.env` and `services/orion-signal-gateway/.env` to your mesh bus endpoint. Inside containers on `app-net`, services can use `redis://bus-core:6379/0` via the bus-core network alias.
-
-To run signal-gateway standalone with its own Redis, set `SIGNALS_USE_BUNDLED_REDIS=true`.
+4. **Hub is external** — `orion-hub` uses `network_mode: host` and is not started by this stack.
 
 ## Launch
 
@@ -73,8 +62,9 @@ From repo root (or anywhere — scripts resolve `REPO_ROOT`):
 Checks:
 
 - Redis `PONG` via `bus-core` container (if running)
-- `GET /health` on signal-gateway
-- `GET /signals/active` on signal-gateway
+- Tempo `/ready`
+- Grafana `/api/health`
+- Collector metrics on port 8889
 
 ## Stop
 
@@ -83,6 +73,8 @@ Reverse-order teardown:
 ```bash
 ./services/orion-signals/scripts/down.sh [core|tier1|tier2|routing|full]
 ```
+
+`down.sh` stops containers. It does not remove the Tempo volume `orion-signal-gateway_tempo-data`.
 
 ## Restart
 
@@ -93,19 +85,17 @@ After `.env` or roster changes:
 ./services/orion-signals/scripts/up.sh full
 ```
 
-Restart individual services via their compose dir:
+Restart the trace stack:
 
 ```bash
 docker compose \
   --env-file services/orion-signal-gateway/.env \
   --env-file services/orion-signals/.env \
   -f services/orion-signal-gateway/docker-compose.yml \
-  restart orion-signal-gateway
+  restart otel-collector otel-tempo otel-grafana
 ```
 
-## Hub dependency
-
-The Organ Signals UI in Orion Hub reads from signal-gateway HTTP endpoints. Hub must be running separately on the operator host (host networking). Ensure `SIGNAL_GATEWAY_HTTP_PORT` matches what Hub expects.
+A deploy that removes the gateway service leaves the old gateway and bundled Redis containers running until compose is run with `--remove-orphans`, or those two containers are stopped by name. Do not remove the Tempo volume.
 
 ## Files
 
@@ -115,5 +105,5 @@ The Organ Signals UI in Orion Hub reads from signal-gateway HTTP endpoints. Hub 
 | `.env_example` | Launcher operator contract |
 | `scripts/up.sh` | Cumulative tier launcher |
 | `scripts/down.sh` | Reverse-order stop |
-| `scripts/smoke.sh` | Bus + gateway health checks |
+| `scripts/smoke.sh` | Bus + trace-stack health checks |
 | `tests/` | Roster and script gate tests |

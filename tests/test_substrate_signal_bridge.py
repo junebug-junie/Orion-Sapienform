@@ -26,8 +26,6 @@ def make_cognition_run_signal(
         dimensions=dimensions or {},
         causal_parents=[],
         source_event_id=source_event_id,
-        otel_trace_id="00000000000000000000000000000001",
-        otel_span_id="0000000000000001",
         observed_at=now,
         emitted_at=now,
         summary="test signal",
@@ -64,6 +62,8 @@ def test_cognition_run_success_converts_to_organ_signal_molecule():
     assert molecule.provenance["signal_kind"] == "cognition_run"
     assert molecule.provenance["signal_id"] == "sig-test-1"
     assert molecule.provenance["source_event_id"] == "corr-test-1"
+    assert "otel_trace_id" not in molecule.provenance
+    assert "otel_span_id" not in molecule.provenance
     assert molecule.atoms["primary"] == "signal"
     assert molecule.atoms["source_process"] == "agency"
     assert molecule.atoms["source_context"] == "context"

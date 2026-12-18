@@ -2878,12 +2878,14 @@ channels:
     stability: "experimental"
     since: "2026-04-26"
 
-  # --- Organ signal bus (orion-signal-gateway → per-organ typed OrionSignalV1) ---
+  # Organ-signal names. The gateway container and Hub's signal cache are
+  # retired. cortex-exec and spark-concept-induction never subscribed.
+  # `*` stays so an old publisher is still a known channel.
   - name: "orion:signals"
     kind: "event"
     schema_id: "OrionSignalV1"
     producer_services: ["orion-signal-gateway"]
-    consumer_services: ["orion-hub", "orion-cortex-exec", "*"]
+    consumer_services: ["*"]
     stability: "experimental"
     since: "2026-05-02"
 
@@ -2891,22 +2893,9 @@ channels:
     kind: "event"
     schema_id: "OrionSignalV1"
     producer_services: ["orion-signal-gateway"]
-    # concept-induction is registered here (the per-organ sub-channels are not
-    # individually catalogued), but at runtime it subscribes ONLY to the specific
-    # organ channels (orion:signals:biometrics|spark|equilibrium) for homeostatic
-    # drives — never this wildcard, so the scene_state flood is excluded.
-    consumer_services: ["orion-hub", "orion-cortex-exec", "orion-spark-concept-induction", "*"]
+    consumer_services: ["*"]
     stability: "experimental"
     since: "2026-05-02"
-
-  - name: "orion:signals:memory_consolidation"
-    kind: "event"
-    schema_id: "OrionSignalV1"
-    message_kind: "signal.memory_consolidation.turn_change"
-    producer_services: ["orion-memory-consolidation"]
-    consumer_services: ["orion-signal-gateway", "orion-hub", "*"]
-    stability: "experimental"
-    since: "2026-06-22"
 
   - name: "orion:substrate:tier_outcomes"
     kind: "event"

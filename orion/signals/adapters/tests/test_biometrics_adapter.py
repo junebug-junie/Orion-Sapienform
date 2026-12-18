@@ -19,7 +19,7 @@ def norm_ctx() -> NormalizationContext:
     return NormalizationContext()
 
 
-def test_adapt_leaves_otel_for_gateway(adapter: BiometricsAdapter, norm_ctx: NormalizationContext) -> None:
+def test_adapt_does_not_carry_trace_ids(adapter: BiometricsAdapter, norm_ctx: NormalizationContext) -> None:
     payload = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "node": "athena",
@@ -31,8 +31,9 @@ def test_adapt_leaves_otel_for_gateway(adapter: BiometricsAdapter, norm_ctx: Nor
     sig = adapter.adapt("biometrics.induction.v1", payload, ORGAN_REGISTRY, {}, norm_ctx)
     assert sig is not None
     assert sig.organ_class == OrganClass.exogenous
-    assert sig.otel_trace_id is None
-    assert sig.otel_span_id is None
+    assert "otel_trace_id" not in type(sig).model_fields
+    assert "otel_span_id" not in type(sig).model_fields
+    assert "otel_parent_span_id" not in type(sig).model_fields
 
 
 def make_induction_payload(metrics: dict | None = None) -> dict:

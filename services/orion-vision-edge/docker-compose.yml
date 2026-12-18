@@ -76,15 +76,20 @@ services:
     ports:
       - "7100:7100"
 
-    # GPU pin (2026-10-15). The old form (`runtime: nvidia` + a device
-    # request with no device_ids) handed the container every athena card,
+    # GPU pin (2026-10-15). The old form (a device request with no
+    # device_ids) handed the container every athena card,
     # and YOLO_DEVICE=0 then landed on whatever CUDA's fastest-first order
     # called cuda:0 -- the T10, by accident. device_ids exposes exactly one
     # card, which is cuda:0 inside the container, so YOLO_DEVICE stays 0.
-    # Value is the HOST's PCI bus id (athena: the P4, 00000000:86:00.0).
-    # `runtime: nvidia` is gone on purpose: in CDI mode it refuses a PCI bus
-    # id ("unresolvable CDI devices"), checked live 2026-10-15. Same pattern
-    # as services/orion-whisper-tts. No default: unset fails the bring-up.
+    # Value is the HOST card's UUID (`nvidia-smi -L`; athena: the P4). Not a
+    # PCI bus id: `runtime: nvidia` refuses one ("unresolvable CDI devices"),
+    # checked live 2026-10-15. Same pattern as services/orion-whisper-tts. No
+    # default: unset fails the bring-up.
+    # `runtime: nvidia` is what puts the GPU on systemd's device list for this
+    # container. Without it, the next `systemctl daemon-reload` on the host takes
+    # the GPU away while the container keeps running (issue #5345). Gate:
+    # tests/test_compose_gpu_runtime.py.
+    runtime: nvidia
     deploy:
       resources:
         reservations:

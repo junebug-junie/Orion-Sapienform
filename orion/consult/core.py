@@ -134,6 +134,8 @@ def gate_ending(ending: str, payload: Optional[Mapping[str, Any]]) -> GateResult
         brief = ConsultBriefV1.model_validate(dict(raw_brief))
     except ValidationError as exc:
         return GateResult(ok=False, refused_part=_first_error_part(exc))
+    if brief.work_if_yes is None:
+        return GateResult(ok=False, refused_part="work_if_yes")
     if ending == "disagree":
         if not (brief.orion_position or "").strip():
             return GateResult(ok=False, refused_part="orion_position")
@@ -249,6 +251,10 @@ def render_brief(
               f"- Doing nothing: {_cost_text(brief.cost.doing_nothing)}", ""]
     lines += ["**Recommendation.** " + brief.recommendation, ""]
     lines += ["**Question for you.** " + brief.question_for_juniper]
+    if brief.work_if_yes is not None:
+        what = brief.work_if_yes.what
+        lines += ["", "**If you say yes.** " + (f"Hub files a ticket for this work: {what}" if brief.work_if_yes.needed
+                                                else f"There is nothing to build: {what}")]
     return "\n".join(lines)
 
 
@@ -259,6 +265,12 @@ PLAIN_WORDS_RULES = (
     "sentence; one word for one thing. Say what a thing does before you name the file or symbol. "
     "Explain a number by what changes when it moves. Plain words never soften a finding: if you "
     "could not check something, say so."
+)
+
+WORK_IF_YES_RULE = (
+    'work_if_yes is {"needed": true, "what": "<the work a yes asks someone to do, plainly>"}, or '
+    '{"needed": false, "what": "<what stays as it is>"} when a yes means leave it alone. '
+    "It becomes a public ticket: no names of people, nothing private."
 )
 
 CLAUDE_CONSULT_SYSTEM = (
@@ -285,7 +297,8 @@ CLAUDE_CONSULT_SYSTEM = (
     "claude_position (strings, required for disagree), impact "
     '({"what_changes", "number_to_watch", "how_we_see_it"}), cost ({"doing_the_work": COST, '
     '"doing_nothing": COST} where COST is {"value", "source"} or {"unknown_reason"}), '
-    "recommendation (one), question_for_juniper (one yes/no question ending in '?'). A cost number "
+    "recommendation (one), question_for_juniper (one yes/no question ending in '?'), work_if_yes. "
+    + WORK_IF_YES_RULE + " A cost number "
     "without a source is refused: never estimate a cost you cannot point to. Orion's running "
     "costs come from their dig kit (energy, body-economy prices); ask Orion for them.\n"
     "A brief missing any part is not sent."

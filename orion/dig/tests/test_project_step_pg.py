@@ -92,9 +92,12 @@ def test_the_real_insert_fails_before_v5_and_round_trips_after_it() -> None:
                     "INSERT INTO orion_project (project_id, title, why, status, workdir, opened_at, active_slot) "
                     "VALUES ($1, 'Other', 'another', 'active', '/y', now(), 2)", other)
                 stopped_on = await conn.fetchval("SELECT closed_at FROM orion_project_step WHERE correlation_id = 'c1'")
+                latest = await conn.fetchval("SELECT max(closed_at) FROM orion_project_step")
             seen, prompt = await both()
             assert (seen[PID]["last_verdict"], prompt, seen[other]["last_verdict"]) == ("stop", "stop", None)
-            now = datetime.now(timezone.utc) + timedelta(days=1)  # tomorrow: today's step used up today's attempt
+            # The day after the latest step, not the wall clock: the 'late' rows sit an hour ahead, so after
+            # 23:00 UTC "now + 1 day" was their own day and used up the attempt (failed CI twice near midnight).
+            now = latest + timedelta(days=1)
             state, added = open_missing_project_concerns(PrimeStateV1(), list(seen.values()), now)
             lines = [_concern_line(c, now, take_on=True) for c in state.concerns]
             assert len(added) == 2

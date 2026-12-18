@@ -19,6 +19,11 @@ services:
     # and the read-only /host_proc + /host_sys binds below (host NIC counters through /host_proc/1/net/dev,
     # NIC link speed, RAPL energy_uj, cgroup cpu.stat). energy_uj is mode 0400 root: this container runs
     # as root with Docker's default capabilities, which read it. No /dev node is opened.
+    # `runtime: nvidia` is what puts the GPU on systemd's device list for this
+    # container. Without it, the next `systemctl daemon-reload` on the host takes
+    # the GPU away while the container keeps running (issue #5345). Gate:
+    # tests/test_compose_gpu_runtime.py.
+    runtime: nvidia
     gpus: all
     ports:
       - "${PORT}:8100"

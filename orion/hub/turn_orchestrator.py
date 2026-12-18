@@ -28,6 +28,7 @@ from orion.hub.cockpit_emit import (
     timeline_complete_frame,
 )
 from orion.hub.turn_request import build_orion_turn_request
+from orion.harness.cut_short import GOVERNOR_RESTART_CUT_CODE, GOVERNOR_RESTART_CUT_TEXT
 from orion.schemas.context_exec import ContextExecPermissionV1
 from orion.gpu_pool.placement import discovered_role, placement_from_lease
 from orion.situational.context import build_situation_for_ctx, hub_settings_to_runtime_namespace
@@ -432,6 +433,13 @@ def _thought_deferred_frame(thought: ThoughtEventV1, *, correlation_id: str) -> 
 _PARTIAL_DRAFT_MAX_LEN = 2000
 
 
+def _status_error_text(status: str) -> str:
+    """The error Hub shows for a harness grounding_status: a code's own sentence, else the status."""
+    if status == GOVERNOR_RESTART_CUT_CODE:
+        return GOVERNOR_RESTART_CUT_TEXT
+    return _with_overflow_hint(status) or status
+
+
 def _with_overflow_hint(text: str | None) -> str | None:
     if not text:
         return text
@@ -510,7 +518,7 @@ def _harness_error_frame(
         "finalize_ran": bool(run.finalize_ran),
     }
     if run.grounding_status:
-        base["error"] = _with_overflow_hint(run.grounding_status) or run.grounding_status
+        base["error"] = _status_error_text(run.grounding_status)
         if is_context_overflow_text(run.grounding_status or ""):
             base["error_code"] = "context_overflow"
             base["context_overflow"] = True
@@ -531,7 +539,7 @@ def _harness_error_frame(
         if partial:
             base["partial_draft"] = _with_overflow_hint(partial) or partial
         if run.grounding_status:
-            base["error"] = _with_overflow_hint(run.grounding_status) or run.grounding_status
+            base["error"] = _status_error_text(run.grounding_status)
             if is_context_overflow_text(run.grounding_status or ""):
                 base["error_code"] = "context_overflow"
                 base["context_overflow"] = True
@@ -543,7 +551,7 @@ def _harness_error_frame(
     if partial:
         base["partial_draft"] = _with_overflow_hint(partial) or partial
     if run.grounding_status:
-        base["error"] = _with_overflow_hint(run.grounding_status) or run.grounding_status
+        base["error"] = _status_error_text(run.grounding_status)
         if is_context_overflow_text(run.grounding_status or ""):
             base["error_code"] = "context_overflow"
             base["context_overflow"] = True

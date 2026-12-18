@@ -136,6 +136,23 @@ def _said(row: Mapping[str, Any]) -> str:
     return decision or "(no answer recorded)"
 
 
+def _ticket(row: Mapping[str, Any]) -> str:
+    """What exists on the public board for her answer, so Orion is not told more than is there."""
+    state, url = str(row.get("ticket_state") or ""), str(row.get("ticket_url") or "")
+    if state == "filed" and url:
+        return (f"The GitHub ticket is {url}. It records her answer; filing it started no work."
+                if row.get("decision") == "yes" else f"Her answer is on the GitHub ticket {url}, which is closed.")
+    if state == "nothing_to_file":
+        return ("No GitHub ticket: there was nothing to build." if row.get("decision") == "yes"
+                else "There is no GitHub ticket.")
+    if state == "failed":
+        return (f"The GitHub ticket is NOT filed or updated yet: {_quote(row.get('ticket_error'), 200)}."
+                + (f" The older ticket is {url}." if url else ""))
+    if state in ("waiting", "filing"):
+        return "The GitHub ticket is not filed or updated yet; Hub is working on it."
+    return ""  # answered before Hub filed tickets, or a plain no
+
+
 def consult_outcomes_section(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     """Kickoff lines: each consult outcome, the beliefs it is likely about (``row['belief_priors']``:
     list of Prior, or None when the graph could not be read), and the exact writes. Empty when
@@ -166,7 +183,8 @@ def consult_outcomes_section(rows: Sequence[Mapping[str, Any]]) -> list[str]:
             ]
         else:
             lines += [
-                f"     It went to Juniper as a brief ({ending}). She said {_said(row)}.",
+                f"     It went to Juniper as a brief ({ending}). She said {_said(row)}."
+                + (f" {_ticket(row)}" if _ticket(row) else ""),
                 "     Her answer is evidence about what she wants done, NOT proof the claim is true. "
                 "Do not move the prior's confidence on it. Join the finding with ABOUT. Only the "
                 "measured outcome after a change ships can move the confidence.",

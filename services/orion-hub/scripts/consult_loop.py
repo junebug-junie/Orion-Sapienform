@@ -18,8 +18,10 @@ One consult at a time, all in Hub:
    budget gate reads the Claude usage meter (``orion:substrate:claude_limit``) and fails closed.
 4. **The ending** comes from Claude's reply. ``answered``: nothing goes to Juniper; Orion is told at
    their next curiosity run. ``agreed_proposal`` / ``disagree``: the gated brief goes to Hub chat
-   (tagging Juniper, with Yes / No / No-because buttons) and to her email. A brief that fails the
-   gate is never sent; Claude gets one chance to send it complete.
+   (tagging Juniper, with Yes / No / No-because / Needs-discussion buttons) and to her email. A brief
+   that fails the gate is never sent; Claude gets one chance to send it complete.
+5. **Her answer.** A yes, or "Needs discussion", files one GitHub issue (``scripts/consult_tickets.py``).
+   Nothing is built from here. "Needs discussion" leaves the brief open for a later yes or no.
 
 Every turn is shown live in Hub chat and stored in ``orion_consult_turn``. Turns are NOT written to
 ``chat_history_log``: Orion's recall keeps the brief only.
@@ -47,6 +49,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from orion.consult.core import (
     DEFAULT_MAX_TURNS,
+    WORK_IF_YES_RULE,
     budget_refusal,
     claude_turn_prompt,
     consult_cost_line,
@@ -123,7 +126,8 @@ _COLUMNS = (
     "turns, claude_cost_usd, answer, brief_json, brief_text, brief_sent_at, email_status, decision, "
     "decision_reason, decided_at, orion_told_run_id, pending_prompt, pending_correlation_id, gate_retry_part, "
     "claude_resends, orion_told_at, belief_offers, belief_finding_id, belief_prior_ids, belief_recorded_run_id, "
-    "belief_recorded_at, created_at, updated_at"
+    "belief_recorded_at, discussion_at, discussion_note, ticket_state, ticket_url, ticket_error, ticket_attempts, "
+    "ticket_tried_at, created_at, updated_at"
 )
 
 
@@ -249,11 +253,30 @@ async def briefs_sent_since(pool, since: datetime) -> int:
 
 
 async def decide(pool, consult_id: str, *, decision: str, reason: Optional[str]) -> Optional[Dict[str, Any]]:
-    """Record Juniper's answer once. None when the consult has no undecided brief."""
+    """Record Juniper's answer once. None when the consult has no undecided brief.
+
+    A yes asks for a ticket. A no asks for nothing new, but updates a ticket "Needs discussion" opened.
+    A try already running (``filing``) is left alone: ``consult_tickets.finish`` sees the new answer.
+    The tries start over: failures of the discussion ticket must not use up the answer's."""
     rec = await pool.fetchrow(
-        "UPDATE orion_consult SET decision = $2, decision_reason = $3, decided_at = now(), updated_at = now() "
+        "UPDATE orion_consult SET decision = $2, decision_reason = $3, decided_at = now(), updated_at = now(), "
+        "ticket_attempts = 0, "
+        "ticket_state = CASE WHEN ticket_state = 'filing' THEN 'filing' "
+        "WHEN $2 = 'yes' OR ticket_state IS NOT NULL THEN 'waiting' END "
         f"WHERE consult_id = $1 AND status = 'brief_sent' AND decision IS NULL RETURNING {_COLUMNS}",
         consult_id, decision, reason,
+    )
+    return _row(rec) if rec else None
+
+
+async def discuss(pool, consult_id: str, *, note: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Juniper wants to discuss this brief first: asks for a ticket, once. The brief stays undecided.
+    None when it has no undecided brief or she already asked."""
+    rec = await pool.fetchrow(
+        "UPDATE orion_consult SET discussion_at = now(), discussion_note = $2, ticket_state = 'waiting', "
+        "updated_at = now() WHERE consult_id = $1 AND status = 'brief_sent' AND decision IS NULL "
+        f"AND discussion_at IS NULL RETURNING {_COLUMNS}",
+        consult_id, note,
     )
     return _row(rec) if rec else None
 
@@ -314,16 +337,18 @@ UNDECIDED = "(status = 'brief_sent' AND decision IS NULL)"
 async def recent(pool, *, undecided_only: bool, limit: int = 20,
                  recent_hours: Optional[float] = None) -> List[Dict[str, Any]]:
     """Newest first. ``recent_hours``: every consult touched in that window, plus every brief still
-    waiting for Juniper's answer however old (Hub chat's page-load view); waiting briefs sort first,
-    so the limit never pushes one out."""
+    waiting for Juniper's answer and every answer whose ticket failed, however old (Hub chat's
+    page-load view: the "File the ticket again" button is there). Those sort first, so the limit
+    never pushes one out."""
+    unfiled = "ticket_state IS NOT DISTINCT FROM 'failed'"
     args: List[Any] = [limit]
     if recent_hours:
         args.append(_now() - timedelta(hours=float(recent_hours)))
-        where = f"WHERE {UNDECIDED} OR updated_at >= $2"
+        where = f"WHERE {UNDECIDED} OR {unfiled} OR updated_at >= $2"
     else:
         where = f"WHERE {UNDECIDED}" if undecided_only else ""
     rows = await pool.fetch(
-        f"SELECT {_COLUMNS} FROM orion_consult {where} ORDER BY {UNDECIDED} DESC, created_at DESC LIMIT $1", *args)
+        f"SELECT {_COLUMNS} FROM orion_consult {where} ORDER BY {UNDECIDED} DESC, {unfiled} DESC, created_at DESC LIMIT $1", *args)
     return [_row(r) for r in rows]
 
 
@@ -352,6 +377,7 @@ class ConsultLoop:
         source_service: str = "orion-hub",
         clock: Callable[[], datetime] = _now,
         mesh_edge_guard_loader: Optional[Callable[[], Any]] = None,
+        ticket_filer: Any = None,
     ) -> None:
         self.enabled = enabled
         self._pool_provider = pool_provider
@@ -372,6 +398,8 @@ class ConsultLoop:
         self._clock = clock
         # Mesh-edge check on every Claude-bound prompt (#3541). None = load from Postgres.
         self._mesh_edge_guard_loader = mesh_edge_guard_loader
+        # Files her answers as GitHub issues (scripts/consult_tickets.py). None = no filer.
+        self.ticket_filer = ticket_filer
         self.meter: Dict[str, ClaudeLimitObservationV1] = {}
         self._lock = asyncio.Lock()
         self._tasks: List[asyncio.Task] = []
@@ -381,6 +409,9 @@ class ConsultLoop:
     # -- lifecycle ------------------------------------------------------------------------------
 
     async def start(self, bus: Any) -> None:
+        # Before the switch: an answer she already gave still gets its ticket while consults are off.
+        if self.ticket_filer is not None:
+            self._tasks.append(asyncio.create_task(self._ticket_loop(), name="consult_tickets"))
         if not self.enabled:
             logger.info("consult_loop_disabled")
             return
@@ -422,6 +453,28 @@ class ConsultLoop:
 
     def budget(self) -> Optional[str]:
         return budget_refusal(self.meter.get("session_limit"), self.meter.get("weekly_limit"), now=self._clock())
+
+    async def file_ticket(self, pool, consult_id: str) -> None:
+        """File this consult's ticket now. Never raises; the row says how it went."""
+        if self.ticket_filer is not None:
+            await self.ticket_filer.file(pool, consult_id)
+
+    def file_ticket_soon(self, pool, consult_id: str) -> None:
+        """The same, without making her click wait for GitHub. The page asks for the result."""
+        self._spawn(self.file_ticket(pool, consult_id))
+
+    async def retry_tickets(self) -> None:
+        pool = self._pool_provider()
+        if pool is not None and self.ticket_filer is not None:
+            await self.ticket_filer.file_due(pool)
+
+    async def _ticket_loop(self) -> None:
+        while True:
+            try:
+                await self.retry_tickets()
+            except Exception:  # noqa: BLE001 -- one bad read must not stop the retries
+                logger.exception("consult_ticket_retry_failed")
+            await asyncio.sleep(self.tick_sec)
 
     async def _tick_loop(self) -> None:
         while True:
@@ -782,12 +835,15 @@ class ConsultLoop:
                 if gate_retry:
                     await set_status(pool, cid, "brief_refused", f"missing:{result.refused_part}", ending=parsed.ending)
                     logger.warning("consult_brief_refused id=%s part=%s", cid, result.refused_part)
+                    self._push_turn(cid, 0, "Hub", "This consult stopped: Claude's brief was incomplete twice "
+                                                   f"(missing: {result.refused_part}), so it was not sent.")
                     return
                 await set_status(pool, cid, "open", AWAIT_CLAUDE, ending=parsed.ending,
                                  gate_retry_part=result.refused_part)
                 await self._send_claude(pool, await get(pool, cid) or row, prompt=(
                     f"Your ending block was refused: the part `{result.refused_part}` is missing or invalid. "
                     "Send your ending block again, complete, with the same ending. Nothing else is needed."
+                    + (" " + WORK_IF_YES_RULE if str(result.refused_part).startswith("work_if_yes") else "")
                 ))
                 return
             if parsed.ending == "answered":
@@ -860,7 +916,7 @@ class ConsultLoop:
             first = " ".join((question or "").split())[:80]
             request = NotificationRequest(
                 source_service=self.source_service, event_kind=EMAIL_EVENT_KIND, severity="info",
-                title=f"Orion + Claude: {first}", body_md=text + "\n\nAnswer in Hub chat (Yes / No / No because).",
+                title=f"Orion + Claude: {first}", body_md=text + "\n\nAnswer in Hub chat (Yes / No / No because / Needs discussion).",
                 tags=["consult"], channels_requested=["email"], dedupe_key=f"consult:{cid}",
                 correlation_id=consult_uuid(cid, "email"),
             )

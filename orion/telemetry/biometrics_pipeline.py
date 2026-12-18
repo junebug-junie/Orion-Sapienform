@@ -272,7 +272,9 @@ def extract_measurements(sample: Dict[str, object]) -> Dict[str, float]:
         gpus = gpu.get("gpus")
         if isinstance(gpus, list):
             totals = _sum_of([e.get("power_draw_watts") for e in gpus if isinstance(e, dict)])
-    if totals is not None and totals[0] >= 0.0:
+    # An error next to the cards means some could not be read (gpu_host_stats.sh exit 3). The
+    # per-card keys below stay true; a total of the rest would look complete, so there is none.
+    if totals is not None and totals[0] >= 0.0 and not gpu.get("error"):
         out["gpu_watts_total"] = totals[0]
         out["gpu_count"] = float(totals[1])  # so a consumer can check the total against the box
 

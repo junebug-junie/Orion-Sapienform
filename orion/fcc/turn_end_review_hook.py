@@ -46,6 +46,8 @@ if __name__ == "__main__":  # run by file path: make "orion" importable
 
 from pydantic import BaseModel, ConfigDict, Field  # noqa: E402
 
+from orion.harness.stop_reason import is_outside_stop  # noqa: E402
+
 DEFAULT_STATE_DIR = Path("/mnt/orion-fcc/state")
 RECORD_SUBDIR = "turn_end_review"
 DECISIONS_FILE = "turn_end_review.jsonl"
@@ -280,6 +282,9 @@ def collect_turn_review(
         outcome = "passed"
     elif second:
         outcome = "continued_after_block"
+    elif is_outside_stop(stop_reason):
+        # Stopped from outside after the block (Juniper's stop, a GPU recall, a deploy): not the arm's cost.
+        outcome = "cut_from_outside"
     elif stop_reason:
         # The motor cut the turn after the block: a cost of the arm, never a catch (spec item 6).
         outcome = "cut_after_block"

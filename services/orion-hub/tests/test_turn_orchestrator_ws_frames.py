@@ -1755,3 +1755,11 @@ async def test_run_pre_turn_appraisal_sends_the_hold_on_the_request() -> None:
                                       user_message="hello", continuity_messages=None, settings=settings)
         assert appraise.await_args.args[0].gpu_lease is None
         assert "gpu_lease" not in appraise.await_args.args[0].model_dump(mode="json")
+
+
+def test_a_turn_cut_by_a_governor_restart_shows_a_sentence_not_its_code() -> None:
+    # Orion's review, PR #5364: the bus carries a code; Hub shows the sentence.
+    run = HarnessRunV1(correlation_id="c-restart", final_text=None, finalize_ran=False, step_count=0,
+                       compliance_verdict="failed", grounding_status="governor_restart_cut")
+    frame = _harness_error_frame(run, correlation_id="c-restart")
+    assert frame["error"] == "The harness governor restarted and cut this turn off. Send the message again."

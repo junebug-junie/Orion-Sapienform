@@ -64,6 +64,26 @@ def _email_variants(addr: str) -> set[str]:
     return {".".join(parts[i:]) + "@" + domain for i in range(len(parts))}
 
 
+REPLACEMENT = "[a private name]"
+LINE_WITHHELD = "[line withheld: it holds a private name]"
+
+
+def redact_terms(text: str, hashes: set[str]) -> str:
+    """``text`` with every listed word or email replaced. Only a line that holds one is touched (its
+    accents fold too); a line that still matches afterwards is withheld whole."""
+    out = []
+    for line in text.split("\n"):
+        if line_hits(line, hashes):
+            line = _ascii_fold(line)
+            line = re.sub(_EMAIL.pattern, lambda m: REPLACEMENT if line_hits(m.group(0), hashes) else m.group(0),
+                          line, flags=re.IGNORECASE)
+            line = _TOKEN.sub(lambda m: REPLACEMENT if _h(m.group(0).lower()) in hashes else m.group(0), line)
+            if line_hits(line, hashes):
+                line = LINE_WITHHELD
+        out.append(line)
+    return "\n".join(out)
+
+
 def line_hits(line: str, hashes: set[str]) -> set[str]:
     text = _ascii_fold(line)
     cands = {t.lower() for t in set(_TOKEN.findall(text))}

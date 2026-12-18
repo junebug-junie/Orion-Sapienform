@@ -1932,6 +1932,32 @@ def _replace_degraded_structure(sess, data: dict) -> bool:
     return replaced
 
 
+def _row_kwargs(sql_model_cls, write_data: dict) -> dict:
+    """Map a payload onto ORM attribute names.
+
+    ``metadata_ = Column("metadata")`` keeps ``column.key`` as ``metadata`` and
+    the attribute key as ``metadata_``. A payload key ``metadata`` then matches
+    neither, and the generic loop drops the dict. Cognition traces publish
+    that key. Spark and chat already copy theirs in their own blocks.
+    """
+    mapper = inspect(sql_model_cls)
+    col_key_by_name = {col.name: col.key for col in mapper.columns}
+    valid_keys = set(attr.key for attr in mapper.attrs)
+    filtered: dict = {}
+    for key, value in write_data.items():
+        mapped = col_key_by_name.get(key, key)
+        if mapped in valid_keys:
+            filtered[mapped] = value
+    if (
+        sql_model_cls is CognitionTraceSQL
+        and "metadata_" in valid_keys
+        and "metadata_" not in filtered
+        and isinstance(write_data.get("metadata"), dict)
+    ):
+        filtered["metadata_"] = _json_sanitize(deepcopy(write_data["metadata"]))
+    return filtered
+
+
 def _write_row(sql_model_cls, data: dict) -> bool:
     sess = get_session()
     try:
@@ -1950,14 +1976,8 @@ def _write_row(sql_model_cls, data: dict) -> bool:
         if sql_model_cls is ClosetEnvSampleSQL:
             write_data = _normalize_closet_env_sample_payload(write_data)
 
-        col_key_by_name = {col.name: col.key for col in mapper.columns}
         valid_keys = set(attr.key for attr in mapper.attrs)
-
-        filtered_data: dict = {}
-        for k, v in write_data.items():
-            kk = col_key_by_name.get(k, k)
-            if kk in valid_keys:
-                filtered_data[kk] = v
+        filtered_data = _row_kwargs(sql_model_cls, write_data)
 
         # Ensure we never insert NULL primary keys when upstream omits them.
         if "telemetry_id" in valid_keys and not filtered_data.get("telemetry_id"):

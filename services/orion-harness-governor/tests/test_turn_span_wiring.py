@@ -56,8 +56,9 @@ async def test_motor_runs_inside_the_child_span_and_finalize_keeps_the_trace_id(
     made: list[HarnessCortexClient] = []
 
     @contextmanager
-    def _span(*, trace_id, parent_span_id):
+    def _span(*, trace_id, parent_span_id, correlation_id=None):
         seen["ids"] = (trace_id, parent_span_id)
+        seen["correlation_id"] = correlation_id
         seen["open"] = True
         try:
             yield (trace_id, parent_span_id)
@@ -91,6 +92,7 @@ async def test_motor_runs_inside_the_child_span_and_finalize_keeps_the_trace_id(
             otel_span_id=sid,
         )
     assert seen["ids"] == (tid, sid)
+    assert seen["correlation_id"] == "c-span"
     assert seen["ran_while_open"] is True
     assert made[0].otel_trace_id == tid
     finalize.assert_not_awaited()

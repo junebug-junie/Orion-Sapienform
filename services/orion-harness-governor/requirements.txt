@@ -13,7 +13,9 @@ mcp>=1.0.0,<2
 tzdata==2025.3  # America/Denver for harness RECENT CONVERSATION times (orion/harness/prefix.py)
 # Mesh-edge check (orion/memory/mesh_edge.py): read-only core pages + lived memories.
 psycopg2-binary==2.9.9
-# One child span around the Claude process. Same pins as the signal gateway.
-opentelemetry-api==1.27.0
-opentelemetry-sdk==1.27.0
-opentelemetry-exporter-otlp-proto-grpc==1.27.0
+# One child span around the Claude process. The live image is fastapi 0.163,
+# which requires opentelemetry-api>=1.44. Do not pin 1.27.0: that downgrades
+# the API FastAPI already installed. The SDK and the grpc exporter match that
+# floor. 1.46 broke FastAPI's TestClient, so the cap stays below it.
+opentelemetry-sdk>=1.44.0,<1.46
+opentelemetry-exporter-otlp-proto-grpc>=1.44.0,<1.46

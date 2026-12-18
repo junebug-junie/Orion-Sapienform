@@ -85,6 +85,39 @@ def test_cognition_trace_adds_grafana_url_when_configured() -> None:
     assert tid in body["grafana_explore_trace_url"]
 
 
+def test_cognition_trace_rejects_an_all_zero_trace_id() -> None:
+    import asyncio
+
+    import scripts.main as hub_main
+    from scripts.api_routes import api_cognition_trace
+
+    class _Cache:
+        enabled = True
+
+        async def get_redacted(self, correlation_id: str):
+            return {
+                "correlation_id": correlation_id,
+                "otel_trace_id": "0" * 32,
+                "metadata": {"otel_trace_id": "0" * 32},
+                "steps": [],
+            }
+
+        async def get_debug(self, correlation_id: str):
+            return await self.get_redacted(correlation_id)
+
+    fake = SimpleNamespace(
+        HUB_OTEL_GRAFANA_BASE_URL="http://127.0.0.1:3001",
+        HUB_OTEL_GRAFANA_DATASOURCE_UID="tempo",
+        HUB_OTEL_GRAFANA_ORG_ID=1,
+        COGNITION_TRACE_API_DEBUG=False,
+    )
+    with patch.object(hub_main, "cognition_trace_cache", _Cache()), patch(
+        "scripts.api_routes.settings", fake
+    ):
+        body = asyncio.run(api_cognition_trace("corr-1"))
+    assert "grafana_explore_trace_url" not in body
+
+
 def test_cognition_trace_omits_grafana_url_when_unconfigured() -> None:
     import asyncio
 

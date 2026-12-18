@@ -36,7 +36,11 @@ def test_hub_and_governor_share_one_trace() -> None:
     governor, governor_out = _provider("orion-harness-governor")
     # The governor is another process. The Hub span is already closed; the
     # child has only the two ids, not the Hub span sitting in this context.
-    with span_scope(hub.get_tracer("hub"), CHAT_TURN_SPAN) as (trace_id, span_id):
+    with span_scope(
+        hub.get_tracer("hub"),
+        CHAT_TURN_SPAN,
+        attributes={"correlation_id": "corr-1", "turn_source": "endogenous"},
+    ) as (trace_id, span_id):
         assert trace_id is not None and span_id is not None
     with span_scope(
         governor.get_tracer("governor"),
@@ -44,6 +48,7 @@ def test_hub_and_governor_share_one_trace() -> None:
         trace_id=trace_id,
         parent_span_id=span_id,
         require_parent=True,
+        attributes={"correlation_id": "corr-1"},
     ) as (child_trace, child_span):
         assert child_trace == trace_id
         assert child_span is not None
@@ -56,6 +61,9 @@ def test_hub_and_governor_share_one_trace() -> None:
     assert format(governor_spans[0].context.trace_id, "032x") == trace_id
     assert governor_spans[0].parent is not None
     assert format(governor_spans[0].parent.span_id, "016x") == span_id
+    assert hub_spans[0].attributes["correlation_id"] == "corr-1"
+    assert hub_spans[0].attributes["turn_source"] == "endogenous"
+    assert governor_spans[0].attributes["correlation_id"] == "corr-1"
     assert hub_spans[0].resource.attributes["service.name"] == "orion-hub"
     assert governor_spans[0].resource.attributes["service.name"] == "orion-harness-governor"
     assert "orion-signal-gateway" not in {

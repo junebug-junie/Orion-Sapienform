@@ -34,6 +34,7 @@ from . import vision_affect_ambient
 from . import vision_frame_cache
 from . import vision_live_frame
 from .grafana_tempo_link import build_grafana_tempo_trace_explore_url
+from orion.observability.otel_ids import valid_trace_id
 from .otel_trace_id import is_valid_otel_trace_id, normalize_otel_trace_id
 from .session import ensure_session
 from .chat_history import (
@@ -6724,12 +6725,16 @@ async def api_cognition_trace(correlation_id: str) -> Dict[str, Any]:
 
 
 def _cognition_trace_grafana_url(body: Dict[str, Any]) -> str | None:
-    """Explore link for this turn. Empty when the base URL or the trace id is missing."""
-    tid = body.get("otel_trace_id")
-    if not isinstance(tid, str) or not tid.strip():
+    """Explore link for this turn. Empty when the base URL or the trace id is missing.
+
+    Uses the strict id check. Thirty-two zeros are not a trace. The older
+    observability route still uses the looser Hub check.
+    """
+    tid = valid_trace_id(body.get("otel_trace_id"))
+    if not tid:
         meta = body.get("metadata")
-        tid = meta.get("otel_trace_id") if isinstance(meta, dict) else None
-    if not isinstance(tid, str):
+        tid = valid_trace_id(meta.get("otel_trace_id")) if isinstance(meta, dict) else None
+    if not tid:
         return None
     base = str(settings.HUB_OTEL_GRAFANA_BASE_URL or "").strip()
     if not base:

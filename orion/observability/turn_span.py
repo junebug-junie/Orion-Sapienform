@@ -7,6 +7,7 @@ wait on the collector.
 """
 from __future__ import annotations
 
+import atexit
 import logging
 import os
 from contextlib import contextmanager
@@ -42,6 +43,16 @@ def _service_name(default: str) -> str:
     return raw or default
 
 
+def _span_attributes(**fields: str | None) -> dict[str, str]:
+    """Short string attributes only. The user message stays off the span."""
+    out: dict[str, str] = {}
+    for key, value in fields.items():
+        text = str(value or "").strip()
+        if text:
+            out[key] = text[:200]
+    return out
+
+
 def attach_span_exporter(provider, *, endpoint: str | None) -> str:
     """Add the process exporter. Returns ``otlp-batch`` or ``drop``."""
     from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
@@ -75,12 +86,26 @@ def configure_process_tracing(service_name: str) -> bool:
         return False
     current = trace.get_tracer_provider()
     if type(current).__name__ != "ProxyTracerProvider":
+        # Someone else already installed a provider. Replacing it would drop
+        # their exporter. Spans then keep that provider's service name.
+        logger.warning(
+            "OTEL tracer provider already installed (%s); leaving its service name and exporter in place",
+            type(current).__name__,
+        )
         _configured = True
         return True
     provider = TracerProvider(resource=Resource.create({"service.name": service_name}))
     attach_span_exporter(provider, endpoint=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"))
     trace.set_tracer_provider(provider)
     _configured = True
+
+    def _flush() -> None:
+        try:
+            provider.force_flush(timeout_millis=2000)
+        except Exception:
+            logger.warning("OTEL force_flush on shutdown failed", exc_info=True)
+
+    atexit.register(_flush)
     return True
 
 
@@ -92,6 +117,7 @@ def span_scope(
     trace_id: str | None = None,
     parent_span_id: str | None = None,
     require_parent: bool = False,
+    attributes: dict[str, str] | None = None,
 ) -> Iterator[tuple[str | None, str | None]]:
     """Yield ``(trace_id, span_id)`` for ``name``.
 
@@ -126,6 +152,8 @@ def span_scope(
         )
         kwargs["context"] = set_span_in_context(parent)
     with tracer.start_as_current_span(name, **kwargs) as span:
+        for key, value in (attributes or {}).items():
+            span.set_attribute(key, value)
         ctx = span.get_span_context()
         if not ctx.is_valid:
             yield (None, None)
@@ -134,14 +162,27 @@ def span_scope(
 
 
 @contextmanager
-def chat_turn_span() -> Iterator[tuple[str | None, str | None]]:
-    """Root span for one unified chat. Yields ``(None, None)`` when there is no SDK."""
+def chat_turn_span(
+    *,
+    correlation_id: str | None = None,
+    utterance_origin: str | None = None,
+    turn_source: str | None = None,
+) -> Iterator[tuple[str | None, str | None]]:
+    """Root span for one unified turn. Yields ``(None, None)`` when there is no SDK."""
     if not configure_process_tracing(_service_name(HUB_SERVICE)):
         yield (None, None)
         return
     from opentelemetry import trace
 
-    with span_scope(trace.get_tracer("orion.hub.chat_turn"), CHAT_TURN_SPAN) as ids:
+    with span_scope(
+        trace.get_tracer("orion.hub.chat_turn"),
+        CHAT_TURN_SPAN,
+        attributes=_span_attributes(
+            correlation_id=correlation_id,
+            utterance_origin=utterance_origin,
+            turn_source=turn_source,
+        ),
+    ) as ids:
         yield ids
 
 
@@ -150,6 +191,7 @@ def motor_span(
     *,
     trace_id: str | None,
     parent_span_id: str | None,
+    correlation_id: str | None = None,
 ) -> Iterator[tuple[str | None, str | None]]:
     """Child span around the Claude process. No parent ids, no span."""
     if not configure_process_tracing(_service_name(GOVERNOR_SERVICE)):
@@ -163,5 +205,6 @@ def motor_span(
         trace_id=trace_id,
         parent_span_id=parent_span_id,
         require_parent=True,
+        attributes=_span_attributes(correlation_id=correlation_id),
     ) as ids:
         yield ids

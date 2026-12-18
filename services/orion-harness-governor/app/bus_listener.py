@@ -573,7 +573,11 @@ async def handle_harness_run_request(
     request, digest_name_hits = rewrite_request(request, name_aliases)
     # Turn-end review (issue #4769): the Stop hook's per-turn record, written before the motor starts.
     await _write_turn_end_record(request)
-    with motor_span(trace_id=otel_trace_id, parent_span_id=otel_span_id):
+    with motor_span(
+        trace_id=otel_trace_id,
+        parent_span_id=otel_span_id,
+        correlation_id=corr,
+    ):
         motor = await motor_runner.run(
             request,
             repair_overlay=repair_overlay,

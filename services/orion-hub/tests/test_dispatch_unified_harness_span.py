@@ -19,8 +19,11 @@ from orion.hub.turn_orchestrator import dispatch_unified_harness_run  # noqa: E4
 def test_dispatch_passes_the_span_ids_into_the_governor_client() -> None:
     ids = ("ab" * 16, "cd" * 8)
 
+    seen: dict = {}
+
     @contextmanager
-    def _span():
+    def _span(**kwargs):
+        seen.update(kwargs)
         yield ids
 
     run = AsyncMock(return_value="ran")
@@ -35,9 +38,14 @@ def test_dispatch_passes_the_span_ids_into_the_governor_client() -> None:
                 object(),
                 correlation_id="corr-1",
                 liveness_check=None,
+                utterance_origin=None,
+                turn_source="endogenous_outreach",
             )
         )
     assert out == "ran"
+    assert seen["correlation_id"] == "corr-1"
+    assert seen["turn_source"] == "endogenous_outreach"
+    assert seen["utterance_origin"] is None
     assert run.await_args.kwargs["otel_trace_id"] == ids[0]
     assert run.await_args.kwargs["otel_span_id"] == ids[1]
     assert run.await_args.kwargs["correlation_id"] == "corr-1"

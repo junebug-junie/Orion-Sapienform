@@ -16,7 +16,7 @@ No related ticket found. Searched open and closed issues for signal-gateway, ori
 
 ## What this changes
 
-After Hub and the harness governor are restarted, a unified chat can be two spans on one trace: Hub around the governor call, and the governor around the Claude process. The cognition row can store that trace id, and the execution-steps panel can open Grafana when `HUB_OTEL_GRAFANA_BASE_URL` is set. None of that is visible on the running system yet.
+After Hub, the harness governor, and the collector are restarted, a unified turn can be two spans on one trace: Hub around the governor call, and the governor around the Claude process. The spans carry the correlation id. The cognition row can store that trace id. The writer was dropping the payload's metadata dict, because the column attribute is `metadata_`, and this patch copies it. The execution-steps panel can open Grafana when `HUB_OTEL_GRAFANA_BASE_URL` is set. None of that is visible on the running system yet. A typed chat, the car clock, endogenous outreach, reading, and curiosity all reach this span. `utterance_origin` and `turn_source` say which.
 
 ## What this does not do
 
@@ -56,10 +56,12 @@ A unified chat can be one Tempo trace whose spans keep their own service names, 
 - `services/orion-harness-governor/app/bus_listener.py`: child span around the motor; trace id onto the cortex client.
 - `orion/harness/cortex_client.py`: exec envelope gets `otel_trace_id` only.
 - `services/orion-cortex-exec/app/main.py`: metadata write from the request envelope.
+- `services/orion-sql-writer/app/worker.py`: that payload key `metadata` is copied onto the column attribute `metadata_`. The generic filter was dropping it.
 - `services/orion-hub/scripts/cognition_trace_cache.py`: store the id from metadata.
 - `services/orion-hub/scripts/api_routes.py`: Grafana URL on the cognition-trace response.
 - `services/orion-hub/static/js/thought-process.js`: "Open in Grafana" replaces "View in Organ Signals".
-- Hub and governor `.env_example` and `requirements.txt`: service name, exporter endpoint, OpenTelemetry 1.27.0.
+- Hub `.env_example` and `requirements.txt`: service name, exporter endpoint, OpenTelemetry 1.27.0 (Hub's image is fastapi 0.111.0).
+- Governor `.env_example` and `requirements.txt`: the same env keys. The SDK and grpc exporter are `>=1.44,<1.46`. The live governor image is fastapi 0.163.1, which requires `opentelemetry-api>=1.44`, so 1.27.0 would downgrade it. The API pin is left to FastAPI.
 - Tests and the spec `docs/superpowers/specs/2026-12-18-retire-signals-keep-observability.md`.
 
 ## Schema / bus / API changes
@@ -67,7 +69,7 @@ A unified chat can be one Tempo trace whose spans keep their own service names, 
 - Added: `otel_span_id` beside `otel_trace_id` on `harness.run.request.v1` only. `grafana_explore_trace_url` on `GET /api/cognition/trace/{correlation_id}` when the base URL and the id are valid.
 - Removed: the collector `service.name` upsert.
 - Renamed: nothing.
-- Behavior changed: `cognition_traces.metadata.otel_trace_id` is set from the exec envelope when the id is valid. Hub's cache stops hard-coding null.
+- Behavior changed: `cognition_traces.metadata` is written from the payload's `metadata` dict, including `otel_trace_id` when the id is valid. Before this, that column stayed null. Hub's cache stops hard-coding null.
 - Compatibility notes: no new channel, column, or `OrionSignalV1` field. `derive_child` is unchanged. Callers of `HarnessGovernorClient.run` that omit the new kwargs are unchanged.
 
 ## Env/config changes
@@ -100,6 +102,13 @@ passed
 node --test services/orion-hub/static/js/thought-process.test.js
 13 passed
 
+Review fixes, same interpreter, DATABASE_URL empty:
+  orion/observability/tests/test_turn_span.py and
+  services/orion-sql-writer/tests/test_cognition_trace_metadata_column.py: 7 passed
+  services/orion-hub tests/test_dispatch_unified_harness_span.py and
+  tests/test_observability_api.py: 8 passed
+  services/orion-harness-governor/tests/test_turn_span_wiring.py: 2 passed
+
 Break-the-line: deleting the metadata write failed test_metadata_keeps_only_a_valid_otel_trace_id (KeyError). Starting the child with no parent context failed test_hub_and_governor_share_one_trace (two trace ids). Both lines were restored and the tests passed.
 ```
 
@@ -123,20 +132,23 @@ No image rebuild. No container restart. OpenTelemetry 1.27.0 was already install
 - Finding: a read-only review of the branch reported no high-signal bugs. A second pass reported the contracts hold.
   - Fix: none required.
   - Evidence: those two reviews, after the tests above.
+- Finding: Orion's first review. The SQL writer drops payload key `metadata` because the attribute is `metadata_`. 567,610 cognition rows, 0 with metadata. The governor pin `opentelemetry-api==1.27.0` would downgrade the API FastAPI 0.163.1 already requires (`>=1.44`). The cognition Grafana helper used the looser id check, which accepts 32 zeros. The spans carried no correlation id. A batch export had no flush on shutdown. An already-installed tracer provider was kept with no log.
+  - Fix: `_row_kwargs` copies the dict onto `metadata_`. The governor pins the SDK and grpc exporter at `>=1.44,<1.46` and does not pin the API. The cognition URL uses `valid_trace_id`. Both spans set `correlation_id`; the Hub span also sets `utterance_origin` and `turn_source`. Shutdown calls `force_flush` (2s). An existing provider logs a warning and is left in place.
+  - Evidence: `test_cognition_trace_metadata_column.py`, the span attribute assertions, `test_cognition_trace_rejects_an_all_zero_trace_id`, and the governor wiring test. No image was built. The live collector config on the primary checkout still has the upsert.
 
 ## Restart required
 
-Not run. These wait for an explicit yes. They pick up the new code and the exporter endpoints. They do not set the Grafana base URL.
+Not run. These wait for an explicit yes, after this merges and the primary checkout is updated. They do not set the Grafana base URL.
 
-```bash
-# Hub and orion-harness-governor, after this merges and the primary checkout is updated.
-# Name the downtime in the deploy ask before running anything.
-```
+- `orion-hub` and `orion-harness-governor`, so the new code and the exporter endpoints load. The running images do not import `turn_span`, and neither image has the SDK (Hub has no OpenTelemetry API; the governor has the API only, required by FastAPI).
+- `orion-signal-gateway-otel-collector-1`. Its config is bind-mounted read-only from the primary checkout, and that file still has the `service.name` upsert. The collector has been up for weeks, so it keeps the old config until it restarts, and a restart before the pull still stamps the gateway name.
+
+The exporter env keys are already in the running Hub and governor containers (started 2026-12-18 05:16 UTC). Nothing in those images reads them yet. `HUB_OTEL_GRAFANA_BASE_URL` is set and empty.
 
 ## Risks / concerns
 
 - Severity: the live proof is still missing.
-- Concern: Tempo will not show a new chat until Hub and the governor restart, and the panel stays without a Grafana link until `HUB_OTEL_GRAFANA_BASE_URL` is set.
+- Concern: Tempo will not show a new chat until Hub, the governor, and the collector restart, and the panel stays without a Grafana link until `HUB_OTEL_GRAFANA_BASE_URL` is set.
 - Mitigation: the gateway stays up. The next patch is the retirement, and only after one real Orion-mode chat is visible.
 - Severity: low.
 - Concern: Hub's reading-test pin is `opentelemetry-api>=1.44,<1.46`, while the image pins 1.27.0. Those installs are separate.
@@ -144,4 +156,4 @@ Not run. These wait for an explicit yes. They pick up the new code and the expor
 
 ## PR link
 
-Filled after the draft is opened.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5393

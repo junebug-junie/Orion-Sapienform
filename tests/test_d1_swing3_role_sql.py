@@ -154,6 +154,23 @@ def test_crystallizer_can_read_the_schema_fingerprint() -> None:
     assert "public.orion_schema_fingerprints" in reads
 
 
+def test_recall_reads_the_tables_its_settings_name() -> None:
+    """Table names come from settings defaults, so the SQL grant scan cannot see them."""
+    settings = (REPO / "services/orion-recall/app/settings.py").read_text(encoding="utf-8")
+    grants = grants_for(_reg(), "orion-recall")
+    for table in (
+        "aitown_chat_history_log",
+        "chat_history_log",
+        "collapse_enrichment",
+        "collapse_mirror",
+    ):
+        assert f'default="{table}"' in settings
+        assert "SELECT" in grants[f"public.{table}"]
+    chat = (REPO / "services/orion-recall/app/sql_chat.py").read_text(encoding="utf-8")
+    assert "sql_chat_pairs_query_failed" in chat
+    assert "sql_chat_messages_query_failed" in chat
+
+
 def test_env_examples_name_the_role_with_an_empty_password() -> None:
     reg = _reg()
     for service in SERVICES:

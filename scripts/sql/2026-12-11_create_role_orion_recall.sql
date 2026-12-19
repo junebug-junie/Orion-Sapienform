@@ -73,7 +73,10 @@ SELECT set_config('orion_d1.pw', '', true) = '' AS pw_cleared;
 GRANT CONNECT ON DATABASE conjourney TO orion_recall;
 GRANT USAGE ON SCHEMA public TO orion_recall;
 
+GRANT SELECT ON public.aitown_chat_history_log TO orion_recall;
 GRANT SELECT ON public.chat_history_log TO orion_recall;
+GRANT SELECT ON public.collapse_enrichment TO orion_recall;
+GRANT SELECT ON public.collapse_mirror TO orion_recall;
 GRANT SELECT ON public.compression_artifacts TO orion_recall;
 GRANT SELECT ON public.episode_memory TO orion_recall;
 GRANT SELECT ON public.episode_memory_referent TO orion_recall;
@@ -91,7 +94,7 @@ GRANT SELECT ON public.referent_alias TO orion_recall;
 COMMIT;
 
 -- Undo (after the service is back on another DSN):
---   REVOKE ALL ON public.chat_history_log, public.compression_artifacts, public.episode_memory, public.episode_memory_referent, public.memory_card_edges, public.memory_cards, public.memory_crystallization_claims, public.memory_crystallization_links, public.memory_crystallization_sources, public.memory_crystallizations, public.person, public.person_fact, public.recall_telemetry, public.referent_alias FROM orion_recall;
+--   REVOKE ALL ON public.aitown_chat_history_log, public.chat_history_log, public.collapse_enrichment, public.collapse_mirror, public.compression_artifacts, public.episode_memory, public.episode_memory_referent, public.memory_card_edges, public.memory_cards, public.memory_crystallization_claims, public.memory_crystallization_links, public.memory_crystallization_sources, public.memory_crystallizations, public.person, public.person_fact, public.recall_telemetry, public.referent_alias FROM orion_recall;
 --   REVOKE USAGE ON SCHEMA public FROM orion_recall;
 --   REVOKE CONNECT ON DATABASE conjourney FROM orion_recall;
 --   DROP ROLE orion_recall;

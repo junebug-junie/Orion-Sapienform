@@ -1451,7 +1451,10 @@ services:
     dsn_env_keys: [RECALL_SERVICE_PG_DSN]
     superuser_dsn: false
     reads:
+    - public.aitown_chat_history_log
     - public.chat_history_log
+    - public.collapse_enrichment
+    - public.collapse_mirror
     - public.compression_artifacts
     - public.episode_memory
     - public.episode_memory_referent

@@ -42,6 +42,10 @@ def _stub_missing_drivers() -> None:
         __import__("asyncpg")
     except ModuleNotFoundError:
         sys.modules["asyncpg"] = types.ModuleType("asyncpg")
+    try:
+        __import__("psycopg2")
+    except ModuleNotFoundError:
+        sys.modules["psycopg2"] = types.ModuleType("psycopg2")
 
 
 _stub_missing_drivers()
@@ -175,6 +179,92 @@ def test_control_surface_creates_when_a_relation_is_missing() -> None:
     store._engine = lambda: _Engine(conn)
     store._ensure_postgres_schema()
     assert any("CREATE TABLE" in sql for sql in conn.sql)
+
+
+def test_graphiti_skips_create_when_tables_and_indexes_exist(caplog, monkeypatch) -> None:
+    store = _load("graphiti_store_swing3", "services/orion-graphiti-adapter/app/store.py")
+    present = set(store._GRAPHITI_OBJECTS)
+
+    class Cur:
+        def __init__(self) -> None:
+            self.sql: list[str] = []
+            self._rel = None
+
+        def execute(self, sql, params=None):
+            self.sql.append(sql)
+            self._rel = params[0] if params else None
+
+        def fetchone(self):
+            return (self._rel,) if self._rel in present else (None,)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc) -> bool:
+            return False
+
+    class Conn:
+        def __init__(self) -> None:
+            self.autocommit = False
+            self.cur = Cur()
+
+        def cursor(self):
+            return self.cur
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc) -> bool:
+            return False
+
+    conn = Conn()
+    monkeypatch.setattr(store.psycopg2, "connect", lambda dsn: conn, raising=False)
+    with caplog.at_level("INFO"):
+        store.apply_graphiti_schema("postgresql://orion_graphiti_adapter:@db/conjourney")
+    assert not any("CREATE TABLE" in sql for sql in conn.cur.sql)
+    assert "boot_ddl_skipped store=graphiti" in caplog.text
+
+
+def test_graphiti_creates_when_an_index_is_missing(monkeypatch) -> None:
+    store = _load("graphiti_store_swing3_missing", "services/orion-graphiti-adapter/app/store.py")
+    present = set(store._GRAPHITI_OBJECTS) - {"public.idx_graphiti_edges_from"}
+
+    class Cur:
+        def __init__(self) -> None:
+            self.sql: list[str] = []
+            self._rel = None
+
+        def execute(self, sql, params=None):
+            self.sql.append(sql)
+            self._rel = params[0] if params else None
+
+        def fetchone(self):
+            return (self._rel,) if self._rel in present else (None,)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc) -> bool:
+            return False
+
+    class Conn:
+        def __init__(self) -> None:
+            self.autocommit = False
+            self.cur = Cur()
+
+        def cursor(self):
+            return self.cur
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc) -> bool:
+            return False
+
+    conn = Conn()
+    monkeypatch.setattr(store.psycopg2, "connect", lambda dsn: conn, raising=False)
+    store.apply_graphiti_schema("postgresql://orion_graphiti_adapter:@db/conjourney")
+    assert any("CREATE TABLE" in sql for sql in conn.cur.sql)
 
 
 def test_social_memory_source_skips_postgres_create_all_when_tables_exist() -> None:

@@ -29,11 +29,11 @@ Safe sandbox and mesh least privilege, Swing D, item D1. The parent design is `d
 
 After a later deploy, these fourteen services log in as their own roles, with the grants in the role files and no CREATE on any schema. This pull request does not deploy and does not apply the SQL. The containers that are running still log in as `postgres`.
 
-The new keys are already in the live service env files, with an empty password. The old superuser lines are still there, so the current images still start. The ceiling in this change is 4 files: topic-foundry, sql-writer, hub, and the root env example.
+The new keys are in the live service env files, and each one now has a password. The fourteen roles exist. The old superuser lines are still there, so the current images still start, and those containers still log in as `postgres`. The ceiling in this change is 4 files: topic-foundry, sql-writer, hub, and the root env example.
 
 ## What this does not do
 
-- It does not create the fourteen roles. It does not restart or deploy. It does not change `pg_hba`.
+- This pull request does not create the fourteen roles. They were created later, after Juniper asked. It does not restart or deploy. It does not change `pg_hba`.
 - It does not close issue #4201 or issue #3680. Topic-foundry, sql-writer, hub, and the root env example still hold a superuser URL.
 - It does not change `orion_readonly`, the blind-arm views, or `orion_scope`.
 - It does not grant CREATE. It does not re-apply any role file that already exists. Re-applying would reset that role's password.
@@ -42,7 +42,7 @@ The new keys are already in the live service env files, with an empty password. 
 
 ## Summary
 
-- Fourteen writer roles, generated from the registry. The SQL files are hand-applied. None of them has been run.
+- Fourteen writer roles, generated from the registry. The SQL files are hand-applied. They were run after Juniper asked, and each role logged in. This pull request still does not deploy.
 - Each compose file sets the keys that process already reads from one new `*_PG_DSN`. The example URL has an empty password. The old `postgresql://postgres:` assignment is gone from that env example, including comments.
 - Recall's new key is `RECALL_SERVICE_PG_DSN`, not `RECALL_PG_DSN`. The old name is still the live superuser URL. `--force-keys` would overwrite it.
 - The ceiling goes from 18 files to 4. `decided_on` stays 2026-12-03.
@@ -60,7 +60,7 @@ The new keys are already in the live service env files, with an empty password. 
 | orion-graphiti-adapter | orion_graphiti_adapter | 3 | 0 |
 | orion-memory-crystallizer | orion_memory_crystallizer | 8 | 0 |
 | orion-mind | orion_mind | 2 | 15 |
-| orion-recall | orion_recall | 1 | 13 |
+| orion-recall | orion_recall | 1 | 16 |
 | orion-social-memory | orion_social_memory | 5 | 1 |
 | orion-substrate-runtime | orion_substrate_runtime | 28 | 16 |
 | orion-substrate-telemetry | orion_substrate_telemetry | 1 | 0 |
@@ -70,7 +70,7 @@ Memory-crystallizer's fingerprint grant is INSERT and SELECT on `public.orion_sc
 
 ## Outcome moved
 
-Fourteen service env examples can no longer hand out the superuser login, and their compose files no longer fall back to `${POSTGRES_URI}` or a `postgresql://postgres:` default. A future deploy will use the new roles. The running containers still have the old login. The roles do not exist yet.
+Fourteen service env examples can no longer hand out the superuser login, and their compose files no longer fall back to `${POSTGRES_URI}` or a `postgresql://postgres:` default. A future deploy will use the new roles. The running containers still have the old login. The fourteen roles exist. They are not the login those containers use.
 
 ## Current architecture
 
@@ -81,14 +81,14 @@ Each of the fourteen env examples held a `postgresql://postgres:` assignment. Co
 - Registry: `config/integration/postgres_table_writers.yaml` (`current_role` equals `role`, one new DSN key, `superuser_dsn: false`, SELECT reads, own-table UPDATE where the scan showed a write). `calibration_profiles` gained `orion-cortex-exec` as a shared writer. No sql-writer role file. That service is swing 4.
 - Ceiling: `config/integration/host_reach.yaml` count 18 to 4.
 - Role SQL renderer: `orion/postgres/role_sql.py`. Swing 3 has its own header. Swing 1 output stays byte-identical. Recall's env key is the one special case.
-- Fourteen hand-applied files under `scripts/sql/`. None applied.
-- Boot skips: graph-compression, recall telemetry, substrate-telemetry, the substrate mutation control surface (cortex-orch; hub calls the same helper and the skip is safe for the superuser), and social-memory `create_all`.
+- Fourteen hand-applied files under `scripts/sql/`. The roles were created after Juniper asked. The three new recall SELECT grants in this follow-up are not applied.
+- Boot skips: graph-compression, recall telemetry, substrate-telemetry, the substrate mutation control surface (cortex-orch; hub calls the same helper and the skip is safe for the superuser), social-memory `create_all`, and graphiti.
 - No bus channel and no schema registry change.
 
 ## Files changed
 
 - Fourteen service trees: env example, compose, and the settings or store defaults that were a superuser URL. Cortex-exec's README cell for `ORION_ACTION_OUTCOME_DB_URL` now says compose sets it from `CORTEX_EXEC_PG_DSN`. Thought compose gained `POSTGRES_URI=${THOUGHT_PG_DSN}` so the live env file cannot keep the superuser URL.
-- `scripts/sql/2026-12-11_create_role_orion_attention_runtime.sql` and the thirteen sibling files. Not applied.
+- `scripts/sql/2026-12-11_create_role_orion_attention_runtime.sql` and the thirteen sibling files. The roles exist. The recall file now also grants SELECT on three tables, and those three grants are not applied.
 - `tests/test_d1_swing3_role_sql.py` and `tests/test_d1_swing3_boot_ddl.py`.
 - `tests/test_d1_swing2_role_sql.py`: the ceiling assertion follows the yaml count. The five swing-2 files stay off the list.
 - `.github/workflows/orion-static-gates.yml`: CI runs the two new tests.
@@ -96,7 +96,7 @@ Each of the fourteen env examples held a `postgresql://postgres:` assignment. Co
 
 ## Schema / bus / API changes
 
-- Added: nothing on the bus. Nothing in the live database. The fourteen roles exist only as SQL files.
+- Added: nothing on the bus. The fourteen roles exist in the live database. The three new recall SELECT grants do not.
 - Removed: nothing.
 - Renamed: nothing.
 - Behavior changed: a later `up` of these fourteen through `scripts/safe_docker_build.sh` is refused until the role exists and the new key has a password. The running container stays up. Settings defaults that were the superuser URL are now the empty-password role URL. Social-memory's default stays a parseable URL because the engine is built at import.
@@ -108,8 +108,8 @@ Each of the fourteen env examples held a `postgresql://postgres:` assignment. Co
 - Removed keys: the superuser assignment left each of the fourteen env examples. Compose still sets the container variables the process reads, from the new key, with no `postgresql://postgres:` default and no `${POSTGRES_URI}` fallback. The live superuser lines were not deleted.
 - Renamed keys: none. Recall's new key is a different name on purpose.
 - `.env_example` updated: yes, fourteen services.
-- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys` for those fourteen, then `--check` (exit 0, ok for `d5b65bb394`). The written values were checked without printing them: user is the role, password empty, host `orion-athena-sql-db`, database `conjourney`, one line each. Do not `--force-keys`. Do not run `--all-keys` again unless a new key appears.
-- skipped keys requiring operator action: none of the fourteen new keys. The passwords stay empty until a later apply. The leftover live superuser lines stay until the new image is deployed.
+- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys` for those fourteen, then `--check` (exit 0, ok for `d5b65bb394`). The keys were added with an empty password. Passwords were written later, without printing them: user is the role, password length 48, host `orion-athena-sql-db`, database `conjourney`, one line each. Do not `--force-keys`. Do not run `--all-keys` again unless a new key appears.
+- skipped keys requiring operator action: none of the fourteen new keys. The passwords are set. The leftover live superuser lines stay until the new image is deployed.
 
 ## Tests run
 
@@ -120,6 +120,7 @@ services/orion-recall/tests/test_recall_telemetry_persist.py: 12 passed.
 Social boot skip plus field-digester compose parity: 6 passed.
 scripts/check_postgres_table_writers.py: exit 0. ok (403 tables with a writer, 50 shared, 48 unattributed, 31 services; merge base f66a57d31a).
 scripts/check_host_reach.py: exit 0. ok (139 compose services, 34 reach the host, all registered; 4 superuser DSN files; merge base f66a57d31a).
+Later, on the graphiti and recall follow-up: tests/test_d1_swing3_boot_ddl.py, tests/test_d1_swing3_role_sql.py, and tests/test_sql_grant_scan.py: 113 passed. The boot tests also passed with sqlalchemy, asyncpg, and psycopg2 blocked: 9 passed. scripts/check_postgres_table_writers.py: exit 0.
 ```
 
 ## Evals run
@@ -131,9 +132,10 @@ No eval was run. There is no eval harness for role SQL. The login change is cove
 ## Docker/build/smoke checks
 
 ```text
-Not deployed. No image build. No container was started. pg_hba was not read.
-The fourteen roles were not created. The running containers still log in as postgres.
-The live env files hold the new keys with an empty password, and they still hold the old superuser lines.
+Not deployed by this pull request. pg_hba was not read.
+The fourteen roles exist and each one logged in. The running containers still log in as postgres.
+The live env files hold the new keys with a password, and they still hold the old superuser lines.
+Recall cannot SELECT aitown_chat_history_log, collapse_mirror, or collapse_enrichment yet.
 ```
 
 ## Review findings fixed
@@ -147,7 +149,10 @@ The live env files hold the new keys with an empty password, and they still hold
 - Finding: `orion_graph_compression` INSERT into `public.stale_queue` omits `id`, and that column is `SERIAL`. The role file granted the table and not `stale_queue_id_seq`. The equality test compared the file to `sequences_for`, which only walks `SERIAL_BY_TABLE`, so it passed with the sequence missing. Live `pg_attrdef` on 2026-12-18: among tables a role file's service INSERTs, this was the only serial the map lacked.
   - Fix: `SERIAL_BY_TABLE` now names `public.stale_queue_id_seq`. The graph-compression role file grants `USAGE, SELECT` on it. A test reads CREATE TABLE text, not the map, and fails if a role-file service INSERTs a serial the map lacks.
   - Evidence: `tests/test_d1_swing3_role_sql.py` `test_a_serial_insert_target_is_granted_its_sequence`. `scripts/check_service_role_ready.py` still asks `pg_depend` at `up`, so a sequence that exists only in the live database and not in a CREATE TABLE in this repo is refused there.
-- Finding: boot skips use the existing `to_regclass` pattern. A CREATE still runs when an object is missing, and it fails for the limited role. Each skip now logs one line, `boot_ddl_skipped store=<name>` (graph_compression, recall_telemetry, substrate_telemetry, runtime_control_surface, social_memory), so a skip can be told from a silent failure. Tests assert the line. A failed `ensure_tables` in graph-compression logs `ensure_tables_failed` and the process still starts. Static repo gates failed on the first push: that job has no sqlalchemy or asyncpg, and `tests/test_d1_swing3_boot_ddl.py` imported both. The tests now install a stub only when the import is missing, and they still call the skip functions.
+- Finding: boot skips use the existing `to_regclass` pattern. A CREATE still runs when an object is missing, and it fails for the limited role. Each skip now logs one line, `boot_ddl_skipped store=<name>` (graph_compression, recall_telemetry, substrate_telemetry, runtime_control_surface, social_memory, graphiti), so a skip can be told from a silent failure. Tests assert the line. A failed `ensure_tables` in graph-compression logs `ensure_tables_failed` and the process still starts. Static repo gates failed on the first push: that job has no sqlalchemy or asyncpg, and `tests/test_d1_swing3_boot_ddl.py` imported both. The tests now install a stub only when the import is missing, and they still call the skip functions. Graphiti was missing from that skip list. Its boot ran `CREATE TABLE IF NOT EXISTS` on every start, and the live flag `GRAPHITI_AUTO_APPLY_SCHEMA` is true. The skip now covers the three tables and the three indexes.
+- Finding: recall reads `aitown_chat_history_log` on the live path, and it reads `collapse_mirror` and `collapse_enrichment` when mirrors are enabled. Those names come from settings, so the grant scan missed them. `fetch_chat_history_pairs` returned an empty list and logged nothing.
+  - Fix: the recall role reads those three tables. The two silent chat queries now log `sql_chat_pairs_query_failed` or `sql_chat_messages_query_failed`. The new SELECT grants are not applied yet. The role gate will refuse recall `up` until the grants-only command is run.
+  - Evidence: `tests/test_d1_swing3_role_sql.py` `test_recall_reads_the_tables_its_settings_name`. Live `RECALL_ENABLE_SQL_MIRRORS` is false. Live aitown reads are on.
 - Finding: `scripts/check_control_surface_store_parity.py` (Static repo gates, after the step that failed, so CI had not reached it) refused cortex-orch and field-digester. Compose now sets `SUBSTRATE_CONTROL_PLANE_POSTGRES_URL` to `${CORTEX_ORCH_PG_DSN}` or `${FIELD_DIGESTER_PG_DSN}`, and the gate read any bare `${VAR}` as possibly empty.
   - Fix: a bare reference to a different key counts when the service's `.env_example` sets that key. One level only. A reference to the key itself still counts as empty.
   - Evidence: `tests/scripts/test_check_control_surface_store_parity.py`, 14 passed, including `test_the_repo_currently_passes_its_own_gate`.
@@ -160,9 +165,9 @@ No restart required.
 
 ## Risks / concerns
 
-- Severity: high until a later apply and deploy. The running containers still log in as `postgres`. The roles do not exist. The new live keys have an empty password, so the role gate will refuse `up` for these fourteen until both exist.
+- Severity: high until a later deploy. The running containers still log in as `postgres`. The fourteen roles exist and the new keys have passwords. Recall still needs three SELECT grants applied before its `up` can pass the role gate.
 - Concern: deleting the live superuser lines before the new image is deployed would stop the current containers from starting.
-- Mitigation: leave those lines. Apply the fourteen SQL files only when Juniper asks, with passwords written into the new keys and not printed. Do not re-run a role file that already exists.
+- Mitigation: leave those lines. Do not re-run a role file that already exists. That resets the password. The three new recall SELECT grants wait on Juniper's yes, and they use the grants-only command, which does not touch the password.
 - Concern: PR #5459 also edits `services/orion-mind/docker-compose.yml`. If it merges first, this branch conflicts on that file. The swing-3 edit there is the three DSN lines set to `${MIND_PG_DSN}`.
 - Mitigation: merge main into this branch if that file conflicts, and keep those three lines.
 - Concern: memory-crystallizer boots through the shared schema-fingerprint helper. A fingerprint mismatch would CREATE, and this role has no CREATE. Recall still ALTERs a missing column, and that ALTER needs ownership. The failure is swallowed.

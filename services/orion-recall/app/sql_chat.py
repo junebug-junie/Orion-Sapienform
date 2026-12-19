@@ -343,6 +343,7 @@ async def fetch_chat_history_pairs(
         finally:
             await conn.close()
     except Exception:
+        logger.warning("sql_chat_pairs_query_failed", exc_info=True)
         return []
 
     items: List[ChatItem] = []
@@ -408,6 +409,7 @@ async def fetch_chat_messages(
         finally:
             await conn.close()
     except Exception:
+        logger.warning("sql_chat_messages_query_failed", exc_info=True)
         return []
 
     items: List[ChatItem] = []

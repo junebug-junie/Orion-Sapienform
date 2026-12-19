@@ -24,7 +24,7 @@ This belongs to the D1 per-service Postgres least-privilege design (`docs/superp
 ## What this changes
 
 - `orion-attention-runtime` can read `substrate_node_prediction_error_history` and `substrate_node_signal_history` cleanly with zero permission denials, and the registry and role SQL file match the live database.
-- `orion_cortex_orch` holds `SELECT` only on `substrate_runtime_control_surface` and `substrate_runtime_control_surface_history`, matching the live database, while `orion-hub` is recorded as the writer with `INSERT, UPDATE, SELECT` on the surface table.
+- `orion_cortex_orch` holds `SELECT` only on `substrate_runtime_control_surface` and `substrate_runtime_control_surface_history`, matching the live database. `orion-hub`'s `INSERT, UPDATE, SELECT` entry on `substrate_runtime_control_surface` (and `INSERT, DELETE, SELECT` on history) is planned for swing 4 — there is no live `orion_hub` role yet, and Hub still logs in as `postgres`.
 - `apply_schema_file_once` skips boot DDL with a clear warning (`reason=no_create_privilege`) when `force=False` and the connecting role lacks `CREATE` on the current schema, so editing `memory_crystallizations.sql` will not crash `orion-memory-crystallizer` on restart.
 
 ## What this does not do
@@ -43,8 +43,8 @@ This belongs to the D1 per-service Postgres least-privilege design (`docs/superp
 
 ## Outcome moved
 
-- Live `orion-athena-attention-runtime` permission denials dropped from 1,669/hr to 0 immediately after the two `SELECT` grants, with 121 new attention frames written in the 4 minutes following the grant.
-- Live `scripts/check_postgres_live_drift.py` exits 0 (`missing grants: none`, `extra grants: none`) against the updated registry.
+- Live `orion-athena-attention-runtime` permission denials stopped at `2026-12-19 22:42:30 UTC` immediately after the two `SELECT` grants (down from 29,040 denials between `05:29:33Z` and `22:42:21Z`, ~1,669/hr). Runtime ranking proof: during the 17-hour denial window, 0 `node:*` candidates won any attention frame (only `world:chat`, `world:reading`, and `world:play` won); after `22:42:30 UTC`, `node:prediction.room` won 389 frames.
+- Live `scripts/check_postgres_live_drift.py` exits 0 (`missing grants: none`, `extra grants: none`) for the 22 live writer roles that have `current_role:` in the registry (`orion-hub` has no `current_role:` yet; its entry is planned for swing 4).
 - `orion-memory-crystallizer` boot is protected against `InsufficientPrivilege` crashes when `memory_crystallizations.sql` changes before a privileged migration updates `orion_schema_fingerprints`.
 
 ## Current architecture

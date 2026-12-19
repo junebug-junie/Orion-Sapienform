@@ -366,3 +366,60 @@ def test_current_schema_boots_through_a_backup_style_lock() -> None:
     finally:
         blocker.rollback()
         blocker.close()
+
+
+@pytest.mark.skipif(not os.environ.get("RECALL_PG_DSN"), reason="RECALL_PG_DSN not set")
+def test_no_create_role_skips_ddl_on_real_postgres() -> None:
+    """Real Postgres (issue #5505): a NOSUPERUSER role with no CREATE on public
+    and only SELECT, INSERT (no UPDATE) on orion_schema_fingerprints skips DDL
+    cleanly on a fingerprint mismatch instead of crashing boot."""
+    pytest.importorskip("psycopg2")
+    import psycopg2
+    from urllib.parse import urlsplit, urlunsplit
+
+    from orion.core.storage.schema_fingerprint import apply_schema_file_once
+
+    admin_dsn = os.environ["RECALL_PG_DSN"]
+    role = "orion_test_no_create_fp"
+    pw = "test_no_create_fp_pw_123456"
+    parts = urlsplit(admin_dsn)
+    hostport = parts.hostname or "localhost"
+    if parts.port:
+        hostport = f"{hostport}:{parts.port}"
+    role_dsn = urlunsplit((parts.scheme, f"{role}:{pw}@{hostport}", parts.path, parts.query, parts.fragment))
+
+    conn = psycopg2.connect(admin_dsn)
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "CREATE TABLE IF NOT EXISTS orion_schema_fingerprints ("
+                " name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())"
+            )
+            cur.execute(
+                "INSERT INTO orion_schema_fingerprints (name, sha256) VALUES (%s, %s) "
+                "ON CONFLICT (name) DO UPDATE SET sha256 = EXCLUDED.sha256",
+                ("test_issue_5505", "stale-hash-on-real-pg"),
+            )
+            cur.execute(f"DROP ROLE IF EXISTS {role}")
+            cur.execute(f"CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD %s", (pw,))
+            cur.execute(f"REVOKE CREATE ON SCHEMA public FROM PUBLIC, {role}")
+            cur.execute(f"GRANT USAGE ON SCHEMA public TO {role}")
+            cur.execute(f"GRANT SELECT, INSERT ON public.orion_schema_fingerprints TO {role}")
+
+        ran = apply_schema_file_once(
+            role_dsn,
+            name="test_issue_5505",
+            sql="CREATE EXTENSION IF NOT EXISTS pgcrypto; CREATE TABLE IF NOT EXISTS should_never_run (id int);",
+            lock_timeout_ms=5_000,
+            statement_timeout_ms=10_000,
+            connect=psycopg2.connect,
+        )
+        assert ran is False
+    finally:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM orion_schema_fingerprints WHERE name = %s", ("test_issue_5505",))
+            cur.execute(f"REVOKE ALL ON public.orion_schema_fingerprints FROM {role}")
+            cur.execute(f"REVOKE ALL ON SCHEMA public FROM {role}")
+            cur.execute(f"DROP ROLE IF EXISTS {role}")
+        conn.close()

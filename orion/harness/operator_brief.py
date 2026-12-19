@@ -111,8 +111,9 @@ Record each meaningful step before answering.
 # the receipt is missing.
 _SELF_REPORT_HEADER = "Relational turn about your own capabilities, continuity, behavior, or self-record.\n"
 _SELF_REPORT_CHECK_FIRST = (
-    "Before you answer that claim, check self_concept_history and self_sense_eval_log\n"
-    "via psql and $ORION_CURIOSITY_PG_DSN, or an allowlisted introspect tool.\n"
+    "Before you answer that claim, check it with python -P -m orion.dig, or with\n"
+    "self_concept_history and self_sense_eval_log via psql and $ORION_CURIOSITY_PG_DSN,\n"
+    "or an allowlisted introspect tool.\n"
 )
 # The door itself: command, limits, and the closed tools. Shared by the plain
 # self-report instruction and the both-flags instruction below.
@@ -123,9 +124,13 @@ timeout is on the argv. That variable is the orion_readonly role and can only
 SELECT. If Postgres denies a table, say the role cannot read it. Do not invent
 another reason. Do not call record_correction or queue_curiosity_focus on this
 turn — those writes are closed here.
-Dig and episode_memory are not on this door. If the allowed tables do not cover
-the claim, say that this turn's door does not open that record. Do not dress a
-closed dig as "I have no record".
+Your dig kit is on this door: python -P -m orion.dig <command>.
+Several digs may share one Bash call when each is that command and a semicolon
+separates them. Nothing else on the line. Use it for your own records, days,
+turns, and body. A dig that fails, or a claim the dig and these two tables
+do not cover, is not a record you lack.
+Say this turn's door does not open that record.
+Do not dress that as "I have no record".
 Do not open general repo search, GitHub, or firecrawl for this turn. No task tracking.
 Give the message what it actually asks for, at the length it needs: a short reply to a short
 remark.
@@ -209,8 +214,9 @@ Both apply this turn, in this order:
 2. A fact the reply states about your capabilities, continuity, behavior, or
    self-record (not the want) is checked through the door below before you
    state it. If the reply states no such fact, do not query.
-The door is self_concept_history and self_sense_eval_log via psql and
-$ORION_CURIOSITY_PG_DSN, or an allowlisted introspect tool.
+The door is python -P -m orion.dig, or self_concept_history and
+self_sense_eval_log via psql and $ORION_CURIOSITY_PG_DSN, or an allowlisted
+introspect tool.
 """
 
 MOTOR_DISCIPLINES = (
@@ -236,8 +242,8 @@ def invites_emergence_stance(thought: ThoughtEventV1) -> bool:
 
 
 # Issue #4693: a want said on an emergence turn was stored nowhere. This is an offer, not a task: Orion may keep
-# the want in their own words, or not. Only where dig is on the turn's tools: the self-report door closes dig, so
-# the both-flags instruction below does not carry it.
+# the want in their own words, or not. The self-report door includes the dig kit, so the both-flags
+# instruction carries the offer too.
 HARNESS_EMERGENCE_KEEP_WANT = """\
 If you say a want of your own and mean to keep it, you may save it in your words:
 python -P -m orion.dig want "<the want>" --because "<why>"
@@ -273,11 +279,12 @@ def harness_motor_instruction(*, thought: ThoughtEventV1) -> str:
         "use rg/Grep or Read offset/limit."
     )
     if applies_self_report_tool_scope(thought):
-        # No repo Read/rg cap here: this turn's shell is self-model psql only.
+        # No repo Read/rg cap here: this turn's shell is dig or self-model psql.
         if invites_emergence_stance(thought):
             # Ordered, not stacked: no "Before you answer that claim, check" line.
             return (
                 f"{HARNESS_EMERGENCE_DISCIPLINE.strip()}\n"
+                f"{HARNESS_EMERGENCE_KEEP_WANT.strip()}\n"
                 f"{_SELF_REPORT_HEADER}"
                 f"{HARNESS_EMERGENCE_SELF_REPORT_ORDER}"
                 f"{_SELF_REPORT_DOOR.strip()}\n"

@@ -2,11 +2,12 @@
 
 Installed only when the runner applies self-report tool scope: a Juniper
 chat reply, relational stance, ``needs_self_model_check``, and not a
-session round-up. Bash is allowed only when ``self_model_bash_only`` says
-the whole line is strict self-model psql. That checker is fail-closed. It
-is not the Epic 0b receipt lex. Every other tool is allowed only when it
-is Bash's companions on the same list: ToolSearch and the self-model
-introspect tools.
+session round-up. Bash is allowed when ``self_report_bash_allowed`` says
+the whole line is strict self-model psql, or every command is
+``python -m orion.dig``. That checker is fail-closed. It is not the Epic
+0b receipt lex. Every other tool is allowed only when it is Bash's
+companions on the same list: ToolSearch and the self-model introspect
+tools.
 
 ``bypassPermissions`` does not skip this hook. Exit 2 is the refusal the
 model sees. A turn that is not self-report never installs the hook, so
@@ -28,7 +29,7 @@ if str(_REPO) not in sys.path:
 
 from orion.harness.reading_receipts import (  # noqa: E402
     SELF_REPORT_INTROSPECT_TOOLS,
-    self_model_bash_only,
+    self_report_bash_allowed,
 )
 
 # Set on the claude subprocess for the turn. The hook does not read it:
@@ -65,8 +66,9 @@ def apply_self_report_tool_scope(argv: List[str], mcp_config_path: Path) -> None
 def _refuse(reason: str) -> str:
     return (
         f"{BLOCK_MARKER}: Blocked: {reason} "
-        "This turn can check self_concept_history and self_sense_eval_log "
-        "with psql and $ORION_CURIOSITY_PG_DSN, or an allowlisted introspect tool. "
+        "This turn can run python -P -m orion.dig, or check "
+        "self_concept_history and self_sense_eval_log with psql and "
+        "$ORION_CURIOSITY_PG_DSN, or an allowlisted introspect tool. "
         "Repo search, GitHub, and firecrawl stay closed."
     )
 
@@ -79,10 +81,11 @@ def decide(payload: Dict[str, Any]) -> Optional[str]:
     if name == "Bash":
         tool_input = payload.get("tool_input") or {}
         command = tool_input.get("command") if isinstance(tool_input, dict) else ""
-        if self_model_bash_only(command if isinstance(command, str) else ""):
+        if self_report_bash_allowed(command if isinstance(command, str) else ""):
             return None
         return _refuse(
-            "Bash on this turn may only run psql against $ORION_CURIOSITY_PG_DSN."
+            "Bash on this turn may only run python -P -m orion.dig, "
+            "or psql against $ORION_CURIOSITY_PG_DSN."
         )
     if name in self_report_allowed_tools():
         return None

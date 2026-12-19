@@ -118,7 +118,8 @@ def test_relational_self_report_uses_the_third_discipline() -> None:
     assert "$ORION_CURIOSITY_PG_DSN" in instruction
     assert "orion_readonly" in instruction
     assert "record_correction" in instruction
-    assert "episode_memory" in instruction
+    assert "python -P -m orion.dig" in instruction
+    assert "Nothing else on the line" in instruction
     assert "does not open that record" in instruction
     assert "I have no record" in instruction
     assert "one reply in your own voice" in instruction
@@ -192,6 +193,39 @@ def test_self_report_hook_allows_psql_and_refuses_rg_and_firecrawl() -> None:
     refused_fc = decide({"tool_name": "mcp__firecrawl__scrape", "tool_input": {"url": "https://example.test"}})
     assert refused_fc is not None and "firecrawl" in refused_fc
     assert decide({"tool_name": "ToolSearch", "tool_input": {"query": "select:curiosity"}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "python -P -m orion.dig help",
+    "python -P -m orion.dig digs 2026-12-18",
+    "python -P -m orion.dig turn-steps 9c91d646-cbd0-4977-8cdd-d2c82045c7f9",
+    'python -P -m orion.dig know "pronouns"',
+    "python3 -P -m orion.dig days",
+    "python -P -m orion.dig help; python -P -m orion.dig body",
+    'python -P -m orion.dig know "a > b"',
+])
+def test_hook_allows_a_direct_dig(command: str) -> None:
+    assert decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "python -P -m orion.dig help; rg secret .",
+    "python -P -m orion.dig help && python -P -m orion.dig days",
+    "python -P -m orion.dig help | tee /tmp/canary.txt",
+    "python -P -m orion.dig help > /tmp/canary.txt",
+    "python -P -m orion.dig help $(id)",
+    'bash -c "python -P -m orion.dig help"',
+    "python -c 'import os'",
+    "python -m orion.dig help",
+    "python3 -m orion.dig help",
+    "python -Pm orion.dig help",
+    "PGHOST=10.0.0.5 python -P -m orion.dig help",
+    "rg needs_self_model_check orion",
+])
+def test_hook_refuses_dig_escape(command: str) -> None:
+    refused = decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert refused is not None and BLOCK_MARKER in refused
+    assert "orion.dig" in refused
 
 
 @pytest.mark.parametrize("command", [

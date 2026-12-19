@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from orion.cognition.cortex_payload_extract import looks_like_error_text
-from orion.dig.invocation import command_position, dig_invocations, shell_tokens
+from orion.dig.invocation import command_position, dig_invocations, is_direct_dig_argv, shell_tokens
 from orion.schemas.reading import (
     DurableReadingReceiptV1,
     ReadingRecommendationOutcomeV1,
@@ -268,6 +268,38 @@ def internal_bash_reads(command: Any) -> list[tuple[SourceFetchKind, str]]:
 def self_model_bash_query(command: Any) -> str | None:
     """Public name for the Epic 0b self-model Bash lex. Same function."""
     return _self_model_bash_query(command)
+
+
+def _backslash_outside_quotes(command: str) -> bool:
+    """True when ``\\`` sits outside quotes, or a quote never closes.
+
+    A backslash inside a double-quoted dig argument is the argument. One
+    outside quotes is a shell escape, and the self-report dig allow refuses it.
+    """
+    i = 0
+    n = len(command)
+    while i < n:
+        c = command[i]
+        if c == "\\":
+            return True
+        if c in "'\"":
+            quote = c
+            i += 1
+            closed = False
+            while i < n:
+                if quote == '"' and command[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if command[i] == quote:
+                    i += 1
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                return True
+            continue
+        i += 1
+    return False
 
 
 def _unquoted_shell_metachar(command: str) -> bool:
@@ -526,6 +558,54 @@ def self_model_bash_only(command: Any) -> bool:
         if i < len(tokens) and tokens[i] != ";":
             return False
     return saw
+
+
+def dig_bash_only(command: Any) -> bool:
+    """Strict Bash allow for a line that is only ``python -m orion.dig``.
+
+    Fail closed, with the same shell refusals as ``self_model_bash_only``:
+    a backtick, ``$(``, ``${``, a backslash outside quotes, an unquoted
+    ``>`` ``<`` or ``|``, or a longer name that merely contains
+    ``$ORION_CURIOSITY_PG_DSN``. Every command must be a direct dig argv.
+    ``-P`` is required. ``;`` may separate two digs. ``&&``, a pipe,
+    ``bash -c``, ``python -c``, a missing ``-P``, and an env assignment in
+    front do not pass.
+    """
+    if not isinstance(command, str) or not command.strip():
+        return False
+    if (
+        "`" in command
+        or "$(" in command
+        or "${" in command
+        or _backslash_outside_quotes(command)
+        or _unquoted_shell_metachar(command)
+        or _LONGER_DSN_RE.search(command) is not None
+    ):
+        return False
+    tokens = shell_tokens(command)
+    if not tokens:
+        return False
+    saw = False
+    i = 0
+    while i < len(tokens):
+        if tokens[i] == ";":
+            i += 1
+            continue
+        if not command_position(tokens, i):
+            return False
+        end = _argv_end(tokens, i)
+        if end <= i or not is_direct_dig_argv(tokens[i:end]):
+            return False
+        saw = True
+        i = end
+        if i < len(tokens) and tokens[i] != ";":
+            return False
+    return saw
+
+
+def self_report_bash_allowed(command: Any) -> bool:
+    """Bash the self-report hook allows: strict self-model psql, or dig only."""
+    return self_model_bash_only(command) or dig_bash_only(command)
 
 
 def _introspect_query(name: str, arguments: Any) -> str | None:

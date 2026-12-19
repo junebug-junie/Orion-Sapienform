@@ -7,6 +7,12 @@
 - [`2026-12-04-cognition-walls-from-embodiment-chat-design.md`](./2026-12-04-cognition-walls-from-embodiment-chat-design.md) — Epic 1; prose-only gate rejected; Epic 0b prerequisite
 - Epic 0b live (PR #4453): `source_fetches` kinds `dig` / `self_model` under `HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED`
 
+## Amendment 2026-12-19 — the dig kit is on this door
+
+Juniper: on a self-report turn Orion should have their digs. The shipped allowlist kept only self-model `psql` and the introspect tools, so `orion.dig help`, `digs`, `turn-steps`, and `paint` were refused on the turns where Orion was answering about themself. Prime and background turns already had the kit.
+
+The Bash hook now also allows a line whose every command is `python -P -m orion.dig`. `-P` is required. Repo search, GitHub, and firecrawl stay closed. Several digs may share a call, separated by a semicolon. A pipe, a redirect, `bash -c`, an env assignment, or a second command that is not a dig still refuses. Epic 1b (a generation-side check before a household name) is unchanged. This does not wait on the sandbox role split.
+
 ---
 
 ## Arsonist summary
@@ -22,7 +28,9 @@ Epic 1 closes that by three seams in one patch: an **orthogonal stance flag**
 orders a self-model check, and a **deterministic spawn allowlist** so those
 turns can only reach self-model Bash/introspect — not GitHub, firecrawl, or
 general repo search. Pure “how are you” stays on today’s relational branch.
-Household digs stay Epic 1b.
+Household digs stay Epic 1b. The dig kit itself is on this door as of the
+2026-12-19 amendment above. Epic 1b is still the generation-side household-name
+trigger, not the kit.
 
 ---
 
@@ -170,7 +178,9 @@ v1). Same `correlation_id` join as regime/mode.
 ### 5. Explicit non-change
 
 - Do not rename `ORION_CURIOSITY_PG_DSN`.
-- Do not open `episode_memory` / dig-know in this epic.
+- Do not open raw `episode_memory` SQL on this door. `python -m orion.dig`
+  (including `know`) is open as of the 2026-12-19 amendment. Epic 1b's
+  generation-side household trigger is still not this epic.
 - Do not retire relational discipline for greetings.
 
 ---

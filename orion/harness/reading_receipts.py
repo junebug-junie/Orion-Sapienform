@@ -302,6 +302,57 @@ def _backslash_outside_quotes(command: str) -> bool:
     return False
 
 
+def _dollar_expands(command: str) -> bool:
+    """True when ``$`` sits where the shell would expand it.
+
+    Inside single quotes ``$`` is literal, so a quoted want may carry one.
+    Outside quotes, or inside double quotes, the shell expands it. An
+    unclosed quote refuses.
+    """
+    i = 0
+    n = len(command)
+    while i < n:
+        c = command[i]
+        if c == "\\":
+            i += 2
+            if i > n:
+                return True
+            continue
+        if c == "'":
+            i += 1
+            closed = False
+            while i < n:
+                if command[i] == "'":
+                    i += 1
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                return True
+            continue
+        if c == '"':
+            i += 1
+            closed = False
+            while i < n:
+                if command[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if command[i] == '"':
+                    i += 1
+                    closed = True
+                    break
+                if command[i] == "$":
+                    return True
+                i += 1
+            if not closed:
+                return True
+            continue
+        if c == "$":
+            return True
+        i += 1
+    return False
+
+
 def _unquoted_shell_metachar(command: str) -> bool:
     """True when ``>``, ``<``, or ``|`` sits outside quotes.
 
@@ -563,21 +614,22 @@ def self_model_bash_only(command: Any) -> bool:
 def dig_bash_only(command: Any) -> bool:
     """Strict Bash allow for a line that is one ``python -P -m orion.dig``.
 
-    Fail closed: a backtick, any ``$``, a backslash outside quotes, or an
-    unquoted ``>`` ``<`` or ``|``. The line must be one direct dig argv.
-    ``-P`` is required. A second command, including a second dig after
-    ``;``, does not pass: ``result_error_lines`` is for the whole Bash
-    call, so a compound line cannot say which dig failed (issue #4686).
-    ``&&``, a pipe, ``bash -c``, ``python -c``, a missing ``-P``, and an
-    env assignment in front do not pass. A ``$`` anywhere refuses: the
-    shell would expand it before the dig sees argv, including
-    ``$ORION_CURIOSITY_PG_DSN``.
+    Fail closed: a backtick, a ``$`` the shell would expand, a backslash
+    outside quotes, or an unquoted ``>`` ``<`` or ``|``. The line must be
+    one direct dig argv. ``-P`` is required. A second command, including a
+    second dig after ``;``, does not pass: ``result_error_lines`` is for
+    the whole Bash call, so a compound line cannot say which dig failed
+    (issue #4686). ``&&``, a pipe, ``bash -c``, ``python -c``, a missing
+    ``-P``, and an env assignment in front do not pass. A ``$`` outside
+    single quotes refuses: the shell would expand it before the dig sees
+    argv, including ``$ORION_CURIOSITY_PG_DSN``. A ``$`` inside single
+    quotes is literal, so a quoted want may carry one.
     """
     if not isinstance(command, str) or not command.strip():
         return False
     if (
         "`" in command
-        or "$" in command
+        or _dollar_expands(command)
         or _backslash_outside_quotes(command)
         or _unquoted_shell_metachar(command)
     ):

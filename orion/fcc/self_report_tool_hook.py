@@ -69,8 +69,16 @@ def _refuse(reason: str) -> str:
         "This turn can run python -P -m orion.dig, or check "
         "self_concept_history and self_sense_eval_log with psql and "
         "$ORION_CURIOSITY_PG_DSN, or an allowlisted introspect tool. "
-        "Repo search, GitHub, and firecrawl stay closed."
+        "Repo search, the GitHub tool, and firecrawl stay closed. "
+        "dig history and dig open still reach GitHub and the repo "
+        "through the kit."
     )
+
+
+def _looks_like_dig_line(command: str) -> bool:
+    """True when the refused Bash line was trying to be a dig."""
+    text = command.strip()
+    return "orion.dig" in text or text.startswith(("python ", "python3 ", "python\t", "python3\t"))
 
 
 def decide(payload: Dict[str, Any]) -> Optional[str]:
@@ -81,8 +89,16 @@ def decide(payload: Dict[str, Any]) -> Optional[str]:
     if name == "Bash":
         tool_input = payload.get("tool_input") or {}
         command = tool_input.get("command") if isinstance(tool_input, dict) else ""
-        if self_report_bash_allowed(command if isinstance(command, str) else ""):
+        command_text = command if isinstance(command, str) else ""
+        if self_report_bash_allowed(command_text):
             return None
+        if _looks_like_dig_line(command_text):
+            return _refuse(
+                "this Bash line is not one python -P -m orion.dig. "
+                "A missing -P, a $ the shell would expand, a second "
+                "command, or extra shell on the line is a shape miss. "
+                "Retry as one dig. A shape miss is not a closed record."
+            )
         return _refuse(
             "Bash on this turn may only run python -P -m orion.dig, "
             "or psql against $ORION_CURIOSITY_PG_DSN."

@@ -3,8 +3,8 @@
 Installed only when the runner applies self-report tool scope: a Juniper
 chat reply, relational stance, ``needs_self_model_check``, and not a
 session round-up. Bash is allowed when ``self_report_bash_allowed`` says
-the whole line is strict self-model psql, or every command is
-``python -m orion.dig``. That checker is fail-closed. It is not the Epic
+the whole line is strict self-model psql, or the line is one
+``python -P -m orion.dig``. That checker is fail-closed. It is not the Epic
 0b receipt lex. Every other tool is allowed only when it is Bash's
 companions on the same list: ToolSearch and the self-model introspect
 tools.

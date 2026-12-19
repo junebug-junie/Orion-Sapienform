@@ -561,46 +561,34 @@ def self_model_bash_only(command: Any) -> bool:
 
 
 def dig_bash_only(command: Any) -> bool:
-    """Strict Bash allow for a line that is only ``python -m orion.dig``.
+    """Strict Bash allow for a line that is one ``python -P -m orion.dig``.
 
-    Fail closed, with the same shell refusals as ``self_model_bash_only``:
-    a backtick, ``$(``, ``${``, a backslash outside quotes, an unquoted
-    ``>`` ``<`` or ``|``, or a longer name that merely contains
-    ``$ORION_CURIOSITY_PG_DSN``. Every command must be a direct dig argv.
-    ``-P`` is required. ``;`` may separate two digs. ``&&``, a pipe,
-    ``bash -c``, ``python -c``, a missing ``-P``, and an env assignment in
-    front do not pass.
+    Fail closed: a backtick, any ``$``, a backslash outside quotes, or an
+    unquoted ``>`` ``<`` or ``|``. The line must be one direct dig argv.
+    ``-P`` is required. A second command, including a second dig after
+    ``;``, does not pass: ``result_error_lines`` is for the whole Bash
+    call, so a compound line cannot say which dig failed (issue #4686).
+    ``&&``, a pipe, ``bash -c``, ``python -c``, a missing ``-P``, and an
+    env assignment in front do not pass. A ``$`` anywhere refuses: the
+    shell would expand it before the dig sees argv, including
+    ``$ORION_CURIOSITY_PG_DSN``.
     """
     if not isinstance(command, str) or not command.strip():
         return False
     if (
         "`" in command
-        or "$(" in command
-        or "${" in command
+        or "$" in command
         or _backslash_outside_quotes(command)
         or _unquoted_shell_metachar(command)
-        or _LONGER_DSN_RE.search(command) is not None
     ):
         return False
     tokens = shell_tokens(command)
-    if not tokens:
+    if not tokens or ";" in tokens:
         return False
-    saw = False
-    i = 0
-    while i < len(tokens):
-        if tokens[i] == ";":
-            i += 1
-            continue
-        if not command_position(tokens, i):
-            return False
-        end = _argv_end(tokens, i)
-        if end <= i or not is_direct_dig_argv(tokens[i:end]):
-            return False
-        saw = True
-        i = end
-        if i < len(tokens) and tokens[i] != ";":
-            return False
-    return saw
+    if not command_position(tokens, 0):
+        return False
+    end = _argv_end(tokens, 0)
+    return end == len(tokens) and is_direct_dig_argv(tokens)
 
 
 def self_report_bash_allowed(command: Any) -> bool:

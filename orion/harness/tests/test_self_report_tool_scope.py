@@ -119,8 +119,12 @@ def test_relational_self_report_uses_the_third_discipline() -> None:
     assert "orion_readonly" in instruction
     assert "record_correction" in instruction
     assert "python -P -m orion.dig" in instruction
+    assert "One dig per Bash call" in instruction
     assert "Nothing else on the line" in instruction
-    assert "does not open that record" in instruction
+    assert "does not open that" in instruction
+    assert "quote that error" in instruction
+    assert "came back empty" in instruction
+    assert "there is no record" in instruction
     assert "I have no record" in instruction
     assert "one reply in your own voice" in instruction
 
@@ -201,7 +205,6 @@ def test_self_report_hook_allows_psql_and_refuses_rg_and_firecrawl() -> None:
     "python -P -m orion.dig turn-steps 9c91d646-cbd0-4977-8cdd-d2c82045c7f9",
     'python -P -m orion.dig know "pronouns"',
     "python3 -P -m orion.dig days",
-    "python -P -m orion.dig help; python -P -m orion.dig body",
     'python -P -m orion.dig know "a > b"',
 ])
 def test_hook_allows_a_direct_dig(command: str) -> None:
@@ -210,10 +213,13 @@ def test_hook_allows_a_direct_dig(command: str) -> None:
 
 @pytest.mark.parametrize("command", [
     "python -P -m orion.dig help; rg secret .",
+    "python -P -m orion.dig help; python -P -m orion.dig body",
     "python -P -m orion.dig help && python -P -m orion.dig days",
     "python -P -m orion.dig help | tee /tmp/canary.txt",
     "python -P -m orion.dig help > /tmp/canary.txt",
     "python -P -m orion.dig help $(id)",
+    "python -P -m orion.dig know $HOME",
+    "python -P -m orion.dig know $ORION_CURIOSITY_PG_DSN",
     'bash -c "python -P -m orion.dig help"',
     "python -c 'import os'",
     "python -m orion.dig help",

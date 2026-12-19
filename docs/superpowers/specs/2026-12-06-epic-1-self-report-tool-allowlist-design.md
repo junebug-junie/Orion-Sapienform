@@ -11,7 +11,7 @@
 
 Juniper: on a self-report turn Orion should have their digs. The shipped allowlist kept only self-model `psql` and the introspect tools, so `orion.dig help`, `digs`, `turn-steps`, and `paint` were refused on the turns where Orion was answering about themself. Prime and background turns already had the kit.
 
-The Bash hook now also allows a line whose every command is `python -P -m orion.dig`. `-P` is required. Repo search, GitHub, and firecrawl stay closed. Several digs may share a call, separated by a semicolon. A pipe, a redirect, `bash -c`, an env assignment, or a second command that is not a dig still refuses. Epic 1b (a generation-side check before a household name) is unchanged. This does not wait on the sandbox role split.
+The Bash hook now also allows a line that is one `python -P -m orion.dig`. `-P` is required. Repo search, GitHub, and firecrawl stay closed. One dig per Bash call: a second command, including a second dig after a semicolon, refuses, because `result_error_lines` is for the whole call (issue #4686). A pipe, a redirect, `bash -c`, an env assignment, a `$` expansion, or a second command that is not a dig still refuses. The door text splits three states: a refused command is a closed door, a dig that printed an error is quoted as that error, and a dig that came back empty is no record. Epic 1b (a generation-side check before a household name) is unchanged. This does not wait on the sandbox role split.
 
 ---
 
@@ -178,7 +178,7 @@ v1). Same `correlation_id` join as regime/mode.
 ### 5. Explicit non-change
 
 - Do not rename `ORION_CURIOSITY_PG_DSN`.
-- Do not open raw `episode_memory` SQL on this door. `python -m orion.dig`
+- Do not open raw `episode_memory` SQL on this door. `python -P -m orion.dig`
   (including `know`) is open as of the 2026-12-19 amendment. Epic 1b's
   generation-side household trigger is still not this epic.
 - Do not retire relational discipline for greetings.

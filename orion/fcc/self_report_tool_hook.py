@@ -174,12 +174,13 @@ def decide(payload: Dict[str, Any]) -> Optional[str]:
         )
     if name == "Read":
         tool_input = payload.get("tool_input") or {}
-        file_path = tool_input.get("file_path") if isinstance(tool_input, dict) else ""
+        file_path = tool_input.get("file_path") if isinstance(tool_input, dict) else None
         if self_report_read_allowed(file_path):
             return None
+        shown = repr(file_path)[:120] if file_path is not None else "missing"
         return _refuse(
             "Read on this turn may only open files under "
-            "$ORION_DIG_HOME/dig, look, or paint."
+            f"$ORION_DIG_HOME/dig, look, or paint (got {shown})."
         )
     if name in self_report_allowed_tools():
         return None

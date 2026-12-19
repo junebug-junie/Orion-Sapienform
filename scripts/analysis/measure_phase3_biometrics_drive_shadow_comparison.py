@@ -150,11 +150,9 @@ DEFAULT_POSTGRES_URI = "postgresql://postgres:postgres@orion-athena-sql-db:5432/
 # fully isolate biometrics.** `mesh_health` deviations do NOT produce
 # `"tension.health.v1"` in practice -- `SignalTensionSource.from_equilibrium`
 # (the only code that would emit that kind) has zero live callers, confirmed
-# dead code. The path this note was written against
-# (`orion/signals/adapters/equilibrium.py` -> `"orion:signals:equilibrium"` ->
-# `orion/substrate/signal_bus_worker.py` -> `signal_to_tension()`) is not live:
-# that worker was deleted with the gateway. It emitted the SAME generic
-# `"tension.signal.v1"`
+# dead code. The real live path (`orion/signals/adapters/equilibrium.py` ->
+# `"orion:signals:equilibrium"` channel -> `bus_worker.py`'s generic "signal"
+# rail -> `signal_to_tension()`) emits the SAME generic `"tension.signal.v1"`
 # kind biometrics_state uses (`orion/autonomy/signal_tension.py`) -- so a
 # drive-audit event whose `tension_kinds == {"tension.signal.v1"}` may be
 # biometrics-sourced, mesh_health-sourced, or both, and `drive_audits` (no

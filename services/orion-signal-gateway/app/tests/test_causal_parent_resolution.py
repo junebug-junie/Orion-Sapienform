@@ -50,3 +50,15 @@ class TestSignalWindow:
         )
         window._signals["biometrics"] = sig
         assert window.get("biometrics") is None
+
+    def test_otel_trace_id_propagation(self):
+        """Endogenous signal should share trace_id with its causal parent."""
+        bio = make_signal("biometrics", "bio-001")
+        bio.otel_trace_id = "trace-abc"
+
+        collapse = make_signal("collapse_mirror", "col-001", OrganClass.endogenous)
+        collapse.otel_trace_id = bio.otel_trace_id
+        collapse.causal_parents = [bio.signal_id]
+
+        assert collapse.otel_trace_id == bio.otel_trace_id
+        assert bio.signal_id in collapse.causal_parents

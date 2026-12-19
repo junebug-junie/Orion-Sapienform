@@ -16,6 +16,7 @@ if [[ -f "${ENV_FILE}" ]]; then
 fi
 
 TIER_ARG="${1:-${SIGNALS_TIER:-core}}"
+SIGNALS_USE_BUNDLED_REDIS="${SIGNALS_USE_BUNDLED_REDIS:-false}"
 
 mapfile -t SERVICE_LINES < <(
   python3 - "${ROSTER_FILE}" "${TIER_ARG}" <<'PY'
@@ -65,18 +66,12 @@ else:
                 entries.append(entry)
 
 for entry in reversed(entries):
-    services = entry.get("compose_services") or [entry["compose_service"]]
-    if isinstance(services, str):
-        services = [services]
-    if not services:
-        sys.stderr.write(f"ERROR: {entry.get('id')} has no compose service\n")
-        sys.exit(1)
     print(
         "\t".join(
             [
                 entry["id"],
                 entry["compose_dir"],
-                " ".join(str(name) for name in services),
+                entry["compose_service"],
             ]
         )
     )
@@ -119,14 +114,19 @@ compose_down() {
 }
 
 for line in "${SERVICE_LINES[@]}"; do
-  IFS=$'\t' read -r svc_id compose_dir compose_services <<<"${line}"
-  read -r -a svc_arr <<<"${compose_services}"
-  reversed=()
-  for ((idx=${#svc_arr[@]}-1; idx>=0; idx--)); do
-    reversed+=("${svc_arr[idx]}")
-  done
-  compose_down "${compose_dir}" "${reversed[@]}"
-  STOPPED+=("${svc_id}")
+  IFS=$'\t' read -r svc_id compose_dir compose_service <<<"${line}"
+
+  if [[ "${svc_id}" == "orion-signal-gateway" ]]; then
+    compose_down "${compose_dir}" orion-signal-gateway
+    compose_down "${compose_dir}" otel-grafana otel-collector otel-tempo
+    if [[ "${SIGNALS_USE_BUNDLED_REDIS}" == "true" ]]; then
+      compose_down "${compose_dir}" orion-redis
+    fi
+    STOPPED+=("orion-signal-gateway stack")
+  else
+    compose_down "${compose_dir}" "${compose_service}"
+    STOPPED+=("${svc_id}")
+  fi
 done
 
 echo ""

@@ -172,6 +172,7 @@ once the grounding guardrail and prompt have been proven out on real data.
 | In | `orion:memory:turn:persisted` |
 | In (confirmation loop) | `orion:attention:loop_outcome` (`attention.loop.outcome.v1`, `memory-confirm-*` loops only) |
 | Out | `orion:chat:history:spark_meta:patch` |
+| Out (threshold) | `orion:signals:memory_consolidation` (`signal.memory_consolidation.turn_change`) |
 | Out (propose) | `orion:memory:crystallization:proposed` (`memory.crystallization.proposed.v1`) |
 | Out (shadow) | `orion:memory:episode:closed` (`memory.episode.closed.v1`) |
 
@@ -257,13 +258,15 @@ Needs `services/orion-sql-db/manual_migration_memory_confirmation_v1.sql` (index
 
 ## Turn change appraisal
 
-Each persisted turn (after the first in a window) gets a logprob-calibrated `turn_change_appraisal` patch on `spark_meta`: novelty score, shift kind, confidence, and baseline mode (`prior_turn` or `session_window` fallback). The first turn in a window uses `turn_change_status=skipped` (no baseline, no LLM call). That appraisal is not published as an organ signal.
+Each persisted turn (after the first in a window) gets a logprob-calibrated `turn_change_appraisal` patch on `spark_meta`: novelty score, shift kind, confidence, and baseline mode (`prior_turn` or `session_window` fallback). The first turn in a window uses `turn_change_status=skipped` (no baseline, no LLM call). High-confidence novel turns also emit `OrionSignalV1` on `orion:signals:memory_consolidation`.
 
 | Env | Default | Purpose |
 |-----|---------|---------|
 | `TURN_CHANGE_CLASSIFY_ROUTE` | `metacog_background` | Lane for the `memory_turn_classify` cortex verb (`metacog_background`, `metacog`, or `quick`); background yields to live Mind metacog traffic |
 | `TURN_CHANGE_CONFIDENCE_MARGIN` | `0.15` | Re-appraise vs session window when novelty margin is below this |
+| `TURN_CHANGE_SUBSTRATE_THRESHOLD` | `0.65` | Minimum novelty to emit substrate signal |
 | `TURN_CHANGE_WINDOW_TURNS` | `3` | Prior turns in session-window baseline |
+| `CHANNEL_SIGNALS_PREFIX` | `orion:signals` | Bus prefix for organ signal publish |
 
 ## Bring-up
 

@@ -65,11 +65,11 @@ def test_thought_process_js_registers_execution_steps_panel() -> None:
     assert "root_correlation_id" in thought_js
 
 
-def test_app_js_wires_organ_signals_correlation_navigation() -> None:
+def test_app_js_does_not_open_the_retired_organ_signals_tab() -> None:
     app_js = APP_JS_PATH.read_text(encoding="utf-8")
-    assert "function openOrganSignalsForCorrelation" in app_js
-    assert "window.OrionHubOpenOrganSignals = openOrganSignalsForCorrelation" in app_js
-    assert 'url.hash = \'#signals\'' in app_js
+    assert "function openOrganSignalsForCorrelation" not in app_js
+    assert "OrionHubOpenOrganSignals" not in app_js
+    assert "url.hash = '#signals'" not in app_js
 
 
 def test_app_js_wires_execution_steps_panel_hook() -> None:

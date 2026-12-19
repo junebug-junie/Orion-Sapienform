@@ -688,8 +688,8 @@ def test_hub_substrate_debug_surface_does_not_embed_standalone_page() -> None:
     assert 'src="/substrate"' in index_html
     assert "substrate.js" not in index_html
     # substrate.js's `window.OrionHub` namespace must not be merged into the Hub
-    # bundle. Word boundary: app.js legitimately exports unrelated
-    # `window.OrionHubOpenOrganSignals`.
+    # bundle. The word boundary keeps a longer `window.OrionHub...` name from
+    # counting as that namespace.
     assert not re.search(r"window\.OrionHub\b", app_js)
 
 

@@ -176,21 +176,59 @@ def test_api_observability_grafana_tempo_trace_400_invalid_id() -> None:
     assert r.status_code == 400
 
 
-class _FakeSignalsCache:
+class _FakeCognitionCache:
     enabled = True
-    trace_enabled = True
 
-    async def get_trace(self, trace_id: str) -> object:
-        raise AssertionError("get_trace should not run when trace_id is invalid")
+    async def get_redacted(self, correlation_id: str) -> object:
+        if correlation_id != "corr-1":
+            return None
+        return {
+            "correlation_id": "corr-1",
+            "status": "success",
+            "timestamp": 1_700_000_000,
+            "steps": [
+                {
+                    "step_name": "llm_chat_general",
+                    "order": 1,
+                    "status": "success",
+                    "services": ["LLMGatewayService"],
+                }
+            ],
+        }
 
 
-def test_api_signals_trace_invalid_id_returns_400() -> None:
+def test_signals_trace_route_is_gone_and_correlation_uses_cognition_trace() -> None:
     import scripts.main as hub_main
 
-    # No `with TestClient(...)`: that runs the app's startup, which replaces
-    # signals_inspect_cache -- with None when the bus is unreachable (a CI
-    # runner), so this got 503 there and 400 only on a host with a live bus.
-    with patch.object(hub_main, "signals_inspect_cache", _FakeSignalsCache()):
-        r = TestClient(hub_main.app).get("/api/signals/trace/not-a-32-char-hex-trace-id")
-    assert r.status_code == 400
-    assert r.json().get("detail") == "invalid_otel_trace_id"
+    missing = TestClient(hub_main.app).get("/api/signals/trace/" + ("a" * 32))
+    assert missing.status_code == 404
+    with patch.object(hub_main, "cognition_trace_cache", _FakeCognitionCache()):
+        found = TestClient(hub_main.app).get("/api/signals/correlation/corr-1")
+        missed = TestClient(hub_main.app).get("/api/signals/correlation/missing")
+    assert found.status_code == 200
+    body = found.json()
+    assert body["correlation_id"] == "corr-1"
+    assert body["source"] == "cognition_trace_fallback"
+    assert body["chain"]
+    assert missed.status_code == 404
+    assert missed.json().get("detail") == "correlation_not_cached"
+
+
+class _DisabledCognitionCache:
+    enabled = False
+
+    async def get_redacted(self, correlation_id: str) -> object:
+        raise AssertionError("a disabled cognition cache must not be read")
+
+
+def test_signals_correlation_503_when_cognition_cache_is_off() -> None:
+    import scripts.main as hub_main
+
+    with patch.object(hub_main, "cognition_trace_cache", None):
+        missing = TestClient(hub_main.app).get("/api/signals/correlation/corr-1")
+    assert missing.status_code == 503
+    assert missing.json().get("detail") == "cognition_trace_cache_disabled"
+    with patch.object(hub_main, "cognition_trace_cache", _DisabledCognitionCache()):
+        disabled = TestClient(hub_main.app).get("/api/signals/correlation/corr-1")
+    assert disabled.status_code == 503
+    assert disabled.json().get("detail") == "cognition_trace_cache_disabled"

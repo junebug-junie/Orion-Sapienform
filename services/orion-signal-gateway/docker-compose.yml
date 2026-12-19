@@ -1,54 +1,7 @@
 services:
-  # Matches ORION_BUS_URL default redis://orion-redis:6379/0 and app/settings.py.
-  # If you already run Redis on app-net (e.g. orion-bus), remove this service and set ORION_BUS_URL.
-  orion-redis:
-    logging:
-      driver: journald
-      options:
-        tag: "{{.Name}}"
-    image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "allkeys-lru"]
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "redis-cli ping | grep PONG || exit 1"]
-      interval: 5s
-      timeout: 2s
-      retries: 5
-    networks:
-      - app-net
-
-  orion-signal-gateway:
-    logging:
-      driver: journald
-      options:
-        tag: "{{.Name}}"
-    build:
-      context: ../..
-      dockerfile: services/orion-signal-gateway/Dockerfile
-    environment:
-      - SERVICE_NAME=orion-signal-gateway
-      - SERVICE_VERSION=0.1.0
-      - NODE_NAME=${NODE_NAME:-athena}
-      - ORION_BUS_URL=${ORION_BUS_URL:-redis://orion-redis:6379/0}
-      - ORION_BUS_ENABLED=${ORION_BUS_ENABLED:-true}
-      - LOG_LEVEL=${LOG_LEVEL:-INFO}
-      # OTLP to sidecar collector (Phase 0 wiring — matches .env_example / README)
-      - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4317}
-      - OTEL_CONSOLE_EXPORT=${OTEL_CONSOLE_EXPORT:-false}
-      # Quoted default so compose parsers keep valid JSON for app/settings.py
-      - 'OTEL_DIMENSION_ALLOWLIST=${OTEL_DIMENSION_ALLOWLIST:-["level","trend","volatility","confidence"]}'
-    # Uvicorn listens on 8000 inside the image. Default 8879 avoids common 809x host binds (Recall, planner, etc.).
-    ports:
-      - "${SIGNAL_GATEWAY_HTTP_PORT:-8879}:8000"
-    restart: unless-stopped
-    depends_on:
-      orion-redis:
-        condition: service_healthy
-      otel-collector:
-        condition: service_started
-    networks:
-      - app-net
-
+  # Trace store for Hub chat.turn and the harness governor fcc.motor span.
+  # The signal gateway and its bundled Redis are retired. Do not add them back.
+  # A restart policy on a removed service would bring the container back.
   otel-tempo:
     logging:
       driver: journald

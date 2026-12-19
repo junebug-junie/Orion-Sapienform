@@ -43,10 +43,13 @@
 #                         stops those six compose files from copying the root URL. The containers keep the
 #                         superuser until the role SQL is applied and the service is redeployed.
 #                         Swing 2 (2026-12-18) takes five readers off postgresql://postgres: in their own
-#                         .env_example: orion-actions, orion-equilibrium-service, orion-pageindex,
-#                         orion-state-service, orion-world-pulse. Four roles were applied that day.
-#                         orion_pageindex was not, and that service opens no journal connection.
-#                         None of the five was redeployed.
+#                         .env_example. orion_actions, orion_equilibrium_service, orion_state_service, and
+#                         orion_world_pulse were applied, and those four containers were redeployed that day.
+#                         orion_pageindex was created the same day. That service opens no journal connection
+#                         and its container was not replaced.
+#                         Swing 3 takes fourteen ordinary writers off the superuser URL. Their role SQL is
+#                         in this change and is not applied yet. topic-foundry, sql-writer, hub, and the
+#                         root .env_example stay on the superuser URL.
 #     dsn_from_root_env   its compose file takes POSTGRES_URI from the root .env (superuser today, NOT counted by
 #                         the ceiling, which only reads service .env_example files).
 #     tables[]            tables this service is the PRIMARY writer of. One primary per table.
@@ -139,8 +142,19 @@ services:
   orion-attention-runtime:
     writer: true
     role: orion_attention_runtime
-    dsn_env_keys: [POSTGRES_URI]
-    superuser_dsn: true
+    current_role: orion_attention_runtime
+    dsn_env_keys: [ATTENTION_RUNTIME_PG_DSN]
+    superuser_dsn: false
+    reads:
+    - public.chat_history_log
+    - public.field_goal_episode
+    - public.retro_sitting
+    - public.retro_watch_look
+    - public.retro_watch_preference
+    - public.substrate_attention_broadcast_projection
+    - public.substrate_field_state
+    - public.substrate_graph_journal
+    - public.substrate_reduction_receipts
     tables:
     - name: public.field_dominance_run
       privileges: [INSERT, SELECT]
@@ -160,6 +174,7 @@ services:
   orion-cortex-exec:
     writer: true
     role: orion_cortex_exec
+    current_role: orion_cortex_exec
     # Per DSN key, read or write (checked in code 2026-12-09):
     #   POSTGRES_URI: read (admission_cue.py, walkway and gpu_pool_events readers; self_study_analysis.py fallback).
     #   ENDOGENOUS_RUNTIME_SQL_DATABASE_URL / SUBSTRATE_FELT_STATE_DATABASE_URL: WRITE attention_salience_trace
@@ -170,9 +185,37 @@ services:
     #     append_action_outcome writes a local JSON file, not Postgres).
     #   ORION_AUTONOMY_STATE_DB_URL: unused. orion/autonomy/state_store.py (autonomy_state_v2) has no caller in any
     #     service; the reducer that used it was retired 2026-07-16. Still set in .env_example.
-    dsn_env_keys: [POSTGRES_URI, ENDOGENOUS_RUNTIME_SQL_DATABASE_URL, SUBSTRATE_FELT_STATE_DATABASE_URL, ORION_AUTONOMY_STATE_DB_URL,
-      ORION_ACTION_OUTCOME_DB_URL]
-    superuser_dsn: true
+    dsn_env_keys: [CORTEX_EXEC_PG_DSN]
+    superuser_dsn: false
+    reads:
+    - public.action_outcomes
+    - public.calibration_profile_audit
+    - public.calibration_profiles
+    - public.chat_history_log
+    - public.endogenous_runtime_audit
+    - public.endogenous_runtime_records
+    - public.gpu_pool_events
+    - public.journal_entries
+    - public.office_env_sample
+    - public.orion_ask
+    - public.orion_biometrics_induction
+    - public.orion_biometrics_summary
+    - public.reverie_question
+    - public.self_concept_history
+    - public.substrate_attention_schema
+    - public.substrate_embodied_presence
+    - public.substrate_field_state
+    - public.vision_events
+    - public.vision_individual
+    - public.vision_individual_sighting
+    - public.vision_individuals_cursor
+    - public.vision_motion_story
+    - public.vision_motion_story_verdict
+    - public.vision_percept_expectation
+    - public.vision_person_attribution
+    - public.vision_rollup
+    - public.vision_scene_inventory
+    - public.vision_unresolved
     tables:
     - name: public.attention_salience_trace
       privileges: [INSERT, SELECT]
@@ -180,8 +223,9 @@ services:
   orion-cortex-orch:
     writer: true
     role: orion_cortex_orch
-    dsn_env_keys: [RECALL_PG_DSN, SUBSTRATE_CONTROL_PLANE_POSTGRES_URL]
-    superuser_dsn: true
+    current_role: orion_cortex_orch
+    dsn_env_keys: [CORTEX_ORCH_PG_DSN]
+    superuser_dsn: false
     tables:
     - name: public.memory_card_edges
       privileges: [INSERT, DELETE, SELECT]
@@ -236,8 +280,19 @@ services:
   orion-dream:
     writer: true
     role: orion_dream
-    dsn_env_keys: [POSTGRES_URI]
-    superuser_dsn: true
+    current_role: orion_dream
+    dsn_env_keys: [DREAM_PG_DSN]
+    superuser_dsn: false
+    reads:
+    - public.chat_history_log
+    - public.dreams
+    - public.durable_admission_runs
+    - public.journal_entries
+    - public.memory_crystallization_history
+    - public.memory_crystallizations
+    - public.orion_metacog
+    - public.temporal_self_arc
+    - public.vision_percept_expectation
     tables:
     - name: public.curiosity_compaction
       privileges: [INSERT, UPDATE, SELECT]
@@ -687,17 +742,47 @@ services:
   orion-field-digester:
     writer: true
     role: orion_field_digester
-    dsn_env_keys: [POSTGRES_URI, SUBSTRATE_CONTROL_PLANE_POSTGRES_URL]
-    superuser_dsn: true
+    current_role: orion_field_digester
+    dsn_env_keys: [FIELD_DIGESTER_PG_DSN]
+    superuser_dsn: false
+    reads:
+    - public.attention_salience_trace
+    - public.bus_tract
+    - public.bus_traffic_rollup_5m
+    - public.chat_message
+    - public.cockpit_turn_sighting
+    - public.curiosity_run_outcomes
+    - public.experience_shown
+    - public.experience_use
+    - public.gpu_pool_events
+    - public.gpu_pool_leases
+    - public.grammar_acts
+    - public.home_cooling_sample
+    - public.hub_attention_minute
+    - public.llm_call_usage
+    - public.mind_atlas_concept
+    - public.mind_atlas_contact
+    - public.mind_atlas_window
+    - public.mind_runs
+    - public.notify_requests
+    - public.orion_biometrics_summary
+    - public.reading_durable_turn
+    - public.substrate_durable_run_state
+    - public.substrate_reduction_receipts
+    - public.substrate_runtime_control_surface
+    - public.temporal_self_event
+    - public.vision_events
+    - public.whole_body_structure_hourly
+    - public.world_pulse_read_seed
     tables:
     - name: public.substrate_field_applied_deltas
       privileges: [INSERT, DELETE, SELECT]
       ref: services/orion-field-digester/app/store.py
     - name: public.substrate_field_digest_cursor
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-field-digester/app/store.py
     - name: public.substrate_field_state
-      privileges: [INSERT, DELETE, SELECT]
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-field-digester/app/store.py
   orion-gpu-pool:
     writer: true
@@ -738,15 +823,16 @@ services:
   orion-graph-compression:
     writer: true
     role: orion_graph_compression
-    dsn_env_keys: [POSTGRES_URI]
-    superuser_dsn: true
+    current_role: orion_graph_compression
+    dsn_env_keys: [GRAPH_COMPRESSION_PG_DSN]
+    superuser_dsn: false
     tables:
     - name: public.compression_artifacts
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-graph-compression/app/store.py
       boot_ddl: true
     - name: public.compression_jobs
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-graph-compression/app/store.py
       boot_ddl: true
     - name: public.stale_queue
@@ -756,17 +842,18 @@ services:
   orion-graphiti-adapter:
     writer: true
     role: orion_graphiti_adapter
-    dsn_env_keys: [POSTGRES_URI]
-    superuser_dsn: true
+    current_role: orion_graphiti_adapter
+    dsn_env_keys: [GRAPHITI_ADAPTER_PG_DSN]
+    superuser_dsn: false
     tables:
     - name: public.graphiti_edges
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-graphiti-adapter/app/store.py
     - name: public.graphiti_entities
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-graphiti-adapter/app/store.py
     - name: public.graphiti_episodes
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-graphiti-adapter/app/store.py
   orion-hardware-watch:
     writer: true
@@ -1235,14 +1322,33 @@ services:
   orion-memory-crystallizer:
     writer: true
     role: orion_memory_crystallizer
-    dsn_env_keys: [POSTGRES_URI]
-    superuser_dsn: true
+    current_role: orion_memory_crystallizer
+    dsn_env_keys: [MEMORY_CRYSTALLIZER_PG_DSN]
+    superuser_dsn: false
+    reads:
+    - public.orion_schema_fingerprints
     tables: []
   orion-mind:
     writer: true
     role: orion_mind
-    dsn_env_keys: [PRIME_ATTENTION_SCHEMA_PG_DSN, SELF_MONITOR_LEDGER_PG_DSN, CURIOSITY_REPLICA_PG_DSN]
-    superuser_dsn: true
+    current_role: orion_mind
+    dsn_env_keys: [MIND_PG_DSN]
+    superuser_dsn: false
+    reads:
+    - public.chat_history_log
+    - public.curiosity_focus_request
+    - public.curiosity_offer_plans
+    - public.curiosity_run_outcomes
+    - public.episode_memory
+    - public.episode_memory_referent
+    - public.exploration_work
+    - public.grammar_acts
+    - public.harness_turn_trace
+    - public.journal_entries
+    - public.memory_cards
+    - public.orion_project_choice
+    - public.substrate_attention_self_model
+    - public.temporal_self_event
     tables: []
   orion-pageindex:
     writer: false
@@ -1341,8 +1447,26 @@ services:
   orion-recall:
     writer: true
     role: orion_recall
-    dsn_env_keys: [RECALL_PG_DSN, RECALL_COMPRESSION_PG_DSN]
-    superuser_dsn: true
+    current_role: orion_recall
+    dsn_env_keys: [RECALL_SERVICE_PG_DSN]
+    superuser_dsn: false
+    reads:
+    - public.aitown_chat_history_log
+    - public.chat_history_log
+    - public.collapse_enrichment
+    - public.collapse_mirror
+    - public.compression_artifacts
+    - public.episode_memory
+    - public.episode_memory_referent
+    - public.memory_card_edges
+    - public.memory_cards
+    - public.memory_crystallization_claims
+    - public.memory_crystallization_links
+    - public.memory_crystallization_sources
+    - public.memory_crystallizations
+    - public.person
+    - public.person_fact
+    - public.referent_alias
     tables:
     - name: public.recall_telemetry
       privileges: [INSERT, SELECT]
@@ -1351,8 +1475,11 @@ services:
   orion-social-memory:
     writer: true
     role: orion_social_memory
-    dsn_env_keys: [DATABASE_URL]
-    superuser_dsn: true
+    current_role: orion_social_memory
+    dsn_env_keys: [SOCIAL_MEMORY_PG_DSN]
+    superuser_dsn: false
+    reads:
+    - public.social_room_turns
     tables:
     - name: public.social_participant_continuity
       privileges: [INSERT, UPDATE, SELECT]
@@ -1426,6 +1553,10 @@ services:
     - name: public.calibration_profiles
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/calibration_profile_state.py
+      shared_writers:
+      - service: orion-cortex-exec
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: orion/reasoning/calibration_profiles.py
     - name: public.causal_geometry_snapshots
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/causal_geometry_snapshot.py
@@ -1953,8 +2084,26 @@ services:
   orion-substrate-runtime:
     writer: true
     role: orion_substrate_runtime
-    dsn_env_keys: [POSTGRES_URI]
-    superuser_dsn: true
+    current_role: orion_substrate_runtime
+    dsn_env_keys: [SUBSTRATE_RUNTIME_PG_DSN]
+    superuser_dsn: false
+    reads:
+    - public.chat_history_log
+    - public.grammar_events
+    - public.orion_ask
+    - public.orion_biometrics_summary
+    - public.person
+    - public.person_link
+    - public.reading_resonance
+    - public.retro_sitting
+    - public.retro_watch_look
+    - public.retro_watch_preference
+    - public.substrate_attention_frames
+    - public.substrate_field_applied_deltas
+    - public.substrate_hub_presence
+    - public.vision_individual
+    - public.vision_individual_pair_verdict
+    - public.vision_rollup
     tables:
     - name: public.substrate_active_node_pressure_projection
       privileges: [INSERT, UPDATE, SELECT]
@@ -2022,7 +2171,7 @@ services:
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-substrate-runtime/app/store.py
     - name: public.substrate_reduction_cursor
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-substrate-runtime/app/store.py
       primary_basis: direct code write
       shared_writers:
@@ -2047,10 +2196,10 @@ services:
       privileges: [INSERT, DELETE, SELECT]
       ref: services/orion-substrate-runtime/app/store.py
     - name: public.substrate_transport_bus_projection
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-substrate-runtime/app/store.py
     - name: public.substrate_turn_referent
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-substrate-runtime/app/turn_referent_store.py
     - name: public.substrate_vision_organ_projection
       privileges: [INSERT, UPDATE, SELECT]
@@ -2058,8 +2207,9 @@ services:
   orion-substrate-telemetry:
     writer: true
     role: orion_substrate_telemetry
-    dsn_env_keys: [POSTGRES_URI]
-    superuser_dsn: true
+    current_role: orion_substrate_telemetry
+    dsn_env_keys: [SUBSTRATE_TELEMETRY_PG_DSN]
+    superuser_dsn: false
     tables:
     - name: public.substrate_tier_outcomes_events
       privileges: [INSERT, DELETE, SELECT]
@@ -2068,14 +2218,37 @@ services:
   orion-thought:
     writer: true
     role: orion_thought
-    dsn_env_keys: [POSTGRES_URI]
-    superuser_dsn: true
+    current_role: orion_thought
+    dsn_env_keys: [THOUGHT_PG_DSN]
+    superuser_dsn: false
+    reads:
+    - public.chat_history_log
+    - public.curiosity_finding_register
+    - public.curiosity_focus_request
+    - public.episode_memory
+    - public.episode_memory_event
+    - public.episode_memory_evidence
+    - public.grammar_acts
+    - public.harness_turn_trace
+    - public.memory_crystallization_history
+    - public.memory_crystallizations
+    - public.person
+    - public.person_fact
+    - public.prediction_turn_self_bet
+    - public.self_concept_history
+    - public.self_signal_outcome_association
+    - public.substrate_attention_broadcast_log
+    - public.substrate_attention_schema
+    - public.substrate_durable_run_state
+    - public.vision_individual
+    - public.vision_percept_expectation
+    - public.vision_scene_inventory
     tables:
     - name: public.reverie_question
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-thought/app/store.py
     - name: public.reverie_thread
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-thought/app/store.py
     - name: public.reverie_visual_artifact
       privileges: [INSERT, SELECT]
@@ -2179,8 +2352,8 @@ operator_writes:
 operator_superuser_env:
 - path: .env_example
   reason: 'Root operator env: host-side migration and drift tooling (scripts/apply_post_pull_migrations.py, orion/sql_migration_drift.py).
-    Six writer services also take its POSTGRES_URI through compose interpolation (dsn_from_root_env). Not a service
-    writer.'
+    Swing 1 stopped six writers from copying this URL. Swing 3 stops fourteen more. topic-foundry, sql-writer, and hub
+    still hold their own superuser URLs. Not a service writer.'
 unattributed:
 - table: public.autonomy_state_v2
   evidence: 'created by manual_migration_autonomy_state_v2.sql (REQUIRED-BY: no header); written by orion/autonomy/state_store.py,

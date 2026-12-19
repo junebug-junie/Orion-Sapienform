@@ -73,7 +73,7 @@ services:
       # hardcoded default and resets on restart, so an adopted change could never
       # reach the decision it was adopted to change. Bridge network, so the
       # Docker service hostname (not 127.0.0.1, which hub uses on host networking).
-      SUBSTRATE_CONTROL_PLANE_POSTGRES_URL: ${SUBSTRATE_CONTROL_PLANE_POSTGRES_URL:-postgresql://postgres:postgres@${PROJECT:-orion-athena}-sql-db:5432/conjourney}
+      SUBSTRATE_CONTROL_PLANE_POSTGRES_URL: ${CORTEX_ORCH_PG_DSN}
 
       ORION_SUBSTRATE_TELEMETRY_BASE_URL: ${ORION_SUBSTRATE_TELEMETRY_BASE_URL:-}
       ORION_SUBSTRATE_TELEMETRY_TIMEOUT_SEC: ${ORION_SUBSTRATE_TELEMETRY_TIMEOUT_SEC:-2.0}
@@ -102,7 +102,7 @@ services:
       FALKORDB_URI: ${FALKORDB_URI:-}
       FALKORDB_SUBSTRATE_GRAPH: ${FALKORDB_SUBSTRATE_GRAPH:-orion_substrate}
 
-      RECALL_PG_DSN: ${RECALL_PG_DSN:-}
+      RECALL_PG_DSN: ${CORTEX_ORCH_PG_DSN}
       CHANNEL_RECALL_INTAKE: ${CHANNEL_RECALL_INTAKE:-orion:exec:request:RecallService}
       CHANNEL_RECALL_REPLY_PREFIX: ${CHANNEL_RECALL_REPLY_PREFIX:-orion:exec:result:RecallService}
       MIND_RECALL_PREFETCH_ENABLED: ${MIND_RECALL_PREFETCH_ENABLED:-true}

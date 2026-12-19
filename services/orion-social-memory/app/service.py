@@ -228,6 +228,28 @@ def _row_to_room_ritual(row: SocialRoomRitualSummarySQL | None) -> SocialRoomRit
     )
 
 
+def _needs_create_all(bind) -> bool:
+    """True when create_all should run.
+
+    On Postgres, create_all's CREATE needs CREATE on the schema even for a
+    table that already exists. orion_social_memory does not have it. Other
+    dialects (the sqlite tests) still create.
+    """
+    if bind.dialect.name != "postgresql":
+        return True
+    if not Base.metadata.tables:
+        return True
+    with bind.connect() as conn:
+        for table in Base.metadata.tables.values():
+            found = conn.execute(
+                text("SELECT to_regclass(:rel)"),
+                {"rel": f"public.{table.name}"},
+            ).scalar()
+            if found is None:
+                return True
+    return False
+
+
 class SocialMemoryService:
     def __init__(self, *, settings: Settings, bus: OrionBusAsync | None = None) -> None:
         self.settings = settings
@@ -235,7 +257,10 @@ class SocialMemoryService:
         self._task: asyncio.Task | None = None
 
     async def start(self) -> None:
-        Base.metadata.create_all(bind=engine)
+        if _needs_create_all(engine):
+            Base.metadata.create_all(bind=engine)
+        else:
+            logger.info("boot_ddl_skipped store=social_memory reason=objects_present")
         if self.bus is None and self.settings.orion_bus_enabled:
             self.bus = OrionBusAsync(
                 self.settings.orion_bus_url,

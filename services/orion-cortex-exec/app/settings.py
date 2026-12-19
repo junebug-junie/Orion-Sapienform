@@ -457,7 +457,7 @@ class Settings(BaseSettings):
     endogenous_runtime_store_max_records: int = Field(2000, alias="ENDOGENOUS_RUNTIME_STORE_MAX_RECORDS")
     endogenous_runtime_sql_read_enabled: bool = Field(True, alias="ENDOGENOUS_RUNTIME_SQL_READ_ENABLED")
     endogenous_runtime_sql_database_url: str = Field(
-        "postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney",
+        "postgresql://orion_cortex_exec:@orion-athena-sql-db:5432/conjourney",
         alias="ENDOGENOUS_RUNTIME_SQL_DATABASE_URL",
     )
     # Global RDF / substrate semantic graph (os.getenv in orion.substrate.graphdb_store; mirrored for Hub settings parity)

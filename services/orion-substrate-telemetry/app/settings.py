@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     )
 
     postgres_uri: str = Field(
-        "postgresql://postgres:postgres@localhost:5432/conjourney",
+        "postgresql://orion_substrate_telemetry:@orion-athena-sql-db:5432/conjourney",
         alias="POSTGRES_URI",
     )
 

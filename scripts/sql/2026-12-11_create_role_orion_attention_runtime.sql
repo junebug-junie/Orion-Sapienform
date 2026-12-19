@@ -86,12 +86,14 @@ GRANT SELECT ON public.substrate_field_state TO orion_attention_runtime;
 GRANT SELECT, INSERT, UPDATE ON public.substrate_goal_provenance_streak TO orion_attention_runtime;
 GRANT SELECT ON public.substrate_graph_journal TO orion_attention_runtime;
 GRANT SELECT, INSERT, UPDATE ON public.substrate_node_prediction_error_baseline TO orion_attention_runtime;
+GRANT SELECT ON public.substrate_node_prediction_error_history TO orion_attention_runtime;
+GRANT SELECT ON public.substrate_node_signal_history TO orion_attention_runtime;
 GRANT SELECT ON public.substrate_reduction_receipts TO orion_attention_runtime;
 
 COMMIT;
 
 -- Undo (after the service is back on another DSN):
---   REVOKE ALL ON public.chat_history_log, public.field_dominance_run, public.field_goal_episode, public.retro_sitting, public.retro_watch_look, public.retro_watch_preference, public.substrate_attention_broadcast_projection, public.substrate_attention_frames, public.substrate_attention_hour_rollup, public.substrate_field_state, public.substrate_goal_provenance_streak, public.substrate_graph_journal, public.substrate_node_prediction_error_baseline, public.substrate_reduction_receipts FROM orion_attention_runtime;
+--   REVOKE ALL ON public.chat_history_log, public.field_dominance_run, public.field_goal_episode, public.retro_sitting, public.retro_watch_look, public.retro_watch_preference, public.substrate_attention_broadcast_projection, public.substrate_attention_frames, public.substrate_attention_hour_rollup, public.substrate_field_state, public.substrate_goal_provenance_streak, public.substrate_graph_journal, public.substrate_node_prediction_error_baseline, public.substrate_node_prediction_error_history, public.substrate_node_signal_history, public.substrate_reduction_receipts FROM orion_attention_runtime;
 --   REVOKE USAGE ON SCHEMA public FROM orion_attention_runtime;
 --   REVOKE CONNECT ON DATABASE conjourney FROM orion_attention_runtime;
 --   DROP ROLE orion_attention_runtime;

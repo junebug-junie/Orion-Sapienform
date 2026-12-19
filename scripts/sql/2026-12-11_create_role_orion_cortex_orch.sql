@@ -77,8 +77,8 @@ GRANT SELECT, INSERT, DELETE ON public.memory_card_edges TO orion_cortex_orch;
 GRANT SELECT, INSERT ON public.memory_card_history TO orion_cortex_orch;
 GRANT SELECT, INSERT, UPDATE ON public.memory_cards TO orion_cortex_orch;
 GRANT SELECT, INSERT ON public.orion_schema_fingerprints TO orion_cortex_orch;
-GRANT SELECT, INSERT ON public.substrate_runtime_control_surface TO orion_cortex_orch;
-GRANT SELECT, INSERT, DELETE ON public.substrate_runtime_control_surface_history TO orion_cortex_orch;
+GRANT SELECT ON public.substrate_runtime_control_surface TO orion_cortex_orch;
+GRANT SELECT ON public.substrate_runtime_control_surface_history TO orion_cortex_orch;
 
 COMMIT;
 

@@ -154,6 +154,8 @@ services:
     - public.substrate_attention_broadcast_projection
     - public.substrate_field_state
     - public.substrate_graph_journal
+    - public.substrate_node_prediction_error_history
+    - public.substrate_node_signal_history
     - public.substrate_reduction_receipts
     tables:
     - name: public.field_dominance_run
@@ -226,6 +228,9 @@ services:
     current_role: orion_cortex_orch
     dsn_env_keys: [CORTEX_ORCH_PG_DSN]
     superuser_dsn: false
+    reads:
+    - public.substrate_runtime_control_surface
+    - public.substrate_runtime_control_surface_history
     tables:
     - name: public.memory_card_edges
       privileges: [INSERT, DELETE, SELECT]
@@ -257,26 +262,6 @@ services:
       - service: orion-hub
         privileges: [INSERT, UPDATE, SELECT]
         ref: orion/core/storage/memory_cards.py
-    - name: public.substrate_runtime_control_surface
-      privileges: [INSERT, SELECT]
-      ref: orion/substrate/mutation_control_surface.py
-      boot_ddl: true
-      primary_basis: most write paths (tie broken by name)
-      shared_writers:
-      - service: orion-hub
-        privileges: [INSERT, SELECT]
-        ref: orion/substrate/mutation_control_surface.py
-        boot_ddl: true
-    - name: public.substrate_runtime_control_surface_history
-      privileges: [INSERT, DELETE, SELECT]
-      ref: orion/substrate/mutation_control_surface.py
-      boot_ddl: true
-      primary_basis: most write paths (tie broken by name)
-      shared_writers:
-      - service: orion-hub
-        privileges: [INSERT, DELETE, SELECT]
-        ref: orion/substrate/mutation_control_surface.py
-        boot_ddl: true
   orion-dream:
     writer: true
     role: orion_dream
@@ -1277,6 +1262,14 @@ services:
     - name: public.substrate_review_telemetry
       privileges: [INSERT, DELETE, SELECT]
       ref: orion/substrate/review_telemetry.py
+      boot_ddl: true
+    - name: public.substrate_runtime_control_surface
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/substrate/mutation_control_surface.py
+      boot_ddl: true
+    - name: public.substrate_runtime_control_surface_history
+      privileges: [INSERT, DELETE, SELECT]
+      ref: orion/substrate/mutation_control_surface.py
       boot_ddl: true
     - name: public.vision_motion_story_part_verdict
       privileges: [INSERT, DELETE, SELECT]

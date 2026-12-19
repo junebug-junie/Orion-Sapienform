@@ -6696,18 +6696,19 @@ async def api_signals_correlation(correlation_id: str) -> Dict[str, Any]:
     from scripts.correlation_chain_fallback import correlation_chain_from_cognition_trace
 
     cache = getattr(hub_main, "signals_inspect_cache", None)
-    if cache is None or not cache.enabled:
+    ctc = getattr(hub_main, "cognition_trace_cache", None)
+    signals_ready = cache is not None and cache.enabled
+    cognition_ready = ctc is not None and ctc.enabled
+    if not signals_ready and not cognition_ready:
         raise HTTPException(status_code=503, detail="signals_inspect_cache_disabled")
-    body = await cache.get_correlation(correlation_id)
-    if body is None:
-        ctc = getattr(hub_main, "cognition_trace_cache", None)
-        if ctc is not None and ctc.enabled:
-            trace = await ctc.get_redacted(correlation_id)
-            if trace is not None:
-                try:
-                    body = correlation_chain_from_cognition_trace(trace)
-                except ValueError:
-                    body = None
+    body = await cache.get_correlation(correlation_id) if signals_ready else None
+    if body is None and cognition_ready:
+        trace = await ctc.get_redacted(correlation_id)
+        if trace is not None:
+            try:
+                body = correlation_chain_from_cognition_trace(trace)
+            except ValueError:
+                body = None
     if body is None:
         raise HTTPException(status_code=404, detail="correlation_not_cached")
     return body

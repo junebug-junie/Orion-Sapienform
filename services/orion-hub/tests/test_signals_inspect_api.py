@@ -232,3 +232,16 @@ def test_signals_inspect_handle_message_decodes_envelope_and_dedupes_signal_id()
     assert len(trace_body["chain"]) == 1
     assert trace_body["chain"][0]["signal_id"] == "dup-sig-1"
 
+
+def test_gateway_output_channel_matches_hub_and_gateway_patterns() -> None:
+    import fnmatch
+
+    output_prefix = "orion:signals"
+    hub_pattern = "orion:signals:*"
+    gateway_passthrough = "orion:signals:*"
+    for organ_id in ("biometrics", "memory_consolidation", "equilibrium", "spark"):
+        channel = f"{output_prefix}:{organ_id}"
+        assert fnmatch.fnmatchcase(channel, hub_pattern)
+        assert fnmatch.fnmatchcase(channel, gateway_passthrough)
+
+

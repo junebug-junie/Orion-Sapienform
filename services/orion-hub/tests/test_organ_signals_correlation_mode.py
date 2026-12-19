@@ -15,3 +15,43 @@ def test_organ_signals_graph_supports_correlation_query_param() -> None:
     assert "/api/signals/correlation/" in src
     assert "rankDir" in src
     assert "Hidden stubs" in src
+
+
+def test_api_signals_correlation_falls_back_when_signals_cache_disabled(monkeypatch) -> None:
+    import asyncio
+    import sys
+
+    for candidate in (str(REPO_ROOT), str(HUB_ROOT)):
+        if candidate not in sys.path:
+            sys.path.insert(0, candidate)
+
+    import scripts.api_routes as api_routes
+    import scripts.main as hub_main
+
+    class _FakeCognitionCache:
+        enabled = True
+
+        async def get_redacted(self, corr: str):
+            return {
+                "correlation_id": corr,
+                "verb": "chat_general",
+                "mode": "brain",
+                "timestamp": 1700000000.0,
+                "steps": [
+                    {
+                        "step_name": "stance",
+                        "status": "success",
+                        "latency_ms": 12.0,
+                        "order": 0,
+                    }
+                ],
+            }
+
+    monkeypatch.setattr(hub_main, "signals_inspect_cache", None)
+    monkeypatch.setattr(hub_main, "cognition_trace_cache", _FakeCognitionCache())
+
+    body = asyncio.run(api_routes.api_signals_correlation("corr-fallback-1"))
+    assert body["correlation_id"] == "corr-fallback-1"
+    assert body["source"] == "cognition_trace_fallback"
+    assert len(body["chain"]) >= 1
+

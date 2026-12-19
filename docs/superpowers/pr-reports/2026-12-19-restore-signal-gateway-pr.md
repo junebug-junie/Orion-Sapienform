@@ -55,7 +55,7 @@ On `origin/main` (`2f077a502d`), `services/orion-signal-gateway/docker-compose.y
 
 ## Files changed
 
-- 45 files reverted from PR #5466 (`e420fa9f94`), with `config/metrics/metric_definitions.lock.json` freshly re-locked against `origin/main` (`2f077a502d`), plus this report `docs/superpowers/pr-reports/2026-12-19-restore-signal-gateway-pr.md`.
+- 45 files reverted from PR #5466 (`e420fa9f94`), with `config/metrics/metric_definitions.lock.json` freshly re-locked against `origin/main` (`2f077a502d`), `config/integration/organs.yaml` registering `orion:signals:memory_consolidation` under `memory` (`6f61a6b`), Orion review fixes (`06c35aa` and Round 2 fallback fix in `api_routes.py`), plus this report `docs/superpowers/pr-reports/2026-12-19-restore-signal-gateway-pr.md`.
 
 ## Schema / bus / API changes
 

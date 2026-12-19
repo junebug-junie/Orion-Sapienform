@@ -22,6 +22,7 @@ class _AdaptingCursor:
 
     existing: set = set()
     alter_error: Exception | None = None
+    relation_exists: bool = False
 
     def __init__(self, log):
         self.log = log
@@ -40,6 +41,13 @@ class _AdaptingCursor:
         self._last = sql
         if "ALTER TABLE" in sql and _AdaptingCursor.alter_error is not None:
             raise _AdaptingCursor.alter_error
+
+    def fetchone(self):
+        if "to_regclass" in self._last:
+            if _AdaptingCursor.relation_exists:
+                return ("public.recall_telemetry",)
+            return (None,)
+        return None
 
     def fetchall(self):
         if "information_schema.columns" in self._last:
@@ -68,6 +76,7 @@ def _install(monkeypatch):
     monkeypatch.setattr(worker, "_telemetry_present_columns", set())
     monkeypatch.setattr(_AdaptingCursor, "existing", set())
     monkeypatch.setattr(_AdaptingCursor, "alter_error", None)
+    monkeypatch.setattr(_AdaptingCursor, "relation_exists", False)
     return log
 
 
@@ -87,6 +96,19 @@ def test_insert_binds_json_columns_psycopg2_can_adapt(monkeypatch) -> None:
     inserts = [e for e in log if "INSERT INTO recall_telemetry" in e[0]]
     assert len(inserts) == 1
     assert inserts[0][1][9] == 812
+
+
+def test_existing_table_skips_create(monkeypatch, caplog) -> None:
+    """CREATE TABLE IF NOT EXISTS is permission-denied for a role without CREATE,
+    even when the table is already there. Skip it once to_regclass finds it."""
+    log = _install(monkeypatch)
+    monkeypatch.setattr(_AdaptingCursor, "relation_exists", True)
+    monkeypatch.setattr(_AdaptingCursor, "existing", set(_NEW_COLS) | {"id", "query"})
+    with caplog.at_level("INFO"):
+        worker._persist_decision(_decision())
+    assert not any("CREATE TABLE" in e[0] for e in log)
+    assert "boot_ddl_skipped store=recall_telemetry" in caplog.text
+    assert any("INSERT INTO recall_telemetry" in e[0] for e in log)
 
 
 def test_create_table_runs_once_per_process(monkeypatch) -> None:

@@ -42,7 +42,7 @@ class Settings(BaseSettings):
 
     # Postgres
     postgres_uri: str = Field(
-        "postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney",
+        "postgresql://orion_graph_compression:@orion-athena-sql-db:5432/conjourney",
         alias="POSTGRES_URI",
     )
 

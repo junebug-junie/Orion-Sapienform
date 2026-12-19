@@ -55,7 +55,7 @@ def _database_url() -> str:
     # service does not ship. Writes land where the hub panel reads (conjourney).
     return (
         os.getenv("POSTGRES_URI", "").strip()
-        or "postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney"
+        or "postgresql://orion_thought:@orion-athena-sql-db:5432/conjourney"
     )
 
 

@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
+
+_logger = logging.getLogger(__name__)
 
 
 def _utc_now() -> datetime:
@@ -461,7 +464,28 @@ class RuntimeControlSurfaceStore:
             return
         from sqlalchemy import text
 
+        # CREATE TABLE IF NOT EXISTS and CREATE INDEX IF NOT EXISTS need ownership
+        # when the object already exists. Hub still runs this as superuser; the
+        # skip is a no-op there. orion_cortex_orch and orion_field_digester do not
+        # have CREATE, so they must not send the statement once the objects exist.
+        names = (
+            "substrate_runtime_control_surface",
+            "substrate_runtime_control_surface_history",
+            "substrate_runtime_control_surface_history_key_time",
+        )
         with self._engine().begin() as conn:
+            present = True
+            for name in names:
+                found = conn.execute(
+                    text("SELECT to_regclass(:rel)"),
+                    {"rel": f"public.{name}"},
+                ).scalar()
+                if found is None:
+                    present = False
+                    break
+            if present:
+                _logger.info("boot_ddl_skipped store=runtime_control_surface reason=objects_present")
+                return
             conn.execute(
                 text(
                     "CREATE TABLE IF NOT EXISTS substrate_runtime_control_surface (surface_key TEXT PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL, value_json JSONB NOT NULL)"

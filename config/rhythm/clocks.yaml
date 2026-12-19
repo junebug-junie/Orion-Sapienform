@@ -951,5 +951,5 @@ exemptions:
   temporal_kind:embodied_action: "one finished body car drive action (terminal outcome row); event-driven, not a period loop. The runtime heartbeat is body state, not a mind clock"
   temporal_kind:embodied_body_event: "one body car state change (mode/owner/fault/leaf); event-driven, not a period loop"
   temporal_kind:exploration_finding: "one finding of the explorers that came on Prime's agenda; event-driven, the explorers' own turn is the clock (issue #5158)"
-  temporal_kind:chore: "one chore moment (offered, refused, taken, review, blocked); event-driven, not a period loop"
+  temporal_kind:chore: "one chore moment (offered, refused, taken, review, blocked, done); event-driven, not a period loop"
   temporal_kind:orion_want: "one act on one of Orion's wants (said, changed, dropped with dig want); written when Orion chooses, not on a period (issue #4693)"

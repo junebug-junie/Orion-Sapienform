@@ -30,15 +30,26 @@ that table shows. A read view is one orion_readonly can select, in orion_scope o
 comes from the view definition (pg_depend on the rewrite rule; information_schema.view_table_usage lists the
 same edges), not from a list of names. A view named like its table still counts when it also reads a second
 table. A view with another name counts when that table is its only source (public.bus_fallback_log_meta over
-bus_fallback_log). A column Orion can already select on the table is not listed. hidden=<n> is not a census:
-a closed base the rule does not pair prints as UNCOVERED (uncovered=<n> on --line), not as a column list.
-That is a renamed view with two or more bases, a second base of a same-named view, or a closed table the
-view touches only as a whole (pg_depend refobjsubid = 0: count(*), SELECT 1 FROM t, a whole-row reference).
-That whole-table edge is not a column list. A base that is itself a view or a materialized view is named
-the same way and is not walked through to its table.
+bus_fallback_log). A column Orion can already select on the table is not listed. hidden=<n> is not a census.
+A closed base the name rule does not pair is assessed when the view's output list takes a column from it.
+That is a VAR in the stored query tree (pg_rewrite.ev_action), including a VAR inside a function or inside
+a subquery that is itself in the output list. Columns of that table the output does not take are HIDDEN.
+The output name does not matter on this path: SELECT a.id AS renamed still took id. A base used only as a
+filter (WHERE, JOIN, EXISTS) stays one UNCOVERED line (uncovered=<n> on --line). A whole-row VAR (varattno 0)
+marks that table shown and lists no omitted column. A relation-level edge with no output VAR (count(*),
+SELECT 1 FROM t, pg_depend refobjsubid = 0) stays UNCOVERED. Those are different paths.
+A base that is itself a view or a materialized view is named the same way and is not walked through to its table.
+The paired path is unchanged: an output alias there still counts as left out.
+A column the content sweep does not finish is tried once more, alone, before it is reported as unswept.
+The line counts those columns as retried=<n>, including zero. --full does not retry.
+assessed=<n> is how many of those view trees parsed, including zero. It is not a failure.
+assessed=0 means the fold added nothing: no target-list rows, or every tree failed to parse,
+so the extra columns fall back to the paired path and the line still says ok.
+--grants skips that sweep and prints only a relation the role can read that no grant file names.
 Neither line is a failure.
 An orion_scope view orion_readonly cannot select does not count as showing its columns, and it fails the gate.
---line on a run that finishes (exit 0 or 1) always carries hidden=<n> uncovered=<n>, on ok and on failed.
+--line on a run that finishes (exit 0 or 1) always carries hidden=<n> uncovered=<n> retried=<n> assessed=<n>,
+on ok and on failed.
 The post-pull log stores that stdout as BLIND_GATE. That line is the record that those two queries ran,
 including when the run is red for another reason. Exit 2 prints failed reason=db_unreadable and does not
 carry the counts: a statement did not return. A host whose deploy list has no orion-sql-db prints
@@ -48,6 +59,8 @@ Run: python3 scripts/check_orion_readonly_blind_live.py [--line] [--full] [--col
 
 from __future__ import annotations
 
+import base64
+import importlib.util
 import re
 import subprocess
 import sys
@@ -120,8 +133,9 @@ READABLE_SQL = ("SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_na
 # join used as a filter does not mark every other column hidden). A column is listed when no such view shows
 # that name and orion_readonly cannot select it on the table. A summary view over a table Orion can already
 # read is not a blind spot. An output alias still counts as left out. A closed base the rule does not pair
-# is one UNCOVERED line, not a column list. A table the view depends on only at relation level
-# (refobjsubid = 0, no column edge) is that same line.
+# stays UNCOVERED until the output list takes one of its columns (pg_query_target). A table the
+# view depends on only at relation level (refobjsubid = 0, no column edge) has no output VAR, so
+# it stays that line.
 _VIEW_MAP_SQL = r"""
 WITH views AS (
   SELECT v.oid AS view_oid, v.relname AS view_name,
@@ -165,6 +179,13 @@ WITH views AS (
          relkind
     FROM deps
    WHERE refobjsubid > 0 AND relkind IN ('v', 'm') AND src_oid <> view_oid
+), relation_edges AS (
+  SELECT DISTINCT d.view_oid, d.src_oid AS table_oid, d.src_name AS table_name
+    FROM deps d
+   WHERE d.refobjsubid = 0 AND d.relkind IN ('r', 'p') AND d.src_schema = 'public'
+     AND NOT EXISTS (
+           SELECT 1 FROM bases b
+            WHERE b.view_oid = d.view_oid AND b.table_oid = d.src_oid)
 )
 """
 HIDDEN_COLUMNS_SQL = _VIEW_MAP_SQL + r"""
@@ -182,14 +203,6 @@ SELECT 'public.' || c.relname || '.' || t.attname  -- #hidden
  ORDER BY 1
 """
 UNCOVERED_SQL = _VIEW_MAP_SQL + r"""
-, relation_edges AS (
-  SELECT DISTINCT d.view_oid, d.src_oid AS table_oid, d.src_name AS table_name
-    FROM deps d
-   WHERE d.refobjsubid = 0 AND d.relkind IN ('r', 'p') AND d.src_schema = 'public'
-     AND NOT EXISTS (
-           SELECT 1 FROM bases b
-            WHERE b.view_oid = d.view_oid AND b.table_oid = d.src_oid)
-)
 SELECT line FROM (
   SELECT vi.view_label || ' (closed bases not assessed: ' ||
          string_agg(DISTINCT b.table_name, ', ' ORDER BY b.table_name) || ')' AS line
@@ -210,6 +223,42 @@ SELECT line FROM (
          ', not assessed: ' || base_label || ')'
     FROM other_bases
 ) uncovered  -- #uncovered
+ ORDER BY 1
+"""
+# One row per output tree ("a|oid|label|base64") and one per closed column the role cannot
+# select ("c|oid|label|table|attnum|attname|relid"). #targetlist marks it for the test fakes.
+# The paired path does not use this. fold_target_list turns a taken column into HIDDEN gaps
+# and drops that table from the UNCOVERED line.
+TARGET_LIST_SQL = _VIEW_MAP_SQL + r"""
+, closed AS (
+  SELECT b.view_oid, b.table_oid, b.table_name
+    FROM bases b
+   WHERE NOT has_table_privilege('orion_readonly', b.table_oid, 'SELECT')
+     AND NOT EXISTS (
+           SELECT 1 FROM paired p
+            WHERE p.view_oid = b.view_oid AND p.table_oid = b.table_oid)
+  UNION
+  SELECT e.view_oid, e.table_oid, e.table_name
+    FROM relation_edges e
+   WHERE NOT has_table_privilege('orion_readonly', e.table_oid, 'SELECT')
+     AND NOT EXISTS (
+           SELECT 1 FROM paired p
+            WHERE p.view_oid = e.view_oid AND p.table_oid = e.table_oid)
+)
+SELECT line FROM (
+  SELECT 'a|' || c.view_oid::text || '|' || vi.view_label || '|' ||
+         replace(encode(convert_to(rw.ev_action::text, 'UTF8'), 'base64'), E'\n', '') AS line
+    FROM (SELECT DISTINCT view_oid FROM closed) c
+    JOIN views vi ON vi.view_oid = c.view_oid
+    JOIN pg_rewrite rw ON rw.ev_class = c.view_oid AND rw.ev_type = '1'
+  UNION ALL
+  SELECT 'c|' || c.view_oid::text || '|' || vi.view_label || '|' || c.table_name || '|' ||
+         a.attnum::text || '|' || a.attname || '|' || c.table_oid::text
+    FROM closed c
+    JOIN views vi ON vi.view_oid = c.view_oid
+    JOIN pg_attribute a ON a.attrelid = c.table_oid AND a.attnum > 0 AND NOT a.attisdropped
+   WHERE NOT has_column_privilege('orion_readonly', a.attrelid, a.attname, 'SELECT')
+) target_rows  -- #targetlist
  ORDER BY 1
 """
 # An orion_scope view with no grant would otherwise look like coverage. It fails the gate instead.
@@ -490,41 +539,165 @@ def _run_section(sql: str, *, full: bool = False) -> tuple[bool, list[str]]:
     return out.returncode == 0, [line.strip() for line in out.stdout.splitlines() if line.strip() and "|" in line]
 
 
-def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, list[str]]] = _run_section,
-          *, full: bool = False, workers: int = 6, detail: list[str] | None = None) -> tuple[list[str], list[str], int]:
-    """(findings "rel.col key K (n matches)", unswept "rel.col", rows read). One psql call per column, a few at a time,
-    so one slow column costs only itself: what the others found is kept. detail collects one line per column."""
-    detail = [] if detail is None else detail
-    def one(col):
-        return col, run_section(section_sql(col, full=full), full=full)
+_TAKEN = None
 
-    found: list[str] = []
-    unswept: list[str] = []
-    rows_read = 0
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        for col, (ok, lines) in pool.map(one, cols):
-            name = f"{col[0]}.{col[1]}"
-            if not ok:
-                unswept.append(name)
-                detail.append(f"{name} rule={rule_for(name)[0]} rows=unknown unswept")
+
+def _taken_columns(text: str):
+    """Load the query-tree reader from the script next to this one, without putting scripts/ on the path."""
+    global _TAKEN
+    if _TAKEN is None:
+        path = Path(__file__).resolve().parent / "pg_query_target.py"
+        spec = importlib.util.spec_from_file_location("pg_query_target", path)
+        mod = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(mod)
+        _TAKEN = mod.taken_columns
+    return _TAKEN(text)
+
+
+def _merge_taken(dst: dict[int, set[int] | None], src: dict[int, set[int] | None]) -> None:
+    for relid, cols in src.items():
+        if relid in dst and dst[relid] is None:
+            continue
+        if cols is None:
+            dst[relid] = None
+        else:
+            dst.setdefault(relid, set()).update(cols)
+
+
+def fold_target_list(hidden: list[str], uncovered: list[str], rows: list[str]) -> tuple[list[str], list[str], int]:
+    """Add HIDDEN columns a closed base's output list leaves out, and drop that base from UNCOVERED.
+
+    The third value is how many view trees parsed. A row the fake does not understand is ignored,
+    so a missing target-list read leaves the paired path as it was and counts zero. A tree that
+    does not parse leaves that view's UNCOVERED line in place and does not count.
+    """
+    views: dict[str, dict] = {}
+    for row in rows:
+        parts = row.split("|")
+        if len(parts) < 4 or parts[0] not in ("a", "c"):
+            continue
+        slot = views.setdefault(parts[1], {"label": parts[2], "actions": [], "cols": []})
+        if parts[0] == "a":
+            slot["actions"].append("|".join(parts[3:]))
+        elif len(parts) == 7:
+            slot["cols"].append(parts[3:])
+    if not views:
+        return list(hidden), list(uncovered), 0
+    extra: list[str] = []
+    assessed: dict[str, set[str]] = {}
+    parsed_views = 0
+    for slot in views.values():
+        taken: dict[int, set[int] | None] = {}
+        parsed = False
+        for blob in slot["actions"]:
+            try:
+                text = base64.b64decode("".join(blob.split()), validate=True).decode("utf-8")
+                _merge_taken(taken, _taken_columns(text))
+            except Exception:
                 continue
-            rows, keys = 0, []
-            for line in lines:
-                key, n = line.rsplit("|", 1)
-                if key == "#rows":
-                    rows += int(n or 0)
-                elif (name, key) in ALLOWED_KEYS:
-                    keys.append(f"{key}:{n}(allowed)")
-                else:
-                    keys.append(f"{key}:{n}")
-                    found.append(f"{name} key {key} ({n} matches)")
-            rows_read += rows
-            detail.append(f"{name} rule={rule_for(name)[0]} rows={rows} keys={','.join(keys) or 'none'}")
-    return found, sorted(unswept), rows_read
+            parsed = True
+        if not parsed:
+            continue
+        parsed_views += 1
+        shown: set[str] = set()
+        for table, attnum, attname, relid in slot["cols"]:
+            try:
+                rel = int(relid)
+                att = int(attnum)
+            except ValueError:
+                continue
+            if rel not in taken:
+                continue
+            shown.add(table)
+            cols = taken[rel]
+            if cols is not None and att not in cols:
+                extra.append(f"public.{table}.{attname}")
+        assessed.setdefault(slot["label"], set()).update(shown)
+    out_hidden = sorted(set(hidden) | set(extra))
+    out_uncovered = []
+    mark = " (closed bases not assessed: "
+    for line in uncovered:
+        if mark not in line:
+            out_uncovered.append(line)
+            continue
+        label, rest = line.split(mark, 1)
+        if not rest.endswith(")"):
+            out_uncovered.append(line)
+            continue
+        names = [name.strip() for name in rest[:-1].split(",") if name.strip()]
+        left = [name for name in names if name not in assessed.get(label, ())]
+        if not left:
+            continue
+        if left == names:
+            out_uncovered.append(line)
+        else:
+            out_uncovered.append(f"{label}{mark}{', '.join(left)})")
+    return out_hidden, out_uncovered, parsed_views
 
 
-def _psql(query: str) -> list[str]:
-    out = subprocess.run(PSQL + ["-At", "-c", query], capture_output=True, text=True, check=True, timeout=120)
+def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, list[str]]] = _run_section,
+          *, full: bool = False, workers: int = 6, detail: list[str] | None = None) -> tuple[list[str], list[str], int, int]:
+    """(findings, unswept, rows read, columns retried). One psql call per column, a few at a time,
+    so one slow column costs only itself: what the others found is kept. detail collects one line per column.
+    A column that does not finish is tried once more, by itself, before it counts as unswept. --full does not
+    retry: that pass already has hours. The retry count stays on the line either way, so a pass after a miss
+    is not silent."""
+    detail = [] if detail is None else detail
+    found: list[str] = []
+    rows_read = 0
+
+    def record(col, ok: bool, lines: list[str]) -> bool:
+        nonlocal rows_read
+        name = f"{col[0]}.{col[1]}"
+        if not ok:
+            return False
+        rows, keys = 0, []
+        for line in lines:
+            key, n = line.rsplit("|", 1)
+            if key == "#rows":
+                rows += int(n or 0)
+            elif (name, key) in ALLOWED_KEYS:
+                keys.append(f"{key}:{n}(allowed)")
+            else:
+                keys.append(f"{key}:{n}")
+                found.append(f"{name} key {key} ({n} matches)")
+        rows_read += rows
+        detail.append(f"{name} rule={rule_for(name)[0]} rows={rows} keys={','.join(keys) or 'none'}")
+        return True
+
+    def run_pass(batch: list[tuple[str, ...]], pass_workers: int) -> list[tuple[str, ...]]:
+        if not batch:
+            return []
+        failed: list[tuple[str, ...]] = []
+
+        def one(col):
+            return col, run_section(section_sql(col, full=full), full=full)
+
+        with ThreadPoolExecutor(max_workers=max(1, pass_workers)) as pool:
+            for col, (ok, lines) in pool.map(one, batch):
+                if not record(col, ok, lines):
+                    failed.append(col)
+        return failed
+
+    failed = run_pass(list(cols), workers)
+    retried = 0
+    if failed and not full:
+        retried = len(failed)
+        failed = run_pass(failed, 1)
+    unswept = [f"{col[0]}.{col[1]}" for col in failed]
+    for name in unswept:
+        detail.append(f"{name} rule={rule_for(name)[0]} rows=unknown unswept")
+    return found, sorted(unswept), rows_read, retried
+
+
+# Shorter than the session-start hook timeout, so a stalled census raises here and the hook
+# prints its failure line. The content sweep keeps the longer per-query bounds.
+CENSUS_TIMEOUT_S = 8
+
+
+def _psql(query: str, timeout: int = 120) -> list[str]:
+    out = subprocess.run(PSQL + ["-At", "-c", query], capture_output=True, text=True, check=True, timeout=timeout)
     return [line.strip() for line in out.stdout.splitlines() if line.strip()]
 
 
@@ -544,10 +717,13 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     out: list[tuple[str, str]] = [("arm_column", f"orion_readonly can read {c}") for c in read(ARM_COLUMNS_SQL)]
     cols = [tuple((r.split("|") + ["", "", "", "", ""])[:5]) for r in read(JSON_COLS_SQL)]
     detail: list[str] = []
-    found, unswept, rows_read = sweep(cols, run_section, full=full, detail=detail) if cols else ([], [], 0)
+    found, unswept, rows_read, retried = (
+        sweep(cols, run_section, full=full, detail=detail) if cols else ([], [], 0, 0))
     if stats is not None:
-        stats.update(columns=len(cols), rows=rows_read, detail=detail, hidden=read(HIDDEN_COLUMNS_SQL),
-                     uncovered=read(UNCOVERED_SQL))
+        hidden, uncovered, assessed = fold_target_list(
+            read(HIDDEN_COLUMNS_SQL), read(UNCOVERED_SQL), read(TARGET_LIST_SQL))
+        stats.update(columns=len(cols), rows=rows_read, detail=detail, hidden=hidden, uncovered=uncovered,
+                     retried=retried, assessed=assessed)
     out += [("arm_key", f"orion_readonly can read an arm key: {f}") for f in found]
     if read(DEFAULT_ACL_SQL) != ["0"]:
         out.append(("default_grant", "a default privilege grants every new public table to orion_readonly"))
@@ -629,11 +805,46 @@ def _host_runs_sql_db() -> bool:
     return this_host_runs_sql_db()
 
 
+def _failure_text(exc: BaseException) -> str:
+    """The database's own first line, not the docker command. A timeout's command string hides the reason."""
+    stderr = getattr(exc, "stderr", None)
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", "replace")
+    if isinstance(stderr, str) and stderr.strip():
+        return stderr.strip().splitlines()[0][:150]
+    text = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+    return text[:150]
+
+
+def unnamed_grant_texts(read: Callable[[str], list[str]] | None = None, named: set[str] | None = None) -> list[str]:
+    """Relations the role can read that no grant file names. No content sweep.
+
+    The live read gives up at CENSUS_TIMEOUT_S. A caller that passes read keeps its own.
+    """
+    if read is None:
+        read = lambda query: _psql(query, timeout=CENSUS_TIMEOUT_S)
+    readable = set(read(READABLE_SQL))
+    named = named_anywhere() if named is None else named
+    return [f"orion_readonly can read {r}, but no grant file names it"
+            for r in sorted(readable - named - PUBLIC_BY_EXTENSION)]
+
+
 def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql,
          run_section: Callable[..., tuple[bool, list[str]]] = _run_section, named: set[str] | None = None,
          host_runs_sql_db: Callable[[], bool] = _host_runs_sql_db) -> int:
     args = argv if argv is not None else sys.argv[1:]
     line_mode, full = "--line" in args, "--full" in args
+    if "--grants" in args:
+        try:
+            gaps = unnamed_grant_texts(read, named)
+        except (subprocess.SubprocessError, OSError) as exc:
+            print(f"failed reason=db_unreadable {_failure_text(exc)}")
+            return 2
+        if not gaps:
+            print("ok grants")
+            return 0
+        print(f"failed reason=unnamed_grant problems={len(gaps)} first={gaps[0][:160]}")
+        return 1
     if line_mode and not host_runs_sql_db():
         print("skipped reason=no_sql_db_on_this_host")
         return 0
@@ -641,12 +852,13 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
         stats: dict = {}
         found = problems(read, run_section, named, full=full, stats=stats)
     except (subprocess.SubprocessError, OSError) as exc:
-        why = str(exc).splitlines()[0][:150] if str(exc) else type(exc).__name__
+        why = _failure_text(exc)
         print(f"failed reason=db_unreadable {why}" if line_mode else f"UNKNOWN could not read the live database: {why}")
         return 2
     if line_mode:
         cover = (f" columns={stats.get('columns', 0)} rows_read={stats.get('rows', 0)}"
-                 f" hidden={len(stats.get('hidden', []))} uncovered={len(stats.get('uncovered', []))}")
+                 f" hidden={len(stats.get('hidden', []))} uncovered={len(stats.get('uncovered', []))}"
+                 f" retried={stats.get('retried', 0)} assessed={stats.get('assessed', 0)}")
         print(f"ok{cover}" if not found
               else f"failed reason={found[0][0]} problems={len(found)} first={found[0][1][:160]}{cover}")
         return 1 if found else 0

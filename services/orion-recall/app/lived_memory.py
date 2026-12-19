@@ -576,6 +576,111 @@ def lexical_fallback(recs: Sequence[LivedRecord], lexical_scores: Dict[str, floa
     return kept[: max(0, min(int(max_lines), DEGRADED_MAX_LINES))]
 
 
+def own_claim_matches(rec: LivedRecord, query_tokens: set[str]) -> bool:
+    """True when this is Orion's own person fact and the query names its category.
+
+    The rendered line always says "my own choice", and the value may be a
+    common word ("they"). Neither is a search for the fact. The category word
+    ("pronouns") is. Issue #5458.
+    """
+    if rec.kind != KIND_PERSON_FACT or rec.role != "self":
+        return False
+    return bool(_category_tokens(rec) & set(query_tokens))
+
+
+def _category_tokens(rec: LivedRecord) -> set[str]:
+    return set(tokenize(str(rec.purpose or "").replace("_", " ")))
+
+
+_OTHER_POSSESSORS = frozenset({"her", "his"})
+
+
+def other_person_cue(query: str, category: set[str], mine: set[str]) -> str:
+    """The word in front of the category that points at someone else, or "".
+
+    "her pronouns" and "my wife's pronouns" name nobody, so the name check
+    misses them. They still ask about another person, and reserving would evict
+    that person's row. "Orion's pronouns" and "your pronouns" are not a cue.
+    Orion's PR #5467 review, question 1.
+    """
+    words = _TOKEN.findall(query or "")
+
+    def cue_of(word: str) -> str:
+        p = word.lower().replace("’", "'")
+        if p in _OTHER_POSSESSORS:
+            return p
+        if p.endswith("'s") or p.endswith("s'"):
+            stem = p[:-2] if p.endswith("'s") else p[:-1]
+            if stem and stem not in mine:
+                return p
+        return ""
+
+    for j, word in enumerate(words):
+        if j == 0 or not (set(tokenize(word)) & category):
+            continue
+        cue = cue_of(words[j - 1])
+        if cue:
+            return cue
+        # One describing word may sit between: "her preferred pronouns".
+        # A stopword there ("your", "the") ends the look-back.
+        if j >= 2 and tokenize(words[j - 1]) and not (set(tokenize(words[j - 1])) & mine):
+            cue = cue_of(words[j - 2])
+            if cue:
+                return cue
+    return ""
+
+
+def cap_kinds(chosen: Sequence[Scored]) -> Dict[str, int]:
+    """What filled the cap, by kind. Orion's own facts count as person_fact_self."""
+    out: Dict[str, int] = {}
+    for s in chosen:
+        key = s.rec.kind
+        if s.rec.kind == KIND_PERSON_FACT and s.rec.role == "self":
+            key = f"{KIND_PERSON_FACT}_self"
+        out[key] = out.get(key, 0) + 1
+    return out
+
+
+def settle_own_claim(debug: Dict[str, Any], served: Sequence[Scored]) -> None:
+    """``own_claim_reserved`` means the reserved row reached the turn.
+
+    The reservation runs before the serving gate. When the gate drops the row,
+    the key moves to ``own_claim_blocked = "recheck_dropped"``, so a reservation
+    that never reached the turn does not read as one that did.
+
+    "own_claim_evicted" stays: that row was replaced and is still not served.
+    Evicted together with dropped reads as a slot spent for nothing.
+    """
+    doc_id = debug.get("own_claim_reserved")
+    if not doc_id or any(s.rec.doc_id == doc_id for s in served):
+        return
+    debug.pop("own_claim_reserved", None)
+    # recheck_dropped only when the gate named this row. A failed re-check, an
+    # error or a cut after recall (know's max_hits) is not_served.
+    gate_dropped = doc_id in [str(x) for x in (debug.get("recheck_dropped") or [])]
+    debug["own_claim_blocked"] = "recheck_dropped" if gate_dropped else "not_served"
+    debug["own_claim_dropped"] = doc_id
+
+
+def reserve_own_claim(chosen: List[Scored], own: LivedRecord, lexical: float, *, limit: int) -> List[Scored]:
+    """Keep one lexically matching self fact inside the cap.
+
+    Shorter "Name, pronouns: she/her" rows outrank the longer self line on
+    BM25, so the top-k cut never shows it. Append when there is room. Otherwise
+    replace the last other person's fact. Do not drop an episode to make room.
+    """
+    if lexical <= 0 or any(s.rec.doc_id == own.doc_id for s in chosen):
+        return list(chosen)
+    slot = Scored(rec=own, fit=0.0, score=float(lexical), lexical=float(lexical))
+    if len(chosen) < max(0, int(limit)):
+        return [*chosen, slot]
+    for i in range(len(chosen) - 1, -1, -1):
+        rec = chosen[i].rec
+        if rec.kind == KIND_PERSON_FACT and rec.role != "self":
+            return [*chosen[:i], slot, *chosen[i + 1:]]
+    return list(chosen)
+
+
 @dataclass(frozen=True)
 class LivedMemoryConfig:
     search: SearchConfig
@@ -697,6 +802,101 @@ class LivedMemoryRecall:
             key=lambda x: -x[1],
         )
         return ranked[:k]
+
+    def _matching_own_claim(self, query: str, allowed: Callable[[LivedRecord], bool],
+                            ) -> tuple[LivedRecord, float] | str | None:
+        """The best self person-fact whose category the query names.
+
+        None means only that the query did not name the category. A string says
+        why the check could not run or found the fact out of reach:
+        "no_lexical_index" (no BM25 snapshot yet), "no_self_fact" (the query
+        names a person-fact category, such as "pronouns", and no role=self fact
+        is loaded), "self_fact_not_allowed" (the caller's filter rejects the
+        fact; in a replay that filter is created-before-as_of, so it means the
+        fact did not exist yet) or "self_fact_no_lexical_score" (its category is
+        named but its text does not score). Orion's PR #5467 review, question 2.
+
+        Scored over the whole snapshot, not the lexical top-k: the top-k is
+        exactly what drops this row (issue #5458)."""
+        qtoks = tokenize(query)
+        if not qtoks:
+            return None
+        if self._bm25 is None:
+            return "no_lexical_index"
+        qset = set(qtoks)
+        own = [i for i, rec in enumerate(self._snapshot)
+               if rec.kind == KIND_PERSON_FACT and rec.role == "self"]
+        if not own:
+            # Only a query that names some person-fact category could have reserved.
+            asked = any(rec.kind == KIND_PERSON_FACT and _category_tokens(rec) & qset
+                        for rec in self._snapshot)
+            return "no_self_fact" if asked else None
+        named = [i for i in own if own_claim_matches(self._snapshot[i], qset)]
+        if not named:
+            return None
+        weights = {t: NAME_WEIGHT for t in name_tokens(query, self._names)}
+        scores = self._bm25.scores(qtoks, weights)
+        best: LivedRecord | None = None
+        best_s = 0.0
+        rejected = False
+        for i in named:
+            rec, score = self._snapshot[i], scores[i]
+            if not allowed(rec):
+                rejected = True
+                continue
+            if score <= 0:
+                continue
+            if best is None or score > best_s or (score == best_s and rec.doc_id < best.doc_id):
+                best, best_s = rec, float(score)
+        if best is None:
+            return "self_fact_not_allowed" if rejected else "self_fact_no_lexical_score"
+        return best, best_s
+
+    def _reserve_own_claim(self, chosen: List[Scored], query: str,
+                           allowed: Callable[[LivedRecord], bool], *,
+                           in_window: Callable[[LivedRecord], bool] | None,
+                           limit: int, debug: Dict[str, Any],
+                           lexical_best: Dict[str, float]) -> List[Scored]:
+        own_hit = self._matching_own_claim(query, allowed)
+        if own_hit is None:
+            return chosen
+        if isinstance(own_hit, str):
+            debug["own_claim_blocked"] = own_hit
+            return chosen
+        rec, score = own_hit
+        if in_window is not None and not in_window(rec):
+            # The query names a time and Orion's fact is outside it.
+            debug["own_claim_blocked"] = "outside_window"
+            return chosen
+        named = name_tokens(query, self._names)
+        mine = set(tokenize(str(rec.text or "").split(",", 1)[0]))
+        if named - mine:
+            # "Robin's pronouns" names Robin. Reserving would evict that row
+            # to make room for Orion. Issue #5458 is a search that names the category.
+            debug["own_claim_blocked"] = "other_person"
+            return chosen
+        cue = other_person_cue(query, _category_tokens(rec), mine)
+        if cue:
+            # "her pronouns", "my wife's pronouns": another person, with no name.
+            debug["own_claim_blocked"] = "other_person"
+            debug["own_claim_cue"] = cue
+            return chosen
+        lexical_best[rec.doc_id] = max(lexical_best.get(rec.doc_id, 0.0), score)
+        before = {s.rec.doc_id for s in chosen}
+        chosen = reserve_own_claim(chosen, rec, score, limit=limit)
+        if rec.doc_id not in before and any(s.rec.doc_id == rec.doc_id for s in chosen):
+            debug["own_claim_reserved"] = rec.doc_id
+            # What the reservation cost: the other person's fact it replaced, if any.
+            # Orion's PR #5467 review, question 1.
+            evicted = sorted(before - {s.rec.doc_id for s in chosen})
+            if evicted:
+                debug["own_claim_evicted"] = evicted[0]
+        elif rec.doc_id not in {s.rec.doc_id for s in chosen}:
+            # Nothing in the cap may be evicted: episodes, Orion's own facts, or
+            # other kinds. own_claim_cap says which.
+            debug["own_claim_blocked"] = "nothing_evictable"
+            debug["own_claim_cap"] = cap_kinds(chosen)
+        return chosen
 
     async def _dense(self, client: httpx.AsyncClient, query: str, k: int, *, replay: bool) -> List[tuple[str, float]]:
         vector, _model = await embed(client, self.cfg.search, query, doc_prefix="lived-memory-query")
@@ -1137,6 +1337,9 @@ class LivedMemoryRecall:
                 chosen = lexical_fallback([r for r in recs if r.doc_id not in link_ids], lexical_best,
                                           all_tokens, names, max_lines=self.cfg.max_lines,
                                           now=ref_now, refs_of=refs_of, moved=moved)
+            chosen = self._reserve_own_claim(
+                chosen, query, allowed, in_window=in_window, limit=self.cfg.max_lines,
+                debug=out.debug, lexical_best=lexical_best)
             finish_backend()
             if not chosen:
                 return out
@@ -1158,6 +1361,7 @@ class LivedMemoryRecall:
             out.debug["error"] = f"{type(exc).__name__}: {exc}"[:300]
             return out
         finally:
+            settle_own_claim(out.debug, out.chosen)
             for task in pending:
                 if not task.done():
                     task.cancel()
@@ -1280,6 +1484,10 @@ class LivedMemoryRecall:
         chosen = lexical_fallback(recs, lexical_best, qtoks,
                                   name_tokens(query, self._names) | self.entity_name_tokens(query),
                                   max_lines=self.cfg.max_lines, now=now, refs_of=refs_of, moved=moved)
+        in_window = (lambda rec: window.contains(rec.occurred_at)) if window is not None else None
+        chosen = self._reserve_own_claim(
+            chosen, query, lambda _rec: True, in_window=in_window, limit=self.cfg.max_lines,
+            debug=out.debug, lexical_best=lexical_best)
         if chosen:
             try:
                 chosen = await asyncio.wait_for(self._recheck(chosen, out, timings), timeout=timeout_sec)
@@ -1289,6 +1497,7 @@ class LivedMemoryRecall:
             if refs_of is not None:  # a row found ended at the re-check yields too, as in recall()
                 chosen = ended_yield(chosen, now=now, refs_of=refs_of, moved=moved)
         out.chosen = chosen
+        settle_own_claim(out.debug, out.chosen)
         out.lines = [render_line(s.rec) for s in chosen]
         timings["total"] = int((time.perf_counter() - started) * 1000)
         return out
@@ -1303,6 +1512,7 @@ class LivedMemoryRecall:
         max_hits = max(1, int(max_hits))
         out = await self.recall(words, min_query_tokens=1, rewrite=False, timeout_sec=timeout_sec)
         strong = list(out.chosen)[:max_hits]
+        settle_own_claim(out.debug, strong)
         taken = {s.rec.doc_id for s in strong}
         lex = out.lexical_scores
         more_strong: List[Scored] = []  # above the bar, past the chat turn's line cap
@@ -1441,6 +1651,19 @@ def trace_of(debug: Dict[str, Any] | None) -> Dict[str, Any]:
         out["weak_ids"] = [str(x) for x in d["weak_ids"]][:TRACE_MAX_IDS]
     if d.get("recheck_dropped"):  # the serving gate removed these after the snapshot
         out["recheck_dropped"] = [str(x) for x in d["recheck_dropped"]][:TRACE_MAX_IDS]
+    if d.get("own_claim_reserved"):  # #5458: the self fact was kept past the lexical top-k
+        out["own_claim_reserved"] = str(d["own_claim_reserved"])[:200]
+    if d.get("own_claim_blocked"):  # other_person, outside_window, nothing_evictable, recheck_dropped,
+        # not_served, no_lexical_index, no_self_fact, self_fact_not_allowed, self_fact_no_lexical_score
+        out["own_claim_blocked"] = str(d["own_claim_blocked"])[:40]
+    if d.get("own_claim_cue"):  # the word that pointed at another person
+        out["own_claim_cue"] = str(d["own_claim_cue"])[:40]
+    if d.get("own_claim_cap"):  # what filled the cap when nothing could be evicted
+        out["own_claim_cap"] = {str(k)[:40]: int(v) for k, v in dict(d["own_claim_cap"]).items()}
+    if d.get("own_claim_evicted"):  # the other person's fact the reservation replaced
+        out["own_claim_evicted"] = str(d["own_claim_evicted"])[:200]
+    if d.get("own_claim_dropped"):  # reserved, then removed by the serving gate
+        out["own_claim_dropped"] = str(d["own_claim_dropped"])[:200]
     if d.get("rerank_partial"):  # #3662: the deadline stopped the rerank after some chunks
         out["rerank_partial"] = dict(d["rerank_partial"])
     if "present_tense" in d:  # #3968: whether the ended-row yield applied to this turn

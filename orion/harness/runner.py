@@ -176,6 +176,10 @@ class HarnessMotorResult:
     # reads the run artifact; it does not ask which row is current then.
     self_definition_entry_id: str | None = None
     self_definition_hydrated_version: int | None = None
+    # Whether the CLI continued the session this attempt asked to resume.
+    # Shape: session_resume.continuation_record. None when this drive had no
+    # resume key. Chat has none, including a chat reply that resumes a held final.
+    session_continuation: dict[str, Any] | None = None
 
 
 def _default_harness_node_name() -> str:
@@ -195,6 +199,15 @@ def _served_model_from_metadata(meta: object) -> str | None:
         return None
     raw = raw.strip()
     return raw or None
+
+
+def _session_continuation_from_metadata(meta: object) -> dict[str, Any] | None:
+    """The motor's requested-vs-reported session record, or None when this turn named no session."""
+    if not isinstance(meta, dict):
+        return None
+    from orion.harness.session_resume import stored_continuation
+
+    return stored_continuation(meta.get("session_continuation"))
 
 
 def _record_recall_gate_from_debug(
@@ -609,6 +622,15 @@ class HarnessRunner:
 
         # Refuse a project folder outside the projects root before the prompt or the motor.
         fcc_workspace = resolve_fcc_workspace(getattr(request, "workspace", None))
+        # Hub already required the reported path to be the file it wrote. This
+        # process is the one that Reads. A path it cannot open stays out of the
+        # prompt. The turn still runs.
+        from orion.harness.attachment_staging import attachments_the_governor_can_open
+
+        governor_attachments = attachments_the_governor_can_open(
+            list(getattr(request, "attachments", None) or []),
+            correlation_id=str(getattr(request, "correlation_id", "") or ""),
+        )
         prompt = build_harness_prompt(
             thought=thought,
             user_message=request.user_message,
@@ -616,7 +638,7 @@ class HarnessRunner:
             answer_contract=request.answer_contract,
             workspace=fcc_workspace if fcc_workspace is not None else os.environ.get("HARNESS_FCC_WORKSPACE"),
             prior_tool_fetch_names=prior_tool_fetch_names,
-            attachments=list(getattr(request, "attachments", None) or []),
+            attachments=governor_attachments,
             serving_placement=serving_placement,
             recent_turns=list(getattr(request, "recent_turns", None) or []),
             situation_prompt_fragment=getattr(request, "situation_prompt_fragment", None),
@@ -690,6 +712,7 @@ class HarnessRunner:
         exit_code: int | None = None
         stop_reason: str | None = None
         fcc_served_model: str | None = None
+        session_continuation: dict[str, Any] | None = None
         compliance_verdict = "completed"
         grounding_status = "grounded"
         motor_failed = False
@@ -848,6 +871,9 @@ class HarnessRunner:
                     seen_served_model = _served_model_from_metadata(meta)
                     if seen_served_model:
                         fcc_served_model = seen_served_model
+                    seen_continuation = _session_continuation_from_metadata(meta)
+                    if seen_continuation is not None:
+                        session_continuation = seen_continuation
                     text_call = (
                         None if getattr(request, "reading_only", False) else text_tool_call(draft_text)
                     )
@@ -895,6 +921,9 @@ class HarnessRunner:
                     seen_served_model = _served_model_from_metadata(err_meta)
                     if seen_served_model:
                         fcc_served_model = seen_served_model
+                    seen_continuation = _session_continuation_from_metadata(err_meta)
+                    if seen_continuation is not None:
+                        session_continuation = seen_continuation
                     # fcc_nonzero_exit carries the real exit code (negative = killed by a
                     # signal, e.g. a Hub cancel's SIGKILL); keep it instead of None.
                     if isinstance(err_meta, dict) and isinstance(err_meta.get("exit_code"), int):
@@ -1086,6 +1115,7 @@ class HarnessRunner:
                 source_fetches=reading_tracker.source_fetches(),
                 self_definition_entry_id=self_definition_entry_id,
                 self_definition_hydrated_version=self_definition_hydrated_version,
+                session_continuation=session_continuation,
             )
 
         await _publish_motor_lifecycle(
@@ -1157,4 +1187,5 @@ class HarnessRunner:
             source_fetches=reading_tracker.source_fetches(),
             self_definition_entry_id=self_definition_entry_id,
             self_definition_hydrated_version=self_definition_hydrated_version,
+            session_continuation=session_continuation,
         )

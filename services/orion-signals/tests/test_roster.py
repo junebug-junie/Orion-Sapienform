@@ -23,7 +23,7 @@ TIER1_EXPECTED_IDS = {
     "orion-memory-consolidation",
 }
 
-CORE_EXPECTED_IDS = {"orion-bus", "orion-signal-gateway"}
+CORE_EXPECTED_IDS = {"orion-bus", "orion-otel-stack"}
 
 
 def _load_roster() -> dict:
@@ -67,18 +67,36 @@ def test_every_compose_service_in_compose_file(roster: dict) -> None:
     for tier in ("core", "tier1", "tier2", "routing"):
         for entry in roster[tier]:
             compose_dir = entry["compose_dir"]
-            compose_service = entry["compose_service"]
             compose_path = REPO_ROOT / "services" / compose_dir / "docker-compose.yml"
             names = _compose_service_names(compose_path)
-            assert compose_service in names, (
-                f"{entry['id']}: compose_service '{compose_service}' "
-                f"not in {compose_path} (found: {sorted(names)})"
-            )
+            listed = entry.get("compose_services") or [entry["compose_service"]]
+            for compose_service in listed:
+                assert compose_service in names, (
+                    f"{entry['id']}: compose service '{compose_service}' "
+                    f"not in {compose_path} (found: {sorted(names)})"
+                )
 
 
-def test_core_has_bus_and_signal_gateway(roster: dict) -> None:
+def test_core_has_bus_and_otel_stack(roster: dict) -> None:
     core_ids = {entry["id"] for entry in roster["core"]}
-    assert CORE_EXPECTED_IDS.issubset(core_ids)
+    assert core_ids == CORE_EXPECTED_IDS
+    stack = next(entry for entry in roster["core"] if entry["id"] == "orion-otel-stack")
+    assert stack["compose_dir"] == "orion-signal-gateway"
+    assert stack["compose_services"] == ["otel-tempo", "otel-collector", "otel-grafana"]
+
+
+def test_compose_file_has_no_gateway_or_bundled_redis() -> None:
+    compose_path = REPO_ROOT / "services" / "orion-signal-gateway" / "docker-compose.yml"
+    names = _compose_service_names(compose_path)
+    assert {"otel-tempo", "otel-collector", "otel-grafana"} <= names
+    assert "orion-signal-gateway" not in names
+    assert "orion-redis" not in names
+    up = (SIGNALS_DIR / "scripts" / "up.sh").read_text(encoding="utf-8")
+    down = (SIGNALS_DIR / "scripts" / "down.sh").read_text(encoding="utf-8")
+    for text in (up, down):
+        assert "orion-signal-gateway" not in text
+        assert "orion-redis" not in text
+        assert "SIGNALS_USE_BUNDLED_REDIS" not in text
 
 
 def test_tier1_has_expected_service_ids(roster: dict) -> None:

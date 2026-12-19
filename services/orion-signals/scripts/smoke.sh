@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Orion Signals mesh smoke checks — bus Redis + signal-gateway HTTP.
+# Orion Signals mesh smoke checks — bus Redis + the trace stack.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,7 +14,8 @@ if [[ -f "${ENV_FILE}" ]]; then
 fi
 
 PROJECT="${PROJECT:-orion-athena}"
-GATEWAY_PORT="${SIGNAL_GATEWAY_HTTP_PORT:-8879}"
+TEMPO_PORT="${TEMPO_HTTP_PORT:-3200}"
+GRAFANA_PORT="${GRAFANA_HTTP_PORT:-3001}"
 BUS_CONTAINER="orion-${PROJECT}-bus-core"
 FAILURES=0
 
@@ -23,7 +24,6 @@ fail() { echo "FAIL: $*" >&2; FAILURES=$((FAILURES + 1)); }
 
 echo "=== Orion Signals smoke (project=${PROJECT}) ==="
 
-# Bus-core Redis ping (if container is running)
 if docker ps --format '{{.Names}}' | grep -qx "${BUS_CONTAINER}"; then
   if docker exec "${BUS_CONTAINER}" redis-cli ping 2>/dev/null | grep -q PONG; then
     pass "bus-core redis ping (${BUS_CONTAINER})"
@@ -34,17 +34,22 @@ else
   echo "SKIP: bus-core container '${BUS_CONTAINER}' not running"
 fi
 
-# Signal gateway HTTP
-if curl -fsS "http://127.0.0.1:${GATEWAY_PORT}/health" >/dev/null 2>&1; then
-  pass "signal-gateway /health (port ${GATEWAY_PORT})"
+if curl -fsS "http://127.0.0.1:${TEMPO_PORT}/ready" >/dev/null 2>&1; then
+  pass "tempo /ready (port ${TEMPO_PORT})"
 else
-  fail "signal-gateway /health (port ${GATEWAY_PORT})"
+  fail "tempo /ready (port ${TEMPO_PORT})"
 fi
 
-if curl -fsS "http://127.0.0.1:${GATEWAY_PORT}/signals/active" >/dev/null 2>&1; then
-  pass "signal-gateway /signals/active (port ${GATEWAY_PORT})"
+if curl -fsS "http://127.0.0.1:${GRAFANA_PORT}/api/health" >/dev/null 2>&1; then
+  pass "grafana /api/health (port ${GRAFANA_PORT})"
 else
-  fail "signal-gateway /signals/active (port ${GATEWAY_PORT})"
+  fail "grafana /api/health (port ${GRAFANA_PORT})"
+fi
+
+if curl -fsS "http://127.0.0.1:8889/metrics" >/dev/null 2>&1; then
+  pass "collector /metrics (port 8889)"
+else
+  fail "collector /metrics (port 8889)"
 fi
 
 echo ""

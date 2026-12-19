@@ -1,6 +1,6 @@
 # Orion chores
 
-Status: the Hub board shipped in PR #5375. This change is the turn: the daily offer, the rank write, the two-hour carry, the draft pull request or the one email, and the temporal row. Marking a card done when the pull request merges is still later.
+Status: the Hub board shipped in PR #5375. The turn shipped in PR #5425: the daily offer, the rank write, the two-hour carry, the draft pull request or the one email, and the temporal row. This change marks a card Done when its stored pull request has merged.
 
 Juniper's ask: a board of GitHub issues in Hub, above People Orion knows. She and Orion can each sort it. Orion's sort leads. Prime decides whether to take one. One a day is strongly encouraged and not required. A yes goes to the tier-1 GPU queue. A chore gets up to two hours, then a pull request. A hard block sends her an email. The choice shows in the temporal record, the inner sky, and the daily letter, and the act is tracked through cortex.
 
@@ -38,10 +38,10 @@ This change:
 - Mind has no Postgres. It POSTs `POST /api/chores/lived` so Hub writes the offer or the refusal. The event is written before the day is stored. The page does not call that route.
 - Adapter `orion/prime/intention_sources/chore.py` on the existing `ADAPTERS` map. Route `chore_pr`. No `order_horizon`. `timeout_sec` on that order is 7200. The schema ceiling on the order and the carry brief moves from 3600 to 7200. The default, and the settings ceiling, stay 3600.
 - The carry prompt tells the existing turn to work in a new worktree, not the primary checkout, for at most two hours, then end with a draft pull request URL or a line that starts with `BLOCKED:`. Hub's deliver path reads only the last non-empty line of that reply. A last line that starts with `BLOCKED:` is a block even when that same line ends with a pull request URL. It sends one email on the existing notification path and moves the card to Blocked. Otherwise a last line that ends with a pull request URL moves the card to In review. A URL earlier in the reply is not this chore's pull request. An unclear last line leaves the card Working and sends no email. No second mail account and no second runner.
-- One temporal kind `chore`, organ `chores`, so the inner sky draws it and the daily letter's organ roundup has a line. Verdicts: offered, refused, taken, review, blocked. No separate letter. Curiosity's issues letter (issue #5340) stays a different letter.
+- One temporal kind `chore`, organ `chores`, so the inner sky draws it and the daily letter's organ roundup has a line. Verdicts: offered, refused, taken, review, blocked, done. No separate letter. Curiosity's issues letter (issue #5340) stays a different letter. `done` is another verdict on the same kind. An older reader that does not know the word drops that one item and keeps the rest of the now.
 - Cortex: Prime's existing `make` act is the choice. The carry's existing run act is the work. No new model verb that only renames those.
 
-Columns on the board, in order: Open, Chosen, Working, In review, Blocked, Done. A yes moves the card to Working. A pull request moves it to In review. A block moves it to Blocked. Done stays empty until a later change marks a merged pull request.
+Columns on the board, in order: Open, Chosen, Working, In review, Blocked, Done. A yes moves the card to Working. A pull request moves it to In review. A block moves it to Blocked. A stored pull request whose GitHub `merged_at` is set moves the card to Done and writes one temporal row, verdict `done`. The card stays on the board in Done after the issue closes. It is not in either saved order, and the page still paints it in that column. A closed pull request that did not merge stays In review. If GitHub cannot be read, the card stays In review. A pull request URL in another repo stays In review and is not written as done. A second read does not write a second row. The page does not send an email for the merge. The check runs on a read of the board. Prime reads it every 15 minutes while intention take-on is on, and waits up to 8 seconds for the answer. The open modal reads it once a minute. If both are quiet, the merge stays unwritten until one of them happens. There is no period loop. One read spends at most 2 seconds asking GitHub about merges, so a slow answer leaves the card In review and the next read asks again.
 
 ## Files likely to touch
 
@@ -67,7 +67,8 @@ This change also touches `orion/chores/turn.py`, `orion/chores/experience.py`, `
 - A chore order's timeout is 7200 even when the promise budget is shorter. Its horizon is about 24 hours, and the adapter has no `order_horizon`.
 - A submitted chore order replaces Orion's list with that issue. A refusal does not.
 - Only the last non-empty line of the reply counts. A last line that starts with `BLOCKED:` sends one email, even when that line also ends with a pull request URL. Otherwise a line that ends with a pull request URL moves the card to In review. A URL quoted earlier does not. An unclear reply does not.
+- A review card moves to Done when GitHub reports `merged_at` on the stored pull request URL. A closed pull request without that timestamp stays In review. A GitHub miss leaves the card In review. A pull request URL in another repo stays In review. The done row is written once. A merged issue that has closed still appears in Done.
 
 ## Recommended next patch
 
-Mark the card done when the draft pull request merges. Do not start that in this change.
+Marking Done is this change. What still waits is a decision, not this patch: issue #5443 (a rank without a yes), issue #5444 (a turn that ends with neither a pull request nor a block), and issue #5457 (whether a promise's GPU lease should match a chore's). The first live turn is issue #5450. Checking that the pull request belongs to this repo and to the issue is issue #5447.

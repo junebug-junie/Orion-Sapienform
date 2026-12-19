@@ -23,10 +23,9 @@ if [[ -z "${ORION_BUS_URL:-}" ]]; then
 fi
 
 TIER_ARG="${1:-${SIGNALS_TIER:-core}}"
-SIGNALS_USE_BUNDLED_REDIS="${SIGNALS_USE_BUNDLED_REDIS:-false}"
 PROJECT="${PROJECT:-orion-athena}"
 
-export ORION_BUS_URL PROJECT NODE_NAME SIGNAL_GATEWAY_HTTP_PORT
+export ORION_BUS_URL PROJECT NODE_NAME
 
 mapfile -t SERVICE_LINES < <(
   python3 - "${ROSTER_FILE}" "${TIER_ARG}" <<'PY'
@@ -80,12 +79,18 @@ else:
                 entries.append(entry)
 
 for entry in entries:
+    services = entry.get("compose_services") or [entry["compose_service"]]
+    if isinstance(services, str):
+        services = [services]
+    if not services:
+        sys.stderr.write(f"ERROR: {entry.get('id')} has no compose service\n")
+        sys.exit(1)
     print(
         "\t".join(
             [
                 entry["id"],
                 entry["compose_dir"],
-                entry["compose_service"],
+                " ".join(str(name) for name in services),
             ]
         )
     )
@@ -128,40 +133,10 @@ compose_up() {
 }
 
 for line in "${SERVICE_LINES[@]}"; do
-  IFS=$'\t' read -r svc_id compose_dir compose_service <<<"${line}"
-
-  if [[ "${svc_id}" == "orion-signal-gateway" ]]; then
-    if [[ "${SIGNALS_USE_BUNDLED_REDIS}" == "true" ]]; then
-      compose_up "${compose_dir}" \
-        orion-redis \
-        otel-tempo \
-        otel-collector \
-        otel-grafana \
-        orion-signal-gateway
-      STARTED+=("orion-signal-gateway (+ bundled redis, otel stack)")
-    else
-      compose_up "${compose_dir}" otel-tempo
-      compose_up "${compose_dir}" otel-collector otel-grafana
-      gateway_env="${REPO_ROOT}/services/${compose_dir}/.env"
-      gateway_compose="${REPO_ROOT}/services/${compose_dir}/docker-compose.yml"
-      gateway_cmd=(docker compose)
-      if [[ -f "${gateway_env}" ]]; then
-        gateway_cmd+=(--env-file "${gateway_env}")
-      else
-        echo "WARN: missing ${gateway_env} — run scripts/sync_local_env_from_example.py or copy .env_example" >&2
-      fi
-      if [[ -f "${ENV_FILE}" ]]; then
-        gateway_cmd+=(--env-file "${ENV_FILE}")
-      fi
-      gateway_cmd+=(-f "${gateway_compose}" up -d --no-deps orion-signal-gateway)
-      echo "→ docker compose -f services/${compose_dir}/docker-compose.yml up -d --no-deps orion-signal-gateway"
-      "${gateway_cmd[@]}"
-      STARTED+=("orion-signal-gateway (+ otel stack, no bundled redis)")
-    fi
-  else
-    compose_up "${compose_dir}" "${compose_service}"
-    STARTED+=("${svc_id} (${compose_service})")
-  fi
+  IFS=$'\t' read -r svc_id compose_dir compose_services <<<"${line}"
+  read -r -a svc_arr <<<"${compose_services}"
+  compose_up "${compose_dir}" "${svc_arr[@]}"
+  STARTED+=("${svc_id} (${compose_services})")
 done
 
 echo ""

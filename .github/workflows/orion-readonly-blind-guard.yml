@@ -19,6 +19,14 @@ on:
       - 'tests/test_orion_readonly_personality_choice_grant_sql.py'
       - 'tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py'
       - 'scripts/check_orion_readonly_blind_live.py'
+      - 'scripts/pg_query_target.py'
+      - 'scripts/apply_orion_readonly_grant.py'
+      - 'scripts/run_orion_readonly_blind_between_deploys.py'
+      - 'scripts/install_orion_readonly_blind_gate_cron.sh'
+      - 'scripts/hooks/session_start_readonly_grants.py'
+      - 'tests/test_apply_orion_readonly_grant.py'
+      - 'tests/test_orion_readonly_blind_between_deploys.py'
+      - 'tests/test_session_start_readonly_grants.py'
       - 'scripts/check_orion_readonly_view_live.py'
       - 'tests/test_orion_readonly_view_deploy_pg.py'
       - 'tests/test_cortex_routing_census_view_pg.py'
@@ -85,8 +93,12 @@ jobs:
       - name: Choice view shape and rows
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_personality_choice_grant_sql.py
       # Camera-id identity and Orion's GPU queue: views only, the tables closed again (issues #5360, #4286).
+      # The same file holds the camera-naming view (issue #5374), which is not applied on the live database.
       - name: Vision identity and GPU lease views against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py
+      # Between deploys: the log line, the grant wrapper, and the session-start text (issue #4921). No database.
+      - name: Blind gate between deploys, grant wrapper, session start
+        run: python -m pytest -q -p no:cacheprovider tests/test_orion_readonly_blind_between_deploys.py tests/test_apply_orion_readonly_grant.py tests/test_session_start_readonly_grants.py
       # The post-pull view step's real psql path (apply on stdin, column read, SELECT as orion_readonly), #4236.
       - name: Read-only view deploy step against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_view_deploy_pg.py

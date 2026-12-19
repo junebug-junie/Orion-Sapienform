@@ -260,6 +260,97 @@ async def test_harness_runner_fcc_served_model_defaults_none_when_discovery_abse
     result = await HarnessRunner(AsyncMock(), fcc_runner=_mock_fcc_runner).run(request)
 
     assert result.fcc_served_model is None
+    assert result.session_continuation is None
+
+
+@pytest.mark.asyncio
+async def test_harness_runner_keeps_session_continuation_from_final_and_error() -> None:
+    """A killed turn often has an empty draft. That return path must still carry the record."""
+
+    async def _continued(**_: Any) -> AsyncIterator[dict[str, Any]]:
+        yield {
+            "type": "final",
+            "llm_response": "picked up",
+            "metadata": {
+                "exit_code": 0,
+                "session_continuation": {
+                    "requested_session_id": "sid-asked",
+                    "reported_session_id": "sid-asked",
+                    "continued": True,
+                    "resume_requested": True,
+                    "result_is_error": False,
+                    "resume_key": "run-cont",
+                    "generation": 0,
+                    "reason": "resumed_after_running",
+                    "resumes": 1,
+                    "plan_session_id": "sid-asked",
+                    "drives": 1,
+                },
+            },
+        }
+
+    async def _killed(**_: Any) -> AsyncIterator[dict[str, Any]]:
+        yield {
+            "type": "error",
+            "error": "claude exited with code -9",
+            "error_code": "fcc_nonzero_exit",
+            "llm_response": "",
+            "metadata": {
+                "exit_code": -9,
+                "session_continuation": {
+                    "requested_session_id": "sid-asked",
+                    "reported_session_id": None,
+                    "continued": False,
+                    "resume_requested": True,
+                    "result_is_error": None,
+                    "resume_key": "run-cont",
+                    "generation": 0,
+                    "reason": "resumed_after_running",
+                    "resumes": 1,
+                    "plan_session_id": "sid-asked",
+                    "drives": 1,
+                },
+            },
+        }
+
+    def _request(corr: str) -> HarnessRunRequestV1:
+        return HarnessRunRequestV1(
+            correlation_id=corr,
+            thought_event=make_thought(),
+            user_message="hello",
+            permissions=ContextExecPermissionV1(),
+            answer_contract=AnswerContract(),
+        )
+
+    continued = await HarnessRunner(AsyncMock(), fcc_runner=_continued).run(_request("c-continued"))
+    killed = await HarnessRunner(AsyncMock(), fcc_runner=_killed).run(_request("c-killed"))
+    assert continued.session_continuation == {
+        "requested_session_id": "sid-asked",
+        "reported_session_id": "sid-asked",
+        "continued": True,
+        "resume_requested": True,
+        "result_is_error": False,
+        "resume_key": "run-cont",
+        "generation": 0,
+        "reason": "resumed_after_running",
+        "resumes": 1,
+        "plan_session_id": "sid-asked",
+        "drives": 1,
+    }
+    assert killed.draft_text == ""
+    assert killed.session_continuation == {
+        "requested_session_id": "sid-asked",
+        "reported_session_id": None,
+        "continued": False,
+        "resume_requested": True,
+        "result_is_error": None,
+        "resume_key": "run-cont",
+        "generation": 0,
+        "reason": "resumed_after_running",
+        "resumes": 1,
+        "plan_session_id": "sid-asked",
+        "drives": 1,
+    }
 
 
 @pytest.mark.asyncio

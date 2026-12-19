@@ -5677,11 +5677,12 @@ class CuriosityInvestigation:
         exists = bool(entry_id) and await self._self_concept_entry_exists(entry_id)
         prior = await self._self_concept_content(entry_id) if exists else None
         if exists and prior is None:
+            # The row is there and the text is not. definition_retest keeps the
+            # link and says unreadable, instead of collapsing to no_prior (#5415).
             logger.info(
                 "curiosity_self_definition_prior_unreadable rendered=%s entry=%s",
                 rendered, entry_id,
             )
-            exists = False
         elif rendered and not exists:
             logger.info(
                 "curiosity_self_definition_prior_unmirrored rendered=%s entry=%s",

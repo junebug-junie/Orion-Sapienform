@@ -83,6 +83,12 @@ services:
       # governor runs the sync now. Mounted at the same absolute host path as before
       # (network_mode: host means no path translation needed).
       - ${HUB_ORION_FCC_SANDBOX_HOST:-/mnt/orion-fcc}:/mnt/orion-fcc:ro
+      # The one directory Hub may write under the sandbox host tree:
+      # <sandbox>/attachments, and nothing else there (issue #4358). The
+      # governor Reads the same files at /mnt/orion-fcc/attachments. The
+      # container path is not under /mnt/orion-fcc, so the sandbox tree
+      # stays read-only. Same method as the shelf mount below.
+      - ${HUB_SANDBOX_ATTACHMENTS_HOST:-/mnt/orion-fcc/attachments}:/var/lib/orion/sandbox-attachments
       # Shelf files written when a read retains text (orion/reference_library/route.py).
       # Same host directory the harness reads at /mnt/orion-fcc/reference-library.
       # Not mounted under /mnt/orion-fcc here: that tree stays read-only in Hub.
@@ -142,6 +148,8 @@ services:
       - PGAPPNAME=orion-hub
       # Swing B: same projects root the governor uses (orion/dig/project.py).
       - ORION_PROJECTS_ROOT=${ORION_PROJECTS_ROOT:-/mnt/orion-fcc/projects}
+      # Writable mount of /mnt/orion-fcc/attachments. Not the sandbox tree.
+      - HUB_ATTACHMENT_STAGING_DIR=${HUB_ATTACHMENT_STAGING_DIR:-/var/lib/orion/sandbox-attachments}
       # Orion's own GitHub identity. gh prefers GH_TOKEN over any login file.
       - ORION_GITHUB_TOKEN=${ORION_GITHUB_TOKEN:-}
       - GH_TOKEN=${ORION_GITHUB_TOKEN:-}

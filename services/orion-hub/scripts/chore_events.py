@@ -29,9 +29,16 @@ INSERT INTO temporal_self_event (
 """
 
 
+def _utc_iso(when: datetime) -> str:
+    aware = when.astimezone(timezone.utc) if when.tzinfo else when.replace(tzinfo=timezone.utc)
+    return aware.isoformat().replace("+00:00", "Z")
+
+
 def write_chore_event(*, issue: int, verdict: str, day: str, occurred_at: datetime,
                       act_id: Optional[str] = None, pr_url: Optional[str] = None,
                       label: Optional[str] = None,
+                      merged_at: Optional[str] = None,
+                      noticed_at: Optional[datetime] = None,
                       writer: Optional[Callable[[dict[str, Any]], bool]] = None) -> bool:
     body = {
         "event_id": event_id(day, issue, verdict),
@@ -41,7 +48,10 @@ def write_chore_event(*, issue: int, verdict: str, day: str, occurred_at: dateti
         "subject_ref": SUBJECT_REF,
         "label": label or f"{verdict} issue #{int(issue)}",
         "verdict": verdict,
-        "payload": payload(issue=issue, verdict=verdict, day=day, act_id=act_id, pr_url=pr_url),
+        "payload": payload(
+            issue=issue, verdict=verdict, day=day, act_id=act_id, pr_url=pr_url,
+            merged_at=merged_at,
+            noticed_at=_utc_iso(noticed_at) if noticed_at is not None else None),
     }
     if writer is not None:
         try:

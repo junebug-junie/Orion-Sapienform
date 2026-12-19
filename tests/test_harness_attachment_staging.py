@@ -19,6 +19,7 @@ import pytest
 
 from orion.harness.attachment_staging import (
     StagedAttachment,
+    attachments_the_governor_can_open,
     describe_for_prompt,
     prune_staging,
     stage_attachments,
@@ -84,6 +85,159 @@ def test_stages_outside_the_repo_checkout(store, sandbox):
     staged = Path(out[0].path)
     assert (sandbox / "repo") not in staged.parents
     assert staged.is_relative_to(sandbox / "attachments")
+
+
+def test_hub_writes_the_writable_mount_and_reports_the_sandbox_path(store, tmp_path, monkeypatch):
+    """The sandbox tree stays read-only in Hub. Bytes go to the other mount.
+
+    The path on the result is the one the governor opens. Prune removes the
+    write directory, which is the only one Hub can delete.
+    """
+    from datetime import datetime, timezone
+
+    from orion.harness.attachment_staging import DAYDREAM
+
+    sandbox = tmp_path / "sandbox"
+    writable = tmp_path / "writable"
+    sandbox.mkdir()
+    writable.mkdir()
+    monkeypatch.setenv("HARNESS_ATTACHMENT_SANDBOX_ROOT", str(sandbox))
+    monkeypatch.delenv("HUB_ATTACHMENT_STAGING_DIR", raising=False)
+    out = stage_attachments(
+        [ref()], correlation_id="corr-1", source_dir=store, write_root=writable,
+    )
+    staged = Path(out[0].path)
+    assert staged == sandbox / "attachments" / "corr-1" / f"{SHA_A}.png"
+    assert not staged.exists()
+    written = writable / "corr-1" / f"{SHA_A}.png"
+    assert written.is_file()
+    assert written.read_bytes() == (store / f"{SHA_A}.bin").read_bytes()
+
+    sha = "c" * 64
+    percept = stage_attachments(
+        [{"kind": "percept", "sha256": sha, "mime": "image/png",
+          "frames_expire_at": "2026-11-18T12:00:00+00:00", "origin": "daydream",
+          "painted_at": "2026-11-18T11:00:00+00:00"}],
+        correlation_id="corr-p",
+        write_root=writable,
+        fetch=lambda _s: b"\x89PNG-bytes",
+        now=datetime(2026, 11, 18, 11, 30, tzinfo=timezone.utc),
+    )
+    assert percept[0].source == DAYDREAM
+    assert Path(percept[0].path) == sandbox / "attachments" / "corr-p" / f"{sha}.png"
+    assert (writable / "corr-p" / f"{sha}.png").read_bytes() == b"\x89PNG-bytes"
+    assert not Path(percept[0].path).exists()
+
+    prune_staging("corr-1", write_root=writable)
+    prune_staging("corr-p", write_root=writable)
+    assert not (writable / "corr-1").exists()
+    assert not (writable / "corr-p").exists()
+
+
+def test_a_production_write_counts_when_the_governor_path_is_that_file(store, tmp_path, monkeypatch):
+    """A symlink stands in for the bind mount: two paths, one inode.
+
+    Production calls pass neither root nor write_root. The result stays only
+    when the path the governor is told is the file just written.
+    """
+    import orion.harness.attachment_staging as staging
+
+    sandbox = tmp_path / "sandbox"
+    mount = tmp_path / "mount"
+    sandbox.mkdir()
+    mount.mkdir()
+    (sandbox / "attachments").symlink_to(mount)
+    monkeypatch.setenv("HARNESS_ATTACHMENT_SANDBOX_ROOT", str(sandbox))
+    monkeypatch.setattr(staging, "HUB_STAGING_MOUNT", str(mount))
+    monkeypatch.setenv("HUB_ATTACHMENT_STAGING_DIR", str(mount))
+    out = stage_attachments([ref()], correlation_id="corr-1", source_dir=store)
+    reported = Path(out[0].path)
+    written = mount / "corr-1" / f"{SHA_A}.png"
+    assert reported == sandbox / "attachments" / "corr-1" / f"{SHA_A}.png"
+    assert reported.stat().st_ino == written.stat().st_ino
+    assert reported.stat().st_dev == written.stat().st_dev
+    assert reported.read_bytes() == written.read_bytes()
+
+
+def test_a_production_write_the_governor_cannot_see_is_not_counted(store, tmp_path, monkeypatch):
+    """Two disks. The bytes land. The result is empty, so the turn says missing."""
+    import orion.harness.attachment_staging as staging
+
+    sandbox = tmp_path / "sandbox"
+    mount = tmp_path / "mount"
+    sandbox.mkdir()
+    mount.mkdir()
+    monkeypatch.setenv("HARNESS_ATTACHMENT_SANDBOX_ROOT", str(sandbox))
+    monkeypatch.setattr(staging, "HUB_STAGING_MOUNT", str(mount))
+    monkeypatch.setenv("HUB_ATTACHMENT_STAGING_DIR", str(mount))
+    assert stage_attachments([ref()], correlation_id="corr-1", source_dir=store) == []
+    written = mount / "corr-1" / f"{SHA_A}.png"
+    assert written.is_file()
+    assert written.read_bytes() == (store / f"{SHA_A}.bin").read_bytes()
+    assert not (sandbox / "attachments").exists()
+
+    reported_dir = sandbox / "attachments" / "corr-2"
+    reported_dir.mkdir(parents=True)
+    (reported_dir / f"{SHA_A}.png").write_bytes(b"not-the-picture")
+    assert stage_attachments([ref()], correlation_id="corr-2", source_dir=store) == []
+    assert (reported_dir / f"{SHA_A}.png").read_bytes() == b"not-the-picture"
+    assert (mount / "corr-2" / f"{SHA_A}.png").read_bytes() == (store / f"{SHA_A}.bin").read_bytes()
+
+
+def test_the_governor_drops_a_path_it_cannot_open(tmp_path, caplog):
+    """The motor prompt is built in the governor. A missing file must not be named."""
+    import logging
+
+    present = tmp_path / "here.png"
+    present.write_bytes(b"png")
+    missing = tmp_path / "gone.png"
+    items = [
+        {"path": str(present)},
+        {"path": str(missing)},
+        {"path": ""},
+    ]
+    with caplog.at_level(logging.ERROR, logger="orion.harness.attachment-staging"):
+        kept = attachments_the_governor_can_open(items, correlation_id="corr-g")
+    assert kept == [items[0]]
+    assert "staged path missing" in caplog.text
+    assert str(missing) in caplog.text
+    assert caplog.text.count("staged path missing") == 1
+
+
+def test_the_governor_prompt_checks_the_path_before_it_is_named():
+    text = (Path(__file__).resolve().parents[1] / "orion/harness/runner.py").read_text(encoding="utf-8")
+    call = text.find("attachments_the_governor_can_open")
+    build = text.find("prompt = build_harness_prompt(")
+    assert call != -1 and build != -1 and call < build
+
+
+def test_a_staging_dir_inside_the_sandbox_is_refused(store, tmp_path, monkeypatch):
+    """A writable path under the sandbox tree would let Hub write .git."""
+    sandbox = tmp_path / "sandbox"
+    sandbox.mkdir()
+    monkeypatch.setenv("HARNESS_ATTACHMENT_SANDBOX_ROOT", str(sandbox))
+    (sandbox / "repo").mkdir()
+    monkeypatch.setenv("HUB_ATTACHMENT_STAGING_DIR", str(sandbox / "repo"))
+    assert stage_attachments([ref()], correlation_id="corr-1", source_dir=store) == []
+    assert not (sandbox / "attachments").exists()
+    assert list((sandbox / "repo").iterdir()) == []
+
+    monkeypatch.setenv("HUB_ATTACHMENT_STAGING_DIR", "attachments")
+    assert stage_attachments([ref()], correlation_id="corr-2", source_dir=store) == []
+    assert not (sandbox / "attachments").exists()
+
+    missing = tmp_path / "missing-mount"
+    monkeypatch.setenv("HUB_ATTACHMENT_STAGING_DIR", str(missing))
+    assert stage_attachments([ref()], correlation_id="corr-3", source_dir=store) == []
+    assert not missing.exists()
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setenv("HUB_ATTACHMENT_STAGING_DIR", str(elsewhere))
+    assert stage_attachments([ref()], correlation_id="corr-4", source_dir=store) == []
+    assert list(elsewhere.iterdir()) == []
+    prune_staging("corr-1")
+    assert (sandbox / "repo").is_dir()
 
 
 @pytest.mark.parametrize(

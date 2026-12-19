@@ -660,7 +660,6 @@ let chatTurnTimer = null;
   const LS_MEMORY_GRAPH_BRIDGE_MAX_TURNS = 'orion_memory_graph_bridge_max_turns';
   let memoryGraphBridgeDraftViz = null;
   let memoryGraphBridgeDraftForm = null;
-  let organSignalsGraphCtl = null;
   const RECALL_CANARY_PROFILE_STORAGE_KEY = 'orion_recall_canary_profile_v1';
 
   // Controls
@@ -744,8 +743,6 @@ let chatTurnTimer = null;
   const memoryPanel = document.getElementById("memory");
   const mindTabButton = document.getElementById("mindTabButton");
   const mindPanel = document.getElementById("mind");
-  const signalsTabButton = document.getElementById("signalsTabButton");
-  const signalsPanel = document.getElementById("signals");
   const mindHoursInput = document.getElementById("mindHoursInput");
   const mindRefreshButton = document.getElementById("mindRefreshButton");
   const mindFilterOk = document.getElementById("mindFilterOk");
@@ -1088,9 +1085,6 @@ let chatTurnTimer = null;
     if (tabKey === "mind" && !mindPanel) {
       effectiveTab = "hub";
     }
-    if (tabKey === "signals" && !signalsPanel) {
-      effectiveTab = "hub";
-    }
     if (tabKey === "substrate-atlas" && !substrateAtlasPanel) {
       effectiveTab = "hub";
     }
@@ -1160,7 +1154,6 @@ let chatTurnTimer = null;
     const isDevSessions = effectiveTab === "dev-sessions";
     const isBodyEconomy = effectiveTab === "body-economy";
     const isMind = effectiveTab === "mind";
-    const isSignals = effectiveTab === "signals";
     const isCollapseMirror = effectiveTab === "collapse-mirror";
     const isAiTown = effectiveTab === "ai-town";
     const isAttentionOrgan = effectiveTab === "attention-organ";
@@ -1290,15 +1283,6 @@ let chatTurnTimer = null;
       mindPanel.classList.toggle("hidden", !isMind);
       if (isMind) {
         refreshMindRuns();
-      }
-    }
-    if (signalsPanel) {
-      signalsPanel.classList.toggle("hidden", !isSignals);
-      if (isSignals && window.OrionOrganSignalsGraphUI) {
-        const ctl = ensureOrganSignalsGraph();
-        if (ctl && typeof ctl.refresh === "function") {
-          ctl.refresh();
-        }
       }
     }
     if (pressurePanel) {
@@ -1444,9 +1428,6 @@ let chatTurnTimer = null;
     }
     if (mindTabButton) {
       styleTabButton(mindTabButton, isMind);
-    }
-    if (signalsTabButton) {
-      styleTabButton(signalsTabButton, isSignals);
     }
     if (pressureAnalyticsTabButton) {
       styleTabButton(pressureAnalyticsTabButton, isPressure);
@@ -2075,8 +2056,6 @@ let chatTurnTimer = null;
       setActiveTab("memory");
     } else if (h === "#mind" && mindPanel && mindTabButton) {
       setActiveTab("mind");
-    } else if (h === "#signals" && signalsPanel && signalsTabButton) {
-      setActiveTab("signals");
     } else if (h === "#collapse-mirror" && collapseMirrorPanel && collapseMirrorTabButton) {
       setActiveTab("collapse-mirror");
     } else if (h === "#ai-town" && aiTownPanel && aiTownTabButton) {
@@ -8472,44 +8451,6 @@ let chatTurnTimer = null;
     }
   }
 
-  function ensureOrganSignalsGraph() {
-    if (!window.OrionOrganSignalsGraphUI) {
-      return null;
-    }
-    if (organSignalsGraphCtl) {
-      return organSignalsGraphCtl;
-    }
-    const cyHost = document.getElementById("organSignalsCyHost");
-    if (!cyHost) {
-      return null;
-    }
-    organSignalsGraphCtl = window.OrionOrganSignalsGraphUI.attach({
-      apiBaseUrl: API_BASE_URL,
-      cyHost,
-      statusEl: document.getElementById("organSignalsStatus"),
-      detailEl: document.getElementById("organSignalsDetail"),
-      refreshBtn: document.getElementById("organSignalsRefreshBtn"),
-      autoRefreshCheckbox: document.getElementById("organSignalsAutoRefresh"),
-      layerFilterEl: document.getElementById("organ-signals-layer-filter"),
-    });
-    return organSignalsGraphCtl;
-  }
-
-  function openOrganSignalsForCorrelation(correlationId) {
-    const corr = String(correlationId || '').trim();
-    if (!corr) return;
-    const url = new URL(window.location.href);
-    url.searchParams.set('correlation_id', corr);
-    url.hash = '#signals';
-    history.pushState(null, '', `${url.pathname}${url.search}${url.hash}`);
-    setActiveTab('signals');
-    const ctl = ensureOrganSignalsGraph();
-    if (ctl && typeof ctl.refresh === 'function') {
-      ctl.refresh();
-    }
-  }
-  window.OrionHubOpenOrganSignals = openOrganSignalsForCorrelation;
-
   function closeMemoryGraphBridgeModal() {
     if (!memoryGraphBridgeModal) return;
     memoryGraphBridgeAnchorDiv = null;
@@ -13793,13 +13734,6 @@ let chatTurnTimer = null;
         event.preventDefault();
         setActiveTab("mind");
         history.replaceState(null, "", "#mind");
-      });
-    }
-    if (signalsTabButton && signalsPanel) {
-      signalsTabButton.addEventListener("click", (event) => {
-        event.preventDefault();
-        setActiveTab("signals");
-        history.replaceState(null, "", "#signals");
       });
     }
     if (pressureAnalyticsTabButton && pressurePanel) {

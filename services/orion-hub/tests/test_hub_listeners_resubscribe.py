@@ -23,7 +23,6 @@ from scripts import (
     embodiment_outcome_cache,
     notification_cache,
     physical_body_presence,
-    signals_inspect_cache,
     vision_frame_cache,
 )
 
@@ -78,7 +77,7 @@ def _fast_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
     fast = functools.partial(resilience.run_subscription, max_backoff_sec=0.01)
     for module in (
         biometrics_cache, cognition_trace_cache, curiosity_investigation,
-        embodiment_outcome_cache, notification_cache, physical_body_presence, signals_inspect_cache,
+        embodiment_outcome_cache, notification_cache, physical_body_presence,
         vision_frame_cache,
     ):
         monkeypatch.setattr(module, "run_subscription", fast, raising=False)
@@ -96,7 +95,6 @@ def _cache_case(module, cls_name, handler_attr, loop_attr, **attrs):
 
 CASES = [
     ("hub.cognition_trace_cache", _cache_case(cognition_trace_cache, "CognitionTraceCache", "_handle_message", "_run", subscribe_channel="orion:cognition:trace"), ("orion:cognition:trace",), False, "message"),
-    ("hub.signals_inspect_cache", _cache_case(signals_inspect_cache, "SignalsInspectCache", "_handle_message", "_run", subscribe_pattern="orion:signals:*"), ("orion:signals:*",), True, "pmessage"),
     ("hub.embodiment_outcome_cache", _cache_case(embodiment_outcome_cache, "EmbodimentOutcomeCache", "_handle_message", "_run", channel="orion:embodiment:outcome"), ("orion:embodiment:outcome",), False, "message"),
     ("hub.physical_body_presence", _cache_case(physical_body_presence, "PhysicalBodyPresenceCache", "_handle_message", "_run", state_channel="orion:physical_body:state", outcome_channel="orion:physical_body:outcome"), ("orion:physical_body:state", "orion:physical_body:outcome"), False, "message"),
     ("hub.biometrics_cache", _cache_case(biometrics_cache, "BiometricsCache", "_handle_message", "_run"), ("orion:biometrics:summary", "orion:biometrics:induction", "orion:biometrics:cluster"), False, "message"),

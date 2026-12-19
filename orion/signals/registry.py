@@ -236,9 +236,8 @@ ORGAN_REGISTRY: Dict[str, OrionOrganRegistryEntry] = {
         causal_parent_organs=["hub"],
         bus_channels=[
             "orion:memory:turn:persisted",
-            "orion:signals:memory_consolidation",
         ],
-        notes=["Logprob turn change appraisal substrate perturbation."],
+        notes=["Turn change appraisal stays on spark_meta. The organ-signal publish is retired."],
     ),
     "journaler": OrionOrganRegistryEntry(
         organ_id="journaler",

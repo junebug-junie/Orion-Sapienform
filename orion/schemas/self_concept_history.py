@@ -35,7 +35,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_serializer
 SelfConceptHistoryProducer = Literal["layer3_reflect", "self_atlas_cluster", "curiosity_self_inquiry", "core_page_fold"]
 # Only concept_id self:definition sets this. NULL means the writer never adopted the field
 # (older rows, core pages, lived answers, the hand-written anchor).
-RetestOutcome = Literal["moved", "unchanged", "no_prior"]
+# "unreadable": the rendered row exists but its text could not be read. The
+# prior_entry_id stays, so the link is not dropped. A missing row stays no_prior.
+# Text column, no CHECK: a writer that has not adopted the word refuses the row.
+RetestOutcome = Literal["moved", "unchanged", "no_prior", "unreadable"]
 
 
 def _utc_now() -> datetime:

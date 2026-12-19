@@ -613,18 +613,6 @@ class Settings(BaseSettings):
     )
     # GPU lane labels: derived from the GPU pool's live state (stage 5.5), no env keys.
 
-    # --- Organ signal gateway inspect (Phase 2b Hub) ---
-    SIGNALS_INSPECT_ENABLED: bool = Field(default=True, alias="SIGNALS_INSPECT_ENABLED")
-    SIGNALS_INSPECT_SUBSCRIBE_PATTERN: str = Field(
-        default="orion:signals:*",
-        alias="SIGNALS_INSPECT_SUBSCRIBE_PATTERN",
-    )
-    SIGNALS_INSPECT_WINDOW_SEC: float = Field(default=45.0, alias="SIGNALS_INSPECT_WINDOW_SEC")
-    SIGNALS_TRACE_CACHE_ENABLED: bool = Field(default=True, alias="SIGNALS_TRACE_CACHE_ENABLED")
-    TRACE_CACHE_MAX_TRACES: int = Field(default=200, alias="TRACE_CACHE_MAX_TRACES")
-    TRACE_CACHE_TTL_SEC: float = Field(default=300.0, alias="TRACE_CACHE_TTL_SEC")
-    TRACE_CACHE_MAX_SIGNALS_PER_TRACE: int = Field(default=64, alias="TRACE_CACHE_MAX_SIGNALS_PER_TRACE")
-
     # --- Cognition trace cache (Runtime Trace Nexus A4) ---
     COGNITION_TRACE_CACHE_ENABLED: bool = Field(default=True, alias="COGNITION_TRACE_CACHE_ENABLED")
     COGNITION_TRACE_CACHE_MAX: int = Field(default=200, alias="COGNITION_TRACE_CACHE_MAX")

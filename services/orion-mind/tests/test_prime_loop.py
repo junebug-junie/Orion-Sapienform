@@ -652,6 +652,15 @@ def test_the_dashboard_read_has_its_own_longer_timeout():
     assert default_get.__defaults__ == (4.0,)  # the move check keeps the short timeout
 
 
+def test_the_chore_board_read_has_its_own_longer_timeout():
+    default_get = PrimeRuntime.__init__.__kwdefaults__["get_json"]
+    rt = PrimeRuntime(settings=SETTINGS, bus=Bus(), llm=LLM(MOVE))
+    assert rt.get_json_chore.func is default_get
+    assert rt.get_json_chore.keywords == {"timeout": 8.0}
+    injected = runtime(answer=MOVE)
+    assert injected.get_json_chore is injected.get_json
+
+
 # --- reliability (2026-11-03): seat wait, no-model tries, the starved route ----------------------
 
 NO_SEAT = (None, "empty_llm_response", {"gateway_error": {"error": "gpu_pool_unavailable", "reason": "deadline",

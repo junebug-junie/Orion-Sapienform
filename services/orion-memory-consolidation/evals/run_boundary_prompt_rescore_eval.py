@@ -208,8 +208,8 @@ _SIGNIFICANT = {"TOPIC", "STANCE", "REPAIR"}
 def consumer_flags(sc: dict[str, Any]) -> dict[str, bool]:
     """Per-turn decisions the live consumers of the SAME classify call make from the first pass.
 
-    Thresholds are the live defaults: turn_change signal (worker._maybe_publish_turn_change_signal:
-    novelty >= 0.65 and confidence >= 0.15), consolidation_gate substantive_shift (shift in
+    Thresholds are the classify defaults: novelty >= 0.65 and confidence >= 0.15
+    (the old organ-signal publish used these floors; that publish is gone), consolidation_gate substantive_shift (shift in
     TOPIC/STANCE/REPAIR and novelty >= 0.35), recall_skip_gate (novelty < 0.25 floor; a significant
     shift with novelty >= 0.35 blocks the skip), retrieval_intent (REPAIR -> open_loop, STANCE ->
     relational, both at novelty >= 0.35), should_session_reappraise (margin 0.15), the

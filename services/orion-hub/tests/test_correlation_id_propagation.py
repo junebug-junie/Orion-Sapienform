@@ -4,11 +4,10 @@ Manual staging verification checklist (one live ``chat_general`` turn):
 
 1. Hub chat response ``correlation_id`` / ``trace_linkage.correlation_id``
 2. ``CognitionTracePayload`` envelope on bus (``orion:cognition:trace`` log)
-3. ``orion:signals:cortex_exec`` run signal ``source_event_id``
-4. ``GET /api/cognition/trace/{id}``
-5. ``GET /api/signals/correlation/{id}``
+3. ``GET /api/cognition/trace/{id}``
+4. ``GET /api/signals/correlation/{id}`` (cognition-trace fallback)
 
-All five must resolve the same canonical correlation id.
+These must resolve the same canonical correlation id. The organ-signal bus is retired.
 """
 from __future__ import annotations
 

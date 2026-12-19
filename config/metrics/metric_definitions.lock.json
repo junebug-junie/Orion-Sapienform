@@ -5,8 +5,8 @@
     "change_count": 3,
     "high_severity_count": 2,
     "changes": [
-      "high   routing_changed metric://bus_channel/orion-signal-gateway/orion:signals (declared_consumers: ['*'] -> ['*', 'orion-cortex-exec', 'orion-hub'])",
-      "high   routing_changed metric://bus_channel/orion-signal-gateway/orion:signals:* (declared_consumers: ['*'] -> ['*', 'orion-cortex-exec', 'orion-hub', 'orion-spark-concep\u2026)",
+      "high   routing_changed metric://bus_channel/orion-signal-gateway/orion:signals (declared_consumers: ['*'] -> ['*', 'orion-hub'])",
+      "high   routing_changed metric://bus_channel/orion-signal-gateway/orion:signals:* (declared_consumers: ['*'] -> ['*', 'orion-hub'])",
       "medium added metric://bus_channel/orion-memory-consolidation/orion:signals:memory_consolidation"
     ]
   },
@@ -3168,7 +3168,6 @@
       ],
       "declared_consumers": [
         "*",
-        "orion-cortex-exec",
         "orion-hub"
       ],
       "notes": "kind=event stability=experimental",
@@ -3181,9 +3180,7 @@
       ],
       "declared_consumers": [
         "*",
-        "orion-cortex-exec",
-        "orion-hub",
-        "orion-spark-concept-induction"
+        "orion-hub"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"

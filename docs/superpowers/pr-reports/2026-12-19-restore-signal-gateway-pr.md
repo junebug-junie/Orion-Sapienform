@@ -126,7 +126,7 @@ docker compose config (services/orion-signal-gateway/docker-compose.yml and serv
 After merge and `git pull` on the primary checkout (or targeted deploy with Juniper's yes):
 
 ```bash
-scripts/safe_docker_build.sh orion-signal-gateway up -d --build
+scripts/safe_docker_build.sh orion-signal-gateway up -d --build --no-deps orion-signal-gateway
 scripts/safe_docker_build.sh orion-hub up -d --build
 scripts/safe_docker_build.sh orion-memory-consolidation up -d --build
 ```

@@ -6647,8 +6647,15 @@ async def api_signals_active() -> Dict[str, Any]:
 
     cache = getattr(hub_main, "signals_inspect_cache", None)
     if cache is None or not cache.enabled:
-        return {"as_of": datetime.now(timezone.utc).isoformat(), "signals": {}, "layers": {}}
+        return {
+            "as_of": datetime.now(timezone.utc).isoformat(),
+            "cache_status": "unavailable" if cache is None else "disabled",
+            "window_sec": getattr(cache, "window_sec", None),
+            "signals": {},
+            "layers": {},
+        }
     body = await cache.get_active()
+    body["cache_status"] = "running"
     signals = body.get("signals") if isinstance(body.get("signals"), dict) else {}
     body["layers"] = {oid: organ_layer(oid) for oid in signals}
     return body

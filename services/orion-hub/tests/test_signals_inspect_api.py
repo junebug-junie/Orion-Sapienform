@@ -164,3 +164,71 @@ def test_signals_inspect_correlation_index_ignores_infra_ticks() -> None:
     assert out is not None
     assert out["correlation_id"] == corr
     assert len(out["chain"]) == 1
+
+
+def test_signals_inspect_handle_message_decodes_envelope_and_dedupes_signal_id() -> None:
+    import asyncio
+    from datetime import datetime, timezone
+
+    from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+    from orion.core.bus.codec import OrionCodec
+    from orion.signals.models import OrganClass, OrionSignalV1
+
+    SignalsInspectCache = _get_signals_inspect_cache_class()
+    now = datetime.now(timezone.utc)
+    tid = "c" * 32
+    sig = OrionSignalV1(
+        signal_id="dup-sig-1",
+        organ_id="biometrics",
+        organ_class=OrganClass.exogenous,
+        signal_kind="gpu_load",
+        dimensions={"level": 0.42},
+        observed_at=now,
+        emitted_at=now,
+        otel_trace_id=tid,
+        otel_span_id="d" * 16,
+    )
+    codec = OrionCodec()
+
+    class _FakeBus:
+        def __init__(self) -> None:
+            self.codec = codec
+
+    cache = SignalsInspectCache(
+        enabled=True,
+        subscribe_pattern="orion:signals:*",
+        window_sec=45.0,
+        trace_enabled=True,
+        trace_max_traces=10,
+        trace_ttl_sec=300.0,
+        trace_max_signals_per_trace=8,
+    )
+    cache._bus = _FakeBus()  # type: ignore[assignment]
+
+    raw_orig = codec.encode(
+        BaseEnvelope(
+            kind="signal.biometrics.gpu_load",
+            source=ServiceRef(name="orion-biometrics", version="0.1.0", node="athena"),
+            payload=sig.model_dump(mode="json"),
+        )
+    )
+    raw_reemit = codec.encode(
+        BaseEnvelope(
+            kind="signal.biometrics.gpu_load",
+            source=ServiceRef(name="orion-signal-gateway", version="0.1.0", node="athena"),
+            payload=sig.model_dump(mode="json"),
+        )
+    )
+
+    async def _run():
+        await cache._handle_message({"type": "pmessage", "data": raw_orig})
+        await cache._handle_message({"type": "pmessage", "data": raw_reemit})
+        return await cache.get_active(), await cache.get_trace(tid)
+
+    active, trace_body = asyncio.run(_run())
+    assert active["window_sec"] == 45.0
+    assert "biometrics" in active["signals"]
+    assert trace_body is not None
+    assert len(trace_body["chain"]) == 1
+    assert trace_body["chain"][0]["signal_id"] == "dup-sig-1"
+

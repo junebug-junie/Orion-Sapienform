@@ -125,6 +125,7 @@ from scripts.consult_loop import ConsultLoop, make_priors_reader, make_self_moni
 from scripts.session_pr_backfill import GitHubPrReader, PrBackfill
 from scripts.session_roundup_loop import GitHubCommenter, SessionRoundupLoop
 from scripts.harness_step_relay import HarnessStepRelay
+from scripts.signals_inspect_cache import SignalsInspectCache
 from scripts.cognition_trace_cache import CognitionTraceCache
 from scripts.embodiment_outcome_cache import EmbodimentOutcomeCache
 from scripts.physical_body_presence import (
@@ -416,6 +417,7 @@ consult_loop: Optional[ConsultLoop] = None
 session_roundup_loop: Optional[SessionRoundupLoop] = None
 runtime_activity_feeds: Optional[RuntimeActivityFeeds] = None
 harness_step_relay: Optional[HarnessStepRelay] = None
+signals_inspect_cache: Optional[SignalsInspectCache] = None
 cognition_trace_cache: Optional[CognitionTraceCache] = None
 embodiment_outcome_cache: Optional[EmbodimentOutcomeCache] = None
 presence_state: Optional["PresenceState"] = None
@@ -516,7 +518,7 @@ async def startup_event():
     Initializes all shared services at application startup.
     OrionBus + Clients + UI template.
     """
-    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, bus, rpc_bus, cortex_client, tts_client, html_content, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, retro_commentary, reading_event_wants, curiosity_event_wants, self_monitor_question_minter, self_question_door, orion_day_mailer, paint_notice_loop, room_claude_relay, consult_loop, session_roundup_loop, harness_step_relay, cognition_trace_cache, embodiment_outcome_cache, presence_state, presence_context_store, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
+    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, bus, rpc_bus, cortex_client, tts_client, html_content, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, retro_commentary, reading_event_wants, curiosity_event_wants, self_monitor_question_minter, self_question_door, orion_day_mailer, paint_notice_loop, room_claude_relay, consult_loop, session_roundup_loop, harness_step_relay, signals_inspect_cache, cognition_trace_cache, embodiment_outcome_cache, presence_state, presence_context_store, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
 
     # ------------------------------------------------------------
     # Bus-native SystemHealthV1 heartbeat (pilot-5 rollout, see
@@ -1323,6 +1325,28 @@ async def startup_event():
                 )
                 await runtime_activity_feeds.start()
 
+            sic: Optional[SignalsInspectCache] = None
+            try:
+                sic = SignalsInspectCache(
+                    enabled=settings.SIGNALS_INSPECT_ENABLED,
+                    subscribe_pattern=settings.SIGNALS_INSPECT_SUBSCRIBE_PATTERN,
+                    window_sec=settings.SIGNALS_INSPECT_WINDOW_SEC,
+                    trace_enabled=settings.SIGNALS_TRACE_CACHE_ENABLED,
+                    trace_max_traces=settings.TRACE_CACHE_MAX_TRACES,
+                    trace_ttl_sec=settings.TRACE_CACHE_TTL_SEC,
+                    trace_max_signals_per_trace=settings.TRACE_CACHE_MAX_SIGNALS_PER_TRACE,
+                )
+                await sic.start(bus)
+                signals_inspect_cache = sic
+            except Exception as exc:
+                logger.warning("signals_inspect_cache_start_failed error=%s", exc)
+                if sic is not None:
+                    try:
+                        await sic.stop()
+                    except Exception:
+                        pass
+                signals_inspect_cache = None
+
             ctc: Optional[CognitionTraceCache] = None
             try:
                 ctc = CognitionTraceCache(
@@ -1397,6 +1421,7 @@ async def startup_event():
             bus = None
             cortex_client = None
             tts_client = None
+            signals_inspect_cache = None
             cognition_trace_cache = None
     else:
         logger.warning("OrionBus is DISABLED — Hub will not publish/subscribe.")
@@ -2132,7 +2157,7 @@ async def startup_event():
 
 @app.on_event("shutdown")
 async def shutdown_event() -> None:
-    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, bus, rpc_bus, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, retro_commentary, reading_event_wants, curiosity_event_wants, self_monitor_question_minter, self_question_door, orion_day_mailer, paint_notice_loop, room_claude_relay, consult_loop, session_roundup_loop, harness_step_relay, cognition_trace_cache, embodiment_outcome_cache, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
+    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, bus, rpc_bus, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, retro_commentary, reading_event_wants, curiosity_event_wants, self_monitor_question_minter, self_question_door, orion_day_mailer, paint_notice_loop, room_claude_relay, consult_loop, session_roundup_loop, harness_step_relay, signals_inspect_cache, cognition_trace_cache, embodiment_outcome_cache, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
     if heartbeat_chassis is not None:
         try:
             await heartbeat_chassis.stop()
@@ -2348,6 +2373,8 @@ async def shutdown_event() -> None:
         except Exception:
             pass
         runtime_activity_feeds = None
+    if signals_inspect_cache is not None:
+        await signals_inspect_cache.stop()
     if cognition_trace_cache is not None:
         await cognition_trace_cache.stop()
     if embodiment_outcome_cache is not None:

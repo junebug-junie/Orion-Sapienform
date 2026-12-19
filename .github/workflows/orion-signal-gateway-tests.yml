@@ -1,7 +1,17 @@
-# Workflow: signal-gateway package tests.
+# Workflow: signal-gateway + related Orion signal tests.
 #
-# The gateway container is retired. This job still runs the adapter and
-# processor tests that live in the package. Hub's signal cache is gone.
+# Two separate jobs (different dependency sets):
+#
+#   1) signal-gateway — Full install from services/orion-signal-gateway/requirements.txt,
+#      then pytest for gateway app, signal adapters, biometrics shim.
+#
+#   2) hub-signals-inspect — Does NOT install services/orion-hub/requirements.txt (that pulls
+#      heavy hub deps e.g. faster-whisper). Instead installs only what is needed to import
+#      services/orion-hub/scripts/signals_inspect_cache.py and run test_signals_inspect_api.py:
+#        signals_inspect_cache → OrionBusAsync (orion.core.bus.async_service)
+#          → redis (async client)
+#          → enforce → catalog_loader → PyYAML (import yaml)
+#      Plus pytest stack and pydantic / pydantic-settings used by orion models and settings.
 
 name: orion-signal-gateway-tests
 
@@ -11,6 +21,9 @@ on:
       - "orion/signals/**"
       - "orion/telemetry/biometrics_pipeline.py"
       - "services/orion-signal-gateway/**"
+      - "services/orion-hub/scripts/signals_inspect_cache.py"
+      - "services/orion-hub/tests/test_signals_inspect_api.py"
+      - "services/orion-hub/pytest.ini"
       - ".github/workflows/orion-signal-gateway-tests.yml"
   push:
     branches: [main]
@@ -18,6 +31,9 @@ on:
       - "orion/signals/**"
       - "orion/telemetry/biometrics_pipeline.py"
       - "services/orion-signal-gateway/**"
+      - "services/orion-hub/scripts/signals_inspect_cache.py"
+      - "services/orion-hub/tests/test_signals_inspect_api.py"
+      - "services/orion-hub/pytest.ini"
       - ".github/workflows/orion-signal-gateway-tests.yml"
 
 jobs:
@@ -46,3 +62,34 @@ jobs:
             tests/test_biometrics_pipeline.py \
             services/orion-signal-gateway/app/tests \
             orion/signals/adapters/tests
+
+  hub-signals-inspect:
+    name: Hub — signals inspect cache (lightweight deps)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: .github/workflows/orion-signal-gateway-tests.yml
+      - name: Install deps for cache test only (see workflow header comment)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install \
+            pytest \
+            pytest-asyncio \
+            pydantic \
+            pydantic-settings \
+            PyYAML \
+            "redis[hiredis]==5.0.7"
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/orion-signal-gateway-tests.yml
+      - name: Pytest services/orion-hub/tests/test_signals_inspect_api.py
+        run: |
+          PYTHONPATH=. python -m pytest -q \
+            -c services/orion-hub/pytest.ini \
+            services/orion-hub/tests/test_signals_inspect_api.py

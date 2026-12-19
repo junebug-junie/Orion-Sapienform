@@ -6631,26 +6631,84 @@ async def substrate_atlas_page() -> HTMLResponse:
     )
 
 
+@router.get("/api/signals/layers")
+async def api_signals_layers() -> Dict[str, Any]:
+    """Organ layer taxonomy for Organ Signals mesh filters (Runtime Trace Nexus B0)."""
+    from orion.signals.layers import layers_export
+
+    return layers_export()
+
+
+@router.get("/api/signals/active")
+async def api_signals_active() -> Dict[str, Any]:
+    """Latest ``OrionSignalV1`` per ``organ_id`` from Hub in-memory cache (Phase 2b)."""
+    import scripts.main as hub_main
+    from orion.signals.layers import organ_layer
+
+    cache = getattr(hub_main, "signals_inspect_cache", None)
+    if cache is None or not cache.enabled:
+        return {
+            "as_of": datetime.now(timezone.utc).isoformat(),
+            "cache_status": "unavailable" if cache is None else "disabled",
+            "window_sec": getattr(cache, "window_sec", None),
+            "signals": {},
+            "layers": {},
+        }
+    body = await cache.get_active()
+    body["cache_status"] = "running"
+    signals = body.get("signals") if isinstance(body.get("signals"), dict) else {}
+    body["layers"] = {oid: organ_layer(oid) for oid in signals}
+    return body
+
+
+@router.get("/api/signals/trace/{trace_id}")
+async def api_signals_trace(trace_id: str) -> Dict[str, Any]:
+    """Rolling trace cache by ``otel_trace_id`` (bounded by ``TRACE_CACHE_*`` settings)."""
+    import scripts.main as hub_main
+
+    cache = getattr(hub_main, "signals_inspect_cache", None)
+    if cache is None or not cache.enabled or not cache.trace_enabled:
+        raise HTTPException(status_code=503, detail="signals_trace_cache_disabled")
+    tid_check = normalize_otel_trace_id(trace_id)
+    if not is_valid_otel_trace_id(tid_check):
+        raise HTTPException(status_code=400, detail="invalid_otel_trace_id")
+    body = await cache.get_trace(trace_id)
+    if body is None:
+        raise HTTPException(status_code=404, detail="trace_not_cached")
+    base = str(settings.HUB_OTEL_GRAFANA_BASE_URL or "").strip()
+    if base:
+        url = build_grafana_tempo_trace_explore_url(
+            grafana_base_url=base,
+            trace_id=body.get("trace_id", trace_id),
+            datasource_uid=str(settings.HUB_OTEL_GRAFANA_DATASOURCE_UID or "tempo"),
+            grafana_org_id=int(settings.HUB_OTEL_GRAFANA_ORG_ID or 1),
+        )
+        if url:
+            body = {**body, "grafana_explore_trace_url": url}
+    return body
+
+
 @router.get("/api/signals/correlation/{correlation_id}")
 async def api_signals_correlation(correlation_id: str) -> Dict[str, Any]:
-    """Cognition-trace chain for a correlation id.
-
-    The organ-signal cache is gone. This route keeps the cognition-trace
-    fallback until the Grafana button is the one a person presses.
-    """
+    """Signal chain keyed by ``source_event_id`` / correlation id (Runtime Trace Nexus A5)."""
     import scripts.main as hub_main
+
     from scripts.correlation_chain_fallback import correlation_chain_from_cognition_trace
 
+    cache = getattr(hub_main, "signals_inspect_cache", None)
     ctc = getattr(hub_main, "cognition_trace_cache", None)
-    if ctc is None or not ctc.enabled:
-        raise HTTPException(status_code=503, detail="cognition_trace_cache_disabled")
-    trace = await ctc.get_redacted(correlation_id)
-    if trace is None:
-        raise HTTPException(status_code=404, detail="correlation_not_cached")
-    try:
-        body = correlation_chain_from_cognition_trace(trace)
-    except ValueError:
-        body = None
+    signals_ready = cache is not None and cache.enabled
+    cognition_ready = ctc is not None and ctc.enabled
+    if not signals_ready and not cognition_ready:
+        raise HTTPException(status_code=503, detail="signals_inspect_cache_disabled")
+    body = await cache.get_correlation(correlation_id) if signals_ready else None
+    if body is None and cognition_ready:
+        trace = await ctc.get_redacted(correlation_id)
+        if trace is not None:
+            try:
+                body = correlation_chain_from_cognition_trace(trace)
+            except ValueError:
+                body = None
     if body is None:
         raise HTTPException(status_code=404, detail="correlation_not_cached")
     return body

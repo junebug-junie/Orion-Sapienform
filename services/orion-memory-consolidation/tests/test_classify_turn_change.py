@@ -655,7 +655,7 @@ async def test_classify_turn_low_margin_single_prior_triggers_reappraisal():
 
 
 @pytest.mark.asyncio
-async def test_worker_keeps_spark_meta_patch_without_organ_signal(monkeypatch):
+async def test_worker_emits_substrate_signal_above_threshold(monkeypatch):
     worker = _load("app/worker.py", "memory_consolidation_worker")
     published = []
 
@@ -709,16 +709,11 @@ async def test_worker_keeps_spark_meta_patch_without_organ_signal(monkeypatch):
     )
 
     signal_kinds = [env.kind for _, env in published]
-    assert "signal.memory_consolidation.turn_change" not in signal_kinds
-    assert all("signals" not in channel for channel, _env in published)
-    patch_envs = [env for channel, env in published if "spark_meta:patch" in channel]
-    assert len(patch_envs) == 1
-    assert patch_envs[0].payload["spark_meta"]["turn_change_appraisal"] == appraisal
-    window_store.append_turn.assert_awaited_once()
+    assert "signal.memory_consolidation.turn_change" in signal_kinds
 
 
 @pytest.mark.asyncio
-async def test_worker_does_not_append_when_spark_meta_publish_fails(monkeypatch):
+async def test_worker_append_turn_when_substrate_publish_fails(monkeypatch):
     worker = _load("app/worker.py", "memory_consolidation_worker")
 
     bus = AsyncMock()
@@ -726,7 +721,8 @@ async def test_worker_does_not_append_when_spark_meta_publish_fails(monkeypatch)
 
     async def _publish(channel, env):
         publish_calls.append((channel, env))
-        raise RuntimeError("bus down")
+        if "signals" in channel:
+            raise RuntimeError("bus down")
 
     bus.publish = _publish
 
@@ -759,15 +755,11 @@ async def test_worker_does_not_append_when_spark_meta_publish_fails(monkeypatch)
         payload=turn.model_dump(mode="json"),
     )
 
-    with pytest.raises(RuntimeError, match="bus down"):
-        await worker.handle_memory_turn_persisted(
-            env, bus=bus, window_store=window_store, suggest_runner=suggest_runner
-        )
+    await worker.handle_memory_turn_persisted(
+        env, bus=bus, window_store=window_store, suggest_runner=suggest_runner
+    )
 
-    assert publish_calls
-    assert "signals" not in publish_calls[0][0]
-    assert "spark_meta:patch" in publish_calls[0][0]
-    window_store.append_turn.assert_not_awaited()
+    window_store.append_turn.assert_awaited_once()
 
 
 @pytest.mark.asyncio

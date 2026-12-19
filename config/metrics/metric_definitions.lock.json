@@ -1,13 +1,13 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 767,
+  "metric_count": 768,
   "_last_change": {
     "change_count": 3,
-    "high_severity_count": 3,
+    "high_severity_count": 2,
     "changes": [
-      "high   removed metric://bus_channel/orion-memory-consolidation/orion:signals:memory_consolidation",
-      "high   routing_changed metric://bus_channel/orion-signal-gateway/orion:signals (declared_consumers: ['*', 'orion-cortex-exec', 'orion-hub'] -> ['*'])",
-      "high   routing_changed metric://bus_channel/orion-signal-gateway/orion:signals:* (declared_consumers: ['*', 'orion-cortex-exec', 'orion-hub', 'orion-spark-concep\u2026 -> ['*'])"
+      "high   routing_changed metric://bus_channel/orion-signal-gateway/orion:signals (declared_consumers: ['*'] -> ['*', 'orion-hub'])",
+      "high   routing_changed metric://bus_channel/orion-signal-gateway/orion:signals:* (declared_consumers: ['*'] -> ['*', 'orion-hub'])",
+      "medium added metric://bus_channel/orion-memory-consolidation/orion:signals:memory_consolidation"
     ]
   },
   "definitions": {
@@ -2911,6 +2911,19 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-memory-consolidation/orion:signals:memory_consolidation": {
+      "schema_id": "OrionSignalV1",
+      "all_producers": [
+        "orion-memory-consolidation"
+      ],
+      "declared_consumers": [
+        "*",
+        "orion-hub",
+        "orion-signal-gateway"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-meta-tags/orion:exec:result:MetaTagsService": {
       "schema_id": "MetaTagsResultV1",
       "all_producers": [
@@ -3154,7 +3167,8 @@
         "orion-signal-gateway"
       ],
       "declared_consumers": [
-        "*"
+        "*",
+        "orion-hub"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -3165,7 +3179,8 @@
         "orion-signal-gateway"
       ],
       "declared_consumers": [
-        "*"
+        "*",
+        "orion-hub"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"

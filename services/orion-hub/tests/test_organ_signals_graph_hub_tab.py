@@ -1,5 +1,3 @@
-"""The Organ Signals tab is retired. Old #signals bookmarks land on Hub."""
-
 from __future__ import annotations
 
 import os
@@ -21,22 +19,63 @@ for candidate in (str(REPO_ROOT), str(HUB_ROOT)):
 INDEX_HTML = HUB_ROOT / "templates" / "index.html"
 APP_JS = HUB_ROOT / "static" / "js" / "app.js"
 ORG_SIGNALS_JS = HUB_ROOT / "static" / "js" / "organ-signals-graph-ui.js"
-API_ROUTES = HUB_ROOT / "scripts" / "api_routes.py"
+MAIN_PY = HUB_ROOT / "scripts" / "main.py"
 
 
-def test_organ_signals_tab_and_script_are_gone() -> None:
+def test_index_has_organ_signals_tab_and_graph_hosts() -> None:
     index_html = INDEX_HTML.read_text(encoding="utf-8")
+    assert 'id="signalsTabButton"' in index_html
+    assert 'href="#signals"' in index_html
+    assert ">Organ signals<" in index_html
+    assert '<section id="signals" data-panel="signals"' in index_html
+    assert 'id="organSignalsCyHost"' in index_html
+    assert 'id="organ-signals-layer-filter"' in index_html
+    assert 'organ-signals-graph-ui.js?v={{HUB_UI_ASSET_VERSION}}' in index_html
+
+
+def test_app_js_wires_signals_hash_and_graph() -> None:
     app_js = APP_JS.read_text(encoding="utf-8")
-    routes = API_ROUTES.read_text(encoding="utf-8")
-    assert not ORG_SIGNALS_JS.exists()
-    assert 'id="signalsTabButton"' not in index_html
-    assert 'id="organ-signals-layer-filter"' not in index_html
-    assert "organ-signals-graph-ui.js" not in index_html
-    assert ">Organ signals<" not in index_html
-    assert "ensureOrganSignalsGraph" not in app_js
-    assert "OrionHubOpenOrganSignals" not in app_js
-    assert "/api/signals/active" not in app_js
-    assert "/api/signals/trace/" not in routes
-    assert "/api/signals/active" not in routes
-    assert "/api/signals/correlation/" in routes
+    assert 'getElementById("signalsTabButton")' in app_js
+    assert 'getElementById("signals")' in app_js
+    assert 'setActiveTab("signals")' in app_js
     assert 'h === "#signals"' in app_js
+    assert "ensureOrganSignalsGraph" in app_js
+
+
+def test_main_mtime_token_includes_organ_signals_js() -> None:
+    """The cache-bust token must move when this module changes.
+
+    Was a grep of main.py for the literal filename, back when
+    _ui_asset_mtime_token() hardcoded a four-file list. That list was the bug --
+    it silently excluded every other JS module the template loads, so editing
+    one produced no new ?v= and browsers kept serving the cached copy
+    (found 2026-08-14). main.py now globs static/js, so assert the behavior
+    the grep was standing in for: touching this file changes the token.
+    """
+    import time
+
+    from scripts.main import _ui_asset_mtime_token
+
+    assert ORG_SIGNALS_JS.exists()
+    before = _ui_asset_mtime_token()
+    original = ORG_SIGNALS_JS.stat().st_mtime
+    # The token is max(mtimes), so simulate what an edit actually does: set the
+    # mtime to *now-ish*, which necessarily exceeds every other file's. Bumping
+    # this file's own old mtime by a fixed delta does not, since some other
+    # asset may still be newer -- that made an earlier version of this test pass
+    # for the wrong reason and then fail once more files entered the candidate set.
+    stamp = time.time() + 10_000
+    try:
+        os.utime(ORG_SIGNALS_JS, (stamp, stamp))
+        assert _ui_asset_mtime_token() != before
+    finally:
+        os.utime(ORG_SIGNALS_JS, (original, original))
+    assert _ui_asset_mtime_token() == before
+
+
+def test_organ_signals_graph_ui_exports_attach() -> None:
+    src = ORG_SIGNALS_JS.read_text(encoding="utf-8")
+    assert "window.OrionOrganSignalsGraphUI" in src
+    assert "/api/signals/active" in src
+    assert "filterSignalsByLayer" in src
+    assert "organ-signals-layer-filter" in src or "layerFilterEl" in src

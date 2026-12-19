@@ -29,6 +29,16 @@ def test_refusal_is_logged_with_corr(caplog):
     assert len(lines) == 1 and "corr=corr-x" in lines[0] and hook.BLOCK_MARKER in lines[0], lines
 
 
+def test_read_refusal_is_logged_with_corr(caplog):
+    msg = hook.decide({"tool_name": "Read", "tool_input": {"file_path": "/mnt/orion-fcc/repo/CLAUDE.md"}})
+    assert msg is not None
+    text = f"PreToolUse:Read hook error: [python /app/orion/fcc/self_report_tool_hook.py]: {msg}\n"
+    with caplog.at_level(logging.WARNING, logger=motor.logger.name):
+        motor._log_self_report_refusals(_step(text), correlation_id="corr-read")
+    lines = [r.getMessage() for r in caplog.records if "fcc_self_report_refused" in r.getMessage()]
+    assert len(lines) == 1 and "corr=corr-read" in lines[0] and "PreToolUse:Read" in lines[0] and hook.BLOCK_MARKER in lines[0] and "/mnt/orion-fcc/repo/CLAUDE.md" in lines[0], lines
+
+
 def test_other_tool_errors_are_not_logged(caplog):
     with caplog.at_level(logging.WARNING, logger=motor.logger.name):
         motor._log_self_report_refusals(_step("command not found"), correlation_id="c")

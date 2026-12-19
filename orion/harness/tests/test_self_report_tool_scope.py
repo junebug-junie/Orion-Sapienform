@@ -23,6 +23,7 @@ from orion.fcc.self_report_tool_hook import (
     decide,
     main as hook_main,
     self_report_allowed_tools,
+    self_report_read_allowed,
 )
 from orion.harness.fcc_motor import build_claude_argv
 from orion.harness.operator_brief import (
@@ -129,8 +130,11 @@ def test_relational_self_report_uses_the_third_discipline() -> None:
     assert "quote that error" in instruction
     assert "came back empty" in instruction
     assert "there is no record" in instruction
-    assert "the look was cut" in instruction
-    assert "cannot open that file" in instruction
+    assert "open that printed path with Read" in instruction
+    assert "$ORION_DIG_HOME/dig, look, or paint" in instruction
+    assert "repo files" in instruction
+    assert "Do not Read whole files over 200 lines — use Read offset/limit." in instruction
+    assert "rg/Grep" not in instruction
     assert "I have no record" in instruction
     assert "dig history and dig open still reach GitHub" in instruction
     assert "one reply in your own voice" in instruction
@@ -165,6 +169,7 @@ def test_self_report_argv_allowlist_omits_firecrawl(tmp_path: Path) -> None:
     allowed = _allowed(scoped)
     assert allowed == self_report_allowed_tools()
     assert "Bash" in allowed
+    assert "Read" in allowed
     assert "ToolSearch" in allowed
     for name in SELF_REPORT_INTROSPECT_TOOLS:
         assert name in allowed
@@ -263,6 +268,137 @@ def test_hook_closed_tool_is_not_a_shape_miss(command: str) -> None:
     assert refused is not None and BLOCK_MARKER in refused
     assert "shape miss" not in refused
     assert "may only run python -P -m orion.dig" in refused
+
+
+@pytest.mark.parametrize("rel_path", [
+    "dig/2026-12-19/days-1.json",
+    "dig/2026-12-19/field-note-5494-docs.md",
+    "look/2026-12-19/cam0-1734567890000.jpg",
+    "paint/2026-12-19/abc123def456.png",
+])
+def test_hook_allows_read_of_dig_look_and_paint_outputs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rel_path: str
+) -> None:
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    target = tmp_path / rel_path
+    assert self_report_read_allowed(str(target)) is True
+    assert decide({"tool_name": "Read", "tool_input": {"file_path": str(target)}}) is None
+
+
+@pytest.mark.parametrize("bad_path", [
+    "",
+    "   ",
+    "dig/2026-12-19/days-1.json",
+    "../repo/CLAUDE.md",
+    "/mnt/scripts/Orion-Sapienform/CLAUDE.md",
+    "/etc/passwd",
+    "/mnt/orion-fcc/dig",
+    "/mnt/orion-fcc/look",
+    "/mnt/orion-fcc/paint",
+    "/mnt/orion-fcc/repo/CLAUDE.md",
+    "/mnt/orion-fcc/past/2026-12-18/CLAUDE.md",
+    "/mnt/orion-fcc/projects/p1/app.py",
+    "/mnt/orion-fcc/self/notes.jsonl",
+    "/mnt/orion-fcc/dig/../repo/CLAUDE.md",
+    "/mnt/orion-fcc/look/../../etc/passwd",
+    "/mnt/orion-fcc/dig_evil/days-1.json",
+    "/mnt/orion-fcc/lookout/cam0.jpg",
+    "/mnt/orion-fcc/dig/2026-12-19/days-1.json\x00.txt",
+])
+def test_hook_refuses_read_outside_dig_outputs(
+    monkeypatch: pytest.MonkeyPatch, bad_path: str
+) -> None:
+    monkeypatch.delenv("ORION_DIG_HOME", raising=False)
+    assert self_report_read_allowed(bad_path) is False
+    refused = decide({"tool_name": "Read", "tool_input": {"file_path": bad_path}})
+    assert refused is not None and BLOCK_MARKER in refused
+    assert "$ORION_DIG_HOME/dig, look, or paint" in refused
+
+
+def test_hook_refuses_read_non_string_or_missing_path() -> None:
+    assert self_report_read_allowed(None) is False
+    assert self_report_read_allowed(123) is False
+    for tool_input in ({}, {"file_path": None}, {"file_path": ["a"]}):
+        refused = decide({"tool_name": "Read", "tool_input": tool_input})
+        assert refused is not None and BLOCK_MARKER in refused
+
+
+def test_hook_refuses_read_symlink_escapes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    dig_home = tmp_path / "orion-fcc"
+    (dig_home / "dig" / "2026-12-19").mkdir(parents=True)
+    (dig_home / "repo").mkdir(parents=True)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("top secret", encoding="utf-8")
+    repo_file = dig_home / "repo" / "CLAUDE.md"
+    repo_file.write_text("repo", encoding="utf-8")
+
+    file_link = dig_home / "dig" / "2026-12-19" / "escape.json"
+    file_link.symlink_to(secret)
+    dir_link = dig_home / "dig" / "repo-link"
+    dir_link.symlink_to(dig_home / "repo")
+
+    monkeypatch.setenv("ORION_DIG_HOME", str(dig_home))
+    assert decide({"tool_name": "Read", "tool_input": {"file_path": str(file_link)}}) is not None
+    assert decide({"tool_name": "Read", "tool_input": {"file_path": str(dir_link / "CLAUDE.md")}}) is not None
+
+
+def test_hook_allows_real_dig_out_write_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from orion.dig import __main__ as dig_main
+
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    written = dig_main.Out("2026-12-19").write("days", {"rows": [1, 2, 3]})
+    assert decide({"tool_name": "Read", "tool_input": {"file_path": str(written)}}) is None
+    assert decide({"tool_name": "Read", "tool_input": {"file_path": str(written.parent)}}) is not None
+
+
+def test_hook_allows_real_dig_look_and_paint_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from datetime import datetime, timezone
+    from orion.dig import look as dig_look, paint as dig_paint
+
+    dig_home = tmp_path / "orion-fcc"
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    now = datetime(2026, 12, 19, 7, 0, 0, tzinfo=timezone.utc)
+    epoch_ms = int(now.timestamp() * 1000)
+    (frames / f"office_cam0_{epoch_ms}_deadbeef.jpg").write_bytes(b"\xff\xd8\xff\xe0test\xff\xd9")
+
+    monkeypatch.setenv("ORION_DIG_HOME", str(dig_home))
+    _, rec = dig_look.look(
+        "office",
+        home=dig_home,
+        directory=frames,
+        now=now,
+        publish=lambda _events: None,
+        clock=lambda: now,
+        records=lambda _s, _t: [],
+    )
+    assert decide({"tool_name": "Read", "tool_input": {"file_path": rec["path"]}}) is None
+
+    saved_paint = dig_paint._save(dig_home, "abcdef012345", b"\x89PNG\r\n\x1a\npayload")
+    assert decide({"tool_name": "Read", "tool_input": {"file_path": str(saved_paint)}}) is None
+
+
+def test_hook_default_dig_home_matches_dig_and_refuses_worktrees(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from orion.dig import __main__ as dig_main
+    from orion.fcc.self_report_tool_hook import DEFAULT_DIG_HOME
+
+    monkeypatch.delenv("ORION_DIG_HOME", raising=False)
+    assert DEFAULT_DIG_HOME == dig_main.home() == Path("/mnt/orion-fcc")
+    assert decide({"tool_name": "Read", "tool_input": {"file_path": "/mnt/orion-fcc/dig/2026-12-19/days-1.json"}}) is None
+    assert decide({"tool_name": "Read", "tool_input": {"file_path": "/mnt/orion-fcc/look/2026-12-19/cam0-1.jpg"}}) is None
+    assert decide({"tool_name": "Read", "tool_input": {"file_path": "/mnt/orion-fcc/repo/CLAUDE.md"}}) is not None
+    assert decide({
+        "tool_name": "Read",
+        "tool_input": {"file_path": "/mnt/orion-fcc/Orion-Sapienform-self-report-dig-read/CLAUDE.md"},
+    }) is not None
 
 
 @pytest.mark.parametrize("command", [

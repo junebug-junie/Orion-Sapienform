@@ -42,13 +42,19 @@ def _stub_missing_drivers() -> None:
         __import__("asyncpg")
     except ModuleNotFoundError:
         sys.modules["asyncpg"] = types.ModuleType("asyncpg")
-    try:
-        __import__("psycopg2")
-    except ModuleNotFoundError:
-        sys.modules["psycopg2"] = types.ModuleType("psycopg2")
 
 
 _stub_missing_drivers()
+
+
+def _load_graphiti_store(name: str, monkeypatch):
+    """Graphiti's store imports psycopg2. Stub it only for this test: a module-level
+    stub would make other files' importorskip("psycopg2") find an empty module."""
+    try:
+        __import__("psycopg2")
+    except ModuleNotFoundError:
+        monkeypatch.setitem(sys.modules, "psycopg2", types.ModuleType("psycopg2"))
+    return _load(name, "services/orion-graphiti-adapter/app/store.py")
 
 
 def _load(name: str, rel: str):
@@ -182,7 +188,7 @@ def test_control_surface_creates_when_a_relation_is_missing() -> None:
 
 
 def test_graphiti_skips_create_when_tables_and_indexes_exist(caplog, monkeypatch) -> None:
-    store = _load("graphiti_store_swing3", "services/orion-graphiti-adapter/app/store.py")
+    store = _load_graphiti_store("graphiti_store_swing3", monkeypatch)
     present = set(store._GRAPHITI_OBJECTS)
 
     class Cur:
@@ -226,7 +232,7 @@ def test_graphiti_skips_create_when_tables_and_indexes_exist(caplog, monkeypatch
 
 
 def test_graphiti_creates_when_an_index_is_missing(monkeypatch) -> None:
-    store = _load("graphiti_store_swing3_missing", "services/orion-graphiti-adapter/app/store.py")
+    store = _load_graphiti_store("graphiti_store_swing3_missing", monkeypatch)
     present = set(store._GRAPHITI_OBJECTS) - {"public.idx_graphiti_edges_from"}
 
     class Cur:

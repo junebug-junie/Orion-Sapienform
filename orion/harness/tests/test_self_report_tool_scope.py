@@ -384,6 +384,23 @@ def test_hook_allows_real_dig_look_and_paint_paths(
     assert decide({"tool_name": "Read", "tool_input": {"file_path": str(saved_paint)}}) is None
 
 
+def test_hook_default_dig_home_matches_dig_and_refuses_worktrees(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from orion.dig import __main__ as dig_main
+    from orion.fcc.self_report_tool_hook import DEFAULT_DIG_HOME
+
+    monkeypatch.delenv("ORION_DIG_HOME", raising=False)
+    assert DEFAULT_DIG_HOME == dig_main.home() == Path("/mnt/orion-fcc")
+    assert decide({"tool_name": "Read", "tool_input": {"file_path": "/mnt/orion-fcc/dig/2026-12-19/days-1.json"}}) is None
+    assert decide({"tool_name": "Read", "tool_input": {"file_path": "/mnt/orion-fcc/look/2026-12-19/cam0-1.jpg"}}) is None
+    assert decide({"tool_name": "Read", "tool_input": {"file_path": "/mnt/orion-fcc/repo/CLAUDE.md"}}) is not None
+    assert decide({
+        "tool_name": "Read",
+        "tool_input": {"file_path": "/mnt/orion-fcc/Orion-Sapienform-self-report-dig-read/CLAUDE.md"},
+    }) is not None
+
+
 @pytest.mark.parametrize("command", [
     'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1" `id`',
     'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1" $(id)',

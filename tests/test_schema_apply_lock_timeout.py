@@ -369,7 +369,7 @@ def test_current_schema_boots_through_a_backup_style_lock() -> None:
 
 
 @pytest.mark.skipif(not os.environ.get("RECALL_PG_DSN"), reason="RECALL_PG_DSN not set")
-def test_no_create_role_skips_ddl_on_real_postgres() -> None:
+def test_no_create_role_skips_ddl_on_real_postgres(caplog) -> None:
     """Real Postgres (issue #5505): a NOSUPERUSER role with no CREATE on public
     and only SELECT, INSERT (no UPDATE) on orion_schema_fingerprints skips DDL
     cleanly on a fingerprint mismatch instead of crashing boot."""
@@ -401,24 +401,31 @@ def test_no_create_role_skips_ddl_on_real_postgres() -> None:
                 "ON CONFLICT (name) DO UPDATE SET sha256 = EXCLUDED.sha256",
                 ("test_issue_5505", "stale-hash-on-real-pg"),
             )
+            cur.execute("DROP TABLE IF EXISTS public.should_never_run")
             cur.execute(f"DROP ROLE IF EXISTS {role}")
             cur.execute(f"CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD %s", (pw,))
             cur.execute(f"REVOKE CREATE ON SCHEMA public FROM PUBLIC, {role}")
             cur.execute(f"GRANT USAGE ON SCHEMA public TO {role}")
             cur.execute(f"GRANT SELECT, INSERT ON public.orion_schema_fingerprints TO {role}")
 
-        ran = apply_schema_file_once(
-            role_dsn,
-            name="test_issue_5505",
-            sql="CREATE EXTENSION IF NOT EXISTS pgcrypto; CREATE TABLE IF NOT EXISTS should_never_run (id int);",
-            lock_timeout_ms=5_000,
-            statement_timeout_ms=10_000,
-            connect=psycopg2.connect,
-        )
+        with caplog.at_level("WARNING", logger="orion.core.storage.schema_fingerprint"):
+            ran = apply_schema_file_once(
+                role_dsn,
+                name="test_issue_5505",
+                sql="CREATE EXTENSION IF NOT EXISTS pgcrypto; CREATE TABLE IF NOT EXISTS should_never_run (id int);",
+                lock_timeout_ms=5_000,
+                statement_timeout_ms=10_000,
+                connect=psycopg2.connect,
+            )
         assert ran is False
+        assert "reason=no_create_privilege" in caplog.text
+        with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.should_never_run')")
+            assert cur.fetchone()[0] is None
     finally:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM orion_schema_fingerprints WHERE name = %s", ("test_issue_5505",))
+            cur.execute("DROP TABLE IF EXISTS public.should_never_run")
             cur.execute(f"REVOKE ALL ON public.orion_schema_fingerprints FROM {role}")
             cur.execute(f"REVOKE ALL ON SCHEMA public FROM {role}")
             cur.execute(f"DROP ROLE IF EXISTS {role}")

@@ -43,7 +43,7 @@ This belongs to the D1 per-service Postgres least-privilege design (`docs/superp
 
 ## Outcome moved
 
-- Live `orion-athena-attention-runtime` permission denials stopped at `2026-12-19 22:42:30 UTC` immediately after the two `SELECT` grants (down from 29,040 denials between `05:29:33Z` and `22:42:21Z`, ~1,669/hr). Runtime ranking proof: during the 17-hour denial window, 0 `node:*` candidates won any attention frame (only `world:chat`, `world:reading`, and `world:play` won); after `22:42:30 UTC`, `node:prediction.room` won 389 frames.
+- Live `orion-athena-attention-runtime` permission denials stopped at `2026-12-19 22:42:30 UTC` immediately after the two `SELECT` grants (down from 29,040 denials between `05:29:33Z` and `22:42:21Z`, ~1,669/hr). Runtime ranking proof: during the 17-hour denial window, prediction nodes left no trace in `substrate_attention_frames` (`node_targets` held 0 prediction-node candidates across 29,878 frames — all 405 populated `node_targets` were `world:reading`, and 0 `node:*` candidates won); after `22:42:30 UTC`, `node:prediction.room` returned to `node_targets` and won 389 frames.
 - Live `scripts/check_postgres_live_drift.py` exits 0 (`missing grants: none`, `extra grants: none`) for the 22 live writer roles that have `current_role:` in the registry (`orion-hub` has no `current_role:` yet; its entry is planned for swing 4).
 - `orion-memory-crystallizer` boot is protected against `InsufficientPrivilege` crashes when `memory_crystallizations.sql` changes before a privileged migration updates `orion_schema_fingerprints`.
 

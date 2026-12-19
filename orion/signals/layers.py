@@ -34,6 +34,7 @@ ORGAN_LAYER: Dict[str, str] = {
     "state_journaler": "memory",
     "dream": "memory",
     "collapse_mirror": "memory",
+    "memory_consolidation": "memory",
     # Infra / health
     "biometrics": "infra",
     "equilibrium": "infra",

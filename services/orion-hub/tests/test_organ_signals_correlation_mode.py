@@ -55,3 +55,30 @@ def test_api_signals_correlation_falls_back_when_signals_cache_disabled(monkeypa
     assert body["source"] == "cognition_trace_fallback"
     assert len(body["chain"]) >= 1
 
+    # Config flip: SIGNALS_INSPECT_ENABLED=false (cache exists, enabled=False)
+    class _DisabledSignalsCache:
+        enabled = False
+
+    monkeypatch.setattr(hub_main, "signals_inspect_cache", _DisabledSignalsCache())
+    body_disabled = asyncio.run(api_routes.api_signals_correlation("corr-fallback-2"))
+    assert body_disabled["correlation_id"] == "corr-fallback-2"
+    assert body_disabled["source"] == "cognition_trace_fallback"
+
+    # Everyday live path: signals cache enabled, correlation index returns None -> falls through
+    class _EmptyEnabledSignalsCache:
+        enabled = True
+
+        async def get_correlation(self, _corr: str):
+            return None
+
+    monkeypatch.setattr(hub_main, "signals_inspect_cache", _EmptyEnabledSignalsCache())
+    body_empty = asyncio.run(api_routes.api_signals_correlation("corr-fallback-3"))
+    assert body_empty["correlation_id"] == "corr-fallback-3"
+    assert body_empty["source"] == "cognition_trace_fallback"
+
+
+def test_memory_consolidation_layer_is_memory() -> None:
+    from orion.signals.layers import organ_layer
+
+    assert organ_layer("memory_consolidation") == "memory"
+

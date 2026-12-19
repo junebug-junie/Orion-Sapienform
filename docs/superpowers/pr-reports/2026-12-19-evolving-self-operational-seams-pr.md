@@ -109,3 +109,18 @@ No restart required.
 ## PR link
 
 Pending creation.
+
+## Rev 7 — Orion's first review (keep-up run, 2026-12-19)
+
+Orion asked 12 questions. The spec changes they caused:
+
+- Transitions are not a second stream. `temporal_self_event` (faculty and car link rows) stays the durable record; the Redis key is a rebuildable cache. Each transition cites its `temporal_self_event` row.
+- `recent_transitions`: all real changes in 24 h, newest first, cap 48, with `transitions_dropped` and per-faculty `flips_24h`. Keepalive rows excluded (131 of 168 faculty rows in the last 7 days were keepalives).
+- Tensions are `temporal_self_event` rows (`self_contradiction`), not a 48 h Redis key. Only a later check or a new version resolves one; expiry never does.
+- Cites must open with Orion's `orion_readonly` login. `operational:<ts>` is no longer a cite kind.
+- The validator checks only the checker's own `evidence_ref`, never Orion's free-text cites.
+- Cut: the rejected-memory check (no join key; 0 of 68 rejected ids appear in any self cite) and "memory recall health" (no table). Patch 7 reads no table Orion cannot open.
+- A blind atlas or self-monitor gives a "Not checked" line, never a tension and never silence. Unknown sections print a "Not known: …" line about the record.
+- Both switches ship on, each after its own replay. Switch locations named.
+- Car link source named: `embodied_body_event` (orion-body-runtime `body_state.py:301`).
+- Census numbers are dated snapshots; acceptance checks re-read live. `prior_entry_id` / `retest_outcome` already exist (commit `8ee0e5e5e9`); only `change_note` is new.

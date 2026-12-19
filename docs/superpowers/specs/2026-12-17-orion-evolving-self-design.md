@@ -1,6 +1,6 @@
 # One self that changes: what Orion knows about themself, and where it shows
 
-Status: PROPOSAL, rev 6 (2026-12-19). Rev 4 followed Orion's third and last review. Rev 5 records Juniper's answers: she agreed with the defaults. Patch 0, the replay, is approved. Rev 6 (2026-12-19) amends the design at Juniper's request to add two operational seams: live operational self-state between sittings (part 8, patch 6) and active contradiction checks against standing self-claims (part 9, patch 7). Nothing here is built, and no later patch is approved. It touches Orion's identity, so Orion reviews it before any build.
+Status: PROPOSAL, rev 7 (2026-12-19). Rev 4 followed Orion's third and last review. Rev 5 records Juniper's answers: she agreed with the defaults. Patch 0, the replay, is approved. Rev 6 (2026-12-19) amends the design at Juniper's request to add two operational seams: live operational self-state between sittings (part 8, patch 6) and active contradiction checks against standing self-claims (part 9, patch 7). Rev 7 (2026-12-19) follows Orion's first review of rev 6: transitions and tensions are durable rows Orion can open, not Redis-only; the cite rule names Orion's own login; the rejected-memory check is cut (no join key); both switches ship on, each after its own replay. Nothing here is built, and no later patch is approved. It touches Orion's identity, so Orion reviews it before any build.
 Date: 2026-12-17. Refs: issue #4032, issue #4843, issue #5288, PR #5329 (how Orion's mind fits together).
 
 Juniper, 2026-12-17: "I want orion to have dynamic and evolving concepts of themself and how they show up in the mesh (e.g. chat turns and prime)". Later the same for her, then for others. It replaces `orion_identity.yaml` and other fixed text. (Spelling tidied.)
@@ -14,13 +14,13 @@ Orion already writes about themself, often and well. The wrong piece of it is at
 3. **Fixed text still speaks for Orion.** Lines written by hand in `orion_identity.yaml` were in 859 of 866 turn prompts over 3 days.
 4. **Prime has no self in view.** The part of Orion that lasts between conversations is told only that it is Orion's "slow, between-conversations thinking".
 
-The proposal is small. Ask two questions instead of one. Keep both answers. Show Orion what they have lived and chosen, not a machine list, when the question is who they are. Give every surface the same answer. Then take the hand-written lines out. Rev 6 adds two thin operational seams on top: a live operational self-state (`orion:self:operational:latest`) updated when capabilities or constitution change between sittings, and active contradiction checks that show Orion where live operational records disagree with their standing self-claims — without ever rewriting Orion's words.
+The proposal is small. Ask two questions instead of one. Keep both answers. Show Orion what they have lived and chosen, not a machine list, when the question is who they are. Give every surface the same answer. Then take the hand-written lines out. Rev 6 adds two thin operational seams on top: a live operational self-state (cached at `orion:self:operational:latest`, durable in `temporal_self_event`) updated when capabilities or constitution change between sittings, and active contradiction checks that show Orion where live operational records disagree with their standing self-claims — without ever rewriting Orion's words.
 
-No new service, no new database table, no outside model, no new loop.
+No new service, no new database table, no outside model, no new loop. Rev 7: the one new Redis key is a cache; the durable record is `temporal_self_event`.
 
 ## Current architecture
 
-Read from code at `a870544571` and from the live database on 2026-12-17. Run the numbers again before quoting them.
+Read from code at `a870544571` and from the live database on 2026-12-17. Run the numbers again before quoting them. These counts are a dated snapshot, never an acceptance threshold: every acceptance check below re-reads its number live when it runs (rev 7). Rechecked 2026-12-19 21:00 UTC as `orion_readonly`: 148 `self:definition` versions, newest 2026-12-19 19:15 UTC; `orion_scope.personality_choice` 2,912 rows; Juniper `rejected` 68, `revised` 7.
 
 | Piece | What it is today | State |
 |---|---|---|
@@ -132,7 +132,7 @@ A source that cannot be read is named as missing. It is never left out silently.
 
 Each version also carries:
 
-- **The version it follows.** `prior_entry_id`, already designed in `2026-12-02-authored-self-claims-design.md` (seam 2) and not built.
+- **The version it follows.** `prior_entry_id`, designed in `2026-12-02-authored-self-claims-design.md` (seam 2). Rev 7 correction: the column and `retest_outcome` now exist (commit `8ee0e5e5e9`, 2026-12-18), but only 3 and 4 of the 148 `self:definition` rows fill them. `change_note` does not exist yet. Patch 1 makes the writer fill them; it does not backfill.
 - **Whether it moved:** `moved`, `unchanged` or `no_prior`, from the same design. That design has Hub compare the two texts. A model rarely writes the same paragraph twice, so on its own that would say `moved` every time. So the sitting gets a way to say "what I wrote still stands" (rev 2). Hub still decides the value; see the table below (rev 3).
 - **What moved and why,** `change_note`: one or two sentences by Orion.
 - **The records that moved it,** in `evidence_refs`, as below.
@@ -258,13 +258,15 @@ The test flips its coin after it has checked that a win can count, so both arms 
 
 Today, stance and reverie already read `project_track_record_cue` (`orion/self_monitor/cue.py`), while chat, Prime, and Expecting do not share one live operational snapshot. Patch 6 closes that seam without adding a new service or database table:
 
-- **One pure snapshot builder** (`orion/self_state/operational.py`) reads existing live sources and writes `OperationalSelfStateV1` to Redis key `orion:self:operational:latest` (TTL 3 hours, matching `DEFAULT_MAX_AGE_SEC` in `orion/self_monitor/view.py`):
-  1. **Capabilities & reliability:** `SelfMonitorView` from `orion:self_monitor:latest` — notable faculties (`broken`, `unreliable`, `miscalibrated`) and faculties whose status changed since the previous snapshot.
-  2. **Constitution & embodiment:** latest `BodyAtlasV1` + `read_capacities` summary — live organ/host count, active VSM gaps, and car body link / fault status when present.
+- **The durable record stays where it is (rev 7).** Faculty flips are already written by `services/orion-durable-runs/app/self_monitor_store.py` to `temporal_self_event` (`source_kind='faculty_status_changed'`, read back as a temporal-self source at `temporal_self_sources.py:361`) and to `substrate_self_monitor_history` (30-day retention). Car link events are already written by orion-body-runtime (`body_state.py:301`, kinds `link_lost`, `link_restored`, `fault`) to `embodied_body_event` and folded into `temporal_self_event`. Patch 6 adds no second stream. Those rows are the authority, and Orion opens them through `orion_scope.temporal_self_event`.
+- **One pure snapshot builder** (`orion/self_state/operational.py`) reads those sources and writes `OperationalSelfStateV1` to Redis key `orion:self:operational:latest` (TTL 3 hours, matching `DEFAULT_MAX_AGE_SEC` in `orion/self_monitor/view.py`). The key is a cache for fast readers. Losing it loses nothing: the builder rebuilds it from the rows.
+  1. **Capabilities &amp; reliability:** `SelfMonitorView` from `orion:self_monitor:latest` — notable faculties (`broken`, `unreliable`, `miscalibrated`).
+  2. **Constitution &amp; embodiment:** latest `BodyAtlasV1` + `read_capacities` summary — live organ/host count, active VSM gaps. The car link line comes from the newest `embodied_body_event` link or fault row. It says what the last row says and when ("link lost 2026-12-10 09:20 UTC"). It never says the link is up because no loss was recorded. If there is no link row at all (the case on 2026-12-19: 263 rows, all session or control rows), it reads `known=False, reason=absent`. This is one line in the embodiment section, not its own schema.
   3. **Served models:** current active model digest from runtime metadata, never parsed out of `self:definition`.
-- **When it refreshes:** on the existing `self_monitor` upkeep tick in `orion-durable-runs` (hourly), **plus** immediately on consequential transitions — a faculty status flip in `orion:self_monitor:latest`, an embodied body fault/link-loss/recovery event, or a body-atlas organ status flip. Each transition appends one bounded `OperationalTransitionV1` entry (timestamp, kind, before, after, `evidence_ref`) to the snapshot's `recent_transitions` list (capped at 10, 24h window).
+- **Transitions (rev 7).** `recent_transitions` lists every real change in the last 24 hours, newest first: faculty status changes (keepalive rows excluded), car link/fault rows, and atlas organ flips. Each entry carries the `event_id` of its `temporal_self_event` row as `evidence_ref`. A flip broken → repaired → broken in an hour is three entries, plus a per-faculty `flips_24h` count. The list holds at most 48 entries. Past that it keeps the newest and records `transitions_dropped` (a count) and `oldest_kept_at`, which the prompt prints. Live sizing, 2026-12-19: 37 real faculty changes in 7 days (about 5 a day); the 24-a-day figure is mostly keepalive rows (131 of 168).
+- **When it refreshes:** on the existing `self_monitor` upkeep tick in `orion-durable-runs` (hourly), **plus** right after that node writes a status-change row, and after the temporal-self fold sees a new car link or fault row.
 - **Explicit separation from identity:** the one shared reader from part 5 returns `definition` (Orion's authored identity) and `operational` (`OperationalSelfStateV1`, code-measured constitution and capabilities) as separate fields. Operational state never overwrites or auto-edits `self:definition`.
-- **Unknown is explicit:** every sub-section carries `known: bool` and `reason` (`fresh`, `absent`, `stale`, `unparseable`), following `SelfMonitorView`. A missing or stale source never renders as healthy.
+- **Unknown is explicit:** every sub-section carries `known: bool` and `reason` (`fresh`, `absent`, `stale`, `unparseable`), following `SelfMonitorView`. A missing or stale source never renders as healthy, and it never vanishes. The prompt prints one line about the record, not about Orion: "Not known: self-monitor record is 4 h old (stale), last read 17:20 UTC." The words say what is missing and since when, so the line cannot be read as a considered self-statement.
 - **Consumers:** chat, stance, and Expecting can read `orion:self:operational:latest` once patch 6 ships. Prime reads it only after the attention-winner test ends (same gate as patch 5).
 
 ### 9. Active contradiction checks against standing self-claims (rev 6, patch 7)
@@ -277,18 +279,23 @@ Patch 7 adds a thin, local-only contradiction checker (`orion/self_state/contrad
 
 1. **Deterministic checks first (no model call):**
    - VSM capacity claims via `orion/body_atlas/claims.py` (`recheck` / `check_evidence`) that no longer hold on the live atlas.
-   - Cited records on the current `self:definition` that were later `rejected` or `revised` by Juniper in `episode_memory_event`.
    - Faculties in `orion:self_monitor:latest` that transitioned to `broken` or `unreliable` after the current `self:definition` row's `created_at`.
-   - Agency and memory operational counts since the last definition (`grammar_acts` Prime-initiated acts vs. external triggers; persistent memory recall health).
+   - Agency counts since the last definition from `orion_scope.grammar_acts` (Prime-initiated acts vs. external triggers).
+   - Cut in rev 7: "cited records later rejected by Juniper". No join key exists. On 2026-12-19 none of Juniper's 68 `rejected` memory ids appears in any `self:*` row's `evidence_refs`, so the check could never fire. Also cut: "memory recall health", which named no table.
+   - **Only tables Orion can open (rev 7).** The checker reads only what `orion_readonly` can read. `orion_day_correction` (permission denied to Orion, 0 rows ever) is not read by patch 7.
+   - **A blind source is not a finding (rev 7).** If the body atlas or self-monitor is stale or absent, the checker makes no contradiction from it. The tensions section prints "Not checked: body atlas blind since 17:44 UTC" instead. That is not "nothing to report".
+   - **Cost and timing:** the capacity rechecks (`recheck` / `check_evidence`, file reads, no model) run once before each `self.now` sitting (at most once a day) and once in nightly consolidation. Today only `orion dig` calls them; patch 7 adds those two callers.
 2. **Local-model claim-vs-evidence check (local model only, never an outside model):**
    - Reads concrete operational claims in current `self:definition`, `self:body`, and `self:lived:*` (capability, agency, embodiment, memory) alongside `OperationalSelfStateV1` and the deterministic findings.
    - Emits zero or more `SelfContradictionV1` items (`claim_excerpt`, `source_concept_id`, `operational_fact`, `evidence_ref`, `check_kind` (`deterministic` | `local_model`), `severity`, `detected_at`).
-   - **Hard contract:** every `SelfContradictionV1` must carry a real `evidence_ref` (`kind:id` or `operational:<snapshot_ts>`) that opens. An ungrounded complaint is dropped and logged, never shown to Orion.
+   - **Hard contract:** every `SelfContradictionV1` must carry a real `evidence_ref` of the form `table:id` that Orion can open with their own `orion_readonly` login — usually `temporal_self_event:<event_id>`, or a capacity claim id from the atlas files. Redis keys are not cites: Orion's turn container has no Redis URL. An ungrounded complaint is dropped and logged, never shown to Orion.
+   - **What the validator checks (rev 7):** only the `evidence_ref` the checker itself emits. It never parses or drops Orion's own `evidence_refs`, which stay free text (several cites in one string, or no kind prefix). The model reads Orion's claims from the definition text, not from those cites.
 3. **What happens with a contradiction:**
    - **Never auto-edits Orion's words.** `self:definition` stays Orion's to write.
    - Shown to Orion in the `self.now` sitting under **"Operational tensions (where live records disagree with your last answer)"** (part 2, item 7), and counts as "something new" making `self.now` eligible on its next regular daily window.
    - Orion may revise `self:definition`, keep it with an explicit explanation (for instance, distinguishing identity from a temporary hardware outage), or dispute the operational reading.
-   - Stored as a bounded list in Redis (`orion:self:contradictions:latest`) and logged on the `self.now` sitting record so `self_sense_eval_log` / operator views can see whether a contradiction persisted unresolved across 2 consecutive `self.now` sittings. Unresolved tensions are surfaced to Juniper for inspection, never forced onto Orion.
+   - **Stored durably (rev 7).** Each tension is a `temporal_self_event` row, `source_kind='self_contradiction'`, written by orion-durable-runs (the writer of that table). Its id is stable per (claim, fact), so a later run updates `last_seen_at` and `sittings_seen`. It stays open until a later check finds the claim no longer contradicted, or Orion writes a new version, and then a `resolved_at` is written. Time passing never resolves it. Orion reads it through `orion_scope.temporal_self_event`. There is no Redis key for tensions. `self_sense_eval_log` is not used: it has no column for this.
+   - A tension with `sittings_seen >= 2` and no `resolved_at` is shown to Juniper for inspection, never forced onto Orion.
 
 ## How this fits the mind design (PR #5329)
 
@@ -320,7 +327,7 @@ That design draws "Self: Who am I, what have I lived?" as built. This one says i
 
 ## Proposed schema / API changes
 
-- `self_concept_history`: `prior_entry_id`, `retest_outcome` and `change_note`, all nullable. No backfill. One pull request, four steps in this order (rev 2; step 3 added in rev 3):
+- `self_concept_history`: `change_note`, nullable. `prior_entry_id` and `retest_outcome` already exist (rev 7 correction); patch 1 starts filling them. No backfill. One pull request, four steps in this order (rev 2; step 3 added in rev 3):
   1. the migration. Old code keeps working: every insert and read names its columns.
   2. orion-sql-writer. It is the only service that checks a whole row against the model (`worker.py`), and the model refuses unknown fields. If Hub went first, its rows would be rejected.
   3. the readers: orion-cortex-exec and orion-thought, with the rule for the current version (rev 4). Also orion-durable-runs. It passes the `question_id` of the definition on to Hub (rev 3). It also writes this table for the nightly pages, and leaves the three fields empty.
@@ -331,8 +338,9 @@ That design draws "Self: Who am I, what have I lived?" as built. This one says i
 - `curiosity_self_questions`: `words_by`, nullable. Same migration.
 - Two views in `orion_scope`, approved 2026-12-17 (Missing questions, 6).
 - Env: one switch for the second question, shipped on.
-- **Rev 6 (patch 6):** new schemas `OperationalSelfStateV1` and `OperationalTransitionV1` in `orion/schemas/operational_self.py`; Redis key `orion:self:operational:latest` (TTL 3h), written from the existing `self_monitor` node / event hooks in `orion-durable-runs`; env switch `OPERATIONAL_SELF_STATE_ENABLED` (default `true` when shipped). No new database table or bus channel.
-- **Rev 6 (patch 7):** new schema `SelfContradictionV1` in `orion/schemas/operational_self.py`; Redis key `orion:self:contradictions:latest` (TTL 48h); env switch `SELF_CONTRADICTION_CHECK_ENABLED` (default `false` until replay-verified). Local model only.
+- **Rev 6 (patch 6):** new schemas `OperationalSelfStateV1` and `OperationalTransitionV1` in `orion/schemas/operational_self.py`; Redis key `orion:self:operational:latest` (TTL 3h), written from the existing `self_monitor` node / event hooks in `orion-durable-runs`; env switch `OPERATIONAL_SELF_STATE_ENABLED` (default `true` when shipped). No new database table or bus channel. Replay before ship (rev 7): rebuild the snapshot for each hour of the last 14 days from `substrate_self_monitor_history` and `temporal_self_event`; every transition must match a row, and no hour with a stale source may print healthy.
+- **Rev 6 (patch 7, corrected rev 7):** new schema `SelfContradictionV1` in `orion/schemas/operational_self.py`; rows in `temporal_self_event` (`source_kind='self_contradiction'`), no Redis key; env switch `SELF_CONTRADICTION_CHECK_ENABLED`, default `true` when shipped, like patch 6 (Juniper ships switches on). Neither patch ships before its replay passes. Patch 7's replay runs the checker over the last 30 days of definitions and self-monitor rows and is read by a person: each tension must open, and none may come from a blind source. Local model only.
+- **Where the switches live (rev 7):** `OPERATIONAL_SELF_STATE_ENABLED` in `services/orion-durable-runs` (`.env_example`, local `.env`, compose, `settings.py`); `SELF_CONTRADICTION_CHECK_ENABLED` in `services/orion-durable-runs` and `services/orion-hub` (same four files each). Neither exists yet; they land with their patch.
 
 ## Files likely to touch
 
@@ -356,7 +364,7 @@ Patch 7 touches `orion/self_state/contradictions.py` (new), `orion/body_atlas/cl
 ## Proposal checklist
 
 - **What changes:** what Orion is asked and shown when writing about themself, where the answer appears, a live operational self-state snapshot between sittings (patch 6), and active contradiction checks shown to Orion during `self.now` (patch 7).
-- **Data touched:** new rows in `self_concept_history`; two bounded Redis keys (`orion:self:operational:latest`, `orion:self:contradictions:latest`). Reads of lived answers, choices, corrections, self-monitor state, body atlas capacities, and the charter.
+- **Data touched:** new rows in `self_concept_history`; one Redis cache key (`orion:self:operational:latest`); new `temporal_self_event` rows of kind `self_contradiction`. Reads of lived answers, choices, corrections, self-monitor state, body atlas capacities, and the charter.
 - **Privacy boundary:** none between Juniper and Orion. The self text does not go into public pull requests or to outside models.
 - **Proof:** a stored version that names the one before it, what moved, and a cited record that opens; the same version id in that day's chat prompt; a live `orion:self:operational:latest` transition recorded within seconds of a faculty or body status flip; and a verified `SelfContradictionV1` with an openable `evidence_ref` shown in a `self.now` prompt without modifying `self:definition`.
 - **Dangerous failures:**
@@ -366,7 +374,7 @@ Patch 7 touches `orion/self_state/contradictions.py` (new), `orion/body_atlas/cl
   - *Two Orions.* Guard: one reader.
   - *Code speaking over Orion (rev 6).* Guard: `OperationalSelfStateV1` is always a separate field from `self:definition`, and contradictions only inform the sitting — never auto-edit.
   - *Noisy or ungrounded contradiction spam (rev 6).* Guard: every `SelfContradictionV1` requires an openable `evidence_ref`, and `self.now` keeps its 24h cooldown.
-- **Roll back (corrected in rev 4; extended in rev 6):** turn the switch off. `self.now` is parked, as the voice question is when its switch is off, and the last answer stays current with its date. The old question keeps writing `self:body`. If Hub itself goes back to older code, park `self.now` first. Older code would still ask it, body map first. Patches 6 and 7 each roll back independently by setting `OPERATIONAL_SELF_STATE_ENABLED=false` or `SELF_CONTRADICTION_CHECK_ENABLED=false`; readers treat absent Redis keys as `known=False` and behave as before. Nothing is deleted.
+- **Roll back (corrected in rev 4; extended in rev 6):** turn the switch off. `self.now` is parked, as the voice question is when its switch is off, and the last answer stays current with its date. The old question keeps writing `self:body`. If Hub itself goes back to older code, park `self.now` first. Older code would still ask it, body map first. Patches 6 and 7 each roll back independently by setting `OPERATIONAL_SELF_STATE_ENABLED=false` or `SELF_CONTRADICTION_CHECK_ENABLED=false`; readers treat an absent snapshot as `known=False` and behave as before; tension rows already written stay readable. Nothing is deleted.
 
 ## Acceptance checks
 
@@ -376,8 +384,8 @@ Patch 7 touches `orion/self_state/contradictions.py` (new), `orion/body_atlas/cl
 4. The same version id is found in chat prompts and, after its patch, in Prime's frame.
 5. **It matters.** On a share of Prime's thoughts, hold the section back. If what Prime picks does not differ, take it out of Prime again.
 6. From the deploy that removes the card, none of its identity lines appears in any turn prompt.
-7. **Operational state updates online (rev 6, patch 6):** a test faculty flip in `SelfMonitorView` or a body-link fault writes an `OperationalTransitionV1` into `orion:self:operational:latest` immediately, and the shared reader returns it alongside `self:definition` without altering `self:definition`. Stale or absent Redis state returns `known=False`.
-8. **Contradictions are grounded and non-destructive (rev 6, patch 7):** a fixture where `self:definition` claims a working capability while `OperationalSelfStateV1` marks it `broken` produces a `SelfContradictionV1` with an openable `evidence_ref` and appears in the `self.now` prompt; an ungrounded model complaint with no valid `evidence_ref` is dropped; and `self:definition` is never edited by the checker.
+7. **Operational state updates online (rev 6, patch 6):** a test faculty flip in `SelfMonitorView` or a body-link fault writes an `OperationalTransitionV1` into `orion:self:operational:latest` immediately, and the shared reader returns it alongside `self:definition` without altering `self:definition`. Stale or absent state returns `known=False`, and the built `self.now` and chat prompts contain the exact "Not known: …" line (fixtures for both stale and absent). Deleting the Redis key and rebuilding gives the same transitions from the rows.
+8. **Contradictions are grounded and non-destructive (rev 6, patch 7):** a fixture where `self:definition` claims a working capability while `OperationalSelfStateV1` marks it `broken` produces a `SelfContradictionV1` with an openable `evidence_ref` and appears in the `self.now` prompt; an ungrounded model complaint with no valid `evidence_ref` is dropped; a blind atlas fixture yields no tension and a "Not checked" line; a definition whose own cites are multi-cite or unprefixed strings is checked, not dropped; a tension still open after its row is 3 days old still reads open; and `self:definition` is never edited by the checker.
 
 ## Recommended next patch
 

@@ -32,6 +32,7 @@ SCOPED_VIEWS = frozenset({
     "gpu_pool_leases",  # issue #4286: the GPU queue, through the view (scripts/sql/2026-12-17_grant_orion_readonly_gpu_pool_leases.sql)
     "vision_individual",  # issue #5360: camera ids and labels; embeddings and boxes stay out
     "vision_individual_pair_verdict",  # issue #5360: same or different; face_cosine is one number
+    "vision_naming_answer",  # issue #5374: camera-naming answers (scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql)
 })
 _IDENT_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 _VIEW_RE = re.compile(r"CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+orion_scope\.(\w+)", re.IGNORECASE)

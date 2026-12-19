@@ -2,11 +2,12 @@
 
 Installed only when the runner applies self-report tool scope: a Juniper
 chat reply, relational stance, ``needs_self_model_check``, and not a
-session round-up. Bash is allowed only when ``self_model_bash_only`` says
-the whole line is strict self-model psql. That checker is fail-closed. It
-is not the Epic 0b receipt lex. Every other tool is allowed only when it
-is Bash's companions on the same list: ToolSearch and the self-model
-introspect tools.
+session round-up. Bash is allowed when ``self_report_bash_allowed`` says
+the whole line is strict self-model psql, or the line is one
+``python -P -m orion.dig``. That checker is fail-closed. It is not the Epic
+0b receipt lex. Every other tool is allowed only when it is Bash's
+companions on the same list: ToolSearch and the self-model introspect
+tools.
 
 ``bypassPermissions`` does not skip this hook. Exit 2 is the refusal the
 model sees. A turn that is not self-report never installs the hook, so
@@ -15,6 +16,7 @@ today's toolset is unchanged.
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import sys
 from pathlib import Path
@@ -26,10 +28,11 @@ _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from orion.harness.reading_receipts import (  # noqa: E402
-    SELF_REPORT_INTROSPECT_TOOLS,
-    self_model_bash_only,
-)
+from orion.dig.invocation import command_position, dig_invocation, shell_tokens  # noqa: E402
+from orion.harness.reading_receipts import SELF_REPORT_INTROSPECT_TOOLS  # noqa: E402
+from orion.harness.self_report_bash import self_report_bash_allowed  # noqa: E402
+
+_PYTHON_WORD = re.compile(r"(?:.*/)?python(?:\d+(?:\.\d+)*)?")
 
 # Set on the claude subprocess for the turn. The hook does not read it:
 # installation is the gate. The env is the trace that this process is scoped.
@@ -65,10 +68,48 @@ def apply_self_report_tool_scope(argv: List[str], mcp_config_path: Path) -> None
 def _refuse(reason: str) -> str:
     return (
         f"{BLOCK_MARKER}: Blocked: {reason} "
-        "This turn can check self_concept_history and self_sense_eval_log "
-        "with psql and $ORION_CURIOSITY_PG_DSN, or an allowlisted introspect tool. "
-        "Repo search, GitHub, and firecrawl stay closed."
+        "This turn can run python -P -m orion.dig, or check "
+        "self_concept_history and self_sense_eval_log with psql and "
+        "$ORION_CURIOSITY_PG_DSN, or an allowlisted introspect tool. "
+        "Repo search, the GitHub tool, and firecrawl stay closed. "
+        "dig history and dig open still reach GitHub and the repo "
+        "through the kit."
     )
+
+
+def _combined_pm_dig(command: str) -> bool:
+    """True when a python command word runs combined ``-Pm orion.dig``.
+
+    ``dig_invocation`` misses that combined flag. A substring would also
+    match ``echo -Pm orion.dig``, so this asks the tokens.
+    """
+    tokens = shell_tokens(command)
+    if not tokens:
+        return False
+    for i, tok in enumerate(tokens):
+        if not command_position(tokens, i) or _PYTHON_WORD.fullmatch(tok) is None:
+            continue
+        j = i + 1
+        saw_pm = False
+        while j < len(tokens) and tokens[j].startswith("-") and tokens[j] != "-m":
+            if tokens[j] == "-Pm":
+                saw_pm = True
+            j += 2 if tokens[j] in ("-X", "-W") else 1
+        if saw_pm and j < len(tokens) and tokens[j] == "orion.dig":
+            return True
+    return False
+
+
+def _looks_like_dig_line(command: str) -> bool:
+    """True when the refused Bash line was trying to invoke the dig kit.
+
+    ``dig_invocation`` already knows a real command from quoted prose, so
+    ``echo -m orion.dig`` and ``rg -m orion.dig`` stay closed-tool refusals.
+    Combined ``-Pm orion.dig`` is a documented miss of that detector, and
+    the hook still names it as a shape miss when python is the command.
+    """
+    text = command.strip()
+    return dig_invocation(text) is not None or _combined_pm_dig(text)
 
 
 def decide(payload: Dict[str, Any]) -> Optional[str]:
@@ -79,10 +120,19 @@ def decide(payload: Dict[str, Any]) -> Optional[str]:
     if name == "Bash":
         tool_input = payload.get("tool_input") or {}
         command = tool_input.get("command") if isinstance(tool_input, dict) else ""
-        if self_model_bash_only(command if isinstance(command, str) else ""):
+        command_text = command if isinstance(command, str) else ""
+        if self_report_bash_allowed(command_text):
             return None
+        if _looks_like_dig_line(command_text):
+            return _refuse(
+                "this Bash line is not one python -P -m orion.dig. "
+                "A missing -P, a $ the shell would expand, a second "
+                "command, or extra shell on the line is a shape miss. "
+                "Retry as one dig. A shape miss is not a closed record."
+            )
         return _refuse(
-            "Bash on this turn may only run psql against $ORION_CURIOSITY_PG_DSN."
+            "Bash on this turn may only run python -P -m orion.dig, "
+            "or psql against $ORION_CURIOSITY_PG_DSN."
         )
     if name in self_report_allowed_tools():
         return None

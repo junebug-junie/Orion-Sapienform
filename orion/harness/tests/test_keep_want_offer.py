@@ -1,6 +1,6 @@
 """Issue #4693: on an emergence turn the motor is offered (never told) to keep a want with `dig want`.
 
-Chosen from the stance flag invites_emergence only. Absent on the self-report door, which closes dig.
+Chosen from the stance flag invites_emergence only. The self-report door includes the dig kit, so the offer is on that turn too.
 """
 from __future__ import annotations
 
@@ -27,11 +27,15 @@ def test_offer_rides_with_the_emergence_flag(regime, task_mode):
     assert "orion.dig want" not in off
 
 
-def test_offer_is_absent_where_dig_is_closed():
+def test_offer_is_present_on_self_report_when_dig_is_open():
     both = harness_motor_instruction(thought=_thought(regime="relational", task_mode="identity_dialogue",
                                                       self_check=True, emergence=True))
-    assert "Dig and episode_memory are not on this door" in both
-    assert "orion.dig want" not in both
+    assert "python -P -m orion.dig <command>" in both
+    assert "Nothing else on the line" in both
+    assert "orion.dig want" in both
+    plain = harness_motor_instruction(thought=_thought(regime="relational", task_mode="identity_dialogue",
+                                                       self_check=True, emergence=False))
+    assert "orion.dig want" not in plain
 
 
 def test_offer_is_an_offer():

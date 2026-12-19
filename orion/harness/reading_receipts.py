@@ -270,6 +270,16 @@ def self_model_bash_query(command: Any) -> str | None:
     return _self_model_bash_query(command)
 
 
+def argv_end(tokens: list[str], start: int) -> int:
+    """Public name for the argv-end scan the psql door owns."""
+    return _argv_end(tokens, start)
+
+
+def unquoted_shell_metachar(command: str) -> bool:
+    """Public name for the unquoted redirect and pipe scan the psql door owns."""
+    return _unquoted_shell_metachar(command)
+
+
 def _unquoted_shell_metachar(command: str) -> bool:
     """True when ``>``, ``<``, or ``|`` sits outside quotes.
 

@@ -62,3 +62,4 @@ def test_rel_picks_the_view_when_one_exists():
     assert relations.rel("cockpit_turn_sighting") == "orion_scope.cockpit_turn_sighting"
     assert relations.rel("harness_turn_trace") == "orion_scope.harness_turn_trace"
     assert relations.rel("grammar_acts") == "orion_scope.grammar_acts"
+    assert relations.rel("vision_naming_answer") == "orion_scope.vision_naming_answer"

@@ -201,3 +201,28 @@ def _dig_invocations(command: Any, depth: int, *, first_only: bool = False) -> l
 
 def is_dig_command(command: Any) -> bool:
     return dig_invocation(command) is not None
+
+
+def is_direct_dig_argv(argv: list[str]) -> bool:
+    """True when ``argv`` is exactly ``python [opts] -m orion.dig ...``.
+
+    No shell wrapper and no ``bash -c``. ``python -c`` is not this form.
+    ``-P`` is required, so a local ``orion/`` on the cwd cannot load first.
+    Combined flags ``python -Pm orion.dig`` are not this form either: same
+    miss as ``dig_invocation``, and the self-report hook fails closed on them.
+    """
+    if not argv or _PYTHON_RE.fullmatch(argv[0]) is None:
+        return False
+    flags: list[str] = []
+    j = 1
+    while j < len(argv) and argv[j].startswith("-") and argv[j] != "-m":
+        flags.append(argv[j])
+        if argv[j] in ("-X", "-W"):
+            j += 2
+        else:
+            j += 1
+    # -P keeps a local orion/ on the cwd off sys.path. Without it the line
+    # is not the dig kit.
+    if "-P" not in flags or j + 1 >= len(argv):
+        return False
+    return argv[j] == "-m" and argv[j + 1] == "orion.dig"

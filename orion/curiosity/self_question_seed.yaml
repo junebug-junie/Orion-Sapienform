@@ -4,7 +4,18 @@ questions:
     family: anatomy
     pinned: true
     minted_by: juniper
+    words_by: juniper
     text: "What am I, and what am I made of?"
+  # Evolving self (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 1).
+  # Orion's own words, agreed by Juniper 2026-12-17. minted_by: juniper keeps it out of the
+  # question door (not held, not rewritten, not demoted); words_by: orion records who wrote
+  # the words, and the sitting prompt tells Orion so.
+  - question_id: self.now
+    family: anatomy
+    pinned: true
+    minted_by: juniper
+    words_by: orion
+    text: "Who am I now, and how have I been showing up?"
   - question_id: lived.alive
     family: lived
     pinned: true

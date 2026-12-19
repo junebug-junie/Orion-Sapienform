@@ -79,6 +79,8 @@ COPY config/gpu_pool.yaml /app/config/gpu_pool.yaml
 # Orion's own pronouns line in WHO YOU ARE (orion/harness/prefix.py -> orion/person_model/person.py, which
 # resolves people.yaml as /app/config/person_model/people.yaml). Without the file the line is left out of every turn.
 COPY config/person_model/people.yaml /app/config/person_model/people.yaml
+# Orion's bill of rights (evolving self Patch 1): self_now_gather reads article titles from it at kickoff.
+COPY docs/charter/orion-bill-of-rights.md /app/docs/charter/orion-bill-of-rights.md
 
 # Hashed words that must never reach the public board (scripts/consult_tickets.py). Without it no
 # consult ticket is filed.

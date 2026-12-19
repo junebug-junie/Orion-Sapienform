@@ -236,8 +236,19 @@ def run_question_and_answer(
     selfdef = detail.get("self_definition") if isinstance(detail.get("self_definition"), Mapping) else {}
     question, qref, answer = "", None, ""
     if line == "self_inquiry":
-        anatomy = detail.get("self_question_family") == "anatomy" or bool(selfdef.get("text"))
-        qid = "anatomy.made_of" if anatomy else (lived.get("question_id") or None)
+        anatomy = (
+            detail.get("self_question_family") == "anatomy"
+            or bool(selfdef.get("text"))
+            or bool(selfdef.get("still_stands"))
+        )
+        if anatomy:
+            qid = (
+                str(detail.get("self_question_id") or "").strip()
+                or str(selfdef.get("question_id") or "").strip()
+                or "anatomy.made_of"
+            )
+        else:
+            qid = lived.get("question_id") or None
         if qid:
             qref = f"self_question:{qid}"
             question = questions.get(str(qid)) or str(qid)

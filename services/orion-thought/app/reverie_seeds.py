@@ -601,7 +601,7 @@ CONTRADICTION_DEFINITION_SQL = """
 SELECT entry_id, version, content, created_at
 FROM self_concept_history
 WHERE concept_id = 'self:definition'
-ORDER BY created_at DESC
+ORDER BY (change_note IS NOT NULL) DESC, created_at DESC
 LIMIT 1
 """
 

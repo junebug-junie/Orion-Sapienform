@@ -53,7 +53,7 @@ PRODUCER_VERSION = "self-sense-eval/0.1.0"
 SELF_DEFINITION_VERSION_SQL_POSITIONAL = (
     "SELECT version FROM self_concept_history "
     "WHERE concept_id = $1 AND produced_by = $2 "
-    "ORDER BY created_at DESC LIMIT 1"
+    "ORDER BY (change_note IS NOT NULL) DESC, created_at DESC LIMIT 1"
 )
 SELF_DEFINITION_VERSION_ARGS: tuple[str, str] = (
     SELF_DEFINITION_CONCEPT_ID,

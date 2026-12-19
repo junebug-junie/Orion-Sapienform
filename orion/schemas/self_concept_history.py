@@ -62,17 +62,20 @@ class SelfConceptHistoryV1(BaseModel):
     produced_by: SelfConceptHistoryProducer
     # Append-only lineage for self:definition. prior_entry_id points at the row the
     # prompt rendered, never at the model's own `revises` claim. NULL prior with a
-    # set retest_outcome means no_prior. Both stay NULL on every other concept.
+    # set retest_outcome means no_prior. change_note is set on self.now rows (what
+    # moved and why, or the split note on the first self.now row) and stays NULL on
+    # pre-split anatomy.made_of rows, self:body, core pages, and lived answers.
     # Omitted from the dump when None, so a page fold or a lived answer stays a
     # valid payload for a writer that has not adopted the columns yet.
     prior_entry_id: str | None = None
     retest_outcome: RetestOutcome | None = None
+    change_note: str | None = None
 
     @model_serializer(mode="wrap")
     def _omit_unset_lineage(self, handler):
         data = handler(self)
         if isinstance(data, dict):
-            for key in ("prior_entry_id", "retest_outcome"):
+            for key in ("prior_entry_id", "retest_outcome", "change_note"):
                 if data.get(key) is None:
                     data.pop(key, None)
         return data

@@ -209,6 +209,23 @@ def tokenize(text: str) -> List[str]:
     return out
 
 
+_CONTRACTION_TAILS = frozenset({"d", "ll", "m", "re", "s", "ve"})
+
+
+def _is_contraction(word: str) -> bool:
+    """True for standard English contractions (I'll, I'm, I'd've, Don't, We're) so a capitalized
+    contraction mid-sentence is not read as another person's name (issue #5496). Possessives
+    of names (Robin's) and apostrophe names (O'Connor, A'ja) return False."""
+    low = word.lower().replace("’", "'")
+    parts = low.split("'")
+    if len(parts) < 2:
+        return False
+    head, *tails = parts
+    if head in _STOPWORDS and all(t in _CONTRACTION_TAILS for t in tails):
+        return True
+    return head.endswith("n") and tails[0] == "t" and all(t in _CONTRACTION_TAILS for t in tails[1:])
+
+
 def name_tokens(query: str, known_names: Iterable[str] = ()) -> set[str]:
     """Query words that are names: capitalized and not the first word of a sentence, or a word of
     a known person's display name."""
@@ -218,6 +235,8 @@ def name_tokens(query: str, known_names: Iterable[str] = ()) -> set[str]:
         if not word[:1].isupper():
             continue
         if _SENTENCE_START.search(query[: m.start()]):
+            continue
+        if _is_contraction(word):
             continue
         toks = tokenize(word)
         if toks:

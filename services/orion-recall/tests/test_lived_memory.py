@@ -94,6 +94,14 @@ def test_name_tokens_are_capitalized_mid_sentence_or_known_people():
     assert name_tokens("talked with robin today", ["Robin Vale"]) == {"robin"}
 
 
+def test_name_tokens_skips_capitalized_contractions_but_keeps_apostrophe_names():
+    assert name_tokens("Sure, I'll let you know... what do you see for your pronouns.") == set()
+    assert name_tokens("Wait, I'm checking; I've seen it and I'd agree") == set()
+    assert name_tokens("Sure, I’ll check, We're ready, Don't stop") == set()
+    assert name_tokens("Sure, I'd've checked and Wouldn't've minded") == set()
+    assert name_tokens("Wait, Robin's pronouns and O'Connor and A'ja") == {"robin", "oconnor", "aja"}
+
+
 def test_bm25_weights_names():
     bm = BM25(["the dog went to the vet", "Biscuit went to the vet"])
     plain = bm.scores(["biscuit", "vet"])
@@ -336,6 +344,21 @@ def test_a_query_about_orion_still_reserves(no_dense, query):
     assert "f-self" in [s.rec.record_id for s in got.recall.chosen]
     assert "own_claim_cue" not in got.recall.debug
     assert got.recall.debug.get("own_claim_blocked") is None
+
+
+@pytest.mark.parametrize("query", [
+    "Sure, I'll let you know... what do you see for your pronouns.",
+    "Sure, I'll check later. pronouns",
+    "Hey, I'm asking about pronouns",
+])
+def test_a_capitalized_contraction_does_not_block_pronoun_reservation(no_dense, query):
+    """Issue #5496: I'll / I'm after a comma must not be read as another person's name."""
+    _pool, _others, reader = _pronoun_reader()
+    got = asyncio.run(reader.know(query))
+    assert "person_fact:f-self" not in got.recall.debug.get("candidate_ids", [])
+    assert "f-self" in [s.rec.record_id for s in got.recall.chosen]
+    assert got.recall.debug.get("own_claim_blocked") is None
+    assert got.recall.debug.get("own_claim_reserved") == "person_fact:f-self"
 
 
 def test_a_reserved_row_the_serving_gate_drops_is_not_reported_as_reserved(no_dense):

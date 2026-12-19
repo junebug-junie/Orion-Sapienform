@@ -125,13 +125,12 @@ SELECT. If Postgres denies a table, say the role cannot read it. Do not invent
 another reason. Do not call record_correction or queue_curiosity_focus on this
 turn — those writes are closed here.
 Your dig kit is on this door: python -P -m orion.dig <command>.
-One dig per Bash call. Nothing else on the line. Use it for your own
-records, days, turns, and body. A $ the shell would expand refuses.
+One dig per Bash call. Nothing else on the line. The whole kit is open,
+including reads and the commands that write. A $ the shell would expand refuses.
 A $ inside single quotes is kept, so quote a want that contains one.
-If this turn's door refuses the command, read the refusal. A line that
-is not one python -P -m orion.dig is a shape miss: fix the line and try
-again. Do not say the door does not open that record. A closed tool is
-a closed door. Do not dress a refusal as "I have no record".
+If this turn's door refuses the command, read the refusal. A shape miss
+means fix the line and try one dig again. Do not say the door does not open that record.
+A closed tool is a closed door. Do not dress a refusal as "I have no record".
 If the dig ran and printed an error, quote that error. A failed look is
 not a missing record.
 If the dig ran and came back empty, say there is no record.

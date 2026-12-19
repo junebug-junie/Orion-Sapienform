@@ -121,8 +121,11 @@ def test_relational_self_report_uses_the_third_discipline() -> None:
     assert "python -P -m orion.dig" in instruction
     assert "One dig per Bash call" in instruction
     assert "Nothing else on the line" in instruction
+    assert "The whole kit is open" in instruction
+    assert "commands that write" in instruction
     assert "shape miss" in instruction
     assert "does not open that" in instruction
+    assert "A closed tool is a closed door" in instruction
     assert "quote that error" in instruction
     assert "came back empty" in instruction
     assert "there is no record" in instruction
@@ -211,6 +214,7 @@ def test_self_report_hook_allows_psql_and_refuses_rg_and_firecrawl() -> None:
     "python3 -P -m orion.dig days",
     'python -P -m orion.dig know "a > b"',
     "python -P -m orion.dig want 'I spent $5'",
+    "python -P -m orion.dig help\n",
 ])
 def test_hook_allows_a_direct_dig(command: str) -> None:
     assert decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
@@ -227,24 +231,35 @@ def test_hook_allows_a_direct_dig(command: str) -> None:
     "python -P -m orion.dig know $ORION_CURIOSITY_PG_DSN",
     'python -P -m orion.dig want "I spent $5"',
     'bash -c "python -P -m orion.dig help"',
-    "python -c 'import os'",
     "python -m orion.dig help",
     "python3 -m orion.dig help",
     "python -Pm orion.dig help",
+    "python -Pm  orion.dig help",
     "PGHOST=10.0.0.5 python -P -m orion.dig help",
-    "rg needs_self_model_check orion",
 ])
-def test_hook_refuses_dig_escape(command: str) -> None:
+def test_hook_refuses_dig_shape_miss(command: str) -> None:
     refused = decide({"tool_name": "Bash", "tool_input": {"command": command}})
     assert refused is not None and BLOCK_MARKER in refused
     assert "orion.dig" in refused
-    if "orion.dig" in command or command.startswith(("python ", "python3 ")):
-        assert "shape miss" in refused
-        assert "not a closed record" in refused
+    assert "shape miss" in refused
+    assert "not a closed record" in refused
 
 
-def test_hook_closed_tool_is_not_a_shape_miss() -> None:
-    refused = decide({"tool_name": "Bash", "tool_input": {"command": "rg needs_self_model_check orion"}})
+@pytest.mark.parametrize("command", [
+    "python -c 'import os'",
+    'python -c "print(\'-m orion.dig\')"',
+    'python -c "print(\'-Pm orion.dig\')"',
+    "rg needs_self_model_check orion",
+    "rg orion.dig orion",
+    "rg -m orion.dig",
+    "rg -Pm orion.dig",
+    "echo orion.dig",
+    "echo -m orion.dig",
+    "echo -Pm orion.dig",
+    "echo python -Pm orion.dig help",
+])
+def test_hook_closed_tool_is_not_a_shape_miss(command: str) -> None:
+    refused = decide({"tool_name": "Bash", "tool_input": {"command": command}})
     assert refused is not None and BLOCK_MARKER in refused
     assert "shape miss" not in refused
     assert "may only run python -P -m orion.dig" in refused

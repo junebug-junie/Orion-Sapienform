@@ -16,6 +16,7 @@ today's toolset is unchanged.
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import sys
 from pathlib import Path
@@ -27,10 +28,11 @@ _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from orion.harness.reading_receipts import (  # noqa: E402
-    SELF_REPORT_INTROSPECT_TOOLS,
-    self_report_bash_allowed,
-)
+from orion.dig.invocation import command_position, dig_invocation, shell_tokens  # noqa: E402
+from orion.harness.reading_receipts import SELF_REPORT_INTROSPECT_TOOLS  # noqa: E402
+from orion.harness.self_report_bash import self_report_bash_allowed  # noqa: E402
+
+_PYTHON_WORD = re.compile(r"(?:.*/)?python(?:\d+(?:\.\d+)*)?")
 
 # Set on the claude subprocess for the turn. The hook does not read it:
 # installation is the gate. The env is the trace that this process is scoped.
@@ -75,10 +77,39 @@ def _refuse(reason: str) -> str:
     )
 
 
+def _combined_pm_dig(command: str) -> bool:
+    """True when a python command word runs combined ``-Pm orion.dig``.
+
+    ``dig_invocation`` misses that combined flag. A substring would also
+    match ``echo -Pm orion.dig``, so this asks the tokens.
+    """
+    tokens = shell_tokens(command)
+    if not tokens:
+        return False
+    for i, tok in enumerate(tokens):
+        if not command_position(tokens, i) or _PYTHON_WORD.fullmatch(tok) is None:
+            continue
+        j = i + 1
+        saw_pm = False
+        while j < len(tokens) and tokens[j].startswith("-") and tokens[j] != "-m":
+            if tokens[j] == "-Pm":
+                saw_pm = True
+            j += 2 if tokens[j] in ("-X", "-W") else 1
+        if saw_pm and j < len(tokens) and tokens[j] == "orion.dig":
+            return True
+    return False
+
+
 def _looks_like_dig_line(command: str) -> bool:
-    """True when the refused Bash line was trying to be a dig."""
+    """True when the refused Bash line was trying to invoke the dig kit.
+
+    ``dig_invocation`` already knows a real command from quoted prose, so
+    ``echo -m orion.dig`` and ``rg -m orion.dig`` stay closed-tool refusals.
+    Combined ``-Pm orion.dig`` is a documented miss of that detector, and
+    the hook still names it as a shape miss when python is the command.
+    """
     text = command.strip()
-    return "orion.dig" in text or text.startswith(("python ", "python3 ", "python\t", "python3\t"))
+    return dig_invocation(text) is not None or _combined_pm_dig(text)
 
 
 def decide(payload: Dict[str, Any]) -> Optional[str]:

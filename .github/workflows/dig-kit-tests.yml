@@ -124,6 +124,8 @@ jobs:
           cache-dependency-path: requirements-dev.txt
       - name: Dig kit + shared inventory (includes test_digs.py, `dig digs`)
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/dig/tests
+      - name: Self-report Bash door (the hook that calls is_direct_dig_argv)
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/harness/tests/test_self_report_tool_scope.py
       - name: Orion's wants (issue #4693; the event schema and the emergence-turn offer to keep a want)
         run: |
           PYTHONPATH=. python -m pytest -q -p no:cacheprovider \

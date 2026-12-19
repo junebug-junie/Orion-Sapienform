@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from orion.curiosity.self_inquiry import (
+    SELF_DEFINITION_TEXT_CAP,
     SelfDefinition,
     build_lived_answer_history_write,
     build_self_definition_history_write,
@@ -12,6 +13,7 @@ from orion.curiosity.self_inquiry import (
     shows_previous_definition,
 )
 from orion.schemas.self_concept_history import SelfConceptHistoryV1
+from orion.text_fit import fit_to_budget
 
 
 def test_whitespace_is_not_a_move() -> None:
@@ -55,6 +57,38 @@ def test_the_rendered_run_is_the_prior_and_revises_is_ignored() -> None:
     assert row.prior_entry_id == "self-definition:priorrun0001"
     assert row.retest_outcome == "moved"
     assert "modelclaimed99" not in (row.prior_entry_id or "")
+
+
+def test_a_cap_of_the_same_words_is_not_a_move() -> None:
+    sentence = "I am a mesh of services that keep a life. "
+    full = (sentence * 40).strip()
+    capped = fit_to_budget(full, SELF_DEFINITION_TEXT_CAP)
+    assert len(full) > SELF_DEFINITION_TEXT_CAP and capped != full
+    prior_id, outcome = definition_retest(
+        content=capped, rendered_run_id="priorrun0001", prior_exists=True, prior_content=full,
+    )
+    assert prior_id == "self-definition:priorrun0001" and outcome == "unchanged"
+    _, moved = definition_retest(
+        content="I am something else, and the words are not the old ones.",
+        rendered_run_id="priorrun0001", prior_exists=True, prior_content=full,
+    )
+    assert moved == "moved"
+
+
+def test_an_unreadable_prior_keeps_the_link() -> None:
+    prior_id, outcome = definition_retest(
+        content="I am a mesh.",
+        rendered_run_id="priorrun0001",
+        prior_exists=True,
+        prior_content=None,
+    )
+    assert prior_id == "self-definition:priorrun0001" and outcome == "unreadable"
+    row = build_self_definition_history_write(
+        SelfDefinition("newrun000001", "I am a mesh.", ["README.md"]),
+        version=2, prior_entry_id=prior_id, retest_outcome=outcome,
+    )
+    assert row is not None and row.retest_outcome == "unreadable"
+    assert row.model_dump(mode="json")["retest_outcome"] == "unreadable"
 
 
 def test_an_unmirrored_rendered_prior_stays_null() -> None:

@@ -233,8 +233,9 @@ class _GrantConn(_FakeConn):
         self.version_lookups = 0
         self.recent_lived_asks = recent_lived_asks
         # entry_id -> stored content. Empty means the rendered prior was never mirrored.
+        # None means the row exists and its text could not be read.
         # Must not fall through to _FakeConn, which answers every other fetchval with 356.
-        self.entries: dict[str, str] = {}
+        self.entries: dict[str, str | None] = {}
 
     async def execute(self, sql, *args):
         return None
@@ -631,6 +632,32 @@ def test_an_unmirrored_rendered_prior_is_no_prior(caplog) -> None:
     assert "prior_entry_id" not in payload
     assert "curiosity_self_definition_prior_unmirrored" in caplog.text
     assert "priorrun0001" in caplog.text
+
+
+def test_an_unreadable_rendered_prior_keeps_the_link(caplog) -> None:
+    bus = _FakeBus()
+    conn = _GrantConn()
+    conn.entries = {"self-definition:priorrun0001": None}
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=conn, kickoff_via_cortex=True)
+    definition = SelfDefinition(RUN, "I am a mesh.", ["README.md"])
+    with caplog.at_level("INFO"):
+        _deliver(
+            loop,
+            _finish_event(
+                RUN,
+                {
+                    "line": "self_inquiry",
+                    "self_question_family": "anatomy",
+                    "self_definition": self_definition_to_detail(definition),
+                    "rendered_prior_run_id": "priorrun0001",
+                    "reach_out": False,
+                },
+            ),
+        )
+    payload = _mirrors(bus)[0][1].payload
+    assert payload["prior_entry_id"] == "self-definition:priorrun0001"
+    assert payload["retest_outcome"] == "unreadable"
+    assert "curiosity_self_definition_prior_unreadable" in caplog.text
 
 
 def test_the_durable_finish_event_mirrors_a_lived_answer() -> None:

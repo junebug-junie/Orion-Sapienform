@@ -135,14 +135,23 @@ def next_unanswered(state: dict[str, Any]) -> tuple[str, str] | None:
     return None
 
 
+# The live 8840s budget was sized for four questions. A fifth must not shrink
+# every share below that. One to four questions still split the whole budget,
+# so a one-question run keeps it. Issue #5417. Do not give each question the
+# whole budget again: one hung question held the GPU for 8840s (2026-10-23).
+_QUESTION_SHARE_BASE = 4
+
+
 def question_share_sec(brief: dict[str, Any]) -> float:
-    """One question's slice of the brief's budget (``timeout_sec`` split across the questions).
+    """One question's slice of the brief's budget.
 
     Live 2026-10-23 (run 20261023T180730Z-0842e5): the node timer AND every question's turn limit
     were the whole 8840 s budget, so one hung question held agent-gpu2 for 8840 s and the run
     failed with every answer lost."""
     total = float(brief.get("timeout_sec") or 600.0)
-    return max(1.0, total / max(1, len(_brief_questions(brief))))
+    count = len(_brief_questions(brief))
+    share_count = min(_QUESTION_SHARE_BASE, max(1, count))
+    return max(1.0, total / share_count)
 
 
 def question_turn_id(state: dict[str, Any], question_key: str) -> str:

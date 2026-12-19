@@ -16,6 +16,34 @@ SCRIPT = ROOT / "scripts" / "rebuild_services_from_git_diff.sh"
 _FAKE_CLASSIFIER = """\
 import os, sys
 args = sys.argv[1:]
+if "--predecessor-block" in args:
+    rc = os.environ.get("FAKE_BLOCK_RC", "")
+    if rc:
+        raise SystemExit(int(rc))
+    svc = args[args.index("--predecessor-block") + 1]
+    failed = args[args.index("--failed") + 1:] if "--failed" in args else []
+    mapping = {}
+    for part in os.environ.get("FAKE_BLOCK", "").split(";"):
+        if ":" not in part:
+            continue
+        first, rest = part.split(":", 1)
+        mapping[first] = [x for x in rest.split(",") if x]
+    down = {s for s in failed if s}
+    blocked = {}
+    changed = True
+    while changed:
+        changed = False
+        for first, laters in mapping.items():
+            if first not in down and first not in blocked:
+                continue
+            why = first if first in down else blocked[first]
+            for later in laters:
+                if later not in down and later not in blocked:
+                    blocked[later] = why
+                    changed = True
+    if svc in blocked:
+        print("start_before predecessor %s failed" % blocked[svc])
+    raise SystemExit(0)
 if "--running-profile-services" in args:
     svc = args[args.index("--running-profile-services") + 1]
     skip = {args[i + 1] for i, a in enumerate(args) if a == "--skip-profile"}
@@ -125,6 +153,9 @@ def _run(
         "#!/bin/sh\n"
         + ("cat >/dev/null\n" if safe_build_reads_stdin else "")
         + "printf '%s\\n' \"$*\" >> \"$REBUILD_TEST_CAPTURE\"\n"
+        + 'for s in ${FAKE_FAIL_SERVICES:-}; do\n'
+        + '  case " $* " in *" $s "*) exit 1;; esac\n'
+        + 'done\n'
         + 'case "$*" in *" build") exit "${FAKE_BUILD_RC:-0}";; esac\n'
         + (safe_build_body or "")
         + f"exit {safe_build_rc}\n"
@@ -166,6 +197,8 @@ def _run(
         env["FAKE_POOL_RC"] = str(pool_rc)
     env["FAKE_BUILD_RC"] = str(build_rc)
     env["FAKE_MIGRATIONS"] = migrations
+    env.pop("FAKE_BLOCK_RC", None)
+    env.pop("FAKE_BLOCK", None)
     # Never append to the operator's real ~/.orion/post_pull_rebuild.log.
     env["ORION_REBUILD_LOG"] = str(tmp_path / "post_pull_rebuild.log")
     env["ORION_DEPLOY_PERMISSION_LOG"] = str(tmp_path / "deploy_permission.jsonl")
@@ -186,6 +219,91 @@ def _run(
     )
     calls = capture.read_text().splitlines() if capture.exists() else []
     return completed, calls
+
+
+def test_a_failed_writer_does_not_start_its_dependents(tmp_path: Path) -> None:
+    completed, calls = _run(
+        tmp_path,
+        plan="orion-sql-writer,build;orion-hub,build;orion-pageindex,build",
+        env_extra={
+            "FAKE_FAIL_SERVICES": "orion-sql-writer",
+            "FAKE_BLOCK": "orion-sql-writer:orion-hub",
+        },
+    )
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    joined = "\n".join(calls)
+    assert "orion-sql-writer" in joined
+    assert "orion-pageindex" in joined
+    assert "orion-hub" not in joined
+    assert "SKIP orion-hub" in completed.stderr
+
+
+_WRITER_GATE = (
+    'case "$*" in orion-sql-writer*up*) '
+    '[ -f "$REBUILD_TEST_CAPTURE.applied" ] || '
+    '{ echo "refused: migration not applied" >&2; exit 1; } ;; esac\n'
+)
+
+
+def test_a_skipped_dependent_rebuilds_after_the_predecessor_retry_succeeds(
+        tmp_path: Path, monkeypatch) -> None:
+    """The writer fails the deploy gate, Hub and mind are skipped, the deferred
+    migration lands, the writer retry succeeds. They must come up after it, mind
+    after Hub, or the run would exit 0 and sync the sandbox onto old images."""
+    monkeypatch.setenv("FAKE_REQUIRED_BY", "orion-sql-writer")
+    completed, calls = _run(
+        tmp_path,
+        plan="orion-sql-writer,build;orion-hub,build;orion-mind,build",
+        migrations=_MIG,
+        checker=_CHECKER_REPORT,
+        applier=_DEFERRING_APPLIER,
+        safe_build_body=_WRITER_GATE,
+        env_extra={"FAKE_BLOCK": "orion-sql-writer:orion-hub;orion-hub:orion-mind"},
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert calls == [
+        f"APPLY --defer-if-backup {_MIG}",
+        "orion-sql-writer up -d --build",
+        f"APPLY {_MIG}",
+        "orion-sql-writer up -d --build",
+        "orion-hub up -d --build",
+        "orion-mind up -d --build",
+    ], completed.stdout + completed.stderr
+    assert "rebuilding services skipped until a predecessor came back: orion-hub orion-mind" in completed.stdout
+    assert any("RETRY-AFTER-PREDECESSOR services=orion-hub orion-mind" in ln for ln in _log_lines(tmp_path))
+
+
+def test_a_skipped_dependent_stays_down_when_the_predecessor_retry_fails(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("FAKE_REQUIRED_BY", "orion-sql-writer")
+    completed, calls = _run(
+        tmp_path,
+        plan="orion-sql-writer,build;orion-hub,build",
+        migrations=_MIG,
+        checker=_CHECKER_REPORT,
+        applier=_DEFERRING_APPLIER,
+        safe_build_body='case "$*" in orion-sql-writer*up*) exit 1;; esac\n',
+        env_extra={"FAKE_BLOCK": "orion-sql-writer:orion-hub"},
+    )
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    assert calls == [
+        f"APPLY --defer-if-backup {_MIG}",
+        "orion-sql-writer up -d --build",
+        f"APPLY {_MIG}",
+        "orion-sql-writer up -d --build",
+    ], completed.stdout + completed.stderr
+    assert "orion-hub" not in "\n".join(calls)
+    assert "still skipped: orion-hub" in completed.stderr
+
+
+def test_a_predecessor_check_that_crashes_does_not_start_the_service(tmp_path: Path) -> None:
+    completed, calls = _run(
+        tmp_path,
+        plan="orion-hub,build",
+        env_extra={"FAKE_BLOCK_RC": "1"},
+    )
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    assert calls == []
+    assert "FAILED orion-hub -- predecessor check exit 1" in completed.stderr
 
 
 def test_analytics_rebuild_selects_analytics_compose_profile(tmp_path: Path) -> None:

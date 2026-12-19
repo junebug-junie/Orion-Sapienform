@@ -320,7 +320,9 @@ def test_each_question_gets_its_share_of_the_budget_not_the_whole_budget():
         world, saver = FlakyWorld(TimeoutError(), fail_calls=set()), InMemorySaver()
         world.grant()
         await asyncio.wait_for(world.graph(saver).ainvoke(initial(), CFG), 2)
-        share = 600.0 / len(SELF_SENSE_QUESTIONS)
+        # Issue #5417: the budget splits over at most four questions, so a fifth
+        # does not shrink every share.
+        share = 600.0 / min(4, len(SELF_SENSE_QUESTIONS))
         assert [e["node_timeout_sec"] for e in world.executes] == [share] * len(SELF_SENSE_QUESTIONS)
         # Hub's turn limit sits inside the node's slice, so Hub answers before the timer cancels it.
         assert all(c.timeout_sec < share for c in world.turn_calls)

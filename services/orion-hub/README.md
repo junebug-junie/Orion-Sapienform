@@ -1678,8 +1678,11 @@ or a `:LivedAnswer` (lived) to their own graph. Hub mirrors evidenced rows into
 `produced_by="curiosity_self_inquiry"`. A definition row also records which
 earlier definition the prompt showed: `prior_entry_id` is
 `self-definition:<that run id>` when that row already exists, and
-`retest_outcome` is Hub's whitespace comparison with it (`unchanged`, `moved`,
-or `no_prior`). The model's `revises` field is not used. Other concept ids
+`retest_outcome` is Hub's comparison with it (`unchanged`, `moved`,
+`no_prior`, or `unreadable`). Whitespace, and a cut at the 1200-character cap,
+are not a move. `unreadable` means that row exists and its text could not be
+read; `prior_entry_id` still points at it. A missing row stays `no_prior`.
+The model's `revises` field is not used. Other concept ids
 leave both columns null. Apply `manual_migration_self_concept_supersede_v1.sql`
 before restarting orion-sql-writer, then Hub. Restart orion-durable-runs before
 Hub, or a run whose prompt showed a prior is rejected and Hub runs it in-process.

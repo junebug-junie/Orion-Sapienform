@@ -809,6 +809,32 @@ def apply_start_before(services: list[str], start_before: dict[str, list[str]]) 
     return out
 
 
+def blocked_by_predecessor(service: str, failed: list[str], start_before: dict[str, list[str]]) -> str:
+    """Why ``service`` must not start, or "" when it may.
+
+    A ``start_before`` key has to be up before the services it names. If it
+    failed, those stay down, and so do theirs. A failure that is not in the
+    mapping (pageindex) blocks nobody. Issue #5451.
+    """
+    down = {s for s in failed if s}
+    blocked: dict[str, str] = {}
+    changed = True
+    while changed:
+        changed = False
+        for first, laters in (start_before or {}).items():
+            if first not in down and first not in blocked:
+                continue
+            why = first if first in down else blocked[first]
+            for later in laters or []:
+                if later and later not in down and later not in blocked:
+                    blocked[later] = why
+                    changed = True
+    pred = blocked.get(service, "")
+    if not pred:
+        return ""
+    return f"start_before predecessor {pred} failed"
+
+
 def resolve_affected_services(
     paths: list[str],
     repo_root: Path | None = None,
@@ -1451,12 +1477,31 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--repo-root", type=Path, default=_REPO_ROOT, help="Repo root (for tests)")
     parser.add_argument(
+        "--predecessor-block",
+        metavar="SERVICE",
+        help="Print why SERVICE must not start when a start_before predecessor is in --failed",
+    )
+    parser.add_argument(
+        "--failed",
+        nargs="*",
+        default=[],
+        help="With --predecessor-block: services that already failed or were skipped this run",
+    )
+    parser.add_argument(
         "--host",
         help="Mesh host name override (default: ORION_MESH_HOST, .env NODE_NAME, hostname)",
     )
     args = parser.parse_args(argv)
 
     repo_root = args.repo_root.resolve()
+
+    if args.predecessor_block:
+        raw = (_load_yaml(repo_root / "scripts" / "service_rebuild_paths.yaml").get("start_before") or {})
+        order = {str(k): [str(x) for x in (v or [])] for k, v in raw.items()} if isinstance(raw, dict) else {}
+        reason = blocked_by_predecessor(args.predecessor_block, list(args.failed or []), order)
+        if reason:
+            print(reason)
+        return 0
 
     if args.pool_held_services:
         # Exit 3 = "cannot tell what the pool owns here": the shell must not plain-`up` the stack.

@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
 from orion.core.bus.bus_schemas import AttachmentRefV1
+from orion.temporal_self.attach_states import ATTACH_STATES
 
 # The percept store keeps a frame one hour after its last post (retro_watch).
 RETENTION_SEC = 3600.0
@@ -65,7 +66,7 @@ class FrameResolve:
 
     def decision(self, correlation_id: str) -> Optional[dict]:
         """The decision-row ``attach`` object, or None when nothing was resolved."""
-        if self.state not in {"live", "reposted", "repost_refused", "missing"} or not self.sha256:
+        if self.state not in ATTACH_STATES or not self.sha256:
             return None
         row = {
             "sha256": self.sha256,
@@ -79,7 +80,7 @@ class FrameResolve:
 
     def message(self) -> Optional[dict]:
         """``client_meta.attach``: sha and state only. No caption."""
-        if self.state not in {"live", "reposted", "repost_refused", "missing"} or not self.sha256:
+        if self.state not in ATTACH_STATES or not self.sha256:
             return None
         return {"sha256": self.sha256, "state": self.state}
 

@@ -10,3 +10,7 @@ image and CI both have them).
 """
 
 ATTACH_STATES = frozenset({"live", "reposted", "repost_refused", "missing"})
+# The chat row still records these when this message did not carry the file.
+UNSHOWN_RECORD_STATES = frozenset({"missing", "repost_refused"})
+# The file was available and this message left it out.
+LEFT_OUT_STATES = frozenset({"live", "reposted"})

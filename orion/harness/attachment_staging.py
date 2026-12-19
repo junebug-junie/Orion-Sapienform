@@ -9,6 +9,15 @@ attachment store and the sandbox. So the Hub is the one process that can move
 bytes from one to the other, and handing the governor a store path would produce
 a file-not-found on the side that actually needs to read it.
 
+Hub's mount of ``/mnt/orion-fcc`` stays read-only (issue #4358: Orion can write
+``.git/config`` from the governor, so Hub must not run git there or write that
+tree). The attachments directory is the same host folder, mounted in Hub at a
+path that is not under ``/mnt/orion-fcc`` (``HUB_ATTACHMENT_STAGING_DIR``, the
+shelf pattern). The path handed to the governor stays
+``/mnt/orion-fcc/attachments/<correlation_id>/``. A production write is counted
+only when that path is the same file Hub just wrote. A mount of a different
+disk writes the bytes and reports nothing.
+
 Why outside the repo checkout:
 
 ``orion/fcc/sandbox_sync.py`` manages ``<sandbox>/repo`` with git and will rescue
@@ -71,6 +80,9 @@ PERCEPT_FETCH_TIMEOUT_SEC = 10.0
 DEFAULT_SANDBOX_ROOT = "/mnt/orion-fcc"
 DEFAULT_STORE_DIR = "/mnt/orion-chat-attachments"
 STAGING_DIRNAME = "attachments"
+# Container path of Hub's writable attachments mount. Not under /mnt/orion-fcc.
+HUB_STAGING_MOUNT = "/var/lib/orion/sandbox-attachments"
+STAGING_DIR_ENV = "HUB_ATTACHMENT_STAGING_DIR"
 
 
 @dataclass(frozen=True)
@@ -128,6 +140,90 @@ def staging_dir_for(correlation_id: str, *, root: Path | None = None) -> Path:
     if not safe or safe.strip(".") == "":
         safe = "unknown"
     return (root or sandbox_root()) / STAGING_DIRNAME / safe
+
+
+def _write_root_reaches_sandbox(write_root: Path) -> bool:
+    """True when a writable mount would let Hub write the sandbox tree.
+
+    Issue #4358: the sandbox tree stays read-only in Hub. A staging dir inside
+    it, or a parent of it, is not a place Hub may write.
+    """
+    try:
+        sandbox = sandbox_root().resolve()
+        resolved = write_root.resolve()
+    except OSError:
+        return True
+    return resolved == sandbox or sandbox in resolved.parents or resolved in sandbox.parents
+
+
+def staging_write_dir_for(
+    correlation_id: str,
+    *,
+    root: Path | None = None,
+    write_root: Path | None = None,
+) -> Path | None:
+    """Directory this process creates the file in, or None when staging must stop.
+
+    ``write_root`` is the test seam for the split between the write and the
+    path the governor is told. An explicit ``root`` with no ``write_root``
+    writes where the governor is told to look. Unset ``HUB_ATTACHMENT_STAGING_DIR``
+    does the same. A set value is accepted only when it is exactly
+    ``HUB_STAGING_MOUNT`` and that directory exists. Any other set value
+    stages nothing: a write to some other directory would still report the
+    sandbox path, and the governor would Read a file that is not there.
+    """
+    reported = staging_dir_for(correlation_id, root=root)
+    if write_root is not None:
+        if not write_root.is_dir():
+            logger.error("staging write root %s is not a directory", write_root)
+            return None
+        return write_root / reported.name
+    if root is not None:
+        return reported
+    raw = os.environ.get(STAGING_DIR_ENV, "").strip()
+    if not raw:
+        return reported
+    if raw != HUB_STAGING_MOUNT or not Path(raw).is_dir() or _write_root_reaches_sandbox(Path(raw)):
+        logger.error(
+            "%s=%s is not the attachments mount %s; refusing it",
+            STAGING_DIR_ENV, raw, HUB_STAGING_MOUNT,
+        )
+        return None
+    return Path(raw) / reported.name
+
+
+def attachments_the_governor_can_open(attachments: Iterable[Any], *, correlation_id: str = "") -> list[Any]:
+    """The attachments this process can open. The prompt must not name the rest.
+
+    Hub's stat proves Hub's two mounts are one file. The governor is the
+    process that Reads, and its sandbox mount can be a different disk. A
+    missing path is logged and left out. The turn still runs.
+    """
+    kept: list[Any] = []
+    for item in attachments:
+        get = item.get if isinstance(item, dict) else (lambda k, d=None: getattr(item, k, d))
+        path = str(get("path", "") or "").strip()
+        if path and Path(path).is_file():
+            kept.append(item)
+            continue
+        if path:
+            logger.error("staged path missing path=%s corr=%s", path, correlation_id)
+    return kept
+
+
+def _governor_sees_written_file(reported: Path, written: Path) -> bool:
+    """True when the path the governor is told is the file just written.
+
+    Hub's read-only sandbox mount and the writable attachments mount are two
+    container paths of one host directory. A missing path, or a different
+    inode, means the governor would Read a file that is not the one Hub wrote.
+    """
+    try:
+        seen = reported.stat()
+        made = written.stat()
+    except OSError:
+        return False
+    return seen.st_dev == made.st_dev and seen.st_ino == made.st_ino
 
 
 def _safe_display_name(raw: Any) -> str | None:
@@ -314,8 +410,9 @@ def _ago(minutes: int) -> str:
     return f"{minutes} {unit} ago"
 
 
-def _stage_percept(get: Callable[..., Any], sha: str, target_dir: Path, correlation_id: str,
-                   fetch: Callable[[str], bytes | None], now: Optional[datetime]) -> StagedAttachment | None:
+def _stage_percept(get: Callable[..., Any], sha: str, write_dir: Path, reported_dir: Path,
+                   correlation_id: str, fetch: Callable[[str], bytes | None],
+                   now: Optional[datetime]) -> StagedAttachment | None:
     state = percept_state(get("frames_expire_at", None), now)
     if state == "expired":
         logger.info("percept %s expired by design (frames_expire_at passed) corr=%s", sha[:12], correlation_id)
@@ -323,21 +420,22 @@ def _stage_percept(get: Callable[..., Any], sha: str, target_dir: Path, correlat
     mime = str(get("mime", "") or "image/png").strip().lower()
     if mime not in _MIME_SUFFIX:
         mime = "image/png"
-    target = target_dir / f"{sha}{_suffix_for(mime)}"
+    name = f"{sha}{_suffix_for(mime)}"
+    target = write_dir / name
     if not target.exists():
         data = fetch(sha)
         if data is None:
             # Before its time a missing frame is a fault, never "there was nothing to see".
             logger.error("percept %s lost: store has no frame before frames_expire_at corr=%s", sha[:12], correlation_id)
             return None
-        target_dir.mkdir(parents=True, exist_ok=True)
+        write_dir.mkdir(parents=True, exist_ok=True)
         tmp = target.with_suffix(target.suffix + f".{os.getpid()}.part")
         tmp.write_bytes(data)
         tmp.replace(target)
     source = _percept_source(get)
     minutes = _painted_minutes_ago(get, now) if source == DAYDREAM else None
     return StagedAttachment(
-        path=str(target), mime=mime, sha256=sha, filename=None,
+        path=str(reported_dir / name), mime=mime, sha256=sha, filename=None,
         source=source, painted_minutes_ago=minutes,
     )
 
@@ -348,11 +446,19 @@ def stage_attachments(
     correlation_id: str,
     source_dir: Path | None = None,
     root: Path | None = None,
+    write_root: Path | None = None,
     max_items: int | None = None,
     fetch: Callable[[str], bytes | None] | None = None,
     now: Optional[datetime] = None,
 ) -> list[StagedAttachment]:
     """Copy each attachment out of the store and into the sandbox.
+
+    Bytes land in ``staging_write_dir_for``. The path on each result is
+    ``staging_dir_for``: the path the governor opens. They are the same
+    directory except in Hub, where the sandbox tree is read-only and the
+    writable mount is a different container path of the same host directory.
+    When neither ``root`` nor ``write_root`` is passed, a result is kept only
+    if that governor path is the same file as the one just written.
 
     Accepts anything with ``sha256``/``mime``/``bytes``/``filename`` attributes
     (``AttachmentRefV1``) or the equivalent mapping keys.
@@ -382,7 +488,11 @@ def stage_attachments(
         attachments = list(attachments)[:limit]
 
     src_dir = source_dir or store_dir()
-    target_dir = staging_dir_for(correlation_id, root=root)
+    reported_dir = staging_dir_for(correlation_id, root=root)
+    write_dir = staging_write_dir_for(correlation_id, root=root, write_root=write_root)
+    if write_dir is None:
+        logger.error("attachment staging refused corr=%s", correlation_id)
+        return []
     staged: list[StagedAttachment] = []
 
     for item in attachments:
@@ -393,7 +503,9 @@ def stage_attachments(
             continue
         if str(get("kind", "") or "").strip().lower() == "percept":
             try:
-                item_staged = _stage_percept(get, sha, target_dir, correlation_id, fetch or fetch_percept, now)
+                item_staged = _stage_percept(
+                    get, sha, write_dir, reported_dir, correlation_id, fetch or fetch_percept, now,
+                )
             except OSError as exc:
                 logger.warning("failed staging percept %s corr=%s: %s", sha[:12], correlation_id, exc)
                 item_staged = None
@@ -410,9 +522,10 @@ def stage_attachments(
             continue
 
         try:
-            target_dir.mkdir(parents=True, exist_ok=True)
+            write_dir.mkdir(parents=True, exist_ok=True)
             mime = _sniffed_mime(src_dir, sha)
-            target = target_dir / f"{sha}{_suffix_for(mime)}"
+            name = f"{sha}{_suffix_for(mime)}"
+            target = write_dir / name
             if not target.exists():
                 # Copy to a temp name then rename, so a reader can never observe
                 # a half-written image.
@@ -421,7 +534,7 @@ def stage_attachments(
                 tmp.replace(target)
             staged.append(
                 StagedAttachment(
-                    path=str(target),
+                    path=str(reported_dir / name),
                     mime=mime,
                     sha256=sha,
                     filename=str(filename) if filename else None,
@@ -430,14 +543,33 @@ def stage_attachments(
         except OSError as exc:
             logger.warning("failed staging attachment %s corr=%s: %s", sha[:12], correlation_id, exc)
 
+    # Tests pass root or write_root and assert a reported path that is not on
+    # disk. Production calls pass neither, and Hub can stat the read-only
+    # sandbox path. Drop a file the governor would not see.
+    if root is None and write_root is None:
+        kept: list[StagedAttachment] = []
+        for item in staged:
+            written = write_dir / Path(item.path).name
+            if _governor_sees_written_file(Path(item.path), written):
+                kept.append(item)
+                continue
+            logger.error(
+                "governor path is not the staged file path=%s write=%s corr=%s",
+                item.path, written, correlation_id,
+            )
+        staged = kept
+
     if staged:
         logger.info(
-            "staged %s attachment(s) for corr=%s into %s", len(staged), correlation_id, target_dir
+            "staged %s attachment(s) for corr=%s reported=%s write=%s",
+            len(staged), correlation_id, reported_dir, write_dir,
         )
     return staged
 
 
-def prune_staging(correlation_id: str, *, root: Path | None = None) -> None:
+def prune_staging(
+    correlation_id: str, *, root: Path | None = None, write_root: Path | None = None,
+) -> None:
     """Drop a turn's staged images. Never raises -- cleanup must not fail a turn.
 
     ``ignore_errors=True`` keeps a cleanup problem from taking down a turn, but
@@ -445,7 +577,10 @@ def prune_staging(correlation_id: str, *, root: Path | None = None) -> None:
     survivor is logged. A prune that quietly does nothing would leak the sandbox
     a directory per turn with no signal that it was happening.
     """
-    target = staging_dir_for(correlation_id, root=root)
+    target = staging_write_dir_for(correlation_id, root=root, write_root=write_root)
+    if target is None:
+        logger.error("staging prune refused corr=%s", correlation_id)
+        return
     try:
         shutil.rmtree(target, ignore_errors=True)
     except Exception as exc:  # noqa: BLE001

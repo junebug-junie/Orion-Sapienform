@@ -1763,7 +1763,10 @@ async def _execute_unified_turn_body(
     # Stage any attached images into the FCC sandbox BEFORE dispatch. The Hub is
     # the only container that mounts both the attachment store and the sandbox --
     # the harness-governor, which actually runs `claude`, cannot see the store at
-    # all. So if this does not happen here, it cannot happen at all.
+    # all. So if this does not happen here, it cannot happen at all. The write
+    # goes to HUB_ATTACHMENT_STAGING_DIR, a mount of the attachments directory
+    # that is not under /mnt/orion-fcc. The sandbox tree stays read-only
+    # (issue #4358). The path on the request is still the governor's path.
     staged_attachments: list[HarnessAttachmentV1] = []
     # Tracked separately from the list above: if model construction throws after
     # the copies already landed, `staged_attachments` is empty but there ARE

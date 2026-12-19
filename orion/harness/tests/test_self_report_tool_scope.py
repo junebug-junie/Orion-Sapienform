@@ -298,7 +298,7 @@ def test_hook_allows_read_of_dig_look_and_paint_outputs(
     "/mnt/orion-fcc/repo/CLAUDE.md",
     "/mnt/orion-fcc/past/2026-12-18/CLAUDE.md",
     "/mnt/orion-fcc/projects/p1/app.py",
-    "/mnt/orion-fcc/self/portrait.jsonl",
+    "/mnt/orion-fcc/self/notes.jsonl",
     "/mnt/orion-fcc/dig/../repo/CLAUDE.md",
     "/mnt/orion-fcc/look/../../etc/passwd",
     "/mnt/orion-fcc/dig_evil/days-1.json",

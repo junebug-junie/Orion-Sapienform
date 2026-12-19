@@ -134,9 +134,10 @@ A closed tool is a closed door. Do not dress a refusal as "I have no record".
 If the dig ran and printed an error, quote that error. A failed look is
 not a missing record.
 If the dig ran and came back empty, say there is no record.
-If the dig ran and printed that the rest is in a file, quote what was
-printed and say the look was cut. Read is not on this door, so you
-cannot open that file. A cut look is not a missing record.
+If the dig ran and printed that the rest is in a file, or saved a look
+or paint picture, open that printed path with Read. Read on this door
+only opens files under $ORION_DIG_HOME/dig, look, or paint; repo files
+stay closed. A cut look is not a missing record.
 A claim the dig and these two tables do not cover is a record this door
 did not open.
 Do not open general repo search, the GitHub tool, or firecrawl for this
@@ -289,7 +290,11 @@ def harness_motor_instruction(*, thought: ThoughtEventV1) -> str:
         "use rg/Grep or Read offset/limit."
     )
     if applies_self_report_tool_scope(thought):
-        # No repo Read/rg cap here: this turn's shell is dig or self-model psql.
+        # No rg/Grep on this door: self-report Read is capped with offset/limit only.
+        self_report_read_cap = (
+            f"Do not Read whole files over {HARNESS_MOTOR_MAX_READ_LINES} lines — "
+            "use Read offset/limit."
+        )
         if invites_emergence_stance(thought):
             # Ordered, not stacked: no "Before you answer that claim, check" line.
             return (
@@ -298,11 +303,11 @@ def harness_motor_instruction(*, thought: ThoughtEventV1) -> str:
                 f"{_SELF_REPORT_HEADER}"
                 f"{HARNESS_EMERGENCE_SELF_REPORT_ORDER}"
                 f"{_SELF_REPORT_DOOR.strip()}\n"
-                f"{HARNESS_RESPOND_TO_TASK}"
+                f"{HARNESS_RESPOND_TO_TASK} {self_report_read_cap}"
             )
         return (
             f"{HARNESS_SELF_REPORT_TOOL_DISCIPLINE.strip()}\n"
-            f"{HARNESS_RESPOND_TO_TASK}"
+            f"{HARNESS_RESPOND_TO_TASK} {self_report_read_cap}"
         )
     if is_relational_motor_stance(thought):
         body = HARNESS_RELATIONAL_TOOL_DISCIPLINE

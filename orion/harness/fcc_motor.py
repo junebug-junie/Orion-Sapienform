@@ -1822,7 +1822,7 @@ def build_claude_argv(
     else:
         argv.extend(setting_sources_argv("HARNESS_FCC_SETTING_SOURCES"))
         # Orion's repo sub-agent (#3650): project scope stays off, so pass the agent itself.
-        # Self-report turns omit Agent: the allowlist is Bash + introspect + ToolSearch.
+        # Self-report turns omit Agent: the allowlist is Bash + Read + introspect + ToolSearch.
         if not self_report_tool_scope:
             argv.extend(fcc_agents_argv("HARNESS_FCC_REPO_AGENT_ENABLED"))
     scoped = bool(self_report_tool_scope) and not reading_only

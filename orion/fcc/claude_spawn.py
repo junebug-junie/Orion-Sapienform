@@ -56,7 +56,7 @@ def extend_mcp_argv(
     data = json.loads(mcp_config_path.read_text(encoding="utf-8"))
     servers = data.get("mcpServers") or {}
     # allowed_tools replaces the per-server pre-approval list. Self-report
-    # turns pass Bash + introspect names and must not also receive
+    # turns pass Bash + Read + ToolSearch + introspect names and must not also receive
     # mcp__firecrawl. extra_allowed_tools still appends on the open path.
     if allowed_tools is not None:
         patterns = list(allowed_tools)

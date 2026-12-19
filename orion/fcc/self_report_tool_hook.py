@@ -16,6 +16,7 @@ today's toolset is unchanged.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import sys
@@ -40,7 +41,43 @@ SELF_REPORT_SCOPE_ENV = "ORION_FCC_SELF_REPORT_TOOL_SCOPE"
 BLOCK_MARKER = "Self-report tool scope"
 
 # Built-ins the self-report allowlist keeps besides the introspect set.
-_SELF_REPORT_BARE_TOOLS = ("Bash", "ToolSearch")
+_SELF_REPORT_BARE_TOOLS = ("Bash", "Read", "ToolSearch")
+
+# Default dig home and the only subdirectories Read may open on a self-report
+# turn: cut dig JSON/docs, copied `dig look` frames, and copied `dig paint`
+# pictures. `$ORION_DIG_HOME/repo`, `past`, `projects`, and `self` stay closed.
+DEFAULT_DIG_HOME = Path("/mnt/orion-fcc")
+DIG_READ_SUBDIRS = ("dig", "look", "paint")
+
+
+def self_report_read_allowed(file_path: Any, *, dig_home: Optional[Path] = None) -> bool:
+    """True only when ``file_path`` resolves inside ``<dig_home>/{dig,look,paint}/``.
+
+    Fail closed on non-strings, empty or NUL paths, relative paths, ``..``
+    escapes, symlink escapes, sibling-prefix traps, and the root folders
+    themselves. Keeps repo files (including ``$ORION_DIG_HOME/repo`` and
+    ``past``) closed while letting a self-report turn open cut dig results
+    (issue #5503), copied camera frames (issue #5498), and copied paintings.
+    """
+    if not isinstance(file_path, str):
+        return False
+    text = file_path.strip()
+    if not text or "\x00" in text:
+        return False
+    raw = Path(text)
+    if not raw.is_absolute():
+        return False
+    base = dig_home if dig_home is not None else Path(os.environ.get("ORION_DIG_HOME") or str(DEFAULT_DIG_HOME))
+    try:
+        base_resolved = base.resolve(strict=False)
+        target = raw.resolve(strict=False)
+    except OSError:
+        return False
+    for subdir in DIG_READ_SUBDIRS:
+        root = base_resolved / subdir
+        if target != root and target.is_relative_to(root):
+            return not target.is_dir()
+    return False
 
 
 def self_report_allowed_tools() -> List[str]:
@@ -68,10 +105,11 @@ def apply_self_report_tool_scope(argv: List[str], mcp_config_path: Path) -> None
 def _refuse(reason: str) -> str:
     return (
         f"{BLOCK_MARKER}: Blocked: {reason} "
-        "This turn can run python -P -m orion.dig, or check "
+        "This turn can run python -P -m orion.dig, open dig output files "
+        "under $ORION_DIG_HOME/dig, look, or paint with Read, or check "
         "self_concept_history and self_sense_eval_log with psql and "
         "$ORION_CURIOSITY_PG_DSN, or an allowlisted introspect tool. "
-        "Repo search, the GitHub tool, and firecrawl stay closed. "
+        "Repo search, repo Read, the GitHub tool, and firecrawl stay closed. "
         "dig history and dig open still reach GitHub and the repo "
         "through the kit."
     )
@@ -133,6 +171,15 @@ def decide(payload: Dict[str, Any]) -> Optional[str]:
         return _refuse(
             "Bash on this turn may only run python -P -m orion.dig, "
             "or psql against $ORION_CURIOSITY_PG_DSN."
+        )
+    if name == "Read":
+        tool_input = payload.get("tool_input") or {}
+        file_path = tool_input.get("file_path") if isinstance(tool_input, dict) else ""
+        if self_report_read_allowed(file_path):
+            return None
+        return _refuse(
+            "Read on this turn may only open files under "
+            "$ORION_DIG_HOME/dig, look, or paint."
         )
     if name in self_report_allowed_tools():
         return None

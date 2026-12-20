@@ -990,22 +990,11 @@ def definition_retest(
     return prior_entry_id, "moved"
 
 
-#: Prefix on code-written ``change_note`` fallbacks so readers and Orion can tell Hub-filled notes
-#: apart from Orion's own words.
-HUB_CHANGE_NOTE_PREFIX = "[hub] "
-
-
 def split_change_note(upto_version: Optional[int]) -> str:
     """Code-written change_note on the first ``self.now`` version (the split, spec part 1)."""
     if upto_version is not None:
-        return (
-            f'{HUB_CHANGE_NOTE_PREFIX}first answer to a new question; '
-            f'versions up to {upto_version} answered "{STANDING_QUESTION}"'
-        )
-    return (
-        f'{HUB_CHANGE_NOTE_PREFIX}first answer to a new question; '
-        f'earlier versions answered "{STANDING_QUESTION}"'
-    )
+        return f'first answer to a new question; versions up to {upto_version} answered "{STANDING_QUESTION}"'
+    return f'first answer to a new question; earlier versions answered "{STANDING_QUESTION}"'
 
 
 @dataclass(frozen=True)
@@ -1017,6 +1006,7 @@ class SelfNowDecision:
     prior_entry_id: Optional[str] = None
     retest_outcome: Optional[str] = None
     change_note: str = ""
+    change_note_by: Optional[str] = None
     requires_independent_cite: bool = False
     disagreement: bool = False
     refusal_reason: str = ""
@@ -1035,8 +1025,9 @@ def decide_self_now_publish(
 
     Hub always decides ``retest_outcome`` by comparing texts with spacing ignored; Orion's
     ``still_stands`` only tells Hub whether to copy the earlier text when no new text was
-    written. Every publishable ``self.now`` row carries a non-empty ``change_note`` so
-    ``change_note IS NOT NULL`` unambiguously identifies ``self.now`` rows in Postgres.
+    written. Every publishable ``self.now`` row carries a non-empty ``change_note`` and
+    ``change_note_by`` ("orion" or "hub") so code-written notes are structurally distinct from
+    Orion's own sentences.
     """
     prior_id = str(rendered_prior_entry_id or "").strip() or None
     new_text = mirrored_content(definition)
@@ -1065,6 +1056,7 @@ def decide_self_now_publish(
             prior_entry_id=None,
             retest_outcome="no_prior",
             change_note=split_change_note(split_upto_version),
+            change_note_by="hub",
             requires_independent_cite=True,
         )
 
@@ -1090,7 +1082,8 @@ def decide_self_now_publish(
             content=new_text,
             prior_entry_id=prior_id,
             retest_outcome="unreadable",
-            change_note=note_from_orion or f"{HUB_CHANGE_NOTE_PREFIX}revised (prior text unreadable)",
+            change_note=note_from_orion or "revised (prior text unreadable)",
+            change_note_by="orion" if note_from_orion else "hub",
             requires_independent_cite=True,
         )
 
@@ -1102,7 +1095,8 @@ def decide_self_now_publish(
             content=prior_content.strip(),
             prior_entry_id=prior_id,
             retest_outcome="unchanged",
-            change_note=note_from_orion or f"{HUB_CHANGE_NOTE_PREFIX}unchanged",
+            change_note=note_from_orion or "unchanged",
+            change_note_by="orion" if note_from_orion else "hub",
             requires_independent_cite=False,
         )
 
@@ -1120,7 +1114,8 @@ def decide_self_now_publish(
             content=new_text,
             prior_entry_id=prior_id,
             retest_outcome="unchanged",
-            change_note=note_from_orion or f"{HUB_CHANGE_NOTE_PREFIX}unchanged",
+            change_note=note_from_orion or "unchanged",
+            change_note_by="orion" if note_from_orion else "hub",
             requires_independent_cite=False,
         )
 
@@ -1131,7 +1126,8 @@ def decide_self_now_publish(
             content=new_text,
             prior_entry_id=prior_id,
             retest_outcome="moved",
-            change_note=note_from_orion or f"{HUB_CHANGE_NOTE_PREFIX}moved",
+            change_note=note_from_orion or "moved",
+            change_note_by="orion" if note_from_orion else "hub",
             requires_independent_cite=True,
             disagreement=True,
             next_sitting_note=(
@@ -1147,7 +1143,8 @@ def decide_self_now_publish(
         content=new_text,
         prior_entry_id=prior_id,
         retest_outcome="moved",
-        change_note=note_from_orion or f"{HUB_CHANGE_NOTE_PREFIX}moved",
+        change_note=note_from_orion or "moved",
+        change_note_by="orion" if note_from_orion else "hub",
         requires_independent_cite=True,
     )
 
@@ -1163,6 +1160,7 @@ def build_self_definition_history_write(
     content_override: Optional[str] = None,
     evidence_override: Optional[Iterable[str]] = None,
     change_note: Optional[str] = None,
+    change_note_by: Optional[str] = None,
     allow_empty_evidence: bool = False,
 ) -> Optional[SelfConceptHistoryV1]:
     """The append-only row, or None when there is nothing substantive to
@@ -1209,6 +1207,7 @@ def build_self_definition_history_write(
         prior_entry_id=prior_entry_id,
         retest_outcome=retest_outcome,
         change_note=change_note,
+        change_note_by=change_note_by,
     )
 
 

@@ -385,39 +385,61 @@ def test_prompt_renders_self_now_material_and_cypher_fields() -> None:
     assert "not your own prose" in prompt.lower()
 
 
-def test_hub_change_note_prefix_marks_code_written_notes_and_preserves_orion_words() -> None:
-    from orion.curiosity.self_inquiry import HUB_CHANGE_NOTE_PREFIX, decide_self_now_publish, split_change_note
+def test_change_note_by_distinguishes_hub_and_orion_structurally() -> None:
+    from orion.curiosity.self_inquiry import (
+        build_self_definition_history_write,
+        decide_self_now_publish,
+        split_change_note,
+    )
 
-    assert split_change_note(42).startswith(HUB_CHANGE_NOTE_PREFIX)
-    assert split_change_note(None).startswith(HUB_CHANGE_NOTE_PREFIX)
+    assert split_change_note(42).startswith("first answer to a new question;")
+    assert split_change_note(None).startswith("first answer to a new question;")
 
-    # Fallback notes when Orion omits change_note get the [hub] prefix.
+    # Case A split -> change_note_by == "hub" even if Orion passed a change_note.
+    sd_split = SelfDefinition("r1", "First words.", ["grammar_acts:a1"], question_id="self.now", change_note="my note")
+    d_split = decide_self_now_publish(
+        sd_split, rendered_prior_entry_id=None, prior_exists=False, prior_content=None, split_upto_version=148
+    )
+    assert d_split.change_note_by == "hub"
+
+    # Fallback notes when Orion omits change_note get change_note_by == "hub".
     sd_unchanged = SelfDefinition("r2", "", [], question_id="self.now", still_stands=True)
     d1 = decide_self_now_publish(
         sd_unchanged, rendered_prior_entry_id="self-definition:r1", prior_exists=True, prior_content="Earlier."
     )
-    assert d1.change_note == f"{HUB_CHANGE_NOTE_PREFIX}unchanged"
+    assert d1.change_note == "unchanged" and d1.change_note_by == "hub"
 
     sd_moved = SelfDefinition("r2", "New words.", ["grammar_acts:a1"], question_id="self.now")
     d2 = decide_self_now_publish(
         sd_moved, rendered_prior_entry_id="self-definition:r1", prior_exists=True, prior_content="Earlier."
     )
-    assert d2.change_note == f"{HUB_CHANGE_NOTE_PREFIX}moved"
+    assert d2.change_note == "moved" and d2.change_note_by == "hub"
 
     d_unreadable = decide_self_now_publish(
         sd_moved, rendered_prior_entry_id="self-definition:r1", prior_exists=True, prior_content=None
     )
-    assert d_unreadable.change_note == f"{HUB_CHANGE_NOTE_PREFIX}revised (prior text unreadable)"
+    assert d_unreadable.change_note == "revised (prior text unreadable)" and d_unreadable.change_note_by == "hub"
 
-    # Orion's own change_note is kept verbatim without [hub] prefix.
+    # Orion's own change_note gets change_note_by == "orion" even if the prose starts with "[hub] ".
     sd_orion_note = SelfDefinition(
-        "r2", "New words.", ["grammar_acts:a1"], question_id="self.now", change_note="Juniper corrected my read."
+        "r2", "New words.", ["grammar_acts:a1"], question_id="self.now", change_note="[hub] quoted from logs"
     )
     d3 = decide_self_now_publish(
         sd_orion_note, rendered_prior_entry_id="self-definition:r1", prior_exists=True, prior_content="Earlier."
     )
-    assert d3.change_note == "Juniper corrected my read."
-    assert not d3.change_note.startswith(HUB_CHANGE_NOTE_PREFIX)
+    assert d3.change_note == "[hub] quoted from logs"
+    assert d3.change_note_by == "orion"
+
+    row = build_self_definition_history_write(
+        sd_orion_note, version=2, change_note=d3.change_note, change_note_by=d3.change_note_by
+    )
+    assert row is not None and row.change_note_by == "orion"
+    assert row.model_dump(mode="json")["change_note_by"] == "orion"
+
+    # Non-self.now rows omit change_note_by cleanly.
+    row_no_note = build_self_definition_history_write(sd_orion_note, version=2)
+    assert row_no_note is not None
+    assert "change_note_by" not in row_no_note.model_dump(mode="json")
 
 
 def test_body_definition_cypher_excludes_self_now_properties_and_run_ids() -> None:

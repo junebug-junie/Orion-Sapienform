@@ -21,6 +21,7 @@ class SelfConceptHistorySQL(Base):
     prior_entry_id = Column(String, nullable=True)
     retest_outcome = Column(String, nullable=True)
     change_note = Column(Text, nullable=True)
+    change_note_by = Column(Text, nullable=True)
 
     __table_args__ = (
         Index("idx_self_concept_history_created_at", "created_at"),

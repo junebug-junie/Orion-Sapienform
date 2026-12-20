@@ -537,6 +537,7 @@ SELF_CONCEPT_HISTORY_WRITE_CHANNEL = "orion:self_concept:history:write"
 SELF_CONCEPT_HISTORY_WRITE_KIND = "self_concept.history.write.v1"
 SELF_CONCEPT_ENTRY_EXISTS_SQL = "SELECT 1 FROM self_concept_history WHERE entry_id = $1"
 SELF_CONCEPT_CONTENT_SQL = "SELECT content FROM self_concept_history WHERE entry_id = $1"
+SELF_CONCEPT_EVIDENCE_SQL = "SELECT evidence_refs FROM self_concept_history WHERE entry_id = $1"
 # Newest row per concept id: the current answer of each pinned question, and the newest row of
 # each gist lineage (the pairing rule only ever reads the newest gist row).
 LIVED_NEWEST_ROWS_SQL = (
@@ -552,6 +553,7 @@ PRE_SPLIT_SELF_DEFINITION_VERSION_SQL = (
     "WHERE concept_id = 'self:definition' AND change_note IS NULL"
 )
 _SELF_NOW_LAST_REFUSAL_KEY = "orion:curiosity:self_now:last_refusal"
+_SELF_NOW_RUN_IDS_KEY = "orion:curiosity:self_now:run_ids"
 PREVIOUS_LIVED_SQL = (
     "SELECT version, created_at, content, evidence_refs "
     "FROM self_concept_history WHERE concept_id = $1 "
@@ -1335,6 +1337,7 @@ class CuriosityInvestigation:
         self.self_now_enabled = bool(self_now_enabled)
         self._self_now_last_refusal: str = ""
         self._self_now_refusal_redis_dirty: bool = False
+        self._self_now_run_ids: set[str] = set()
         self.sandbox_repo_root = str(sandbox_repo_root or "/repo")
         self.self_naming_enabled = bool(self_naming_enabled)
         self.self_naming_daily_cap = int(self_naming_daily_cap)
@@ -3935,37 +3938,93 @@ class CuriosityInvestigation:
             logger.warning("curiosity_self_ledger_read_failed err=%s", exc)
         return out
 
-    async def _self_now_mirrored_run_ids(self) -> tuple[str, ...]:
-        """Run ids of mirrored ``self.now`` rows in Postgres, so ``anatomy.made_of`` never reads
-        an unlabeled ``self.now`` ``:SelfDefinition`` node as its prior even if Orion omitted
-        ``s.question_id``, ``s.still_stands``, and ``s.change_note`` in FalkorDB."""
+    async def _record_self_now_run_id(self, run_id: str) -> None:
+        """Record every ``self.now`` sitting's run_id at kickoff (before any refusal or finish).
+
+        Used for two guards: (1) excluding refused/unlabeled ``self.now`` graph drafts from
+        ``anatomy.made_of`` priors, and (2) routing a ``self.now`` finish to ``self:definition``
+        even if an older ``orion-durable-runs`` dropped ``self_question_id`` and the node omitted
+        ``s.question_id``.
+        """
+        rid = str(run_id or "").strip()
+        if not rid:
+            return
+        self._self_now_run_ids.add(rid)
+        redis = getattr(self._bus, "redis", None)
+        if redis is not None and hasattr(redis, "sadd"):
+            try:
+                await redis.sadd(_SELF_NOW_RUN_IDS_KEY, rid)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("curiosity_self_now_run_id_record_failed run=%s err=%s", rid, exc)
+
+    async def _is_recorded_self_now_run(self, run_id: str) -> bool:
+        rid = str(run_id or "").strip()
+        if not rid:
+            return False
+        if rid in self._self_now_run_ids:
+            return True
+        redis = getattr(self._bus, "redis", None)
+        if redis is not None and hasattr(redis, "sismember"):
+            try:
+                return bool(await redis.sismember(_SELF_NOW_RUN_IDS_KEY, rid))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("curiosity_self_now_run_id_check_failed run=%s err=%s", rid, exc)
+        return False
+
+    async def _self_now_excluded_run_ids(self) -> tuple[tuple[str, ...], bool]:
+        """Run ids of every known ``self.now`` sitting (mirrored in Postgres OR kicked off in Redis).
+
+        Returns ``(run_ids, ok)``. If a configured store fails to answer, logs WARNING and returns
+        ``((), False)`` so ``anatomy.made_of`` declines to pick a prior rather than silently
+        dropping the exclusion guard for that kickoff.
+        """
+        ids: set[str] = set(self._self_now_run_ids)
+        redis = getattr(self._bus, "redis", None)
+        if redis is not None and hasattr(redis, "smembers"):
+            try:
+                raw_members = await redis.smembers(_SELF_NOW_RUN_IDS_KEY)
+                for m in raw_members or ():
+                    if isinstance(m, bytes):
+                        m = m.decode("utf-8", errors="replace")
+                    s = str(m or "").strip()
+                    if s:
+                        ids.add(s)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("curiosity_self_now_run_ids_redis_read_failed err=%s", exc)
+                return (), False
         pool = self._pool_provider()
-        if pool is None:
-            return ()
-        try:
-            async with pool.acquire() as conn:
-                rows = await conn.fetch(SELF_NOW_ENTRY_IDS_SQL)
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("curiosity_self_now_run_ids_lookup_failed err=%s", exc)
-            return ()
-        out: list[str] = []
-        prefix = "self-definition:"
-        for r in rows or ():
-            eid = str(r.get("entry_id") or "").strip()
-            if eid.startswith(prefix) and len(eid) > len(prefix):
-                out.append(eid[len(prefix):])
-        return tuple(out)
+        if pool is not None:
+            try:
+                async with pool.acquire() as conn:
+                    rows = await conn.fetch(SELF_NOW_ENTRY_IDS_SQL)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("curiosity_self_now_run_ids_pg_read_failed err=%s", exc)
+                return (), False
+            prefix = "self-definition:"
+            for r in rows or ():
+                eid = str(r.get("entry_id") or "").strip()
+                if eid.startswith(prefix) and len(eid) > len(prefix):
+                    ids.add(eid[len(prefix):])
+        return tuple(sorted(ids)), True
 
     async def _read_self_context(self) -> tuple[Optional[SelfDefinition], Optional[int]]:
         """The latest body-map definition Orion wrote, and how many exist. One thread hop.
 
-        Excludes ``self.now`` nodes (by graph properties AND mirrored Postgres run_ids) so
-        ``anatomy.made_of`` never revises a ``self.now`` answer.
+        Excludes ``self.now`` nodes (by graph properties, mirrored Postgres run_ids, AND
+        kickoff-recorded Redis run_ids covering refused drafts) so ``anatomy.made_of`` never
+        revises a ``self.now`` answer. Declines to pick a prior if the exclusion list could not
+        be built.
         """
         reader = self._reader
         if reader is None:
             return None, None
-        exclude_run_ids = await self._self_now_mirrored_run_ids()
+        exclude_run_ids, guard_ok = await self._self_now_excluded_run_ids()
+        if not guard_ok:
+            logger.warning(
+                "curiosity_self_context_skipped reason=self_now_exclusion_unavailable -- "
+                "declining to pick an anatomy.made_of prior without the self.now exclusion list"
+            )
+            return None, None
 
         def _read() -> tuple[Optional[SelfDefinition], Optional[int]]:
             return (
@@ -4443,6 +4502,7 @@ class CuriosityInvestigation:
             peer_briefs = await self._read_peer_briefs_for_nudge()
         self_now_material: Optional[SelfNowMaterial] = None
         if is_self_now_question(picked.question_id):
+            await self._record_self_now_run_id(run_id)
             self_now_material = await self._gather_self_now_material(now=now)
         elif picked.family == "lived" and not voice:
             # Other lived questions read here, overlapping now_task.
@@ -5144,6 +5204,19 @@ class CuriosityInvestigation:
             return False
 
         version = await self._next_self_concept_version(SELF_CONCEPT_ID)
+        effective_evidence: Sequence[str] = cite_res.kept_evidence
+        # On a Row 1 unchanged photocopy (still_stands=true with empty s.text), carry forward the
+        # prior version's external cites when this sitting listed none, so the newest self:definition
+        # row readers land on still carries the openable record cites that grounded those words.
+        if (
+            decision.retest_outcome == "unchanged"
+            and not definition.text.strip()
+            and not effective_evidence
+            and decision.prior_entry_id
+        ):
+            carried = await self._read_prior_external_evidence(decision.prior_entry_id)
+            if carried:
+                effective_evidence = carried
         row = build_self_definition_history_write(
             definition,
             version=version,
@@ -5151,8 +5224,9 @@ class CuriosityInvestigation:
             retest_outcome=decision.retest_outcome,
             concept_id=SELF_CONCEPT_ID,
             content_override=decision.content,
-            evidence_override=cite_res.kept_evidence,
+            evidence_override=effective_evidence,
             change_note=decision.change_note,
+            change_note_by=decision.change_note_by,
             allow_empty_evidence=(not decision.requires_independent_cite),
         )
         if row is None:
@@ -5196,6 +5270,34 @@ class CuriosityInvestigation:
         )
         return True
 
+    async def _read_prior_external_evidence(self, prior_entry_id: str) -> tuple[str, ...]:
+        """External evidence_refs from the prior ``self.now`` row (excluding stale worldview refs)."""
+        pool = self._pool_provider()
+        if pool is None or not prior_entry_id:
+            return ()
+        try:
+            async with pool.acquire() as conn:
+                raw = await conn.fetchval(SELF_CONCEPT_EVIDENCE_SQL, prior_entry_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "curiosity_self_now_prior_evidence_read_failed entry=%s err=%s",
+                prior_entry_id, exc,
+            )
+            return ()
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except Exception:  # noqa: BLE001
+                return ()
+        if not isinstance(raw, (list, tuple)):
+            return ()
+        out: list[str] = []
+        for item in raw:
+            s = str(item or "").strip()
+            if s and not s.startswith("worldview:SelfDefinition:"):
+                out.append(s)
+        return tuple(out)
+
     async def _mirror_self_definition(
         self,
         definition: Optional[SelfDefinition],
@@ -5221,8 +5323,11 @@ class CuriosityInvestigation:
         effective_qid = (
             str(self_question_id or "").strip()
             or str(definition.question_id or "").strip()
-            or ANATOMY_QUESTION_ID
         )
+        if not effective_qid and await self._is_recorded_self_now_run(run_id):
+            effective_qid = SELF_NOW_QUESTION_ID
+        if not effective_qid:
+            effective_qid = ANATOMY_QUESTION_ID
         if effective_qid == SELF_NOW_QUESTION_ID:
             return await self._mirror_self_now_definition(
                 definition,

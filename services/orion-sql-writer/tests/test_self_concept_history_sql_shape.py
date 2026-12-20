@@ -71,16 +71,23 @@ def test_self_concept_history_v1_fields_map_onto_real_columns() -> None:
 
     missing = [field for field in data if field not in valid_keys]
     assert not missing, f"SelfConceptHistoryV1 fields missing from SelfConceptHistorySQL columns: {missing}"
-    assert "prior_entry_id" not in data and "retest_outcome" not in data and "change_note" not in data
+    assert (
+        "prior_entry_id" not in data
+        and "retest_outcome" not in data
+        and "change_note" not in data
+        and "change_note_by" not in data
+    )
     stamped = _make_payload(
         prior_entry_id="self-definition:abc",
         retest_outcome="moved",
         change_note="what moved",
+        change_note_by="orion",
     ).model_dump(mode="json")
     assert stamped["prior_entry_id"] == "self-definition:abc"
     assert stamped["retest_outcome"] == "moved"
     assert stamped["change_note"] == "what moved"
-    assert {"prior_entry_id", "retest_outcome", "change_note"} <= valid_keys
+    assert stamped["change_note_by"] == "orion"
+    assert {"prior_entry_id", "retest_outcome", "change_note", "change_note_by"} <= valid_keys
 
 
 def test_write_row_persists_self_concept_history_end_to_end(monkeypatch) -> None:
@@ -120,12 +127,14 @@ def test_a_stamped_definition_row_persists_its_lineage(monkeypatch) -> None:
         prior_entry_id="self-definition:prior",
         retest_outcome="unchanged",
         change_note="still holds after checking choices",
+        change_note_by="orion",
     )
     assert worker._write_row(SelfConceptHistorySQL, payload.model_dump(mode="json")) is True
     row = session.query(SelfConceptHistorySQL).filter_by(entry_id=payload.entry_id).first()
     assert row.prior_entry_id == "self-definition:prior"
     assert row.retest_outcome == "unchanged"
     assert row.change_note == "still holds after checking choices"
+    assert row.change_note_by == "orion"
 
 
 def test_two_versions_of_same_concept_both_persist_latest_by_created_at(monkeypatch) -> None:

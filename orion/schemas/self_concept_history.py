@@ -39,6 +39,7 @@ SelfConceptHistoryProducer = Literal["layer3_reflect", "self_atlas_cluster", "cu
 # prior_entry_id stays, so the link is not dropped. A missing row stays no_prior.
 # Text column, no CHECK: a writer that has not adopted the word refuses the row.
 RetestOutcome = Literal["moved", "unchanged", "no_prior", "unreadable"]
+ChangeNoteBy = Literal["orion", "hub"]
 
 
 def _utc_now() -> datetime:
@@ -70,12 +71,13 @@ class SelfConceptHistoryV1(BaseModel):
     prior_entry_id: str | None = None
     retest_outcome: RetestOutcome | None = None
     change_note: str | None = None
+    change_note_by: ChangeNoteBy | None = None
 
     @model_serializer(mode="wrap")
     def _omit_unset_lineage(self, handler):
         data = handler(self)
         if isinstance(data, dict):
-            for key in ("prior_entry_id", "retest_outcome", "change_note"):
+            for key in ("prior_entry_id", "retest_outcome", "change_note", "change_note_by"):
                 if data.get(key) is None:
                     data.pop(key, None)
         return data

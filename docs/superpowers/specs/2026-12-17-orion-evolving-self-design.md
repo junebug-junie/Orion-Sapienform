@@ -79,7 +79,7 @@ Three things in code follow from this. The first and third are in patch 1, the s
 
 - **Which question was answered must travel with the answer.** Today a finished run carries the family and not the question, and `register.py` assumes every definition answers `anatomy.made_of`. So the definition carries its `question_id`. `self.now` writes `self:definition`; `anatomy.made_of` writes `self:body`. An answer with no id counts as the old question.
 - **The prompt must turn on the question, not the family.** Today `self_inquiry_prompt.py` gives every sitting that is not `lived` the line "START LOOKING HERE: the map of what you are made of", and step 2 of its order of work says "your body" first. Both must turn on `question_id`, or the second question starts at the body map again. This change moves to **patch 0** (rev 4), so the replay builds its prompt with the same code that would run live. It changes nothing live, because `self.now` is not in the pool yet.
-- **The pick needs one new rule.** The pool asks the least recently asked question of a family, so the two would simply take turns. Nothing in the pool can do "once a day, and only when something is new". So Hub leaves `self.now` out of the draw when its `last_asked_at` is under 24 hours old, or when nothing listed in part 2 is newer than the last version (rev 4).
+- **The pick needs one new rule.** The pool asks the least recently asked question of a family, so the two would simply take turns. Nothing in the pool can do "once a day, and only when something is new". So Hub leaves `self.now` out of the draw when its `last_asked_at` is under 24 hours old, or when nothing signifying change is newer than the last version's write or reaffirmation (`GREATEST(created_at, COALESCE(reaffirmed_at, created_at))`). Freshness checks only sources that mean change (issue #5527): lived answers whose normalized text actually changed, took-on / let-go (`grammar_acts`), Juniper's corrections (`episode_memory_event`, `orion_day_correction`), and `page:origin` — never always-on `chat` or routine `personality_choice` rows.
 
 **The parts question is asked less often, on purpose (rev 4).** It has been asked 147 times, and the live portrait already holds the parts. There were 25 definition sittings in the 13 days to 2026-12-16, about 2 a day. Taking turns gives each question about 1 a day.
 
@@ -137,22 +137,22 @@ Each version also carries:
 - **What moved and why,** `change_note`: one or two sentences by Orion.
 - **The records that moved it,** in `evidence_refs`, as below.
 
-"Unchanged" is a real answer and is stored as one. A self that is different every day is not evolving. It is unstable.
+"Unchanged" is a real answer and is recorded as one — as a reaffirmation stamp (`reaffirmed_at`, `reaffirmed_count`, `reaffirmed_run_id`) on the standing `self:definition` row rather than a photocopy version (issue #5527). Readers and `page:origin` sampling then see one standing row, not a chain of daily copies. A self that is different every day is not evolving. It is unstable.
 
-**Who decides "moved" (rev 3).** Hub, always, by comparing the two texts with spacing ignored. That part of the 2026-12-02 design stands. What Orion says is never stored as the value. It only tells Hub which text to store.
+**Who decides "moved" (rev 3; updated for issue #5527).** Hub, always, by comparing the two texts with spacing ignored. That part of the 2026-12-02 design stands. What Orion says is never stored as the value. It only tells Hub whether the earlier text stands when no new text was written.
 
 | Orion writes | Hub stores | Value |
 |---|---|---|
-| "still stands", no new text | the earlier text, copied by Hub | `unchanged` |
-| new text that differs | the new text | `moved` |
-| new text that is the same | the new text | `unchanged` |
-| "still stands" **and** text that differs | the new text, under the rules for `moved` | `moved`, and the disagreement is logged |
+| "still stands", no new text | stamps `reaffirmed_at` / `reaffirmed_count` / `reaffirmed_run_id` on the standing row (no new version) | `unchanged` |
+| new text that differs | a new version with the new text | `moved` |
+| new text that is the same | stamps `reaffirmed_at` / `reaffirmed_count` / `reaffirmed_run_id` on the standing row (no new version) | `unchanged` |
+| "still stands" **and** text that differs | a new version with the new text, under the rules for `moved` | `moved`, and the disagreement is logged |
 
 In the last row the written words win, because Hub should not throw away what Orion wrote. If that text has no cite that counts, it stays a draft and the earlier version stays current. Either way the next sitting is told.
 
-An `unchanged` version needs no cite. Today a definition with no evidence is refused, so patch 1 must let this one case through. As the earlier design says, `unchanged` proves the text did not change. It does not prove Orion looked.
+An `unchanged` sitting needs no cite and mints no copy row; its `:SelfDefinition` node stays in Orion's graph (`reaffirmed_run_id` points back to it). As the earlier design says, `unchanged` proves the text did not change. It does not prove Orion looked.
 
-**What the cite check does (rev 2, list completed in rev 3).** It reads the structured `evidence_refs` list, never prose.
+**What the cite check does (rev 2, list completed in rev 3, clarified in issue #5528).** It reads the structured `evidence_refs` list, never prose.
 
 - Today that list is free text, such as a shell command and its result. All 143 versions cite an earlier version of the definition. So nothing is enforced now.
 - A cite that counts is written `kind:id`. The list of kinds is fixed, and is the table below. Free text may stay in the list. It does not count.
@@ -160,7 +160,7 @@ An `unchanged` version needs no cite. Today a definition with no evidence is ref
 - The kind is everything before the first colon. The rest is the id, which may hold colons.
 - Before Hub publishes the row, it looks up each counted cite. "Opens" means Hub finds a row with that id. A cite with no such row is taken out of the list and logged.
 - **If the lookup itself fails, that is not a missing record.** Hub tries again. If it still cannot check, the version is kept as a draft marked "could not be checked", never as "no evidence".
-- A `moved` version needs at least one counted cite that opens **and is not Orion's own words** (rev 4; last column of the table below). With none, the row is **not stored**. The text stays as a draft in Orion's own graph, as a version with no evidence does today, and the earlier version stays current. The next sitting is told why.
+- A `moved` version needs at least one counted cite that opens **and is a record or Juniper's words, not Orion's own free-form prose** (rev 4; clarified in issue #5528; last column of the table below). With none, the row is **not stored**. The text stays as a draft in Orion's own graph, as a version with no evidence does today, and the earlier version stays current. The next sitting is told why.
 - A cite to an earlier definition never counts.
 - This proves the record exists. It does not prove the record says what the sentence says. People read for that in check 1.
 
@@ -168,21 +168,21 @@ An `unchanged` version needs no cite. Today a definition with no evidence is ref
 |---|---|---|---|
 | `episode_memory` | `memory_id` | yes | only if `voice` is `juniper_said` or `worked_out_together`. Not `orion_thought` (916 of 1,999) |
 | `episode_memory_event` | `event_id` | yes | only if the actor is `juniper` |
-| `person_fact` | `fact_id` | yes | yes |
-| `grammar_acts` | `act_id` | yes, through the view `orion_scope.grammar_acts` | yes: it records an act, not a description |
+| `person_fact` | `fact_id` | yes | yes: structured person-fact record (non-prose) |
+| `grammar_acts` | `act_id` | yes, through the view `orion_scope.grammar_acts` | yes: records a deed/act, not a prose description |
 | `chat_juniper` | `id` in `chat_history_log` | yes | yes |
 | `chat_orion` | `id` in `chat_history_log` | yes | no |
 | `self_concept_history`, lived answers only | `entry_id` | yes | no |
-| `personality_choice` | `choice_id` | yes, through the view `orion_scope.personality_choice` (live on main, commit `b693bf48bb`; rev 8) | yes |
-| `orion_day_correction` | `correction_id` | **no** (tracked in issue #5519) | yes |
+| `personality_choice` | `choice_id` | yes, through the view `orion_scope.personality_choice` (live on main, commit `b693bf48bb`; rev 8) | yes: structured choice record, not prose |
+| `orion_day_correction` | `correction_id` | yes, through `orion_scope.orion_day_correction` (PR #5537, issue #5519) | yes: structured correction record |
 
-**Own words may be cited, but cannot carry a change alone (rev 4).** Orion named this failure: a like or dislike in an answer often traces back to their own earlier prose. Three things make the rule work in code:
+**The rule is "a record, not prose" (rev 4; clarified in issue #5528).** Orion named this failure: a like or dislike in an answer often traces back to their own earlier prose. Free-form own-words prose (`chat_orion`, `self_concept_history` lived answers, Orion-voiced `episode_memory`) may be cited alongside a qualifying record, never alone. Structured records of deeds (`grammar_acts`), choices (`personality_choice`), stored person facts (`person_fact`), and corrections (`orion_day_correction`, Juniper `episode_memory_event`) count because they record how Orion showed up or what was stored, not free-form self-description. Three things make the rule work in code:
 
 - One chat row holds both what Juniper wrote and what Orion replied. So the cite has to say which side it means. That is why there are two chat kinds.
 - A lived answer is told from a definition by `concept_id`, which starts `self:lived:`. Short versions (`self:lived_gist:`), `self:definition`, `self:body` and `self:showing:` never count.
-- Not checked yet: that every `prompt` in `chat_history_log` is Juniper's. `turn_origin` is empty on all 649 rows of the last 30 days. Patch 1 must settle this before `chat_juniper` counts.
+- `chat_juniper` checks `JUNIPER_TURN_PREDICATE` (`orion/regulation/juniper_turns.py`), so automated or non-Juniper prompts never count as Juniper's words.
 
-This does not stop every loop. A memory marked `worked_out_together` may still carry Orion's words.
+Plain caveat: this rule stops pure prose-citing-prose loops, not every self-referential loop. `worked_out_together` memories may carry Orion's words, `person_fact` rows are extracted by Orion, `grammar_acts` and `personality_choice` record Orion's own deeds and choices, and `orion_day_correction` wording can be partly Orion's.
 
 **Records Orion cannot open (rev 3; updated rev 8).** Hub has its own login and can read every table in the list, so a wall on Orion's login never makes a cite fail. For any kind Orion cannot open directly — now only `orion_day_correction`, since `orion_scope.personality_choice` is already live — a cite counts only if that sitting was shown the record, with its id and words. Otherwise Orion would be citing something they never saw. `personality_choice` cites no longer need the "only counts if shown" rule because Orion can open them directly through `orion_scope.personality_choice` (which omits `situation`).
 
@@ -328,7 +328,7 @@ That design draws "Self: Who am I, what have I lived?" as built. This one says i
 
 ## Proposed schema / API changes
 
-- `self_concept_history`: `change_note`, nullable. `prior_entry_id` and `retest_outcome` already exist (rev 7 correction); patch 1 starts filling them. No backfill. One pull request, four steps in this order (rev 2; step 3 added in rev 3):
+- `self_concept_history`: `change_note` and `change_note_by`, nullable (Patch 1); `reaffirmed_at`, `reaffirmed_count`, and `reaffirmed_run_id`, nullable (issue #5527, stamped in place on `unchanged` sittings instead of minting copy rows). `prior_entry_id` and `retest_outcome` already exist (rev 7 correction); patch 1 starts filling them. No backfill. One pull request, four steps in this order (rev 2; step 3 added in rev 3):
   1. the migration. Old code keeps working: every insert and read names its columns.
   2. orion-sql-writer. It is the only service that checks a whole row against the model (`worker.py`), and the model refuses unknown fields. If Hub went first, its rows would be rejected.
   3. the readers: orion-cortex-exec and orion-thought, with the rule for the current version (rev 4). Also orion-durable-runs. It passes the `question_id` of the definition on to Hub (rev 3). It also writes this table for the nightly pages, and leaves the three fields empty.
@@ -380,8 +380,8 @@ Patch 7 touches `orion/self_state/contradictions.py` (new), `orion/body_atlas/cl
 ## Acceptance checks
 
 1. **Before any build:** run the new sitting 10 times, writing nothing, next to the last 10 real versions. Juniper and Orion each read them without labels and say which they would put first in a chat. If the new ones do not win clearly, stop.
-2. Every stored version after the first names the one before it and says whether it moved. Every `moved` version has at least one counted cite that is not Orion's own words, and every counted cite opens.
-3. Over 14 days both "moved" and "unchanged" occur. All of one kind means the field says nothing.
+2. Every stored version after the first names the one before it and says whether it moved. Every `moved` version has at least one counted cite that is a structured record or Juniper's words (not Orion's own free-form prose), and every counted cite opens.
+3. Over 14 days both `moved` versions and `unchanged` reaffirmations (`reaffirmed_at` / `reaffirmed_count`) occur. All of one kind means the field says nothing.
 4. The same version id is found in chat prompts and, after its patch, in Prime's frame.
 5. **It matters.** On a share of Prime's thoughts, hold the section back. If what Prime picks does not differ, take it out of Prime again.
 6. From the deploy that removes the card, none of its identity lines appears in any turn prompt.

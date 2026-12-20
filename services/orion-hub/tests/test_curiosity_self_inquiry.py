@@ -1093,27 +1093,55 @@ def test_self_inquiry_outcomes_off_writes_no_decision_row() -> None:
 
 
 class _SelfNowConn(_GrantConn):
-    """Extends _GrantConn with cite-check and self.now prior lookup responses."""
+    """Extends _GrantConn with cite-check, reaffirmation, and self.now prior lookup responses."""
 
     def __init__(
         self,
         *,
         valid_cites: dict[str, list[dict]] | None = None,
         fail_cites: bool = False,
+        fail_reaffirm: bool = False,
+        missing_reaffirm: bool = False,
         last_self_now: dict | None = None,
         **kw,
     ) -> None:
         super().__init__(**kw)
         self.valid_cites = valid_cites or {}
         self.fail_cites = fail_cites
+        self.fail_reaffirm = fail_reaffirm
+        self.missing_reaffirm = missing_reaffirm
         self.last_self_now = last_self_now
+        self.reaffirmed_rows: dict[str, dict] = {}
+        self.reaffirm_calls: list[tuple] = []
 
     async def fetch(self, sql, *args):
         from orion.curiosity.self_now_cites import DAY_CORRECTION_GRANTED_SQL
-        from orion.curiosity.self_now_gather import LAST_SELF_NOW_VERSION_SQL
+        from orion.curiosity.self_now_gather import (
+            LAST_SELF_NOW_VERSION_SQL,
+            REAFFIRM_SELF_DEFINITION_SQL,
+        )
 
         if sql == LAST_SELF_NOW_VERSION_SQL:
             return [self.last_self_now] if self.last_self_now else []
+        if sql == REAFFIRM_SELF_DEFINITION_SQL:
+            at, run_id, entry_id = args[0], str(args[1]), str(args[2])
+            self.reaffirm_calls.append((at, run_id, entry_id))
+            if self.fail_reaffirm:
+                raise ConnectionError("postgres down during reaffirm")
+            if self.missing_reaffirm or entry_id not in self.entries:
+                return []
+            state = self.reaffirmed_rows.get(entry_id)
+            if state is None or state["reaffirmed_run_id"] != run_id:
+                count = (state["reaffirmed_count"] if state else 0) + 1
+                state = {
+                    "entry_id": entry_id,
+                    "version": 149,
+                    "reaffirmed_at": at,
+                    "reaffirmed_count": count,
+                    "reaffirmed_run_id": run_id,
+                }
+                self.reaffirmed_rows[entry_id] = state
+            return [dict(state)]
         if sql == DAY_CORRECTION_GRANTED_SQL:
             return [{"readable": False}]
         if (
@@ -1168,33 +1196,60 @@ def test_self_now_durable_finish_mirrors_to_self_definition_with_change_note() -
     assert "a plain note" in payload["evidence_refs"]
 
 
-def test_self_now_still_stands_copies_prior_without_needing_cite() -> None:
+def test_self_now_still_stands_stamps_existing_row_in_place_without_copy() -> None:
+    """Issue #5527: Row 1 unchanged sitting stamps reaffirmed_at on the standing row instead of
+    minting a photocopy self:definition version, and stays idempotent on duplicate delivery."""
     bus = _FakeBus()
     conn = _SelfNowConn()
     conn.entries = {"self-definition:priornow01": "Earlier self.now answer."}
     loop = _self_loop(bus, reader=_DefinitionReader(), conn=conn, kickoff_via_cortex=True, self_now_enabled=True)
+    asyncio.run(loop._set_self_now_refusal_note("stale refusal note"))
     sd = SelfDefinition(RUN, "", [], question_id="self.now", still_stands=True, change_note="holds steady")
+    ev = _finish_event(
+        RUN,
+        {
+            "line": "self_inquiry",
+            "self_question_family": "anatomy",
+            "self_question_id": "self.now",
+            "self_definition": self_definition_to_detail(sd),
+            "rendered_prior_run_id": "priornow01",
+            "reach_out": False,
+        },
+    )
+    _deliver(loop, ev)
+    # No photocopy row published on the bus.
+    assert _mirrors(bus) == []
+    assert len(conn.reaffirm_calls) == 1
+    stamped = conn.reaffirmed_rows["self-definition:priornow01"]
+    assert stamped["reaffirmed_count"] == 1
+    assert stamped["reaffirmed_run_id"] == RUN
+    assert asyncio.run(loop._read_self_now_refusal_note()) == ""
+
+    # Duplicate delivery of the same run_id is idempotent (count stays 1, still no bus copy).
+    _deliver(loop, ev)
+    assert _mirrors(bus) == []
+    assert conn.reaffirmed_rows["self-definition:priornow01"]["reaffirmed_count"] == 1
+
+    # A later distinct unchanged sitting increments reaffirmed_count to 2.
+    run2 = "abcdef000002"
+    sd2 = SelfDefinition(run2, "", [], question_id="self.now", still_stands=True)
     _deliver(
         loop,
         _finish_event(
-            RUN,
+            run2,
             {
                 "line": "self_inquiry",
                 "self_question_family": "anatomy",
                 "self_question_id": "self.now",
-                "self_definition": self_definition_to_detail(sd),
+                "self_definition": self_definition_to_detail(sd2),
                 "rendered_prior_run_id": "priornow01",
                 "reach_out": False,
             },
         ),
     )
-    mirrored = _mirrors(bus)
-    assert len(mirrored) == 1
-    payload = mirrored[0][1].payload
-    assert payload["concept_id"] == SELF_CONCEPT_ID
-    assert payload["content"] == "Earlier self.now answer."
-    assert payload["retest_outcome"] == "unchanged"
-    assert payload["change_note"] == "holds steady"
+    assert _mirrors(bus) == []
+    assert conn.reaffirmed_rows["self-definition:priornow01"]["reaffirmed_count"] == 2
+    assert conn.reaffirmed_rows["self-definition:priornow01"]["reaffirmed_run_id"] == run2
 
 
 def test_self_now_own_words_only_is_refused_and_records_refusal_note(caplog) -> None:
@@ -1315,6 +1370,24 @@ def test_self_now_pool_gate_enforces_switch_cooldown_freshness_and_db_fail_close
     c_fresh = _FreshConn(fresh_ts=old_ver + timedelta(minutes=10), last_self_now={"entry_id": "self-definition:old", "created_at": old_ver})
     loop_fresh = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=c_fresh, self_now_enabled=True)
     assert [q.question_id for q in asyncio.run(loop_fresh._self_now_pool([sn_ready, anat], now=now))] == ["self.now", "anatomy.made_of"]
+
+    # 4b. Reaffirmation advances the watermark (issue #5527): material newer than created_at
+    # but older than reaffirmed_at must NOT re-trigger self.now; only material after reaffirmed_at does.
+    very_old_ver = now - timedelta(days=5)
+    reaffirmed_at = now - timedelta(hours=26)
+    c_reaff_stale = _FreshConn(
+        fresh_ts=now - timedelta(hours=30),
+        last_self_now={"entry_id": "self-definition:old", "created_at": very_old_ver, "reaffirmed_at": reaffirmed_at},
+    )
+    loop_reaff_stale = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=c_reaff_stale, self_now_enabled=True)
+    assert [q.question_id for q in asyncio.run(loop_reaff_stale._self_now_pool([sn_ready, anat], now=now))] == ["anatomy.made_of"]
+
+    c_reaff_fresh = _FreshConn(
+        fresh_ts=now - timedelta(hours=2),
+        last_self_now={"entry_id": "self-definition:old", "created_at": very_old_ver, "reaffirmed_at": reaffirmed_at},
+    )
+    loop_reaff_fresh = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=c_reaff_fresh, self_now_enabled=True)
+    assert [q.question_id for q in asyncio.run(loop_reaff_fresh._self_now_pool([sn_ready, anat], now=now))] == ["self.now", "anatomy.made_of"]
 
     # 5. DB error -> fails closed (excluded).
     c_err = _FreshConn(fresh_ts=None, raise_err=True)
@@ -1599,18 +1672,14 @@ def test_self_now_routes_without_finish_detail_question_id_via_node_or_recorded_
     assert p2["change_note_by"] == "hub"
 
 
-def test_self_now_row1_unchanged_photocopy_carries_forward_prior_external_evidence() -> None:
-    class _PriorEvidenceConn(_SelfNowConn):
-        async def fetchval(self, sql, *args):
-            if "SELECT evidence_refs FROM self_concept_history" in sql:
-                return ["grammar_acts:act-1", "worldview:SelfDefinition:priornow01"]
-            return await super().fetchval(sql, *args)
-
+def test_self_now_row3_same_text_stamps_in_place_and_reaffirm_failure_sets_note(caplog) -> None:
+    """Issue #5527: Row 3 (same text ignoring whitespace) also stamps in place without copying,
+    and a Postgres failure during reaffirmation logs a warning and leaves a next-sitting note."""
     bus = _FakeBus()
-    conn = _PriorEvidenceConn()
+    conn = _SelfNowConn()
     conn.entries = {"self-definition:priornow01": "Earlier self.now answer."}
     loop = _self_loop(bus, reader=_DefinitionReader(), conn=conn, kickoff_via_cortex=True, self_now_enabled=True)
-    sd = SelfDefinition(RUN, "", [], question_id="self.now", still_stands=True)
+    sd = SelfDefinition(RUN, "Earlier   self.now\nanswer.", [], question_id="self.now")
     _deliver(
         loop,
         _finish_event(
@@ -1625,15 +1694,34 @@ def test_self_now_row1_unchanged_photocopy_carries_forward_prior_external_eviden
             },
         ),
     )
-    assert len(_mirrors(bus)) == 1
-    payload = _mirrors(bus)[0][1].payload
-    assert payload["retest_outcome"] == "unchanged"
-    assert payload["content"] == "Earlier self.now answer."
-    assert payload["change_note"] == "unchanged"
-    assert payload["change_note_by"] == "hub"
-    assert "grammar_acts:act-1" in payload["evidence_refs"]
-    assert f"worldview:SelfDefinition:{RUN}" in payload["evidence_refs"]
-    assert "worldview:SelfDefinition:priornow01" not in payload["evidence_refs"]
+    assert _mirrors(bus) == []
+    assert conn.reaffirmed_rows["self-definition:priornow01"]["reaffirmed_count"] == 1
+
+    # DB failure during reaffirmation -> refusal note recorded, no bus publish.
+    bus_err = _FakeBus()
+    conn_err = _SelfNowConn(fail_reaffirm=True)
+    conn_err.entries = {"self-definition:priornow01": "Earlier self.now answer."}
+    loop_err = _self_loop(bus_err, reader=_DefinitionReader(), conn=conn_err, kickoff_via_cortex=True, self_now_enabled=True)
+    sd_err = SelfDefinition(RUN, "", [], question_id="self.now", still_stands=True)
+    with caplog.at_level("WARNING"):
+        _deliver(
+            loop_err,
+            _finish_event(
+                RUN,
+                {
+                    "line": "self_inquiry",
+                    "self_question_family": "anatomy",
+                    "self_question_id": "self.now",
+                    "self_definition": self_definition_to_detail(sd_err),
+                    "rendered_prior_run_id": "priornow01",
+                    "reach_out": False,
+                },
+            ),
+        )
+    assert _mirrors(bus_err) == []
+    assert "curiosity_self_definition_reaffirm_failed" in caplog.text
+    note = asyncio.run(loop_err._read_self_now_refusal_note())
+    assert "could not be checked" in note
 
 
 def test_blind_self_now_sitting_aborts_before_burning_cooldown_or_dispatching(monkeypatch, caplog) -> None:

@@ -15,13 +15,18 @@ Rules enforced here:
     still fails, ``CiteCheckResult.check_failed`` is True so Hub keeps the draft marked
     "could not be checked", never "no_evidence".
   * A ``moved`` version needs at least one counted cite that opens AND qualifies as independent
-    (``CiteCheckResult.has_independent_cite``). Per spec part 3's table, "independent" means a
-    non-prose record — either Juniper's words/corrections (``episode_memory`` with voice
-    ``juniper_said`` / ``worked_out_together``, ``episode_memory_event`` with actor ``juniper``,
-    ``chat_juniper``, ``orion_day_correction``) or a structured record of an act, choice, or person
-    fact (``grammar_acts``, ``personality_choice``, ``person_fact``) — rather than Orion's own
-    free-form prose or self-descriptions (``chat_orion``, ``self_concept_history``, or Orion-voiced
-    ``episode_memory``).
+    (``CiteCheckResult.has_independent_cite``). Per spec part 3 and issue #5528, the rule is
+    **"a record, not prose"** (not "never made by Orion"): either Juniper's words/corrections
+    (``episode_memory`` with voice ``juniper_said`` / ``worked_out_together``,
+    ``episode_memory_event`` with actor ``juniper``, ``chat_juniper``, ``orion_day_correction``) or
+    a structured record of a deed, choice, or stored person fact (``grammar_acts``,
+    ``personality_choice``, ``person_fact``) counts — even when Orion was the actor or extractor —
+    whereas Orion's own free-form prose and self-descriptions (``chat_orion``,
+    ``self_concept_history``, or Orion-voiced ``episode_memory``) cannot carry a ``moved`` version
+    alone. Plain caveat: this stops pure prose-citing-prose loops, not every self-referential loop
+    (for instance ``worked_out_together``, Orion-extracted ``person_fact`` rows, Orion's own deeds
+    in ``grammar_acts`` / choices in ``personality_choice``, or Orion's side of an
+    ``orion_day_correction``).
 """
 from __future__ import annotations
 
@@ -223,6 +228,8 @@ async def verify_self_now_cites(
                 if not rows:
                     _drop(item, "not_found")
                     continue
+                # Counts when Juniper spoke or co-authored the memory (worked_out_together may still
+                # carry Orion's words; rule is "a record, not prose", issue #5528).
                 is_ind = str(rows[0].get("voice") or "") in _EPISODE_INDEPENDENT_VOICES
 
             elif kind == "episode_memory_event":
@@ -243,7 +250,8 @@ async def verify_self_now_cites(
                 if not rows:
                     _drop(item, "not_found")
                     continue
-                # Structured person-fact record (spec part 3: non-prose record, counts as independent).
+                # Stored person-fact record (rule is "a record, not prose", issue #5528: counts even
+                # though Orion extracts person_fact rows; does not block every self-referential loop).
                 is_ind = True
 
             elif kind == "grammar_acts":
@@ -254,7 +262,8 @@ async def verify_self_now_cites(
                 if not rows:
                     _drop(item, "not_found")
                     continue
-                # Records a deed/act, not a self-description (spec part 3: counts as independent).
+                # Structured deed/act record (rule is "a record, not prose", issue #5528: Orion's own
+                # recorded act is evidence of how Orion showed up, not free-form self-description).
                 is_ind = True
 
             elif kind == "chat_juniper":
@@ -299,7 +308,8 @@ async def verify_self_now_cites(
                 if not rows:
                     _drop(item, "not_found")
                     continue
-                # Structured choice record, not prose (spec part 3: counts as independent).
+                # Structured choice record (rule is "a record, not prose", issue #5528: Orion's own
+                # choice record is evidence of how Orion showed up, not free-form prose).
                 is_ind = True
 
             elif kind == "orion_day_correction":
@@ -314,6 +324,8 @@ async def verify_self_now_cites(
                 if not rows:
                     _drop(item, "not_found")
                     continue
+                # Stored correction record (rule is "a record, not prose", issue #5528: counts even
+                # when Orion helped phrase the correction text).
                 is_ind = True
 
             else:  # pragma: no cover -- unreachable given COUNTED_CITE_KINDS

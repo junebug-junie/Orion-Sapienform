@@ -88,6 +88,7 @@ def test_self_concept_history_v1_fields_map_onto_real_columns() -> None:
     assert stamped["change_note"] == "what moved"
     assert stamped["change_note_by"] == "orion"
     assert {"prior_entry_id", "retest_outcome", "change_note", "change_note_by"} <= valid_keys
+    assert {"reaffirmed_at", "reaffirmed_count", "reaffirmed_run_id"} <= valid_keys
 
 
 def test_write_row_persists_self_concept_history_end_to_end(monkeypatch) -> None:

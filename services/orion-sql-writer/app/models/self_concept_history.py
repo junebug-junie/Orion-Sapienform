@@ -22,6 +22,11 @@ class SelfConceptHistorySQL(Base):
     retest_outcome = Column(String, nullable=True)
     change_note = Column(Text, nullable=True)
     change_note_by = Column(Text, nullable=True)
+    # Nullable. Stamped in place by Hub when a self.now sitting reaffirms this standing row
+    # (issue #5527) instead of appending a photocopy version.
+    reaffirmed_at = Column(DateTime(timezone=True), nullable=True)
+    reaffirmed_count = Column(Integer, nullable=True)
+    reaffirmed_run_id = Column(Text, nullable=True)
 
     __table_args__ = (
         Index("idx_self_concept_history_created_at", "created_at"),

@@ -34,6 +34,7 @@ SCOPED_VIEWS = frozenset({
     "vision_individual_pair_verdict",  # issue #5360: same or different; face_cosine is one number
     "vision_naming_answer",  # issue #5374: camera-naming answers (scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql)
     "orion_day_correction",  # issue #5519: letter corrections, named columns only (scripts/sql/2026-12-19_grant_orion_readonly_orion_day_correction.sql)
+    "act_links",  # Layer A4: 90-day act-to-act links view for orion_readonly
 })
 _IDENT_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 _VIEW_RE = re.compile(r"CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+orion_scope\.(\w+)", re.IGNORECASE)

@@ -640,15 +640,32 @@ def _self_write_section(
         "",
     ]
     if family == "lived":
+        from orion.curiosity.self_showing import SHOWING_NOTE_RENDER_CHARS, is_showing_question
+
+        if is_showing_question(question_id):
+
+            lived_intro = (
+                "  THE SHOWING-UP NOTE -- your short note for this surface. First person. "
+                f"At most {SHOWING_NOTE_RENDER_CHARS} characters. "
+                "That is the whole note read back to you on this surface; text over "
+                f"{SHOWING_NOTE_RENDER_CHARS} characters is kept as a draft and comes back to "
+                "you to shorten on the next sitting rather than being cut. "
+                "Every clause should be grounded in the readout above or what you looked at; "
+                "`evidence` is where you say what:"
+            )
+        else:
+            lived_intro = (
+                "  THE LIVED ANSWER -- your answer to this run's drawn question. "
+                "First person. "
+                f"A paragraph, not an essay: at most {SELF_DEFINITION_TEXT_CAP} characters. "
+                "That is how much of it is read back to you as yourself; an answer "
+                "that runs over gets one extra turn to shorten it. "
+                "Every clause should be "
+                "something you looked at this run or a previous one; `evidence` is "
+                "where you say what:"
+            )
         lines += [
-            "  THE LIVED ANSWER -- your answer to this run's drawn question. "
-            "First person. "
-            f"A paragraph, not an essay: at most {SELF_DEFINITION_TEXT_CAP} characters. "
-            "That is how much of it is read back to you as yourself; an answer "
-            "that runs over gets one extra turn to shorten it. "
-            "Every clause should be "
-            "something you looked at this run or a previous one; `evidence` is "
-            "where you say what:",
+            lived_intro,
             *(
                 "    " + line
                 for line in lived_answer_merge_lines(

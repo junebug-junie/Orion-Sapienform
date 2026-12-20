@@ -164,6 +164,9 @@ def test_build_self_inquiry_prompt_accepts_showing_readout_only_for_showing_ques
     )
     assert "HOW YOU HAVE BEEN SHOWING UP — PRIME (BETWEEN CONVERSATIONS)" in prompt
     assert "showing_readout:run99" in prompt
+    assert f"At most {SHOWING_NOTE_RENDER_CHARS} characters." in prompt
+    assert "1200 characters" not in prompt
+    assert "extra turn to shorten it" not in prompt
 
     care_q = SelfQuestion("lived.care", "What do I care about?", "lived", True, "juniper", "open", 1, None)
     with pytest.raises(ValueError, match="showing_readout"):

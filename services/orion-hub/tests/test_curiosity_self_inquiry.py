@@ -1808,4 +1808,89 @@ def test_showing_mirror_writes_self_showing_concept_and_refuses_over_limit() -> 
     assert asyncio.run(loop._read_showing_refusal("chat")) == ""
 
 
+def test_showing_refusal_redis_expiry_and_graph_over_limit_preview(monkeypatch) -> None:
+    from orion.curiosity.self_showing import (
+        SHOWING_CHAT_QUESTION_ID,
+        SHOWING_NOTE_RENDER_CHARS,
+        SHOWING_PRIME_CONCEPT_ID,
+        SHOWING_PRIME_QUESTION_ID,
+    )
+
+    class _FakeRedis:
+        def __init__(self) -> None:
+            self.store: dict[str, str] = {}
+
+        async def set(self, k: str, v: str, ex: int | None = None) -> None:
+            self.store[k] = v
+
+        async def get(self, k: str):
+            return self.store.get(k)
+
+        async def delete(self, k: str) -> None:
+            self.store.pop(k, None)
+
+    bus = _FakeBus()
+    bus.redis = _FakeRedis()
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_showing_enabled=True)
+
+    # Record refusal in Redis, then simulate TTL expiry / external clear -> must not return stale memory.
+    asyncio.run(loop._record_showing_refusal("chat", "Draft was 520 chars."))
+    assert asyncio.run(loop._read_showing_refusal("chat")) == "Draft was 520 chars."
+    bus.redis.store.clear()
+    assert asyncio.run(loop._read_showing_refusal("chat")) == ""
+
+    # Graph-first _read_previous_lived applies showing_note_as_rendered for >500-char drafts.
+    over_text = "p" * (SHOWING_NOTE_RENDER_CHARS + 10)
+    over_ans = LivedAnswer(
+        run_id="prev01",
+        question_id=SHOWING_CHAT_QUESTION_ID,
+        family="lived",
+        text=over_text,
+        evidence=["showing_readout:prev01"],
+    )
+    monkeypatch.setattr(
+        "scripts.curiosity_investigation.read_current_lived_answers",
+        lambda reader, qids, exclude_run_id="": {SHOWING_CHAT_QUESTION_ID: over_ans},
+    )
+    prev = asyncio.run(loop._read_previous_lived(SHOWING_CHAT_QUESTION_ID, run_id=RUN))
+    assert prev is not None
+    assert over_text in prev.content
+    assert str(SHOWING_NOTE_RENDER_CHARS) in prev.content
+
+    # _fit_run_answers skips over-budget showing answers, and showing.prime mirrors via _mirror_self_inquiry_write.
+    huge_showing = LivedAnswer(
+        run_id=RUN,
+        question_id=SHOWING_PRIME_QUESTION_ID,
+        family="lived",
+        text="q" * 1500,
+        evidence=[f"showing_readout:{RUN}"],
+    )
+    monkeypatch.setattr(
+        "scripts.curiosity_investigation.read_self_definition",
+        lambda reader, run_id: None,
+    )
+    monkeypatch.setattr(
+        "scripts.curiosity_investigation.read_lived_answers_for_run",
+        lambda reader, run_id: [huge_showing],
+    )
+    assert asyncio.run(loop._fit_run_answers(RUN, "corr-fit", source_tag="self_inquiry")) == 0
+
+    prime_ok = LivedAnswer(
+        run_id=RUN,
+        question_id=SHOWING_PRIME_QUESTION_ID,
+        family="lived",
+        text="In Prime I held two concerns and let one go with a reason.",
+        evidence=[f"showing_readout:{RUN}"],
+    )
+    asyncio.run(
+        loop._mirror_self_inquiry_write(
+            run_id=RUN, correlation_id="corr-prime", family="lived", lived_answer=prime_ok
+        )
+    )
+    mirrors = _mirrors(bus)
+    assert len(mirrors) == 1
+    assert mirrors[0][1].payload["concept_id"] == SHOWING_PRIME_CONCEPT_ID
+    assert mirrors[0][1].payload["entry_id"] == f"self-showing:{RUN}"
+
+
 

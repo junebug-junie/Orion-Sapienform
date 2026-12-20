@@ -1352,6 +1352,7 @@ class CuriosityInvestigation:
         self._self_now_refusal_redis_dirty: bool = False
         self._self_now_run_ids: set[str] = set()
         self._self_showing_last_refusal: dict[str, str] = {}
+        self._self_showing_refusal_redis_dirty: set[str] = set()
         self.sandbox_repo_root = str(sandbox_repo_root or "/repo")
         self.self_naming_enabled = bool(self_naming_enabled)
         self.self_naming_daily_cap = int(self_naming_daily_cap)
@@ -4104,8 +4105,13 @@ class CuriosityInvestigation:
                 current = None
             answer = (current or {}).get(question_id)
             if answer is not None:
+                content = (
+                    showing_note_as_rendered(answer.text)
+                    if is_showing_question(question_id)
+                    else answer.text
+                )
                 return PreviousLivedAnswer(
-                    content=answer.text, evidence=list(answer.evidence), run_id=answer.run_id,
+                    content=content, evidence=list(answer.evidence), run_id=answer.run_id,
                     habits=dict(answer.habits),
                 )
         return await self._read_previous_lived_mirror(question_id)
@@ -4177,6 +4183,7 @@ class CuriosityInvestigation:
         self._self_showing_last_refusal[surface] = cleaned
         redis = getattr(self._bus, "redis", None)
         if redis is None:
+            self._self_showing_refusal_redis_dirty.add(surface)
             return
         try:
             key = self._showing_refusal_key(surface)
@@ -4184,7 +4191,9 @@ class CuriosityInvestigation:
                 await redis.set(key, cleaned, ex=14 * 86400)
             else:
                 await redis.delete(key)
+            self._self_showing_refusal_redis_dirty.discard(surface)
         except Exception as exc:  # noqa: BLE001
+            self._self_showing_refusal_redis_dirty.add(surface)
             logger.warning("curiosity_self_showing_refusal_store_failed surface=%s err=%s", surface, exc)
 
     async def _read_showing_refusal(self, surface: str) -> str:
@@ -4193,7 +4202,11 @@ class CuriosityInvestigation:
             try:
                 raw = await redis.get(self._showing_refusal_key(surface))
                 if raw is None:
-                    return self._self_showing_last_refusal.get(surface, "")
+                    return (
+                        self._self_showing_last_refusal.get(surface, "")
+                        if surface in self._self_showing_refusal_redis_dirty
+                        else ""
+                    )
                 if isinstance(raw, (bytes, bytearray)):
                     raw = raw.decode("utf-8", errors="replace")
                 return str(raw).strip()
@@ -5649,7 +5662,11 @@ class CuriosityInvestigation:
         targets: list[tuple[str, Any]] = []
         if needs_fit(definition) and definition.is_substantive:
             targets.append((SELF_FIT_DEFINITION_FIELD, definition))
-        targets += [(a.question_id, a) for a in lived if needs_fit(a) and a.is_substantive]
+        targets += [
+            (a.question_id, a)
+            for a in lived
+            if needs_fit(a) and a.is_substantive and not is_showing_question(a.question_id)
+        ]
         if len(targets) > SELF_FIT_MAX_PER_RUN:
             logger.info(
                 "curiosity_self_fit_capped run=%s over_budget=%s fitting=%s",

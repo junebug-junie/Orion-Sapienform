@@ -1395,6 +1395,12 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_SELF_NOW_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_SELF_NOW_ENABLED"
     )
+    # Evolving self Patch 2 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 4):
+    # enables showing.chat and showing.prime sittings, writing self:showing:chat and
+    # self:showing:prime (held to 500 chars on write). Off parks both questions.
+    HUB_CURIOSITY_SELF_SHOWING_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_SELF_SHOWING_ENABLED"
+    )
     # Naming branch of the self-inquiry line: Orion is shown one personality disposition
     # (GET HUB_CURIOSITY_DURABLE_RUNS_URL/personality/naming/next) and names, rejects or merges
     # it. Uses an existing self-inquiry slot; never displaces an overdue pinned lived question.

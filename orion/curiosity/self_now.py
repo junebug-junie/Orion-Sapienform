@@ -13,7 +13,7 @@ Every record keeps its ``kind:id``, the form a cite takes in ``evidence``.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 
 from orion.curiosity.worldview import _clip
 
@@ -61,6 +61,7 @@ class NowCount:
     label: str
     now: int
     earlier: tuple[int, ...] = ()
+    first_day: str = ""
 
 
 @dataclass(frozen=True)
@@ -92,11 +93,16 @@ class SelfNowMaterial:
     charter_titles: tuple[str, ...] = ()
     charter_path: str = ""
     counts: tuple[NowCount, ...] = ()
+    #: Stored ``self:showing:<surface>`` notes (Patch 2), shown in section 6 beside the counts.
+    showing_notes: tuple[Any, ...] = ()
     #: source name -> why it could not be read. Keys: the SOURCES names below.
     unreadable: dict[str, str] = field(default_factory=dict)
 
 
-SOURCES = ("previous", "lived", "choices", "took_on", "let_go", "corrections", "origin", "charter", "counts")
+SOURCES = (
+    "previous", "lived", "choices", "took_on", "let_go", "corrections",
+    "origin", "charter", "counts", "showing_notes",
+)
 
 
 def _quoted(text: str) -> list[str]:
@@ -169,15 +175,30 @@ def _record_lines(rows: Sequence[NowRecord], recorded: int = 0) -> list[str]:
     return lines
 
 
-def _count_lines(m: SelfNowMaterial) -> list[str]:
-    out = []
-    for c in m.counts:
+def _count_line(c: NowCount, *, expected_windows: int = 4) -> str:
+    if len(c.earlier) == 1:
+        usual = f"1 earlier window of the same length: {c.earlier[0]} (n=1)"
+    elif c.earlier:
         usual = (
-            f"earlier windows of the same length: {min(c.earlier)} to {max(c.earlier)} (n={len(c.earlier)})"
-            if c.earlier else "no earlier window to compare with"
+            f"earlier windows of the same length: {min(c.earlier)} to {max(c.earlier)} "
+            f"(n={len(c.earlier)})"
         )
-        out.append(f"  - {c.label}: {c.now}; {usual}")
-    return out
+    else:
+        usual = "no earlier window to compare with"
+    since = f"; recorded since {c.first_day}" if (c.first_day and len(c.earlier) < expected_windows) else ""
+    return f"  - {c.label}: {c.now}; {usual}{since}"
+
+
+def _count_lines(m: SelfNowMaterial) -> list[str]:
+    return [_count_line(c) for c in m.counts]
+
+
+def _showing_note_lines(m: SelfNowMaterial) -> list[str]:
+    if not m.showing_notes:
+        return []
+    from orion.curiosity.self_showing import render_showing_notes_for_self_now
+
+    return render_showing_notes_for_self_now(m.showing_notes)
 
 
 def self_now_section(m: SelfNowMaterial) -> list[str]:
@@ -224,5 +245,8 @@ def self_now_section(m: SelfNowMaterial) -> list[str]:
         "",
         "6. HOW YOU SHOWED UP, IN COUNTS. A count outside its earlier range is different, not better or worse.",
         *_body(m, "counts", _count_lines(m), "Nothing was counted."),
+        "",
+        "   Your own notes on how you have been showing up, by surface:",
+        *_body(m, "showing_notes", _showing_note_lines(m), "None written yet."),
         "",
     ]

@@ -640,15 +640,32 @@ def _self_write_section(
         "",
     ]
     if family == "lived":
+        from orion.curiosity.self_showing import SHOWING_NOTE_RENDER_CHARS, is_showing_question
+
+        if is_showing_question(question_id):
+
+            lived_intro = (
+                "  THE SHOWING-UP NOTE -- your short note for this surface. First person. "
+                f"At most {SHOWING_NOTE_RENDER_CHARS} characters. "
+                "That is the whole note read back to you on this surface; text over "
+                f"{SHOWING_NOTE_RENDER_CHARS} characters is kept as a draft and comes back to "
+                "you to shorten on the next sitting rather than being cut. "
+                "Every clause should be grounded in the readout above or what you looked at; "
+                "`evidence` is where you say what:"
+            )
+        else:
+            lived_intro = (
+                "  THE LIVED ANSWER -- your answer to this run's drawn question. "
+                "First person. "
+                f"A paragraph, not an essay: at most {SELF_DEFINITION_TEXT_CAP} characters. "
+                "That is how much of it is read back to you as yourself; an answer "
+                "that runs over gets one extra turn to shorten it. "
+                "Every clause should be "
+                "something you looked at this run or a previous one; `evidence` is "
+                "where you say what:"
+            )
         lines += [
-            "  THE LIVED ANSWER -- your answer to this run's drawn question. "
-            "First person. "
-            f"A paragraph, not an essay: at most {SELF_DEFINITION_TEXT_CAP} characters. "
-            "That is how much of it is read back to you as yourself; an answer "
-            "that runs over gets one extra turn to shorten it. "
-            "Every clause should be "
-            "something you looked at this run or a previous one; `evidence` is "
-            "where you say what:",
+            lived_intro,
             *(
                 "    " + line
                 for line in lived_answer_merge_lines(
@@ -809,6 +826,7 @@ def build_self_inquiry_prompt(
     senses: Sequence[str] = (),
     now=None,
     voice_readout: Optional[VoiceReadout] = None,
+    showing_readout=None,
     current_gists: Sequence[CurrentLivedGist] = (),
     self_now_material: Optional[SelfNowMaterial] = None,
 ) -> str:
@@ -816,10 +834,16 @@ def build_self_inquiry_prompt(
     `build_kickoff_prompt`, same gating: read sections on `graph_enabled`,
     write sections on readability. ``now`` (``TemporalNowV1``): Orion's now for
     the curiosity organ (integration patch 3), after the senses; None renders nothing.
-    ``self_now_material`` belongs to the `self.now` question and to no other."""
+    ``self_now_material`` belongs to the `self.now` question and to no other.
+    ``showing_readout`` belongs to ``showing.chat`` / ``showing.prime`` and to no other."""
+    from orion.curiosity.self_showing import is_showing_question, showing_readout_section
+
     self_now = _is_self_now(question)
     if self_now != (self_now_material is not None):
         raise ValueError("self_now_material goes with the self.now question, and only with it")
+    showing = question is not None and is_showing_question(question.question_id)
+    if showing_readout is not None and not showing:
+        raise ValueError("showing_readout goes with a showing.* question, and only with it")
     view = view or WorldviewSnapshot()
     writable = graph_enabled and not view.is_unavailable and bool(run_id)
     family: Family = question.family if question is not None else "anatomy"
@@ -851,6 +875,7 @@ def build_self_inquiry_prompt(
         lines += _peer_briefs_section(peer_briefs, run_id=run_id if writable else None)
 
     lines += _voice_readout_section(voice_readout)
+    lines += showing_readout_section(showing_readout, run_id=run_id)
     lines += _records_section(ledger, repo_root=repo_root, family=family, self_now=self_now)
     lines += _senses_section(senses, self_now=self_now)
     lines += format_now_section(now)

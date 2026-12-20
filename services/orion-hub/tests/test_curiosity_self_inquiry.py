@@ -1679,4 +1679,234 @@ def test_blind_self_now_sitting_aborts_before_burning_cooldown_or_dispatching(mo
     assert loop._self_done_today == 0
 
 
+def test_showing_pool_gated_by_flag() -> None:
+    from orion.curiosity.self_question_pool import load_seed_questions
+    from orion.curiosity.self_showing import SHOWING_CHAT_QUESTION_ID, SHOWING_PRIME_QUESTION_ID
 
+    seed = load_seed_questions()
+    bus = _FakeBus()
+    loop_off = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_showing_enabled=False)
+    ids_off = {q.question_id for q in loop_off._showing_pool(seed)}
+    assert SHOWING_CHAT_QUESTION_ID not in ids_off
+    assert SHOWING_PRIME_QUESTION_ID not in ids_off
+
+    loop_on = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_showing_enabled=True)
+    ids_on = {q.question_id for q in loop_on._showing_pool(seed)}
+    assert SHOWING_CHAT_QUESTION_ID in ids_on
+    assert SHOWING_PRIME_QUESTION_ID in ids_on
+
+
+def test_blind_showing_sitting_aborts_before_burning_cooldown_or_dispatching(monkeypatch, caplog) -> None:
+    from orion.curiosity.self_question_pool import SelfQuestion
+    from orion.curiosity.self_showing import SHOWING_CHAT_QUESTION_ID, ShowingReadout
+
+    bus = _FakeBus()
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_showing_enabled=True)
+    ask_recorded: list[str] = []
+    dispatched: list[str] = []
+
+    async def _pick_pool(self, pool, *, now):
+        return [
+            SelfQuestion(
+                SHOWING_CHAT_QUESTION_ID,
+                "How have I been showing up in chat?",
+                "lived",
+                True,
+                "juniper",
+                "open",
+                1,
+                None,
+            )
+        ]
+
+    async def _blind_readout(self, surface, *, now):
+        return ShowingReadout(
+            surface=surface,
+            now_day="2026-12-20",
+            counts=(),
+            unreadable={"chat replies": "ConnectionError", "chat stances": "ConnectionError"},
+        )
+
+    async def _record_ask(self, q, *, now):
+        ask_recorded.append(q.question_id)
+
+    async def _dispatch(self, **kwargs):
+        dispatched.append("dispatched")
+        return True
+
+    monkeypatch.setattr(type(loop), "_self_now_pool", _pick_pool)
+    monkeypatch.setattr(type(loop), "_gather_showing_readout", _blind_readout)
+    monkeypatch.setattr(type(loop), "_record_self_question_ask", _record_ask)
+    monkeypatch.setattr(type(loop), "_dispatch_durable_run", _dispatch)
+
+    with caplog.at_level("WARNING"):
+        err = asyncio.run(
+            loop._self_inquire(
+                now=datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc),
+                run_id=RUN,
+                correlation_id="corr-blind-showing",
+                done_today=0,
+            )
+        )
+    assert err == "self_showing_readout_unreadable"
+    assert "curiosity_self_showing_skipped" in caplog.text
+    assert ask_recorded == []
+    assert dispatched == []
+    assert loop._self_done_today == 0
+
+
+def test_showing_mirror_writes_self_showing_concept_and_refuses_over_limit() -> None:
+    from orion.curiosity.self_showing import (
+        SHOWING_CHAT_CONCEPT_ID,
+        SHOWING_CHAT_QUESTION_ID,
+        SHOWING_NOTE_RENDER_CHARS,
+    )
+
+    bus = _FakeBus()
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_showing_enabled=True)
+
+    # 1. Over-limit draft is refused, not truncated, and stores a refusal note for the next sitting.
+    over_answer = LivedAnswer(
+        run_id=RUN,
+        question_id=SHOWING_CHAT_QUESTION_ID,
+        family="lived",
+        text="x" * (SHOWING_NOTE_RENDER_CHARS + 25),
+        evidence=[f"showing_readout:{RUN}"],
+    )
+    ok_over = asyncio.run(
+        loop._mirror_lived_answer(over_answer, run_id=RUN, correlation_id="corr-over")
+    )
+    assert ok_over is False
+    assert _mirrors(bus) == []
+    refusal = asyncio.run(loop._read_showing_refusal("chat"))
+    assert str(SHOWING_NOTE_RENDER_CHARS + 25) in refusal
+    assert str(SHOWING_NOTE_RENDER_CHARS) in refusal
+
+    # 2. per_question=True is rejected for showing questions.
+    ok_answer = LivedAnswer(
+        run_id=RUN,
+        question_id=SHOWING_CHAT_QUESTION_ID,
+        family="lived",
+        text="Direct and plain in chat this week.",
+        evidence=[f"showing_readout:{RUN}"],
+    )
+    ok_pq = asyncio.run(
+        loop._mirror_lived_answer(ok_answer, run_id=RUN, correlation_id="corr-pq", per_question=True)
+    )
+    assert ok_pq is False
+    assert _mirrors(bus) == []
+
+    # 3. Within-limit draft mirrors to self:showing:chat and clears the refusal note.
+    ok = asyncio.run(loop._mirror_lived_answer(ok_answer, run_id=RUN, correlation_id="corr-ok"))
+    assert ok is True
+    mirrors = _mirrors(bus)
+    assert len(mirrors) == 1
+    payload = mirrors[0][1].payload
+    assert payload["concept_id"] == SHOWING_CHAT_CONCEPT_ID
+    assert payload["entry_id"] == f"self-showing:{RUN}"
+    assert payload["content"] == "Direct and plain in chat this week."
+    assert asyncio.run(loop._read_showing_refusal("chat")) == ""
+
+
+def test_showing_refusal_redis_expiry_and_graph_over_limit_preview(monkeypatch) -> None:
+    from orion.curiosity.self_showing import (
+        SHOWING_CHAT_QUESTION_ID,
+        SHOWING_NOTE_RENDER_CHARS,
+        SHOWING_PRIME_CONCEPT_ID,
+        SHOWING_PRIME_QUESTION_ID,
+    )
+
+    class _FakeRedis:
+        def __init__(self) -> None:
+            self.store: dict[str, str] = {}
+
+        async def set(self, k: str, v: str, ex: int | None = None) -> None:
+            self.store[k] = v
+
+        async def get(self, k: str):
+            return self.store.get(k)
+
+        async def delete(self, k: str) -> None:
+            self.store.pop(k, None)
+
+    bus = _FakeBus()
+    bus.redis = _FakeRedis()
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_showing_enabled=True)
+
+    # Record refusal in Redis, then simulate TTL expiry / external clear -> must not return stale memory.
+    asyncio.run(loop._record_showing_refusal("chat", "Draft was 520 chars."))
+    assert asyncio.run(loop._read_showing_refusal("chat")) == "Draft was 520 chars."
+    bus.redis.store.clear()
+    assert asyncio.run(loop._read_showing_refusal("chat")) == ""
+
+    # Graph-first _read_previous_lived applies showing_note_as_rendered for >500-char drafts.
+    over_text = "p" * (SHOWING_NOTE_RENDER_CHARS + 10)
+    over_ans = LivedAnswer(
+        run_id="prev01",
+        question_id=SHOWING_CHAT_QUESTION_ID,
+        family="lived",
+        text=over_text,
+        evidence=["showing_readout:prev01"],
+    )
+    ci_globals = loop._read_previous_lived.__globals__
+    monkeypatch.setitem(
+        ci_globals,
+        "read_current_lived_answers",
+        lambda reader, qids, exclude_run_id="": {SHOWING_CHAT_QUESTION_ID: over_ans},
+    )
+    prev = asyncio.run(loop._read_previous_lived(SHOWING_CHAT_QUESTION_ID, run_id=RUN))
+    assert prev is not None
+    assert over_text in prev.content
+    assert str(SHOWING_NOTE_RENDER_CHARS) in prev.content
+
+    # _fit_run_answers skips over-budget showing answers, and showing.prime mirrors via _mirror_self_inquiry_write.
+    huge_showing = LivedAnswer(
+        run_id=RUN,
+        question_id=SHOWING_PRIME_QUESTION_ID,
+        family="lived",
+        text="q" * 1500,
+        evidence=[f"showing_readout:{RUN}"],
+    )
+    monkeypatch.setitem(
+        ci_globals,
+        "read_self_definition",
+        lambda reader, run_id: None,
+    )
+    monkeypatch.setitem(
+        ci_globals,
+        "read_lived_answers_for_run",
+        lambda reader, run_id: [huge_showing],
+    )
+    assert asyncio.run(loop._fit_run_answers(RUN, "corr-fit", source_tag="self_inquiry")) == 0
+
+    prime_ok = LivedAnswer(
+        run_id=RUN,
+        question_id=SHOWING_PRIME_QUESTION_ID,
+        family="lived",
+        text="In Prime I held two concerns and let one go with a reason.",
+        evidence=[f"showing_readout:{RUN}"],
+    )
+    asyncio.run(
+        loop._mirror_self_inquiry_write(
+            run_id=RUN, correlation_id="corr-prime", family="lived", lived_answer=prime_ok
+        )
+    )
+    mirrors = _mirrors(bus)
+    assert len(mirrors) == 1
+    assert mirrors[0][1].payload["concept_id"] == SHOWING_PRIME_CONCEPT_ID
+    assert mirrors[0][1].payload["entry_id"] == f"self-showing:{RUN}"
+
+    # Foreign showing_readout refs are stripped and this run's own ref is attached.
+    prime_foreign_ref = LivedAnswer(
+        run_id="run-new-99",
+        question_id=SHOWING_PRIME_QUESTION_ID,
+        family="lived",
+        text="In Prime I settled two concerns.",
+        evidence=["showing_readout:stale_run_01"],
+    )
+    assert asyncio.run(
+        loop._mirror_lived_answer(prime_foreign_ref, run_id="run-new-99", correlation_id="corr-f")
+    )
+    latest_payload = _mirrors(bus)[-1][1].payload
+    assert "showing_readout:run-new-99" in latest_payload["evidence_refs"]
+    assert "showing_readout:stale_run_01" not in latest_payload["evidence_refs"]

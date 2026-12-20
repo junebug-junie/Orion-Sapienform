@@ -857,7 +857,16 @@ def lived_worldview_evidence_ref(run_id: str) -> str:
 
 
 def lived_concept_id(question_id: str) -> str:
-    """The self_concept_history namespace for one drawn lived question."""
+    """The self_concept_history namespace for one drawn lived question.
+
+    Surface showing questions (``showing.chat``, ``showing.prime``) store under
+    ``self:showing:<surface>`` (spec 2026-12-17, part 4, Patch 2); all other lived questions store
+    under ``self:lived:<question_id>``."""
+    from orion.curiosity.self_showing import showing_concept_id
+
+    showing = showing_concept_id(question_id)
+    if showing is not None:
+        return showing
     return f"self:lived:{question_id}"
 
 
@@ -1255,9 +1264,21 @@ def build_lived_answer_history_write(
     own_ref = lived_worldview_evidence_ref(answer.run_id)
     if own_ref not in evidence:
         evidence.append(own_ref)
-    entry_id = f"self-lived:{answer.run_id}"
-    if per_question:
-        entry_id += f":{answer.question_id}"
+    from orion.curiosity.self_showing import (
+        SHOWING_READOUT_REF_PREFIX,
+        is_showing_question,
+        showing_surface,
+    )
+
+    if is_showing_question(answer.question_id):
+        surface = showing_surface(answer.question_id) or answer.question_id
+        entry_id = f"self-showing:{answer.run_id}"
+        if per_question:
+            entry_id += f":{surface}"
+    else:
+        entry_id = f"self-lived:{answer.run_id}"
+        if per_question:
+            entry_id += f":{answer.question_id}"
     refs = evidence[: SELF_DEFINITION_EVIDENCE_CAP + 1]
     if is_voice_question(answer.question_id):
         # Orion's own citations keep the usual cap (24, as every lived answer read from the graph);
@@ -1268,6 +1289,12 @@ def build_lived_answer_history_write(
         cited = [r for r in evidence if r != own_ref and not str(r).startswith(derived_prefixes)]
         readout = [r for r in evidence if str(r).startswith(READOUT_REF_PREFIX)]
         refs = cited[:SELF_DEFINITION_EVIDENCE_CAP] + [own_ref] + readout + choice_refs(answer.habits)
+    elif is_showing_question(answer.question_id):
+        # Match voice parity: keep Orion's own citations up to the 24-cite cap, and place own_ref
+        # plus showing_readout:<run_id> after the cap so they are never truncated.
+        cited = [r for r in evidence if r != own_ref and not str(r).startswith(SHOWING_READOUT_REF_PREFIX)]
+        readout = [r for r in evidence if str(r).startswith(SHOWING_READOUT_REF_PREFIX)]
+        refs = cited[:SELF_DEFINITION_EVIDENCE_CAP] + [own_ref] + readout
     return SelfConceptHistoryV1(
         entry_id=entry_id,
         concept_id=lived_concept_id(answer.question_id),

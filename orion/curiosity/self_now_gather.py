@@ -325,14 +325,19 @@ def charter_titles(text: str) -> tuple[str, ...]:
 def build_counts(rows: Sequence[Mapping[str, Any]], labels: Sequence[tuple[str, str]], *,
                  now: datetime) -> list[NowCount]:
     by_window = {int(r["w"]): r for r in rows}
-    first_at = next((_when(r["first_at"]) for r in rows), None)
+    first_at = next((_when(r["first_at"]) for r in rows if r.get("first_at") is not None), None)
+    first_day = _day(first_at) if first_at is not None else ""
     complete = [
         w for w in range(1, EARLIER_WINDOWS + 1)
         if first_at is not None and now - COUNT_WINDOW * (w + 1) >= first_at
     ]
     return [
-        NowCount(label, int(by_window[0][col]) if 0 in by_window else 0,
-                 tuple(int(by_window[w][col]) if w in by_window else 0 for w in complete))
+        NowCount(
+            label,
+            int(by_window[0][col]) if 0 in by_window else 0,
+            tuple(int(by_window[w][col]) if w in by_window else 0 for w in complete),
+            first_day=first_day,
+        )
         for col, label in labels
     ]
 
@@ -432,12 +437,17 @@ async def gather_self_now(
         got.update(charter_titles=charter_titles(charter_file.read_text(encoding="utf-8")),
                    charter_path=charter_shown_path)
 
+    async def showing_notes() -> None:
+        from orion.curiosity.self_showing_gather import gather_showing_notes
+
+        got["showing_notes"] = await gather_showing_notes(fetch, now=now)
+
     for source, read in (
         ("previous", previous), ("lived", lived), ("choices", choices),
         ("took_on", records("took_on", TOOK_ON_SQL, _took_on_record)),
         ("let_go", records("let_go", LET_GO_SQL, _let_go_record)),
         ("corrections", corrections),
-        ("origin", origin), ("charter", charter),
+        ("origin", origin), ("charter", charter), ("showing_notes", showing_notes),
     ):
         try:
             await read()

@@ -154,6 +154,9 @@ Not run (no Dockerfile, dependency, compose, or boot-time config changes; live d
 - Finding (Orion Round 2, Q1–Q3):
   - Fix: Added structured `model_call_budget_refused` INFO logging on every `reserve_call`, `reserve_planned_calls`, and `claim_hourly_slot` refusal in `orion/exploration/call_budget.py` (and noted counted-not-carded view refusal counts on issue #5571); upgraded `plan_rpc_timeout_floor_sec` in `services/orion-cortex-orch/app/orchestrator.py` to sum sequential per-step budgets across multi-step plans; filed issue #5575 to track post-merge SQL apply and `GRANT_FILES` registration.
   - Evidence: `test_refusals_emit_structured_log_line` (`orion/exploration/tests/test_call_budget.py`) and `test_orch_plan_floor_sums_multi_step_budgets_under_seat_wait` (`services/orion-cortex-orch/tests/test_gpu_lease_and_seat_wait_passthrough.py`).
+- Finding (Orion Round 3, Q1–Q3):
+  - Fix: Aligned `orion/exploration/call_budget.py`'s docstring with `manual_migration_model_call_budget_v1.sql` (authoritative boundary: reached a model vs pre-model failure) and added `gateway_outcome_reached_model()` classifying `gpu_pool_unavailable` (`deadline`/`shed`) and `resource_lease_rejected` as pre-model refunds vs `timeout` (`caller_budget_exhausted`), `gpu_pool_recalled`, and completions as consumed; updated `plan_rpc_timeout_floor_sec` so held plans (`gpu_lease` set) budget `seat_wait` once rather than per LLM step; added live Postgres SQL rollback-smoke check to issue #5575 and bus timeout log-line verification to issue #5572.
+  - Evidence: `test_gateway_outcome_reached_model_classifies_pre_model_vs_post_grant_errors` (`orion/exploration/tests/test_call_budget.py`) and held-plan assertion in `test_orch_plan_floor_sums_multi_step_budgets_under_seat_wait` (`services/orion-cortex-orch/tests/test_gpu_lease_and_seat_wait_passthrough.py`).
 
 ## Restart required
 

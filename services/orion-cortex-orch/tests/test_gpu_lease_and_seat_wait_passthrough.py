@@ -140,6 +140,19 @@ def test_orch_plan_floor_sums_multi_step_budgets_under_seat_wait():
     expected_exec_sum = 30.0 + (60.0 + 300.0 + 15.0) + (120.0 + 300.0 + 15.0)
     assert floor == pytest.approx(expected_exec_sum + 15.0)
 
+    # Under an existing GPU hold, seat_wait is budgeted ONCE for the plan (not per LLM step).
+    hold = GpuLeaseRefV1(lease_id="hold-multi-1", generation=1, role="agent", holder="durable-runs:inv-1")
+    held_req = _client_req(
+        options={"gateway_read_timeout_sec": 60.0},
+        gpu_lease=hold,
+        gateway_pool_wait_sec=300.0,
+    )
+    held_plan = build_plan_request(held_req, "corr-multi-held")
+    held_plan.plan.steps = plan_request.plan.steps
+    held_floor = plan_rpc_timeout_floor_sec(held_plan)
+    expected_held = 30.0 + (60.0 + 15.0) + (120.0 + 15.0) + 300.0 + 15.0
+    assert held_floor == pytest.approx(expected_held)
+
 
 def test_end_to_end_contract_orch_to_exec_to_gateway_parsers():
     """Caller CortexClientRequest -> orch build_plan_request -> JSON wire -> CortexExecRequestPayload

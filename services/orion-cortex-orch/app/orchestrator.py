@@ -298,9 +298,10 @@ def plan_rpc_timeout_floor_sec(plan_request: PlanExecutionRequest) -> float | No
 
     cortex-exec waits ``max(step_timeout, gateway_read) + seat_wait + margin`` on each LLM step
     (``LLMGatewayService`` / ``MetacogDraftService``) and up to ``step_timeout`` on non-LLM steps.
-    Summing every step's budget plus one final margin guarantees orch does not give up while a
-    single long step (e.g. a 600 s compactor digest) or a multi-step plan is still waiting or
-    generating on cortex-exec. Returns None without a seat wait.
+    When ``plan_request.gpu_lease`` is set, the caller already holds the GPU seat, so ``seat_wait``
+    is budgeted once for the plan rather than multiplied by every LLM step (preventing multi-step
+    held plans from inflating to ~49 minutes). Without a hold, each sequential LLM step may wait
+    for a seat, so each LLM step carries its own ``seat_wait`` budget. Returns None without a seat wait.
     """
     seat_wait = plan_request.gateway_pool_wait_sec
     if seat_wait is None:
@@ -313,17 +314,25 @@ def plan_rpc_timeout_floor_sec(plan_request: PlanExecutionRequest) -> float | No
         if isinstance(raw_read, (int, float)) and not isinstance(raw_read, bool) and float(raw_read) > 0
         else None
     )
+    has_hold = plan_request.gpu_lease is not None
     total = 0.0
+    has_llm_step = False
     for step in plan_request.plan.steps:
         step_timeout = float(step.timeout_ms or 60000) / 1000.0
         services = set(step.services or ())
         if not services or (services & _LLM_SEAT_WAIT_SERVICES):
+            has_llm_step = True
             read = caller_read if caller_read is not None else max(45.0, min(step_timeout - 5.0, 900.0))
-            total += max(step_timeout, read) + float(seat_wait) + POOL_WAIT_RPC_MARGIN_SEC
+            step_budget = max(step_timeout, read) + POOL_WAIT_RPC_MARGIN_SEC
+            if not has_hold:
+                step_budget += float(seat_wait)
+            total += step_budget
         else:
             total += step_timeout
     if total <= 0.0:
         return None
+    if has_hold and has_llm_step:
+        total += float(seat_wait)
     return total + POOL_WAIT_RPC_MARGIN_SEC
 
 

@@ -16,15 +16,19 @@ Rules enforced here:
   ``America/Denver`` (uncapped hourly at night, 19:00 to 06:00 Denver).
 - Reserve & refund semantics:
   - A GPU hold is not a call: ten calls inside one GPU hold create ten rows and count as ten.
-  - A reserved call that never reaches a model is refunded (``status = 'refunded'``) and immediately
-    stops consuming 24h, share, band, and hourly quota.
-  - A call that reaches a model is marked ``consumed`` and stays counted even if the model call fails.
-  - Refund is the caller's duty. The caller that reserves a row must, in a ``finally`` path, call
-    ``mark_consumed`` once the request reached the gateway, or ``refund_call`` when it did not
-    (refused, cancelled, hold expired before dispatch). Step 7a ships no sweeper: a row orphaned by a
-    crash stays ``reserved`` and counts against every limit until ``reserved_at`` leaves the rolling
-    24-hour window (the hourly slot frees after 1 hour). A stale-reservation sweeper is tracked for
-    Step 7b, before any caller reserves.
+  - A reserved call that never reaches a model (pre-model refusal/cancellation/hold expiry, or a
+    gateway early error such as ``gpu_pool_unavailable`` / ``resource_lease_rejected`` with
+    ``served_by is None``) is refunded (``status = 'refunded'``) and immediately stops consuming
+    24h, share, band, and hourly quota.
+  - A call that reaches a model (a normal reply, an upstream model error, or a post-grant gateway
+    timeout/recall such as ``caller_budget_exhausted`` / ``gpu_pool_recalled`` with ``served_by``
+    set) is marked ``consumed`` and stays counted even if the model call fails.
+  - Refund is the caller's duty. The caller that reserves a row must, in a ``finally`` path,
+    classify the gateway outcome with ``gateway_outcome_reached_model(...)`` and call
+    ``mark_consumed`` when the call reached a model, or ``refund_call`` when it did not. Step 7a
+    ships no sweeper: a row orphaned by a crash stays ``reserved`` and counts against every limit
+    until ``reserved_at`` leaves the rolling 24-hour window (the hourly slot frees after 1 hour).
+    A stale-reservation sweeper is tracked for Step 7b (issue #5570), before any caller reserves.
   - An investigation can reserve its planned calls up front against the 24h total, band, and
     exploration share (``reserve_planned_calls``), then claim hourly slots one call at a time
     (``claim_hourly_slot``), waiting when the Denver daytime hour is full.
@@ -83,6 +87,44 @@ REASON_DAILY_TOTAL_EXHAUSTED = "daily_total_exhausted"
 REASON_DAYTIME_HOURLY_EXHAUSTED = "daytime_hourly_exhausted"
 REASON_CALL_NOT_FOUND = "call_not_found"
 REASON_CALL_NOT_RESERVED = "call_not_reserved"
+
+# Gateway raw.error codes that fail BEFORE a model ever receives the request (served_by is None).
+# These MUST trigger refund_call(); post-grant errors like "timeout" (caller_budget_exhausted) and
+# "gpu_pool_recalled" ran on a granted model (served_by set) and MUST stay consumed.
+PRE_MODEL_GATEWAY_ERRORS: frozenset[str] = frozenset(
+    {
+        "gpu_pool_unavailable",
+        "resource_lease_rejected",
+    }
+)
+
+
+def gateway_outcome_reached_model(
+    raw: Optional[Mapping[str, Any]],
+    *,
+    served_by: Optional[str] = None,
+) -> bool:
+    """Return True iff a gateway response reached a model (consume), False if pre-model (refund).
+
+    Authoritative boundary (matching ``manual_migration_model_call_budget_v1.sql``):
+      * ``raw.error`` in ``PRE_MODEL_GATEWAY_ERRORS`` (``gpu_pool_unavailable`` including
+        ``details.reason="deadline"`` / ``"shed"``, or ``resource_lease_rejected``) -> False (refund).
+      * Any response with ``served_by`` set (including ``raw.error="timeout"`` with
+        ``details.reason="caller_budget_exhausted"``, ``raw.error="gpu_pool_recalled"``, upstream
+        model errors, or a normal completion) -> True (consume).
+      * Missing/empty ``raw`` with ``served_by is None`` (transport/dispatch error before reaching
+        a model) -> False (refund).
+    """
+    err = str((raw or {}).get("error") or "").strip() if isinstance(raw, Mapping) else ""
+    if err in PRE_MODEL_GATEWAY_ERRORS:
+        return False
+    if served_by is not None and str(served_by).strip():
+        return True
+    if err:
+        # Post-grant error codes (timeout / gpu_pool_recalled / upstream_error) count as reached
+        # even if a wrapper omitted served_by; unknown transport failures pass raw=None.
+        return err in {"timeout", "gpu_pool_recalled", "upstream_error"}
+    return isinstance(raw, Mapping) and len(raw) > 0
 
 
 def is_counted_use(use_kind: str) -> bool:

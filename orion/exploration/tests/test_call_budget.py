@@ -633,3 +633,48 @@ def test_refusals_emit_structured_log_line(caplog: pytest.LogCaptureFixture) -> 
         and "caller_ref=explorer:test-1" in rec.message
         for rec in caplog.records
     )
+
+
+def test_gateway_outcome_reached_model_classifies_pre_model_vs_post_grant_errors() -> None:
+    from orion.exploration.call_budget import gateway_outcome_reached_model
+
+    # Pre-model failures -> refund (False)
+    assert (
+        gateway_outcome_reached_model(
+            {"error": "gpu_pool_unavailable", "details": {"reason": "deadline"}},
+            served_by=None,
+        )
+        is False
+    )
+    assert (
+        gateway_outcome_reached_model(
+            {"error": "gpu_pool_unavailable", "details": {"reason": "shed"}},
+            served_by=None,
+        )
+        is False
+    )
+    assert (
+        gateway_outcome_reached_model(
+            {"error": "resource_lease_rejected", "details": {"reason": "stale_generation"}},
+            served_by=None,
+        )
+        is False
+    )
+    assert gateway_outcome_reached_model(None, served_by=None) is False
+
+    # Post-grant failures and completions -> consume (True)
+    assert (
+        gateway_outcome_reached_model(
+            {"error": "timeout", "details": {"reason": "caller_budget_exhausted"}},
+            served_by="circe:agent",
+        )
+        is True
+    )
+    assert (
+        gateway_outcome_reached_model(
+            {"error": "gpu_pool_recalled", "details": {"reason": "lease_recalled"}},
+            served_by="circe:agent",
+        )
+        is True
+    )
+    assert gateway_outcome_reached_model({"choices": [{"text": "ok"}]}, served_by="circe:agent") is True

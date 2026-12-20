@@ -9,7 +9,11 @@ chooses the issue and never starts the turn. It never raises.
 
 from __future__ import annotations
 
+import json
 import logging
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping, Optional
 
@@ -38,14 +42,56 @@ def chore_cites(items: Iterable[Mapping[str, Any]]) -> list[str]:
     return out
 
 
+class _StdlibResponse:
+    """The two fields ``read_chore_now`` reads off a requests-style response."""
+
+    def __init__(self, status_code: int, body: bytes):
+        self.status_code = int(status_code)
+        self._body = body
+
+    def json(self) -> Any:
+        if not self._body:
+            return None
+        return json.loads(self._body.decode("utf-8"))
+
+
+class _StdlibHttp:
+    """Default client. orion-mind has no requests, httpx, or aiohttp."""
+
+    def get(self, url: str, *, params: Optional[Mapping[str, Any]] = None,
+            timeout: Optional[float] = None) -> _StdlibResponse:
+        return self._open("GET", url, params=params, timeout=timeout)
+
+    def post(self, url: str, *, json: Any = None,  # noqa: A002 -- matches the injected client's name
+             timeout: Optional[float] = None) -> _StdlibResponse:
+        return self._open("POST", url, payload=json, timeout=timeout)
+
+    def _open(self, method: str, url: str, *, params: Optional[Mapping[str, Any]] = None,
+              payload: Any = None, timeout: Optional[float] = None) -> _StdlibResponse:
+        if params:
+            url = f"{url}?{urllib.parse.urlencode(params)}"
+        data = None
+        headers: dict[str, str] = {}
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as resp:
+                return _StdlibResponse(getattr(resp, "status", 200), resp.read())
+        except urllib.error.HTTPError as exc:
+            body = exc.read() if exc.fp is not None else b""
+            return _StdlibResponse(int(exc.code), body)
+
+
 def read_chore_now(base_url: str, *, issue: int, citing_ref: str, http: Any = None) -> Optional[dict]:
     """Read the now and close it with the cites ``record_use`` kept. None when it could not be read."""
     root = str(base_url or "").strip().rstrip("/")
     if not root or int(issue) <= 0:
         return None
-    if http is None:
-        import requests as http  # noqa: N812 -- the module stands in for a client object
     try:
+        if http is None:
+            http = _StdlibHttp()
         resp = http.get(
             f"{root}{NOW_ROUTE}",
             params={"organ": NOW_ORGAN, "run_ref": citing_ref},

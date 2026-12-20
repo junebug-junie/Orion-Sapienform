@@ -60,7 +60,7 @@ This change also touches `orion/chores/turn.py`, `orion/chores/experience.py`, `
 ## Acceptance checks
 
 - With both orders set, the board's first cards are Orion's, in Orion's order, and her order still fills the rest.
-- The page can save her order and cannot submit `actor: orion`.
+- The page can save her order and cannot submit `actor: orion`. A drag or an arrow in Open moves that Open card among the other Open cards. A card that has left Open keeps its place in the saved list.
 - The payload says `taken_today: false` and `prime_chose: null` until a choice exists.
 - The payload names the two-hour budget and says Prime is offered one open issue a day.
 - A missing bus still shows the issues and says the order was not saved.

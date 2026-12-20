@@ -23,6 +23,26 @@
     return list;
   }
 
+  // Open-column arrows and drags name places among Open cards. The saved order
+  // still holds cards that have left Open, so those places are not the same indexes.
+  function reorderOpen(numbers, cards, from, to) {
+    const byNumber = {};
+    (cards || []).forEach(function (card) {
+      if (card && card.number != null) byNumber[card.number] = card;
+    });
+    const slots = [];
+    (numbers || []).forEach(function (number, index) {
+      const card = byNumber[number];
+      if (!card) return;
+      if ((card.column || "open") === "open") slots.push(index);
+    });
+    const openNumbers = slots.map(function (index) { return numbers[index]; });
+    const moved = reorder(openNumbers, from, to);
+    const next = (numbers || []).slice();
+    slots.forEach(function (fullIndex, index) { next[fullIndex] = moved[index]; });
+    return next;
+  }
+
   function issueHref(url) {
     return /^https:\/\/github\.com\//.test(String(url || "")) ? String(url) : "";
   }
@@ -161,7 +181,7 @@
       const li = el(doc, "li", "rounded-lg border border-gray-700 bg-gray-800 p-2 space-y-1");
       // The arrows sit outside the draggable handle. A dragstart on the handle
       // reports the handle as its target, so a button check there never sees the click.
-      const handle = el(doc, "div", "space-y-1");
+      const handle = el(doc, "div", drag ? "space-y-1 cursor-grab" : "space-y-1");
       handle.draggable = !!drag;
       handle.dataset.issue = String(card.number);
       const title = el(doc, "div", "text-sm text-white");
@@ -172,6 +192,8 @@
         a.href = href;
         a.target = "_blank";
         a.rel = "noopener noreferrer";
+        // A link drag would steal the card drag. The handle is the drag source.
+        a.draggable = false;
         title.appendChild(a);
       } else {
         title.textContent = label;
@@ -182,6 +204,7 @@
         pr.href = issueHref(card.pr);
         pr.target = "_blank";
         pr.rel = "noopener noreferrer";
+        pr.draggable = false;
         handle.appendChild(pr);
       }
       if (card.orion_overrode && view !== "mine") {
@@ -201,18 +224,29 @@
         down.disabled = index === total - 1;
         up.setAttribute("aria-label", "Move issue " + card.number + " up");
         down.setAttribute("aria-label", "Move issue " + card.number + " down");
-        up.addEventListener("click", function () { saveOrder(reorder(currentNumbers(), index, index - 1)); });
-        down.addEventListener("click", function () { saveOrder(reorder(currentNumbers(), index, index + 1)); });
-        handle.addEventListener("dragstart", function () { dragging = true; dragFrom = index; });
+        up.addEventListener("click", function () { saveOpenMove(index, index - 1); });
+        down.addEventListener("click", function () { saveOpenMove(index, index + 1); });
+        handle.addEventListener("dragstart", function (event) {
+          dragging = true;
+          dragFrom = index;
+          if (event.dataTransfer) {
+            event.dataTransfer.effectAllowed = "move";
+            event.dataTransfer.setData("text/plain", String(card.number));
+          }
+        });
         handle.addEventListener("dragend", function () { dragging = false; dragFrom = -1; });
         li.addEventListener("dragover", function (event) { event.preventDefault(); });
         li.addEventListener("drop", function (event) {
           event.preventDefault();
-          const from = dragFrom;
+          let from = dragFrom;
+          if (from < 0 && event.dataTransfer) {
+            const dragged = Number(event.dataTransfer.getData("text/plain"));
+            from = openIndexOf(dragged);
+          }
           dragFrom = -1;
           dragging = false;
           if (from < 0) return;
-          saveOrder(reorder(currentNumbers(), from, index));
+          saveOpenMove(from, index);
         });
         row.appendChild(up);
         row.appendChild(down);
@@ -223,6 +257,25 @@
 
     function currentNumbers() {
       return numbersFor(view === "mine" ? "mine" : "prime").slice();
+    }
+
+    function saveOpenMove(from, to) {
+      saveOrder(reorderOpen(currentNumbers(), (body && body.cards) || [], from, to));
+    }
+
+    function openIndexOf(number) {
+      const cards = (body && body.cards) || [];
+      const byNumber = {};
+      cards.forEach(function (card) { byNumber[card.number] = card; });
+      let openIndex = 0;
+      const order = currentNumbers();
+      for (let i = 0; i < order.length; i += 1) {
+        const card = byNumber[order[i]];
+        if (!card || (card.column || "open") !== "open") continue;
+        if (order[i] === number) return openIndex;
+        openIndex += 1;
+      }
+      return -1;
     }
 
     async function saveOrder(numbers) {
@@ -314,7 +367,7 @@
     return { refresh: refresh, stop: function () { global.clearInterval(timer); }, reorder: reorder, statusLine: statusLine };
   }
 
-  const api = { reorder: reorder, dragAllowed: dragAllowed, issueHref: issueHref,
+  const api = { reorder: reorder, reorderOpen: reorderOpen, dragAllowed: dragAllowed, issueHref: issueHref,
                 statusLine: statusLine, savePlan: savePlan, saveSettled: saveSettled,
                 applyMineOrder: applyMineOrder, mount: mount };
   global.OrionChores = api;

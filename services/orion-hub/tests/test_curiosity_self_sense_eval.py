@@ -302,3 +302,21 @@ def test_durable_dispatch_off_is_the_in_process_path_exactly() -> None:
     assert asyncio.run(loop.tick_self_sense_eval()) is None
     assert len(_published_rows(bus)) == len(SELF_SENSE_QUESTIONS)
     assert bus.rpc_calls == []
+
+
+def test_self_sense_durable_dispatch_sets_no_deadline() -> None:
+    """A deadline on this dispatch must wait for issue #5532 and issue #5533, and must be
+    sized to the question shares (issue #5535). Change this test only with those done."""
+    from orion.schemas.durable_run import DurableRunRequestV1
+
+    bus = _CortexBus()
+    loop = _self_sense_loop(bus, kickoff_via_cortex=True)
+    loop.durable_admission_enabled = True
+    sent = asyncio.run(loop._dispatch_self_sense_eval_durable_run(
+        run_id="r-deadline", correlation_id="c-deadline", self_definition_version=5, lived_answers=[],
+    ))
+    assert sent is True
+    request = DurableRunRequestV1.model_validate(
+        bus.rpc_calls[-1][1].payload["context"]["metadata"]["durable_run"])
+    assert request.admission is not None
+    assert request.admission.deadline_at is None

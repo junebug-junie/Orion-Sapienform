@@ -1636,4 +1636,47 @@ def test_self_now_row1_unchanged_photocopy_carries_forward_prior_external_eviden
     assert "worldview:SelfDefinition:priornow01" not in payload["evidence_refs"]
 
 
+def test_blind_self_now_sitting_aborts_before_burning_cooldown_or_dispatching(monkeypatch, caplog) -> None:
+    from orion.curiosity.self_now import SelfNowMaterial
+    from orion.curiosity.self_question_pool import SelfQuestion
+
+    bus = _FakeBus()
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_now_enabled=True)
+    ask_recorded: list[str] = []
+    dispatched: list[str] = []
+
+    async def _pick_pool(self, pool, *, now):
+        return [SelfQuestion("self.now", "Who am I now?", "anatomy", True, "juniper", "open", 1, None, words_by="orion")]
+
+    async def _blind_gather(self, *, now):
+        return SelfNowMaterial(since=now, unreadable={"previous": "ConnectionError", "choices": "ConnectionError"})
+
+    async def _record_ask(self, q, *, now):
+        ask_recorded.append(q.question_id)
+
+    async def _dispatch(self, **kwargs):
+        dispatched.append("dispatched")
+        return True
+
+    monkeypatch.setattr(type(loop), "_self_now_pool", _pick_pool)
+    monkeypatch.setattr(type(loop), "_gather_self_now_material", _blind_gather)
+    monkeypatch.setattr(type(loop), "_record_self_question_ask", _record_ask)
+    monkeypatch.setattr(type(loop), "_dispatch_durable_run", _dispatch)
+
+    with caplog.at_level("WARNING"):
+        err = asyncio.run(
+            loop._self_inquire(
+                now=datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc),
+                run_id=RUN,
+                correlation_id="corr-blind",
+                done_today=0,
+            )
+        )
+    assert err == "self_now_material_unreadable"
+    assert "curiosity_self_now_skipped" in caplog.text
+    assert ask_recorded == []
+    assert dispatched == []
+    assert loop._self_done_today == 0
+
+
 

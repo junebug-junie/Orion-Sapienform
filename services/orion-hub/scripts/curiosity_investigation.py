@@ -4463,6 +4463,20 @@ class CuriosityInvestigation:
             now=now,
             door_enabled=self.self_question_door_enabled,
         )
+        self_now_material: Optional[SelfNowMaterial] = None
+        if is_self_now_question(picked.question_id):
+            self_now_material = await self._gather_self_now_material(now=now)
+            # Never dispatch a blind self.now sitting: if the previous-answer source or half+
+            # of the material sources could not be read, skip before burning cooldown/daily slot.
+            if (
+                "previous" in self_now_material.unreadable
+                or len(self_now_material.unreadable) >= 4
+            ):
+                logger.warning(
+                    "curiosity_self_now_skipped run=%s reason=material_unreadable sources=%s",
+                    run_id, ",".join(sorted(self_now_material.unreadable)),
+                )
+                return "self_now_material_unreadable"
         await self._record_self_question_ask(picked, now=now)
         await self._push_recent_self_family(picked.family)
         self._last_self_question = picked
@@ -4500,10 +4514,8 @@ class CuriosityInvestigation:
         peer_briefs = ()
         if self.contractor_peer_enabled:
             peer_briefs = await self._read_peer_briefs_for_nudge()
-        self_now_material: Optional[SelfNowMaterial] = None
         if is_self_now_question(picked.question_id):
             await self._record_self_now_run_id(run_id)
-            self_now_material = await self._gather_self_now_material(now=now)
         elif picked.family == "lived" and not voice:
             # Other lived questions read here, overlapping now_task.
             previous_lived = await self._read_previous_lived(picked.question_id, run_id=run_id)

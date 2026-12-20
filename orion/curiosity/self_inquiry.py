@@ -126,6 +126,7 @@ SELF_DEFINITION_PRODUCER = "curiosity_self_inquiry"
 # `orion.text_fit.fit_to_budget`, which cuts at a sentence, never mid-word.
 SELF_DEFINITION_TEXT_CAP = 1200
 SELF_DEFINITION_EVIDENCE_CAP = 24
+SELF_CHANGE_NOTE_CAP = 500
 
 # The standing question, verbatim. It is the invitation, not a prior: Orion
 # forms the priors. Kept here so the prompt and the tests share one string.
@@ -447,7 +448,7 @@ def build_self_definition(row: dict[str, Any]) -> Optional[SelfDefinition]:
         fit_text=str(row.get("fit_text") or "").strip(),
         question_id=str(row.get("question_id") or "").strip(),
         still_stands=still_stands,
-        change_note=str(row.get("change_note") or "").strip(),
+        change_note=fit_to_budget(str(row.get("change_note") or "").strip(), SELF_CHANGE_NOTE_CAP),
     )
 
 
@@ -1031,7 +1032,7 @@ def decide_self_now_publish(
     """
     prior_id = str(rendered_prior_entry_id or "").strip() or None
     new_text = mirrored_content(definition)
-    note_from_orion = definition.change_note.strip()
+    note_from_orion = fit_to_budget(definition.change_note.strip(), SELF_CHANGE_NOTE_CAP)
 
     # Case A: first self.now version (the split) or no prior self.now row exists.
     if not prior_id or not prior_exists:

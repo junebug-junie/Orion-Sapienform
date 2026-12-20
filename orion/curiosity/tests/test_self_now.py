@@ -442,6 +442,34 @@ def test_change_note_by_distinguishes_hub_and_orion_structurally() -> None:
     assert "change_note_by" not in row_no_note.model_dump(mode="json")
 
 
+def test_change_note_is_capped_to_budget() -> None:
+    from orion.curiosity.self_inquiry import (
+        SELF_CHANGE_NOTE_CAP,
+        build_self_definition,
+        decide_self_now_publish,
+    )
+
+    long_note = " ".join(f"Sentence {i} explains a small shift." for i in range(40))
+    assert len(long_note) > SELF_CHANGE_NOTE_CAP
+
+    sd = build_self_definition({
+        "run_id": "abcdef123456",
+        "text": "Who I am now.",
+        "evidence": ["grammar_acts:a1"],
+        "question_id": "self.now",
+        "change_note": long_note,
+    })
+    assert sd is not None
+    assert len(sd.change_note) <= SELF_CHANGE_NOTE_CAP
+
+    raw_sd = SelfDefinition("abcdef123456", "New words.", ["grammar_acts:a1"], question_id="self.now", change_note=long_note)
+    dec = decide_self_now_publish(
+        raw_sd, rendered_prior_entry_id="self-definition:r1", prior_exists=True, prior_content="Old words."
+    )
+    assert len(dec.change_note) <= SELF_CHANGE_NOTE_CAP
+    assert dec.change_note_by == "orion"
+
+
 def test_body_definition_cypher_excludes_self_now_properties_and_run_ids() -> None:
     from orion.curiosity.self_inquiry import (
         BODY_SELF_DEFINITION_COUNT_CYPHER,

@@ -706,7 +706,7 @@ def _self_write_section(
         self_now_fields = (
             [
                 "      s.still_stands = false,",
-                '      s.change_note = "<one or two sentences: what moved and why, or unchanged>",',
+                '      s.change_note = "<one or two sentences, at most 500 chars: what moved and why, or unchanged>",',
             ]
             if self_now else []
         )

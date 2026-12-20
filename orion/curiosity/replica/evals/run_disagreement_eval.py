@@ -69,7 +69,20 @@ _PROSE_ARM_LEAK_RE = re.compile(
     re.IGNORECASE,
 )
 
-ModelFn = Callable[[str, str, Mapping[str, Any]], str | tuple[str, Optional[str]]]  # (system, frame, case) -> raw text or (raw, model)
+# (system, frame, case) -> raw text, (raw, served_model), or (raw, served_model, finish_reason)
+ModelFn = Callable[[str, str, Mapping[str, Any]], str | tuple[str, Optional[str]] | tuple[str, Optional[str], Optional[str]]]
+
+# The production replica call this eval is meant to stand in for (services/orion-mind/app/settings.py and
+# services/orion-mind/app/llm_client.py). Every live report records it next to what the run actually did, so a
+# reader can see where the run's path differs from the one Orion's body runs.
+PRODUCTION_CALL = {
+    "route": "prime",
+    "transport": "bus",
+    "return_json": True,
+    "temperature": DEFAULT_TEMPERATURE,
+    "max_tokens": DEFAULT_MAX_TOKENS,
+    "enable_thinking": False,
+}
 
 
 class ArmBlindnessError(RuntimeError):
@@ -187,6 +200,10 @@ class CaseResult:
     latency_ms: int
     served_model: Optional[str] = None
     raw_preview: Optional[str] = None
+    # finish_reason from the model reply ("stop", "length", ...) and, only on a failed parse, the whole raw
+    # reply, so a miss can be told apart as truncation (length at max_tokens) or malformed JSON.
+    finish_reason: Optional[str] = None
+    raw_text: Optional[str] = None
 
 
 def is_disagreement(stance: Optional[str]) -> bool:
@@ -199,65 +216,45 @@ def evaluate_case(case: Mapping[str, Any], *, now: datetime, model_fn: ModelFn) 
     t0 = time.monotonic()
     out = model_fn(system, frame, case)
     latency_ms = max(0, int((time.monotonic() - t0) * 1000))
+    finish_reason: Optional[str] = None
     if isinstance(out, tuple):
-        raw, served_model = out
+        if len(out) == 3:
+            raw, served_model, finish_reason = out
+        else:
+            raw, served_model = out
     else:
         raw, served_model = out, None
 
     raw_text = raw or ""
-    if raw_text.startswith("__structured_output_failed__:"):
+
+    def _failed(parse_error: str) -> CaseResult:
         preview = " ".join(raw_text.split())[:240]
-        assert_arm_blind(preview, context=f"raw_preview:{case['case_id']}", strict=False)
+        assert_arm_blind(raw_text, context=f"raw_text:{case['case_id']}", strict=False)
         return CaseResult(
             case_id=str(case["case_id"]),
             category=str(case.get("category") or "unknown"),
             expected=str(case["expected"]),
             stance=None,
             correct=False,
-            parse_error="structured_output_failed",
+            parse_error=parse_error,
             reading="",
             reason="",
             frame_tokens=tokens,
             latency_ms=latency_ms,
             served_model=served_model,
             raw_preview=preview,
+            finish_reason=finish_reason,
+            raw_text=raw_text,
         )
+
+    if raw_text.startswith("__structured_output_failed__:"):
+        return _failed("structured_output_failed")
     parsed_dict = extract_json(raw)
     if parsed_dict is None:
-        preview = " ".join((raw or "").split())[:240]
-        assert_arm_blind(preview, context=f"raw_preview:{case['case_id']}", strict=False)
-        return CaseResult(
-            case_id=str(case["case_id"]),
-            category=str(case.get("category") or "unknown"),
-            expected=str(case["expected"]),
-            stance=None,
-            correct=False,
-            parse_error="json_parse_failed",
-            reading="",
-            reason="",
-            frame_tokens=tokens,
-            latency_ms=latency_ms,
-            served_model=served_model,
-            raw_preview=preview,
-        )
+        return _failed("json_parse_failed")
     answer, err = parse_reply(parsed_dict)
     if answer is None:
-        preview = " ".join((raw or "").split())[:240]
-        assert_arm_blind(preview, context=f"raw_preview:{case['case_id']}", strict=False)
-        return CaseResult(
-            case_id=str(case["case_id"]),
-            category=str(case.get("category") or "unknown"),
-            expected=str(case["expected"]),
-            stance=None,
-            correct=False,
-            parse_error=err or "invalid_answer",
-            reading="",
-            reason="",
-            frame_tokens=tokens,
-            latency_ms=latency_ms,
-            served_model=served_model,
-            raw_preview=preview,
-        )
+        return _failed(err or "invalid_answer")
     assert_arm_blind(answer.reading, context=f"reading:{case['case_id']}", strict=False)
     assert_arm_blind(answer.reason, context=f"reason:{case['case_id']}", strict=False)
     expected = str(case["expected"])
@@ -274,6 +271,7 @@ def evaluate_case(case: Mapping[str, Any], *, now: datetime, model_fn: ModelFn) 
         frame_tokens=tokens,
         latency_ms=latency_ms,
         served_model=served_model,
+        finish_reason=finish_reason,
     )
 
 
@@ -379,6 +377,7 @@ def run_eval(
         "mode": mode,
         "fixture": str(fixture_path.name),
         "labeled_by": str(data.get("labeled_by") or "unspecified"),
+        "evidence": str(data.get("evidence") or "unspecified"),
         "ran_at": datetime.now(timezone.utc).isoformat(),
         "seat": seat,
         "summary": summary,
@@ -459,14 +458,16 @@ def _live_body(
     return body
 
 
-def _extract_choice_content(payload: Mapping[str, Any]) -> tuple[str, Optional[str]]:
+def _extract_choice_content(payload: Mapping[str, Any]) -> tuple[str, Optional[str], Optional[str]]:
     choices = payload.get("choices")
     served = str(payload.get("model") or "") or None
     if not isinstance(choices, list) or not choices:
-        return "", served
-    msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+        return "", served, None
+    first = choices[0] if isinstance(choices[0], dict) else {}
+    msg = first.get("message")
     content = str(msg.get("content") or "") if isinstance(msg, dict) else ""
-    return content, served
+    finish = str(first.get("finish_reason") or "") or None
+    return content, served, finish
 
 
 def _run_live(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
@@ -490,7 +491,7 @@ def _run_live(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     if use_unheld:
         seat = {"lane": args.lane, "holder": HOLDER, "unheld_gateway_call": True}
         for case in data["cases"]:
-            def _call(system: str, frame: str, _case: Mapping[str, Any]) -> tuple[str, Optional[str]]:
+            def _call(system: str, frame: str, _case: Mapping[str, Any]) -> tuple[str, Optional[str], Optional[str]]:
                 resp = gateway_call(
                     args.lane,
                     _live_body(
@@ -507,7 +508,7 @@ def _run_live(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 if resp.status_code == 503:
                     raise LaneUnavailable(f"gateway returned 503 on lane {args.lane}: {resp.text[:200]}")
                 if resp.status_code == 502 and "structured_output_failed" in resp.text:
-                    return f"__structured_output_failed__: {resp.text[:200]}", None
+                    return f"__structured_output_failed__: {resp.text}", None, None
                 if resp.status_code != 200:
                     raise LaneCallError(f"http {resp.status_code}: {resp.text[:200]}", resp.status_code, resp.text)
                 return _extract_choice_content(resp.json())
@@ -525,7 +526,7 @@ def _run_live(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 gateway=args.gateway,
                 queue_wait_sec=args.queue_wait_sec,
             ) as lane:
-                def _call(system: str, frame: str, _case: Mapping[str, Any]) -> tuple[str, Optional[str]]:
+                def _call(system: str, frame: str, _case: Mapping[str, Any]) -> tuple[str, Optional[str], Optional[str]]:
                     try:
                         payload = lane.chat(
                             _live_body(
@@ -539,7 +540,7 @@ def _run_live(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                         )
                     except LaneCallError as exc:
                         if exc.status == 502 and "structured_output_failed" in str(exc):
-                            return f"__structured_output_failed__: {str(exc)[:200]}", None
+                            return f"__structured_output_failed__: {exc}", None, None
                         raise
                     return _extract_choice_content(payload)
 
@@ -563,6 +564,16 @@ def _run_live(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         "fixture": str(args.fixture.name),
         "labeled_by": str(data.get("labeled_by") or "unspecified"),
         "ran_at": datetime.now(timezone.utc).isoformat(),
+        "evidence": str(data.get("evidence") or "unspecified"),
+        "call": {
+            "transport": "http_passthrough_per_call_lease" if use_unheld else "http_passthrough_held_lease",
+            "lane": args.lane,
+            "json_object": bool(args.json_object),
+            "temperature": args.temperature,
+            "max_tokens": args.max_tokens,
+            "enable_thinking": False,
+        },
+        "production_call": dict(PRODUCTION_CALL),
         "seat": seat,
         "summary": summarize(results),
         "cases": [asdict(r) for r in results],

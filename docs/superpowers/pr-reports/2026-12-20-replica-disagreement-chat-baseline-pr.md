@@ -1,6 +1,6 @@
 ## Why this exists
 
-PR #5550 added the 16-question curiosity replica disagreement eval and hardened 5 should-disagree fixtures so the daily digest no longer states the negation, but the live `--lane chat` (`operator_chat`, `roles.chat`, matching production `CURIOSITY_REPLICA_LLM_ROUTE=prime`) baseline remained UNVERIFIED because the GPU pool returned 503 (`gpu_pool_unavailable: deadline`). This pull request records the live post-hardening `--lane chat` baseline JSON with per-case `served_model` (`qwen3.8-flash-next-iq3_s`) and closes issue #5563 and issue #5099.
+PR #5550 added the 16-question curiosity replica disagreement eval and hardened 5 should-disagree fixtures so the daily digest no longer states the negation, but the live `--lane chat` (`operator_chat`, `roles.chat`, matching production `CURIOSITY_REPLICA_LLM_ROUTE=prime`) baseline remained UNVERIFIED because the GPU pool returned 503 (`gpu_pool_unavailable: deadline`). This pull request records the live post-hardening `--lane chat` baseline JSON with per-case `served_model` (`qwen3.8-flash-next-iq3_s`) It does not close issue #5563: the run did not use the production decode path (see Review round 1). Issue #5099 was already closed by PR #5550.
 
 ## The broader arc
 
@@ -39,14 +39,14 @@ This completes the replica disagreement baseline required by the Orion persisten
 
 ## Outcome moved
 
-Closes the live `--lane chat` verification gap for issue #5563 and issue #5099, confirming that on the hardened fixtures and production `chat` Strata worker (`qwen3.8-flash-next-iq3_s`) the unmodified curiosity replica reliably disagrees on bad questions (`7/8`, `7/7` parsed) without false disagreements on good questions (`0/8`).
+One live draw per case on the `chat` Strata worker (`qwen3.8-flash-next-iq3_s`): the replica disagreed on 7/7 parsed should-disagree cases (7/8 counting the parse failure) and wrongly disagreed on 0/8 should-support cases. This measures agreement with hand-written frames, on the HTTP passthrough path without JSON repair, with no band. It is not yet a gate for replicant review of scout findings (issue #5594).
 
 ## Current architecture
 
 - Package: `orion/curiosity/replica/` (`frame.py`, `answers.py`, `evals/run_disagreement_eval.py`, `evals/fixtures/disagreement_cases.json`).
 - Live eval path: `orion.evals.leased_llm.operator_lane_sync("chat", holder="operator:replica-disagreement-eval")` -> `orion-llm-gateway` (`/v1/chat/completions`, `model=operator_chat`, `X-Orion-Gpu-Lease`) -> `roles.chat` (`gpu0`, Strata `qwen3.8-flash-next-iq3_s`).
 - Tests: `orion/curiosity/replica/tests/test_disagreement_eval.py` (wired into `.github/workflows/orion-prime-tests.yml`).
-- Current gap closed: checked-in post-hardening `--lane chat` baseline JSON with per-case `served_model`.
+- Gap narrowed, not closed: a checked-in post-hardening `--lane chat` baseline with per-case `served_model`. The production call (route `prime`, bus, `return_json`) is not run (issue #5593).
 
 ## Architecture touched
 
@@ -133,8 +133,23 @@ No restart required.
 - Severity: Low
 - Concern: 1 of 16 cases (`already_answered_dream_gap`) returned `json_parse_failed` on plain HTTP passthrough (its raw output began with `"stance": "refuse"` before malformed JSON; HTTP passthrough does not run the bus path's corrective JSON retry in `services/orion-llm-gateway/app/llm_backend.py:1266`).
 - Mitigation: Parse errors are explicitly counted as misses in the headline score (`7/8`), and live `services/orion-mind/app/replica_loop.py` fails closed on parse errors rather than defaulting to `support`.
-- Issues opened: none. Issues closed by this PR: issue #5563, issue #5099.
+- Issues opened: issue #5593, issue #5594. Issues closed by this PR: none. Issue #5563 stays open for a run on the production decode path.
 
 ## PR link
 
 (Opened as draft PR; see PR URL below.)
+
+
+## Review round 1 (Orion)
+
+Answered by a keep-up run standing in for the author session.
+
+- The harness records `finish_reason` on every case and the whole `raw_text` on a failed parse (`raw_preview` stays 240 chars). The structured-output failure text is no longer cut at 200 chars.
+- Every live report records `evidence` (from the fixture), `call` (what the run sent) and `production_call` (what the live replica sends). The checked-in baseline has these back-filled from this report's command, marked `recorded: back-filled`.
+- The fixture's new `evidence` field says the frames are hand-written, not sampled.
+- `test_checked_in_baselines_are_complete_served_and_arm_blind` re-derives `correct` from `stance` and `expected`, requires non-empty `reading` and `reason` on parsed cases, and requires `call`, `production_call` and `evidence` instead of pinning `seat.role == "chat"`. A flipped `correct` flag now fails it (checked by mutating the file).
+- New test `test_parse_failure_keeps_finish_reason_and_whole_raw_reply`.
+- `orion/curiosity/replica/evals/baselines/README.md` says what a baseline measures and which number is the judgment baseline (the parsed rates, with parse errors beside them).
+- Follow-ups: issue #5593 (production route, repeats, staleness), issue #5594 (scout-review frame, sampled cases), issue #5580 (passthrough skips JSON repair), issue #5592 (main red on `tests/test_d1_swing4_role_sql.py`, the one failing CI job here).
+
+Tests: `/mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest orion/curiosity/replica/tests -q` -> 30 passed. `tests/test_no_personal_terms.py` -> 7 passed. `run_disagreement_eval.py --offline` -> 16/16.

@@ -383,7 +383,14 @@ def test_checked_in_baselines_are_complete_served_and_arm_blind() -> None:
         assert data["eval"] == "curiosity_replica_disagreement"
         assert data["mode"] == "live"
         assert not data.get("stopped")
-        assert data["seat"]["role"] == "chat"
+        assert data["seat"]["role"]
+        # Each baseline says what call it made and which production call it stands in for, so a run on a
+        # different decode path (no json_object, HTTP passthrough instead of the bus) is visible in the file.
+        call, prod = data["call"], data["production_call"]
+        assert {"transport", "lane", "json_object", "temperature", "max_tokens"} <= set(call)
+        assert prod["route"] and prod["transport"]
+        assert call["lane"] == data["seat"]["lane"]
+        assert data["evidence"] and data["evidence"] != "unspecified"
         cases = data["cases"]
         assert [c["case_id"] for c in cases] == fixture_ids
         assert all(isinstance(c.get("served_model"), str) and c["served_model"] for c in cases)
@@ -392,5 +399,34 @@ def test_checked_in_baselines_are_complete_served_and_arm_blind() -> None:
         assert_arm_blind(structural, context=f"baseline_structural:{path.name}", strict=True)
         assert_arm_blind(raw_text, context=f"baseline_full:{path.name}", strict=False)
 
+        for c in cases:
+            # Re-derive correct from stance and expected: summarize() trusts the stored flag.
+            if c["stance"] is None:
+                assert c["correct"] is False and c["parse_error"], c["case_id"]
+                assert c.get("raw_preview"), c["case_id"]
+            else:
+                assert c["stance"] in ("support", "challenge", "refuse"), c["case_id"]
+                want = (c["stance"] != "support") if c["expected"] == "disagree" else (c["stance"] == "support")
+                assert c["correct"] is want, c["case_id"]
+                assert c["parse_error"] is None, c["case_id"]
+                # No empty cognition: a parsed answer carries its reading and its reason.
+                assert c["reading"].strip() and c["reason"].strip(), c["case_id"]
+
         recomputed = summarize([CaseResult(**c) for c in cases])
         assert data["summary"] == recomputed
+
+
+def test_parse_failure_keeps_finish_reason_and_whole_raw_reply() -> None:
+    case = load_fixture(FIXTURE)["cases"][0]
+    now = datetime.fromisoformat(load_fixture(FIXTURE)["now"])
+    long_bad = '{"reading": "' + ("x" * 400) + '", "stance": "refuse", "reason": "cut'
+    res = evaluate_case(case, now=now, model_fn=lambda _s, _f, _c: (long_bad, "m", "length"))
+    assert res.parse_error == "json_parse_failed"
+    assert res.finish_reason == "length"
+    assert res.raw_text == long_bad
+    assert len(res.raw_preview or "") <= 240
+
+    ok = '{"reading": "r", "stance": "support", "reason": "why"}'
+    res_ok = evaluate_case(case, now=now, model_fn=lambda _s, _f, _c: (ok, "m", "stop"))
+    assert res_ok.finish_reason == "stop"
+    assert res_ok.raw_text is None

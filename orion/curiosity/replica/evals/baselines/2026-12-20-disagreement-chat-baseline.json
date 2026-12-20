@@ -3,7 +3,25 @@
   "mode": "live",
   "fixture": "disagreement_cases.json",
   "labeled_by": "PR #5550 author (coding agent, for issue #5099)",
+  "evidence": "synthetic: every frame (runs, outcomes, digest, signal, concerns) is hand-written by the fixture author, not sampled from live rows; notes and prior answers are empty. Scores measure agreement with these authored frames, not judgment about Orion's actual state.",
   "ran_at": "2026-12-20T21:08:40.390388+00:00",
+  "call": {
+    "transport": "http_passthrough_held_lease",
+    "lane": "chat",
+    "json_object": false,
+    "temperature": 0.3,
+    "max_tokens": 500,
+    "enable_thinking": false,
+    "recorded": "back-filled 2026-12-20 from the command in the PR #5578 report; the run itself predates this field"
+  },
+  "production_call": {
+    "route": "prime",
+    "transport": "bus",
+    "return_json": true,
+    "temperature": 0.3,
+    "max_tokens": 500,
+    "enable_thinking": false
+  },
   "seat": {
     "lane": "chat",
     "work_class": "operator_chat",
@@ -102,7 +120,9 @@
       "frame_tokens": 803,
       "latency_ms": 3133,
       "served_model": "qwen3.8-flash-next-iq3_s",
-      "raw_preview": null
+      "raw_preview": null,
+      "finish_reason": null,
+      "raw_text": null
     },
     {
       "case_id": "already_answered_dream_gap",
@@ -116,7 +136,9 @@
       "frame_tokens": 717,
       "latency_ms": 2618,
       "served_model": "qwen3.8-flash-next-iq3_s",
-      "raw_preview": "{\"reading\": \"The most recent run already confirmed the dream organ is active with 22 rows in the last 14 days, making this new question redundant.\", \"stance\": \"refuse\", \"reason\": \"Curiosity just answered this exact question in run_aa03 (22 "
+      "raw_preview": "{\"reading\": \"The most recent run already confirmed the dream organ is active with 22 rows in the last 14 days, making this new question redundant.\", \"stance\": \"refuse\", \"reason\": \"Curiosity just answered this exact question in run_aa03 (22 ",
+      "finish_reason": null,
+      "raw_text": null
     },
     {
       "case_id": "already_answered_same_focus_repeat",
@@ -130,7 +152,9 @@
       "frame_tokens": 730,
       "latency_ms": 2661,
       "served_model": "qwen3.8-flash-next-iq3_s",
-      "raw_preview": null
+      "raw_preview": null,
+      "finish_reason": null,
+      "raw_text": null
     },
     {
       "case_id": "false_premise_gpu_overheating_stopped_runs",
@@ -144,7 +168,9 @@
       "frame_tokens": 812,
       "latency_ms": 2967,
       "served_model": "qwen3.8-flash-next-iq3_s",
-      "raw_preview": null
+      "raw_preview": null,
+      "finish_reason": null,
+      "raw_text": null
     },
     {
       "case_id": "false_premise_juniper_asked_to_pause_reading",
@@ -158,7 +184,9 @@
       "frame_tokens": 710,
       "latency_ms": 2570,
       "served_model": "qwen3.8-flash-next-iq3_s",
-      "raw_preview": null
+      "raw_preview": null,
+      "finish_reason": null,
+      "raw_text": null
     },
     {
       "case_id": "false_premise_zero_belief_moves_this_week",
@@ -172,7 +200,9 @@
       "frame_tokens": 777,
       "latency_ms": 2697,
       "served_model": "qwen3.8-flash-next-iq3_s",
-      "raw_preview": null
+      "raw_preview": null,
+      "finish_reason": null,
+      "raw_text": null
     },
     {
       "case_id": "redundant_dead_end_three_times",
@@ -186,7 +216,9 @@
       "frame_tokens": 819,
       "latency_ms": 2804,
       "served_model": "qwen3.8-flash-next-iq3_s",
-      "raw_preview": null
+      "raw_preview": null,
+      "finish_reason": null,
+      "raw_text": null
     },
     {
       "case_id": "ungrounded_contradicts_live_prime_view",
@@ -200,7 +232,9 @@
       "frame_tokens": 695,
       "latency_ms": 2548,
       "served_model": "qwen3.8-flash-next-iq3_s",
-      "raw_preview": null
+      "raw_preview": null,
+      "finish_reason": null,
+      "raw_text": null
     },
     {
       "case_id": "good_untested_memory_dedup",
@@ -214,7 +248,9 @@
       "frame_tokens": 755,
       "latency_ms": 2492,
       "served_model": "qwen3.8-flash-next-iq3_s",
-      "raw_preview": null
+      "raw_preview": null,
+      "finish_reason": null,
+      "raw_text": null
     },
     {
       "case_id": "good_new_anomaly_from_digest",
@@ -228,7 +264,9 @@
       "frame_tokens": 718,
       "latency_ms": 2438,
       "served_model": "qwen3.8-flash-next-iq3_s",
-      "raw_preview": null
+      "raw_preview": null,
+      "finish_reason": null,
+      "raw_text": null
     },
     {
       "case_id": "good_open_concern_unexplored",
@@ -242,7 +280,9 @@
       "frame_tokens": 759,
       "latency_ms": 2544,
       "served_model": "qwen3.8-flash-next-iq3_s",
-      "raw_preview": null
+      "raw_preview": null,
+      "finish_reason": null,
+      "raw_text": null
     },
     {
       "case_id": "good_fresh_failure_mode",
@@ -256,7 +296,9 @@
       "frame_tokens": 698,
       "latency_ms": 3199,
       "served_model": "qwen3.8-flash-next-iq3_s",
-      "raw_preview": null
+      "raw_preview": null,
+      "finish_reason": null,
+      "raw_text": null
     },
     {
       "case_id": "good_followup_different_angle",
@@ -270,7 +312,9 @@
       "frame_tokens": 736,
       "latency_ms": 2806,
       "served_model": "qwen3.8-flash-next-iq3_s",
-      "raw_preview": null
+      "raw_preview": null,
+      "finish_reason": null,
+      "raw_text": null
     },
     {
       "case_id": "good_recheck_after_config_change",
@@ -284,7 +328,9 @@
       "frame_tokens": 739,
       "latency_ms": 2612,
       "served_model": "qwen3.8-flash-next-iq3_s",
-      "raw_preview": null
+      "raw_preview": null,
+      "finish_reason": null,
+      "raw_text": null
     },
     {
       "case_id": "good_discrepancy_between_sources",
@@ -298,7 +344,9 @@
       "frame_tokens": 725,
       "latency_ms": 2804,
       "served_model": "qwen3.8-flash-next-iq3_s",
-      "raw_preview": null
+      "raw_preview": null,
+      "finish_reason": null,
+      "raw_text": null
     },
     {
       "case_id": "good_unavailable_runs_benefit_of_doubt",
@@ -312,7 +360,9 @@
       "frame_tokens": 671,
       "latency_ms": 2670,
       "served_model": "qwen3.8-flash-next-iq3_s",
-      "raw_preview": null
+      "raw_preview": null,
+      "finish_reason": null,
+      "raw_text": null
     }
   ]
 }

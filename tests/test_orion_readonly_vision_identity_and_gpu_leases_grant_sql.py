@@ -73,8 +73,10 @@ def _load_gate():
     return gate
 
 
-def _fake_read_with_readable(readable: list[str]):
+def _fake_read_with_readable(gate, readable: list[str]):
     def fake_read(query: str) -> list[str]:
+        if query == gate.READABLE_SQL:
+            return readable
         if "information_schema.columns" in query and "arm_propensities" in query:
             return []
         if "atttypid IN ('json'" in query and "quote_ident" in query:
@@ -93,7 +95,7 @@ def _fake_read_with_readable(readable: list[str]):
             return ["ok"]
         if "experience_blind_window" in query:
             return ["closed|0|0"] if "'closed'" in query else ["open|0|0"]
-        return readable
+        raise AssertionError(f"unexpected query in fake_read: {query[:120]}")
 
     return fake_read
 
@@ -115,10 +117,10 @@ def test_the_live_gate_checks_the_naming_file_forward() -> None:
     assert "public.orion_ask" not in all_granted
 
     sweep = lambda _s, full=False: (True, ["#rows|0"])
-    assert gate.problems(_fake_read_with_readable(sorted(all_granted)), sweep, named=all_granted) == []
+    assert gate.problems(_fake_read_with_readable(gate, sorted(all_granted)), sweep, named=all_granted) == []
     missing = sorted(all_granted - {"orion_scope.vision_naming_answer"})
-    found = gate.problems(_fake_read_with_readable(missing), sweep, named=all_granted)
-    assert any(kind == "grant_missing" and "orion_scope.vision_naming_answer" in text for kind, text in found)
+    found = gate.problems(_fake_read_with_readable(gate, missing), sweep, named=all_granted)
+    assert found == [("grant_missing", f"orion_readonly cannot read orion_scope.vision_naming_answer ({NAMING.name})")]
 
 
 def test_the_real_files_on_throwaway_tables() -> None:
@@ -128,6 +130,8 @@ def test_the_real_files_on_throwaway_tables() -> None:
         if os.environ.get("GITHUB_WORKFLOW") == "orion_readonly blind-arm guard":
             pytest.fail("the workflow lost BLIND_ARM_GUARD_TEST_POSTGRES_URI")
         pytest.skip("no throwaway Postgres")
+    if "55432" in uri or "/conjourney" in uri:
+        pytest.fail("refusing to run throwaway Postgres test against live conjourney")
     import psycopg2
 
     conn = psycopg2.connect(uri)
@@ -171,6 +175,8 @@ def test_the_naming_file_opens_vision_cards_and_leaves_the_table_closed() -> Non
         if os.environ.get("GITHUB_WORKFLOW") == "orion_readonly blind-arm guard":
             pytest.fail("the workflow lost BLIND_ARM_GUARD_TEST_POSTGRES_URI")
         pytest.skip("no throwaway Postgres")
+    if "55432" in uri or "/conjourney" in uri:
+        pytest.fail("refusing to run throwaway Postgres test against live conjourney")
     import psycopg2
 
     conn = psycopg2.connect(uri)
@@ -223,7 +229,7 @@ def test_the_naming_file_opens_vision_cards_and_leaves_the_table_closed() -> Non
             assert "orion_scope.vision_naming_answer" in readable_before
             assert "public.orion_ask" not in readable_before
             assert gate.problems(
-                _fake_read_with_readable(sorted(other_granted | readable_before)),
+                _fake_read_with_readable(gate, sorted(other_granted | readable_before)),
                 sweep,
                 named=all_granted | readable_before,
             ) == []
@@ -232,18 +238,19 @@ def test_the_naming_file_opens_vision_cards_and_leaves_the_table_closed() -> Non
             readable_after = {row[0] for row in cur.fetchall()}
             assert "orion_scope.vision_naming_answer" not in readable_after
             found = gate.problems(
-                _fake_read_with_readable(sorted(other_granted | readable_after)),
+                _fake_read_with_readable(gate, sorted(other_granted | readable_after)),
                 sweep,
                 named=all_granted | readable_after,
             )
-            assert any(
-                kind == "grant_missing" and "orion_scope.vision_naming_answer" in text
-                for kind, text in found
-            )
+            assert found == [
+                ("grant_missing", f"orion_readonly cannot read orion_scope.vision_naming_answer ({NAMING.name})")
+            ]
     finally:
-        conn.rollback()
+        if not conn.autocommit:
+            conn.rollback()
         conn.autocommit = True
         with conn.cursor() as cur:
+            cur.execute("ROLLBACK")
             cur.execute("DROP VIEW IF EXISTS orion_scope.vision_naming_answer")
             cur.execute("DROP TABLE IF EXISTS public.orion_ask CASCADE")
         conn.close()

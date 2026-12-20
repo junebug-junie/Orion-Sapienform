@@ -1,0 +1,133 @@
+## Why this exists
+
+Orion's camera-naming read view (`orion_scope.vision_naming_answer`) is live on the database, but the blind gate does not yet check that it stays present. If a later migration or table rebuild dropped that view, the blind gate would stay green instead of reporting `grant_missing`. This change adds `scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql` to `GRANT_FILES` in `scripts/check_orion_readonly_blind_live.py` so the forward check catches a dropped view.
+
+## The broader arc
+
+This finishes the camera-naming grant follow-up under the `orion_readonly` blind-arm and grant-parity work (no single epic file; checked `docs/superpowers/specs/` and open issues `#4040`, `#5374`, `#5488`, `#5493`). The wider effort keeps Orion's read-only database role explicit: every granted view is recorded in `scripts/sql/`, applied through `scripts/apply_orion_readonly_grant.py`, and checked forward by `scripts/check_orion_readonly_blind_live.py`.
+
+## What came before
+
+- PR #5479 added `scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql` and intentionally left it out of `GRANT_FILES` until the SQL file was applied on the live database.
+- On 2026-12-19, `scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql` was applied live through `scripts/apply_orion_readonly_grant.py`, opening `orion_scope.vision_naming_answer` while keeping `public.orion_ask` closed.
+- PR #5537 wired `2026-12-19_grant_orion_readonly_orion_day_correction.sql` into `GRANT_FILES` using the same forward-check test pattern.
+
+## Related tickets
+
+- Adds the already-applied camera-naming grant file to the blind gate's forward `GRANT_FILES` list so a dropped view fails the check: Fixes #5488 (issue #5488).
+- Opened the camera-naming view without picture references and was closed with live proof after the 2026-12-19 apply: issue #5374.
+- Tracks the separate design question of whether to expose `answer_detail->>'action'` for story verdicts without pictures: issue #5493.
+- Tracks the broader gap that no automated check verifies every grant file in `scripts/sql/` is applied live: issue #4040.
+
+## What this changes
+
+After this merges, the live blind gate (`scripts/check_orion_readonly_blind_live.py`, run on deploys and every two hours by cron) requires `orion_scope.vision_naming_answer` to remain readable by `orion_readonly` and fails with `grant_missing` if it is dropped or revoked. It also adds the grant file to the copy-paste `APPLY` helper line and verifies the drop-detection path against real Postgres in CI (`orion_readonly blind-arm guard`).
+
+## What this does not do
+
+This does not change the columns or filter of `orion_scope.vision_naming_answer` (story verdicts remain on issue #5493), does not run any live database migration or grant apply (the view is already live), and does not solve the general unapplied-grant-file check in issue #4040.
+
+## Summary
+
+- Added `scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql` to `GRANT_FILES` in `scripts/check_orion_readonly_blind_live.py`.
+- Updated the stale "not in GRANT_FILES / not applied" comments in `scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql` and `.github/workflows/orion-readonly-blind-guard.yml`.
+- Added unit and throwaway-Postgres forward-check tests in `tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py` proving that dropping `orion_scope.vision_naming_answer` fails `gate.problems(...)` with `grant_missing`.
+- Verified against the live database (read-only) that `orion_scope.vision_naming_answer` is readable by `orion_readonly` and `GRANT_FILES` has zero missing relations.
+
+## Outcome moved
+
+Closes the silent-drop window on `orion_scope.vision_naming_answer`: any later revoke or view drop now fails the deploy and between-deploy blind gate with `grant_missing`.
+
+## Current architecture
+
+`scripts/check_orion_readonly_blind_live.py` checks `orion_readonly` grants in two directions: reverse (`named_anywhere()` over `scripts/sql/*.sql`) and forward (`GRANT_FILES`). Because `2026-12-18_grant_orion_readonly_vision_naming.sql` was omitted from `GRANT_FILES` before live apply, dropping `orion_scope.vision_naming_answer` passed both checks silently.
+
+## Architecture touched
+
+- `scripts/check_orion_readonly_blind_live.py`: `GRANT_FILES` (and derived `_COPY_PASTE_FILES` / `APPLY`).
+- `.github/workflows/orion-readonly-blind-guard.yml`: comment only.
+- `scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql`: header comment only (SQL statements unchanged).
+- `tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py`: forward-check unit and throwaway-Postgres drop test.
+
+## Files changed
+
+- `scripts/check_orion_readonly_blind_live.py`: added `scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql` to `GRANT_FILES`.
+- `scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql`: updated header comment to reflect live apply and `GRANT_FILES` inclusion.
+- `.github/workflows/orion-readonly-blind-guard.yml`: updated workflow comment for the camera-naming view.
+- `tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py`: added `test_the_live_gate_checks_the_naming_file_forward`, throwaway-Postgres `DROP VIEW` forward-check assertion, strict query matching in `_fake_read_with_readable`, live-DB URI guard, and transaction-safe `finally:` cleanup.
+- `docs/superpowers/pr-reports/2026-12-20-vision-naming-grant-gate-pr.md`: this report.
+
+## Schema / bus / API changes
+
+- Added: none.
+- Removed: none.
+- Renamed: none.
+- Behavior changed: `scripts/check_orion_readonly_blind_live.py` now checks `orion_scope.vision_naming_answer` in its forward `GRANT_FILES` pass.
+- Compatibility notes: `orion_scope.vision_naming_answer` is already live on `athena` (verified read-only before opening this PR).
+
+## Env/config changes
+
+- Added keys: none.
+- Removed keys: none.
+- Renamed keys: none.
+- `.env_example` updated: N/A.
+- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys <service>`, and `--check` exits 0: N/A.
+- skipped keys requiring operator action: none.
+
+## Tests run
+
+```text
+/mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest -q -rs -p no:cacheprovider \
+  tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py \
+  tests/test_orion_readonly_blind_and_sky_sources_sql.py \
+  tests/test_orion_readonly_turn_record_arm_blind_sql.py \
+  tests/test_orion_readonly_orion_day_correction_grant_sql.py \
+  tests/test_apply_orion_readonly_grant.py \
+  tests/test_orion_readonly_blind_between_deploys.py \
+  tests/test_session_start_readonly_grants.py
+# 62 passed, 7 skipped in 1.60s (throwaway-Postgres tests run in CI's orion_readonly blind-arm guard)
+```
+
+## Evals run
+
+```text
+No model/LLM eval harness applies; this is a deterministic SQL grant-gate check.
+```
+
+## Docker/build/smoke checks
+
+```text
+# Live read-only check from this worktree against athena Postgres:
+vision_naming_answer_readable: True
+missing_from_grant_files: []
+```
+
+## Review findings fixed
+
+- Finding: `finally:` in `test_the_naming_file_opens_vision_cards_and_leaves_the_table_closed` called `conn.rollback()` while `conn.autocommit` could still be `True`, which could raise `InFailedSqlTransaction` and mask an earlier failure if a SQL statement aborted inside `BEGIN...COMMIT`.
+  - Fix: Guarded `if not conn.autocommit: conn.rollback()`, set `conn.autocommit = True`, and executed `cur.execute("ROLLBACK")` before the `DROP` statements.
+  - Evidence: `tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py` (62 passed, 7 skipped).
+- Finding: `assert any(...)` on `gate.problems(...)` could hide unexpected extra problems or misattributed grant files.
+  - Fix: Switched both assertions to exact list equality pinning `("grant_missing", f"orion_readonly cannot read orion_scope.vision_naming_answer ({NAMING.name})")`.
+  - Evidence: `tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py` (62 passed, 7 skipped).
+- Finding: `_fake_read_with_readable` had a catch-all fallback returning `readable` for any unrecognized query, and the throwaway-Postgres tests lacked a guard against running on a live `conjourney` URI.
+  - Fix: Matched `query == gate.READABLE_SQL` explicitly, raised `AssertionError` on unrecognized queries, and added the `55432` / `/conjourney` URI guard.
+  - Evidence: `tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py` (62 passed, 7 skipped).
+
+## Restart required
+
+```text
+No restart required.
+```
+
+## Risks / concerns
+
+- Severity: Low
+- Concern: Throwaway-Postgres tests skip locally when `BLIND_ARM_GUARD_TEST_POSTGRES_URI` is unset.
+- Mitigation: `.github/workflows/orion-readonly-blind-guard.yml` runs `tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py` against real Postgres 15 on this PR.
+- Issues closed this session: issue #4356, issue #4921, issue #5374.
+- Issues opened this session: issue #5584 (`CHOICE_VIEW_SQL` `db_unreadable` failures on Dec 19 and `_failure_text` truncation).
+
+## PR link
+
+(added after `gh pr create`)

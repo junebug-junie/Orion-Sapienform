@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import math
 from statistics import mean, median, pstdev
 from typing import Mapping
 from zoneinfo import ZoneInfo
@@ -40,6 +41,13 @@ PHASE_MIN_GAP_SEC = 30.0
 # A copied phase is kept only when its origin window ended within this many
 # Denver days of the window being measured. Older than that stores null.
 PHASE_CARRY_MAX_DAYS = 2
+# A real table that returns zero rows in the window is a skip, not a measured
+# silence (#4998). A stopped writer stays distinct from a 1-tick burst.
+NO_ROWS_SKIP_REASON = "no_rows"
+# A non-burst clock whose ticks span less than half the window is marked as
+# partial coverage (#5010), so a 72 h retention table (~21% of a 14-day window)
+# is not read as fourteen days of rhythm.
+PARTIAL_COVERAGE_THRESHOLD = 0.5
 
 
 @dataclass(frozen=True)
@@ -59,6 +67,47 @@ class MeasureResult:
     burst: bool
     source_first_tick_at: datetime | None
     source_coverage_sec: float | None
+    skip_reason: str | None = None
+    coverage_share: float | None = None
+    partial_coverage: bool = False
+
+
+def coverage_share(
+    source_coverage_sec: float | None,
+    window_length_sec: float | None,
+) -> float | None:
+    """Fraction of ``window_length_sec`` spanned by ``source_coverage_sec``, or None."""
+    if source_coverage_sec is None or window_length_sec is None:
+        return None
+    try:
+        span = float(source_coverage_sec)
+        length = float(window_length_sec)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(span) and math.isfinite(length)) or length <= 0 or span < 0:
+        return None
+    return span / length
+
+
+def is_partial_coverage(
+    source_coverage_sec: float | None,
+    window_length_sec: float | None,
+    *,
+    burst: bool = False,
+    skip_reason: str | None = None,
+) -> bool:
+    """True when a measured (non-burst, non-skipped) clock spans less than half the window (#5010).
+
+    Skipped rows (including ``no_rows``), burst rows (a single tick always has
+    0 s span), rows with no recorded coverage (pre-v2), and zero-length windows
+    return False.
+    """
+    if skip_reason or burst:
+        return False
+    share = coverage_share(source_coverage_sec, window_length_sec)
+    if share is None:
+        return False
+    return share < PARTIAL_COVERAGE_THRESHOLD
 
 
 def collapse_to_ticks(
@@ -167,6 +216,11 @@ def measure_ticks(
     source_first = inside[0] if inside else None
     source_last = inside[-1] if inside else None
     _, source_coverage = _tick_span(source_first, source_last)
+    skip_reason = NO_ROWS_SKIP_REASON if len(inside) == 0 else None
+    cov_share = coverage_share(source_coverage, length)
+    partial = is_partial_coverage(
+        source_coverage, length, burst=burst, skip_reason=skip_reason
+    )
     return MeasureResult(
         window_start=window_start,
         window_end=window_end,
@@ -181,6 +235,9 @@ def measure_ticks(
         burst=burst,
         source_first_tick_at=source_first,
         source_coverage_sec=source_coverage,
+        skip_reason=skip_reason,
+        coverage_share=cov_share,
+        partial_coverage=partial,
     )
 
 
@@ -346,6 +403,11 @@ def measure_from_aggregate(
     source_first = _utc(first_raw) if isinstance(first_raw, (datetime, str)) and tick_count > 0 else None
     source_last = _utc(last_raw) if isinstance(last_raw, (datetime, str)) and tick_count > 0 else None
     _, source_coverage = _tick_span(source_first, source_last)
+    skip_reason = NO_ROWS_SKIP_REASON if tick_count == 0 else None
+    cov_share = coverage_share(source_coverage, length)
+    partial = is_partial_coverage(
+        source_coverage, length, burst=burst, skip_reason=skip_reason
+    )
     return MeasureResult(
         window_start=window_start,
         window_end=window_end,
@@ -360,6 +422,9 @@ def measure_from_aggregate(
         burst=burst,
         source_first_tick_at=source_first,
         source_coverage_sec=source_coverage,
+        skip_reason=skip_reason,
+        coverage_share=cov_share,
+        partial_coverage=partial,
     )
 
 

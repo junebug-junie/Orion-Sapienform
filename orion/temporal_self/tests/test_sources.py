@@ -356,6 +356,7 @@ def test_rhythm_measure_is_one_census_per_window():
     snippet = chronicle.split('SourceQuery("rhythm_measure"')[1].split("SourceQuery")[0]
     assert "hourly_tick_shares" not in snippet
     assert "GROUP BY window_end" in snippet
+    assert "window_length_sec" in snippet
     assert "source_first_tick_at" in snippet
     assert "source_coverage_sec" in snippet
     assert "phase_carried_from" in snippet
@@ -433,6 +434,69 @@ def test_rhythm_census_carries_each_clock_band_verdict_and_counts_it():
         "clocks": [{"id": "c", "last_event_phase": 0.1}],
     })
     assert quiet is not None and "out of band" not in quiet.label
+
+
+def test_rhythm_census_marks_partial_coverage_and_counts_it():
+    """Issues #4998 and #5010 in the chronicle experience: short coverage is flagged and no_rows stays a real skip."""
+    from datetime import datetime, timezone
+
+    at = datetime(2026, 12, 11, 7, 0, tzinfo=timezone.utc)
+    window_sec = 14 * 86400.0
+    event = S.rhythm_measure({
+        "window_end": at,
+        "clock_count": 4,
+        "measured_count": 3,
+        "burst_count": 1,
+        "skipped_count": 1,
+        "clocks": [
+            {
+                "id": "orion-attention-runtime.attention_frames",
+                "window_length_sec": window_sec,
+                "source_coverage_sec": 262206.0,
+                "burst": False,
+                "last_event_phase": None,
+            },
+            {
+                "id": "orion-mind.prime_tick",
+                "window_length_sec": window_sec,
+                "source_coverage_sec": 1150000.0,
+                "burst": False,
+                "last_event_phase": 0.3,
+            },
+            {
+                "id": "orion-mind.rare_clock",
+                "window_length_sec": window_sec,
+                "source_coverage_sec": 0.0,
+                "burst": True,
+                "last_event_phase": None,
+            },
+            {
+                "id": "orion-actions.daily_pulse",
+                "window_length_sec": window_sec,
+                "source_coverage_sec": None,
+                "burst": True,
+                "skip_reason": "no_rows",
+                "last_event_phase": None,
+            },
+        ],
+    })
+    assert event is not None
+    assert event.payload["partial_coverage_count"] == 1
+    assert "1 partial coverage" in event.label
+    assert event.label.endswith("1 skipped")  # no_rows is not "with no verified source yet"
+    by_id = {c["id"]: c for c in event.payload["clocks"]}
+    attn = by_id["orion-attention-runtime.attention_frames"]
+    assert attn["partial_coverage"] is True
+    assert attn["coverage_share"] == pytest.approx(262206.0 / window_sec)
+    prime = by_id["orion-mind.prime_tick"]
+    assert "partial_coverage" not in prime
+    assert prime["coverage_share"] == pytest.approx(1150000.0 / window_sec)
+    rare = by_id["orion-mind.rare_clock"]
+    assert "partial_coverage" not in rare
+    assert rare["coverage_share"] == pytest.approx(0.0)
+    stopped = by_id["orion-actions.daily_pulse"]
+    assert stopped["skip_reason"] == "no_rows"
+    assert "partial_coverage" not in stopped
 
 
 def test_every_source_kind_has_an_adapter_and_no_dead_kind_is_declared():

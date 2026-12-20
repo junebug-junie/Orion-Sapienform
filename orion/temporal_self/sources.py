@@ -1645,6 +1645,7 @@ _CENSUS_WHEN_PRESENT = (
     "band_verdict",
     "source_first_tick_at",
     "source_coverage_sec",
+    "coverage_share",
     "phase_carried_from",
 )
 
@@ -1660,9 +1661,13 @@ def _carry_age_days(origin: object, window_end: object) -> int | None:
 def _census_clock(item: Mapping[str, Any], window_end: object = None) -> dict[str, Any]:
     """One clock in the experience payload. Hourly shares stay on the measure row.
 
-    Span columns and a carried phase are included when the row has them.
-    A carried phase is marked so the census does not read it as a fresh one.
+    Span columns, partial coverage, and a carried phase are included when the
+    row has them. A carried phase is marked so the census does not read it as a
+    fresh one. A measured clock whose span covers less than half the window is
+    marked ``partial_coverage: true`` (#5010).
     """
+    from orion.rhythm.measure import coverage_share, is_partial_coverage
+
     src = dict(item)
     if "id" not in src and src.get("clock_id"):
         src["id"] = src["clock_id"]
@@ -1670,6 +1675,23 @@ def _census_clock(item: Mapping[str, Any], window_end: object = None) -> dict[st
     for key in _CENSUS_WHEN_PRESENT:
         if src.get(key) is not None:
             out[key] = src.get(key)
+    cov = src.get("source_coverage_sec")
+    win = src.get("window_length_sec")
+    if out.get("coverage_share") is None and cov is not None and win is not None:
+        share = coverage_share(cov, win)
+        if share is not None:
+            out["coverage_share"] = share
+    if cov is not None and win is not None:
+        partial = is_partial_coverage(
+            cov,
+            win,
+            burst=bool(out.get("burst")),
+            skip_reason=out.get("skip_reason"),
+        )
+    else:
+        partial = bool(src.get("partial_coverage"))
+    if partial and not out.get("skip_reason") and not out.get("burst"):
+        out["partial_coverage"] = True
     if out.get("phase_carried_from") is not None:
         out["phase_carried"] = True
         age = _carry_age_days(out["phase_carried_from"], window_end)
@@ -1738,8 +1760,10 @@ def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     band_words = ""
     if off_band or mismatch:
         band_words = f", {off_band} out of band, {mismatch} source mismatch"
+    partial_cov = sum(1 for item in trimmed if item.get("partial_coverage"))
+    partial_words = f", {partial_cov} partial coverage" if partial_cov else ""
     label = clip(
-        f"Clock census: {measured} measured, {phase_words}, {burst} burst{band_words}, {skip_words}"
+        f"Clock census: {measured} measured, {phase_words}, {burst} burst{band_words}{partial_words}, {skip_words}"
     )
     load = row.get("load_holds_ge_10m")
     payload: dict[str, Any] = {
@@ -1750,6 +1774,7 @@ def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
         "regular_count": regular,
         "out_of_band_count": off_band,
         "source_mismatch_count": mismatch,
+        "partial_coverage_count": partial_cov,
         "load_holds_ge_10m": int(load) if isinstance(load, (int, float)) and not isinstance(load, bool) else None,
         "clocks": trimmed,
     }

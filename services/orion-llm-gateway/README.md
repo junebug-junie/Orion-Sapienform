@@ -532,9 +532,16 @@ So for Strata the gateway does both steps itself (`app/strata_structured.py`, wi
 1. It sends Strata's own instruction, word for word, without `response_format`.
 2. It runs Strata's own extraction and strict parse, so a valid reply comes back exactly as before
    (canonical JSON).
-3. A Python-style dict (`{'key': ...}`, the "Expecting property name enclosed in double quotes"
-   error) is converted only when the meaning cannot change: adjacent strings, escapes Python reads
-   differently (`\a`, `\x41`, ...), prefixed or triple-quoted strings and repeated keys are refused.
+3. Exact repairs that never guess content:
+   - Missing final root `}` (`missing_closing_brace`, issue #5560): only when `finish_reason == "stop"`,
+     strict parsing fails at EOF expecting `,` or `}`, all strings/escapes/nested `{}`/`[]` are closed
+     with exact `depth == 1`, and appending `}` produces a valid non-empty strict JSON object (still
+     refusing duplicate keys and `NaN`). Never fires on `finish_reason="length"`, `None`, or deeper
+     unclosed nesting.
+   - Python-style dict (`python_literal`, `{'key': ...}`, the "Expecting property name enclosed in
+     double quotes" error): converted only when the meaning cannot change; adjacent strings, escapes
+     Python reads differently (`\a`, `\x41`, ...), prefixed or triple-quoted strings and repeated keys
+     are refused.
 4. Otherwise, one corrective retry: the model sees its own reply and the parser's error. It runs only
    when the first call used at most half the read timeout. A cut-off reply (`finish_reason` other
    than `stop`) is not retried.
@@ -542,6 +549,8 @@ So for Strata the gateway does both steps itself (`app/strata_structured.py`, wi
    (`upstream_http_5xx:http_502: model did not return valid JSON: ...`). If the retry itself fails
    (overflow, 5xx), the caller still gets that original JSON failure.
 
-Logs: `strata_json_recovered` (repaired, or fixed by the retry), `strata_json_rejected` (with up to
-1,500 chars of the raw reply, so the prompts that cause bad JSON can be fixed),
-`strata_json_retry_failed`, `strata_json_retry_skipped`.
+Logs: `strata_json_recovered` (repaired -- `missing_closing_brace` or `python_literal` -- or fixed by
+the retry, with `finish_reason` and `raw_len`), `strata_json_rejected` (with `finish_reason`,
+`raw_len`, and up to 1,500 chars of the raw reply, so the prompts that cause bad JSON can be fixed),
+`strata_json_retry_failed`, `strata_json_retry_skipped`. `structured_output_diagnostics` also records
+`strata_json_attempts` and `strata_json_repaired` on served Strata structured calls.

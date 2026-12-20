@@ -279,3 +279,160 @@ def test_a_brace_only_reply_gets_a_fresh_second_call(monkeypatch) -> None:
     result = _run()
     assert len(seen) == 2 and seen[1]["messages"] == seen[0]["messages"]
     assert json.loads(result["text"]) == {"stance": "warm"}
+
+
+# ── missing final closing brace (2026-12-20, issue #5560) ───────────────────────────────────
+
+_PRIME_MISSING_BRACE = (
+    '{"thought": "The morning check settled cleanly; one open thread about the audio log still '
+    'waits on a quiet slot.", '
+    '"refs": [{"kind": "experience", "id": "exp-001", "note": "checked \\"audio\\" status"}], '
+    '"threads": [], "move": null'
+)
+
+_OPERATOR_MISSING_BRACE = (
+    '{"reading": "The two replicas agree on the symptom but differ on whether the retry fired.", '
+    '"stance": "narrow_agreement", '
+    '"reason": "Both point to the same timeout window {t0..t1} without citing the second hop."'
+)
+
+_AGENT_REFLECT_MISSING_BRACE = (
+    '{"verdict": "complete", "confidence": 0.85, "checks": ["tests", "lint"], '
+    '"summary": {"status": "ok", "next": ["open draft PR"]}'
+)
+
+
+@pytest.mark.parametrize("raw,expected,expected_repaired", [
+    (_PRIME_MISSING_BRACE, {
+        "thought": "The morning check settled cleanly; one open thread about the audio log still waits on a quiet slot.",
+        "refs": [{"kind": "experience", "id": "exp-001", "note": 'checked "audio" status'}],
+        "threads": [],
+        "move": None,
+    }, "missing_closing_brace"),
+    (_OPERATOR_MISSING_BRACE, {
+        "reading": "The two replicas agree on the symptom but differ on whether the retry fired.",
+        "stance": "narrow_agreement",
+        "reason": "Both point to the same timeout window {t0..t1} without citing the second hop.",
+    }, "missing_closing_brace"),
+    (_AGENT_REFLECT_MISSING_BRACE, {
+        "verdict": "complete",
+        "confidence": 0.85,
+        "checks": ["tests", "lint"],
+        "summary": {"status": "ok", "next": ["open draft PR"]},
+    }, "missing_closing_brace"),
+    ('```json\n{"a": 1, "b": false, "c": [1, 2]}\n```', {"a": 1, "b": False, "c": [1, 2]}, None),
+    ('```json\n{"a": 1, "b": false\n```', {"a": 1, "b": False}, "missing_closing_brace"),
+    ('{"escaped_slash": "path\\\\", "braces": "}{][", "n": 42   \n ', {
+        "escaped_slash": "path\\",
+        "braces": "}{][",
+        "n": 42,
+    }, "missing_closing_brace"),
+])
+def test_missing_closing_brace_repaired_only_when_complete_stop(raw, expected, expected_repaired) -> None:
+    v = ss.check(raw, "stop")
+    assert v.ok
+    assert json.loads(v.text) == expected
+    assert v.repaired == expected_repaired
+
+
+@pytest.mark.parametrize("finish_reason", ["length", None, "tool_calls", "content_filter"])
+def test_missing_closing_brace_refused_unless_finish_reason_is_stop(finish_reason) -> None:
+    v = ss.check(_PRIME_MISSING_BRACE, finish_reason)
+    assert not v.ok
+    assert v.repaired is None
+    if finish_reason is None:
+        assert v.retryable
+    else:
+        assert not v.retryable and f"finish_reason={finish_reason}" in v.error
+
+
+@pytest.mark.parametrize("bad", [
+    "{",
+    '{"a": 1,',
+    '{"a":',
+    '{"a"',
+    '{"a": "unterminated',
+    '{"a": "unterminated escape \\"',
+    '{"why": "she said "hello" today", "move": null',
+    '{"a": {"b": 1',
+    '{"a": [1, 2',
+    '{"a": [{"b": 1}',
+    '{"a": [1}',
+    '{"a": 1, "a": 2',
+    '{"a": NaN',
+    '{"a": Infinity',
+    '{"a": 1e309',
+    '{"a": 1 trailing prose',
+    '[1, 2',
+    '{"a": 1e',
+])
+def test_malformed_or_multi_depth_payloads_are_never_repaired(bad) -> None:
+    v = ss.check(bad, "stop")
+    assert not v.ok and v.repaired is None
+
+
+def test_missing_closing_brace_helper_refuses_second_root_object() -> None:
+    raw = '{"a": 1}{"b": 2'
+    exc = json.JSONDecodeError("Expecting ',' delimiter", raw, len(raw))
+    assert ss._missing_closing_brace_text(raw, exc) is None
+
+
+def test_corrective_messages_reminds_model_to_close_braces_and_brackets() -> None:
+    msgs = ss.corrective_messages(
+        [{"role": "user", "content": "q"}],
+        '{"a": {"b": 1',
+        "model did not return valid JSON: Expecting ',' delimiter",
+    )
+    assert "closed with } and ]" in msgs[-1]["content"]
+
+
+def test_prime_missing_closing_brace_repaired_in_one_call_and_logged(monkeypatch, caplog) -> None:
+    seen = _strata(monkeypatch, [_reply(_PRIME_MISSING_BRACE, finish="stop")])
+    with caplog.at_level("WARNING", logger="orion-llm-gateway.backend"):
+        result = _execute_openai_chat(
+            ChatBody(route="prime", messages=[{"role": "user", "content": "think"}],
+                     options={"return_json": True}, trace_id="corr-prime-brace"),
+            "m", "http://circe:8011", "strata", route="prime", served_by="circe-worker-chat",
+        )
+    assert len(seen) == 1
+    assert "error" not in result["raw"]
+    parsed = json.loads(result["text"])
+    assert parsed["threads"] == [] and parsed["move"] is None
+    diag = result["structured_output_diagnostics"]
+    assert diag["strata_json_repaired"] == "missing_closing_brace"
+    assert diag["strata_json_attempts"] == 1
+    assert any(
+        "strata_json_recovered" in rec.message
+        and "repaired=missing_closing_brace" in rec.message
+        and "finish_reason=stop" in rec.message
+        and f"raw_len={len(_PRIME_MISSING_BRACE)}" in rec.message
+        for rec in caplog.records
+    )
+
+
+def test_truncated_missing_closing_brace_is_rejected_and_logged(monkeypatch, caplog) -> None:
+    seen = _strata(monkeypatch, [_reply(_PRIME_MISSING_BRACE, finish="length")])
+    with caplog.at_level("WARNING", logger="orion-llm-gateway.backend"):
+        result = _run()
+    assert len(seen) == 1
+    assert result["text"] == ""
+    assert result["raw"]["error"] == "upstream_http_5xx"
+    assert "finish_reason=length" in result["raw"]["details"]["message"]
+    assert any(
+        "strata_json_rejected" in rec.message
+        and "finish_reason=length" in rec.message
+        and f"raw_len={len(_PRIME_MISSING_BRACE)}" in rec.message
+        for rec in caplog.records
+    )
+
+
+def test_depth_two_unclosed_object_still_retries_and_recovers(monkeypatch) -> None:
+    bad = '{"a": {"b": 1'
+    seen = _strata(monkeypatch, [_reply(bad, finish="stop"), _reply('{"a": {"b": 1}}', finish="stop")])
+    result = _run()
+    assert len(seen) == 2
+    assert "closed with } and ]" in seen[1]["messages"][-1]["content"]
+    assert json.loads(result["text"]) == {"a": {"b": 1}}
+    diag = result["structured_output_diagnostics"]
+    assert diag["strata_json_repaired"] is None
+    assert diag["strata_json_attempts"] == 2

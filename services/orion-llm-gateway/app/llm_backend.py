@@ -1345,15 +1345,17 @@ def _execute_openai_chat(
                 content, finish = strata_structured.first_content(raw_data)
                 verdict = strata_structured.check(content, finish)
                 if verdict.ok:
+                    structured_diag["strata_json_attempts"] = attempt + 1
+                    structured_diag["strata_json_repaired"] = verdict.repaired
                     if verdict.repaired or attempt:
                         logger.warning(
-                            "[LLM-GW] strata_json_recovered corr=%s route=%s served_by=%s attempt=%s repaired=%s",
-                            body.trace_id, route, served_by, attempt, verdict.repaired)
+                            "[LLM-GW] strata_json_recovered corr=%s route=%s served_by=%s attempt=%s repaired=%s finish_reason=%s raw_len=%s",
+                            body.trace_id, route, served_by, attempt, verdict.repaired, finish, len(content))
                     raw_data = strata_structured.with_content(raw_data, verdict.text)
                     break
                 logger.warning(
-                    "[LLM-GW] strata_json_rejected corr=%s route=%s served_by=%s attempt=%s error=%r raw=%r",
-                    body.trace_id, route, served_by, attempt, verdict.error,
+                    "[LLM-GW] strata_json_rejected corr=%s route=%s served_by=%s attempt=%s finish_reason=%s raw_len=%s error=%r raw=%r",
+                    body.trace_id, route, served_by, attempt, finish, len(content), verdict.error,
                     content[:strata_structured.RAW_LOG_CHARS])
                 # Same message Strata's own 502 carried, so every caller's handling is unchanged.
                 failure = json_failure or _upstream_failure_result(

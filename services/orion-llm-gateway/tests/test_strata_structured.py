@@ -401,11 +401,14 @@ def test_prime_missing_closing_brace_repaired_in_one_call_and_logged(monkeypatch
     diag = result["structured_output_diagnostics"]
     assert diag["strata_json_repaired"] == "missing_closing_brace"
     assert diag["strata_json_attempts"] == 1
+    assert diag["strata_json_key_count"] == 4
     assert any(
         "strata_json_recovered" in rec.message
         and "repaired=missing_closing_brace" in rec.message
         and "finish_reason=stop" in rec.message
         and f"raw_len={len(_PRIME_MISSING_BRACE)}" in rec.message
+        and "key_count=4" in rec.message
+        and "keys=move,refs,thought,threads" in rec.message
         for rec in caplog.records
     )
 
@@ -436,3 +439,41 @@ def test_depth_two_unclosed_object_still_retries_and_recovers(monkeypatch) -> No
     diag = result["structured_output_diagnostics"]
     assert diag["strata_json_repaired"] is None
     assert diag["strata_json_attempts"] == 2
+    assert diag["strata_json_key_count"] == 1
+
+
+def test_missing_closing_brace_refuses_shallow_object_missing_schema_required_keys() -> None:
+    shallow = '{"reading": "only got this far"'
+    v = ss.check(shallow, "stop", required_keys=("reading", "concerns", "move"))
+    assert not v.ok and v.repaired is None and v.retryable
+    complete = '{"reading": "ok", "concerns": [], "move": null'
+    v2 = ss.check(complete, "stop", required_keys=("reading", "concerns", "move"))
+    assert v2.ok and v2.repaired == "missing_closing_brace"
+    assert v2.keys == ("concerns", "move", "reading")
+
+
+def test_json_schema_required_keys_block_shallow_brace_repair_and_retry(monkeypatch) -> None:
+    shallow = '{"reading": "only got this far"'
+    full = '{"reading": "full answer", "concerns": [], "move": null}'
+    seen = _strata(monkeypatch, [_reply(shallow, finish="stop"), _reply(full, finish="stop")])
+    body = ChatBody(
+        route="prime",
+        messages=[{"role": "user", "content": "think"}],
+        options={
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "PrimeAnswer",
+                    "schema": {"type": "object", "required": ["reading", "concerns", "move"]},
+                },
+            }
+        },
+        trace_id="corr-prime-req",
+    )
+    result = _execute_openai_chat(body, "m", "http://circe:8011", "strata", route="prime", served_by="circe-worker-chat")
+    assert len(seen) == 2
+    assert json.loads(result["text"]) == {"reading": "full answer", "concerns": [], "move": None}
+    diag = result["structured_output_diagnostics"]
+    assert diag["strata_json_attempts"] == 2
+    assert diag["strata_json_repaired"] is None
+    assert diag["strata_json_key_count"] == 3

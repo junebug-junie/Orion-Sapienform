@@ -51,7 +51,7 @@ import math
 import re
 import tokenize
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 #: Strata's own words (structured.py prepare_format), so a valid reply looks exactly as it did.
 _DIRECTIVE_HEAD = (
@@ -76,6 +76,28 @@ def _schema_of(response_format: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 def directive(schema: Dict[str, Any]) -> str:
     return _DIRECTIVE_HEAD + json.dumps(schema, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def required_keys_of(payload: Dict[str, Any]) -> Tuple[str, ...]:
+    """Top-level ``required`` string keys declared by ``payload['response_format']``'s JSON Schema, if any."""
+    rf = payload.get("response_format")
+    if not isinstance(rf, dict):
+        return ()
+    schema = _schema_of(rf)
+    if not isinstance(schema, dict):
+        return ()
+    req = schema.get("required")
+    if not isinstance(req, list):
+        return ()
+    return tuple(k for k in req if isinstance(k, str))
+
+
+def format_keys_for_log(keys: Sequence[str], limit: int = 16) -> str:
+    """Compact sorted top-level key summary for structured recovery logs (bounded)."""
+    items = list(keys)
+    if len(items) <= limit:
+        return ",".join(items)
+    return ",".join(items[:limit]) + ",..."
 
 
 def take_over(payload: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
@@ -244,13 +266,16 @@ _MISSING_CLOSING_BRACE_SIGNATURES = (
 )
 
 
-def _missing_closing_brace_text(extracted: str, exc: Exception) -> Optional[str]:
+def _missing_closing_brace_text(
+    extracted: str, exc: Exception, *, required_keys: Sequence[str] = ()
+) -> Optional[str]:
     """Repair a complete JSON object missing only its final root ``}``, or return None.
 
     Strictly bounded: only fires when ``json.loads`` failed at EOF expecting ``,`` or ``}``, the
     input starts with ``{``, all strings/escapes/nested ``{}``/``[]`` are balanced so the structural
     stack at EOF is literally ``["{"]`` (exact depth 1, never closing early), and appending ``}``
-    parses as a non-empty dict under ``_strict`` (still rejecting duplicate keys and ``NaN``).
+    parses as a non-empty dict under ``_strict`` (still rejecting duplicate keys, ``NaN``, overflow
+    floats, and any object missing ``required_keys`` when a caller supplied a JSON Schema).
     Caller must additionally gate on ``finish_reason == "stop"``.
     """
     if not isinstance(exc, json.JSONDecodeError):
@@ -298,6 +323,8 @@ def _missing_closing_brace_text(extracted: str, exc: Exception) -> Optional[str]
         value = _strict(extracted + "}")
         if not isinstance(value, dict) or not value:
             return None
+        if required_keys and any(k not in value for k in required_keys):
+            return None
         return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     except (ValueError, TypeError):
         return None
@@ -309,13 +336,14 @@ class Verdict:
     error: Optional[str]         # parser's words when not
     repaired: Optional[str] = None  # "missing_closing_brace" or "python_literal" when repaired
     retryable: bool = True
+    keys: Tuple[str, ...] = ()   # sorted top-level keys of the parsed JSON object when ok
 
     @property
     def ok(self) -> bool:
         return self.text is not None
 
 
-def check(text: Any, finish_reason: Any) -> Verdict:
+def check(text: Any, finish_reason: Any, *, required_keys: Sequence[str] = ()) -> Verdict:
     """Strata's validated_json for "one JSON object", plus exact repairs. Strata always sends a
     finish_reason; a reply with none is not called incomplete (that would fail every JSON call)."""
     if finish_reason is not None and finish_reason != "stop":
@@ -327,18 +355,34 @@ def check(text: Any, finish_reason: Any) -> Verdict:
         value = _strict(extracted)
         if not isinstance(value, dict):
             return Verdict(None, "model output failed the JSON Schema at /: the answer is not a JSON object")
-        return Verdict(json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")), None)
+        return Verdict(
+            json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
+            None,
+            keys=tuple(sorted(str(k) for k in value.keys())),
+        )
     except (ValueError, TypeError) as exc:
         error = f"model did not return valid JSON: {exc}"
         if finish_reason == "stop":
-            repaired_brace = _missing_closing_brace_text(extracted, exc)
+            repaired_brace = _missing_closing_brace_text(extracted, exc, required_keys=required_keys)
             if repaired_brace is not None:
-                return Verdict(repaired_brace, None, repaired="missing_closing_brace")
+                parsed = json.loads(repaired_brace)
+                return Verdict(
+                    repaired_brace,
+                    None,
+                    repaired="missing_closing_brace",
+                    keys=tuple(sorted(str(k) for k in parsed.keys())),
+                )
     if _SINGLE_QUOTE_SIGNATURE in error:  # only the failure the repair is for
         start = raw.find("{")
         repaired = _python_literal_text(raw[start:] if start != -1 else raw)
         if repaired is not None:
-            return Verdict(repaired, None, repaired="python_literal")
+            parsed = json.loads(repaired)
+            return Verdict(
+                repaired,
+                None,
+                repaired="python_literal",
+                keys=tuple(sorted(str(k) for k in parsed.keys())),
+            )
     return Verdict(None, error)
 
 

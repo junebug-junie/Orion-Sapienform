@@ -536,7 +536,8 @@ So for Strata the gateway does both steps itself (`app/strata_structured.py`, wi
    - Missing final root `}` (`missing_closing_brace`, issue #5560): only when `finish_reason == "stop"`,
      strict parsing fails at EOF expecting `,` or `}`, all strings/escapes/nested `{}`/`[]` are closed
      with exact `depth == 1`, and appending `}` produces a valid non-empty strict JSON object (still
-     refusing duplicate keys and `NaN`). Never fires on `finish_reason="length"`, `None`, or deeper
+     refusing duplicate keys, `NaN`, overflow floats, and objects missing any `required` keys when the
+     caller supplied a `json_schema`). Never fires on `finish_reason="length"`, `None`, or deeper
      unclosed nesting.
    - Python-style dict (`python_literal`, `{'key': ...}`, the "Expecting property name enclosed in
      double quotes" error): converted only when the meaning cannot change; adjacent strings, escapes
@@ -550,7 +551,8 @@ So for Strata the gateway does both steps itself (`app/strata_structured.py`, wi
    (overflow, 5xx), the caller still gets that original JSON failure.
 
 Logs: `strata_json_recovered` (repaired -- `missing_closing_brace` or `python_literal` -- or fixed by
-the retry, with `finish_reason` and `raw_len`), `strata_json_rejected` (with `finish_reason`,
-`raw_len`, and up to 1,500 chars of the raw reply, so the prompts that cause bad JSON can be fixed),
-`strata_json_retry_failed`, `strata_json_retry_skipped`. `structured_output_diagnostics` also records
-`strata_json_attempts` and `strata_json_repaired` on served Strata structured calls.
+the retry, with `finish_reason`, `raw_len` before extraction, `key_count`, and sorted top-level
+`keys`), `strata_json_rejected` (with `finish_reason`, `raw_len`, and up to 1,500 chars of the raw
+reply, so the prompts that cause bad JSON can be fixed), `strata_json_retry_failed`,
+`strata_json_retry_skipped`. `structured_output_diagnostics` also records `strata_json_attempts`,
+`strata_json_repaired`, and `strata_json_key_count` on served Strata structured calls.

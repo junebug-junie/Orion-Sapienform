@@ -16,10 +16,12 @@ No broader arc found. Searched `docs/superpowers/specs/` for `strata` and checke
 
 - About half of `route=prime` calls on `circe-worker-chat` fail with `upstream_http_5xx` (`strata_json_rejected`, `Expecting ',' delimiter`) because the model drops the final `}` after finishing its JSON object, issue #5560. (Kept open until 24 hours of live traffic after deploy confirms the failure rate drops; not closed with a Fixes keyword.)
 - Non-streaming HTTP OpenAI passthrough calls (`/v1/chat/completions`, used by `route=operator` evals) forward `response_format` directly to Strata and bypass `strata_structured.py` takeover and repair, issue #5580.
+- Prime's `parse_answer()` in `orion/prime/thought.py` treats an omitted `"move"` or `"concerns"` key identically to explicit `"move": null` / `"concerns": []`, so a shallow early-stopped reply would be silently accepted as a deliberate no-move thought, issue #5588.
+- Structured-output repair outcomes (`strata_json_repaired`) live only in gateway logs and transient response diagnostics rather than Postgres `llm_call_usage`, so clean vs repaired `served` calls are lost on container restart, issue #5589.
 
 ## What this changes
 
-When a Strata worker finishes a bus-RPC JSON reply normally (`finish_reason == "stop"`) and drops only the final root `}` on an otherwise complete, valid JSON object, the gateway repairs it on the first attempt instead of burning a second full ~13k-token prompt or returning HTTP 502. Every repair logs `strata_json_recovered ... repaired=missing_closing_brace finish_reason=stop raw_len=...` and records `strata_json_repaired` and `strata_json_attempts` in `structured_output_diagnostics`, so live repair counts can be checked right after deploy. Live 24-hour failure reduction on `route=prime` is `UNVERIFIED` until `orion-llm-gateway` is rebuilt and restarted from `main`.
+When a Strata worker finishes a bus-RPC JSON reply normally (`finish_reason == "stop"`) and drops only the final root `}` on an otherwise complete, valid JSON object, the gateway repairs it on the first attempt instead of burning a second full ~13k-token prompt or returning HTTP 502. When the caller declared a `json_schema` with `required` keys, the repair refuses any object missing a required key so shallow early-stopped replies still trigger a retry instead of being silently closed. Every repair logs `strata_json_recovered ... repaired=missing_closing_brace finish_reason=stop raw_len=... key_count=... keys=...` (`raw_len` is `len(content)` before extraction) and records `strata_json_repaired`, `strata_json_attempts`, and `strata_json_key_count` in `structured_output_diagnostics`. Live 24-hour failure reduction on `route=prime` is `UNVERIFIED` until `orion-llm-gateway` is rebuilt and restarted from `main`.
 
 ## What this does not do
 
@@ -33,7 +35,7 @@ When a Strata worker finishes a bus-RPC JSON reply normally (`finish_reason == "
 - Added `_missing_closing_brace_text()` in `services/orion-llm-gateway/app/strata_structured.py`, strictly gated on `finish_reason == "stop"`, `json.JSONDecodeError` at exact EOF expecting `,` or `}`, a single-pass structural scan verifying balanced strings/escapes/nested `{}`/`[]` with exact `depth == 1` (`stack == ["{"]`, never closing early), and strict re-parsing of `extracted + "}"` into a non-empty JSON object with no duplicate keys, `NaN`, or overflow floats.
 - Updated `corrective_messages()` to remind the model to close every `{` and `[` with `}` and `]` when a real multi-depth or malformed reply triggers the retry.
 - Extended `strata_json_recovered` and `strata_json_rejected` logs in `services/orion-llm-gateway/app/llm_backend.py` with `finish_reason` and `raw_len`, and recorded `strata_json_attempts` and `strata_json_repaired` in `structured_output_diagnostics`.
-- Added 33 unit and fake-Strata end-to-end regression tests in `services/orion-llm-gateway/tests/test_strata_structured.py` covering anonymized `route=prime`, `route=operator`, and `route=agent` shapes plus negative cases (`finish_reason="length"`, `None`, deeper nesting, bare quotes, duplicate keys, `NaN`, float overflow, trailing prose, and second root object).
+- Added 35 unit and fake-Strata end-to-end regression tests in `services/orion-llm-gateway/tests/test_strata_structured.py` covering anonymized `route=prime`, `route=operator`, and `route=agent` shapes, `json_schema` `required`-key gating, `key_count`/`keys` logging, plus negative cases (`finish_reason="length"`, `None`, deeper nesting, bare quotes, duplicate keys, `NaN`, float overflow, trailing prose, and second root object).
 - Filed follow-up issue #5580 for non-streaming `http_openai` Strata passthrough (`passthrough_proxy.py` / `route=operator`).
 
 ## Outcome moved
@@ -49,7 +51,7 @@ When a Strata worker finishes a bus-RPC JSON reply normally (`finish_reason == "
 - Bus channels: unchanged (`orion:exec:request:LLMGatewayService`, `reply_to`, `orion:llm:call:usage`).
 - Schema registry entries: unchanged.
 - Docker compose path: `services/orion-llm-gateway/docker-compose.yml` (unchanged).
-- Tests: `services/orion-llm-gateway/tests/` (728 baseline passed; 761 passed after adding 33 cases in `test_strata_structured.py`).
+- Tests: `services/orion-llm-gateway/tests/` (728 baseline passed; 763 passed after adding 35 cases in `test_strata_structured.py`).
 - Evals: `services/orion-llm-gateway/evals/` (6 passed).
 - Current gap: `strata_structured.check()` only repaired Python-literal single-quoted dicts (`_SINGLE_QUOTE_SIGNATURE`), so replies ending with `finish_reason="stop"` missing only the final `}` failed strict parsing, triggered a ~13k-token retry (whose prompt did not mention closing braces), and failed again ~50% of the time with HTTP 502.
 
@@ -89,10 +91,10 @@ When a Strata worker finishes a bus-RPC JSON reply normally (`finish_reason == "
 
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/pytest services/orion-llm-gateway/tests/test_strata_structured.py -q
--> 75 passed, 1 warning in 2.37s
+-> 77 passed, 1 warning in 2.31s
 
 /mnt/scripts/Orion-Sapienform/.venv/bin/pytest services/orion-llm-gateway/tests -q
--> 761 passed, 2 warnings in 13.66s
+-> 763 passed, 2 warnings in 13.82s
 
 /mnt/scripts/Orion-Sapienform/.venv/bin/python scripts/check_cortex_routing.py
 -> check_cortex_routing: ok (24 direct model callers, all registered; merge base 803cbaa327)
@@ -148,15 +150,18 @@ docker logs --since 24h orion-llm-gateway 2>&1 | grep -E "strata_json_(recovered
 
 ## Risks / concerns
 
-- Severity: Low
-- Concern: If a Strata model emits EOS (`finish_reason == "stop"`) early right after completing a valid top-level field (omitting later schema fields AND the closing `}`), `_missing_closing_brace_text()` will return that smaller JSON object instead of retrying, matching how Strata already accepts any valid JSON object missing optional/required fields because Strata's container lacks `jsonschema`.
-- Mitigation: All callers (`orion/prime/thought.py`, `orion-cortex-exec`, etc.) validate their own required fields after JSON parsing; every repair logs `strata_json_recovered ... repaired=missing_closing_brace` so any unexpected early-stop repairs are immediately visible in logs.
+- Severity: Medium
+- Concern: If a Strata model emits EOS (`finish_reason == "stop"`) early after completing only a subset of fields (e.g. `{"reading": "..."` without `concerns` or `move`) on a caller that sends `return_json=True` / `{"type": "json_object"}` without a `json_schema` `required` list, `_missing_closing_brace_text()` would close the shallow object. As Orion flagged in review of PR #5582, `orion/prime/thought.py:parse_answer()` uses `parsed.get("move")` and `parsed.get("concerns")` and treats missing keys as explicit `move=None` / `concerns=[]`, making a shallow early-stop reply silent where a 502 was legible.
+- Mitigation: (1) Added `key_count=` and sorted top-level `keys=` to every `strata_json_recovered` log line so any shallow repair is immediately inspectable; (2) enforced `json_schema` `required` keys inside `_missing_closing_brace_text()` whenever a caller declares them; (3) filed bug issue #5588 for `orion/prime/thought.py:parse_answer()` to distinguish omitted keys from explicit `move=null`/`concerns=[]` (and optionally send a `required` schema).
 - Severity: Medium
 - Concern: Non-streaming `POST /v1/chat/completions` passthrough (`route=operator`, `http_openai`) still sends `response_format` directly to Strata and will continue seeing the same ~44% 502 rate on `--json-object` evals until handled in `passthrough_proxy.py`.
 - Mitigation: Tracked in newly opened follow-up issue #5580.
-- Issues opened: issue #5580 (`Non-streaming /v1/chat/completions Strata passthrough bypasses strata_structured JSON repair (route=operator)`).
+- Severity: Low
+- Concern: Repair telemetry (`strata_json_repaired`, `strata_json_attempts`) lives only in gateway logs and transient response diagnostics, not in Postgres `llm_call_usage`, so clean vs repaired `served` splits are lost across container restarts.
+- Mitigation: Tracked in newly opened follow-up issue #5589.
+- Issues opened: issue #5580 (non-streaming `http_openai` Strata passthrough), issue #5588 (`parse_answer()` omitted `move`/`concerns` handling), issue #5589 (persist structured repair status on `llm_call_usage`).
 - Issues closed: none (issue #5560 kept open pending 24h live post-deploy verification).
 
 ## PR link
 
-Pending PR creation (will be linked on the draft PR).
+https://github.com/junebug-junie/Orion-Sapienform/pull/5582

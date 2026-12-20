@@ -1292,7 +1292,9 @@ def _execute_openai_chat(
     # Strata only prompts and validates (no constrained decoding): the gateway does both itself so a bad
     # reply is repaired, retried once, or logged instead of vanishing in a 502 (app/strata_structured.py).
     strata_json = False
+    strata_required_keys: Tuple[str, ...] = ()
     if backend_name == "strata":
+        strata_required_keys = strata_structured.required_keys_of(payload)
         payload, strata_json = strata_structured.take_over(payload)
 
     # 3. Execute
@@ -1343,14 +1345,16 @@ def _execute_openai_chat(
                 if not strata_json:
                     break
                 content, finish = strata_structured.first_content(raw_data)
-                verdict = strata_structured.check(content, finish)
+                verdict = strata_structured.check(content, finish, required_keys=strata_required_keys)
                 if verdict.ok:
                     structured_diag["strata_json_attempts"] = attempt + 1
                     structured_diag["strata_json_repaired"] = verdict.repaired
+                    structured_diag["strata_json_key_count"] = len(verdict.keys)
                     if verdict.repaired or attempt:
                         logger.warning(
-                            "[LLM-GW] strata_json_recovered corr=%s route=%s served_by=%s attempt=%s repaired=%s finish_reason=%s raw_len=%s",
-                            body.trace_id, route, served_by, attempt, verdict.repaired, finish, len(content))
+                            "[LLM-GW] strata_json_recovered corr=%s route=%s served_by=%s attempt=%s repaired=%s finish_reason=%s raw_len=%s key_count=%s keys=%s",
+                            body.trace_id, route, served_by, attempt, verdict.repaired, finish, len(content),
+                            len(verdict.keys), strata_structured.format_keys_for_log(verdict.keys))
                     raw_data = strata_structured.with_content(raw_data, verdict.text)
                     break
                 logger.warning(

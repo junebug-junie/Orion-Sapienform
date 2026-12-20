@@ -328,6 +328,7 @@ class AgendaSide:
             p.agenda, p.agenda_error, p.findings_error, p.woke_thread = self.agenda, self.agenda_unread, self.findings_error, self._thought_thread
             p.findings_read = self.findings_read_at is not None
             inputs.processes, shown = process_lines(p, self.clock())
+            inputs.woke_thread = self._thought_thread if self._thought_thread and self._thought_thread in shown.threads else None
             return shown if self.agenda is not None else None
         except Exception as exc:  # noqa: BLE001 -- the section never fails a thought
             logger.exception("prime_processes_failed")

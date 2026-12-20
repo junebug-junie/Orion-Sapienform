@@ -178,6 +178,42 @@ def test_the_frame_and_the_prompt_have_the_section_only_when_they_should():
     assert "commission_look" in with_ and "commission_look" not in without and '"threads"' not in without
 
 
+def test_agenda_wake_frame_and_prompt_do_not_hide_ready_threads_or_moves():
+    """Live 2026-12-17..12-20 regression (issue #5158): 8/8 agenda wakes had 0 thread answers.
+    Explorer chains close in ~0.4s so 178/178 open items had prime_answer='none_before_close',
+    WHAT CHANGED printed '(nothing)', and SYSTEM_PROMPT still said 'The one move you have today'."""
+    a = admit(finding("a", chain_closed=True), finding("b", chain_closed=True))
+    t = thread(a, "a")
+    assert all(i.state == "open" and i.prime_answer == "none_before_close" for i in a.items)
+
+    lines, shown = process_lines(full(agenda=a, woke_thread=t.thread_id), T0)
+    section = "\n".join(lines)
+    assert t.thread_id in shown.threads
+    # Open findings whose explorer chain closed before Prime saw them are still open to answer:
+    # they must not be stamped as closed in THREADS FORMING (prime_answer stays none_before_close in data).
+    assert "its work closed before any answer" not in section
+
+    # On an agenda wake (no pending_changes), WHAT CHANGED names the waking thread instead of "(nothing)".
+    frame = build_frame(PrimeStateV1(), FrameInputs(now=T0, processes=lines, woke_thread=t.thread_id))
+    what_changed = frame.split("WHAT CHANGED SINCE YOUR LAST THOUGHT:\n", 1)[1].split("\n\n", 1)[0]
+    assert "(nothing)" not in what_changed
+    assert f"explorer thread {t.thread_id} became ready and started this thought" in what_changed
+
+    # With processes on, the top checklist and reply template advertise threads and extra move kinds
+    # instead of claiming curiosity_focus is "The one move you have today".
+    prompt = system_prompt({"curiosity": ("slow", "quicken")}, events=True, take_on=True, experiences=True,
+                           needs=True, evidence_clock=True, contest=True, stretch=True, processes=True)
+    assert "The one move you have today:" not in prompt
+    assert "One kind of move you have:" in prompt
+    assert "3. choose at most one move (curiosity_focus, regulate, take_on, commission_look, steer), or none;" in prompt
+    assert "5. check WHAT YOUR PROCESSES ARE DOING:" in prompt
+    assert '"action": "keep" | "set_aside" | "join" | "split" | "accept"' in prompt
+    # Keep the reply template's closing brace shape intact (#3425).
+    reply_start = prompt.index("Reply with ONE JSON object")
+    reply_template = prompt[reply_start:prompt.index("\n\n", reply_start)]
+    assert reply_template.rstrip().endswith('"id": "..."}]}}')
+
+
 # --- the answers
 
 

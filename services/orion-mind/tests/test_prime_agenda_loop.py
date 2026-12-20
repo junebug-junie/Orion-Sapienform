@@ -835,3 +835,40 @@ def test_the_section_is_in_every_thought_and_a_read_that_crashes_does_not_lose_i
 def test_no_query_of_the_section_reads_the_mode_of_a_look():
     from app import process_reads
     assert "mode" not in process_reads.LOOKS_SQL and "*" not in process_reads.LOOKS_SQL
+
+
+def test_agenda_wake_surfaces_waking_thread_in_what_changed_and_records_answer():
+    """Live 2026-12-17..12-20 shape (issue #5158): two independent closed-chain findings ripen a thread,
+    wake Prime on the agenda road, and Prime's prompt + frame make the wake and answer actions explicit."""
+    closed_two = [finding("a", chain_closed=True), finding("b", chain_closed=True)]
+    rt = made(closed_two)
+
+    def answer_waking(system_prompt, user_prompt, **_):
+        tid = rt.agenda.threads[0].thread_id
+        return {
+            "reading": f"Thread {tid} woke this thought; keeping it to watch for more.",
+            "pick": "none",
+            "concerns": {"keep": [], "add": [], "drop": []},
+            "threads": [{"thread_id": tid, "action": "keep", "reason": "two independent sources worth following"}],
+            "move": None,
+        }, None, {}
+
+    rt.llm.request_json = lambda **kw: (rt.llm.calls.append(kw), answer_waking(**kw))[1]
+    tick(rt)
+
+    assert len(rt.llm.calls) == 1
+    call = rt.llm.calls[0]
+    tid = rt.agenda.threads[0].thread_id
+    what_changed = call["user_prompt"].split("WHAT CHANGED SINCE YOUR LAST THOUGHT:\n", 1)[1].split("\n\n", 1)[0]
+    assert f"explorer thread {tid} became ready and started this thought" in what_changed
+    assert "(nothing)" not in what_changed
+    assert "its work closed before any answer" not in call["user_prompt"]
+    assert "The one move you have today:" not in call["system_prompt"]
+    assert "5. check WHAT YOUR PROCESSES ARE DOING:" in call["system_prompt"]
+    assert '"action": "keep" | "set_aside" | "join" | "split" | "accept"' in call["system_prompt"]
+
+    # The answer is stored on both open findings while preserving prime_answer='none_before_close'.
+    after = saved(rt)
+    assert all(i.direction is not None and i.direction.action == "keep" and i.outcome == "kept"
+               and i.prime_answer == "none_before_close" for i in after.items)
+    assert any("threads keep=1" in n for n in notes(rt))

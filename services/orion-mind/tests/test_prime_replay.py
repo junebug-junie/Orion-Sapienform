@@ -100,7 +100,11 @@ def test_recorded_tick_sequences_replay_identically():
     Re-recorded 2026-12-18 (issue #5273, the choosing clock): the only change is a
     ``save orion:prime:project_choice`` timeline line each time a tick opens project concerns
     (44 lines across the 21 scenarios). Acts, bids, model calls, saved state and log lines
-    are unchanged."""
+    are unchanged.
+    Re-recorded 2026-12-20 (issue #5158, Stage D agenda wake visibility and prompt contract):
+    with step 3's active move list and "One kind of move you have:" mapped back to the old text,
+    every part of every scenario equals the previous golden (checked by script; 1 part changed,
+    0 after mapping: regulate_and_settle.llm_calls)."""
     proc = subprocess.run([sys.executable, "-W", "ignore", str(HERE / "prime_replay_scenarios.py")],
                           capture_output=True, text=True, timeout=120, check=False)
     assert proc.returncode == 0, proc.stderr[-2000:]

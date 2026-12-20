@@ -178,17 +178,24 @@ Read-only live checks on conjourney (2026-12-20):
 - **Orion Round 2 fixes:**
   - Extracted `_missing_model_tables(bind)` and `_ensure_base_schema(bind)` in `services/orion-sql-writer/app/main.py` so missing Postgres tables log `boot_ddl_missing store=sql_writer_create_all missing_tables=<names>` and re-raise `42501` (`InsufficientPrivilege` / permission denied) instead of swallowing it into a warning; tested in `tests/test_d1_swing4_boot_ddl.py`.
   - Documented the pre-swap read-only dry-run gate, live `pg_hba_file_rules` / `pg_stat_activity` evidence, and rollback/ceiling playbook below.
+- **Orion Round 3 notes & follow-up:**
+  - Filed issue #5573 (`follow-up`, `area:infra`) to add a scripted live-role TCP read probe (`--probe-reads`) to `scripts/check_service_role_ready.py` across all three Swing 4 roles (and earlier D1 roles).
+  - Documented below why `restart: unless-stopped` cannot boot an old image on a new role DSN during the swap window and why `services/*/evals/` stays intentionally outside `CodeReach` across all 31 services.
 
 ## Restart required
 
 ```text
 No restart performed by this PR. After merge and Juniper's approval:
 1. Sync new empty-password DSN keys into services/{orion-topic-foundry,orion-sql-writer,orion-hub}/.env (without --force-keys) and write 48-char hex passwords into TOPIC_FOUNDRY_SERVICE_PG_DSN, SQL_WRITER_PG_DSN, HUB_PG_DSN.
+   (Safety note: existing running containers hold their original Config.Env from creation time and the pre-Swing-4 compose files never read HUB_PG_DSN, SQL_WRITER_PG_DSN, or TOPIC_FOUNDRY_SERVICE_PG_DSN, so `restart: unless-stopped` on an OOM/crash/reboot cannot start an old image with a new role DSN.)
 2. Run command 2 from the header of each role SQL file to create orion_topic_foundry, orion_sql_writer, and orion_hub with SCRAM-SHA-256 verifiers and grants.
 3. Pre-swap dry-run gate (before touching running containers):
    - Run scripts/check_service_role_ready.py --service <svc> for all three services (exits 0).
-   - Connect over TCP to 127.0.0.1:55432 as orion_hub (with its new password) and run read-only `SELECT 1 FROM <rel> LIMIT 1` probes across all 21 orion_scope.* views, the biometrics/lattice projection tables, felt-state lanes, and grammar atlas tables, requiring zero 42501 errors before swapping containers.
-4. Redeploy orion-topic-foundry, orion-sql-writer, and orion-hub via scripts/safe_docker_build.sh with ORION_DEPLOY_ASK approval, then verify pg_stat_activity usename census and zero 42501s in Postgres/service logs.
+   - Run read-only TCP `SELECT 1 FROM <rel> LIMIT 1` probes as each of the three new roles (orion_hub, orion_sql_writer, orion_topic_foundry) — including all 21 orion_scope.* views, biometrics/lattice/felt-state/grammar tables for Hub — requiring zero 42501 errors before swapping containers (scripting this into check_service_role_ready.py is tracked in issue #5573).
+4. Redeploy each service in a single action with `scripts/safe_docker_build.sh <service> up -d --build` (after ORION_DEPLOY_ASK approval) so image rebuild, role-ready gate, and container recreation happen together; then verify pg_stat_activity usename census and zero 42501s in Postgres/service logs.
+
+Eval boundary:
+- `services/*/evals/**` (including `services/orion-hub/evals/run_outreach_pass_spacing_replay.py`, which reads `public.chat_message`) is intentionally excluded from `CodeReach` across all 31 services because eval scripts are host/operator-run with `--dsn` rather than imported by container runtime code, keeping service roles strictly least-privilege.
 
 Rollback playbook:
 - Single missed grant: add the grant to config/integration/postgres_table_writers.yaml, re-render the role SQL, and apply command 1 (grants-only SQL). This fixes access immediately without changing passwords, restarting containers, or touching superuser_dsn_ceiling.

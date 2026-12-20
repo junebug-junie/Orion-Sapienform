@@ -149,6 +149,9 @@ Live runtime path is UNVERIFIED until orion-durable-runs is rebuilt from main af
 - Finding (Orion review on PR #5542, question 8): needed explicit proof that the `_measure_clock` -> `RhythmClockMeasureV1` -> `upsert_measure` persist path never turns valid `no_rows`, burst, short-span, boundary-span, or full-span rows into `measure_failed`.
   - Fix: added `test_persist_path_writes_all_span_shapes_without_measure_failed` covering all six shapes end-to-end through `run_rhythm_measure_once` and `measure_from_row`, and validated all 644 live `rhythm_clock_measure` rows read-only through `measure_from_row` (`644 validated, 46 partial, 0 failed`).
   - Evidence: `services/orion-durable-runs/tests/test_rhythm_measure_loop.py` passes (`164 passed`).
+- Finding (Orion Round 2 review on PR #5542, question 1): `rhythm_measure` still left error skips (`measure_failed`, `statement_timeout`, `missing_table`, `upsert_failed`) unnamed in the chronicle label and omitted a per-reason breakdown from the payload.
+  - Fix: added `skip_reasons` (`dict[str, int]`) to the `rhythm_measure` payload and listed every non-null skip reason in the chronicle label parenthetical (`unverified_source`, `no_rows`, and any failure reason such as `measure_failed` or `statement_timeout`).
+  - Evidence: `test_rhythm_census_explains_unverified_source_skips_in_label` and `test_rhythm_census_marks_partial_coverage_and_counts_it` in `orion/temporal_self/tests/test_sources.py`.
 
 ## Restart required
 
@@ -167,6 +170,7 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Follow-up issues opened during Orion's Round 1 review:
   - issue #5558: check `services/orion-durable-runs/evals/fixtures/temporal_self_source_tables.sql` DDL against live Postgres columns.
   - issue #5559: record optional `expected_retention_hours` on `config/rhythm/clocks.yaml` so retention-bounded tables separate cleanly from thin rhythm.
+  - issue #5562: record `measured_at` on `rhythm_clock_measure` and schedule `RhythmMeasureLoop` relative to Denver midnight rather than arbitrary container boot time.
 
 ## PR link
 

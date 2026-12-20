@@ -1749,15 +1749,25 @@ def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     phase_words = f"{regular} with a phase"
     if carried:
         phase_words = f"{regular} with a phase, {carried} carried"
-    # A skip with no verified source is a clock the registry has not wired to a table yet, not a dark clock.
-    # A no_rows skip is a real table that returned zero rows in the window (issue #4998).
-    unwired = sum(1 for item in trimmed if item.get("skip_reason") == "unverified_source")
-    no_rows = sum(1 for item in trimmed if item.get("skip_reason") == "no_rows")
+    # Break out every skip reason so unwired clocks, zero-row tables (issue #4998),
+    # and failed queries (measure_failed, statement_timeout, missing_table, upsert_failed)
+    # never collapse into an unnamed skipped count.
+    skip_counts: dict[str, int] = {}
+    for item in trimmed:
+        reason = item.get("skip_reason")
+        if reason:
+            key = str(reason)
+            skip_counts[key] = skip_counts.get(key, 0) + 1
+    unwired = skip_counts.get("unverified_source", 0)
+    no_rows = skip_counts.get("no_rows", 0)
     skip_details: list[str] = []
     if unwired:
         skip_details.append(f"{unwired} with no verified source yet")
     if no_rows:
         skip_details.append(f"{no_rows} with no rows")
+    for reason in sorted(skip_counts):
+        if reason not in ("unverified_source", "no_rows"):
+            skip_details.append(f"{skip_counts[reason]} {reason}")
     skip_words = f"{skipped} skipped"
     if skip_details:
         skip_words = f"{skipped} skipped ({', '.join(skip_details)})"
@@ -1779,6 +1789,7 @@ def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
         "burst_count": burst,
         "skipped_count": skipped,
         "no_rows_count": no_rows,
+        "skip_reasons": dict(sorted(skip_counts.items())),
         "regular_count": regular,
         "out_of_band_count": off_band,
         "source_mismatch_count": mismatch,

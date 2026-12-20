@@ -404,12 +404,14 @@ def test_rhythm_census_says_a_skip_with_no_verified_source_is_unwired_not_dark()
                    {"id": "c", "skip_reason": "statement_timeout"}],
     })
     assert event is not None
-    assert event.label.endswith("2 skipped (1 with no verified source yet)")
+    assert event.label.endswith("2 skipped (1 with no verified source yet, 1 statement_timeout)")
+    assert event.payload["skip_reasons"] == {"statement_timeout": 1, "unverified_source": 1}
     plain = S.rhythm_measure({
         "window_end": at, "clock_count": 2, "measured_count": 1, "burst_count": 0, "skipped_count": 1,
         "clocks": [{"id": "a", "last_event_phase": 0.1}, {"id": "c", "skip_reason": "statement_timeout"}],
     })
-    assert plain is not None and plain.label.endswith("1 skipped")
+    assert plain is not None and plain.label.endswith("1 skipped (1 statement_timeout)")
+    assert plain.payload["skip_reasons"] == {"statement_timeout": 1}
 
 
 def test_rhythm_census_carries_each_clock_band_verdict_and_counts_it():
@@ -499,13 +501,13 @@ def test_rhythm_census_marks_partial_coverage_and_counts_it():
     assert stopped["skip_reason"] == "no_rows"
     assert "partial_coverage" not in stopped
 
-    # Mixed skips (the live shape: unwired registry clocks plus a stopped real table) name both in the label.
+    # Mixed skips (unwired + zero-row real table + failed query) name every skip kind in label and payload.
     mixed = S.rhythm_measure({
         "window_end": at,
-        "clock_count": 3,
+        "clock_count": 4,
         "measured_count": 1,
         "burst_count": 0,
-        "skipped_count": 2,
+        "skipped_count": 3,
         "clocks": [
             {
                 "id": "orion-mind.prime_tick",
@@ -530,12 +532,27 @@ def test_rhythm_census_marks_partial_coverage_and_counts_it():
                 "skip_reason": "no_rows",
                 "last_event_phase": None,
             },
+            {
+                "id": "orion-durable-runs.reminiscence",
+                "window_length_sec": window_sec,
+                "source_coverage_sec": None,
+                "burst": True,
+                "skip_reason": "measure_failed",
+                "last_event_phase": None,
+            },
         ],
     })
     assert mixed is not None
-    assert mixed.payload["skipped_count"] == 2
+    assert mixed.payload["skipped_count"] == 3
     assert mixed.payload["no_rows_count"] == 1
-    assert mixed.label.endswith("2 skipped (1 with no verified source yet, 1 with no rows)")
+    assert mixed.payload["skip_reasons"] == {
+        "measure_failed": 1,
+        "no_rows": 1,
+        "unverified_source": 1,
+    }
+    assert mixed.label.endswith(
+        "3 skipped (1 with no verified source yet, 1 with no rows, 1 measure_failed)"
+    )
 
 
 def test_every_source_kind_has_an_adapter_and_no_dead_kind_is_declared():

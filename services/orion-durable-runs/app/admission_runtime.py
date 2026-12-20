@@ -1616,7 +1616,10 @@ class AdmissionRuntime:
                 state = dict(snap.values)
             deadline = self._driver_deadline(workflow, state)
             # Open yield: admission.deadline_at is still the pre-session one. The grant extends it.
-            if deadline and self.now() >= deadline and not await self._open_yield(state):
+            # Self-sense publish/finish hold no GPU and finish publishing answers already in hand (#5491).
+            if (deadline and self.now() >= deadline
+                    and not (workflow == SELF_SENSE_WORKFLOW and snap.next in (("publish",), ("finish",)))
+                    and not await self._open_yield(state)):
                 released = await self.release(state, "deadline")
                 error = self._deadline_error(workflow)
                 if workflow == DREAM_CARRY_WORKFLOW and state.get("last_error"):

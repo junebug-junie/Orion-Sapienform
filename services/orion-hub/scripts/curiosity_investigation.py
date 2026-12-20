@@ -6792,6 +6792,15 @@ class CuriosityInvestigation:
                 self_definition_version=self_definition_version,
                 lived_answers=list(lived_answers),
             ),
+            # No deadline_at here, on purpose. Before you add one:
+            #   1. issue #5532 (run_story counts answer_source='none' rows as answered)
+            #      and issue #5533 (the day letter shows 'none' rows) must be fixed.
+            #      A deadline that cuts a question publishes it as a 'none' row
+            #      (PR #5521), and both readers would report it as answered.
+            #   2. Size it to len(questions) * question_share_sec plus slack, not to
+            #      timeout_sec: five shares of 2,210 s are 11,050 s, past the 8,840 s
+            #      budget, so a budget-sized deadline cuts who_chose_pronouns (issue #5535).
+            # test_self_sense_durable_dispatch_sets_no_deadline fails when one is added.
             admission=(ResourceRequirementV1(
                 preferred_lane=self.llm_route or "agent",
                 resource=f"llm.route.{self.llm_route or 'agent'}",

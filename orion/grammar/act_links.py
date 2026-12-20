@@ -23,6 +23,7 @@ All SQL uses plain SQLAlchemy ``text()`` with caller-owned connection/transactio
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
@@ -45,7 +46,21 @@ WRITTEN_BY_MAX = 120
 ACT_ID_RE = re.compile(r"^act_[0-9a-f]{8,}$")
 
 # Experience-ref prefixes whose suffix MAY be a grammar_acts.act_id (validated against ACT_ID_RE).
-ACT_ID_REF_PREFIXES: tuple[str, ...] = ("act:", "reading_turn:", "prime_thought:", "replica_thought:")
+ACT_ID_REF_PREFIXES: tuple[str, ...] = (
+    "act:",
+    "reading_turn:",
+    "prime_thought:",
+    "replica_thought:",
+    "intention_close:",
+)
+
+# Blind-gate predicates mirroring scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql
+# and scripts/sql/2026-12-20_grant_orion_readonly_act_links.sql (issue #4858 / #5567).
+BLIND_GATE_REPLICA_PLAN_PREFIX = "curiosity_replica_plan:"
+BLIND_GATE_EVIDENCE_ARM_WORD_RE = re.compile(
+    r"\b(?:treated|control|holdback|replica_order)\b|\barm\s*[=:]",
+    re.IGNORECASE,
+)
 
 # Live grammar_acts.actor values not listed verbatim under config/integration/organs.yaml families.
 ACTOR_ORGAN_OVERRIDES: dict[str, str] = {
@@ -185,6 +200,187 @@ _PRUNE_ACT_LINKS_SQL = text(
     """
 )
 
+# Psycopg async SQL equivalents (same contract, %(param)s placeholders for AsyncConnectionPool).
+UPSERT_ACT_LINK_PG_SQL = """
+INSERT INTO act_links (
+    from_act_id, to_act_id, kind, evidence_ref, written_by, observed_at
+) VALUES (
+    %(from_act_id)s, %(to_act_id)s, %(kind)s, %(evidence_ref)s, %(written_by)s, %(observed_at)s
+)
+ON CONFLICT (from_act_id, to_act_id, kind, evidence_ref) DO NOTHING
+"""
+
+PRUNE_ACT_LINKS_PG_SQL = """
+DELETE FROM act_links
+ WHERE observed_at < %(cutoff)s
+"""
+
+# Aggregate blind-gate drop counts over public.act_links + public.grammar_acts (issue #5567).
+# Mirrors orion_scope.act_links and orion_scope.grammar_acts 1-for-1 without requiring USAGE on
+# orion_scope. Returns aggregate integer counts ONLY — never hidden act IDs or arm words.
+BLIND_GATE_DROP_COUNTS_SQL = """
+WITH evaluated AS (
+    SELECT
+        (g_from.act_id IS NULL OR g_to.act_id IS NULL) AS missing_endpoint,
+        (
+            g_from.act_id IS NOT NULL
+            AND coalesce(g_from.object_ref, '') LIKE 'curiosity_replica_plan:' || chr(37)
+        ) AS from_hidden,
+        (
+            g_to.act_id IS NOT NULL
+            AND coalesce(g_to.object_ref, '') LIKE 'curiosity_replica_plan:' || chr(37)
+        ) AS to_hidden,
+        (
+            coalesce(l.evidence_ref, '') LIKE 'curiosity_replica_plan:' || chr(37)
+            OR coalesce(l.evidence_ref, '') ~* '\\ytreated\\y|\\ycontrol\\y|\\yholdback\\y|\\yreplica_order\\y|\\yarm[[:space:]]*[=:]'
+        ) AS evidence_arm
+    FROM public.act_links l
+    LEFT JOIN public.grammar_acts g_from ON g_from.act_id = l.from_act_id
+    LEFT JOIN public.grammar_acts g_to ON g_to.act_id = l.to_act_id
+)
+SELECT
+    count(*)::int AS public_count,
+    count(*) FILTER (
+        WHERE NOT missing_endpoint AND NOT from_hidden AND NOT to_hidden AND NOT evidence_arm
+    )::int AS view_visible_count,
+    count(*) FILTER (WHERE from_hidden)::int AS from_hidden_in_grammar_acts,
+    count(*) FILTER (WHERE to_hidden)::int AS to_hidden_in_grammar_acts,
+    count(*) FILTER (WHERE evidence_arm)::int AS evidence_ref_arm_word,
+    count(*) FILTER (WHERE missing_endpoint)::int AS missing_endpoint_in_grammar_acts
+FROM evaluated
+"""
+
+
+@dataclass(frozen=True)
+class BlindGateDropCounts:
+    """Aggregate blind-gate drop counts for ``act_links`` vs ``orion_scope.act_links`` (issue #5567).
+
+    Carries integer counts ONLY — never hidden act IDs, evidence_ref strings, or arm words.
+    """
+
+    public_count: int
+    view_visible_count: int
+    from_hidden_in_grammar_acts: int
+    to_hidden_in_grammar_acts: int
+    evidence_ref_arm_word: int
+    missing_endpoint_in_grammar_acts: int
+
+    @property
+    def total(self) -> int:
+        return max(0, self.public_count - self.view_visible_count)
+
+    def as_log_dict(self) -> dict[str, int]:
+        return {
+            "total": self.total,
+            "public_count": self.public_count,
+            "view_visible_count": self.view_visible_count,
+            "from_hidden_in_grammar_acts": self.from_hidden_in_grammar_acts,
+            "to_hidden_in_grammar_acts": self.to_hidden_in_grammar_acts,
+            "evidence_ref_arm_word": self.evidence_ref_arm_word,
+            "missing_endpoint_in_grammar_acts": self.missing_endpoint_in_grammar_acts,
+        }
+
+
+def _is_hidden_grammar_act(object_ref: Any) -> bool:
+    return str(object_ref or "").startswith(BLIND_GATE_REPLICA_PLAN_PREFIX)
+
+
+def _has_blind_gate_evidence_arm_word(evidence_ref: Any) -> bool:
+    text_val = str(evidence_ref or "")
+    return text_val.startswith(BLIND_GATE_REPLICA_PLAN_PREFIX) or bool(
+        BLIND_GATE_EVIDENCE_ARM_WORD_RE.search(text_val)
+    )
+
+
+def compute_blind_gate_drop_counts(
+    act_link_rows: Iterable[Mapping[str, Any]],
+    grammar_act_rows: Iterable[Mapping[str, Any]],
+) -> BlindGateDropCounts:
+    """Pure Python equivalent of ``BLIND_GATE_DROP_COUNTS_SQL`` matching ``orion_scope.act_links``.
+
+    Counts aggregate drops only — never stores or returns hidden act IDs or arm words.
+    """
+    acts_by_id: dict[str, Optional[str]] = {}
+    for row in grammar_act_rows:
+        aid = str(row.get("act_id") or "").strip()
+        if aid:
+            acts_by_id[aid] = None if row.get("object_ref") is None else str(row.get("object_ref"))
+
+    public_count = 0
+    view_visible_count = 0
+    from_hidden = 0
+    to_hidden = 0
+    evidence_arm = 0
+    missing_endpoint = 0
+
+    for link in act_link_rows:
+        public_count += 1
+        from_id = str(link.get("from_act_id") or "").strip()
+        to_id = str(link.get("to_act_id") or "").strip()
+        ev_ref = link.get("evidence_ref")
+
+        from_present = from_id in acts_by_id
+        to_present = to_id in acts_by_id
+        is_missing = not (from_present and to_present)
+        is_from_hidden = from_present and _is_hidden_grammar_act(acts_by_id[from_id])
+        is_to_hidden = to_present and _is_hidden_grammar_act(acts_by_id[to_id])
+        is_evidence_arm = _has_blind_gate_evidence_arm_word(ev_ref)
+
+        if is_missing:
+            missing_endpoint += 1
+        if is_from_hidden:
+            from_hidden += 1
+        if is_to_hidden:
+            to_hidden += 1
+        if is_evidence_arm:
+            evidence_arm += 1
+        if not (is_missing or is_from_hidden or is_to_hidden or is_evidence_arm):
+            view_visible_count += 1
+
+    return BlindGateDropCounts(
+        public_count=public_count,
+        view_visible_count=view_visible_count,
+        from_hidden_in_grammar_acts=from_hidden,
+        to_hidden_in_grammar_acts=to_hidden,
+        evidence_ref_arm_word=evidence_arm,
+        missing_endpoint_in_grammar_acts=missing_endpoint,
+    )
+
+
+async def async_upsert_act_links(conn: Any, links: Iterable[ActLinkV1]) -> int:
+    """Async psycopg companion to ``upsert_act_links``. Returns number of newly inserted rows."""
+    inserted = 0
+    for link in links:
+        cur = await conn.execute(
+            UPSERT_ACT_LINK_PG_SQL,
+            {
+                "from_act_id": link.from_act_id,
+                "to_act_id": link.to_act_id,
+                "kind": link.kind,
+                "evidence_ref": link.evidence_ref,
+                "written_by": link.written_by,
+                "observed_at": link.observed_at,
+            },
+        )
+        rc = getattr(cur, "rowcount", 0)
+        if isinstance(rc, int) and rc > 0:
+            inserted += rc
+    return inserted
+
+
+async def async_prune_act_links(
+    conn: Any,
+    *,
+    now: Optional[datetime] = None,
+    retention_days: int = ACT_LINKS_RETENTION_DAYS,
+) -> int:
+    """Async psycopg companion to ``prune_act_links`` enforcing >= 90 day retention."""
+    anchor = datetime.now(timezone.utc) if now is None else now
+    cutoff = retention_cutoff(anchor, retention_days=retention_days)
+    cur = await conn.execute(PRUNE_ACT_LINKS_PG_SQL, {"cutoff": cutoff})
+    rc = getattr(cur, "rowcount", 0)
+    return rc if isinstance(rc, int) and rc > 0 else 0
+
 
 def upsert_act_links(conn: Any, links: Iterable[ActLinkV1]) -> int:
     """Idempotently insert ``act_links`` rows. Returns number of newly inserted rows."""
@@ -287,7 +483,75 @@ def _extract_act_id(ref: Any, event_to_act_id: Optional[Mapping[str, str]] = Non
         if raw.startswith(prefix):
             ident = raw[len(prefix) :].strip()
             return ident if is_valid_act_id(ident) else None
+    if is_valid_act_id(raw):
+        return raw
     return None
+
+
+def build_ref_to_act_id_map(
+    act_rows: Iterable[Mapping[str, Any]],
+    temporal_self_events: Iterable[Mapping[str, Any]] = (),
+) -> dict[str, str]:
+    """Build a collision-safe ``ref -> grammar_acts.act_id`` map for ``derive_cites_links``.
+
+    Resolves:
+      * ``grammar_acts.act_id`` (bare and ``act:<act_id>``),
+      * ``grammar_acts.open_event_id`` and ``close_event_id``,
+      * ``grammar_acts.object_ref`` and ``correlation_id`` (plus ``correlation:<id>``),
+      * ``temporal_self_event`` rows with ``source_table == 'grammar_acts'`` (``event_id``,
+        ``source_ref``, and non-code ``related_refs`` such as ``prime_thought:<short>``).
+
+    Fail-closed on ambiguity: any non-direct key shared by two distinct ``act_id`` rows (for
+    example ``object_ref='juniper'`` or a shared ``curiosity_focus:<uuid>``) is dropped so
+    ``cites`` links never guess an arbitrary act.
+    """
+    direct: dict[str, str] = {}
+    candidates: dict[str, str] = {}
+    ambiguous: set[str] = set()
+
+    def _add_candidate(key: Any, aid: str) -> None:
+        k = str(key or "").strip()
+        if not k or "|" in k or k in ambiguous:
+            return
+        if k.startswith("experience:"):
+            k = k[len("experience:") :]
+        if not k or k in ambiguous:
+            return
+        prev = candidates.get(k)
+        if prev is None:
+            candidates[k] = aid
+        elif prev != aid:
+            ambiguous.add(k)
+            candidates.pop(k, None)
+
+    for row in act_rows:
+        aid = str(row.get("act_id") or "").strip()
+        if not is_valid_act_id(aid):
+            continue
+        direct[aid] = aid
+        direct[f"act:{aid}"] = aid
+        for col in ("open_event_id", "close_event_id", "object_ref"):
+            _add_candidate(row.get(col), aid)
+        corr = str(row.get("correlation_id") or "").strip()
+        if corr:
+            _add_candidate(corr, aid)
+            _add_candidate(f"correlation:{corr}", aid)
+
+    for ev in temporal_self_events:
+        if str(ev.get("source_table") or "").strip() != "grammar_acts":
+            continue
+        aid = str(ev.get("source_ref") or "").strip()
+        if not is_valid_act_id(aid):
+            continue
+        direct[aid] = aid
+        direct[f"act:{aid}"] = aid
+        _add_candidate(ev.get("event_id"), aid)
+        for rel in ev.get("related_refs") or ():
+            _add_candidate(rel, aid)
+
+    resolved = dict(candidates)
+    resolved.update(direct)
+    return resolved
 
 
 def find_taken_up_act_ids(
@@ -440,6 +704,9 @@ def derive_cites_links(
 
     Excludes pipe-marked code cites (``|`` in ``citing_ref``), ``CODE_CITED_ORGANS`` by default,
     and any endpoint that does not validate as a real ``grammar_acts.act_id`` (``^act_[0-9a-f]{8,}$``).
+    Accepts an optional ``citing_act_id`` field on a row (ignored if ``citing_ref`` carries a pipe
+    code-cite mark), falling back to resolving ``citing_ref`` through ``event_to_act_id`` and
+    act-id prefixes.
     """
     out: list[ActLinkV1] = []
     seen: set[tuple[str, str, str]] = set()
@@ -448,12 +715,19 @@ def derive_cites_links(
         if exclude_code_cited_organs and citing_organ in CODE_CITED_ORGANS:
             continue
         citing_ref = str(row.get("citing_ref") or "").strip()
+        if "|" in citing_ref:
+            continue
         event_id = str(row.get("event_id") or "").strip()
         use_id = str(row.get("use_id") or "").strip()
         cited_at = _parse_dt(row.get("cited_at"))
         if not use_id or cited_at is None:
             continue
-        from_act = _extract_act_id(citing_ref, event_to_act_id)
+        explicit_citing_act = row.get("citing_act_id")
+        from_act = (
+            _extract_act_id(explicit_citing_act, event_to_act_id)
+            if explicit_citing_act
+            else None
+        ) or _extract_act_id(citing_ref, event_to_act_id)
         to_act = _extract_act_id(event_id, event_to_act_id)
         if not from_act or not to_act or from_act == to_act:
             continue
@@ -481,9 +755,19 @@ __all__ = [
     "ACT_LINK_KINDS",
     "ACT_LINKS_RETENTION_DAYS",
     "ACTOR_ORGAN_OVERRIDES",
+    "BLIND_GATE_DROP_COUNTS_SQL",
+    "BLIND_GATE_EVIDENCE_ARM_WORD_RE",
+    "BLIND_GATE_REPLICA_PLAN_PREFIX",
     "ActLinkKind",
     "ActLinkV1",
+    "BlindGateDropCounts",
+    "PRUNE_ACT_LINKS_PG_SQL",
+    "UPSERT_ACT_LINK_PG_SQL",
     "actor_to_organ",
+    "async_prune_act_links",
+    "async_upsert_act_links",
+    "build_ref_to_act_id_map",
+    "compute_blind_gate_drop_counts",
     "default_actor_organ_map",
     "derive_caused_links",
     "derive_cites_links",

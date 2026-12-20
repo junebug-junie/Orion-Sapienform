@@ -413,6 +413,9 @@ services:
       at: orion/prime/intention_sources/project_choice.py:LAST_SHOWN_SQL
       why: the same reach. The physiology tick does not read the last choice. Hub reads it.
     tables:
+    - name: public.act_links
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/act_links_sync.py
     - name: public.physiology_need_relief
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/relief_store.py
@@ -892,6 +895,7 @@ services:
     # - services/orion-hub/scripts/substrate_biometrics_routes.py: substrate_node_biometrics_projection
     # durable_run_workflow is a public view.
     reads:
+    - orion_scope.act_links
     - orion_scope.attention_loop_outcome
     - orion_scope.cockpit_turn_sighting
     - orion_scope.dream_day
@@ -1686,9 +1690,6 @@ services:
     - name: public.act_downstream_use
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/act_downstream_use.py
-    - name: public.act_links
-      privileges: [INSERT, UPDATE, DELETE, SELECT]
-      ref: orion/grammar/act_links.py
     - name: public.action_outcomes
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/action_outcome.py

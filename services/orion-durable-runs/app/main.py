@@ -65,6 +65,8 @@ dream_day: Any = None       # app.dream_day_poll.DreamDayTicker while DREAM_DAY_
 _dream_day_task: asyncio.Task | None = None
 experience_graph: Any = None  # app.experience_graph.ExperienceGraphLoop while the service is enabled
 _experience_graph_task: asyncio.Task | None = None
+act_links_sync: Any = None    # app.act_links_sync.ActLinksSyncLoop while ACT_LINKS_SYNC_ENABLED (Layer A4)
+_act_links_sync_task: asyncio.Task | None = None
 presence_recorder: Any = None  # app.prime_presence.PresenceRecorder: stores each change of Prime's presence
 _presence_recorder_task: asyncio.Task | None = None
 agenda_recorder: Any = None  # app.prime_agenda.AgendaRecorder: copies each changed item of Prime's work agenda
@@ -769,6 +771,7 @@ async def lifespan(app: FastAPI):
     global core_pages, _core_pages_task, _market_refresh_task
     global rhythm_measure, _rhythm_measure_task
     global experience_graph, _experience_graph_task
+    global act_links_sync, _act_links_sync_task
     global presence_recorder, _presence_recorder_task, surprise_nudge, agenda_recorder, _agenda_recorder_task
     from app.runner import DurableRunner
 
@@ -824,10 +827,22 @@ async def lifespan(app: FastAPI):
             experience_graph = ExperienceGraphLoop(
                 _checkpointer_cm, lambda: rpc_bus.redis if rpc_bus is not None else None,
                 event_retention_days=_settings.temporal_self_event_retention_days,
-                steers=_settings.working_context_steers)
+                steers=_settings.working_context_steers,
+                falkor_enabled=_settings.experience_graph_falkor_enabled,
+                falkor_uri=_settings.falkordb_uri)
             _experience_graph_task = asyncio.create_task(experience_graph.run_forever(_stop), name="experience-graph")
         else:
             logger.info("experience_graph_not_started reason=EXPERIENCE_GRAPH_ENABLED=false")
+        if _settings.act_links_sync_enabled:
+            from app.act_links_sync import ActLinksSyncLoop
+
+            act_links_sync = ActLinksSyncLoop(
+                _checkpointer_cm,
+                retention_days=_settings.act_links_retention_days,
+            )
+            _act_links_sync_task = asyncio.create_task(act_links_sync.run_forever(_stop), name="act-links-sync")
+        else:
+            logger.info("act_links_sync_not_started reason=ACT_LINKS_SYNC_ENABLED=false")
         if _settings.prime_presence_enabled and _settings.orion_bus_enabled:
             from app.prime_presence import PresenceRecorder, SurpriseNudge
 
@@ -1001,6 +1016,8 @@ async def lifespan(app: FastAPI):
             _rhythm_measure_task.cancel()
         if _experience_graph_task is not None:
             _experience_graph_task.cancel()
+        if _act_links_sync_task is not None:
+            _act_links_sync_task.cancel()
         if _presence_recorder_task is not None:
             _presence_recorder_task.cancel()
         if _agenda_recorder_task is not None:
@@ -1091,6 +1108,7 @@ async def health() -> dict[str, Any]:
         "dream_day_tick": dream_day.health() if dream_day is not None else None,
         # Layer A1: last daily clock measure (windows written, clocks skipped, agent-card load).
         "experience_graph": experience_graph.health() if experience_graph is not None else None,
+        "act_links_sync": act_links_sync.health() if act_links_sync is not None else None,
         "prime_presence": presence_recorder.health() if presence_recorder is not None else None,
         "prime_agenda": agenda_recorder.health() if agenda_recorder is not None else None,
         "surprise_nudge": ({"sent": surprise_nudge.sent, "last_error": surprise_nudge.last_error}
@@ -1849,7 +1867,8 @@ async def temporal_self_now_use(body: dict):
         # A catch-up read is stored under a reader key, not an organ: its cites are Prime's.
         return record_use(shown_id=req.shown_id, reader_organ=reader_key_organ(shown["reader_organ"]),
                           shown_event_ids=list(shown["event_ids"] or []), cites=req.cites,
-                          citing_ref=req.citing_ref, cited_at=datetime.now(timezone.utc), already_used=already_used)
+                          citing_ref=req.citing_ref, cited_at=datetime.now(timezone.utc), already_used=already_used,
+                          citing_act_id=req.citing_act_id)
 
     result = await _now_read(store.record_cites(req.shown_id, decide, closed_at=datetime.now(timezone.utc)))
     if result is None:

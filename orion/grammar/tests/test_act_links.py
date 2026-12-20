@@ -13,6 +13,8 @@ from orion.grammar.act_links import (
     ACT_LINKS_RETENTION_DAYS,
     ActLinkV1,
     actor_to_organ,
+    build_ref_to_act_id_map,
+    compute_blind_gate_drop_counts,
     derive_caused_links,
     derive_cites_links,
     find_taken_up_act_ids,
@@ -484,3 +486,194 @@ def test_migration_and_readonly_grant_sql_contract_shape():
     assert "g_from.act_id = l.from_act_id" in grant
     assert "FROM orion_scope.grammar_acts g_to" in grant
     assert "g_to.act_id = l.to_act_id" in grant
+
+
+def test_build_ref_to_act_id_map_and_citing_act_id_resolution():
+    ts = datetime(2026, 12, 20, 7, 0, tzinfo=timezone.utc)
+    a1 = "act_111111111111111111111111"
+    a2 = "act_222222222222222222222222"
+    a3 = "act_333333333333333333333333"
+    a4 = "act_444444444444444444444444"
+
+    act_rows = [
+        {
+            "act_id": a1,
+            "object_ref": "visual_run:unique-v1",
+            "correlation_id": "corr-unique-1",
+            "open_event_id": "open-ev-1",
+            "close_event_id": "close-ev-1",
+        },
+        {
+            "act_id": a2,
+            "object_ref": "juniper",  # shared/ambiguous -> must fail closed!
+            "correlation_id": "corr-shared",
+            "open_event_id": "open-ev-2",
+            "close_event_id": None,
+        },
+        {
+            "act_id": a3,
+            "object_ref": "juniper",  # collides with a2
+            "correlation_id": "corr-shared",
+            "open_event_id": "open-ev-3",
+            "close_event_id": None,
+        },
+    ]
+    tse_rows = [
+        {
+            "event_id": f"prime_thought:{a4}",
+            "source_table": "grammar_acts",
+            "source_ref": a4,
+            "related_refs": [f"act:{a4}", "prime_thought:short16hex000001"],
+        },
+        # Non-grammar_acts source_table must be ignored
+        {
+            "event_id": "chat_turn:c-1",
+            "source_table": "chat_history_log",
+            "source_ref": "c-1",
+            "related_refs": [f"act:{a1}"],
+        },
+    ]
+
+    ref_map = build_ref_to_act_id_map(act_rows, tse_rows)
+    assert ref_map["visual_run:unique-v1"] == a1
+    assert ref_map["corr-unique-1"] == a1
+    assert ref_map["correlation:corr-unique-1"] == a1
+    assert ref_map["open-ev-1"] == a1
+    assert ref_map["close-ev-1"] == a1
+    assert ref_map[f"prime_thought:{a4}"] == a4
+    assert ref_map["prime_thought:short16hex000001"] == a4
+    # Ambiguous shared refs fail closed
+    assert "juniper" not in ref_map
+    assert "corr-shared" not in ref_map
+    assert "correlation:corr-shared" not in ref_map
+
+    use_rows = [
+        # Resolved via object_ref -> temporal_self_event
+        {
+            "use_id": "u-obj",
+            "citing_organ": "painting",
+            "citing_ref": "visual_run:unique-v1",
+            "event_id": "prime_thought:short16hex000001",
+            "cited_at": ts,
+        },
+        # Explicit citing_act_id wins over non-act citing_ref
+        {
+            "use_id": "u-explicit",
+            "citing_organ": "curiosity",
+            "citing_ref": "curiosity_run:unmapped",
+            "citing_act_id": a2,
+            "event_id": f"intention_close:{a4}",
+            "cited_at": ts,
+        },
+        # Pipe-marked code cite MUST remain excluded even if citing_act_id is set
+        {
+            "use_id": "u-pipe",
+            "citing_organ": "prime",
+            "citing_ref": "prime_thought:x|seed:s1",
+            "citing_act_id": a2,
+            "event_id": f"act:{a4}",
+            "cited_at": ts,
+        },
+    ]
+    links = derive_cites_links(use_rows, event_to_act_id=ref_map)
+    assert [(l.from_act_id, l.to_act_id, l.evidence_ref) for l in links] == [
+        (a1, a4, "experience_use:u-obj"),
+        (a2, a4, "experience_use:u-explicit"),
+    ]
+
+
+def test_compute_blind_gate_drop_counts_splits_all_four_reasons_without_leaking_ids():
+    vis_a = "act_000000000000000000000001"
+    vis_b = "act_000000000000000000000002"
+    hid_a = "act_deadbeef0000000000000001"
+    hid_b = "act_deadbeef0000000000000002"
+    miss = "act_ffffffffffffffffffffffff"
+
+    grammar_acts = [
+        {"act_id": vis_a, "object_ref": "prime_thought:1"},
+        {"act_id": vis_b, "object_ref": "curiosity_focus:2"},
+        {"act_id": hid_a, "object_ref": "curiosity_replica_plan:p1"},
+        {"act_id": hid_b, "object_ref": "curiosity_replica_plan:p2"},
+    ]
+    links = [
+        # Visible
+        {"from_act_id": vis_a, "to_act_id": vis_b, "evidence_ref": "grammar_acts:ok"},
+        # 1. from_hidden_in_grammar_acts
+        {"from_act_id": hid_a, "to_act_id": vis_b, "evidence_ref": "grammar_acts:1"},
+        # 2. to_hidden_in_grammar_acts
+        {"from_act_id": vis_a, "to_act_id": hid_b, "evidence_ref": "grammar_acts:2"},
+        # 3. evidence_ref_arm_word (arm= or holdback or control or treated)
+        {"from_act_id": vis_a, "to_act_id": vis_b, "evidence_ref": "note:arm=control"},
+        # 4. missing_endpoint_in_grammar_acts
+        {"from_act_id": vis_a, "to_act_id": miss, "evidence_ref": "grammar_acts:4"},
+    ]
+    counts = compute_blind_gate_drop_counts(links, grammar_acts)
+    assert counts.public_count == 5
+    assert counts.view_visible_count == 1
+    assert counts.total == 4
+    assert counts.from_hidden_in_grammar_acts == 1
+    assert counts.to_hidden_in_grammar_acts == 1
+    assert counts.evidence_ref_arm_word == 1
+    assert counts.missing_endpoint_in_grammar_acts == 1
+    log_dict = counts.as_log_dict()
+    assert set(log_dict) == {
+        "total",
+        "public_count",
+        "view_visible_count",
+        "from_hidden_in_grammar_acts",
+        "to_hidden_in_grammar_acts",
+        "evidence_ref_arm_word",
+        "missing_endpoint_in_grammar_acts",
+    }
+    serialized = str(log_dict)
+    for secret in (hid_a, hid_b, miss, "control", "curiosity_replica_plan"):
+        assert secret not in serialized
+
+
+def test_experience_cites_v1_and_record_use_support_optional_citing_act_id():
+    from orion.schemas.temporal_self import ExperienceCitesV1
+    from orion.temporal_self.now import record_use
+
+    aid = "act_0123456789abcdef01234567"
+    ts = datetime(2026, 12, 20, 8, 0, tzinfo=timezone.utc)
+
+    # Backward compatible when omitted
+    plain = ExperienceCitesV1(shown_id="s1", citing_ref="curiosity_run:r1", cites=["reading_turn:e1"])
+    assert plain.citing_act_id is None
+
+    # Accepts bare act_<hex> or act:act_<hex>
+    with_act = ExperienceCitesV1(
+        shown_id="s1",
+        citing_ref="curiosity_run:r1",
+        citing_act_id=f"act:{aid}",
+        cites=["reading_turn:e1"],
+    )
+    assert with_act.citing_act_id == aid
+
+    res = record_use(
+        shown_id="s1",
+        reader_organ="curiosity",
+        shown_event_ids=["reading_turn:e1"],
+        cites=["reading_turn:e1"],
+        citing_ref="curiosity_run:r1",
+        citing_act_id=with_act.citing_act_id,
+        cited_at=ts,
+    )
+    assert len(res.uses) == 1
+    assert res.uses[0].citing_ref == f"act:{aid}"
+
+    # Code-marked cites (|) preserve their mark even if citing_act_id is passed
+    code_res = record_use(
+        shown_id="s1",
+        reader_organ="reverie",
+        shown_event_ids=["reading_turn:e1"],
+        cites=["reading_turn:e1"],
+        citing_ref="reverie_question:q1|seed:s1",
+        citing_act_id=aid,
+        cited_at=ts,
+    )
+    assert code_res.uses[0].citing_ref == "reverie_question:q1|seed:s1"
+
+    # Rejects invalid citing_act_id
+    with pytest.raises(ValidationError):
+        ExperienceCitesV1(shown_id="s1", citing_ref="r1", citing_act_id="not_an_act", cites=[])

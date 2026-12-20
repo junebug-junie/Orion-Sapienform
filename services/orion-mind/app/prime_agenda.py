@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 import urllib.parse
 from collections import Counter
@@ -55,6 +56,34 @@ CORTEX_CHANNEL = "orion:cortex:exec:request:background"
 CORTEX_REPLY_PREFIX = "orion:exec:result:"
 CORTEX_TIMEOUT_SEC = 20.0       # the verb's own wait for orion-mind is 8 s
 ACCEPT_TRIED_FOR = timedelta(hours=2)
+REFUSAL_NOTE_SLOTS = 5
+REFUSAL_SLOT_CAP = 80
+_REFUSAL_PREFIX_RE = re.compile(r"^the answer (?P<act>.+?) for thread (?P<tid>\S+?)(?: was not carried out)?: (?P<why>.+)$")
+
+
+def _compact_refusal(text: str, cap: int = REFUSAL_SLOT_CAP) -> str:
+    """Keep action, thread_id, and reason in one bounded slot so 2-5 refusals survive _thought_close_note's base[:500]."""
+    m = _REFUSAL_PREFIX_RE.match(text)
+    short = f"{m.group('act')} {m.group('tid')}: {m.group('why')}" if m else text
+    return short if len(short) <= cap else short[: cap - 1].rstrip() + "…"
+
+
+def _refusal_note_tail(problems: list[str]) -> str:
+    if not problems:
+        return ""
+    slots = [_compact_refusal(p) for p in problems[:REFUSAL_NOTE_SLOTS]]
+    extra = len(problems) - REFUSAL_NOTE_SLOTS
+    if extra > 0:
+        slots.append(f"+{extra} more")
+    return f" ({'; '.join(slots)})"
+
+
+def _tell_problems(problems: list[str]) -> str:
+    slots = [p if len(p) <= 115 else p[:114].rstrip() + "…" for p in problems[:REFUSAL_NOTE_SLOTS]]
+    extra = len(problems) - REFUSAL_NOTE_SLOTS
+    if extra > 0:
+        slots.append(f"+{extra} more")
+    return "; ".join(slots)[:600]
 
 
 class JuniperAnswerV1(BaseModel):
@@ -328,11 +357,16 @@ class AgendaSide:
             p.agenda, p.agenda_error, p.findings_error, p.woke_thread = self.agenda, self.agenda_unread, self.findings_error, self._thought_thread
             p.findings_read = self.findings_read_at is not None
             inputs.processes, shown = process_lines(p, self.clock())
+            inputs.woke_thread = self._thought_thread if self._thought_thread and self._thought_thread in shown.threads else None
             return shown if self.agenda is not None else None
         except Exception as exc:  # noqa: BLE001 -- the section never fails a thought
             logger.exception("prime_processes_failed")
             inputs.processes = [f"This section could not be built ({type(exc).__name__}). Nothing in it is known, and no thread can be answered now."]
             return None
+
+    def _shows_region(self, shown: Optional[Shown]) -> bool:
+        """Whether any shown agenda finding carries a region_id, so the ``accept`` thread action can succeed."""
+        return bool(shown and self.agenda and any(i.item_id in shown.items and i.region_id for i in self.agenda.items))
 
     # --- what Prime answered --------------------------------------------------------------------------------------------------------
     async def _answer_threads(self, raw: Any, shown: Optional[Shown], thought_id: str) -> Optional[str]:
@@ -349,13 +383,14 @@ class AgendaSide:
         self.agenda, refused = answer_agenda(agenda, answers, shown_threads=shown.threads, shown_items=shown.items, now=now, ttl=self._agenda_ttl())
         problems += [f"the answer {r.answer.action} for thread {r.answer.thread_id} was not carried out: {r.why}" for r in refused]
         if problems:
-            self._tell("; ".join(problems)[:600])
+            self._tell(_tell_problems(problems))
         await self._save_agenda()
         gone = [r.answer for r in refused]
         done = Counter(a.action for a in answers if a not in gone)
         if done or problems:
             logger.info("prime_agenda_answered thought=%s done=%s problems=%s", thought_id, dict(done), problems)
-            return "threads " + " ".join([*(f"{k}={n}" for k, n in sorted(done.items())), *([f"not_carried_out={len(problems)}"] if problems else [])])
+            tail = _refusal_note_tail(problems)
+            return "threads " + " ".join([*(f"{k}={n}" for k, n in sorted(done.items())), *([f"not_carried_out={len(problems)}"] if problems else [])]) + tail
         return None
 
     def _agenda_move_check(self, shown: Optional[Shown], thought_id: str) -> Optional[Callable[[Any], Optional[str]]]:

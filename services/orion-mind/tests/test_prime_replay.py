@@ -100,7 +100,11 @@ def test_recorded_tick_sequences_replay_identically():
     Re-recorded 2026-12-18 (issue #5273, the choosing clock): the only change is a
     ``save orion:prime:project_choice`` timeline line each time a tick opens project concerns
     (44 lines across the 21 scenarios). Acts, bids, model calls, saved state and log lines
-    are unchanged."""
+    are unchanged.
+    Re-recorded 2026-12-20 (issue #5158, Stage D agenda wake visibility and prompt contract):
+    with step 3's active move list and "One kind of move you have:" mapped back to the old text,
+    every part of every scenario equals the previous golden (checked by script; 1 part changed,
+    0 after mapping: regulate_and_settle.llm_calls)."""
     proc = subprocess.run([sys.executable, "-W", "ignore", str(HERE / "prime_replay_scenarios.py")],
                           capture_output=True, text=True, timeout=120, check=False)
     assert proc.returncode == 0, proc.stderr[-2000:]
@@ -109,6 +113,37 @@ def test_recorded_tick_sequences_replay_identically():
     for name in want:
         for part in want[name]:
             assert got[name][part] == want[name][part], f"{name}.{part} changed"
+
+
+def test_golden_replay_system_prompts_match_exact_prompt_contract():
+    """Enforce the prompt back-mapping check as a test (PR #5548 Q8), not just a docstring comment:
+    every recorded system_prompt in the golden fixture must come from system_prompt(...) with the
+    scenario's exact flags, and mapping the extra-moves header back on regulate_and_settle yields
+    SYSTEM_PROMPT + REGULATE_PROMPT with zero other differences."""
+    from orion.prime.thought import REGULATE_PROMPT, SYSTEM_PROMPT, system_prompt
+
+    want = json.loads(GOLDEN.read_text())
+    expected_prompts = {
+        "regulate_and_settle": system_prompt({"curiosity": ("slow", "quicken")}),
+        "now_section_and_one_cite": system_prompt(None, experiences=True),
+        "organ_challenge_in_frame": system_prompt(None, organ_replies=True),
+        "organ_refusal_settles_question": system_prompt(None, organ_replies=True),
+    }
+    for name, scenario in want.items():
+        expected = expected_prompts.get(name, SYSTEM_PROMPT)
+        for idx, call in enumerate(scenario.get("llm_calls") or []):
+            sp = call["system_prompt"]
+            assert sp == expected, f"{name}.llm_calls[{idx}].system_prompt drifted from prompt contract"
+            if name == "regulate_and_settle":
+                mapped_back = (
+                    sp.replace("3. choose at most one move (curiosity_focus, regulate), or none;",
+                               "3. choose at most one move, or none;", 1)
+                      .replace("One kind of move you have:", "The one move you have today:", 1)
+                )
+                assert mapped_back == SYSTEM_PROMPT + REGULATE_PROMPT
+            else:
+                assert "One kind of move you have:" not in sp
+                assert "The one move you have today:" in sp
 
 
 def test_the_live_persisted_state_loads_and_saves_back_unchanged():

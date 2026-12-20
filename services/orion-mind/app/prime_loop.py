@@ -2207,7 +2207,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                                                     evidence_clock=inputs.evidence_clock,
                                                     contest=self._contest_on(),
                                                     stretch=bool(episode_ids(inputs.stretch)),
-                                                    processes=processes_shown is not None), frame)
+                                                    processes=processes_shown is not None,
+                                                    accept_threads=self._shows_region(processes_shown)), frame)
         if reply.kind == "model":
             need = self._thought_need  # its ref is cut at REF_CAP, so the listed refs are too: the two must compare equal
             self._thought_attention = {

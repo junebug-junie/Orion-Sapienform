@@ -28,7 +28,8 @@ ALL = SimpleNamespace(**ON, **{k: 4 for k in AMOUNTS}, PRIME_EXPLORER_URL="http:
 # Inputs that are only the words inside a section that has its own line in possible_inputs, or is always shown.
 INSIDE = {"now", "body", "body_error", "temporal", "temporal_error", "pending_focus_read", "pending_focus", "pending_focus_error", "arc_ids",
           "events", "events_error", "bid_lane", "receptors_error", "regulation_effects", "energy", "energy_error", "organ_replies",
-          "organ_replies_error", "evidence_clock", "standings", "no_take_on", "tending_error", "stretch", "stretch_error", "take_on"}
+          "organ_replies_error", "evidence_clock", "standings", "no_take_on", "tending_error", "stretch", "stretch_error", "take_on",
+          "woke_thread"}
 OPENS_A_SECTION = {"event_mode", "receptors", "organ_replies_on", "turns", "waiting", "intentions", "tending", "orion_now", "stretch_on",
                    "needs", "sitting_line", "attention_schema", "processes"}
 
@@ -47,7 +48,7 @@ def test_every_section_is_named_once_and_a_name_holds_no_words_of_its_content():
 
 @pytest.mark.parametrize("shown", [
     {}, {"sitting_line": "someone plays"}, {"orion_now": {"shown_id": "s", "items": []}}, {"orion_now": None},
-    {"body_error": "timeout"}, {"needs": []}, {"processes": ["could not be built"]}])
+    {"body_error": "timeout"}, {"needs": []}, {"processes": ["could not be built"]}, {"woke_thread": "7792e6f40a194bbf"}])
 def test_what_comes_and_goes_with_the_hour_is_not_a_change(shown):
     real = possible_inputs(ALL)
     for k, v in shown.items():

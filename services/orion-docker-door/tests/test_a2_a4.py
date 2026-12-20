@@ -664,7 +664,13 @@ def test_census_audit_row_does_not_trigger_no_header_while_turn(tmp_path: Path) 
     spoofed = {**rows[0], "caller_ip": "172.18.0.5"}
     assert "no_header_while_turn" in classify_docker_row(spoofed, known_turns={"real"}, turn_running=True)
 
-    # Reading the census audit row late (after a restart) must not count as late_no_turn_id.
+    # Reading the census audit row late (after a restart) must not count as late_no_turn_id,
+    # while a spoofed network row with method=CENSUS still does.
     later = datetime.now(timezone.utc) + timedelta(hours=1)
     assert scan(record_dir=tmp_path, day=day, seen=set(), known_turns={"real"},
                 turn_running=True, now=later) == []
+    with files[0].open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(spoofed) + "\n")
+    late_hits = scan(record_dir=tmp_path, day=day, seen=set(), known_turns={"real"},
+                     turn_running=True, now=later)
+    assert [rule for rule, _ in late_hits] == ["late_no_turn_id"]

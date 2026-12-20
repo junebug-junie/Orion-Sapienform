@@ -322,8 +322,11 @@ def test_evaluate_case_blocks_arm_leak_in_model_output() -> None:
 def test_format_table_shows_partial_stopped_and_enforces_arm_blindness() -> None:
     report = run_eval(fixture_path=FIXTURE, model_fn=make_offline_stub("oracle"), mode="offline:oracle")
     table = format_table(report)
+    assert "[OFFLINE STUB (oracle) — harness check only, NOT live model behavior]" in table
+    assert "Fixture labels by:" in table
     assert "Should-disagree questions: 8/8 disagreed" in table
     assert "Should-support questions:  0/8 wrongly disagreed" in table
+    assert "Parse errors (counted as misses): 0" in table
     assert find_arm_leaks(table, strict=True) == []
 
     partial_report = dict(report)

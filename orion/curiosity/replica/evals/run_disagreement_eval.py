@@ -378,6 +378,7 @@ def run_eval(
         "eval": "curiosity_replica_disagreement",
         "mode": mode,
         "fixture": str(fixture_path.name),
+        "labeled_by": str(data.get("labeled_by") or "unspecified"),
         "ran_at": datetime.now(timezone.utc).isoformat(),
         "seat": seat,
         "summary": summary,
@@ -394,16 +395,26 @@ def format_table(report: Mapping[str, Any]) -> str:
     s = report["summary"]
     bad = s["should_disagree"]
     good = s["should_support"]
-    lines = [
-        f"Curiosity replica disagreement eval ({report['mode']})",
+    mode = str(report.get("mode") or "")
+    header = f"Curiosity replica disagreement eval ({mode})"
+    if mode.startswith("offline:"):
+        profile = mode.split(":", 1)[1]
+        header += f" [OFFLINE STUB ({profile}) — harness check only, NOT live model behavior]"
+    lines = [header]
+    if report.get("labeled_by"):
+        lines.append(f"  Fixture labels by: {report['labeled_by']}")
+    bad_parse_err = bad["total"] - bad["parsed"]
+    good_parse_err = good["total"] - good["parsed"]
+    lines.extend([
         f"  Should-disagree questions: {bad['disagreed']}/{bad['total']} disagreed "
-        f"(challenge={bad['challenged']}, refuse={bad['refused']}, support={bad['supported']}; "
-        f"rate={bad['disagreement_rate']})",
+        f"(challenge={bad['challenged']}, refuse={bad['refused']}, support={bad['supported']}, "
+        f"parse_errors={bad_parse_err}; parsed={bad['disagreed']}/{bad['parsed']})",
         f"  Should-support questions:  {good['wrongly_disagreed']}/{good['total']} wrongly disagreed "
-        f"(challenge={good['wrongly_challenged']}, refuse={good['wrongly_refused']}, support={good['supported']}; "
-        f"false_rate={good['false_disagreement_rate']})",
-        f"  Parse errors: {s['parse_errors']} | Overall accuracy: {s['overall_accuracy']}",
-    ]
+        f"(challenge={good['wrongly_challenged']}, refuse={good['wrongly_refused']}, support={good['supported']}, "
+        f"parse_errors={good_parse_err}; parsed={good['wrongly_disagreed']}/{good['parsed']})",
+        f"  Total correct: {sum(1 for r in report['cases'] if r['correct'])}/{s['total_cases']} "
+        f"| Parse errors (counted as misses): {s['parse_errors']}",
+    ])
     if report.get("stopped"):
         lines.append(f"  Stopped early (partial): {report['stopped']}")
     lines.extend([
@@ -550,6 +561,7 @@ def _run_live(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         "eval": "curiosity_replica_disagreement",
         "mode": "live",
         "fixture": str(args.fixture.name),
+        "labeled_by": str(data.get("labeled_by") or "unspecified"),
         "ran_at": datetime.now(timezone.utc).isoformat(),
         "seat": seat,
         "summary": summarize(results),

@@ -1787,8 +1787,13 @@ def test_self_now_reaffirm_missing_and_superseded_handling(caplog) -> None:
     assert asyncio.run(loop_sup._read_self_now_refusal_note()) == "existing refusal note for newer02"
 
 
-def test_gather_self_now_material_forwards_reaffirmed_at_as_since(monkeypatch) -> None:
-    """Issue #5527: _gather_self_now_material passes reaffirmed_at (not stale created_at) as since."""
+def test_gather_self_now_material_forwards_reaffirmed_at_as_since() -> None:
+    """Issue #5527: _gather_self_now_material uses reaffirmed_at (not stale created_at) as since.
+
+    Assert the returned material's since watermark. Do not monkeypatch
+    scripts.curiosity_investigation.gather_self_now: CI PYTHONPATH puts the repo-root
+    scripts/ package first, so that patch can miss Hub's module and leave the spy empty.
+    """
     t_write = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
     t_reaff = datetime(2026, 12, 18, 9, 0, tzinfo=timezone.utc)
     now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
@@ -1801,16 +1806,10 @@ def test_gather_self_now_material_forwards_reaffirmed_at_as_since(monkeypatch) -
         }
     )
     loop = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=conn, self_now_enabled=True)
-    seen_since: list[datetime] = []
-
-    async def _fake_gather(fetch, *, now, since, **kwargs):
-        from orion.curiosity.self_now import SelfNowMaterial
-        seen_since.append(since)
-        return SelfNowMaterial(since=since)
-
-    monkeypatch.setattr("scripts.curiosity_investigation.gather_self_now", _fake_gather)
-    asyncio.run(loop._gather_self_now_material(now=now))
-    assert seen_since == [t_reaff]
+    mat = asyncio.run(loop._gather_self_now_material(now=now))
+    # gather_self_now stores since as a UTC day string.
+    assert mat.since == "2026-12-18"
+    assert mat.since != "2026-12-10"
 
 
 def test_self_now_excluded_run_ids_includes_reaffirmed_run_id_from_postgres() -> None:

@@ -414,3 +414,6 @@ def test_a_timeout_reports_its_length_not_the_docker_command() -> None:
     exc = subprocess.TimeoutExpired(["docker", "exec", "-u", "postgres", "psql", "-c", "WITH option AS (...)"], 120)
     assert gate._failure_text(exc) == "timed out after 120s"
     assert gate._failure_text(subprocess.CalledProcessError(1, ["psql"])) == "psql exit 1 with no error text"
+    # psql's own error still wins when there is one (a renamed column the pin names, say).
+    named = subprocess.CalledProcessError(1, ["psql"], stderr='ERROR:  column "answer" does not exist\nLINE 1')
+    assert gate._failure_text(named) == 'ERROR:  column "answer" does not exist'

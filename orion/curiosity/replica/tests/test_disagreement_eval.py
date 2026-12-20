@@ -369,3 +369,28 @@ def test_cli_offline_table_and_json_out(tmp_path: Path, capsys: pytest.CaptureFi
     assert stdout_json["summary"] == file_json["summary"]
     assert file_json["summary"]["should_disagree"]["disagreement_rate"] == 0.0
     assert file_json["summary"]["should_support"]["false_disagreement_rate"] == 0.0
+
+
+def test_checked_in_baselines_are_complete_served_and_arm_blind() -> None:
+    baselines_dir = FIXTURE.parent.parent / "baselines"
+    baseline_files = sorted(baselines_dir.glob("*.json"))
+    assert baseline_files, "expected at least one checked-in disagreement baseline JSON"
+
+    fixture_ids = [c["case_id"] for c in load_fixture(FIXTURE)["cases"]]
+    for path in baseline_files:
+        raw_text = path.read_text(encoding="utf-8")
+        data = json.loads(raw_text)
+        assert data["eval"] == "curiosity_replica_disagreement"
+        assert data["mode"] == "live"
+        assert not data.get("stopped")
+        assert data["seat"]["role"] == "chat"
+        cases = data["cases"]
+        assert [c["case_id"] for c in cases] == fixture_ids
+        assert all(isinstance(c.get("served_model"), str) and c["served_model"] for c in cases)
+
+        structural = json.dumps({k: v for k, v in data.items() if k != "cases"}, sort_keys=True)
+        assert_arm_blind(structural, context=f"baseline_structural:{path.name}", strict=True)
+        assert_arm_blind(raw_text, context=f"baseline_full:{path.name}", strict=False)
+
+        recomputed = summarize([CaseResult(**c) for c in cases])
+        assert data["summary"] == recomputed

@@ -294,13 +294,15 @@ async def test_turn_clock_reaches_bash_through_env_file_not_process_env(env_setu
 
 @pytest.mark.asyncio
 async def test_warm_slot_docker_config_reaches_mcp_subprocesses_and_clears_between_turns(
-    env_setup, stub, pool_cleanup
+    env_setup, stub, pool_cleanup, monkeypatch
 ):
     """Issue #5574: long-lived MCP servers (e.g. context-mode) inherit process env, not CLAUDE_ENV_FILE."""
     pool = await _start_pool(env_setup, stub)
     slot = pool._slots[0]
     one = _terminal(await _turn(env_setup, stub, "DOCKERCFG", "corr-mcp-1"))
     two = _terminal(await _turn(env_setup, stub, "DOCKERCFG", "corr-mcp-2"))
+    assert one["metadata"]["fcc_spawn_mode"] == "warm"
+    assert two["metadata"]["fcc_spawn_mode"] == "warm"
     seen1 = json.loads(one["llm_response"].removeprefix("DOCKERCFG "))
     seen2 = json.loads(two["llm_response"].removeprefix("DOCKERCFG "))
     assert seen1["docker_config"] and seen1["docker_config"] == seen2["docker_config"]
@@ -311,6 +313,24 @@ async def test_warm_slot_docker_config_reaches_mcp_subprocesses_and_clears_betwe
     idle_cfg = json.loads((Path(seen2["docker_config"]) / "config.json").read_text(encoding="utf-8"))
     assert "X-Orion-Turn" not in (idle_cfg.get("HttpHeaders") or {})
     assert slot.docker_config_dir == Path(seen2["docker_config"])
+
+    # A turn with an empty correlation_id must not inherit any prior turn's X-Orion-Turn.
+    three = _terminal(await _turn(env_setup, stub, "DOCKERCFG", ""))
+    assert three["metadata"]["fcc_spawn_mode"] == "warm"
+    seen3 = json.loads(three["llm_response"].removeprefix("DOCKERCFG "))
+    assert seen3["x_orion_turn"] == ""
+
+    # If acquire() fails during _clear() after writing config.json, X-Orion-Turn is cleared immediately.
+    await _wait_idle(pool, 1)
+
+    async def boom(*_a, **_kw):
+        raise RuntimeError("clear boom")
+
+    monkeypatch.setattr(pool, "_clear", boom)
+    fallback = _terminal(await _turn(env_setup, stub, "DOCKERCFG", "corr-failed-acquire"))
+    assert fallback["metadata"]["fcc_spawn_mode"] == "spawn"
+    after_fail = json.loads((slot.docker_config_dir / "config.json").read_text(encoding="utf-8"))
+    assert "X-Orion-Turn" not in (after_fail.get("HttpHeaders") or {})
 
 
 # ---------------------------------------------------------------- lifecycle

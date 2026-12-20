@@ -192,7 +192,7 @@ def clear_slot_docker_config(slot: "_Slot") -> None:
 
     try:
         write_turn_docker_config(slot.docker_config_dir, "")
-    except OSError as exc:  # state dir gone: the next acquire's write fails and falls back
+    except OSError as exc:  # unwritable state dir: next acquire's write fails and falls back
         logger.warning("fcc_warm_pool_docker_config_clear_failed slot=%s error=%r", slot.slot_id, exc)
 
 
@@ -475,10 +475,13 @@ class WarmPool:
             # A2 / issue #5574: rewrite the slot's fixed DOCKER_CONFIG/config.json in place so
             # both Bash and long-lived MCP servers (e.g. context-mode) send this turn's X-Orion-Turn.
             per_turn: dict[str, Optional[str]] = dict(turn_env)
-            write_turn_docker_config(slot.docker_config_dir, correlation_id or "")
+            clean_corr = (correlation_id or "").strip()
+            if "\r" in clean_corr or "\n" in clean_corr:
+                clean_corr = ""
+            write_turn_docker_config(slot.docker_config_dir, clean_corr)
             per_turn["DOCKER_CONFIG"] = str(slot.docker_config_dir)
-            if correlation_id:
-                per_turn[TURN_CORRELATION_ENV] = correlation_id
+            if clean_corr:
+                per_turn[TURN_CORRELATION_ENV] = clean_corr
             else:
                 per_turn[TURN_CORRELATION_ENV] = None
             write_turn_env_file(slot.env_file, per_turn)
@@ -487,9 +490,11 @@ class WarmPool:
             await self._clear(slot, timeout=self.config.clear_timeout_sec)
             self.registry.bind(slot.slot_id, binding)
         except asyncio.CancelledError:
+            clear_slot_docker_config(slot)
             self._schedule_respawn(slot, reason="acquire_cancelled")
             raise
         except Exception as exc:  # noqa: BLE001 -- named in the reason; the turn falls back
+            clear_slot_docker_config(slot)
             slot.last_error = f"clear_failed:{type(exc).__name__}: {exc}"
             self._schedule_respawn(slot, reason="clear_failed")
             return self._miss(correlation_id, f"clear_failed:{type(exc).__name__}")
@@ -755,6 +760,7 @@ class WarmPool:
                 # finally). Reclaim rather than leave the pool permanently busy.
                 logger.warning("fcc_warm_pool_busy_reclaimed slot=%s busy_sec=%.0f", slot.slot_id, now - slot.busy_since)
                 self.registry.unbind(slot.slot_id)
+                clear_slot_docker_config(slot)
                 self._schedule_respawn(slot, reason="busy_reclaimed")
             elif slot.state == "idle" and now - slot.last_used >= IDLE_PROBE_AFTER_SEC:
                 slot.state = "busy"

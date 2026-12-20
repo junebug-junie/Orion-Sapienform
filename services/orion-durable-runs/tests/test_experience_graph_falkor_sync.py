@@ -202,11 +202,14 @@ def test_advisory_lock_acquired_runs_pmi_weights_and_falkor_sync_with_memory_rea
     oven_weights = [r["weight"] for r in projected_rows if r["from_ref"] == "concept:oven"]
     assert len(oven_weights) == 5
     assert all(w != 1.0 and w > 0.0 for w in oven_weights)
+    # Every projected edge names its weight basis, so a prior-only graph cannot pass as weighted.
+    assert all(r["weight_basis"] == "pmi" for r in projected_rows if r["from_ref"] == "concept:oven")
     # Rare pair stays at kind prior 1.0 with canonicalized referent ref
     owl_rows = [r for r in projected_rows if r["from_ref"] == "memory_episode:m1"]
     assert len(owl_rows) == 1
     assert owl_rows[0]["to_ref"] == "referent:owl"
     assert owl_rows[0]["weight"] == 1.0
+    assert owl_rows[0]["weight_basis"] == "prior"
 
     # Verify structured log fields
     msgs = [r.getMessage() for r in caplog.records if "experience_graph_falkor_sync " in r.getMessage()]

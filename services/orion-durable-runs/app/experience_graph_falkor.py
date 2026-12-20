@@ -132,6 +132,8 @@ def apply_pmi_weights_to_edge_rows(
         else:
             prior_pair_set.add(pair)
         row_copy["weight"] = weighted_edge.weight
+        # "pmi" or "prior": a graph where every edge is "prior" is unweighted, and says so.
+        row_copy["weight_basis"] = basis
         out_rows.append(row_copy)
     return out_rows, len(pmi_pair_set), len(prior_pair_set)
 

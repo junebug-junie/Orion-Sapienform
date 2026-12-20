@@ -77,7 +77,8 @@ class ActLinksSyncPass:
     cites_derived: int
     inserted: int
     pruned: int
-    hidden_by_blind_gate: BlindGateDropCounts
+    # None when the post-commit drop-count read failed: unknown, never a false zero.
+    hidden_by_blind_gate: Optional[BlindGateDropCounts]
     skipped_reason: Optional[str] = None
 
     def as_log_dict(self) -> dict[str, Any]:
@@ -87,7 +88,9 @@ class ActLinksSyncPass:
             "cites_derived": self.cites_derived,
             "inserted": self.inserted,
             "pruned": self.pruned,
-            "hidden_by_blind_gate": self.hidden_by_blind_gate.as_log_dict(),
+            "hidden_by_blind_gate": (
+                None if self.hidden_by_blind_gate is None else self.hidden_by_blind_gate.as_log_dict()
+            ),
             "skipped_reason": self.skipped_reason,
         }
 
@@ -180,9 +183,12 @@ async def run_act_links_sync_once(
         async with pool.connection() as count_conn, count_conn.transaction():
             await count_conn.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
             hidden = await read_blind_gate_drop_counts(count_conn)
-    except Exception:  # noqa: BLE001 -- writes already committed; log warning and return zero counts
+    except Exception:  # noqa: BLE001 -- writes already committed; counts are unknown, not zero
         logger.warning("act_links_blind_gate_drop_count_failed", exc_info=True)
-        hidden = BlindGateDropCounts(0, 0, 0, 0, 0, 0)
+        hidden = None
+        skipped_reason = "drop_count_read_failed"
+    else:
+        skipped_reason = None
 
     result = ActLinksSyncPass(
         run_at=instant,
@@ -191,12 +197,14 @@ async def run_act_links_sync_once(
         inserted=inserted,
         pruned=pruned,
         hidden_by_blind_gate=hidden,
+        skipped_reason=skipped_reason,
     )
     logger.info(
-        "act_links_sync_pass inserted=%d pruned=%d hidden_by_blind_gate=%s run_at=%s",
+        "act_links_sync_pass inserted=%d pruned=%d hidden_by_blind_gate=%s skipped_reason=%s run_at=%s",
         result.inserted,
         result.pruned,
-        result.hidden_by_blind_gate.as_log_dict(),
+        "unknown" if hidden is None else hidden.as_log_dict(),
+        result.skipped_reason,
         result.run_at.isoformat(),
     )
     return result

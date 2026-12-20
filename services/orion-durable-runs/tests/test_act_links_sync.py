@@ -488,4 +488,8 @@ def test_drop_count_read_failure_does_not_roll_back_committed_act_links_writes()
     res = asyncio.run(run_act_links_sync_once(db, now=now, run_prune=False))
     assert res.inserted == 1
     assert len(db.act_links) == 1
-    assert res.hidden_by_blind_gate.total == 0
+    # A failed count read is unknown, never a false zero (Orion review round 2, question 6).
+    assert res.hidden_by_blind_gate is None
+    assert res.skipped_reason == "drop_count_read_failed"
+    assert res.as_log_dict()["hidden_by_blind_gate"] is None
+    assert res.as_log_dict()["skipped_reason"] == "drop_count_read_failed"

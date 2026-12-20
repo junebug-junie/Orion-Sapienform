@@ -13,6 +13,11 @@ on:
       - "orion/curiosity/self_now_gather.py"
       - "orion/prime/state.py"
       - "services/orion-cortex-exec/app/grounding_capsule.py"
+      - "orion/curiosity/self_showing_gather.py"
+      - "orion/curiosity/tests/test_self_showing.py"
+      - "orion/substrate/tests/test_felt_state_self_definition_lane.py"
+      - "orion/hub/association.py"
+      - "services/orion-mind/app/prime_loop.py"
       - ".github/workflows/self-state-reader-tests.yml"
   push:
     branches: [main]
@@ -23,6 +28,11 @@ on:
       - "orion/curiosity/self_now_gather.py"
       - "orion/prime/state.py"
       - "services/orion-cortex-exec/app/grounding_capsule.py"
+      - "orion/curiosity/self_showing_gather.py"
+      - "orion/curiosity/tests/test_self_showing.py"
+      - "orion/substrate/tests/test_felt_state_self_definition_lane.py"
+      - "orion/hub/association.py"
+      - "services/orion-mind/app/prime_loop.py"
       - ".github/workflows/self-state-reader-tests.yml"
 
 jobs:
@@ -77,10 +87,12 @@ jobs:
             services/orion-durable-runs/requirements.txt
             requirements-dev.txt
       - name: Reader, self.now preference on a real Postgres, let-go prefix
+        shell: bash
         run: |
+          set -euo pipefail
           python -m pytest -q -p no:cacheprovider orion/self_state/tests \
             orion/curiosity/tests/test_self_showing.py \
             orion/substrate/tests/test_felt_state_self_definition_lane.py
           # The Postgres test must have run, not skipped.
           python -m pytest -q -p no:cacheprovider -rs orion/self_state/tests/test_self_state_reader_pg.py | tee /tmp/pg.txt
-          ! grep -q "SKIPPED" /tmp/pg.txt
+          if grep -Eq "SKIPPED|ERROR" /tmp/pg.txt; then echo "the Postgres test did not run"; exit 1; fi

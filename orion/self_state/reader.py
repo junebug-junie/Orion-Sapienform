@@ -113,12 +113,19 @@ def _default_database_url() -> str:
 
 
 def _read_error_kind(exc: BaseException) -> str:
-    """``permission_denied`` (SQLSTATE 42501: a missing grant), ``unreachable`` (connection or
-    driver-level failure), else ``error``."""
+    """By SQLSTATE when the server sent one: ``permission_denied`` for 42501 (no grant) and class 28
+    (bad password, no such role): a wall. ``unreachable`` for class 08, or a connection/driver failure
+    with no SQLSTATE: an outage. Anything else (a timeout, a deadlock, a shutdown) is ``error``."""
     orig = getattr(exc, "orig", None)
-    pgcode = getattr(orig, "pgcode", None) or getattr(exc, "pgcode", None) or getattr(orig, "sqlstate", None)
-    if pgcode == "42501" or "permission denied" in str(exc).lower():
-        return READ_ERROR_PERMISSION_DENIED
+    pgcode = str(
+        getattr(orig, "pgcode", None) or getattr(exc, "pgcode", None) or getattr(orig, "sqlstate", None) or ""
+    )
+    if pgcode:
+        if pgcode == "42501" or pgcode.startswith("28"):
+            return READ_ERROR_PERMISSION_DENIED
+        if pgcode.startswith("08"):
+            return READ_ERROR_UNREACHABLE
+        return READ_ERROR_OTHER
     try:
         from sqlalchemy.exc import InterfaceError, OperationalError
     except Exception:  # pragma: no cover

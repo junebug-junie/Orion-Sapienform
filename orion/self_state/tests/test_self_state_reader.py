@@ -544,6 +544,28 @@ def test_permission_denied_reads_as_a_wall_not_an_outage(caplog) -> None:
     assert cur2.definition.status_note == DEFINITION_UNREADABLE_TEXT
 
 
+@pytest.mark.parametrize(
+    ("exc_cls", "pgcode", "kind"),
+    [
+        ("OperationalError", "28P01", "permission_denied"),  # bad password: a wall, not an outage
+        ("OperationalError", "28000", "permission_denied"),  # no such role
+        ("ProgrammingError", "42501", "permission_denied"),
+        ("OperationalError", "08006", "unreachable"),
+        ("OperationalError", None, "unreachable"),
+        ("OperationalError", "57014", "error"),  # statement timeout
+        ("OperationalError", "40P01", "error"),  # deadlock
+    ],
+)
+def test_read_error_kind_by_sqlstate(exc_cls, pgcode, kind) -> None:
+    import sqlalchemy.exc as sa_exc
+
+    from orion.self_state.reader import _read_error_kind
+
+    exc = getattr(sa_exc, exc_cls)("SELECT", {}, _PgErr("server said no", pgcode))
+    assert _read_error_kind(exc) == kind
+    assert _read_error_kind(OSError(13, "Permission denied")) == "unreachable"
+
+
 def test_cached_fallback_carries_the_read_error_kind() -> None:
     from sqlalchemy.exc import ProgrammingError
 

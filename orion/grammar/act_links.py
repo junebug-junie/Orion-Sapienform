@@ -2,14 +2,17 @@
 
 Stores typed links between acts in ``act_links`` (90+ day retention):
   * ``caused``: parent act -> closed child act with ``parent_act_id`` set across two distinct
-    organs (resolved via ``actor_to_organ`` against ``config/integration/organs.yaml``) and not
-    sharing the same ``object_ref`` bookkeeping work item.
+    organs (resolved via ``actor_to_organ`` against ``config/integration/organs.yaml``).
+    Cross-organ handoffs on a shared work item (such as ``prime`` -> ``curiosity.replica.answer``
+    both operating on ``curiosity_focus:<uuid>``) remain ``caused``; same-organ bookkeeping
+    pairs (such as ``hub.chat_reply`` -> ``hub.promise`` inside ``chat``) are gated out by the
+    organ check.
     Per R13, a funded/opened act that never closed writes NO edge. An emitted ``caused`` edge
     counts toward episode size; it counts toward depth / band-reached only once taken up by a
     later act or cite from another organ.
   * ``caused_candidate``: same-organ parent->child links (e.g. ``hub.chat_reply -> hub.promise``,
-    ``prime -> prime``, ``orion.look -> orion.look_check``), same-``object_ref`` handoffs, or
-    links where either endpoint's organ is unknown.
+    ``prime -> prime``, ``orion.look -> orion.look_check``) or links where either endpoint's
+    organ is unknown.
   * ``cites``: citing act -> cited act derived from ``experience_use``, accepting only real
     ``grammar_acts.act_id`` identifiers (``^act_[0-9a-f]{8,}$``).
 
@@ -356,7 +359,6 @@ def derive_caused_links(
     taken_up_only: bool = False,
     taken_up_act_ids: Optional[frozenset[str]] = None,
     act_actors: Optional[Mapping[str, str]] = None,
-    act_object_refs: Optional[Mapping[str, str]] = None,
     actor_organ_map: Optional[Mapping[str, str]] = None,
 ) -> list[ActLinkV1]:
     """Derive ``caused`` and ``caused_candidate`` links from ``grammar_acts`` rows (R13).
@@ -366,16 +368,15 @@ def derive_caused_links(
       * Clock-expired acts (``outcome_source == "expired"``) write NO edge (never completed).
       * Self-links (``parent_act_id == act_id``) are skipped.
       * Emits ``kind="caused"`` ONLY when parent and child resolve to **distinct known organs**
-        (via ``actor_to_organ``) AND do NOT share the same non-empty ``object_ref`` bookkeeping
-        target.
+        (via ``actor_to_organ``). Cross-organ handoffs sharing a focus/work ``object_ref`` (such as
+        ``prime`` -> ``curiosity.replica.answer`` on ``curiosity_focus:<uuid>``) remain ``caused``.
       * Emits ``kind="caused_candidate"`` for same-organ pairs (e.g. ``hub.chat_reply -> hub.promise``,
-        ``prime -> prime``), same-``object_ref`` handoffs, or pairs with an unknown organ.
+        ``prime -> prime``, ``orion.look -> orion.look_check``) or pairs with an unknown organ.
       * When ``taken_up_only=True``, only ``kind == "caused"`` edges whose child ``act_id`` is in
         ``taken_up_act_ids`` are returned (R13 depth / band-reached gate).
     """
     rows = list(act_rows)
     actors: dict[str, str] = dict(act_actors or {})
-    object_refs: dict[str, str] = dict(act_object_refs or {})
     for row in rows:
         aid = str(row.get("act_id") or "").strip()
         if not aid:
@@ -383,9 +384,6 @@ def derive_caused_links(
         actor = str(row.get("actor") or "").strip()
         if actor:
             actors[aid] = actor
-        obj = str(row.get("object_ref") or "").strip()
-        if obj:
-            object_refs[aid] = obj
 
     out: list[ActLinkV1] = []
     seen: set[tuple[str, str, str]] = set()
@@ -405,11 +403,7 @@ def derive_caused_links(
         child_organ = actor_to_organ(actors.get(child_id), actor_organ_map=actor_organ_map)
         cross_organ = bool(parent_organ and child_organ and parent_organ != child_organ)
 
-        parent_obj = object_refs.get(parent_id, "")
-        child_obj = object_refs.get(child_id, "")
-        same_object_ref = bool(parent_obj and child_obj and parent_obj == child_obj)
-
-        link_kind: ActLinkKind = "caused" if (cross_organ and not same_object_ref) else "caused_candidate"
+        link_kind: ActLinkKind = "caused" if cross_organ else "caused_candidate"
 
         if taken_up_only:
             if link_kind != "caused":

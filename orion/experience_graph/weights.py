@@ -307,8 +307,11 @@ def compute_pair_weights(
         comparable **within one snapshot or across runs of the same fixed window duration**, NOT
         across mismatched window lengths (e.g., 7-day vs 180-day).
 
-    Counts unordered pairs ``(min(a, b), max(a, b))`` and per-endpoint marginals across the
-    provided edge set, skipping self-loops. Returns ``[(updated_edge, basis), ...]``.
+    Counts unordered, kind-blind pairs ``(min(a, b), max(a, b))`` and per-endpoint marginals
+    across the provided edge set, skipping self-loops. Unordered and kind-blind co-occurrence is
+    intentional: ``ExperienceGraph`` traversal is undirected, and R19 PMI measures node-pair
+    surprise across all evidence lanes (e.g. an ``about`` edge and a ``cites`` edge linking the
+    same two refs both count as co-occurrences of that pair). Returns ``[(updated_edge, basis), ...]``.
     """
     valid = [e for e in edges if e.from_ref != e.to_ref]
     total = len(valid)

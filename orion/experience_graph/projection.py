@@ -153,6 +153,31 @@ def _batches(items: Sequence[dict[str, Any]], size: int) -> Iterable[list[dict[s
         yield list(items[start : start + size])
 
 
+def falkor_memory_bytes_reader(client: Any) -> Optional[Callable[[], int]]:
+    """Build a resident-memory reader from a Redis-backed FalkorDB client, or None if unavailable.
+
+    Inspects ``client._r`` (the ``redis.Redis`` handle owned by ``RedisGraphQueryClient``) and
+    reads ``INFO memory`` -> ``used_memory_rss`` (falling back to ``used_memory``) to enforce R31.
+    """
+    redis_handle = getattr(client, "_r", None)
+    info_fn = getattr(redis_handle, "info", None)
+    if not callable(info_fn):
+        return None
+
+    def _read_bytes() -> int:
+        info = info_fn("memory")
+        if not isinstance(info, Mapping):
+            raise RuntimeError(f"expected mapping from Redis INFO memory, got {type(info).__name__}")
+        raw = info.get("used_memory_rss")
+        if raw is None:
+            raw = info.get("used_memory")
+        if raw is None:
+            raise RuntimeError("Redis INFO memory returned neither used_memory_rss nor used_memory")
+        return int(raw)
+
+    return _read_bytes
+
+
 def sync_edges_to_falkor(
     client: FalkorGraphClient,
     rows: Iterable[Mapping[str, Any]],
@@ -173,8 +198,11 @@ def sync_edges_to_falkor(
     When ``rebuild=True``, upserts every batch tagged with ``sync_generation`` FIRST and only
     prunes stale edges/nodes after all batches succeed and pass the R31 memory check. Empty valid
     input with ``rebuild=True`` fails closed without pruning.
+    When ``rebuild=True``, R31 resident-memory monitoring is mandatory: callers must pass
+    ``memory_bytes_fn`` OR pass a client exposing Redis ``INFO memory`` (``falkor_memory_bytes_reader``),
+    otherwise ``ValueError`` is raised before any query executes.
     Raises ``ValueError`` if ``graph_name`` (or the bound client) targets ``orion_substrate`` (R21).
-    Raises ``MemoryError`` if ``memory_bytes_fn`` reports growth > ``max_memory_growth_bytes`` (R31).
+    Raises ``MemoryError`` if resident memory growth exceeds ``max_memory_growth_bytes`` (R31).
     """
     target = _validate_graph_name(graph_name)
     client_graph = getattr(client, "graph_name", None) or getattr(client, "_graph_name", None)
@@ -199,7 +227,14 @@ def sync_edges_to_falkor(
             skipped_reason="feature_flag_disabled",
         )
 
-    mem_before = memory_bytes_fn() if memory_bytes_fn is not None else None
+    effective_mem_fn = memory_bytes_fn if memory_bytes_fn is not None else falkor_memory_bytes_reader(client)
+    if rebuild and effective_mem_fn is None:
+        raise ValueError(
+            "rebuild=True requires memory_bytes_fn (or a FalkorDB client exposing Redis INFO memory) "
+            "to enforce the R31 1 GiB memory-growth cap"
+        )
+
+    mem_before = effective_mem_fn() if effective_mem_fn is not None else None
 
     prepared: list[dict[str, Any]] = []
     seen = 0
@@ -217,7 +252,7 @@ def sync_edges_to_falkor(
         raise ValueError("sync_generation must be non-empty")
 
     if rebuild and not prepared:
-        mem_after = memory_bytes_fn() if memory_bytes_fn is not None else None
+        mem_after = effective_mem_fn() if effective_mem_fn is not None else None
         return ProjectionSyncResult(
             enabled=True,
             graph_name=target,
@@ -246,8 +281,8 @@ def sync_edges_to_falkor(
         client.graph_query(BATCH_UPSERT_CYPHER, {"rows": chunk, "sync_generation": gen})
         batches_run += 1
         projected += len(chunk)
-        if memory_bytes_fn is not None and mem_before is not None:
-            current = memory_bytes_fn()
+        if effective_mem_fn is not None and mem_before is not None:
+            current = effective_mem_fn()
             if current - mem_before > max_memory_growth_bytes:
                 raise MemoryError(
                     f"FalkorDB projection growth {current - mem_before} bytes exceeded "
@@ -260,7 +295,7 @@ def sync_edges_to_falkor(
         client.graph_query(PRUNE_STALE_NODES_CYPHER, {"sync_generation": gen})
         pruned_stale = True
 
-    mem_after = memory_bytes_fn() if memory_bytes_fn is not None else None
+    mem_after = effective_mem_fn() if effective_mem_fn is not None else None
     return ProjectionSyncResult(
         enabled=True,
         graph_name=target,
@@ -289,6 +324,7 @@ __all__ = [
     "ProjectionSyncResult",
     "build_batch_upsert_cypher",
     "edge_row_to_params",
+    "falkor_memory_bytes_reader",
     "is_falkor_projection_enabled",
     "sync_edges_to_falkor",
 ]

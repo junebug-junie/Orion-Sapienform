@@ -151,22 +151,22 @@ def test_act_link_v1_validation_and_utc_normalization():
         )
 
 
-def test_r13_derive_caused_links_distinguishes_caused_vs_caused_candidate_by_organ_and_object_ref():
+def test_r13_derive_caused_links_distinguishes_caused_vs_caused_candidate_by_organ():
     t0 = datetime(2026, 12, 20, 6, 0, tzinfo=timezone.utc)
     t1 = t0 + timedelta(minutes=5)
     t2 = t0 + timedelta(minutes=10)
     rows = [
-        # Root Prime act
+        # Root Prime act on a curiosity_focus work item
         {
             "act_id": "act_0000000000000001",
             "parent_act_id": None,
             "actor": "prime",
-            "object_ref": "prime_thought:t1",
+            "object_ref": "curiosity_focus:f1",
             "opened_at": t0,
             "closed_at": t0,
             "outcome_source": "producer",
         },
-        # Cross-organ child (prime -> curiosity.replica.answer) with DISTINCT object_ref -> caused!
+        # Cross-organ child (prime -> curiosity.replica.answer) with DISTINCT object_ref -> caused
         {
             "act_id": "act_0000000000000002",
             "parent_act_id": "act_0000000000000001",
@@ -176,12 +176,13 @@ def test_r13_derive_caused_links_distinguishes_caused_vs_caused_candidate_by_org
             "closed_at": t1,
             "outcome_source": "producer",
         },
-        # Cross-organ child (prime -> curiosity.replica.answer) sharing SAME object_ref -> caused_candidate
+        # Cross-organ handoff (prime -> curiosity.replica.answer) sharing curiosity_focus object_ref -> caused
+        # (matches the 24 real live prime -> curiosity.replica.answer pairs in grammar_acts)
         {
             "act_id": "act_0000000000000003",
             "parent_act_id": "act_0000000000000001",
             "actor": "curiosity.replica.answer",
-            "object_ref": "prime_thought:t1",
+            "object_ref": "curiosity_focus:f1",
             "opened_at": t0,
             "closed_at": t1,
             "outcome_source": "producer",
@@ -211,6 +212,16 @@ def test_r13_derive_caused_links_distinguishes_caused_vs_caused_candidate_by_org
             "parent_act_id": "act_0000000000000001",
             "actor": "prime",
             "object_ref": "curiosity_focus:f9",
+            "opened_at": t0,
+            "closed_at": t1,
+            "outcome_source": "producer",
+        },
+        # Unknown-organ child -> caused_candidate (fail closed)
+        {
+            "act_id": "act_0000000000000010",
+            "parent_act_id": "act_0000000000000001",
+            "actor": "mystery.actor",
+            "object_ref": "other:x",
             "opened_at": t0,
             "closed_at": t1,
             "outcome_source": "producer",
@@ -250,9 +261,10 @@ def test_r13_derive_caused_links_distinguishes_caused_vs_caused_candidate_by_org
     emitted = derive_caused_links(rows)
     assert [(l.from_act_id, l.to_act_id, l.kind) for l in emitted] == [
         ("act_0000000000000001", "act_0000000000000002", "caused"),
-        ("act_0000000000000001", "act_0000000000000003", "caused_candidate"),
+        ("act_0000000000000001", "act_0000000000000003", "caused"),
         ("act_0000000000000004", "act_0000000000000005", "caused_candidate"),
         ("act_0000000000000001", "act_0000000000000006", "caused_candidate"),
+        ("act_0000000000000001", "act_0000000000000010", "caused_candidate"),
     ]
     assert all(l.evidence_ref == f"grammar_acts:{l.to_act_id}" for l in emitted)
 

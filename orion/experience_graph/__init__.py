@@ -18,6 +18,7 @@ from orion.experience_graph.projection import (
     ProjectionSyncResult,
     build_batch_upsert_cypher,
     edge_row_to_params,
+    falkor_memory_bytes_reader,
     is_falkor_projection_enabled,
     sync_edges_to_falkor,
 )
@@ -99,6 +100,7 @@ __all__ = [
     "compute_pair_weights",
     "edge_row_to_params",
     "edge_weight",
+    "falkor_memory_bytes_reader",
     "format_ref",
     "heldout_cite_ranking",
     "hub_penalty",

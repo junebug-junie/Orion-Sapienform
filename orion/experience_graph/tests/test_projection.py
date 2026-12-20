@@ -16,6 +16,7 @@ from orion.experience_graph.projection import (
     PRUNE_STALE_NODES_CYPHER,
     build_batch_upsert_cypher,
     edge_row_to_params,
+    falkor_memory_bytes_reader,
     is_falkor_projection_enabled,
     sync_edges_to_falkor,
 )
@@ -138,6 +139,7 @@ def test_safe_rebuild_upserts_all_batches_before_pruning_stale_generation():
         ensure_index=True,
         batch_size=1,
         sync_generation="gen-42",
+        memory_bytes_fn=lambda: 1000,
     )
     assert res.enabled is True
     assert res.graph_name == "orion_experience"
@@ -170,10 +172,18 @@ def test_safe_rebuild_upserts_all_batches_before_pruning_stale_generation():
 
 
 def test_safe_rebuild_never_prunes_on_mid_batch_error_or_memory_error_or_empty_input():
+    # Rebuild without memory_bytes_fn (and without Redis _r handle) fails closed for R31
+    no_mem_client = RecordingFalkorClient()
+    with pytest.raises(ValueError, match="R31"):
+        sync_edges_to_falkor(no_mem_client, _sample_rows(), enabled=True, rebuild=True)
+    assert no_mem_client.calls == []
+
     # Mid-batch error on batch 2 -> zero delete/prune queries executed
     failing = _FailOnNthQueryClient(fail_on_call=2)
     with pytest.raises(RuntimeError, match="simulated mid-batch"):
-        sync_edges_to_falkor(failing, _sample_rows(), enabled=True, rebuild=True, batch_size=1)
+        sync_edges_to_falkor(
+            failing, _sample_rows(), enabled=True, rebuild=True, batch_size=1, memory_bytes_fn=lambda: 100
+        )
     assert all("DELETE" not in cypher for cypher, _ in failing.calls)
 
     # R31 MemoryError during rebuild -> zero delete/prune queries executed
@@ -193,11 +203,30 @@ def test_safe_rebuild_never_prunes_on_mid_batch_error_or_memory_error_or_empty_i
 
     # Empty valid input with rebuild=True fails closed without wiping the graph
     empty_client = RecordingFalkorClient()
-    res = sync_edges_to_falkor(empty_client, [], enabled=True, rebuild=True)
+    res = sync_edges_to_falkor(empty_client, [], enabled=True, rebuild=True, memory_bytes_fn=lambda: 100)
     assert res.edges_projected == 0
     assert res.pruned_stale is False
     assert res.skipped_reason == "empty_input_rebuild_refused"
     assert empty_client.calls == []
+
+
+def test_falkor_memory_bytes_reader_uses_redis_info_memory():
+    class _FakeRedis:
+        def __init__(self, payloads: list[dict[str, Any]]) -> None:
+            self._payloads = list(payloads)
+
+        def info(self, section: str = "") -> dict[str, Any]:
+            assert section == "memory"
+            return self._payloads.pop(0)
+
+    client = RecordingFalkorClient()
+    assert falkor_memory_bytes_reader(client) is None
+
+    client._r = _FakeRedis([{"used_memory_rss": 500}, {"used_memory_rss": 600}, {"used_memory": 650}])  # type: ignore[attr-defined]
+    res = sync_edges_to_falkor(client, _sample_rows(), enabled=True, rebuild=True, batch_size=10)
+    assert res.memory_before_bytes == 500
+    assert res.memory_after_bytes == 650
+    assert res.pruned_stale is True
 
 
 def test_edge_row_to_params_rejects_missing_evidence_or_kind():

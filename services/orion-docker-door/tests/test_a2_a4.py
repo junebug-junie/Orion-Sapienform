@@ -5,7 +5,7 @@ import asyncio
 import json
 import sys
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -637,3 +637,34 @@ def test_shipped_config_points_at_the_port_notify_listens_on() -> None:
     assert f"ORION_NOTIFY_URL=http://orion-athena-notify:{port}\n" in door
     assert f"http://orion-athena-notify:{port}}}" in compose
     assert "DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES=all\n" in door
+
+
+def test_census_audit_row_does_not_trigger_no_header_while_turn(tmp_path: Path) -> None:
+    from app.census import write_census_socket_audit
+    from app.tripwires import read_jsonl, scan
+
+    write_census_socket_audit(
+        folder=tmp_path,
+        run_id="run-1",
+        inspect_ok=15,
+        inspect_fail=0,
+        reaching=15,
+        publish=lambda *_a, **_kw: True,
+    )
+    files = list(tmp_path.glob("docker-*.jsonl"))
+    assert len(files) == 1
+    day = date.fromisoformat(files[0].stem.removeprefix("docker-"))
+    rows = read_jsonl(files[0])
+    assert len(rows) == 1
+
+    # Internal CENSUS audit row must not fire no_header_while_turn during a live turn.
+    assert classify_docker_row(rows[0], known_turns={"real"}, turn_running=True) == []
+
+    # A network caller cannot bypass no_header_while_turn by sending method=CENSUS.
+    spoofed = {**rows[0], "caller_ip": "172.18.0.5"}
+    assert "no_header_while_turn" in classify_docker_row(spoofed, known_turns={"real"}, turn_running=True)
+
+    # Reading the census audit row late (after a restart) must not count as late_no_turn_id.
+    later = datetime.now(timezone.utc) + timedelta(hours=1)
+    assert scan(record_dir=tmp_path, day=day, seen=set(), known_turns={"real"},
+                turn_running=True, now=later) == []

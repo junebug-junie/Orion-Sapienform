@@ -31,9 +31,9 @@ services:
       - path: .env
         required: false
     environment:
-      - RECALL_PG_DSN=${HUB_PG_DSN}
-      - POSTGRES_URI=${HUB_PG_DSN}
-      - DATABASE_URL=${HUB_PG_DSN}
+      - RECALL_PG_DSN=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
+      - POSTGRES_URI=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
+      - DATABASE_URL=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
     volumes:
       - ${HUB_RETRO_SOCKET_HOST:-/dev/null}:/run/orion-retro:ro
       - ${HUB_RETRO_AUTH_HOST:-/dev/null}:/run/orion-retro-auth:ro
@@ -359,7 +359,7 @@ services:
       - RECALL_DEFAULT_MAX_ITEMS=${RECALL_DEFAULT_MAX_ITEMS}
       - RECALL_DEFAULT_TIME_WINDOW_DAYS=${RECALL_DEFAULT_TIME_WINDOW_DAYS}
       - RECALL_DEFAULT_MODE=${RECALL_DEFAULT_MODE}
-      - RECALL_PG_DSN=${HUB_PG_DSN}
+      - RECALL_PG_DSN=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
       - GRAPHITI_ENABLED=${GRAPHITI_ENABLED:-true}
       - GRAPHITI_URL=${GRAPHITI_URL:-}
       - FALKORDB_URI=${FALKORDB_URI:-}
@@ -416,15 +416,15 @@ services:
       - AUTONOMY_GOAL_EXECUTION_ENABLED=${AUTONOMY_GOAL_EXECUTION_ENABLED:-true}
       - HUB_DOCKER_NETWORK_MODE=${HUB_DOCKER_NETWORK_MODE:-host}
       # Control-plane and Hub Postgres role (D1 swing 4: orion_hub)
-      - DATABASE_URL=${HUB_PG_DSN}
-      - POSTGRES_URI=${HUB_PG_DSN}
-      - SUBSTRATE_FELT_STATE_DATABASE_URL=${HUB_PG_DSN}
+      - DATABASE_URL=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
+      - POSTGRES_URI=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
+      - SUBSTRATE_FELT_STATE_DATABASE_URL=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
       - GRAMMAR_ATLAS_ENABLED=${GRAMMAR_ATLAS_ENABLED:-true}
       - GRAMMAR_ATLAS_POLL_INTERVAL_MS=${GRAMMAR_ATLAS_POLL_INTERVAL_MS:-3000}
-      - GRAMMAR_ATLAS_POSTGRES_URI=${HUB_PG_DSN}
+      - GRAMMAR_ATLAS_POSTGRES_URI=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
       - SUBSTRATE_LATTICE_FRESHNESS_THRESHOLD_SEC=${SUBSTRATE_LATTICE_FRESHNESS_THRESHOLD_SEC:-60}
-      - SUBSTRATE_CONTROL_PLANE_POSTGRES_URL=${HUB_PG_DSN}
-      - SUBSTRATE_POLICY_POSTGRES_URL=${HUB_PG_DSN}
+      - SUBSTRATE_CONTROL_PLANE_POSTGRES_URL=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
+      - SUBSTRATE_POLICY_POSTGRES_URL=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
       - SUBSTRATE_REVIEW_QUEUE_SQL_DB_PATH=${SUBSTRATE_REVIEW_QUEUE_SQL_DB_PATH}
       - SUBSTRATE_REVIEW_TELEMETRY_SQL_DB_PATH=${SUBSTRATE_REVIEW_TELEMETRY_SQL_DB_PATH:-}
       - SUBSTRATE_AUTONOMY_ENABLED=${SUBSTRATE_AUTONOMY_ENABLED:-true}

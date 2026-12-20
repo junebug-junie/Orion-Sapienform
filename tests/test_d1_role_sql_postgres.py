@@ -84,16 +84,16 @@ def server():
     srv.q("CREATE DATABASE conjourney", dbname=home)
     made = [*ROLES.values(), "orion_readonly"]
     try:
-        srv.q("CREATE ROLE orion_readonly NOLOGIN; CREATE SCHEMA gpu_pool")
+        srv.q("CREATE ROLE orion_readonly NOLOGIN; CREATE SCHEMA gpu_pool; CREATE SCHEMA orion_scope")
         for table in sorted({t for service in ROLES for t in grants_for(REG, service)}):
-            name = table.split(".")[1]
+            schema, name = table.split(".")
             column = "id int"
             if table in SERIAL_BY_TABLE:
                 sequence = SERIAL_BY_TABLE[table].split(".")[1]
                 column = f"{sequence.removeprefix(name + '_').removesuffix('_seq')} bigserial"
             elif name == "checkpoint_migrations":
                 column = "v int"
-            srv.q(f"CREATE VIEW {table} AS SELECT 1 AS id" if name == "durable_run_workflow"
+            srv.q(f"CREATE VIEW {table} AS SELECT 1 AS id" if name == "durable_run_workflow" or schema == "orion_scope"
                   else f"CREATE TABLE {table} ({column})")
             if name == "checkpoint_migrations":
                 srv.q(f"INSERT INTO {table} VALUES ({PINNED_CHECKPOINT_LATEST})")
@@ -155,9 +155,9 @@ def test_the_file_makes_the_role_then_repairs_grants_without_touching_the_passwo
     for sequence in sequences_for(grants):
         server.q(f"REVOKE ALL ON SEQUENCE {sequence} FROM {role}")
         lost.append(f"USAGE on sequence {sequence}")
-    if "gpu_pool" in {t.split(".")[0] for t in grants}:
-        server.q(f"REVOKE USAGE ON SCHEMA gpu_pool FROM {role}")
-        lost.append("USAGE on schema gpu_pool")
+    for schema in sorted({t.split(".")[0] for t in grants} - {"public"}):
+        server.q(f"REVOKE USAGE ON SCHEMA {schema} FROM {role}")
+        lost.append(f"USAGE on schema {schema}")
     if server.q("SELECT pg_has_role(%s, 'orion_readonly', 'MEMBER')", (role,))[0][0]:
         server.q(f"REVOKE orion_readonly FROM {role}")
         lost.append("membership in orion_readonly")

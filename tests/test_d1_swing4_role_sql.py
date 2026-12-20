@@ -215,22 +215,25 @@ def test_env_examples_name_the_role_with_an_empty_password() -> None:
 
 
 def test_compose_stops_shipping_a_superuser_default() -> None:
+    tf_ref = "${TOPIC_FOUNDRY_SERVICE_PG_DSN:?set TOPIC_FOUNDRY_SERVICE_PG_DSN in services/orion-topic-foundry/.env}"
     tf = (REPO / "services" / "orion-topic-foundry" / "docker-compose.yml").read_text(encoding="utf-8")
-    assert tf.count("TOPIC_FOUNDRY_PG_DSN=${TOPIC_FOUNDRY_SERVICE_PG_DSN}") >= 2
+    assert tf.count(f"TOPIC_FOUNDRY_PG_DSN={tf_ref}") >= 2
 
+    sw_ref = "${SQL_WRITER_PG_DSN:?set SQL_WRITER_PG_DSN in services/orion-sql-writer/.env}"
     sw = (REPO / "services" / "orion-sql-writer" / "docker-compose.yml").read_text(encoding="utf-8")
-    assert "DATABASE_URL=${SQL_WRITER_PG_DSN}" in sw
-    assert "POSTGRES_URI=${SQL_WRITER_PG_DSN}" in sw
+    assert f"DATABASE_URL={sw_ref}" in sw
+    assert f"POSTGRES_URI={sw_ref}" in sw
 
+    hub_ref = "${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}"
     hub = (REPO / "services" / "orion-hub" / "docker-compose.yml").read_text(encoding="utf-8")
     for line in (
-        "RECALL_PG_DSN=${HUB_PG_DSN}",
-        "DATABASE_URL=${HUB_PG_DSN}",
-        "POSTGRES_URI=${HUB_PG_DSN}",
-        "SUBSTRATE_FELT_STATE_DATABASE_URL=${HUB_PG_DSN}",
-        "GRAMMAR_ATLAS_POSTGRES_URI=${HUB_PG_DSN}",
-        "SUBSTRATE_CONTROL_PLANE_POSTGRES_URL=${HUB_PG_DSN}",
-        "SUBSTRATE_POLICY_POSTGRES_URL=${HUB_PG_DSN}",
+        f"RECALL_PG_DSN={hub_ref}",
+        f"DATABASE_URL={hub_ref}",
+        f"POSTGRES_URI={hub_ref}",
+        f"SUBSTRATE_FELT_STATE_DATABASE_URL={hub_ref}",
+        f"GRAMMAR_ATLAS_POSTGRES_URI={hub_ref}",
+        f"SUBSTRATE_CONTROL_PLANE_POSTGRES_URL={hub_ref}",
+        f"SUBSTRATE_POLICY_POSTGRES_URL={hub_ref}",
     ):
         assert line in hub
 
@@ -240,12 +243,26 @@ def test_compose_stops_shipping_a_superuser_default() -> None:
         assert "${POSTGRES_URI}" not in text
 
 
-def test_settings_defaults_are_not_the_superuser() -> None:
+def test_settings_defaults_are_not_the_superuser(monkeypatch) -> None:
     for rel in SETTINGS_FILES:
         text = (REPO / rel).read_text(encoding="utf-8")
         assert "postgresql://postgres:" not in text, rel
     sw = (REPO / "services/orion-sql-writer/app/settings.py").read_text(encoding="utf-8")
     assert "postgresql://orion_sql_writer:@orion-athena-sql-db:5432/conjourney" in sw
+
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "reading_reread_backfill_swing4_test",
+        REPO / "services/orion-hub/scripts/reading_reread_backfill.py",
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    for k in ("HUB_PG_DSN", "RECALL_PG_DSN", "POSTGRES_URI", "DATABASE_URL"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("HUB_PG_DSN", "postgresql://orion_hub:secret@127.0.0.1:55432/conjourney")
+    assert mod.resolve_dsn(None) == "postgresql://orion_hub:secret@127.0.0.1:55432/conjourney"
 
 
 def test_the_ceiling_is_1_and_only_root_env_example_remains() -> None:

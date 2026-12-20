@@ -169,6 +169,12 @@ Read-only live checks on conjourney (2026-12-20):
 - **SHOULD-FIX #6 (`topic-foundry` missing `lock_timeout` on `CREATE TABLE` branch + shallow `sql-writer` boot-DDL test):** Added `SET LOCAL lock_timeout` to the `CREATE TABLE` branch in `services/orion-topic-foundry/app/storage/repository.py`, added skip/create tests in `test_startup_ddl_lock.py`, and replaced the grep assertion in `tests/test_d1_swing4_boot_ddl.py` with direct runtime tests of `sql-writer`'s `_needs_create_all`.
 - **SHOULD-FIX #7 (SQLite dialect safety):** Guarded `to_regclass` probes in `orion/substrate/{mutation_queue,policy_profiles,review_queue,review_telemetry}.py` so non-Postgres dialects fall through to standard `CREATE TABLE IF NOT EXISTS`.
 - **NIT #8 (stale compose comment):** Updated the comment on `services/orion-hub/docker-compose.yml` to reflect `HUB_PG_DSN`.
+- **CI & Orion Round 1 fixes:**
+  - Removed stale `RECALL_PG_DSN` exemption from `HOST_SPECIFIC_EXAMPLE_KEYS["orion-hub"]` in `scripts/check_settings_defaults.py` (`Static repo gates`).
+  - Updated `orion/dig/tests/test_project.py::test_readonly_grant_does_not_authorize_the_step_close` for `HUB_PG_DSN` (`Dig kit`).
+  - Updated `tests/test_d1_role_sql_postgres.py` to create `SCHEMA orion_scope`, create `orion_scope.*` views, and test revoking all non-`public` schema grants (`apply` Postgres test).
+  - Hardened all three Swing 4 compose files with fail-closed `${KEY:?...}` syntax (verified with `docker compose --env-file /dev/null config`) so even a manual `docker compose up` refuses to start with an unset role DSN.
+  - Updated `services/orion-hub/scripts/reading_reread_backfill.py::resolve_dsn` to resolve `HUB_PG_DSN` first, with a unit test in `tests/test_d1_swing4_role_sql.py`.
 
 ## Restart required
 
@@ -189,4 +195,4 @@ No restart performed by this PR. After merge and Juniper's approval:
 
 ## PR link
 
-Pending draft PR creation.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5557

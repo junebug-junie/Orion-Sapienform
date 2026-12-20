@@ -899,4 +899,38 @@ def test_accept_is_advertised_only_when_a_region_finding_is_shown_and_refusals_l
     tid = rt.agenda.threads[0].thread_id
     note = notes(rt)[0]
     assert "threads not_carried_out=1" in note
-    assert f"the answer accept for thread {tid} was not carried out:" in note
+    assert f"accept {tid}: it names something that is not open there any more)" in note
+
+
+def test_multiple_thread_refusals_each_get_a_capped_slot_in_durable_act_note():
+    """Round 2 review (PR #5548 Q3): 3-5 refusals must each keep their own slot in grammar_acts.outcome_note
+    (surviving PrimeRuntime._thought_close_note's base[:500] cut), and 6+ record a +N more suffix."""
+    rt = made(TWO)
+
+    def six_refusals(system_prompt, user_prompt, **_):
+        tid = rt.agenda.threads[0].thread_id
+        return {
+            **IDLE,
+            "threads": [
+                {"thread_id": tid, "action": "accept", "reason": "looks normal"},
+                {"thread_id": tid, "action": "bogus", "reason": "try"},
+                {"thread_id": tid, "action": "stop", "reason": "halt"},
+                {"thread_id": "missing000000000", "action": "keep", "reason": "x"},
+                {"thread_id": tid, "action": "set_aside"},
+                {"thread_id": tid, "action": "split", "item_ids": []},
+            ],
+        }, None, {}
+
+    rt.llm.request_json = lambda **kw: (rt.llm.calls.append(kw), six_refusals(**kw))[1]
+    tick(rt)
+    tid = rt.agenda.threads[0].thread_id
+    note = notes(rt)[0]
+    assert "threads not_carried_out=6" in note
+    assert f"bogus {tid}: the answers are keep, set_aside, join, split, accept" in note
+    assert f"stop {tid}: it is a steer, which is a move of its own" in note
+    assert f"accept {tid}: it names something that is not open there any more" in note
+    assert "keep missing000000000: a thread it was not shown" in note
+    assert f"set_aside {tid}: set_aside needs a reason" in note
+    assert "+1 more)" in note
+    told = rt.state.recent_outcomes[-1]
+    assert "+1 more" in told and "set_aside needs a reason" in told

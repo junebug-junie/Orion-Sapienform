@@ -84,6 +84,12 @@ PRODUCTION_CALL = {
     "enable_thinking": False,
 }
 
+# The run writes this into its own `call` block. The baseline guard accepts a different value only for the
+# files in BACKFILLED_BASELINES (a call block written after the run, by hand). A file check cannot prove a
+# run happened: the receipt is the run's rows in `llm_call_usage` (route = the lane's work class).
+RECORDED_BY_RUNNER = "run_disagreement_eval.py at run time"
+BACKFILLED_BASELINES = frozenset({"2026-12-20-disagreement-chat-baseline.json"})
+
 
 class ArmBlindnessError(RuntimeError):
     """Raised if any fixture, frame, or report output contains a holdback-arm marker."""
@@ -572,6 +578,7 @@ def _run_live(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             "temperature": args.temperature,
             "max_tokens": args.max_tokens,
             "enable_thinking": False,
+            "recorded": RECORDED_BY_RUNNER,
         },
         "production_call": dict(PRODUCTION_CALL),
         "seat": seat,

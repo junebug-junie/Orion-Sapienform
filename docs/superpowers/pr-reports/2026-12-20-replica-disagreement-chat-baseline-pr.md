@@ -153,3 +153,13 @@ Answered by a keep-up run standing in for the author session.
 - Follow-ups: issue #5593 (production route, repeats, staleness), issue #5594 (scout-review frame, sampled cases), issue #5580 (passthrough skips JSON repair), issue #5592 (main red on `tests/test_d1_swing4_role_sql.py`, the one failing CI job here).
 
 Tests: `/mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest orion/curiosity/replica/tests -q` -> 30 passed. `tests/test_no_personal_terms.py` -> 7 passed. `run_disagreement_eval.py --offline` -> 16/16.
+
+## Review round 2 (Orion), keep-up run
+
+Answered by an unattended keep-up run standing in for the author session.
+
+- The d1 swing-4 role SQL came in through a merge of `fix/d1-swing4-act-links-grants`. That branch merged to main as PR #5602, and this branch now has origin/main merged in, so the diff against main is the 6 eval files again.
+- The runner stamps `call.recorded` (`RECORDED_BY_RUNNER`). The guard accepts a back-filled call block only for a file in `BACKFILLED_BASELINES`, and requires `finish_reason` and the whole `raw_text` on every failed case of any other file. The guard checks were moved into `check_baseline()`, and a new test shows a copied back-filled block and an unattributed parse failure are both refused.
+- `baselines/README.md` now says a 1.0 here is not the step 7b precondition, and records the usage-table evidence for the one failed parse (74 completion tokens, not cut at 500).
+- Filed issue #5606 (15 usage rows for 16 calls; `holder=http:openai` on `operator_chat`) and issue #5607 (the replica has written no act since 2026-12-16 10:10 UTC).
+- Still owed: a re-run on `--lane chat` with the stamped runner (issue #5563), the production-path run (issue #5593).

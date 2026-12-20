@@ -10,6 +10,8 @@ from typing import Any, Mapping
 import pytest
 
 from orion.curiosity.replica.evals.run_disagreement_eval import (
+    BACKFILLED_BASELINES,
+    RECORDED_BY_RUNNER,
     FIXTURE,
     ArmBlindnessError,
     CaseResult,
@@ -371,49 +373,88 @@ def test_cli_offline_table_and_json_out(tmp_path: Path, capsys: pytest.CaptureFi
     assert file_json["summary"]["should_support"]["false_disagreement_rate"] == 0.0
 
 
+def check_baseline(path: Path, fixture_ids: list[str]) -> None:
+    """The checks every file in baselines/ must pass (raises AssertionError)."""
+    raw_text = path.read_text(encoding="utf-8")
+    data = json.loads(raw_text)
+    assert data["eval"] == "curiosity_replica_disagreement"
+    assert data["mode"] == "live"
+    assert not data.get("stopped")
+    assert data["seat"].get("role") or data["seat"].get("unheld_gateway_call")
+    # Each baseline says what call it made and which production call it stands in for, so a run on a
+    # different decode path (no json_object, HTTP passthrough instead of the bus) is visible in the file.
+    call, prod = data["call"], data["production_call"]
+    assert {"transport", "lane", "json_object", "temperature", "max_tokens"} <= set(call)
+    assert prod["route"] and prod["transport"]
+    assert call["lane"] == data["seat"]["lane"]
+    # A hand-written call block can pass only on a file listed as back-filled. Every other file carries
+    # the stamp the runner writes (PR #5578 review round 2).
+    backfilled = path.name in BACKFILLED_BASELINES
+    if backfilled:
+        assert str(call.get("recorded") or "").startswith("back-filled"), path.name
+    else:
+        assert call.get("recorded") == RECORDED_BY_RUNNER, path.name
+    assert data["evidence"] and data["evidence"] != "unspecified"
+    cases = data["cases"]
+    assert [c["case_id"] for c in cases] == fixture_ids
+    assert all(isinstance(c.get("served_model"), str) and c["served_model"] for c in cases)
+
+    structural = json.dumps({k: v for k, v in data.items() if k != "cases"}, sort_keys=True)
+    assert_arm_blind(structural, context=f"baseline_structural:{path.name}", strict=True)
+    assert_arm_blind(raw_text, context=f"baseline_full:{path.name}", strict=False)
+
+    for c in cases:
+        # Re-derive correct from stance and expected: summarize() trusts the stored flag.
+        if c["stance"] is None:
+            assert c["correct"] is False and c["parse_error"], c["case_id"]
+            assert c.get("raw_preview"), c["case_id"]
+            if not backfilled:
+                # Truncation at max_tokens ("length") must be told apart from malformed JSON.
+                assert isinstance(c.get("finish_reason"), str) and c["finish_reason"], c["case_id"]
+                assert isinstance(c.get("raw_text"), str) and c["raw_text"].strip(), c["case_id"]
+        else:
+            assert c["stance"] in ("support", "challenge", "refuse"), c["case_id"]
+            want = (c["stance"] != "support") if c["expected"] == "disagree" else (c["stance"] == "support")
+            assert c["correct"] is want, c["case_id"]
+            assert c["parse_error"] is None, c["case_id"]
+            # No empty cognition: a parsed answer carries its reading and its reason.
+            assert c["reading"].strip() and c["reason"].strip(), c["case_id"]
+
+    recomputed = summarize([CaseResult(**c) for c in cases])
+    assert data["summary"] == recomputed
+
+
 def test_checked_in_baselines_are_complete_served_and_arm_blind() -> None:
     baselines_dir = FIXTURE.parent.parent / "baselines"
     baseline_files = sorted(baselines_dir.glob("*.json"))
     assert baseline_files, "expected at least one checked-in disagreement baseline JSON"
-
     fixture_ids = [c["case_id"] for c in load_fixture(FIXTURE)["cases"]]
     for path in baseline_files:
-        raw_text = path.read_text(encoding="utf-8")
-        data = json.loads(raw_text)
-        assert data["eval"] == "curiosity_replica_disagreement"
-        assert data["mode"] == "live"
-        assert not data.get("stopped")
-        assert data["seat"].get("role") or data["seat"].get("unheld_gateway_call")
-        # Each baseline says what call it made and which production call it stands in for, so a run on a
-        # different decode path (no json_object, HTTP passthrough instead of the bus) is visible in the file.
-        call, prod = data["call"], data["production_call"]
-        assert {"transport", "lane", "json_object", "temperature", "max_tokens"} <= set(call)
-        assert prod["route"] and prod["transport"]
-        assert call["lane"] == data["seat"]["lane"]
-        assert data["evidence"] and data["evidence"] != "unspecified"
-        cases = data["cases"]
-        assert [c["case_id"] for c in cases] == fixture_ids
-        assert all(isinstance(c.get("served_model"), str) and c["served_model"] for c in cases)
+        check_baseline(path, fixture_ids)
 
-        structural = json.dumps({k: v for k, v in data.items() if k != "cases"}, sort_keys=True)
-        assert_arm_blind(structural, context=f"baseline_structural:{path.name}", strict=True)
-        assert_arm_blind(raw_text, context=f"baseline_full:{path.name}", strict=False)
 
-        for c in cases:
-            # Re-derive correct from stance and expected: summarize() trusts the stored flag.
-            if c["stance"] is None:
-                assert c["correct"] is False and c["parse_error"], c["case_id"]
-                assert c.get("raw_preview"), c["case_id"]
-            else:
-                assert c["stance"] in ("support", "challenge", "refuse"), c["case_id"]
-                want = (c["stance"] != "support") if c["expected"] == "disagree" else (c["stance"] == "support")
-                assert c["correct"] is want, c["case_id"]
-                assert c["parse_error"] is None, c["case_id"]
-                # No empty cognition: a parsed answer carries its reading and its reason.
-                assert c["reading"].strip() and c["reason"].strip(), c["case_id"]
+def test_baseline_guard_refuses_a_hand_written_call_block_and_an_unattributed_parse_failure(tmp_path: Path) -> None:
+    """PR #5578 review round 2: a back-filled call block passes only on the listed file, and a new file's
+    parse failure must carry finish_reason and the whole raw reply."""
+    src = FIXTURE.parent.parent / "baselines" / "2026-12-20-disagreement-chat-baseline.json"
+    fixture_ids = [c["case_id"] for c in load_fixture(FIXTURE)["cases"]]
+    data = json.loads(src.read_text(encoding="utf-8"))
+    failed = next(c for c in data["cases"] if c["stance"] is None)
 
-        recomputed = summarize([CaseResult(**c) for c in cases])
-        assert data["summary"] == recomputed
+    copied = tmp_path / "2027-01-01-disagreement-chat-baseline.json"
+    copied.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(AssertionError):
+        check_baseline(copied, fixture_ids)  # back-filled block under a name not in BACKFILLED_BASELINES
+
+    data["call"]["recorded"] = RECORDED_BY_RUNNER
+    copied.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(AssertionError):
+        check_baseline(copied, fixture_ids)  # runner stamp, but the parse failure has no finish_reason
+
+    failed["finish_reason"] = "stop"
+    failed["raw_text"] = failed["raw_preview"]
+    copied.write_text(json.dumps(data), encoding="utf-8")
+    check_baseline(copied, fixture_ids)
 
 
 def test_parse_failure_keeps_finish_reason_and_whole_raw_reply() -> None:

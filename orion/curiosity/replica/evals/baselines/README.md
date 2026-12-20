@@ -13,6 +13,20 @@ Each JSON file here is one live run of `run_disagreement_eval.py`. `test_checked
 
 Read `disagreement_rate_parsed` and `false_disagreement_rate_parsed` for judgment, with `parse_errors` beside them. The unparsed rates count a serialization failure as a miss, so they move when the gateway's JSON handling changes.
 
+## Not the step 7b precondition
+
+A `disagreement_rate_parsed` of 1.0 here does not show that a replicant can disagree in the sense design step 7b (issue #5159) needs before replicant review of scout findings is turned on. The frames are authored, the cases are reply-frame cases, there is one draw per case and the run is off the production decode path. Step 7b needs its own frame and sampled cases (issue #5594) and a production-path run (issue #5593).
+
+## Where a call block comes from
+
+The runner writes `call.recorded = "run_disagreement_eval.py at run time"`. The guard accepts any other value only for a file named in `BACKFILLED_BASELINES` in `run_disagreement_eval.py`, and that value must start with `back-filled`. A file check cannot prove a run happened. The receipt is the run's rows in `llm_call_usage` (route = the lane's work class, for example `operator_chat` for `--lane chat`).
+
 ## A failed parse
 
-`finish_reason` and the whole `raw_text` are kept on a failed case, so truncation at `max_tokens` (`length`) can be told from malformed JSON. Files written before that field existed have `null` there.
+`finish_reason` and the whole `raw_text` are kept on a failed case, so truncation at `max_tokens` (`length`) can be told from malformed JSON. The guard requires both on every failed case, except in a back-filled file, which predates the fields and has `null` there.
+
+`2026-12-20-disagreement-chat-baseline.json` is the one back-filled file. Its failed case, `already_answered_dream_gap`, was not cut at the cap. Its usage row (matched by end time, about 0.35 s before each case's end) is 2026-12-20 21:08:02.22 UTC, `served`, 74 completion tokens against `max_tokens=500`. The run left 15 usage rows for 16 cases. The missing row is the first case's (`already_answered_edgeless_wp_read`, ended about 21:07:59.96), which parsed. Rerun:
+
+```
+python3 scripts/orion_sql_read.py "SELECT recorded_at, outcome, prompt_tokens, completion_tokens, duration_ms, served_by FROM llm_call_usage WHERE recorded_at BETWEEN '2026-12-20 21:07:30+00' AND '2026-12-20 21:09:30+00' AND route='operator_chat' ORDER BY recorded_at"
+```

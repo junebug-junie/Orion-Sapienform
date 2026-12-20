@@ -50,6 +50,8 @@ class LaneSpec:
     # When set, a row older than max_age is not silently dropped: ctx[stale_ctx_key] gets
     # {"age_days": <float>} so the turn can say the row was stale, not absent (voice note).
     stale_ctx_key: str | None = None
+    # Optional custom ORDER BY clause (no leading `ORDER BY`). Defaults to `{ts_col} DESC`.
+    order_by_sql: str | None = None
 
 
 LATEST_REVERIE_QUESTION_CTX_KEY = "latest_reverie_question"
@@ -124,6 +126,9 @@ _LANES: tuple[LaneSpec, ...] = (
         max_age_sec=30 * 86400,
         where_sql="concept_id = 'self:definition' AND produced_by = 'curiosity_self_inquiry'",
         cache_ttl_sec=300,
+        # Evolving self Patch 1: once any self.now row exists (change_note IS NOT NULL),
+        # prefer it over pre-split anatomy.made_of rows (change_note IS NULL).
+        order_by_sql="(change_note IS NOT NULL) DESC, created_at DESC",
     ),
     # Orion's core page "who Juniper is to me" (orion/memory/pages/juniper.py), folded nightly by
     # orion-durable-runs. Read by cortex-exec's grounding capsule (core_pages) into the harness
@@ -434,11 +439,12 @@ class SubstrateFeltStateReader:
             return None
         if lane.projection_id is None:
             where = f"WHERE {lane.where_sql} " if lane.where_sql else ""
+            order_by = lane.order_by_sql or f"{lane.ts_col} DESC"
             query = text(
                 f"SELECT {lane.payload_col} AS payload, {lane.ts_col} AS ts "
                 f"FROM {lane.table} "
                 f"{where}"
-                f"ORDER BY {lane.ts_col} DESC LIMIT 1"
+                f"ORDER BY {order_by} LIMIT 1"
             )
             params: dict[str, Any] = {}
         else:

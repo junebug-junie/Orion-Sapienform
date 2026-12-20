@@ -56,7 +56,7 @@ ORDER BY CASE WHEN verb = 'predict' THEN closed_at ELSE opened_at END, act_id
 SELF_DESCRIPTION_SQL = """
 SELECT version, created_at, content FROM self_concept_history
 WHERE concept_id = 'self:definition' AND created_at < $1
-ORDER BY version DESC LIMIT 50
+ORDER BY (change_note IS NOT NULL) DESC, created_at DESC LIMIT 50
 """
 
 # Prime still reads how old questions ended in later thoughts ("what happened to your earlier moves"), so this filter is the

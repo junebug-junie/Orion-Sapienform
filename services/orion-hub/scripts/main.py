@@ -828,6 +828,7 @@ async def startup_event():
                 self_lived_weight=settings.HUB_CURIOSITY_SELF_LIVED_WEIGHT,
                 self_pinned_floor_days=settings.HUB_CURIOSITY_SELF_PINNED_FLOOR_DAYS,
                 voice_mirror_enabled=settings.HUB_CURIOSITY_VOICE_MIRROR_ENABLED,
+                self_now_enabled=settings.HUB_CURIOSITY_SELF_NOW_ENABLED,
                 self_naming_enabled=settings.HUB_CURIOSITY_SELF_NAMING_ENABLED,
                 self_naming_daily_cap=settings.HUB_CURIOSITY_SELF_NAMING_DAILY_CAP,
                 self_gist_enabled=settings.HUB_CURIOSITY_SELF_GIST_ENABLED,

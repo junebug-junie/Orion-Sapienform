@@ -47,7 +47,9 @@ class _FakeConn:
             return self.lived
         if "self_concept_history" in sql:
             assert args[0] == SELF_DEFINITION_CONCEPT_ID
-            assert "ORDER BY created_at DESC" in sql, "current must be created_at, not version -- see review finding"
+            assert "ORDER BY (change_note IS NOT NULL) DESC, created_at DESC" in sql, (
+                "current prefers self.now rows (change_note IS NOT NULL), then created_at DESC, not version"
+            )
             return self.history
         if "journal_entries" in sql:
             assert args[0] == SELF_INQUIRY_JOURNAL_TITLE

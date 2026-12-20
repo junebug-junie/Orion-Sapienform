@@ -21,7 +21,8 @@ MIGRATIONS = [REPO / p for p in (
     "services/orion-sql-db/manual_migration_curiosity_self_question_door_v1.sql",  # twice: changes nothing
     "services/orion-sql-db/manual_migration_curiosity_focus_request_v1.sql",
     "services/orion-sql-db/manual_migration_curiosity_focus_request_refs_v1.sql",
-    "services/orion-sql-db/manual_migration_curiosity_focus_request_refused_v1.sql")]
+    "services/orion-sql-db/manual_migration_curiosity_focus_request_refused_v1.sql",
+    "services/orion-sql-db/manual_migration_evolving_self_patch1_v1.sql")]
 NOW = datetime(2026, 11, 25, 12, 0, tzinfo=timezone.utc)
 
 
@@ -41,6 +42,8 @@ async def test_the_door_round_trips_in_real_sql() -> None:
         pool = await asyncpg.create_pool(DSN, min_size=1, max_size=3, server_settings={"search_path": schema})
         try:
             async with pool.acquire() as conn:
+                # manual_migration_evolving_self_patch1_v1.sql adds columns to both tables.
+                await conn.execute("CREATE TABLE IF NOT EXISTS self_concept_history (entry_id text PRIMARY KEY)")
                 for m in MIGRATIONS:
                     await conn.execute(m.read_text())
 
@@ -48,7 +51,7 @@ async def test_the_door_round_trips_in_real_sql() -> None:
                     return dict(await conn.fetchrow("SELECT * FROM curiosity_self_questions WHERE question_id = $1", qid))
 
                 # Juniper's seed row: no door. A mint on her id never rewrites it.
-                await conn.execute(UPSERT_SEED_SQL, "lived.who_matters", "Who matters?", "lived", True, "juniper")
+                await conn.execute(UPSERT_SEED_SQL, "lived.who_matters", "Who matters?", "lived", True, "juniper", None)
                 await conn.execute(UPSERT_MINT_SQL, "lived.who_matters", "Orion's words", "lived", False)
                 j = await row("lived.who_matters")
                 assert (j["text"], j["minted_by"], j["door"]) == ("Who matters?", "juniper", None)

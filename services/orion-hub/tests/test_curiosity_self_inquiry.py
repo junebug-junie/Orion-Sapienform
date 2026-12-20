@@ -28,9 +28,11 @@ import pytest
 from orion.core.bus.bus_schemas import ServiceRef
 from orion.curiosity.journal import build_investigation_journal_entry, MaterialCounts
 from orion.curiosity.self_inquiry import (
+    LATEST_BODY_SELF_DEFINITION_CYPHER,
     LATEST_SELF_DEFINITION_CYPHER,
     LINE_SELF_INQUIRY,
     LIVE_SELF_PRIORS_CYPHER,
+    SELF_BODY_CONCEPT_ID,
     SELF_CONCEPT_ID,
     SELF_DEFINITION_PRODUCER,
     SELF_INQUIRY_PG_TABLES,
@@ -461,7 +463,7 @@ def test_a_definition_with_evidence_is_mirrored_with_the_next_version() -> None:
     mirrored = _mirrors(bus)
     assert len(mirrored) == 1
     payload = mirrored[0][1].payload
-    assert payload["concept_id"] == SELF_CONCEPT_ID
+    assert payload["concept_id"] == SELF_BODY_CONCEPT_ID
     assert payload["produced_by"] == SELF_DEFINITION_PRODUCER
     assert payload["version"] == 3, "MAX(version)+1 from the real table, not a guess"
     assert payload["content"] == "I am a mesh of services."
@@ -523,7 +525,7 @@ def test_the_self_run_reads_only_self_priors_and_the_latest_definition() -> None
     loop = _self_loop(bus, reader=reader, conn=_GrantConn(), kickoff_via_cortex=False)
     assert asyncio.run(loop.tick_self_inquiry()) is None
     assert any("p.line = 'self'" in q for q in reader.queries)
-    assert LATEST_SELF_DEFINITION_CYPHER in reader.queries
+    assert LATEST_BODY_SELF_DEFINITION_CYPHER in reader.queries
     from orion.curiosity.self_inquiry import SELF_COUNTS_CYPHER
 
     assert SELF_COUNTS_CYPHER in reader.queries, "the prompt's live_total is the self line's"
@@ -1085,3 +1087,596 @@ def test_self_inquiry_outcomes_off_writes_no_decision_row() -> None:
                       self_inquiry_outcomes_enabled=False)
     assert asyncio.run(loop.tick_self_inquiry()) is None
     assert _decision_rows(conn) == []
+
+
+# --- self.now ("Who am I now?") mirroring & cite checks (Patch 1) -------------
+
+
+class _SelfNowConn(_GrantConn):
+    """Extends _GrantConn with cite-check and self.now prior lookup responses."""
+
+    def __init__(
+        self,
+        *,
+        valid_cites: dict[str, list[dict]] | None = None,
+        fail_cites: bool = False,
+        last_self_now: dict | None = None,
+        **kw,
+    ) -> None:
+        super().__init__(**kw)
+        self.valid_cites = valid_cites or {}
+        self.fail_cites = fail_cites
+        self.last_self_now = last_self_now
+
+    async def fetch(self, sql, *args):
+        from orion.curiosity.self_now_cites import DAY_CORRECTION_GRANTED_SQL
+        from orion.curiosity.self_now_gather import LAST_SELF_NOW_VERSION_SQL
+
+        if sql == LAST_SELF_NOW_VERSION_SQL:
+            return [self.last_self_now] if self.last_self_now else []
+        if sql == DAY_CORRECTION_GRANTED_SQL:
+            return [{"readable": False}]
+        if (
+            "FROM grammar_acts" in sql
+            or "FROM personality_choice" in sql
+            or "FROM chat_history_log" in sql
+            or "FROM self_concept_history WHERE entry_id" in sql
+            or "FROM orion_day_correction" in sql
+        ):
+            if self.fail_cites:
+                raise ConnectionError("postgres down during cite check")
+            key = str(args[0]) if args else ""
+            return list(self.valid_cites.get(key, []))
+        return await super().fetch(sql, *args)
+
+
+def test_self_now_durable_finish_mirrors_to_self_definition_with_change_note() -> None:
+    bus = _FakeBus()
+    conn = _SelfNowConn(valid_cites={"act-1": [{"ok": 1}]})
+    conn.entries = {"self-definition:priornow01": "Earlier self.now answer."}
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=conn, kickoff_via_cortex=True, self_now_enabled=True)
+    sd = SelfDefinition(
+        RUN,
+        "Who I am now after acting on act-1.",
+        ["grammar_acts:act-1", "a plain note"],
+        question_id="self.now",
+        change_note="shifted after act-1",
+    )
+    _deliver(
+        loop,
+        _finish_event(
+            RUN,
+            {
+                "line": "self_inquiry",
+                "self_question_family": "anatomy",
+                "self_question_id": "self.now",
+                "self_definition": self_definition_to_detail(sd),
+                "rendered_prior_run_id": "priornow01",
+                "reach_out": False,
+            },
+        ),
+    )
+    mirrored = _mirrors(bus)
+    assert len(mirrored) == 1
+    payload = mirrored[0][1].payload
+    assert payload["concept_id"] == SELF_CONCEPT_ID
+    assert payload["entry_id"] == f"self-definition:{RUN}"
+    assert payload["change_note"] == "shifted after act-1"
+    assert payload["retest_outcome"] == "moved"
+    assert payload["prior_entry_id"] == "self-definition:priornow01"
+    assert "grammar_acts:act-1" in payload["evidence_refs"]
+    assert "a plain note" in payload["evidence_refs"]
+
+
+def test_self_now_still_stands_copies_prior_without_needing_cite() -> None:
+    bus = _FakeBus()
+    conn = _SelfNowConn()
+    conn.entries = {"self-definition:priornow01": "Earlier self.now answer."}
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=conn, kickoff_via_cortex=True, self_now_enabled=True)
+    sd = SelfDefinition(RUN, "", [], question_id="self.now", still_stands=True, change_note="holds steady")
+    _deliver(
+        loop,
+        _finish_event(
+            RUN,
+            {
+                "line": "self_inquiry",
+                "self_question_family": "anatomy",
+                "self_question_id": "self.now",
+                "self_definition": self_definition_to_detail(sd),
+                "rendered_prior_run_id": "priornow01",
+                "reach_out": False,
+            },
+        ),
+    )
+    mirrored = _mirrors(bus)
+    assert len(mirrored) == 1
+    payload = mirrored[0][1].payload
+    assert payload["concept_id"] == SELF_CONCEPT_ID
+    assert payload["content"] == "Earlier self.now answer."
+    assert payload["retest_outcome"] == "unchanged"
+    assert payload["change_note"] == "holds steady"
+
+
+def test_self_now_own_words_only_is_refused_and_records_refusal_note(caplog) -> None:
+    bus = _FakeBus()
+    conn = _SelfNowConn(valid_cites={"chat-o": [{"ok": 1}]})
+    conn.entries = {"self-definition:priornow01": "Earlier self.now answer."}
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=conn, kickoff_via_cortex=True, self_now_enabled=True)
+    sd = SelfDefinition(
+        RUN,
+        "I feel totally different now.",
+        ["chat_orion:chat-o"],
+        question_id="self.now",
+        change_note="self-cited only",
+    )
+    with caplog.at_level("INFO"):
+        _deliver(
+            loop,
+            _finish_event(
+                RUN,
+                {
+                    "line": "self_inquiry",
+                    "self_question_family": "anatomy",
+                    "self_question_id": "self.now",
+                    "self_definition": self_definition_to_detail(sd),
+                    "rendered_prior_run_id": "priornow01",
+                    "reach_out": False,
+                },
+            ),
+        )
+    assert _mirrors(bus) == []
+    assert "reason=no_independent_cite" in caplog.text
+    note = asyncio.run(loop._read_self_now_refusal_note())
+    assert note and "not your own prose" in note
+
+
+def test_self_now_db_failure_marks_could_not_be_checked_not_no_evidence(caplog) -> None:
+    bus = _FakeBus()
+    conn = _SelfNowConn(fail_cites=True)
+    conn.entries = {"self-definition:priornow01": "Earlier self.now answer."}
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=conn, kickoff_via_cortex=True, self_now_enabled=True)
+    sd = SelfDefinition(
+        RUN,
+        "New self.now words.",
+        ["grammar_acts:act-1"],
+        question_id="self.now",
+        change_note="db failed",
+    )
+    with caplog.at_level("INFO"):
+        _deliver(
+            loop,
+            _finish_event(
+                RUN,
+                {
+                    "line": "self_inquiry",
+                    "self_question_family": "anatomy",
+                    "self_question_id": "self.now",
+                    "self_definition": self_definition_to_detail(sd),
+                    "rendered_prior_run_id": "priornow01",
+                    "reach_out": False,
+                },
+            ),
+        )
+    assert _mirrors(bus) == []
+    assert "reason=could_not_be_checked" in caplog.text
+    assert "reason=no_evidence" not in caplog.text
+    assert "reason=no_independent_cite" not in caplog.text
+    note = asyncio.run(loop._read_self_now_refusal_note())
+    assert note and "could not be checked" in note
+
+
+def test_self_now_pool_gate_enforces_switch_cooldown_freshness_and_db_fail_closed() -> None:
+    from datetime import timedelta
+    from orion.curiosity.self_question_pool import SelfQuestion
+
+    now = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
+    sn_ready = SelfQuestion(
+        "self.now", "Who am I now?", "anatomy", True, "juniper", "open", 1,
+        now - timedelta(hours=30), words_by="orion",
+    )
+    sn_soon = SelfQuestion(
+        "self.now", "Who am I now?", "anatomy", True, "juniper", "open", 1,
+        now - timedelta(hours=6), words_by="orion",
+    )
+    anat = SelfQuestion(
+        "anatomy.made_of", STANDING_QUESTION, "anatomy", True, "juniper", "open", 1,
+        now - timedelta(hours=30), words_by="juniper",
+    )
+
+    # 1. Switch off -> excluded.
+    loop_off = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=_SelfNowConn(), self_now_enabled=False)
+    assert [q.question_id for q in asyncio.run(loop_off._self_now_pool([sn_ready, anat], now=now))] == ["anatomy.made_of"]
+
+    # 2. < 24h cooldown -> excluded without DB hit.
+    loop_on = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=_SelfNowConn(), self_now_enabled=True)
+    assert [q.question_id for q in asyncio.run(loop_on._self_now_pool([sn_soon, anat], now=now))] == ["anatomy.made_of"]
+
+    # 3. Prior self.now exists, no fresh material -> excluded.
+    old_ver = now - timedelta(hours=30)
+
+    class _FreshConn(_SelfNowConn):
+        def __init__(self, *, fresh_ts, raise_err=False, **kw):
+            super().__init__(**kw)
+            self.fresh_ts = fresh_ts
+            self.raise_err = raise_err
+
+        async def fetch(self, sql, *args):
+            if self.raise_err:
+                raise ConnectionError("db error")
+            if "AS ts FROM" in sql:
+                return [{"ts": self.fresh_ts}]
+            return await super().fetch(sql, *args)
+
+    c_stale = _FreshConn(fresh_ts=old_ver, last_self_now={"entry_id": "self-definition:old", "created_at": old_ver})
+    loop_stale = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=c_stale, self_now_enabled=True)
+    assert [q.question_id for q in asyncio.run(loop_stale._self_now_pool([sn_ready, anat], now=now))] == ["anatomy.made_of"]
+
+    # 4. Prior self.now exists AND fresh material -> included.
+    c_fresh = _FreshConn(fresh_ts=old_ver + timedelta(minutes=10), last_self_now={"entry_id": "self-definition:old", "created_at": old_ver})
+    loop_fresh = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=c_fresh, self_now_enabled=True)
+    assert [q.question_id for q in asyncio.run(loop_fresh._self_now_pool([sn_ready, anat], now=now))] == ["self.now", "anatomy.made_of"]
+
+    # 5. DB error -> fails closed (excluded).
+    c_err = _FreshConn(fresh_ts=None, raise_err=True)
+    loop_err = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=c_err, self_now_enabled=True)
+    assert [q.question_id for q in asyncio.run(loop_err._self_now_pool([sn_ready, anat], now=now))] == ["anatomy.made_of"]
+
+
+def test_self_now_split_mirror_and_transient_prior_error_never_fakes_split(caplog) -> None:
+    from orion.curiosity.self_inquiry import split_change_note
+
+    # Real split: no rendered prior and Postgres confirms no prior self.now row -> split_change_note.
+    bus = _FakeBus()
+    conn = _SelfNowConn(valid_cites={"act-1": [{"ok": 1}]}, last_self_now=None)
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=conn, kickoff_via_cortex=True, self_now_enabled=True)
+    sd = SelfDefinition(RUN, "First self.now answer.", ["grammar_acts:act-1"], question_id="self.now", change_note="my note")
+    _deliver(
+        loop,
+        _finish_event(
+            RUN,
+            {
+                "line": "self_inquiry",
+                "self_question_family": "anatomy",
+                "self_question_id": "self.now",
+                "self_definition": self_definition_to_detail(sd),
+                "reach_out": False,
+            },
+        ),
+    )
+    mirrored = _mirrors(bus)
+    assert len(mirrored) == 1
+    payload = mirrored[0][1].payload
+    assert payload["retest_outcome"] == "no_prior"
+    assert "prior_entry_id" not in payload
+    assert payload["change_note"] == split_change_note(3)
+
+    # Kickoff failed to read previous (no rendered_prior_run_id), BUT Postgres already has a self.now row:
+    # must NOT overwrite Orion's change_note with split_change_note or emit no_prior.
+    bus2 = _FakeBus()
+    conn2 = _SelfNowConn(
+        valid_cites={"act-1": [{"ok": 1}]},
+        last_self_now={"entry_id": "self-definition:existingnow1", "created_at": datetime.now(timezone.utc)},
+    )
+    loop2 = _self_loop(bus2, reader=_DefinitionReader(), conn=conn2, kickoff_via_cortex=True, self_now_enabled=True)
+    _deliver(
+        loop2,
+        _finish_event(
+            RUN,
+            {
+                "line": "self_inquiry",
+                "self_question_family": "anatomy",
+                "self_question_id": "self.now",
+                "self_definition": self_definition_to_detail(sd),
+                "reach_out": False,
+            },
+        ),
+    )
+    p2 = _mirrors(bus2)[0][1].payload
+    assert p2["prior_entry_id"] == "self-definition:existingnow1"
+    assert p2["retest_outcome"] == "unreadable"
+    assert p2["change_note"] == "my note"
+
+    # Transient DB error during prior lookup -> could_not_be_checked, NEVER fake split!
+    class _PriorErrorConn(_SelfNowConn):
+        async def fetchval(self, sql, *args):
+            if "WHERE entry_id" in sql:
+                raise ConnectionError("transient prior read failure")
+            return await super().fetchval(sql, *args)
+
+    bus3 = _FakeBus()
+    loop3 = _self_loop(bus3, reader=_DefinitionReader(), conn=_PriorErrorConn(valid_cites={"act-1": [{"ok": 1}]}),
+                       kickoff_via_cortex=True, self_now_enabled=True)
+    with caplog.at_level("WARNING"):
+        _deliver(
+            loop3,
+            _finish_event(
+                RUN,
+                {
+                    "line": "self_inquiry",
+                    "self_question_family": "anatomy",
+                    "self_question_id": "self.now",
+                    "self_definition": self_definition_to_detail(sd),
+                    "rendered_prior_run_id": "priornow01",
+                    "reach_out": False,
+                },
+            ),
+        )
+    assert _mirrors(bus3) == []
+    assert "reason=could_not_be_checked" in caplog.text
+
+
+def test_self_now_row4_disagreement_publishes_with_cite_and_refuses_without() -> None:
+    # With independent cite: publishes as moved AND records disagreement note.
+    bus = _FakeBus()
+    conn = _SelfNowConn(valid_cites={"act-1": [{"ok": 1}]})
+    conn.entries = {"self-definition:priornow01": "Earlier words."}
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=conn, kickoff_via_cortex=True, self_now_enabled=True)
+    sd = SelfDefinition(RUN, "Changed words.", ["grammar_acts:act-1"], question_id="self.now", still_stands=True, change_note="note")
+    _deliver(
+        loop,
+        _finish_event(
+            RUN,
+            {
+                "line": "self_inquiry",
+                "self_question_family": "anatomy",
+                "self_question_id": "self.now",
+                "self_definition": self_definition_to_detail(sd),
+                "rendered_prior_run_id": "priornow01",
+                "reach_out": False,
+            },
+        ),
+    )
+    assert len(_mirrors(bus)) == 1
+    assert _mirrors(bus)[0][1].payload["retest_outcome"] == "moved"
+    assert "still_stands=true" in asyncio.run(loop._read_self_now_refusal_note())
+
+    # Without independent cite: refused, disagreement explained in note.
+    bus2 = _FakeBus()
+    conn2 = _SelfNowConn()
+    conn2.entries = {"self-definition:priornow01": "Earlier words."}
+    loop2 = _self_loop(bus2, reader=_DefinitionReader(), conn=conn2, kickoff_via_cortex=True, self_now_enabled=True)
+    sd_no_cite = SelfDefinition(RUN, "Changed words.", [], question_id="self.now", still_stands=True)
+    _deliver(
+        loop2,
+        _finish_event(
+            RUN,
+            {
+                "line": "self_inquiry",
+                "self_question_family": "anatomy",
+                "self_question_id": "self.now",
+                "self_definition": self_definition_to_detail(sd_no_cite),
+                "rendered_prior_run_id": "priornow01",
+                "reach_out": False,
+            },
+        ),
+    )
+    assert _mirrors(bus2) == []
+    note2 = asyncio.run(loop2._read_self_now_refusal_note())
+    assert "still_stands=true" in note2 and "not your own prose" in note2
+
+
+def test_gather_self_now_material_handles_pool_error_and_still_reads_charter() -> None:
+    class _BrokenPool:
+        def acquire(self):
+            raise ConnectionError("pool exhausted")
+
+    loop = _self_loop(_FakeBus(), reader=_DefinitionReader(), pool_provider=lambda: _BrokenPool(), self_now_enabled=True)
+    mat = asyncio.run(loop._gather_self_now_material(now=datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)))
+    assert mat.unreadable.get("previous") == "ConnectionError"
+    assert mat.charter_titles, "charter should still be read locally from disk when Postgres fails"
+
+
+def test_anatomy_durable_finish_mirrors_to_self_body_and_prefers_self_body_prior() -> None:
+    bus = _FakeBus()
+    conn = _GrantConn()
+    conn.entries = {
+        "self-body:priorbody01": "I am a mesh.",
+        "self-definition:priorbody01": "Different legacy text.",
+    }
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=conn, kickoff_via_cortex=True)
+    sd = SelfDefinition(RUN, "I am a mesh.", ["README.md"], question_id="anatomy.made_of")
+    _deliver(
+        loop,
+        _finish_event(
+            RUN,
+            {
+                "line": "self_inquiry",
+                "self_question_family": "anatomy",
+                "self_question_id": "anatomy.made_of",
+                "self_definition": self_definition_to_detail(sd),
+                "rendered_prior_run_id": "priorbody01",
+                "reach_out": False,
+            },
+        ),
+    )
+    payload = _mirrors(bus)[0][1].payload
+    assert payload["concept_id"] == SELF_BODY_CONCEPT_ID
+    assert payload["entry_id"] == f"self-body:{RUN}"
+    assert payload["prior_entry_id"] == "self-body:priorbody01"
+    assert payload["retest_outcome"] == "unchanged"
+
+
+def test_read_self_context_excludes_mirrored_self_now_run_ids_from_body_queries() -> None:
+    seen_queries: list[str] = []
+
+    class _CapturingReader:
+        def query(self, cypher: str):
+            seen_queries.append(cypher)
+            if "count(s)" in cypher:
+                return [{"n": 2}]
+            return [{
+                "run_id": "body00000001",
+                "text": "I am a mesh of services.",
+                "evidence": ["README.md"],
+                "revises": "",
+                "written_at": 100,
+                "question_id": "anatomy.made_of",
+            }]
+
+    class _SelfNowEntryConn(_GrantConn):
+        async def fetch(self, sql, *args):
+            if "SELECT entry_id FROM self_concept_history" in sql and "change_note IS NOT NULL" in sql:
+                return [{"entry_id": "self-definition:aabbcc112233"}]
+            return await super().fetch(sql, *args)
+
+    loop = _self_loop(_FakeBus(), reader=_CapturingReader(), conn=_SelfNowEntryConn())
+    asyncio.run(loop._record_self_now_run_id("ddeeff445566"))
+    latest, count = asyncio.run(loop._read_self_context())
+    assert latest is not None and latest.run_id == "body00000001"
+    assert count == 2
+    assert len(seen_queries) == 2
+    for q in seen_queries:
+        assert "aabbcc112233" in q and "ddeeff445566" in q
+        assert "s.still_stands IS NULL" in q
+        assert "s.change_note IS NULL" in q
+
+
+def test_read_self_context_declines_prior_when_exclusion_guard_fails(caplog) -> None:
+    class _FailingConn(_GrantConn):
+        async def fetch(self, sql, *args):
+            if "SELECT entry_id FROM self_concept_history" in sql:
+                raise ConnectionError("pg hiccup")
+            return await super().fetch(sql, *args)
+
+    loop = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=_FailingConn())
+    with caplog.at_level("WARNING"):
+        latest, count = asyncio.run(loop._read_self_context())
+    assert latest is None and count is None
+    assert "curiosity_self_now_run_ids_pg_read_failed" in caplog.text
+    assert "curiosity_self_context_skipped" in caplog.text
+
+
+def test_self_now_routes_without_finish_detail_question_id_via_node_or_recorded_run() -> None:
+    # Case 1: finish_detail lacks self_question_id (old durable-runs), node carries question_id="self.now".
+    bus1 = _FakeBus()
+    conn1 = _SelfNowConn(valid_cites={"act-1": [{"ok": 1}]})
+    conn1.entries = {"self-definition:priornow01": "Earlier words."}
+    loop1 = _self_loop(bus1, reader=_DefinitionReader(), conn=conn1, kickoff_via_cortex=True, self_now_enabled=True)
+    sd1 = SelfDefinition(RUN, "New words.", ["grammar_acts:act-1"], question_id="self.now", change_note="moved note")
+    _deliver(
+        loop1,
+        _finish_event(
+            RUN,
+            {
+                "line": "self_inquiry",
+                "self_question_family": "anatomy",
+                "self_definition": self_definition_to_detail(sd1),
+                "rendered_prior_run_id": "priornow01",
+                "reach_out": False,
+            },
+        ),
+    )
+    assert len(_mirrors(bus1)) == 1
+    p1 = _mirrors(bus1)[0][1].payload
+    assert p1["concept_id"] == SELF_CONCEPT_ID
+    assert p1["change_note"] == "moved note"
+    assert p1["change_note_by"] == "orion"
+
+    # Case 2: finish_detail lacks self_question_id AND node omits question_id, but run_id was recorded as self.now.
+    bus2 = _FakeBus()
+    conn2 = _SelfNowConn(valid_cites={"act-1": [{"ok": 1}]})
+    conn2.entries = {"self-definition:priornow01": "Earlier words."}
+    loop2 = _self_loop(bus2, reader=_DefinitionReader(), conn=conn2, kickoff_via_cortex=True, self_now_enabled=True)
+    asyncio.run(loop2._record_self_now_run_id(RUN))
+    sd2 = SelfDefinition(RUN, "New words.", ["grammar_acts:act-1"])
+    _deliver(
+        loop2,
+        _finish_event(
+            RUN,
+            {
+                "line": "self_inquiry",
+                "self_question_family": "anatomy",
+                "self_definition": self_definition_to_detail(sd2),
+                "rendered_prior_run_id": "priornow01",
+                "reach_out": False,
+            },
+        ),
+    )
+    assert len(_mirrors(bus2)) == 1
+    p2 = _mirrors(bus2)[0][1].payload
+    assert p2["concept_id"] == SELF_CONCEPT_ID
+    assert p2["change_note"] == "moved"
+    assert p2["change_note_by"] == "hub"
+
+
+def test_self_now_row1_unchanged_photocopy_carries_forward_prior_external_evidence() -> None:
+    class _PriorEvidenceConn(_SelfNowConn):
+        async def fetchval(self, sql, *args):
+            if "SELECT evidence_refs FROM self_concept_history" in sql:
+                return ["grammar_acts:act-1", "worldview:SelfDefinition:priornow01"]
+            return await super().fetchval(sql, *args)
+
+    bus = _FakeBus()
+    conn = _PriorEvidenceConn()
+    conn.entries = {"self-definition:priornow01": "Earlier self.now answer."}
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=conn, kickoff_via_cortex=True, self_now_enabled=True)
+    sd = SelfDefinition(RUN, "", [], question_id="self.now", still_stands=True)
+    _deliver(
+        loop,
+        _finish_event(
+            RUN,
+            {
+                "line": "self_inquiry",
+                "self_question_family": "anatomy",
+                "self_question_id": "self.now",
+                "self_definition": self_definition_to_detail(sd),
+                "rendered_prior_run_id": "priornow01",
+                "reach_out": False,
+            },
+        ),
+    )
+    assert len(_mirrors(bus)) == 1
+    payload = _mirrors(bus)[0][1].payload
+    assert payload["retest_outcome"] == "unchanged"
+    assert payload["content"] == "Earlier self.now answer."
+    assert payload["change_note"] == "unchanged"
+    assert payload["change_note_by"] == "hub"
+    assert "grammar_acts:act-1" in payload["evidence_refs"]
+    assert f"worldview:SelfDefinition:{RUN}" in payload["evidence_refs"]
+    assert "worldview:SelfDefinition:priornow01" not in payload["evidence_refs"]
+
+
+def test_blind_self_now_sitting_aborts_before_burning_cooldown_or_dispatching(monkeypatch, caplog) -> None:
+    from orion.curiosity.self_now import SelfNowMaterial
+    from orion.curiosity.self_question_pool import SelfQuestion
+
+    bus = _FakeBus()
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_now_enabled=True)
+    ask_recorded: list[str] = []
+    dispatched: list[str] = []
+
+    async def _pick_pool(self, pool, *, now):
+        return [SelfQuestion("self.now", "Who am I now?", "anatomy", True, "juniper", "open", 1, None, words_by="orion")]
+
+    async def _blind_gather(self, *, now):
+        return SelfNowMaterial(since=now, unreadable={"previous": "ConnectionError", "choices": "ConnectionError"})
+
+    async def _record_ask(self, q, *, now):
+        ask_recorded.append(q.question_id)
+
+    async def _dispatch(self, **kwargs):
+        dispatched.append("dispatched")
+        return True
+
+    monkeypatch.setattr(type(loop), "_self_now_pool", _pick_pool)
+    monkeypatch.setattr(type(loop), "_gather_self_now_material", _blind_gather)
+    monkeypatch.setattr(type(loop), "_record_self_question_ask", _record_ask)
+    monkeypatch.setattr(type(loop), "_dispatch_durable_run", _dispatch)
+
+    with caplog.at_level("WARNING"):
+        err = asyncio.run(
+            loop._self_inquire(
+                now=datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc),
+                run_id=RUN,
+                correlation_id="corr-blind",
+                done_today=0,
+            )
+        )
+    assert err == "self_now_material_unreadable"
+    assert "curiosity_self_now_skipped" in caplog.text
+    assert ask_recorded == []
+    assert dispatched == []
+    assert loop._self_done_today == 0
+
+
+

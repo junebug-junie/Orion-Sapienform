@@ -1388,6 +1388,13 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_VOICE_MIRROR_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_VOICE_MIRROR_ENABLED"
     )
+    # Evolving self Patch 1 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md):
+    # enables the self.now ("Who am I now, and how have I been showing up?") sitting, writing
+    # self:definition with change_note and structured cite checks; anatomy.made_of writes self:body.
+    # Off parks self.now (never picked) and leaves the last self:definition current.
+    HUB_CURIOSITY_SELF_NOW_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_SELF_NOW_ENABLED"
+    )
     # Naming branch of the self-inquiry line: Orion is shown one personality disposition
     # (GET HUB_CURIOSITY_DURABLE_RUNS_URL/personality/naming/next) and names, rejects or merges
     # it. Uses an existing self-inquiry slot; never displaces an overdue pinned lived question.

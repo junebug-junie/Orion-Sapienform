@@ -17,9 +17,11 @@ class SelfConceptHistorySQL(Base):
     # here needs JSONB-specific indexing/querying.
     evidence_refs = Column(JSON, nullable=True)
     produced_by = Column(String, nullable=False)
-    # Nullable. Only self:definition rows written after the supersede migration set them.
+    # Nullable. Only self:definition / self:body rows written after the supersede/patch1 migrations set them.
     prior_entry_id = Column(String, nullable=True)
     retest_outcome = Column(String, nullable=True)
+    change_note = Column(Text, nullable=True)
+    change_note_by = Column(Text, nullable=True)
 
     __table_args__ = (
         Index("idx_self_concept_history_created_at", "created_at"),

@@ -55,7 +55,7 @@ EPISODE_SQL = (
     + "\n  AND m.purpose IN ('happened', 'orion_view')\nORDER BY coalesce(m.occurred_at, m.created_at), m.memory_id"
 )
 SELF_DEFINITION_SQL = (
-    "SELECT entry_id, version, content, created_at FROM self_concept_history "
+    "SELECT entry_id, version, content, created_at, change_note FROM self_concept_history "
     f"WHERE concept_id = '{SELF_DEFINITION_CONCEPT}' AND produced_by = '{SELF_DEFINITION_PRODUCER}' "
     "AND length(trim(content)) > 0 ORDER BY version, created_at"
 )
@@ -102,6 +102,45 @@ def sample_evenly(rows: Sequence[Any], k: int) -> list[Any]:
     return [rows[i] for i in idx]
 
 
+SELF_NOW_QUESTION_LABEL = "Who am I now, and how have I been showing up?"
+ANATOMY_QUESTION_LABEL = "What am I, and what am I made of?"
+
+
+def _is_self_now_definition(row: Mapping[str, Any]) -> bool:
+    """True for rows written by ``self.now`` (non-empty ``change_note``)."""
+    return bool(str(row.get("change_note") or "").strip())
+
+
+def sample_self_definitions(rows: Sequence[Mapping[str, Any]], k: int) -> list[Mapping[str, Any]]:
+    """Sample up to ``k`` self:definition rows across the question split (evolving self Patch 1).
+
+    When no ``self.now`` rows exist yet, behaves identically to ``sample_evenly(rows, k)``.
+    Once ``self.now`` rows exist, takes from the new lineage first while keeping the first and
+    last pre-split (``anatomy.made_of``) versions so ``page:origin`` sees the transition without
+    misreading a changed question as a changed Orion.
+    """
+    if k <= 0 or not rows:
+        return []
+    old = [r for r in rows if not _is_self_now_definition(r)]
+    new = [r for r in rows if _is_self_now_definition(r)]
+    if not new:
+        return sample_evenly(old, k)
+    if not old:
+        return sample_evenly(new, k)
+    if k == 1:
+        return [new[-1]]
+    if k == 2:
+        return [old[0], new[-1]]
+    old_anchor_budget = min(2, len(old))
+    new_picked = sample_evenly(new, k - old_anchor_budget)
+    old_budget = k - len(new_picked)
+    if old_budget <= 2:
+        old_picked = [old[0], old[-1]] if (old_budget == 2 and len(old) >= 2) else [old[0]]
+    else:
+        old_picked = sample_evenly(old, old_budget)
+    return old_picked + new_picked
+
+
 def sources_from_rows(stance_rows: Iterable[Mapping[str, Any]],
                       episode_rows: Iterable[Mapping[str, Any]],
                       self_definition_rows: Iterable[Mapping[str, Any]],
@@ -133,11 +172,12 @@ def sources_from_rows(stance_rows: Iterable[Mapping[str, Any]],
             text=str(row["text"]).strip(), label=f"my memory ({purpose}{confirmed})",
             when=_as_date(row.get("occurred_at"))))
     definitions = [dict(r) for r in self_definition_rows if str(r.get("content") or "").strip()]
-    for row in sample_evenly(definitions, max_self_definitions):
+    for row in sample_self_definitions(definitions, max_self_definitions):
+        q_label = SELF_NOW_QUESTION_LABEL if _is_self_now_definition(row) else ANATOMY_QUESTION_LABEL
         out.append(PageSource(
             ref=f"{SELF_CONCEPT_KIND}:{row['entry_id']}", kind=SELF_CONCEPT_KIND,
             text=str(row["content"]).strip(),
-            label=f"my own self-definition, version {row.get('version')}, written during self-inquiry",
+            label=f'my own self-definition, version {row.get("version")}, answering "{q_label}" during self-inquiry',
             when=_as_date(row.get("created_at"))))
     # Time order; undated rows last. Stable, so same-day rows keep their kind order.
     return sorted(out, key=lambda s: (s.when is None, s.when or date.min))

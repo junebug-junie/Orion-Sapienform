@@ -109,7 +109,7 @@ POSTGRES_URI=postgresql://unused/unused \
   tests/test_check_rhythm_registry.py \
   tests/test_schema_registry_import_light.py \
   -q --tb=short -p no:cacheprovider --import-mode=importlib
-163 passed in 13.95s
+164 passed in 14.99s
 
 git diff --check -> exit 0
 scripts/check_rhythm_registry.py -> OK (158 period keys, 49 source kinds, 19 kinds on clocks, 163 exemptions)
@@ -145,7 +145,10 @@ Live runtime path is UNVERIFIED until orion-durable-runs is rebuilt from main af
   - Evidence: `orion/temporal_self/tests/test_sources.py` passes.
 - Finding (Orion review on PR #5542, question 5): `rhythm_measure` only called out `unverified_source` in the chronicle skip label, so a `no_rows` skip sat inside the bare skipped count.
   - Fix: added `no_rows_count` to the `rhythm_measure` event payload and named `N with no rows` in the skip parenthetical of the chronicle label alongside `with no verified source yet`.
-  - Evidence: `test_rhythm_census_marks_partial_coverage_and_counts_it` in `orion/temporal_self/tests/test_sources.py`.
+  - Evidence: `test_rhythm_census_marks_partial_coverage_and_counts_it` in `orion/temporal_self/tests/test_sources.py` (covers both `no_rows` alone and mixed `unverified_source` + `no_rows`).
+- Finding (Orion review on PR #5542, question 8): needed explicit proof that the `_measure_clock` -> `RhythmClockMeasureV1` -> `upsert_measure` persist path never turns valid `no_rows`, burst, short-span, boundary-span, or full-span rows into `measure_failed`.
+  - Fix: added `test_persist_path_writes_all_span_shapes_without_measure_failed` covering all six shapes end-to-end through `run_rhythm_measure_once` and `measure_from_row`, and validated all 644 live `rhythm_clock_measure` rows read-only through `measure_from_row` (`644 validated, 46 partial, 0 failed`).
+  - Evidence: `services/orion-durable-runs/tests/test_rhythm_measure_loop.py` passes (`164 passed`).
 
 ## Restart required
 
@@ -160,6 +163,10 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Severity: low
 - Concern: `PARTIAL_COVERAGE_THRESHOLD = 0.5` flags any non-burst clock whose first-to-last tick span is under 7 days inside a 14-day window. A newly deployed table will legitimately be marked `partial_coverage = True` during its first 7 days of history until its ticks span half the window.
 - Mitigation: `partial_coverage` is derived at read/measure time (not frozen in a database column), so it clears automatically on the first pass where coverage reaches 50% and can be tuned later with no schema migration or backfill.
+- Issues closed by this PR: issue #4998, issue #5010.
+- Follow-up issues opened during Orion's Round 1 review:
+  - issue #5558: check `services/orion-durable-runs/evals/fixtures/temporal_self_source_tables.sql` DDL against live Postgres columns.
+  - issue #5559: record optional `expected_retention_hours` on `config/rhythm/clocks.yaml` so retention-bounded tables separate cleanly from thin rhythm.
 
 ## PR link
 

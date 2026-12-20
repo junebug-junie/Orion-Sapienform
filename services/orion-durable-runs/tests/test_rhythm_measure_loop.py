@@ -1277,3 +1277,96 @@ def test_short_coverage_span_is_marked_logged_and_surfaced_on_read(caplog):
     assert short_row["coverage_share"] == pytest.approx((72 * 3600 - 1) / window_sec)
     assert full_row is not None and full_row["partial_coverage"] is False
     assert full_row["coverage_share"] == pytest.approx((13 * 86400) / window_sec)
+
+
+def test_persist_path_writes_all_span_shapes_without_measure_failed():
+    """Orion Q8 on PR #5542: _measure_clock -> RhythmClockMeasureV1 -> upsert -> measure_from_row never turns a valid row into measure_failed."""
+    import asyncio
+
+    from orion.rhythm.registry import ClockEntry, ClockRegistry, MeasureSource
+    from orion.rhythm.store import measure_from_row
+
+    from app.rhythm_measure_loop import WINDOW_DAYS, denver_window_end, run_rhythm_measure_once
+
+    end = denver_window_end(NOW)
+    window_sec = WINDOW_DAYS * 86400.0
+    specs = [
+        ("test.no_rows", "tbl_no_rows"),
+        ("test.one_tick", "tbl_one_tick"),
+        ("test.collapsed_same_ts", "tbl_collapsed"),
+        ("test.short_span", "tbl_short_span"),
+        ("test.exact_half_span", "tbl_half_span"),
+        ("test.full_span", "tbl_full_span"),
+    ]
+    clocks = {
+        cid: ClockEntry(
+            id=cid,
+            organ="body",
+            band=1,
+            configured_sec=60.0,
+            configured_from="const:test",
+            source=MeasureSource(table=tbl, time_column="occurred_at"),
+        )
+        for cid, tbl in specs
+    }
+    same_ts = end - timedelta(hours=4)
+    conn = FakeConn(
+        by_table={
+            "tbl_no_rows": [],
+            "tbl_one_tick": [{"occurred_at": end - timedelta(hours=6)}],
+            "tbl_collapsed": [{"occurred_at": same_ts}, {"occurred_at": same_ts}],
+            "tbl_short_span": [
+                {"occurred_at": end - timedelta(hours=49)},
+                {"occurred_at": end - timedelta(hours=24)},
+                {"occurred_at": end - timedelta(seconds=1)},
+            ],
+            "tbl_half_span": [
+                {"occurred_at": end - timedelta(days=7, hours=1)},
+                {"occurred_at": end - timedelta(days=3, hours=13)},
+                {"occurred_at": end - timedelta(hours=1)},
+            ],
+            "tbl_full_span": [
+                {"occurred_at": end - timedelta(days=13, hours=12)},
+                {"occurred_at": end - timedelta(days=7)},
+                {"occurred_at": end - timedelta(hours=12)},
+            ],
+        }
+    )
+    result = asyncio.run(
+        run_rhythm_measure_once(conn, ClockRegistry(clocks=clocks, exemptions={}), now=NOW)
+    )
+
+    assert "measure_failed" not in result.skipped_reasons.values()
+    assert "upsert_failed" not in result.skipped_reasons.values()
+    assert result.skipped == ("test.no_rows",)
+    assert result.skipped_reasons == {"test.no_rows": "no_rows"}
+    assert result.written == 5
+    assert result.partial_coverage == ("test.short_span",)
+
+    by_id = {row["clock_id"]: row for row in conn.inserts}
+    assert set(by_id) == {cid for cid, _ in specs}
+
+    # Every inserted row round-trips back through measure_from_row -> RhythmClockMeasureV1 without raising.
+    models = {cid: measure_from_row(row) for cid, row in by_id.items()}
+    assert models["test.no_rows"].skip_reason == "no_rows"
+    assert models["test.no_rows"].partial_coverage is False
+    assert models["test.no_rows"].coverage_share is None
+
+    assert models["test.one_tick"].skip_reason is None
+    assert models["test.one_tick"].burst is True
+    assert models["test.one_tick"].partial_coverage is False
+    assert models["test.one_tick"].coverage_share == pytest.approx(0.0)
+
+    assert models["test.collapsed_same_ts"].skip_reason is None
+    assert models["test.collapsed_same_ts"].burst is True
+    assert models["test.collapsed_same_ts"].tick_count == 1
+    assert models["test.collapsed_same_ts"].partial_coverage is False
+
+    assert models["test.short_span"].partial_coverage is True
+    assert models["test.short_span"].coverage_share == pytest.approx((49 * 3600 - 1) / window_sec)
+
+    assert models["test.exact_half_span"].partial_coverage is False
+    assert models["test.exact_half_span"].coverage_share == pytest.approx(0.5)
+
+    assert models["test.full_span"].partial_coverage is False
+    assert models["test.full_span"].coverage_share == pytest.approx(13 / 14)

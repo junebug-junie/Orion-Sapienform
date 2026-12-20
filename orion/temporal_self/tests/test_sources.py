@@ -499,6 +499,44 @@ def test_rhythm_census_marks_partial_coverage_and_counts_it():
     assert stopped["skip_reason"] == "no_rows"
     assert "partial_coverage" not in stopped
 
+    # Mixed skips (the live shape: unwired registry clocks plus a stopped real table) name both in the label.
+    mixed = S.rhythm_measure({
+        "window_end": at,
+        "clock_count": 3,
+        "measured_count": 1,
+        "burst_count": 0,
+        "skipped_count": 2,
+        "clocks": [
+            {
+                "id": "orion-mind.prime_tick",
+                "window_length_sec": window_sec,
+                "source_coverage_sec": 1150000.0,
+                "burst": False,
+                "last_event_phase": 0.3,
+            },
+            {
+                "id": "orion-heartbeat.tick",
+                "window_length_sec": window_sec,
+                "source_coverage_sec": None,
+                "burst": True,
+                "skip_reason": "unverified_source",
+                "last_event_phase": None,
+            },
+            {
+                "id": "orion-actions.daily_pulse",
+                "window_length_sec": window_sec,
+                "source_coverage_sec": None,
+                "burst": True,
+                "skip_reason": "no_rows",
+                "last_event_phase": None,
+            },
+        ],
+    })
+    assert mixed is not None
+    assert mixed.payload["skipped_count"] == 2
+    assert mixed.payload["no_rows_count"] == 1
+    assert mixed.label.endswith("2 skipped (1 with no verified source yet, 1 with no rows)")
+
 
 def test_every_source_kind_has_an_adapter_and_no_dead_kind_is_declared():
     from typing import get_args

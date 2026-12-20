@@ -262,6 +262,7 @@ from orion.curiosity.self_now import SelfNowMaterial
 from orion.curiosity.self_now_cites import CiteCheckResult, verify_self_now_cites
 from orion.curiosity.self_now_gather import (
     LAST_SELF_NOW_VERSION_SQL,
+    SELF_NOW_ENTRY_IDS_SQL,
     charter_titles,
     gather_self_now,
     newest_self_now_material_at,
@@ -3934,17 +3935,43 @@ class CuriosityInvestigation:
             logger.warning("curiosity_self_ledger_read_failed err=%s", exc)
         return out
 
+    async def _self_now_mirrored_run_ids(self) -> tuple[str, ...]:
+        """Run ids of mirrored ``self.now`` rows in Postgres, so ``anatomy.made_of`` never reads
+        an unlabeled ``self.now`` ``:SelfDefinition`` node as its prior even if Orion omitted
+        ``s.question_id``, ``s.still_stands``, and ``s.change_note`` in FalkorDB."""
+        pool = self._pool_provider()
+        if pool is None:
+            return ()
+        try:
+            async with pool.acquire() as conn:
+                rows = await conn.fetch(SELF_NOW_ENTRY_IDS_SQL)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("curiosity_self_now_run_ids_lookup_failed err=%s", exc)
+            return ()
+        out: list[str] = []
+        prefix = "self-definition:"
+        for r in rows or ():
+            eid = str(r.get("entry_id") or "").strip()
+            if eid.startswith(prefix) and len(eid) > len(prefix):
+                out.append(eid[len(prefix):])
+        return tuple(out)
+
     async def _read_self_context(self) -> tuple[Optional[SelfDefinition], Optional[int]]:
         """The latest body-map definition Orion wrote, and how many exist. One thread hop.
 
-        Excludes ``self.now`` nodes so ``anatomy.made_of`` never revises a ``self.now`` answer.
+        Excludes ``self.now`` nodes (by graph properties AND mirrored Postgres run_ids) so
+        ``anatomy.made_of`` never revises a ``self.now`` answer.
         """
         reader = self._reader
         if reader is None:
             return None, None
+        exclude_run_ids = await self._self_now_mirrored_run_ids()
 
         def _read() -> tuple[Optional[SelfDefinition], Optional[int]]:
-            return read_latest_body_self_definition(reader), read_body_self_definition_count(reader)
+            return (
+                read_latest_body_self_definition(reader, exclude_run_ids=exclude_run_ids),
+                read_body_self_definition_count(reader, exclude_run_ids=exclude_run_ids),
+            )
 
         try:
             latest, count = await asyncio.to_thread(_read)
@@ -5104,14 +5131,14 @@ class CuriosityInvestigation:
                 note = (
                     "In your last sitting you set still_stands=true and wrote new text that "
                     "differed, so Hub checked it under the rules for a moved version; it had no "
-                    "counted kind:id cite that opened and was not your own words, so it stayed a "
-                    "draft and the earlier version stayed current."
+                    "counted kind:id cite that opened as an independent record (not your own "
+                    "prose), so it stayed a draft and the earlier version stayed current."
                 )
             else:
                 note = (
                     "Your last sitting's moved draft was not stored because it had no counted "
-                    "kind:id cite that opened and was not your own words. It stayed a draft in "
-                    "your graph and the earlier version stayed current."
+                    "kind:id cite that opened as an independent record (not your own prose). "
+                    "It stayed a draft in your graph and the earlier version stayed current."
                 )
             await self._set_self_now_refusal_note(note)
             return False

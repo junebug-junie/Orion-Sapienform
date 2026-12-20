@@ -1227,7 +1227,7 @@ def test_self_now_own_words_only_is_refused_and_records_refusal_note(caplog) -> 
     assert _mirrors(bus) == []
     assert "reason=no_independent_cite" in caplog.text
     note = asyncio.run(loop._read_self_now_refusal_note())
-    assert note and "not your own words" in note
+    assert note and "not your own prose" in note
 
 
 def test_self_now_db_failure_marks_could_not_be_checked_not_no_evidence(caplog) -> None:
@@ -1452,7 +1452,7 @@ def test_self_now_row4_disagreement_publishes_with_cite_and_refuses_without() ->
     )
     assert _mirrors(bus2) == []
     note2 = asyncio.run(loop2._read_self_now_refusal_note())
-    assert "still_stands=true" in note2 and "not your own words" in note2
+    assert "still_stands=true" in note2 and "not your own prose" in note2
 
 
 def test_gather_self_now_material_handles_pool_error_and_still_reads_charter() -> None:
@@ -1494,5 +1494,40 @@ def test_anatomy_durable_finish_mirrors_to_self_body_and_prefers_self_body_prior
     assert payload["entry_id"] == f"self-body:{RUN}"
     assert payload["prior_entry_id"] == "self-body:priorbody01"
     assert payload["retest_outcome"] == "unchanged"
+
+
+def test_read_self_context_excludes_mirrored_self_now_run_ids_from_body_queries() -> None:
+    seen_queries: list[str] = []
+
+    class _CapturingReader:
+        def query(self, cypher: str):
+            seen_queries.append(cypher)
+            if "count(s)" in cypher:
+                return [{"n": 2}]
+            return [{
+                "run_id": "body00000001",
+                "text": "I am a mesh of services.",
+                "evidence": ["README.md"],
+                "revises": "",
+                "written_at": 100,
+                "question_id": "anatomy.made_of",
+            }]
+
+    class _SelfNowEntryConn(_GrantConn):
+        async def fetch(self, sql, *args):
+            if "SELECT entry_id FROM self_concept_history" in sql and "change_note IS NOT NULL" in sql:
+                return [{"entry_id": "self-definition:aabbcc112233"}]
+            return await super().fetch(sql, *args)
+
+    loop = _self_loop(_FakeBus(), reader=_CapturingReader(), conn=_SelfNowEntryConn())
+    latest, count = asyncio.run(loop._read_self_context())
+    assert latest is not None and latest.run_id == "body00000001"
+    assert count == 2
+    assert len(seen_queries) == 2
+    for q in seen_queries:
+        assert "NOT s.run_id IN ['aabbcc112233']" in q
+        assert "s.still_stands IS NULL" in q
+        assert "s.change_note IS NULL" in q
+
 
 

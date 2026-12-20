@@ -14,8 +14,14 @@ Rules enforced here:
   * A lookup failure (DB exception) is NOT a missing record. Each failing lookup is retried; if it
     still fails, ``CiteCheckResult.check_failed`` is True so Hub keeps the draft marked
     "could not be checked", never "no_evidence".
-  * A ``moved`` version needs at least one counted cite that opens AND is not Orion's own words
-    (``CiteCheckResult.has_independent_cite``).
+  * A ``moved`` version needs at least one counted cite that opens AND qualifies as independent
+    (``CiteCheckResult.has_independent_cite``). Per spec part 3's table, "independent" means a
+    non-prose record — either Juniper's words/corrections (``episode_memory`` with voice
+    ``juniper_said`` / ``worked_out_together``, ``episode_memory_event`` with actor ``juniper``,
+    ``chat_juniper``, ``orion_day_correction``) or a structured record of an act, choice, or person
+    fact (``grammar_acts``, ``personality_choice``, ``person_fact``) — rather than Orion's own
+    free-form prose or self-descriptions (``chat_orion``, ``self_concept_history``, or Orion-voiced
+    ``episode_memory``).
 """
 from __future__ import annotations
 
@@ -112,7 +118,8 @@ class CiteCheckResult:
     kept_evidence: tuple[str, ...] = ()
     #: Counted cites that opened (own words or independent).
     opened_cites: tuple[str, ...] = ()
-    #: Counted cites that opened AND are not Orion's own words (can carry a ``moved`` version).
+    #: Counted cites that opened AND qualify as independent records (Juniper's words/corrections or
+    #: a structured act/choice/person-fact record, not Orion's prose; can carry a ``moved`` version).
     independent_cites: tuple[str, ...] = ()
     #: ``(cite, reason)`` for every counted cite removed because it did not open or was disallowed.
     dropped_cites: tuple[tuple[str, str], ...] = ()
@@ -236,6 +243,7 @@ async def verify_self_now_cites(
                 if not rows:
                     _drop(item, "not_found")
                     continue
+                # Structured person-fact record (spec part 3: non-prose record, counts as independent).
                 is_ind = True
 
             elif kind == "grammar_acts":
@@ -246,6 +254,7 @@ async def verify_self_now_cites(
                 if not rows:
                     _drop(item, "not_found")
                     continue
+                # Records a deed/act, not a self-description (spec part 3: counts as independent).
                 is_ind = True
 
             elif kind == "chat_juniper":
@@ -290,6 +299,7 @@ async def verify_self_now_cites(
                 if not rows:
                     _drop(item, "not_found")
                     continue
+                # Structured choice record, not prose (spec part 3: counts as independent).
                 is_ind = True
 
             elif kind == "orion_day_correction":

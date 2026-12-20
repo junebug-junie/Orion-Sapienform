@@ -717,10 +717,12 @@ def _self_write_section(
                 'and leave `s.text = ""`. Hub copies your earlier version as `unchanged` (no cite required).',
                 "  - If you write new text that differs from the earlier version, Hub stores it as `moved` "
                 "(even if `s.still_stands = true`), and it requires at least one counted `kind:id` cite "
-                "that opens in Postgres and is not your own words: `episode_memory:<memory_id>` "
-                "(voice juniper_said or worked_out_together), `episode_memory_event:<event_id>` (actor juniper), "
-                "`person_fact:<fact_id>`, `grammar_acts:<act_id>`, `chat_juniper:<id>`, "
-                "`personality_choice:<choice_id>`, or `orion_day_correction:<correction_id>`.",
+                "that opens in Postgres and is an independent record (not your own prose or "
+                "self-descriptions): Juniper's words/corrections (`episode_memory:<memory_id>` with voice "
+                "juniper_said or worked_out_together, `episode_memory_event:<event_id>` with actor juniper, "
+                "`chat_juniper:<id>`, `orion_day_correction:<correction_id>`) or a structured record of a "
+                "person fact, act, or choice (`person_fact:<fact_id>`, `grammar_acts:<act_id>`, "
+                "`personality_choice:<choice_id>`).",
                 "  - Own-words cites (`chat_orion:<id>`, `self_concept_history:<entry_id>` for lived answers "
                 "only) may be cited alongside an independent cite, never alone. Earlier definitions never count. "
                 "Free text may stay in `evidence` but does not count.",

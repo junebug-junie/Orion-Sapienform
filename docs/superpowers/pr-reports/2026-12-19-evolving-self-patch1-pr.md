@@ -18,6 +18,7 @@ This implements Patch 1 of the evolving-self design (`docs/superpowers/specs/202
 
 - Orion cannot open `orion_day_correction` directly because `orion_readonly` lacks a read view for it; this PR ships the `orion_scope.orion_day_correction` grant SQL (hand-applied after Juniper's approval) and checks `shown_day_correction_ids` in the meantime; see issue #5519.
 - Definition retests previously mis-scored unchanged text when only the fit character cap differed, and this patch reuses that fixed comparison inside `decide_self_now_publish`; see issue #5414.
+- End-to-end live verification of the first `self.now` sitting and `self:body` split after deploy is tracked in issue #5526.
 
 ## What this changes
 
@@ -191,6 +192,9 @@ No live services were built, restarted, or modified on this host. CI builds and 
 - Finding: Unused imports in `curiosity_investigation.py`, `UPSERT_ASK_SQL` not backfilling `words_by` on conflict, and `question_id` defaulting to `"anatomy.standing"` when `question is None`.
   - Fix: Cleaned unused imports, added `words_by = COALESCE(curiosity_self_questions.words_by, EXCLUDED.words_by)` in `UPSERT_ASK_SQL`, and defaulted `question_id` to `ANATOMY_QUESTION_ID`.
   - Evidence: Full test suite re-run green (`769 + 147 + 14 + 7 + 68 + 4` passed).
+- Finding (Orion Round 1, Q3/Q5/Q6): (1) "independent cite" wording conflated "not your own words" with non-prose records (`grammar_acts`, `personality_choice`, `person_fact`); (2) code-written `change_note` fallbacks could be confused with Orion's own sentences; (3) an unlabeled `self.now` `:SelfDefinition` node in FalkorDB omitting `s.question_id` could be picked as an `anatomy.made_of` prior.
+  - Fix: (1) Clarified docstrings, prompt instructions, and Hub refusal notes to describe independent cites as non-prose records (Juniper's words/corrections or structured person-fact/act/choice records) rather than Orion's own prose; (2) prefixed all Hub-generated `change_note` strings (`split_change_note` and fallback defaults) with `[hub] ` while leaving Orion's own `change_note` verbatim; (3) updated body-only Cypher queries to also require `s.still_stands IS NULL AND s.change_note IS NULL` and updated Hub's `_read_self_context` to exclude mirrored `self.now` run ids (`SELF_NOW_ENTRY_IDS_SQL`) from graph reads.
+  - Evidence: Added unit tests in `orion/curiosity/tests/test_self_now.py` and `services/orion-hub/tests/test_curiosity_self_inquiry.py`; all touched test suites and migration/env checks pass.
 
 ## Restart required
 
@@ -211,4 +215,4 @@ docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v
 
 ## PR link
 
-Pending creation.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5525

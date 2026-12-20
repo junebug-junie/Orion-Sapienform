@@ -61,6 +61,14 @@ WHERE concept_id = 'self:definition' AND change_note IS NOT NULL
 ORDER BY created_at DESC LIMIT 1
 """
 
+# Entry ids of mirrored self.now rows so Hub's anatomy.made_of graph reader can exclude a self.now
+# :SelfDefinition node even if Orion omitted s.question_id / s.still_stands / s.change_note.
+SELF_NOW_ENTRY_IDS_SQL = """
+SELECT entry_id FROM self_concept_history
+WHERE concept_id = 'self:definition' AND change_note IS NOT NULL
+ORDER BY created_at DESC LIMIT 500
+"""
+
 # Single-source freshness queries for Part 1's "only when something in part 2 is newer than the last
 # version" check. Kept separate so one unreadable table never masks fresh material in another.
 MATERIAL_FRESHNESS_QUERIES: tuple[tuple[str, str], ...] = (

@@ -63,7 +63,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Optional, Sequence
 
 from orion.curiosity.worldview import (
     LABEL_PRIOR,
@@ -254,18 +254,45 @@ LATEST_SELF_DEFINITION_CYPHER = (
 SELF_DEFINITION_COUNT_CYPHER = f"MATCH (s:{LABEL_SELF_DEFINITION}) RETURN count(s) AS n"
 
 # Body-only definition queries for anatomy.made_of: exclude self.now nodes so the two
-# questions never cross-contaminate priors (missing question_id counts as anatomy.made_of).
-LATEST_BODY_SELF_DEFINITION_CYPHER = (
-    f"MATCH (s:{LABEL_SELF_DEFINITION}) "
-    f"WHERE coalesce(s.question_id, '{ANATOMY_QUESTION_ID}') <> '{SELF_NOW_QUESTION_ID}' "
-    f"RETURN {_SELF_DEFINITION_FIELDS} ORDER BY s.written_at DESC LIMIT 1"
-)
+# questions never cross-contaminate priors (missing question_id counts as anatomy.made_of
+# unless self.now-only properties s.still_stands / s.change_note are set, or Hub passes
+# mirrored self.now run_ids via exclude_run_ids).
+def _body_self_definition_where(exclude_run_ids: Sequence[str] = ()) -> str:
+    clauses = [
+        f"coalesce(s.question_id, '{ANATOMY_QUESTION_ID}') <> '{SELF_NOW_QUESTION_ID}'",
+        "s.still_stands IS NULL",
+        "s.change_note IS NULL",
+    ]
+    clean_ids: list[str] = []
+    for raw in exclude_run_ids:
+        try:
+            clean_ids.append(_check_run_id(raw))
+        except ValueError:
+            continue
+    if clean_ids:
+        quoted = ", ".join(f"'{rid}'" for rid in clean_ids)
+        clauses.append(f"(s.run_id IS NULL OR NOT s.run_id IN [{quoted}])")
+    return " AND ".join(clauses)
 
-BODY_SELF_DEFINITION_COUNT_CYPHER = (
-    f"MATCH (s:{LABEL_SELF_DEFINITION}) "
-    f"WHERE coalesce(s.question_id, '{ANATOMY_QUESTION_ID}') <> '{SELF_NOW_QUESTION_ID}' "
-    "RETURN count(s) AS n"
-)
+
+def latest_body_self_definition_cypher(exclude_run_ids: Sequence[str] = ()) -> str:
+    return (
+        f"MATCH (s:{LABEL_SELF_DEFINITION}) "
+        f"WHERE {_body_self_definition_where(exclude_run_ids)} "
+        f"RETURN {_SELF_DEFINITION_FIELDS} ORDER BY s.written_at DESC LIMIT 1"
+    )
+
+
+def body_self_definition_count_cypher(exclude_run_ids: Sequence[str] = ()) -> str:
+    return (
+        f"MATCH (s:{LABEL_SELF_DEFINITION}) "
+        f"WHERE {_body_self_definition_where(exclude_run_ids)} "
+        "RETURN count(s) AS n"
+    )
+
+
+LATEST_BODY_SELF_DEFINITION_CYPHER = latest_body_self_definition_cypher()
+BODY_SELF_DEFINITION_COUNT_CYPHER = body_self_definition_count_cypher()
 
 _LIVED_ANSWER_FIELDS = ", ".join([
     "a.run_id AS run_id", "a.question_id AS question_id", "a.family AS family",
@@ -481,19 +508,23 @@ def read_latest_self_definition(reader: WorldviewReader) -> Optional[SelfDefinit
     return build_self_definition(rows[0]) if rows else None
 
 
-def read_latest_body_self_definition(reader: WorldviewReader) -> Optional[SelfDefinition]:
+def read_latest_body_self_definition(
+    reader: WorldviewReader, *, exclude_run_ids: Sequence[str] = ()
+) -> Optional[SelfDefinition]:
     """The most recent non-``self.now`` definition, for ``anatomy.made_of`` to revise."""
     try:
-        rows = reader.query(LATEST_BODY_SELF_DEFINITION_CYPHER)
+        rows = reader.query(latest_body_self_definition_cypher(exclude_run_ids))
     except WorldviewUnavailable:
         return None
     return build_self_definition(rows[0]) if rows else None
 
 
-def read_body_self_definition_count(reader: WorldviewReader) -> Optional[int]:
+def read_body_self_definition_count(
+    reader: WorldviewReader, *, exclude_run_ids: Sequence[str] = ()
+) -> Optional[int]:
     """How many non-``self.now`` definitions exist, or None if the graph did not answer."""
     try:
-        rows = reader.query(BODY_SELF_DEFINITION_COUNT_CYPHER)
+        rows = reader.query(body_self_definition_count_cypher(exclude_run_ids))
     except WorldviewUnavailable:
         return None
     return _as_int((rows[0] if rows else {}).get("n")) or 0
@@ -959,11 +990,22 @@ def definition_retest(
     return prior_entry_id, "moved"
 
 
+#: Prefix on code-written ``change_note`` fallbacks so readers and Orion can tell Hub-filled notes
+#: apart from Orion's own words.
+HUB_CHANGE_NOTE_PREFIX = "[hub] "
+
+
 def split_change_note(upto_version: Optional[int]) -> str:
     """Code-written change_note on the first ``self.now`` version (the split, spec part 1)."""
     if upto_version is not None:
-        return f'first answer to a new question; versions up to {upto_version} answered "{STANDING_QUESTION}"'
-    return f'first answer to a new question; earlier versions answered "{STANDING_QUESTION}"'
+        return (
+            f'{HUB_CHANGE_NOTE_PREFIX}first answer to a new question; '
+            f'versions up to {upto_version} answered "{STANDING_QUESTION}"'
+        )
+    return (
+        f'{HUB_CHANGE_NOTE_PREFIX}first answer to a new question; '
+        f'earlier versions answered "{STANDING_QUESTION}"'
+    )
 
 
 @dataclass(frozen=True)
@@ -1048,7 +1090,7 @@ def decide_self_now_publish(
             content=new_text,
             prior_entry_id=prior_id,
             retest_outcome="unreadable",
-            change_note=note_from_orion or "revised (prior text unreadable)",
+            change_note=note_from_orion or f"{HUB_CHANGE_NOTE_PREFIX}revised (prior text unreadable)",
             requires_independent_cite=True,
         )
 
@@ -1060,7 +1102,7 @@ def decide_self_now_publish(
             content=prior_content.strip(),
             prior_entry_id=prior_id,
             retest_outcome="unchanged",
-            change_note=note_from_orion or "unchanged",
+            change_note=note_from_orion or f"{HUB_CHANGE_NOTE_PREFIX}unchanged",
             requires_independent_cite=False,
         )
 
@@ -1078,7 +1120,7 @@ def decide_self_now_publish(
             content=new_text,
             prior_entry_id=prior_id,
             retest_outcome="unchanged",
-            change_note=note_from_orion or "unchanged",
+            change_note=note_from_orion or f"{HUB_CHANGE_NOTE_PREFIX}unchanged",
             requires_independent_cite=False,
         )
 
@@ -1089,7 +1131,7 @@ def decide_self_now_publish(
             content=new_text,
             prior_entry_id=prior_id,
             retest_outcome="moved",
-            change_note=note_from_orion or "moved",
+            change_note=note_from_orion or f"{HUB_CHANGE_NOTE_PREFIX}moved",
             requires_independent_cite=True,
             disagreement=True,
             next_sitting_note=(
@@ -1105,7 +1147,7 @@ def decide_self_now_publish(
         content=new_text,
         prior_entry_id=prior_id,
         retest_outcome="moved",
-        change_note=note_from_orion or "moved",
+        change_note=note_from_orion or f"{HUB_CHANGE_NOTE_PREFIX}moved",
         requires_independent_cite=True,
     )
 

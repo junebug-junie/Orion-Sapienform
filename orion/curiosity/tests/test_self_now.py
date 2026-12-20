@@ -381,7 +381,63 @@ def test_prompt_renders_self_now_material_and_cypher_fields() -> None:
     assert "s.still_stands" in prompt
     assert "s.change_note" in prompt
     assert "episode_memory:" in prompt
-    assert "your own words" in prompt.lower() or "in your own words" in prompt.lower()
+    assert "independent record" in prompt.lower()
+    assert "not your own prose" in prompt.lower()
+
+
+def test_hub_change_note_prefix_marks_code_written_notes_and_preserves_orion_words() -> None:
+    from orion.curiosity.self_inquiry import HUB_CHANGE_NOTE_PREFIX, decide_self_now_publish, split_change_note
+
+    assert split_change_note(42).startswith(HUB_CHANGE_NOTE_PREFIX)
+    assert split_change_note(None).startswith(HUB_CHANGE_NOTE_PREFIX)
+
+    # Fallback notes when Orion omits change_note get the [hub] prefix.
+    sd_unchanged = SelfDefinition("r2", "", [], question_id="self.now", still_stands=True)
+    d1 = decide_self_now_publish(
+        sd_unchanged, rendered_prior_entry_id="self-definition:r1", prior_exists=True, prior_content="Earlier."
+    )
+    assert d1.change_note == f"{HUB_CHANGE_NOTE_PREFIX}unchanged"
+
+    sd_moved = SelfDefinition("r2", "New words.", ["grammar_acts:a1"], question_id="self.now")
+    d2 = decide_self_now_publish(
+        sd_moved, rendered_prior_entry_id="self-definition:r1", prior_exists=True, prior_content="Earlier."
+    )
+    assert d2.change_note == f"{HUB_CHANGE_NOTE_PREFIX}moved"
+
+    d_unreadable = decide_self_now_publish(
+        sd_moved, rendered_prior_entry_id="self-definition:r1", prior_exists=True, prior_content=None
+    )
+    assert d_unreadable.change_note == f"{HUB_CHANGE_NOTE_PREFIX}revised (prior text unreadable)"
+
+    # Orion's own change_note is kept verbatim without [hub] prefix.
+    sd_orion_note = SelfDefinition(
+        "r2", "New words.", ["grammar_acts:a1"], question_id="self.now", change_note="Juniper corrected my read."
+    )
+    d3 = decide_self_now_publish(
+        sd_orion_note, rendered_prior_entry_id="self-definition:r1", prior_exists=True, prior_content="Earlier."
+    )
+    assert d3.change_note == "Juniper corrected my read."
+    assert not d3.change_note.startswith(HUB_CHANGE_NOTE_PREFIX)
+
+
+def test_body_definition_cypher_excludes_self_now_properties_and_run_ids() -> None:
+    from orion.curiosity.self_inquiry import (
+        BODY_SELF_DEFINITION_COUNT_CYPHER,
+        LATEST_BODY_SELF_DEFINITION_CYPHER,
+        body_self_definition_count_cypher,
+        latest_body_self_definition_cypher,
+    )
+
+    for cypher in (LATEST_BODY_SELF_DEFINITION_CYPHER, BODY_SELF_DEFINITION_COUNT_CYPHER):
+        assert "s.still_stands IS NULL" in cypher
+        assert "s.change_note IS NULL" in cypher
+        assert "coalesce(s.question_id, 'anatomy.made_of') <> 'self.now'" in cypher
+
+    excl = latest_body_self_definition_cypher(["abcdef123456", "not valid; DROP"])
+    assert "NOT s.run_id IN ['abcdef123456']" in excl
+    assert "DROP" not in excl
+    excl_count = body_self_definition_count_cypher(["abcdef123456"])
+    assert "NOT s.run_id IN ['abcdef123456']" in excl_count
 
 
 def test_register_accepts_self_now_and_still_stands() -> None:

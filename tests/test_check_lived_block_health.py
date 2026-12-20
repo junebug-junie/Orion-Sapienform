@@ -109,7 +109,7 @@ def test_a_citation_whose_row_is_gone_or_changed_fails() -> None:
 
     ev = own_words_evidence(load_people())[0]
     row = {"id": ev.source_ref.split(":", 1)[1], "source": "hub_orion", "response": f"So: {ev.quote}",
-           "created_at": f"{ev.stated_on.isoformat()}T00:35:39"}
+           "created_at": f"{ev.stated_on.isoformat()}T18:35:39"}
     assert health.citation_report(lambda _sql: [row])["pass"]
     for rows in ([], [{**row, "response": "something else"}]):
         report = health.citation_report(lambda _sql, rows=rows: rows)

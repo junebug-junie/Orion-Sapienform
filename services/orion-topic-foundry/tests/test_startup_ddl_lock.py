@@ -54,8 +54,8 @@ class FakeConn:
         return False
 
 
-def _run(monkeypatch, present, indexes=None):
-    cur = FakeCursor(present, indexes)
+def _run(monkeypatch, present, indexes=None, tables=None):
+    cur = FakeCursor(present, indexes, tables)
     monkeypatch.setattr(repository, "pg_conn", lambda: FakeConn(cur))
     repository.ensure_tables()
     return cur
@@ -68,12 +68,22 @@ def _ddl(cur):
 EVERY = [(table, column) for table, column, _ in repository.ADDED_COLUMNS]
 
 
-def test_a_current_schema_runs_no_lock_taking_ddl(monkeypatch):
-    cur = _run(monkeypatch, EVERY)
+def test_a_current_schema_runs_no_lock_taking_ddl(monkeypatch, caplog):
+    with caplog.at_level("INFO"):
+        cur = _run(monkeypatch, EVERY)
     assert _ddl(cur) == []
+    assert "boot_ddl_skipped store=topic_foundry reason=objects_present" in caplog.text
     # the reads are scoped to this schema and pass a list (psycopg2 adapts it to ARRAY for ANY)
     reads = [(sql, params) for sql, params in zip(cur.sql, cur.params) if "ANY(%s)" in sql]
     assert len(reads) == 2 and all("current_schema()" in sql and isinstance(p[0], list) for sql, p in reads)
+
+
+def test_a_missing_table_is_created_under_a_lock_timeout(monkeypatch):
+    present_tables = {name for name, _ in repository._DDL_TABLES if name != "topic_foundry_runs"}
+    cur = _run(monkeypatch, EVERY, tables=present_tables)
+    ddl = _ddl(cur)
+    assert ddl[0] == f"SET LOCAL lock_timeout = '{repository.SCHEMA_LOCK_TIMEOUT}'"
+    assert len(ddl) == 2 and "CREATE TABLE IF NOT EXISTS topic_foundry_runs" in ddl[1]
 
 
 def test_a_missing_column_is_added_under_a_lock_timeout(monkeypatch):

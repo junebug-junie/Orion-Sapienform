@@ -280,9 +280,11 @@ class GraphReviewTelemetryRecorder:
         from sqlalchemy import text
 
         engine = self._engine()
+        dialect = getattr(getattr(engine, "dialect", None), "name", None)
         with engine.begin() as conn:
             if (
-                conn.execute(
+                dialect in (None, "postgresql")
+                and conn.execute(
                     text("SELECT to_regclass(:rel)"),
                     {"rel": "public.substrate_review_telemetry"},
                 ).scalar()

@@ -452,8 +452,9 @@ class SubstratePolicyProfileStore:
             "substrate_policy_active_scope",
             "substrate_policy_audit",
         )
+        dialect = getattr(getattr(engine, "dialect", None), "name", None)
         with engine.begin() as conn:
-            if all(
+            if dialect in (None, "postgresql") and all(
                 conn.execute(text("SELECT to_regclass(:rel)"), {"rel": f"public.{name}"}).scalar() is not None
                 for name in names
             ):

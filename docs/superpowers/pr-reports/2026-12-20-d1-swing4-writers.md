@@ -8,11 +8,11 @@ This completes the repo-side role swaps of **D1: Per-service Postgres roles** (`
 
 ## What came before
 
-- PR #4805 (D1 Patch 1) introduced the table-to-writer registry (`config/integration/postgres_table_writers.yaml`) and CI gate (`scripts/check_postgres_table_writers.py`).
-- PR #4822 (D1 Patch 2) piloted per-service roles on `orion-exo-exploration` and lowered `superuser_dsn_ceiling` from 24 to 23.
-- Swing 1 stopped six writers from copying the root superuser URL into `POSTGRES_URI`.
+- PR #4783 (D1 Patch 1) introduced the table-to-writer registry (`config/integration/postgres_table_writers.yaml`) and CI gate (`scripts/check_postgres_table_writers.py`).
+- PR #4838 (D1 Patch 2) piloted per-service roles on `orion-exo-exploration` and lowered `superuser_dsn_ceiling` from 24 to 23.
+- PR #5020 (D1 Swing 1) stopped six writers from copying the root superuser URL into `POSTGRES_URI`.
 - PR #5396 (D1 Swing 2) moved five read-only services (`orion-actions`, `orion-equilibrium-service`, `orion-pageindex`, `orion-state-service`, `orion-world-pulse`) onto `SELECT`-only roles and lowered the ceiling to 18.
-- PR #5480 (D1 Swing 3) moved fourteen ordinary writers onto their own Postgres roles, added `to_regclass` boot-DDL skips, added the `CREATE TABLE` serial-sequence test, and lowered the ceiling to 4, leaving only `orion-topic-foundry`, `orion-sql-writer`, `orion-hub`, and the root `.env_example`.
+- PR #5480 (D1 Swing 3) and PR #5520 (Swing 3 follow-ups) moved fourteen ordinary writers onto their own Postgres roles, added `to_regclass` boot-DDL skips, added the `CREATE TABLE` serial-sequence test, and lowered the ceiling to 4, leaving only `orion-topic-foundry`, `orion-sql-writer`, `orion-hub`, and the root `.env_example`.
 
 ## Related tickets
 
@@ -99,7 +99,7 @@ Before this PR, `orion-topic-foundry`, `orion-sql-writer`, and `orion-hub` shipp
 
 ```text
 python3 scripts/check_postgres_table_writers.py --require-base
--> check_postgres_table_writers: ok (403 tables with a writer, 51 shared, 48 unattributed, 31 services; merge base 65383f0a52)
+-> check_postgres_table_writers: ok (403 tables with a writer, 52 shared, 48 unattributed, 31 services; merge base 65383f0a52)
 
 python3 scripts/check_host_reach.py --require-base
 -> check_host_reach: ok (139 compose services, 34 reach the host, all registered; 1 superuser DSN files; merge base 65383f0a52)
@@ -126,15 +126,20 @@ python3 scripts/check_service_hostname_refs.py
   tests/test_d1_role_ready.py \
   tests/test_sql_grant_scan.py \
   tests/test_pg_scram_verifier.py \
-  tests/test_check_host_reach.py
--> (run in final verification step below)
+  tests/test_check_host_reach.py \
+  orion/substrate/tests/test_mutation_store_short_transactions.py
+-> 278 passed in 115.48s
+
+PYTHONPATH=services/orion-hub /mnt/scripts/Orion-Sapienform/.venv/bin/pytest -q \
+  services/orion-hub/tests/test_retro_memory_export.py
+-> 27 passed in 0.45s
 
 PYTHONPATH=services/orion-topic-foundry /mnt/scripts/Orion-Sapienform/.venv/bin/pytest -q \
   services/orion-topic-foundry/tests/test_startup_ddl_lock.py
--> 3 passed
+-> 4 passed in 0.17s
 
 Boot DDL test suite with sqlalchemy, asyncpg, psycopg2 blocked (simulating orion-static-gates CI):
--> 13 passed in 0.66s
+-> 14 passed in 0.64s
 ```
 
 ## Evals run
@@ -150,12 +155,20 @@ Not deployed and no roles applied live (UNVERIFIED live until Juniper approves r
 Read-only live checks on conjourney (2026-12-20):
 - 132/132 sql-writer GuardedDDL statements satisfied; 132/132 Base.metadata.tables exist live.
 - All 13 topic_foundry_* tables, retro_play_sessions, substrate_world_action_episodes, 20 substrate_mutation_*, 3 substrate_policy_*, substrate_review_queue_item, and substrate_review_telemetry exist live.
+- All 21 orion_scope.* views in orion/sky_trail/relations.py::SCOPED_VIEWS exist live in pg_views.
 - Live pg_depend census found all 18 new serial/identity sequences added to SERIAL_BY_TABLE (15 sql-writer, 1 hub, 2 unattributed).
 ```
 
 ## Review findings fixed
 
-- Pending code review (run before pushing and opening draft PR).
+- **MUST-FIX #1 (unit test fakes broken by `to_regclass`):** Updated `_FakeConn`/`_FakeResult` in `orion/substrate/tests/test_mutation_store_short_transactions.py` and `_Conn.fetchval` in `services/orion-hub/tests/test_retro_memory_export.py` to handle `to_regclass` probes; verified all 278 + 27 tests pass.
+- **MUST-FIX #2 (`orion_hub` missing `orion_scope` schema usage and 21 `orion_scope.*` view reads):** Confirmed all 21 views in `orion/sky_trail/relations.py::SCOPED_VIEWS` live in `pg_views`, added them to `services.orion-hub.reads`, re-rendered `2026-12-11_create_role_orion_hub.sql` (now emits `GRANT USAGE ON SCHEMA orion_scope TO orion_hub;` and `GRANT SELECT` on all 21 views), and pinned them in `tests/test_d1_swing4_role_sql.py`.
+- **MUST-FIX #3 (`orion_sql_writer` missing `SELECT, UPDATE` on `public.substrate_world_action_episodes`):** Added `orion-sql-writer` (`[UPDATE, SELECT]`, `orion/autonomy/world_episodes.py`) to `shared_writers`, re-rendered `2026-12-11_create_role_orion_sql_writer.sql`, and pinned it in `tests/test_d1_swing4_role_sql.py`.
+- **MUST-FIX #4 (`orion_hub` missing 6 dynamic `public.*` table reads):** Added `chat_stance_belief_log`, `self_knowledge_items`, `substrate_node_biometrics_projection`, `substrate_node_signal_history`, `substrate_reverie_chain`, and `substrate_reverie_thought` to `services.orion-hub.reads`, re-rendered `2026-12-11_create_role_orion_hub.sql`, and pinned them in `tests/test_d1_swing4_role_sql.py`.
+- **SHOULD-FIX #5 (PR report accuracy):** Corrected historical PR numbers in `## What came before` (`#4783`, `#4838`, `#5020`, `#5396`, `#5480`, `#5520`) and recorded real test counts.
+- **SHOULD-FIX #6 (`topic-foundry` missing `lock_timeout` on `CREATE TABLE` branch + shallow `sql-writer` boot-DDL test):** Added `SET LOCAL lock_timeout` to the `CREATE TABLE` branch in `services/orion-topic-foundry/app/storage/repository.py`, added skip/create tests in `test_startup_ddl_lock.py`, and replaced the grep assertion in `tests/test_d1_swing4_boot_ddl.py` with direct runtime tests of `sql-writer`'s `_needs_create_all`.
+- **SHOULD-FIX #7 (SQLite dialect safety):** Guarded `to_regclass` probes in `orion/substrate/{mutation_queue,policy_profiles,review_queue,review_telemetry}.py` so non-Postgres dialects fall through to standard `CREATE TABLE IF NOT EXISTS`.
+- **NIT #8 (stale compose comment):** Updated the comment on `services/orion-hub/docker-compose.yml` to reflect `HUB_PG_DSN`.
 
 ## Restart required
 

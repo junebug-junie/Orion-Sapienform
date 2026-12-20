@@ -262,13 +262,47 @@ def test_review_telemetry_creates_when_table_is_missing() -> None:
     assert any("CREATE TABLE" in sql for sql in conn.sql)
 
 
-def test_sql_writer_and_topic_foundry_source_guard_boot_ddl() -> None:
+def test_sql_writer_needs_create_all_behavior_and_source_guards() -> None:
+    """Exercise _needs_create_all extracted from services/orion-sql-writer/app/main.py directly."""
+    import ast
+
     sw = (REPO / "services/orion-sql-writer/app/main.py").read_text(encoding="utf-8")
-    assert "def _needs_create_all(" in sw
-    assert "to_regclass" in sw
     assert "if _needs_create_all(engine):" in sw
     assert "boot_ddl_skipped store=sql_writer_create_all reason=objects_present" in sw
+
+    tree = ast.parse(sw)
+    fn_node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_needs_create_all")
+    fake_tables = {
+        "chat_history_log": type("Tbl", (), {"name": "chat_history_log"})(),
+        "vision_events": type("Tbl", (), {"name": "vision_events"})(),
+    }
+    ns = {"Base": type("Base", (), {"metadata": type("Meta", (), {"tables": fake_tables})()})()}
+    exec(compile(ast.Module(body=[fn_node], type_ignores=[]), "sql_writer_main", "exec"), ns)
+    needs_create_all = ns["_needs_create_all"]
+
+    # Postgres with all tables present -> False (skips create_all)
+    assert needs_create_all(_Engine(_Conn(["public.chat_history_log", "public.vision_events"]))) is False
+    # Postgres with one table missing -> True
+    assert needs_create_all(_Engine(_Conn(["public.chat_history_log", None]))) is True
+    # Non-Postgres dialect (e.g. sqlite tests) -> True
+    sqlite_engine = _Engine(_Conn([]))
+    sqlite_engine.dialect = type("Dialect", (), {"name": "sqlite"})()
+    assert needs_create_all(sqlite_engine) is True
 
     tf = (REPO / "services/orion-topic-foundry/app/storage/repository.py").read_text(encoding="utf-8")
     assert "to_regclass" in tf
     assert "boot_ddl_skipped store=topic_foundry reason=objects_present" in tf
+
+
+def test_mutation_queue_non_postgres_dialect_skips_to_regclass() -> None:
+    from orion.substrate.mutation_queue import SubstrateMutationStore
+
+    store = SubstrateMutationStore(sql_db_path=None)
+    conn = _Conn([])
+    eng = _Engine(conn)
+    eng.dialect = type("Dialect", (), {"name": "sqlite"})()
+    store.postgres_url = "sqlite:///:memory:"
+    store._pg_engine = lambda: eng
+    store._ensure_postgres_schema()
+    assert not any("to_regclass" in sql for sql in conn.sql)
+    assert any("CREATE TABLE" in sql for sql in conn.sql)

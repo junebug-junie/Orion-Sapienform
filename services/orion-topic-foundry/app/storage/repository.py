@@ -119,18 +119,24 @@ def ensure_tables() -> None:
         with conn.cursor() as cur:
             # CREATE TABLE IF NOT EXISTS still requires CREATE on schema public even when
             # the table already exists. orion_topic_foundry has no CREATE privilege.
+            lock_timeout_set = False
             tables = _missing_tables(cur)
+            if tables:
+                cur.execute(f"SET LOCAL lock_timeout = '{SCHEMA_LOCK_TIMEOUT}'")
+                lock_timeout_set = True
             for _table, ddl in tables:
                 cur.execute(ddl)
             columns = missing_columns(cur)
-            if columns:
+            if columns and not lock_timeout_set:
                 cur.execute(f"SET LOCAL lock_timeout = '{SCHEMA_LOCK_TIMEOUT}'")
+                lock_timeout_set = True
             for table, column, sql_type in columns:
                 logger.info("topic_foundry_schema_add_column table=%s column=%s", table, column)
                 cur.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {sql_type}")
             indexes = missing_indexes(cur)
-            if indexes and not columns:
+            if indexes and not lock_timeout_set:
                 cur.execute(f"SET LOCAL lock_timeout = '{SCHEMA_LOCK_TIMEOUT}'")
+                lock_timeout_set = True
             for sql in indexes:
                 logger.info("topic_foundry_schema_create_index %s", sql.split(" ON ")[0].rsplit(" ", 1)[-1])
                 cur.execute(sql)

@@ -70,7 +70,7 @@ HUB_SEQUENCES = (
     "public.orion_session_turn_seq_seq",
 )
 
-GRANT_RE = re.compile(r"^GRANT ([A-Z, ]+) ON ((?:public|gpu_pool)\.\w+) TO (\w+);$", re.M)
+GRANT_RE = re.compile(r"^GRANT ([A-Z, ]+) ON ((?:public|gpu_pool|orion_scope)\.\w+) TO (\w+);$", re.M)
 SEQ_RE = re.compile(r"^GRANT USAGE, SELECT ON SEQUENCE (\S+) TO (\w+);$", re.M)
 
 
@@ -164,10 +164,16 @@ def test_dynamic_and_orm_tables_are_granted() -> None:
 
     hub_grants = grants_for(reg, "orion-hub")
     for table in (
+        "public.chat_stance_belief_log",
+        "public.self_knowledge_items",
         "public.substrate_active_node_pressure_projection",
         "public.substrate_episode_summaries",
         "public.substrate_goal_provenance_streak",
+        "public.substrate_node_biometrics_projection",
         "public.substrate_node_prediction_error_history",
+        "public.substrate_node_signal_history",
+        "public.substrate_reverie_chain",
+        "public.substrate_reverie_thought",
         "public.grammar_atoms",
         "public.grammar_compactions",
         "public.grammar_edges",
@@ -178,6 +184,16 @@ def test_dynamic_and_orm_tables_are_granted() -> None:
         assert hub_grants[table] == {"SELECT"}, table
     assert {"SELECT", "UPDATE"} <= hub_grants["public.vision_motion_story"]
 
+    # Every orion_scope.* view in SCOPED_VIEWS must be readable by orion_hub (plus schema USAGE),
+    # or SELF_INQUIRY_GRANTS_SQL and /api/inner-sky/explain fail with permission denied for schema orion_scope.
+    from orion.sky_trail.relations import SCOPED_VIEWS
+
+    hub_sql = _code(_sql_path("orion_hub").read_text(encoding="utf-8"))
+    assert "GRANT USAGE ON SCHEMA orion_scope TO orion_hub;" in hub_sql
+    for view in sorted(SCOPED_VIEWS):
+        assert hub_grants[f"orion_scope.{view}"] == {"SELECT"}, view
+        assert f"GRANT SELECT ON orion_scope.{view} TO orion_hub;" in hub_sql
+
     sw_grants = grants_for(reg, "orion-sql-writer")
     assert "DELETE" in sw_grants["public.causal_geometry_snapshots"]
     assert "UPDATE" in sw_grants["public.whole_body_structure_hourly"]
@@ -185,6 +201,7 @@ def test_dynamic_and_orm_tables_are_granted() -> None:
     assert "DELETE" in sw_grants["public.vision_motion_story_parts"]
     assert {"DELETE", "SELECT"} <= sw_grants["public.vision_motion_story_part_verdict"]
     assert {"DELETE", "SELECT"} <= sw_grants["public.vision_motion_story_verdict_source"]
+    assert {"UPDATE", "SELECT"} <= sw_grants["public.substrate_world_action_episodes"]
 
 
 def test_env_examples_name_the_role_with_an_empty_password() -> None:

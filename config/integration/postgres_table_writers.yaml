@@ -594,6 +594,11 @@ services:
     - name: public.substrate_world_action_episodes
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/autonomy/world_episodes.py
+      primary_basis: direct code write
+      shared_writers:
+      - service: orion-sql-writer
+        privileges: [UPDATE, SELECT]
+        ref: orion/autonomy/world_episodes.py
     - name: public.temporal_self_arc
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
@@ -876,13 +881,41 @@ services:
     #   substrate_node_prediction_error_history
     # - orion/grammar/query.py (via services/orion-hub/scripts/grammar_atlas_routes.py): grammar_atoms,
     #   grammar_compactions, grammar_edges, grammar_projections, grammar_temporal_hops, grammar_traces
+    # - orion/sky_trail/relations.py SCOPED_VIEWS (inner_sky_routes.py and curiosity_investigation.py
+    #   SELF_INQUIRY_GRANTS_SQL): all 21 orion_scope.* views (also grants USAGE ON SCHEMA orion_scope)
+    # - orion/curiosity/self_inquiry.py SELF_INQUIRY_PG_TABLES (_read_self_ledger): chat_stance_belief_log,
+    #   self_knowledge_items, substrate_reverie_chain, substrate_reverie_thought
+    # - orion/prediction/signal_history_sql.py (node_history_introspect_listener.py): substrate_node_signal_history
+    # - services/orion-hub/scripts/substrate_biometrics_routes.py: substrate_node_biometrics_projection
     # durable_run_workflow is a public view.
     reads:
+    - orion_scope.attention_loop_outcome
+    - orion_scope.cockpit_turn_sighting
+    - orion_scope.dream_day
+    - orion_scope.experience_shown_shuffle
+    - orion_scope.exploration_work
+    - orion_scope.gpu_pool_leases
+    - orion_scope.grammar_acts
+    - orion_scope.harness_turn_trace
+    - orion_scope.memory_concept_relation_decisions
+    - orion_scope.memory_crystallizations
+    - orion_scope.mind_run_phase
+    - orion_scope.orion_day_correction
+    - orion_scope.personality_choice
+    - orion_scope.personality_evidence
+    - orion_scope.scout_look
+    - orion_scope.substrate_action_outcomes
+    - orion_scope.temporal_self_event
+    - orion_scope.thought_decision
+    - orion_scope.vision_individual
+    - orion_scope.vision_individual_pair_verdict
+    - orion_scope.vision_naming_answer
     - public.aitown_chat_history_log
     - public.bus_tract
     - public.cabinet_ambient_spike
     - public.causal_geometry_snapshots
     - public.chat_history_log
+    - public.chat_stance_belief_log
     - public.claude_tool_call_log
     - public.closet_env_sample
     - public.cockpit_turn_sighting
@@ -938,6 +971,7 @@ services:
     - public.reverie_question
     - public.reverie_visual_artifact
     - public.reverie_visual_chain
+    - public.self_knowledge_items
     - public.self_sense_eval_log
     - public.substrate_active_node_pressure_projection
     - public.substrate_attention_broadcast_projection
@@ -954,9 +988,13 @@ services:
     - public.substrate_execution_trajectory_projection
     - public.substrate_field_state
     - public.substrate_goal_provenance_streak
+    - public.substrate_node_biometrics_projection
     - public.substrate_node_prediction_error_history
+    - public.substrate_node_signal_history
     - public.substrate_organ_emissions
     - public.substrate_reduction_receipts
+    - public.substrate_reverie_chain
+    - public.substrate_reverie_thought
     - public.substrate_transport_bus_projection
     - public.temporal_self_arc
     - public.temporal_self_day

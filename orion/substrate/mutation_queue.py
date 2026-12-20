@@ -1346,17 +1346,22 @@ class SubstrateMutationStore:
             ("substrate_mutation_active_surface", "CREATE TABLE IF NOT EXISTS substrate_mutation_active_surface (target_surface TEXT PRIMARY KEY, adoption_id TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL)"),
             ("substrate_mutation_apply_block", "CREATE TABLE IF NOT EXISTS substrate_mutation_apply_block (block_key TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
         ]
+        dialect = getattr(getattr(engine, "dialect", None), "name", None)
         with engine.begin() as conn:
-            missing = [
-                statement
-                for name, statement in ddl_by_table
-                if conn.execute(text("SELECT to_regclass(:rel)"), {"rel": f"public.{name}"}).scalar() is None
-            ]
-            if not missing:
-                logging.getLogger(__name__).info("boot_ddl_skipped store=mutation_queue reason=objects_present")
-                return
-            for statement in missing:
-                conn.execute(text(statement))
+            if dialect in (None, "postgresql"):
+                missing = [
+                    statement
+                    for name, statement in ddl_by_table
+                    if conn.execute(text("SELECT to_regclass(:rel)"), {"rel": f"public.{name}"}).scalar() is None
+                ]
+                if not missing:
+                    logging.getLogger(__name__).info("boot_ddl_skipped store=mutation_queue reason=objects_present")
+                    return
+                for statement in missing:
+                    conn.execute(text(statement))
+            else:
+                for _name, statement in ddl_by_table:
+                    conn.execute(text(statement))
 
     def _persist_to_postgres(self) -> None:
         if not self.postgres_url:

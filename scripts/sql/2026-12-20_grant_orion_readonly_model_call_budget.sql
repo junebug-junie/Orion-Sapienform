@@ -1,21 +1,27 @@
--- Let Orion inspect the shared model-call counter and its limits through orion_scope views
--- (issue #5159, Step 7a; docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md, line 755).
+-- Let Orion inspect the shared model-call counter, its limits, effective exploration share, and
+-- counted-not-carded refusals through orion_scope views
+-- (issue #5159 Step 7a, issue #5571 Step 7b; docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md, line 755).
 -- Not a migration. Not applied by merging this file. WAITS FOR JUNIPER'S YES.
--- Apply AFTER services/orion-sql-db/manual_migration_model_call_budget_v1.sql and only after
--- Juniper says yes to this exact command, through scripts/apply_orion_readonly_grant.py once
--- this file is the copy on origin/main:
+-- Apply AFTER services/orion-sql-db/manual_migration_model_call_budget_v1.sql and
+-- services/orion-sql-db/manual_migration_model_call_budget_v2.sql, and only after Juniper says yes
+-- to this exact command, through scripts/apply_orion_readonly_grant.py once this file is the copy
+-- on origin/main:
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql
 --
--- public.model_call_budget_event stays closed to orion_readonly. orion_scope.model_call_budget_event
--- exposes named columns only so any column added later stays hidden until listed here.
+-- public.model_call_budget_event and public.model_call_budget_refusal stay closed to orion_readonly.
+-- orion_scope.model_call_budget_event exposes named columns only so any column added later stays
+-- hidden until listed here.
 -- orion_scope.model_call_budget_status shows rolling 24h and 1h counts beside the spec limits
--- (600/24h total, 120/24h max exploration share, bands 100/250/150/100, 15/h Denver daytime 06:00-19:00;
--- the live running exploration share comes from MODEL_CALL_EXPLORATION_SHARE, default 0).
+-- (600/24h total, 120/24h max exploration share, bands 100/250/150/100, 15/h Denver daytime 06:00-19:00),
+-- plus exploration_share_effective (latest stamped MODEL_CALL_EXPLORATION_SHARE; NULL until a caller
+-- has run), exploration_remaining_effective_24h, refused_24h, and refused_by_reason_24h (JSONB).
+-- New columns are appended at the end of both views so CREATE OR REPLACE VIEW stays idempotent.
 -- Not in scripts/check_orion_readonly_blind_live.py GRANT_FILES until this file is applied.
 -- Adding it before the apply makes the next deploy fail grant_missing.
 --
 -- Checked against orion/dream/introspect_sql.py and scripts/check_orion_readonly_blind_live.py:
--- model_call_budget_event is not an experiment-arm table and holds no blind columns.
+-- model_call_budget_event and model_call_budget_refusal are not experiment-arm tables and hold no
+-- blind columns or arm keys.
 -- Idempotent.
 BEGIN;
 SET LOCAL lock_timeout = '10s';
@@ -34,7 +40,8 @@ CREATE OR REPLACE VIEW orion_scope.model_call_budget_event AS
          e.refund_reason,
          e.caller_ref,
          e.gpu_lease_id,
-         e.plan_batch_id
+         e.plan_batch_id,
+         e.exploration_share_at_reserve
     FROM public.model_call_budget_event e;
 
 CREATE OR REPLACE VIEW orion_scope.model_call_budget_status AS
@@ -87,6 +94,49 @@ CREATE OR REPLACE VIEW orion_scope.model_call_budget_status AS
           AND e.reserved_at > now() - interval '24 hours' AND e.reserved_at <= now()
       )::integer AS refunded_24h
     FROM public.model_call_budget_event e
+  ),
+  effective_share AS (
+    SELECT latest.share::integer AS exploration_share_effective
+    FROM (
+      (
+        SELECT e.exploration_share_at_reserve AS share,
+               e.reserved_at AS observed_at,
+               0 AS source_priority
+        FROM public.model_call_budget_event e
+        WHERE e.exploration_share_at_reserve IS NOT NULL
+          AND e.reserved_at <= now()
+        ORDER BY e.reserved_at DESC
+        LIMIT 1
+      )
+      UNION ALL
+      (
+        SELECT r.exploration_share_at_refusal AS share,
+               r.refused_at AS observed_at,
+               1 AS source_priority
+        FROM public.model_call_budget_refusal r
+        WHERE r.refused_at <= now()
+        ORDER BY r.refused_at DESC
+        LIMIT 1
+      )
+    ) latest
+    ORDER BY latest.observed_at DESC, latest.source_priority ASC
+    LIMIT 1
+  ),
+  refusal_counts AS (
+    SELECT COUNT(*)::integer AS refused_24h
+    FROM public.model_call_budget_refusal r
+    WHERE r.refused_at > now() - interval '24 hours'
+      AND r.refused_at <= now()
+  ),
+  refusal_by_reason AS (
+    SELECT COALESCE(jsonb_object_agg(grouped.reason, grouped.cnt), '{}'::jsonb) AS refused_by_reason_24h
+    FROM (
+      SELECT r.reason, COUNT(*)::integer AS cnt
+      FROM public.model_call_budget_refusal r
+      WHERE r.refused_at > now() - interval '24 hours'
+        AND r.refused_at <= now()
+      GROUP BY r.reason
+    ) grouped
   )
   SELECT
     c.as_of,
@@ -117,10 +167,22 @@ CREATE OR REPLACE VIEW orion_scope.model_call_budget_status AS
     GREATEST(0, 100 - c.bands_4_5_used_24h)::integer AS bands_4_5_remaining_24h,
     c.hourly_used_1h,
     CASE WHEN c.is_daytime_denver THEN GREATEST(0, 15 - c.hourly_used_1h)::integer ELSE NULL END AS hourly_remaining_1h,
-    c.refunded_24h
-  FROM counts c;
+    c.refunded_24h,
+    es.exploration_share_effective,
+    CASE
+      WHEN es.exploration_share_effective IS NOT NULL
+      THEN GREATEST(0, es.exploration_share_effective - c.exploration_used_24h)::integer
+      ELSE NULL
+    END AS exploration_remaining_effective_24h,
+    rc.refused_24h,
+    rbr.refused_by_reason_24h
+  FROM counts c
+  CROSS JOIN refusal_counts rc
+  CROSS JOIN refusal_by_reason rbr
+  LEFT JOIN effective_share es ON TRUE;
 
 REVOKE ALL ON public.model_call_budget_event FROM orion_readonly;
+REVOKE ALL ON public.model_call_budget_refusal FROM orion_readonly;
 GRANT USAGE ON SCHEMA orion_scope TO orion_readonly;
 GRANT SELECT ON orion_scope.model_call_budget_event TO orion_readonly;
 GRANT SELECT ON orion_scope.model_call_budget_status TO orion_readonly;

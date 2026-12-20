@@ -1,7 +1,9 @@
-"""Deterministic unit, rule, Postgres-store, and SQL-contract tests for the shared model-call counter (Step 7a, issue #5159)."""
+"""Deterministic unit, rule, sweeper, guard, Postgres-store, and SQL-contract tests for the shared model-call counter (Step 7a/7b, issues #5159, #5570, #5571)."""
 
 from __future__ import annotations
 
+import os
+import re
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -14,15 +16,19 @@ from orion import sql_migration_drift as drift
 from orion.exploration.call_budget import (
     ACTIVE_COUNTS_SQL,
     BAND_GROUPS,
+    BUDGET_STATUS_META_SQL,
     CALL_BUDGET_LOCK_KEY,
     COUNTED_USES,
     DAILY_TOTAL_LIMIT,
     DAYTIME_HOURLY_LIMIT,
     DEFAULT_BAND_LIMITS,
     DEFAULT_EXPLORATION_SHARE,
+    DEFAULT_HOURLY_STALE_AFTER_SEC,
+    DEFAULT_UNCLAIMED_STALE_AFTER_SEC,
     EXPLORATION_SHARE_ENV,
     EXPLORATION_SHARE_MAX,
     INSERT_EVENT_SQL,
+    INSERT_REFUSAL_SQL,
     LOCK_SQL,
     MARK_CONSUMED_SQL,
     NON_COUNTED_USES,
@@ -33,16 +39,22 @@ from orion.exploration.call_budget import (
     REASON_DAYTIME_HOURLY_EXHAUSTED,
     REASON_EXPLORATION_SHARE_EXHAUSTED,
     REASON_EXPLORATION_SHARE_ZERO,
+    REASON_ORPHANED,
     REFUND_CALL_SQL,
     SELECT_EVENT_FOR_CLAIM_SQL,
+    SELECT_RESERVED_FOR_SWEEP_SQL,
     STAMP_HOURLY_CLAIM_SQL,
+    SWEEP_REFUND_CALLS_SQL,
     CallBudgetConfig,
     CallBudgetEvent,
     InMemoryCallBudget,
     PostgresCallBudget,
     band_group_for,
+    gateway_outcome_reached_model,
+    guard_reserved_call,
     is_counted_use,
     is_denver_daytime,
+    reserved_model_call,
 )
 
 REPO = Path(__file__).resolve().parents[3]
@@ -418,11 +430,15 @@ def test_ten_calls_inside_one_gpu_hold_count_as_ten() -> None:
 
 
 class _FakeCursor:
-    def __init__(self, row: Any = None) -> None:
+    def __init__(self, row: Any = None, rows: Optional[list[Any]] = None) -> None:
         self._row = row
+        self._rows = list(rows) if rows is not None else ([] if row is None else [row])
 
     def fetchone(self) -> Any:
         return self._row
+
+    def fetchall(self) -> list[Any]:
+        return list(self._rows)
 
 
 class _FakePostgresConn:
@@ -430,6 +446,7 @@ class _FakePostgresConn:
 
     def __init__(self) -> None:
         self.rows: dict[str, dict[str, Any]] = {}
+        self.refusal_rows: list[dict[str, Any]] = []
         self.locks_taken: list[int] = []
         self.in_tx: bool = False
         self.tx_count: int = 0
@@ -476,6 +493,33 @@ class _FakePostgresConn:
                     "hourly_used_1h": len(active_hour),
                 }
             )
+        if sql == BUDGET_STATUS_META_SQL:
+            now = p["now"]
+            day_cutoff = p["day_cutoff"]
+            observations: list[tuple[datetime, int, int]] = []
+            for r in self.rows.values():
+                if r["exploration_share_at_reserve"] is not None and r["reserved_at"] <= now:
+                    observations.append((r["reserved_at"], 0, int(r["exploration_share_at_reserve"])))
+            for rr in self.refusal_rows:
+                if rr["refused_at"] <= now:
+                    observations.append((rr["refused_at"], 1, int(rr["exploration_share_at_refusal"])))
+            effective_share = None
+            if observations:
+                observations.sort(key=lambda item: (item[0], -item[1]), reverse=True)
+                effective_share = observations[0][2]
+            day_refusals = [
+                rr for rr in self.refusal_rows if day_cutoff < rr["refused_at"] <= now
+            ]
+            by_reason: dict[str, int] = {}
+            for rr in day_refusals:
+                by_reason[rr["reason"]] = by_reason.get(rr["reason"], 0) + 1
+            return _FakeCursor(
+                {
+                    "exploration_share_effective": effective_share,
+                    "refused_24h": len(day_refusals),
+                    "refused_by_reason_24h": by_reason,
+                }
+            )
         if sql == INSERT_EVENT_SQL:
             assert self.in_tx is True
             cid = p["call_id"]
@@ -494,14 +538,41 @@ class _FakePostgresConn:
                 "caller_ref": p["caller_ref"],
                 "gpu_lease_id": p["gpu_lease_id"],
                 "plan_batch_id": p["plan_batch_id"],
+                "exploration_share_at_reserve": p["exploration_share_at_reserve"],
             }
+            return _FakeCursor(None)
+        if sql == INSERT_REFUSAL_SQL:
+            assert self.in_tx is True
+            self.refusal_rows.append(
+                {
+                    "refusal_id": p["refusal_id"],
+                    "refused_at": p["refused_at"],
+                    "op": p["op"],
+                    "use_kind": p["use_kind"],
+                    "band": p["band"],
+                    "band_group": p["band_group"],
+                    "requested_count": p["requested_count"],
+                    "reason": p["reason"],
+                    "exploration_share_at_refusal": p["exploration_share_at_refusal"],
+                    "caller_ref": p["caller_ref"],
+                    "call_id": p["call_id"],
+                }
+            )
             return _FakeCursor(None)
         if sql == SELECT_EVENT_FOR_CLAIM_SQL:
             r = self.rows.get(p["call_id"])
             if r is None:
                 return _FakeCursor(None)
             return _FakeCursor(
-                {"call_id": r["call_id"], "status": r["status"], "hourly_claimed_at": r["hourly_claimed_at"]}
+                {
+                    "call_id": r["call_id"],
+                    "status": r["status"],
+                    "hourly_claimed_at": r["hourly_claimed_at"],
+                    "use_kind": r["use_kind"],
+                    "band": r["band"],
+                    "band_group": r["band_group"],
+                    "caller_ref": r["caller_ref"],
+                }
             )
         if sql == STAMP_HOURLY_CLAIM_SQL:
             r = self.rows.get(p["call_id"])
@@ -525,7 +596,41 @@ class _FakePostgresConn:
                 r["refund_reason"] = p["reason"]
                 return _FakeCursor({"call_id": r["call_id"]})
             return _FakeCursor(None)
+        if sql == SELECT_RESERVED_FOR_SWEEP_SQL:
+            reserved = sorted(
+                (r for r in self.rows.values() if r["status"] == "reserved"),
+                key=lambda r: (r["reserved_at"], r["call_id"]),
+            )
+            return _FakeCursor(
+                rows=[
+                    {
+                        "call_id": r["call_id"],
+                        "reserved_at": r["reserved_at"],
+                        "hourly_claimed_at": r["hourly_claimed_at"],
+                        "plan_batch_id": r["plan_batch_id"],
+                    }
+                    for r in reserved
+                ]
+            )
+        if sql == SWEEP_REFUND_CALLS_SQL:
+            assert self.in_tx is True
+            refunded: list[dict[str, Any]] = []
+            for cid in p["call_ids"]:
+                r = self.rows.get(cid)
+                if r and r["status"] == "reserved":
+                    r["status"] = "refunded"
+                    r["refunded_at"] = p["now"]
+                    r["refund_reason"] = p["reason"]
+                    refunded.append({"call_id": cid})
+            return _FakeCursor(rows=refunded)
         raise AssertionError(f"unexpected SQL: {sql}")
+
+
+def _make_store(kind: str, config: CallBudgetConfig) -> tuple[Any, Optional[_FakePostgresConn]]:
+    if kind == "memory":
+        return InMemoryCallBudget(config), None
+    conn = _FakePostgresConn()
+    return PostgresCallBudget(conn, config), conn
 
 
 def test_postgres_call_budget_takes_advisory_lock_and_enforces_reserve_claim_consume_refund() -> None:
@@ -547,6 +652,8 @@ def test_postgres_call_budget_takes_advisory_lock_and_enforces_reserve_claim_con
     assert CALL_BUDGET_LOCK_KEY in conn.locks_taken
     assert batch.snapshot.total_used_24h == 10
     assert batch.snapshot.hourly_used_1h == 0
+    assert batch.snapshot.exploration_share_effective == 120
+    assert conn.rows[batch.call_ids[0]]["exploration_share_at_reserve"] == 120
 
     claim = store.claim_hourly_slot(batch.call_ids[0], daytime + timedelta(seconds=10))
     assert claim.allowed is True
@@ -560,30 +667,348 @@ def test_postgres_call_budget_takes_advisory_lock_and_enforces_reserve_claim_con
     assert after.investigation_used_24h == 1
     assert after.hourly_used_1h == 1
 
-    # Missing & non-reserved hourly claims return clear reasons.
+    # Missing & non-reserved hourly claims return clear reasons and record refusals.
     missing = store.claim_hourly_slot("does-not-exist", daytime + timedelta(seconds=30))
     assert missing.allowed is False and missing.reason == REASON_CALL_NOT_FOUND
     consumed_claim = store.claim_hourly_slot(batch.call_ids[0], daytime + timedelta(seconds=30))
     assert consumed_claim.allowed is False and consumed_claim.reason == REASON_CALL_NOT_RESERVED
+    assert consumed_claim.snapshot.refused_24h == 2
+    assert consumed_claim.snapshot.refused_by_reason_24h == {
+        REASON_CALL_NOT_FOUND: 1,
+        REASON_CALL_NOT_RESERVED: 1,
+    }
 
-    # Immediate reserve_call records gpu_lease_id and takes advisory lock.
+    # Immediate reserve_call records gpu_lease_id, exploration_share_at_reserve, and takes advisory lock.
     single = store.reserve_call("replicant", band=2, now=daytime + timedelta(seconds=35), gpu_lease_id="lease-pg-2")
     assert single.allowed is True and single.call_id is not None
     assert conn.rows[single.call_id]["gpu_lease_id"] == "lease-pg-2"
+    assert conn.rows[single.call_id]["exploration_share_at_reserve"] == 120
+
+
+# --- Step 7b (issue #5570): Caller try/finally guard & stale-reservation sweeper -------------------------------------
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_reserved_model_call_guard_consumes_on_model_outcome_and_refunds_on_pre_model_or_exception(
+    backend: str,
+) -> None:
+    store, conn = _make_store(backend, CallBudgetConfig(exploration_share=60))
+    t0 = _denver(2026, 12, 20, 14, 0)
+
+    # 1. Normal completion -> consumed on exit.
+    with reserved_model_call(store, "explorer", band=2, now=t0, caller_ref="exp-ok") as guard:
+        assert guard.allowed is True and guard.call_id is not None
+        assert guard.record_gateway_outcome({"choices": [{"text": "ok"}]}, served_by="circe:agent") is True
+    assert guard.settled is True and guard.outcome == "consumed"
+    assert store.snapshot(t0 + timedelta(seconds=1)).total_used_24h == 1
+
+    # 2. Pre-model gateway error -> refunded with clear reason, quota released.
+    with reserved_model_call(store, "explorer", band=2, now=t0 + timedelta(seconds=2), caller_ref="exp-pre") as guard2:
+        assert guard2.allowed is True and guard2.call_id is not None
+        reached = guard2.record_gateway_outcome(
+            {"error": "gpu_pool_unavailable", "details": {"reason": "deadline"}},
+            served_by=None,
+        )
+        assert reached is False
+    assert guard2.settled is True and guard2.outcome == "refunded"
+    assert guard2.refund_reason == "pre_model:gpu_pool_unavailable"
+    assert store.snapshot(t0 + timedelta(seconds=3)).total_used_24h == 1
+
+    # 3. Caller exception BEFORE reaching a model -> refunded, exception propagates, no leaked reserved row.
+    with pytest.raises(RuntimeError, match="dispatch boom"):
+        with reserved_model_call(
+            store, "explorer", band=2, now=t0 + timedelta(seconds=4), caller_ref="exp-crash"
+        ) as guard3:
+            assert guard3.allowed is True and guard3.call_id is not None
+            raise RuntimeError("dispatch boom")
+    assert guard3.settled is True and guard3.outcome == "refunded"
+    assert guard3.refund_reason == "caller_exception:RuntimeError"
+    if backend == "memory":
+        ev3 = store.get_event(guard3.call_id)
+        assert ev3 is not None and ev3.status == "refunded" and ev3.refund_reason == "caller_exception:RuntimeError"
+    else:
+        assert conn is not None
+        assert conn.rows[guard3.call_id]["status"] == "refunded"
+        assert conn.rows[guard3.call_id]["refund_reason"] == "caller_exception:RuntimeError"
+    assert store.snapshot(t0 + timedelta(seconds=5)).total_used_24h == 1
+
+    # 4. Caller exception AFTER reaching a model -> still consumed (stays counted), exception propagates.
+    with pytest.raises(ValueError, match="bad json"):
+        with reserved_model_call(
+            store, "explorer", band=2, now=t0 + timedelta(seconds=6), caller_ref="exp-post-crash"
+        ) as guard4:
+            assert guard4.allowed is True and guard4.call_id is not None
+            guard4.confirm_reached_model()
+            raise ValueError("bad json")
+    assert guard4.settled is True and guard4.outcome == "consumed"
+    assert store.snapshot(t0 + timedelta(seconds=7)).total_used_24h == 2
+
+    # 5. Early exit without calling a model -> refunded with not_reached_model.
+    with reserved_model_call(store, "explorer", band=2, now=t0 + timedelta(seconds=8)) as guard5:
+        assert guard5.allowed is True
+    assert guard5.settled is True and guard5.outcome == "refunded"
+    assert guard5.refund_reason == "not_reached_model"
+    assert store.snapshot(t0 + timedelta(seconds=9)).total_used_24h == 2
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_reserved_model_call_guard_handles_refused_reservation_and_planned_guard(backend: str) -> None:
+    store, _ = _make_store(backend, CallBudgetConfig(exploration_share=0))
+    t0 = _denver(2026, 12, 20, 14, 0)
+
+    # Refused reservation: guard.allowed is False, __exit__ is a clean no-op.
+    with reserved_model_call(store, "explorer", band=2, now=t0) as guard:
+        assert guard.allowed is False
+        assert guard.call_id is None
+        assert guard.reservation is not None
+        assert guard.reservation.reason == REASON_EXPLORATION_SHARE_ZERO
+    assert guard.settled is False and guard.outcome is None
+
+    # Planned call wrapped via guard_reserved_call settles cleanly on post-grant timeout.
+    plan = store.reserve_planned_calls("replicant", band=2, count=1, now=t0, caller_ref="rep-plan")
+    assert plan.allowed is True
+    cid = plan.call_ids[0]
+    assert store.claim_hourly_slot(cid, t0 + timedelta(seconds=1)).allowed is True
+    clock_times = [t0 + timedelta(seconds=5)]
+    with guard_reserved_call(store, cid, clock=lambda: clock_times[0]) as planned_guard:
+        assert planned_guard.allowed is True and planned_guard.call_id == cid
+        assert (
+            planned_guard.record_gateway_outcome(
+                {"error": "timeout", "details": {"reason": "caller_budget_exhausted"}},
+                served_by="circe:agent",
+            )
+            is True
+        )
+    assert planned_guard.settled is True and planned_guard.outcome == "consumed"
+    assert store.snapshot(t0 + timedelta(seconds=10)).total_used_24h == 1
+
+
+def test_guard_reports_already_settled_and_warns_if_sweeper_refunded_while_caller_hung(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    store = InMemoryCallBudget(CallBudgetConfig(exploration_share=60))
+    t0 = _denver(2026, 12, 20, 14, 0)
+    with caplog.at_level("WARNING", logger="orion.exploration.call_budget"):
+        with reserved_model_call(store, "explorer", band=2, now=t0) as guard:
+            assert guard.allowed is True and guard.call_id is not None
+            # Sweeper runs after 31 minutes while the caller is hung.
+            swept = store.sweep_orphaned_reservations(t0 + timedelta(seconds=DEFAULT_HOURLY_STALE_AFTER_SEC))
+            assert swept.refunded_call_ids == (guard.call_id,)
+            # Caller finally wakes up and reports the call reached a model.
+            guard.confirm_reached_model()
+    assert guard.settled is True
+    assert guard.outcome == "already_settled"
+    assert any("model_call_budget_guard_already_settled" in rec.message for rec in caplog.records)
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_orphan_sweeper_full_lifecycle_crash_restores_all_quotas(
+    backend: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Lifecycle test (issue #5570): reserve -> crash -> quota held -> sweep after 31m -> all 4 quotas restored."""
+    cfg = CallBudgetConfig(
+        daily_total_limit=15,
+        exploration_share=1,
+        band_limits={"bands_0_1": 100, "band_2": 15, "band_3": 150, "bands_4_5": 100},
+        daytime_hourly_limit=15,
+    )
+    store, conn = _make_store(backend, cfg)
+    t0 = _denver(2026, 12, 20, 10, 0)
+
+    # Fill 14 replicant slots (consumed) + 1 explorer slot that simulates a caller crash (stays reserved).
+    for idx in range(14):
+        r = store.reserve_call("replicant", band=2, now=t0 + timedelta(seconds=idx))
+        assert r.allowed is True and r.call_id is not None
+        assert store.mark_consumed(r.call_id, t0 + timedelta(seconds=idx + 1)) is True
+
+    crashed = store.reserve_call("explorer", band=2, now=t0 + timedelta(seconds=20), caller_ref="explorer:crashed")
+    assert crashed.allowed is True and crashed.call_id is not None
+    crashed_id = crashed.call_id
+
+    # Verify all four quotas (24h total, exploration share, band 2, daytime 15/h) are held by the crashed row.
+    held = store.snapshot(t0 + timedelta(minutes=1))
+    assert held.total_used_24h == 15 and held.total_remaining_24h == 0
+    assert held.exploration_used_24h == 1 and held.exploration_remaining_24h == 0
+    assert held.band_used_24h["band_2"] == 15 and held.band_remaining_24h["band_2"] == 0
+    assert held.hourly_used_1h == 15 and held.hourly_remaining_1h == 0
+
+    # Sweep 1 second BEFORE the 31-minute (1860s) stale window -> must NOT sweep prematurely.
+    just_before = t0 + timedelta(seconds=20 + DEFAULT_HOURLY_STALE_AFTER_SEC - 1)
+    early = store.sweep_orphaned_reservations(just_before)
+    assert early.total_refunded == 0
+    assert early.refunded_call_ids == ()
+    assert early.hourly_refunded == 0 and early.unclaimed_refunded == 0
+    assert store.snapshot(just_before).total_used_24h == 15
+
+    # Sweep AT the 31-minute stale window -> refunds crashed row with reason='orphaned', restores all 4 quotas.
+    at_stale = t0 + timedelta(seconds=20 + DEFAULT_HOURLY_STALE_AFTER_SEC)
+    with caplog.at_level("INFO", logger="orion.exploration.call_budget"):
+        swept = store.sweep_orphaned_reservations(at_stale)
+
+    assert swept.refunded_call_ids == (crashed_id,)
+    assert swept.hourly_refunded == 1
+    assert swept.unclaimed_refunded == 0
+    assert swept.checked_at == at_stale
+    assert any(
+        "model_call_budget_swept_orphans" in rec.message
+        and "total_refunded=1" in rec.message
+        and "hourly_refunded=1" in rec.message
+        and "reason=orphaned" in rec.message
+        and crashed_id in rec.message
+        for rec in caplog.records
+    )
+
+    if backend == "memory":
+        ev = store.get_event(crashed_id)
+        assert ev is not None and ev.status == "refunded" and ev.refund_reason == REASON_ORPHANED
+    else:
+        assert conn is not None
+        assert conn.rows[crashed_id]["status"] == "refunded"
+        assert conn.rows[crashed_id]["refund_reason"] == REASON_ORPHANED
+
+    restored = store.snapshot(at_stale + timedelta(seconds=1))
+    assert restored.total_used_24h == 14 and restored.total_remaining_24h == 1
+    assert restored.exploration_used_24h == 0 and restored.exploration_remaining_24h == 1
+    assert restored.band_used_24h["band_2"] == 14 and restored.band_remaining_24h["band_2"] == 1
+    assert restored.hourly_used_1h == 14 and restored.hourly_remaining_1h == 1
+
+    # A fresh explorer call immediately succeeds in the restored slot.
+    fresh = store.reserve_call("explorer", band=2, now=at_stale + timedelta(seconds=2))
+    assert fresh.allowed is True
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_orphan_sweeper_handles_planned_unclaimed_liveness_and_fallback_ceiling(backend: str) -> None:
+    store, _ = _make_store(backend, CallBudgetConfig(exploration_share=120))
+    t0 = _denver(2026, 12, 20, 10, 0)
+
+    active_batch = store.reserve_planned_calls(
+        "investigation", band=3, count=3, now=t0, plan_batch_id="batch-live"
+    )
+    dead_batch = store.reserve_planned_calls(
+        "investigation", band=3, count=2, now=t0, plan_batch_id="batch-dead"
+    )
+    assert active_batch.allowed is True and dead_batch.allowed is True
+
+    # 1. With no liveness signal at t0 + 10 min, neither planned batch is swept prematurely.
+    t_10m = t0 + timedelta(minutes=10)
+    none_swept = store.sweep_orphaned_reservations(t_10m)
+    assert none_swept.total_refunded == 0
+    assert store.snapshot(t_10m).exploration_used_24h == 5
+
+    # 2. With live_plan_ids={"batch-live"}, only dead_batch's 2 unclaimed rows are swept immediately.
+    by_ids = store.sweep_orphaned_reservations(t_10m, live_plan_ids={"batch-live"})
+    assert by_ids.unclaimed_refunded == 2
+    assert by_ids.hourly_refunded == 0
+    assert set(by_ids.refunded_call_ids) == set(dead_batch.call_ids)
+    assert store.snapshot(t_10m).exploration_used_24h == 3
+
+    # 3. With is_batch_live predicate saying batch-live is still alive, active_batch stays intact
+    #    and the predicate is evaluated only once per plan_batch_id (not once per call row).
+    predicate_calls: list[str] = []
+
+    def _check_live(bid: str) -> bool:
+        predicate_calls.append(bid)
+        return bid == "batch-live"
+
+    still_live = store.sweep_orphaned_reservations(
+        t0 + timedelta(minutes=45),
+        is_batch_live=_check_live,
+    )
+    assert still_live.total_refunded == 0
+    assert predicate_calls == ["batch-live"]
+    assert store.snapshot(t0 + timedelta(minutes=45)).exploration_used_24h == 3
+
+    # 4. Once unclaimed_stale_after_sec fallback ceiling expires, even without a liveness signal it is swept.
+    at_ceiling = t0 + timedelta(seconds=DEFAULT_UNCLAIMED_STALE_AFTER_SEC)
+    by_ceiling = store.sweep_orphaned_reservations(at_ceiling)
+    assert by_ceiling.unclaimed_refunded == 3
+    assert set(by_ceiling.refunded_call_ids) == set(active_batch.call_ids)
+    assert store.snapshot(at_ceiling).exploration_used_24h == 0
+
+
+@pytest.mark.parametrize("bad_sec", [0, -1, -0.5, True, False, float("nan"), float("inf")])
+def test_orphan_sweeper_rejects_invalid_stale_windows(bad_sec: Any) -> None:
+    budget = InMemoryCallBudget(CallBudgetConfig(exploration_share=120))
+    now = _denver(2026, 12, 20, 12, 0)
+    with pytest.raises(ValueError, match="hourly_stale_after_sec"):
+        budget.sweep_orphaned_reservations(now, hourly_stale_after_sec=bad_sec)
+    with pytest.raises(ValueError, match="unclaimed_stale_after_sec"):
+        budget.sweep_orphaned_reservations(now, unclaimed_stale_after_sec=bad_sec)
+
+
+# --- Step 7b (issue #5571): Effective exploration share & counted-not-carded refusals --------------------------------
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_effective_share_and_counted_not_carded_refusals_across_backends(backend: str) -> None:
+    t0 = _denver(2026, 12, 20, 10, 0)
+    store, conn = _make_store(backend, CallBudgetConfig(exploration_share=0))
+
+    # Before any caller runs: exploration_share_effective is None and refusal counts are 0.
+    empty = store.snapshot(t0)
+    assert empty.exploration_share_effective is None
+    assert empty.refused_24h == 0
+    assert dict(empty.refused_by_reason_24h) == {}
+
+    # Explorer refused under share=0 -> stamps exploration_share_effective=0, records counted-not-carded refusal,
+    # and does NOT consume any active quota.
+    r1 = store.reserve_call("explorer", band=2, now=t0 + timedelta(seconds=1), caller_ref="exp-1")
+    assert r1.allowed is False and r1.reason == REASON_EXPLORATION_SHARE_ZERO
+    assert r1.snapshot.exploration_share_effective == 0
+    assert r1.snapshot.refused_24h == 1
+    assert dict(r1.snapshot.refused_by_reason_24h) == {REASON_EXPLORATION_SHARE_ZERO: 1}
+    assert r1.snapshot.total_used_24h == 0
+
+    # Planned investigation refused under share=0 -> increments refusal count without consuming quota.
+    r2 = store.reserve_planned_calls("investigation", band=3, count=5, now=t0 + timedelta(seconds=2), caller_ref="inv-1")
+    assert r2.allowed is False and r2.reason == REASON_EXPLORATION_SHARE_ZERO
+    assert r2.snapshot.refused_24h == 2
+    assert dict(r2.snapshot.refused_by_reason_24h) == {REASON_EXPLORATION_SHARE_ZERO: 2}
+    assert r2.snapshot.total_used_24h == 0
+
+    # Flip config to exploration_share=1: subsequent reservation stamps 1, 2nd explorer hits share exhausted.
+    store.config = CallBudgetConfig(exploration_share=1)
+    ok = store.reserve_call("explorer", band=2, now=t0 + timedelta(seconds=10), caller_ref="exp-2")
+    assert ok.allowed is True
+    assert ok.snapshot.exploration_share_effective == 1
+    assert ok.snapshot.total_used_24h == 1
+    assert ok.snapshot.refused_24h == 2
+
+    r3 = store.reserve_call("explorer", band=2, now=t0 + timedelta(seconds=11), caller_ref="exp-3")
+    assert r3.allowed is False and r3.reason == REASON_EXPLORATION_SHARE_EXHAUSTED
+    assert r3.snapshot.exploration_share_effective == 1
+    assert r3.snapshot.refused_24h == 3
+    assert dict(r3.snapshot.refused_by_reason_24h) == {
+        REASON_EXPLORATION_SHARE_ZERO: 2,
+        REASON_EXPLORATION_SHARE_EXHAUSTED: 1,
+    }
+    assert r3.snapshot.total_used_24h == 1
+
+    # Rolling 24h expiry drops old refusals cleanly while keeping effective share visible.
+    after_24h = store.snapshot(t0 + timedelta(hours=24, minutes=1))
+    assert after_24h.refused_24h == 0
+    assert dict(after_24h.refused_by_reason_24h) == {}
+    assert after_24h.exploration_share_effective == 1
+
+    if backend == "postgres":
+        assert conn is not None and len(conn.refusal_rows) == 3
+        assert conn.refusal_rows[1]["op"] == "reserve_planned_calls"
+        assert conn.refusal_rows[1]["requested_count"] == 5
+        assert conn.refusal_rows[1]["exploration_share_at_refusal"] == 0
 
 
 # --- SQL migration, orion_scope view, and grant contract checks -------------------------------------------------------
 
 
-def test_sql_migration_is_additive_idempotent_and_passes_drift_gate() -> None:
-    mig_path = REPO / "services/orion-sql-db/manual_migration_model_call_budget_v1.sql"
-    sql = mig_path.read_text(encoding="utf-8")
-
-    # Passes auto-apply additive-only check (no GRANT / VIEW / DROP / ALTER).
-    assert drift.auto_apply_refusals(sql, set()) == []
-    rb = drift.parse_required_by(sql)
-    assert rb is not None and rb.errors == [] and rb.services == ()
-    assert "CREATE TABLE IF NOT EXISTS model_call_budget_event" in sql
+def test_sql_migration_v1_and_v2_are_additive_idempotent_and_pass_drift_gate() -> None:
+    mig_v1_path = REPO / "services/orion-sql-db/manual_migration_model_call_budget_v1.sql"
+    sql_v1 = mig_v1_path.read_text(encoding="utf-8")
+    assert drift.auto_apply_refusals(sql_v1, set()) == []
+    rb1 = drift.parse_required_by(sql_v1)
+    assert rb1 is not None and rb1.errors == [] and rb1.services == ()
+    assert "CREATE TABLE IF NOT EXISTS model_call_budget_event" in sql_v1
     for col in (
         "call_id",
         "use_kind",
@@ -599,25 +1024,147 @@ def test_sql_migration_is_additive_idempotent_and_passes_drift_gate() -> None:
         "gpu_lease_id",
         "plan_batch_id",
     ):
-        assert col in sql
-    assert "GRANT " not in sql
-    assert "CREATE OR REPLACE VIEW" not in sql
+        assert col in sql_v1
+    assert "GRANT " not in sql_v1
+    assert "CREATE OR REPLACE VIEW" not in sql_v1
+
+    mig_v2_path = REPO / "services/orion-sql-db/manual_migration_model_call_budget_v2.sql"
+    sql_v2 = mig_v2_path.read_text(encoding="utf-8")
+    # Passes auto-apply additive-only check both on an empty catalog and when v1's table already exists.
+    assert drift.auto_apply_refusals(sql_v2, set()) == []
+    assert drift.auto_apply_refusals(sql_v2, {"model_call_budget_event"}) == []
+    rb2 = drift.parse_required_by(sql_v2)
+    assert rb2 is not None and rb2.errors == [] and rb2.services == ()
+    assert "ADD COLUMN IF NOT EXISTS exploration_share_at_reserve" in sql_v2
+    assert "CREATE TABLE IF NOT EXISTS model_call_budget_refusal" in sql_v2
+    for col in (
+        "refusal_id",
+        "refused_at",
+        "op",
+        "use_kind",
+        "band",
+        "band_group",
+        "requested_count",
+        "reason",
+        "exploration_share_at_refusal",
+        "caller_ref",
+        "call_id",
+    ):
+        assert col in sql_v2
+    assert "GRANT " not in sql_v2
+    assert "CREATE OR REPLACE VIEW" not in sql_v2
 
 
 def test_orion_readonly_view_and_durable_runs_grant_sql_shape() -> None:
     ro_path = REPO / "scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql"
     ro_sql = ro_path.read_text(encoding="utf-8")
     assert "REVOKE ALL ON public.model_call_budget_event FROM orion_readonly;" in ro_sql
+    assert "REVOKE ALL ON public.model_call_budget_refusal FROM orion_readonly;" in ro_sql
     assert "CREATE OR REPLACE VIEW orion_scope.model_call_budget_event AS" in ro_sql
     assert "CREATE OR REPLACE VIEW orion_scope.model_call_budget_status AS" in ro_sql
     assert "GRANT SELECT ON orion_scope.model_call_budget_event TO orion_readonly;" in ro_sql
     assert "GRANT SELECT ON orion_scope.model_call_budget_status TO orion_readonly;" in ro_sql
-    for expected_token in ("600::integer", "120::integer", "100::integer", "250::integer", "150::integer", "15::integer", "America/Denver"):
+    for expected_token in (
+        "600::integer",
+        "120::integer",
+        "100::integer",
+        "250::integer",
+        "150::integer",
+        "15::integer",
+        "America/Denver",
+        "exploration_share_at_reserve",
+        "exploration_share_effective",
+        "exploration_remaining_effective_24h",
+        "refused_24h",
+        "refused_by_reason_24h",
+    ):
         assert expected_token in ro_sql
+    # Never grant direct base-table SELECT to orion_readonly.
+    assert not re.search(r"GRANT\s+SELECT\s+ON\s+public\.model_call_budget_", ro_sql, re.I)
 
     dr_path = REPO / "scripts/sql/2026-12-20_grant_orion_durable_runs_model_call_budget.sql"
     dr_sql = dr_path.read_text(encoding="utf-8")
     assert "GRANT SELECT, INSERT, UPDATE ON public.model_call_budget_event TO orion_durable_runs;" in dr_sql
+    assert "GRANT SELECT, INSERT ON public.model_call_budget_refusal TO orion_durable_runs;" in dr_sql
+
+
+def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_configured() -> None:
+    """Apply v1 + v2 + orion_readonly view SQL against a throwaway Postgres when configured in CI."""
+    uri = os.environ.get("BLIND_ARM_GUARD_TEST_POSTGRES_URI")
+    if not uri:
+        pytest.skip("no throwaway Postgres configured (BLIND_ARM_GUARD_TEST_POSTGRES_URI unset)")
+    if "55432" in uri or "/conjourney" in uri:
+        pytest.fail("BLIND_ARM_GUARD_TEST_POSTGRES_URI points at the live database")
+    import psycopg
+
+    def _stmts(sql: str) -> list[str]:
+        lines = [ln.split("--", 1)[0] for ln in sql.splitlines() if not ln.lstrip().startswith("--")]
+        return [s.strip() for s in "\n".join(lines).split(";") if s.strip()]
+
+    v1_sql = (REPO / "services/orion-sql-db/manual_migration_model_call_budget_v1.sql").read_text(encoding="utf-8")
+    v2_sql = (REPO / "services/orion-sql-db/manual_migration_model_call_budget_v2.sql").read_text(encoding="utf-8")
+    ro_sql = (REPO / "scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql").read_text(encoding="utf-8")
+
+    with psycopg.connect(uri, autocommit=True) as conn:
+        try:
+            conn.execute("DO $$ BEGIN CREATE ROLE orion_readonly; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+            conn.execute("DROP VIEW IF EXISTS orion_scope.model_call_budget_status")
+            conn.execute("DROP VIEW IF EXISTS orion_scope.model_call_budget_event")
+            conn.execute("DROP TABLE IF EXISTS public.model_call_budget_refusal CASCADE")
+            conn.execute("DROP TABLE IF EXISTS public.model_call_budget_event CASCADE")
+
+            # Apply v1, then v2 twice (idempotency), then views twice (idempotency).
+            for stmt in _stmts(v1_sql):
+                conn.execute(stmt)
+            for _ in range(2):
+                for stmt in _stmts(v2_sql):
+                    conn.execute(stmt)
+            for _ in range(2):
+                for stmt in _stmts(ro_sql):
+                    conn.execute(stmt)
+
+            # Empty view read as orion_readonly: 1 row, effective share NULL, refused_24h = 0.
+            with conn.transaction():
+                conn.execute("SET LOCAL ROLE orion_readonly")
+                row = conn.execute(
+                    "SELECT exploration_share_effective, exploration_remaining_effective_24h, "
+                    "refused_24h, refused_by_reason_24h FROM orion_scope.model_call_budget_status"
+                ).fetchone()
+                assert row == (None, None, 0, {})
+
+            # Exercise PostgresCallBudget end-to-end (refusal, reserve, sweep).
+            store = PostgresCallBudget(conn, CallBudgetConfig(exploration_share=0))
+            now = datetime.now(timezone.utc)
+            denied = store.reserve_call("explorer", band=2, now=now, caller_ref="pg-smoke")
+            assert denied.allowed is False and denied.reason == REASON_EXPLORATION_SHARE_ZERO
+            assert denied.snapshot.exploration_share_effective == 0
+            assert denied.snapshot.refused_24h == 1
+
+            store.config = CallBudgetConfig(exploration_share=10)
+            res = store.reserve_call("explorer", band=2, now=now - timedelta(minutes=35), caller_ref="pg-orphan")
+            assert res.allowed is True and res.call_id is not None
+            swept = store.sweep_orphaned_reservations(now)
+            assert swept.refunded_call_ids == (res.call_id,)
+            assert swept.hourly_refunded == 1
+
+            with conn.transaction():
+                conn.execute("SET LOCAL ROLE orion_readonly")
+                row2 = conn.execute(
+                    "SELECT exploration_share_effective, refused_24h, refused_by_reason_24h, refunded_24h "
+                    "FROM orion_scope.model_call_budget_status"
+                ).fetchone()
+                assert row2 == (0, 1, {REASON_EXPLORATION_SHARE_ZERO: 1}, 1)
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    with conn.transaction():
+                        conn.execute("SELECT 1 FROM public.model_call_budget_event")
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    with conn.transaction():
+                        conn.execute("SELECT 1 FROM public.model_call_budget_refusal")
+        finally:
+            conn.execute("DROP VIEW IF EXISTS orion_scope.model_call_budget_status")
+            conn.execute("DROP VIEW IF EXISTS orion_scope.model_call_budget_event")
+            conn.execute("DROP TABLE IF EXISTS public.model_call_budget_refusal CASCADE")
+            conn.execute("DROP TABLE IF EXISTS public.model_call_budget_event CASCADE")
 
 
 def test_refusals_emit_structured_log_line(caplog: pytest.LogCaptureFixture) -> None:
@@ -636,8 +1183,6 @@ def test_refusals_emit_structured_log_line(caplog: pytest.LogCaptureFixture) -> 
 
 
 def test_gateway_outcome_reached_model_classifies_pre_model_vs_post_grant_errors() -> None:
-    from orion.exploration.call_budget import gateway_outcome_reached_model
-
     # Pre-model failures -> refund (False)
     assert (
         gateway_outcome_reached_model(

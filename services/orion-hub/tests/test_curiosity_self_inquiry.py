@@ -1848,8 +1848,12 @@ def test_showing_refusal_redis_expiry_and_graph_over_limit_preview(monkeypatch) 
         text=over_text,
         evidence=["showing_readout:prev01"],
     )
+    import sys
+
+    ci_mod = sys.modules[CuriosityInvestigation.__module__]
     monkeypatch.setattr(
-        "scripts.curiosity_investigation.read_current_lived_answers",
+        ci_mod,
+        "read_current_lived_answers",
         lambda reader, qids, exclude_run_id="": {SHOWING_CHAT_QUESTION_ID: over_ans},
     )
     prev = asyncio.run(loop._read_previous_lived(SHOWING_CHAT_QUESTION_ID, run_id=RUN))
@@ -1866,11 +1870,13 @@ def test_showing_refusal_redis_expiry_and_graph_over_limit_preview(monkeypatch) 
         evidence=[f"showing_readout:{RUN}"],
     )
     monkeypatch.setattr(
-        "scripts.curiosity_investigation.read_self_definition",
+        ci_mod,
+        "read_self_definition",
         lambda reader, run_id: None,
     )
     monkeypatch.setattr(
-        "scripts.curiosity_investigation.read_lived_answers_for_run",
+        ci_mod,
+        "read_lived_answers_for_run",
         lambda reader, run_id: [huge_showing],
     )
     assert asyncio.run(loop._fit_run_answers(RUN, "corr-fit", source_tag="self_inquiry")) == 0

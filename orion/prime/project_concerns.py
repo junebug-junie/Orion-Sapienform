@@ -43,8 +43,8 @@ from orion.prime.project_choice import (
 )
 from orion.prime.slots import known_ids, seat_or_wait
 from orion.prime.state import (
-    CONCERN_TEXT_CAP, PROJECT_EVENT_PREFIX, PrimeConcernV1, PrimeStateV1, close_concern, note_change,
-    project_stop_note,
+    CONCERN_OUTCOME_DISPLACED_PREFIX, CONCERN_TEXT_CAP, PROJECT_EVENT_PREFIX, PrimeConcernV1, PrimeStateV1,
+    close_concern, note_change, project_stop_note,
 )
 
 PREFIX = PROJECT_EVENT_PREFIX
@@ -207,13 +207,13 @@ def end_reused_id_concerns(state: PrimeStateV1, now: datetime, *, finished: dict
         if (closed is None or closed >= c.opened_at or c.concern_id in (open_ids or set())
                 or not (c.event_ref or "").startswith(PREFIX)):
             continue
-        note = (f"displaced: its id was already carried out at {closed.strftime('%Y-%m-%d %H:%MZ')}, so it could "
+        note = (f"{CONCERN_OUTCOME_DISPLACED_PREFIX} its id was already carried out at {closed.strftime('%Y-%m-%d %H:%MZ')}, so it could "
                 f"never be taken on; a fresh concern can open in its place")
         state = close_concern(state, c, end="displaced", now=now, note=note)
         state = state.model_copy(update={
             "concerns": [h for h in state.concerns if h.concern_id != c.concern_id],
             "waiting": [w for w in state.waiting if w.concern_id != c.concern_id]})
-        state = note_change(state, f"a project concern I could not take on was ended ({note[len('displaced: '):]}): "
+        state = note_change(state, f"a project concern I could not take on was ended ({note[len(CONCERN_OUTCOME_DISPLACED_PREFIX) + 1:]}): "
                                    f"{c.text[:100]!r}",
                             code="concern_displaced", ref=f"prime_concern:{c.concern_id}", at=now)
         ended.append(c.concern_id)

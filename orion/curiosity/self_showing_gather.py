@@ -29,6 +29,12 @@ from orion.curiosity.self_showing import (
     ShowingReadout,
 )
 from orion.personality.voice_mirror import VOICE_NOTE_CONCEPT_ID
+from orion.prime.state import (
+    CONCERN_OUTCOME_DISPLACED_PREFIX,
+    CONCERN_OUTCOME_DROPPED_PREFIX,
+    CONCERN_OUTCOME_FADED_PREFIX,
+    CONCERN_OUTCOME_SETTLED_PREFIX,
+)
 
 logger = logging.getLogger("orion.curiosity.self_showing_gather")
 
@@ -59,18 +65,18 @@ GROUP BY 1
 
 # Prime concerns opened (held) and their outcome subsets over 7-day open-date cohorts.
 # Note: 'let go:' is written on intention:% acts (prime_loop.py:_let_go_dropped), not prime_concern:% acts.
-PRIME_CONCERN_COUNTS_SQL = """
+PRIME_CONCERN_COUNTS_SQL = f"""
 SELECT floor(extract(epoch FROM ($2 - opened_at)) / $3)::int AS w,
        count(*) AS held,
-       count(*) FILTER (WHERE outcome_note LIKE 'settled:%') AS settled,
-       count(*) FILTER (WHERE outcome_note LIKE 'dropped unresolved:%') AS dropped,
-       count(*) FILTER (WHERE outcome_note LIKE 'displaced:%' OR outcome_note LIKE 'faded:%') AS displaced_or_faded,
+       count(*) FILTER (WHERE outcome_note LIKE '{CONCERN_OUTCOME_SETTLED_PREFIX}%') AS settled,
+       count(*) FILTER (WHERE outcome_note LIKE '{CONCERN_OUTCOME_DROPPED_PREFIX}%') AS dropped,
+       count(*) FILTER (WHERE outcome_note LIKE '{CONCERN_OUTCOME_DISPLACED_PREFIX}%' OR outcome_note LIKE '{CONCERN_OUTCOME_FADED_PREFIX}%') AS displaced_or_faded,
        count(*) FILTER (
            WHERE NOT (
-               coalesce(outcome_note, '') LIKE 'settled:%'
-               OR coalesce(outcome_note, '') LIKE 'dropped unresolved:%'
-               OR coalesce(outcome_note, '') LIKE 'displaced:%'
-               OR coalesce(outcome_note, '') LIKE 'faded:%'
+               coalesce(outcome_note, '') LIKE '{CONCERN_OUTCOME_SETTLED_PREFIX}%'
+               OR coalesce(outcome_note, '') LIKE '{CONCERN_OUTCOME_DROPPED_PREFIX}%'
+               OR coalesce(outcome_note, '') LIKE '{CONCERN_OUTCOME_DISPLACED_PREFIX}%'
+               OR coalesce(outcome_note, '') LIKE '{CONCERN_OUTCOME_FADED_PREFIX}%'
            )
        ) AS other_or_open,
        (SELECT min(opened_at) FROM grammar_acts WHERE actor = 'prime' AND object_ref LIKE 'prime_concern:%') AS first_at

@@ -106,30 +106,10 @@ _LANES: tuple[LaneSpec, ...] = (
         # actually observe a fresh candidate row between writes.
         max_age_sec=120,
     ),
-    # Orion's own current self-definition (orion/curiosity/self_inquiry.py):
-    # the latest `self:definition` row Hub mirrored from a self-inquiry run's
-    # `:SelfDefinition` node. Read by the `self_definition` stance producer
-    # (orion/substrate/relational/adapters/self_definition_ctx.py). A row is
-    # valid for 30 days -- a definition Orion wrote last week is still what
-    # Orion last said about themself -- but the cache refreshes every 5 min so
-    # a new run's definition reaches chat within a few turns.
-    LaneSpec(
-        ctx_key="orion_self_definition",
-        table="self_concept_history",
-        payload_col=(
-            "json_build_object('entry_id', entry_id, 'content', content, "
-            "'version', version, 'evidence_refs', evidence_refs, "
-            "'created_at', created_at)"
-        ),
-        ts_col="created_at",
-        projection_id=None,
-        max_age_sec=30 * 86400,
-        where_sql="concept_id = 'self:definition' AND produced_by = 'curiosity_self_inquiry'",
-        cache_ttl_sec=300,
-        # Evolving self Patch 1: once any self.now row exists (change_note IS NOT NULL),
-        # prefer it over pre-split anatomy.made_of rows (change_note IS NULL).
-        order_by_sql="(change_note IS NOT NULL) DESC, created_at DESC",
-    ),
+    # Orion's current self (self:definition, self:showing:chat, self:body) is NOT a LaneSpec here:
+    # it is hydrated through the one shared reader (orion/self_state/reader.py::SelfStateReader)
+    # so old rows are stated as old instead of dropped, text is never cut, and read failures follow
+    # the 3-step fallback (fresh -> last-good marked -> "my self record could not be read").
     # Orion's core page "who Juniper is to me" (orion/memory/pages/juniper.py), folded nightly by
     # orion-durable-runs. Read by cortex-exec's grounding capsule (core_pages) into the harness
     # RELATIONSHIP slot. A page stays current until the next fold replaces it, so the row may be
@@ -306,6 +286,9 @@ class SubstrateFeltStateReader:
         self._database_url = database_url
         self._max_age_sec = max_age_sec
         self._engine = _shared_engine(database_url) if enabled else None
+        from orion.self_state.reader import SelfStateReader
+
+        self._self_reader = SelfStateReader(database_url=database_url, engine=self._engine)
         self._cache: dict[str, tuple[Any, float]] = {}
         # ctx_key -> (row age in seconds when seen, monotonic time seen), for lanes with stale_ctx_key.
         self._stale: dict[str, tuple[float, float]] = {}
@@ -507,6 +490,20 @@ class SubstrateFeltStateReader:
                 if lane.stale_ctx_key and (lanes is None or lane.ctx_key in lanes):
                     ctx.setdefault(lane.stale_ctx_key, {"reader_off": True})
             return
+        from orion.self_state.reader import CURRENT_SELF_CTX_KEYS
+
+        requested_self = (
+            CURRENT_SELF_CTX_KEYS
+            if lanes is None
+            else tuple(k for k in CURRENT_SELF_CTX_KEYS if k in lanes)
+        )
+        if requested_self:
+            try:
+                # Keep engine in sync when unit tests swap reader._engine directly.
+                self._self_reader._engine = self._engine
+                self._self_reader.hydrate_ctx(ctx, surface="chat", keys=requested_self)
+            except Exception:
+                logger.debug("felt-state shared self reader failed", exc_info=True)
         if lanes is None or LIVED_ANSWERS_CTX_KEY in lanes:
             try:
                 self._hydrate_lived_answers(ctx)

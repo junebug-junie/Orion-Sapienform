@@ -84,6 +84,21 @@ from orion.mindloop.backoff import (  # noqa: F401 -- re-exports
 from orion.schemas.promise_horizon import PROMISE_HORIZON_SEC
 from orion.schemas.temporal_self import TemporalCatchupV1
 
+# Shared outcome_note prefixes written when a Prime concern closes (issue #5554).
+# One home for all Prime writers (acts.py, thought.py, slots.py, project_concerns.py, state.py)
+# and SQL readers (self_showing_gather.py, self_now_gather.py) so writer wording and SQL filters
+# cannot drift apart silently.
+CONCERN_OUTCOME_SETTLED_PREFIX = "settled:"
+CONCERN_OUTCOME_DROPPED_PREFIX = "dropped unresolved:"
+CONCERN_OUTCOME_DISPLACED_PREFIX = "displaced:"
+CONCERN_OUTCOME_FADED_PREFIX = "faded:"
+CONCERN_OUTCOME_PREFIXES: tuple[str, ...] = (
+    CONCERN_OUTCOME_SETTLED_PREFIX,
+    CONCERN_OUTCOME_DROPPED_PREFIX,
+    CONCERN_OUTCOME_DISPLACED_PREFIX,
+    CONCERN_OUTCOME_FADED_PREFIX,
+)
+
 # The event_ref prefix of a Prime concern about one of Orion's projects. One home for the three users
 # (orion/prime/project_concerns.py, orion/prime/slots.py, orion/prime/intention_sources/project_step.py); Orion's
 # review of PR #4851 asked for it, since slots.py cannot import project_concerns (import cycle).
@@ -614,7 +629,13 @@ def observe(state: PrimeStateV1, snap: PrimeSnapshotV1, now: datetime) -> PrimeS
             words = _ttl_words(ttl)
             state = note_change(state, f"concern faded, nothing renewed it for {words}: {concern.text!r}",
                                 code="concern_faded", ref=f"prime_concern:{concern.concern_id}", at=now)
-            state = close_concern(state, concern, end="faded", now=now, note=f"faded: nothing renewed it for {words}")
+            state = close_concern(
+                state,
+                concern,
+                end="faded",
+                now=now,
+                note=f"{CONCERN_OUTCOME_FADED_PREFIX} nothing renewed it for {words}",
+            )
         else:
             kept.append(concern)
     return state.model_copy(update={"concerns": kept})

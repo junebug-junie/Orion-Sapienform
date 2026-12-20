@@ -1083,7 +1083,7 @@ def decide_self_now_publish(
                 refusal_reason="prior_unreadable",
                 next_sitting_note=(
                     "Your last sitting marked still_stands=true with empty text, and Hub could not "
-                    "read the earlier version to copy it. The earlier version stayed current."
+                    "read the earlier version to verify and reaffirm it. The earlier version stayed current."
                 ),
             )
         if not new_text:

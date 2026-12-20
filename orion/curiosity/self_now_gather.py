@@ -68,12 +68,13 @@ ORDER BY created_at DESC LIMIT 1
 """
 
 # Stamp an unchanged self.now sitting on the existing standing self:definition row instead of
-# minting a photocopy version (issue #5527). Idempotent per run_id: re-delivering the same
-# finish event leaves reaffirmed_at and reaffirmed_count unchanged.
+# minting a photocopy version (issue #5527). Scoped to the current standing self.now row so a stale
+# rendered_prior_run_id can never stamp a superseded historical version, monotonic on reaffirmed_at,
+# and idempotent per run_id so duplicate finish deliveries never double-increment reaffirmed_count.
 REAFFIRM_SELF_DEFINITION_SQL = """
 UPDATE self_concept_history
 SET reaffirmed_at = CASE
-        WHEN reaffirmed_run_id IS DISTINCT FROM $2 THEN $1
+        WHEN reaffirmed_run_id IS DISTINCT FROM $2 THEN GREATEST(COALESCE(reaffirmed_at, $1), $1)
         ELSE COALESCE(reaffirmed_at, $1)
     END,
     reaffirmed_count = CASE
@@ -84,13 +85,19 @@ SET reaffirmed_at = CASE
 WHERE entry_id = $3
   AND concept_id = 'self:definition'
   AND change_note IS NOT NULL
+  AND entry_id = (
+      SELECT entry_id FROM self_concept_history
+      WHERE concept_id = 'self:definition' AND change_note IS NOT NULL
+      ORDER BY created_at DESC LIMIT 1
+  )
 RETURNING entry_id, version, reaffirmed_at, reaffirmed_count
 """
 
-# Entry ids of mirrored self.now rows so Hub's anatomy.made_of graph reader can exclude a self.now
-# :SelfDefinition node even if Orion omitted s.question_id / s.still_stands / s.change_note.
+# Entry ids and reaffirmed_run_ids of mirrored/reaffirmed self.now rows so Hub's anatomy.made_of
+# graph reader can exclude a self.now :SelfDefinition node even if Orion omitted s.question_id /
+# s.still_stands / s.change_note (and even after a Redis flush).
 SELF_NOW_ENTRY_IDS_SQL = """
-SELECT entry_id FROM self_concept_history
+SELECT entry_id, reaffirmed_run_id FROM self_concept_history
 WHERE concept_id = 'self:definition' AND change_note IS NOT NULL
 ORDER BY created_at DESC LIMIT 500
 """
@@ -110,8 +117,8 @@ MATERIAL_FRESHNESS_QUERIES: tuple[tuple[str, str], ...] = (
         "WHERE concept_id LIKE 'self:lived:%' AND produced_by = 'curiosity_self_inquiry'"
         ") s "
         "WHERE prev_content IS NULL "
-        "OR regexp_replace(btrim(content), '\\s+', ' ', 'g') "
-        "<> regexp_replace(btrim(prev_content), '\\s+', ' ', 'g')",
+        "OR btrim(regexp_replace(content, '\\s+', ' ', 'g')) "
+        "<> btrim(regexp_replace(prev_content, '\\s+', ' ', 'g'))",
     ),
     (
         "took_on",

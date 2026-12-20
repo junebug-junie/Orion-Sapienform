@@ -158,3 +158,12 @@ def test_two_versions_of_same_concept_both_persist_latest_by_created_at(monkeypa
     assert len(rows) == 2
     contents = {row.content for row in rows}
     assert contents == {"First understanding.", "Revised understanding."}
+
+
+def test_reaffirm_migration_declares_required_by_and_additive_columns() -> None:
+    sql_path = REPO_ROOT / "services/orion-sql-db/manual_migration_evolving_self_reaffirm_v1.sql"
+    text = sql_path.read_text(encoding="utf-8")
+    assert "-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer, orion-hub" in text
+    assert "ADD COLUMN IF NOT EXISTS reaffirmed_at timestamptz" in text
+    assert "ADD COLUMN IF NOT EXISTS reaffirmed_count integer" in text
+    assert "ADD COLUMN IF NOT EXISTS reaffirmed_run_id text" in text

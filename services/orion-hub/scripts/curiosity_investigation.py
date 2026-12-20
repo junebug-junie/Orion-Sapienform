@@ -4032,6 +4032,9 @@ class CuriosityInvestigation:
                 eid = str(r.get("entry_id") or "").strip()
                 if eid.startswith(prefix) and len(eid) > len(prefix):
                     ids.add(eid[len(prefix):])
+                reaff_run = str(r.get("reaffirmed_run_id") or "").strip()
+                if reaff_run:
+                    ids.add(reaff_run)
         return tuple(sorted(ids)), True
 
     async def _read_self_context(self) -> tuple[Optional[SelfDefinition], Optional[int]]:
@@ -5292,12 +5295,16 @@ class CuriosityInvestigation:
             )
 
         if decision.reaffirm_in_place:
-            stamped = await self._reaffirm_self_now_definition(
+            status, stamped = await self._reaffirm_self_now_definition(
                 prior_entry_id=decision.prior_entry_id or "",
                 run_id=run_id,
                 at=datetime.now(timezone.utc),
             )
-            if stamped is None:
+            if status == "superseded":
+                # A newer self.now version already superseded this sitting's rendered prior; leave
+                # the newer row and any refusal note untouched.
+                return False
+            if status != "reaffirmed" or stamped is None:
                 await self._set_self_now_refusal_note(
                     "Your last sitting reaffirmed your earlier version, but Hub could not stamp "
                     "the reaffirmation in Postgres (could not be checked). The earlier version "
@@ -5307,13 +5314,13 @@ class CuriosityInvestigation:
             await self._set_self_now_refusal_note("")
             logger.info(
                 "curiosity_self_definition_reaffirmed run=%s concept=%s prior=%s version=%s "
-                "reaffirmed_count=%s change_note_chars=%s corr=%s",
+                "reaffirmed_count=%s orion_change_note_chars=%s corr=%s",
                 run_id,
                 SELF_CONCEPT_ID,
                 decision.prior_entry_id or "-",
                 stamped.get("version"),
                 stamped.get("reaffirmed_count"),
-                len(decision.change_note or ""),
+                len(definition.change_note.strip()),
                 correlation_id,
             )
             return True
@@ -5417,9 +5424,12 @@ class CuriosityInvestigation:
         prior_entry_id: str,
         run_id: str,
         at: datetime,
-    ) -> Optional[Mapping[str, Any]]:
+    ) -> tuple[str, Optional[Mapping[str, Any]]]:
         """Stamp ``reaffirmed_at`` / ``reaffirmed_count`` / ``reaffirmed_run_id`` on the standing
         ``self:definition`` row instead of minting a photocopy version (issue #5527).
+
+        Returns ``(status, row)`` where status is ``"reaffirmed"``, ``"superseded"`` (a newer
+        ``self.now`` version superseded ``prior_entry_id``), or ``"failed"`` (DB error or missing).
         """
         pool = self._pool_provider()
         if pool is None or not prior_entry_id:
@@ -5427,23 +5437,32 @@ class CuriosityInvestigation:
                 "curiosity_self_definition_reaffirm_failed run=%s prior=%s reason=no_pool_or_prior",
                 run_id, prior_entry_id or "-",
             )
-            return None
+            return "failed", None
         try:
             async with pool.acquire() as conn:
                 rows = await conn.fetch(REAFFIRM_SELF_DEFINITION_SQL, at, run_id, prior_entry_id)
+                if rows:
+                    return "reaffirmed", rows[0]
+                latest = await conn.fetch(LAST_SELF_NOW_VERSION_SQL)
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "curiosity_self_definition_reaffirm_failed run=%s prior=%s err=%s",
                 run_id, prior_entry_id, exc,
             )
-            return None
-        if not rows:
+            return "failed", None
+        newest_id = str(latest[0].get("entry_id") or "").strip() if latest else ""
+        if newest_id and newest_id != prior_entry_id:
             logger.warning(
-                "curiosity_self_definition_reaffirm_failed run=%s prior=%s reason=prior_row_missing",
-                run_id, prior_entry_id,
+                "curiosity_self_definition_reaffirm_skipped run=%s prior=%s newest=%s "
+                "reason=superseded_by_newer_version",
+                run_id, prior_entry_id, newest_id,
             )
-            return None
-        return rows[0]
+            return "superseded", None
+        logger.warning(
+            "curiosity_self_definition_reaffirm_failed run=%s prior=%s reason=prior_row_missing",
+            run_id, prior_entry_id,
+        )
+        return "failed", None
 
     async def _mirror_self_definition(
         self,
@@ -5455,8 +5474,8 @@ class CuriosityInvestigation:
         self_question_id: Optional[str] = None,
         shown_day_correction_ids: Optional[Sequence[str]] = None,
     ) -> bool:
-        """Append the run's `:SelfDefinition` to self_concept_history, or say
-        exactly why not. True only when a row was published.
+        """Append or reaffirm the run's `:SelfDefinition` in self_concept_history, or say
+        exactly why not. True only when a row was published or reaffirmed in place.
 
         ``self.now`` writes ``self:definition`` with ``change_note`` and structured
         cite checks; ``anatomy.made_of`` (or a definition with no ``question_id``)

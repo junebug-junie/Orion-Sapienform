@@ -1130,6 +1130,8 @@ class _SelfNowConn(_GrantConn):
                 raise ConnectionError("postgres down during reaffirm")
             if self.missing_reaffirm or entry_id not in self.entries:
                 return []
+            if self.last_self_now and str(self.last_self_now.get("entry_id") or "") not in ("", entry_id):
+                return []
             state = self.reaffirmed_rows.get(entry_id)
             if state is None or state["reaffirmed_run_id"] != run_id:
                 count = (state["reaffirmed_count"] if state else 0) + 1
@@ -1586,10 +1588,12 @@ def test_read_self_context_excludes_mirrored_self_now_run_ids_from_body_queries(
                 "question_id": "anatomy.made_of",
             }]
 
+    from orion.curiosity.self_now_gather import SELF_NOW_ENTRY_IDS_SQL
+
     class _SelfNowEntryConn(_GrantConn):
         async def fetch(self, sql, *args):
-            if "SELECT entry_id FROM self_concept_history" in sql and "change_note IS NOT NULL" in sql:
-                return [{"entry_id": "self-definition:aabbcc112233"}]
+            if sql == SELF_NOW_ENTRY_IDS_SQL:
+                return [{"entry_id": "self-definition:aabbcc112233", "reaffirmed_run_id": None}]
             return await super().fetch(sql, *args)
 
     loop = _self_loop(_FakeBus(), reader=_CapturingReader(), conn=_SelfNowEntryConn())
@@ -1605,9 +1609,11 @@ def test_read_self_context_excludes_mirrored_self_now_run_ids_from_body_queries(
 
 
 def test_read_self_context_declines_prior_when_exclusion_guard_fails(caplog) -> None:
+    from orion.curiosity.self_now_gather import SELF_NOW_ENTRY_IDS_SQL
+
     class _FailingConn(_GrantConn):
         async def fetch(self, sql, *args):
-            if "SELECT entry_id FROM self_concept_history" in sql:
+            if sql == SELF_NOW_ENTRY_IDS_SQL:
                 raise ConnectionError("pg hiccup")
             return await super().fetch(sql, *args)
 
@@ -1722,6 +1728,108 @@ def test_self_now_row3_same_text_stamps_in_place_and_reaffirm_failure_sets_note(
     assert "curiosity_self_definition_reaffirm_failed" in caplog.text
     note = asyncio.run(loop_err._read_self_now_refusal_note())
     assert "could not be checked" in note
+
+
+def test_self_now_reaffirm_missing_and_superseded_handling(caplog) -> None:
+    """0 rows on REAFFIRM_SELF_DEFINITION_SQL: distinguish missing prior (records refusal note)
+    from superseded standing row (leaves newer version and refusal note untouched)."""
+    # 1. Prior missing (no newer row) -> logs prior_row_missing and sets refusal note.
+    bus_miss = _FakeBus()
+    conn_miss = _SelfNowConn(missing_reaffirm=True)
+    conn_miss.entries = {"self-definition:priornow01": "Earlier self.now answer."}
+    loop_miss = _self_loop(bus_miss, reader=_DefinitionReader(), conn=conn_miss, kickoff_via_cortex=True, self_now_enabled=True)
+    sd = SelfDefinition(RUN, "", [], question_id="self.now", still_stands=True)
+    with caplog.at_level("WARNING"):
+        _deliver(
+            loop_miss,
+            _finish_event(
+                RUN,
+                {
+                    "line": "self_inquiry",
+                    "self_question_family": "anatomy",
+                    "self_question_id": "self.now",
+                    "self_definition": self_definition_to_detail(sd),
+                    "rendered_prior_run_id": "priornow01",
+                    "reach_out": False,
+                },
+            ),
+        )
+    assert _mirrors(bus_miss) == []
+    assert "reason=prior_row_missing" in caplog.text
+    assert "could not be checked" in asyncio.run(loop_miss._read_self_now_refusal_note())
+
+    # 2. Superseded prior -> logs superseded_by_newer_version, does NOT stamp old row, and
+    # preserves any existing refusal note untouched.
+    caplog.clear()
+    bus_sup = _FakeBus()
+    conn_sup = _SelfNowConn(last_self_now={"entry_id": "self-definition:newer02"})
+    conn_sup.entries = {"self-definition:priornow01": "Earlier self.now answer."}
+    loop_sup = _self_loop(bus_sup, reader=_DefinitionReader(), conn=conn_sup, kickoff_via_cortex=True, self_now_enabled=True)
+    asyncio.run(loop_sup._set_self_now_refusal_note("existing refusal note for newer02"))
+    with caplog.at_level("WARNING"):
+        _deliver(
+            loop_sup,
+            _finish_event(
+                RUN,
+                {
+                    "line": "self_inquiry",
+                    "self_question_family": "anatomy",
+                    "self_question_id": "self.now",
+                    "self_definition": self_definition_to_detail(sd),
+                    "rendered_prior_run_id": "priornow01",
+                    "reach_out": False,
+                },
+            ),
+        )
+    assert _mirrors(bus_sup) == []
+    assert conn_sup.reaffirmed_rows == {}
+    assert "reason=superseded_by_newer_version" in caplog.text
+    assert asyncio.run(loop_sup._read_self_now_refusal_note()) == "existing refusal note for newer02"
+
+
+def test_gather_self_now_material_forwards_reaffirmed_at_as_since(monkeypatch) -> None:
+    """Issue #5527: _gather_self_now_material passes reaffirmed_at (not stale created_at) as since."""
+    t_write = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+    t_reaff = datetime(2026, 12, 18, 9, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+    conn = _SelfNowConn(
+        last_self_now={
+            "entry_id": "self-definition:v1",
+            "created_at": t_write,
+            "reaffirmed_at": t_reaff,
+            "last_checked_at": t_reaff,
+        }
+    )
+    loop = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=conn, self_now_enabled=True)
+    seen_since: list[datetime] = []
+
+    async def _fake_gather(fetch, *, now, since, **kwargs):
+        from orion.curiosity.self_now import SelfNowMaterial
+        seen_since.append(since)
+        return SelfNowMaterial(since=since)
+
+    monkeypatch.setattr("scripts.curiosity_investigation.gather_self_now", _fake_gather)
+    asyncio.run(loop._gather_self_now_material(now=now))
+    assert seen_since == [t_reaff]
+
+
+def test_self_now_excluded_run_ids_includes_reaffirmed_run_id_from_postgres() -> None:
+    """Even after a Redis flush, Postgres SELF_NOW_ENTRY_IDS_SQL excludes reaffirmed_run_id too."""
+    from orion.curiosity.self_now_gather import SELF_NOW_ENTRY_IDS_SQL
+
+    class _ReaffExcludedConn(_GrantConn):
+        async def fetch(self, sql, *args):
+            if sql == SELF_NOW_ENTRY_IDS_SQL:
+                return [
+                    {"entry_id": "self-definition:moved01", "reaffirmed_run_id": "reaff02"},
+                    {"entry_id": "self-definition:moved00", "reaffirmed_run_id": None},
+                ]
+            return await super().fetch(sql, *args)
+
+    loop = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=_ReaffExcludedConn(), self_now_enabled=True)
+    ids, ok = asyncio.run(loop._self_now_excluded_run_ids())
+    assert ok is True
+    assert set(ids) >= {"moved01", "moved00", "reaff02"}
 
 
 def test_blind_self_now_sitting_aborts_before_burning_cooldown_or_dispatching(monkeypatch, caplog) -> None:

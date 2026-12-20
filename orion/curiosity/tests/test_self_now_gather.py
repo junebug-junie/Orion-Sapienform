@@ -12,6 +12,7 @@ from orion.curiosity.self_now_gather import (
     MATERIAL_FRESHNESS_QUERIES,
     NEWEST_SELF_DEFINITION_SQL,
     REAFFIRM_SELF_DEFINITION_SQL,
+    SELF_NOW_ENTRY_IDS_SQL,
     gather_self_now,
     newest_self_now_material_at,
     self_now_row_last_checked_at,
@@ -128,13 +129,20 @@ def test_material_freshness_queries_exclude_always_on_chat_and_choices() -> None
     for sql in by_name.values():
         assert "chat_history_log" not in sql
         assert "personality_choice" not in sql
-    # Lived freshness must compare normalized content against the prior answer per concept_id.
+    # Lived freshness must compare whitespace-normalized content against the prior answer per concept_id,
+    # with outer btrim(regexp_replace(...)) so leading/trailing tabs and newlines are stripped too.
     assert "lag(content)" in by_name["lived"]
-    assert "regexp_replace" in by_name["lived"]
-    # Reaffirmation SQL must be idempotent per run_id and scoped to self.now rows (self:definition + change_note).
+    assert "btrim(regexp_replace(content" in by_name["lived"]
+    assert "btrim(regexp_replace(prev_content" in by_name["lived"]
+    # Reaffirmation SQL must be idempotent per run_id, monotonic on reaffirmed_at, and scoped to
+    # the current standing self.now row (self:definition + change_note + newest created_at).
     assert "reaffirmed_run_id IS DISTINCT FROM $2" in REAFFIRM_SELF_DEFINITION_SQL
+    assert "GREATEST(COALESCE(reaffirmed_at, $1), $1)" in REAFFIRM_SELF_DEFINITION_SQL
     assert "concept_id = 'self:definition'" in REAFFIRM_SELF_DEFINITION_SQL
     assert "change_note IS NOT NULL" in REAFFIRM_SELF_DEFINITION_SQL
+    assert "ORDER BY created_at DESC LIMIT 1" in REAFFIRM_SELF_DEFINITION_SQL
+    # Exclusion query also selects reaffirmed_run_id so Redis flushes don't leak Row 3 graph nodes.
+    assert "reaffirmed_run_id" in SELF_NOW_ENTRY_IDS_SQL
 
 
 def test_self_now_row_last_checked_at_advances_with_reaffirmed_at() -> None:

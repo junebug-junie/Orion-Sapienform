@@ -8,21 +8,40 @@ from __future__ import annotations
 
 from typing import Any
 
-# pg_depend, read-only on conjourney. 2026-12-11: the prediction and
-# substrate_action_outcomes sequences. 2026-12-18: public.stale_queue, whose
-# INSERT omits id (services/orion-graph-compression/app/store.py). A serial
-# default needs USAGE on the sequence or INSERT fails even when the table
-# grant is present. The map is not a live lookup. tests/test_d1_swing3_role_sql.py
-# fails when a role-file service INSERTs a table whose CREATE TABLE in this
-# repo marks a serial or identity column and this map lacks that table.
+# pg_depend, read-only on conjourney.
+# - 2026-12-11: the prediction and substrate_action_outcomes sequences.
+# - 2026-12-18: public.stale_queue, whose INSERT omits id (services/orion-graph-compression/app/store.py).
+# - 2026-12-20: issue #5489 live pg_depend census for swing 4 (sql-writer, hub, and the two unattributed
+#   serial tables so future promotion stays covered).
+# A serial default needs USAGE on the sequence or INSERT fails even when the table grant is present.
+# The map is not a live lookup. tests/test_d1_swing3_role_sql.py fails when a role-file service INSERTs
+# a table whose CREATE TABLE in this repo marks a serial or identity column and this map lacks that table.
 # scripts/check_service_role_ready.py asks pg_depend again at `up`.
 SERIAL_BY_TABLE = {
+    "public.bus_fallback_alert_state": "public.bus_fallback_alert_state_id_seq",
+    "public.bus_fallback_log": "public.bus_fallback_log_id_seq",
+    "public.closet_env_sample": "public.closet_env_sample_id_seq",
+    "public.dreams": "public.dreams_id_seq",
+    "public.endogenous_runtime_audit": "public.endogenous_runtime_audit_id_seq",
+    "public.energy_bill_actual": "public.energy_bill_actual_id_seq",
+    "public.energy_bill_forecast": "public.energy_bill_forecast_id_seq",
+    "public.energy_cost_accrued": "public.energy_cost_accrued_id_seq",
+    "public.energy_importer_status": "public.energy_importer_status_id_seq",
+    "public.energy_reconcile": "public.energy_reconcile_id_seq",
+    "public.energy_run_cost": "public.energy_run_cost_id_seq",
+    "public.energy_stakes_snapshot": "public.energy_stakes_snapshot_id_seq",
+    "public.energy_usage_interval": "public.energy_usage_interval_id_seq",
+    "public.home_cooling_sample": "public.home_cooling_sample_id_seq",
+    "public.office_env_sample": "public.office_env_sample_id_seq",
+    "public.orion_session_turn": "public.orion_session_turn_seq_seq",
     "public.prediction_exceedance": "public.prediction_exceedance_exceedance_id_seq",
     "public.prediction_forecast": "public.prediction_forecast_forecast_id_seq",
     "public.prediction_joint_surprise": "public.prediction_joint_surprise_joint_id_seq",
     "public.prediction_shadow_forecast": "public.prediction_shadow_forecast_shadow_id_seq",
-    "public.substrate_action_outcomes": "public.substrate_action_outcomes_id_seq",
+    "public.reference_library_receipt": "public.reference_library_receipt_receipt_id_seq",
     "public.stale_queue": "public.stale_queue_id_seq",
+    "public.substrate_action_outcomes": "public.substrate_action_outcomes_id_seq",
+    "public.substrate_action_ratings": "public.substrate_action_ratings_id_seq",
 }
 
 # NOINHERIT on the role: membership does nothing until the session runs SET ROLE.
@@ -39,15 +58,16 @@ PRIV_ORDER = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", 
 SQL_DATE = "2026-12-11"
 
 
-# orion-recall's .env_example already uses RECALL_PG_DSN as the superuser URL.
-# A second key is what the env check can add. --force-keys would overwrite the
-# live superuser URL (the swing 2 lesson).
+# Existing .env_example keys that already hold a superuser URL in live .env get
+# a second key so the env check can add it without overwriting the live superuser
+# URL before swap (the swing 2 lesson).
 _PG_DSN_ENV_KEY = {
     "orion-recall": "RECALL_SERVICE_PG_DSN",
+    "orion-topic-foundry": "TOPIC_FOUNDRY_SERVICE_PG_DSN",
 }
 
 # These fourteen still had postgresql://postgres: in their own .env_example.
-# topic-foundry, sql-writer, hub, and the root file are swing 4.
+# topic-foundry, sql-writer, and hub are swing 4; only the root file stays.
 SWING3_SERVICES = frozenset({
     "orion-attention-runtime",
     "orion-cortex-exec",
@@ -63,6 +83,12 @@ SWING3_SERVICES = frozenset({
     "orion-substrate-runtime",
     "orion-substrate-telemetry",
     "orion-thought",
+})
+
+SWING4_SERVICES = frozenset({
+    "orion-topic-foundry",
+    "orion-sql-writer",
+    "orion-hub",
 })
 
 
@@ -172,6 +198,17 @@ def render_role_sql(reg: dict[str, Any], service: str) -> str:
             "-- This role gets the privileges in config/integration/postgres_table_writers.yaml\n"
             "-- (its tables, shared tables it writes, and SELECT on reads). No CREATE on any schema.\n"
             "-- tests/test_d1_swing3_role_sql.py keeps this file equal to the registry.\n"
+            "-- Hand-applied. This file does not create the role by itself.\n"
+        )
+    elif service in SWING4_SERVICES:
+        story = (
+            f"-- D1 swing 4: {service} logs in as {role}.\n"
+            "-- Spec: docs/superpowers/specs/2026-12-06-orion-per-service-postgres-roles-d1-design.md\n"
+            "--\n"
+            "-- The service .env_example used to hold a Postgres superuser URL.\n"
+            "-- This role gets the privileges in config/integration/postgres_table_writers.yaml\n"
+            "-- (its tables, shared tables it writes, and SELECT on reads). No CREATE on any schema.\n"
+            "-- tests/test_d1_swing4_role_sql.py keeps this file equal to the registry.\n"
             "-- Hand-applied. This file does not create the role by itself.\n"
         )
     else:

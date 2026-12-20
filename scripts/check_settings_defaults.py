@@ -127,7 +127,6 @@ HOST_SPECIFIC_EXAMPLE_KEYS: dict[str, frozenset[str]] = {
         "HUB_READING_SEARCH_EMBED_URL",
         "HUB_RECALL_SERVICE_URL",
         "RECALL_SERVICE_URL",
-        "RECALL_PG_DSN",
         "FALKORDB_URI",
         "CRYSTALLIZER_EMBED_HOST_URL",
         "GRAPHITI_ADAPTER_URL",

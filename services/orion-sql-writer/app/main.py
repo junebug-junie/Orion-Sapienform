@@ -74,14 +74,60 @@ def _ensure_office_env_columns() -> None:
     )
 
 
+def _missing_model_tables(bind) -> list[str]:
+    """Model tables absent from public on Postgres; empty list skips create_all."""
+    if bind.dialect.name != "postgresql":
+        return sorted(Base.metadata.tables)
+    if not Base.metadata.tables:
+        return []
+    from sqlalchemy import text
+
+    missing: list[str] = []
+    with bind.connect() as conn:
+        for table in Base.metadata.tables.values():
+            if conn.execute(text("SELECT to_regclass(:rel)"), {"rel": f"public.{table.name}"}).scalar() is None:
+                missing.append(table.name)
+    return sorted(missing)
+
+
+def _needs_create_all(bind) -> bool:
+    """True when Base.metadata.create_all should run.
+
+    On Postgres, CREATE TABLE IF NOT EXISTS still needs CREATE on schema public even
+    for tables that already exist; orion_sql_writer has no CREATE privilege.
+    """
+    if bind.dialect.name != "postgresql":
+        return True
+    if not Base.metadata.tables:
+        return True
+    return bool(_missing_model_tables(bind))
+
+
+def _ensure_base_schema(bind) -> None:
+    """Run Base.metadata.create_all only when needed; re-raise 42501 on missing Postgres tables."""
+    if bind.dialect.name == "postgresql" and Base.metadata.tables:
+        missing = _missing_model_tables(bind)
+        if not missing:
+            logger.info("boot_ddl_skipped store=sql_writer_create_all reason=objects_present")
+            return
+        logger.error(
+            "boot_ddl_missing store=sql_writer_create_all missing_tables=%s",
+            ",".join(missing),
+        )
+    try:
+        Base.metadata.create_all(bind=bind)
+        logger.info("🛠️  Ensured DB schema is present")
+    except Exception as e:
+        pgcode = getattr(getattr(e, "orig", None), "pgcode", None)
+        if pgcode == "42501" or "permission denied" in str(e).lower():
+            raise
+        logger.warning("Schema init warning: %s", e)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Ensure schema exists
-    try:
-        Base.metadata.create_all(bind=engine)
-        logger.info("🛠️  Ensured DB schema is present")
-    except Exception as e:
-        logger.warning("Schema init warning: %s", e)
+    _ensure_base_schema(engine)
 
     _ensure_office_env_columns()
 

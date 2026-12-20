@@ -87,34 +87,61 @@ def missing_columns(cur) -> list[tuple[str, str, str]]:
     return [col for col in ADDED_COLUMNS if (col[0], col[1]) not in present]
 
 
+_DDL_TABLES = (
+    ("topic_foundry_datasets", DATASETS_DDL),
+    ("topic_foundry_models", MODELS_DDL),
+    ("topic_foundry_runs", RUNS_DDL),
+    ("topic_foundry_segments", SEGMENTS_DDL),
+    ("topic_foundry_boundary_cache", BOUNDARY_CACHE_DDL),
+    ("topic_foundry_model_events", MODEL_EVENTS_DDL),
+    ("topic_foundry_drift", DRIFT_DDL),
+    ("topic_foundry_events", EVENTS_DDL),
+    ("topic_foundry_edges", EDGES_DDL),
+    ("topic_foundry_conversations", CONVERSATIONS_DDL),
+    ("topic_foundry_conversation_blocks", CONVERSATION_BLOCKS_DDL),
+    ("topic_foundry_conversation_overrides", CONVERSATION_OVERRIDES_DDL),
+    ("topic_foundry_enrichment_cache", ENRICHMENT_CACHE_DDL),
+)
+
+
+def _missing_tables(cur) -> list[tuple[str, str]]:
+    missing: list[tuple[str, str]] = []
+    for table, ddl in _DDL_TABLES:
+        cur.execute("SELECT to_regclass(%s)", (f"public.{table}",))
+        row = cur.fetchone()
+        if not row or row[0] is None:
+            missing.append((table, ddl))
+    return missing
+
+
 def ensure_tables() -> None:
     with pg_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute(DATASETS_DDL)
-            cur.execute(MODELS_DDL)
-            cur.execute(RUNS_DDL)
-            cur.execute(SEGMENTS_DDL)
-            cur.execute(BOUNDARY_CACHE_DDL)
-            cur.execute(MODEL_EVENTS_DDL)
-            cur.execute(DRIFT_DDL)
-            cur.execute(EVENTS_DDL)
-            cur.execute(EDGES_DDL)
-            cur.execute(CONVERSATIONS_DDL)
-            cur.execute(CONVERSATION_BLOCKS_DDL)
-            cur.execute(CONVERSATION_OVERRIDES_DDL)
-            cur.execute(ENRICHMENT_CACHE_DDL)
-            columns = missing_columns(cur)
-            if columns:
+            # CREATE TABLE IF NOT EXISTS still requires CREATE on schema public even when
+            # the table already exists. orion_topic_foundry has no CREATE privilege.
+            lock_timeout_set = False
+            tables = _missing_tables(cur)
+            if tables:
                 cur.execute(f"SET LOCAL lock_timeout = '{SCHEMA_LOCK_TIMEOUT}'")
+                lock_timeout_set = True
+            for _table, ddl in tables:
+                cur.execute(ddl)
+            columns = missing_columns(cur)
+            if columns and not lock_timeout_set:
+                cur.execute(f"SET LOCAL lock_timeout = '{SCHEMA_LOCK_TIMEOUT}'")
+                lock_timeout_set = True
             for table, column, sql_type in columns:
                 logger.info("topic_foundry_schema_add_column table=%s column=%s", table, column)
                 cur.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {sql_type}")
             indexes = missing_indexes(cur)
-            if indexes and not columns:
+            if indexes and not lock_timeout_set:
                 cur.execute(f"SET LOCAL lock_timeout = '{SCHEMA_LOCK_TIMEOUT}'")
+                lock_timeout_set = True
             for sql in indexes:
                 logger.info("topic_foundry_schema_create_index %s", sql.split(" ON ")[0].rsplit(" ", 1)[-1])
                 cur.execute(sql)
+            if not tables and not columns and not indexes:
+                logger.info("boot_ddl_skipped store=topic_foundry reason=objects_present")
 
 
 def create_dataset(dataset: DatasetSpec) -> None:

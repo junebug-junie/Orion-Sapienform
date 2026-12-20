@@ -610,11 +610,13 @@ def test_git_head_status_reads_files_and_does_not_run_repo_hooks(tmp_path: Path)
 
 
 def test_readonly_grant_does_not_authorize_the_step_close() -> None:
-    """Hub writes on RECALL_PG_DSN (postgres in .env_example). orion_readonly is select-only."""
+    """Hub writes via HUB_PG_DSN (orion_hub in .env_example, mapped into RECALL_PG_DSN in compose). orion_readonly is select-only."""
     repo = Path(__file__).resolve().parents[3]
     grant = (repo / "scripts/sql/2026-12-06_grant_orion_readonly_orion_project.sql").read_text()
     example = (repo / "services/orion-hub/.env_example").read_text()
-    assert "RECALL_PG_DSN=postgresql://postgres:" in example
+    compose = (repo / "services/orion-hub/docker-compose.yml").read_text()
+    assert "HUB_PG_DSN=postgresql://orion_hub:@" in example
+    assert "RECALL_PG_DSN=${HUB_PG_DSN:?" in compose
     assert "RECALL_PG_DSN" in grant and "postgres" in grant
     assert "REVOKE INSERT, UPDATE ON public.orion_project FROM orion_readonly" in grant
     assert "REVOKE UPDATE (last_step_corr) ON public.orion_project FROM orion_readonly" in grant

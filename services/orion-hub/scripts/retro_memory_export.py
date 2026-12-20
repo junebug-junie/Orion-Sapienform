@@ -518,9 +518,24 @@ def _close_note(s: RetroPlaySessionSummaryV1) -> str:
 _table_ready = False
 
 
+_REQUIRED_OBJECTS = (
+    f"public.{TABLE}",
+    f"public.{TABLE}_ended_idx",
+)
+
+
 async def _ensure_table(conn: Any) -> None:
     global _table_ready
     if _table_ready:
+        return
+    present = True
+    for rel in _REQUIRED_OBJECTS:
+        if await conn.fetchval("SELECT to_regclass($1)", rel) is None:
+            present = False
+            break
+    if present:
+        logger.info("boot_ddl_skipped store=retro_memory_export reason=objects_present")
+        _table_ready = True
         return
     async with conn.transaction():
         await conn.execute("SET LOCAL lock_timeout = '3s'")

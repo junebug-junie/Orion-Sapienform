@@ -1312,8 +1312,8 @@ class Settings(BaseSettings):
 
     # DB
     # Ensure default matches prod environment (Postgres), not SQLite.
-    postgres_uri: str = Field("postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney", alias="POSTGRES_URI")
-    database_url: str = Field("postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney", alias="DATABASE_URL")
+    postgres_uri: str = Field("postgresql://orion_sql_writer:@orion-athena-sql-db:5432/conjourney", alias="POSTGRES_URI")
+    database_url: str = Field("postgresql://orion_sql_writer:@orion-athena-sql-db:5432/conjourney", alias="DATABASE_URL")
 
     class Config:
         env_file = ".env"

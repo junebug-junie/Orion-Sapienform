@@ -116,8 +116,8 @@ services:
       - NOTIFY_SERVICE_URL=${NOTIFY_SERVICE_URL:-http://notify:7140}
       - NOTIFY_API_TOKEN=${NOTIFY_API_TOKEN:-}
 
-      - DATABASE_URL=${DATABASE_URL}
-      # POSTGRES_URI removed as redundant/conflict
+      - DATABASE_URL=${SQL_WRITER_PG_DSN:?set SQL_WRITER_PG_DSN in services/orion-sql-writer/.env}
+      - POSTGRES_URI=${SQL_WRITER_PG_DSN:?set SQL_WRITER_PG_DSN in services/orion-sql-writer/.env}
 
 networks:
   app-net:

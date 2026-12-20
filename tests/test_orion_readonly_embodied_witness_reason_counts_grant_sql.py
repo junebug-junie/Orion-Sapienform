@@ -88,7 +88,7 @@ def test_the_view_and_grant_stay_out_of_the_auto_applied_migration():
 def test_file_carries_the_apply_undo_and_verify_commands():
     apply = [ln for ln in SQL.splitlines() if "docker exec" in ln]
     assert len(apply) == 1, "one line, so it can be pasted"
-    assert apply[0].strip() == ("--   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney "
+    assert apply[0].strip() == ("--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney "
                                 f"-v ON_ERROR_STOP=1 < scripts/sql/{NAME}")
     assert "manual_migration_embodied_body_v2.sql" in SQL and "AFTER" in SQL
     assert "-- Undo:" in SQL and f"REVOKE SELECT ON {VIEW} FROM orion_readonly;" in SQL

@@ -3,7 +3,7 @@
 -- sandbox and for parity with other self-inquiry outcome tables.
 --
 -- Apply (from the host):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney \
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney \
 --     < scripts/sql/2026-09-18_grant_orion_readonly_self_questions.sql
 
 BEGIN;

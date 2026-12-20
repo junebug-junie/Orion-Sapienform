@@ -1,10 +1,12 @@
 """The consult ticket SQL against a real Postgres: ask -> claim -> finish, retries, and old answers.
 
-On TEMP tables made by the three real migrations, in a transaction that is rolled back: nothing
-reaches the live table. Skipped where no local Postgres answers (CI)."""
+On TEMP tables made by the three real migrations, in a transaction that is rolled back.
+Set ``ORION_TEST_PG_URI`` to a throwaway Postgres (CI: ``orion-hub-consult-pg``); skipped when
+unset (never connects to the live database, issue #5308)."""
 
 from __future__ import annotations
 
+import os
 import pathlib
 
 import pytest
@@ -15,16 +17,18 @@ from scripts import consult_tickets as ct
 
 asyncpg = pytest.importorskip("asyncpg")
 
-DSN = "postgresql://postgres:postgres@127.0.0.1:55432/conjourney"
 SQL = pathlib.Path(__file__).resolve().parents[3] / "services/orion-sql-db"
 
 
 @pytest_asyncio.fixture
 async def conn():
+    dsn = os.environ.get("ORION_TEST_PG_URI", "").strip()
+    if not dsn:
+        pytest.skip("ORION_TEST_PG_URI not set")
     try:
-        c = await asyncpg.connect(DSN, timeout=3)
+        c = await asyncpg.connect(dsn, timeout=3)
     except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"no local Postgres: {exc}")
+        pytest.skip(f"no test Postgres: {exc}")
     tx = c.transaction()
     await tx.start()
     try:

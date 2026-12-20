@@ -103,7 +103,13 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                # Who answered a camera naming card, without the pictures (issues #5374, #5488).
                ROOT / "scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql",
                # Orion's own letter corrections, named columns only (issue #5519).
-               ROOT / "scripts/sql/2026-12-19_grant_orion_readonly_orion_day_correction.sql")
+               ROOT / "scripts/sql/2026-12-19_grant_orion_readonly_orion_day_correction.sql",
+               # Act-to-act causal links, fail-closed against orion_scope.grammar_acts (issue #5566).
+               ROOT / "scripts/sql/2026-12-20_grant_orion_readonly_act_links.sql",
+               # Schema fingerprints and per-node prediction-error history (issues #5524, #4354, #5553).
+               ROOT / "scripts/sql/2026-12-20_grant_orion_readonly_fingerprints_and_pe_history.sql",
+               # Shared model-call budget views (issues #5159, #5575).
+               ROOT / "scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
@@ -129,6 +135,13 @@ SELECT c.table_schema || '.' || c.table_name || '.' || c.column_name
 """
 DEFAULT_ACL_SQL = ("SELECT count(*) FROM pg_default_acl WHERE defaclnamespace IN (0, 'public'::regnamespace) "
                    "AND defaclacl::text LIKE '%orion_readonly=%'")
+# Issue #5366: orion_readonly must carry a positive role-level statement_timeout so a runaway
+# read cannot hold snapshots or CPU indefinitely.
+ROLE_TIMEOUT_SQL = (
+    "SELECT cfg FROM pg_roles r, unnest(coalesce(r.rolconfig, ARRAY[]::text[])) cfg "
+    "WHERE r.rolname = 'orion_readonly' AND cfg LIKE 'statement_timeout=%' LIMIT 1 -- #statement_timeout"
+)
+_ZERO_TIMEOUT_RE = re.compile(r"0+(?:\.0+)?\s*(?:us|ms|s|min|h|d)?", re.I)
 READABLE_SQL = ("SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE n.nspname IN ('public', 'orion_scope') AND c.relkind IN ('r', 'v', 'm', 'p') "
                 "AND has_table_privilege('orion_readonly', c.oid, 'SELECT') ORDER BY 1")
@@ -769,6 +782,18 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     named = named_anywhere() if named is None else named
     out += [("unnamed_grant", f"orion_readonly can read {r}, but no grant file names it")
             for r in sorted(readable - named - PUBLIC_BY_EXTENSION)]
+    timeout_rows = read(ROLE_TIMEOUT_SQL)
+    has_timeout = any(
+        row.startswith("statement_timeout=")
+        and bool(row.split("=", 1)[1].strip())
+        and not _ZERO_TIMEOUT_RE.fullmatch(row.split("=", 1)[1].strip())
+        for row in timeout_rows
+    )
+    if not has_timeout:
+        got = timeout_rows[0] if timeout_rows else "unset"
+        out.append(("no_statement_timeout",
+                    f"orion_readonly has no positive statement_timeout ({got}); apply "
+                    "scripts/sql/2026-12-20_set_orion_readonly_statement_timeout.sql"))
     # The fallback view's text is plain, so the JSON arm sweep never sees it. kind is a bare
     # string any publisher sets, and correlation_id is stored as text. Once the view is readable,
     # a body marker in error, kind, or correlation_id, a null created_at_ts, a value over the

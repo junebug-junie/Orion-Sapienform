@@ -43,7 +43,7 @@
 -- Not a migration: GRANT / REVOKE / CREATE VIEW are not on the post-pull auto-apply allowlist. Idempotent; safe to re-run.
 --
 -- Apply (from the host):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql
 
 BEGIN;
 

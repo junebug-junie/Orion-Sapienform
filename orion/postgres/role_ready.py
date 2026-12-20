@@ -162,6 +162,19 @@ def ledger_verdict(service: str, *, present: bool, version: int | None, latest: 
     )
 
 
+def read_probe_verdict(service: str, role: str, failures: list[str], probed: int) -> Verdict:
+    """Refuse when the service role itself cannot SELECT from a registry relation (issue #5573)."""
+    tag = f"role gate [{service}]"
+    if not failures:
+        return Verdict(0, f"{tag}: {role} read probe passed on all {probed} SELECT relations")
+    return Verdict(
+        1,
+        f"{tag}: {role} read probe failed on {len(failures)} of {probed} SELECT relations:\n"
+        + "\n".join(f"  {line}" for line in failures)
+        + f"\n{_stay_up(service)}",
+    )
+
+
 def unknown_verdict(service: str, reason: str) -> Verdict:
     return Verdict(
         2,

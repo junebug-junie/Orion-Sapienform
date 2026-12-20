@@ -146,6 +146,16 @@ def test_crystallizer_can_read_the_schema_fingerprint() -> None:
     assert "public.orion_schema_fingerprints" in reads
 
 
+def test_cortex_exec_reads_every_felt_state_lane_table() -> None:
+    """Issue #5539: every table in felt_state_reader._LANES must be granted SELECT to orion_cortex_exec."""
+    from orion.substrate.felt_state_reader import _LANES
+
+    grants = grants_for(_reg(), "orion-cortex-exec")
+    lane_tables = sorted({f"public.{lane.table}" for lane in _LANES})
+    for table in lane_tables:
+        assert "SELECT" in grants.get(table, set()), f"orion-cortex-exec missing SELECT on {table}"
+
+
 def test_attention_runtime_reads_the_signal_history_tables() -> None:
     """Issue #5504: fetch_node_prediction_error_history uses HISTORY_WITH_MOVED_SOURCE_SQL."""
     grants = grants_for(_reg(), "orion-attention-runtime")

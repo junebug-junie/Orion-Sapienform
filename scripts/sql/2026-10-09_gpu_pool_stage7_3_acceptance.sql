@@ -1,6 +1,6 @@
 -- GPU pool stage 7.3 live acceptance (docs/superpowers/specs/2026-09-30-gpu-pool-stage7-concurrency.md,
 -- checks 4, 5, 6). Read-only. Run on athena:
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v since="'<deploy UTC>'" \
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v since="'<deploy UTC>'" \
 --     < scripts/sql/2026-10-09_gpu_pool_stage7_3_acceptance.sql
 -- For the "before" numbers use since = deploy - 7 days and compare windows of the same length.
 -- gpu_pool_leases keeps ended leases for GPU_POOL_LEASE_RETENTION_HOURS (168 h): run within 7 days.

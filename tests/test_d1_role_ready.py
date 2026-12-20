@@ -180,3 +180,78 @@ def test_the_gate_run_refuses_a_missing_grant_and_an_unreadable_database(tmp_pat
     out, err = capsys.readouterr()
     assert "SELECT on public.t_read" in err and "INSERT on public.t_own" not in err and "UNKNOWN" in err
     assert "hunter2" not in out + err
+
+
+def test_probe_reads_runs_select_as_service_role_and_names_42501_failures(tmp_path: Path, capsys) -> None:
+    """Issue #5573: --probe-reads executes SELECT 1 LIMIT 1 per SELECT relation as the service role."""
+    service = "orion-probe-fixture"
+    for rel, text in {
+        "config/integration/postgres_table_writers.yaml": yaml.safe_dump({"services": {service: {
+            "role": "orion_probe", "current_role": "orion_probe", "dsn_env_keys": ["PROBE_PG_DSN"],
+            "tables": [{"name": "public.t_own", "privileges": ["INSERT", "SELECT"]}],
+            "reads": ["public.t_read"]}}}),
+        "scripts/sql/2026-12-16_create_role_orion_probe.sql": "-- role\n",
+        f"services/{service}/.env": "PROBE_PG_DSN=postgresql://orion_probe:supersecret@orion-athena-sql-db:5432/conjourney\n",
+    }.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+
+    class _PermDenied(Exception):
+        pgcode = "42501"
+
+    class _ProbeCursor:
+        def __init__(self, denied: str | None) -> None:
+            self.denied = denied
+            self.executed: list[str] = []
+
+        def execute(self, sql: str) -> None:
+            self.executed.append(sql)
+            if self.denied and f'"{self.denied}"' in sql:
+                raise _PermDenied(f"permission denied for table {self.denied}")
+
+        def fetchone(self):
+            return (1,)
+
+        def close(self) -> None:
+            pass
+
+    class _ProbeConn:
+        def __init__(self, denied: str | None = None) -> None:
+            self.cur = _ProbeCursor(denied)
+
+        def cursor(self):
+            return self.cur
+
+        def close(self) -> None:
+            pass
+
+    seen_dsns: list[str] = []
+
+    def ok_connect(dsn: str):
+        seen_dsns.append(dsn)
+        return _ProbeConn()
+
+    assert run(service, tmp_path, connect=lambda: _Conn(), probe_reads=True, probe_connect=ok_connect) == 0
+    out, err = capsys.readouterr()
+    assert "read probe passed on all 2 SELECT relations" in out
+    assert "supersecret" not in out + err
+    assert seen_dsns and "orion_probe:supersecret@" in seen_dsns[0]
+
+    assert run(
+        service,
+        tmp_path,
+        connect=lambda: _Conn(),
+        probe_reads=True,
+        probe_connect=lambda _dsn: _ProbeConn(denied="t_read"),
+    ) == 1
+    out, err = capsys.readouterr()
+    assert "read probe failed on 1 of 2 SELECT relations" in err
+    assert "public.t_read (42501: permission denied for table t_read)" in err
+    assert "supersecret" not in out + err
+
+    def auth_fail(_dsn: str):
+        raise PermissionError("role orion_probe could not authenticate (28P01)")
+
+    assert run(service, tmp_path, connect=lambda: _Conn(), probe_reads=True, probe_connect=auth_fail) == 1
+    out, err = capsys.readouterr()
+    assert "28P01" in err and "supersecret" not in out + err

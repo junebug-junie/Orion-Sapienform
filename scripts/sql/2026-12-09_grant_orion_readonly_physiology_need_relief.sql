@@ -12,7 +12,7 @@
 -- Apply AFTER services/orion-sql-db/manual_migration_physiology_need_relief_v1.sql (the table must exist).
 --
 -- Juniper (from the host):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-09_grant_orion_readonly_physiology_need_relief.sql
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-09_grant_orion_readonly_physiology_need_relief.sql
 --
 -- Check:
 --   SELECT has_table_privilege('orion_readonly', 'public.physiology_need_relief', 'SELECT');

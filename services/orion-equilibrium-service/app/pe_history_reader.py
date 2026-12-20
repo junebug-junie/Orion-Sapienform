@@ -18,8 +18,13 @@ absent this poll", never "every signal is calm".
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
+
+from orion.postgres.dsn import is_permission_denied
 
 from .attention_self_model_reader import AttentionSelfModelReader
+
+logger = logging.getLogger("orion.equilibrium.pe_history_reader")
 
 
 class NodePeHistoryReadError(RuntimeError):
@@ -71,10 +76,21 @@ class NodePeHistoryReader(AttentionSelfModelReader):
                 )
                 rows = cur.fetchall()
         except Exception as exc:
-            self._log_failure("node_pe_history_reader_query_failed")
+            event = (
+                "node_pe_history_reader_permission_denied sqlstate=42501"
+                if is_permission_denied(exc)
+                else "node_pe_history_reader_query_failed"
+            )
+            self._log_failure(event)
             self.close()
             raise NodePeHistoryReadError(type(exc).__name__) from exc
         self._consecutive_failures = 0
+        if not rows:
+            if not self._empty_logged:
+                logger.info("node_pe_history_reader_empty rows=0")
+                self._empty_logged = True
+            return []
+        self._empty_logged = False
         out: list[tuple[str, datetime, float]] = []
         for node_id, observed_at, value in rows:
             if observed_at is None or value is None:

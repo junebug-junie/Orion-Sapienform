@@ -568,8 +568,11 @@ def test_router_registered_on_api_routes():
 # fails the suite, not just a live curl after deploy.
 
 import asyncio
+import os
 
-_LOCAL_DATABASE_URL = "postgresql://postgres:postgres@127.0.0.1:55432/conjourney"
+_LOCAL_DATABASE_URL = (
+    os.getenv("ORION_TEST_PG_URI") or os.getenv("ORION_TEST_DATABASE_URL") or ""
+).strip()
 
 
 def test_preview_history_queries_bind_sql_writer_varchar_cutoff(monkeypatch):
@@ -623,6 +626,8 @@ def test_preview_history_queries_bind_sql_writer_varchar_cutoff(monkeypatch):
 
 
 def _local_postgres_reachable() -> bool:
+    if not _LOCAL_DATABASE_URL:
+        return False
     try:
         import asyncpg
     except ImportError:

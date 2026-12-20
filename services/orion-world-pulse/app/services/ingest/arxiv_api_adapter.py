@@ -230,17 +230,26 @@ def load_seen_arxiv_ids() -> set[str] | None:
     read, in flight, skipped). None when the history DB is unconfigured or
     unreachable -- the caller logs that; Hub's own exact-URL already_read gate
     still stops a true re-read of an abs URL."""
+    from orion.postgres.dsn import is_permission_denied
+
     engine = _get_history_engine()
     if engine is None:
+        logger.warning("world_pulse_arxiv_seen_ids_no_dsn reads off")
         return None
     try:
         from sqlalchemy import text
 
         with engine.connect() as conn:  # type: ignore[attr-defined]
             rows = conn.execute(text(SEEN_ARXIV_URLS_SQL)).fetchall()
-        return seen_ids_from_urls(r[0] for r in rows)
-    except Exception:
-        logger.warning("world_pulse_arxiv_seen_ids_unavailable", exc_info=True)
+        seen = seen_ids_from_urls(r[0] for r in rows)
+        if not seen:
+            logger.info("world_pulse_arxiv_seen_ids_empty rows=0")
+        return seen
+    except Exception as exc:
+        if is_permission_denied(exc):
+            logger.warning("world_pulse_arxiv_seen_ids_permission_denied sqlstate=42501", exc_info=True)
+        else:
+            logger.warning("world_pulse_arxiv_seen_ids_unavailable", exc_info=True)
         return None
 
 

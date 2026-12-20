@@ -104,3 +104,71 @@ def test_naive_timestamp_is_treated_as_utc() -> None:
 
 def test_empty_input_returns_empty_list() -> None:
     assert parse_confidence_samples([]) == []
+
+
+def test_attention_and_pe_readers_separate_blank_dsn_42501_and_empty_rows(caplog) -> None:
+    """Issue #5407: blank DSN, 42501 denial, and empty query produce distinct log events."""
+    import pytest
+    from app.pe_history_reader import NodePeHistoryReadError, NodePeHistoryReader
+
+    class _PermDenied(Exception):
+        pgcode = "42501"
+
+    class _FakeCur:
+        def __init__(self, mode: str) -> None:
+            self.mode = mode
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, params=None):
+            if self.mode == "42501":
+                raise _PermDenied("permission denied for relation")
+
+        def fetchall(self):
+            return []
+
+    class _FakeConn:
+        closed = 0
+
+        def __init__(self, mode: str) -> None:
+            self.mode = mode
+
+        def cursor(self):
+            return _FakeCur(self.mode)
+
+        def close(self):
+            self.closed = 1
+
+    caplog.set_level("INFO")
+    # 1. Blank DSN
+    AttentionSelfModelReader(dsn="")
+    assert "equilibrium_pg_no_dsn reads off" in caplog.text
+
+    # 2. 42501 vs empty on AttentionSelfModelReader
+    caplog.clear()
+    reader = AttentionSelfModelReader(dsn="postgresql://orion_equilibrium_service:x@db/conjourney")
+    reader._conn = _FakeConn("42501")
+    assert reader.fetch_recent_samples(limit=5) == []
+    assert "attention_self_model_reader_permission_denied sqlstate=42501" in caplog.text
+
+    caplog.clear()
+    reader._conn = _FakeConn("empty")
+    assert reader.fetch_recent_samples(limit=5) == []
+    assert "attention_self_model_reader_empty rows=0" in caplog.text
+
+    # 3. 42501 vs empty on NodePeHistoryReader
+    caplog.clear()
+    pe = NodePeHistoryReader(dsn="postgresql://orion_equilibrium_service:x@db/conjourney")
+    pe._conn = _FakeConn("42501")
+    with pytest.raises(NodePeHistoryReadError):
+        pe.fetch_since(T0)
+    assert "node_pe_history_reader_permission_denied sqlstate=42501" in caplog.text
+
+    caplog.clear()
+    pe._conn = _FakeConn("empty")
+    assert pe.fetch_since(T0) == []
+    assert "node_pe_history_reader_empty rows=0" in caplog.text

@@ -47,6 +47,8 @@ def _cfg() -> ChassisConfig:
 
 
 async def _hydrate_from_postgres(store: StateStore) -> int:
+    from orion.postgres.dsn import is_permission_denied
+
     if not (settings.postgres_uri or "").strip():
         logger.warning("state_pg_no_dsn reads off")
         return 0
@@ -57,7 +59,14 @@ async def _hydrate_from_postgres(store: StateStore) -> int:
             limit=int(settings.hydrate_limit),
         )
     except Exception as e:
-        logger.warning(f"Hydration from Postgres failed: {e}")
+        if is_permission_denied(e):
+            logger.warning(f"state_pg_permission_denied sqlstate=42501 err={e}")
+        else:
+            logger.warning(f"Hydration from Postgres failed: {e}")
+        return 0
+
+    if not metas:
+        logger.info("state_pg_empty rows=0")
         return 0
 
     snaps: list[SparkStateSnapshotV1] = []

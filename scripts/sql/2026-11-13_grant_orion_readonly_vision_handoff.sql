@@ -6,7 +6,7 @@
 -- Approved by Juniper 2026-11-13 00:21Z on consult 2ed84acbc958 (Orion + Claude brief).
 --
 -- Apply (from the host):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
 --     < scripts/sql/2026-11-13_grant_orion_readonly_vision_handoff.sql
 
 BEGIN;

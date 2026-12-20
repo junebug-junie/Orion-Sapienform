@@ -13,7 +13,7 @@
 --
 -- Read-only grant, not under services/orion-sql-db/: GRANT is not on the post-pull auto-apply allowlist.
 -- Apply by hand (from the host), on Juniper's word, AFTER manual_migration_retro_lines_v1.sql is applied:
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -f - < scripts/sql/2026-11-18_grant_orion_readonly_retro_line.sql
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -f - < scripts/sql/2026-11-18_grant_orion_readonly_retro_line.sql
 
 BEGIN;
 

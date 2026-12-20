@@ -4,7 +4,7 @@
 -- mark landed (PR #4690).
 --
 -- Juniper (from the host):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney \
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney \
 --     < scripts/sql/2026-12-08_grant_orion_readonly_graph_compression_queue.sql
 
 GRANT SELECT ON public.stale_queue TO orion_readonly;

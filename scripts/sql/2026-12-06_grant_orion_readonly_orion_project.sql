@@ -17,7 +17,7 @@
 -- table too: Hub is not orion_readonly.
 --
 -- Juniper (from the host — the A1 wall only blocks Orion's door path, not host docker):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney \
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney \
 --     < scripts/sql/2026-12-06_grant_orion_readonly_orion_project.sql
 
 REVOKE INSERT, UPDATE ON public.orion_project FROM orion_readonly;

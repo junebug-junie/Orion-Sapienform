@@ -12,8 +12,8 @@
 -- granted by column, without request.
 --
 -- Census as of 2026-12-09 20:30Z; numbers age (durable_resource_events grows ~50 rows/day). Re-run:
---   docker exec orion-athena-sql-db psql -U postgres -d conjourney -Atc "select count(*), count(*) filter (where payload::text ~ '\"arm\"\s*:\s*\"(dream|control)') from durable_resource_events"
---   docker exec orion-athena-sql-db psql -U postgres -d conjourney -Atc "select count(distinct k) from orion_session_turn, jsonb_object_keys(meta) k where jsonb_typeof(meta)='object'"
+--   docker exec -u postgres orion-athena-sql-db psql -U postgres -d conjourney -Atc "select count(*), count(*) filter (where payload::text ~ '\"arm\"\s*:\s*\"(dream|control)') from durable_resource_events"
+--   docker exec -u postgres orion-athena-sql-db psql -U postgres -d conjourney -Atc "select count(distinct k) from orion_session_turn, jsonb_object_keys(meta) k where jsonb_typeof(meta)='object'"
 -- The live arm check is scripts/check_orion_readonly_blind_live.py: it sweeps every json/jsonb column this role
 -- can read (so payload and meta too), for structural arm keys only.
 -- Columns (checked live 2026-12-09; tests/test_orion_readonly_roundup_and_admission_grant_sql.py pins them):
@@ -42,7 +42,7 @@
 -- Idempotent.
 --
 -- Apply (from the host, primary checkout on main):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-09_grant_orion_readonly_roundup_and_admission.sql
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-09_grant_orion_readonly_roundup_and_admission.sql
 
 BEGIN;
 

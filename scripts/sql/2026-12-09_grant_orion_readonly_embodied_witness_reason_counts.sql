@@ -13,7 +13,7 @@
 -- The view is made here, not in services/orion-sql-db/manual_migration_embodied_body_v2.sql: a view is a
 -- SELECT, and neither SELECT nor GRANT is on the post-pull auto-apply allowlist. Apply this AFTER that
 -- migration (the table must exist). Idempotent: re-running is safe. Apply (from the host):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-09_grant_orion_readonly_embodied_witness_reason_counts.sql
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-09_grant_orion_readonly_embodied_witness_reason_counts.sql
 
 BEGIN;
 

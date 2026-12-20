@@ -325,6 +325,37 @@ def test_a_self_sense_run_with_fewer_answers_than_questions_is_not_called_comple
     assert build_stories(rows)["half"].run.status == "unknown"
 
 
+def test_a_self_sense_run_does_not_count_answer_source_none_as_answered() -> None:
+    """Issue #5532: placeholder rows with answer_source='none' must not inflate
+    questions_answered or promote an incomplete run to completed."""
+    rows = RunStoryRows(self_sense=[
+        {"run_id": "partial-none", "created_at": _at(i * 300), "question_key": k, "question": q,
+         "answer_text": "..." if i < 3 else "",
+         "answer_source": "http" if i < 3 else "none",
+         "self_label_score": 0, "grounded_record_score": 1,
+         "self_definition_version": 24}
+        for i, (k, q) in enumerate(SELF_SENSE_QUESTIONS)
+    ])
+    run = build_stories(rows)["partial-none"].run
+    assert run.status == "unknown"
+    assert run.self_sense["questions_answered"] == 3
+    assert run.self_sense["questions_recorded"] == len(SELF_SENSE_QUESTIONS)
+    assert run.self_sense["questions_expected"] == len(SELF_SENSE_QUESTIONS)
+    assert len(run.self_sense["scores"]) == 3
+
+    all_none_rows = RunStoryRows(self_sense=[
+        {"run_id": "all-none", "created_at": _at(i * 300), "question_key": k, "question": q,
+         "answer_text": "", "answer_source": "none",
+         "self_label_score": 0, "grounded_record_score": 0, "self_definition_version": 24}
+        for i, (k, q) in enumerate(SELF_SENSE_QUESTIONS)
+    ])
+    empty_run = build_stories(all_none_rows)["all-none"].run
+    assert empty_run.status == "unknown"
+    assert empty_run.outcome_kind == "wrote_nothing"
+    assert empty_run.self_sense["questions_answered"] == 0
+    assert empty_run.self_sense["scores"] == []
+
+
 def test_a_self_inquiry_run_is_labelled_from_its_finish_row() -> None:
     rows = _happy_run("selfrun")
     rows.lifecycle[-1] = _completed("selfrun", 850, line="self_inquiry", self_definition="I am the loop that notices.")

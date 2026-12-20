@@ -9,7 +9,7 @@ The unit tests only compare config/person_model/people.yaml with itself. This re
 orion_readonly (scripts/orion_sql_read.py). It runs on the host only: that door is a docker exec into the
 database container, which Orion's turns may not do. Orion can read the same rows with their own login. For every record of Orion's own words: the
 id is one row of chat_history_log, its source is hub_orion, the quote is in Orion's side (response), and
-stated_on is that row's UTC day (created_at is stored in UTC).
+stated_on is that row's local America/Denver day (created_at is stored in UTC; issue #5265).
 
 --live needs two proofs, because two images build the prompt: Hub's stored copy (the motor_boot sighting)
 and the governor's own run record (harness_turn_trace.run_artifact.lived_block.own_pronouns), which is
@@ -28,6 +28,9 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
+
+DENVER = ZoneInfo("America/Denver")
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -76,9 +79,9 @@ def citation_problems(ev: PronounEvidenceV1, rows: list[dict[str, Any]]) -> list
         out.append(f"{ev.source_ref}: the row's source is {row.get('source')}, not hub_orion")
     if ev.quote not in (row.get("response") or ""):
         out.append(f"{ev.source_ref}: the quote is not in Orion's side of that turn")
-    day = datetime.fromisoformat(row["created_at"]).date()
+    day = utc(row["created_at"]).astimezone(DENVER).date()
     if day != ev.stated_on:
-        out.append(f"{ev.source_ref}: stated_on is {ev.stated_on}, but the row is from {day} (UTC)")
+        out.append(f"{ev.source_ref}: stated_on is {ev.stated_on}, but the row is from {day} (America/Denver)")
     return out
 
 
@@ -145,7 +148,7 @@ def run(live: bool, since: datetime | None) -> int:
         bad += found
         if not found:
             print(f"true: {ev.source_ref} is one hub_orion row, holds the quote in Orion's side, "
-                  f"and is from {ev.stated_on} (UTC)")
+                  f"and is from {ev.stated_on} (America/Denver)")
     if live:
         hub, governor = read(HUB_SQL), read(GOVERNOR_SQL)
         found = live_problems(hub, governor, line, since)

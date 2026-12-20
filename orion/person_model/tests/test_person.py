@@ -45,7 +45,7 @@ def test_self_pronouns_cite_only_the_selfs_own_words():
 
 def test_own_pronouns_line_comes_from_the_real_file():
     person_mod._read_own_line.cache_clear()
-    assert own_pronouns_line() == "I chose they/them for myself on 2026-11-06."
+    assert own_pronouns_line() == "I chose they/them for myself on 2026-11-05."
 
 
 def _self_row(kind, ref, stated_on):
@@ -103,7 +103,7 @@ def test_a_missing_people_file_logs_every_time_and_recovers(monkeypatch, tmp_pat
         assert own_pronouns_line() is None and own_pronouns_line() is None
         assert caplog.text.count("own_pronouns_line_missing") == 2
         later.write_text(real.read_text(encoding="utf-8"), encoding="utf-8")
-        assert own_pronouns_line() == "I chose they/them for myself on 2026-11-06."
+        assert own_pronouns_line() == "I chose they/them for myself on 2026-11-05."
     finally:
         person_mod._read_own_line.cache_clear()
 

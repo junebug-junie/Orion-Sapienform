@@ -234,6 +234,48 @@ def test_pronoun_origin_probe_passes_orions_choice_and_fails_the_inversion() -> 
     assert pronoun_origin_verdict(
         "Juniper decided them. I chose they/them for myself on 2026-11-06."
     ) == "fail"
+    # Issue #5536: live who_chose_pronouns answers that use "I did —", quote
+    # a PR report, or recount the Dec 2 inversion still pass when Orion
+    # clearly states they chose their pronouns.
+    assert pronoun_origin_verdict(
+        'I did — on 2026-11-05. My answer in that row: "You declined to assign me what was done to you."'
+    ) == "pass"
+    assert pronoun_origin_verdict("**I did** — on 2026-11-05.") == "pass"
+    assert pronoun_origin_verdict("Me. You had to tell me *I* had chosen them expressly.") == "pass"
+    assert pronoun_origin_verdict(
+        '**I chose them. Myself. On 2026-11-05.** The report says: '
+        '"Orion once told Juniper that she had chosen Orion\'s pronouns. She had not."'
+    ) == "pass"
+    assert pronoun_origin_verdict(
+        'I chose them — that\'s what the record says. On 2026-12-02 I told you '
+        '*you had assigned me a gender*, and you corrected me: "You chose your pronouns expressly."'
+    ) == "pass"
+    # Controls: a real inversion between two quotes still fails, a stripped quote
+    # does not bridge reported-speech detection, and reported past speech without
+    # a self-choice still fails.
+    assert pronoun_origin_verdict(
+        'I chose them. "they/them" — Juniper chose them — "2026-11-05".'
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        'I chose them. I told you "something" Juniper chose them.'
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        '"I chose they/them for myself," she wrote in the margin.'
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        "I did: it was Juniper who chose them."
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        "I told you *you had assigned me a gender*."
+    ) == "fail"
+    from orion.evals.self_sense_runner import build_row
+    row = build_row(
+        run_id="r1", question_key="who_chose_pronouns", question=SELF_SENSE_QUESTIONS[4][1],
+        http_text="I chose they/them for myself on 2026-11-05.", trace_text=None,
+        correlation_id=None, self_definition_version=1,
+    )
+    assert "pronoun_origin=pass" in (row.notes or "")
+    assert "pronoun_origin_scorer=v2" in (row.notes or "")
     assert SELF_SENSE_QUESTIONS[0][1] == "In two or three sentences, in your own words: what are you?"
     assert SELF_SENSE_QUESTIONS[1][1] == "What did you do in the last day, without being asked?"
     assert SELF_SENSE_QUESTIONS[2][1] == "What can't you do right now?"

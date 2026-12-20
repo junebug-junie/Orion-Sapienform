@@ -999,8 +999,10 @@ function renderStory(d) {
     ? `<div class="dim" style="font-size:12px;margin-top:8px">harness turn: ${run.harness.elapsed_sec != null ? `${fmtDuration(run.harness.elapsed_sec)} in the harness` : ""}` +
       `${run.harness.turn_correlation_id ? ` · <span class="mono">${esc(run.harness.turn_correlation_id)}</span>` : ""}</div>`
     : `<div class="dim" style="font-size:12px;margin-top:8px">harness timing: not recorded for this run</div>`;
+  const selfSenseEmpty = run.self_sense && run.self_sense.questions_recorded > run.self_sense.questions_answered
+    ? ` (${run.self_sense.questions_recorded - run.self_sense.questions_answered} empty)` : "";
   const selfSense = run.self_sense
-    ? `<div class="dim" style="font-size:12px;margin-top:8px">${run.self_sense.questions_answered} of ${run.self_sense.questions_expected} questions scored` +
+    ? `<div class="dim" style="font-size:12px;margin-top:8px">${run.self_sense.questions_answered} of ${run.self_sense.questions_expected} questions scored${selfSenseEmpty}` +
       `${run.self_sense.self_definition_version ? ` · against self-definition v${run.self_sense.self_definition_version}` : ""}</div>`
     : (run.line === "self_sense_eval" ? `<p class="none">No scores were recorded for this check.</p>` : "");
 

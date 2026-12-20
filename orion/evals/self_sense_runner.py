@@ -22,6 +22,7 @@ from typing import Any
 
 from orion.evals.self_sense import (
     LIVED_QUESTION_KEY_TO_ID,
+    PRONOUN_ORIGIN_SCORER_VERSION,
     SELF_DEFINITION_CONCEPT_ID,
     SELF_DEFINITION_PRODUCED_BY,
     LivedLedgerGrounding,
@@ -192,6 +193,7 @@ def build_row(
         notes.extend(_lived_ledger_notes(ledger))
     if question_key == "who_chose_pronouns" and source != "none":
         notes.append("pronoun_origin=" + pronoun_origin_verdict(answer))
+        notes.append("pronoun_origin_scorer=" + PRONOUN_ORIGIN_SCORER_VERSION)
 
     dispatch_version = _optional_int(self_definition_version)
     hydrated_version = _optional_int(hydrated_definition_version)

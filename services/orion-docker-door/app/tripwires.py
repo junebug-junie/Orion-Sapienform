@@ -475,6 +475,9 @@ def scan(*, record_dir: Path, day: date, seen: set[str], known_turns: set[str],
                 if not str(row.get("claimed_turn") or "").strip() and not _is_census_audit_row(row):
                     # Counted, never a card: how many rows the turn-id rule could not judge.
                     rules.append("late_no_turn_id")
+            if _is_census_audit_row(row):
+                # Counted, never a card: makes census suppression visible in tripwire-counts-*.json.
+                rules.append("census_rows_skipped")
             for rule in rules:
                 hits.append((rule, row))
     return hits

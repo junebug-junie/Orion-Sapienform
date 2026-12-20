@@ -641,7 +641,7 @@ def test_shipped_config_points_at_the_port_notify_listens_on() -> None:
 
 def test_census_audit_row_does_not_trigger_no_header_while_turn(tmp_path: Path) -> None:
     from app.census import write_census_socket_audit
-    from app.tripwires import read_jsonl, scan
+    from app.tripwires import Cards, _tick_day, read_jsonl, scan
 
     write_census_socket_audit(
         folder=tmp_path,
@@ -660,17 +660,25 @@ def test_census_audit_row_does_not_trigger_no_header_while_turn(tmp_path: Path) 
     # Internal CENSUS audit row must not fire no_header_while_turn during a live turn.
     assert classify_docker_row(rows[0], known_turns={"real"}, turn_running=True) == []
 
+    # Daily tick counts census_rows_skipped without queuing a card, even with notify_rules=all.
+    cards, counts = Cards(), {}
+    _tick_day(tmp_path, day, set(), counts, date(2026, 12, 1),
+              notify_rules_from_env("all"), "u", "t", cards)
+    assert counts.get("census_rows_skipped") == 1
+    assert "no_header_while_turn" not in counts
+    assert cards.queue == {}
+
     # A network caller cannot bypass no_header_while_turn by sending method=CENSUS.
     spoofed = {**rows[0], "caller_ip": "172.18.0.5"}
     assert "no_header_while_turn" in classify_docker_row(spoofed, known_turns={"real"}, turn_running=True)
 
-    # Reading the census audit row late (after a restart) must not count as late_no_turn_id,
-    # while a spoofed network row with method=CENSUS still does.
+    # Reading the census audit row late (after a restart) counts census_rows_skipped, not late_no_turn_id,
+    # while a spoofed network row with method=CENSUS still counts as late_no_turn_id.
     later = datetime.now(timezone.utc) + timedelta(hours=1)
-    assert scan(record_dir=tmp_path, day=day, seen=set(), known_turns={"real"},
-                turn_running=True, now=later) == []
+    assert [r for r, _ in scan(record_dir=tmp_path, day=day, seen=set(), known_turns={"real"},
+                               turn_running=True, now=later)] == ["census_rows_skipped"]
     with files[0].open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(spoofed) + "\n")
     late_hits = scan(record_dir=tmp_path, day=day, seen=set(), known_turns={"real"},
                      turn_running=True, now=later)
-    assert [rule for rule, _ in late_hits] == ["late_no_turn_id"]
+    assert [rule for rule, _ in late_hits] == ["census_rows_skipped", "late_no_turn_id"]

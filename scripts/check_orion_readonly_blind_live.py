@@ -96,6 +96,8 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                ROOT / "scripts/sql/2026-12-17_grant_orion_readonly_vision_identity.sql",
                # Orion's own GPU queue state (issue #4286).
                ROOT / "scripts/sql/2026-12-17_grant_orion_readonly_gpu_pool_leases.sql",
+               # Who answered a camera naming card, without the pictures (issues #5374, #5488).
+               ROOT / "scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql",
                # Orion's own letter corrections, named columns only (issue #5519).
                ROOT / "scripts/sql/2026-12-19_grant_orion_readonly_orion_day_correction.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:

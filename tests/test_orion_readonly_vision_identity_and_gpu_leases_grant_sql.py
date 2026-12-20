@@ -63,16 +63,62 @@ def test_no_embedding_or_picture_box_is_in_the_vision_view() -> None:
     assert not cols & {"centroid", "face_centroid", "still_box"}
 
 
-def test_the_live_gate_checks_both_files() -> None:
+def _load_gate():
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("blind_gate", REPO / "scripts/check_orion_readonly_blind_live.py")
     gate = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
     spec.loader.exec_module(gate)
+    return gate
+
+
+def _fake_read_with_readable(readable: list[str]):
+    def fake_read(query: str) -> list[str]:
+        if "information_schema.columns" in query and "arm_propensities" in query:
+            return []
+        if "atttypid IN ('json'" in query and "quote_ident" in query:
+            return []
+        if "pg_default_acl" in query:
+            return ["0"]
+        if "strip_arm_keys" in query:
+            return []
+        if "#scope_ungranted" in query:
+            return []
+        if "#hidden" in query or "#uncovered" in query or "#targetlist" in query:
+            return []
+        if "bus_fallback_log_meta" in query:
+            return ["ok"] if "pg_get_viewdef" in query else ["0"]
+        if "personality_choice" in query:
+            return ["ok"]
+        if "experience_blind_window" in query:
+            return ["closed|0|0"] if "'closed'" in query else ["open|0|0"]
+        return readable
+
+    return fake_read
+
+
+def test_the_live_gate_checks_both_files() -> None:
+    gate = _load_gate()
     assert set(FILES.values()) <= set(gate.GRANT_FILES)
     assert set(gate.granted_relations(FILES["vision"].read_text())) == {
         "orion_scope.vision_individual", "orion_scope.vision_individual_pair_verdict"}
     assert gate.granted_relations(FILES["leases"].read_text()) == ["orion_scope.gpu_pool_leases"]
+
+
+def test_the_live_gate_checks_the_naming_file_forward() -> None:
+    gate = _load_gate()
+    assert NAMING in gate.GRANT_FILES
+    assert gate.granted_relations(NAMING.read_text()) == ["orion_scope.vision_naming_answer"]
+    all_granted = {r for f in gate.GRANT_FILES for r in gate.granted_relations(f.read_text())}
+    assert "orion_scope.vision_naming_answer" in all_granted
+    assert "public.orion_ask" not in all_granted
+
+    sweep = lambda _s, full=False: (True, ["#rows|0"])
+    assert gate.problems(_fake_read_with_readable(sorted(all_granted)), sweep, named=all_granted) == []
+    missing = sorted(all_granted - {"orion_scope.vision_naming_answer"})
+    found = gate.problems(_fake_read_with_readable(missing), sweep, named=all_granted)
+    assert any(kind == "grant_missing" and "orion_scope.vision_naming_answer" in text for kind, text in found)
 
 
 def test_the_real_files_on_throwaway_tables() -> None:
@@ -166,6 +212,34 @@ def test_the_naming_file_opens_vision_cards_and_leaves_the_table_closed() -> Non
                 with pytest.raises(psycopg2.Error):
                     cur.execute(denied)
                 cur.execute("ROLLBACK TO SAVEPOINT d")
+        conn.rollback()
+        gate = _load_gate()
+        all_granted = {r for f in gate.GRANT_FILES for r in gate.granted_relations(f.read_text())}
+        other_granted = all_granted - {"orion_scope.vision_naming_answer"}
+        sweep = lambda _s, full=False: (True, ["#rows|0"])
+        with conn.cursor() as cur:
+            cur.execute(gate.READABLE_SQL)
+            readable_before = {row[0] for row in cur.fetchall()}
+            assert "orion_scope.vision_naming_answer" in readable_before
+            assert "public.orion_ask" not in readable_before
+            assert gate.problems(
+                _fake_read_with_readable(sorted(other_granted | readable_before)),
+                sweep,
+                named=all_granted | readable_before,
+            ) == []
+            cur.execute("DROP VIEW orion_scope.vision_naming_answer")
+            cur.execute(gate.READABLE_SQL)
+            readable_after = {row[0] for row in cur.fetchall()}
+            assert "orion_scope.vision_naming_answer" not in readable_after
+            found = gate.problems(
+                _fake_read_with_readable(sorted(other_granted | readable_after)),
+                sweep,
+                named=all_granted | readable_after,
+            )
+            assert any(
+                kind == "grant_missing" and "orion_scope.vision_naming_answer" in text
+                for kind, text in found
+            )
     finally:
         conn.rollback()
         conn.autocommit = True

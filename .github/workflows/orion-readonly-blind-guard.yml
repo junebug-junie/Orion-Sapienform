@@ -96,7 +96,7 @@ jobs:
       - name: Choice view shape and rows
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_personality_choice_grant_sql.py
       # Camera-id identity and Orion's GPU queue: views only, the tables closed again (issues #5360, #4286).
-      # The same file holds the camera-naming view (issue #5374), which is not applied on the live database.
+      # The same file holds the camera-naming view (issues #5374, #5488), applied live and checked forward in GRANT_FILES.
       - name: Vision identity and GPU lease views against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py
       # Orion's own letter corrections: named-column view, base table and internal columns closed (issue #5519).

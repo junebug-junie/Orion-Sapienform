@@ -1645,6 +1645,7 @@ _CENSUS_WHEN_PRESENT = (
     "band_verdict",
     "source_first_tick_at",
     "source_coverage_sec",
+    "coverage_share",
     "phase_carried_from",
 )
 
@@ -1660,9 +1661,13 @@ def _carry_age_days(origin: object, window_end: object) -> int | None:
 def _census_clock(item: Mapping[str, Any], window_end: object = None) -> dict[str, Any]:
     """One clock in the experience payload. Hourly shares stay on the measure row.
 
-    Span columns and a carried phase are included when the row has them.
-    A carried phase is marked so the census does not read it as a fresh one.
+    Span columns, partial coverage, and a carried phase are included when the
+    row has them. A carried phase is marked so the census does not read it as a
+    fresh one. A measured clock whose span covers less than half the window is
+    marked ``partial_coverage: true`` (#5010).
     """
+    from orion.rhythm.measure import coverage_share, is_partial_coverage
+
     src = dict(item)
     if "id" not in src and src.get("clock_id"):
         src["id"] = src["clock_id"]
@@ -1670,6 +1675,23 @@ def _census_clock(item: Mapping[str, Any], window_end: object = None) -> dict[st
     for key in _CENSUS_WHEN_PRESENT:
         if src.get(key) is not None:
             out[key] = src.get(key)
+    cov = src.get("source_coverage_sec")
+    win = src.get("window_length_sec")
+    if out.get("coverage_share") is None and cov is not None and win is not None:
+        share = coverage_share(cov, win)
+        if share is not None:
+            out["coverage_share"] = share
+    if cov is not None and win is not None:
+        partial = is_partial_coverage(
+            cov,
+            win,
+            burst=bool(out.get("burst")),
+            skip_reason=out.get("skip_reason"),
+        )
+    else:
+        partial = bool(src.get("partial_coverage"))
+    if partial and not out.get("skip_reason") and not out.get("burst"):
+        out["partial_coverage"] = True
     if out.get("phase_carried_from") is not None:
         out["phase_carried"] = True
         age = _carry_age_days(out["phase_carried_from"], window_end)
@@ -1727,19 +1749,38 @@ def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     phase_words = f"{regular} with a phase"
     if carried:
         phase_words = f"{regular} with a phase, {carried} carried"
-    # A skip with no verified source is a clock the registry has not wired to a table yet, not a dark clock.
-    unwired = sum(1 for item in trimmed if item.get("skip_reason") == "unverified_source")
-    skip_words = f"{skipped} skipped"
+    # Break out every skip reason so unwired clocks, zero-row tables (issue #4998),
+    # and failed queries (measure_failed, statement_timeout, missing_table, upsert_failed)
+    # never collapse into an unnamed skipped count.
+    skip_counts: dict[str, int] = {}
+    for item in trimmed:
+        reason = item.get("skip_reason")
+        if reason:
+            key = str(reason)
+            skip_counts[key] = skip_counts.get(key, 0) + 1
+    unwired = skip_counts.get("unverified_source", 0)
+    no_rows = skip_counts.get("no_rows", 0)
+    skip_details: list[str] = []
     if unwired:
-        skip_words = f"{skipped} skipped ({unwired} with no verified source yet)"
+        skip_details.append(f"{unwired} with no verified source yet")
+    if no_rows:
+        skip_details.append(f"{no_rows} with no rows")
+    for reason in sorted(skip_counts):
+        if reason not in ("unverified_source", "no_rows"):
+            skip_details.append(f"{skip_counts[reason]} {reason}")
+    skip_words = f"{skipped} skipped"
+    if skip_details:
+        skip_words = f"{skipped} skipped ({', '.join(skip_details)})"
     # The band check the measure pass logs (orion.rhythm.bands.band_verdict), added per clock by the chronicle reader.
     off_band = sum(1 for item in trimmed if item.get("band_verdict") in ("below_band", "above_band"))
     mismatch = sum(1 for item in trimmed if item.get("band_verdict") == "source_mismatch")
     band_words = ""
     if off_band or mismatch:
         band_words = f", {off_band} out of band, {mismatch} source mismatch"
+    partial_cov = sum(1 for item in trimmed if item.get("partial_coverage"))
+    partial_words = f", {partial_cov} partial coverage" if partial_cov else ""
     label = clip(
-        f"Clock census: {measured} measured, {phase_words}, {burst} burst{band_words}, {skip_words}"
+        f"Clock census: {measured} measured, {phase_words}, {burst} burst{band_words}{partial_words}, {skip_words}"
     )
     load = row.get("load_holds_ge_10m")
     payload: dict[str, Any] = {
@@ -1747,9 +1788,12 @@ def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
         "measured_count": measured,
         "burst_count": burst,
         "skipped_count": skipped,
+        "no_rows_count": no_rows,
+        "skip_reasons": dict(sorted(skip_counts.items())),
         "regular_count": regular,
         "out_of_band_count": off_band,
         "source_mismatch_count": mismatch,
+        "partial_coverage_count": partial_cov,
         "load_holds_ge_10m": int(load) if isinstance(load, (int, float)) and not isinstance(load, bool) else None,
         "clocks": trimmed,
     }

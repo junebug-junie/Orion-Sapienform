@@ -849,7 +849,9 @@ def test_health_records_skip_reasons():
 
     from psycopg.errors import UndefinedTable
 
-    from app.rhythm_measure_loop import RhythmMeasureLoop
+    from app.rhythm_measure_loop import RhythmMeasureLoop, denver_window_end
+
+    end = denver_window_end(NOW)
 
     class Pool:
         def __init__(self, conn):
@@ -869,7 +871,15 @@ def test_health_records_skip_reasons():
 
     class Conn(FakeConn):
         def __init__(self):
-            super().__init__(by_table={})
+            super().__init__(
+                by_table={
+                    # Band 4 daily clock (86400 s gap -> inside band, no alarm, short coverage).
+                    "world_pulse_run": [
+                        {"created_at": end - timedelta(days=2)},
+                        {"created_at": end - timedelta(days=1)},
+                    ],
+                }
+            )
 
         async def execute(self, sql, params=None):
             if "memory_page_fold_guard" in str(sql):
@@ -885,9 +895,11 @@ def test_health_records_skip_reasons():
     assert reasons["orion-heartbeat.tick"] == "unverified_source"
     assert reasons["orion-mind.prime_tick"] == "unverified_source"
     assert reasons["orion-durable-runs.core_page_fold"] == "missing_table"
+    assert reasons["orion-durable-runs.physiology"] == "no_rows"
     assert last["written"] > 0
     assert last["band_alarms"] == []
     assert last["source_mismatches"] == []
+    assert last["partial_coverage"] == ["orion-actions.daily_pulse"]
     heartbeat = next(row for row in conn.inserts if row["clock_id"] == "orion-heartbeat.tick")
     assert heartbeat["skip_reason"] == "unverified_source"
     assert heartbeat["tick_count"] == 0
@@ -896,6 +908,10 @@ def test_health_records_skip_reasons():
     assert folded["skip_reason"] == "missing_table"
     assert folded["tick_count"] == 0
     assert folded["burst"] is True
+    empty_table = next(row for row in conn.inserts if row["clock_id"] == "orion-durable-runs.physiology")
+    assert empty_table["skip_reason"] == "no_rows"
+    assert empty_table["tick_count"] == 0
+    assert empty_table["burst"] is True
 
 
 def test_later_pass_clears_skip_reason():
@@ -1032,11 +1048,14 @@ def test_each_statement_checks_out_its_own_pool_connection():
 
             return _CM()
 
+    from app.rhythm_measure_loop import denver_window_end
+
+    end = denver_window_end(NOW)
     clock = _band_clock("orion-mind.prime_tick", 3)
     registry = ClockRegistry(clocks={clock.id: clock}, exemptions={})
     conn = FakeConn(by_table={"temporal_self_event": [
-        {"occurred_at": NOW - timedelta(hours=3)},
-        {"occurred_at": NOW - timedelta(hours=1)},
+        {"occurred_at": end - timedelta(hours=3)},
+        {"occurred_at": end - timedelta(hours=1)},
     ]})
     pool = Pool(conn)
 
@@ -1123,3 +1142,231 @@ def test_blank_unquoted_column_keeps_the_json_key():
     assert blank_unquoted_column(sql, "source_coverage_sec") == (
         "json_build_object('source_coverage_sec', NULL)"
     )
+
+
+def test_real_table_with_zero_rows_stores_no_rows_skip_reason():
+    """Issue #4998: zero source rows in the window stores skip_reason=no_rows, never null."""
+    import asyncio
+
+    from orion.rhythm.registry import ClockEntry, ClockRegistry, MeasureSource
+
+    from app.rhythm_measure_loop import denver_window_end, run_rhythm_measure_once
+
+    end = denver_window_end(NOW)
+    stopped = ClockEntry(
+        id="orion-actions.daily_pulse",
+        organ="world_pulse",
+        band=4,
+        configured_sec=86400.0,
+        configured_from="const:test",
+        source=MeasureSource(table="world_pulse_run", time_column="created_at"),
+    )
+    single_tick = ClockEntry(
+        id="orion-mind.prime_tick",
+        organ="prime",
+        band=3,
+        configured_sec=90.0,
+        configured_from="const:test",
+        source=MeasureSource(table="temporal_self_event", time_column="occurred_at"),
+    )
+    registry = ClockRegistry(clocks={stopped.id: stopped, single_tick.id: single_tick}, exemptions={})
+    conn = FakeConn(
+        by_table={
+            "world_pulse_run": [],
+            "temporal_self_event": [{"occurred_at": end - timedelta(hours=2)}],
+        }
+    )
+    result = asyncio.run(run_rhythm_measure_once(conn, registry, now=NOW))
+
+    assert result.written == 1
+    assert result.skipped == (stopped.id,)
+    assert result.skipped_reasons == {stopped.id: "no_rows"}
+    by_id = {row["clock_id"]: row for row in conn.inserts}
+    assert by_id[stopped.id]["skip_reason"] == "no_rows"
+    assert by_id[stopped.id]["tick_count"] == 0
+    assert by_id[stopped.id]["burst"] is True
+    assert by_id[stopped.id]["rate_period_sec"] is None
+    assert by_id[stopped.id]["median_tick_gap_sec"] is None
+    assert by_id[stopped.id]["source_coverage_sec"] is None
+    # One real tick is silent/burst, not no_rows.
+    assert by_id[single_tick.id]["skip_reason"] is None
+    assert by_id[single_tick.id]["tick_count"] == 1
+    assert by_id[single_tick.id]["burst"] is True
+    assert by_id[single_tick.id]["source_coverage_sec"] == pytest.approx(0.0)
+
+    # Empty driver result set (_empty_aggregate path) also stores skip_reason=no_rows.
+    class EmptyCursorConn(FakeConn):
+        async def execute(self, sql, params=None):
+            if "percentile_cont" in str(sql):
+                return _Cursor([])
+            return await FakeConn.execute(self, sql, params)
+
+    empty_conn = EmptyCursorConn()
+    empty_res = asyncio.run(
+        run_rhythm_measure_once(
+            empty_conn, ClockRegistry(clocks={stopped.id: stopped}, exemptions={}), now=NOW
+        )
+    )
+    assert empty_res.written == 0
+    assert empty_res.skipped_reasons == {stopped.id: "no_rows"}
+    assert empty_conn.inserts[0]["skip_reason"] == "no_rows"
+
+
+def test_short_coverage_span_is_marked_logged_and_surfaced_on_read(caplog):
+    """Issue #5010: short coverage (e.g. 72h retention in 14d window) is flagged on pass and read."""
+    import asyncio
+    import logging
+
+    from orion.rhythm.registry import ClockEntry, ClockRegistry, MeasureSource
+    from orion.rhythm.store import read_latest
+
+    from app.rhythm_measure_loop import WINDOW_DAYS, denver_window_end, run_rhythm_measure_once
+
+    caplog.set_level(logging.WARNING)
+    end = denver_window_end(NOW)
+    window_sec = WINDOW_DAYS * 86400.0
+    short_clock = ClockEntry(
+        id="orion-field-digester.receipt_poll",
+        organ="field",
+        band=0,
+        configured_sec=2.0,
+        configured_from="const:test",
+        source=MeasureSource(table="substrate_field_state", time_column="updated_at"),
+    )
+    full_clock = ClockEntry(
+        id="orion-mind.prime_tick",
+        organ="prime",
+        band=3,
+        configured_sec=None,
+        configured_from="const:test",
+        source=MeasureSource(table="temporal_self_event", time_column="occurred_at"),
+    )
+    registry = ClockRegistry(clocks={short_clock.id: short_clock, full_clock.id: full_clock}, exemptions={})
+    conn = FakeConn(
+        by_table={
+            # 72h retention span = 259,200 s (~21.4% of 14-day window).
+            "substrate_field_state": [
+                {"updated_at": end - timedelta(hours=72)},
+                {"updated_at": end - timedelta(hours=36)},
+                {"updated_at": end - timedelta(seconds=1)},
+            ],
+            # 13-day span (~92.9% of 14-day window).
+            "temporal_self_event": [
+                {"occurred_at": end - timedelta(days=13, hours=12)},
+                {"occurred_at": end - timedelta(days=7)},
+                {"occurred_at": end - timedelta(hours=12)},
+            ],
+        }
+    )
+    result = asyncio.run(run_rhythm_measure_once(conn, registry, now=NOW))
+
+    assert result.written == 2
+    assert result.partial_coverage == (short_clock.id,)
+    assert f"rhythm_partial_coverage clock_id={short_clock.id}" in caplog.text
+    assert f"rhythm_partial_coverage clock_id={full_clock.id}" not in caplog.text
+
+    # Reading the stored DB rows back via store.read_latest marks the short span and leaves the full span clear.
+    class ReadConn:
+        async def execute(self, sql, params=None):
+            return _Cursor(conn.inserts)
+
+    latest = asyncio.run(read_latest(ReadConn(), [short_clock.id, full_clock.id]))
+    short_row = latest[short_clock.id]
+    full_row = latest[full_clock.id]
+    assert short_row is not None and short_row["partial_coverage"] is True
+    assert short_row["coverage_share"] == pytest.approx((72 * 3600 - 1) / window_sec)
+    assert full_row is not None and full_row["partial_coverage"] is False
+    assert full_row["coverage_share"] == pytest.approx((13 * 86400) / window_sec)
+
+
+def test_persist_path_writes_all_span_shapes_without_measure_failed():
+    """Orion Q8 on PR #5542: _measure_clock -> RhythmClockMeasureV1 -> upsert -> measure_from_row never turns a valid row into measure_failed."""
+    import asyncio
+
+    from orion.rhythm.registry import ClockEntry, ClockRegistry, MeasureSource
+    from orion.rhythm.store import measure_from_row
+
+    from app.rhythm_measure_loop import WINDOW_DAYS, denver_window_end, run_rhythm_measure_once
+
+    end = denver_window_end(NOW)
+    window_sec = WINDOW_DAYS * 86400.0
+    specs = [
+        ("test.no_rows", "tbl_no_rows"),
+        ("test.one_tick", "tbl_one_tick"),
+        ("test.collapsed_same_ts", "tbl_collapsed"),
+        ("test.short_span", "tbl_short_span"),
+        ("test.exact_half_span", "tbl_half_span"),
+        ("test.full_span", "tbl_full_span"),
+    ]
+    clocks = {
+        cid: ClockEntry(
+            id=cid,
+            organ="body",
+            band=1,
+            configured_sec=60.0,
+            configured_from="const:test",
+            source=MeasureSource(table=tbl, time_column="occurred_at"),
+        )
+        for cid, tbl in specs
+    }
+    same_ts = end - timedelta(hours=4)
+    conn = FakeConn(
+        by_table={
+            "tbl_no_rows": [],
+            "tbl_one_tick": [{"occurred_at": end - timedelta(hours=6)}],
+            "tbl_collapsed": [{"occurred_at": same_ts}, {"occurred_at": same_ts}],
+            "tbl_short_span": [
+                {"occurred_at": end - timedelta(hours=49)},
+                {"occurred_at": end - timedelta(hours=24)},
+                {"occurred_at": end - timedelta(seconds=1)},
+            ],
+            "tbl_half_span": [
+                {"occurred_at": end - timedelta(days=7, hours=1)},
+                {"occurred_at": end - timedelta(days=3, hours=13)},
+                {"occurred_at": end - timedelta(hours=1)},
+            ],
+            "tbl_full_span": [
+                {"occurred_at": end - timedelta(days=13, hours=12)},
+                {"occurred_at": end - timedelta(days=7)},
+                {"occurred_at": end - timedelta(hours=12)},
+            ],
+        }
+    )
+    result = asyncio.run(
+        run_rhythm_measure_once(conn, ClockRegistry(clocks=clocks, exemptions={}), now=NOW)
+    )
+
+    assert "measure_failed" not in result.skipped_reasons.values()
+    assert "upsert_failed" not in result.skipped_reasons.values()
+    assert result.skipped == ("test.no_rows",)
+    assert result.skipped_reasons == {"test.no_rows": "no_rows"}
+    assert result.written == 5
+    assert result.partial_coverage == ("test.short_span",)
+
+    by_id = {row["clock_id"]: row for row in conn.inserts}
+    assert set(by_id) == {cid for cid, _ in specs}
+
+    # Every inserted row round-trips back through measure_from_row -> RhythmClockMeasureV1 without raising.
+    models = {cid: measure_from_row(row) for cid, row in by_id.items()}
+    assert models["test.no_rows"].skip_reason == "no_rows"
+    assert models["test.no_rows"].partial_coverage is False
+    assert models["test.no_rows"].coverage_share is None
+
+    assert models["test.one_tick"].skip_reason is None
+    assert models["test.one_tick"].burst is True
+    assert models["test.one_tick"].partial_coverage is False
+    assert models["test.one_tick"].coverage_share == pytest.approx(0.0)
+
+    assert models["test.collapsed_same_ts"].skip_reason is None
+    assert models["test.collapsed_same_ts"].burst is True
+    assert models["test.collapsed_same_ts"].tick_count == 1
+    assert models["test.collapsed_same_ts"].partial_coverage is False
+
+    assert models["test.short_span"].partial_coverage is True
+    assert models["test.short_span"].coverage_share == pytest.approx((49 * 3600 - 1) / window_sec)
+
+    assert models["test.exact_half_span"].partial_coverage is False
+    assert models["test.exact_half_span"].coverage_share == pytest.approx(0.5)
+
+    assert models["test.full_span"].partial_coverage is False
+    assert models["test.full_span"].coverage_share == pytest.approx(13 / 14)

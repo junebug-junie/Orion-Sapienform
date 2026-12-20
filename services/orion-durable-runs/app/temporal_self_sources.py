@@ -624,6 +624,7 @@ SELECT window_end,
   max(load_holds_ge_10m) AS load_holds_ge_10m,
   json_agg(json_build_object(
     'id', clock_id,
+    'window_length_sec', COALESCE(window_length_sec, extract(epoch FROM (window_end - window_start))),
     'rate_period_sec', rate_period_sec,
     'median_tick_gap_sec', median_tick_gap_sec,
     'spread', spread,

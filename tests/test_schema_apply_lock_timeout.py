@@ -202,8 +202,9 @@ def test_apply_memory_crystallizations_schema_fails_fast_on_lock_contention() ->
 
 
 class _FakeCursor:
-    def __init__(self, stored):
+    def __init__(self, stored, *, can_create: bool = True):
         self.stored = stored
+        self.can_create = can_create
         self.executed = []
         self._next = None
 
@@ -219,6 +220,8 @@ class _FakeCursor:
             self._next = ("orion_schema_fingerprints",) if self.stored is not None else (None,)
         elif sql.startswith("SELECT sha256"):
             self._next = (self.stored,) if self.stored else None
+        elif "has_schema_privilege" in sql:
+            self._next = (self.can_create,)
         else:
             self._next = None
 
@@ -241,10 +244,10 @@ class _FakeConn:
         return self.cur
 
 
-def _apply(stored, *, force=False, sql="CREATE TABLE IF NOT EXISTS t (x int);"):
+def _apply(stored, *, force=False, can_create=True, sql="CREATE TABLE IF NOT EXISTS t (x int);"):
     from orion.core.storage.schema_fingerprint import apply_schema_file_once
 
-    cur = _FakeCursor(stored)
+    cur = _FakeCursor(stored, can_create=can_create)
     ran = apply_schema_file_once(
         "postgresql://example/db", name="memory_cards", sql=sql,
         lock_timeout_ms=10_000, statement_timeout_ms=30_000,
@@ -281,6 +284,43 @@ def test_force_applies_even_when_current():
 
     sql = "SELECT 1;"
     ran, executed = _apply(sql_fingerprint(sql), sql=sql, force=True)
+    assert ran is True and sql in executed
+
+
+def test_changed_file_skips_ddl_when_role_lacks_create(caplog):
+    """Issue #5505: a no-CREATE writer role must not crash boot when the schema hash changes."""
+    sql = "CREATE EXTENSION IF NOT EXISTS pgcrypto;\nCREATE TABLE IF NOT EXISTS t (x int);"
+    with caplog.at_level("WARNING", logger="orion.core.storage.schema_fingerprint"):
+        ran, executed = _apply("stale-hash", can_create=False, sql=sql)
+    assert ran is False
+    assert sql not in executed
+    assert not any(q.startswith("CREATE TABLE IF NOT EXISTS orion_schema_fingerprints") for q in executed)
+    assert not any(q.startswith("INSERT") for q in executed)
+    assert "reason=no_create_privilege" in caplog.text
+
+
+def test_crystallizer_schema_apply_skips_on_hash_change_without_create():
+    """Issue #5505: apply_memory_crystallizations_schema skips CREATE EXTENSION for no-CREATE roles."""
+    from orion.memory.crystallization import repository
+
+    cur = _FakeCursor("older-deployed-hash", can_create=False)
+    with patch("psycopg2.connect", return_value=_FakeConn(cur)):
+        ran = repository.apply_memory_crystallizations_schema("postgresql://orion_memory_crystallizer@db/conjourney")
+    assert ran is False
+    executed = [q for q, _ in cur.executed]
+    assert not any("CREATE EXTENSION" in q for q in executed)
+    assert not any("ON CONFLICT" in q for q in executed)
+
+
+def test_force_attempts_ddl_even_when_role_lacks_create():
+    sql = "SELECT 1;"
+    ran, executed = _apply("stale-hash", force=True, can_create=False, sql=sql)
+    assert ran is True and sql in executed
+
+
+def test_null_schema_privilege_result_does_not_skip_ddl():
+    sql = "SELECT 1;"
+    ran, executed = _apply("stale-hash", can_create=None, sql=sql)
     assert ran is True and sql in executed
 
 
@@ -326,3 +366,67 @@ def test_current_schema_boots_through_a_backup_style_lock() -> None:
     finally:
         blocker.rollback()
         blocker.close()
+
+
+@pytest.mark.skipif(not os.environ.get("RECALL_PG_DSN"), reason="RECALL_PG_DSN not set")
+def test_no_create_role_skips_ddl_on_real_postgres(caplog) -> None:
+    """Real Postgres (issue #5505): a NOSUPERUSER role with no CREATE on public
+    and only SELECT, INSERT (no UPDATE) on orion_schema_fingerprints skips DDL
+    cleanly on a fingerprint mismatch instead of crashing boot."""
+    pytest.importorskip("psycopg2")
+    import psycopg2
+    from urllib.parse import urlsplit, urlunsplit
+
+    from orion.core.storage.schema_fingerprint import apply_schema_file_once
+
+    admin_dsn = os.environ["RECALL_PG_DSN"]
+    role = "orion_test_no_create_fp"
+    pw = "test_no_create_fp_pw_123456"
+    parts = urlsplit(admin_dsn)
+    hostport = parts.hostname or "localhost"
+    if parts.port:
+        hostport = f"{hostport}:{parts.port}"
+    role_dsn = urlunsplit((parts.scheme, f"{role}:{pw}@{hostport}", parts.path, parts.query, parts.fragment))
+
+    conn = psycopg2.connect(admin_dsn)
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "CREATE TABLE IF NOT EXISTS orion_schema_fingerprints ("
+                " name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())"
+            )
+            cur.execute(
+                "INSERT INTO orion_schema_fingerprints (name, sha256) VALUES (%s, %s) "
+                "ON CONFLICT (name) DO UPDATE SET sha256 = EXCLUDED.sha256",
+                ("test_issue_5505", "stale-hash-on-real-pg"),
+            )
+            cur.execute("DROP TABLE IF EXISTS public.should_never_run")
+            cur.execute(f"DROP ROLE IF EXISTS {role}")
+            cur.execute(f"CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD %s", (pw,))
+            cur.execute(f"REVOKE CREATE ON SCHEMA public FROM PUBLIC, {role}")
+            cur.execute(f"GRANT USAGE ON SCHEMA public TO {role}")
+            cur.execute(f"GRANT SELECT, INSERT ON public.orion_schema_fingerprints TO {role}")
+
+        with caplog.at_level("WARNING", logger="orion.core.storage.schema_fingerprint"):
+            ran = apply_schema_file_once(
+                role_dsn,
+                name="test_issue_5505",
+                sql="CREATE EXTENSION IF NOT EXISTS pgcrypto; CREATE TABLE IF NOT EXISTS should_never_run (id int);",
+                lock_timeout_ms=5_000,
+                statement_timeout_ms=10_000,
+                connect=psycopg2.connect,
+            )
+        assert ran is False
+        assert "reason=no_create_privilege" in caplog.text
+        with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.should_never_run')")
+            assert cur.fetchone()[0] is None
+    finally:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM orion_schema_fingerprints WHERE name = %s", ("test_issue_5505",))
+            cur.execute("DROP TABLE IF EXISTS public.should_never_run")
+            cur.execute(f"REVOKE ALL ON public.orion_schema_fingerprints FROM {role}")
+            cur.execute(f"REVOKE ALL ON SCHEMA public FROM {role}")
+            cur.execute(f"DROP ROLE IF EXISTS {role}")
+        conn.close()

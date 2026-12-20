@@ -154,6 +154,30 @@ def test_crystallizer_can_read_the_schema_fingerprint() -> None:
     assert "public.orion_schema_fingerprints" in reads
 
 
+def test_attention_runtime_reads_the_signal_history_tables() -> None:
+    """Issue #5504: fetch_node_prediction_error_history uses HISTORY_WITH_MOVED_SOURCE_SQL."""
+    grants = grants_for(_reg(), "orion-attention-runtime")
+    for table in (
+        "public.substrate_node_prediction_error_history",
+        "public.substrate_node_signal_history",
+    ):
+        assert grants[table] == {"SELECT"}
+
+
+def test_cortex_orch_only_reads_the_control_surface() -> None:
+    """Issue #5502: cortex-orch reads the control surface; Hub is the writer."""
+    reg = _reg()
+    grants = grants_for(reg, "orion-cortex-orch")
+    for table in (
+        "public.substrate_runtime_control_surface",
+        "public.substrate_runtime_control_surface_history",
+    ):
+        assert grants[table] == {"SELECT"}
+    hub_tables = {t["name"] for t in reg["services"]["orion-hub"]["tables"]}
+    assert "public.substrate_runtime_control_surface" in hub_tables
+    assert "public.substrate_runtime_control_surface_history" in hub_tables
+
+
 def test_recall_reads_the_tables_its_settings_name() -> None:
     """Table names come from settings defaults, so the SQL grant scan cannot see them."""
     settings = (REPO / "services/orion-recall/app/settings.py").read_text(encoding="utf-8")

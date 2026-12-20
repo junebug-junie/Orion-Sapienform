@@ -335,6 +335,10 @@ class AgendaSide:
             inputs.processes = [f"This section could not be built ({type(exc).__name__}). Nothing in it is known, and no thread can be answered now."]
             return None
 
+    def _shows_region(self, shown: Optional[Shown]) -> bool:
+        """Whether any shown agenda finding carries a region_id, so the ``accept`` thread action can succeed."""
+        return bool(shown and self.agenda and any(i.item_id in shown.items and i.region_id for i in self.agenda.items))
+
     # --- what Prime answered --------------------------------------------------------------------------------------------------------
     async def _answer_threads(self, raw: Any, shown: Optional[Shown], thought_id: str) -> Optional[str]:
         """Take up what the thought was shown, then carry out its answers one by one. Returns words for the thought's note."""
@@ -356,7 +360,8 @@ class AgendaSide:
         done = Counter(a.action for a in answers if a not in gone)
         if done or problems:
             logger.info("prime_agenda_answered thought=%s done=%s problems=%s", thought_id, dict(done), problems)
-            return "threads " + " ".join([*(f"{k}={n}" for k, n in sorted(done.items())), *([f"not_carried_out={len(problems)}"] if problems else [])])
+            tail = f" ({'; '.join(problems)[:180]})" if problems else ""
+            return "threads " + " ".join([*(f"{k}={n}" for k, n in sorted(done.items())), *([f"not_carried_out={len(problems)}"] if problems else [])]) + tail
         return None
 
     def _agenda_move_check(self, shown: Optional[Shown], thought_id: str) -> Optional[Callable[[Any], Optional[str]]]:

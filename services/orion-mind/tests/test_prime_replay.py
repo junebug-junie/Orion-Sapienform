@@ -115,6 +115,37 @@ def test_recorded_tick_sequences_replay_identically():
             assert got[name][part] == want[name][part], f"{name}.{part} changed"
 
 
+def test_golden_replay_system_prompts_match_exact_prompt_contract():
+    """Enforce the prompt back-mapping check as a test (PR #5548 Q8), not just a docstring comment:
+    every recorded system_prompt in the golden fixture must come from system_prompt(...) with the
+    scenario's exact flags, and mapping the extra-moves header back on regulate_and_settle yields
+    SYSTEM_PROMPT + REGULATE_PROMPT with zero other differences."""
+    from orion.prime.thought import REGULATE_PROMPT, SYSTEM_PROMPT, system_prompt
+
+    want = json.loads(GOLDEN.read_text())
+    expected_prompts = {
+        "regulate_and_settle": system_prompt({"curiosity": ("slow", "quicken")}),
+        "now_section_and_one_cite": system_prompt(None, experiences=True),
+        "organ_challenge_in_frame": system_prompt(None, organ_replies=True),
+        "organ_refusal_settles_question": system_prompt(None, organ_replies=True),
+    }
+    for name, scenario in want.items():
+        expected = expected_prompts.get(name, SYSTEM_PROMPT)
+        for idx, call in enumerate(scenario.get("llm_calls") or []):
+            sp = call["system_prompt"]
+            assert sp == expected, f"{name}.llm_calls[{idx}].system_prompt drifted from prompt contract"
+            if name == "regulate_and_settle":
+                mapped_back = (
+                    sp.replace("3. choose at most one move (curiosity_focus, regulate), or none;",
+                               "3. choose at most one move, or none;", 1)
+                      .replace("One kind of move you have:", "The one move you have today:", 1)
+                )
+                assert mapped_back == SYSTEM_PROMPT + REGULATE_PROMPT
+            else:
+                assert "One kind of move you have:" not in sp
+                assert "The one move you have today:" in sp
+
+
 def test_the_live_persisted_state_loads_and_saves_back_unchanged():
     raw = LIVE_STATE.read_text().strip()
     bus = Bus()

@@ -865,10 +865,38 @@ def test_agenda_wake_surfaces_waking_thread_in_what_changed_and_records_answer()
     assert "its work closed before any answer" not in call["user_prompt"]
     assert "The one move you have today:" not in call["system_prompt"]
     assert "5. check WHAT YOUR PROCESSES ARE DOING:" in call["system_prompt"]
-    assert '"action": "keep" | "set_aside" | "join" | "split" | "accept"' in call["system_prompt"]
+    assert '"action": "keep" | "set_aside" | "join" | "split"' in call["system_prompt"]
+    assert '"split" | "accept"' not in call["system_prompt"]
 
     # The answer is stored on both open findings while preserving prime_answer='none_before_close'.
     after = saved(rt)
     assert all(i.direction is not None and i.direction.action == "keep" and i.outcome == "kept"
                and i.prime_answer == "none_before_close" for i in after.items)
     assert any("threads keep=1" in n for n in notes(rt))
+
+
+def test_accept_is_advertised_only_when_a_region_finding_is_shown_and_refusals_land_in_act_note():
+    """Round 1 review (PR #5548 Q3 & Q4): advertise accept only when a shown item has a region_id,
+    and carry the refusal reason onto the durable thought act close note (grammar_acts.outcome_note)."""
+    # 1. A region finding turns accept_threads=True in the system prompt.
+    region_two = [finding("r1", kind="deviation", region_id="chronicle:chat", region_status="changed",
+                          surprise_kind="surprisal", surprise_nats=4.0, independent=True, names_prime_act=False, acts_checked=1),
+                  finding("r2", ["want:charger"], kind="connection", upstream="up2")]
+    rt_region = made(region_two)
+    rt_region.llm.answer = IDLE
+    tick(rt_region)
+    assert '"action": "keep" | "set_aside" | "join" | "split" | "accept"' in rt_region.llm.calls[0]["system_prompt"]
+
+    # 2. A refused answer (e.g. accept on a non-region thread) records its reason in the durable act note.
+    rt = made(TWO)
+
+    def try_bad_accept(system_prompt, user_prompt, **_):
+        tid = rt.agenda.threads[0].thread_id
+        return {**IDLE, "threads": [{"thread_id": tid, "action": "accept", "reason": "looks normal"}]}, None, {}
+
+    rt.llm.request_json = lambda **kw: (rt.llm.calls.append(kw), try_bad_accept(**kw))[1]
+    tick(rt)
+    tid = rt.agenda.threads[0].thread_id
+    note = notes(rt)[0]
+    assert "threads not_carried_out=1" in note
+    assert f"the answer accept for thread {tid} was not carried out:" in note

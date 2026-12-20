@@ -207,11 +207,18 @@ def test_agenda_wake_frame_and_prompt_do_not_hide_ready_threads_or_moves():
     assert "One kind of move you have:" in prompt
     assert "3. choose at most one move (curiosity_focus, regulate, take_on, commission_look, steer), or none;" in prompt
     assert "5. check WHAT YOUR PROCESSES ARE DOING:" in prompt
-    assert '"action": "keep" | "set_aside" | "join" | "split" | "accept"' in prompt
+    # Without any shown region_id item, the template and checklist omit "accept" (which would be refused).
+    assert '"action": "keep" | "set_aside" | "join" | "split"' in prompt
+    assert '"split" | "accept"' not in prompt
     # Keep the reply template's closing brace shape intact (#3425).
     reply_start = prompt.index("Reply with ONE JSON object")
     reply_template = prompt[reply_start:prompt.index("\n\n", reply_start)]
     assert reply_template.rstrip().endswith('"id": "..."}]}}')
+
+    # When at least one shown finding has a region_id, accept is advertised in both step 5 and the template.
+    with_accept = system_prompt({"curiosity": ("slow", "quicken")}, processes=True, accept_threads=True)
+    assert '(keep, set_aside, join, split, or accept)' in with_accept
+    assert '"action": "keep" | "set_aside" | "join" | "split" | "accept"' in with_accept
 
 
 # --- the answers

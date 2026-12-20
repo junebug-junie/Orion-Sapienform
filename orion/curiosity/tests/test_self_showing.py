@@ -315,3 +315,23 @@ def test_prime_concern_outcome_prefixes_pinned_in_one_place_and_let_go_sql_scope
     assert LET_GO_COUNTS_SQL.count("object_ref LIKE 'prime_concern:%' OR object_ref LIKE 'intention:%'") == 2
     assert f"'{CONCERN_OUTCOME_DROPPED_PREFIX}%'" in LET_GO_COUNTS_SQL
 
+
+def test_let_go_prefix_is_one_constant_for_the_writer_and_the_readers() -> None:
+    """Orion's review of PR #5577, Q3: 'let go:' lives in one constant, written by prime_loop and
+    matched by every let-go SQL, with no hard-coded literal left."""
+    from pathlib import Path
+
+    from orion.curiosity import self_now_gather
+    from orion.prime.state import INTENTION_OUTCOME_LET_GO_PREFIX
+
+    REPO_ROOT = Path(__file__).resolve().parents[3]
+
+    assert INTENTION_OUTCOME_LET_GO_PREFIX == "let go:"
+    for sql in (self_now_gather.LET_GO_SQL, self_now_gather.LET_GO_COUNTS_SQL):
+        assert f"'{INTENTION_OUTCOME_LET_GO_PREFIX}%'" in sql
+    gather_src = (REPO_ROOT / "orion" / "curiosity" / "self_now_gather.py").read_text()
+    assert "'let go:%'" not in gather_src
+    loop_src = (REPO_ROOT / "services" / "orion-mind" / "app" / "prime_loop.py").read_text()
+    assert 'note=f"{INTENTION_OUTCOME_LET_GO_PREFIX} ' in loop_src
+    assert 'note=f"let go:' not in loop_src
+

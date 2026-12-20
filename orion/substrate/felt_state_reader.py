@@ -288,7 +288,7 @@ class SubstrateFeltStateReader:
         self._engine = _shared_engine(database_url) if enabled else None
         from orion.self_state.reader import SelfStateReader
 
-        self._self_reader = SelfStateReader(database_url=database_url, engine=self._engine)
+        self._self_reader = SelfStateReader(database_url=database_url, engine_provider=lambda: self._engine)
         self._cache: dict[str, tuple[Any, float]] = {}
         # ctx_key -> (row age in seconds when seen, monotonic time seen), for lanes with stale_ctx_key.
         self._stale: dict[str, tuple[float, float]] = {}
@@ -499,8 +499,6 @@ class SubstrateFeltStateReader:
         )
         if requested_self:
             try:
-                # Keep engine in sync when unit tests swap reader._engine directly.
-                self._self_reader._engine = self._engine
                 self._self_reader.hydrate_ctx(ctx, surface="chat", keys=requested_self)
             except Exception:
                 logger.debug("felt-state shared self reader failed", exc_info=True)

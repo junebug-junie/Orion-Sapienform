@@ -64,7 +64,7 @@ GROUP BY 1
 """
 
 # Prime concerns opened (held) and their outcome subsets over 7-day open-date cohorts.
-# Note: 'let go:' is written on intention:% acts (prime_loop.py:_let_go_dropped), not prime_concern:% acts.
+# Note: INTENTION_OUTCOME_LET_GO_PREFIX ('let go:') is written on intention:% acts (prime_loop.py:_let_go_dropped), not prime_concern:% acts.
 PRIME_CONCERN_COUNTS_SQL = f"""
 SELECT floor(extract(epoch FROM ($2 - opened_at)) / $3)::int AS w,
        count(*) AS held,

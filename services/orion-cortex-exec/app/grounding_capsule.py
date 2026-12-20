@@ -350,6 +350,9 @@ def build_grounding_capsule(
     raw_def = ctx.get(SELF_DEFINITION_CTX_KEY)
     if isinstance(raw_def, dict) and raw_def.get("status") in ("old", "cached_after_read_failure", "read_failed"):
         provenance["self_definition_status"] = str(raw_def["status"])
+        if raw_def.get("read_error"):
+            # permission_denied (a grant wall) vs unreachable (an outage), Orion's review of PR #5577 Q7.
+            provenance["self_definition_read_error"] = str(raw_def["read_error"])
     if showing_note is not None:
         provenance["self_showing"] = {
             "concept_id": showing_note.concept_id,

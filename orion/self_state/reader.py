@@ -32,7 +32,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Any, Literal, Mapping
+from typing import Any, Callable, Literal, Mapping
 
 from sqlalchemy import create_engine, text
 
@@ -61,9 +61,18 @@ DEFAULT_FAIL_RETRY_SEC = 60.0
 DEFAULT_STALE_AFTER_DAYS = 30.0
 
 DEFINITION_UNREADABLE_TEXT = "my self record could not be read"
+# A read the database refused (the role has no SELECT): a wall, not an outage. Said differently so
+# neither Orion nor a reader of the log mistakes a missing grant for a database that is down
+# (Orion's review of PR #5577, Q7).
+DEFINITION_WALLED_TEXT = "my self record could not be read: this reader is not allowed to read it"
+READ_ERROR_PERMISSION_DENIED = "permission_denied"
+READ_ERROR_UNREACHABLE = "unreachable"
+READ_ERROR_OTHER = "error"
+# The writer holds self:definition to orion.curiosity.self_inquiry.SELF_DEFINITION_TEXT_CAP (1,200).
+# This reader never cuts Orion's text; a row longer than this is logged so a writer that stops
+# holding the cap is seen, since the text goes into chat and stance on every turn (PR #5577, Q10).
+DEFINITION_TEXT_WARN_CHARS = 1200
 SELF_BODY_WHERE_TO_READ = "self_concept_history (concept_id = 'self:body')"
-
-_DEFAULT_DATABASE_URL = "postgresql://postgres:postgres@orion-athena-sql-db:5432/congrats"
 
 # Prefers self.now rows (change_note IS NOT NULL) ahead of pre-split anatomy rows, then created_at DESC.
 SELF_DEFINITION_SQL = """
@@ -92,11 +101,31 @@ LIMIT 1
 
 
 def _default_database_url() -> str:
-    return (
-        os.getenv("SUBSTRATE_FELT_STATE_DATABASE_URL")
-        or os.getenv("ENDOGENOUS_RUNTIME_SQL_DATABASE_URL")
-        or _DEFAULT_DATABASE_URL
-    )
+    """The DSN from the environment. No built-in fallback: a missing key raises here, loudly,
+    instead of reading as "my self record could not be read" (Orion's review of PR #5577, Q5)."""
+    url = os.getenv("SUBSTRATE_FELT_STATE_DATABASE_URL") or os.getenv("ENDOGENOUS_RUNTIME_SQL_DATABASE_URL")
+    if not url:
+        raise RuntimeError(
+            "self_state reader has no database URL: set SUBSTRATE_FELT_STATE_DATABASE_URL "
+            "or ENDOGENOUS_RUNTIME_SQL_DATABASE_URL"
+        )
+    return url
+
+
+def _read_error_kind(exc: BaseException) -> str:
+    """``permission_denied`` (SQLSTATE 42501: a missing grant), ``unreachable`` (connection or
+    driver-level failure), else ``error``."""
+    orig = getattr(exc, "orig", None)
+    pgcode = getattr(orig, "pgcode", None) or getattr(exc, "pgcode", None) or getattr(orig, "sqlstate", None)
+    if pgcode == "42501" or "permission denied" in str(exc).lower():
+        return READ_ERROR_PERMISSION_DENIED
+    try:
+        from sqlalchemy.exc import InterfaceError, OperationalError
+    except Exception:  # pragma: no cover
+        return READ_ERROR_OTHER
+    if isinstance(exc, (OperationalError, InterfaceError, ConnectionError, TimeoutError, OSError)):
+        return READ_ERROR_UNREACHABLE
+    return READ_ERROR_OTHER
 
 
 def _as_utc(raw: Any) -> datetime | None:
@@ -146,6 +175,8 @@ class SelfRecord:
     status: SelfRecordStatus = "fresh"
     last_read_at: str | None = None
     status_note: str = ""
+    # Why the last read failed (permission_denied | unreachable | error); empty on a good read.
+    read_error: str = ""
 
     @property
     def day(self) -> str:
@@ -166,6 +197,8 @@ class SelfRecord:
             "last_read_at": self.last_read_at,
             "status_note": self.status_note,
         }
+        if self.read_error:
+            payload["read_error"] = self.read_error
         return payload
 
 
@@ -251,6 +284,7 @@ def self_record_from_ctx_payload(
             written_at=None,
             status="read_failed",
             status_note=str(raw.get("status_note") or DEFINITION_UNREADABLE_TEXT),
+            read_error=str(raw.get("read_error") or ""),
         )
     if status_raw == "absent":
         return SelfRecord(
@@ -287,6 +321,7 @@ def self_record_from_ctx_payload(
             status="cached_after_read_failure",
             last_read_at=last_read_at,
             status_note=note,
+            read_error=str(raw.get("read_error") or ""),
         )
     if "is_old" in raw and isinstance(raw.get("is_old"), bool):
         explicit_old = bool(raw["is_old"])
@@ -409,12 +444,16 @@ class SelfStateReader:
         *,
         database_url: str,
         engine: Any = None,
+        engine_provider: Callable[[], Any] | None = None,
         cache_ttl_sec: float = DEFAULT_CACHE_TTL_SEC,
         fail_retry_sec: float = DEFAULT_FAIL_RETRY_SEC,
         stale_after_days: float = DEFAULT_STALE_AFTER_DAYS,
     ) -> None:
         self._database_url = database_url
         self._engine = engine
+        # An owner that holds the engine (SubstrateFeltStateReader) lends it on every read, so the
+        # self read always uses the owner's current engine without anyone reaching into _engine.
+        self._engine_provider = engine_provider
         self._cache_ttl_sec = float(cache_ttl_sec)
         self._fail_retry_sec = float(fail_retry_sec)
         self._stale_after_days = float(stale_after_days)
@@ -425,6 +464,10 @@ class SelfStateReader:
         self._last_good: dict[str, tuple[SelfRecord, datetime]] = {}
 
     def _get_engine(self) -> Any:
+        if self._engine_provider is not None:
+            provided = self._engine_provider()
+            if provided is not None:
+                return provided
         if self._engine is None:
             self._engine = _shared_engine(self._database_url)
         return self._engine
@@ -462,8 +505,12 @@ class SelfStateReader:
 
         try:
             row = self._query_one(concept_id)
-        except Exception:
-            logger.warning("self_state_read_failed concept_id=%s", concept_id, exc_info=True)
+        except Exception as exc:
+            kind = _read_error_kind(exc)
+            logger.warning(
+                "self_state_read_failed concept_id=%s kind=%s err=%s", concept_id, kind, type(exc).__name__,
+                exc_info=True,
+            )
             with self._lock:
                 prior = self._last_good.get(concept_id)
                 if prior is not None:
@@ -474,6 +521,7 @@ class SelfStateReader:
                         status="cached_after_read_failure",
                         last_read_at=ts_str,
                         status_note=_cached_failure_note(ts_str),
+                        read_error=kind,
                     )
                     self._cache[concept_id] = (degraded, time.monotonic(), True)
                     return degraded
@@ -485,7 +533,10 @@ class SelfStateReader:
                         entry_id="",
                         written_at=None,
                         status="read_failed",
-                        status_note=DEFINITION_UNREADABLE_TEXT,
+                        status_note=(
+                            DEFINITION_WALLED_TEXT if kind == READ_ERROR_PERMISSION_DENIED else DEFINITION_UNREADABLE_TEXT
+                        ),
+                        read_error=kind,
                     )
                     self._cache[concept_id] = (failed, time.monotonic(), True)
                     return failed
@@ -515,6 +566,11 @@ class SelfStateReader:
             now=now_utc,
             stale_after_days=self._stale_after_days,
         )
+        if concept_id == SELF_DEFINITION_CONCEPT_ID and len(record.text) > DEFINITION_TEXT_WARN_CHARS:
+            logger.warning(
+                "self_state_definition_over_budget entry=%s version=%s chars=%d budget=%d",
+                record.entry_id, record.version, len(record.text), DEFINITION_TEXT_WARN_CHARS,
+            )
         with self._lock:
             if record.text or concept_id == SELF_BODY_CONCEPT_ID:
                 self._last_good[concept_id] = (record, now_utc)

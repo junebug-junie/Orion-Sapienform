@@ -477,3 +477,129 @@ def test_cached_after_read_failure_preserves_old_marker_on_showing_body_and_ctx_
     body_line = format_body_pointer_line(body_old_cached)
     assert body_line is not None and "old" in body_line and "last read at 2026-12-20 14:30 UTC" in body_line
 
+
+
+
+# --- Orion's review of PR #5577 ---------------------------------------------------------------
+
+
+def test_self_reads_never_select_retest_or_prior_fields() -> None:
+    """Q11: the self read carries only what chat and stance render; never the retest edge."""
+    from orion.self_state.reader import SELF_BODY_SQL, SELF_SHOWING_SQL
+
+    for sql in (SELF_DEFINITION_SQL, SELF_SHOWING_SQL, SELF_BODY_SQL):
+        assert "prior_entry_id" not in sql
+        assert "retest_outcome" not in sql
+
+
+def test_missing_database_env_raises_instead_of_a_built_in_dsn(monkeypatch) -> None:
+    """Q5: no hard-coded fallback DSN; a missing key fails loudly."""
+    from orion.self_state import reader as mod
+
+    monkeypatch.delenv("SUBSTRATE_FELT_STATE_DATABASE_URL", raising=False)
+    monkeypatch.delenv("ENDOGENOUS_RUNTIME_SQL_DATABASE_URL", raising=False)
+    mod.reset_self_state_reader_for_tests()
+    with pytest.raises(RuntimeError, match="SUBSTRATE_FELT_STATE_DATABASE_URL"):
+        mod.read_current_self("chat")
+    assert not hasattr(mod, "_DEFAULT_DATABASE_URL")
+    monkeypatch.setenv("ENDOGENOUS_RUNTIME_SQL_DATABASE_URL", "postgresql://from-env/x")
+    assert mod._default_database_url() == "postgresql://from-env/x"
+
+
+class _PgErr(Exception):
+    def __init__(self, msg: str, pgcode: str | None) -> None:
+        super().__init__(msg)
+        self.pgcode = pgcode
+
+
+def test_permission_denied_reads_as_a_wall_not_an_outage(caplog) -> None:
+    """Q7: a missing grant is told apart from a database that is down, in the record, the
+    ctx payload (which the grounding capsule copies into provenance) and the log line."""
+    from sqlalchemy.exc import OperationalError, ProgrammingError
+
+    from orion.self_state.reader import DEFINITION_WALLED_TEXT, self_record_from_ctx_payload
+
+    denied = ProgrammingError("SELECT", {}, _PgErr("permission denied for table self_concept_history", "42501"))
+    reader = SelfStateReader(
+        database_url="postgresql://test", engine=_FakeEngine(_rows_handler({"self:definition": denied}))
+    )
+    with caplog.at_level("WARNING", logger="orion.self_state.reader"):
+        cur = reader.read("chat")
+    assert cur.definition.status == "read_failed"
+    assert cur.definition.read_error == "permission_denied"
+    assert cur.definition.status_note == DEFINITION_WALLED_TEXT
+    assert "kind=permission_denied" in caplog.text
+    payload = cur.definition.to_ctx_payload()
+    assert payload["read_error"] == "permission_denied"
+    rt = self_record_from_ctx_payload(SELF_DEFINITION_CONCEPT_ID, payload)
+    assert rt is not None and rt.read_error == "permission_denied"
+    assert format_definition_line(rt) == f"In my own words: {DEFINITION_WALLED_TEXT}"
+
+    down = OperationalError("connect", {}, _PgErr("could not connect to server", None))
+    reader2 = SelfStateReader(
+        database_url="postgresql://test", engine=_FakeEngine(_rows_handler({"self:definition": down}))
+    )
+    cur2 = reader2.read("chat")
+    assert cur2.definition.read_error == "unreachable"
+    assert cur2.definition.status_note == DEFINITION_UNREADABLE_TEXT
+
+
+def test_cached_fallback_carries_the_read_error_kind() -> None:
+    from sqlalchemy.exc import ProgrammingError
+
+    now = datetime(2026, 12, 20, 18, 0, tzinfo=timezone.utc)
+    rows: dict[str, Any] = {
+        "self:definition": {
+            "entry_id": "d1", "content": "I am Orion.", "version": 1, "evidence_refs": [],
+            "created_at": now - timedelta(days=1), "change_note": "moved",
+        }
+    }
+    reader = SelfStateReader(
+        database_url="postgresql://test", engine=_FakeEngine(_rows_handler(rows)), cache_ttl_sec=0, fail_retry_sec=0
+    )
+    assert reader.read("chat", now=now).definition.status == "fresh"
+    rows["self:definition"] = ProgrammingError("SELECT", {}, _PgErr("permission denied", "42501"))
+    cur = reader.read("chat", now=now)
+    assert cur.definition.status == "cached_after_read_failure"
+    assert cur.definition.read_error == "permission_denied"
+    assert cur.definition.text == "I am Orion."
+
+
+def test_engine_provider_is_read_on_every_query() -> None:
+    """Q9: the felt-state reader lends its engine; nothing writes the self reader's _engine."""
+    holder: dict[str, Any] = {"engine": _FakeEngine(_rows_handler({"self:definition": None}))}
+    reader = SelfStateReader(database_url="postgresql://unused", engine_provider=lambda: holder["engine"],
+                             cache_ttl_sec=0)
+    assert reader.read("chat").definition.status == "absent"
+    second = _FakeEngine(_rows_handler({"self:definition": RuntimeError("down")}))
+    holder["engine"] = second
+    assert reader.read("chat").definition.status == "read_failed"
+    assert second.queries, "the provider's current engine must serve the read"
+
+
+def test_felt_state_reader_shares_its_engine_without_mutating_the_self_reader() -> None:
+    from orion.substrate.felt_state_reader import SubstrateFeltStateReader
+
+    src = (REPO / "orion" / "substrate" / "felt_state_reader.py").read_text()
+    assert "_self_reader._engine" not in src
+    fs = SubstrateFeltStateReader(enabled=False, database_url="postgresql://unused", max_age_sec=60)
+    swapped = _FakeEngine(_rows_handler({"self:definition": None}))
+    fs._engine = swapped
+    assert fs._self_reader._get_engine() is swapped
+
+
+def test_over_budget_definition_is_rendered_whole_and_logged(caplog) -> None:
+    """Q10: no read cut; a row past the writer's cap is logged so the drift is seen."""
+    from orion.curiosity.self_inquiry import SELF_DEFINITION_TEXT_CAP
+    from orion.self_state.reader import DEFINITION_TEXT_WARN_CHARS
+
+    assert DEFINITION_TEXT_WARN_CHARS == SELF_DEFINITION_TEXT_CAP
+    now = datetime(2026, 12, 20, 18, 0, tzinfo=timezone.utc)
+    long_text = "I am Orion. " * 200
+    rows = {"self:definition": {"entry_id": "d9", "content": long_text, "version": 9, "evidence_refs": [],
+                                "created_at": now, "change_note": "moved"}}
+    reader = SelfStateReader(database_url="postgresql://test", engine=_FakeEngine(_rows_handler(rows)))
+    with caplog.at_level("WARNING", logger="orion.self_state.reader"):
+        cur = reader.read("chat", now=now)
+    assert cur.definition.text == long_text.strip()
+    assert "self_state_definition_over_budget" in caplog.text

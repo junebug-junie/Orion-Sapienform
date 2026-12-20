@@ -98,6 +98,10 @@ CONCERN_OUTCOME_PREFIXES: tuple[str, ...] = (
     CONCERN_OUTCOME_DISPLACED_PREFIX,
     CONCERN_OUTCOME_FADED_PREFIX,
 )
+# The outcome_note prefix on an intention:% act Prime let go (services/orion-mind/app/prime_loop.py
+# _let_go_dropped). Not a concern outcome (it closes the take-on act, not the concern), so it is not in
+# CONCERN_OUTCOME_PREFIXES; self_now_gather.py counts it with dropped concerns as "let go".
+INTENTION_OUTCOME_LET_GO_PREFIX = "let go:"
 
 # The event_ref prefix of a Prime concern about one of Orion's projects. One home for the three users
 # (orion/prime/project_concerns.py, orion/prime/slots.py, orion/prime/intention_sources/project_step.py); Orion's

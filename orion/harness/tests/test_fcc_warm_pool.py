@@ -292,6 +292,27 @@ async def test_turn_clock_reaches_bash_through_env_file_not_process_env(env_setu
         assert GPU_LEASE_HEADER not in raw
 
 
+@pytest.mark.asyncio
+async def test_warm_slot_docker_config_reaches_mcp_subprocesses_and_clears_between_turns(
+    env_setup, stub, pool_cleanup
+):
+    """Issue #5574: long-lived MCP servers (e.g. context-mode) inherit process env, not CLAUDE_ENV_FILE."""
+    pool = await _start_pool(env_setup, stub)
+    slot = pool._slots[0]
+    one = _terminal(await _turn(env_setup, stub, "DOCKERCFG", "corr-mcp-1"))
+    two = _terminal(await _turn(env_setup, stub, "DOCKERCFG", "corr-mcp-2"))
+    seen1 = json.loads(one["llm_response"].removeprefix("DOCKERCFG "))
+    seen2 = json.loads(two["llm_response"].removeprefix("DOCKERCFG "))
+    assert seen1["docker_config"] and seen1["docker_config"] == seen2["docker_config"]
+    assert seen1["x_orion_turn"] == "corr-mcp-1"
+    assert seen2["x_orion_turn"] == "corr-mcp-2"
+    # After turn release (idle), X-Orion-Turn is cleared so no prior turn id lingers.
+    await _wait_idle(pool, 1)
+    idle_cfg = json.loads((Path(seen2["docker_config"]) / "config.json").read_text(encoding="utf-8"))
+    assert "X-Orion-Turn" not in (idle_cfg.get("HttpHeaders") or {})
+    assert slot.docker_config_dir == Path(seen2["docker_config"])
+
+
 # ---------------------------------------------------------------- lifecycle
 
 

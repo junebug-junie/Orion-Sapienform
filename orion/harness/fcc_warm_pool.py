@@ -187,6 +187,15 @@ def clear_slot_bindings(slot: "_Slot") -> None:
         logger.warning("fcc_warm_pool_binding_clear_failed slot=%s error=%r", slot.slot_id, exc)
 
 
+def clear_slot_docker_config(slot: "_Slot") -> None:
+    from orion.harness.turn_docker_config import write_turn_docker_config
+
+    try:
+        write_turn_docker_config(slot.docker_config_dir, "")
+    except OSError as exc:  # state dir gone: the next acquire's write fails and falls back
+        logger.warning("fcc_warm_pool_docker_config_clear_failed slot=%s error=%r", slot.slot_id, exc)
+
+
 class _Slot:
     def __init__(self, idx: int, state_dir: Path) -> None:
         self.slot_id = f"s{idx}"
@@ -197,6 +206,10 @@ class _Slot:
         self.model_id: Optional[str] = None
         self.n_ctx: Optional[int] = None
         self.env_file = state_dir / f"{self.slot_id}.turn_env.sh"
+        # Per-slot Docker client config directory, inherited by the warm Claude process
+        # and long-lived MCP servers (e.g. context-mode). config.json is atomically
+        # rewritten with the current turn's X-Orion-Turn on acquire() and cleared on release().
+        self.docker_config_dir = state_dir / f"{self.slot_id}.docker_config"
         # Per-turn reading/introspect binding, re-read by the MCP servers on every
         # tool call (orion/fcc/turn_binding_file.py). Empty between turns.
         self.reading_binding_file = state_dir / f"{self.slot_id}.reading_binding.json"
@@ -455,19 +468,18 @@ class WarmPool:
         slot.stderr_tail.clear()
         try:
             from orion.harness.fcc_motor import TURN_CORRELATION_ENV
-            from orion.harness.turn_docker_config import docker_config_env
+            from orion.harness.turn_docker_config import write_turn_docker_config
 
             # The warm process env predates this turn; the env file is sourced by every Bash call.
             # No DOCKER_HOST here: the container env already names the door (spec 2026-12-03, A1).
-            # A2: DOCKER_CONFIG stamps X-Orion-Turn on every docker CLI call from this turn.
-            # Always set or unset DOCKER_CONFIG: a bare omit leaves the previous export in Bash.
+            # A2 / issue #5574: rewrite the slot's fixed DOCKER_CONFIG/config.json in place so
+            # both Bash and long-lived MCP servers (e.g. context-mode) send this turn's X-Orion-Turn.
             per_turn: dict[str, Optional[str]] = dict(turn_env)
+            write_turn_docker_config(slot.docker_config_dir, correlation_id or "")
+            per_turn["DOCKER_CONFIG"] = str(slot.docker_config_dir)
             if correlation_id:
-                state = self._state_dir or Path(tempfile.gettempdir())
-                per_turn.update(docker_config_env(correlation_id, state))
                 per_turn[TURN_CORRELATION_ENV] = correlation_id
             else:
-                per_turn["DOCKER_CONFIG"] = None
                 per_turn[TURN_CORRELATION_ENV] = None
             write_turn_env_file(slot.env_file, per_turn)
             if slot.reading_tools:
@@ -502,6 +514,7 @@ class WarmPool:
         if slot.proc is not turn._proc:
             return  # already replaced (e.g. pool stopped mid-turn); respawn cleared the files
         clear_slot_bindings(slot)
+        clear_slot_docker_config(slot)
         healthy = turn.result_seen and not turn.killed and slot.alive()
         if not healthy:
             reason = "killed" if turn.killed else ("process_died" if turn.eof else "turn_abandoned")
@@ -602,6 +615,10 @@ class WarmPool:
         )
         # The relay supplies the real credential per turn.
         env.pop("ANTHROPIC_API_KEY", None)
+        from orion.harness.turn_docker_config import write_turn_docker_config
+
+        write_turn_docker_config(slot.docker_config_dir, "")
+        env["DOCKER_CONFIG"] = str(slot.docker_config_dir)
         env["CLAUDE_ENV_FILE"] = str(slot.env_file)
         write_turn_env_file(slot.env_file, {})
         process_tag = f"fcc-warm-{slot.slot_id}-g{slot.generation}"

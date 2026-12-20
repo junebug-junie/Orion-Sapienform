@@ -113,6 +113,16 @@ def run_turn(text: str) -> bool:
         reply = "started"
     elif text.startswith("ENVFILE"):
         reply = "CLOCK " + json.dumps(bash_view_of_turn_clock(), sort_keys=True)
+    elif text.startswith("DOCKERCFG"):
+        cfg_dir = os.environ.get("DOCKER_CONFIG", "")
+        header = ""
+        if cfg_dir:
+            cfg_path = os.path.join(cfg_dir, "config.json")
+            if os.path.isfile(cfg_path):
+                with open(cfg_path, encoding="utf-8") as fh:
+                    data = json.load(fh)
+                header = str((data.get("HttpHeaders") or {}).get("X-Orion-Turn") or "")
+        reply = "DOCKERCFG " + json.dumps({"docker_config": cfg_dir, "x_orion_turn": header}, sort_keys=True)
     elif text.startswith("READBINDING"):
         reply = "BINDING " + json.dumps(mcp_view_of_reading_binding(), sort_keys=True)
     else:

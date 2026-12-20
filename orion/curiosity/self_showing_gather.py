@@ -1,0 +1,194 @@
+"""Read-only SQL gatherer for ``self:showing:chat`` and ``self:showing:prime`` readouts.
+
+Spec: docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 4 (Patch 2).
+The caller injects ``fetch(sql, *args)`` (asyncpg ``conn.fetch`` shape) so unit tests and Hub
+run the exact same SQL. Every source is read independently: a failed read goes into
+``unreadable[name]`` and the rest still render.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from typing import Any, Awaitable, Callable, Mapping, Sequence
+
+from orion.curiosity.self_now import NowCount
+from orion.curiosity.self_now_gather import (
+    CHAT_COUNTS_SQL,
+    COUNT_WINDOW,
+    EARLIER_WINDOWS,
+    LET_GO_COUNTS_SQL,
+    PRIME_COUNTS_SQL,
+    TOOK_ON_COUNTS_SQL,
+    _day,
+    build_counts,
+)
+from orion.curiosity.self_showing import (
+    SHOWING_CHAT_CONCEPT_ID,
+    SHOWING_PRIME_CONCEPT_ID,
+    SHOWING_SURFACES,
+    ShowingNote,
+    ShowingReadout,
+)
+from orion.personality.voice_mirror import VOICE_NOTE_CONCEPT_ID
+
+logger = logging.getLogger("orion.curiosity.self_showing_gather")
+
+Fetch = Callable[..., Awaitable[Sequence[Mapping[str, Any]]]]
+
+# Chat stance regimes over 7-day windows (chat_stance_belief_log.created_at is timestamptz).
+CHAT_STANCE_COUNTS_SQL = """
+SELECT floor(extract(epoch FROM ($2 - created_at)) / $3)::int AS w,
+       count(*) FILTER (WHERE interaction_regime = 'relational') AS relational,
+       count(*) FILTER (WHERE interaction_regime = 'instrumental') AS instrumental,
+       count(*) FILTER (WHERE interaction_regime = 'minimal') AS minimal,
+       (SELECT min(created_at) FROM chat_stance_belief_log WHERE interaction_regime IS NOT NULL) AS first_at
+FROM chat_stance_belief_log
+WHERE interaction_regime IS NOT NULL AND created_at >= $1 AND created_at < $2
+GROUP BY 1
+"""
+
+# Prime concerns opened (held), settled, dropped with a reason, and displaced/faded over 7-day windows.
+PRIME_CONCERN_COUNTS_SQL = """
+SELECT floor(extract(epoch FROM ($2 - opened_at)) / $3)::int AS w,
+       count(*) AS held,
+       count(*) FILTER (WHERE outcome_note LIKE 'settled:%') AS settled,
+       count(*) FILTER (WHERE outcome_note LIKE 'dropped unresolved:%' OR outcome_note LIKE 'let go:%') AS dropped,
+       count(*) FILTER (WHERE outcome_note LIKE 'displaced:%' OR outcome_note LIKE 'faded:%') AS displaced_or_faded,
+       (SELECT min(opened_at) FROM grammar_acts WHERE actor = 'prime' AND object_ref LIKE 'prime_concern:%') AS first_at
+FROM grammar_acts
+WHERE actor = 'prime' AND object_ref LIKE 'prime_concern:%'
+  AND opened_at >= $1 AND opened_at < $2
+GROUP BY 1
+"""
+
+# Latest voice note summary for chat showing readout (voice habits live in lived.voice because
+# voice_readout never pools across models).
+LATEST_VOICE_NOTE_SQL = """
+SELECT version, created_at, content
+FROM self_concept_history
+WHERE concept_id = $1 AND created_at < $2
+ORDER BY created_at DESC LIMIT 1
+"""
+
+# Newest self:showing:<surface> note per surface, for the self.now sitting (spec part 4).
+SHOWING_NOTES_SQL = """
+SELECT DISTINCT ON (concept_id) entry_id, concept_id, version, created_at, content
+FROM self_concept_history
+WHERE concept_id IN ($1, $2) AND created_at < $3
+ORDER BY concept_id, created_at DESC
+"""
+
+CHAT_SHOWING_READS = (
+    ("chat replies", CHAT_COUNTS_SQL, True, (
+        ("replies", "Chat, last 7 days: replies you gave"),
+        ("repaired", "Chat, last 7 days: replies that were repaired before they were sent"),
+    )),
+    ("chat stances", CHAT_STANCE_COUNTS_SQL, False, (
+        ("relational", "Chat, last 7 days: relational-stance turns"),
+        ("instrumental", "Chat, last 7 days: instrumental-stance turns"),
+        ("minimal", "Chat, last 7 days: minimal-stance turns"),
+    )),
+)
+
+PRIME_SHOWING_READS = (
+    ("prime concerns", PRIME_CONCERN_COUNTS_SQL, False, (
+        ("held", "Prime, last 7 days: concerns held (opened)"),
+        ("settled", "Prime, last 7 days: concerns settled"),
+        ("dropped", "Prime, last 7 days: concerns dropped with a reason"),
+        ("displaced_or_faded", "Prime, last 7 days: concerns displaced or faded"),
+    )),
+    ("prime choices", PRIME_COUNTS_SQL, False, (
+        ("picked", "Prime, last 7 days: times you picked something"),
+        ("passed", "Prime, last 7 days: times you passed on all of them"),
+    )),
+    ("prime intentions", TOOK_ON_COUNTS_SQL, False, (
+        ("took_on", "Prime, last 7 days: things you took on"),
+    )),
+    ("prime let go", LET_GO_COUNTS_SQL, False, (
+        ("let_go", "Prime, last 7 days: concerns you let go, with a reason"),
+    )),
+)
+
+# Honest note about turn-level refusals (issue #4771) rather than fabricating a zero.
+_CHAT_REFUSAL_GAP_NOTE = (
+    "Turn-level chat refusals are not recorded in a separate table yet (issue #4771), "
+    "so they are not counted here."
+)
+
+
+async def gather_showing_readout(
+    fetch: Fetch,
+    *,
+    surface: str,
+    now: datetime,
+    last_refusal_note: str = "",
+) -> ShowingReadout:
+    """Gather 7-day counts + earlier-window ranges for ``surface`` (``'chat'`` or ``'prime'``)."""
+    if surface not in SHOWING_SURFACES:
+        raise ValueError(f"unknown showing surface: {surface!r}")
+    now_utc = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    reads = CHAT_SHOWING_READS if surface == "chat" else PRIME_SHOWING_READS
+    start = now_utc - COUNT_WINDOW * (EARLIER_WINDOWS + 1)
+    win_sec = int(COUNT_WINDOW.total_seconds())
+
+    counts: list[NowCount] = []
+    unreadable: dict[str, str] = {}
+    notes: list[str] = []
+
+    for name, sql, naive, labels in reads:
+        s_arg = start.astimezone(timezone.utc).replace(tzinfo=None) if naive else start
+        e_arg = now_utc.astimezone(timezone.utc).replace(tzinfo=None) if naive else now_utc
+        try:
+            rows = await fetch(sql, s_arg, e_arg, win_sec)
+            counts.extend(build_counts(rows, labels, now=now_utc))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("self_showing_read_failed surface=%s source=%s", surface, name, exc_info=exc)
+            unreadable[name] = type(exc).__name__
+
+    if surface == "chat":
+        notes.append(_CHAT_REFUSAL_GAP_NOTE)
+        try:
+            vrows = await fetch(LATEST_VOICE_NOTE_SQL, VOICE_NOTE_CONCEPT_ID, now_utc)
+            if vrows:
+                vrow = vrows[0]
+                vday = _day(vrow.get("created_at"))
+                vver = int(vrow.get("version") or 0)
+                vtext = " ".join(str(vrow.get("content") or "").split())
+                notes.append(
+                    f"Your latest voice note (v{vver}, written {vday}; detailed voice habits "
+                    f"live in lived.voice): {vtext}"
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("self_showing_voice_note_read_failed", exc_info=exc)
+            unreadable["voice note"] = type(exc).__name__
+
+    return ShowingReadout(
+        surface=surface,
+        now_day=_day(now_utc),
+        counts=tuple(counts),
+        unreadable=unreadable,
+        notes=tuple(notes),
+        last_refusal_note=last_refusal_note,
+    )
+
+
+async def gather_showing_notes(fetch: Fetch, *, now: datetime) -> tuple[ShowingNote, ...]:
+    """Read newest ``self:showing:chat`` and ``self:showing:prime`` notes for ``self.now``."""
+    now_utc = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    rows = await fetch(SHOWING_NOTES_SQL, SHOWING_CHAT_CONCEPT_ID, SHOWING_PRIME_CONCEPT_ID, now_utc)
+    by_surface: dict[str, ShowingNote] = {}
+    for r in rows:
+        cid = str(r.get("concept_id") or "").strip()
+        surface = cid.removeprefix("self:showing:") if cid.startswith("self:showing:") else ""
+        text = str(r.get("content") or "").strip()
+        if surface not in SHOWING_SURFACES or not text:
+            continue
+        by_surface[surface] = ShowingNote(
+            surface=surface,
+            concept_id=cid,
+            entry_id=str(r.get("entry_id") or ""),
+            version=int(r.get("version") or 1),
+            day=_day(r.get("created_at")),
+            text=text,
+        )
+    return tuple(by_surface[s] for s in SHOWING_SURFACES if s in by_surface)

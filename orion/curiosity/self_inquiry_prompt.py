@@ -809,6 +809,7 @@ def build_self_inquiry_prompt(
     senses: Sequence[str] = (),
     now=None,
     voice_readout: Optional[VoiceReadout] = None,
+    showing_readout=None,
     current_gists: Sequence[CurrentLivedGist] = (),
     self_now_material: Optional[SelfNowMaterial] = None,
 ) -> str:
@@ -816,10 +817,16 @@ def build_self_inquiry_prompt(
     `build_kickoff_prompt`, same gating: read sections on `graph_enabled`,
     write sections on readability. ``now`` (``TemporalNowV1``): Orion's now for
     the curiosity organ (integration patch 3), after the senses; None renders nothing.
-    ``self_now_material`` belongs to the `self.now` question and to no other."""
+    ``self_now_material`` belongs to the `self.now` question and to no other.
+    ``showing_readout`` belongs to ``showing.chat`` / ``showing.prime`` and to no other."""
+    from orion.curiosity.self_showing import is_showing_question, showing_readout_section
+
     self_now = _is_self_now(question)
     if self_now != (self_now_material is not None):
         raise ValueError("self_now_material goes with the self.now question, and only with it")
+    showing = question is not None and is_showing_question(question.question_id)
+    if showing_readout is not None and not showing:
+        raise ValueError("showing_readout goes with a showing.* question, and only with it")
     view = view or WorldviewSnapshot()
     writable = graph_enabled and not view.is_unavailable and bool(run_id)
     family: Family = question.family if question is not None else "anatomy"
@@ -851,6 +858,7 @@ def build_self_inquiry_prompt(
         lines += _peer_briefs_section(peer_briefs, run_id=run_id if writable else None)
 
     lines += _voice_readout_section(voice_readout)
+    lines += showing_readout_section(showing_readout, run_id=run_id)
     lines += _records_section(ledger, repo_root=repo_root, family=family, self_now=self_now)
     lines += _senses_section(senses, self_now=self_now)
     lines += format_now_section(now)

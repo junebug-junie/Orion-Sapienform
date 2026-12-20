@@ -110,6 +110,11 @@ MATERIAL_FRESHNESS_QUERIES: tuple[tuple[str, str], ...] = (
         "SELECT (max(created_at) AT TIME ZONE 'UTC') AS ts FROM chat_history_log "
         "WHERE source = 'hub_orion'",
     ),
+    (
+        "showing_notes",
+        "SELECT max(created_at) AS ts FROM self_concept_history "
+        "WHERE concept_id IN ('self:showing:chat', 'self:showing:prime')",
+    ),
 )
 
 # Newest answer per question; created_at is what makes a row current, not version (self_panel.py).
@@ -432,12 +437,17 @@ async def gather_self_now(
         got.update(charter_titles=charter_titles(charter_file.read_text(encoding="utf-8")),
                    charter_path=charter_shown_path)
 
+    async def showing_notes() -> None:
+        from orion.curiosity.self_showing_gather import gather_showing_notes
+
+        got["showing_notes"] = await gather_showing_notes(fetch, now=now)
+
     for source, read in (
         ("previous", previous), ("lived", lived), ("choices", choices),
         ("took_on", records("took_on", TOOK_ON_SQL, _took_on_record)),
         ("let_go", records("let_go", LET_GO_SQL, _let_go_record)),
         ("corrections", corrections),
-        ("origin", origin), ("charter", charter),
+        ("origin", origin), ("charter", charter), ("showing_notes", showing_notes),
     ):
         try:
             await read()

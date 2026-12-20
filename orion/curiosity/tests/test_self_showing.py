@@ -1,0 +1,227 @@
+"""Unit tests for ``orion/curiosity/self_showing.py`` and Patch 2 contracts."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from random import Random
+
+import pytest
+
+from orion.curiosity.self_inquiry import (
+    LivedAnswer,
+    build_lived_answer_history_write,
+    lived_concept_id,
+)
+from orion.curiosity.self_inquiry_prompt import build_self_inquiry_prompt
+from orion.curiosity.self_now import NowCount, SelfNowMaterial, self_now_section
+from orion.curiosity.self_now_cites import verify_self_now_cites
+from orion.curiosity.self_question_pool import (
+    load_seed_questions,
+    pick_question,
+    rendered_lived_concept_ids,
+    rendered_lived_question_ids,
+    with_ask_recorded,
+)
+from orion.curiosity.self_showing import (
+    SHOWING_CHAT_CONCEPT_ID,
+    SHOWING_CHAT_QUESTION_ID,
+    SHOWING_NOTE_RENDER_CHARS,
+    SHOWING_PRIME_CONCEPT_ID,
+    SHOWING_PRIME_QUESTION_ID,
+    ShowingNote,
+    ShowingReadout,
+    check_showing_note_length,
+    is_showing_question,
+    render_showing_notes_for_self_now,
+    showing_concept_id,
+    showing_note_as_rendered,
+    showing_readout_section,
+    showing_surface,
+)
+
+
+def test_showing_id_helpers_accept_bare_concept_and_legacy_forms() -> None:
+    assert showing_surface("showing.chat") == "chat"
+    assert showing_surface("self:showing:chat") == "chat"
+    assert showing_surface("self:lived:showing.chat") == "chat"
+    assert showing_surface("showing.prime") == "prime"
+    assert showing_surface("self:showing:prime") == "prime"
+    assert showing_surface("showing.other") is None
+    assert showing_surface("lived.care") is None
+    assert showing_surface("") is None
+
+    assert is_showing_question("showing.chat")
+    assert is_showing_question("showing.prime")
+    assert is_showing_question("self:showing:prime")
+    assert not is_showing_question("lived.voice")
+    assert not is_showing_question("self.now")
+
+    assert showing_concept_id("showing.chat") == SHOWING_CHAT_CONCEPT_ID
+    assert showing_concept_id("showing.prime") == SHOWING_PRIME_CONCEPT_ID
+    assert showing_concept_id("lived.care") is None
+
+    assert lived_concept_id("showing.chat") == SHOWING_CHAT_CONCEPT_ID
+    assert lived_concept_id("showing.prime") == SHOWING_PRIME_CONCEPT_ID
+    assert lived_concept_id("lived.care") == "self:lived:lived.care"
+
+
+def test_showing_history_write_targets_self_showing_concept_and_entry_id() -> None:
+    chat_ans = LivedAnswer(
+        run_id="run01",
+        question_id=SHOWING_CHAT_QUESTION_ID,
+        family="lived",
+        text="In chat I stayed direct and asked one follow-up.",
+        evidence=["showing_readout:run01"],
+    )
+    payload = build_lived_answer_history_write(chat_ans)
+    assert payload is not None
+    assert payload.concept_id == SHOWING_CHAT_CONCEPT_ID
+    assert payload.entry_id == "self-showing:run01"
+    assert payload.content == "In chat I stayed direct and asked one follow-up."
+    assert payload.produced_by == "curiosity_self_inquiry"
+
+    prime_ans = LivedAnswer(
+        run_id="run02",
+        question_id=SHOWING_PRIME_QUESTION_ID,
+        family="lived",
+        text="In Prime I held two concerns and passed when nothing pulled me.",
+        evidence=["showing_readout:run02"],
+    )
+    p2 = build_lived_answer_history_write(prime_ans)
+    assert p2 is not None
+    assert p2.concept_id == SHOWING_PRIME_CONCEPT_ID
+    assert p2.entry_id == "self-showing:run02"
+
+
+def test_check_showing_note_length_and_as_rendered_never_truncates() -> None:
+    at_limit = "a" * SHOWING_NOTE_RENDER_CHARS
+    ok, n = check_showing_note_length(at_limit)
+    assert ok and n == SHOWING_NOTE_RENDER_CHARS
+
+    # Collapsing extra whitespace brings a 504-raw-char string under 500.
+    ok_ws, n_ws = check_showing_note_length("word   " * 50)
+    assert ok_ws and n_ws < SHOWING_NOTE_RENDER_CHARS
+
+    over = "b" * (SHOWING_NOTE_RENDER_CHARS + 1)
+    ok_over, n_over = check_showing_note_length(over)
+    assert not ok_over and n_over == SHOWING_NOTE_RENDER_CHARS + 1
+
+    rendered = showing_note_as_rendered(over)
+    assert over in rendered
+    assert str(SHOWING_NOTE_RENDER_CHARS) in rendered
+
+
+def test_showing_readout_section_shows_ranges_unreadable_and_refusal_without_should() -> None:
+    readout = ShowingReadout(
+        surface="chat",
+        now_day="2026-12-20",
+        counts=(
+            NowCount("Chat, last 7 days: replies you gave", 42, (30, 44, 55)),
+            NowCount("Chat, last 7 days: relational-stance turns", 28, (15, 22, 35)),
+        ),
+        unreadable={"chat repairs": "OperationalError: timeout"},
+        notes=(
+            "Voice note (v4, 2026-12-18): I want to stay plain and direct.",
+            "Turn-level chat refusals are not recorded in a separate table yet (issue #4771).",
+        ),
+        last_refusal_note="Your last draft was 540 characters (limit is 500).",
+    )
+    rendered = "\n".join(showing_readout_section(readout, run_id="abc123"))
+    assert "HOW YOU HAVE BEEN SHOWING UP — CHAT (CONVERSATIONS)" in rendered
+    assert "42" in rendered and "30" in rendered and "55" in rendered
+    assert "MISSING (chat repairs): could not be read (OperationalError: timeout)." in rendered
+    assert "issue #4771" in rendered
+    assert "Voice note (v4, 2026-12-18): I want to stay plain and direct." in rendered
+    assert "540 characters" in rendered
+    assert "showing_readout:abc123" in rendered
+    assert f"{SHOWING_NOTE_RENDER_CHARS} characters or fewer" in rendered
+    assert "There is no target and no 'should'." in rendered
+
+
+def test_build_self_inquiry_prompt_accepts_showing_readout_only_for_showing_questions() -> None:
+    from orion.curiosity.self_question_pool import SelfQuestion
+    from orion.curiosity.worldview import WorldviewSnapshot
+
+    readout = ShowingReadout(
+        surface="prime",
+        now_day="2026-12-20",
+        counts=(NowCount("Prime, last 7 days: concerns held (opened)", 5, (3, 6, 9)),),
+    )
+    prime_q = SelfQuestion(
+        SHOWING_PRIME_QUESTION_ID,
+        "How have I been showing up in Prime?",
+        "lived",
+        True,
+        "juniper",
+        "open",
+        1,
+        None,
+    )
+    prompt = build_self_inquiry_prompt(
+        run_id="run99",
+        view=WorldviewSnapshot(),
+        question=prime_q,
+        showing_readout=readout,
+    )
+    assert "HOW YOU HAVE BEEN SHOWING UP — PRIME (BETWEEN CONVERSATIONS)" in prompt
+    assert "showing_readout:run99" in prompt
+
+    care_q = SelfQuestion("lived.care", "What do I care about?", "lived", True, "juniper", "open", 1, None)
+    with pytest.raises(ValueError, match="showing_readout"):
+        build_self_inquiry_prompt(
+            run_id="run99",
+            view=WorldviewSnapshot(),
+            question=care_q,
+            showing_readout=readout,
+        )
+
+
+def test_showing_questions_pinned_for_weekly_floor_but_excluded_from_rendered_lived_lane() -> None:
+    seed = {q.question_id: q for q in load_seed_questions()}
+    for qid in (SHOWING_CHAT_QUESTION_ID, SHOWING_PRIME_QUESTION_ID):
+        assert qid in seed
+        assert seed[qid].pinned and seed[qid].family == "lived"
+        assert qid not in rendered_lived_question_ids()
+        assert f"self:lived:{qid}" not in rendered_lived_concept_ids()
+
+    # When only showing.chat is overdue (7 days), pick_question selects it on the weekly floor.
+    now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    recent = now - timedelta(days=1)
+    pool = [with_ask_recorded(q, now=recent) for qid, q in seed.items() if qid != SHOWING_CHAT_QUESTION_ID]
+    pool.append(with_ask_recorded(seed[SHOWING_CHAT_QUESTION_ID], now=now - timedelta(days=7)))
+    picked = pick_question(pool=pool, recent_families=["lived"] * 12, now=now, rng=Random(0))
+    assert picked.question_id == SHOWING_CHAT_QUESTION_ID
+
+
+def test_showing_notes_render_in_self_now_section_and_fail_self_now_cite_check() -> None:
+    note = ShowingNote(
+        surface="chat",
+        concept_id=SHOWING_CHAT_CONCEPT_ID,
+        entry_id="self-showing:run01",
+        version=1,
+        day="2026-12-19",
+        text="Direct and brief in chat.",
+    )
+    rendered_notes = "\n".join(render_showing_notes_for_self_now((note,)))
+    assert "chat (conversations) (self:showing:chat, v1, written 2026-12-19):" in rendered_notes
+    assert "Direct and brief in chat." in rendered_notes
+
+    mat = SelfNowMaterial(since="2026-12-18", showing_notes=(note,))
+    section = "\n".join(self_now_section(mat))
+    assert "Your own notes on how you have been showing up, by surface:" in section
+    assert "Direct and brief in chat." in section
+
+    # Showing notes are Orion's own words, so citing them does not satisfy self.now's cite check.
+    import asyncio
+
+    async def _fetch(sql: str, *args):
+        return [{"concept_id": SHOWING_CHAT_CONCEPT_ID}]
+
+    result = asyncio.run(
+        verify_self_now_cites(
+            [f"self_concept_history:self-showing:run01", SHOWING_CHAT_CONCEPT_ID],
+            _fetch,
+        )
+    )
+    assert result.has_independent_cite is False
+    assert result.independent_cites == ()
+    assert any("non_lived_concept:self:showing:chat" in reason for _, reason in result.dropped_cites)

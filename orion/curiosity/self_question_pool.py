@@ -199,12 +199,16 @@ LIVED_CONCEPT_PREFIX = "self:lived:"
 def rendered_lived_question_ids(path: Path | None = None) -> tuple[str, ...]:
     """Pinned lived seed questions that render in the shared lived lane, in seed-YAML order.
 
-    That is every ``pinned`` question of family ``lived`` except ``VOICE_QUESTION_ID``. This is a
-    render filter, not an un-pin: ``_needs_pinned_floor`` still sees the voice question as pinned."""
+    That is every ``pinned`` question of family ``lived`` except ``VOICE_QUESTION_ID`` and the
+    surface-specific ``showing.*`` questions (spec part 4, Patch 2). This is a render filter, not
+    an un-pin: ``_needs_pinned_floor`` still sees them as pinned."""
+    from orion.curiosity.self_showing import is_showing_question
+
     return tuple(
         q.question_id
         for q in load_seed_questions(path)
         if q.pinned and q.family == "lived" and q.question_id != VOICE_QUESTION_ID
+        and not is_showing_question(q.question_id)
     )
 
 

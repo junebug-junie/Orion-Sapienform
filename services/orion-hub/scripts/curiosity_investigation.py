@@ -260,6 +260,15 @@ from orion.curiosity.self_inquiry import (
 )
 from orion.curiosity.self_now import SelfNowMaterial
 from orion.curiosity.self_now_cites import CiteCheckResult, verify_self_now_cites
+from orion.curiosity.self_showing import (
+    SHOWING_NOTE_RENDER_CHARS,
+    ShowingReadout,
+    check_showing_note_length,
+    is_showing_question,
+    showing_note_as_rendered,
+    showing_surface,
+)
+from orion.curiosity.self_showing_gather import gather_showing_readout
 from orion.curiosity.self_now_gather import (
     LAST_SELF_NOW_VERSION_SQL,
     SELF_NOW_ENTRY_IDS_SQL,
@@ -1103,6 +1112,9 @@ class CuriosityInvestigation:
         # Evolving self Patch 1 (self.now). Off for bare constructions (tests); settings ship it on
         # (HUB_CURIOSITY_SELF_NOW_ENABLED). Off parks self.now: it is never picked.
         self_now_enabled: bool = False,
+        # Evolving self Patch 2 (showing.chat, showing.prime). Off for bare constructions (tests);
+        # settings ship it on (HUB_CURIOSITY_SELF_SHOWING_ENABLED). Off parks both questions.
+        self_showing_enabled: bool = False,
         sandbox_repo_root: str = "/repo",
         # Naming branch: off here so bare constructions (tests) make no network call;
         # settings ship it on (HUB_CURIOSITY_SELF_NAMING_ENABLED).
@@ -1335,9 +1347,11 @@ class CuriosityInvestigation:
         self.self_pinned_floor_days = float(self_pinned_floor_days)
         self.voice_mirror_enabled = bool(voice_mirror_enabled)
         self.self_now_enabled = bool(self_now_enabled)
+        self.self_showing_enabled = bool(self_showing_enabled)
         self._self_now_last_refusal: str = ""
         self._self_now_refusal_redis_dirty: bool = False
         self._self_now_run_ids: set[str] = set()
+        self._self_showing_last_refusal: dict[str, str] = {}
         self.sandbox_repo_root = str(sandbox_repo_root or "/repo")
         self.self_naming_enabled = bool(self_naming_enabled)
         self.self_naming_daily_cap = int(self_naming_daily_cap)
@@ -3730,9 +3744,10 @@ class CuriosityInvestigation:
             return []
         # A question the door has not admitted is not offered either: offering it would let a sitting
         # answer it as self-inquiry, which the door exists to prevent.
-        # lived.voice is answered only in its own self-inquiry run, which shows the readout first.
+        # lived.voice and showing.* are answered only in their own self-inquiry run, which shows the readout first.
         open_lived = [q for q in pool if q.family == "lived" and q.status == "open"
                       and not is_voice_question(q.question_id)
+                      and not is_showing_question(q.question_id)
                       and passes_door(q, door_enabled=self.self_question_door_enabled)]
         # Orion mints question ids; one that cannot be spliced into the shown
         # MERGE is dropped here, loudly, rather than shown with no answer.
@@ -4138,6 +4153,8 @@ class CuriosityInvestigation:
             from orion.personality.voice_mirror import voice_note_as_rendered
 
             content = voice_note_as_rendered(content)
+        elif is_showing_question(question_id):
+            content = showing_note_as_rendered(content)
         return PreviousLivedAnswer(content=content, evidence=evidence, run_id=run_id, habits=habits)
 
     def _voice_pool(self, pool: list) -> list:
@@ -4145,6 +4162,71 @@ class CuriosityInvestigation:
         if self.voice_mirror_enabled:
             return pool
         return [q for q in pool if not is_voice_question(q.question_id)]
+
+    def _showing_pool(self, pool: list) -> list:
+        """With self-showing off, showing.chat and showing.prime are parked: never picked."""
+        if self.self_showing_enabled:
+            return pool
+        return [q for q in pool if not is_showing_question(q.question_id)]
+
+    def _showing_refusal_key(self, surface: str) -> str:
+        return f"orion:curiosity:self_showing:last_refusal:{surface}"
+
+    async def _record_showing_refusal(self, surface: str, note: str) -> None:
+        cleaned = str(note or "").strip()
+        self._self_showing_last_refusal[surface] = cleaned
+        redis = getattr(self._bus, "redis", None)
+        if redis is None:
+            return
+        try:
+            key = self._showing_refusal_key(surface)
+            if cleaned:
+                await redis.set(key, cleaned, ex=14 * 86400)
+            else:
+                await redis.delete(key)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_self_showing_refusal_store_failed surface=%s err=%s", surface, exc)
+
+    async def _read_showing_refusal(self, surface: str) -> str:
+        redis = getattr(self._bus, "redis", None)
+        if redis is not None:
+            try:
+                raw = await redis.get(self._showing_refusal_key(surface))
+                if raw is None:
+                    return self._self_showing_last_refusal.get(surface, "")
+                if isinstance(raw, (bytes, bytearray)):
+                    raw = raw.decode("utf-8", errors="replace")
+                return str(raw).strip()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("curiosity_self_showing_refusal_read_failed surface=%s err=%s", surface, exc)
+        return self._self_showing_last_refusal.get(surface, "")
+
+    async def _gather_showing_readout(self, surface: str, *, now: datetime) -> ShowingReadout:
+        last_refusal = await self._read_showing_refusal(surface)
+        pool = self._pool_provider()
+        if pool is None:
+            return ShowingReadout(
+                surface=surface,
+                now_day=now.astimezone(timezone.utc).date().isoformat(),
+                unreadable={"postgres": "no_pool"},
+                last_refusal_note=last_refusal,
+            )
+        try:
+            async with pool.acquire() as conn:
+                return await gather_showing_readout(
+                    conn.fetch,
+                    surface=surface,
+                    now=now,
+                    last_refusal_note=last_refusal,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_self_showing_readout_failed surface=%s err=%s", surface, exc)
+            return ShowingReadout(
+                surface=surface,
+                now_day=now.astimezone(timezone.utc).date().isoformat(),
+                unreadable={"postgres": type(exc).__name__},
+                last_refusal_note=last_refusal,
+            )
 
     def _charter_file_path(self) -> Path:
         """Where Hub reads Orion's bill of rights for ``self.now`` article titles."""
@@ -4442,8 +4524,10 @@ class CuriosityInvestigation:
         senses = await self._read_self_senses()
 
         await self._ensure_self_question_seed()
-        pool = self._voice_pool(
-            merge_seed_with_rows(load_seed_questions(), await self._fetch_self_questions())
+        pool = self._showing_pool(
+            self._voice_pool(
+                merge_seed_with_rows(load_seed_questions(), await self._fetch_self_questions())
+            )
         )
         # Pre-pick branch: one naming sitting instead of a pool question, when durable-runs has a
         # disposition due and Juniper's pinned floor is not overdue (spec section 1).
@@ -4477,6 +4561,17 @@ class CuriosityInvestigation:
                     run_id, ",".join(sorted(self_now_material.unreadable)),
                 )
                 return "self_now_material_unreadable"
+        showing_readout: Optional[ShowingReadout] = None
+        if is_showing_question(picked.question_id):
+            surface = showing_surface(picked.question_id)
+            if surface is not None:
+                showing_readout = await self._gather_showing_readout(surface, now=now)
+                if not showing_readout.counts and showing_readout.unreadable:
+                    logger.warning(
+                        "curiosity_self_showing_skipped run=%s surface=%s reason=readout_unreadable sources=%s",
+                        run_id, surface, ",".join(sorted(showing_readout.unreadable)),
+                    )
+                    return "self_showing_readout_unreadable"
         await self._record_self_question_ask(picked, now=now)
         await self._push_recent_self_family(picked.family)
         self._last_self_question = picked
@@ -4541,6 +4636,7 @@ class CuriosityInvestigation:
             senses=senses,
             now=now_read,
             voice_readout=voice_readout,
+            showing_readout=showing_readout,
             current_gists=await self._read_current_gists_for_prompt(run_id),
             self_now_material=self_now_material,
         )
@@ -5424,6 +5520,30 @@ class CuriosityInvestigation:
                 "curiosity_lived_answer_not_mirrored run=%s reason=voice_only_from_self_inquiry", run_id
             )
             return False
+        if per_question and is_showing_question(answer.question_id):
+            # Showing notes come only from their own self-inquiry run, which showed the counts.
+            logger.info(
+                "curiosity_lived_answer_not_mirrored run=%s reason=showing_only_from_self_inquiry", run_id
+            )
+            return False
+        showing_surf = showing_surface(answer.question_id)
+        if showing_surf is not None:
+            ok_len, char_count = check_showing_note_length(answer.text)
+            if not ok_len:
+                note = (
+                    f"Your last {showing_surf} note was {char_count} characters; the limit is "
+                    f"{SHOWING_NOTE_RENDER_CHARS} characters. It was kept as a draft — please shorten it."
+                )
+                await self._record_showing_refusal(showing_surf, note)
+                logger.warning(
+                    "curiosity_lived_answer_not_mirrored run=%s reason=over_length_limit "
+                    "question_id=%s chars=%s limit=%s",
+                    run_id,
+                    answer.question_id,
+                    char_count,
+                    SHOWING_NOTE_RENDER_CHARS,
+                )
+                return False
         if is_voice_question(answer.question_id):
             # A voice_readout ref must name the run that showed the readout; any other is dropped,
             # and this run's own ref is added (Orion's review of #4325, Q10).
@@ -5433,7 +5553,8 @@ class CuriosityInvestigation:
                     "curiosity_voice_readout_ref_dropped run=%s dropped=%s", run_id, dropped
                 )
             answer = replace(answer, evidence=refs)
-        answer = await self._with_stored_fit(run_id, answer.question_id, answer)
+        if showing_surf is None:
+            answer = await self._with_stored_fit(run_id, answer.question_id, answer)
         version = await self._next_self_concept_version(lived_concept_id(answer.question_id))
         row = build_lived_answer_history_write(answer, version=version, per_question=per_question)
         if row is None:
@@ -5475,6 +5596,9 @@ class CuriosityInvestigation:
             answer.revises or "-",
             correlation_id,
         )
+        if showing_surf is not None:
+            await self._record_showing_refusal(showing_surf, "")
+            return True
         try:
             await self._mirror_lived_gist(
                 answer, answer_entry_id=row.entry_id, run_id=run_id,

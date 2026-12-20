@@ -1595,19 +1595,30 @@ window, measured 2026-12-03 as `orion_readonly`; it is still bounded (45 s plus 
 choices in the MERGE. On the durable finish path Hub re-reads the voice node from the graph, so a
 durable-runs build without the habit fields cannot reset a choice to `no_choice`.
 
-**Evolving self** (`HUB_CURIOSITY_SELF_NOW_ENABLED`, default true; spec
-`docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md`, Patch 1). Splits self-inquiry's
-two anatomy questions: `self.now` ("Who am I now, and how have I been showing up?", Orion's words
-recorded via `words_by = 'orion'`) writes `self:definition` with a non-empty `change_note` and
-structured `kind:id` cite checks (`orion/curiosity/self_now_cites.py`), while `anatomy.made_of`
-("What am I, and what am I made of?") writes `self:body` (`entry_id = self-body:<run_id>`). Hub
-leaves `self.now` out of the draw when `HUB_CURIOSITY_SELF_NOW_ENABLED=false`, when its
-`last_asked_at` is under 24 hours old, or when no part-2 record (`orion/curiosity/self_now_gather.py`)
-is newer than the last `self.now` version. A `moved` or `no_prior` `self.now` version requires at
-least one counted `kind:id` cite that opens in Postgres and is not Orion's own words; an `unchanged`
-version (`still_stands = true` with empty text, or identical text) needs no cite. Lookup failures
-retry and keep the draft marked "could not be checked", never `no_evidence`. Off: `self.now` stays
-seeded but is never picked, and the last `self:definition` remains current.
+**Evolving self** (`HUB_CURIOSITY_SELF_NOW_ENABLED`, default true; `HUB_CURIOSITY_SELF_SHOWING_ENABLED`,
+default true; spec `docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md`, Patches 1–2).
+Splits self-inquiry's two anatomy questions: `self.now` ("Who am I now, and how have I been showing
+up?", Orion's words recorded via `words_by = 'orion'`) writes `self:definition` with a non-empty
+`change_note` and structured `kind:id` cite checks (`orion/curiosity/self_now_cites.py`), while
+`anatomy.made_of` ("What am I, and what am I made of?") writes `self:body` (`entry_id =
+self-body:<run_id>`). Hub leaves `self.now` out of the draw when `HUB_CURIOSITY_SELF_NOW_ENABLED=false`,
+when its `last_asked_at` is under 24 hours old, or when no part-2 record
+(`orion/curiosity/self_now_gather.py`) is newer than the last `self.now` version. A `moved` or
+`no_prior` `self.now` version requires at least one counted `kind:id` cite that opens in Postgres
+and is not Orion's own words; an `unchanged` version (`still_stands = true` with empty text, or
+identical text) needs no cite. Lookup failures retry and keep the draft marked "could not be
+checked", never `no_evidence`. Off: `self.now` stays seeded but is never picked, and the last
+`self:definition` remains current.
+
+Patch 2 adds two pinned lived showing-up questions (`showing.chat` and `showing.prime`,
+`orion/curiosity/self_showing.py` and `orion/curiosity/self_showing_gather.py`). Each sitting opens
+with a 7-day behavioral readout beside earlier-window ranges, writes `self:showing:chat` or
+`self:showing:prime` (`entry_id = self-showing:<run_id>`), and enforces the 500-character limit
+(`SHOWING_NOTE_RENDER_CHARS`): text over 500 characters is refused (never truncated) and sent back
+on the next sitting for Orion to shorten. Both notes appear in `self.now` as part-2 material and
+are excluded from the shared lived answers lane (`rendered_lived_question_ids()`). Off
+(`HUB_CURIOSITY_SELF_SHOWING_ENABLED=false`): both questions stay seeded but are never picked, and
+existing `self:showing:*` rows remain current.
 
 **Finding register** (curiosity event wants step 2, since 2026-11-15,
 `HUB_CURIOSITY_FINDING_REGISTER_ENABLED`, default true). After every finished curiosity turn (both

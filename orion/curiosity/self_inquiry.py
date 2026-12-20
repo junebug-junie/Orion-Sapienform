@@ -857,7 +857,16 @@ def lived_worldview_evidence_ref(run_id: str) -> str:
 
 
 def lived_concept_id(question_id: str) -> str:
-    """The self_concept_history namespace for one drawn lived question."""
+    """The self_concept_history namespace for one drawn lived question.
+
+    Surface showing questions (``showing.chat``, ``showing.prime``) store under
+    ``self:showing:<surface>`` (spec 2026-12-17, part 4, Patch 2); all other lived questions store
+    under ``self:lived:<question_id>``."""
+    from orion.curiosity.self_showing import showing_concept_id
+
+    showing = showing_concept_id(question_id)
+    if showing is not None:
+        return showing
     return f"self:lived:{question_id}"
 
 
@@ -1255,9 +1264,17 @@ def build_lived_answer_history_write(
     own_ref = lived_worldview_evidence_ref(answer.run_id)
     if own_ref not in evidence:
         evidence.append(own_ref)
-    entry_id = f"self-lived:{answer.run_id}"
-    if per_question:
-        entry_id += f":{answer.question_id}"
+    from orion.curiosity.self_showing import is_showing_question, showing_surface
+
+    if is_showing_question(answer.question_id):
+        surface = showing_surface(answer.question_id) or answer.question_id
+        entry_id = f"self-showing:{answer.run_id}"
+        if per_question:
+            entry_id += f":{surface}"
+    else:
+        entry_id = f"self-lived:{answer.run_id}"
+        if per_question:
+            entry_id += f":{answer.question_id}"
     refs = evidence[: SELF_DEFINITION_EVIDENCE_CAP + 1]
     if is_voice_question(answer.question_id):
         # Orion's own citations keep the usual cap (24, as every lived answer read from the graph);

@@ -1,0 +1,238 @@
+"""Feature-flagged FalkorDB projection builder for Postgres ``experience_edge`` (Layer A2 / R21 / R31).
+
+Postgres (``experience_edge``) is the source of record. FalkorDB holds a disposable traversal
+projection in a dedicated graph (default ``orion_experience``), NEVER touching ``orion_substrate``
+until the R21 regression gate passes and the flag switches.
+
+All Cypher queries are static and parameterized (``UNWIND $rows AS row``): zero string
+interpolation of untrusted values, node refs, or edge kinds.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+
+from orion.experience_graph.refs import parse_ref
+from orion.graph.falkor_client import FalkorGraphClient
+
+FALKOR_ENABLED_ENV = "EXPERIENCE_GRAPH_FALKOR_ENABLED"
+DEFAULT_EXPERIENCE_GRAPH = "orion_experience"
+# R21 guardrail: the projection builder may never target orion_substrate directly.
+FORBIDDEN_TARGET_GRAPHS: frozenset[str] = frozenset({"orion_substrate"})
+DEFAULT_BATCH_SIZE = 500
+# R31 guardrail: abort if FalkorDB resident memory grows by more than 1 GiB during sync.
+MAX_MEMORY_GROWTH_BYTES = 1024 * 1024 * 1024
+
+CREATE_REF_INDEX_CYPHER = "CREATE INDEX FOR (n:ExperienceNode) ON (n.ref)"
+CLEAR_GRAPH_CYPHER = "MATCH (n:ExperienceNode) DETACH DELETE n"
+BATCH_UPSERT_CYPHER = (
+    "UNWIND $rows AS row "
+    "MERGE (a:ExperienceNode {ref: row.from_ref}) "
+    "ON CREATE SET a.kind = row.from_kind, a.ref_id = row.from_id "
+    "MERGE (b:ExperienceNode {ref: row.to_ref}) "
+    "ON CREATE SET b.kind = row.to_kind, b.ref_id = row.to_id "
+    "MERGE (a)-[r:EXPERIENCE_EDGE {edge_key: row.edge_key}]->(b) "
+    "SET r.kind = row.kind, "
+    "r.weight = row.weight, "
+    "r.evidence_ref = row.evidence_ref, "
+    "r.written_by = row.written_by, "
+    "r.origin = row.origin, "
+    "r.observed_at = row.observed_at"
+)
+
+
+@dataclass(frozen=True)
+class ProjectionSyncResult:
+    """Summary of one FalkorDB projection sync or rebuild."""
+
+    enabled: bool
+    graph_name: str
+    rebuild: bool
+    edges_seen: int
+    edges_projected: int
+    edges_skipped: int
+    batches: int
+    skipped_reason: Optional[str] = None
+    memory_before_bytes: Optional[int] = None
+    memory_after_bytes: Optional[int] = None
+
+
+def is_falkor_projection_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    """Feature flag check: off by default (``EXPERIENCE_GRAPH_FALKOR_ENABLED=false``)."""
+    source = os.environ if env is None else env
+    raw = str(source.get(FALKOR_ENABLED_ENV, "false")).strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _validate_graph_name(graph_name: str) -> str:
+    name = str(graph_name or "").strip()
+    if not name:
+        raise ValueError("graph_name must be non-empty")
+    if name in FORBIDDEN_TARGET_GRAPHS:
+        raise ValueError(
+            f"refusing to write experience projection into {name!r} (R21: orion_substrate stays untouched)"
+        )
+    return name
+
+
+def build_batch_upsert_cypher() -> str:
+    """Return the static parameterized Cypher statement for batch edge upsert."""
+    return BATCH_UPSERT_CYPHER
+
+
+def _iso_ts(value: Any) -> str:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return str(value or "")
+
+
+def edge_row_to_params(row: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """Convert one Postgres ``experience_edge`` row (or dict) into safe Cypher row params.
+
+    Returns None when either endpoint fails canonical ref parsing, is a self-loop, or weight <= 0.
+    """
+    from_parsed = parse_ref(row.get("from_ref"))
+    to_parsed = parse_ref(row.get("to_ref"))
+    if from_parsed is None or to_parsed is None or from_parsed.canonical == to_parsed.canonical:
+        return None
+    weight = float(row.get("weight", 0.0))
+    if weight <= 0.0:
+        return None
+    kind = str(row.get("kind") or "").strip()
+    evidence_ref = str(row.get("evidence_ref") or "").strip()
+    if not kind or not evidence_ref:
+        return None
+    edge_key = f"{from_parsed.canonical}|{to_parsed.canonical}|{kind}|{evidence_ref}"
+    return {
+        "from_ref": from_parsed.canonical,
+        "from_kind": from_parsed.kind,
+        "from_id": from_parsed.id,
+        "to_ref": to_parsed.canonical,
+        "to_kind": to_parsed.kind,
+        "to_id": to_parsed.id,
+        "edge_key": edge_key,
+        "kind": kind,
+        "weight": weight,
+        "evidence_ref": evidence_ref,
+        "written_by": str(row.get("written_by") or ""),
+        "origin": str(row.get("origin") or ""),
+        "observed_at": _iso_ts(row.get("observed_at")),
+    }
+
+
+def _batches(items: Sequence[dict[str, Any]], size: int) -> Iterable[list[dict[str, Any]]]:
+    for start in range(0, len(items), size):
+        yield list(items[start : start + size])
+
+
+def sync_edges_to_falkor(
+    client: FalkorGraphClient,
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    enabled: Optional[bool] = None,
+    graph_name: str = DEFAULT_EXPERIENCE_GRAPH,
+    rebuild: bool = False,
+    ensure_index: bool = False,
+    batch_size: int = DEFAULT_BATCH_SIZE,
+    memory_bytes_fn: Optional[Callable[[], int]] = None,
+    max_memory_growth_bytes: int = MAX_MEMORY_GROWTH_BYTES,
+) -> ProjectionSyncResult:
+    """Project Postgres ``experience_edge`` rows into a dedicated FalkorDB graph.
+
+    When ``enabled`` is False (or None and ``EXPERIENCE_GRAPH_FALKOR_ENABLED`` is false),
+    executes zero queries against ``client`` and returns a skipped result.
+    Raises ``ValueError`` if ``graph_name`` is ``orion_substrate`` (R21).
+    Raises ``MemoryError`` if ``memory_bytes_fn`` reports growth > ``max_memory_growth_bytes`` (R31).
+    """
+    target = _validate_graph_name(graph_name)
+    client_graph = getattr(client, "graph_name", None) or getattr(client, "_graph_name", None)
+    if client_graph is not None:
+        bound = _validate_graph_name(str(client_graph))
+        if bound != target:
+            raise ValueError(
+                f"FalkorDB client is bound to graph {bound!r}, which does not match target {target!r}"
+            )
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
+    is_enabled = is_falkor_projection_enabled() if enabled is None else bool(enabled)
+    if not is_enabled:
+        return ProjectionSyncResult(
+            enabled=False,
+            graph_name=target,
+            rebuild=rebuild,
+            edges_seen=0,
+            edges_projected=0,
+            edges_skipped=0,
+            batches=0,
+            skipped_reason="feature_flag_disabled",
+        )
+
+    mem_before = memory_bytes_fn() if memory_bytes_fn is not None else None
+
+    prepared: list[dict[str, Any]] = []
+    seen = 0
+    skipped = 0
+    for raw in rows:
+        seen += 1
+        params = edge_row_to_params(raw)
+        if params is None:
+            skipped += 1
+            continue
+        prepared.append(params)
+
+    if rebuild:
+        client.graph_query(CLEAR_GRAPH_CYPHER)
+
+    if ensure_index:
+        try:
+            client.graph_query(CREATE_REF_INDEX_CYPHER)
+        except Exception as exc:  # noqa: BLE001 -- FalkorDB raises if index already exists
+            if "already indexed" not in str(exc).lower():
+                raise
+
+    batches_run = 0
+    projected = 0
+    for chunk in _batches(prepared, batch_size):
+        client.graph_query(BATCH_UPSERT_CYPHER, {"rows": chunk})
+        batches_run += 1
+        projected += len(chunk)
+        if memory_bytes_fn is not None and mem_before is not None:
+            current = memory_bytes_fn()
+            if current - mem_before > max_memory_growth_bytes:
+                raise MemoryError(
+                    f"FalkorDB projection growth {current - mem_before} bytes exceeded "
+                    f"R31 cap {max_memory_growth_bytes} bytes on graph {target!r}"
+                )
+
+    mem_after = memory_bytes_fn() if memory_bytes_fn is not None else None
+    return ProjectionSyncResult(
+        enabled=True,
+        graph_name=target,
+        rebuild=rebuild,
+        edges_seen=seen,
+        edges_projected=projected,
+        edges_skipped=skipped,
+        batches=batches_run,
+        memory_before_bytes=mem_before,
+        memory_after_bytes=mem_after,
+    )
+
+
+__all__ = [
+    "BATCH_UPSERT_CYPHER",
+    "CLEAR_GRAPH_CYPHER",
+    "CREATE_REF_INDEX_CYPHER",
+    "DEFAULT_BATCH_SIZE",
+    "DEFAULT_EXPERIENCE_GRAPH",
+    "FALKOR_ENABLED_ENV",
+    "FORBIDDEN_TARGET_GRAPHS",
+    "MAX_MEMORY_GROWTH_BYTES",
+    "ProjectionSyncResult",
+    "build_batch_upsert_cypher",
+    "edge_row_to_params",
+    "is_falkor_projection_enabled",
+    "sync_edges_to_falkor",
+]

@@ -207,6 +207,93 @@ def test_http_router_start_and_budget():
     assert g.status_code == 200
     assert g.json()["project_id"] == "proj_abc"
 
+    att = client.post(f"/project-sessions/{body['session_id']}/attach-run", json={"run_id": "intention-1"})
+    assert att.status_code == 200
+    assert att.json()["active_run_id"] == "intention-1"
+
+
+@pytest.mark.asyncio
+async def test_store_reads_dict_rows_and_notifier_exception_does_not_500():
+    from app.project_session_store import ProjectSessionStore, _row_to_session
+
+    dict_row = {
+        "session_id": "hsess_dict00000001",
+        "project_id": "proj_dict",
+        "concern_id": "c1",
+        "correlation_id": "corr-1",
+        "state": "asked",
+        "asked_at": T0,
+        "woke_at": None,
+        "woke_source": None,
+        "ready_at": None,
+        "end_by": None,
+        "closing_at": None,
+        "shutdown_at": None,
+        "ended_at": None,
+        "woken_by": "unknown",
+        "steps_run": 0,
+        "active_run_id": None,
+        "active_lease_ids": [],
+        "leases_seen": None,
+        "heat_verdict": None,
+        "heat_stale_since": None,
+        "peak_cabinet_temp_c": None,
+        "closet_temp_start_c": None,
+        "closet_temp_peak_c": None,
+        "end_reason": None,
+        "notified_juniper_at": None,
+        "updated_at": T0,
+    }
+    parsed = _row_to_session(dict_row)
+    assert parsed.session_id == "hsess_dict00000001" and parsed.project_id == "proj_dict"
+
+    class _Cur:
+        def __init__(self, rows):
+            self._rows = rows
+        async def fetchall(self):
+            return self._rows
+        async def fetchone(self):
+            return self._rows[0] if self._rows else None
+
+    class _Conn:
+        def __init__(self, rows):
+            self._rows = rows
+        async def execute(self, sql, params=None):
+            return _Cur(self._rows)
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *a):
+            return False
+
+    class _Pool:
+        def __init__(self, rows):
+            self._rows = rows
+        def connection(self):
+            return _Conn(self._rows)
+
+    st_cab = ProjectSessionStore(lambda: _Pool([{"ts": T0 - timedelta(seconds=10), "temp_c": 27.5}]))
+    state, temp, age = await st_cab.read_cabinet_heat(now=T0)
+    assert state == "normal" and temp == 27.5 and age == pytest.approx(10.0)
+
+    st_closet = ProjectSessionStore(lambda: _Pool([{"ts": T0, "closet_temp_c": 29.8}]))
+    assert await st_closet.read_closet_temp(now=T0) == 29.8
+
+    # Notifier raising an exception must not fail start_session.
+    async def boom(title: str, body: str) -> bool:
+        raise RuntimeError("notify down")
+
+    fake = FakeStore()
+    loop = ProjectSessionLoop(
+        store=fake,
+        redis_of=lambda: None,
+        pool_state_fetcher=lambda: _async(None),
+        notifier=boom,
+        clock=lambda: T0,
+        cfg=load_config(DEFAULT_CONFIG_PATH),
+    )
+    res = await loop.start_session(ProjectSessionStartRequestV1(project_id="proj_ok"))
+    assert res.ok and res.status == "opened"
+
 
 async def _async(val: Any) -> Any:
     return val

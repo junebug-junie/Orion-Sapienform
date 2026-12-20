@@ -7,7 +7,9 @@
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 GRANT SELECT, INSERT, UPDATE ON public.orion_project_session TO orion_durable_runs;
+GRANT SELECT ON public.closet_env_sample TO orion_durable_runs;
 GRANT SELECT ON public.orion_project_session TO orion_hub;
 COMMIT;
 -- Undo:
 --   REVOKE ALL ON public.orion_project_session FROM orion_durable_runs, orion_hub;
+--   REVOKE SELECT ON public.closet_env_sample FROM orion_durable_runs;

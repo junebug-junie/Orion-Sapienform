@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from orion.autonomy.cabinet_heat import hysteretic_thermal_state
 from orion.autonomy.thermal_gate import ThermalState
@@ -104,14 +104,21 @@ ORDER BY ts DESC LIMIT 1
 PROJECT_INFO_SQL = "SELECT project_id, status, workdir FROM orion_project WHERE project_id = %(project_id)s"
 
 
-def _row_to_session(row: tuple[Any, ...]) -> OrionProjectSessionV1:
-    names = [c.strip() for c in _COLS.split(",")]
-    data = dict(zip(names, row))
+def _row_to_session(row: Any) -> OrionProjectSessionV1:
+    if isinstance(row, Mapping):
+        data = dict(row)
+    else:
+        names = [c.strip() for c in _COLS.split(",")]
+        data = dict(zip(names, row))
     for k in ("leases_seen", "heat_verdict"):
         if isinstance(data.get(k), str):
             data[k] = json.loads(data[k])
     data["active_lease_ids"] = list(data.get("active_lease_ids") or [])
     return OrionProjectSessionV1.model_validate(data)
+
+
+def _col(row: Any, key: str, idx: int) -> Any:
+    return row.get(key) if isinstance(row, Mapping) else row[idx]
 
 
 def _session_params(s: OrionProjectSessionV1) -> dict[str, Any]:
@@ -200,7 +207,12 @@ class ProjectSessionStore:
         except Exception as exc:  # noqa: BLE001 -- strict gate treats unread as unknown (refused)
             logger.warning("project_session_cabinet_read_failed err=%s", type(exc).__name__)
             return "unknown", None, None
-        points = [TempPoint(ts=r[0], value=float(r[1])) for r in rows if r[0] is not None and r[1] is not None]
+        points = []
+        for r in rows:
+            ts = _col(r, "ts", 0)
+            val = _col(r, "temp_c", 1)
+            if ts is not None and val is not None:
+                points.append(TempPoint(ts=ts, value=float(val)))
         return hysteretic_thermal_state(points, now, max_age_sec=max_age_sec)
 
     async def read_closet_temp(self, *, now: datetime, max_age_sec: float = 300.0) -> Optional[float]:
@@ -213,9 +225,10 @@ class ProjectSessionStore:
         except Exception as exc:  # noqa: BLE001 -- observational in Part 3
             logger.warning("project_session_closet_read_failed err=%s", type(exc).__name__)
             return None
-        if row is None or row[1] is None:
+        if row is None:
             return None
-        return float(row[1])
+        val = _col(row, "closet_temp_c", 1)
+        return float(val) if val is not None else None
 
     async def read_project_info(self, project_id: str) -> tuple[str, Optional[str]]:
         """Return (status, workdir) for ``project_id``."""
@@ -228,4 +241,6 @@ class ProjectSessionStore:
             return "active", None
         if row is None:
             return "closed", None
-        return str(row[1] or "closed"), (str(row[2]) if row[2] else None)
+        status = _col(row, "status", 1)
+        workdir = _col(row, "workdir", 2)
+        return str(status or "closed"), (str(workdir) if workdir else None)

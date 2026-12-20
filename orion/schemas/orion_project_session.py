@@ -115,5 +115,6 @@ class ProjectSessionStartResultV1(BaseModel):
     status: Literal["opened", "reused", "refused", "unavailable"]
     session_id: Optional[str] = None
     state: Optional[SessionState] = None
+    step_cutoff_at: Optional[AwareDatetime] = None
     detail: Optional[str] = None
     budget: Optional[HecateSessionBudgetV1] = None

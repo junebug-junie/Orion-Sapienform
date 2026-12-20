@@ -123,6 +123,7 @@ class ProjectSessionLoop:
         self._cfg = cfg or load_config()
         self._tick_sec = tick_sec
         self._rest_reader = RestReader()
+        self._start_lock = asyncio.Lock()
         self._last_tick_at: Optional[datetime] = None
         self._last_active_count: int = 0
         self._last_error: Optional[str] = None
@@ -146,8 +147,36 @@ class ProjectSessionLoop:
         recent = await self._store.list_recent(since=since)
         return compute_weekly_budget(recent, now=now, cfg=self._cfg)
 
+    def _step_cutoff(self, session: OrionProjectSessionV1) -> Optional[datetime]:
+        if session.woke_at is None:
+            return None
+        return session.woke_at + timedelta(minutes=self._cfg.step_cutoff_minutes)
+
+    async def _safe_notify(self, title: str, body: str) -> bool:
+        if self._notifier is None:
+            return False
+        try:
+            return bool(await self._notifier(title, body))
+        except Exception as exc:  # noqa: BLE001 -- notification failure must never abort session state
+            logger.warning("project_session_notify_failed title=%s err=%s", title, type(exc).__name__)
+            return False
+
+    async def attach_run(self, session_id: str, run_id: str) -> Optional[OrionProjectSessionV1]:
+        """Record ``active_run_id`` only after Hub confirmed durable-runs accepted the step."""
+        async with self._start_lock:
+            row = await self._store.get(session_id)
+            if row is None or row.state == "ended":
+                return None
+            updated = row.model_copy(update={"active_run_id": run_id, "updated_at": self._clock()})
+            await self._store.save(updated)
+            return updated
+
     async def start_session(self, req: ProjectSessionStartRequestV1) -> ProjectSessionStartResultV1:
         """Check weekly budget + strict cabinet heat, then reuse or open an ``orion_project_session``."""
+        async with self._start_lock:
+            return await self._start_session_locked(req)
+
+    async def _start_session_locked(self, req: ProjectSessionStartRequestV1) -> ProjectSessionStartResultV1:
         now = self._clock()
         try:
             existing = await self._store.active_for_project(req.project_id)
@@ -166,6 +195,7 @@ class ProjectSessionLoop:
                 status="reused",
                 session_id=existing.session_id,
                 state=existing.state,
+                step_cutoff_at=self._step_cutoff(existing),
                 budget=budget,
             )
 
@@ -186,9 +216,27 @@ class ProjectSessionLoop:
             cfg=self._cfg,
         )
         if not heat_ok:
+            # Record the thermal refusal verdict on a non-counted ended row so Orion can inspect it.
+            refused_row = OrionProjectSessionV1(
+                project_id=req.project_id,
+                concern_id=req.concern_id,
+                correlation_id=req.correlation_id,
+                state="ended",
+                asked_at=now,
+                ended_at=now,
+                heat_verdict=heat_verdict.model_dump(mode="json"),
+                end_reason="refused",
+                updated_at=now,
+            )
+            try:
+                await self._store.insert(refused_row)
+            except Exception as exc:  # noqa: BLE001 -- refusal still stands
+                logger.warning("project_session_refusal_record_failed err=%s", type(exc).__name__)
             return ProjectSessionStartResultV1(
                 ok=False,
                 status="refused",
+                session_id=refused_row.session_id,
+                state="ended",
                 detail=f"hecate session refused by thermal gate: {heat_verdict.reason}",
                 budget=budget,
             )
@@ -203,18 +251,18 @@ class ProjectSessionLoop:
             updated_at=now,
         )
         await self._store.insert(session)
-        if self._notifier is not None:
-            await self._notifier(
-                f"Hecate session requested ({session.session_id})",
-                f"Project {req.project_id} opened a hecate session (part 3: Juniper powers hecate on/off). "
-                f"Weekly allowance remaining before this session: "
-                f"{budget.sessions_left}/{budget.sessions_max} sessions.",
-            )
+        await self._safe_notify(
+            f"Hecate session requested ({session.session_id})",
+            f"Project {req.project_id} opened a hecate session (part 3: Juniper powers hecate on/off). "
+            f"Weekly allowance remaining before this session: "
+            f"{budget.sessions_left}/{budget.sessions_max} sessions.",
+        )
         return ProjectSessionStartResultV1(
             ok=True,
             status="opened",
             session_id=session.session_id,
             state=session.state,
+            step_cutoff_at=None,
             budget=budget,
         )
 
@@ -231,15 +279,26 @@ class ProjectSessionLoop:
         if not session.active_run_id or self._run_status_reader is None:
             return False, session
         try:
-            status = await self._run_status_reader(session.active_run_id)
+            info = await self._run_status_reader(session.active_run_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("project_session_run_status_failed run=%s err=%s", session.active_run_id, type(exc).__name__)
             return True, session
+        if isinstance(info, Mapping):
+            status = str(info.get("status") or "")
+            lease_id = str(info.get("lease_id") or "").strip()
+        else:
+            status = str(info or "")
+            lease_id = ""
+        if lease_id and lease_id not in session.active_lease_ids:
+            session = session.model_copy(update={"active_lease_ids": [*session.active_lease_ids, lease_id]})
         if status in ("completed", "failed", "cancelled", "abandoned"):
             inc = 1 if status == "completed" else 0
             return False, session.model_copy(
                 update={"active_run_id": None, "steps_run": session.steps_run + inc}
             )
+        if not status:
+            # Unknown / never-submitted run id: clear phantom active_run_id instead of sticking forever.
+            return False, session.model_copy(update={"active_run_id": None})
         return True, session
 
     async def tick_once(self) -> int:
@@ -304,8 +363,8 @@ class ProjectSessionLoop:
                         await self._rest_marker(False)
                     elif action.kind == "shutdown_hecate" and self._shutdown_fn is not None:
                         await self._shutdown_fn(updated)
-                    elif action.kind == "notify_juniper" and self._notifier is not None:
-                        sent = await self._notifier(
+                    elif action.kind == "notify_juniper":
+                        sent = await self._safe_notify(
                             f"Hecate session {updated.session_id} ({updated.state})",
                             action.detail,
                         )
@@ -354,6 +413,19 @@ def build_project_session_router(loop_provider: Callable[[], Optional[ProjectSes
             raise HTTPException(status_code=503, detail="project_sessions_not_started")
         since = loop._clock() - timedelta(days=max(1, min(days, 90)))
         return await loop._store.list_recent(since=since)
+
+    @router.post("/{session_id}/attach-run", response_model=OrionProjectSessionV1)
+    async def attach_project_session_run(session_id: str, body: dict[str, Any]) -> OrionProjectSessionV1:
+        loop = loop_provider()
+        if loop is None:
+            raise HTTPException(status_code=503, detail="project_sessions_not_started")
+        run_id = str((body or {}).get("run_id") or "").strip()
+        if not run_id:
+            raise HTTPException(status_code=422, detail="run_id is required")
+        row = await loop.attach_run(session_id, run_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"active session {session_id} not found")
+        return row
 
     @router.get("/{session_id}", response_model=OrionProjectSessionV1)
     async def get_project_session(session_id: str) -> OrionProjectSessionV1:

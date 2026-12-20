@@ -967,7 +967,9 @@ async def lifespan(app: FastAPI):
                 if rpc_bus is None:
                     return None
                 try:
-                    return await fetch_pool_state(rpc_bus, source=_settings.service_name, timeout_sec=2.0)
+                    return await fetch_pool_state(
+                        rpc_bus, source=_settings.service_name, timeout_sec=2.0, include_leases=True
+                    )
                 except Exception:  # noqa: BLE001
                     return None
 
@@ -975,16 +977,89 @@ async def lifespan(app: FastAPI):
                 pool_st = await _fetch_pool()
                 if not isinstance(pool_st, dict):
                     return False
+                role_up = False
                 for role in pool_st.get("roles") or ():
                     if isinstance(role, dict) and role.get("role") == HECATE_LANE:
-                        return str(role.get("status") or "").lower() in ("live", "ready", "ok", "up")
-                return False
+                        role_up = str(role.get("status") or "").lower() in ("confirmed", "static")
+                        break
+                if not role_up or rpc_bus is None:
+                    return False
+                # Spec 5.2: wait until agent-deep answers a real model request (via cortex).
+                try:
+                    from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, LLMMessage
 
-            async def _run_status(run_id: str) -> Optional[str]:
+                    corr = uuid.uuid4()
+                    reply_ch = f"orion:cortex:result:{corr}"
+                    req = CortexClientRequest(
+                        mode="brain",
+                        route_intent="none",
+                        verb="chat_quick",
+                        packs=[],
+                        options={
+                            "llm_route": HECATE_LANE,
+                            "max_tokens": 4,
+                            "temperature": 0.0,
+                            "chat_template_kwargs": {"enable_thinking": False},
+                            "purpose": "hecate_session_ready_probe",
+                        },
+                        context=CortexClientContext(
+                            messages=[LLMMessage(role="user", content="Reply with OK.")],
+                            raw_user_text="Reply with OK.",
+                            session_id="hecate_session_probe",
+                            user_id="system",
+                        ),
+                    )
+                    env = BaseEnvelope(
+                        kind="cortex.orch.request",
+                        source=ServiceRef(
+                            name=_settings.service_name,
+                            version=_settings.service_version,
+                            node=_settings.node_name,
+                        ),
+                        correlation_id=corr,
+                        reply_to=reply_ch,
+                        payload=req.model_dump(mode="json"),
+                    )
+                    msg = await rpc_bus.rpc_request(
+                        _settings.cortex_request_channel, env, reply_channel=reply_ch, timeout_sec=30.0
+                    )
+                    decoded = rpc_bus.codec.decode(msg.get("data"))
+                    if not decoded.ok or decoded.envelope is None:
+                        return False
+                    payload = decoded.envelope.payload if isinstance(decoded.envelope.payload, dict) else {}
+                    return bool(payload.get("ok") and str(payload.get("final_text") or "").strip())
+                except Exception:  # noqa: BLE001
+                    return False
+
+            async def _run_status(run_id: str) -> Optional[dict[str, Any]]:
                 if admission is None:
                     return None
-                rec = await admission.get_run(run_id)
-                return str(rec.get("status") or "") if isinstance(rec, dict) else None
+                rec = await admission.status(run_id)
+                if not isinstance(rec, dict):
+                    return None
+                hold = rec.get("hold") if isinstance(rec.get("hold"), dict) else {}
+                return {
+                    "status": str(rec.get("status") or ""),
+                    "lease_id": str(hold.get("lease_id") or ""),
+                }
+
+            async def _notify_juniper(title: str, body: str) -> bool:
+                url = (_settings.hecate_session_notify_url or "").strip()
+                if not url:
+                    return False
+                from orion.notify.client import NotifyClient
+                from orion.schemas.notify import NotificationRequest
+
+                client = NotifyClient(url)
+                req = NotificationRequest(
+                    source_service=_settings.service_name,
+                    event_kind="hecate_project_session",
+                    severity="info",
+                    title=title[:140],
+                    body_text=body[:1200],
+                )
+                res = await asyncio.to_thread(client.send, req)
+                return bool(getattr(res, "ok", False))
 
             project_sessions = ProjectSessionLoop(
                 store=ProjectSessionStore(lambda: _checkpointer_cm),
@@ -992,6 +1067,7 @@ async def lifespan(app: FastAPI):
                 pool_state_fetcher=_fetch_pool,
                 model_prober=_probe_agent_deep,
                 run_status_reader=_run_status,
+                notifier=_notify_juniper,
                 cfg=load_config(_settings.hecate_project_sessions_config_path),
                 tick_sec=_settings.hecate_project_sessions_tick_sec,
             )

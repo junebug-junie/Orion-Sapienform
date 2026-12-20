@@ -36,6 +36,8 @@ services:
       # The daily reminiscence counts main's commits per week in the dig's clone (read-only), so quiet weeks
       # join onto the next week with a commit (app/reminiscence_ledger.py week_for, the dig's own rule).
       - ${REMINISCENCE_REPO_DIR:-/mnt/orion-fcc/repo}:${REMINISCENCE_REPO_DIR:-/mnt/orion-fcc/repo}:ro
+      # Hecate project sessions (spec 2026-12-16 part 3): read PLAN.md to see when a project has no next step.
+      - ${ORION_PROJECTS_ROOT_HOST:-/mnt/orion-fcc/projects}:${ORION_PROJECTS_ROOT:-/mnt/orion-fcc/projects}:ro
     environment:
       - PROJECT=${PROJECT}
       - SERVICE_NAME=${SERVICE_NAME:-orion-durable-runs}
@@ -248,6 +250,10 @@ services:
       - RHYTHM_MEASURE_ENABLED=${RHYTHM_MEASURE_ENABLED:-false}
       - RHYTHM_MEASURE_RETENTION_DAYS=${RHYTHM_MEASURE_RETENTION_DAYS:-180}
       - RHYTHM_CENSUS_EMIT_ENABLED=${RHYTHM_CENSUS_EMIT_ENABLED:-false}
+      - ORION_HECATE_PROJECT_SESSIONS_ENABLED=${ORION_HECATE_PROJECT_SESSIONS_ENABLED:-true}
+      - ORION_HECATE_PROJECT_SESSIONS_TICK_SEC=${ORION_HECATE_PROJECT_SESSIONS_TICK_SEC:-30.0}
+      - ORION_HECATE_PROJECT_SESSIONS_CONFIG_PATH=${ORION_HECATE_PROJECT_SESSIONS_CONFIG_PATH:-/app/config/projects/hecate_sessions.yaml}
+      - ORION_HECATE_SESSION_NOTIFY_URL=${ORION_HECATE_SESSION_NOTIFY_URL:-http://orion-athena-notify:7140}
 
 networks:
   app-net:

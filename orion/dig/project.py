@@ -59,7 +59,7 @@ USAGE_CHOOSE = ('usage: project choose --pick <idea_id|project_id|nothing> --why
 USAGE = (
     f"{USAGE_OPEN}\n       project list\n       project steps\n       project close <project_id>\n"
     f"       {USAGE_IDEA}\n       {USAGE_SCOPE}\n       project start <idea_id>\n"
-    f"       {USAGE_END}\n       {USAGE_CHOOSE}"
+    f"       {USAGE_END}\n       {USAGE_CHOOSE}\n       project sessions"
 )
 _SHELF_CMDS = ("idea", "scope", "start", "end", "choose", "choices", "sessions")
 

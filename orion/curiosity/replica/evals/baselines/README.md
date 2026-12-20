@@ -23,7 +23,7 @@ The runner writes `call.recorded = "run_disagreement_eval.py at run time"`. The 
 
 ## A failed parse
 
-`finish_reason` and the whole `raw_text` are kept on a failed case, so truncation at `max_tokens` (`length`) can be told from malformed JSON. The guard requires both on every failed case, except in a back-filled file, which predates the fields and has `null` there.
+`finish_reason` and the whole `raw_text` are kept on a failed case, so truncation at `max_tokens` (`length`) can be told from malformed JSON. The guard requires both on every failed case, except in a back-filled file, which predates the fields and has `null` there. A run whose failed reply came back with no `finish_reason` cannot be checked in: the miss cannot be attributed, so run it again.
 
 `2026-12-20-disagreement-chat-baseline.json` is the one back-filled file. Its failed case, `already_answered_dream_gap`, was not cut at the cap. Its usage row (matched by end time, about 0.35 s before each case's end) is 2026-12-20 21:08:02.22 UTC, `served`, 74 completion tokens against `max_tokens=500`. The run left 15 usage rows for 16 cases. The missing row is the first case's (`already_answered_edgeless_wp_read`, ended about 21:07:59.96), which parsed. Rerun:
 

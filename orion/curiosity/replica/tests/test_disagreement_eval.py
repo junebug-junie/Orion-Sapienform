@@ -435,26 +435,45 @@ def test_checked_in_baselines_are_complete_served_and_arm_blind() -> None:
 
 def test_baseline_guard_refuses_a_hand_written_call_block_and_an_unattributed_parse_failure(tmp_path: Path) -> None:
     """PR #5578 review round 2: a back-filled call block passes only on the listed file, and a new file's
-    parse failure must carry finish_reason and the whole raw reply."""
+    parse failure must carry finish_reason and the whole raw reply. Each raise is pinned to its own check."""
     src = FIXTURE.parent.parent / "baselines" / "2026-12-20-disagreement-chat-baseline.json"
     fixture_ids = [c["case_id"] for c in load_fixture(FIXTURE)["cases"]]
-    data = json.loads(src.read_text(encoding="utf-8"))
-    failed = next(c for c in data["cases"] if c["stance"] is None)
+    listed_name = src.name
+    assert listed_name in BACKFILLED_BASELINES
 
-    copied = tmp_path / "2027-01-01-disagreement-chat-baseline.json"
-    copied.write_text(json.dumps(data), encoding="utf-8")
-    with pytest.raises(AssertionError):
-        check_baseline(copied, fixture_ids)  # back-filled block under a name not in BACKFILLED_BASELINES
+    def variant(name: str, *, recorded: str, finish_reason: Any, raw_text: Any) -> tuple[Path, str]:
+        data = json.loads(src.read_text(encoding="utf-8"))
+        data["call"]["recorded"] = recorded
+        failed = next(c for c in data["cases"] if c["stance"] is None)
+        failed["finish_reason"], failed["raw_text"] = finish_reason, raw_text
+        sub = tmp_path / f"{len(list(tmp_path.iterdir()))}"
+        sub.mkdir()
+        path = sub / name
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path, failed["case_id"]
 
-    data["call"]["recorded"] = RECORDED_BY_RUNNER
-    copied.write_text(json.dumps(data), encoding="utf-8")
-    with pytest.raises(AssertionError):
-        check_baseline(copied, fixture_ids)  # runner stamp, but the parse failure has no finish_reason
+    new_name = "2027-01-01-disagreement-chat-baseline.json"
+    backfilled = "back-filled 2026-12-20 from the command in the PR #5578 report"
+    preview = json.loads(src.read_text(encoding="utf-8"))["cases"][1]["raw_preview"]
 
-    failed["finish_reason"] = "stop"
-    failed["raw_text"] = failed["raw_preview"]
-    copied.write_text(json.dumps(data), encoding="utf-8")
-    check_baseline(copied, fixture_ids)
+    # A back-filled block under a name that is not listed: only the recorded check can fail.
+    path, _ = variant(new_name, recorded=backfilled, finish_reason="stop", raw_text=preview)
+    with pytest.raises(AssertionError, match=new_name):
+        check_baseline(path, fixture_ids)
+    # The listed file with a block that does not say it was back-filled.
+    path, _ = variant(listed_name, recorded="by hand", finish_reason=None, raw_text=None)
+    with pytest.raises(AssertionError, match=listed_name):
+        check_baseline(path, fixture_ids)
+    # A runner-stamped file whose failed case lacks finish_reason, then lacks raw_text.
+    path, case_id = variant(new_name, recorded=RECORDED_BY_RUNNER, finish_reason=None, raw_text=preview)
+    with pytest.raises(AssertionError, match=case_id):
+        check_baseline(path, fixture_ids)
+    path, case_id = variant(new_name, recorded=RECORDED_BY_RUNNER, finish_reason="stop", raw_text="  ")
+    with pytest.raises(AssertionError, match=case_id):
+        check_baseline(path, fixture_ids)
+    # Both present: the file passes.
+    path, _ = variant(new_name, recorded=RECORDED_BY_RUNNER, finish_reason="stop", raw_text=preview)
+    check_baseline(path, fixture_ids)
 
 
 def test_parse_failure_keeps_finish_reason_and_whole_raw_reply() -> None:

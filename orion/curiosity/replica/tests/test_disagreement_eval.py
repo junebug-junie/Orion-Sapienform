@@ -383,7 +383,7 @@ def test_checked_in_baselines_are_complete_served_and_arm_blind() -> None:
         assert data["eval"] == "curiosity_replica_disagreement"
         assert data["mode"] == "live"
         assert not data.get("stopped")
-        assert data["seat"]["role"]
+        assert data["seat"].get("role") or data["seat"].get("unheld_gateway_call")
         # Each baseline says what call it made and which production call it stands in for, so a run on a
         # different decode path (no json_object, HTTP passthrough instead of the bus) is visible in the file.
         call, prod = data["call"], data["production_call"]

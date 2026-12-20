@@ -1264,7 +1264,11 @@ def build_lived_answer_history_write(
     own_ref = lived_worldview_evidence_ref(answer.run_id)
     if own_ref not in evidence:
         evidence.append(own_ref)
-    from orion.curiosity.self_showing import is_showing_question, showing_surface
+    from orion.curiosity.self_showing import (
+        SHOWING_READOUT_REF_PREFIX,
+        is_showing_question,
+        showing_surface,
+    )
 
     if is_showing_question(answer.question_id):
         surface = showing_surface(answer.question_id) or answer.question_id
@@ -1285,6 +1289,12 @@ def build_lived_answer_history_write(
         cited = [r for r in evidence if r != own_ref and not str(r).startswith(derived_prefixes)]
         readout = [r for r in evidence if str(r).startswith(READOUT_REF_PREFIX)]
         refs = cited[:SELF_DEFINITION_EVIDENCE_CAP] + [own_ref] + readout + choice_refs(answer.habits)
+    elif is_showing_question(answer.question_id):
+        # Match voice parity: keep Orion's own citations up to the 24-cite cap, and place own_ref
+        # plus showing_readout:<run_id> after the cap so they are never truncated.
+        cited = [r for r in evidence if r != own_ref and not str(r).startswith(SHOWING_READOUT_REF_PREFIX)]
+        readout = [r for r in evidence if str(r).startswith(SHOWING_READOUT_REF_PREFIX)]
+        refs = cited[:SELF_DEFINITION_EVIDENCE_CAP] + [own_ref] + readout
     return SelfConceptHistoryV1(
         entry_id=entry_id,
         concept_id=lived_concept_id(answer.question_id),

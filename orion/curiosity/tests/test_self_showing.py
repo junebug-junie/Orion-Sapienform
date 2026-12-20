@@ -267,3 +267,20 @@ def test_showing_readout_as_constants_and_refs_for_run() -> None:
     )
     assert dropped == ["showing_readout:old_run"]
     assert kept == ["other:123", "showing_readout:new_run"]
+
+
+def test_showing_history_write_keeps_readout_ref_after_24_cite_cap() -> None:
+    many_cites = [f"grammar_acts:act_{i}" for i in range(30)] + ["showing_readout:run99"]
+    ans = LivedAnswer(
+        run_id="run99",
+        question_id=SHOWING_CHAT_QUESTION_ID,
+        family="lived",
+        text="Short note with many citations.",
+        evidence=many_cites,
+    )
+    row = build_lived_answer_history_write(ans)
+    assert row is not None
+    assert "showing_readout:run99" in row.evidence_refs
+    assert "worldview:LivedAnswer:run99" in row.evidence_refs
+    # 24 Orion cites + own_ref + showing_readout:run99 = 26 refs total.
+    assert len(row.evidence_refs) == 26

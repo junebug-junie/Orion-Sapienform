@@ -19,9 +19,9 @@ This implements Patch 2 (Parts 4 and 5: "How I show up" for chat and Prime) of t
 ## What this changes
 
 - Orion gets two pinned lived self-inquiry questions: `showing.chat` ("How have I been showing up in chat?") and `showing.prime` ("How have I been showing up in Prime?"), gated by `HUB_CURIOSITY_SELF_SHOWING_ENABLED=true`.
-- When Orion sits with either question, Hub gathers a read-only 7-day readout beside earlier equal-window ranges (chat turns, median reply length, stance posture/mode, and active voice note for chat; Prime acts, chosen vs passed choices, and Prime refusals for Prime). Unreadable database sources are reported explicitly, and if every source is unreadable the sitting aborts before burning the daily cap or cooldown.
+- When Orion sits with either question, Hub gathers a read-only 7-day readout beside earlier equal-window ranges (for chat: `hub_orion` replies, repaired replies, 5 stance regime lines — `relational`, `instrumental`, `minimal`, `other`, `unlabeled` — plus the latest voice note text and an explicit note that turn-level chat refusals are not recorded yet; for Prime: concerns opened as an open-date cohort with settled / dropped unresolved / displaced or faded / still open or other subsets, choices picked vs passed by `occurred_at`, and intentions taken on by `opened_at`). Unreadable database sources are reported explicitly with the error message, and if every source is unreadable the sitting aborts before burning the daily cap or cooldown.
 - Orion's note is capped at 500 characters and never truncated: if a draft exceeds 500 characters, Hub refuses to mirror it and returns the draft with its character count on the next sitting so Orion can shorten it.
-- Accepted notes mirror to `self:showing:chat` and `self:showing:prime` (`entry_id = "self-showing:<run_id>"`), stay excluded from the shared rendered lived answers lane and GPU fit-hop pass, and appear in section 6 of `self.now` (as well as `MATERIAL_FRESHNESS_QUERIES`) while failing the independent-cite check so Orion's own words cannot serve as independent evidence for `self.now`.
+- Accepted notes mirror to `self:showing:chat` and `self:showing:prime` (`entry_id = "self-showing:<run_id>"`) with Hub storing the readout snapshot on `curiosity_offer_decisions.constants['showing_readout']`, stay excluded from the shared rendered lived answers lane and GPU fit-hop pass, and appear in section 6 of `self.now` without re-triggering `self.now` freshness on their own or satisfying `self.now`'s independent-cite check.
 - Not yet verified on the running system: deploying the updated Hub container and observing a live `showing.chat` or `showing.prime` sitting waits on merge and Juniper's deploy approval.
 
 ## What this does not do
@@ -35,7 +35,7 @@ This implements Patch 2 (Parts 4 and 5: "How I show up" for chat and Prime) of t
 - Added `orion/curiosity/self_showing.py` (pure constants, `ShowingNote`, `ShowingReadout`, surface/length/render helpers, readout renderer, and `self.now` showing-notes renderer) and `orion/curiosity/self_showing_gather.py` (async read-only SQL gatherer for chat and Prime readouts and latest showing notes).
 - Pinned `showing.chat` and `showing.prime` in `orion/curiosity/self_question_seed.yaml` and excluded them from `rendered_lived_question_ids()` in `orion/curiosity/self_question_pool.py` so they participate in the weekly floor without rendering in the shared lived answers lane.
 - Extended `orion/curiosity/self_inquiry.py` (`lived_concept_id`, `build_lived_answer_history_write`) and `orion/curiosity/self_inquiry_prompt.py` (`showing_readout` section and 500-character non-truncating write rules for showing questions).
-- Extended `orion/curiosity/self_now.py` and `orion/curiosity/self_now_gather.py` to include both newest showing notes in section 6 of `self.now` and track `self:showing:chat` / `self:showing:prime` in `MATERIAL_FRESHNESS_QUERIES`.
+- Extended `orion/curiosity/self_now.py` and `orion/curiosity/self_now_gather.py` to include both newest showing notes in section 6 of `self.now` (without adding `self:showing:*` to `MATERIAL_FRESHNESS_QUERIES`) and render `n=1` earlier windows as one point with `recorded since <first_day>`.
 - Wired `HUB_CURIOSITY_SELF_SHOWING_ENABLED` (default `true`) through Hub settings, `.env_example`, local `.env`, `scripts/main.py`, `README.md`, and `services/orion-hub/scripts/curiosity_investigation.py` (pool gating, blind-readout abort, 500-char refusal & Redis/memory refusal note with dirty-set handling, graph preview formatting, and fit-hop exclusion).
 
 ## Outcome moved
@@ -144,4 +144,4 @@ docker compose -f services/orion-hub/docker-compose.yml up -d --build orion-athe
 
 ## PR link
 
-Pending creation via `gh pr create --draft`.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5540

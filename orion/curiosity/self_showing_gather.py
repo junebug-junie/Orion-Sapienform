@@ -16,7 +16,6 @@ from orion.curiosity.self_now_gather import (
     CHAT_COUNTS_SQL,
     COUNT_WINDOW,
     EARLIER_WINDOWS,
-    LET_GO_COUNTS_SQL,
     PRIME_COUNTS_SQL,
     TOOK_ON_COUNTS_SQL,
     _day,
@@ -121,14 +120,11 @@ PRIME_SHOWING_READS = (
         ("other_or_open", "Prime, last 7 days (opened-date cohort): of those opened, still open or other outcome"),
     )),
     ("prime choices", PRIME_COUNTS_SQL, False, (
-        ("picked", "Prime, last 7 days: times you picked something"),
-        ("passed", "Prime, last 7 days: times you passed on all of them"),
+        ("picked", "Prime, last 7 days (by occurred_at): times you picked something"),
+        ("passed", "Prime, last 7 days (by occurred_at): times you passed on all of them"),
     )),
     ("prime intentions", TOOK_ON_COUNTS_SQL, False, (
-        ("took_on", "Prime, last 7 days: things you took on"),
-    )),
-    ("prime let go", LET_GO_COUNTS_SQL, False, (
-        ("let_go", "Prime, last 7 days: concerns you let go, with a reason"),
+        ("took_on", "Prime, last 7 days (by opened_at): things you took on"),
     )),
 )
 

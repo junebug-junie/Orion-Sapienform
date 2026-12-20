@@ -147,8 +147,10 @@ def test_gather_showing_readout_prime_builds_counts_and_isolates_failures() -> N
     labels = {c.label for c in readout.counts}
     assert "Prime, last 7 days (opened-date cohort): concerns opened (total; outcome lines below are subsets of these, closed whenever)" in labels
     assert "Prime, last 7 days (opened-date cohort): of those opened, still open or other outcome" in labels
-    assert "Prime, last 7 days: things you took on" in labels
-    assert "Prime, last 7 days: concerns you let go, with a reason" in labels
+    assert "Prime, last 7 days (by opened_at): things you took on" in labels
+    # Prime showing readout must not duplicate dropped-concern rows via LET_GO_COUNTS_SQL.
+    assert not any(sql == LET_GO_COUNTS_SQL for _, sql, _, _ in PRIME_SHOWING_READS)
+    assert sum(1 for lbl in labels if "dropped" in lbl or "let go" in lbl) == 1
 
 
 def test_gather_showing_readout_rejects_unknown_surface() -> None:

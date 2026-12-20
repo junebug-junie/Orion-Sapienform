@@ -19,6 +19,12 @@ Rules enforced here:
   - A reserved call that never reaches a model is refunded (``status = 'refunded'``) and immediately
     stops consuming 24h, share, band, and hourly quota.
   - A call that reaches a model is marked ``consumed`` and stays counted even if the model call fails.
+  - Refund is the caller's duty. The caller that reserves a row must, in a ``finally`` path, call
+    ``mark_consumed`` once the request reached the gateway, or ``refund_call`` when it did not
+    (refused, cancelled, hold expired before dispatch). Step 7a ships no sweeper: a row orphaned by a
+    crash stays ``reserved`` and counts against every limit until ``reserved_at`` leaves the rolling
+    24-hour window (the hourly slot frees after 1 hour). A stale-reservation sweeper is tracked for
+    Step 7b, before any caller reserves.
   - An investigation can reserve its planned calls up front against the 24h total, band, and
     exploration share (``reserve_planned_calls``), then claim hourly slots one call at a time
     (``claim_hourly_slot``), waiting when the Denver daytime hour is full.

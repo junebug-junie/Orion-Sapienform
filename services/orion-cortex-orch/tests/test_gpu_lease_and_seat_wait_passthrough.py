@@ -89,6 +89,23 @@ def test_orch_verb_rpc_timeout_extends_for_seat_wait_and_stays_unchanged_without
     assert effective_verb_rpc_timeout_sec(default_max) == pytest.approx(60.0 + 900.0 + 30.0)
 
 
+def test_orch_plan_floor_outlives_a_long_step_gateway_rpc_under_seat_wait():
+    """A 600 s step under a 900 s seat wait: exec waits 600+900+15; orch must wait longer."""
+    from app.orchestrator import build_plan_request, effective_verb_rpc_timeout_sec, plan_rpc_timeout_floor_sec
+
+    req = _client_req(gateway_pool_wait_sec=900.0)
+    plan_request = build_plan_request(req, "corr-floor")
+    for step in plan_request.plan.steps:
+        step.timeout_ms = 600000
+    floor = plan_rpc_timeout_floor_sec(plan_request)
+    exec_step_rpc = 600.0 + 900.0 + 15.0
+    assert floor is not None and floor > exec_step_rpc
+    assert floor > effective_verb_rpc_timeout_sec(req)
+
+    plain = build_plan_request(_client_req(), "corr-plain")
+    assert plan_rpc_timeout_floor_sec(plain) is None
+
+
 def test_end_to_end_contract_orch_to_exec_to_gateway_parsers():
     """Caller CortexClientRequest -> orch build_plan_request -> JSON wire -> CortexExecRequestPayload
     -> cortex-exec build_exec_ctx + call_step_services -> gateway gpu_lease_from_options & caller_pool_wait_sec."""

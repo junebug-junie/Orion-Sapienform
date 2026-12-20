@@ -290,6 +290,33 @@ def effective_verb_rpc_timeout_sec(req: CortexClientRequest, *, default_timeout_
     return max(base_timeout, read_budget + seat_wait + 2.0 * POOL_WAIT_RPC_MARGIN_SEC)
 
 
+def plan_rpc_timeout_floor_sec(plan_request: PlanExecutionRequest) -> float | None:
+    """Least orch -> exec RPC wait that outlives every step's own gateway RPC under a seat wait.
+
+    cortex-exec waits ``max(step_timeout, gateway_read) + seat_wait + margin`` per LLM step
+    (``_llm_rpc_timeout_sec`` in services/orion-cortex-exec/app/executor.py). A step whose own
+    timeout is long (compactor digests run 600 s) would otherwise outlast the request-level wait,
+    so orch would give up while the model call still runs. Returns None without a seat wait.
+    """
+    seat_wait = plan_request.gateway_pool_wait_sec
+    if seat_wait is None:
+        return None
+    extra = plan_request.args.extra if isinstance(plan_request.args.extra, dict) else {}
+    opts = extra.get("options") if isinstance(extra.get("options"), dict) else {}
+    raw_read = opts.get("gateway_read_timeout_sec")
+    caller_read = (
+        float(raw_read)
+        if isinstance(raw_read, (int, float)) and not isinstance(raw_read, bool) and float(raw_read) > 0
+        else None
+    )
+    worst = 0.0
+    for step in plan_request.plan.steps:
+        step_timeout = float(step.timeout_ms or 60000) / 1000.0
+        read = caller_read if caller_read is not None else max(45.0, min(step_timeout - 5.0, 900.0))
+        worst = max(worst, max(step_timeout, read) + float(seat_wait) + POOL_WAIT_RPC_MARGIN_SEC)
+    return worst + POOL_WAIT_RPC_MARGIN_SEC
+
+
 def _plan_args(req: CortexClientRequest, correlation_id: str) -> PlanExecutionArgs:
     recall: RecallDirective = req.recall
     diagnostic = _diagnostic_enabled(req)
@@ -592,6 +619,9 @@ async def call_verb_runtime(
     )
 
     plan_request = build_plan_request(client_request, correlation_id, router_metadata=router_metadata)
+    plan_floor = plan_rpc_timeout_floor_sec(plan_request)
+    if plan_floor is not None and plan_floor > float(timeout_sec):
+        timeout_sec = plan_floor
     trace_id = (trace or {}).get("trace_id") or getattr(client_request.context, "trace_id", None) or correlation_id
     mode_s = str(client_request.mode or "")
     verb_s = str(client_request.verb or plan_request.plan.verb_name or "")

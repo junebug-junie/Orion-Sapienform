@@ -309,6 +309,25 @@ def test_a2_three_hop_acceptance_check_without_live_uuid_orion_or_juniper_hubs()
         warn_rep = hub_only.within_hops_excluding_hubs(triplet, max_hops=3)
     assert warn_rep.matched_hubs_in_graph == 0
 
+    # Calling with an explicitly-passed EMPTY hub set (e.g. load_hub_refs after person.role drift)
+    # MUST fail closed on a non-empty graph unless allow_empty_hubs=True is set explicitly.
+    with pytest.warns(UserWarning, match="hub_nodes is empty"):
+        empty_hub_rep = hub_only.within_hops_excluding_hubs(triplet, max_hops=3, hub_nodes=frozenset())
+    assert empty_hub_rep.passed is False
+    assert empty_hub_rep.reason == "empty_hub_set"
+    assert empty_hub_rep.excluded_hubs_count == 0
+    assert empty_hub_rep.matched_hubs_in_graph == 0
+
+    opt_in_rep = hub_only.within_hops_excluding_hubs(
+        triplet, max_hops=3, hub_nodes=frozenset(), allow_empty_hubs=True
+    )
+    assert opt_in_rep.passed is True
+
+    # Explicitly-passed non-empty hub_nodes matching 0 graph nodes also warns (no silent drift)
+    with pytest.warns(UserWarning, match="hub_nodes matched 0 nodes"):
+        drift_rep = hub_only.within_hops_excluding_hubs(triplet, max_hops=3, hub_nodes={"referent:missing"})
+    assert drift_rep.matched_hubs_in_graph == 0
+
     # Excluded nodes also reject start == goal
     assert g.weighted_distance(orion_ref, orion_ref, excluded_nodes=live_hubs) is None
     assert g.weighted_distance("dream_day:2026-12-20", "dream_day:2026-12-20", excluded_nodes=live_hubs).hops == 0

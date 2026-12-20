@@ -174,6 +174,9 @@ Not applicable: no Dockerfile, `docker-compose.yml`, service requirements, or ru
   - Fix: Added `falkor_memory_bytes_reader(client)` (reads Redis `INFO memory` `used_memory_rss` / `used_memory`) and required a memory reader whenever `rebuild=True` (raises `ValueError` before running any Cypher if unavailable).
   - Evidence: `test_safe_rebuild_never_prunes_on_mid_batch_error_or_memory_error_or_empty_input` and `test_falkor_memory_bytes_reader_uses_redis_info_memory` in `orion/experience_graph/tests/test_projection.py`.
 - Finding (Orion Round 2, Q1, Q2, Q3, Q6, Q7): Clarified unordered/kind-blind PMI pair-key intent in `weights.py`, filed follow-up issues #5567 (wire `act_links` writer/pruner + `experience_use` act-id join) and #5568 (wire PMI + FalkorDB sync with live `basis="pmi"` acceptance check), locked post-apply live SQL verification queries onto issue #5566, and corrected the silent-organ live census below (`orion.watch_choice` and `actions.daily_metacog` have 0 live rows; `thought.dream_hop` has 309 live rows).
+- Finding (Orion Round 3, Q1, Q2, Q3):
+  - Fix: Made `within_hops_excluding_hubs` fail closed (`passed=False, reason="empty_hub_set"` + `UserWarning`) when an explicitly passed `hub_nodes` is empty on a non-empty graph (unless `allow_empty_hubs=True`) and warn whenever any non-empty `hub_nodes` matches 0 nodes; documented single-writer serialization + R31 server-wide `used_memory_rss` contract in `projection.py` and locked advisory-lock serialization onto issue #5568 and blind-gate drop-count reporting (counts only, split by reason) onto issues #5566 and #5567.
+  - Evidence: `test_a2_three_hop_acceptance_check_without_live_uuid_orion_or_juniper_hubs` in `orion/experience_graph/tests/test_weights.py`.
 
 ## Restart required
 

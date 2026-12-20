@@ -200,7 +200,13 @@ def sync_edges_to_falkor(
     input with ``rebuild=True`` fails closed without pruning.
     When ``rebuild=True``, R31 resident-memory monitoring is mandatory: callers must pass
     ``memory_bytes_fn`` OR pass a client exposing Redis ``INFO memory`` (``falkor_memory_bytes_reader``),
-    otherwise ``ValueError`` is raised before any query executes.
+    otherwise ``ValueError`` is raised before any query executes. Per R31, resident memory is
+    measured server-wide (``used_memory_rss`` on ``orion-athena-falkordb`` because per-graph memory
+    reads are unavailable); if a concurrent growth spike trips ``MemoryError``, pruning is skipped
+    so no existing rows are deleted.
+    Concurrency contract: ``sync_edges_to_falkor`` is NOT self-locking. Callers running periodic
+    rebuilds MUST serialize syncs (e.g. a Postgres advisory lock or single scheduled writer) so two
+    runs never interleave distinct ``sync_generation`` tokens and prune each other's rows.
     Raises ``ValueError`` if ``graph_name`` (or the bound client) targets ``orion_substrate`` (R21).
     Raises ``MemoryError`` if resident memory growth exceeds ``max_memory_growth_bytes`` (R31).
     """

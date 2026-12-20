@@ -477,15 +477,19 @@ class ExperienceGraph:
         hub_nodes: Optional[Collection[str]] = None,
         excluded_hubs: Optional[Collection[str]] = None,
         hub_alpha: float = DEFAULT_HUB_ALPHA,
+        allow_empty_hubs: bool = False,
     ) -> HopCheckReport:
         """Check whether every pair in ``refs`` is connected within ``max_hops`` without touching hubs.
 
         Fails closed when fewer than 2 unique refs are supplied (never vacuously passes on empty
         inputs) and carries full pair and hub-match denominators in ``HopCheckReport``.
 
-        Pass ``hub_nodes=load_hub_refs(conn)`` against live Postgres data. If neither ``hub_nodes``
-        nor ``excluded_hubs`` is supplied and ``DEFAULT_HUB_NODES`` matches zero nodes in a non-empty
-        graph, emits a ``UserWarning`` so a vacuous slug-only exclusion is immediately visible.
+        Pass ``hub_nodes=load_hub_refs(conn)`` against live Postgres data. On a non-empty graph:
+          * An empty hub set fails closed (``passed=False, reason="empty_hub_set"``) unless
+            ``allow_empty_hubs=True`` is passed explicitly, so role/status drift in ``public.person``
+            cannot turn hub exclusion into a vacuous pass.
+          * A non-empty hub set matching zero nodes in the graph emits a ``UserWarning`` (both for
+            ``DEFAULT_HUB_NODES`` and for caller-supplied ``hub_nodes``).
         """
         if hub_nodes is not None and excluded_hubs is not None:
             raise ValueError("pass either hub_nodes or excluded_hubs, not both")
@@ -495,16 +499,34 @@ class ExperienceGraph:
             if using_defaults
             else (hub_nodes if hub_nodes is not None else excluded_hubs or ())
         )
+        unique = list(dict.fromkeys(refs))
         matched_hubs = sum(1 for h in effective_hubs if h in self.adj)
-        if using_defaults and matched_hubs == 0 and len(self.adj) > 0:
+        if len(self.adj) > 0 and len(effective_hubs) == 0 and not allow_empty_hubs:
             warnings.warn(
-                "within_hops_excluding_hubs: DEFAULT_HUB_NODES matched 0 nodes in graph; "
+                "within_hops_excluding_hubs: hub_nodes is empty on a non-empty graph; "
+                "failing closed (check public.person role/status drift or pass allow_empty_hubs=True)",
+                UserWarning,
+                stacklevel=2,
+            )
+            return HopCheckReport(
+                refs_count=len(unique),
+                pairs_checked=0,
+                pairs_within_hops=0,
+                max_hops=max_hops,
+                excluded_hubs_count=0,
+                matched_hubs_in_graph=0,
+                passed=False,
+                reason="empty_hub_set",
+            )
+        if len(self.adj) > 0 and len(effective_hubs) > 0 and matched_hubs == 0:
+            label = "DEFAULT_HUB_NODES" if using_defaults else "hub_nodes"
+            warnings.warn(
+                f"within_hops_excluding_hubs: {label} matched 0 nodes in graph; "
                 "pass hub_nodes=load_hub_refs(conn) for live person/referent UUID hubs",
                 UserWarning,
                 stacklevel=2,
             )
 
-        unique = list(dict.fromkeys(refs))
         if max_hops <= 0:
             return HopCheckReport(
                 refs_count=len(unique),

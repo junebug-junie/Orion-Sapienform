@@ -547,6 +547,9 @@ services:
       - service: orion-hub
         privileges: [UPDATE, SELECT]
         ref: services/orion-hub/scripts/orion_day_mailer.py
+    - name: public.orion_project_session
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-durable-runs/app/project_session_store.py
     - name: public.personality_choice
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/personality_store.py

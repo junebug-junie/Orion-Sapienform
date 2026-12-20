@@ -317,7 +317,8 @@ class IntentionDesk:
                  durable_runs_url: str = "", now_reader: Callable[..., Any] | None = None,
                  chore_redis_provider: Callable[[], Any] | None = None,
                  notify_provider: Callable[[], Any] | None = None,
-                 chore_event_writer: Callable[..., bool] | None = None) -> None:
+                 chore_event_writer: Callable[..., bool] | None = None,
+                 session_starter: Callable[..., Any] | None = None) -> None:
         self._pool_provider = pool_provider
         self.durable = durable
         self._outreach_provider = outreach_provider
@@ -327,6 +328,7 @@ class IntentionDesk:
         self._chore_redis_provider = chore_redis_provider
         self._notify_provider = notify_provider
         self._chore_event_writer = chore_event_writer
+        self._session_starter = session_starter
         self._locks: dict[str, asyncio.Lock] = {}
         # run_id -> the ``published`` answer already given (no second send or write in this process).
         self._published: dict[str, IntentionDeliverResultV1] = {}
@@ -401,6 +403,13 @@ class IntentionDesk:
         if src.source == "chore":
             read_chore_now(self._durable_runs_url, issue=int(src.route_target or 0),
                            citing_ref=f"correlation:{order.correlation_id}")
+        if src.source == "project_step" and src.needs_hecate:
+            pid = _project_id_from_quote(src.quote_ref) or project_step_adapter.project_id(order.event_ref)
+            sess_status, sess_detail = await self._start_hecate_session(order, pid)
+            if sess_status == "refused":
+                return self._result(order, "refused", src=src, detail=sess_detail or "hecate session refused")
+            if sess_status == "unavailable":
+                return self._result(order, "unavailable", src=src, detail=sess_detail or "hecate session unavailable")
         head_before, head_ok = self._remember_project_step(order, src)
         lived = self._read_project_now(order, src)
         if src.source == "project_step":
@@ -459,6 +468,41 @@ class IntentionDesk:
         if "detail" in kw and kw["detail"]:
             kw["detail"] = _clip(kw["detail"])
         return IntentionDeliverResultV1(concern_id=req.concern_id, status=status, **kw)
+
+    async def _start_hecate_session(self, order: IntentionOrderV1, project_id: str) -> tuple[str, Optional[str]]:
+        """Check weekly budget + strict cabinet heat and open/reuse a hecate session in durable-runs."""
+        payload = {
+            "project_id": project_id,
+            "concern_id": order.concern_id,
+            "correlation_id": order.correlation_id,
+            "run_id": order.run_id,
+        }
+        if self._session_starter is not None:
+            res = await self._session_starter(payload)
+            if isinstance(res, Mapping):
+                return str(res.get("status") or "unavailable"), res.get("detail")
+            return "unavailable", "invalid session_starter response"
+        if not self._durable_runs_url:
+            return "unavailable", "durable_runs_url_unset"
+        import json as _json
+        from urllib.error import HTTPError, URLError
+        from urllib.request import Request, urlopen
+
+        def _post() -> tuple[str, Optional[str]]:
+            url = f"{self._durable_runs_url.rstrip('/')}/project-sessions/start"
+            req = Request(url, data=_json.dumps(payload).encode("utf-8"),
+                          headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                with urlopen(req, timeout=10.0) as resp:
+                    data = _json.loads(resp.read().decode("utf-8"))
+                return str(data.get("status") or "unavailable"), data.get("detail")
+            except HTTPError as exc:
+                body = exc.read().decode("utf-8", errors="replace")[:300]
+                return ("refused" if 400 <= exc.code < 500 else "unavailable"), f"http_{exc.code}: {body}"
+            except (URLError, OSError, ValueError) as exc:
+                return "unavailable", f"project_session_start: {type(exc).__name__}: {exc}"
+
+        return await asyncio.to_thread(_post)
 
     def _remember_project_step(self, order: IntentionOrderV1,
                                src: IntentionSourceV1) -> tuple[Optional[str], Optional[bool]]:
@@ -1004,7 +1048,8 @@ def build_carry_request(order: IntentionOrderV1, src: IntentionSourceV1, *,
         # and a shed that names only background can drop it. A chore keeps system. A promise and a
         # project step stay background.
         admission=ResourceRequirementV1(
-            preferred_lane="agent", resource="llm.route.agent",
+            preferred_lane="agent-deep" if (src.source == "project_step" and src.needs_hecate) else "agent",
+            resource="llm.route.agent-deep" if (src.source == "project_step" and src.needs_hecate) else "llm.route.agent",
             priority="system" if src.source == "chore" else "background",
             deadline_at=src.horizon_at),
     )

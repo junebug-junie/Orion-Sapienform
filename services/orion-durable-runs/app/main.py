@@ -72,6 +72,8 @@ _agenda_recorder_task: asyncio.Task | None = None
 surprise_nudge: Any = None  # app.prime_presence.SurpriseNudge: tells Prime a surprise was stored
 rhythm_measure: Any = None  # app.rhythm_measure_loop.RhythmMeasureLoop while the service is enabled
 _rhythm_measure_task: asyncio.Task | None = None
+project_sessions: Any = None  # app.project_session_loop.ProjectSessionLoop while ORION_HECATE_PROJECT_SESSIONS_ENABLED
+_project_sessions_task: asyncio.Task | None = None
 situation: Any = None
 temporal_self: Any = None
 claude_limits: Any = None   # app.physiology_store.ClaudeLimitCache while the physiology node runs
@@ -768,6 +770,7 @@ async def lifespan(app: FastAPI):
     global checkpoint_prune, _checkpoint_prune_task
     global core_pages, _core_pages_task, _market_refresh_task
     global rhythm_measure, _rhythm_measure_task
+    global project_sessions, _project_sessions_task
     global experience_graph, _experience_graph_task
     global presence_recorder, _presence_recorder_task, surprise_nudge, agenda_recorder, _agenda_recorder_task
     from app.runner import DurableRunner
@@ -954,6 +957,46 @@ async def lifespan(app: FastAPI):
 
                 dream_day = DreamDayTicker(settings=_settings, pool=admission.pool, submit=admission.submit)
                 _dream_day_task = asyncio.create_task(dream_day.run_forever(_stop))
+        if _settings.hecate_project_sessions_enabled:
+            from app.project_session_loop import ProjectSessionLoop
+            from app.project_session_store import ProjectSessionStore
+            from orion.gpu_pool.placement import fetch_pool_state
+            from orion.projects.hecate_session import HECATE_LANE, load_config
+
+            async def _fetch_pool() -> Any:
+                if rpc_bus is None:
+                    return None
+                try:
+                    return await fetch_pool_state(rpc_bus, source=_settings.service_name, timeout_sec=2.0)
+                except Exception:  # noqa: BLE001
+                    return None
+
+            async def _probe_agent_deep() -> bool:
+                pool_st = await _fetch_pool()
+                if not isinstance(pool_st, dict):
+                    return False
+                for role in pool_st.get("roles") or ():
+                    if isinstance(role, dict) and role.get("role") == HECATE_LANE:
+                        return str(role.get("status") or "").lower() in ("live", "ready", "ok", "up")
+                return False
+
+            async def _run_status(run_id: str) -> Optional[str]:
+                if admission is None:
+                    return None
+                rec = await admission.get_run(run_id)
+                return str(rec.get("status") or "") if isinstance(rec, dict) else None
+
+            project_sessions = ProjectSessionLoop(
+                store=ProjectSessionStore(lambda: _checkpointer_cm),
+                redis_of=lambda: rpc_bus.redis if rpc_bus is not None else None,
+                pool_state_fetcher=_fetch_pool,
+                model_prober=_probe_agent_deep,
+                run_status_reader=_run_status,
+                cfg=load_config(_settings.hecate_project_sessions_config_path),
+                tick_sec=_settings.hecate_project_sessions_tick_sec,
+            )
+            _project_sessions_task = asyncio.create_task(
+                project_sessions.run_forever(_stop), name="project-sessions")
         if _settings.orion_bus_enabled:
             patterns = [_settings.request_channel, RESOURCE_EVENT_CHANNEL]
             if admission is not None:
@@ -997,6 +1040,8 @@ async def lifespan(app: FastAPI):
             _reminiscence_task.cancel()
         if _dream_day_task is not None:
             _dream_day_task.cancel()
+        if _project_sessions_task is not None:
+            _project_sessions_task.cancel()
         if _rhythm_measure_task is not None:
             _rhythm_measure_task.cancel()
         if _experience_graph_task is not None:
@@ -1060,6 +1105,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="orion-durable-runs", lifespan=lifespan)
 app.include_router(rhythm_router)
+from app.project_session_loop import build_project_session_router
+app.include_router(build_project_session_router(lambda: project_sessions))
 
 
 @app.get("/health")
@@ -1096,6 +1143,7 @@ async def health() -> dict[str, Any]:
         "surprise_nudge": ({"sent": surprise_nudge.sent, "last_error": surprise_nudge.last_error}
                            if surprise_nudge is not None else None),
         "rhythm_measure": rhythm_measure.health() if rhythm_measure is not None else None,
+        "project_sessions": project_sessions.health() if project_sessions is not None else None,
         # Core memory pages: the last page:juniper fold tick (decision, version, check; no text). Kept as
         # its own key so existing readers of /health see the same shape.
         "core_page_fold": core_pages["juniper"].health() if "juniper" in core_pages else None,

@@ -1,0 +1,368 @@
+"""Periodic loop and HTTP routes for Hecate project sessions in ``orion-durable-runs``.
+
+Owns ``orion_project_session`` writes, wake/ready tracking, heat & closet sampling,
+150-minute step cutoff, 180-minute end time, closing lease check, and Juniper notifications.
+All timers live in Postgres, so restarts never lose a session's end time or closing clock.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Mapping, Optional
+
+from fastapi import APIRouter, HTTPException
+
+from orion.projects.hecate_session import (
+    HECATE_HOST,
+    HECATE_LANE,
+    SessionObservation,
+    advance_session,
+    budget_refusal,
+    check_start_heat,
+    compute_weekly_budget,
+    load_config,
+    plan_has_next_step,
+)
+from orion.rest_mode.state import host_of, status_of
+from orion.rest_mode.store import RestReader
+from orion.schemas.orion_project_session import (
+    HecateSessionBudgetV1,
+    HecateSessionConfigV1,
+    OrionProjectSessionV1,
+    ProjectSessionStartRequestV1,
+    ProjectSessionStartResultV1,
+)
+from orion.schemas.rest_mode import RestModeStateV1
+
+logger = logging.getLogger("orion-durable-runs.project_sessions")
+
+EQUILIBRIUM_STATE_KEY = "equilibrium:state"
+
+
+def _parse_iso(raw: Any) -> Optional[datetime]:
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+async def read_hecate_heartbeat(redis: Any) -> Optional[datetime]:
+    """Newest heartbeat timestamp for ``hecate`` from ``equilibrium:state``."""
+    if redis is None:
+        return None
+    try:
+        raw = await asyncio.wait_for(redis.hgetall(EQUILIBRIUM_STATE_KEY), timeout=2.0)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("project_session_heartbeat_read_failed err=%s", type(exc).__name__)
+        return None
+    newest: Optional[datetime] = None
+    for val in (raw or {}).values():
+        try:
+            text = val.decode("utf-8") if isinstance(val, (bytes, bytearray)) else str(val)
+            entry = json.loads(text)
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(entry, Mapping):
+            continue
+        if host_of(entry.get("node")) != HECATE_HOST:
+            continue
+        ts = _parse_iso(entry.get("last_seen") or entry.get("timestamp") or entry.get("ts"))
+        if ts is not None and (newest is None or ts > newest):
+            newest = ts
+    return newest
+
+
+def read_plan_text(workdir: Optional[str]) -> Optional[str]:
+    if not workdir:
+        return None
+    p = Path(workdir) / "PLAN.md"
+    try:
+        return p.read_text(encoding="utf-8") if p.is_file() else None
+    except OSError:
+        return None
+
+
+class ProjectSessionLoop:
+    """Drives active ``orion_project_session`` rows on a fixed cadence."""
+
+    def __init__(
+        self,
+        *,
+        store: Any,
+        redis_of: Callable[[], Any],
+        pool_state_fetcher: Callable[[], Awaitable[Optional[Mapping[str, Any]]]],
+        model_prober: Optional[Callable[[], Awaitable[bool]]] = None,
+        step_dispatcher: Optional[Callable[[OrionProjectSessionV1], Awaitable[Optional[str]]]] = None,
+        run_status_reader: Optional[Callable[[str], Awaitable[Optional[str]]]] = None,
+        rest_marker: Optional[Callable[[bool], Awaitable[None]]] = None,
+        shutdown_fn: Optional[Callable[[OrionProjectSessionV1], Awaitable[None]]] = None,
+        notifier: Optional[Callable[[str, str], Awaitable[bool]]] = None,
+        clock: Callable[[], datetime] | None = None,
+        cfg: Optional[HecateSessionConfigV1] = None,
+        tick_sec: float = 30.0,
+    ) -> None:
+        self._store = store
+        self._redis_of = redis_of
+        self._pool_state_fetcher = pool_state_fetcher
+        self._model_prober = model_prober
+        self._step_dispatcher = step_dispatcher
+        self._run_status_reader = run_status_reader
+        self._rest_marker = rest_marker
+        self._shutdown_fn = shutdown_fn
+        self._notifier = notifier
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._cfg = cfg or load_config()
+        self._tick_sec = tick_sec
+        self._rest_reader = RestReader()
+        self._last_tick_at: Optional[datetime] = None
+        self._last_active_count: int = 0
+        self._last_error: Optional[str] = None
+
+    def health(self) -> dict[str, Any]:
+        return {
+            "last_tick_at": self._last_tick_at.isoformat() if self._last_tick_at else None,
+            "active_sessions": self._last_active_count,
+            "last_error": self._last_error,
+            "limits": {
+                "max_sessions_per_window": self._cfg.max_sessions_per_window,
+                "window_days": self._cfg.window_days,
+                "max_session_minutes": self._cfg.max_session_minutes,
+                "step_cutoff_minutes": self._cfg.step_cutoff_minutes,
+            },
+        }
+
+    async def budget(self) -> HecateSessionBudgetV1:
+        now = self._clock()
+        since = now - timedelta(days=self._cfg.window_days)
+        recent = await self._store.list_recent(since=since)
+        return compute_weekly_budget(recent, now=now, cfg=self._cfg)
+
+    async def start_session(self, req: ProjectSessionStartRequestV1) -> ProjectSessionStartResultV1:
+        """Check weekly budget + strict cabinet heat, then reuse or open an ``orion_project_session``."""
+        now = self._clock()
+        try:
+            existing = await self._store.active_for_project(req.project_id)
+            budget = await self.budget()
+        except Exception as exc:  # noqa: BLE001
+            return ProjectSessionStartResultV1(
+                ok=False, status="unavailable", detail=f"store: {type(exc).__name__}: {exc}"
+            )
+
+        if existing is not None:
+            if req.run_id and not existing.active_run_id:
+                existing = existing.model_copy(update={"active_run_id": req.run_id, "updated_at": now})
+                await self._store.save(existing)
+            return ProjectSessionStartResultV1(
+                ok=True,
+                status="reused",
+                session_id=existing.session_id,
+                state=existing.state,
+                budget=budget,
+            )
+
+        refusal = budget_refusal(budget, self._cfg)
+        if refusal is not None:
+            return ProjectSessionStartResultV1(
+                ok=False, status="refused", detail=refusal, budget=budget
+            )
+
+        prev_state, temp_c, age_sec = await self._store.read_cabinet_heat(
+            now=now, max_age_sec=self._cfg.max_reading_age_sec
+        )
+        heat_ok, heat_verdict = check_start_heat(
+            temp_c=temp_c,
+            age_sec=age_sec,
+            previous_state=prev_state,
+            now=now,
+            cfg=self._cfg,
+        )
+        if not heat_ok:
+            return ProjectSessionStartResultV1(
+                ok=False,
+                status="refused",
+                detail=f"hecate session refused by thermal gate: {heat_verdict.reason}",
+                budget=budget,
+            )
+
+        session = OrionProjectSessionV1(
+            project_id=req.project_id,
+            concern_id=req.concern_id,
+            correlation_id=req.correlation_id,
+            state="asked",
+            asked_at=now,
+            active_run_id=req.run_id,
+            updated_at=now,
+        )
+        await self._store.insert(session)
+        if self._notifier is not None:
+            await self._notifier(
+                f"Hecate session requested ({session.session_id})",
+                f"Project {req.project_id} opened a hecate session (part 3: Juniper powers hecate on/off). "
+                f"Weekly allowance remaining before this session: "
+                f"{budget.sessions_left}/{budget.sessions_max} sessions.",
+            )
+        return ProjectSessionStartResultV1(
+            ok=True,
+            status="opened",
+            session_id=session.session_id,
+            state=session.state,
+            budget=budget,
+        )
+
+    async def _probe_model(self) -> bool:
+        if self._model_prober is None:
+            return False
+        try:
+            return bool(await self._model_prober())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("project_session_model_probe_failed err=%s", type(exc).__name__)
+            return False
+
+    async def _active_step_running(self, session: OrionProjectSessionV1) -> tuple[bool, OrionProjectSessionV1]:
+        if not session.active_run_id or self._run_status_reader is None:
+            return False, session
+        try:
+            status = await self._run_status_reader(session.active_run_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("project_session_run_status_failed run=%s err=%s", session.active_run_id, type(exc).__name__)
+            return True, session
+        if status in ("completed", "failed", "cancelled", "abandoned"):
+            inc = 1 if status == "completed" else 0
+            return False, session.model_copy(
+                update={"active_run_id": None, "steps_run": session.steps_run + inc}
+            )
+        return True, session
+
+    async def tick_once(self) -> int:
+        """Advance every non-ended session once. Returns number of active sessions inspected."""
+        now = self._clock()
+        self._last_tick_at = now
+        try:
+            active = await self._store.list_active()
+        except Exception as exc:  # noqa: BLE001
+            self._last_error = f"{type(exc).__name__}: {exc}"
+            logger.warning("project_session_list_active_failed err=%s", self._last_error)
+            return 0
+        self._last_active_count = len(active)
+        self._last_error = None
+        if not active:
+            return 0
+
+        await self._rest_reader.refresh(self._redis_of)
+        rest_state: Optional[RestModeStateV1] = self._rest_reader.state
+        hecate_hb = await read_hecate_heartbeat(self._redis_of())
+        _, cab_temp, cab_age = await self._store.read_cabinet_heat(
+            now=now, max_age_sec=self._cfg.max_reading_age_sec
+        )
+        closet_temp = await self._store.read_closet_temp(
+            now=now, max_age_sec=self._cfg.max_reading_age_sec
+        )
+        pool_state = await self._pool_state_fetcher()
+        hecate_resting = status_of(rest_state, HECATE_HOST) == "resting"
+
+        for session in active:
+            try:
+                step_running, session = await self._active_step_running(session)
+                proj_status, workdir = await self._store.read_project_info(session.project_id)
+                has_next = plan_has_next_step(read_plan_text(workdir))
+                model_ready = False
+                if session.state in ("asked", "waking"):
+                    model_ready = await self._probe_model()
+
+                obs = SessionObservation(
+                    hecate_heartbeat_at=hecate_hb,
+                    model_ready=model_ready,
+                    cabinet_temp_c=cab_temp,
+                    cabinet_age_sec=cab_age,
+                    closet_temp_c=closet_temp,
+                    rest_state=rest_state,
+                    pool_state=pool_state,
+                    hecate_marked_resting=hecate_resting,
+                    active_step_running=step_running,
+                    project_status=proj_status,
+                    plan_has_next_step=has_next,
+                )
+                updated, actions = advance_session(session, obs, now=now, cfg=self._cfg)
+
+                for action in actions:
+                    if action.kind == "dispatch_step" and self._step_dispatcher is not None:
+                        run_id = await self._step_dispatcher(updated)
+                        if run_id:
+                            updated = updated.model_copy(update={"active_run_id": run_id})
+                    elif action.kind == "mark_resting" and self._rest_marker is not None:
+                        await self._rest_marker(True)
+                    elif action.kind == "clear_resting" and self._rest_marker is not None:
+                        await self._rest_marker(False)
+                    elif action.kind == "shutdown_hecate" and self._shutdown_fn is not None:
+                        await self._shutdown_fn(updated)
+                    elif action.kind == "notify_juniper" and self._notifier is not None:
+                        sent = await self._notifier(
+                            f"Hecate session {updated.session_id} ({updated.state})",
+                            action.detail,
+                        )
+                        if sent:
+                            updated = updated.model_copy(update={"notified_juniper_at": now})
+
+                await self._store.save(updated)
+            except Exception as exc:  # noqa: BLE001
+                self._last_error = f"{type(exc).__name__}: {exc}"
+                logger.warning("project_session_tick_failed session=%s err=%s", session.session_id, self._last_error)
+
+        return len(active)
+
+    async def run_forever(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            await self.tick_once()
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=self._tick_sec)
+            except asyncio.TimeoutError:
+                pass
+
+
+def build_project_session_router(loop_provider: Callable[[], Optional[ProjectSessionLoop]]) -> APIRouter:
+    router = APIRouter(prefix="/project-sessions", tags=["project-sessions"])
+
+    @router.post("/start", response_model=ProjectSessionStartResultV1)
+    async def start_project_session(req: ProjectSessionStartRequestV1) -> ProjectSessionStartResultV1:
+        loop = loop_provider()
+        if loop is None:
+            return ProjectSessionStartResultV1(
+                ok=False, status="unavailable", detail="project_sessions_not_started"
+            )
+        return await loop.start_session(req)
+
+    @router.get("/budget", response_model=HecateSessionBudgetV1)
+    async def get_project_session_budget() -> HecateSessionBudgetV1:
+        loop = loop_provider()
+        if loop is None:
+            raise HTTPException(status_code=503, detail="project_sessions_not_started")
+        return await loop.budget()
+
+    @router.get("", response_model=list[OrionProjectSessionV1])
+    async def list_project_sessions(days: int = 7) -> list[OrionProjectSessionV1]:
+        loop = loop_provider()
+        if loop is None:
+            raise HTTPException(status_code=503, detail="project_sessions_not_started")
+        since = loop._clock() - timedelta(days=max(1, min(days, 90)))
+        return await loop._store.list_recent(since=since)
+
+    @router.get("/{session_id}", response_model=OrionProjectSessionV1)
+    async def get_project_session(session_id: str) -> OrionProjectSessionV1:
+        loop = loop_provider()
+        if loop is None:
+            raise HTTPException(status_code=503, detail="project_sessions_not_started")
+        row = await loop._store.get(session_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"session {session_id} not found")
+        return row
+
+    return router

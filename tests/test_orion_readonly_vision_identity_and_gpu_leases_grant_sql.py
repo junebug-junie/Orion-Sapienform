@@ -73,10 +73,55 @@ def _load_gate():
     return gate
 
 
-def _fake_read_with_readable(gate, readable: list[str]):
+def _throwaway_connection():
+    """A connection to the throwaway Postgres, checked on the database it really opened.
+
+    The URI alone is not proof (Orion's review of PR #5586, question 7): an alias or another port can reach
+    the live database. current_database() on the open connection is what decides.
+    """
+    uri = os.environ.get("BLIND_ARM_GUARD_TEST_POSTGRES_URI")
+    if not uri:
+        if os.environ.get("GITHUB_WORKFLOW") == "orion_readonly blind-arm guard":
+            pytest.fail("the workflow lost BLIND_ARM_GUARD_TEST_POSTGRES_URI")
+        pytest.skip("no throwaway Postgres")
+    import psycopg2
+
+    conn = psycopg2.connect(uri)
+    with conn.cursor() as cur:
+        cur.execute("SELECT current_database(), current_user")
+        database, user = cur.fetchone()
+    conn.rollback()
+    if database == "conjourney":
+        conn.close()
+        pytest.fail(f"refusing to run a throwaway Postgres test against live conjourney (connected as {user})")
+    return conn
+
+
+def _pg_reader(conn):
+    """The gate's own SQL text, run on the throwaway database. Prints rows the way psql -At does."""
+    def cell(value) -> str:
+        if value is None:
+            return ""
+        if isinstance(value, bool):
+            return "t" if value else "f"
+        return str(value)
+
+    def read(query: str) -> list[str]:
+        with conn.cursor() as cur:
+            cur.execute(query)
+            rows = cur.fetchall() if cur.description else []
+        lines = ["|".join(cell(v) for v in row) for row in rows]
+        return [line.strip() for line in lines if line.strip()]
+
+    return read
+
+
+def _fake_read_with_readable(gate, readable: list[str], naming_shape: str = "ok"):
     def fake_read(query: str) -> list[str]:
         if query == gate.READABLE_SQL:
             return readable
+        if query == gate.NAMING_VIEW_SQL:
+            return [naming_shape]
         if "information_schema.columns" in query and "arm_propensities" in query:
             return []
         if "atttypid IN ('json'" in query and "quote_ident" in query:
@@ -123,18 +168,90 @@ def test_the_live_gate_checks_the_naming_file_forward() -> None:
     assert found == [("grant_missing", f"orion_readonly cannot read orion_scope.vision_naming_answer ({NAMING.name})")]
 
 
+def test_the_gate_pins_the_naming_view_to_the_file_columns() -> None:
+    gate = _load_gate()
+    body = "\n".join(line.split("--", 1)[0] for line in NAMING.read_text().splitlines())
+    select = re.search(r"CREATE OR REPLACE VIEW orion_scope\.vision_naming_answer AS\s+SELECT(.*?)FROM", body, re.S).group(1)
+    assert gate.NAMING_VIEW_COLUMNS == ",".join(c.strip() for c in select.split(","))
+    all_granted = {r for f in gate.GRANT_FILES for r in gate.granted_relations(f.read_text())}
+    sweep = lambda _s, full=False: (True, ["#rows|0"])
+    found = gate.problems(_fake_read_with_readable(gate, sorted(all_granted), naming_shape="answer_detail"),
+                          sweep, named=all_granted)
+    assert found == [("naming_view", "the live orion_scope.vision_naming_answer is not what its grant file says "
+                                     "(answer_detail)")]
+
+
+def test_the_gate_end_to_end_on_throwaway_postgres_catches_revoke_reshape_and_drop() -> None:
+    """The gate's real problems() and its real SQL against a real database (Orion's review of PR #5586, q3, q4).
+
+    Only the content sweep is stubbed (it shells out to psql per column). Other grant files' relations do not
+    exist here, so only findings about the naming view are compared.
+    """
+    conn = _throwaway_connection()
+    conn.autocommit = True
+    gate = _load_gate()
+    read = _pg_reader(conn)
+    sweep = lambda _s, full=False: (True, ["#rows|0"])
+    view = "orion_scope.vision_naming_answer"
+
+    def naming_findings() -> list[tuple[str, str]]:
+        return [p for p in gate.problems(read, sweep) if view in p[1]]
+
+    missing = ("grant_missing", f"orion_readonly cannot read {view} ({NAMING.name})")
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DO $$ BEGIN CREATE ROLE orion_readonly; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+            cur.execute(f"DROP VIEW IF EXISTS {view}")
+            cur.execute("DROP TABLE IF EXISTS public.orion_ask CASCADE")
+            cur.execute("""
+                CREATE TABLE public.orion_ask (
+                  ask_id text, asked_of text, question text, evidence_refs text, image_ref text,
+                  status text, answer text, answered_at text, applied_at text, created_at text,
+                  expires_at text, source_kind text, source_ref text, image_refs text, answer_detail text)
+            """)
+            for statement in _statements(NAMING.read_text()):
+                cur.execute(statement)
+        assert naming_findings() == []
+
+        with conn.cursor() as cur:
+            cur.execute(f"REVOKE SELECT ON {view} FROM orion_readonly")
+        assert missing in naming_findings()
+        with conn.cursor() as cur:
+            cur.execute(f"GRANT SELECT ON {view} TO orion_readonly")
+        assert naming_findings() == []
+
+        # A hand re-create that adds the picture-carrying column. CREATE OR REPLACE may append a column.
+        with conn.cursor() as cur:
+            cur.execute(f"""CREATE OR REPLACE VIEW {view} AS
+                SELECT ask_id, asked_of, source_kind, source_ref, status, answer,
+                       answered_at, applied_at, created_at, answer_detail
+                  FROM public.orion_ask WHERE source_kind LIKE 'vision_%'""")
+        assert naming_findings() == [("naming_view", f"the live {view} is not what its grant file says (columns)")]
+        # Same columns, but the vision-only filter is gone.
+        with conn.cursor() as cur:
+            cur.execute(f"DROP VIEW {view}")
+            cur.execute(f"""CREATE VIEW {view} AS
+                SELECT ask_id, asked_of, source_kind, source_ref, status, answer,
+                       answered_at, applied_at, created_at FROM public.orion_ask""")
+            cur.execute(f"GRANT SELECT ON {view} TO orion_readonly")
+        assert naming_findings() == [
+            ("naming_view", f"the live {view} is not what its grant file says (not vision cards only)")]
+
+        with conn.cursor() as cur:
+            cur.execute(f"DROP VIEW {view}")
+        assert naming_findings() == [missing]
+    finally:
+        with conn.cursor() as cur:
+            cur.execute(f"DROP VIEW IF EXISTS {view}")
+            cur.execute("DROP TABLE IF EXISTS public.orion_ask CASCADE")
+        conn.close()
+
+
 def test_the_real_files_on_throwaway_tables() -> None:
     """Applies each file twice to stand-in tables, then reads as orion_readonly: the views open, the tables and centroid do not."""
-    uri = os.environ.get("BLIND_ARM_GUARD_TEST_POSTGRES_URI")
-    if not uri:
-        if os.environ.get("GITHUB_WORKFLOW") == "orion_readonly blind-arm guard":
-            pytest.fail("the workflow lost BLIND_ARM_GUARD_TEST_POSTGRES_URI")
-        pytest.skip("no throwaway Postgres")
-    if "55432" in uri or "/conjourney" in uri:
-        pytest.fail("refusing to run throwaway Postgres test against live conjourney")
+    conn = _throwaway_connection()
     import psycopg2
 
-    conn = psycopg2.connect(uri)
     try:
         with conn.cursor() as cur:
             cur.execute("DO $$ BEGIN CREATE ROLE orion_readonly; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
@@ -170,16 +287,9 @@ def test_the_real_files_on_throwaway_tables() -> None:
 
 
 def test_the_naming_file_opens_vision_cards_and_leaves_the_table_closed() -> None:
-    uri = os.environ.get("BLIND_ARM_GUARD_TEST_POSTGRES_URI")
-    if not uri:
-        if os.environ.get("GITHUB_WORKFLOW") == "orion_readonly blind-arm guard":
-            pytest.fail("the workflow lost BLIND_ARM_GUARD_TEST_POSTGRES_URI")
-        pytest.skip("no throwaway Postgres")
-    if "55432" in uri or "/conjourney" in uri:
-        pytest.fail("refusing to run throwaway Postgres test against live conjourney")
+    conn = _throwaway_connection()
     import psycopg2
 
-    conn = psycopg2.connect(uri)
     try:
         with conn.cursor() as cur:
             cur.execute("DO $$ BEGIN CREATE ROLE orion_readonly; EXCEPTION WHEN duplicate_object THEN NULL; END $$")

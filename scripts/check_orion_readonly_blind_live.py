@@ -48,6 +48,8 @@ so the extra columns fall back to the paired path and the line still says ok.
 --grants skips that sweep and prints only a relation the role can read that no grant file names.
 Neither line is a failure.
 An orion_scope view orion_readonly cannot select does not count as showing its columns, and it fails the gate.
+Three live views are pinned by shape, not only by presence: bus_fallback_log_meta, personality_choice, and
+vision_naming_answer (its columns, vision cards only, no answer_detail or image ref; PR #5586).
 --line on a run that finishes (exit 0 or 1) always carries hidden=<n> uncovered=<n> retried=<n> assessed=<n>,
 on ok and on failed.
 The post-pull log stores that stdout as BLIND_GATE. That line is the record that those two queries ran,
@@ -327,6 +329,21 @@ SELECT CASE
                 WHERE b.key COLLATE "C" < a.key COLLATE "C") THEN 'option order'
   ELSE 'ok' END
 """
+# The camera-naming view (issues #5374, #5488). The forward check proves the view is readable, not what it shows
+# (Orion's review of PR #5586, question 2). This reads the live definition: its columns are the grant file's list,
+# it still keeps vision cards only, and it names neither answer_detail nor an image ref (both carry pictures).
+NAMING_VIEW = "orion_scope.vision_naming_answer"
+NAMING_VIEW_COLUMNS = "ask_id,asked_of,source_kind,source_ref,status,answer,answered_at,applied_at,created_at"
+NAMING_VIEW_SQL = (
+    "SELECT CASE "
+    "WHEN (SELECT string_agg(column_name, ',' ORDER BY ordinal_position) FROM information_schema.columns "
+    "WHERE table_schema = 'orion_scope' AND table_name = 'vision_naming_answer') "
+    f"IS DISTINCT FROM '{NAMING_VIEW_COLUMNS}' THEN 'columns' "
+    f"WHEN position('answer_detail' in pg_get_viewdef('{NAMING_VIEW}'::regclass, true)) > 0 THEN 'answer_detail' "
+    f"WHEN position('image_ref' in pg_get_viewdef('{NAMING_VIEW}'::regclass, true)) > 0 THEN 'image_ref' "
+    f"WHEN position('''vision_%''' in pg_get_viewdef('{NAMING_VIEW}'::regclass, true)) = 0 THEN 'not vision cards only' "
+    "ELSE 'ok' END"
+)
 # Marks hidden until a stored closing time (issue #5155): (relation never readable, the view that opens, its window).
 # One entry per table and column, so a harmless column of the same name elsewhere is not caught.
 BLIND_WINDOWS = (("public.experience_shown_shuffle.shuffled", "orion_scope.experience_shown_shuffle", "now_shuffle"),)
@@ -766,6 +783,11 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
         shape = read(CHOICE_VIEW_SQL)
         if shape != ["ok"]:
             out.append(("choice_view", f"the live {CHOICE_VIEW} is not what its grant file says "
+                                       f"({shape[0] if shape else 'none'})"))
+    if NAMING_VIEW in readable:
+        shape = read(NAMING_VIEW_SQL)
+        if shape != ["ok"]:
+            out.append(("naming_view", f"the live {NAMING_VIEW} is not what its grant file says "
                                        f"({shape[0] if shape else 'none'})"))
     for hidden, view, window in BLIND_WINDOWS:
         if hidden.rsplit(".", 1)[0] in readable:

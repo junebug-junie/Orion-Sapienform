@@ -89,31 +89,36 @@ def test_the_live_gate_checks_the_day_correction_file_forward() -> None:
     all_granted = {r for f in gate.GRANT_FILES for r in gate.granted_relations(f.read_text())}
     assert "orion_scope.orion_day_correction" in all_granted
     assert "public.orion_day_correction" not in all_granted
+
+    def make_fake_read(readable: list[str]):
+        def fake_read(query: str) -> list[str]:
+            if "information_schema.columns" in query and "arm_propensities" in query:
+                return []
+            if "atttypid IN ('json'" in query and "quote_ident" in query:
+                return []
+            if "pg_default_acl" in query:
+                return ["0"]
+            if "strip_arm_keys" in query:
+                return []
+            if "#scope_ungranted" in query:
+                return []
+            if "#hidden" in query or "#uncovered" in query or "#targetlist" in query:
+                return []
+            if "bus_fallback_log_meta" in query:
+                return ["ok"] if "pg_get_viewdef" in query else ["0"]
+            if "personality_choice" in query:
+                return ["ok"]
+            if "experience_blind_window" in query:
+                return ["closed|0|0"] if "'closed'" in query else ["open|0|0"]
+            return readable
+
+        return fake_read
+
+    sweep = lambda _s, full=False: (True, ["#rows|0"])
+    assert gate.problems(make_fake_read(sorted(all_granted)), sweep, named=all_granted) == []
     missing = sorted(all_granted - {"orion_scope.orion_day_correction"})
-
-    def fake_read(query: str) -> list[str]:
-        if "information_schema.columns" in query and "arm_propensities" in query:
-            return []
-        if "atttypid IN ('json'" in query and "quote_ident" in query:
-            return []
-        if "pg_default_acl" in query:
-            return ["0"]
-        if "strip_arm_keys" in query:
-            return []
-        if "#scope_ungranted" in query:
-            return []
-        if "#hidden" in query or "#uncovered" in query or "#targetlist" in query:
-            return []
-        if "bus_fallback_log_meta" in query:
-            return ["ok"] if "pg_get_viewdef" in query else ["0"]
-        if "personality_choice" in query:
-            return ["ok"]
-        if "experience_blind_window" in query:
-            return ["closed|0|0"] if "'closed'" in query else ["open|0|0"]
-        return missing
-
-    found = gate.problems(fake_read, lambda _s, full=False: (True, ["#rows|0"]), named=all_granted)
-    assert ("grant_missing", f"orion_readonly cannot read orion_scope.orion_day_correction ({SQL_PATH.name})") in found
+    found = gate.problems(make_fake_read(missing), sweep, named=all_granted)
+    assert found == [("grant_missing", f"orion_readonly cannot read orion_scope.orion_day_correction ({SQL_PATH.name})")]
 
 
 def test_the_day_correction_file_opens_the_view_and_leaves_the_table_and_internal_columns_closed() -> None:
@@ -123,6 +128,8 @@ def test_the_day_correction_file_opens_the_view_and_leaves_the_table_and_interna
         if os.environ.get("GITHUB_WORKFLOW") == "orion_readonly blind-arm guard":
             pytest.fail("the workflow lost BLIND_ARM_GUARD_TEST_POSTGRES_URI")
         pytest.skip("no throwaway Postgres")
+    if "55432" in uri or "/conjourney" in uri:
+        pytest.fail("BLIND_ARM_GUARD_TEST_POSTGRES_URI points at the live database")
     import psycopg2
 
     conn = psycopg2.connect(uri)
@@ -177,17 +184,21 @@ def test_the_day_correction_file_opens_the_view_and_leaves_the_table_and_interna
                 "corr-1",
                 True,
             )]
-            denied = [f"SELECT {col} FROM orion_scope.orion_day_correction" for col in HIDDEN_COLUMNS]
-            denied.append("SELECT 1 FROM public.orion_day_correction")
-            for query in denied:
+            for col in HIDDEN_COLUMNS:
                 cur.execute("SAVEPOINT d")
-                with pytest.raises(psycopg2.Error):
-                    cur.execute(query)
+                with pytest.raises(psycopg2.errors.UndefinedColumn):
+                    cur.execute(f"SELECT {col} FROM orion_scope.orion_day_correction")
                 cur.execute("ROLLBACK TO SAVEPOINT d")
+            cur.execute("SAVEPOINT d")
+            with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+                cur.execute("SELECT 1 FROM public.orion_day_correction")
+            cur.execute("ROLLBACK TO SAVEPOINT d")
     finally:
-        conn.rollback()
+        if not conn.autocommit:
+            conn.rollback()
         conn.autocommit = True
         with conn.cursor() as cur:
+            cur.execute("ROLLBACK")
             cur.execute("DROP VIEW IF EXISTS orion_scope.orion_day_correction")
             cur.execute("DROP TABLE IF EXISTS public.orion_day_correction CASCADE")
         conn.close()

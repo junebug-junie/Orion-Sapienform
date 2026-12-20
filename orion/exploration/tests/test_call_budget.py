@@ -618,3 +618,18 @@ def test_orion_readonly_view_and_durable_runs_grant_sql_shape() -> None:
     dr_path = REPO / "scripts/sql/2026-12-20_grant_orion_durable_runs_model_call_budget.sql"
     dr_sql = dr_path.read_text(encoding="utf-8")
     assert "GRANT SELECT, INSERT, UPDATE ON public.model_call_budget_event TO orion_durable_runs;" in dr_sql
+
+
+def test_refusals_emit_structured_log_line(caplog: pytest.LogCaptureFixture) -> None:
+    budget = InMemoryCallBudget(CallBudgetConfig(exploration_share=0))
+    now = datetime(2026, 12, 20, 18, 0, tzinfo=timezone.utc)
+    with caplog.at_level("INFO", logger="orion.exploration.call_budget"):
+        res = budget.reserve_call("explorer", 2, now, caller_ref="explorer:test-1")
+    assert res.allowed is False
+    assert res.reason == REASON_EXPLORATION_SHARE_ZERO
+    assert any(
+        "model_call_budget_refused" in rec.message
+        and "reason=exploration_share_zero" in rec.message
+        and "caller_ref=explorer:test-1" in rec.message
+        for rec in caplog.records
+    )

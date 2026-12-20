@@ -290,13 +290,17 @@ def effective_verb_rpc_timeout_sec(req: CortexClientRequest, *, default_timeout_
     return max(base_timeout, read_budget + seat_wait + 2.0 * POOL_WAIT_RPC_MARGIN_SEC)
 
 
-def plan_rpc_timeout_floor_sec(plan_request: PlanExecutionRequest) -> float | None:
-    """Least orch -> exec RPC wait that outlives every step's own gateway RPC under a seat wait.
+_LLM_SEAT_WAIT_SERVICES = frozenset({"LLMGatewayService", "MetacogDraftService"})
 
-    cortex-exec waits ``max(step_timeout, gateway_read) + seat_wait + margin`` per LLM step
-    (``_llm_rpc_timeout_sec`` in services/orion-cortex-exec/app/executor.py). A step whose own
-    timeout is long (compactor digests run 600 s) would otherwise outlast the request-level wait,
-    so orch would give up while the model call still runs. Returns None without a seat wait.
+
+def plan_rpc_timeout_floor_sec(plan_request: PlanExecutionRequest) -> float | None:
+    """Least orch -> exec RPC wait that outlives the full sequential plan under a seat wait.
+
+    cortex-exec waits ``max(step_timeout, gateway_read) + seat_wait + margin`` on each LLM step
+    (``LLMGatewayService`` / ``MetacogDraftService``) and up to ``step_timeout`` on non-LLM steps.
+    Summing every step's budget plus one final margin guarantees orch does not give up while a
+    single long step (e.g. a 600 s compactor digest) or a multi-step plan is still waiting or
+    generating on cortex-exec. Returns None without a seat wait.
     """
     seat_wait = plan_request.gateway_pool_wait_sec
     if seat_wait is None:
@@ -309,12 +313,18 @@ def plan_rpc_timeout_floor_sec(plan_request: PlanExecutionRequest) -> float | No
         if isinstance(raw_read, (int, float)) and not isinstance(raw_read, bool) and float(raw_read) > 0
         else None
     )
-    worst = 0.0
+    total = 0.0
     for step in plan_request.plan.steps:
         step_timeout = float(step.timeout_ms or 60000) / 1000.0
-        read = caller_read if caller_read is not None else max(45.0, min(step_timeout - 5.0, 900.0))
-        worst = max(worst, max(step_timeout, read) + float(seat_wait) + POOL_WAIT_RPC_MARGIN_SEC)
-    return worst + POOL_WAIT_RPC_MARGIN_SEC
+        services = set(step.services or ())
+        if not services or (services & _LLM_SEAT_WAIT_SERVICES):
+            read = caller_read if caller_read is not None else max(45.0, min(step_timeout - 5.0, 900.0))
+            total += max(step_timeout, read) + float(seat_wait) + POOL_WAIT_RPC_MARGIN_SEC
+        else:
+            total += step_timeout
+    if total <= 0.0:
+        return None
+    return total + POOL_WAIT_RPC_MARGIN_SEC
 
 
 def _plan_args(req: CortexClientRequest, correlation_id: str) -> PlanExecutionArgs:

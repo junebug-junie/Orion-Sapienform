@@ -149,7 +149,11 @@ Not run (no Dockerfile, dependency, compose, or boot-time config changes; live d
   - Evidence: `services/orion-cortex-exec/app/executor.py`, verified by `test_gpu_lease_forwarding.py` (37 passed).
 - Finding: `services/orion-cortex-orch/app/orchestrator.py:effective_verb_rpc_timeout_sec` used the same `+15s` margin as `orion-cortex-exec`, risking an orch/exec timeout race at the boundary of a full seat wait.
   - Fix: Increased orch's margin to `2 * POOL_WAIT_RPC_MARGIN_SEC` (`+30s`) so orch outlives exec's gateway RPC timeout (`+15s`) and returns exec's structured reply/error.
-  - Evidence: `services/orion-cortex-orch/app/orchestrator.py` and `services/orion-cortex-orch/tests/test_gpu_lease_and_seat_wait_passthrough.py` (5 passed).
+  - Evidence: `services/orion-cortex-orch/app/orchestrator.py` and `services/orion-cortex-orch/tests/test_gpu_lease_and_seat_wait_passthrough.py`.
+- Finding (Orion Round 1, Q1–Q4): Documented caller `finally` refund contract in `orion/exploration/call_budget.py`, added `plan_rpc_timeout_floor_sec` in `services/orion-cortex-orch/app/orchestrator.py` (`ca85f7ef57`), and opened follow-up issues #5570 (Step 7b stale-reservation sweeper), #5571 (`exploration_share_effective` in view), and #5572 (live GPU-hold + seat-wait smoke).
+- Finding (Orion Round 2, Q1–Q3):
+  - Fix: Added structured `model_call_budget_refused` INFO logging on every `reserve_call`, `reserve_planned_calls`, and `claim_hourly_slot` refusal in `orion/exploration/call_budget.py` (and noted counted-not-carded view refusal counts on issue #5571); upgraded `plan_rpc_timeout_floor_sec` in `services/orion-cortex-orch/app/orchestrator.py` to sum sequential per-step budgets across multi-step plans; filed issue #5575 to track post-merge SQL apply and `GRANT_FILES` registration.
+  - Evidence: `test_refusals_emit_structured_log_line` (`orion/exploration/tests/test_call_budget.py`) and `test_orch_plan_floor_sums_multi_step_budgets_under_seat_wait` (`services/orion-cortex-orch/tests/test_gpu_lease_and_seat_wait_passthrough.py`).
 
 ## Restart required
 

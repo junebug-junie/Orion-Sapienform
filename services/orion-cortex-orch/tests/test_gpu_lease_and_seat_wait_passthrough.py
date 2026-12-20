@@ -106,6 +106,41 @@ def test_orch_plan_floor_outlives_a_long_step_gateway_rpc_under_seat_wait():
     assert plan_rpc_timeout_floor_sec(plain) is None
 
 
+def test_orch_plan_floor_sums_multi_step_budgets_under_seat_wait():
+    """A plan with a non-LLM step plus two LLM steps gets a floor above the sum of step waits."""
+    from app.orchestrator import build_plan_request, plan_rpc_timeout_floor_sec
+    from orion.schemas.cortex.schemas import ExecutionStep
+
+    req = _client_req(options={"gateway_read_timeout_sec": 60.0}, gateway_pool_wait_sec=300.0)
+    plan_request = build_plan_request(req, "corr-multi")
+    plan_request.plan.steps = [
+        ExecutionStep(
+            verb_name="multi",
+            step_name="recall",
+            order=0,
+            services=["RecallService"],
+            timeout_ms=30000,
+        ),
+        ExecutionStep(
+            verb_name="multi",
+            step_name="draft",
+            order=1,
+            services=["MetacogDraftService"],
+            timeout_ms=60000,
+        ),
+        ExecutionStep(
+            verb_name="multi",
+            step_name="final",
+            order=2,
+            services=["LLMGatewayService"],
+            timeout_ms=120000,
+        ),
+    ]
+    floor = plan_rpc_timeout_floor_sec(plan_request)
+    expected_exec_sum = 30.0 + (60.0 + 300.0 + 15.0) + (120.0 + 300.0 + 15.0)
+    assert floor == pytest.approx(expected_exec_sum + 15.0)
+
+
 def test_end_to_end_contract_orch_to_exec_to_gateway_parsers():
     """Caller CortexClientRequest -> orch build_plan_request -> JSON wire -> CortexExecRequestPayload
     -> cortex-exec build_exec_ctx + call_step_services -> gateway gpu_lease_from_options & caller_pool_wait_sec."""

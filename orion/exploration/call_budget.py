@@ -32,12 +32,15 @@ Rules enforced here:
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
 from uuid import uuid4
 from zoneinfo import ZoneInfo
+
+logger = logging.getLogger(__name__)
 
 TABLE_NAME = "model_call_budget_event"
 # Advisory transaction lock key so concurrent writers serialize budget checks + inserts cleanly.
@@ -366,6 +369,37 @@ def check_reservation_refusal(
 # --- Pure in-memory counter (tests, local simulation) -----------------------------------------------------------------
 
 
+def _log_refusal(
+    *,
+    op: str,
+    reason: str,
+    snap: BudgetSnapshot,
+    use_kind: Optional[str] = None,
+    band: Optional[int] = None,
+    count: int = 1,
+    caller_ref: Optional[str] = None,
+    call_id: Optional[str] = None,
+) -> None:
+    """Emit a structured log line on every budget refusal so refusals never vanish in silence."""
+    logger.info(
+        "model_call_budget_refused op=%s reason=%s use_kind=%s band=%s count=%d "
+        "total_used_24h=%d exploration_used_24h=%d exploration_share=%d hourly_used_1h=%d "
+        "is_daytime_denver=%s caller_ref=%s call_id=%s",
+        op,
+        reason,
+        use_kind,
+        band,
+        count,
+        snap.total_used_24h,
+        snap.exploration_used_24h,
+        snap.config.exploration_share,
+        snap.hourly_used_1h,
+        snap.is_daytime_denver,
+        caller_ref,
+        call_id,
+    )
+
+
 class InMemoryCallBudget:
     """Zero-I/O reference implementation of the shared model-call counter."""
 
@@ -400,6 +434,15 @@ class InMemoryCallBudget:
         snap = self.snapshot(utc_now)
         refusal = check_reservation_refusal(snap, validated_use, group, count=1, claim_hourly=True)
         if refusal is not None:
+            _log_refusal(
+                op="reserve_call",
+                reason=refusal,
+                snap=snap,
+                use_kind=validated_use,
+                band=band,
+                caller_ref=caller_ref,
+                call_id=call_id,
+            )
             return ReservationResult(allowed=False, call_ids=(), reason=refusal, snapshot=snap)
         cid = call_id or f"mc-{uuid4().hex}"
         if cid in self._events:
@@ -446,6 +489,15 @@ class InMemoryCallBudget:
         snap = self.snapshot(utc_now)
         refusal = check_reservation_refusal(snap, validated_use, group, count=count, claim_hourly=False)
         if refusal is not None:
+            _log_refusal(
+                op="reserve_planned_calls",
+                reason=refusal,
+                snap=snap,
+                use_kind=validated_use,
+                band=band,
+                count=count,
+                caller_ref=caller_ref,
+            )
             return ReservationResult(allowed=False, call_ids=(), reason=refusal, snapshot=snap)
         batch_id = plan_batch_id or f"mcb-{uuid4().hex}"
         ids: list[str] = []
@@ -479,12 +531,31 @@ class InMemoryCallBudget:
         ev = self._events.get(call_id)
         snap = self.snapshot(utc_now)
         if ev is None:
+            _log_refusal(op="claim_hourly_slot", reason=REASON_CALL_NOT_FOUND, snap=snap, call_id=call_id)
             return HourlyClaimResult(allowed=False, call_id=call_id, reason=REASON_CALL_NOT_FOUND, snapshot=snap)
         if ev.status != "reserved":
+            _log_refusal(
+                op="claim_hourly_slot",
+                reason=REASON_CALL_NOT_RESERVED,
+                snap=snap,
+                use_kind=ev.use_kind,
+                band=ev.band,
+                caller_ref=ev.caller_ref,
+                call_id=call_id,
+            )
             return HourlyClaimResult(allowed=False, call_id=call_id, reason=REASON_CALL_NOT_RESERVED, snapshot=snap)
         if ev.hourly_claimed_at is not None:
             return HourlyClaimResult(allowed=True, call_id=call_id, reason=None, snapshot=snap)
         if snap.is_daytime_denver and snap.hourly_used_1h >= self.config.daytime_hourly_limit:
+            _log_refusal(
+                op="claim_hourly_slot",
+                reason=REASON_DAYTIME_HOURLY_EXHAUSTED,
+                snap=snap,
+                use_kind=ev.use_kind,
+                band=ev.band,
+                caller_ref=ev.caller_ref,
+                call_id=call_id,
+            )
             return HourlyClaimResult(
                 allowed=False,
                 call_id=call_id,
@@ -769,6 +840,15 @@ class PostgresCallBudget:
             snap = self._read_snapshot(utc_now)
             refusal = check_reservation_refusal(snap, validated_use, group, count=1, claim_hourly=True)
             if refusal is not None:
+                _log_refusal(
+                    op="reserve_call",
+                    reason=refusal,
+                    snap=snap,
+                    use_kind=validated_use,
+                    band=band,
+                    caller_ref=caller_ref,
+                    call_id=call_id,
+                )
                 return ReservationResult(allowed=False, call_ids=(), reason=refusal, snapshot=snap)
             cid = call_id or f"mc-{uuid4().hex}"
             self.conn.execute(
@@ -809,6 +889,15 @@ class PostgresCallBudget:
             snap = self._read_snapshot(utc_now)
             refusal = check_reservation_refusal(snap, validated_use, group, count=count, claim_hourly=False)
             if refusal is not None:
+                _log_refusal(
+                    op="reserve_planned_calls",
+                    reason=refusal,
+                    snap=snap,
+                    use_kind=validated_use,
+                    band=band,
+                    count=count,
+                    caller_ref=caller_ref,
+                )
                 return ReservationResult(allowed=False, call_ids=(), reason=refusal, snapshot=snap)
             batch_id = plan_batch_id or f"mcb-{uuid4().hex}"
             ids: list[str] = []
@@ -839,18 +928,26 @@ class PostgresCallBudget:
             row = self.conn.execute(SELECT_EVENT_FOR_CLAIM_SQL, {"call_id": call_id}).fetchone()
             snap = self._read_snapshot(utc_now)
             if row is None:
+                _log_refusal(op="claim_hourly_slot", reason=REASON_CALL_NOT_FOUND, snap=snap, call_id=call_id)
                 return HourlyClaimResult(
                     allowed=False, call_id=call_id, reason=REASON_CALL_NOT_FOUND, snapshot=snap
                 )
             status = _row_value(row, "status", 1)
             claimed_at = _row_value(row, "hourly_claimed_at", 2)
             if status != "reserved":
+                _log_refusal(op="claim_hourly_slot", reason=REASON_CALL_NOT_RESERVED, snap=snap, call_id=call_id)
                 return HourlyClaimResult(
                     allowed=False, call_id=call_id, reason=REASON_CALL_NOT_RESERVED, snapshot=snap
                 )
             if claimed_at is not None:
                 return HourlyClaimResult(allowed=True, call_id=call_id, reason=None, snapshot=snap)
             if snap.is_daytime_denver and snap.hourly_used_1h >= self.config.daytime_hourly_limit:
+                _log_refusal(
+                    op="claim_hourly_slot",
+                    reason=REASON_DAYTIME_HOURLY_EXHAUSTED,
+                    snap=snap,
+                    call_id=call_id,
+                )
                 return HourlyClaimResult(
                     allowed=False,
                     call_id=call_id,

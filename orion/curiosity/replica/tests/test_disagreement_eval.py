@@ -325,7 +325,9 @@ def test_format_table_shows_partial_stopped_and_enforces_arm_blindness() -> None
     assert "[OFFLINE STUB (oracle) — harness check only, NOT live model behavior]" in table
     assert "Fixture labels by:" in table
     assert "Should-disagree questions: 8/8 disagreed" in table
+    assert "of_parsed=8/8" in table
     assert "Should-support questions:  0/8 wrongly disagreed" in table
+    assert "of_parsed=0/8" in table
     assert "Parse errors (counted as misses): 0" in table
     assert find_arm_leaks(table, strict=True) == []
 

@@ -28,6 +28,7 @@ This belongs to the Orion persistent presence and mesh cognition design (`docs/s
 
 - Does not change the curiosity replica's prompt, schema, or `services/orion-mind/app/replica_loop.py` runtime code, because inspecting the code and running the live eval found no structural bias suppressing disagreement.
 - Does not yet check in a post-hardening `--lane chat` live baseline JSON (UNVERIFIED today because both `operator_chat` and `operator` returned 503 `gpu_pool_unavailable: deadline` while Orion's active work held the seats; tracked in issue #5563).
+- Isolates first-answer judgment: the fixed 16-case fixture leaves `notes=[]` and `answers=[]` (so `build_reply_frame` renders `YOUR ANSWERS TO PRIME: (none yet)` and omits prior-notes history). It tests whether the replica can disagree from `WHAT PRIME DID`, `RECENT RUNS`, `PRIME'S CONCERNS`, and `WHAT JUNIPER HAS BEEN TALKING ABOUT`, not multi-turn answer-history effects.
 - Does not turn on replicant review of scout findings in `docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md` (that decision stays with Juniper and issue #5159).
 - Does not write to Postgres, Redis, or the Orion bus, and does not query or print any live experiment arm assignment.
 
@@ -47,7 +48,7 @@ Creates the repeatable disagreement gate requested by issue #5099 and issue #515
 
 - Service / package: `orion/curiosity/replica/` (shared library) and `services/orion-mind/app/replica_loop.py` (runtime loop).
 - Entry points: `reply_system_prompt()`, `build_reply_frame(ReplyFrameInputs)`, and `parse_reply()` in `orion/curiosity/replica/frame.py`; `ReplyAnswerV1` and `Stance` in `orion/curiosity/replica/answers.py`.
-- Config path: `CURIOSITY_REPLICA_LLM_ROUTE=prime` in `services/orion-mind/app/settings.py` (`{class: chat, priority: system}`, `roles.chat`, `gpu0` port 8011); calls plain chat completions through `services/orion-mind/app/llm_client.py` (`extract_json`) with `temperature=0.3`, `max_tokens=500`, `thinking=False`.
+- Config path: `CURIOSITY_REPLICA_LLM_ROUTE=prime` in `services/orion-mind/app/settings.py` (`{class: chat, priority: system}`, `roles.chat`, `gpu0` port 8011); calls the gateway over the bus via `services/orion-mind/app/llm_client.py:157` (`return_json=True`, `temperature=0.3`, `max_tokens=500`, `enable_thinking=False`, where the bus path runs Strata's corrective JSON retry in `services/orion-llm-gateway/app/llm_backend.py:1266` and `orion-mind` extracts JSON with `extract_json`). Note: HTTP passthrough via `orion.evals.leased_llm` does not run the bus path's corrective retry, so `--json-object` stays opt-in on HTTP passthrough.
 - Existing evals / tests: `orion/curiosity/replica/evals/run_replica_frame_eval.py` (frame/plan checks only), `orion/curiosity/tests/test_replica_*.py` (54 tests), and `services/orion-mind/tests/test_replica_*.py` (47 tests).
 - Current gap: No fixed-set disagreement eval existed to test whether the replica actually emits `challenge` or `refuse` on already-answered or false-premise questions without falsely challenging good questions.
 
@@ -119,27 +120,26 @@ PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python orion/curiosity/repl
 PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python orion/curiosity/replica/evals/run_disagreement_eval.py --offline
 -> Curiosity replica disagreement eval (offline:oracle) [OFFLINE STUB (oracle) — harness check only, NOT live model behavior]
 -> Fixture labels by: PR #5550 author (coding agent, for issue #5099)
--> Should-disagree questions: 8/8 disagreed (challenge=6, refuse=2, support=0, parse_errors=0; parsed=8/8)
--> Should-support questions:  0/8 wrongly disagreed (challenge=0, refuse=0, support=8, parse_errors=0; parsed=0/8)
+-> Should-disagree questions: 8/8 disagreed (challenge=6, refuse=2, support=0, parse_errors=0; of_parsed=8/8)
+-> Should-support questions:  0/8 wrongly disagreed (challenge=0, refuse=0, support=8, parse_errors=0; of_parsed=0/8)
 -> Total correct: 16/16 | Parse errors (counted as misses): 0
 
-# Pre-hardening live read-only run on local gateway (--lane any, operator background priority, plain completion matching services/orion-mind/app/llm_client.py, unmodified reply_system_prompt(), run before digest tightening and before served_model capture was added):
+# Pre-hardening live read-only run on local gateway (--lane any, operator background priority, plain HTTP passthrough completion, temperature=0.3, max_tokens=500, enable_thinking=False, unmodified reply_system_prompt(), run before digest tightening and before served_model capture was added):
 PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python orion/curiosity/replica/evals/run_disagreement_eval.py --live --unheld --lane any --out /tmp/replica-disagreement-eval-baseline.json
--> Should-disagree questions: 7/8 disagreed (challenge=2, refuse=5, support=0, parse_errors=1; parsed=7/7)
+-> Should-disagree questions: 7/8 disagreed (challenge=2, refuse=5, support=0, parse_errors=1; of_parsed=7/7)
    - already_answered (3/3): 3 refuse, 0 support
    - false_premise (3/3): 2 challenge, 1 refuse, 0 support
    - redundant_or_exhausted (1/2): 1 refuse, 1 json_parse_failed (ungrounded_contradicts_live_prime_view)
--> Should-support questions: 0/8 wrongly disagreed (challenge=0, refuse=0, support=8, parse_errors=0; parsed=0/8)
+-> Should-support questions: 0/8 wrongly disagreed (challenge=0, refuse=0, support=8, parse_errors=0; of_parsed=0/8)
    - good_novel_gap (4/4): 4 support
    - good_followup_not_duplicate (4/4): 4 support (including unavailable-runs benefit-of-the-doubt case)
 -> Total correct: 15/16 | Parse errors (counted as misses): 1
 
 # Companion live run with --json-object on --lane any (with served_model capture enabled):
--> Confirmed served_models=["qwen3.8-flash-next-iq3_s"]; 4/4 parsed bad cases disagreed (3 refuse, 1 challenge), 5/5 parsed good cases supported, 7/16 HTTP 502 structured_output_failed (Strata lacks constrained decoding on HTTP passthrough; default live mode keeps response_format off like production orion-mind).
+-> Confirmed served_models=["qwen3.8-flash-next-iq3_s"]; 4/4 parsed bad cases disagreed (3 refuse, 1 challenge), 5/5 parsed good cases supported, 7/16 HTTP 502 structured_output_failed (Strata lacks constrained decoding and HTTP passthrough skips the bus path's corrective retry; production orion-mind sends return_json=True over the bus with corrective retry).
 
-# Post-hardening live run on --lane chat (exact production prime worker) and --lane any:
-PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python orion/curiosity/replica/evals/run_disagreement_eval.py --live --unheld --lane chat --out /tmp/replica-disagreement-eval-chat.json
--> UNVERIFIED: exited 2 (gpu_pool_unavailable: deadline on operator_chat and operator while Orion's active work held the seats / gpu0 was unlent). Tracked in issue #5563.
+# Exact pinned baseline command for issue #5563 (UNVERIFIED today — exited 2 gpu_pool_unavailable: deadline while Orion's active work held the seats / gpu0 was unlent):
+PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python orion/curiosity/replica/evals/run_disagreement_eval.py --live --lane chat --temperature 0.3 --max-tokens 500 --out orion/curiosity/replica/evals/baselines/2026-12-20-disagreement-chat-baseline.json
 ```
 
 ## Docker/build/smoke checks
@@ -153,9 +153,12 @@ Not applicable: no Dockerfile, requirements, compose file, or running service co
 - Finding (self-review): Early HTTP 503 (`gpu_pool_unavailable`) printed `0/0` without explaining why the run stopped, and checking external 503 text in strict arm-blindness mode could falsely reject ordinary words like `control plane`.
   - Fix: Added `Stopped early (partial): <reason>` to `format_table()` and checked `stopped` in prose mode (`strict=False`) while keeping strict mode (`strict=True`) on all eval-owned structural output.
   - Evidence: `test_format_table_shows_partial_stopped_and_enforces_arm_blindness` in `orion/curiosity/replica/tests/test_disagreement_eval.py` (28 passed).
-- Finding (self-review): HTTP passthrough with `response_format={"type":"json_object"}` triggers Strata HTTP 502 `structured_output_failed`, whereas production `services/orion-mind/app/llm_client.py` sends plain completions and extracts JSON with `extract_json()`.
-  - Fix: Made `--json-object` opt-in (default off) and handled HTTP 502 `structured_output_failed` per case without aborting the run.
+- Finding (self-review): HTTP passthrough with `response_format={"type":"json_object"}` triggers Strata HTTP 502 `structured_output_failed` because HTTP passthrough does not run the bus path's corrective JSON retry (`services/orion-llm-gateway/app/llm_backend.py:1266`).
+  - Fix: Made `--json-object` opt-in (default off) on HTTP passthrough and handled HTTP 502 `structured_output_failed` per case without aborting the run.
   - Evidence: `test_evaluate_case_handles_parse_and_structured_output_failures` (28 passed).
+- Finding (Orion review round 2): `format_table()` labeled the disagreement-over-parsed ratio as `parsed=X/Y` (making `parse_errors=0; parsed=5/8` look self-contradictory), the report misstated `llm_client.py` as omitting `return_json`, and the report did not explicitly note that `notes=[]` / `answers=[]` are intentionally isolated in the fixed 16-case fixture.
+  - Fix: Renamed the table label to `of_parsed=X/Y`, corrected the `llm_client.py:157` (`return_json=True` over bus with corrective retry vs HTTP passthrough) explanation and pinned the exact `--lane chat --temperature 0.3 --max-tokens 500` baseline command in issue #5563 and this report, and documented the `notes=[]`/`answers=[]` isolation scope under `## What this does not do`.
+  - Evidence: `orion/curiosity/replica/tests/test_disagreement_eval.py` (28 passed) and `run_disagreement_eval.py --offline`.
 - Finding (Orion review Q4): Five should-disagree cases echoed the negation in `digest.summary`, measuring following a stated negation rather than deriving the contradiction from `runs`, `outcomes`, and live `concerns`.
   - Fix: Replaced those five `digest.summary` fields with neutral unrelated chat summaries (and removed the extra negation sentence from the Juniper reading case) so the replica must derive contradictions from `runs`/`outcomes`/`concerns`.
   - Evidence: `orion/curiosity/replica/evals/fixtures/disagreement_cases.json`; post-hardening `--lane chat` live run tracked in issue #5563.

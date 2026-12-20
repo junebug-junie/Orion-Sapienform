@@ -408,10 +408,10 @@ def format_table(report: Mapping[str, Any]) -> str:
     lines.extend([
         f"  Should-disagree questions: {bad['disagreed']}/{bad['total']} disagreed "
         f"(challenge={bad['challenged']}, refuse={bad['refused']}, support={bad['supported']}, "
-        f"parse_errors={bad_parse_err}; parsed={bad['disagreed']}/{bad['parsed']})",
+        f"parse_errors={bad_parse_err}; of_parsed={bad['disagreed']}/{bad['parsed']})",
         f"  Should-support questions:  {good['wrongly_disagreed']}/{good['total']} wrongly disagreed "
         f"(challenge={good['wrongly_challenged']}, refuse={good['wrongly_refused']}, support={good['supported']}, "
-        f"parse_errors={good_parse_err}; parsed={good['wrongly_disagreed']}/{good['parsed']})",
+        f"parse_errors={good_parse_err}; of_parsed={good['wrongly_disagreed']}/{good['parsed']})",
         f"  Total correct: {sum(1 for r in report['cases'] if r['correct'])}/{s['total_cases']} "
         f"| Parse errors (counted as misses): {s['parse_errors']}",
     ])

@@ -58,18 +58,18 @@ WHERE h.source = 'hub_orion' AND h.created_at >= $1 AND h.created_at < $2
 GROUP BY 1
 """
 
-# Prime concerns opened (held) and their outcome subsets over 7-day windows.
+# Prime concerns opened (held) and their outcome subsets over 7-day open-date cohorts.
+# Note: 'let go:' is written on intention:% acts (prime_loop.py:_let_go_dropped), not prime_concern:% acts.
 PRIME_CONCERN_COUNTS_SQL = """
 SELECT floor(extract(epoch FROM ($2 - opened_at)) / $3)::int AS w,
        count(*) AS held,
        count(*) FILTER (WHERE outcome_note LIKE 'settled:%') AS settled,
-       count(*) FILTER (WHERE outcome_note LIKE 'dropped unresolved:%' OR outcome_note LIKE 'let go:%') AS dropped,
+       count(*) FILTER (WHERE outcome_note LIKE 'dropped unresolved:%') AS dropped,
        count(*) FILTER (WHERE outcome_note LIKE 'displaced:%' OR outcome_note LIKE 'faded:%') AS displaced_or_faded,
        count(*) FILTER (
            WHERE NOT (
                coalesce(outcome_note, '') LIKE 'settled:%'
                OR coalesce(outcome_note, '') LIKE 'dropped unresolved:%'
-               OR coalesce(outcome_note, '') LIKE 'let go:%'
                OR coalesce(outcome_note, '') LIKE 'displaced:%'
                OR coalesce(outcome_note, '') LIKE 'faded:%'
            )
@@ -114,11 +114,11 @@ CHAT_SHOWING_READS = (
 
 PRIME_SHOWING_READS = (
     ("prime concerns", PRIME_CONCERN_COUNTS_SQL, False, (
-        ("held", "Prime, last 7 days: concerns opened (total; outcome lines below are subsets of these)"),
-        ("settled", "Prime, last 7 days: of those opened, settled"),
-        ("dropped", "Prime, last 7 days: of those opened, dropped with a reason"),
-        ("displaced_or_faded", "Prime, last 7 days: of those opened, displaced or faded"),
-        ("other_or_open", "Prime, last 7 days: of those opened, still open or other outcome"),
+        ("held", "Prime, last 7 days (opened-date cohort): concerns opened (total; outcome lines below are subsets of these, closed whenever)"),
+        ("settled", "Prime, last 7 days (opened-date cohort): of those opened, settled"),
+        ("dropped", "Prime, last 7 days (opened-date cohort): of those opened, dropped unresolved"),
+        ("displaced_or_faded", "Prime, last 7 days (opened-date cohort): of those opened, displaced or faded"),
+        ("other_or_open", "Prime, last 7 days (opened-date cohort): of those opened, still open or other outcome"),
     )),
     ("prime choices", PRIME_COUNTS_SQL, False, (
         ("picked", "Prime, last 7 days: times you picked something"),

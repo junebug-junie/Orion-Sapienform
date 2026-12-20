@@ -145,8 +145,8 @@ def test_gather_showing_readout_prime_builds_counts_and_isolates_failures() -> N
     assert "RuntimeError: pg_prime_down" in readout.unreadable["prime choices"]
     # The other three sources still populated counts.
     labels = {c.label for c in readout.counts}
-    assert "Prime, last 7 days: concerns opened (total; outcome lines below are subsets of these)" in labels
-    assert "Prime, last 7 days: of those opened, still open or other outcome" in labels
+    assert "Prime, last 7 days (opened-date cohort): concerns opened (total; outcome lines below are subsets of these, closed whenever)" in labels
+    assert "Prime, last 7 days (opened-date cohort): of those opened, still open or other outcome" in labels
     assert "Prime, last 7 days: things you took on" in labels
     assert "Prime, last 7 days: concerns you let go, with a reason" in labels
 

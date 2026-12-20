@@ -198,7 +198,9 @@ def showing_readout_section(readout: Optional[ShowingReadout], *, run_id: str = 
         f"about how you have been showing up in {title}.",
         f"  Text over {SHOWING_NOTE_RENDER_CHARS} characters will not be mirrored — it stays a draft "
         "and comes back to you to shorten rather than being cut.",
-        f'  You may cite this readout in your evidence as "{ref}".',
+        f'  You may cite this readout in your evidence as "{ref}" '
+        "(Hub stores a snapshot of this readout under that run_id; that table is Hub-side only "
+        "and not readable by orion_readonly).",
         "",
     ]
     return lines

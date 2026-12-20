@@ -1906,7 +1906,3 @@ def test_showing_refusal_redis_expiry_and_graph_over_limit_preview(monkeypatch) 
     latest_payload = _mirrors(bus)[-1][1].payload
     assert "showing_readout:run-new-99" in latest_payload["evidence_refs"]
     assert "showing_readout:stale_run_01" not in latest_payload["evidence_refs"]
-
-
-
-

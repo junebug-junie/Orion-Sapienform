@@ -474,7 +474,7 @@ def test_workflow_deadline_mid_run_publishes_answers_in_hand_and_skips_the_rest(
         assert by_key[keys[1]].answer_text == f"answer:{keys[1]}"
         assert by_key[keys[2]].answer_text == ""
         assert done["answers"][keys[2]]["error"] == "workflow_deadline"
-        assert "question_not_asked=workflow_deadline" in (by_key[keys[2]].notes or "")
+        assert "question_interrupted=workflow_deadline" in (by_key[keys[2]].notes or "")
         for k in keys[3:]:
             assert by_key[k].answer_text == ""
             assert done["answers"][k]["error"] == "skipped_insufficient_time: workflow_deadline"

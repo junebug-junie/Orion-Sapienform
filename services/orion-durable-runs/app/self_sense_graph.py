@@ -260,7 +260,7 @@ def make_nodes(deps: Deps) -> dict[str, Callable[[SelfSenseRunState], Awaitable[
             correlation_id = str(answer.get("correlation_id") or uuid.uuid4())
             debug = answer.get("debug") if isinstance(answer.get("debug"), dict) else {}
             err = str(answer.get("error") or "")
-            unasked_reason = (
+            empty_reason = (
                 err if not text and err.startswith(("skipped_insufficient_time", "workflow_deadline")) else None
             )
             rows.append(
@@ -276,7 +276,7 @@ def make_nodes(deps: Deps) -> dict[str, Callable[[SelfSenseRunState], Awaitable[
                     motor_steps=debug.get("harness_step_count"),
                     self_definition_entry_id=debug.get("self_definition_entry_id"),
                     hydrated_definition_version=debug.get("self_definition_hydrated_version"),
-                    unasked_reason=unasked_reason,
+                    empty_reason=empty_reason,
                 )
             )
         published, failed = await deps.publish_rows(rows)

@@ -145,7 +145,7 @@ def build_row(
     motor_steps: int | None = None,
     self_definition_entry_id: str | None = None,
     hydrated_definition_version: int | None = None,
-    unasked_reason: str | None = None,
+    empty_reason: str | None = None,
 ) -> SelfSenseEvalV1:
     """Pick the answer source (trace beats HTTP; empty is 'none'), score it,
     and build the row. Pure: no network, no database.
@@ -169,8 +169,10 @@ def build_row(
     grounded = grounded_records(answer)
     notes: list[str] = []
     if source == "none":
-        if unasked_reason:
-            notes.append(f"question_not_asked={unasked_reason}; scores are not a measurement")
+        if empty_reason and empty_reason.startswith("skipped_insufficient_time"):
+            notes.append(f"question_not_asked={empty_reason}; scores are not a measurement")
+        elif empty_reason:
+            notes.append(f"question_interrupted={empty_reason}; scores are not a measurement")
         else:
             notes.append("answer_empty_from_both_sources; scores are not a measurement")
     if source != "harness_trace" and correlation_id and trace_missing_after_sec is not None:

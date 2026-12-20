@@ -110,8 +110,8 @@ def _pg_reader(conn):
         with conn.cursor() as cur:
             cur.execute(query)
             rows = cur.fetchall() if cur.description else []
-        lines = ["|".join(cell(v) for v in row) for row in rows]
-        return [line.strip() for line in lines if line.strip()]
+        text = "\n".join("|".join(cell(v) for v in row) for row in rows)
+        return [line.strip() for line in text.splitlines() if line.strip()]
 
     return read
 
@@ -209,6 +209,8 @@ def test_the_gate_end_to_end_on_throwaway_postgres_catches_revoke_reshape_and_dr
                   status text, answer text, answered_at text, applied_at text, created_at text,
                   expires_at text, source_kind text, source_ref text, image_refs text, answer_detail text)
             """)
+            cur.execute("""INSERT INTO public.orion_ask (ask_id, source_kind, answer, image_ref) VALUES
+                             ('card-1', 'vision_individual', 'ada', 'pic-1'), ('card-2', 'eval_label_review', 'no', 'pic-2')""")
             for statement in _statements(NAMING.read_text()):
                 cur.execute(statement)
         assert naming_findings() == []
@@ -227,6 +229,16 @@ def test_the_gate_end_to_end_on_throwaway_postgres_catches_revoke_reshape_and_dr
                        answered_at, applied_at, created_at, answer_detail
                   FROM public.orion_ask WHERE source_kind LIKE 'vision_%'""")
         assert naming_findings() == [("naming_view", f"the live {view} is not what its grant file says (columns)")]
+        # The filter text is still there, but it no longer filters: the rows decide.
+        with conn.cursor() as cur:
+            cur.execute(f"DROP VIEW {view}")
+            cur.execute(f"""CREATE VIEW {view} AS
+                SELECT ask_id, asked_of, source_kind, source_ref, status, answer,
+                       answered_at, applied_at, created_at FROM public.orion_ask
+                 WHERE source_kind LIKE 'vision_%' OR true""")
+            cur.execute(f"GRANT SELECT ON {view} TO orion_readonly")
+        assert naming_findings() == [
+            ("naming_view", f"the live {view} is not what its grant file says (non-vision rows)")]
         # Same columns, but the vision-only filter is gone.
         with conn.cursor() as cur:
             cur.execute(f"DROP VIEW {view}")

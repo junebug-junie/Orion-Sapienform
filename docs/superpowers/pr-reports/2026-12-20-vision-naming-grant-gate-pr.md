@@ -136,6 +136,7 @@ No restart required.
 
 - The gate now pins the live shape of `orion_scope.vision_naming_answer` (`NAMING_VIEW_SQL`, kind `naming_view`): its column list must equal the grant file's, it must keep the `'vision_%'` filter, and its definition must name neither `answer_detail` nor `image_ref`. Live, as orion_readonly, it reads `ok`.
 - New end-to-end test runs the gate's real `problems()` and real SQL on the throwaway Postgres (only the per-column content sweep is stubbed): clean, then `REVOKE SELECT` (grant_missing), re-grant (clean), a re-create that adds `answer_detail` (naming_view columns), a re-create without the vision filter (naming_view not vision cards only), then `DROP VIEW` (grant_missing).
+- The pin also requires `FROM orion_ask` and counts rows: a view whose filter text is there but does not filter (`LIKE 'vision_%' OR true`) fails as `non-vision rows` (code-review subagent finding).
 - The throwaway tests now refuse on `current_database() = 'conjourney'` of the connection they opened, not on the URI text.
 - Mutation check: with the naming check turned off, both new tests fail.
 - CI's `orion-static-gates` is red on main too (issue #5592), not from this PR.

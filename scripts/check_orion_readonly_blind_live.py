@@ -342,6 +342,10 @@ NAMING_VIEW_SQL = (
     f"WHEN position('answer_detail' in pg_get_viewdef('{NAMING_VIEW}'::regclass, true)) > 0 THEN 'answer_detail' "
     f"WHEN position('image_ref' in pg_get_viewdef('{NAMING_VIEW}'::regclass, true)) > 0 THEN 'image_ref' "
     f"WHEN position('''vision_%''' in pg_get_viewdef('{NAMING_VIEW}'::regclass, true)) = 0 THEN 'not vision cards only' "
+    f"WHEN position('FROM orion_ask' in pg_get_viewdef('{NAMING_VIEW}'::regclass, true)) = 0 THEN 'source' "
+    # The text check proves the filter is written, not that it filters (LIKE ... OR true). The rows decide.
+    f"WHEN EXISTS (SELECT 1 FROM {NAMING_VIEW} WHERE source_kind IS NULL OR source_kind NOT LIKE 'vision_%') "
+    "THEN 'non-vision rows' "
     "ELSE 'ok' END"
 )
 # Marks hidden until a stored closing time (issue #5155): (relation never readable, the view that opens, its window).

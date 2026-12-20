@@ -493,3 +493,8 @@ def test_drop_count_read_failure_does_not_roll_back_committed_act_links_writes()
     assert res.skipped_reason == "drop_count_read_failed"
     assert res.as_log_dict()["hidden_by_blind_gate"] is None
     assert res.as_log_dict()["skipped_reason"] == "drop_count_read_failed"
+    # /health must not read "ok" when the count read failed.
+    loop = ActLinksSyncLoop(_FailDropCountDB(grammar_acts=grammar_acts), retention_days=90, now=lambda: now)
+    assert asyncio.run(loop.tick()) is not None
+    assert loop.health()["status"] == "partial"
+    assert loop.health()["last"]["skipped_reason"] == "drop_count_read_failed"

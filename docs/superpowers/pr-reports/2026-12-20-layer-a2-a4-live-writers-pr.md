@@ -155,6 +155,19 @@ Live container build/deploy was NOT run from this worktree per repo deploy rules
   - Fix: Reverted `orion_scope.act_links` from `orion-hub` (`postgres_table_writers.yaml` and `2026-12-11_create_role_orion_hub.sql`); schema-qualified all writer SQL to `public.*`; moved `read_blind_gate_drop_counts` into a separate post-commit read transaction; added `status` (`starting`/`ok`/`degraded`) and `consecutive_failures` to `ActLinksSyncLoop.health()`; added a differential blind-gate parity test in `test_act_links.py` plus a live read-only Postgres CTE differential check (14 scratch rows: `exact_view_visible=2 == mirror_visible=2`); ran a live 90-day read-only dry-run (`caused_derived=95`, `cites_derived=12`); and filed issue #5590 and issue #5591 for `parent_act_id` and `citing_act_id` organ wiring.
   - Evidence: 106 passed (unit/seam tests) + 106 passed (`test_d1_swing1_role_sql.py` + `test_sql_grant_scan.py`), live read-only Postgres differential query exited `0`.
 
+- Finding (Orion Round 2 review on PR #5583, keep-up run):
+  - A failed post-commit drop-count read minted all-zero `hidden_by_blind_gate` counts. Fix: counts are now `None` (logged `unknown`), `skipped_reason=drop_count_read_failed`, and `/health` reads `status: partial` (commits 7e5132d221 and the follow-up health commit).
+  - Projected FalkorDB edges looked weighted while every live pair sits at the kind prior. Fix: each `EXPERIENCE_EDGE` carries `weight_basis` (`pmi` / `prior` / `stored`). The flag stays off; R31 delta and the cap-trip pruning path are written on issue #5568.
+  - No reader consumes `act_links`: filed issue #5605 (design).
+  - Acceptance made exact on issue #5567 (log line, /health fields, `orion_scope.act_links` count and parity with `view_visible_count`, about 107 rows on deploy day then about 1.2 a day). Cross-organ target on issue #5590.
+  - Live check: `orion_scope.act_links` depends on `orion_scope.grammar_acts` (pg_depend on the view's rewrite rule), not `public.grammar_acts`. A view binds its tables when it is created, so a caller's search_path does not change which table it reads. `pg_get_viewdef` prints the name unqualified only because it resolves the same way in Orion's search_path.
+
+## Apply order
+
+1. Grant: `scripts/sql/2026-12-20_grant_orion_durable_runs_act_links.sql` (waits for Juniper's yes). Live before it: `has_table_privilege('orion_durable_runs','public.act_links', INSERT/SELECT/UPDATE/DELETE)` = `f|f|f|f`.
+2. Deploy `orion-durable-runs`. Before step 1, `scripts/check_service_role_ready.py --service orion-durable-runs` (run by `safe_docker_build.sh ... up`) refuses the deploy, because the registry lists `public.act_links` for this service. The running container stays up.
+3. Nothing scheduled runs between merge and her yes. The only automatic path is the primary checkout's post-merge rebuild hook (`.orion/post-merge-rebuild-enabled` is present). It calls `rebuild_services_from_git_diff.sh`, which refuses inside a Claude session without `ORION_DEPLOY_ASK`. In a human shell, a pull of main would try to rebuild `orion-durable-runs`, and the role check would refuse it until the grant is applied. So apply the grant before pulling main on the primary checkout, or that service keeps the old image.
+
 ## Restart required
 
 After this PR merges to `main`, Juniper applies the incremental grant (WAITS FOR JUNIPER'S YES) and rebuilds/deploys `orion-durable-runs` from the clean primary `main` checkout:

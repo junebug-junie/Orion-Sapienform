@@ -276,6 +276,9 @@ class ActLinksSyncLoop:
     def health(self) -> dict[str, Any]:
         if self.last_error is not None:
             status = "degraded"
+        elif self.last is not None and self.last.get("skipped_reason"):
+            # Writes committed but part of the pass (the blind-gate count read) did not run.
+            status = "partial"
         elif self.passes > 0:
             status = "ok"
         else:

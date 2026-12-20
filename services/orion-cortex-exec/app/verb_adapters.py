@@ -119,6 +119,10 @@ class LegacyPlanVerb(BaseVerb[PlanExecutionRequest, LegacyPlanOutput]):
         if "personality_file" in plan_metadata:
             # Preserve personality declaration from verb profile metadata all the way into execution ctx.
             ctx_payload["personality_file"] = plan_metadata.get("personality_file")
+        if payload.gpu_lease is not None:
+            ctx_payload["gpu_lease"] = payload.gpu_lease.model_dump(mode="json")
+        if payload.gateway_pool_wait_sec is not None:
+            ctx_payload["gateway_pool_wait_sec"] = float(payload.gateway_pool_wait_sec)
         recall_cfg = ctx_payload.get("recall")
         if not isinstance(recall_cfg, dict):
             recall_cfg = {}

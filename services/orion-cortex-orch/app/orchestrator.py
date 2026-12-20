@@ -39,6 +39,13 @@ from .execution_lanes import ExecutionLaneDecision, resolve_execution_lane
 from .settings import get_settings
 from orion.schemas.state.contracts import StateGetLatestRequest, StateLatestReply
 from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
+from orion.schemas.gpu_pool import GpuLeaseRefV1
+from orion.llm.resource_lease import (
+    GATEWAY_POOL_WAIT_OPTION,
+    GPU_LEASE_OPTION,
+    POOL_WAIT_RPC_MARGIN_SEC,
+    normalize_gateway_pool_wait_sec,
+)
 from orion.schemas.telemetry.dream import DreamInternalTriggerV1, DreamTriggerPayload
 from orion.metacog.self_signal_episode import trigger_wants_prose
 from orion.schemas.telemetry.metacog_trigger import MetacogTriggerV1
@@ -248,10 +255,53 @@ def _diagnostic_enabled(req: CortexClientRequest) -> bool:
         return settings.diagnostic_mode
 
 
+def effective_gpu_lease(req: CortexClientRequest) -> GpuLeaseRefV1 | None:
+    """Resolve optional GPU pool hold ref from top-level field or options.gpu_lease."""
+    if req.gpu_lease is not None:
+        return req.gpu_lease
+    raw = (req.options or {}).get(GPU_LEASE_OPTION) if isinstance(req.options, dict) else None
+    if raw is None:
+        return None
+    return GpuLeaseRefV1.model_validate(raw)
+
+
+def effective_gateway_pool_wait_sec(req: CortexClientRequest) -> float | None:
+    """Resolve optional caller GPU pool seat wait from top-level field or options."""
+    if req.gateway_pool_wait_sec is not None:
+        return normalize_gateway_pool_wait_sec(req.gateway_pool_wait_sec)
+    raw = (req.options or {}).get(GATEWAY_POOL_WAIT_OPTION) if isinstance(req.options, dict) else None
+    return normalize_gateway_pool_wait_sec(raw)
+
+
+def effective_verb_rpc_timeout_sec(req: CortexClientRequest, *, default_timeout_sec: float = 900.0) -> float:
+    """RPC wait for orch -> exec. Extends when the caller names a GPU pool seat wait."""
+    opts = req.options if isinstance(req.options, dict) else {}
+    raw_timeout = opts.get("timeout_sec")
+    base_timeout = float(raw_timeout) if raw_timeout is not None else float(default_timeout_sec)
+    seat_wait = effective_gateway_pool_wait_sec(req)
+    if seat_wait is None:
+        return base_timeout
+    raw_read = opts.get("gateway_read_timeout_sec")
+    read_budget = (
+        float(raw_read)
+        if isinstance(raw_read, (int, float)) and not isinstance(raw_read, bool) and float(raw_read) > 0
+        else min(base_timeout, 120.0)
+    )
+    return max(base_timeout, read_budget + seat_wait + 2.0 * POOL_WAIT_RPC_MARGIN_SEC)
+
+
 def _plan_args(req: CortexClientRequest, correlation_id: str) -> PlanExecutionArgs:
     recall: RecallDirective = req.recall
     diagnostic = _diagnostic_enabled(req)
-    options = req.options if isinstance(req.options, dict) else {}
+    options = dict(req.options) if isinstance(req.options, dict) else {}
+    gpu_lease = effective_gpu_lease(req)
+    if gpu_lease is not None:
+        options[GPU_LEASE_OPTION] = gpu_lease.model_dump(mode="json")
+    pool_wait_sec = effective_gateway_pool_wait_sec(req)
+    if pool_wait_sec is not None:
+        options[GATEWAY_POOL_WAIT_OPTION] = pool_wait_sec
+    else:
+        options.pop(GATEWAY_POOL_WAIT_OPTION, None)
     supervised = bool(options.get("supervised"))
     force_agent_chain = bool(options.get("force_agent_chain"))
     output_mode_decision = options.get("output_mode_decision") if isinstance(options.get("output_mode_decision"), dict) else None
@@ -263,7 +313,7 @@ def _plan_args(req: CortexClientRequest, correlation_id: str) -> PlanExecutionAr
             "mode": req.mode,
             "packs": req.packs,
             "recall": recall.model_dump(),
-            "options": req.options,
+            "options": options,
             "trace_id": req.context.trace_id or correlation_id,
             "session_id": req.context.session_id,
             "verb": req.verb,
@@ -403,7 +453,13 @@ def build_plan_request(
                 plan.metadata["evidence_first_investigation"] = "1"
         except Exception as exc:
             logger.warning("orch_answer_contract_attach_failed corr=%s err=%s", correlation_id, exc)
-    return PlanExecutionRequest(plan=plan, args=args, context=context)
+    return PlanExecutionRequest(
+        plan=plan,
+        args=args,
+        context=context,
+        gpu_lease=effective_gpu_lease(client_request),
+        gateway_pool_wait_sec=effective_gateway_pool_wait_sec(client_request),
+    )
 
 
 async def call_cortex_exec(

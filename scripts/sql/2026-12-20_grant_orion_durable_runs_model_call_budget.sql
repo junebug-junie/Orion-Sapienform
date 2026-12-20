@@ -1,0 +1,14 @@
+-- orion-durable-runs' login (orion_durable_runs) gets read/write access to the shared model-call
+-- budget counter table (issue #5159, Step 7a).
+-- The same line is in scripts/sql/2026-12-11_create_role_orion_durable_runs.sql, which also resets
+-- the password; this file is the small incremental grant to apply to a role that already exists.
+-- Not a migration. Idempotent. WAITS FOR JUNIPER'S YES.
+-- Apply AFTER services/orion-sql-db/manual_migration_model_call_budget_v1.sql and BEFORE Step 7b
+-- callers in orion-durable-runs reserve calls:
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
+--     < scripts/sql/2026-12-20_grant_orion_durable_runs_model_call_budget.sql
+BEGIN;
+SET LOCAL lock_timeout = '10s';
+GRANT SELECT, INSERT, UPDATE ON public.model_call_budget_event TO orion_durable_runs;
+COMMIT;
+-- Undo: REVOKE ALL ON public.model_call_budget_event FROM orion_durable_runs;

@@ -64,7 +64,14 @@ from orion.schemas.telemetry.turn_effect_explanations import (
 )
 from orion.schemas.state.contracts import StateGetLatestRequest, StateLatestReply
 from orion.schemas.chat_stance import ChatStanceBrief
-from orion.llm.resource_lease import GPU_LEASE_ROUTE
+from orion.llm.resource_lease import (
+    GATEWAY_POOL_WAIT_OPTION,
+    GPU_LEASE_OPTION,
+    GPU_LEASE_ROUTE,
+    POOL_WAIT_RPC_MARGIN_SEC,
+    normalize_gateway_pool_wait_sec,
+    normalize_gpu_lease_ref,
+)
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.substrate.appraisal import REPAIR_PRESSURE_CONTRACT_METADATA_KEY
 from orion.schemas.metacog_patches import MetacogDraftTextPatchV1
@@ -1902,10 +1909,42 @@ def _gateway_read_timeout_sec(ctx: Dict[str, Any], effective_timeout: float) -> 
     return max(45.0, min(float(effective_timeout) - 5.0, 900.0))
 
 
+def _gateway_pool_wait_sec(ctx: Dict[str, Any]) -> Optional[float]:
+    """Optional caller GPU pool seat wait in seconds (capped at 900 s), or None.
+
+    Mirrors ``orion-llm-gateway``'s ``pool_placement.caller_pool_wait_sec``:
+    absent, non-positive, boolean, or non-finite values are omitted rather than
+    forwarded. Checks ``ctx["options"]`` first, then top-level ``ctx``.
+    """
+    options = ctx.get("options") if isinstance(ctx.get("options"), dict) else {}
+    raw = options.get(GATEWAY_POOL_WAIT_OPTION)
+    if raw is None:
+        raw = ctx.get(GATEWAY_POOL_WAIT_OPTION)
+    return normalize_gateway_pool_wait_sec(raw)
+
+
+def _llm_rpc_timeout_sec(
+    effective_timeout: float,
+    gateway_read_timeout_sec: float,
+    gateway_pool_wait_sec: Optional[float],
+) -> float:
+    """Bus RPC wait for ``LLMGatewayClient.chat``.
+
+    When ``gateway_pool_wait_sec`` is omitted, keeps ``effective_timeout`` exact
+    (backward compatible). When set, waits for the generation budget plus the
+    caller's seat wait plus a margin so the gateway's own reply or refusal
+    arrives before cortex-exec gives up.
+    """
+    if gateway_pool_wait_sec is None:
+        return float(effective_timeout)
+    return max(float(effective_timeout), float(gateway_read_timeout_sec)) + float(gateway_pool_wait_sec) + POOL_WAIT_RPC_MARGIN_SEC
+
+
 # Gateway option keys a caller may set on the cortex request. Copied only when
 # present, so a verb that does not name them is unchanged.
 _CALLER_GATEWAY_OPTION_KEYS = (
     "gpu_lease",
+    "gateway_pool_wait_sec",
     "structured_output_schema",
     "structured_output_schema_name",
     "structured_output_method",
@@ -3748,6 +3787,21 @@ async def call_step_services(
                     # This hop is the verb's only model call. Lane metadata must not cover the name.
                     "verb": gateway_call_verb(verb_name=step.verb_name),
                 }
+                _md_ctx_opts = ctx.get("options") if isinstance(ctx.get("options"), dict) else {}
+                _md_raw_lease = _md_ctx_opts.get(GPU_LEASE_OPTION)
+                if _md_raw_lease is None:
+                    _md_raw_lease = ctx.get(GPU_LEASE_OPTION)
+                _md_lease = normalize_gpu_lease_ref(_md_raw_lease)
+                if _md_lease is not None:
+                    md_options[GPU_LEASE_OPTION] = _md_lease
+                _md_pool_wait = _gateway_pool_wait_sec(ctx)
+                if _md_pool_wait is not None:
+                    md_options[GATEWAY_POOL_WAIT_OPTION] = _md_pool_wait
+                _md_rpc_timeout = _llm_rpc_timeout_sec(
+                    float(effective_timeout),
+                    _gateway_read_timeout_sec(ctx, float(effective_timeout)),
+                    _md_pool_wait,
+                )
 
                 llm_res: Any = None
                 if draft_ctx_overflow:
@@ -3789,7 +3843,7 @@ async def call_step_services(
                         req=request_object,
                         correlation_id=correlation_id,
                         reply_to=reply_channel,
-                        timeout_sec=effective_timeout,
+                        timeout_sec=_md_rpc_timeout,
                     )
 
                 try:
@@ -4771,6 +4825,23 @@ async def call_step_services(
                     elif _fwd_key in ctx and ctx.get(_fwd_key) is not None:
                         gateway_options[_fwd_key] = ctx[_fwd_key]
 
+                if GPU_LEASE_OPTION in gateway_options:
+                    normalized_lease = normalize_gpu_lease_ref(gateway_options[GPU_LEASE_OPTION])
+                    if normalized_lease is not None:
+                        gateway_options[GPU_LEASE_OPTION] = normalized_lease
+                    else:
+                        gateway_options.pop(GPU_LEASE_OPTION, None)
+                gateway_pool_wait_sec = _gateway_pool_wait_sec(ctx)
+                if gateway_pool_wait_sec is not None:
+                    gateway_options[GATEWAY_POOL_WAIT_OPTION] = gateway_pool_wait_sec
+                else:
+                    gateway_options.pop(GATEWAY_POOL_WAIT_OPTION, None)
+                llm_rpc_timeout = _llm_rpc_timeout_sec(
+                    float(effective_timeout),
+                    float(gateway_read_timeout_sec),
+                    gateway_pool_wait_sec,
+                )
+
                 if _should_request_chat_reply_logprobs(step, gateway_options):
                     gateway_options["return_logprobs"] = True
 
@@ -4784,13 +4855,13 @@ async def call_step_services(
                     attachments=_attachments_from_ctx(ctx),
                 )
 
-                logs.append(f"rpc -> LLMGateway via client (timeout={effective_timeout}s)")
+                logs.append(f"rpc -> LLMGateway via client (timeout={llm_rpc_timeout}s)")
                 result_object = await llm_client.chat(
                     source=source,
                     req=request_object,
                     correlation_id=correlation_id,
                     reply_to=reply_channel,
-                    timeout_sec=effective_timeout,
+                    timeout_sec=llm_rpc_timeout,
                 )
 
                 result_payload = result_object.model_dump(mode="json")

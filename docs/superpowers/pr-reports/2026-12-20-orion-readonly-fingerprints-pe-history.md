@@ -116,8 +116,9 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-20_grant_orion
 
 - Severity: low
 - Concern: Adding this file to `GRANT_FILES` in `scripts/check_orion_readonly_blind_live.py` before live apply would fail the deploy blind gate with `grant_missing`.
-- Mitigation: Left out of `GRANT_FILES` in this PR; add to `GRANT_FILES` in a follow-up PR after live apply succeeds.
+- Mitigation: Left out of `GRANT_FILES` in this PR; follow-up tracked in issue #5553 to add it to `GRANT_FILES` after live apply succeeds (matching issue #5488).
+- Issues opened: issue #5553.
 
 ## PR link
 
-Pending draft PR creation.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5541

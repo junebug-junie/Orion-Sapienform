@@ -1750,10 +1750,17 @@ def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     if carried:
         phase_words = f"{regular} with a phase, {carried} carried"
     # A skip with no verified source is a clock the registry has not wired to a table yet, not a dark clock.
+    # A no_rows skip is a real table that returned zero rows in the window (issue #4998).
     unwired = sum(1 for item in trimmed if item.get("skip_reason") == "unverified_source")
-    skip_words = f"{skipped} skipped"
+    no_rows = sum(1 for item in trimmed if item.get("skip_reason") == "no_rows")
+    skip_details: list[str] = []
     if unwired:
-        skip_words = f"{skipped} skipped ({unwired} with no verified source yet)"
+        skip_details.append(f"{unwired} with no verified source yet")
+    if no_rows:
+        skip_details.append(f"{no_rows} with no rows")
+    skip_words = f"{skipped} skipped"
+    if skip_details:
+        skip_words = f"{skipped} skipped ({', '.join(skip_details)})"
     # The band check the measure pass logs (orion.rhythm.bands.band_verdict), added per clock by the chronicle reader.
     off_band = sum(1 for item in trimmed if item.get("band_verdict") in ("below_band", "above_band"))
     mismatch = sum(1 for item in trimmed if item.get("band_verdict") == "source_mismatch")
@@ -1771,6 +1778,7 @@ def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
         "measured_count": measured,
         "burst_count": burst,
         "skipped_count": skipped,
+        "no_rows_count": no_rows,
         "regular_count": regular,
         "out_of_band_count": off_band,
         "source_mismatch_count": mismatch,

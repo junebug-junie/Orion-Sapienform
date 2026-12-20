@@ -482,8 +482,9 @@ def test_rhythm_census_marks_partial_coverage_and_counts_it():
     })
     assert event is not None
     assert event.payload["partial_coverage_count"] == 1
+    assert event.payload["no_rows_count"] == 1
     assert "1 partial coverage" in event.label
-    assert event.label.endswith("1 skipped")  # no_rows is not "with no verified source yet"
+    assert event.label.endswith("1 skipped (1 with no rows)")
     by_id = {c["id"]: c for c in event.payload["clocks"]}
     attn = by_id["orion-attention-runtime.attention_frames"]
     assert attn["partial_coverage"] is True

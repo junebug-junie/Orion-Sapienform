@@ -143,6 +143,9 @@ Live runtime path is UNVERIFIED until orion-durable-runs is rebuilt from main af
 - Finding: in `_census_clock()` (`orion/temporal_self/sources.py`), OR-ing `bool(src.get("partial_coverage"))` with `is_partial_coverage(...)` allowed a stale caller flag to override real `source_coverage_sec / window_length_sec` math.
   - Fix: trust `is_partial_coverage(cov, win, ...)` whenever both `source_coverage_sec` and `window_length_sec` are present, falling back to `src.get("partial_coverage")` only when span or window length is absent.
   - Evidence: `orion/temporal_self/tests/test_sources.py` passes.
+- Finding (Orion review on PR #5542, question 5): `rhythm_measure` only called out `unverified_source` in the chronicle skip label, so a `no_rows` skip sat inside the bare skipped count.
+  - Fix: added `no_rows_count` to the `rhythm_measure` event payload and named `N with no rows` in the skip parenthetical of the chronicle label alongside `with no verified source yet`.
+  - Evidence: `test_rhythm_census_marks_partial_coverage_and_counts_it` in `orion/temporal_self/tests/test_sources.py`.
 
 ## Restart required
 
@@ -160,4 +163,4 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 
 ## PR link
 
-Opened as a draft PR from branch `fix/rhythm-census-honesty`.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5542

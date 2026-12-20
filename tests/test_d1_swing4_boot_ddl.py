@@ -262,23 +262,49 @@ def test_review_telemetry_creates_when_table_is_missing() -> None:
     assert any("CREATE TABLE" in sql for sql in conn.sql)
 
 
-def test_sql_writer_needs_create_all_behavior_and_source_guards() -> None:
-    """Exercise _needs_create_all extracted from services/orion-sql-writer/app/main.py directly."""
+def test_sql_writer_needs_create_all_behavior_and_source_guards(caplog) -> None:
+    """Exercise _missing_model_tables, _needs_create_all, and _ensure_base_schema directly."""
     import ast
+    import logging
+
+    import pytest
 
     sw = (REPO / "services/orion-sql-writer/app/main.py").read_text(encoding="utf-8")
-    assert "if _needs_create_all(engine):" in sw
+    assert "_ensure_base_schema(engine)" in sw
     assert "boot_ddl_skipped store=sql_writer_create_all reason=objects_present" in sw
+    assert "boot_ddl_missing store=sql_writer_create_all missing_tables=" in sw
 
     tree = ast.parse(sw)
-    fn_node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_needs_create_all")
+    fn_nodes = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef)
+        and n.name in {"_missing_model_tables", "_needs_create_all", "_ensure_base_schema"}
+    ]
     fake_tables = {
         "chat_history_log": type("Tbl", (), {"name": "chat_history_log"})(),
         "vision_events": type("Tbl", (), {"name": "vision_events"})(),
     }
-    ns = {"Base": type("Base", (), {"metadata": type("Meta", (), {"tables": fake_tables})()})()}
-    exec(compile(ast.Module(body=[fn_node], type_ignores=[]), "sql_writer_main", "exec"), ns)
+    create_calls: list[object] = []
+
+    class _FakeMeta:
+        tables = fake_tables
+
+        def create_all(self, bind=None):
+            create_calls.append(bind)
+            if getattr(bind, "raise_42501", False):
+                err = RuntimeError("permission denied for schema public")
+                err.orig = type("Orig", (), {"pgcode": "42501"})()
+                raise err
+
+    test_logger = logging.getLogger("test.sql_writer.boot_ddl")
+    ns = {
+        "Base": type("Base", (), {"metadata": _FakeMeta()})(),
+        "logger": test_logger,
+    }
+    exec(compile(ast.Module(body=fn_nodes, type_ignores=[]), "sql_writer_main", "exec"), ns)
     needs_create_all = ns["_needs_create_all"]
+    ensure_base_schema = ns["_ensure_base_schema"]
 
     # Postgres with all tables present -> False (skips create_all)
     assert needs_create_all(_Engine(_Conn(["public.chat_history_log", "public.vision_events"]))) is False
@@ -288,6 +314,22 @@ def test_sql_writer_needs_create_all_behavior_and_source_guards() -> None:
     sqlite_engine = _Engine(_Conn([]))
     sqlite_engine.dialect = type("Dialect", (), {"name": "sqlite"})()
     assert needs_create_all(sqlite_engine) is True
+
+    # _ensure_base_schema skips create_all when all tables exist
+    create_calls.clear()
+    with caplog.at_level(logging.INFO, logger="test.sql_writer.boot_ddl"):
+        ensure_base_schema(_Engine(_Conn(["public.chat_history_log", "public.vision_events"])))
+    assert create_calls == []
+    assert "boot_ddl_skipped store=sql_writer_create_all reason=objects_present" in caplog.text
+
+    # _ensure_base_schema logs missing table names and re-raises 42501 (never swallows it)
+    caplog.clear()
+    missing_eng = _Engine(_Conn(["public.chat_history_log", None]))
+    missing_eng.raise_42501 = True
+    with caplog.at_level(logging.ERROR, logger="test.sql_writer.boot_ddl"):
+        with pytest.raises(RuntimeError, match="permission denied"):
+            ensure_base_schema(missing_eng)
+    assert "boot_ddl_missing store=sql_writer_create_all missing_tables=vision_events" in caplog.text
 
     tf = (REPO / "services/orion-topic-foundry/app/storage/repository.py").read_text(encoding="utf-8")
     assert "to_regclass" in tf

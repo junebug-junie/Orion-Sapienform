@@ -175,6 +175,9 @@ Read-only live checks on conjourney (2026-12-20):
   - Updated `tests/test_d1_role_sql_postgres.py` to create `SCHEMA orion_scope`, create `orion_scope.*` views, and test revoking all non-`public` schema grants (`apply` Postgres test).
   - Hardened all three Swing 4 compose files with fail-closed `${KEY:?...}` syntax (verified with `docker compose --env-file /dev/null config`) so even a manual `docker compose up` refuses to start with an unset role DSN.
   - Updated `services/orion-hub/scripts/reading_reread_backfill.py::resolve_dsn` to resolve `HUB_PG_DSN` first, with a unit test in `tests/test_d1_swing4_role_sql.py`.
+- **Orion Round 2 fixes:**
+  - Extracted `_missing_model_tables(bind)` and `_ensure_base_schema(bind)` in `services/orion-sql-writer/app/main.py` so missing Postgres tables log `boot_ddl_missing store=sql_writer_create_all missing_tables=<names>` and re-raise `42501` (`InsufficientPrivilege` / permission denied) instead of swallowing it into a warning; tested in `tests/test_d1_swing4_boot_ddl.py`.
+  - Documented the pre-swap read-only dry-run gate, live `pg_hba_file_rules` / `pg_stat_activity` evidence, and rollback/ceiling playbook below.
 
 ## Restart required
 
@@ -182,7 +185,14 @@ Read-only live checks on conjourney (2026-12-20):
 No restart performed by this PR. After merge and Juniper's approval:
 1. Sync new empty-password DSN keys into services/{orion-topic-foundry,orion-sql-writer,orion-hub}/.env (without --force-keys) and write 48-char hex passwords into TOPIC_FOUNDRY_SERVICE_PG_DSN, SQL_WRITER_PG_DSN, HUB_PG_DSN.
 2. Run command 2 from the header of each role SQL file to create orion_topic_foundry, orion_sql_writer, and orion_hub with SCRAM-SHA-256 verifiers and grants.
-3. Verify each role with scripts/check_service_role_ready.py and redeploy orion-topic-foundry, orion-sql-writer, and orion-hub with ORION_DEPLOY_ASK approval.
+3. Pre-swap dry-run gate (before touching running containers):
+   - Run scripts/check_service_role_ready.py --service <svc> for all three services (exits 0).
+   - Connect over TCP to 127.0.0.1:55432 as orion_hub (with its new password) and run read-only `SELECT 1 FROM <rel> LIMIT 1` probes across all 21 orion_scope.* views, the biometrics/lattice projection tables, felt-state lanes, and grammar atlas tables, requiring zero 42501 errors before swapping containers.
+4. Redeploy orion-topic-foundry, orion-sql-writer, and orion-hub via scripts/safe_docker_build.sh with ORION_DEPLOY_ASK approval, then verify pg_stat_activity usename census and zero 42501s in Postgres/service logs.
+
+Rollback playbook:
+- Single missed grant: add the grant to config/integration/postgres_table_writers.yaml, re-render the role SQL, and apply command 1 (grants-only SQL). This fixes access immediately without changing passwords, restarting containers, or touching superuser_dsn_ceiling.
+- Emergency full rollback to superuser: temporarily restoring a superuser DSN in live .env requires `ORION_ALLOW_ROLE_NOT_READY=1` on safe_docker_build.sh (never silent). Because `superuser_dsn_ceiling` checks tracked `*.env_example` files rather than live `.env`, any rollback left in place beyond incident recovery must open a PR updating the service's `.env_example`/registry entry and raising `superuser_dsn_ceiling` with a new `decided_on` entry so repo and live stay aligned.
 ```
 
 ## Risks / concerns

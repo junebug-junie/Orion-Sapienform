@@ -18,6 +18,7 @@ on:
       - 'tests/test_orion_readonly_mind_run_phase_grant_sql.py'
       - 'tests/test_orion_readonly_personality_choice_grant_sql.py'
       - 'tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py'
+      - 'tests/test_orion_readonly_orion_day_correction_grant_sql.py'
       - 'scripts/check_orion_readonly_blind_live.py'
       - 'scripts/pg_query_target.py'
       - 'scripts/apply_orion_readonly_grant.py'
@@ -96,6 +97,9 @@ jobs:
       # The same file holds the camera-naming view (issue #5374), which is not applied on the live database.
       - name: Vision identity and GPU lease views against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py
+      # Orion's own letter corrections: named-column view, base table and internal columns closed (issue #5519).
+      - name: Day correction view against real Postgres
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_orion_day_correction_grant_sql.py
       # Between deploys: the log line, the grant wrapper, and the session-start text (issue #4921). No database.
       - name: Blind gate between deploys, grant wrapper, session start
         run: python -m pytest -q -p no:cacheprovider tests/test_orion_readonly_blind_between_deploys.py tests/test_apply_orion_readonly_grant.py tests/test_session_start_readonly_grants.py

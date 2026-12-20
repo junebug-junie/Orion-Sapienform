@@ -10,8 +10,7 @@
 -- added to the base table later stays hidden until listed here.
 -- Internal scheduling/scoring columns (offered_at, offered_run_id, priors_retested, priors_moved,
 -- outcome_stamped_at) are left out.
--- Not in scripts/check_orion_readonly_blind_live.py GRANT_FILES until this file is applied.
--- Adding it before the apply makes the next deploy fail grant_missing.
+-- Applied live on 2026-12-20 UTC and checked forward in scripts/check_orion_readonly_blind_live.py GRANT_FILES.
 --
 -- Checked against orion/dream/introspect_sql.py and orion/sky_trail/blind.py: orion_day_correction
 -- is not an experiment-arm table.

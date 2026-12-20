@@ -36,12 +36,12 @@ INITIAL_LOOKBACK = timedelta(days=ACT_LINKS_RETENTION_DAYS)
 REF_BUFFER = timedelta(days=7)
 STATEMENT_TIMEOUT_MS = 20_000
 
-_HAS_ACT_LINKS_SQL = "SELECT EXISTS (SELECT 1 FROM act_links LIMIT 1) AS has_rows"
+_HAS_ACT_LINKS_SQL = "SELECT EXISTS (SELECT 1 FROM public.act_links LIMIT 1) AS has_rows"
 
 _RECENT_GRAMMAR_ACTS_SQL = """
 SELECT act_id, parent_act_id, actor, object_ref, correlation_id,
        open_event_id, close_event_id, opened_at, closed_at, outcome_source
-  FROM grammar_acts
+  FROM public.grammar_acts
  WHERE (closed_at IS NOT NULL AND closed_at > %(lo)s AND closed_at <= %(hi)s)
     OR (opened_at > %(ref_lo)s AND opened_at <= %(hi)s)
 """
@@ -49,19 +49,19 @@ SELECT act_id, parent_act_id, actor, object_ref, correlation_id,
 _PARENT_GRAMMAR_ACTS_SQL = """
 SELECT act_id, parent_act_id, actor, object_ref, correlation_id,
        open_event_id, close_event_id, opened_at, closed_at, outcome_source
-  FROM grammar_acts
+  FROM public.grammar_acts
  WHERE act_id = ANY(%(act_ids)s::text[])
 """
 
 _RECENT_EXPERIENCE_USE_SQL = """
 SELECT use_id, event_id, citing_organ, citing_ref, shown_id, cited_at
-  FROM experience_use
+  FROM public.experience_use
  WHERE cited_at > %(lo)s AND cited_at <= %(hi)s
 """
 
 _GRAMMAR_ACT_EVENTS_SQL = """
 SELECT event_id, source_table, source_ref, related_refs
-  FROM temporal_self_event
+  FROM public.temporal_self_event
  WHERE source_table = 'grammar_acts'
    AND occurred_at > %(ref_lo)s
    AND occurred_at <= %(hi)s + interval '1 day'
@@ -173,7 +173,16 @@ async def run_act_links_sync_once(
             if run_prune
             else 0
         )
-        hidden = await read_blind_gate_drop_counts(conn)
+
+    # Read aggregate blind-gate drop counts in a separate post-commit read transaction so a
+    # failure here never rolls back committed act_links writes or pruning.
+    try:
+        async with pool.connection() as count_conn, count_conn.transaction():
+            await count_conn.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
+            hidden = await read_blind_gate_drop_counts(count_conn)
+    except Exception:  # noqa: BLE001 -- writes already committed; log warning and return zero counts
+        logger.warning("act_links_blind_gate_drop_count_failed", exc_info=True)
+        hidden = BlindGateDropCounts(0, 0, 0, 0, 0, 0)
 
     result = ActLinksSyncPass(
         run_at=instant,
@@ -210,6 +219,7 @@ class ActLinksSyncLoop:
         self.retention_days = int(retention_days)
         self.now = now
         self.passes = 0
+        self.consecutive_failures = 0
         self.last: Optional[dict[str, Any]] = None
         self.last_error: Optional[str] = None
         self._last_prune_at: Optional[datetime] = None
@@ -228,6 +238,7 @@ class ActLinksSyncLoop:
                 run_prune=should_prune,
             )
         except Exception as exc:  # noqa: BLE001 -- service stays up; logged and shown in /health
+            self.consecutive_failures += 1
             self.last_error = f"{type(exc).__name__}: {exc}"
             if _is_missing_table_or_privilege(exc):
                 logger.warning(
@@ -240,6 +251,7 @@ class ActLinksSyncLoop:
         if should_prune:
             self._last_prune_at = instant
         self.passes += 1
+        self.consecutive_failures = 0
         self.last_error = None
         self.last = result.as_log_dict()
         return result
@@ -254,10 +266,18 @@ class ActLinksSyncLoop:
             return
 
     def health(self) -> dict[str, Any]:
+        if self.last_error is not None:
+            status = "degraded"
+        elif self.passes > 0:
+            status = "ok"
+        else:
+            status = "starting"
         return {
+            "status": status,
             "interval_sec": self.interval_sec,
             "retention_days": self.retention_days,
             "passes": self.passes,
+            "consecutive_failures": self.consecutive_failures,
             "last_prune_at": self._last_prune_at.isoformat() if self._last_prune_at else None,
             "last": self.last,
             "last_error": self.last_error,

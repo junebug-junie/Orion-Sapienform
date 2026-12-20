@@ -47,7 +47,7 @@ _UNLOCK_SQL = "SELECT pg_advisory_unlock(%(key)s) AS unlocked"
 
 _LOAD_EXPERIENCE_EDGES_SQL = """
 SELECT from_ref, to_ref, kind, weight, evidence_ref, written_by, origin, observed_at
-  FROM experience_edge
+  FROM public.experience_edge
  WHERE observed_at > %(lo)s AND observed_at <= %(hi)s
 """
 

@@ -72,7 +72,7 @@ Before this patch:
 - `services/orion-durable-runs/app/main.py`: started/cancelled `ActLinksSyncLoop` in lifespan, passed `falkor_enabled`/`falkor_uri` to `ExperienceGraphLoop`, exposed `act_links_sync` in `/health`, and forwarded `req.citing_act_id` in `POST /temporal-self/now/use`.
 - `services/orion-durable-runs/app/settings.py`: added `EXPERIENCE_GRAPH_FALKOR_ENABLED` (default `False`), `ACT_LINKS_SYNC_ENABLED` (default `True`), and `ACT_LINKS_RETENTION_DAYS` (default `90`, `ge=90`).
 - `services/orion-durable-runs/.env_example` & `services/orion-durable-runs/docker-compose.yml`: added the three new env keys with safe defaults.
-- `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`, `scripts/sql/2026-12-11_create_role_orion_hub.sql`, `scripts/sql/2026-12-20_grant_orion_durable_runs_act_links.sql`: moved `public.act_links` writer ownership to `orion-durable-runs`, added `orion_scope.act_links` read entry for `orion-hub`, re-rendered role creation SQL, and added incremental grant SQL for `orion_durable_runs`.
+- `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`, `scripts/sql/2026-12-20_grant_orion_durable_runs_act_links.sql`: moved `public.act_links` writer ownership to `orion-durable-runs`, re-rendered `orion_durable_runs` role creation SQL, and added incremental grant SQL for `orion_durable_runs`.
 - `orion/grammar/tests/test_act_links.py`, `services/orion-durable-runs/tests/test_act_links_sync.py`, `services/orion-durable-runs/tests/test_experience_graph_falkor_sync.py`: unit tests for all new seams.
 - `docs/superpowers/pr-reports/2026-12-20-layer-a2-a4-live-writers-pr.md`: this PR report.
 
@@ -151,6 +151,9 @@ Live container build/deploy was NOT run from this worktree per repo deploy rules
 - Finding: `git diff --check` flagged a trailing blank line at EOF in `orion/grammar/tests/test_act_links.py`.
   - Fix: Removed the trailing blank line.
   - Evidence: `git diff --check` exits `0`.
+- Finding (Orion Round 1 review on PR #5583): premature `orion_scope.act_links` read entry on `orion-hub` had no incremental grant and would make `check_service_role_ready.py --service orion-hub` fail; writer SQL used unqualified table names vulnerable to `search_path`; `read_blind_gate_drop_counts` ran inside the write transaction; `/health` lacked an explicit `status` / `consecutive_failures` indicator; and blind-gate mirror parity lacked a differential scratch-row check.
+  - Fix: Reverted `orion_scope.act_links` from `orion-hub` (`postgres_table_writers.yaml` and `2026-12-11_create_role_orion_hub.sql`); schema-qualified all writer SQL to `public.*`; moved `read_blind_gate_drop_counts` into a separate post-commit read transaction; added `status` (`starting`/`ok`/`degraded`) and `consecutive_failures` to `ActLinksSyncLoop.health()`; added a differential blind-gate parity test in `test_act_links.py` plus a live read-only Postgres CTE differential check (14 scratch rows: `exact_view_visible=2 == mirror_visible=2`); ran a live 90-day read-only dry-run (`caused_derived=95`, `cites_derived=12`); and filed issue #5590 and issue #5591 for `parent_act_id` and `citing_act_id` organ wiring.
+  - Evidence: 106 passed (unit/seam tests) + 106 passed (`test_d1_swing1_role_sql.py` + `test_sql_grant_scan.py`), live read-only Postgres differential query exited `0`.
 
 ## Restart required
 
@@ -176,8 +179,9 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Severity: Low (pre-existing, unrelated to this PR)
   - Concern: `tests/test_d1_swing4_role_sql.py::test_dynamic_and_orm_tables_are_granted` currently fails on `main` for `orion-hub` missing `orion_scope.model_call_budget_event` (unrelated budget table).
   - Mitigation: Left untouched here to avoid mixing unrelated budget-table grants into this Layer A2/A4 PR; all `orion-durable-runs`, `orion_scope.act_links`, `test_d1_swing1_role_sql.py`, and `test_sql_grant_scan.py` checks pass (106 passed).
+- Issues opened: issue #5590 (widen `parent_act_id` population across organs), issue #5591 (pass `citing_act_id` from act-producing organs into `POST /temporal-self/now/use`).
 - Issues referenced (kept open for post-deploy live verification): issue #5567, issue #5568. Issues closed: none.
 
 ## PR link
 
-<pending draft PR URL>
+https://github.com/junebug-junie/Orion-Sapienform/pull/5583

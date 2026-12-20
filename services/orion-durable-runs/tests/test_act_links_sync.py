@@ -91,12 +91,12 @@ class _FakeActLinksDB:
         s = sql.strip()
         if s.startswith("SET LOCAL"):
             return _FakeCursor()
-        if "SELECT EXISTS (SELECT 1 FROM act_links" in s:
+        if "SELECT EXISTS (SELECT 1 FROM public.act_links" in s:
             return _FakeCursor([{"has_rows": bool(self.act_links)}])
         if "WHERE act_id = ANY(" in s:
             wanted = set(params["act_ids"])
             return _FakeCursor([r for r in self.grammar_acts if r["act_id"] in wanted])
-        if "FROM grammar_acts" in s and "LEFT JOIN" not in s:
+        if "FROM public.grammar_acts" in s and "LEFT JOIN" not in s:
             lo = params["lo"]
             ref_lo = params["ref_lo"]
             hi = params["hi"]
@@ -107,13 +107,13 @@ class _FakeActLinksDB:
                 if (closed is not None and lo < closed <= hi) or (opened is not None and ref_lo < opened <= hi):
                     out.append(r)
             return _FakeCursor(out)
-        if "FROM experience_use" in s:
+        if "FROM public.experience_use" in s:
             lo = params["lo"]
             hi = params["hi"]
             return _FakeCursor([r for r in self.experience_use if lo < r["cited_at"] <= hi])
-        if "FROM temporal_self_event" in s:
+        if "FROM public.temporal_self_event" in s:
             return _FakeCursor([r for r in self.temporal_self_events if r.get("source_table") == "grammar_acts"])
-        if s.startswith("INSERT INTO act_links"):
+        if s.startswith("INSERT INTO public.act_links"):
             key = (
                 params["from_act_id"],
                 params["to_act_id"],
@@ -124,7 +124,7 @@ class _FakeActLinksDB:
                 return _FakeCursor(rowcount=0)
             self.act_links[key] = dict(params)
             return _FakeCursor(rowcount=1)
-        if s.startswith("DELETE FROM act_links"):
+        if s.startswith("DELETE FROM public.act_links"):
             self.delete_calls += 1
             cutoff = params["cutoff"]
             doomed = [k for k, v in self.act_links.items() if v["observed_at"] < cutoff]
@@ -395,18 +395,25 @@ def test_act_links_sync_inserts_resolves_cites_prunes_and_logs_blind_gate_counts
         assert forbidden not in msg
     log_dict = result.as_log_dict()
     assert all(isinstance(v, int) for v in log_dict["hidden_by_blind_gate"].values())
+    # Every table-touching SQL statement must be schema-qualified with public. (search_path safety)
+    for stmt in db.statements:
+        if not stmt.startswith("SET LOCAL"):
+            assert "public." in stmt, f"unqualified SQL statement: {stmt}"
 
 
 def test_act_links_sync_loop_prunes_once_per_day_and_handles_missing_grant():
     clock = [datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)]
     db = _FakeActLinksDB()
     loop = ActLinksSyncLoop(db, retention_days=90, now=lambda: clock[0])
+    assert loop.health()["status"] == "starting"
 
     # Pass 1: prunes
     r1 = asyncio.run(loop.tick())
     assert r1 is not None
     assert db.delete_calls == 1
     assert loop.passes == 1
+    assert loop.health()["status"] == "ok"
+    assert loop.health()["consecutive_failures"] == 0
 
     # Pass 2 (15 min later): skips prune
     clock[0] = clock[0] + timedelta(minutes=15)
@@ -427,11 +434,58 @@ def test_act_links_sync_loop_prunes_once_per_day_and_handles_missing_grant():
     with pytest.raises(ValueError, match=">= 90"):
         ActLinksSyncLoop(db, retention_days=30)
 
-    # Missing table/privilege handled cleanly without raising
+    # Missing table/privilege handled cleanly without raising, clearly surfaced as degraded
     class InsufficientPrivilege(Exception):
         sqlstate = "42501"
 
     denied_db = _FakeActLinksDB(raise_on_execute=InsufficientPrivilege("permission denied for table act_links"))
     denied_loop = ActLinksSyncLoop(denied_db, retention_days=90, now=lambda: clock[0])
     assert asyncio.run(denied_loop.tick()) is None
+    assert denied_loop.health()["status"] == "degraded"
+    assert denied_loop.health()["passes"] == 0
+    assert denied_loop.health()["consecutive_failures"] == 1
     assert "InsufficientPrivilege" in (denied_loop.health()["last_error"] or "")
+
+
+def test_drop_count_read_failure_does_not_roll_back_committed_act_links_writes():
+    now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+    parent = "act_000000000000000000000010"
+    child = "act_000000000000000000000011"
+    grammar_acts = [
+        {
+            "act_id": parent,
+            "parent_act_id": None,
+            "actor": "prime",
+            "object_ref": "curiosity_focus:f1",
+            "correlation_id": None,
+            "open_event_id": None,
+            "close_event_id": None,
+            "opened_at": now - timedelta(hours=3),
+            "closed_at": now - timedelta(hours=2),
+            "outcome_source": "producer",
+        },
+        {
+            "act_id": child,
+            "parent_act_id": parent,
+            "actor": "curiosity.replica.answer",
+            "object_ref": "curiosity_focus:f1",
+            "correlation_id": None,
+            "open_event_id": None,
+            "close_event_id": None,
+            "opened_at": now - timedelta(hours=2),
+            "closed_at": now - timedelta(hours=1),
+            "outcome_source": "producer",
+        },
+    ]
+
+    class _FailDropCountDB(_FakeActLinksDB):
+        def execute(self, sql: str, params: dict[str, Any]) -> _FakeCursor:
+            if "FROM public.act_links l" in sql:
+                raise RuntimeError("transient read error on drop counts")
+            return super().execute(sql, params)
+
+    db = _FailDropCountDB(grammar_acts=grammar_acts)
+    res = asyncio.run(run_act_links_sync_once(db, now=now, run_prune=False))
+    assert res.inserted == 1
+    assert len(db.act_links) == 1
+    assert res.hidden_by_blind_gate.total == 0

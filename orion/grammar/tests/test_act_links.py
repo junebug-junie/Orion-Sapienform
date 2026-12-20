@@ -677,3 +677,81 @@ def test_experience_cites_v1_and_record_use_support_optional_citing_act_id():
     # Rejects invalid citing_act_id
     with pytest.raises(ValidationError):
         ExperienceCitesV1(shown_id="s1", citing_ref="r1", citing_act_id="not_an_act", cites=[])
+
+
+def test_blind_gate_drop_counts_differential_against_orion_scope_view_predicates():
+    """Differential parity check between BLIND_GATE_DROP_COUNTS_SQL / compute_blind_gate_drop_counts
+    and the exact WHERE predicates in orion_scope.act_links + orion_scope.grammar_acts."""
+    import re
+    from pathlib import Path
+    from orion.grammar.act_links import BLIND_GATE_DROP_COUNTS_SQL
+
+    repo_root = Path(__file__).resolve().parents[3]
+    view_sql = (repo_root / "scripts/sql/2026-12-20_grant_orion_readonly_act_links.sql").read_text()
+    grammar_view_sql = (
+        repo_root / "scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql"
+    ).read_text()
+
+    # Extract exact regex pattern from the live view SQL and verify BLIND_GATE_DROP_COUNTS_SQL mirrors it.
+    m = re.search(r"!~\*\s*'([^']+)'", view_sql)
+    assert m is not None
+    pg_regex = m.group(1)
+    assert pg_regex in BLIND_GATE_DROP_COUNTS_SQL
+    assert "curiosity_replica_plan:" in grammar_view_sql
+    assert "curiosity_replica_plan:" in BLIND_GATE_DROP_COUNTS_SQL
+
+    # Translate Postgres \y / [[:space:]] to Python regex for direct differential evaluation
+    py_view_re = re.compile(
+        pg_regex.replace(r"\y", r"\b").replace("[[:space:]]", r"\s"),
+        re.IGNORECASE,
+    )
+
+    vis1 = "act_aaaa00000000000000000001"
+    vis2 = "act_aaaa00000000000000000002"
+    hid1 = "act_bbbb00000000000000000001"
+    hid2 = "act_bbbb00000000000000000002"
+    miss = "act_cccc00000000000000000001"
+    grammar_rows = [
+        {"act_id": vis1, "object_ref": "prime_thought:1"},
+        {"act_id": vis2, "object_ref": None},
+        {"act_id": hid1, "object_ref": "curiosity_replica_plan:p1"},
+        {"act_id": hid2, "object_ref": "curiosity_replica_plan:p2"},
+    ]
+    visible_grammar_ids = {
+        r["act_id"] for r in grammar_rows if not str(r["object_ref"] or "").startswith("curiosity_replica_plan:")
+    }
+    scratch_links = [
+        {"from_act_id": vis1, "to_act_id": vis2, "evidence_ref": "experience_use:clean-1"},
+        {"from_act_id": vis2, "to_act_id": vis1, "evidence_ref": "grammar_acts:clean-2"},
+        {"from_act_id": hid1, "to_act_id": vis1, "evidence_ref": "grammar_acts:ok"},
+        {"from_act_id": vis1, "to_act_id": hid2, "evidence_ref": "grammar_acts:ok"},
+        {"from_act_id": vis1, "to_act_id": vis2, "evidence_ref": "curiosity_replica_plan:ev"},
+        {"from_act_id": vis1, "to_act_id": vis2, "evidence_ref": "x treated y"},
+        {"from_act_id": vis1, "to_act_id": vis2, "evidence_ref": "x CONTROL y"},
+        {"from_act_id": vis1, "to_act_id": vis2, "evidence_ref": "holdback:1"},
+        {"from_act_id": vis1, "to_act_id": vis2, "evidence_ref": "replica_order:2"},
+        {"from_act_id": vis1, "to_act_id": vis2, "evidence_ref": "arm=a"},
+        {"from_act_id": vis1, "to_act_id": vis2, "evidence_ref": "arm: b"},
+        {"from_act_id": miss, "to_act_id": vis1, "evidence_ref": "experience_use:m1"},
+        {"from_act_id": vis1, "to_act_id": miss, "evidence_ref": "experience_use:m2"},
+        # Multi-reason overlap (from_hidden + to_hidden + evidence_ref_arm_word)
+        {"from_act_id": hid1, "to_act_id": hid2, "evidence_ref": "arm=treated"},
+    ]
+
+    # Exact orion_scope.act_links visibility predicate
+    view_visible = [
+        row
+        for row in scratch_links
+        if not row["evidence_ref"].startswith("curiosity_replica_plan:")
+        and not py_view_re.search(row["evidence_ref"])
+        and row["from_act_id"] in visible_grammar_ids
+        and row["to_act_id"] in visible_grammar_ids
+    ]
+    counts = compute_blind_gate_drop_counts(scratch_links, grammar_rows)
+    assert counts.public_count == len(scratch_links)
+    assert counts.view_visible_count == len(view_visible) == 2
+    assert counts.total == len(scratch_links) - len(view_visible) == 12
+    assert counts.from_hidden_in_grammar_acts == 2
+    assert counts.to_hidden_in_grammar_acts == 2
+    assert counts.evidence_ref_arm_word == 8
+    assert counts.missing_endpoint_in_grammar_acts == 2

@@ -90,7 +90,7 @@ class _FakePool:
             return _FakeCursor([{"unlocked": True}])
         if s.startswith("SET LOCAL"):
             return _FakeCursor()
-        if "FROM experience_edge" in s:
+        if "FROM public.experience_edge" in s:
             return _FakeCursor(self.edges)
         raise AssertionError(f"unexpected SQL: {s}")
 

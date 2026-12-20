@@ -200,9 +200,10 @@ _PRUNE_ACT_LINKS_SQL = text(
     """
 )
 
-# Psycopg async SQL equivalents (same contract, %(param)s placeholders for AsyncConnectionPool).
+# Psycopg async SQL equivalents (Postgres-only, schema-qualified to public.act_links so a
+# search_path change can never redirect the writer onto orion_scope.act_links).
 UPSERT_ACT_LINK_PG_SQL = """
-INSERT INTO act_links (
+INSERT INTO public.act_links (
     from_act_id, to_act_id, kind, evidence_ref, written_by, observed_at
 ) VALUES (
     %(from_act_id)s, %(to_act_id)s, %(kind)s, %(evidence_ref)s, %(written_by)s, %(observed_at)s
@@ -211,7 +212,7 @@ ON CONFLICT (from_act_id, to_act_id, kind, evidence_ref) DO NOTHING
 """
 
 PRUNE_ACT_LINKS_PG_SQL = """
-DELETE FROM act_links
+DELETE FROM public.act_links
  WHERE observed_at < %(cutoff)s
 """
 

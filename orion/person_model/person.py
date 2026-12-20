@@ -118,7 +118,7 @@ def own_words_evidence(people: Iterable[PersonRefV1]) -> List[PronounEvidenceV1]
 
 
 def chosen_pronouns_line(people: Iterable[PersonRefV1]) -> Optional[str]:
-    """"I chose they/them for myself on 2026-11-06.", from the ``role: self`` row, or None.
+    """"I chose they/them for myself on 2026-11-05.", from the ``role: self`` row, or None.
 
     Only a dated record of the self row's own words supports "I chose": a document or the other
     person's message renders nothing (issues #4211, #4212). With several records, the newest is used."""

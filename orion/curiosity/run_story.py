@@ -1265,6 +1265,9 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
         else:
             started_at, started_from = None, "none"
 
+        answered_sense_rows = [
+            r for r in sense_rows if _text(r.get("answer_source"), 60).lower() != "none"
+        ]
         if life.status in _TERMINAL:
             status, finished_at = life.status, life.finished_at
         elif life.status == STATUS_RUNNING:
@@ -1275,7 +1278,7 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
             # is the authority and it is missing.
             status, finished_at = STATUS_UNKNOWN, _ms(outcome.get("written_at"))
         elif sense_rows:
-            status = STATUS_COMPLETED if len(sense_rows) >= len(SELF_SENSE_QUESTIONS) else STATUS_UNKNOWN
+            status = STATUS_COMPLETED if len(answered_sense_rows) >= len(SELF_SENSE_QUESTIONS) else STATUS_UNKNOWN
             finished_at = max(sense_stamps) if sense_stamps else None
         else:
             status, finished_at = STATUS_UNKNOWN, None
@@ -1318,7 +1321,8 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
         self_sense: Optional[dict[str, Any]] = None
         if sense_rows:
             self_sense = {
-                "questions_answered": len(sense_rows),
+                "questions_answered": len(answered_sense_rows),
+                "questions_recorded": len(sense_rows),
                 "questions_expected": len(SELF_SENSE_QUESTIONS),
                 "self_definition_version": next(
                     (_as_int(r.get("self_definition_version"), 0) for r in sense_rows
@@ -1327,7 +1331,7 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
                     {"question_key": _text(r.get("question_key"), 60),
                      "self_label_score": _as_int(r["self_label_score"], 0) if r.get("self_label_score") is not None else None,
                      "grounded_record_score": _as_int(r["grounded_record_score"], 0) if r.get("grounded_record_score") is not None else None}
-                    for r in sense_rows
+                    for r in answered_sense_rows
                 ],
             }
 
@@ -1339,7 +1343,7 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
             }
 
         wrote = (len(slot["hops"]) + len(slot["findings"]) + len(revisions)
-                 + len(sense_rows) + len(self_writes))
+                 + len(answered_sense_rows) + len(self_writes))
         finding_text = _text(detail.get("finding_text"))
         about = _about_for(
             line=line,

@@ -32,7 +32,8 @@ people:
       - source_kind: chat_response
         source_ref: "chat_response:868ed31f-caf6-4706-a757-8e0fa6a3d120"
         quote: "**Pronouns — `they/them`,** and thank you for the reason you gave."
-        stated_on: 2026-11-06
+        # 2026-11-06 00:35:39 UTC is 17:35 on 2026-11-05 in America/Denver (issue #5265).
+        stated_on: 2026-11-05
   # Juniper's dog. The node ids are the ones chat memory already uses for these two names.
   - node_id: referent-cea3307c-05c7-587b-8b94-00b12a48426a
     display_name: el Coco

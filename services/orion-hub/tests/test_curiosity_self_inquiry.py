@@ -1848,11 +1848,9 @@ def test_showing_refusal_redis_expiry_and_graph_over_limit_preview(monkeypatch) 
         text=over_text,
         evidence=["showing_readout:prev01"],
     )
-    import sys
-
-    ci_mod = sys.modules[CuriosityInvestigation.__module__]
-    monkeypatch.setattr(
-        ci_mod,
+    ci_globals = loop._read_previous_lived.__globals__
+    monkeypatch.setitem(
+        ci_globals,
         "read_current_lived_answers",
         lambda reader, qids, exclude_run_id="": {SHOWING_CHAT_QUESTION_ID: over_ans},
     )
@@ -1869,13 +1867,13 @@ def test_showing_refusal_redis_expiry_and_graph_over_limit_preview(monkeypatch) 
         text="q" * 1500,
         evidence=[f"showing_readout:{RUN}"],
     )
-    monkeypatch.setattr(
-        ci_mod,
+    monkeypatch.setitem(
+        ci_globals,
         "read_self_definition",
         lambda reader, run_id: None,
     )
-    monkeypatch.setattr(
-        ci_mod,
+    monkeypatch.setitem(
+        ci_globals,
         "read_lived_answers_for_run",
         lambda reader, run_id: [huge_showing],
     )

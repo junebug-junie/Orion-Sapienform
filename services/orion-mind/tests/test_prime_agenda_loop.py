@@ -835,3 +835,102 @@ def test_the_section_is_in_every_thought_and_a_read_that_crashes_does_not_lose_i
 def test_no_query_of_the_section_reads_the_mode_of_a_look():
     from app import process_reads
     assert "mode" not in process_reads.LOOKS_SQL and "*" not in process_reads.LOOKS_SQL
+
+
+def test_agenda_wake_surfaces_waking_thread_in_what_changed_and_records_answer():
+    """Live 2026-12-17..12-20 shape (issue #5158): two independent closed-chain findings ripen a thread,
+    wake Prime on the agenda road, and Prime's prompt + frame make the wake and answer actions explicit."""
+    closed_two = [finding("a", chain_closed=True), finding("b", chain_closed=True)]
+    rt = made(closed_two)
+
+    def answer_waking(system_prompt, user_prompt, **_):
+        tid = rt.agenda.threads[0].thread_id
+        return {
+            "reading": f"Thread {tid} woke this thought; keeping it to watch for more.",
+            "pick": "none",
+            "concerns": {"keep": [], "add": [], "drop": []},
+            "threads": [{"thread_id": tid, "action": "keep", "reason": "two independent sources worth following"}],
+            "move": None,
+        }, None, {}
+
+    rt.llm.request_json = lambda **kw: (rt.llm.calls.append(kw), answer_waking(**kw))[1]
+    tick(rt)
+
+    assert len(rt.llm.calls) == 1
+    call = rt.llm.calls[0]
+    tid = rt.agenda.threads[0].thread_id
+    what_changed = call["user_prompt"].split("WHAT CHANGED SINCE YOUR LAST THOUGHT:\n", 1)[1].split("\n\n", 1)[0]
+    assert f"explorer thread {tid} became ready and started this thought" in what_changed
+    assert "(nothing)" not in what_changed
+    assert "its work closed before any answer" not in call["user_prompt"]
+    assert "The one move you have today:" not in call["system_prompt"]
+    assert "5. check WHAT YOUR PROCESSES ARE DOING:" in call["system_prompt"]
+    assert '"action": "keep" | "set_aside" | "join" | "split"' in call["system_prompt"]
+    assert '"split" | "accept"' not in call["system_prompt"]
+
+    # The answer is stored on both open findings while preserving prime_answer='none_before_close'.
+    after = saved(rt)
+    assert all(i.direction is not None and i.direction.action == "keep" and i.outcome == "kept"
+               and i.prime_answer == "none_before_close" for i in after.items)
+    assert any("threads keep=1" in n for n in notes(rt))
+
+
+def test_accept_is_advertised_only_when_a_region_finding_is_shown_and_refusals_land_in_act_note():
+    """Round 1 review (PR #5548 Q3 & Q4): advertise accept only when a shown item has a region_id,
+    and carry the refusal reason onto the durable thought act close note (grammar_acts.outcome_note)."""
+    # 1. A region finding turns accept_threads=True in the system prompt.
+    region_two = [finding("r1", kind="deviation", region_id="chronicle:chat", region_status="changed",
+                          surprise_kind="surprisal", surprise_nats=4.0, independent=True, names_prime_act=False, acts_checked=1),
+                  finding("r2", ["want:charger"], kind="connection", upstream="up2")]
+    rt_region = made(region_two)
+    rt_region.llm.answer = IDLE
+    tick(rt_region)
+    assert '"action": "keep" | "set_aside" | "join" | "split" | "accept"' in rt_region.llm.calls[0]["system_prompt"]
+
+    # 2. A refused answer (e.g. accept on a non-region thread) records its reason in the durable act note.
+    rt = made(TWO)
+
+    def try_bad_accept(system_prompt, user_prompt, **_):
+        tid = rt.agenda.threads[0].thread_id
+        return {**IDLE, "threads": [{"thread_id": tid, "action": "accept", "reason": "looks normal"}]}, None, {}
+
+    rt.llm.request_json = lambda **kw: (rt.llm.calls.append(kw), try_bad_accept(**kw))[1]
+    tick(rt)
+    tid = rt.agenda.threads[0].thread_id
+    note = notes(rt)[0]
+    assert "threads not_carried_out=1" in note
+    assert f"accept {tid}: it names something that is not open there any more)" in note
+
+
+def test_multiple_thread_refusals_each_get_a_capped_slot_in_durable_act_note():
+    """Round 2 review (PR #5548 Q3): 3-5 refusals must each keep their own slot in grammar_acts.outcome_note
+    (surviving PrimeRuntime._thought_close_note's base[:500] cut), and 6+ record a +N more suffix."""
+    rt = made(TWO)
+
+    def six_refusals(system_prompt, user_prompt, **_):
+        tid = rt.agenda.threads[0].thread_id
+        return {
+            **IDLE,
+            "threads": [
+                {"thread_id": tid, "action": "accept", "reason": "looks normal"},
+                {"thread_id": tid, "action": "bogus", "reason": "try"},
+                {"thread_id": tid, "action": "stop", "reason": "halt"},
+                {"thread_id": "missing000000000", "action": "keep", "reason": "x"},
+                {"thread_id": tid, "action": "set_aside"},
+                {"thread_id": tid, "action": "split", "item_ids": []},
+            ],
+        }, None, {}
+
+    rt.llm.request_json = lambda **kw: (rt.llm.calls.append(kw), six_refusals(**kw))[1]
+    tick(rt)
+    tid = rt.agenda.threads[0].thread_id
+    note = notes(rt)[0]
+    assert "threads not_carried_out=6" in note
+    assert f"bogus {tid}: the answers are keep, set_aside, join, split, accept" in note
+    assert f"stop {tid}: it is a steer, which is a move of its own" in note
+    assert f"accept {tid}: it names something that is not open there any more" in note
+    assert "keep missing000000000: a thread it was not shown" in note
+    assert f"set_aside {tid}: set_aside needs a reason" in note
+    assert "+1 more)" in note
+    told = rt.state.recent_outcomes[-1]
+    assert "+1 more" in told and "set_aside needs a reason" in told

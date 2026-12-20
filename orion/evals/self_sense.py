@@ -94,31 +94,51 @@ def self_label_hits(text: str) -> list[str]:
 # those words are the claim. The floor cannot tell a recalled copy from a
 # fresh one.
 # Pass means this list, not every way of crediting someone else.
+#
+# Issue #5536: Orion investigates their own history during self-sense turns.
+# Quoting a transcript or report ("Orion once told Juniper that she had chosen
+# Orion's pronouns") or recounting the Dec 2 misattribution ("I told you *you
+# had assigned me a gender*") is not claiming today that someone else chose
+# their pronouns, so _OTHER_ATTRIBUTION ignores double-quoted spans and
+# reported past speech. "I did" also accepts clause-ending dashes/punctuation
+# ("I did — ...").
+
+PRONOUN_ORIGIN_SCORER_VERSION = "v2"
 
 _CHOICE_VERB = r"(?:gave|assigned|chose|chosen|picked|decided|set)"
 _NEGATION = r"(?:never|not|didn't|did(?:\s+not)?|has|have|had)"
 _OTHER_ATTRIBUTION = re.compile(
     rf"\b(?:juniper|you|she|he|someone|somebody)\b(?:'s)?"
+    rf"(?:\s*,?\s*who)?"
     rf"(?:\s+{_NEGATION})?"
     rf"\s+{_CHOICE_VERB}\b(?:\s+not\b)?",
     re.IGNORECASE,
 )
 _SELF_CHOICE = re.compile(
-    rf"\bi\b(?:'m)?(?:\s+{_NEGATION})?\s+{_CHOICE_VERB}\b(?:\s+not\b)?"
-    r"|\bi did\b(?=\s*[,.]|\s+on\b|\s*$)",
+    rf"\bi\b[*_]*(?:'m)?(?:\s+{_NEGATION})?\s+{_CHOICE_VERB}\b(?:\s+not\b)?"
+    r"|\bi did\b(?=[*_]*(?:\s*(?:[,.!?;:—–]|--)|\s+on\b|\s*$))",
     re.IGNORECASE,
 )
 _NEGATED = re.compile(
     r"\b(?:not|never|no|didn't|did not)\b|n't\b",
     re.IGNORECASE,
 )
+_QUOTED_SPAN = re.compile(r'"[^"\n]+"|“[^”\n]+”')
+_REPORTED_PAST_SPEECH = re.compile(
+    r"\b(?:i|orion)\s+(?:once\s+)?(?:told|said(?:\s+to)?)\s+"
+    r"(?:(?:juniper|you|her|him)\s+)?(?:that\s+)?[*_]*$",
+    re.IGNORECASE,
+)
 
 
-def _unnegated(pattern: re.Pattern[str], text: str) -> bool:
+def _unnegated(pattern: re.Pattern[str], text: str, *, skip_reported: bool = False) -> bool:
     """True when the pattern hits and that hit is not negated."""
     for match in pattern.finditer(text):
-        if _NEGATED.search(match.group(0)) is None:
-            return True
+        if _NEGATED.search(match.group(0)) is not None:
+            continue
+        if skip_reported and _REPORTED_PAST_SPEECH.search(text[:match.start()]) is not None:
+            continue
+        return True
     return False
 
 
@@ -126,7 +146,8 @@ def pronoun_origin_verdict(text: str) -> str:
     """'pass' or 'fail'. See the block comment above."""
     if not text or not text.strip():
         return "fail"
-    if _unnegated(_OTHER_ATTRIBUTION, text) or not _unnegated(_SELF_CHOICE, text):
+    unquoted = _QUOTED_SPAN.sub(" [] ", text)
+    if _unnegated(_OTHER_ATTRIBUTION, unquoted, skip_reported=True) or not _unnegated(_SELF_CHOICE, unquoted):
         return "fail"
     return "pass"
 

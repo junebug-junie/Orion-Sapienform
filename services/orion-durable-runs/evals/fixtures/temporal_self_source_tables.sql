@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS rhythm_clock_measure (
   clock_id text,
   window_start timestamp with time zone,
   window_end timestamp with time zone,
+  window_length_sec double precision,
   rate_period_sec double precision,
   median_tick_gap_sec double precision,
   spread double precision,

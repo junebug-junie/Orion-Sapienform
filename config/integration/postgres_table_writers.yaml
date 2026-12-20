@@ -1512,6 +1512,9 @@ services:
     - name: public.act_downstream_use
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/act_downstream_use.py
+    - name: public.act_links
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: orion/grammar/act_links.py
     - name: public.action_outcomes
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/action_outcome.py

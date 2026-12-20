@@ -388,6 +388,8 @@ def _sql_group_ticks(times: list[datetime], keys: list[str | None]) -> list[date
 def _same_measure(left, right) -> None:
     assert left.tick_count == right.tick_count
     assert left.burst is right.burst
+    assert left.skip_reason == right.skip_reason
+    assert left.partial_coverage is right.partial_coverage
     assert left.window_length_sec == pytest.approx(right.window_length_sec)
     assert left.active_day_share == pytest.approx(right.active_day_share)
     assert left.hourly_tick_shares == pytest.approx(right.hourly_tick_shares)
@@ -397,6 +399,7 @@ def _same_measure(left, right) -> None:
         "spread",
         "last_event_phase",
         "source_coverage_sec",
+        "coverage_share",
     ):
         got = getattr(left, name)
         want = getattr(right, name)
@@ -483,3 +486,170 @@ def test_grant_lives_outside_the_migration(repo_root):
         r"(?im)^\s*GRANT SELECT ON (public\.)?rhythm_clock_measure TO orion_readonly\s*;",
         grant,
     )
+
+
+def test_zero_ticks_sets_no_rows_skip_reason_while_single_tick_does_not():
+    """Issue #4998: zero source rows is a skip (no_rows), not a measured silence."""
+    from orion.rhythm.measure import (
+        NO_ROWS_SKIP_REASON,
+        aggregate_fields,
+        measure_from_aggregate,
+    )
+
+    start, end = _window(14 * 86400)
+    empty_direct = measure_ticks([], start, end)
+    empty_agg = measure_from_aggregate(aggregate_fields([]), start, end)
+    _same_measure(empty_agg, empty_direct)
+    assert empty_agg.tick_count == 0
+    assert empty_agg.burst is True
+    assert empty_agg.skip_reason == NO_ROWS_SKIP_REASON == "no_rows"
+    assert empty_agg.source_first_tick_at is None
+    assert empty_agg.source_coverage_sec is None
+    assert empty_agg.coverage_share is None
+    assert empty_agg.partial_coverage is False
+
+    # A single real tick is burst/silent with 0 s span, not a no_rows skip.
+    one_direct = measure_ticks(_at(10), start, end)
+    one_agg = measure_from_aggregate(aggregate_fields(_at(10)), start, end)
+    _same_measure(one_agg, one_direct)
+    assert one_agg.tick_count == 1
+    assert one_agg.burst is True
+    assert one_agg.skip_reason is None
+    assert one_agg.source_coverage_sec == pytest.approx(0.0)
+    assert one_agg.coverage_share == pytest.approx(0.0)
+    assert one_agg.partial_coverage is False
+
+
+def test_partial_coverage_flags_short_span_and_clears_full_span():
+    """Issue #5010: a non-burst clock spanning less than half the 14-day window is marked."""
+    from orion.rhythm.measure import (
+        PARTIAL_COVERAGE_THRESHOLD,
+        aggregate_fields,
+        coverage_share,
+        is_partial_coverage,
+        measure_from_aggregate,
+    )
+
+    window_sec = 14 * 86400.0
+    start, end = _window(window_sec)
+    assert PARTIAL_COVERAGE_THRESHOLD == 0.5
+
+    # Live 2026-12-11 attention_frames case: 262,206 s in 1,209,600 s (~21.7%).
+    attn_ticks = _at(0, 1000, 262206)
+    attn = measure_ticks(attn_ticks, start, end)
+    attn_agg = measure_from_aggregate(aggregate_fields(attn_ticks), start, end)
+    _same_measure(attn_agg, attn)
+    assert attn.burst is False
+    assert attn.source_coverage_sec == pytest.approx(262206.0)
+    assert attn.coverage_share == pytest.approx(262206.0 / window_sec)
+    assert attn.partial_coverage is True
+
+    # 72h retention (orion-field-digester.receipt_poll): 259,200 s (~21.4%).
+    receipt = measure_ticks(_at(0, 1000, 259200), start, end)
+    assert receipt.partial_coverage is True
+    assert receipt.coverage_share == pytest.approx(259200.0 / window_sec)
+
+    # Just under half vs exactly half vs full window.
+    under_half = measure_ticks(_at(0, 1000, 604799), start, end)
+    assert under_half.partial_coverage is True
+    at_half = measure_ticks(_at(0, 1000, 604800), start, end)
+    assert at_half.coverage_share == pytest.approx(0.5)
+    assert at_half.partial_coverage is False
+    full = measure_ticks(_at(0, 600000, 1200000), start, end)
+    assert full.partial_coverage is False
+
+    # Zero-length window guard (no division by zero), pre-v2 null, and non-finite guards.
+    zero_win = measure_ticks([], START, START)
+    assert zero_win.window_length_sec == 0.0
+    assert zero_win.coverage_share is None
+    assert zero_win.partial_coverage is False
+    assert coverage_share(100.0, 0.0) is None
+    assert is_partial_coverage(100.0, 0.0) is False
+    assert coverage_share(None, window_sec) is None
+    assert is_partial_coverage(None, window_sec) is False
+    assert coverage_share(float("nan"), window_sec) is None
+    assert is_partial_coverage(100.0, window_sec, burst=True) is False
+    assert is_partial_coverage(100.0, window_sec, skip_reason="no_rows") is False
+
+
+def test_measure_model_rejects_short_span_without_partial_coverage_mark():
+    """Issue #5010 contract: a short span stored on RhythmClockMeasureV1 without partial_coverage fails."""
+    from orion.schemas.rhythm import RhythmClockMeasureV1
+
+    window_sec = 14 * 86400.0
+    start, end = _window(window_sec)
+    shares = [0.0] * 24
+    shares[0] = 1.0
+    base = {
+        "clock_id": "orion-attention-runtime.attention_frames",
+        "window_start": start,
+        "window_end": end,
+        "window_length_sec": window_sec,
+        "tick_count": 1000,
+        "rate_period_sec": window_sec / 1000,
+        "median_tick_gap_sec": 60.0,
+        "spread": 0.2,
+        "active_day_share": 1 / 24,
+        "hourly_tick_shares": shares,
+        "last_event_phase": 0.25,
+        "load_holds_ge_10m": None,
+        "burst": False,
+        "source_first_tick_at": start,
+        "source_coverage_sec": 262206.0,
+    }
+    # Short span without partial_coverage=True MUST fail validation.
+    with pytest.raises(ValidationError, match="partial_coverage"):
+        RhythmClockMeasureV1.model_validate(base)
+
+    marked = RhythmClockMeasureV1.model_validate(
+        {
+            **base,
+            "coverage_share": 262206.0 / window_sec,
+            "partial_coverage": True,
+        }
+    )
+    assert marked.partial_coverage is True
+    assert marked.coverage_share == pytest.approx(262206.0 / window_sec)
+    round_trip = RhythmClockMeasureV1.model_validate(marked.model_dump(mode="json"))
+    assert round_trip == marked
+
+    # Full span falsely claiming partial_coverage=True MUST fail validation.
+    with pytest.raises(ValidationError, match="partial_coverage"):
+        RhythmClockMeasureV1.model_validate(
+            {
+                **base,
+                "source_coverage_sec": 1_000_000.0,
+                "coverage_share": 1_000_000.0 / window_sec,
+                "partial_coverage": True,
+            }
+        )
+
+    # Wrong coverage_share MUST fail validation.
+    with pytest.raises(ValidationError, match="coverage_share"):
+        RhythmClockMeasureV1.model_validate(
+            {
+                **base,
+                "coverage_share": 0.99,
+                "partial_coverage": True,
+            }
+        )
+
+    # Backward compatibility: a historical DB row with tick_count=0 and skip_reason=None still loads.
+    legacy_zero = RhythmClockMeasureV1(
+        clock_id="orion-mind.prime_tick",
+        window_start=start,
+        window_end=end,
+        window_length_sec=window_sec,
+        tick_count=0,
+        rate_period_sec=None,
+        median_tick_gap_sec=None,
+        spread=None,
+        active_day_share=0.0,
+        hourly_tick_shares=[0.0] * 24,
+        last_event_phase=None,
+        load_holds_ge_10m=None,
+        burst=True,
+        skip_reason=None,
+    )
+    assert legacy_zero.partial_coverage is False
+    assert legacy_zero.coverage_share is None

@@ -189,8 +189,7 @@ def _thread_line(t: AgendaThreadV1, items: Mapping[str, AgendaItemV1], now: date
         shown.items.add(i.item_id)
         marks = [w for w, on in (("a region that changed, it can be accepted", i.region_id is not None), ("kept", i.outcome == "kept"),
                                  (f"you said {i.direction.action}" if i.direction and i.direction.by == "prime" else
-                                  f"Juniper said {i.direction.action}" if i.direction else "", i.direction is not None and i.outcome != "kept"),
-                                 ("its work closed before any answer", i.prime_answer == "none_before_close")) if on]
+                                  f"Juniper said {i.direction.action}" if i.direction else "", i.direction is not None and i.outcome != "kept")) if on]
         lines.append(f"    item_id {i.item_id}: {_cut(say(i.label, i.refs, labels), finding_max)}" + (f" ({'; '.join(marks)})" if marks else ""))
     if len(mine) > ITEMS_SHOWN:
         lines.append(f"    ({len(mine) - ITEMS_SHOWN} older ones are not shown)")

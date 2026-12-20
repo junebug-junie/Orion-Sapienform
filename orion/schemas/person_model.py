@@ -34,7 +34,7 @@ class PronounEvidenceV1(BaseModel):
     source_kind: str
     source_ref: str
     quote: str = Field(min_length=1)
-    # The day (UTC, from the cited record) the person said it. Read by person.chosen_pronouns_line.
+    # The day (America/Denver, from the cited record) the person said it. Read by person.chosen_pronouns_line.
     stated_on: Optional[date] = None
 
 

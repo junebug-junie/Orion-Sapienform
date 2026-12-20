@@ -12,6 +12,7 @@ import logging
 from datetime import datetime
 from typing import Any, Mapping, Sequence
 
+from orion.rhythm.measure import coverage_share, is_partial_coverage
 from orion.schemas.rhythm import RhythmClockMeasureV1
 
 logger = logging.getLogger(__name__)
@@ -149,6 +150,15 @@ def measure_from_row(row: Mapping[str, Any]) -> RhythmClockMeasureV1:
         data["load_holds_ge_10m"] = int(data["load_holds_ge_10m"])
     data["burst"] = bool(data["burst"])
     data["skip_reason"] = row.get("skip_reason")
+    data["coverage_share"] = coverage_share(
+        data["source_coverage_sec"], data["window_length_sec"]
+    )
+    data["partial_coverage"] = is_partial_coverage(
+        data["source_coverage_sec"],
+        data["window_length_sec"],
+        burst=data["burst"],
+        skip_reason=data["skip_reason"],
+    )
     return RhythmClockMeasureV1.model_validate(data)
 
 

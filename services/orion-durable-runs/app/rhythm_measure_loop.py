@@ -35,16 +35,18 @@ pool does. A missing ``gpu_pool_events`` table stores ``load_holds_ge_10m``
 null and still writes the clock rows. A clock whose source table is
 ``UNVERIFIED``, or whose table is not in this database, is skipped. The pass
 still upserts that window: tick_count 0, burst, null periods, and
-``skip_reason`` set to ``unverified_source``, ``missing_table``,
-``statement_timeout``, ``measure_failed``, or ``upsert_failed``. A later pass that measures the
-clock writes ``skip_reason`` null on the same window. A clock that raises
-(bad timestamps, a query error, a failed insert) is logged and skipped.
+``skip_reason`` set to ``unverified_source``, ``missing_table``, ``no_rows``,
+``statement_timeout``, ``measure_failed``, or ``upsert_failed``. A real table
+whose query returns zero rows in the window stores ``skip_reason=no_rows`` so
+a stopped writer does not read as a measured silence (#4998). A later pass that
+measures the clock writes ``skip_reason`` null on the same window. A clock that
+raises (bad timestamps, a query error, a failed insert) is logged and skipped.
 Later clocks in the same pass still run. The checkpointer pool is
 autocommit, so one failed statement does not poison the connection. Each
 skip records a reason on the pass so a dead clock is not a quiet one. The
-pass also records ``band_alarms`` and ``source_mismatches``: the clock ids
-that logged those warnings. ``RhythmMeasureLoop.health`` copies both onto
-``last``.
+pass also records ``band_alarms``, ``source_mismatches``, and
+``partial_coverage``: the clock ids that logged those warnings.
+``RhythmMeasureLoop.health`` copies all three onto ``last``.
 
 Load prefers stored ``waited_ms`` on granted agent-role rows (10 minutes is
 600000 ms). ``waited_ms`` is written on grant, so cancelled and unavailable
@@ -146,6 +148,7 @@ class MeasurePass:
     load_derivation: str | None
     band_alarms: tuple[str, ...]
     source_mismatches: tuple[str, ...]
+    partial_coverage: tuple[str, ...] = ()
     elapsed_sec: float = 0.0
     peak_rows: int = 0
 
@@ -325,6 +328,7 @@ def _empty_aggregate() -> dict[str, Any]:
     row: dict[str, Any] = {
         "raw_rows": 0,
         "tick_count": 0,
+        "first_tick": None,
         "last_tick": None,
         "median_gap": None,
         "gap_sd": None,
@@ -458,7 +462,10 @@ async def _measure_clock(
     )
     rows = await cursor.fetchall()
     aggregate, raw_rows = _aggregate_row(rows)
-    previous, origin = await _previous_phase(conn, entry.id, end)
+    if int(aggregate.get("tick_count") or 0) > 0:
+        previous, origin = await _previous_phase(conn, entry.id, end)
+    else:
+        previous, origin = None, None
     measured = measure_from_aggregate(aggregate, start, end, previous_phase=previous)
     carried_from = (
         origin
@@ -480,8 +487,11 @@ async def _measure_clock(
         load_holds_ge_10m=load,
         source_first_tick_at=measured.source_first_tick_at,
         source_coverage_sec=measured.source_coverage_sec,
+        coverage_share=measured.coverage_share,
+        partial_coverage=measured.partial_coverage,
         phase_carried_from=carried_from,
         burst=measured.burst,
+        skip_reason=measured.skip_reason,
     )
 
 
@@ -631,6 +641,7 @@ async def run_rhythm_measure_once(
     reasons: dict[str, str] = {}
     band_alarms: list[str] = []
     source_mismatches: list[str] = []
+    partial_coverage: list[str] = []
     peak_rows = 0
     omit_optional: set[str] = set()
     for entry in registry.clocks.values():
@@ -686,6 +697,26 @@ async def run_rhythm_measure_once(
                 db, entry, start, end, load, "upsert_failed", omit_optional=omit_optional
             )
             continue
+        if measure.skip_reason is not None:
+            skipped.append(entry.id)
+            reasons[entry.id] = measure.skip_reason
+            logger.info(
+                "rhythm_measure_skip clock=%s reason=%s table=%s",
+                entry.id,
+                measure.skip_reason,
+                entry.source.table,
+            )
+            continue
+        if measure.partial_coverage:
+            partial_coverage.append(entry.id)
+            logger.warning(
+                "rhythm_partial_coverage clock_id=%s source_coverage_sec=%s "
+                "window_length_sec=%s coverage_share=%.4f",
+                entry.id,
+                measure.source_coverage_sec,
+                measure.window_length_sec,
+                0.0 if measure.coverage_share is None else measure.coverage_share,
+            )
         kind = _band_alarm(entry, measure)
         if kind == "band_alarm":
             band_alarms.append(entry.id)
@@ -703,13 +734,14 @@ async def run_rhythm_measure_once(
     elapsed = time.perf_counter() - started
     logger.info(
         "rhythm_measure_pass written=%s skipped=%s load_holds_ge_10m=%s load_derivation=%s "
-        "band_alarms=%s source_mismatches=%s elapsed_sec=%.3f peak_rows=%s",
+        "band_alarms=%s source_mismatches=%s partial_coverage=%s elapsed_sec=%.3f peak_rows=%s",
         written,
         len(skipped),
         load,
         derivation,
         len(band_alarms),
         len(source_mismatches),
+        len(partial_coverage),
         elapsed,
         peak_rows,
     )
@@ -723,6 +755,7 @@ async def run_rhythm_measure_once(
         load_derivation=derivation,
         band_alarms=tuple(band_alarms),
         source_mismatches=tuple(source_mismatches),
+        partial_coverage=tuple(partial_coverage),
         elapsed_sec=elapsed,
         peak_rows=peak_rows,
     )
@@ -767,6 +800,7 @@ class RhythmMeasureLoop:
             "load_derivation": result.load_derivation,
             "band_alarms": list(result.band_alarms),
             "source_mismatches": list(result.source_mismatches),
+            "partial_coverage": list(result.partial_coverage),
             "elapsed_sec": result.elapsed_sec,
             "peak_rows": result.peak_rows,
         }

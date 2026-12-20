@@ -13,7 +13,7 @@ check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check)
 
 EV = PronounEvidenceV1(source_kind="chat_response", source_ref="chat_response:c1", quote="they/them, thanks",
-                       stated_on="2026-11-06")
+                       stated_on="2026-11-05")
 ROW = {"id": "c1", "source": "hub_orion", "created_at": "2026-11-06T00:35:39.556785",
        "response": "I choose they/them, thanks for asking."}
 
@@ -28,7 +28,7 @@ def test_a_row_that_bears_the_citation_out_has_no_problem():
     ([{**ROW, "source": "hub_agent_claude"}], "not hub_orion"),
     ([{**ROW, "response": "something else"}], "quote is not in"),
     ([{**ROW, "response": None}], "quote is not in"),
-    ([{**ROW, "created_at": "2026-11-05T23:59:59"}], "the row is from 2026-11-05"),
+    ([{**ROW, "created_at": "2026-11-06T07:00:00"}], "the row is from 2026-11-06 (America/Denver)"),
 ])
 def test_each_false_part_of_a_citation_is_named(rows, says):
     problems = check.citation_problems(EV, rows)
@@ -41,7 +41,7 @@ def test_only_an_id_shape_reaches_the_query():
         check.row_sql("chat_response:c1' OR '1'='1")
 
 
-LINE = "I chose they/them for myself on 2026-11-06."
+LINE = "I chose they/them for myself on 2026-11-05."
 SINCE = check.utc("2026-12-16T12:00Z")
 AFTER, BEFORE = "2026-12-16T12:00:01", "2026-12-16T11:59:59"  # the database gives UTC with no zone
 

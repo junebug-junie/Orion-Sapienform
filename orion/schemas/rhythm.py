@@ -7,6 +7,7 @@ ride a bus channel.
 
 from __future__ import annotations
 
+import math
 from typing import Literal, Optional
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -43,12 +44,24 @@ class RhythmClockMeasureV1(BaseModel):
     # this span says how much of the window the source actually filled.
     source_first_tick_at: Optional[AwareDatetime] = None
     source_coverage_sec: Optional[float] = Field(default=None, ge=0)
+    # Derived from source_coverage_sec / window_length_sec (null when coverage
+    # is unknown or window_length_sec is 0). ``partial_coverage`` is true when a
+    # measured (non-burst, non-skipped) clock covers less than half the window.
+    coverage_share: Optional[float] = Field(default=None, ge=0)
+    partial_coverage: bool = False
     # Window end the copied phase came from. Null when this window computed
     # its own phase, or stored none. Set only with last_event_phase.
     phase_carried_from: Optional[AwareDatetime] = None
 
     @model_validator(mode="after")
     def _periods_match_r10(self) -> "RhythmClockMeasureV1":
+        from orion.rhythm.measure import (
+            PHASE_MIN_GAP_SEC,
+            PHASE_SPREAD_MAX,
+            coverage_share as compute_coverage_share,
+            is_partial_coverage,
+        )
+
         shares = self.hourly_tick_shares
         if any(share < 0 or share > 1 for share in shares):
             raise ValueError("hourly_tick_shares must each be in [0, 1]")
@@ -69,6 +82,28 @@ class RhythmClockMeasureV1(BaseModel):
             raise ValueError("fewer than 2 ticks is a burst clock")
         if self.phase_carried_from is not None and self.last_event_phase is None:
             raise ValueError("phase_carried_from is set only when a phase was copied")
+        expected_share = compute_coverage_share(self.source_coverage_sec, self.window_length_sec)
+        expected_partial = is_partial_coverage(
+            self.source_coverage_sec,
+            self.window_length_sec,
+            burst=self.burst,
+            skip_reason=self.skip_reason,
+        )
+        if self.coverage_share is not None:
+            if (
+                not math.isfinite(self.coverage_share)
+                or expected_share is None
+                or abs(self.coverage_share - expected_share) > 1e-6
+            ):
+                raise ValueError("coverage_share must equal source_coverage_sec / window_length_sec")
+        if self.partial_coverage != expected_partial:
+            if expected_partial:
+                raise ValueError(
+                    "a measured clock whose source_coverage_sec is below half the window must set partial_coverage=True"
+                )
+            raise ValueError(
+                "partial_coverage is set only when a measured clock covers less than half the window"
+            )
         if self.burst:
             if (
                 self.rate_period_sec is not None
@@ -84,7 +119,6 @@ class RhythmClockMeasureV1(BaseModel):
             raise ValueError("median tick gap must be positive when the clock is not burst")
         if self.spread is None or self.spread < 0:
             raise ValueError("spread must be set when the clock is not burst")
-        from orion.rhythm.measure import PHASE_MIN_GAP_SEC, PHASE_SPREAD_MAX
 
         phase = self.last_event_phase
         gap = self.median_tick_gap_sec

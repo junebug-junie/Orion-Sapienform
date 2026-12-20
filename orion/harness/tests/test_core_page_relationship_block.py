@@ -24,7 +24,7 @@ def test_no_page_renders_exactly_as_before():
 
 def test_orions_own_pronouns_close_who_you_are_on_every_shape():
     """Issue #4211: the block had Juniper's pronouns and not Orion's, so Orion told her she had chosen them."""
-    line = "- I chose they/them for myself on 2026-11-06."
+    line = "- I chose they/them for myself on 2026-11-05."
     for kw in ({}, {"relationship_summary": BULLETS}, {"core_pages": [PAGE.model_dump(), ANCHOR.model_dump()]},
                {"core_pages": [ORIGIN.model_dump()]}):
         lines = _format_grounding_self_block(make_grounding_capsule(**kw))
@@ -176,4 +176,4 @@ def test_no_lately_page_leaves_durable_memory_as_before():
     assert lines[-2:] == ["DURABLE MEMORY / CONTINUITY", "Recall: the kite."]
     blank = LATELY.model_copy(update={"text": " "})
     assert _format_grounding_self_block(GroundingCapsuleV1(identity_summary=["I am Orion."], core_pages=[blank])) == [
-        "WHO YOU ARE", "- I am Orion.", "- I chose they/them for myself on 2026-11-06."]
+        "WHO YOU ARE", "- I am Orion.", "- I chose they/them for myself on 2026-11-05."]

@@ -344,10 +344,9 @@ PROCESSES_PROMPT = """
 
 WHAT YOUR PROCESSES ARE DOING is about your explorers and sentinels. Explorers look for what is connected, and sentinels watch for change.
 You may answer any of its threads, several in one thought, in the top-level "threads" key. One entry for each answer:
-{"thread_id": "<thread_id>", "action": "keep" | "set_aside" | "join" | "split" | "accept", "reason": "..."}
+{"thread_id": "<thread_id>", "action": "keep" | "set_aside" | "join" | "split", "reason": "..."}
 - keep: it stays with you, and still waits for more. set_aside: it no longer counts; say why.
 - join: the same thing as another thread; add "with_thread_id". split: add "item_ids", the findings that belong to another matter.
-- accept: what a changed region does now is its new normal.
 - "item_ids" may name some of its findings; without it the answer is about all of the thread you were shown.
 - "prefer_refs" and "avoid_refs" (refs that section shows) tell the next look from there where to go first and where not to go.
 A thread you do not answer stays as it is. No answer is a normal answer.
@@ -360,13 +359,31 @@ sends an explorer to look from there. Its findings come back as the answer to yo
          "reason": "...", "prefer_refs": [], "avoid_refs": [], "domains": []}
 changes the looks of one thread, or one look you asked for: an explorer reads it before each step. stop needs a reason; narrow needs
 something to prefer, to avoid, or domains to stay in (memory, graph, body, organ, intention). Both are graded on what came of them."""
-_REPLY_THREADS = '"threads": [] | [{"thread_id": "...", "action": "...", "reason": "..."}],\n '
+_PROCESSES_ACTIONS = '"action": "keep" | "set_aside" | "join" | "split"'
+_PROCESSES_ACTIONS_ACCEPT = '"action": "keep" | "set_aside" | "join" | "split" | "accept"'
+_PROCESSES_SPLIT_LINE = '- join: the same thing as another thread; add "with_thread_id". split: add "item_ids", the findings that belong to another matter.'
+_PROCESSES_ACCEPT_LINE = '\n- accept: what a changed region does now is its new normal (only on findings marked "a region that changed, it can be accepted").'
+_REPLY_THREADS = '"threads": [] | [{"thread_id": "<thread_id>", "action": "keep" | "set_aside" | "join" | "split", "reason": "..."}],\n '
+_REPLY_THREADS_ACCEPT = '"threads": [] | [{"thread_id": "<thread_id>", "action": "keep" | "set_aside" | "join" | "split" | "accept", "reason": "..."}],\n '
+_STEP_3 = "3. choose at most one move, or none;"
+_STEP_4_END = "A move about a concern picks that concern. Your pick is recorded as your choice among your concerns."
+_STEP_5_PROCESSES = ('\n5. check WHAT YOUR PROCESSES ARE DOING: if any thread is ready for you (or started this thought), answer it\n'
+                     '   in "threads" (keep, set_aside, join, or split) -- or leave "threads": [] if none needs an answer.')
+_STEP_5_PROCESSES_ACCEPT = ('\n5. check WHAT YOUR PROCESSES ARE DOING: if any thread is ready for you (or started this thought), answer it\n'
+                            '   in "threads" (keep, set_aside, join, split, or accept) -- or leave "threads": [] if none needs an answer.')
+_ONE_MOVE = "The one move you have today:"
+_FIRST_MOVE = "One kind of move you have:"
+assert SYSTEM_PROMPT.count(_STEP_3) == 1, "SYSTEM_PROMPT step 3 moved; update _STEP_3"
+assert SYSTEM_PROMPT.count(_STEP_4_END) == 1, "SYSTEM_PROMPT step 4 moved; update _STEP_4_END"
+assert SYSTEM_PROMPT.count(_ONE_MOVE) == 1, "SYSTEM_PROMPT move intro moved; update _ONE_MOVE"
+assert PROCESSES_PROMPT.count(_PROCESSES_ACTIONS) == 1, "PROCESSES_PROMPT actions moved; update _PROCESSES_ACTIONS"
+assert PROCESSES_PROMPT.count(_PROCESSES_SPLIT_LINE) == 1, "PROCESSES_PROMPT split line moved; update _PROCESSES_SPLIT_LINE"
 
 
 def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: bool = False,
                   organ_replies: bool = False, take_on: bool = False, experiences: bool = False,
                   needs: bool = False, evidence_clock: bool = False, contest: bool = False,
-                  stretch: bool = False, processes: bool = False) -> str:
+                  stretch: bool = False, processes: bool = False, accept_threads: bool = False) -> str:
     """The base prompt, plus the regulate move only when regulation is on and some family receives it, plus
     the organ-replies paragraph when that section is in the frame, plus the take-on move when it is on
     (PRIME_INTENTION_TAKE_ON_ENABLED). ``events``: concerns come from funded event wants (event_id), not arcs.
@@ -375,8 +392,10 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
     ``evidence_clock``: a keep no longer renews a concern (PRIME_CONCERN_EVIDENCE_CLOCK_ENABLED); say what does.
     ``contest``: the concern contest decides the slots (PRIME_CONCERN_CONTEST_ENABLED); say how.
     ``stretch``: the frame lists unread episodes in order (orion/prime/stretch.py), citable like the now's.
-    ``processes``: the frame has WHAT YOUR PROCESSES ARE DOING with an agenda that can be answered (orion/prime/processes.py)."""
+    ``processes``: the frame has WHAT YOUR PROCESSES ARE DOING with an agenda that can be answered (orion/prime/processes.py).
+    ``accept_threads``: at least one shown finding has a ``region_id``, so the ``accept`` action can succeed."""
     base = SYSTEM_PROMPT
+    receptors_on = bool(receptors and any(receptors.values()))
     if evidence_clock:
         base = base.replace(_KEEP_RENEWS, _EVIDENCE_RENEWS)
     if events:
@@ -387,8 +406,21 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
         # move line is swapped (#3425).
         base = base.replace(_REPLY_MOVE, _REPLY_CITES_THEN_MOVE, 1)
     if processes:
-        base = base.replace(_REPLY_MOVE, _REPLY_MOVE.replace('"move"', _REPLY_THREADS + '"move"', 1), 1)
-    if receptors and any(receptors.values()):
+        step5 = _STEP_5_PROCESSES_ACCEPT if accept_threads else _STEP_5_PROCESSES
+        reply_threads = _REPLY_THREADS_ACCEPT if accept_threads else _REPLY_THREADS
+        base = base.replace(_STEP_4_END, _STEP_4_END + step5, 1)
+        base = base.replace(_REPLY_MOVE, _REPLY_MOVE.replace('"move"', reply_threads + '"move"', 1), 1)
+    move_kinds = ["curiosity_focus"]
+    if receptors_on:
+        move_kinds.append("regulate")
+    if take_on:
+        move_kinds.append("take_on")
+    if processes:
+        move_kinds.extend(("commission_look", "steer"))
+    if len(move_kinds) > 1:
+        base = base.replace(_STEP_3, f"3. choose at most one move ({', '.join(move_kinds)}), or none;", 1)
+        base = base.replace(_ONE_MOVE, _FIRST_MOVE, 1)
+    if receptors_on:
         base += REGULATE_PROMPT
     if take_on:
         base += TAKE_ON_PROMPT
@@ -403,7 +435,11 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
     if contest:
         base += CONTEST_PROMPT
     if processes:
-        base += PROCESSES_PROMPT
+        proc = PROCESSES_PROMPT
+        if accept_threads:
+            proc = (proc.replace(_PROCESSES_ACTIONS, _PROCESSES_ACTIONS_ACCEPT, 1)
+                        .replace(_PROCESSES_SPLIT_LINE, _PROCESSES_SPLIT_LINE + _PROCESSES_ACCEPT_LINE, 1))
+        base += proc
     return base
 
 
@@ -483,6 +519,9 @@ class FrameInputs:
     attention_schema: Optional[str] = None
     # The lines of WHAT YOUR PROCESSES ARE DOING (orion/prime/processes.py). None: the agenda is off and the section is not shown.
     processes: Optional[list[str]] = None
+    # The thread_id that started this thought on the agenda road (when shown in WHAT YOUR PROCESSES ARE DOING).
+    # None on every other wake; surfaces in WHAT CHANGED SINCE YOUR LAST THOUGHT so an agenda wake does not say "(nothing)".
+    woke_thread: Optional[str] = None
 
 
 def now_items(inputs: "FrameInputs") -> list[dict[str, Any]]:
@@ -776,8 +815,12 @@ def _tending_lines(inputs: FrameInputs) -> list[str]:
 
 def frame_sections(state: PrimeStateV1, inputs: FrameInputs) -> list[str]:
     """The frame's sections, each starting with its header line (orion/prime/reads.py names them)."""
+    changes = [f"- {c.text}" for c in state.pending_changes]
+    if inputs.woke_thread:
+        changes.append(f"- explorer thread {inputs.woke_thread} became ready and started this thought "
+                       "(see WHAT YOUR PROCESSES ARE DOING -> THREADS FORMING)")
     sections = [
-        "WHAT CHANGED SINCE YOUR LAST THOUGHT:\n" + ("\n".join(f"- {c.text}" for c in state.pending_changes) or "(nothing)"),
+        "WHAT CHANGED SINCE YOUR LAST THOUGHT:\n" + ("\n".join(changes) or "(nothing)"),
         *([STRETCH_HEADER + "\n" + "\n".join(stretch_lines(inputs.stretch, inputs.stretch_error))]
           if inputs.stretch_on else []),
         *(["WHAT IS PULLING AT YOU (your needs, strongest first):\n" + "\n".join(inputs.needs)]

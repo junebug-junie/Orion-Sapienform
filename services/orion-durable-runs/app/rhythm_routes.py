@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from orion.rhythm.measure import coverage_share, is_partial_coverage
 from orion.rhythm.registry import ClockEntry, load_clock_registry
 from orion.rhythm.store import PgRhythmStore
 
@@ -77,6 +78,21 @@ def clock_payload(
         payload["tick_count"] = row.get("tick_count")
         payload["burst"] = row.get("burst")
         payload["skip_reason"] = row.get("skip_reason")
+        share = row.get("coverage_share")
+        if share is None:
+            share = coverage_share(
+                row.get("source_coverage_sec"), row.get("window_length_sec")
+            )
+        partial = row.get("partial_coverage")
+        if partial is None:
+            partial = is_partial_coverage(
+                row.get("source_coverage_sec"),
+                row.get("window_length_sec"),
+                burst=bool(row.get("burst")),
+                skip_reason=row.get("skip_reason"),
+            )
+        payload["coverage_share"] = share
+        payload["partial_coverage"] = bool(partial)
     return payload
 
 

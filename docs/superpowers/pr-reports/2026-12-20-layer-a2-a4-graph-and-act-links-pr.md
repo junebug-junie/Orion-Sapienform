@@ -35,8 +35,8 @@ This ships the remaining pure library, schema, and migration seams for Layer A2 
 
 ## Summary
 
-- Built `orion/experience_graph/` (`__init__.py`, `refs.py`, `weights.py`, `projection.py`) with 17 unit tests in `orion/experience_graph/tests/`.
-- Built Layer A4 `act_links`: `services/orion-sql-db/manual_migration_act_links_v1.sql`, `scripts/sql/2026-12-20_grant_orion_readonly_act_links.sql`, `orion/grammar/act_links.py`, D1 writer entry in `config/integration/postgres_table_writers.yaml`, and 5 unit tests in `orion/grammar/tests/test_act_links.py`.
+- Built `orion/experience_graph/` (`__init__.py`, `refs.py`, `weights.py`, `projection.py`) with 20 unit tests in `orion/experience_graph/tests/`.
+- Built Layer A4 `act_links`: `services/orion-sql-db/manual_migration_act_links_v1.sql`, `scripts/sql/2026-12-20_grant_orion_readonly_act_links.sql`, `orion/grammar/act_links.py`, D1 writer entry in `config/integration/postgres_table_writers.yaml`, `orion/sky_trail/relations.py` (`SCOPED_VIEWS`), and 6 unit tests in `orion/grammar/tests/test_act_links.py`.
 - Audited all 23 registered organs for act emission and filed issue #5543, issue #5544, issue #5545, issue #5546, and issue #5547 for the five silent organs named in the December 2 design.
 
 ## Outcome moved
@@ -60,18 +60,19 @@ Every Layer A2 acceptance check (canonical ref resolution across kinds, PMI surp
 ## Files changed
 
 - `orion/experience_graph/__init__.py` — public package exports.
-- `orion/experience_graph/refs.py` — unified `kind:id` registry, R21 legacy aliases, and injectable `RefResolverRegistry`.
-- `orion/experience_graph/weights.py` — PMI lower-bound edge weights (>= 5 co-occurrences else kind prior), hub-cost Dijkstra traversal, 3-hop non-hub check, isolated-node report (earned vs all, `uptake_unknown` apart), and held-out cite AUC ranking.
-- `orion/experience_graph/projection.py` — feature-flagged FalkorDB `orion_experience` projection sync with parameterized Cypher, R21 `orion_substrate` refusal, and R31 1 GiB memory-growth guardrail.
+- `orion/experience_graph/refs.py` — unified `kind:id` registry with honest `StorageKind` metadata (verified against repo SQL migrations/models; unbuilt `thought_episode` omitted), R21 legacy aliases, and injectable `RefResolverRegistry`.
+- `orion/experience_graph/weights.py` — PMI lower-bound edge weights (>= 5 co-occurrences else Stage-A-aligned kind prior; unknown kinds fail closed), fixed-window contract (180d `HISTORY` / 28d `GAP_WINDOW`), live-registry hub loader (`load_hub_refs`, `hub_refs_from_person_rows`), `UPTAKE_UNKNOWN` default on `EdgeRecord` (R25), fail-closed A2 acceptance reports with denominators (`HopCheckReport`, `IsolatedNodeReport`, `HoldoutRankingReport`), and hub-cost Dijkstra traversal.
+- `orion/experience_graph/projection.py` — feature-flagged FalkorDB `orion_experience` projection sync with static parameterized Cypher, R21 `orion_substrate` refusal, generation-tagged upsert-then-prune safe rebuilds (never pre-deletes; refuses empty rebuild), and R31 1 GiB memory-growth guardrail (live FalkorDB execution `UNVERIFIED`).
 - `orion/experience_graph/tests/__init__.py` — test package marker.
-- `orion/experience_graph/tests/test_refs.py` — unit tests for ref parsing, aliases, and resolver registry.
-- `orion/experience_graph/tests/test_weights.py` — unit tests for PMI weights, hub penalty, 3-hop non-hub check, isolated-node share, and held-out cite AUC.
-- `orion/experience_graph/tests/test_projection.py` — unit tests for feature flag, R21 refusal, parameterized Cypher, batch rebuild, and R31 memory cap.
+- `orion/experience_graph/tests/test_refs.py` — unit tests for ref parsing, aliases, resolver registry, and schema-column existence check across repo migrations/models.
+- `orion/experience_graph/tests/test_weights.py` — unit tests for Stage A prior parity, fail-closed unknown kinds, PMI weights, live UUID hub expansion, `UPTAKE_UNKNOWN` default, fail-closed empty reports, hub penalty, 3-hop non-hub check, isolated-node share, and held-out cite AUC.
+- `orion/experience_graph/tests/test_projection.py` — unit tests for feature flag, R21 refusal, parameterized Cypher, generation-tagged safe rebuild (upsert-then-prune, zero deletes on mid-batch error / R31 `MemoryError` / empty input).
 - `services/orion-sql-db/manual_migration_act_links_v1.sql` — idempotent `act_links` table + traversal/retention indexes.
-- `scripts/sql/2026-12-20_grant_orion_readonly_act_links.sql` — idempotent `orion_scope.act_links` `security_barrier` view + `orion_readonly` grant (not applied live).
+- `scripts/sql/2026-12-20_grant_orion_readonly_act_links.sql` — idempotent `orion_scope.act_links` `security_barrier` view requiring both endpoints to resolve to visible rows in `orion_scope.grammar_acts` + `orion_readonly` grant (not applied live).
 - `config/integration/postgres_table_writers.yaml` — registers `public.act_links` under `orion-sql-writer`.
-- `orion/grammar/act_links.py` — `ActLinkV1`, idempotent SQL upsert/query/90-day prune helpers, R13 `derive_caused_links`, `find_taken_up_act_ids`, and `derive_cites_links`.
-- `orion/grammar/tests/test_act_links.py` — unit tests for `ActLinkV1`, R13 derivation, `cites` derivation, SQL helpers, and migration/grant shape pins.
+- `orion/sky_trail/relations.py` — adds `"act_links"` to `SCOPED_VIEWS` to stay in sync with `scripts/sql/` (no sky_trail resolver queries `act_links`).
+- `orion/grammar/act_links.py` — `ActLinkV1`, `actor_to_organ` (backed by `config/integration/organs.yaml` + live actor overrides), strict `act_<hex>` validation in `_extract_act_id`, R13 `derive_caused_links` (`caused` only for cross-organ + distinct `object_ref`; same-organ or same-`object_ref` -> `caused_candidate`), organ-level `find_taken_up_act_ids`, `derive_cites_links`, and idempotent SQL upsert/query/90-day prune helpers.
+- `orion/grammar/tests/test_act_links.py` — unit tests for `actor_to_organ` across all 30 live actors, `ActLinkV1`, R13 `caused` vs `caused_candidate` derivation, organ-level uptake, `act_<hex>` validation in `cites` derivation, SQL helpers, and tightened migration/grant shape pins.
 - `docs/superpowers/pr-reports/2026-12-20-layer-a2-a4-graph-and-act-links-pr.md` — this PR report.
 
 ## Schema / bus / API changes
@@ -100,17 +101,17 @@ Every Layer A2 acceptance check (canonical ref resolution across kinds, PMI surp
 PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/pytest \
   orion/experience_graph/tests \
   orion/grammar/tests \
+  orion/sky_trail/tests \
   orion/dig/tests/test_refs_contract.py \
   tests/test_sql_migration_drift_gate.py \
-  tests/test_check_postgres_table_writers.py \
-  tests/test_schema_registry_import_light.py \
-  tests/test_curiosity_urgent_prompt.py -q
-# 269 passed, 1 warning in 12.69s
-
-PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/pytest tests/test_sql_grant_scan.py -q
-# (included in full 308-test pass earlier; 0 failures)
+  tests/test_sql_grant_scan.py \
+  tests/test_check_postgres_table_writers.py -q
+# 434 passed, 1 warning in 112.88s
 
 git diff --check
+# exit 0
+
+python3 scripts/sync_local_env_from_example.py --check
 # exit 0
 
 PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python scripts/check_postgres_table_writers.py
@@ -141,7 +142,31 @@ Not applicable: no Dockerfile, `docker-compose.yml`, service requirements, or ru
   - Evidence: Regression tests in `orion/experience_graph/tests/test_projection.py` (`test_r21_refuses_targeting_orion_substrate`).
 - Finding: `derive_caused_links()` and `find_taken_up_act_ids()` ignored ISO string timestamps and compared child close times against parent close time instead of parent open time (dropping valid cross-organ uptake when a child finished before its parent closed).
   - Fix: Added `_parse_dt()` and anchored parent timestamps to `opened_at` (falling back to `closed_at`) in `orion/grammar/act_links.py`.
-  - Evidence: Regression assertions in `orion/grammar/tests/test_act_links.py` (`test_r13_derive_caused_links_requires_closed_non_expired_act_and_supports_taken_up_gate`).
+  - Evidence: Regression assertions in `orion/grammar/tests/test_act_links.py`.
+- Finding (Orion Round 1, Q2): `KIND_PRIORS` could drift from Stage A `KIND_PRIOR` and silently assigned `1.0` to unlisted edge kinds; `compute_pair_weights()` window comparability was undocumented.
+  - Fix: Derived `STAGE_A_KIND_PRIORS` from `EdgeKind`, pinned parity against Stage A's `KIND_PRIOR` in tests, raised `ValueError` for unknown edge kinds in `edge_weight()`, and documented the fixed-window contract (`PMI_HISTORY_WINDOW_DAYS = 180`, `PMI_RECENT_WINDOW_DAYS = 28`).
+  - Evidence: `test_kind_priors_align_with_stage_a_and_fail_closed_on_unknown_kind` in `orion/experience_graph/tests/test_weights.py`.
+- Finding (Orion Round 1, Q3): `DEFAULT_HUB_NODES` matched 0/20,699 live `experience_edge` rows because Orion and Juniper live under `referent:referent-<uuid>` / `person:<person_id>`.
+  - Fix: Added `load_hub_refs(conn)` and `hub_refs_from_person_rows()` querying `public.person` and expanding live `referent:<person_id>`, `person:<person_id>`, and stripped UUID forms, plus `UserWarning` when legacy default slugs match zero nodes in a non-empty graph.
+  - Evidence: `test_load_hub_refs_and_person_rows_expand_live_uuid_formats` and `test_a2_three_hop_acceptance_check_without_live_uuid_orion_or_juniper_hubs` in `orion/experience_graph/tests/test_weights.py`.
+- Finding (Orion Round 1, Q4): Six `(store, id_column)` pairs in `orion/experience_graph/refs.py` did not exist live (`prime_state`, `thought_episode`, `physiology_state.state_id`, `world_pulse_read_seed.label_slug`, `experience_edge.concept_slug`, `curiosity_run_outcomes.prior_id`).
+  - Fix: Removed unbuilt `thought_episode`, fixed `body_state` to `physiology_state.tick_id`, marked JSONB/Redis/graph-node kinds honestly with `id_column=None` (`store=None` for Redis/graph_node), and added a schema-existence test checking every declared `(table, column)` against repo migrations and SQLAlchemy models.
+  - Evidence: `test_every_declared_postgres_store_and_column_exists_in_repo_schema` in `orion/experience_graph/tests/test_refs.py`.
+- Finding (Orion Round 1, Q5): `EdgeRecord.uptake` defaulted to `None`, silently reading edges from tables without an uptake column as known uptake (violating R25).
+  - Fix: Defaulted `EdgeRecord.uptake` to `UPTAKE_UNKNOWN` and treated `None`/`""`/`UPTAKE_UNKNOWN` identically as unknown uptake in `ExperienceGraph` and `isolated_node_report`.
+  - Evidence: `test_edge_record_uptake_defaults_to_unknown_and_is_counted_apart` in `orion/experience_graph/tests/test_weights.py`.
+- Finding (Orion Round 1, Q6): `isolated_node_report` and `within_hops_excluding_hubs` returned `True` vacuously on empty inputs.
+  - Fix: Failed closed on empty/insufficient inputs in `isolated_node_report`, `within_hops_excluding_hubs` (now returning `HopCheckReport` with denominators), and `heldout_cite_ranking`.
+  - Evidence: `test_acceptance_reports_fail_closed_on_empty_inputs` in `orion/experience_graph/tests/test_weights.py`.
+- Finding (Orion Round 1, Q7 & Q8): `find_taken_up_act_ids` compared raw actor strings (action names) instead of organs, and `derive_caused_links` emitted `caused` for same-organ or same-`object_ref` bookkeeping pairs like `hub.chat_reply -> hub.promise`.
+  - Fix: Added `actor_to_organ()` backed by `config/integration/organs.yaml` + live actor overrides, switched `find_taken_up_act_ids` to compare organs, and restricted `derive_caused_links` to emit `caused` only for cross-organ pairs with distinct `object_ref` (emitting `caused_candidate` for same-organ, same-`object_ref`, or unknown-organ pairs).
+  - Evidence: `test_actor_to_organ_maps_every_live_actor_against_organs_yaml` and `test_r13_derive_caused_links_distinguishes_caused_vs_caused_candidate_by_organ_and_object_ref` in `orion/grammar/tests/test_act_links.py`.
+- Finding (Orion Round 1, Q9): `_extract_act_id` accepted arbitrary suffixes after `reading_turn:`/`replica_thought:`, and `orion_scope.act_links` only excluded rows found in `public.grammar_acts` with `curiosity_replica_plan:%`.
+  - Fix: Validated extracted act IDs against `^act_[0-9a-f]{8,}$` in `_extract_act_id` and tightened `orion_scope.act_links` to require BOTH `from_act_id` and `to_act_id` to resolve to visible rows in `orion_scope.grammar_acts` (plus arm-word guard on `evidence_ref`).
+  - Evidence: `test_derive_cites_links_validates_real_act_id_shape_and_filters_code_cites` and `test_migration_and_readonly_grant_sql_contract_shape` in `orion/grammar/tests/test_act_links.py`.
+- Finding (Orion Round 1, Q10): FalkorDB `rebuild=True` ran `DETACH DELETE` before batch upserts (leaving the graph empty on mid-batch failure or R31 `MemoryError`), and map-UNWIND execution against live FalkorDB is `UNVERIFIED`.
+  - Fix: Replaced pre-delete with generation-tagged upsert-then-prune (`sync_generation`), refused empty-input rebuilds, and explicitly documented live FalkorDB execution as `UNVERIFIED` until smoked on a scratch graph.
+  - Evidence: `test_safe_rebuild_upserts_all_batches_before_pruning_stale_generation` and `test_safe_rebuild_never_prunes_on_mid_batch_error_or_memory_error_or_empty_input` in `orion/experience_graph/tests/test_projection.py`.
 
 ## Restart required
 

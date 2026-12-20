@@ -6,11 +6,22 @@ until the R21 regression gate passes and the flag switches.
 
 All Cypher queries are static and parameterized (``UNWIND $rows AS row``): zero string
 interpolation of untrusted values, node refs, or edge kinds.
+
+Safe rebuilds: ``rebuild=True`` stamps every upserted node and edge with a fresh
+``sync_generation`` token across all batches FIRST, and ONLY after every batch succeeds and clears
+the R31 memory guardrail does it prune edges and nodes whose ``sync_generation <> $sync_generation``.
+A mid-batch error or ``MemoryError`` never wipes the graph. Empty input with ``rebuild=True`` also
+fails closed without pruning.
+
+Status: live FalkorDB execution of ``BATCH_UPSERT_CYPHER`` (``UNWIND $rows AS row`` over a list of
+maps) is ``UNVERIFIED`` (unit-tested with ``RecordingFalkorClient`` only); run a live FalkorDB
+smoke on a scratch graph before enabling ``EXPERIENCE_GRAPH_FALKOR_ENABLED``.
 """
 
 from __future__ import annotations
 
 import os
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
@@ -27,20 +38,32 @@ DEFAULT_BATCH_SIZE = 500
 MAX_MEMORY_GROWTH_BYTES = 1024 * 1024 * 1024
 
 CREATE_REF_INDEX_CYPHER = "CREATE INDEX FOR (n:ExperienceNode) ON (n.ref)"
-CLEAR_GRAPH_CYPHER = "MATCH (n:ExperienceNode) DETACH DELETE n"
 BATCH_UPSERT_CYPHER = (
     "UNWIND $rows AS row "
     "MERGE (a:ExperienceNode {ref: row.from_ref}) "
     "ON CREATE SET a.kind = row.from_kind, a.ref_id = row.from_id "
+    "SET a.sync_generation = $sync_generation "
     "MERGE (b:ExperienceNode {ref: row.to_ref}) "
     "ON CREATE SET b.kind = row.to_kind, b.ref_id = row.to_id "
+    "SET b.sync_generation = $sync_generation "
     "MERGE (a)-[r:EXPERIENCE_EDGE {edge_key: row.edge_key}]->(b) "
     "SET r.kind = row.kind, "
     "r.weight = row.weight, "
     "r.evidence_ref = row.evidence_ref, "
     "r.written_by = row.written_by, "
     "r.origin = row.origin, "
-    "r.observed_at = row.observed_at"
+    "r.observed_at = row.observed_at, "
+    "r.sync_generation = $sync_generation"
+)
+PRUNE_STALE_EDGES_CYPHER = (
+    "MATCH (:ExperienceNode)-[r:EXPERIENCE_EDGE]->(:ExperienceNode) "
+    "WHERE r.sync_generation IS NULL OR r.sync_generation <> $sync_generation "
+    "DELETE r"
+)
+PRUNE_STALE_NODES_CYPHER = (
+    "MATCH (n:ExperienceNode) "
+    "WHERE n.sync_generation IS NULL OR n.sync_generation <> $sync_generation "
+    "DETACH DELETE n"
 )
 
 
@@ -55,6 +78,8 @@ class ProjectionSyncResult:
     edges_projected: int
     edges_skipped: int
     batches: int
+    sync_generation: Optional[str] = None
+    pruned_stale: bool = False
     skipped_reason: Optional[str] = None
     memory_before_bytes: Optional[int] = None
     memory_after_bytes: Optional[int] = None
@@ -137,6 +162,7 @@ def sync_edges_to_falkor(
     rebuild: bool = False,
     ensure_index: bool = False,
     batch_size: int = DEFAULT_BATCH_SIZE,
+    sync_generation: Optional[str] = None,
     memory_bytes_fn: Optional[Callable[[], int]] = None,
     max_memory_growth_bytes: int = MAX_MEMORY_GROWTH_BYTES,
 ) -> ProjectionSyncResult:
@@ -144,7 +170,10 @@ def sync_edges_to_falkor(
 
     When ``enabled`` is False (or None and ``EXPERIENCE_GRAPH_FALKOR_ENABLED`` is false),
     executes zero queries against ``client`` and returns a skipped result.
-    Raises ``ValueError`` if ``graph_name`` is ``orion_substrate`` (R21).
+    When ``rebuild=True``, upserts every batch tagged with ``sync_generation`` FIRST and only
+    prunes stale edges/nodes after all batches succeed and pass the R31 memory check. Empty valid
+    input with ``rebuild=True`` fails closed without pruning.
+    Raises ``ValueError`` if ``graph_name`` (or the bound client) targets ``orion_substrate`` (R21).
     Raises ``MemoryError`` if ``memory_bytes_fn`` reports growth > ``max_memory_growth_bytes`` (R31).
     """
     target = _validate_graph_name(graph_name)
@@ -183,8 +212,26 @@ def sync_edges_to_falkor(
             continue
         prepared.append(params)
 
-    if rebuild:
-        client.graph_query(CLEAR_GRAPH_CYPHER)
+    gen = str(sync_generation or uuid.uuid4().hex).strip()
+    if not gen:
+        raise ValueError("sync_generation must be non-empty")
+
+    if rebuild and not prepared:
+        mem_after = memory_bytes_fn() if memory_bytes_fn is not None else None
+        return ProjectionSyncResult(
+            enabled=True,
+            graph_name=target,
+            rebuild=True,
+            edges_seen=seen,
+            edges_projected=0,
+            edges_skipped=skipped,
+            batches=0,
+            sync_generation=gen,
+            pruned_stale=False,
+            skipped_reason="empty_input_rebuild_refused",
+            memory_before_bytes=mem_before,
+            memory_after_bytes=mem_after,
+        )
 
     if ensure_index:
         try:
@@ -196,7 +243,7 @@ def sync_edges_to_falkor(
     batches_run = 0
     projected = 0
     for chunk in _batches(prepared, batch_size):
-        client.graph_query(BATCH_UPSERT_CYPHER, {"rows": chunk})
+        client.graph_query(BATCH_UPSERT_CYPHER, {"rows": chunk, "sync_generation": gen})
         batches_run += 1
         projected += len(chunk)
         if memory_bytes_fn is not None and mem_before is not None:
@@ -207,6 +254,12 @@ def sync_edges_to_falkor(
                     f"R31 cap {max_memory_growth_bytes} bytes on graph {target!r}"
                 )
 
+    pruned_stale = False
+    if rebuild:
+        client.graph_query(PRUNE_STALE_EDGES_CYPHER, {"sync_generation": gen})
+        client.graph_query(PRUNE_STALE_NODES_CYPHER, {"sync_generation": gen})
+        pruned_stale = True
+
     mem_after = memory_bytes_fn() if memory_bytes_fn is not None else None
     return ProjectionSyncResult(
         enabled=True,
@@ -216,6 +269,8 @@ def sync_edges_to_falkor(
         edges_projected=projected,
         edges_skipped=skipped,
         batches=batches_run,
+        sync_generation=gen,
+        pruned_stale=pruned_stale,
         memory_before_bytes=mem_before,
         memory_after_bytes=mem_after,
     )
@@ -223,13 +278,14 @@ def sync_edges_to_falkor(
 
 __all__ = [
     "BATCH_UPSERT_CYPHER",
-    "CLEAR_GRAPH_CYPHER",
     "CREATE_REF_INDEX_CYPHER",
     "DEFAULT_BATCH_SIZE",
     "DEFAULT_EXPERIENCE_GRAPH",
     "FALKOR_ENABLED_ENV",
     "FORBIDDEN_TARGET_GRAPHS",
     "MAX_MEMORY_GROWTH_BYTES",
+    "PRUNE_STALE_EDGES_CYPHER",
+    "PRUNE_STALE_NODES_CYPHER",
     "ProjectionSyncResult",
     "build_batch_upsert_cypher",
     "edge_row_to_params",

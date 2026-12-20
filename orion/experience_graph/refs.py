@@ -4,10 +4,17 @@ Composes ``orion/refs.py`` (``canonical_ref``, ``REF_KIND_ALIASES``, ``resolve``
 altering Prime's closed ``RefKind`` set (``arc``, ``act``) or breaking ``test_refs_contract.py``.
 
 Every node kind stored in ``experience_edge`` — every ``TemporalSourceKind`` experience row in
-``temporal_self_event`` plus non-experience nodes (``act``, ``arc``, ``reading_concept``,
+``temporal_self_event`` plus existing non-experience nodes (``act``, ``arc``, ``reading_concept``,
 ``referent``, ``concept``, ``prior``, ``person``, ``prime_concern``, ``memory_crystallization``,
-``thought_episode``, ``body_state``) — parses and formats through one canonical ``kind:id``
-contract and resolves through one injectable ``RefResolverRegistry``.
+``body_state``) — parses and formats through one canonical ``kind:id`` contract and resolves
+through one injectable ``RefResolverRegistry``.
+
+Storage honesty: every ``KindSpec`` with ``storage_kind == "postgres"`` declares a real Postgres
+table and column verified against repo schema definitions in ``test_refs.py``. Kinds stored inside
+JSONB columns (``reading_concept``, ``prior``), Redis (``prime_concern``), or as graph-endpoint
+slugs (``concept``) explicitly set ``id_column=None`` (and ``store=None`` when no Postgres table
+exists). Unbuilt kinds (e.g., Layer C4 ``thought_episode``) stay out of ``KIND_SPECS`` until a
+real store exists.
 
 R21 legacy substrate ids stay valid as aliases:
   * ``fenced|entity|referent-<id>`` -> ``referent:<id>``
@@ -19,12 +26,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping, Optional, get_args
+from typing import Any, Callable, Literal, Mapping, Optional, get_args
 
 from orion import refs as base_refs
 from orion.schemas.temporal_self import TemporalSourceKind
 
 RefResolverFn = Callable[[str], Optional[dict[str, Any]]]
+StorageKind = Literal["postgres", "postgres_jsonb", "redis", "graph_node"]
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _FENCED_REFERENT_RE = re.compile(r"^fenced\|entity\|referent-([^\s\[\]|]+)$")
@@ -61,13 +69,14 @@ class ExperienceRef:
 
 @dataclass(frozen=True)
 class KindSpec:
-    """Metadata and storage location for one experience-graph node kind."""
+    """Metadata and honest storage location for one experience-graph node kind."""
 
     kind: str
-    store: str
-    id_column: str
+    store: Optional[str]
+    id_column: Optional[str]
     is_experience: bool
     what: str
+    storage_kind: StorageKind = "postgres"
 
 
 @dataclass(frozen=True)
@@ -91,16 +100,32 @@ def _build_kind_specs() -> dict[str, KindSpec]:
             id_column="event_id",
             is_experience=True,
             what=f"temporal_self_event row of source_kind={source_kind}",
+            storage_kind="postgres",
         )
     non_experience = (
-        KindSpec("act", "grammar_acts", "act_id", False, "act ledger row in grammar_acts"),
-        KindSpec("arc", "temporal_self_arc", "arc_id", False, "Temporal Self arc in temporal_self_arc"),
+        KindSpec(
+            "act",
+            "grammar_acts",
+            "act_id",
+            False,
+            "act ledger row in grammar_acts",
+            storage_kind="postgres",
+        ),
+        KindSpec(
+            "arc",
+            "temporal_self_arc",
+            "arc_id",
+            False,
+            "Temporal Self arc in temporal_self_arc",
+            storage_kind="postgres",
+        ),
         KindSpec(
             "reading_concept",
             "world_pulse_read_seed",
-            "label_slug",
+            None,
             False,
-            "slugged concept label written by the reading organ",
+            "slugged concept label derived from world_pulse_read_seed.handoff_json->concept_candidates (no dedicated SQL column)",
+            storage_kind="postgres_jsonb",
         ),
         KindSpec(
             "referent",
@@ -108,20 +133,56 @@ def _build_kind_specs() -> dict[str, KindSpec]:
             "node_id",
             False,
             "resolved referent node linked from memories or entities",
+            storage_kind="postgres",
         ),
-        KindSpec("concept", "experience_edge", "concept_slug", False, "canonical concept node across organs"),
-        KindSpec("prior", "curiosity_run_outcomes", "prior_id", False, "curiosity prior belief id"),
-        KindSpec("person", "person", "person_id", False, "person record in the person model"),
-        KindSpec("prime_concern", "prime_state", "concern_id", False, "concern held in PrimeStateV1"),
+        KindSpec(
+            "concept",
+            None,
+            None,
+            False,
+            "canonical concept slug node (graph endpoint / R21 concept|world||label:<label> alias; no dedicated Postgres table)",
+            storage_kind="graph_node",
+        ),
+        KindSpec(
+            "prior",
+            "curiosity_run_outcomes",
+            None,
+            False,
+            "curiosity prior belief id inside curiosity_run_outcomes.per_prior jsonb (no dedicated SQL column)",
+            storage_kind="postgres_jsonb",
+        ),
+        KindSpec(
+            "person",
+            "person",
+            "person_id",
+            False,
+            "person record in the person model",
+            storage_kind="postgres",
+        ),
+        KindSpec(
+            "prime_concern",
+            None,
+            None,
+            False,
+            "concern held in PrimeStateV1 in Redis (PRIME_STATE_KEY; no Postgres table)",
+            storage_kind="redis",
+        ),
         KindSpec(
             "memory_crystallization",
             "memory_crystallizations",
             "crystallization_id",
             False,
             "crystallized memory artifact",
+            storage_kind="postgres",
         ),
-        KindSpec("thought_episode", "thought_episode", "episode_id", False, "Layer C4 ignition episode root or tree"),
-        KindSpec("body_state", "physiology_state", "state_id", False, "body or arousal state linked to experiences"),
+        KindSpec(
+            "body_state",
+            "physiology_state",
+            "tick_id",
+            False,
+            "physiology state snapshot keyed by tick_id in physiology_state",
+            storage_kind="postgres",
+        ),
     )
     for spec in non_experience:
         specs[spec.kind] = spec
@@ -252,13 +313,14 @@ class RefResolverRegistry:
         return False
 
     def _resolve_via_base_refs(self, ref: ExperienceRef, alias_from: Optional[str]) -> RefResolution:
+        store_name = KIND_SPECS[ref.kind].store or ""
         try:
             ref_v1 = base_refs.RefV1(kind=ref.kind, id=ref.id)  # type: ignore[arg-type]
         except base_refs.ValidationError as exc:
             return RefResolution(
                 ref=ref,
                 ok=False,
-                store=KIND_SPECS[ref.kind].store,
+                store=store_name,
                 error=base_refs.error_words(exc),
                 alias_from=alias_from,
             )
@@ -269,7 +331,7 @@ class RefResolverRegistry:
         return RefResolution(
             ref=ref,
             ok=res.ok,
-            store=KIND_SPECS[ref.kind].store,
+            store=store_name,
             data=res.data,
             error=res.error,
             alias_from=alias_from,
@@ -291,6 +353,7 @@ class RefResolverRegistry:
                 alias_from=alias_from,
             )
 
+        store_name = spec.store or spec.storage_kind
         fn = self._resolvers.get(ref.kind)
         if fn is None and spec.is_experience and self._experience_resolver is not None:
             fn = lambda ident: self._experience_resolver(f"{ref.kind}:{ident}")  # type: ignore[misc]
@@ -302,7 +365,7 @@ class RefResolverRegistry:
             return RefResolution(
                 ref=ref,
                 ok=False,
-                store=spec.store,
+                store=store_name,
                 error=f"no resolver registered for kind {ref.kind!r}",
                 alias_from=alias_from,
             )
@@ -313,7 +376,7 @@ class RefResolverRegistry:
             return RefResolution(
                 ref=ref,
                 ok=False,
-                store=spec.store,
+                store=store_name,
                 error=f"{ref.canonical}: resolver error ({type(exc).__name__})",
                 alias_from=alias_from,
             )
@@ -321,11 +384,11 @@ class RefResolverRegistry:
             return RefResolution(
                 ref=ref,
                 ok=False,
-                store=spec.store,
+                store=store_name,
                 error=f"{ref.canonical}: not found",
                 alias_from=alias_from,
             )
-        return RefResolution(ref=ref, ok=True, store=spec.store, data=data, alias_from=alias_from)
+        return RefResolution(ref=ref, ok=True, store=store_name, data=data, alias_from=alias_from)
 
     def resolve_pair(self, raw_a: Any, raw_b: Any) -> tuple[RefResolution, RefResolution]:
         """Resolve any two refs through the same registry (A2 acceptance check)."""
@@ -340,6 +403,7 @@ __all__ = [
     "RefResolution",
     "RefResolverFn",
     "RefResolverRegistry",
+    "StorageKind",
     "canonicalize_ref",
     "format_ref",
     "kind_spec",

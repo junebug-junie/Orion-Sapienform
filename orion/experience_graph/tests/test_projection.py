@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Any, Optional
+
 import pytest
 
 from orion.experience_graph.projection import (
     BATCH_UPSERT_CYPHER,
-    CLEAR_GRAPH_CYPHER,
     CREATE_REF_INDEX_CYPHER,
     DEFAULT_EXPERIENCE_GRAPH,
     FALKOR_ENABLED_ENV,
+    PRUNE_STALE_EDGES_CYPHER,
+    PRUNE_STALE_NODES_CYPHER,
     build_batch_upsert_cypher,
     edge_row_to_params,
     is_falkor_projection_enabled,
@@ -45,6 +48,18 @@ def _sample_rows():
     ]
 
 
+class _FailOnNthQueryClient(RecordingFalkorClient):
+    def __init__(self, fail_on_call: int) -> None:
+        super().__init__()
+        self._fail_on_call = fail_on_call
+
+    def graph_query(self, cypher: str, params: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+        super().graph_query(cypher, params)
+        if len(self.calls) == self._fail_on_call:
+            raise RuntimeError("simulated mid-batch FalkorDB failure")
+        return []
+
+
 def test_feature_flag_defaults_off_and_executes_zero_queries():
     assert is_falkor_projection_enabled({}) is False
     assert is_falkor_projection_enabled({FALKOR_ENABLED_ENV: "false"}) is False
@@ -65,7 +80,7 @@ def test_r21_refuses_targeting_orion_substrate():
         sync_edges_to_falkor(client, _sample_rows(), enabled=True, graph_name="orion_substrate")
     assert client.calls == []
 
-    # Review fix: also refuses when client itself is bound to orion_substrate or a mismatched graph
+    # Also refuses when client itself is bound to orion_substrate or a mismatched graph
     bound_substrate = RecordingFalkorClient()
     bound_substrate._graph_name = "orion_substrate"  # type: ignore[attr-defined]
     with pytest.raises(ValueError, match="orion_substrate"):
@@ -91,16 +106,19 @@ def test_parameterized_cypher_no_string_interpolation_of_untrusted_values():
         "origin": "earned",
         "observed_at": "2026-12-20T06:00:00+00:00",
     }
-    res = sync_edges_to_falkor(client, [untrusted_row], enabled=True)
+    res = sync_edges_to_falkor(client, [untrusted_row], enabled=True, sync_generation="gen-1")
     assert res.edges_projected == 1
+    assert res.sync_generation == "gen-1"
+    assert res.pruned_stale is False
     assert len(client.calls) == 1
     cypher, params = client.calls[0]
     assert cypher == build_batch_upsert_cypher() == BATCH_UPSERT_CYPHER
     assert "DETACH DELETE" not in cypher
+    assert params["sync_generation"] == "gen-1"
     assert params["rows"][0]["evidence_ref"] == untrusted_row["evidence_ref"]
 
 
-def test_batch_upsert_full_rebuild_and_invalid_row_skipping():
+def test_safe_rebuild_upserts_all_batches_before_pruning_stale_generation():
     client = RecordingFalkorClient()
     rows = _sample_rows() + [
         # Invalid ref -> skipped
@@ -119,6 +137,7 @@ def test_batch_upsert_full_rebuild_and_invalid_row_skipping():
         rebuild=True,
         ensure_index=True,
         batch_size=1,
+        sync_generation="gen-42",
     )
     assert res.enabled is True
     assert res.graph_name == "orion_experience"
@@ -127,33 +146,58 @@ def test_batch_upsert_full_rebuild_and_invalid_row_skipping():
     assert res.edges_projected == 2
     assert res.edges_skipped == 3
     assert res.batches == 2
+    assert res.sync_generation == "gen-42"
+    assert res.pruned_stale is True
 
-    # Sequence: CLEAR -> CREATE INDEX -> batch 1 -> batch 2
+    # Safe sequence: CREATE INDEX -> batch 1 -> batch 2 -> PRUNE STALE EDGES -> PRUNE STALE NODES
+    # Never deletes before upserting!
     assert [c[0] for c in client.calls] == [
-        CLEAR_GRAPH_CYPHER,
         CREATE_REF_INDEX_CYPHER,
         BATCH_UPSERT_CYPHER,
         BATCH_UPSERT_CYPHER,
+        PRUNE_STALE_EDGES_CYPHER,
+        PRUNE_STALE_NODES_CYPHER,
     ]
-    first_row = client.calls[2][1]["rows"][0]
+    assert client.calls[1][1]["sync_generation"] == "gen-42"
+    assert client.calls[2][1]["sync_generation"] == "gen-42"
+    assert client.calls[3][1] == {"sync_generation": "gen-42"}
+    assert client.calls[4][1] == {"sync_generation": "gen-42"}
+    first_row = client.calls[1][1]["rows"][0]
     assert first_row["from_ref"] == "memory_episode:m-1"
     assert first_row["to_ref"] == "referent:owl"
     assert first_row["to_kind"] == "referent"
     assert first_row["to_id"] == "owl"
 
 
-def test_r31_memory_growth_guardrail_aborts_sync():
-    client = RecordingFalkorClient()
-    readings = iter([100, 100 + 2048])  # grows by 2048 bytes, over cap=1024
+def test_safe_rebuild_never_prunes_on_mid_batch_error_or_memory_error_or_empty_input():
+    # Mid-batch error on batch 2 -> zero delete/prune queries executed
+    failing = _FailOnNthQueryClient(fail_on_call=2)
+    with pytest.raises(RuntimeError, match="simulated mid-batch"):
+        sync_edges_to_falkor(failing, _sample_rows(), enabled=True, rebuild=True, batch_size=1)
+    assert all("DELETE" not in cypher for cypher, _ in failing.calls)
+
+    # R31 MemoryError during rebuild -> zero delete/prune queries executed
+    mem_client = RecordingFalkorClient()
+    readings = iter([100, 100 + 2048])
     with pytest.raises(MemoryError, match="R31 cap"):
         sync_edges_to_falkor(
-            client,
+            mem_client,
             _sample_rows(),
             enabled=True,
+            rebuild=True,
             batch_size=1,
             memory_bytes_fn=lambda: next(readings),
             max_memory_growth_bytes=1024,
         )
+    assert all("DELETE" not in cypher for cypher, _ in mem_client.calls)
+
+    # Empty valid input with rebuild=True fails closed without wiping the graph
+    empty_client = RecordingFalkorClient()
+    res = sync_edges_to_falkor(empty_client, [], enabled=True, rebuild=True)
+    assert res.edges_projected == 0
+    assert res.pruned_stale is False
+    assert res.skipped_reason == "empty_input_rebuild_refused"
+    assert empty_client.calls == []
 
 
 def test_edge_row_to_params_rejects_missing_evidence_or_kind():

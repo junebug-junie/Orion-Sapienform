@@ -12,14 +12,17 @@ from pydantic import ValidationError
 from orion.grammar.act_links import (
     ACT_LINKS_RETENTION_DAYS,
     ActLinkV1,
+    actor_to_organ,
     derive_caused_links,
     derive_cites_links,
     find_taken_up_act_ids,
+    is_valid_act_id,
     prune_act_links,
     query_act_links,
     retention_cutoff,
     upsert_act_links,
 )
+from orion.integration.organs import load_organs
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MIGRATION_PATH = REPO_ROOT / "services" / "orion-sql-db" / "manual_migration_act_links_v1.sql"
@@ -55,25 +58,69 @@ class _FakeConn:
         return _FakeResult(rowcount=1)
 
 
+def test_actor_to_organ_maps_every_live_actor_against_organs_yaml():
+    valid_organs = set((load_organs().raw or {}).keys())
+    live_actors = {
+        "hub.world_pulse_read": "reading",
+        "actions.journal": "memory",
+        "prime": "prime",
+        "durable.session_roundup": "chat",
+        "durable.pr_field_note": "memory",
+        "hub.retro_watch": "play",
+        "vision.ask": "camera",
+        "thought.painting": "painting",
+        "hub.outreach": "chat",
+        "hub.chat_reply": "chat",
+        "durable.curiosity_investigate": "curiosity",
+        "durable.self_sense_eval": "metacognition",
+        "durable.self_inquiry": "curiosity",
+        "thought.dream_hop": "painting",
+        "aitown.session": "play",
+        "hub.retro_commentary": "play",
+        "topic_foundry.run": "memory",
+        "dream.cycle": "dream",
+        "curiosity.replica": "curiosity",
+        "durable.consult_orion_turn": "chat",
+        "durable.journal_compose": "memory",
+        "hub.retro_leisure": "play",
+        "durable.reminiscence": "memory",
+        "hub.promise": "chat",
+        "hub.retro_coplay": "play",
+        "durable.intention": "intention",
+        "curiosity.replica.answer": "curiosity",
+        "orion.look": "camera",
+        "orion-body-runtime": "physical_body",
+        "orion.look_check": "camera",
+    }
+    for actor, expected_organ in live_actors.items():
+        got = actor_to_organ(actor)
+        assert got == expected_organ, f"{actor} -> {got!r}, expected {expected_organ!r}"
+        assert got in valid_organs
+
+    # Unknown actors fail closed (return None)
+    assert actor_to_organ("mystery.actor") is None
+    assert actor_to_organ("") is None
+
+
 def test_act_link_v1_validation_and_utc_normalization():
     naive = datetime(2026, 12, 20, 6, 0, 0)
     link = ActLinkV1(
-        from_act_id=" act_a ",
-        to_act_id=" act_b ",
+        from_act_id=" act_0000000000000001 ",
+        to_act_id=" act_0000000000000002 ",
         kind="caused",
-        evidence_ref="grammar_acts:act_b",
+        evidence_ref="grammar_acts:act_0000000000000002",
         written_by="act_links.parent_act",
         observed_at=naive,
     )
-    assert link.from_act_id == "act_a"
-    assert link.to_act_id == "act_b"
+    assert link.from_act_id == "act_0000000000000001"
+    assert link.to_act_id == "act_0000000000000002"
     assert link.observed_at.tzinfo == timezone.utc
 
     # Self-loop rejected
     with pytest.raises(ValidationError):
         ActLinkV1(
-            from_act_id="act_a",
-            to_act_id="act_a",
+            from_act_id="act_0000000000000001",
+            to_act_id="act_0000000000000001",
             kind="caused",
             evidence_ref="ev",
             written_by="w",
@@ -83,8 +130,8 @@ def test_act_link_v1_validation_and_utc_normalization():
     # Unknown kind rejected
     with pytest.raises(ValidationError):
         ActLinkV1(
-            from_act_id="act_a",
-            to_act_id="act_b",
+            from_act_id="act_0000000000000001",
+            to_act_id="act_0000000000000002",
             kind="unknown_kind",  # type: ignore[arg-type]
             evidence_ref="ev",
             written_by="w",
@@ -94,8 +141,8 @@ def test_act_link_v1_validation_and_utc_normalization():
     # Extra field rejected
     with pytest.raises(ValidationError):
         ActLinkV1(
-            from_act_id="act_a",
-            to_act_id="act_b",
+            from_act_id="act_0000000000000001",
+            to_act_id="act_0000000000000002",
             kind="cites",
             evidence_ref="ev",
             written_by="w",
@@ -104,134 +151,259 @@ def test_act_link_v1_validation_and_utc_normalization():
         )
 
 
-def test_r13_derive_caused_links_requires_closed_non_expired_act_and_supports_taken_up_gate():
+def test_r13_derive_caused_links_distinguishes_caused_vs_caused_candidate_by_organ_and_object_ref():
     t0 = datetime(2026, 12, 20, 6, 0, tzinfo=timezone.utc)
     t1 = t0 + timedelta(minutes=5)
     t2 = t0 + timedelta(minutes=10)
     rows = [
-        # Root act (no parent)
-        {"act_id": "act_root", "parent_act_id": None, "actor": "prime", "closed_at": t0, "outcome_source": "producer"},
-        # Closed child by curiosity -> emits caused edge; later cited by reading -> taken up!
-        {"act_id": "act_child_taken", "parent_act_id": "act_root", "actor": "curiosity", "closed_at": t1, "outcome_source": "producer"},
-        # Closed child by curiosity with NO cross-organ uptake -> emits caused edge for size, NOT depth
-        {"act_id": "act_child_unpicked", "parent_act_id": "act_root", "actor": "curiosity", "closed_at": t1, "outcome_source": "producer"},
+        # Root Prime act
+        {
+            "act_id": "act_0000000000000001",
+            "parent_act_id": None,
+            "actor": "prime",
+            "object_ref": "prime_thought:t1",
+            "opened_at": t0,
+            "closed_at": t0,
+            "outcome_source": "producer",
+        },
+        # Cross-organ child (prime -> curiosity.replica.answer) with DISTINCT object_ref -> caused!
+        {
+            "act_id": "act_0000000000000002",
+            "parent_act_id": "act_0000000000000001",
+            "actor": "curiosity.replica.answer",
+            "object_ref": "replica_answer:a1",
+            "opened_at": t0,
+            "closed_at": t1,
+            "outcome_source": "producer",
+        },
+        # Cross-organ child (prime -> curiosity.replica.answer) sharing SAME object_ref -> caused_candidate
+        {
+            "act_id": "act_0000000000000003",
+            "parent_act_id": "act_0000000000000001",
+            "actor": "curiosity.replica.answer",
+            "object_ref": "prime_thought:t1",
+            "opened_at": t0,
+            "closed_at": t1,
+            "outcome_source": "producer",
+        },
+        # Same-organ child (hub.chat_reply -> hub.promise, both organ="chat") -> caused_candidate
+        {
+            "act_id": "act_0000000000000004",
+            "parent_act_id": None,
+            "actor": "hub.chat_reply",
+            "object_ref": "juniper",
+            "opened_at": t0,
+            "closed_at": t0,
+            "outcome_source": "producer",
+        },
+        {
+            "act_id": "act_0000000000000005",
+            "parent_act_id": "act_0000000000000004",
+            "actor": "hub.promise",
+            "object_ref": "juniper",
+            "opened_at": t0,
+            "closed_at": t1,
+            "outcome_source": "producer",
+        },
+        # Same-organ child (prime -> prime, even with distinct object_ref) -> caused_candidate
+        {
+            "act_id": "act_0000000000000006",
+            "parent_act_id": "act_0000000000000001",
+            "actor": "prime",
+            "object_ref": "curiosity_focus:f9",
+            "opened_at": t0,
+            "closed_at": t1,
+            "outcome_source": "producer",
+        },
         # Funded / opened child that NEVER closed -> writes NO edge (R13)
-        {"act_id": "act_funded_open", "parent_act_id": "act_root", "actor": "curiosity", "closed_at": None, "outcome_source": None},
-        # Expired child (clock closed because producer never finished) -> writes NO edge
-        {"act_id": "act_expired", "parent_act_id": "act_root", "actor": "curiosity", "closed_at": t1, "outcome_source": "expired"},
-        # Same-organ child of act_child_unpicked -> does NOT count as cross-organ uptake
-        {"act_id": "act_same_organ", "parent_act_id": "act_child_unpicked", "actor": "curiosity", "closed_at": t2, "outcome_source": "producer"},
+        {
+            "act_id": "act_0000000000000007",
+            "parent_act_id": "act_0000000000000001",
+            "actor": "curiosity.replica.answer",
+            "object_ref": "replica_answer:open",
+            "opened_at": t0,
+            "closed_at": None,
+            "outcome_source": None,
+        },
+        # Expired child -> writes NO edge
+        {
+            "act_id": "act_0000000000000008",
+            "parent_act_id": "act_0000000000000001",
+            "actor": "curiosity.replica.answer",
+            "object_ref": "replica_answer:exp",
+            "opened_at": t0,
+            "closed_at": t1,
+            "outcome_source": "expired",
+        },
         # Self-parented malformed row -> skipped
-        {"act_id": "act_self", "parent_act_id": "act_self", "actor": "prime", "closed_at": t1, "outcome_source": "producer"},
+        {
+            "act_id": "act_0000000000000009",
+            "parent_act_id": "act_0000000000000009",
+            "actor": "prime",
+            "object_ref": "prime_thought:self",
+            "opened_at": t0,
+            "closed_at": t1,
+            "outcome_source": "producer",
+        },
     ]
 
-    # All emitted caused links (episode size): excludes open, expired, and self-loop
     emitted = derive_caused_links(rows)
     assert [(l.from_act_id, l.to_act_id, l.kind) for l in emitted] == [
-        ("act_root", "act_child_taken", "caused"),
-        ("act_root", "act_child_unpicked", "caused"),
-        ("act_child_unpicked", "act_same_organ", "caused"),
+        ("act_0000000000000001", "act_0000000000000002", "caused"),
+        ("act_0000000000000001", "act_0000000000000003", "caused_candidate"),
+        ("act_0000000000000004", "act_0000000000000005", "caused_candidate"),
+        ("act_0000000000000001", "act_0000000000000006", "caused_candidate"),
     ]
     assert all(l.evidence_ref == f"grammar_acts:{l.to_act_id}" for l in emitted)
 
-    # Reading organ cites act_child_taken -> taken up by another organ (R13)
+    # Reading organ cites act_0000000000000002 -> taken up by another organ (reading != curiosity)
     cites = [
         ActLinkV1(
-            from_act_id="act_reading",
-            to_act_id="act_child_taken",
+            from_act_id="act_0000000000000099",
+            to_act_id="act_0000000000000002",
             kind="cites",
             evidence_ref="experience_use:u-1",
             written_by="act_links.experience_use",
             observed_at=t2,
         )
     ]
-    taken = find_taken_up_act_ids(rows, cites, act_actors={"act_reading": "hub.world_pulse_read"})
-    # act_root was taken up by curiosity's closed child; act_child_taken was taken up by reading's cite;
-    # act_child_unpicked was only followed by curiosity itself (same organ) -> NOT taken up.
-    assert "act_root" in taken
-    assert "act_child_taken" in taken
-    assert "act_child_unpicked" not in taken
+    taken = find_taken_up_act_ids(rows, cites, act_actors={"act_0000000000000099": "hub.world_pulse_read"})
+    # act_...0001 (prime) was taken up by curiosity's closed child;
+    # act_...0002 (curiosity) was taken up by reading's cite;
+    # act_...0004 (hub.chat_reply) was ONLY followed by hub.promise (same organ "chat") -> NOT taken up!
+    assert "act_0000000000000001" in taken
+    assert "act_0000000000000002" in taken
+    assert "act_0000000000000004" not in taken
 
     depth_links = derive_caused_links(rows, taken_up_only=True, taken_up_act_ids=taken)
-    assert [(l.from_act_id, l.to_act_id) for l in depth_links] == [("act_root", "act_child_taken")]
+    assert [(l.from_act_id, l.to_act_id, l.kind) for l in depth_links] == [
+        ("act_0000000000000001", "act_0000000000000002", "caused")
+    ]
 
-    # Review fix: ISO string timestamps and child closing while parent is still open
+    # ISO string timestamps and child closing while parent is still open
     t_open = t0
     t_child_close = t0 + timedelta(minutes=2)
     t_parent_close = t0 + timedelta(minutes=8)
     iso_rows = [
-        {"act_id": "p_iso", "parent_act_id": None, "actor": "prime", "opened_at": t_open.isoformat(), "closed_at": t_parent_close.isoformat(), "outcome_source": "producer"},
-        {"act_id": "c_iso", "parent_act_id": "p_iso", "actor": "curiosity", "opened_at": t_open.isoformat(), "closed_at": t_child_close.isoformat(), "outcome_source": "producer"},
+        {
+            "act_id": "act_aaaa000000000001",
+            "parent_act_id": None,
+            "actor": "prime",
+            "object_ref": "prime_thought:p",
+            "opened_at": t_open.isoformat(),
+            "closed_at": t_parent_close.isoformat(),
+            "outcome_source": "producer",
+        },
+        {
+            "act_id": "act_bbbb000000000002",
+            "parent_act_id": "act_aaaa000000000001",
+            "actor": "curiosity.replica.answer",
+            "object_ref": "replica_answer:c",
+            "opened_at": t_open.isoformat(),
+            "closed_at": t_child_close.isoformat(),
+            "outcome_source": "producer",
+        },
     ]
-    assert len(derive_caused_links(iso_rows)) == 1
-    assert "p_iso" in find_taken_up_act_ids(iso_rows)
+    iso_links = derive_caused_links(iso_rows)
+    assert len(iso_links) == 1 and iso_links[0].kind == "caused"
+    assert "act_aaaa000000000001" in find_taken_up_act_ids(iso_rows)
 
 
-def test_derive_cites_links_from_experience_use_and_filters_code_cites():
+def test_derive_cites_links_validates_real_act_id_shape_and_filters_code_cites():
     ts = datetime(2026, 12, 20, 7, 0, tzinfo=timezone.utc)
+    p1 = "act_0123456789abcdef01234567"
+    r1 = "act_fedcba9876543210fedcba98"
+    c7 = "act_aabbccddeeff001122334455"
+    fg1 = "act_111122223333444455556666"
+
+    assert is_valid_act_id(p1) is True
+    assert is_valid_act_id("act_short") is False
+    assert is_valid_act_id("seed-12345678") is False
+
     use_rows = [
-        # Direct act-prefixed refs
+        # Valid act-prefixed refs with real act_<hex> ids
         {
             "use_id": "u1",
             "citing_organ": "prime",
-            "citing_ref": "prime_thought:act_p1",
-            "event_id": "reading_turn:act_r1",
+            "citing_ref": f"prime_thought:{p1}",
+            "event_id": f"reading_turn:{r1}",
             "cited_at": ts,
         },
-        # Mapped non-act experience ref -> act_id via event_to_act_id
+        # Mapped non-act experience ref -> valid act_id via event_to_act_id
         {
             "use_id": "u2",
             "citing_organ": "curiosity",
             "citing_ref": "curiosity_run:run-7",
-            "event_id": "experience:act:act_r1",
+            "event_id": f"experience:act:{r1}",
             "cited_at": ts,
         },
         # Code-cited organ (field_goals) -> excluded by default
         {
             "use_id": "u3",
             "citing_organ": "field_goals",
-            "citing_ref": "act:act_fg1",
-            "event_id": "act:act_r1",
+            "citing_ref": f"act:{fg1}",
+            "event_id": f"act:{r1}",
             "cited_at": ts,
         },
         # Pipe-marked code cite -> excluded
         {
             "use_id": "u4",
             "citing_organ": "prime",
-            "citing_ref": "prime_thought:act_p1|seed:x",
-            "event_id": "act:act_r1",
+            "citing_ref": f"prime_thought:{p1}|seed:x",
+            "event_id": f"act:{r1}",
             "cited_at": ts,
         },
         # Self-cite -> skipped
         {
             "use_id": "u5",
             "citing_organ": "prime",
-            "citing_ref": "act:act_p1",
-            "event_id": "act:act_p1",
+            "citing_ref": f"act:{p1}",
+            "event_id": f"act:{p1}",
             "cited_at": ts,
         },
-        # Non-act experience with no mapping -> skipped
+        # Q9 regression: non-act ids under reading_turn:/replica_thought:/act: MUST be rejected
         {
             "use_id": "u6",
             "citing_organ": "prime",
-            "citing_ref": "act:act_p1",
-            "event_id": "memory_episode:m-9",
+            "citing_ref": f"prime_thought:{p1}",
+            "event_id": "replica_thought:non_act_event_id",
+            "cited_at": ts,
+        },
+        {
+            "use_id": "u7",
+            "citing_organ": "prime",
+            "citing_ref": "reading_turn:seed-12345",
+            "event_id": f"act:{r1}",
+            "cited_at": ts,
+        },
+        # Q9 regression: event_to_act_id returning a non-act id MUST also be rejected
+        {
+            "use_id": "u8",
+            "citing_organ": "curiosity",
+            "citing_ref": "curiosity_run:bad-map",
+            "event_id": f"act:{r1}",
             "cited_at": ts,
         },
     ]
 
-    links = derive_cites_links(use_rows, event_to_act_id={"curiosity_run:run-7": "act_c7"})
+    links = derive_cites_links(
+        use_rows,
+        event_to_act_id={
+            "curiosity_run:run-7": c7,
+            "curiosity_run:bad-map": "not_an_act_id",
+        },
+    )
     assert [(l.from_act_id, l.to_act_id, l.kind, l.evidence_ref) for l in links] == [
-        ("act_p1", "act_r1", "cites", "experience_use:u1"),
-        ("act_c7", "act_r1", "cites", "experience_use:u2"),
+        (p1, r1, "cites", "experience_use:u1"),
+        (c7, r1, "cites", "experience_use:u2"),
     ]
 
 
 def test_sql_upsert_query_and_90_day_retention_helpers():
     now = datetime(2026, 12, 20, 8, 0, tzinfo=timezone.utc)
     link = ActLinkV1(
-        from_act_id="act_1",
-        to_act_id="act_2",
+        from_act_id="act_0000000000000001",
+        to_act_id="act_0000000000000002",
         kind="caused_candidate",
         evidence_ref="candidate:ev-1",
         written_by="test",
@@ -245,8 +417,8 @@ def test_sql_upsert_query_and_90_day_retention_helpers():
             _FakeResult(
                 rows=[
                     {
-                        "from_act_id": "act_1",
-                        "to_act_id": "act_2",
+                        "from_act_id": "act_0000000000000001",
+                        "to_act_id": "act_0000000000000002",
                         "kind": "caused_candidate",
                         "evidence_ref": "candidate:ev-1",
                         "written_by": "test",
@@ -261,9 +433,9 @@ def test_sql_upsert_query_and_90_day_retention_helpers():
     assert upsert_act_links(conn, [link, link]) == 1
     assert "ON CONFLICT (from_act_id, to_act_id, kind, evidence_ref) DO NOTHING" in conn.calls[0][0]
 
-    got = query_act_links(conn, from_act_id="act_1", kind="caused_candidate", limit=50)
+    got = query_act_links(conn, from_act_id="act_0000000000000001", kind="caused_candidate", limit=50)
     assert got == [link]
-    assert conn.calls[2][1]["from_act_id"] == "act_1"
+    assert conn.calls[2][1]["from_act_id"] == "act_0000000000000001"
     assert conn.calls[2][1]["kind"] == "caused_candidate"
 
     deleted = prune_act_links(conn, now=now, retention_days=ACT_LINKS_RETENTION_DAYS)
@@ -295,3 +467,8 @@ def test_migration_and_readonly_grant_sql_contract_shape():
     assert "REVOKE ALL ON public.act_links FROM orion_readonly;" in grant
     assert "GRANT SELECT ON orion_scope.act_links TO orion_readonly;" in grant
     assert "curiosity_replica_plan:%" in grant
+    # Q9 blind-gate tightening: BOTH endpoints must resolve to visible rows in orion_scope.grammar_acts
+    assert "FROM orion_scope.grammar_acts g_from" in grant
+    assert "g_from.act_id = l.from_act_id" in grant
+    assert "FROM orion_scope.grammar_acts g_to" in grant
+    assert "g_to.act_id = l.to_act_id" in grant

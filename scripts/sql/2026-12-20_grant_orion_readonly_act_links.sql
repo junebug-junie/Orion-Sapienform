@@ -7,10 +7,14 @@
 -- public.act_links stays closed to orion_readonly. The view exposes named columns only so any future
 -- internal column on public.act_links stays hidden until added here.
 --
--- Blind-gate preservation (issue #4858 / PR #3183): mirrors orion_scope.grammar_acts by hiding any link
--- whose evidence_ref starts with curiosity_replica_plan: or whose from_act_id / to_act_id belongs to a
--- curiosity_replica_plan: act in public.grammar_acts. The view runs as its owner with security_barrier=true,
--- so orion_readonly needs no grant on public.act_links or public.grammar_acts.
+-- Blind-gate preservation (issue #4858 / PR #3183): fail-closed against orion_scope.grammar_acts.
+-- BOTH from_act_id and to_act_id MUST resolve to visible rows in orion_scope.grammar_acts, so:
+--   1. Any link touching a curiosity_replica_plan: act stays hidden (dropped by orion_scope.grammar_acts).
+--   2. Any link whose endpoint is not a real grammar_acts row (e.g. a non-act temporal_self_event or
+--      replica_thought id) can NEVER leak through this view.
+--   3. evidence_ref also refuses curiosity_replica_plan: prefixes and replica arm words.
+-- The view runs as its owner with security_barrier=true, so orion_readonly needs no grant on
+-- public.act_links or public.grammar_acts.
 --
 -- Not in scripts/check_orion_readonly_blind_live.py GRANT_FILES until this file is applied live.
 -- Adding it before the apply makes the next deploy fail grant_missing.
@@ -33,11 +37,16 @@ SELECT l.from_act_id,
        l.written_at
   FROM public.act_links l
  WHERE coalesce(l.evidence_ref, '') NOT LIKE 'curiosity_replica_plan:%'
-   AND NOT EXISTS (
+   AND coalesce(l.evidence_ref, '') !~* '\ytreated\y|\ycontrol\y|\yholdback\y|\yreplica_order\y|\yarm[[:space:]]*[=:]'
+   AND EXISTS (
          SELECT 1
-           FROM public.grammar_acts g
-          WHERE g.act_id IN (l.from_act_id, l.to_act_id)
-            AND coalesce(g.object_ref, '') LIKE 'curiosity_replica_plan:%'
+           FROM orion_scope.grammar_acts g_from
+          WHERE g_from.act_id = l.from_act_id
+       )
+   AND EXISTS (
+         SELECT 1
+           FROM orion_scope.grammar_acts g_to
+          WHERE g_to.act_id = l.to_act_id
        );
 
 REVOKE ALL ON public.act_links FROM orion_readonly;

@@ -1,12 +1,17 @@
 """Act-to-act causal and citation links (December 2 design, Layer A4 / R13).
 
 Stores typed links between acts in ``act_links`` (90+ day retention):
-  * ``caused``: parent act -> closed child act with ``parent_act_id`` set.
+  * ``caused``: parent act -> closed child act with ``parent_act_id`` set across two distinct
+    organs (resolved via ``actor_to_organ`` against ``config/integration/organs.yaml``) and not
+    sharing the same ``object_ref`` bookkeeping work item.
     Per R13, a funded/opened act that never closed writes NO edge. An emitted ``caused`` edge
     counts toward episode size; it counts toward depth / band-reached only once taken up by a
     later act or cite from another organ.
-  * ``cites``: citing act -> cited act derived from ``experience_use``.
-  * ``caused_candidate``: unconfirmed candidate link held for later verification.
+  * ``caused_candidate``: same-organ parent->child links (e.g. ``hub.chat_reply -> hub.promise``,
+    ``prime -> prime``, ``orion.look -> orion.look_check``), same-``object_ref`` handoffs, or
+    links where either endpoint's organ is unknown.
+  * ``cites``: citing act -> cited act derived from ``experience_use``, accepting only real
+    ``grammar_acts.act_id`` identifiers (``^act_[0-9a-f]{8,}$``).
 
 All SQL uses plain SQLAlchemy ``text()`` with caller-owned connection/transaction, matching
 ``orion/grammar/act_ledger.py``.
@@ -14,12 +19,15 @@ All SQL uses plain SQLAlchemy ``text()`` with caller-owned connection/transactio
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import text
 
+from orion.integration.organs import load_organs
 from orion.temporal_self.now import CODE_CITED_ORGANS
 
 ActLinkKind = Literal["caused", "cites", "caused_candidate"]
@@ -30,8 +38,67 @@ ACT_LINKS_RETENTION_DAYS = 90
 EVIDENCE_REF_MAX = 600
 WRITTEN_BY_MAX = 120
 
-# Experience-ref prefixes whose suffix IS a grammar_acts.act_id (temporal_self_sources.py).
+# Real grammar_acts.act_id shape (100% of live rows match ^act_[0-9a-f]{8,}$; mirrors orion/refs.py).
+ACT_ID_RE = re.compile(r"^act_[0-9a-f]{8,}$")
+
+# Experience-ref prefixes whose suffix MAY be a grammar_acts.act_id (validated against ACT_ID_RE).
 ACT_ID_REF_PREFIXES: tuple[str, ...] = ("act:", "reading_turn:", "prime_thought:", "replica_thought:")
+
+# Live grammar_acts.actor values not listed verbatim under config/integration/organs.yaml families.
+ACTOR_ORGAN_OVERRIDES: dict[str, str] = {
+    "hub.promise": "chat",
+    "curiosity.replica.answer": "curiosity",
+    "orion-body-runtime": "physical_body",
+}
+
+
+def is_valid_act_id(value: Any) -> bool:
+    """True iff ``value`` matches a real ``grammar_acts.act_id`` identifier (``act_<hex>``)."""
+    return bool(ACT_ID_RE.fullmatch(str(value or "").strip()))
+
+
+@lru_cache(maxsize=1)
+def default_actor_organ_map() -> Mapping[str, str]:
+    """Build ``actor -> organ`` map from ``config/integration/organs.yaml`` plus live actor overrides."""
+    reg = load_organs()
+    mapping: dict[str, str] = {}
+    for organ, spec in sorted((reg.raw or {}).items()):
+        organ_name = str(organ).strip()
+        if not organ_name:
+            continue
+        mapping[organ_name] = organ_name
+        for family in (spec or {}).get("families") or []:
+            fam = str(family).strip()
+            if fam:
+                mapping[fam] = organ_name
+    for actor, organ in ACTOR_ORGAN_OVERRIDES.items():
+        mapping[actor] = organ
+    return mapping
+
+
+def actor_to_organ(
+    actor: Any,
+    *,
+    actor_organ_map: Optional[Mapping[str, str]] = None,
+) -> Optional[str]:
+    """Resolve a ``grammar_acts.actor`` action name to its canonical organ in ``organs.yaml``.
+
+    Tries exact match first, then longest dot-separated prefix match (so sub-actors like
+    ``curiosity.replica.answer`` resolve to ``curiosity`` even without an override). Returns
+    ``None`` when an actor cannot be mapped (fail closed — never guesses an organ).
+    """
+    raw = str(actor or "").strip()
+    if not raw:
+        return None
+    mapping = default_actor_organ_map() if actor_organ_map is None else actor_organ_map
+    if raw in mapping:
+        return mapping[raw]
+    parts = raw.split(".")
+    for n in range(len(parts) - 1, 0, -1):
+        prefix = ".".join(parts[:n])
+        if prefix in mapping:
+            return mapping[prefix]
+    return None
 
 
 def _aware_utc(ts: datetime) -> datetime:
@@ -200,7 +267,11 @@ def prune_act_links(
 
 
 def _extract_act_id(ref: Any, event_to_act_id: Optional[Mapping[str, str]] = None) -> Optional[str]:
-    """Extract a grammar_acts.act_id from a ref string or lookup mapping."""
+    """Extract and validate a real ``grammar_acts.act_id`` (``act_<hex>``) from a ref or lookup map.
+
+    Rejects non-act identifiers (such as raw ``temporal_self_event`` IDs, seed IDs, or replica plan
+    slugs) so non-``grammar_acts`` endpoints cannot enter ``act_links``.
+    """
     raw = str(ref or "").strip()
     if not raw or "|" in raw:
         return None
@@ -208,11 +279,11 @@ def _extract_act_id(ref: Any, event_to_act_id: Optional[Mapping[str, str]] = Non
         raw = raw[len("experience:") :]
     if event_to_act_id and raw in event_to_act_id:
         mapped = str(event_to_act_id[raw] or "").strip()
-        return mapped or None
+        return mapped if is_valid_act_id(mapped) else None
     for prefix in ACT_ID_REF_PREFIXES:
         if raw.startswith(prefix):
             ident = raw[len(prefix) :].strip()
-            return ident or None
+            return ident if is_valid_act_id(ident) else None
     return None
 
 
@@ -221,12 +292,16 @@ def find_taken_up_act_ids(
     cites_links: Sequence[ActLinkV1] = (),
     *,
     act_actors: Optional[Mapping[str, str]] = None,
+    actor_organ_map: Optional[Mapping[str, str]] = None,
 ) -> frozenset[str]:
-    """Return act_ids that were taken up by a later act or cite from another organ (R13).
+    """Return act_ids that were taken up by a later act or cite from another ORGAN (R13).
 
-    An act ``A`` (by actor ``X``) is taken up when:
-      1. A later closed act ``B`` (by actor ``Y != X``) has ``parent_act_id == A``, OR
-      2. A ``cites`` link has ``to_act_id == A`` from an act ``C`` whose actor ``Y != X``.
+    Compares canonical organs via ``actor_to_organ`` (not raw actor strings, so e.g.
+    ``hub.chat_reply -> hub.promise`` inside ``chat`` does NOT count as cross-organ uptake).
+
+    An act ``A`` (by organ ``X``) is taken up when:
+      1. A later closed non-expired act ``B`` (by known organ ``Y != X``) has ``parent_act_id == A``, OR
+      2. A ``cites`` link has ``to_act_id == A`` from an act ``C`` whose known organ ``Y != X``.
     """
     actors: dict[str, str] = dict(act_actors or {})
     anchor_times: dict[str, datetime] = {}
@@ -254,9 +329,9 @@ def find_taken_up_act_ids(
             continue
         if closed is None or source == "expired":
             continue
-        parent_actor = actors.get(parent_id)
-        child_actor = actors.get(child_id)
-        if parent_actor and child_actor and parent_actor != child_actor:
+        parent_organ = actor_to_organ(actors.get(parent_id), actor_organ_map=actor_organ_map)
+        child_organ = actor_to_organ(actors.get(child_id), actor_organ_map=actor_organ_map)
+        if parent_organ and child_organ and parent_organ != child_organ:
             parent_anchor = anchor_times.get(parent_id)
             if parent_anchor is None or closed >= parent_anchor:
                 taken_up.add(parent_id)
@@ -264,9 +339,9 @@ def find_taken_up_act_ids(
     for link in cites_links:
         if link.kind != "cites":
             continue
-        from_actor = actors.get(link.from_act_id)
-        to_actor = actors.get(link.to_act_id)
-        if from_actor and to_actor and from_actor != to_actor:
+        from_organ = actor_to_organ(actors.get(link.from_act_id), actor_organ_map=actor_organ_map)
+        to_organ = actor_to_organ(actors.get(link.to_act_id), actor_organ_map=actor_organ_map)
+        if from_organ and to_organ and from_organ != to_organ:
             to_anchor = anchor_times.get(link.to_act_id)
             if to_anchor is None or link.observed_at >= to_anchor:
                 taken_up.add(link.to_act_id)
@@ -280,19 +355,41 @@ def derive_caused_links(
     written_by: str = "act_links.parent_act",
     taken_up_only: bool = False,
     taken_up_act_ids: Optional[frozenset[str]] = None,
+    act_actors: Optional[Mapping[str, str]] = None,
+    act_object_refs: Optional[Mapping[str, str]] = None,
+    actor_organ_map: Optional[Mapping[str, str]] = None,
 ) -> list[ActLinkV1]:
-    """Derive ``caused`` links from ``grammar_acts`` rows with ``parent_act_id`` set (R13).
+    """Derive ``caused`` and ``caused_candidate`` links from ``grammar_acts`` rows (R13).
 
     Rules enforced:
       * Funded / opened acts with ``closed_at is None`` write NO edge (R13).
       * Clock-expired acts (``outcome_source == "expired"``) write NO edge (never completed).
       * Self-links (``parent_act_id == act_id``) are skipped.
-      * When ``taken_up_only=True``, only edges whose child ``act_id`` is in ``taken_up_act_ids``
-        are returned (R13 depth / band-reached gate).
+      * Emits ``kind="caused"`` ONLY when parent and child resolve to **distinct known organs**
+        (via ``actor_to_organ``) AND do NOT share the same non-empty ``object_ref`` bookkeeping
+        target.
+      * Emits ``kind="caused_candidate"`` for same-organ pairs (e.g. ``hub.chat_reply -> hub.promise``,
+        ``prime -> prime``), same-``object_ref`` handoffs, or pairs with an unknown organ.
+      * When ``taken_up_only=True``, only ``kind == "caused"`` edges whose child ``act_id`` is in
+        ``taken_up_act_ids`` are returned (R13 depth / band-reached gate).
     """
+    rows = list(act_rows)
+    actors: dict[str, str] = dict(act_actors or {})
+    object_refs: dict[str, str] = dict(act_object_refs or {})
+    for row in rows:
+        aid = str(row.get("act_id") or "").strip()
+        if not aid:
+            continue
+        actor = str(row.get("actor") or "").strip()
+        if actor:
+            actors[aid] = actor
+        obj = str(row.get("object_ref") or "").strip()
+        if obj:
+            object_refs[aid] = obj
+
     out: list[ActLinkV1] = []
     seen: set[tuple[str, str, str]] = set()
-    for row in act_rows:
+    for row in rows:
         child_id = str(row.get("act_id") or "").strip()
         parent_id = str(row.get("parent_act_id") or "").strip()
         closed_at = _parse_dt(row.get("closed_at"))
@@ -303,8 +400,23 @@ def derive_caused_links(
             continue
         if outcome_source == "expired":
             continue
-        if taken_up_only and (taken_up_act_ids is None or child_id not in taken_up_act_ids):
-            continue
+
+        parent_organ = actor_to_organ(actors.get(parent_id), actor_organ_map=actor_organ_map)
+        child_organ = actor_to_organ(actors.get(child_id), actor_organ_map=actor_organ_map)
+        cross_organ = bool(parent_organ and child_organ and parent_organ != child_organ)
+
+        parent_obj = object_refs.get(parent_id, "")
+        child_obj = object_refs.get(child_id, "")
+        same_object_ref = bool(parent_obj and child_obj and parent_obj == child_obj)
+
+        link_kind: ActLinkKind = "caused" if (cross_organ and not same_object_ref) else "caused_candidate"
+
+        if taken_up_only:
+            if link_kind != "caused":
+                continue
+            if taken_up_act_ids is None or child_id not in taken_up_act_ids:
+                continue
+
         evidence_ref = f"grammar_acts:{child_id}"
         key = (parent_id, child_id, evidence_ref)
         if key in seen:
@@ -314,7 +426,7 @@ def derive_caused_links(
             ActLinkV1(
                 from_act_id=parent_id,
                 to_act_id=child_id,
-                kind="caused",
+                kind=link_kind,
                 evidence_ref=evidence_ref,
                 written_by=written_by,
                 observed_at=closed_at,
@@ -330,10 +442,10 @@ def derive_cites_links(
     written_by: str = "act_links.experience_use",
     exclude_code_cited_organs: bool = True,
 ) -> list[ActLinkV1]:
-    """Derive ``cites`` links from ``experience_use`` rows whose endpoints resolve to act ids.
+    """Derive ``cites`` links from ``experience_use`` rows whose endpoints resolve to valid act ids.
 
-    Excludes pipe-marked code cites (``|`` in ``citing_ref``) and ``CODE_CITED_ORGANS`` by default,
-    matching ``services/orion-durable-runs/app/experience_graph.py``.
+    Excludes pipe-marked code cites (``|`` in ``citing_ref``), ``CODE_CITED_ORGANS`` by default,
+    and any endpoint that does not validate as a real ``grammar_acts.act_id`` (``^act_[0-9a-f]{8,}$``).
     """
     out: list[ActLinkV1] = []
     seen: set[tuple[str, str, str]] = set()
@@ -370,14 +482,19 @@ def derive_cites_links(
 
 
 __all__ = [
+    "ACT_ID_RE",
     "ACT_ID_REF_PREFIXES",
     "ACT_LINK_KINDS",
     "ACT_LINKS_RETENTION_DAYS",
+    "ACTOR_ORGAN_OVERRIDES",
     "ActLinkKind",
     "ActLinkV1",
+    "actor_to_organ",
+    "default_actor_organ_map",
     "derive_caused_links",
     "derive_cites_links",
     "find_taken_up_act_ids",
+    "is_valid_act_id",
     "prune_act_links",
     "query_act_links",
     "retention_cutoff",

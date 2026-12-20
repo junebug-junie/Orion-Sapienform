@@ -266,6 +266,7 @@ from orion.curiosity.self_showing import (
     check_showing_note_length,
     is_showing_question,
     showing_note_as_rendered,
+    showing_readout_refs_for_run,
     showing_surface,
 )
 from orion.curiosity.self_showing_gather import gather_showing_readout
@@ -1677,7 +1678,11 @@ class CuriosityInvestigation:
             logger.warning("curiosity_offer_row_not_written run=%s -- this run drops out of the order comparison", run_id)
 
     async def _record_self_inquiry_decision(
-        self, run_id: str, *, voice_readout: Optional[VoiceReadout] = None
+        self,
+        run_id: str,
+        *,
+        voice_readout: Optional[VoiceReadout] = None,
+        showing_readout: Optional[ShowingReadout] = None,
     ) -> None:
         """The self-inquiry run's decision row: ``arm = 'self_inquiry'``, nothing offered, propensity 1.0,
         no three-way draw (``arm_propensities`` NULL keeps it out of the three-arm readout). It is what
@@ -1696,10 +1701,15 @@ class CuriosityInvestigation:
             offered=[],
             stale_offered=[],
             material_ids=[],
-            # voice_readout: the numbers Orion was shown (voice mirror). No reply text.
+            # voice_readout / showing_readout: the numbers Orion was shown. No reply text.
             constants={
                 "line": LINE_SELF_INQUIRY,
                 **({"voice_readout": voice_readout.as_constants()} if voice_readout is not None else {}),
+                **(
+                    {"showing_readout": showing_readout.as_constants()}
+                    if showing_readout is not None
+                    else {}
+                ),
             },
         )
 
@@ -4188,7 +4198,7 @@ class CuriosityInvestigation:
         try:
             key = self._showing_refusal_key(surface)
             if cleaned:
-                await redis.set(key, cleaned, ex=14 * 86400)
+                await redis.set(key, cleaned, ex=30 * 86400)
             else:
                 await redis.delete(key)
             self._self_showing_refusal_redis_dirty.discard(surface)
@@ -4234,10 +4244,11 @@ class CuriosityInvestigation:
                 )
         except Exception as exc:  # noqa: BLE001
             logger.warning("curiosity_self_showing_readout_failed surface=%s err=%s", surface, exc)
+            detail = str(exc).strip()
             return ShowingReadout(
                 surface=surface,
                 now_day=now.astimezone(timezone.utc).date().isoformat(),
-                unreadable={"postgres": type(exc).__name__},
+                unreadable={"postgres": f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__},
                 last_refusal_note=last_refusal,
             )
 
@@ -4602,7 +4613,9 @@ class CuriosityInvestigation:
             # needs the previous note's choices.
             previous_lived = await self._read_previous_lived(picked.question_id, run_id=run_id)
             voice_readout = await self._build_voice_readout(now=now, previous=previous_lived)
-        await self._record_self_inquiry_decision(run_id, voice_readout=voice_readout)
+        await self._record_self_inquiry_decision(
+            run_id, voice_readout=voice_readout, showing_readout=showing_readout
+        )
         # After the decision row, which carries the shown_id (integration patch 3). Started now, awaited
         # just before the prompt, so it overlaps the reads below instead of adding its wait.
         now_task = asyncio.create_task(self._read_now(run_id))
@@ -5557,6 +5570,14 @@ class CuriosityInvestigation:
                     SHOWING_NOTE_RENDER_CHARS,
                 )
                 return False
+            # A showing_readout ref must name the run that showed the readout; any other is dropped,
+            # and this run's own ref is added (matching voice_readout handling).
+            refs, dropped = showing_readout_refs_for_run(answer.evidence, run_id)
+            if dropped:
+                logger.warning(
+                    "curiosity_showing_readout_ref_dropped run=%s dropped=%s", run_id, dropped
+                )
+            answer = replace(answer, evidence=refs)
         if is_voice_question(answer.question_id):
             # A voice_readout ref must name the run that showed the readout; any other is dropped,
             # and this run's own ref is added (Orion's review of #4325, Q10).

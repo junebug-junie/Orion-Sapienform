@@ -228,3 +228,43 @@ def test_showing_notes_render_in_self_now_section_and_fail_self_now_cite_check()
     assert result.has_independent_cite is False
     assert result.independent_cites == ()
     assert any("non_lived_concept:self:showing:chat" in reason for _, reason in result.dropped_cites)
+
+
+def test_count_line_renders_single_earlier_window_as_point_with_start_date() -> None:
+    from orion.curiosity.self_now import _count_line
+
+    single = NowCount(
+        "Chat replies (hub_orion), last 7 days: stance regime = relational",
+        29,
+        (33,),
+        first_day="2026-12-06",
+    )
+    line = _count_line(single)
+    assert "1 earlier window of the same length: 33 (n=1)" in line
+    assert "33 to 33" not in line
+    assert "; recorded since 2026-12-06" in line
+
+
+def test_showing_readout_as_constants_and_refs_for_run() -> None:
+    from orion.curiosity.self_showing import showing_readout_refs_for_run
+
+    readout = ShowingReadout(
+        surface="chat",
+        now_day="2026-12-20",
+        counts=(NowCount("Chat replies", 63, (57,), first_day="2026-12-06"),),
+        unreadable={"voice note": "TimeoutError: db slow"},
+        notes=("gap note",),
+    )
+    consts = readout.as_constants()
+    assert consts["surface"] == "chat"
+    assert consts["now_day"] == "2026-12-20"
+    assert consts["window_days"] == 7
+    assert consts["counts"][0]["first_day"] == "2026-12-06"
+    assert consts["unreadable"] == {"voice note": "TimeoutError: db slow"}
+
+    kept, dropped = showing_readout_refs_for_run(
+        ["showing_readout:old_run", "other:123"], "new_run"
+    )
+    assert dropped == ["showing_readout:old_run"]
+    assert kept == ["other:123", "showing_readout:new_run"]
+

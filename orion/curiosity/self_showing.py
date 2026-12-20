@@ -15,7 +15,7 @@ Rules:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 
 from orion.curiosity.self_now import NowCount, _count_line
 from orion.curiosity.worldview import _clip
@@ -98,6 +98,29 @@ def showing_readout_ref(run_id: str) -> str:
     return f"{SHOWING_READOUT_REF_PREFIX}{run_id}"
 
 
+def showing_readout_refs_for_run(evidence: Sequence[str], run_id: str) -> tuple[list[str], list[str]]:
+    """Strip any foreign ``showing_readout:*`` refs and ensure this run's own ref is attached.
+
+    Mirrors ``voice_mirror.readout_refs_for_run`` so a showing note always cites the readout
+    stored in ``curiosity_offer_decisions.constants['showing_readout']`` for its own run.
+    """
+    own = showing_readout_ref(run_id)
+    kept: list[str] = []
+    dropped: list[str] = []
+    for ref in evidence:
+        s = str(ref or "").strip()
+        if not s:
+            continue
+        if s.startswith(SHOWING_READOUT_REF_PREFIX) and s != own:
+            dropped.append(s)
+            continue
+        if s not in kept:
+            kept.append(s)
+    if own not in kept:
+        kept.append(own)
+    return kept, dropped
+
+
 @dataclass(frozen=True)
 class ShowingNote:
     """One stored ``self:showing:<surface>`` note, for rendering in ``self.now`` or on its surface."""
@@ -123,6 +146,25 @@ class ShowingReadout:
     notes: tuple[str, ...] = ()
     #: Refusal note carried from the previous sitting when its note exceeded the length limit.
     last_refusal_note: str = ""
+
+    def as_constants(self) -> dict[str, Any]:
+        """JSON-safe snapshot stored on ``curiosity_offer_decisions.constants['showing_readout']``."""
+        return {
+            "surface": self.surface,
+            "now_day": self.now_day,
+            "window_days": 7,
+            "counts": [
+                {
+                    "label": c.label,
+                    "now": c.now,
+                    "earlier": list(c.earlier),
+                    **({"first_day": c.first_day} if c.first_day else {}),
+                }
+                for c in self.counts
+            ],
+            "unreadable": dict(self.unreadable),
+            "notes": list(self.notes),
+        }
 
 
 def showing_readout_section(readout: Optional[ShowingReadout], *, run_id: str = "") -> list[str]:

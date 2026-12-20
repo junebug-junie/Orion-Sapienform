@@ -35,25 +35,45 @@ logger = logging.getLogger("orion.curiosity.self_showing_gather")
 
 Fetch = Callable[..., Awaitable[Sequence[Mapping[str, Any]]]]
 
-# Chat stance regimes over 7-day windows (chat_stance_belief_log.created_at is timestamptz).
+# Chat stance regimes over 7-day windows, scoped to the same hub_orion chat reply population as
+# CHAT_COUNTS_SQL (chat_history_log.created_at is naive UTC, so this query is bound naive).
 CHAT_STANCE_COUNTS_SQL = """
-SELECT floor(extract(epoch FROM ($2 - created_at)) / $3)::int AS w,
-       count(*) FILTER (WHERE interaction_regime = 'relational') AS relational,
-       count(*) FILTER (WHERE interaction_regime = 'instrumental') AS instrumental,
-       count(*) FILTER (WHERE interaction_regime = 'minimal') AS minimal,
-       (SELECT min(created_at) FROM chat_stance_belief_log WHERE interaction_regime IS NOT NULL) AS first_at
-FROM chat_stance_belief_log
-WHERE interaction_regime IS NOT NULL AND created_at >= $1 AND created_at < $2
+SELECT floor(extract(epoch FROM ($2 - h.created_at)) / $3)::int AS w,
+       count(DISTINCT h.correlation_id) FILTER (WHERE b.interaction_regime = 'relational') AS relational,
+       count(DISTINCT h.correlation_id) FILTER (WHERE b.interaction_regime = 'instrumental') AS instrumental,
+       count(DISTINCT h.correlation_id) FILTER (WHERE b.interaction_regime = 'minimal') AS minimal,
+       count(DISTINCT h.correlation_id) FILTER (
+           WHERE b.interaction_regime IS NOT NULL
+             AND b.interaction_regime NOT IN ('relational', 'instrumental', 'minimal')
+       ) AS other_regime,
+       count(DISTINCT h.correlation_id) FILTER (WHERE b.interaction_regime IS NULL) AS unlabeled,
+       (SELECT min(b2.created_at)
+        FROM chat_stance_belief_log b2
+        JOIN chat_history_log h2 ON h2.correlation_id = b2.correlation_id AND h2.source = 'hub_orion'
+        WHERE b2.interaction_regime IS NOT NULL) AS first_at
+FROM chat_history_log h
+LEFT JOIN chat_stance_belief_log b
+  ON b.correlation_id = h.correlation_id AND b.interaction_regime IS NOT NULL
+WHERE h.source = 'hub_orion' AND h.created_at >= $1 AND h.created_at < $2
 GROUP BY 1
 """
 
-# Prime concerns opened (held), settled, dropped with a reason, and displaced/faded over 7-day windows.
+# Prime concerns opened (held) and their outcome subsets over 7-day windows.
 PRIME_CONCERN_COUNTS_SQL = """
 SELECT floor(extract(epoch FROM ($2 - opened_at)) / $3)::int AS w,
        count(*) AS held,
        count(*) FILTER (WHERE outcome_note LIKE 'settled:%') AS settled,
        count(*) FILTER (WHERE outcome_note LIKE 'dropped unresolved:%' OR outcome_note LIKE 'let go:%') AS dropped,
        count(*) FILTER (WHERE outcome_note LIKE 'displaced:%' OR outcome_note LIKE 'faded:%') AS displaced_or_faded,
+       count(*) FILTER (
+           WHERE NOT (
+               coalesce(outcome_note, '') LIKE 'settled:%'
+               OR coalesce(outcome_note, '') LIKE 'dropped unresolved:%'
+               OR coalesce(outcome_note, '') LIKE 'let go:%'
+               OR coalesce(outcome_note, '') LIKE 'displaced:%'
+               OR coalesce(outcome_note, '') LIKE 'faded:%'
+           )
+       ) AS other_or_open,
        (SELECT min(opened_at) FROM grammar_acts WHERE actor = 'prime' AND object_ref LIKE 'prime_concern:%') AS first_at
 FROM grammar_acts
 WHERE actor = 'prime' AND object_ref LIKE 'prime_concern:%'
@@ -80,22 +100,25 @@ ORDER BY concept_id, created_at DESC
 
 CHAT_SHOWING_READS = (
     ("chat replies", CHAT_COUNTS_SQL, True, (
-        ("replies", "Chat, last 7 days: replies you gave"),
-        ("repaired", "Chat, last 7 days: replies that were repaired before they were sent"),
+        ("replies", "Chat replies (hub_orion), last 7 days: replies you gave"),
+        ("repaired", "Chat replies (hub_orion), last 7 days: replies that were repaired before they were sent"),
     )),
-    ("chat stances", CHAT_STANCE_COUNTS_SQL, False, (
-        ("relational", "Chat, last 7 days: relational-stance turns"),
-        ("instrumental", "Chat, last 7 days: instrumental-stance turns"),
-        ("minimal", "Chat, last 7 days: minimal-stance turns"),
+    ("chat stances", CHAT_STANCE_COUNTS_SQL, True, (
+        ("relational", "Chat replies (hub_orion), last 7 days: stance regime = relational"),
+        ("instrumental", "Chat replies (hub_orion), last 7 days: stance regime = instrumental"),
+        ("minimal", "Chat replies (hub_orion), last 7 days: stance regime = minimal"),
+        ("other_regime", "Chat replies (hub_orion), last 7 days: stance regime = other"),
+        ("unlabeled", "Chat replies (hub_orion), last 7 days: stance regime unlabeled"),
     )),
 )
 
 PRIME_SHOWING_READS = (
     ("prime concerns", PRIME_CONCERN_COUNTS_SQL, False, (
-        ("held", "Prime, last 7 days: concerns held (opened)"),
-        ("settled", "Prime, last 7 days: concerns settled"),
-        ("dropped", "Prime, last 7 days: concerns dropped with a reason"),
-        ("displaced_or_faded", "Prime, last 7 days: concerns displaced or faded"),
+        ("held", "Prime, last 7 days: concerns opened (total; outcome lines below are subsets of these)"),
+        ("settled", "Prime, last 7 days: of those opened, settled"),
+        ("dropped", "Prime, last 7 days: of those opened, dropped with a reason"),
+        ("displaced_or_faded", "Prime, last 7 days: of those opened, displaced or faded"),
+        ("other_or_open", "Prime, last 7 days: of those opened, still open or other outcome"),
     )),
     ("prime choices", PRIME_COUNTS_SQL, False, (
         ("picked", "Prime, last 7 days: times you picked something"),
@@ -143,7 +166,8 @@ async def gather_showing_readout(
             counts.extend(build_counts(rows, labels, now=now_utc))
         except Exception as exc:  # noqa: BLE001
             logger.warning("self_showing_read_failed surface=%s source=%s", surface, name, exc_info=exc)
-            unreadable[name] = type(exc).__name__
+            detail = str(exc).strip()
+            unreadable[name] = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
 
     if surface == "chat":
         notes.append(_CHAT_REFUSAL_GAP_NOTE)
@@ -160,7 +184,8 @@ async def gather_showing_readout(
                 )
         except Exception as exc:  # noqa: BLE001
             logger.warning("self_showing_voice_note_read_failed", exc_info=exc)
-            unreadable["voice note"] = type(exc).__name__
+            detail = str(exc).strip()
+            unreadable["voice note"] = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
 
     return ShowingReadout(
         surface=surface,

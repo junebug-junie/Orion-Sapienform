@@ -61,6 +61,7 @@ class NowCount:
     label: str
     now: int
     earlier: tuple[int, ...] = ()
+    first_day: str = ""
 
 
 @dataclass(frozen=True)
@@ -174,12 +175,18 @@ def _record_lines(rows: Sequence[NowRecord], recorded: int = 0) -> list[str]:
     return lines
 
 
-def _count_line(c: NowCount) -> str:
-    usual = (
-        f"earlier windows of the same length: {min(c.earlier)} to {max(c.earlier)} (n={len(c.earlier)})"
-        if c.earlier else "no earlier window to compare with"
-    )
-    return f"  - {c.label}: {c.now}; {usual}"
+def _count_line(c: NowCount, *, expected_windows: int = 4) -> str:
+    if len(c.earlier) == 1:
+        usual = f"1 earlier window of the same length: {c.earlier[0]} (n=1)"
+    elif c.earlier:
+        usual = (
+            f"earlier windows of the same length: {min(c.earlier)} to {max(c.earlier)} "
+            f"(n={len(c.earlier)})"
+        )
+    else:
+        usual = "no earlier window to compare with"
+    since = f"; recorded since {c.first_day}" if (c.first_day and len(c.earlier) < expected_windows) else ""
+    return f"  - {c.label}: {c.now}; {usual}{since}"
 
 
 def _count_lines(m: SelfNowMaterial) -> list[str]:

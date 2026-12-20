@@ -110,11 +110,6 @@ MATERIAL_FRESHNESS_QUERIES: tuple[tuple[str, str], ...] = (
         "SELECT (max(created_at) AT TIME ZONE 'UTC') AS ts FROM chat_history_log "
         "WHERE source = 'hub_orion'",
     ),
-    (
-        "showing_notes",
-        "SELECT max(created_at) AS ts FROM self_concept_history "
-        "WHERE concept_id IN ('self:showing:chat', 'self:showing:prime')",
-    ),
 )
 
 # Newest answer per question; created_at is what makes a row current, not version (self_panel.py).
@@ -330,14 +325,19 @@ def charter_titles(text: str) -> tuple[str, ...]:
 def build_counts(rows: Sequence[Mapping[str, Any]], labels: Sequence[tuple[str, str]], *,
                  now: datetime) -> list[NowCount]:
     by_window = {int(r["w"]): r for r in rows}
-    first_at = next((_when(r["first_at"]) for r in rows), None)
+    first_at = next((_when(r["first_at"]) for r in rows if r.get("first_at") is not None), None)
+    first_day = _day(first_at) if first_at is not None else ""
     complete = [
         w for w in range(1, EARLIER_WINDOWS + 1)
         if first_at is not None and now - COUNT_WINDOW * (w + 1) >= first_at
     ]
     return [
-        NowCount(label, int(by_window[0][col]) if 0 in by_window else 0,
-                 tuple(int(by_window[w][col]) if w in by_window else 0 for w in complete))
+        NowCount(
+            label,
+            int(by_window[0][col]) if 0 in by_window else 0,
+            tuple(int(by_window[w][col]) if w in by_window else 0 for w in complete),
+            first_day=first_day,
+        )
         for col, label in labels
     ]
 

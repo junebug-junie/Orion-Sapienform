@@ -1892,5 +1892,21 @@ def test_showing_refusal_redis_expiry_and_graph_over_limit_preview(monkeypatch) 
     assert mirrors[0][1].payload["concept_id"] == SHOWING_PRIME_CONCEPT_ID
     assert mirrors[0][1].payload["entry_id"] == f"self-showing:{RUN}"
 
+    # Foreign showing_readout refs are stripped and this run's own ref is attached.
+    prime_foreign_ref = LivedAnswer(
+        run_id="run-new-99",
+        question_id=SHOWING_PRIME_QUESTION_ID,
+        family="lived",
+        text="In Prime I settled two concerns.",
+        evidence=["showing_readout:stale_run_01"],
+    )
+    assert asyncio.run(
+        loop._mirror_lived_answer(prime_foreign_ref, run_id="run-new-99", correlation_id="corr-f")
+    )
+    latest_payload = _mirrors(bus)[-1][1].payload
+    assert "showing_readout:run-new-99" in latest_payload["evidence_refs"]
+    assert "showing_readout:stale_run_01" not in latest_payload["evidence_refs"]
+
+
 
 

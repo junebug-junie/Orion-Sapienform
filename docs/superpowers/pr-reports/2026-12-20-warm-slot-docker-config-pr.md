@@ -108,6 +108,13 @@ Verified inside live orion-athena-harness-governor that /usr/lib/node_modules/co
   - Fix: Sanitized `clean_corr` in `acquire()` and updated comments in `fcc_motor.py` and `fcc_warm_pool.py`.
   - Evidence: `git diff` and `35 passed`.
 
+## Orion review round 1 (keep-up stand-in, 2026-12-20)
+
+- Q4 fix: `_retire_proc` now clears the slot's `config.json` header on every retire path (pool stop, respawn with no wanted model, kill), not only on release. Test `test_pool_stop_clears_a_lingering_slot_docker_header` fails without the fix and passes with it; warm-pool + `turn_docker_config` suites: 28 passed.
+- Q1/Q3: live end-to-end proof is owed after deploy: issue #5604 (verify-live), with the 2026-12-13 baseline query.
+- Q2: `unknown_turn` cannot fire on a fresh claimed row today (the row vouches for itself): already issue #5165.
+- CI: `Static repo gates` fails on `tests/test_d1_swing4_role_sql.py` on main too (main runs at 803cbaa327 and c7cd485c1f); fix is PR #5602, not this branch.
+
 ## Restart required
 
 ```bash
@@ -122,4 +129,4 @@ scripts/safe_docker_build.sh orion-harness-governor up -d --build
 
 ## PR link
 
-Pending PR creation.
+PR #5576: https://github.com/junebug-junie/Orion-Sapienform/pull/5576

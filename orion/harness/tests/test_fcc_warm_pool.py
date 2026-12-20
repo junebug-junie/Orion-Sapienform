@@ -333,6 +333,20 @@ async def test_warm_slot_docker_config_reaches_mcp_subprocesses_and_clears_betwe
     assert "X-Orion-Turn" not in (after_fail.get("HttpHeaders") or {})
 
 
+@pytest.mark.asyncio
+async def test_pool_stop_clears_a_lingering_slot_docker_header(env_setup, stub, pool_cleanup):
+    """Orion review on PR #5576 Q4: a stop mid-turn must not leave the last turn's header on disk."""
+    from orion.harness.turn_docker_config import write_turn_docker_config
+
+    pool = await _start_pool(env_setup, stub)
+    slot = pool._slots[0]
+    # Stand in for a turn still busy when the pool stops: release() never ran.
+    write_turn_docker_config(slot.docker_config_dir, "corr-busy-at-stop")
+    await pool.stop()
+    cfg = json.loads((slot.docker_config_dir / "config.json").read_text(encoding="utf-8"))
+    assert "X-Orion-Turn" not in (cfg.get("HttpHeaders") or {})
+
+
 # ---------------------------------------------------------------- lifecycle
 
 

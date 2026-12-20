@@ -722,6 +722,8 @@ class WarmPool:
         self.registry.forget_slot(slot.slot_id)
         slot.proc = None
         slot.signature = None
+        # Every retire path (stop, respawn with no wanted model, kill) leaves no turn id behind.
+        clear_slot_docker_config(slot)
 
     async def _drain_stderr(self, slot: _Slot, proc: Any) -> None:
         # A long-lived process's stderr pipe must be read, or it fills and blocks the CLI.

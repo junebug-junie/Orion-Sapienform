@@ -19,6 +19,7 @@ on:
       - 'tests/test_orion_readonly_mind_run_phase_grant_sql.py'
       - 'tests/test_orion_readonly_personality_choice_grant_sql.py'
       - 'tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py'
+      - 'tests/test_orion_readonly_orion_day_correction_grant_sql.py'
       - 'tests/test_orion_readonly_fingerprints_and_pe_history_grant_sql.py'
       - 'scripts/check_orion_readonly_blind_live.py'
       - 'scripts/pg_query_target.py'
@@ -98,6 +99,9 @@ jobs:
       # The same file holds the camera-naming view (issue #5374), which is not applied on the live database.
       - name: Vision identity and GPU lease views against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py
+      # Orion's own letter corrections: named-column view, base table and internal columns closed (issue #5519).
+      - name: Day correction view against real Postgres
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_orion_day_correction_grant_sql.py
       # Schema fingerprints and per-node prediction-error history: SELECT-only grants (issues #5524, #4354).
       - name: Fingerprints and PE history grants against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_fingerprints_and_pe_history_grant_sql.py

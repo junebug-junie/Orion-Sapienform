@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     port: int = Field(8615, validation_alias=AliasChoices("PORT"))
 
     topic_foundry_pg_dsn: str = Field(
-        "postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney",
+        "postgresql://orion_topic_foundry:@orion-athena-sql-db:5432/conjourney",
         validation_alias=AliasChoices("TOPIC_FOUNDRY_PG_DSN", "POSTGRES_URI", "POSTGRES_DSN"),
     )
     topic_foundry_embedding_url: str = Field(

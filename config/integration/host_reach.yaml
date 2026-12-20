@@ -34,7 +34,10 @@ superuser_dsn_ceiling:
   # orion-world-pulse). 17 under services/*/ plus the root .env_example.
   # 4 on 2026-12-18: D1 swing 3 moved fourteen writers off that URL in their own
   # .env_example. Left: orion-topic-foundry, orion-sql-writer, orion-hub, and the root file.
-  count: 4
+  # 1 on 2026-12-20: D1 swing 4 moved the last three service writers (orion-topic-foundry,
+  # orion-sql-writer, orion-hub) off postgresql://postgres: in their own .env_example.
+  # Only the root .env_example (operator tooling) remains.
+  count: 1
   why: 'Seeded at today''s count so it cannot grow. A new service gets its own Postgres role (D1), not the superuser.'
   ref: '#4360'
   decided_by: Juniper

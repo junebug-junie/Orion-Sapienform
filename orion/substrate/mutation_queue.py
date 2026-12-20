@@ -1320,33 +1320,42 @@ class SubstrateMutationStore:
     def _ensure_postgres_schema(self) -> None:
         if not self.postgres_url:
             return
+        import logging
         from sqlalchemy import text
 
         engine = self._pg_engine()
-        ddl = [
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_signal (signal_id TEXT PRIMARY KEY, detected_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_pressure (pressure_id TEXT PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_proposal (proposal_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_queue (queue_item_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_trial (trial_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_decision (decision_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_adoption (adoption_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_rollback (rollback_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_cognitive_review (review_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_cognitive_draft (draft_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_cognitive_proposal_draft (draft_id TEXT PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_cognitive_stance_note (stance_note_id TEXT PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_recall_strategy_profile (profile_id TEXT PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_recall_shadow_eval_run (run_id TEXT PRIMARY KEY, completed_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_recall_production_candidate_review (review_id TEXT PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_recall_canary_run (canary_run_id TEXT PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_recall_canary_judgment (judgment_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_recall_canary_review_artifact (review_artifact_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_active_surface (target_surface TEXT PRIMARY KEY, adoption_id TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS substrate_mutation_apply_block (block_key TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)",
+        ddl_by_table = [
+            ("substrate_mutation_signal", "CREATE TABLE IF NOT EXISTS substrate_mutation_signal (signal_id TEXT PRIMARY KEY, detected_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
+            ("substrate_mutation_pressure", "CREATE TABLE IF NOT EXISTS substrate_mutation_pressure (pressure_id TEXT PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
+            ("substrate_mutation_proposal", "CREATE TABLE IF NOT EXISTS substrate_mutation_proposal (proposal_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
+            ("substrate_mutation_queue", "CREATE TABLE IF NOT EXISTS substrate_mutation_queue (queue_item_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
+            ("substrate_mutation_trial", "CREATE TABLE IF NOT EXISTS substrate_mutation_trial (trial_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
+            ("substrate_mutation_decision", "CREATE TABLE IF NOT EXISTS substrate_mutation_decision (decision_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
+            ("substrate_mutation_adoption", "CREATE TABLE IF NOT EXISTS substrate_mutation_adoption (adoption_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
+            ("substrate_mutation_rollback", "CREATE TABLE IF NOT EXISTS substrate_mutation_rollback (rollback_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
+            ("substrate_mutation_cognitive_review", "CREATE TABLE IF NOT EXISTS substrate_mutation_cognitive_review (review_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
+            ("substrate_mutation_cognitive_draft", "CREATE TABLE IF NOT EXISTS substrate_mutation_cognitive_draft (draft_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
+            ("substrate_mutation_cognitive_proposal_draft", "CREATE TABLE IF NOT EXISTS substrate_mutation_cognitive_proposal_draft (draft_id TEXT PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
+            ("substrate_mutation_cognitive_stance_note", "CREATE TABLE IF NOT EXISTS substrate_mutation_cognitive_stance_note (stance_note_id TEXT PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
+            ("substrate_mutation_recall_strategy_profile", "CREATE TABLE IF NOT EXISTS substrate_mutation_recall_strategy_profile (profile_id TEXT PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
+            ("substrate_mutation_recall_shadow_eval_run", "CREATE TABLE IF NOT EXISTS substrate_mutation_recall_shadow_eval_run (run_id TEXT PRIMARY KEY, completed_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
+            ("substrate_mutation_recall_production_candidate_review", "CREATE TABLE IF NOT EXISTS substrate_mutation_recall_production_candidate_review (review_id TEXT PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
+            ("substrate_mutation_recall_canary_run", "CREATE TABLE IF NOT EXISTS substrate_mutation_recall_canary_run (canary_run_id TEXT PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
+            ("substrate_mutation_recall_canary_judgment", "CREATE TABLE IF NOT EXISTS substrate_mutation_recall_canary_judgment (judgment_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
+            ("substrate_mutation_recall_canary_review_artifact", "CREATE TABLE IF NOT EXISTS substrate_mutation_recall_canary_review_artifact (review_artifact_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
+            ("substrate_mutation_active_surface", "CREATE TABLE IF NOT EXISTS substrate_mutation_active_surface (target_surface TEXT PRIMARY KEY, adoption_id TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL)"),
+            ("substrate_mutation_apply_block", "CREATE TABLE IF NOT EXISTS substrate_mutation_apply_block (block_key TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL, payload_json JSONB NOT NULL)"),
         ]
         with engine.begin() as conn:
-            for statement in ddl:
+            missing = [
+                statement
+                for name, statement in ddl_by_table
+                if conn.execute(text("SELECT to_regclass(:rel)"), {"rel": f"public.{name}"}).scalar() is None
+            ]
+            if not missing:
+                logging.getLogger(__name__).info("boot_ddl_skipped store=mutation_queue reason=objects_present")
+                return
+            for statement in missing:
                 conn.execute(text(statement))
 
     def _persist_to_postgres(self) -> None:

@@ -108,6 +108,12 @@ class _Module:
                 self.defs.setdefault(TOP, []).append(node)
 
 
+#: Extra runtime package directories beside app/ (Hub serves scripts.main and scripts.retro_gateway).
+SERVICE_EXTRA_PACKAGES: dict[str, tuple[str, ...]] = {
+    "orion-hub": ("scripts",),
+}
+
+
 class CodeReach:
     """Walks services against one checkout. Each orion/ file is parsed once, however many services use it."""
 
@@ -122,9 +128,10 @@ class CodeReach:
 
     def _find(self, module: str, service_root: Path) -> _Module | None:
         head = module.split(".")[0]
-        if head not in ("orion", "app"):
+        extra = SERVICE_EXTRA_PACKAGES.get(service_root.name, ())
+        if head not in ("orion", "app", *extra):
             return None
-        root = service_root if head == "app" else self.repo
+        root = service_root if head != "orion" else self.repo
         base = root.joinpath(*module.split("."))
         for path in (base.with_suffix(".py"), base / "__init__.py"):
             if path.is_file():
@@ -206,9 +213,13 @@ class CodeReach:
                 came_from[(module.path, name)] = source
                 queue.append((module, name, nodes))
 
-        for path in sorted((service_root / "app").rglob("*.py")):
-            module = self._load(path, service_root)
-            add(module, "", [module.tree], None)
+        roots = [service_root / "app"] + [
+            service_root / pkg for pkg in SERVICE_EXTRA_PACKAGES.get(service, ()) if (service_root / pkg).is_dir()
+        ]
+        for root_dir in roots:
+            for path in sorted(root_dir.rglob("*.py")):
+                module = self._load(path, service_root)
+                add(module, "", [module.tree], None)
         while queue:
             module, name, nodes = queue.pop()
             key = (module.path, name)

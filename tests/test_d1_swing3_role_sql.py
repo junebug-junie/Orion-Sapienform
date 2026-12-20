@@ -1,7 +1,6 @@
 """Swing 3 role SQL matches the registry, and fourteen writers stop shipping a superuser URL.
 
-The SQL files are hand-applied. They are not applied by this test. The ceiling drops to 4.
-topic-foundry, sql-writer, hub, and the root .env_example stay.
+The SQL files are hand-applied. They are not applied by this test.
 """
 from __future__ import annotations
 
@@ -43,13 +42,6 @@ SERVICES = (
     "orion-substrate-telemetry",
     "orion-thought",
 )
-
-REMAINING_SUPERUSER_EXAMPLES = {
-    ".env_example",
-    "services/orion-hub/.env_example",
-    "services/orion-sql-writer/.env_example",
-    "services/orion-topic-foundry/.env_example",
-}
 
 COMPOSE_LINE = {
     "orion-attention-runtime": "POSTGRES_URI=${ATTENTION_RUNTIME_PG_DSN}",
@@ -238,12 +230,11 @@ def test_settings_defaults_are_not_the_superuser() -> None:
     assert "postgresql://orion_social_memory:@orion-athena-sql-db:5432/conjourney" in social
 
 
-def test_the_ceiling_is_4_and_only_swing_4_files_remain() -> None:
+def test_these_fourteen_files_stay_off_the_ceiling() -> None:
     doc = yaml.safe_load(HOST_REACH.read_text(encoding="utf-8"))
     files = _superuser_examples()
-    assert doc["superuser_dsn_ceiling"]["count"] == 4
-    assert doc["superuser_dsn_ceiling"]["decided_on"] == "2026-12-03"
-    assert set(files) == REMAINING_SUPERUSER_EXAMPLES
+    assert len(files) == doc["superuser_dsn_ceiling"]["count"]
+    assert ".env_example" in files
     for service in SERVICES:
         assert f"services/{service}/.env_example" not in files
 

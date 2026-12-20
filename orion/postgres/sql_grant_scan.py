@@ -27,13 +27,13 @@ _SQLISH = re.compile(r"(?is)\b(select|insert|delete|with|truncate)\b|\bupdate\b.
 _PIECE = re.compile(r'\b(?:FROM|JOIN)\s+"?[a-z_]')
 _TABLE = r'(?:only\s+)?(?:"?(public|gpu_pool)"?\s*\.\s*)?"?\b([a-z_][a-z0-9_]*)\b"?'
 _INTRO = re.compile(
-    rf"(?i)\b(from|join|using|into|update|truncate(?:\s+table)?|delete\s+from)\b\s*{_TABLE}")
+    rf"(?i)\b(from|join|using|insert\s+into|update|truncate(?:\s+table)?|delete\s+from)\b\s*{_TABLE}")
 #: The next table in "FROM a x, b y", from the end of the one before it.
 _NEXT = re.compile(rf"(?i)(?:\s+(?:as\s+)?[a-z_][a-z0-9_]*)?\s*,\s*{_TABLE}")
 _CTE = re.compile(
     r"(?i)\b([a-z_][a-z0-9_]*)\s*(?:\([^()]*\))?\s*\bas\s*(?:(?:not\s+)?materialized\s*)?\(")
 _BRACE = re.compile(r"\{[^{}]*\}")
-_VERB_PRIVILEGE = {"from": "SELECT", "join": "SELECT", "using": "SELECT", "into": "INSERT", "update": "UPDATE",
+_VERB_PRIVILEGE = {"from": "SELECT", "join": "SELECT", "using": "SELECT", "insert": "INSERT", "update": "UPDATE",
                    "truncate": "TRUNCATE", "delete": "DELETE"}
 _LOCK = re.compile(r"(?i)\bfor\s+(?:no\s+key\s+update|update|key\s+share|share)\b(?:\s+of\s+([\w\s,]+))?")
 # To the next semicolon, not a fixed character window. A 31-column upsert is
@@ -172,8 +172,8 @@ def statement_needs(blob: str, known: set[str]) -> set[tuple[str, str]]:
     for verb, schema, name, _end in _tables(blob):
         add(schema, name, _VERB_PRIVILEGE[verb])
         # To return a row, match a conflict column, or filter on a column, the role must also read the table.
-        reads_back = r"\breturning\b|\bon\s+conflict\s*\(" if verb == "into" else r"\breturning\b|\bwhere\b"
-        if verb in ("into", "update", "delete") and re.search(f"(?i){reads_back}", blob):
+        reads_back = r"\breturning\b|\bon\s+conflict\s*\(" if verb == "insert" else r"\breturning\b|\bwhere\b"
+        if verb in ("insert", "update", "delete") and re.search(f"(?i){reads_back}", blob):
             add(schema, name, "SELECT")
     for schema, name in _UPSERT_UPDATE.findall(blob):
         add(schema.lower(), name.lower(), "UPDATE")

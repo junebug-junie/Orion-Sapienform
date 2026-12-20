@@ -276,10 +276,20 @@ class GraphReviewTelemetryRecorder:
     def _ensure_postgres_schema(self) -> None:
         if not self.postgres_url:
             return
+        import logging
         from sqlalchemy import text
 
         engine = self._engine()
         with engine.begin() as conn:
+            if (
+                conn.execute(
+                    text("SELECT to_regclass(:rel)"),
+                    {"rel": "public.substrate_review_telemetry"},
+                ).scalar()
+                is not None
+            ):
+                logging.getLogger(__name__).info("boot_ddl_skipped store=review_telemetry reason=objects_present")
+                return
             conn.execute(
                 text(
                     """

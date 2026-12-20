@@ -74,12 +74,34 @@ def _ensure_office_env_columns() -> None:
     )
 
 
+def _needs_create_all(bind) -> bool:
+    """True when Base.metadata.create_all should run.
+
+    On Postgres, CREATE TABLE IF NOT EXISTS still needs CREATE on schema public even
+    for tables that already exist; orion_sql_writer has no CREATE privilege.
+    """
+    if bind.dialect.name != "postgresql":
+        return True
+    if not Base.metadata.tables:
+        return True
+    from sqlalchemy import text
+
+    with bind.connect() as conn:
+        for table in Base.metadata.tables.values():
+            if conn.execute(text("SELECT to_regclass(:rel)"), {"rel": f"public.{table.name}"}).scalar() is None:
+                return True
+    return False
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Ensure schema exists
     try:
-        Base.metadata.create_all(bind=engine)
-        logger.info("🛠️  Ensured DB schema is present")
+        if _needs_create_all(engine):
+            Base.metadata.create_all(bind=engine)
+            logger.info("🛠️  Ensured DB schema is present")
+        else:
+            logger.info("boot_ddl_skipped store=sql_writer_create_all reason=objects_present")
     except Exception as e:
         logger.warning("Schema init warning: %s", e)
 

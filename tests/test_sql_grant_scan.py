@@ -313,3 +313,17 @@ def test_the_body_atlas_exemption_is_true() -> None:
 
     runner = default_live_readers(None).sql
     assert isinstance(runner, ReadOnlyPsql) and runner.role == "orion_readonly"
+
+
+def test_bare_into_in_prose_is_not_an_insert(tmp_path: Path) -> None:
+    """Bare 'into <table>' inside a SQL-looking string (e.g. a log or prompt) must not claim INSERT."""
+    code = 'MSG = "SELECT 1 FROM t_shared -- writes go into t_other later"\n'
+    assert _problems(tmp_path, {"services/svc/app/main.py": code}, reads=["public.t_shared"]) == []
+
+
+def test_hub_scripts_package_is_scanned() -> None:
+    """Hub's runtime lives under services/orion-hub/scripts/ (SERVICE_EXTRA_PACKAGES)."""
+    assert "orion-hub" in SERVICES
+    hub_needs = _needs("orion-hub")
+    assert ("public.vision_motion_story", "UPDATE") in hub_needs
+    assert ("public.chat_history_log", "SELECT") in hub_needs

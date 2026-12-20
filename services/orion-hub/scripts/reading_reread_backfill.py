@@ -147,7 +147,7 @@ def resolve_dsn(explicit: str | None) -> str:
         value = str(os.getenv(key, "")).strip()
         if value:
             return value
-    return "postgresql://postgres:postgres@127.0.0.1:55432/conjourney"
+    raise SystemExit("No Postgres DSN. Set RECALL_PG_DSN, POSTGRES_URI, or DATABASE_URL (or pass --dsn).")
 
 
 class Progress:

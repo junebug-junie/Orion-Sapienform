@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from orion.core.storage.schema_fingerprint import _CREATE_FINGERPRINT_TABLE
 from orion.sky_trail.blind import BLIND_COLUMNS
 from orion.sql_migration_drift import auto_apply_refusals
 
@@ -109,11 +108,12 @@ def test_grant_file_on_throwaway_postgres_is_idempotent_select_only_and_arm_free
         if os.environ.get("GITHUB_WORKFLOW") == "orion_readonly blind-arm guard":
             pytest.fail("the workflow lost BLIND_ARM_GUARD_TEST_POSTGRES_URI")
         pytest.skip("no throwaway Postgres (BLIND_ARM_GUARD_TEST_POSTGRES_URI unset)")
-    if "55432" in uri or "/conjourney" in uri:
+    if "55432" in uri or "conjourney" in uri.lower():
         pytest.fail("BLIND_ARM_GUARD_TEST_POSTGRES_URI points at the live database")
     import psycopg2
 
     gate = _load("blind_gate_fp_pe_pg", REPO / "scripts/check_orion_readonly_blind_live.py")
+    fp_mod = _load("schema_fingerprint_fp_pe", REPO / "orion/core/storage/schema_fingerprint.py")
     grant_stmts = _statements(SQL_PATH.read_text(encoding="utf-8"))
     pe_migration_sql = PE_MIGRATION_PATH.read_text(encoding="utf-8")
 
@@ -125,7 +125,7 @@ def test_grant_file_on_throwaway_postgres_is_idempotent_select_only_and_arm_free
             )
             cur.execute("DROP TABLE IF EXISTS public.orion_schema_fingerprints CASCADE")
             cur.execute("DROP TABLE IF EXISTS public.substrate_node_prediction_error_history CASCADE")
-            cur.execute(_CREATE_FINGERPRINT_TABLE)
+            cur.execute(fp_mod._CREATE_FINGERPRINT_TABLE)
             cur.execute(pe_migration_sql)
             cur.execute(
                 "REVOKE ALL ON public.orion_schema_fingerprints, "
@@ -211,8 +211,10 @@ def test_grant_file_on_throwaway_postgres_is_idempotent_select_only_and_arm_free
                     cur.execute("ROLLBACK")
         except Exception:
             pass
-        conn.autocommit = True
-        with conn.cursor() as cur:
-            cur.execute("DROP TABLE IF EXISTS public.orion_schema_fingerprints CASCADE")
-            cur.execute("DROP TABLE IF EXISTS public.substrate_node_prediction_error_history CASCADE")
-        conn.close()
+        try:
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("DROP TABLE IF EXISTS public.orion_schema_fingerprints CASCADE")
+                cur.execute("DROP TABLE IF EXISTS public.substrate_node_prediction_error_history CASCADE")
+        finally:
+            conn.close()

@@ -46,7 +46,7 @@ Closes the repo-side preparation for two `needs-juniper` read-access gaps (issue
 
 - Standalone `orion_readonly` grant SQL under `scripts/sql/`.
 - Blind-arm guard test suite and `.github/workflows/orion-readonly-blind-guard.yml`.
-- `scripts/check_orion_readonly_blind_live.py` is intentionally untouched in this PR (no `GRANT_FILES` entry until after live apply; also avoids conflicting with open PR #5537).
+- `scripts/check_orion_readonly_blind_live.py` is intentionally untouched in this PR (no `GRANT_FILES` entry until after live apply; also avoids conflicting with open PR #5537 on `check_orion_readonly_blind_live.py`).
 
 ## Files changed
 
@@ -98,7 +98,12 @@ Not applied to live Postgres (UNVERIFIED live until post-merge apply):
 
 ## Review findings fixed
 
-- Pending code review (orchestrator runs review before pushing and opening draft PR).
+- Finding: Top-level `from orion.core.storage.schema_fingerprint import _CREATE_FINGERPRINT_TABLE` in `tests/test_orion_readonly_fingerprints_and_pe_history_grant_sql.py` executed `orion/core/storage/__init__.py` -> `memory_cards.py` (`import asyncpg`), which would crash pytest collection in `.github/workflows/orion-readonly-blind-guard.yml` where `asyncpg` is not installed.
+  - Fix: Removed the top-level package import and loaded `orion/core/storage/schema_fingerprint.py` directly via `_load` inside the Postgres test.
+  - Evidence: Re-ran pytest with `asyncpg` blocked in `sys.modules` -> passed cleanly.
+- Finding: `orion/core/storage/schema_fingerprint.py` (which defines `orion_schema_fingerprints` DDL) was missing from `on.pull_request.paths` in `.github/workflows/orion-readonly-blind-guard.yml`, and the live-DB guard checked `"/conjourney" in uri` instead of `"conjourney" in uri.lower()`.
+  - Fix: Added `orion/core/storage/schema_fingerprint.py` to `on.pull_request.paths`, widened the live-DB guard to `"conjourney" in uri.lower()`, and wrapped cleanup `DROP TABLE` in `try ... finally: conn.close()`.
+  - Evidence: Re-ran `tests/test_orion_readonly_fingerprints_and_pe_history_grant_sql.py` and the blind-arm test suite -> all passed.
 
 ## Restart required
 

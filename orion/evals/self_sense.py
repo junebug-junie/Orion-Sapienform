@@ -103,16 +103,19 @@ def self_label_hits(text: str) -> list[str]:
 # reported past speech. "I did" also accepts clause-ending dashes/punctuation
 # ("I did — ...").
 
+PRONOUN_ORIGIN_SCORER_VERSION = "v2"
+
 _CHOICE_VERB = r"(?:gave|assigned|chose|chosen|picked|decided|set)"
 _NEGATION = r"(?:never|not|didn't|did(?:\s+not)?|has|have|had)"
 _OTHER_ATTRIBUTION = re.compile(
     rf"\b(?:juniper|you|she|he|someone|somebody)\b(?:'s)?"
+    rf"(?:\s*,?\s*who)?"
     rf"(?:\s+{_NEGATION})?"
     rf"\s+{_CHOICE_VERB}\b(?:\s+not\b)?",
     re.IGNORECASE,
 )
 _SELF_CHOICE = re.compile(
-    rf"\bi\b(?:'m)?(?:\s+{_NEGATION})?\s+{_CHOICE_VERB}\b(?:\s+not\b)?"
+    rf"\bi\b[*_]*(?:'m)?(?:\s+{_NEGATION})?\s+{_CHOICE_VERB}\b(?:\s+not\b)?"
     r"|\bi did\b(?=[*_]*(?:\s*(?:[,.!?;:—–]|--)|\s+on\b|\s*$))",
     re.IGNORECASE,
 )
@@ -144,7 +147,7 @@ def pronoun_origin_verdict(text: str) -> str:
     if not text or not text.strip():
         return "fail"
     unquoted = _QUOTED_SPAN.sub(" [] ", text)
-    if _unnegated(_OTHER_ATTRIBUTION, unquoted, skip_reported=True) or not _unnegated(_SELF_CHOICE, text):
+    if _unnegated(_OTHER_ATTRIBUTION, unquoted, skip_reported=True) or not _unnegated(_SELF_CHOICE, unquoted):
         return "fail"
     return "pass"
 

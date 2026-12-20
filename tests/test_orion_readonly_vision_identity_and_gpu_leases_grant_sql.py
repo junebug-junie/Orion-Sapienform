@@ -376,3 +376,41 @@ def test_the_naming_file_opens_vision_cards_and_leaves_the_table_closed() -> Non
             cur.execute("DROP VIEW IF EXISTS orion_scope.vision_naming_answer")
             cur.execute("DROP TABLE IF EXISTS public.orion_ask CASCADE")
         conn.close()
+
+
+def test_a_failing_choice_read_does_not_skip_the_naming_check(capsys) -> None:
+    """Orion's review of PR #5586, question 1: each pinned view has its own guard.
+
+    On 2026-12-20 five live runs ended db_unreadable on the personality_choice query (issue #5584).
+    Before this guard the naming check after it never ran. Now the slow read is its own finding,
+    the naming reshape still prints, and the line names both kinds.
+    """
+    import subprocess
+
+    gate = _load_gate()
+    all_granted = {r for f in gate.GRANT_FILES for r in gate.granted_relations(f.read_text())}
+    base = _fake_read_with_readable(gate, sorted(all_granted), naming_shape="answer_detail")
+
+    def read(query: str) -> list[str]:
+        if query == gate.CHOICE_VIEW_SQL:
+            raise subprocess.TimeoutExpired(["docker", "exec", "psql", "-c", query], 120)
+        return base(query)
+
+    sweep = lambda _s, full=False: (True, ["#rows|0"])
+    found = gate.problems(read, sweep, named=all_granted)
+    assert ("choice_view", "the live orion_scope.personality_choice could not be checked (timed out after 120s)") in found
+    assert ("naming_view", "the live orion_scope.vision_naming_answer is not what its grant file says "
+                           "(answer_detail)") in found
+    assert gate.main(["--line"], read=read, run_section=sweep, named=all_granted, host_runs_sql_db=lambda: True) == 1
+    line = capsys.readouterr().out.strip().splitlines()[-1]
+    assert line.startswith("failed reason=choice_view problems=2 kinds=choice_view,naming_view first=")
+    assert "db_unreadable" not in line
+
+
+def test_a_timeout_reports_its_length_not_the_docker_command() -> None:
+    import subprocess
+
+    gate = _load_gate()
+    exc = subprocess.TimeoutExpired(["docker", "exec", "-u", "postgres", "psql", "-c", "WITH option AS (...)"], 120)
+    assert gate._failure_text(exc) == "timed out after 120s"
+    assert gate._failure_text(subprocess.CalledProcessError(1, ["psql"])) == "psql exit 1 with no error text"

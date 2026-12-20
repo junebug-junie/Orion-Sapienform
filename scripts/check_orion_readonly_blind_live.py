@@ -52,6 +52,8 @@ Three live views are pinned by shape, not only by presence: bus_fallback_log_met
 vision_naming_answer (its columns, vision cards only, no answer_detail or image ref; PR #5586).
 --line on a run that finishes (exit 0 or 1) always carries hidden=<n> uncovered=<n> retried=<n> assessed=<n>,
 on ok and on failed.
+A failed line names every finding kind (kinds=a,b), so a naming_view finding shows even when it is not first.
+Each pinned view's query has its own guard: a statement that fails there is that view's finding, not db_unreadable.
 The post-pull log stores that stdout as BLIND_GATE. That line is the record that those two queries ran,
 including when the run is red for another reason. Exit 2 prints failed reason=db_unreadable and does not
 carry the counts: a statement did not return. A host whose deploy list has no orion-sql-db prints
@@ -783,16 +785,20 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
             out.append(("fallback_view",
                         "the live bus_fallback_log_meta definition is not the pinned view "
                         f"({defined[0] if defined else 'none'})"))
-    if CHOICE_VIEW in readable:
-        shape = read(CHOICE_VIEW_SQL)
+    # Each pinned view reads on its own guard (Orion's review of PR #5586, question 1). A statement that
+    # fails here is that view's finding, so a slow personality_choice read (issue #5584) no longer
+    # ends the run as db_unreadable before the naming view is checked.
+    for kind, view, sql in (("choice_view", CHOICE_VIEW, CHOICE_VIEW_SQL), ("naming_view", NAMING_VIEW, NAMING_VIEW_SQL)):
+        if view not in readable:
+            continue
+        try:
+            shape = read(sql)
+        except (subprocess.SubprocessError, OSError) as exc:
+            out.append((kind, f"the live {view} could not be checked ({_failure_text(exc)})"))
+            continue
         if shape != ["ok"]:
-            out.append(("choice_view", f"the live {CHOICE_VIEW} is not what its grant file says "
-                                       f"({shape[0] if shape else 'none'})"))
-    if NAMING_VIEW in readable:
-        shape = read(NAMING_VIEW_SQL)
-        if shape != ["ok"]:
-            out.append(("naming_view", f"the live {NAMING_VIEW} is not what its grant file says "
-                                       f"({shape[0] if shape else 'none'})"))
+            out.append((kind, f"the live {view} is not what its grant file says "
+                              f"({shape[0] if shape else 'none'})"))
     for hidden, view, window in BLIND_WINDOWS:
         if hidden.rsplit(".", 1)[0] in readable:
             out.append(("blind_mark", f"orion_readonly can read {hidden}; only {view} may show it, once its window closes"))
@@ -842,6 +848,11 @@ def _failure_text(exc: BaseException) -> str:
         stderr = stderr.decode("utf-8", "replace")
     if isinstance(stderr, str) and stderr.strip():
         return stderr.strip().splitlines()[0][:150]
+    # A timeout's text starts with the whole docker command, so the reason never fit (issue #5584).
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return f"timed out after {exc.timeout:g}s"
+    if isinstance(exc, subprocess.CalledProcessError):
+        return f"psql exit {exc.returncode} with no error text"
     text = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
     return text[:150]
 
@@ -890,7 +901,8 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
                  f" hidden={len(stats.get('hidden', []))} uncovered={len(stats.get('uncovered', []))}"
                  f" retried={stats.get('retried', 0)} assessed={stats.get('assessed', 0)}")
         print(f"ok{cover}" if not found
-              else f"failed reason={found[0][0]} problems={len(found)} first={found[0][1][:160]}{cover}")
+              else f"failed reason={found[0][0]} problems={len(found)} kinds={','.join(sorted({k for k, _ in found}))}"
+                   f" first={found[0][1][:160]}{cover}")
         return 1 if found else 0
     if "--columns" in args:
         for text in stats.get("detail", []):

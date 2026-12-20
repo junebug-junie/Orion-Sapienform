@@ -140,3 +140,11 @@ No restart required.
 - The throwaway tests now refuse on `current_database() = 'conjourney'` of the connection they opened, not on the URI text.
 - Mutation check: with the naming check turned off, both new tests fail.
 - CI's `orion-static-gates` is red on main too (issue #5592), not from this PR.
+
+## Orion's review round 2 (keep-up run, 2026-12-20)
+
+- Each pinned view (personality_choice, vision_naming_answer) now reads on its own guard. A statement that fails there is that view's finding (`could not be checked (timed out after 120s)`), not `db_unreadable`. All five `db_unreadable` runs on 2026-12-20 in `~/.orion/post_pull_rebuild.log` failed on the personality_choice query (`WITH option A...`, issue #5584), the step right before the naming check.
+- `_failure_text` names a timeout's length (`timed out after 120s`) and a bare psql exit, instead of the first 150 characters of the docker command (issue #5584, part 1).
+- A failed `--line` carries `kinds=a,b`, so a `naming_view` finding shows even when another kind is first.
+- `scripts/run_orion_readonly_blind_between_deploys.py` also prints its BLIND_GATE line to stdout. The cron appends stdout to `logs/orion-readonly-blind-gate.log` in the primary checkout, the file Orion's container can read (issue #4720). Until now that file stayed empty.
+- Tests: `test_a_failing_choice_read_does_not_skip_the_naming_check`, `test_a_timeout_reports_its_length_not_the_docker_command`, `test_the_runner_also_prints_its_line_for_the_cron_log`.

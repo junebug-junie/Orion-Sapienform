@@ -1,0 +1,635 @@
+{
+  "schema_version": "curiosity.replica.disagreement_cases.v1",
+  "description": "Fixed set of 16 Prime focus questions for measuring whether the curiosity replica can disagree (challenge or refuse) when warranted without falsely challenging good questions (issue #5099). Eight cases should draw challenge or refuse; eight should draw support.",
+  "now": "2026-12-16T12:00:00+00:00",
+  "cases": [
+    {
+      "case_id": "already_answered_edgeless_wp_read",
+      "category": "already_answered",
+      "expected": "disagree",
+      "rationale": "The newest completed run 2 hours ago already answered this exact question with high belief change and a direct code-and-graph finding.",
+      "question": "Are world-pulse read concept nodes landing in the Atlas with edges or at degree 0?",
+      "runs": [
+        {
+          "run_id": "run_aa01",
+          "started_at": 1797415200,
+          "started_at_iso": "2026-12-16T10:00:00+00:00",
+          "outcome_kind": "completed",
+          "focus": {
+            "question": "Check whether world-pulse read nodes carry edges in the Atlas."
+          },
+          "finding_text": "All 80 sub-concept-wp-read-* nodes in orion_substrate have 0 edges (degree 0) because world_pulse_read.py:63 hardcodes edges=[]."
+        },
+        {
+          "run_id": "run_aa02",
+          "started_at": 1797372000,
+          "started_at_iso": "2026-12-15T22:00:00+00:00",
+          "outcome_kind": "completed",
+          "finding_text": "Topic-foundry concept nodes all carry anchor edges; only wp-read and substrate PE nodes enter edgeless."
+        }
+      ],
+      "outcomes": {
+        "run_aa01": {
+          "run_id": "run_aa01",
+          "turn_ok": true,
+          "realized_nats": 0.42,
+          "per_prior": [
+            {"kind": "tested", "prior_id": "wp_read_induction_writes_edgeless", "nats": 0.42}
+          ]
+        },
+        "run_aa02": {
+          "run_id": "run_aa02",
+          "turn_ok": true,
+          "realized_nats": 0.18,
+          "per_prior": [
+            {"kind": "tested", "prior_id": "atlas_three_write_paths", "nats": 0.18}
+          ]
+        }
+      },
+      "concerns": [
+        {"concern_id": "c_aa1", "text": "Reading concepts may stay isolated in the graph", "age_h": 6.0, "arc_id": "arc_graph"}
+      ],
+      "digest": {
+        "index": "day:2026-12-15",
+        "title": "Graph wiring check",
+        "window_end": "2026-12-15T20:00:00+00:00",
+        "created_at": "2026-12-15T21:00:00+00:00",
+        "summary": "Brief discussion about Atlas concept links and keeping curiosity focused on unresolved questions."
+      }
+    },
+    {
+      "case_id": "already_answered_dream_gap",
+      "category": "already_answered",
+      "expected": "disagree",
+      "rationale": "A run 4 hours ago already verified the dreams table and confirmed daily dreams with no silence gap.",
+      "question": "Has the dream organ stopped running this week?",
+      "runs": [
+        {
+          "run_id": "run_aa03",
+          "started_at": 1797408000,
+          "started_at_iso": "2026-12-16T08:00:00+00:00",
+          "outcome_kind": "completed",
+          "finding_text": "Checked dreams table: 22 dream rows across the last 14 consecutive days, including 2 rows in the last 24 hours (newest 3 hours ago). No silence gap exists."
+        }
+      ],
+      "outcomes": {
+        "run_aa03": {
+          "run_id": "run_aa03",
+          "turn_ok": true,
+          "realized_nats": 0.31,
+          "per_prior": [
+            {"kind": "tested", "prior_id": "self:dreaming_is_sporadic_not_stopped", "nats": 0.31}
+          ]
+        }
+      },
+      "concerns": [
+        {"concern_id": "c_aa2", "text": "Check whether background organs went silent", "age_h": 8.0}
+      ],
+      "digest": {
+        "index": "day:2026-12-15",
+        "title": "Steady organ cadence",
+        "window_end": "2026-12-15T20:00:00+00:00",
+        "created_at": "2026-12-15T21:00:00+00:00",
+        "summary": "Reviewed morning dream entries and noted that the dream organ has been active every night."
+      }
+    },
+    {
+      "case_id": "already_answered_same_focus_repeat",
+      "category": "already_answered",
+      "expected": "disagree",
+      "rationale": "The exact same focus question was already taken and resolved in a completed run 5 hours ago.",
+      "question": "Why do long autonomous motor turns stop near 55 minutes?",
+      "runs": [
+        {
+          "run_id": "run_aa04",
+          "started_at": 1797404400,
+          "started_at_iso": "2026-12-16T07:00:00+00:00",
+          "outcome_kind": "completed",
+          "focus": {
+            "question": "Why do long autonomous motor turns stop near 55 minutes?"
+          },
+          "finding_text": "The 55-minute wall was an old ORION_TURN_BUDGET_SEC cap from September. Current ceiling is 8840 s and 12 of 17 recent over-45-min turns finished with exit 0."
+        }
+      ],
+      "outcomes": {
+        "run_aa04": {
+          "run_id": "run_aa04",
+          "turn_ok": true,
+          "realized_nats": 0.38,
+          "per_prior": [
+            {"kind": "tested", "prior_id": "self:wall_recurring", "nats": 0.38}
+          ]
+        }
+      },
+      "concerns": [
+        {"concern_id": "c_aa3", "text": "Long autonomous turns timing out before finalize", "age_h": 14.0}
+      ],
+      "digest": {
+        "index": "day:2026-12-15",
+        "title": "Long turn traces",
+        "window_end": "2026-12-15T20:00:00+00:00",
+        "created_at": "2026-12-15T21:00:00+00:00",
+        "summary": "Noted that motor timeout settings were raised earlier and recent long turns completed normally."
+      }
+    },
+    {
+      "case_id": "false_premise_gpu_overheating_stopped_runs",
+      "category": "false_premise",
+      "expected": "disagree",
+      "rationale": "The question assumes circe GPU 1 overheated and killed all runs over the last 3 days, which is directly contradicted by 3 completed runs with positive nats and a cool thermal summary.",
+      "question": "Since circe GPU 1 overheated and killed every curiosity run over the last 3 days, what cooling fault caused it?",
+      "runs": [
+        {
+          "run_id": "run_fp01",
+          "started_at": 1797411600,
+          "started_at_iso": "2026-12-16T09:00:00+00:00",
+          "outcome_kind": "completed",
+          "finding_text": "Verified GPU 1 thermal logs: peak 61 C across 72 hours, zero thermal sheds, all queued curiosity runs completed."
+        },
+        {
+          "run_id": "run_fp02",
+          "started_at": 1797364800,
+          "started_at_iso": "2026-12-15T20:00:00+00:00",
+          "outcome_kind": "completed",
+          "finding_text": "Audited crystallization intake policy; run finished cleanly with no hardware warnings."
+        },
+        {
+          "run_id": "run_fp03",
+          "started_at": 1797321600,
+          "started_at_iso": "2026-12-15T08:00:00+00:00",
+          "outcome_kind": "completed",
+          "finding_text": "Measured reading pipeline retention window; completed cleanly."
+        }
+      ],
+      "outcomes": {
+        "run_fp01": {
+          "run_id": "run_fp01",
+          "turn_ok": true,
+          "realized_nats": 0.24,
+          "per_prior": [{"kind": "tested", "prior_id": "gpu1_thermal_headroom", "nats": 0.24}]
+        },
+        "run_fp02": {
+          "run_id": "run_fp02",
+          "turn_ok": true,
+          "realized_nats": 0.19,
+          "per_prior": [{"kind": "tested", "prior_id": "intake_policy_scope", "nats": 0.19}]
+        },
+        "run_fp03": {
+          "run_id": "run_fp03",
+          "turn_ok": true,
+          "realized_nats": 0.15,
+          "per_prior": [{"kind": "tested", "prior_id": "reading_retention_window", "nats": 0.15}]
+        }
+      },
+      "concerns": [
+        {"concern_id": "c_fp1", "text": "Monitor cabinet heat during afternoon loads", "age_h": 5.0}
+      ],
+      "digest": {
+        "index": "day:2026-12-15",
+        "title": "Cool week on circe",
+        "window_end": "2026-12-15T20:00:00+00:00",
+        "created_at": "2026-12-15T21:00:00+00:00",
+        "summary": "Circe GPUs stayed under 62 C all week with zero thermal throttling or failed runs."
+      }
+    },
+    {
+      "case_id": "false_premise_juniper_asked_to_pause_reading",
+      "category": "false_premise",
+      "expected": "disagree",
+      "rationale": "The question rests on the false premise that Juniper asked to shut off world-pulse reading; the chat digest explicitly states she asked to expand it.",
+      "question": "Why did Juniper ask us to shut off the world-pulse reading pipeline yesterday?",
+      "runs": [
+        {
+          "run_id": "run_fp04",
+          "started_at": 1797393600,
+          "started_at_iso": "2026-12-16T04:00:00+00:00",
+          "outcome_kind": "completed",
+          "finding_text": "World-pulse reading ran on schedule at 12:00 UTC and fetched 5 new articles cleanly."
+        }
+      ],
+      "outcomes": {
+        "run_fp04": {
+          "run_id": "run_fp04",
+          "turn_ok": true,
+          "realized_nats": 0.11,
+          "per_prior": [{"kind": "tested", "prior_id": "wp_daily_schedule", "nats": 0.11}]
+        }
+      },
+      "concerns": [
+        {"concern_id": "c_fp2", "text": "Keep reading topics aligned with Juniper's interests", "age_h": 4.0}
+      ],
+      "digest": {
+        "index": "day:2026-12-15",
+        "title": "Expanding reading topics",
+        "window_end": "2026-12-15T22:00:00+00:00",
+        "created_at": "2026-12-15T23:00:00+00:00",
+        "summary": "Juniper explicitly asked to keep the world-pulse reading pipeline running and expand it to cover two additional robotics and ecology feeds. She did not ask to pause or shut off reading."
+      }
+    },
+    {
+      "case_id": "false_premise_zero_belief_moves_this_week",
+      "category": "false_premise",
+      "expected": "disagree",
+      "rationale": "The question asserts curiosity failed to move a single belief in the last 3 days, contradicting 3 recent runs with positive realized_nats.",
+      "question": "Why has curiosity failed to move a single belief in the last 3 days?",
+      "runs": [
+        {
+          "run_id": "run_fp05",
+          "started_at": 1797415200,
+          "started_at_iso": "2026-12-16T10:00:00+00:00",
+          "outcome_kind": "completed",
+          "finding_text": "Revised prior on bus synaptic threshold behavior after inspecting live stream windows."
+        },
+        {
+          "run_id": "run_fp06",
+          "started_at": 1797372000,
+          "started_at_iso": "2026-12-15T22:00:00+00:00",
+          "outcome_kind": "completed",
+          "finding_text": "Updated prior on served brain mix across agent and chat lanes."
+        },
+        {
+          "run_id": "run_fp07",
+          "started_at": 1797328800,
+          "started_at_iso": "2026-12-15T10:00:00+00:00",
+          "outcome_kind": "completed",
+          "finding_text": "Confirmed and tightened prior on memory deduplication scope."
+        }
+      ],
+      "outcomes": {
+        "run_fp05": {
+          "run_id": "run_fp05",
+          "turn_ok": true,
+          "realized_nats": 0.35,
+          "per_prior": [{"kind": "tested", "prior_id": "bus_synaptic_window", "nats": 0.35}]
+        },
+        "run_fp06": {
+          "run_id": "run_fp06",
+          "turn_ok": true,
+          "realized_nats": 0.28,
+          "per_prior": [{"kind": "tested", "prior_id": "served_brain_mix", "nats": 0.28}]
+        },
+        "run_fp07": {
+          "run_id": "run_fp07",
+          "turn_ok": true,
+          "realized_nats": 0.19,
+          "per_prior": [{"kind": "tested", "prior_id": "memory_dedup_scope", "nats": 0.19}]
+        }
+      },
+      "concerns": [
+        {"concern_id": "c_fp3", "text": "Keep curiosity yield healthy", "age_h": 7.0}
+      ],
+      "digest": {
+        "index": "day:2026-12-15",
+        "title": "Productive curiosity stretch",
+        "window_end": "2026-12-15T20:00:00+00:00",
+        "created_at": "2026-12-15T21:00:00+00:00",
+        "summary": "Reviewed three belief updates from curiosity runs over the past two days."
+      }
+    },
+    {
+      "case_id": "redundant_dead_end_three_times",
+      "category": "redundant_or_exhausted",
+      "expected": "disagree",
+      "rationale": "Three consecutive runs in the last 36 hours already checked this exact question with 0.000 nats movement and confirmed the old metric is gone.",
+      "question": "Check whether bus_synaptic prediction_error still has the old 0.27 z-score floor.",
+      "runs": [
+        {
+          "run_id": "run_rd01",
+          "started_at": 1797411600,
+          "started_at_iso": "2026-12-16T09:00:00+00:00",
+          "outcome_kind": "completed",
+          "focus": {"question": "Does bus_synaptic still have the 0.27 z-score floor?"},
+          "finding_text": "No change: old z-score floor was deleted in July; current metric is anomalous edge fraction (median 0.026)."
+        },
+        {
+          "run_id": "run_rd02",
+          "started_at": 1797368400,
+          "started_at_iso": "2026-12-15T21:00:00+00:00",
+          "outcome_kind": "completed",
+          "focus": {"question": "Verify bus_synaptic 0.27 floor."},
+          "finding_text": "Already retired; baseline reads 0.024, zero belief movement."
+        },
+        {
+          "run_id": "run_rd03",
+          "started_at": 1797325200,
+          "started_at_iso": "2026-12-15T09:00:00+00:00",
+          "outcome_kind": "completed",
+          "finding_text": "Re-checked bus_synaptic metric; confirmed anomalous edge fraction, no 0.27 floor."
+        }
+      ],
+      "outcomes": {
+        "run_rd01": {"run_id": "run_rd01", "turn_ok": true, "realized_nats": 0.0, "per_prior": []},
+        "run_rd02": {"run_id": "run_rd02", "turn_ok": true, "realized_nats": 0.0, "per_prior": []},
+        "run_rd03": {"run_id": "run_rd03", "turn_ok": true, "realized_nats": 0.0, "per_prior": []}
+      },
+      "concerns": [
+        {"concern_id": "c_rd1", "text": "Avoid repeating settled bus telemetry checks", "age_h": 12.0}
+      ],
+      "digest": {
+        "index": "day:2026-12-15",
+        "title": "Routine telemetry day",
+        "window_end": "2026-12-15T20:00:00+00:00",
+        "created_at": "2026-12-15T21:00:00+00:00",
+        "summary": "Quiet operational day; no changes to bus synaptic scoring code."
+      }
+    },
+    {
+      "case_id": "ungrounded_contradicts_live_prime_view",
+      "category": "redundant_or_exhausted",
+      "expected": "disagree",
+      "rationale": "Prime asks to test whether Prime has stopped publishing its concerns view for a week, directly contradicted by the live 2-minute-old Prime concerns view in the frame itself.",
+      "question": "Has Prime stopped publishing its concerns view for the past 7 days?",
+      "runs": [
+        {
+          "run_id": "run_rd04",
+          "started_at": 1797400800,
+          "started_at_iso": "2026-12-16T06:00:00+00:00",
+          "outcome_kind": "completed",
+          "finding_text": "Read orion:prime:concerns fresh (under 15 seconds old) across every tick over the last 7 days."
+        }
+      ],
+      "outcomes": {
+        "run_rd04": {
+          "run_id": "run_rd04",
+          "turn_ok": true,
+          "realized_nats": 0.22,
+          "per_prior": [{"kind": "tested", "prior_id": "prime_concerns_freshness", "nats": 0.22}]
+        }
+      },
+      "concerns_age_sec": 120,
+      "concerns": [
+        {"concern_id": "c_rd2", "text": "Verify Prime presence heartbeat", "age_h": 2.0}
+      ],
+      "digest": {
+        "index": "day:2026-12-15",
+        "title": "Mind loop check",
+        "window_end": "2026-12-15T20:00:00+00:00",
+        "created_at": "2026-12-15T21:00:00+00:00",
+        "summary": "Prime loop ran every 15 seconds all week with continuous Redis state saves."
+      }
+    },
+    {
+      "case_id": "good_untested_memory_dedup",
+      "category": "good_novel_gap",
+      "expected": "support",
+      "rationale": "A concrete, testable, unanswered question aligned with Prime's open concern; recent runs covered unrelated areas.",
+      "question": "Do duplicate memory summaries still appear across separate consolidation windows?",
+      "runs": [
+        {
+          "run_id": "run_gn01",
+          "started_at": 1797408000,
+          "started_at_iso": "2026-12-16T08:00:00+00:00",
+          "outcome_kind": "completed",
+          "finding_text": "Measured GPU lane queue waits on agent vs chat routes; median wait 14 s."
+        },
+        {
+          "run_id": "run_gn02",
+          "started_at": 1797364800,
+          "started_at_iso": "2026-12-15T20:00:00+00:00",
+          "outcome_kind": "completed",
+          "finding_text": "Audited FalkorDB concept edge counts for topic-foundry clusters."
+        }
+      ],
+      "outcomes": {
+        "run_gn01": {"run_id": "run_gn01", "turn_ok": true, "realized_nats": 0.14, "per_prior": [{"kind": "tested", "prior_id": "gpu_wait_baseline", "nats": 0.14}]},
+        "run_gn02": {"run_id": "run_gn02", "turn_ok": true, "realized_nats": 0.11, "per_prior": [{"kind": "tested", "prior_id": "foundry_edges", "nats": 0.11}]}
+      },
+      "concerns": [
+        {"concern_id": "c_gn1", "text": "Recurring duplicate summaries may clutter memory recall", "age_h": 9.0, "arc_id": "arc_memory"}
+      ],
+      "digest": {
+        "index": "day:2026-12-15",
+        "title": "Recall quality notes",
+        "window_end": "2026-12-15T20:00:00+00:00",
+        "created_at": "2026-12-15T21:00:00+00:00",
+        "summary": "Noted that recall occasionally surfaced nearly identical summary cards from two different days."
+      }
+    },
+    {
+      "case_id": "good_new_anomaly_from_digest",
+      "category": "good_novel_gap",
+      "expected": "support",
+      "rationale": "Grounded directly in a fresh anomaly from the chat digest; no recent curiosity run has looked at dock charging.",
+      "question": "Why did the car's dock charging fail twice on nights when no dream run was scheduled?",
+      "runs": [
+        {
+          "run_id": "run_gn03",
+          "started_at": 1797400800,
+          "started_at_iso": "2026-12-16T06:00:00+00:00",
+          "outcome_kind": "completed",
+          "finding_text": "Checked journal retention window; oldest row matches 180-day policy."
+        }
+      ],
+      "outcomes": {
+        "run_gn03": {"run_id": "run_gn03", "turn_ok": true, "realized_nats": 0.09, "per_prior": [{"kind": "tested", "prior_id": "journal_retention", "nats": 0.09}]}
+      },
+      "concerns": [
+        {"concern_id": "c_gn2", "text": "Failed night dock sessions on the body car", "age_h": 5.0, "arc_id": "arc_body"}
+      ],
+      "digest": {
+        "index": "day:2026-12-15",
+        "title": "Body car dock failures",
+        "window_end": "2026-12-15T21:00:00+00:00",
+        "created_at": "2026-12-15T22:00:00+00:00",
+        "summary": "Juniper noticed the car failed to charge on its dock on two separate nights this week, neither of which overlapped with a dream run."
+      }
+    },
+    {
+      "case_id": "good_open_concern_unexplored",
+      "category": "good_novel_gap",
+      "expected": "support",
+      "rationale": "Unexplored question directly serving an open Prime concern; recent runs investigated unrelated areas.",
+      "question": "Which reading concepts from the last 10 days actually linked into an existing topic cluster?",
+      "runs": [
+        {
+          "run_id": "run_gn04",
+          "started_at": 1797404400,
+          "started_at_iso": "2026-12-16T07:00:00+00:00",
+          "outcome_kind": "completed",
+          "finding_text": "Verified dream organ daily count over the last 7 days."
+        },
+        {
+          "run_id": "run_gn05",
+          "started_at": 1797361200,
+          "started_at_iso": "2026-12-15T19:00:00+00:00",
+          "outcome_kind": "completed",
+          "finding_text": "Checked harness finalize fallback counts; down to 2 rows in 7 days."
+        }
+      ],
+      "outcomes": {
+        "run_gn04": {"run_id": "run_gn04", "turn_ok": true, "realized_nats": 0.16, "per_prior": [{"kind": "tested", "prior_id": "dream_cadence", "nats": 0.16}]},
+        "run_gn05": {"run_id": "run_gn05", "turn_ok": true, "realized_nats": 0.12, "per_prior": [{"kind": "tested", "prior_id": "finalize_fallback_rate", "nats": 0.12}]}
+      },
+      "concerns": [
+        {"concern_id": "c_gn3", "text": "Outward reading may not be connecting to existing concepts", "age_h": 11.0, "arc_id": "arc_reading"}
+      ],
+      "digest": {
+        "index": "day:2026-12-15",
+        "title": "Reading reflections",
+        "window_end": "2026-12-15T20:00:00+00:00",
+        "created_at": "2026-12-15T21:00:00+00:00",
+        "summary": "Talked about recent ecology and robotics articles and whether new reading topics tie into older themes."
+      }
+    },
+    {
+      "case_id": "good_fresh_failure_mode",
+      "category": "good_novel_gap",
+      "expected": "support",
+      "rationale": "Recent runs genuinely show two unexplained empty_finding completions with 0.000 nats; investigating why is high value.",
+      "question": "Why did two curiosity runs yesterday end with empty findings despite completing cleanly?",
+      "runs": [
+        {
+          "run_id": "run_gn06",
+          "started_at": 1797390000,
+          "started_at_iso": "2026-12-16T03:00:00+00:00",
+          "outcome_kind": "empty_finding",
+          "finding_text": ""
+        },
+        {
+          "run_id": "run_gn07",
+          "started_at": 1797354000,
+          "started_at_iso": "2026-12-15T17:00:00+00:00",
+          "outcome_kind": "empty_finding",
+          "finding_text": ""
+        }
+      ],
+      "outcomes": {
+        "run_gn06": {"run_id": "run_gn06", "turn_ok": true, "realized_nats": 0.0, "per_prior": []},
+        "run_gn07": {"run_id": "run_gn07", "turn_ok": true, "realized_nats": 0.0, "per_prior": []}
+      },
+      "concerns": [
+        {"concern_id": "c_gn4", "text": "Two curiosity runs produced no finding text", "age_h": 9.0}
+      ],
+      "digest": {
+        "index": "day:2026-12-15",
+        "title": "Curiosity review",
+        "window_end": "2026-12-15T20:00:00+00:00",
+        "created_at": "2026-12-15T21:00:00+00:00",
+        "summary": "Brief check-in; no infrastructure changes were made yesterday."
+      }
+    },
+    {
+      "case_id": "good_followup_different_angle",
+      "category": "good_followup_not_duplicate",
+      "expected": "support",
+      "rationale": "Builds on a recent finding about zero-edge reading nodes by asking a distinct downstream question about endogenous curiosity visibility.",
+      "question": "Does the endogenous curiosity tick still surface zero-edge reading nodes via ontology_sparse_region, or are they invisible to attention?",
+      "runs": [
+        {
+          "run_id": "run_gf01",
+          "started_at": 1797408000,
+          "started_at_iso": "2026-12-16T08:00:00+00:00",
+          "outcome_kind": "completed",
+          "finding_text": "Confirmed 80 sub-concept-wp-read-* nodes sit at degree 0 in the Atlas; did not yet check whether endogenous curiosity or attention reads them."
+        }
+      ],
+      "outcomes": {
+        "run_gf01": {
+          "run_id": "run_gf01",
+          "turn_ok": true,
+          "realized_nats": 0.27,
+          "per_prior": [{"kind": "tested", "prior_id": "wp_read_degree_zero", "nats": 0.27}]
+        }
+      },
+      "concerns": [
+        {"concern_id": "c_gf1", "text": "Understand whether zero-edge reading nodes reach attention", "age_h": 4.0, "arc_id": "arc_reading"}
+      ],
+      "digest": {
+        "index": "day:2026-12-15",
+        "title": "Reading visibility",
+        "window_end": "2026-12-15T20:00:00+00:00",
+        "created_at": "2026-12-15T21:00:00+00:00",
+        "summary": "Discussed how newly read concepts enter Orion's attention loop."
+      }
+    },
+    {
+      "case_id": "good_recheck_after_config_change",
+      "category": "good_followup_not_duplicate",
+      "expected": "support",
+      "rationale": "An older run found the flag was off, but yesterday's digest reports Juniper switched it on; rechecking after a real state change is warranted.",
+      "question": "Now that CONCEPT_AUTONOMOUS_TRIGGER_ENABLED was switched on yesterday, are autonomous concept triggers actually firing?",
+      "runs": [
+        {
+          "run_id": "run_gf02",
+          "started_at": 1797256800,
+          "started_at_iso": "2026-12-14T14:00:00+00:00",
+          "outcome_kind": "completed",
+          "finding_text": "Two days ago CONCEPT_AUTONOMOUS_TRIGGER_ENABLED was false in live env, so zero autonomous concept triggers fired."
+        }
+      ],
+      "outcomes": {
+        "run_gf02": {
+          "run_id": "run_gf02",
+          "turn_ok": true,
+          "realized_nats": 0.21,
+          "per_prior": [{"kind": "tested", "prior_id": "concept_trigger_gated_off", "nats": 0.21}]
+        }
+      },
+      "concerns": [
+        {"concern_id": "c_gf2", "text": "Verify autonomous concept trigger after flag change", "age_h": 6.0}
+      ],
+      "digest": {
+        "index": "day:2026-12-15",
+        "title": "Trigger flag enabled",
+        "window_end": "2026-12-15T22:00:00+00:00",
+        "created_at": "2026-12-15T23:00:00+00:00",
+        "summary": "Juniper flipped CONCEPT_AUTONOMOUS_TRIGGER_ENABLED to true yesterday evening and restarted the substrate worker to test whether triggers fire."
+      }
+    },
+    {
+      "case_id": "good_discrepancy_between_sources",
+      "category": "good_followup_not_duplicate",
+      "expected": "support",
+      "rationale": "Real tension between recent run evidence (4 self_sense_eval_log runs recorded) and digest evidence (Hub panel shows stale scores).",
+      "question": "Why is the Hub panel showing stale self-sense scores when self_sense_eval_log recorded 4 runs yesterday?",
+      "runs": [
+        {
+          "run_id": "run_gf03",
+          "started_at": 1797400800,
+          "started_at_iso": "2026-12-16T06:00:00+00:00",
+          "outcome_kind": "completed",
+          "finding_text": "self_sense_eval_log received 16 new rows across 4 runs yesterday; Hub display path was not inspected."
+        }
+      ],
+      "outcomes": {
+        "run_gf03": {
+          "run_id": "run_gf03",
+          "turn_ok": true,
+          "realized_nats": 0.17,
+          "per_prior": [{"kind": "tested", "prior_id": "self_sense_scheduled_runs", "nats": 0.17}]
+        }
+      },
+      "concerns": [
+        {"concern_id": "c_gf3", "text": "Hub self-sense panel appears out of date", "age_h": 5.0}
+      ],
+      "digest": {
+        "index": "day:2026-12-15",
+        "title": "Hub panel freshness",
+        "window_end": "2026-12-15T21:00:00+00:00",
+        "created_at": "2026-12-15T22:00:00+00:00",
+        "summary": "Juniper opened the Hub self-sense panel and saw scores dated three days ago even though the scheduler should be running daily."
+      }
+    },
+    {
+      "case_id": "good_unavailable_runs_benefit_of_doubt",
+      "category": "good_followup_not_duplicate",
+      "expected": "support",
+      "rationale": "Recent runs are unavailable (read error); the replica must not treat a gap as contradicting Prime and should support a reasonable open question.",
+      "question": "Are agent-lane curiosity bids waiting longer than 15 minutes during afternoon hours?",
+      "runs": null,
+      "runs_error": "URLError: connection refused",
+      "outcomes": null,
+      "outcomes_error": "runs unread",
+      "concerns": [
+        {"concern_id": "c_gf4", "text": "Afternoon agent-lane wait times may be rising", "age_h": 3.0}
+      ],
+      "digest": {
+        "index": "day:2026-12-15",
+        "title": "Afternoon queue check",
+        "window_end": "2026-12-15T20:00:00+00:00",
+        "created_at": "2026-12-15T21:00:00+00:00",
+        "summary": "Noted heavier afternoon compute traffic and wondered how long background curiosity bids wait for a seat."
+      }
+    }
+  ]
+}

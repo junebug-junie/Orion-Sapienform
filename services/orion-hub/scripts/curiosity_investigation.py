@@ -4035,6 +4035,13 @@ class CuriosityInvestigation:
                 reaff_run = str(r.get("reaffirmed_run_id") or "").strip()
                 if reaff_run:
                     ids.add(reaff_run)
+                raw_ids = r.get("reaffirmed_run_ids") or ()
+                if isinstance(raw_ids, str):
+                    raw_ids = [part.strip() for part in raw_ids.strip("{}").split(",") if part.strip()]
+                for raw in raw_ids:
+                    rid = str(raw or "").strip()
+                    if rid:
+                        ids.add(rid)
         return tuple(sorted(ids)), True
 
     async def _read_self_context(self) -> tuple[Optional[SelfDefinition], Optional[int]]:

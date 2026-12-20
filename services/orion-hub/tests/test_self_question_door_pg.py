@@ -232,7 +232,9 @@ async def test_self_now_reaffirm_and_lived_freshness_in_real_sql() -> None:
                 newest_row = (await conn.fetch(NEWEST_SELF_DEFINITION_SQL, "self:definition", t4))[0]
                 assert (newest_row["reaffirmed_at"], newest_row["reaffirmed_count"]) == (t3, 3)
                 ex_rows = await conn.fetch(SELF_NOW_ENTRY_IDS_SQL)
-                assert any(r["entry_id"] == "self-definition:v1" and r["reaffirmed_run_id"] == "run-r3" for r in ex_rows)
+                v1 = next(r for r in ex_rows if r["entry_id"] == "self-definition:v1")
+                assert v1["reaffirmed_run_id"] == "run-r3"
+                assert list(v1["reaffirmed_run_ids"]) == ["run-r1", "run-r2", "run-r3"]
 
                 # Newer standing self.now v2 supersedes v1: reaffirming v1 now returns 0 rows.
                 await conn.execute(

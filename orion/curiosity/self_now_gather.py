@@ -81,7 +81,12 @@ SET reaffirmed_at = CASE
         WHEN reaffirmed_run_id IS DISTINCT FROM $2 THEN COALESCE(reaffirmed_count, 0) + 1
         ELSE COALESCE(reaffirmed_count, 1)
     END,
-    reaffirmed_run_id = $2
+    reaffirmed_run_id = $2,
+    reaffirmed_run_ids = CASE
+        WHEN $2 = ANY(COALESCE(reaffirmed_run_ids, ARRAY[]::text[]))
+            THEN COALESCE(reaffirmed_run_ids, ARRAY[]::text[])
+        ELSE array_append(COALESCE(reaffirmed_run_ids, ARRAY[]::text[]), $2)
+    END
 WHERE entry_id = $3
   AND concept_id = 'self:definition'
   AND change_note IS NOT NULL
@@ -97,7 +102,7 @@ RETURNING entry_id, version, reaffirmed_at, reaffirmed_count
 # graph reader can exclude a self.now :SelfDefinition node even if Orion omitted s.question_id /
 # s.still_stands / s.change_note (and even after a Redis flush).
 SELF_NOW_ENTRY_IDS_SQL = """
-SELECT entry_id, reaffirmed_run_id FROM self_concept_history
+SELECT entry_id, reaffirmed_run_id, reaffirmed_run_ids FROM self_concept_history
 WHERE concept_id = 'self:definition' AND change_note IS NOT NULL
 ORDER BY created_at DESC LIMIT 500
 """

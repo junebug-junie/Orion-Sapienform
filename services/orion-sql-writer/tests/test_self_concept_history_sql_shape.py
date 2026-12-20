@@ -167,3 +167,4 @@ def test_reaffirm_migration_declares_required_by_and_additive_columns() -> None:
     assert "ADD COLUMN IF NOT EXISTS reaffirmed_at timestamptz" in text
     assert "ADD COLUMN IF NOT EXISTS reaffirmed_count integer" in text
     assert "ADD COLUMN IF NOT EXISTS reaffirmed_run_id text" in text
+    assert "ADD COLUMN IF NOT EXISTS reaffirmed_run_ids text[]" in text

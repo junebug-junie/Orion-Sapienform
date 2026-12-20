@@ -1820,15 +1820,19 @@ def test_self_now_excluded_run_ids_includes_reaffirmed_run_id_from_postgres() ->
         async def fetch(self, sql, *args):
             if sql == SELF_NOW_ENTRY_IDS_SQL:
                 return [
-                    {"entry_id": "self-definition:moved01", "reaffirmed_run_id": "reaff02"},
-                    {"entry_id": "self-definition:moved00", "reaffirmed_run_id": None},
+                    {
+                        "entry_id": "self-definition:moved01",
+                        "reaffirmed_run_id": "reaff03",
+                        "reaffirmed_run_ids": ["reaff02", "reaff03"],
+                    },
+                    {"entry_id": "self-definition:moved00", "reaffirmed_run_id": None, "reaffirmed_run_ids": None},
                 ]
             return await super().fetch(sql, *args)
 
     loop = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=_ReaffExcludedConn(), self_now_enabled=True)
     ids, ok = asyncio.run(loop._self_now_excluded_run_ids())
     assert ok is True
-    assert set(ids) >= {"moved01", "moved00", "reaff02"}
+    assert set(ids) >= {"moved01", "moved00", "reaff02", "reaff03"}
 
 
 def test_blind_self_now_sitting_aborts_before_burning_cooldown_or_dispatching(monkeypatch, caplog) -> None:

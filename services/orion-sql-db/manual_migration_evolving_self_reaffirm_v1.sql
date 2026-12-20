@@ -6,6 +6,8 @@
 --   * reaffirmed_count: how many distinct unchanged sittings have reaffirmed this row.
 --   * reaffirmed_run_id: run_id of the latest reaffirming sitting (keeps duplicate finish
 --     deliveries idempotent so reaffirmed_count never double-increments).
+--   * reaffirmed_run_ids: every distinct run_id that reaffirmed this row, so anatomy.made_of
+--     can still exclude those graph nodes after a Redis flush.
 -- Apply before restarting orion-sql-writer and orion-hub.
 -- Apply (the post-pull rebuild applies it automatically: additive DDL only):
 --   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
@@ -14,3 +16,4 @@
 ALTER TABLE self_concept_history ADD COLUMN IF NOT EXISTS reaffirmed_at timestamptz;
 ALTER TABLE self_concept_history ADD COLUMN IF NOT EXISTS reaffirmed_count integer;
 ALTER TABLE self_concept_history ADD COLUMN IF NOT EXISTS reaffirmed_run_id text;
+ALTER TABLE self_concept_history ADD COLUMN IF NOT EXISTS reaffirmed_run_ids text[];

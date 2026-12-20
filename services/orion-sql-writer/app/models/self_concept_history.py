@@ -27,6 +27,8 @@ class SelfConceptHistorySQL(Base):
     reaffirmed_at = Column(DateTime(timezone=True), nullable=True)
     reaffirmed_count = Column(Integer, nullable=True)
     reaffirmed_run_id = Column(Text, nullable=True)
+    # reaffirmed_run_ids (text[]) is written by Hub's raw UPDATE, not by this insert model.
+    # The sqlite write-path tests create this table from the model, and ARRAY is Postgres-only.
 
     __table_args__ = (
         Index("idx_self_concept_history_created_at", "created_at"),

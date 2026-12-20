@@ -141,8 +141,10 @@ def test_material_freshness_queries_exclude_always_on_chat_and_choices() -> None
     assert "concept_id = 'self:definition'" in REAFFIRM_SELF_DEFINITION_SQL
     assert "change_note IS NOT NULL" in REAFFIRM_SELF_DEFINITION_SQL
     assert "ORDER BY created_at DESC LIMIT 1" in REAFFIRM_SELF_DEFINITION_SQL
-    # Exclusion query also selects reaffirmed_run_id so Redis flushes don't leak Row 3 graph nodes.
+    # Exclusion query keeps every reaffirming run_id so a Redis flush cannot leak older nodes.
     assert "reaffirmed_run_id" in SELF_NOW_ENTRY_IDS_SQL
+    assert "reaffirmed_run_ids" in SELF_NOW_ENTRY_IDS_SQL
+    assert "array_append" in REAFFIRM_SELF_DEFINITION_SQL
 
 
 def test_self_now_row_last_checked_at_advances_with_reaffirmed_at() -> None:

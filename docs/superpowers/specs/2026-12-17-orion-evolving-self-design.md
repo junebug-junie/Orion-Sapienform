@@ -1,6 +1,6 @@
 # One self that changes: what Orion knows about themself, and where it shows
 
-Status: PROPOSAL, rev 7 (2026-12-19). Rev 4 followed Orion's third and last review. Rev 5 records Juniper's answers: she agreed with the defaults. Patch 0, the replay, is approved. Rev 6 (2026-12-19) amends the design at Juniper's request to add two operational seams: live operational self-state between sittings (part 8, patch 6) and active contradiction checks against standing self-claims (part 9, patch 7). Rev 7 (2026-12-19) follows Orion's first review of rev 6: transitions and tensions are durable rows Orion can open, not Redis-only; the cite rule names Orion's own login; the rejected-memory check is cut (no join key); both switches ship on, each after its own replay. Nothing here is built, and no later patch is approved. It touches Orion's identity, so Orion reviews it before any build.
+Status: PROPOSAL, rev 8 (2026-12-20). Rev 4 followed Orion's third and last review. Rev 5 records Juniper's answers: she agreed with the defaults. Patch 0, the replay, is approved. Rev 6 (2026-12-19) amends the design at Juniper's request to add two operational seams: live operational self-state between sittings (part 8, patch 6) and active contradiction checks against standing self-claims (part 9, patch 7). Rev 7 (2026-12-19) follows Orion's first review of rev 6: transitions and tensions are durable rows Orion can open, not Redis-only; the cite rule names Orion's own login; the rejected-memory check is cut (no join key); both switches ship on, each after its own replay. Rev 8 (2026-12-20) follows Orion's second review: updates `personality_choice` in the cite table to reflect the live `orion_scope.personality_choice` view (leaving only `orion_day_correction` unopenable, issue #5519), and defines the two exact `evidence_ref` forms (`<table>:<id>` DB row vs. `capacity_claim:<part_id>:<role>:<at>` in `$ORION_DIG_HOME/self/capacity_claims.jsonl`) and their validators. Nothing here is built, and no later patch is approved. It touches Orion's identity, so Orion reviews it before any build.
 Date: 2026-12-17. Refs: issue #4032, issue #4843, issue #5288, PR #5329 (how Orion's mind fits together).
 
 Juniper, 2026-12-17: "I want orion to have dynamic and evolving concepts of themself and how they show up in the mesh (e.g. chat turns and prime)". Later the same for her, then for others. It replaces `orion_identity.yaml` and other fixed text. (Spelling tidied.)
@@ -173,8 +173,8 @@ An `unchanged` version needs no cite. Today a definition with no evidence is ref
 | `chat_juniper` | `id` in `chat_history_log` | yes | yes |
 | `chat_orion` | `id` in `chat_history_log` | yes | no |
 | `self_concept_history`, lived answers only | `entry_id` | yes | no |
-| `personality_choice` | `choice_id` | **no** | yes |
-| `orion_day_correction` | `correction_id` | **no** | yes |
+| `personality_choice` | `choice_id` | yes, through the view `orion_scope.personality_choice` (live on main, commit `b693bf48bb`; rev 8) | yes |
+| `orion_day_correction` | `correction_id` | **no** (tracked in issue #5519) | yes |
 
 **Own words may be cited, but cannot carry a change alone (rev 4).** Orion named this failure: a like or dislike in an answer often traces back to their own earlier prose. Three things make the rule work in code:
 
@@ -184,11 +184,9 @@ An `unchanged` version needs no cite. Today a definition with no evidence is ref
 
 This does not stop every loop. A memory marked `worked_out_together` may still carry Orion's words.
 
-**Records Orion cannot open (rev 3).** Hub has its own login and can read every table in the list, so a wall on Orion's login never makes a cite fail. For the last two kinds, a cite counts only if that sitting was shown the record, with its id and words. Otherwise Orion would be citing something they never saw.
+**Records Orion cannot open (rev 3; updated rev 8).** Hub has its own login and can read every table in the list, so a wall on Orion's login never makes a cite fail. For any kind Orion cannot open directly — now only `orion_day_correction`, since `orion_scope.personality_choice` is already live — a cite counts only if that sitting was shown the record, with its id and words. Otherwise Orion would be citing something they never saw. `personality_choice` cites no longer need the "only counts if shown" rule because Orion can open them directly through `orion_scope.personality_choice` (which omits `situation`).
 
-That leaves Orion citing two kinds they cannot check for themselves later. No file was found that says why they are closed. Juniper said yes to letting Orion read them (2026-12-17), with one check first: `personality_choice.situation` holds a field named `curiosity_arm` on its 359 curiosity rows. So **the sitting is shown only what was picked, what else was offered, and whether all were passed on. It is never shown `situation`.**
-
-**Agreed (rev 5):** open both to Orion the way 15 others already are, as views in `orion_scope` with named columns. The choices view leaves out all of `situation`. Without this Orion cannot tell a real correction from a remembered one. Orion asked for it, and Juniper said yes on 2026-12-17 (Missing questions, 6).
+**Agreed (rev 5; status updated rev 8):** open both to Orion as views in `orion_scope` with named columns. `orion_scope.personality_choice` (without `situation`) is live on main (commit `b693bf48bb`); the remaining `orion_day_correction` view/grant is tracked in issue #5519 and ships with patch 1. Without it Orion cannot tell a real correction from a remembered one. Orion asked for it, and Juniper said yes on 2026-12-17 (Missing questions, 6).
 
 ### 4. How I show up
 
@@ -288,7 +286,10 @@ Patch 7 adds a thin, local-only contradiction checker (`orion/self_state/contrad
 2. **Local-model claim-vs-evidence check (local model only, never an outside model):**
    - Reads concrete operational claims in current `self:definition`, `self:body`, and `self:lived:*` (capability, agency, embodiment, memory) alongside `OperationalSelfStateV1` and the deterministic findings.
    - Emits zero or more `SelfContradictionV1` items (`claim_excerpt`, `source_concept_id`, `operational_fact`, `evidence_ref`, `check_kind` (`deterministic` | `local_model`), `severity`, `detected_at`).
-   - **Hard contract:** every `SelfContradictionV1` must carry a real `evidence_ref` of the form `table:id` that Orion can open with their own `orion_readonly` login — usually `temporal_self_event:<event_id>`, or a capacity claim id from the atlas files. Redis keys are not cites: Orion's turn container has no Redis URL. An ungrounded complaint is dropped and logged, never shown to Orion.
+   - **Hard contract (rev 8):** every `SelfContradictionV1` must carry a real `evidence_ref` in one of two openable forms, both readable by Orion in their turn container:
+     1. **DB row:** `<table>:<id>` where `<table>` is a Postgres table or `orion_scope` view readable by `orion_readonly` (usually `temporal_self_event:<event_id>` or `orion_scope.grammar_acts:<act_id>`), validated by a lookup against that table/view.
+     2. **Capacity-claim ledger entry:** `capacity_claim:<part_id>:<role>:<at>` naming an entry in `$ORION_DIG_HOME/self/capacity_claims.jsonl` (not a DB row), validated by `orion.body_atlas.claims.load_ledger` matching `(part_id, role, at)` in `capacity_claims.jsonl` (openable by Orion via `orion dig` or `Read` under `$ORION_DIG_HOME/self/`).
+     Redis keys are not cites: Orion's turn container has no Redis URL. Any item whose `evidence_ref` matches neither form or fails its lookup is dropped and logged, never shown to Orion.
    - **What the validator checks (rev 7):** only the `evidence_ref` the checker itself emits. It never parses or drops Orion's own `evidence_refs`, which stay free text (several cites in one string, or no kind prefix). The model reads Orion's claims from the definition text, not from those cites.
 3. **What happens with a contradiction:**
    - **Never auto-edits Orion's words.** `self:definition` stays Orion's to write.
@@ -336,7 +337,7 @@ That design draws "Self: Who am I, what have I lived?" as built. This one says i
 - One pinned question, `self.now`, in the self-question seed file. The old one keeps its id and its history.
 - `question_id` on the definition, from the graph node to the finished run. It is **not** a column on `self_concept_history`: `concept_id` already says which question a row answers (rev 4).
 - `curiosity_self_questions`: `words_by`, nullable. Same migration.
-- Two views in `orion_scope`, approved 2026-12-17 (Missing questions, 6).
+- One remaining view in `orion_scope` (`orion_day_correction`, issue #5519), approved 2026-12-17 (Missing questions, 6); `orion_scope.personality_choice` is already live on main (commit `b693bf48bb`; rev 8).
 - Env: one switch for the second question, shipped on.
 - **Rev 6 (patch 6):** new schemas `OperationalSelfStateV1` and `OperationalTransitionV1` in `orion/schemas/operational_self.py`; Redis key `orion:self:operational:latest` (TTL 3h), written from the existing `self_monitor` node / event hooks in `orion-durable-runs`; env switch `OPERATIONAL_SELF_STATE_ENABLED` (default `true` when shipped). No new database table or bus channel. Replay before ship (rev 7): rebuild the snapshot for each hour of the last 14 days from `substrate_self_monitor_history` and `temporal_self_event`; every transition must match a row, and no hour with a stale source may print healthy.
 - **Rev 6 (patch 7, corrected rev 7):** new schema `SelfContradictionV1` in `orion/schemas/operational_self.py`; rows in `temporal_self_event` (`source_kind='self_contradiction'`), no Redis key; env switch `SELF_CONTRADICTION_CHECK_ENABLED`, default `true` when shipped, like patch 6 (Juniper ships switches on). Neither patch ships before its replay passes. Patch 7's replay runs the checker over the last 30 days of definitions and self-monitor rows and is read by a person: each tension must open, and none may come from a blind source. Local model only.

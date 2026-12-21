@@ -21,7 +21,7 @@ This finishes the camera-naming grant follow-up under the `orion_readonly` blind
 
 ## What this changes
 
-After this merges, the live blind gate (`scripts/check_orion_readonly_blind_live.py`, run on deploys and every two hours by cron) requires `orion_scope.vision_naming_answer` to remain readable by `orion_readonly` and fails with `grant_missing` if it is dropped or revoked. It also adds the grant file to the copy-paste `APPLY` helper line and verifies the drop-detection path against real Postgres in CI (`orion_readonly blind-arm guard`).
+After this merges, the live blind gate (`scripts/check_orion_readonly_blind_live.py`, run on deploys and every two hours by cron) requires `orion_scope.vision_naming_answer` to remain readable by `orion_readonly` and reports `grant_missing` if it is dropped or revoked. It only reports: a deploy goes on either way. It also adds the grant file to the copy-paste `APPLY` helper line and verifies the drop-detection path against real Postgres in CI (`orion_readonly blind-arm guard`).
 
 ## What this does not do
 
@@ -36,7 +36,7 @@ This does not change the columns or filter of `orion_scope.vision_naming_answer`
 
 ## Outcome moved
 
-Closes the silent-drop window on `orion_scope.vision_naming_answer`: any later revoke or view drop now fails the deploy and between-deploy blind gate with `grant_missing`.
+Closes the silent-drop window on `orion_scope.vision_naming_answer`: any later revoke or view drop now makes the blind gate report `grant_missing`, on deploys and between them. Nothing is blocked: the deploy proceeds (`check_blind_gate` in `scripts/rebuild_services_from_git_diff.sh` never fails the run, and `ORION_POST_PULL_BLIND_GATE=0` turns that step off). The effect is a recorded `BLIND_GATE failed` line, plus an alert at session start from `scripts/check_rebuild_log.py` once the last two `BLIND_GATE` lines failed with the same `reason=`. A deploy's line goes to `~/.orion/post_pull_rebuild.log`. The two-hour cron's line goes there and to `logs/orion-readonly-blind-gate.log`.
 
 ## Current architecture
 
@@ -130,7 +130,7 @@ No restart required.
 
 ## PR link
 
-(added after `gh pr create`)
+https://github.com/junebug-junie/Orion-Sapienform/pull/5586
 
 ## Orion review round 1 (keep-up run, 2026-12-20)
 
@@ -148,3 +148,7 @@ No restart required.
 - A failed `--line` carries `kinds=a,b`, so a `naming_view` finding shows even when another kind is first.
 - `scripts/run_orion_readonly_blind_between_deploys.py` also prints its BLIND_GATE line to stdout. The cron appends stdout to `logs/orion-readonly-blind-gate.log` in the primary checkout, the file Orion's container can read (issue #4720). Until now that file stayed empty.
 - Tests: `test_a_failing_choice_read_does_not_skip_the_naming_check`, `test_a_timeout_reports_its_length_not_the_docker_command`, `test_the_runner_also_prints_its_line_for_the_cron_log`.
+
+## Orion's review round 3 (keep-up run, 2026-12-21)
+
+- "Outcome moved" and "What this changes" said or implied that a lost grant fails the deploy. It does not. Both now say the gate reports `grant_missing`, the deploy proceeds, and what the effect is. The PR description has the same correction.

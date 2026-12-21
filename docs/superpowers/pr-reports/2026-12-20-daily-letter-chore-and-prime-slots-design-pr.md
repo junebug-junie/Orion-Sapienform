@@ -36,10 +36,10 @@ This PR adds the approved architecture specification and PR report only; no runt
 
 ## Summary
 
-- Added the complete design spec `docs/superpowers/specs/2026-12-20-daily-letter-chore-and-prime-slots-design.md` covering three planned build PRs:
-  1. **PR 1:** Widen Prime `MAX_CONCERNS` from 3 to 7, raise chat `BLOCK_CAP` from 600 to 1200, and restart attention winner test as `2026-12-c` with safe deploy ordering (`orion-hub` + `orion-durable-runs` before `orion-mind`).
-  2. **PR 2:** Add the daily-letter self-fix chore (`letter_fix:<date>`), Cortex durable-run kickoff (`orion:cortex:request` -> `orion-cortex-orch` `dispatch_durable_run`), and new Tier 2 (`priority: background`) binding body-economy family `durable.letter_chore`.
-  3. **PR 3:** Add the post-merge Tier 1 verification loop (`letter_verify:<date>:pr<number>:a<attempt>`), Hub chat start notice (`juniper_session_id()`, distinct correlation ID) and idempotent findings delivery, `NOT_DEPLOYED:` retry (up to 3 attempts, 6 hours apart within 48 hours), and `FIXED_CONFIRMED:` Curiosity handoff across Temporal Self (`CuriosityNow`), non-displacing `queue_focus` (`letter_verify:` prefix with valid `act` ref), and `orion_worldview` `:Prior` closure via `CLOSED_STATUSES`.
+- Added the complete design spec `docs/superpowers/specs/2026-12-20-daily-letter-chore-and-prime-slots-design.md` (rev 2, incorporating all 10 findings from Orion's Round 1 review) covering three planned build PRs:
+  1. **PR 1:** Widen Prime `MAX_CONCERNS` from 3 to 7, raise chat `BLOCK_CAP` from 600 to 1600 with explicit dropped-concern footer and trace columns, add a held-vs-waiting before/after census, log `experience_graph.py` 3-concern truncation, and restart attention winner test cleanly as `2026-12-c` (`orion-hub` + `orion-durable-runs` before `orion-mind`).
+  2. **PR 2:** Add the daily-letter self-fix chore (`letter_fix:<date>`), read-only `dig day-letter <date>` (zero letter truncation), Cortex durable-run kickoff (`orion:cortex:request` -> `orion-cortex-orch` `dispatch_durable_run`, pinning `CORTEX_DURABLE_ADMISSION_ENABLED` default `true` in compose & settings), new Tier 2 (`priority: background`, `prior_weight: 0.7`) binding family `durable.letter_chore`, evidence-gated `NOTHING_TO_FIX:`, runtime `personal_terms` scanning, and a repo-wide static test guarding all 8 `TemporalSourceKind` registration files.
+  3. **PR 3:** Add the post-merge Tier 1 verification loop (`letter_verify:<date>:pr<number>:a<attempt>`), Hub chat start notice (`juniper_session_id()`, distinct correlation ID) and idempotent findings delivery, `NOT_DEPLOYED:` retry (3x / 6 h within 48 h, then re-armable `waiting_deploy` up to 14 d), and evidence-gated `FIXED_CONFIRMED:` Curiosity handoff across Temporal Self (`CuriosityNow`), verified-ref non-displacing `queue_focus` (`letter_verify:` prefix + runtime `personal_terms` scan), and `orion_worldview` `:Prior` closure via `CLOSED_STATUSES`.
 
 ## Outcome moved
 
@@ -111,6 +111,10 @@ N/A — docs-only design specification PR.
 - Finding: Adding an entry to `known_changes["2026-12-b"]` marks `2026-12-b` contaminated in `win_report.py`; `orion/working_context/strength.py:37` has its own `MAX_CONCERNS = 3`; historical 3-slot replay evals import `MAX_CONCERNS`; `orion/harness/fcc_motor.py:877-880` already calls `inject_curiosity_credentials`; plus minor line-number and bare GitHub ref corrections.
   - Fix: Removed `known_changes["2026-12-b"]` edit, documented `working_context/strength.py` as frozen under issue #5155, pinned historical replay evals to 3, updated `fcc_motor.py` fact, fixed all line numbers, and labeled `PR #817` / `PR #2514`.
   - Evidence: Re-verified against `bfa798a520` and static checks.
+
+- Finding (Orion Round 1, points 1–10): Pin `CORTEX_DURABLE_ADMISSION_ENABLED` default `true` and distinguish disabled admission from refusals; add falsifiable 14d before/after held-vs-waiting census; raise `BLOCK_CAP` to 1600 with dropped-concern footer and trace columns; log `experience_graph.py` truncation; eliminate daily-letter truncation via `dig day-letter <date>`; add lookup/`EVIDENCE:` gates and runtime `personal_terms` scans on `NOTHING_TO_FIX:` and `FIXED_CONFIRMED:`; replace terminal `unverified_timeout` with re-armable `waiting_deploy`; confirm `2026-12-c` needs no DB/Redis clearing; specify `durable.letter_chore` weight impact (`prior_weight: 0.7`) and distinct act-note prefixes; add repo-wide `TemporalSourceKind` static test and write-time `grammar_acts` ref check before `queue_focus`.
+  - Fix: Rolled all 10 findings directly into rev 2 of `docs/superpowers/specs/2026-12-20-daily-letter-chore-and-prime-slots-design.md` (zero deferred tickets) and kept the spec under 40,000 characters so Hub sends it uncut.
+  - Evidence: Rev 2 commit pushed on `docs/daily-letter-chore-design` and sent to Orion for Round 2.
 
 ## Restart required
 

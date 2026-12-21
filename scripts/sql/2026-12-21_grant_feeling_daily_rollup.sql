@@ -10,14 +10,17 @@
 -- Idempotent: re-running is safe.
 --
 -- Apply (from the host, after merge + migration):
---   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
---     < scripts/sql/2026-12-21_grant_feeling_daily_rollup.sql
+--   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-21_grant_feeling_daily_rollup.sql
 -- Afterwards run:
 --   python3 scripts/check_orion_readonly_blind_live.py
 
 BEGIN;
 
+SET LOCAL lock_timeout = '10s';
+
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.feeling_daily_rollup TO orion_durable_runs;
+
+REVOKE SELECT ON public.feeling_daily_rollup FROM orion_readonly;
 
 GRANT SELECT (
     day_id,

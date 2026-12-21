@@ -41,7 +41,7 @@ RETIRE_LOOKBACK_DAYS = 31
 CARRIED_KEYS = ("regulation", "last_inputs", "last_juniper_turn_at", "immune", "strain_causes_seen",
                 "strain_row_at", "strain_causes_now", "physiology_at", "physiology_prices",
                 "binding_episodes", "self_monitor_at", "self_monitor",
-                "feeling_news", "feeling_arousal_failures", "feeling_rollup")
+                "feeling_news", "feeling_arousal_failures")
 
 
 def day_id_for(at: datetime, tz: ZoneInfo) -> str:

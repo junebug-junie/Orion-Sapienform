@@ -250,7 +250,8 @@ def _tick(driver: TemporalSelfDriver) -> dict[str, Any]:
 
 def test_feeling_node_placement_and_carried_keys():
     assert NODES.index("self_monitor") < NODES.index("feeling") < NODES.index("chronicle")
-    assert {"feeling_news", "feeling_arousal_failures", "feeling_rollup"} <= set(CARRIED_KEYS)
+    assert {"feeling_news", "feeling_arousal_failures"} <= set(CARRIED_KEYS)
+    assert "feeling_rollup" not in CARRIED_KEYS  # Postgres holds authoritative daily rollup via atomic delta upsert
 
 
 # --- 2. Canonical arousal reader, ref opening, and stale -> unknown (no DB fallback) ------------
@@ -1075,16 +1076,18 @@ def test_commit_window_reconcile_after_long_outage_emits_legitimate_new_transiti
 
 
 def test_daily_rollup_distinguishes_calm_day_from_broken_day_and_survives_cold_restart():
-    """Quiet calm day vs broken/unknown day produce distinct Postgres rollup rows, cold restart
-    restores today's counts without zeroing, and midnight rolls over cleanly."""
+    """Quiet calm day vs broken/unknown day produce distinct Postgres rollup rows via atomic delta
+    upsert; cold restart continues counting without zeroing, and midnight rolls over cleanly."""
     rollups_by_day: dict[str, feeling_store.FeelingDailyRollup] = {}
 
     async def load_rollup(day_id: str):
         return rollups_by_day.get(day_id, feeling_store.empty_daily_rollup(day_id))
 
-    async def record_rollup(rollup: feeling_store.FeelingDailyRollup) -> bool:
-        rollups_by_day[rollup.day_id] = rollup
-        return True
+    async def record_rollup(delta: feeling_store.FeelingDailyRollup, arousal_read_failed: bool) -> int:
+        prev = rollups_by_day.get(delta.day_id, feeling_store.empty_daily_rollup(delta.day_id))
+        merged = feeling_store.merge_daily_rollups(prev, delta, arousal_read_failed=arousal_read_failed)
+        rollups_by_day[delta.day_id] = merged
+        return merged.ticks_evaluated
 
     # 1. Quiet calm day: 2 ticks evaluated, 0 transitions, relational/capability empty, relief unread.
     w = _FeelingWorld()
@@ -1105,14 +1108,15 @@ def test_daily_rollup_distinguishes_calm_day_from_broken_day_and_survives_cold_r
     assert r.per_source_unread_ticks["relief"] == 2
     assert "region" not in json.dumps(feeling_store.serialize_daily_rollup(r))
 
-    # 2. Cold restart (empty checkpoint) on the SAME day restores ticks_evaluated=2 and increments to 3.
+    # 2. Cold restart (empty checkpoint) on the SAME day merges atomically -> ticks_evaluated == 3.
     w.now += timedelta(seconds=120)
     d_cold = _driver(w, InMemorySaver(), load_feeling_rollup=load_rollup, record_feeling_rollup=record_rollup)
     out3 = _tick(d_cold)
     assert out3["feeling"]["ticks_today"] == 3
     assert rollups_by_day["2026-12-21"].ticks_evaluated == 3
 
-    # 3. Broken/unknown ticks on the next Denver day: clearly marked unknown + arousal failures!
+    # 3. Broken/unknown ticks on the next Denver day: clearly marked unknown + arousal failures,
+    #    and a subsequent cold restart on that zero-transition day restores arousal_read_failures_today!
     w.now = datetime(2026, 12, 22, 18, 0, tzinfo=timezone.utc)  # 11:00 Denver on 2026-12-22
     w.auto_refresh_arousal = False
     w.redis.store.clear()
@@ -1126,52 +1130,140 @@ def test_daily_rollup_distinguishes_calm_day_from_broken_day_and_survives_cold_r
     assert r_next.per_source_unread_ticks["homeostatic_velocity"] == 1
     assert r_next.per_source_unread_ticks["embodied"] == 1
     assert r_next.transitions_emitted == 0
+    # Cold restart on 2026-12-22 restores failures_base=1 from feeling_daily_rollup -> 2nd failure == 2.
+    w.now += timedelta(seconds=120)
+    out_cold_next = _tick(_driver(w, InMemorySaver(), load_feeling_rollup=load_rollup, record_feeling_rollup=record_rollup))
+    assert out_cold_next["feeling"]["arousal_read_failures_today"] == 2
+    assert rollups_by_day["2026-12-22"].arousal_read_failures_today == 2
+    assert rollups_by_day["2026-12-22"].ticks_evaluated == 2
     # Previous day's counts stayed intact.
     assert rollups_by_day["2026-12-21"].ticks_evaluated == 3
 
 
-def test_daily_rollup_fail_closed_on_read_error_and_isolated_on_write_error():
-    """Cold-restart rollup read error must not overwrite DB with zeroed counts; write failure warns
-    only and never breaks feeling or regulate."""
-    writes: list[feeling_store.FeelingDailyRollup] = []
+def test_daily_rollup_never_rewinds_on_commit_window_crash_and_counts_seed_failed_arousal_failures():
+    """Review M2 & M3: atomic delta upsert never rewinds transitions_emitted on a stale-checkpoint
+    reconcile, and a seed_failed tick with arousal_read_failed still increments rollup failures."""
+    rollups_by_day: dict[str, feeling_store.FeelingDailyRollup] = {}
 
-    async def fail_load(day_id: str):
-        return None
+    async def load_rollup(day_id: str):
+        return rollups_by_day.get(day_id, feeling_store.empty_daily_rollup(day_id))
 
-    async def ok_load(day_id: str):
-        return feeling_store.empty_daily_rollup(day_id)
-
-    async def fail_record(rollup: feeling_store.FeelingDailyRollup) -> bool:
-        return False
-
-    async def ok_record(rollup: feeling_store.FeelingDailyRollup) -> bool:
-        writes.append(rollup)
-        return True
+    async def record_rollup(delta: feeling_store.FeelingDailyRollup, arousal_read_failed: bool) -> int:
+        prev = rollups_by_day.get(delta.day_id, feeling_store.empty_daily_rollup(delta.day_id))
+        merged = feeling_store.merge_daily_rollups(prev, delta, arousal_read_failed=arousal_read_failed)
+        rollups_by_day[delta.day_id] = merged
+        return merged.ticks_evaluated
 
     w = _FeelingWorld()
-    out_read_fail = _tick(_driver(w, InMemorySaver(), load_feeling_rollup=fail_load, record_feeling_rollup=ok_record))
-    assert "feeling_rollup_read_failed" in out_read_fail["warnings"]
-    assert writes == []  # did NOT overwrite Postgres with zeroed rollup
-    assert out_read_fail.get("feeling_rollup") is None
-    assert out_read_fail["regulation"]["arousal"]["arousal_level"] == "idle"
+    saver_pre_crash = InMemorySaver()
+    # Tick 0 (calm) commits checkpoint with events_today=0.
+    _tick(_driver(w, saver_pre_crash, load_feeling_rollup=load_rollup, record_feeling_rollup=record_rollup))
+    assert rollups_by_day["2026-12-21"].ticks_evaluated == 1
+    assert rollups_by_day["2026-12-21"].transitions_emitted == 0
+
+    # Tick 1 emits onset and writes rollup (ticks=2, transitions_emitted=1), then crashes before checkpoint commit.
+    w.now += timedelta(seconds=120)
+    w.prev_horizon, w.cur_horizon = 0.05, 0.70
+    _tick(_driver(w, InMemorySaver(), load_feeling_rollup=load_rollup, record_feeling_rollup=record_rollup))
+    assert rollups_by_day["2026-12-21"].ticks_evaluated == 2
+    assert rollups_by_day["2026-12-21"].transitions_emitted == 1
+
+    # Tick 2 resumes from stale saver_pre_crash -> reconciles onset (no duplicate), atomic rollup adds +1 tick
+    # and NEVER rewinds transitions_emitted back to 0!
+    w.now += timedelta(seconds=120)
+    _tick(_driver(w, saver_pre_crash, load_feeling_rollup=load_rollup, record_feeling_rollup=record_rollup))
+    assert rollups_by_day["2026-12-21"].ticks_evaluated == 3
+    assert rollups_by_day["2026-12-21"].transitions_emitted == 1
+
+    # Review M3: cold restart where load_feeling_seed fails (seed_failed=True) AND Redis arousal fails ->
+    # rollup still records +1 tick and +1 arousal_read_failures_today!
+    async def fail_seed(_now: datetime):
+        return None
 
     w.now += timedelta(seconds=120)
-    out_write_fail = _tick(_driver(w, InMemorySaver(), load_feeling_rollup=ok_load, record_feeling_rollup=fail_record))
-    assert "feeling_rollup_write_failed" in out_write_fail["warnings"]
-    assert out_write_fail["feeling"]["ticks_today"] == 1
-    assert out_write_fail["regulation"]["arousal"]["arousal_level"] == "idle"
+    w.auto_refresh_arousal = False
+    w.redis.store.clear()
+    out_seed_fail = _tick(
+        _driver(
+            w,
+            InMemorySaver(),
+            load_feeling_seed=fail_seed,
+            load_feeling_rollup=load_rollup,
+            record_feeling_rollup=record_rollup,
+        )
+    )
+    assert "feeling_seed_read_failed" in out_seed_fail["warnings"]
+    assert rollups_by_day["2026-12-21"].ticks_evaluated == 4
+    assert rollups_by_day["2026-12-21"].arousal_read_failures_today == 1
 
 
-def test_daily_rollup_store_sql_round_trip_and_migration_contract():
-    """Verify load_daily_rollup + record_daily_rollup SQL execution, plus migration/grant/writer files."""
-    r = feeling_store.empty_daily_rollup("2026-12-21")
+def test_daily_rollup_tracks_suppressions_and_isolates_read_write_exceptions():
+    """Review m4 & m7: end-to-end gap/cap suppression deltas and raising load/record callbacks never
+    break feeling or regulate."""
+    rollups_by_day: dict[str, feeling_store.FeelingDailyRollup] = {}
+
+    async def load_rollup(day_id: str):
+        return rollups_by_day.get(day_id, feeling_store.empty_daily_rollup(day_id))
+
+    async def record_rollup(delta: feeling_store.FeelingDailyRollup, arousal_read_failed: bool) -> int:
+        prev = rollups_by_day.get(delta.day_id, feeling_store.empty_daily_rollup(delta.day_id))
+        merged = feeling_store.merge_daily_rollups(prev, delta, arousal_read_failed=arousal_read_failed)
+        rollups_by_day[delta.day_id] = merged
+        return merged.ticks_evaluated
+
+    # Gap suppression end-to-end: onset at T0, then sharp valence_up 2 min later (<30 min min_gap) -> suppressed_by_gap=1.
+    w = _FeelingWorld()
+    w.prev_horizon, w.cur_horizon = 0.05, 0.70
+    cfg_tight = FeelingNewsConfig(min_gap=timedelta(minutes=30), max_events_per_day=1, reserved_for_news=0)
+    d = _driver(w, InMemorySaver(), feeling_news_config=cfg_tight, load_feeling_rollup=load_rollup, record_feeling_rollup=record_rollup)
+    _tick(d)
+    assert rollups_by_day["2026-12-21"].transitions_emitted == 1
+    w.now += timedelta(minutes=2)
+    w.prev_horizon, w.cur_horizon = 0.80, 0.15
+    _tick(d)
+    assert rollups_by_day["2026-12-21"].suppressed_by_gap == 1
+    # After min_gap passes (35 min), daily cap (1) blocks it -> suppressed_by_cap=1.
+    w.now += timedelta(minutes=35)
+    _tick(d)
+    assert rollups_by_day["2026-12-21"].suppressed_by_cap == 1
+
+    # Raising load_feeling_rollup and failing/raising record_feeling_rollup never abort feeling or regulate.
+    async def raising_load(_day_id: str):
+        raise RuntimeError("boom on load")
+
+    async def raising_record(_delta: feeling_store.FeelingDailyRollup, _failed: bool):
+        raise RuntimeError("boom on write")
+
+    w2 = _FeelingWorld()
+    out_err = _tick(_driver(w2, InMemorySaver(), load_feeling_rollup=raising_load, record_feeling_rollup=raising_record))
+    assert "feeling_rollup_read_failed" in out_err["warnings"]
+    assert "feeling_rollup_write_failed" in out_err["warnings"]
+    assert out_err["feeling"]["error"] is None
+    assert out_err["regulation"]["arousal"]["arousal_level"] == "idle"
+
+
+def test_daily_rollup_store_sql_round_trip_and_migration_grant_column_parity():
+    """Verify load_daily_rollup + record_daily_rollup SQL execution with real psycopg3 date/datetime
+    types, plus exact 1-to-1 column parity and zero blind-arm columns between migration and grant SQL."""
+    from datetime import date as py_date
+    import re
+    from orion.dream.introspect_sql import BLIND_FORBIDDEN_COLUMNS
+
     w = _FeelingWorld()
     _tick(_driver(w))
     r2 = feeling_store.advance_daily_rollup(
-        r, w.projected_frames[-1], delta_gap=2, delta_cap=1, emitted_transition=True, elapsed_ms=145.5, now=T0
+        feeling_store.empty_daily_rollup("2026-12-21"),
+        w.projected_frames[-1],
+        delta_gap=2,
+        delta_cap=1,
+        emitted_transition=True,
+        elapsed_ms=145.5,
+        now=T0,
     )
     assert r2.ticks_evaluated == 1 and r2.suppressed_by_gap == 2 and r2.suppressed_by_cap == 1
     assert r2.transitions_emitted == 1 and r2.last_elapsed_ms == 145.5
+    # datetime passed as day_id must be rejected cleanly by deserialize_daily_rollup.
+    assert feeling_store.deserialize_daily_rollup({"day_id": T0}) is None
 
     class _RollupPool:
         def __init__(self, rows: list[dict[str, Any]], fail: bool = False) -> None:
@@ -1206,32 +1298,41 @@ def test_daily_rollup_store_sql_round_trip_and_migration_contract():
 
                     class _Cur:
                         async def fetchall(self_inner):
+                            if "returning ticks_evaluated" in sql.lower():
+                                return [{"ticks_evaluated": 7}]
                             return list(outer.rows)
 
                     return _Cur()
 
             return _Conn()
 
-    ok_pool = _RollupPool(rows=[feeling_store.serialize_daily_rollup(r2)])
+    # Real psycopg3 row shape: datetime.date for day_id, datetime.datetime for last_tick_at.
+    pg_row = {**feeling_store.serialize_daily_rollup(r2), "day_id": py_date(2026, 12, 21), "last_tick_at": T0}
+    ok_pool = _RollupPool(rows=[pg_row])
     loaded = asyncio.run(feeling_store.load_daily_rollup(ok_pool, "2026-12-21"))
     assert loaded == r2
-    assert asyncio.run(feeling_store.record_daily_rollup(ok_pool, r2)) is True
-    assert any("INSERT INTO feeling_daily_rollup" in s for s in ok_pool.sqls)
+    assert asyncio.run(feeling_store.record_daily_rollup(ok_pool, r2)) == 7
+    assert any("feeling_daily_rollup.ticks_evaluated + EXCLUDED.ticks_evaluated" in s for s in ok_pool.sqls)
     assert any("DELETE FROM feeling_daily_rollup" in s for s in ok_pool.sqls)
 
     empty_pool = _RollupPool(rows=[])
-    fresh = asyncio.run(feeling_store.load_daily_rollup(empty_pool, "2026-12-21"))
-    assert fresh == feeling_store.empty_daily_rollup("2026-12-21")
+    assert asyncio.run(feeling_store.load_daily_rollup(empty_pool, "2026-12-21")) == feeling_store.empty_daily_rollup("2026-12-21")
 
     err_pool = _RollupPool(rows=[], fail=True)
     assert asyncio.run(feeling_store.load_daily_rollup(err_pool, "2026-12-21")) is None
-    assert asyncio.run(feeling_store.record_daily_rollup(err_pool, r2)) is False
+    assert asyncio.run(feeling_store.record_daily_rollup(err_pool, r2)) is None
 
-    # Migration + grant + writer registry files exist and stay aligned (zero region column).
+    # Exact 1-to-1 column parity between migration and grant SQL + zero blind-arm or region columns.
     mig = (REPO_ROOT / "services/orion-sql-db/manual_migration_feeling_daily_rollup_v1.sql").read_text(encoding="utf-8")
     grant = (REPO_ROOT / "scripts/sql/2026-12-21_grant_feeling_daily_rollup.sql").read_text(encoding="utf-8")
     assert "ORION-MIGRATION-REQUIRED-BY: orion-durable-runs" in mig
-    assert "CREATE TABLE IF NOT EXISTS feeling_daily_rollup" in mig
-    assert "TO orion_durable_runs" in grant and "TO orion_readonly" in grant
-    assert "GRANT SELECT (" in grant  # explicit column-named grant per access.md
+    assert "SET LOCAL lock_timeout = '10s';" in grant
+    assert "REVOKE SELECT ON public.feeling_daily_rollup FROM orion_readonly;" in grant
+    mig_cols = re.findall(r"^\s{4}([a-z_]+)\s+(?:date|integer|jsonb|timestamptz|text|double precision)\b", mig, re.M)
+    grant_block = re.search(r"GRANT SELECT \((.*?)\) ON public\.feeling_daily_rollup TO orion_readonly;", grant, re.S)
+    assert grant_block is not None
+    grant_cols = [c.strip().rstrip(",") for c in grant_block.group(1).splitlines() if c.strip()]
+    assert mig_cols == grant_cols and len(mig_cols) == 20
+    assert "region" not in mig_cols
+    assert not (set(mig_cols) & set(BLIND_FORBIDDEN_COLUMNS))
 

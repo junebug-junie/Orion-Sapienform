@@ -570,10 +570,11 @@ def _build_feeling() -> dict:
     async def load_feeling_rollup(day_id: str):
         return await feeling_store.load_daily_rollup(_checkpointer_cm, day_id)
 
-    async def record_feeling_rollup(rollup) -> bool:
+    async def record_feeling_rollup(delta, arousal_read_failed: bool):
         return await feeling_store.record_daily_rollup(
             _checkpointer_cm,
-            rollup,
+            delta,
+            arousal_read_failed=arousal_read_failed,
             retention_days=s.temporal_self_event_retention_days,
         )
 

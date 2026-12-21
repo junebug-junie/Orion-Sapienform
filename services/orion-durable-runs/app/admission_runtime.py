@@ -1586,6 +1586,7 @@ class AdmissionRuntime:
             graph = self._graph_for(workflow)
             cfg = self.config(run_id)
             snap = await graph.aget_state(cfg)
+            had_checkpoint = bool(snap.values)
             if not snap.values:
                 state = {
                     "run_id": run_id,
@@ -1610,7 +1611,9 @@ class AdmissionRuntime:
             if row.get("control") == "paused":
                 await self.release(state, "paused")
                 return
+            recovered_node: str | None = None
             if snap.next and state.get("lease"):
+                recovered_node = snap.next[0]
                 await self._recover(graph, cfg, workflow, state, snap)
                 snap = await graph.aget_state(cfg)
                 state = dict(snap.values)
@@ -1668,7 +1671,8 @@ class AdmissionRuntime:
                     return
             try:
                 resume = None
-                if any(t.interrupts for t in snap.tasks):
+                has_interrupt = any(t.interrupts for t in snap.tasks)
+                if has_interrupt:
                     if snap.next == ("resource_wait",) and not self._carry_past_deadline(workflow, state) \
                             and not await self._hold_ready(run_id, state):
                         return
@@ -1682,6 +1686,36 @@ class AdmissionRuntime:
                         # A child poll is not a lifecycle fact; neither is an economy re-bid (its
                         # run.economy_held / run.economy_admitted events are the record).
                         await self.event(state, "run.resumed", {"node": snap.next[0]})
+                # Record a durable resume trace (issue #5335) whenever an admitted run resumes from a
+                # saved checkpoint after a restart/crash (killed mid-step with a lease, killed between
+                # two non-interrupt steps, or uncommitted checkpoint recovery). Routine interrupt waits
+                # (resource_wait / retry_wait / image_wait) without recovery are excluded.
+                resumed_from_node: str | None = None
+                if recovered_node is not None:
+                    resumed_from_node = recovered_node
+                elif uncommitted and snap.tasks:
+                    resumed_from_node = snap.tasks[0].name
+                elif had_checkpoint and snap.next and not has_interrupt:
+                    resumed_from_node = snap.next[0]
+                if resumed_from_node is not None:
+                    ckpt_id = snap.config["configurable"].get("checkpoint_id", "")
+                    await self.store.record_event(
+                        run_id,
+                        "run.resumed",
+                        {
+                            "node": resumed_from_node,
+                            "resumed_from_node": resumed_from_node,
+                            "checkpoint_id": ckpt_id,
+                            "reason": "worker_recovery" if recovered_node is not None else (
+                                "step_uncommitted" if uncommitted else "checkpoint_restart"
+                            ),
+                        },
+                        event_id=f"{run_id}:resumed:{ckpt_id}:{resumed_from_node}",
+                    )
+                    logger.info(
+                        "durable_run_checkpoint_resumed run=%s workflow=%s resumed_from_node=%s ckpt=%s",
+                        run_id, workflow, resumed_from_node, ckpt_id,
+                    )
                 async for update in graph.astream(resume, cfg, stream_mode="updates", durability="sync"):
                     snap = await graph.aget_state(cfg)
                     state = dict(snap.values)
@@ -1971,6 +2005,32 @@ class AdmissionRuntime:
                     detail=event.detail)
                 if not await self.runner._publish(self.settings.state_channel, DURABLE_RUN_STATE_KIND, state_event,
                         self.runner._corr_for_admission(event.correlation_id)):
+                    continue
+            elif event.event == "run.resumed" and event.detail.get("resumed_from_node"):
+                # Issue #5335: mirror checkpoint-restart / recovery resumes onto orion:durable:run:state
+                # so substrate_durable_run_state records resumed_from_node (at-least-once; sql-writer
+                # dedupes on entry_id).
+                row = await self.store.get_run(event.run_id)
+                workflow = ((row or {}).get("request") or {}).get("workflow") or DEFAULT_WORKFLOW
+                resumed_node = str(event.detail["resumed_from_node"])
+                state_event = DurableRunStateV1(
+                    entry_id=event.entry_id + ":state",
+                    run_id=event.run_id,
+                    workflow=workflow,
+                    thread_id=event.thread_id,
+                    node=resumed_node,
+                    status="resumed",
+                    resumed_from_node=resumed_node,
+                    correlation_id=event.correlation_id,
+                    generated_at=event.generated_at,
+                    detail=event.detail,
+                )
+                if not await self.runner._publish(
+                    self.settings.state_channel,
+                    DURABLE_RUN_STATE_KIND,
+                    state_event,
+                    self.runner._corr_for_admission(event.correlation_id),
+                ):
                     continue
             if await self.runner._publish(RESOURCE_EVENT_CHANNEL, RESOURCE_EVENT_KIND, event,
                     self.runner._corr_for_admission(event.correlation_id)):

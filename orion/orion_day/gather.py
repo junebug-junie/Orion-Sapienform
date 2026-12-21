@@ -147,6 +147,7 @@ SELECT run_id, question_key, question, answer_text, answer_source,
        self_label_score, grounded_record_score, created_at
 FROM self_sense_eval_log
 WHERE created_at >= $1 AND created_at < $2
+  AND answer_source <> 'none'
 ORDER BY created_at, entry_id
 """
 
@@ -394,7 +395,7 @@ async def gather_self_sense(conn: Any, start: datetime, end: datetime) -> list[S
         answer_text=r["answer_text"] or "", answer_source=r["answer_source"],
         self_label_score=r["self_label_score"], grounded_record_score=r["grounded_record_score"],
         created_at=_aware(r["created_at"]),
-    ) for r in rows]
+    ) for r in rows if str(r["answer_source"] or "").lower() != "none"]
 
 
 async def gather_readings(conn: Any, start: datetime, end: datetime) -> list[ReadingItemV1]:

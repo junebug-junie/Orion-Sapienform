@@ -373,6 +373,12 @@ readers:
   - module: scripts/analysis/outreach_binding_replay.py
     role: display
     reason: "read-only Patch D replay for hub.outreach: re-bids each real outreach compose attempt with the live Choice code and orion.physiology.binding.bind_verdict; reports holds per door. Gates nothing"
+  - module: orion/feeling/evidence.py
+    role: display
+    reason: "Feeling Patch 0 pure evidence extractor (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md): translates operational arousal and lane bind states into embodied Feeling evidence; offline only, gates nothing"
+  - module: scripts/analysis/replay_feeling.py
+    role: display
+    reason: "Feeling Patch 0 read-only historical replay over orion_readonly Postgres rows; gates nothing"
 
 sources:
   - module: scripts/analysis/sample_body_economy_bids.py

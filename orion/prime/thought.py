@@ -725,10 +725,15 @@ def _now_lines(inputs: FrameInputs, state: Optional[PrimeStateV1] = None) -> lis
                      + (f" -- ABOUT YOUR CONCERN {', '.join(about)}" if about else ""))
     if not lines:
         return ["(nothing new from the other organs since your last thought)"]
-    dropped = int(_num((inputs.orion_now or {}).get("dropped_by_organ_cap"))) + int(
-        _num((inputs.orion_now or {}).get("dropped_by_total_cap")))
+    dropped_organ = int(_num((inputs.orion_now or {}).get("dropped_by_organ_cap")))
+    dropped_total = int(_num((inputs.orion_now or {}).get("dropped_by_total_cap")))
+    dropped = dropped_organ + dropped_total
     if dropped > 0:
-        lines.append(f"({dropped} more were recorded and not shown: at most 2 per organ, {NOW_MAX_ITEMS} in all)")
+        if dropped_total > 0:
+            effective_cap = len(lines)
+            lines.append(f"({dropped} more were recorded and not shown: at most 2 per organ, {effective_cap} in all)")
+        else:
+            lines.append(f"({dropped} more were recorded and not shown: at most 2 per organ)")
     return lines
 
 

@@ -304,6 +304,59 @@ def test_dockerfile_copies_the_organ_registry():
     assert "COPY config/integration/organs.yaml /app/config/integration/organs.yaml" in (SERVICE_ROOT / "Dockerfile").read_text()
 
 
+def test_now_route_enforces_temporal_self_now_max_items_cap(routes, monkeypatch):
+    """Review M2: GET /temporal-self/now honors TEMPORAL_SELF_NOW_MAX_ITEMS (24 during 2026-12-b,
+    up to NOW_MAX_ITEMS=32 when raised) and Prime's frame footer reports the actual effective cap."""
+    from datetime import datetime, timezone
+    import app.temporal_self_store as store_mod
+    from orion.integration.organs import load_organs
+    from orion.prime.state import PrimeStateV1
+    from orion.prime.thought import FrameInputs, build_frame
+    from orion.temporal_self.now import SHADOW_NOW_EXCLUDED_KINDS
+
+    main, client = routes
+    reg = load_organs()
+    non_prime_kinds = [
+        reg.kinds_of(o)[0]
+        for o in reg.organs
+        if o != "prime" and reg.kinds_of(o) and reg.kinds_of(o)[0] not in SHADOW_NOW_EXCLUDED_KINDS
+    ]
+    # Seed 2 items per non-prime organ (> 32 total candidates) within the live 1h window.
+    now = datetime.now(timezone.utc)
+    w = World(now)
+    db = MemDB(w)
+    ev_at = now - timedelta(minutes=10)
+    for kind in non_prime_kinds:
+        for idx in range(2):
+            eid = f"{kind}:cap-{idx}"
+            db.meta[eid] = {
+                "event_id": eid, "source_kind": kind, "occurred_at": ev_at, "ingested_at": ev_at,
+                "label": eid, "verdict": None, "payload": "{}", "related_refs": [],
+                "salience": None, "surprise_nats": None, "correlation_id": None,
+                "subject_ref": None, "source_ref": f"cap-{idx}",
+            }
+    monkeypatch.setattr(store_mod, "ExperienceStore", lambda _pool: db)
+    since = (now - timedelta(hours=1)).isoformat()
+
+    # Default TEMPORAL_SELF_NOW_MAX_ITEMS=24 -> returns 24 items, dropped_by_total_cap > 0.
+    monkeypatch.setattr(main._settings, "temporal_self_now_max_items", 24)
+    body_24 = client.get("/temporal-self/now", params={"organ": "prime", "since": since}).json()
+    assert len(body_24["items"]) == 24
+    assert body_24["dropped_by_total_cap"] > 0
+
+    # Prime frame footer truthfully reports "24 in all" (not "32 in all") while capped at 24.
+    frame = build_frame(PrimeStateV1(), FrameInputs(now=now, orion_now=body_24))
+    assert "at most 2 per organ, 24 in all)" in frame
+    assert "32 in all" not in frame
+
+    # Raised TEMPORAL_SELF_NOW_MAX_ITEMS=32 -> returns 32 items.
+    monkeypatch.setattr(main._settings, "temporal_self_now_max_items", 32)
+    body_32 = client.get("/temporal-self/now", params={"organ": "prime", "since": since}).json()
+    assert len(body_32["items"]) == 32
+    assert body_32["dropped_by_total_cap"] > 0
+
+
+
 def test_cite_cap_is_per_shown_row_across_calls(routes, monkeypatch):
     import app.temporal_self_store as store_mod
     from datetime import datetime, timezone

@@ -32,7 +32,7 @@ would send to the model and checks it is something a mind could act on honestly:
 * starved_try  -- after a try that never reached the model, the next frame says so in Prime's own outcome
                lines, and that line is not a change (it cannot wake Prime by itself).
 * processes    -- the most that WHAT YOUR PROCESSES ARE DOING can show stays under PROCESSES_CHAR_CAP, and says how much is left out;
-* now          -- (integration patch 3) a full now (NOW_MAX_ITEMS items, 24 since #4752, TemporalNowV1-valid, labels at the 200-char cap) adds
+* now          -- (integration patch 3) a full now (NOW_MAX_ITEMS items, 32 since #5637, TemporalNowV1-valid, labels at the 200-char cap) adds
                the WHAT YOUR ORGANS LIVED section with every item's [experience:<id>], the frame stays under
                NOW_FRAME_CHAR_CAP, the dashboard's runs are not in the frame, and apply_answer keeps only shown cites, at most 3;
                and (#3425) the system prompt's JSON reply template itself carries the top-level experience refs.
@@ -250,7 +250,7 @@ def _now_check(state: PrimeStateV1, data: dict) -> tuple[str, bool, str]:
               "occurred_at": (inputs.now - timedelta(minutes=5 * i)).isoformat(), "salience": round(1 - i / (2 * NOW_MAX_ITEMS), 2),
               "surprise_nats": 3.25 if i % 6 == 3 else None} for i in range(NOW_MAX_ITEMS)]
     now = TemporalNowV1.model_validate({"shown_id": "eval-shown", "reader_organ": "prime", "since": inputs.now.isoformat(),
-                                        "as_of": inputs.now.isoformat(), "items": items, "candidates": 40,
+                                        "as_of": inputs.now.isoformat(), "items": items, "candidates": 60,
                                         "dropped_by_organ_cap": 20, "dropped_by_total_cap": 8}).model_dump(mode="json")
     inputs.orion_now = now
     frame = build_frame(state, inputs)

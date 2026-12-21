@@ -567,11 +567,23 @@ def _build_feeling() -> dict:
     async def load_feeling_seed(now):
         return await feeling_store.load_recent_transitions(_checkpointer_cm, now)
 
+    async def load_feeling_rollup(day_id: str):
+        return await feeling_store.load_daily_rollup(_checkpointer_cm, day_id)
+
+    async def record_feeling_rollup(rollup) -> bool:
+        return await feeling_store.record_daily_rollup(
+            _checkpointer_cm,
+            rollup,
+            retention_days=s.temporal_self_event_retention_days,
+        )
+
     return {
         "read_feeling_inputs": read_inputs,
         "project_feeling": project_feeling,
         "record_feeling_transition": record_feeling_transition,
         "load_feeling_seed": load_feeling_seed,
+        "load_feeling_rollup": load_feeling_rollup,
+        "record_feeling_rollup": record_feeling_rollup,
         "feeling_news_config": news_cfg,
         "feeling_tz_name": s.orion_situation_timezone,
     }

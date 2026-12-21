@@ -531,6 +531,9 @@ services:
     - name: public.experience_use
       privileges: [INSERT, DELETE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
+    - name: public.feeling_daily_rollup
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/feeling_store.py
     - name: public.memory_page_fold_attempt
       privileges: [INSERT, SELECT]
       ref: orion/memory/pages/guard_sql.py

@@ -21,8 +21,8 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Mapping, Optional
 from zoneinfo import ZoneInfo
 
 from orion.feeling.baselines import NeedSnapshot, utc
@@ -39,7 +39,7 @@ from orion.feeling.evidence import (
 )
 from orion.regulation.arousal_read import read_arousal_async
 from orion.regulation.arousal_view import DEFAULT_MAX_AGE_SEC, ArousalView
-from orion.schemas.feeling import FeelingTransitionV1
+from orion.schemas.feeling import EVIDENCE_FAMILIES, FeelingFrameV1, FeelingTransitionV1
 from orion.schemas.temporal_self import LABEL_MAX, NOW_RELATED_REFS_CAP
 
 logger = logging.getLogger("orion-durable-runs.feeling_store")
@@ -51,6 +51,8 @@ READABLE_LANE_BIND_STATES: frozenset[str] = frozenset(
 PHYSIOLOGY_LOOKBACK_SEC = 4.5 * 3600.0
 SEED_LOOKBACK_HOURS = 48.0
 SEED_MAX_LOOKBACK_DAYS = 30.0
+ROLLUP_RETENTION_DAYS = 180
+WRITE_LOCK_TIMEOUT = "5s"
 
 PHYSIOLOGY_SQL = """
 SELECT tick_id, generated_at, needs, constraints
@@ -128,6 +130,60 @@ WHERE source_kind = 'feeling_transition'
         COALESCE((SELECT recovered_at FROM last_recovered), %(max_since)s)
       )
 ORDER BY occurred_at ASC, event_id ASC
+"""
+
+LOAD_FEELING_DAILY_ROLLUP_SQL = """
+SELECT day_id, ticks_evaluated, ticks_known, ticks_partial, ticks_mixed, ticks_unknown,
+       per_source_known_ticks, per_source_empty_ticks, per_source_unread_ticks,
+       arousal_read_failures_today, suppressed_by_gap, suppressed_by_cap, transitions_emitted,
+       last_tick_at, last_status, last_valence, last_activation, last_arousal_age_sec, last_elapsed_ms
+FROM feeling_daily_rollup
+WHERE day_id = %(day_id)s::date
+"""
+
+UPSERT_FEELING_DAILY_ROLLUP_SQL = """
+INSERT INTO feeling_daily_rollup (
+    day_id, ticks_evaluated, ticks_known, ticks_partial, ticks_mixed, ticks_unknown,
+    per_source_known_ticks, per_source_empty_ticks, per_source_unread_ticks,
+    arousal_read_failures_today, suppressed_by_gap, suppressed_by_cap, transitions_emitted,
+    last_tick_at, last_status, last_valence, last_activation, last_arousal_age_sec,
+    last_elapsed_ms, updated_at
+)
+VALUES (
+    %(day_id)s::date, %(ticks_evaluated)s, %(ticks_known)s, %(ticks_partial)s,
+    %(ticks_mixed)s, %(ticks_unknown)s,
+    %(per_source_known_ticks)s::jsonb, %(per_source_empty_ticks)s::jsonb,
+    %(per_source_unread_ticks)s::jsonb,
+    %(arousal_read_failures_today)s, %(suppressed_by_gap)s, %(suppressed_by_cap)s,
+    %(transitions_emitted)s,
+    %(last_tick_at)s, %(last_status)s, %(last_valence)s, %(last_activation)s,
+    %(last_arousal_age_sec)s, %(last_elapsed_ms)s, now()
+)
+ON CONFLICT (day_id) DO UPDATE SET
+    ticks_evaluated             = EXCLUDED.ticks_evaluated,
+    ticks_known                 = EXCLUDED.ticks_known,
+    ticks_partial               = EXCLUDED.ticks_partial,
+    ticks_mixed                 = EXCLUDED.ticks_mixed,
+    ticks_unknown               = EXCLUDED.ticks_unknown,
+    per_source_known_ticks      = EXCLUDED.per_source_known_ticks,
+    per_source_empty_ticks      = EXCLUDED.per_source_empty_ticks,
+    per_source_unread_ticks     = EXCLUDED.per_source_unread_ticks,
+    arousal_read_failures_today = EXCLUDED.arousal_read_failures_today,
+    suppressed_by_gap           = EXCLUDED.suppressed_by_gap,
+    suppressed_by_cap           = EXCLUDED.suppressed_by_cap,
+    transitions_emitted         = EXCLUDED.transitions_emitted,
+    last_tick_at                = EXCLUDED.last_tick_at,
+    last_status                 = EXCLUDED.last_status,
+    last_valence                = EXCLUDED.last_valence,
+    last_activation             = EXCLUDED.last_activation,
+    last_arousal_age_sec        = EXCLUDED.last_arousal_age_sec,
+    last_elapsed_ms             = EXCLUDED.last_elapsed_ms,
+    updated_at                  = now()
+"""
+
+PRUNE_FEELING_DAILY_ROLLUP_SQL = """
+DELETE FROM feeling_daily_rollup
+WHERE day_id < %(cutoff_day)s::date
 """
 
 
@@ -532,15 +588,252 @@ async def load_recent_transitions(
     return out
 
 
+@dataclass(frozen=True)
+class FeelingDailyRollup:
+    """One local Denver day's shadow health rollup (issue #5636, Orion PR #5635 Round 1 Q3).
+
+    Stored in ``feeling_daily_rollup`` (readable by ``orion_readonly``) so a local day with zero
+    ``feeling_transition`` rows is unambiguously distinguishable as calm vs evidence-starved vs broken.
+    Carries zero quadrant ``region`` words.
+    """
+
+    day_id: str
+    ticks_evaluated: int = 0
+    ticks_known: int = 0
+    ticks_partial: int = 0
+    ticks_mixed: int = 0
+    ticks_unknown: int = 0
+    per_source_known_ticks: dict[str, int] = None  # type: ignore[assignment]
+    per_source_empty_ticks: dict[str, int] = None  # type: ignore[assignment]
+    per_source_unread_ticks: dict[str, int] = None  # type: ignore[assignment]
+    arousal_read_failures_today: int = 0
+    suppressed_by_gap: int = 0
+    suppressed_by_cap: int = 0
+    transitions_emitted: int = 0
+    last_tick_at: Optional[datetime] = None
+    last_status: Optional[str] = None
+    last_valence: Optional[float] = None
+    last_activation: Optional[float] = None
+    last_arousal_age_sec: Optional[float] = None
+    last_elapsed_ms: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        for attr in ("per_source_known_ticks", "per_source_empty_ticks", "per_source_unread_ticks"):
+            cur = getattr(self, attr)
+            normalized = {fam: int((cur or {}).get(fam, 0)) for fam in EVIDENCE_FAMILIES}
+            object.__setattr__(self, attr, normalized)
+
+
+def empty_daily_rollup(day_id: str) -> FeelingDailyRollup:
+    return FeelingDailyRollup(day_id=day_id)
+
+
+def advance_daily_rollup(
+    prev: FeelingDailyRollup,
+    frame: FeelingFrameV1,
+    *,
+    delta_gap: int = 0,
+    delta_cap: int = 0,
+    emitted_transition: bool = False,
+    elapsed_ms: Optional[float] = None,
+    now: Optional[datetime] = None,
+) -> FeelingDailyRollup:
+    """Pure step: fold one evaluated ``FeelingFrameV1`` into the local day's rollup."""
+    r = frame.readout
+    known = dict(prev.per_source_known_ticks)
+    empty = dict(prev.per_source_empty_ticks)
+    unread = dict(prev.per_source_unread_ticks)
+    for fam, dom in frame.appraisal.by_family().items():
+        if dom.status == "known":
+            known[fam] = known.get(fam, 0) + 1
+        elif dom.status == "no_recent_event":
+            empty[fam] = empty.get(fam, 0) + 1
+        else:
+            unread[fam] = unread.get(fam, 0) + 1
+    failures = max(
+        int(prev.arousal_read_failures_today),
+        int(frame.arousal_read_failures_today) if frame.arousal_read_failures_today is not None else 0,
+    )
+    tick_at = utc(now if now is not None else frame.observed_at)
+    return FeelingDailyRollup(
+        day_id=prev.day_id,
+        ticks_evaluated=prev.ticks_evaluated + 1,
+        ticks_known=prev.ticks_known + (1 if r.status == "known" else 0),
+        ticks_partial=prev.ticks_partial + (1 if r.status == "partial" else 0),
+        ticks_mixed=prev.ticks_mixed + (1 if r.status == "mixed" else 0),
+        ticks_unknown=prev.ticks_unknown + (1 if r.status == "unknown" else 0),
+        per_source_known_ticks=known,
+        per_source_empty_ticks=empty,
+        per_source_unread_ticks=unread,
+        arousal_read_failures_today=failures,
+        suppressed_by_gap=prev.suppressed_by_gap + max(0, int(delta_gap)),
+        suppressed_by_cap=prev.suppressed_by_cap + max(0, int(delta_cap)),
+        transitions_emitted=prev.transitions_emitted + (1 if emitted_transition else 0),
+        last_tick_at=tick_at,
+        last_status=r.status,
+        last_valence=r.valence,
+        last_activation=r.activation,
+        last_arousal_age_sec=frame.arousal_age_sec,
+        last_elapsed_ms=elapsed_ms,
+    )
+
+
+def serialize_daily_rollup(rollup: FeelingDailyRollup) -> dict[str, Any]:
+    return {
+        "day_id": rollup.day_id,
+        "ticks_evaluated": int(rollup.ticks_evaluated),
+        "ticks_known": int(rollup.ticks_known),
+        "ticks_partial": int(rollup.ticks_partial),
+        "ticks_mixed": int(rollup.ticks_mixed),
+        "ticks_unknown": int(rollup.ticks_unknown),
+        "per_source_known_ticks": dict(rollup.per_source_known_ticks),
+        "per_source_empty_ticks": dict(rollup.per_source_empty_ticks),
+        "per_source_unread_ticks": dict(rollup.per_source_unread_ticks),
+        "arousal_read_failures_today": int(rollup.arousal_read_failures_today),
+        "suppressed_by_gap": int(rollup.suppressed_by_gap),
+        "suppressed_by_cap": int(rollup.suppressed_by_cap),
+        "transitions_emitted": int(rollup.transitions_emitted),
+        "last_tick_at": None if rollup.last_tick_at is None else utc(rollup.last_tick_at).isoformat(),
+        "last_status": rollup.last_status,
+        "last_valence": rollup.last_valence,
+        "last_activation": rollup.last_activation,
+        "last_arousal_age_sec": rollup.last_arousal_age_sec,
+        "last_elapsed_ms": rollup.last_elapsed_ms,
+    }
+
+
+def deserialize_daily_rollup(raw: Optional[Mapping[str, Any]]) -> Optional[FeelingDailyRollup]:
+    if not isinstance(raw, Mapping):
+        return None
+    day_val = raw.get("day_id")
+    if not day_val:
+        return None
+    day_str = day_val.isoformat() if isinstance(day_val, date) else str(day_val)
+    try:
+        date.fromisoformat(day_str)
+
+        def _dt_opt(v: Any) -> Optional[datetime]:
+            if v is None:
+                return None
+            if isinstance(v, datetime):
+                return utc(v)
+            return utc(datetime.fromisoformat(str(v).replace("Z", "+00:00")))
+
+        def _f_opt(v: Any) -> Optional[float]:
+            return None if v is None else float(v)
+
+        def _counts(v: Any) -> dict[str, int]:
+            obj = _json_obj(v)
+            if not isinstance(obj, Mapping):
+                return {fam: 0 for fam in EVIDENCE_FAMILIES}
+            return {fam: int(obj.get(fam) or 0) for fam in EVIDENCE_FAMILIES}
+
+        return FeelingDailyRollup(
+            day_id=day_str,
+            ticks_evaluated=int(raw.get("ticks_evaluated") or 0),
+            ticks_known=int(raw.get("ticks_known") or 0),
+            ticks_partial=int(raw.get("ticks_partial") or 0),
+            ticks_mixed=int(raw.get("ticks_mixed") or 0),
+            ticks_unknown=int(raw.get("ticks_unknown") or 0),
+            per_source_known_ticks=_counts(raw.get("per_source_known_ticks")),
+            per_source_empty_ticks=_counts(raw.get("per_source_empty_ticks")),
+            per_source_unread_ticks=_counts(raw.get("per_source_unread_ticks")),
+            arousal_read_failures_today=int(raw.get("arousal_read_failures_today") or 0),
+            suppressed_by_gap=int(raw.get("suppressed_by_gap") or 0),
+            suppressed_by_cap=int(raw.get("suppressed_by_cap") or 0),
+            transitions_emitted=int(raw.get("transitions_emitted") or 0),
+            last_tick_at=_dt_opt(raw.get("last_tick_at")),
+            last_status=None if raw.get("last_status") is None else str(raw.get("last_status")),
+            last_valence=_f_opt(raw.get("last_valence")),
+            last_activation=_f_opt(raw.get("last_activation")),
+            last_arousal_age_sec=_f_opt(raw.get("last_arousal_age_sec")),
+            last_elapsed_ms=_f_opt(raw.get("last_elapsed_ms")),
+        )
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def load_daily_rollup(pool: Any, day_id: str) -> Optional[FeelingDailyRollup]:
+    """Load today's ``feeling_daily_rollup`` row on cold restart.
+
+    Returns ``empty_daily_rollup(day_id)`` when no row exists yet (fresh local day), the persisted
+    ``FeelingDailyRollup`` when present, or ``None`` on DB error (fail closed so cold restart does
+    not overwrite an existing row with zeroed counts).
+    """
+    try:
+        rows = await _ro_fetchall(pool, LOAD_FEELING_DAILY_ROLLUP_SQL, {"day_id": day_id})
+    except Exception:  # noqa: BLE001
+        logger.warning("feeling_rollup_read_failed day_id=%s", day_id, exc_info=True)
+        return None
+    if not rows:
+        return empty_daily_rollup(day_id)
+    parsed = deserialize_daily_rollup(rows[0])
+    if parsed is None:
+        logger.warning("feeling_rollup_row_invalid day_id=%s", day_id)
+        return None
+    return parsed
+
+
+async def record_daily_rollup(
+    pool: Any,
+    rollup: FeelingDailyRollup,
+    *,
+    retention_days: int = ROLLUP_RETENTION_DAYS,
+) -> bool:
+    """Best-effort upsert of one local day's ``feeling_daily_rollup`` row (and retention prune)."""
+    params = {
+        "day_id": rollup.day_id,
+        "ticks_evaluated": int(rollup.ticks_evaluated),
+        "ticks_known": int(rollup.ticks_known),
+        "ticks_partial": int(rollup.ticks_partial),
+        "ticks_mixed": int(rollup.ticks_mixed),
+        "ticks_unknown": int(rollup.ticks_unknown),
+        "per_source_known_ticks": json.dumps(rollup.per_source_known_ticks),
+        "per_source_empty_ticks": json.dumps(rollup.per_source_empty_ticks),
+        "per_source_unread_ticks": json.dumps(rollup.per_source_unread_ticks),
+        "arousal_read_failures_today": int(rollup.arousal_read_failures_today),
+        "suppressed_by_gap": int(rollup.suppressed_by_gap),
+        "suppressed_by_cap": int(rollup.suppressed_by_cap),
+        "transitions_emitted": int(rollup.transitions_emitted),
+        "last_tick_at": rollup.last_tick_at,
+        "last_status": rollup.last_status,
+        "last_valence": rollup.last_valence,
+        "last_activation": rollup.last_activation,
+        "last_arousal_age_sec": rollup.last_arousal_age_sec,
+        "last_elapsed_ms": rollup.last_elapsed_ms,
+    }
+    cutoff_day = (date.fromisoformat(rollup.day_id) - timedelta(days=max(1, int(retention_days)))).isoformat()
+    try:
+        async with pool.connection() as conn:
+            async with conn.transaction():
+                await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
+                await conn.execute(f"SET LOCAL lock_timeout = '{WRITE_LOCK_TIMEOUT}'")
+                await conn.execute(UPSERT_FEELING_DAILY_ROLLUP_SQL, params)
+                await conn.execute(PRUNE_FEELING_DAILY_ROLLUP_SQL, {"cutoff_day": cutoff_day})
+        return True
+    except Exception:  # noqa: BLE001 - best-effort diagnostic rollup; never break feeling/regulate
+        logger.warning("feeling_rollup_write_failed day_id=%s", rollup.day_id, exc_info=True)
+        return False
+
+
 __all__ = [
+    "FeelingDailyRollup",
     "FeelingInputsBundle",
     "INSERT_FEELING_TRANSITION_SQL",
+    "LOAD_FEELING_DAILY_ROLLUP_SQL",
     "PHYSIOLOGY_LOOKBACK_SEC",
+    "PRUNE_FEELING_DAILY_ROLLUP_SQL",
     "READABLE_LANE_BIND_STATES",
+    "ROLLUP_RETENTION_DAYS",
     "SEED_LOOKBACK_HOURS",
     "SEED_MAX_LOOKBACK_DAYS",
+    "UPSERT_FEELING_DAILY_ROLLUP_SQL",
+    "advance_daily_rollup",
     "arousal_event_ref",
     "arousal_input_from_view",
+    "deserialize_daily_rollup",
+    "empty_daily_rollup",
+    "load_daily_rollup",
     "load_recent_transitions",
     "parse_physiology_rows",
     "read_act_outcomes",
@@ -550,6 +843,8 @@ __all__ = [
     "read_physiology_inputs",
     "read_relief_rules",
     "read_turn_changes",
+    "record_daily_rollup",
     "record_transition",
+    "serialize_daily_rollup",
     "transition_row",
 ]

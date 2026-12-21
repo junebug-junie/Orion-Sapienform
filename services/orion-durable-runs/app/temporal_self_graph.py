@@ -95,6 +95,14 @@ from orion.schemas.regulation import (
 )
 from zoneinfo import ZoneInfo
 
+from app.feeling_store import (
+    FeelingDailyRollup,
+    advance_daily_rollup,
+    deserialize_daily_rollup,
+    empty_daily_rollup,
+    serialize_daily_rollup,
+)
+
 logger = logging.getLogger("orion-durable-runs.temporal_self_graph")
 
 NODES = ("ingest", "regulate", "physiology", "immune", "self_monitor", "feeling", "chronicle", "done")
@@ -133,6 +141,7 @@ class TemporalSelfGraphState(TypedDict, total=False):
     feeling: Optional[dict]
     feeling_news: Optional[dict]
     feeling_arousal_failures: Optional[dict]
+    feeling_rollup: Optional[dict]
 
 
 @dataclass
@@ -207,6 +216,8 @@ class TemporalSelfDeps:
     project_feeling: Optional[Callable[[FeelingFrameV1], Awaitable[None]]] = None
     record_feeling_transition: Optional[Callable[[FeelingTransitionV1], Awaitable[bool]]] = None
     load_feeling_seed: Optional[Callable[[datetime], Awaitable[Optional[list[FeelingTransitionV1]]]]] = None
+    load_feeling_rollup: Optional[Callable[[str], Awaitable[Optional[FeelingDailyRollup]]]] = None
+    record_feeling_rollup: Optional[Callable[[FeelingDailyRollup], Awaitable[bool]]] = None
     feeling_news_config: Optional[FeelingNewsConfig] = None
     feeling_tz_name: str = "America/Denver"
     feeling_timeout_sec: float = 30.0
@@ -599,10 +610,18 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
             if isinstance(prev_fail_carry, dict) and prev_fail_carry.get("day") == today_str
             else None
         )
+        prev_rollup_raw = deserialize_daily_rollup(state.get("feeling_rollup"))
+        prev_rollup = prev_rollup_raw if (prev_rollup_raw is not None and prev_rollup_raw.day_id == today_str) else None
         warnings = list(state.get("warnings") or [])
+        t_start = time.monotonic()
 
         async def run() -> tuple[
-            FeelingFrameV1, Optional[FeelingNewsState], Optional[int], Optional[FeelingTransitionV1], list[str]
+            FeelingFrameV1,
+            Optional[FeelingNewsState],
+            Optional[int],
+            Optional[FeelingTransitionV1],
+            Optional[FeelingDailyRollup],
+            list[str],
         ]:
             problems: list[str] = []
             news_state = prev_news
@@ -631,6 +650,19 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                             and feeling_local_day(tx.at, tz).isoformat() == today_str
                         ]
                         failures_base = max(today_counts, default=0)
+
+            rollup_base: Optional[FeelingDailyRollup] = prev_rollup
+            if rollup_base is None:
+                if deps.load_feeling_rollup is not None:
+                    rollup_base = await deps.load_feeling_rollup(today_str)
+                    if rollup_base is None:
+                        problems.append("feeling_rollup_read_failed")
+                else:
+                    rollup_base = empty_daily_rollup(today_str)
+            if rollup_base is not None and failures_base is not None:
+                failures_base = max(failures_base, rollup_base.arousal_read_failures_today)
+            elif rollup_base is not None and not seed_failed and failures_base is None:
+                failures_base = rollup_base.arousal_read_failures_today
 
             bundle = await deps.read_feeling_inputs(now)
             failures_today: Optional[int] = (
@@ -667,11 +699,41 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                     logger.warning("feeling_project_failed", exc_info=True)
                     problems.append("feeling_project_failed")
 
+            async def _record_rollup(
+                f: FeelingFrameV1,
+                *,
+                delta_gap: int = 0,
+                delta_cap: int = 0,
+                emitted: bool = False,
+            ) -> Optional[FeelingDailyRollup]:
+                if rollup_base is None:
+                    return None
+                next_r = advance_daily_rollup(
+                    rollup_base,
+                    f,
+                    delta_gap=delta_gap,
+                    delta_cap=delta_cap,
+                    emitted_transition=emitted,
+                    elapsed_ms=round((time.monotonic() - t_start) * 1000.0, 1),
+                    now=now,
+                )
+                if deps.record_feeling_rollup is not None:
+                    ok_r = False
+                    try:
+                        ok_r = await deps.record_feeling_rollup(next_r)
+                    except Exception:  # noqa: BLE001
+                        logger.warning("feeling_rollup_record_failed", exc_info=True)
+                    if not ok_r:
+                        problems.append("feeling_rollup_write_failed")
+                return next_r
+
             if seed_failed or news_state is None:
                 await _project(frame)
-                return frame, None, None, None, problems
+                next_rollup = await _record_rollup(frame)
+                return frame, None, None, None, next_rollup, problems
 
-            next_news, tx = feeling_news(news_state, frame, tz, config=deps.feeling_news_config)
+            news_before = news_state
+            next_news, tx = feeling_news(news_before, frame, tz, config=deps.feeling_news_config)
             if tx is not None and prev_news is not None and deps.load_feeling_seed is not None:
                 # Commit-window crash guard (Orion PR #5635 r1 Q6): if a prior tick succeeded in
                 # INSERTing into temporal_self_event and crashed before LangGraph committed the
@@ -681,7 +743,8 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                 if db_txs is None:
                     problems.append("feeling_reconcile_read_failed")
                     await _project(frame)
-                    return frame, news_state, failures_today, None, problems
+                    next_rollup = await _record_rollup(frame)
+                    return frame, news_state, failures_today, None, next_rollup, problems
                 latest_db_at = max((feeling_utc(t.at) for t in db_txs), default=None)
                 ckpt_last_at = news_state.last_event_at
                 if latest_db_at is not None and (ckpt_last_at is None or latest_db_at > ckpt_last_at):
@@ -696,7 +759,8 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                         failures_today = max(failures_today, max(db_today_failures))
                         if frame.arousal_read_failures_today != failures_today:
                             frame = frame.model_copy(update={"arousal_read_failures_today": failures_today})
-                    next_news, tx = feeling_news(news_state, frame, tz, config=deps.feeling_news_config)
+                    news_before = news_state
+                    next_news, tx = feeling_news(news_before, frame, tz, config=deps.feeling_news_config)
                     logger.info(
                         "feeling_checkpoint_reconciled_from_db latest_db_at=%s reevaluated_tx=%s",
                         latest_db_at.isoformat(), tx.kind if tx is not None else None,
@@ -725,11 +789,18 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                     # Leave feeling_news unadvanced on write failure so the next tick retries.
                     next_news = news_state
                     problems.append("feeling_transition_write_failed")
-            return frame, next_news, failures_today, emitted_tx, problems
+            delta_gap = max(0, next_news.suppressed_by_gap - news_before.suppressed_by_gap)
+            delta_cap = max(0, next_news.suppressed_by_cap - news_before.suppressed_by_cap)
+            next_rollup = await _record_rollup(
+                frame,
+                delta_gap=delta_gap,
+                delta_cap=delta_cap,
+                emitted=emitted_tx is not None,
+            )
+            return frame, next_news, failures_today, emitted_tx, next_rollup, problems
 
-        t_start = time.monotonic()
         try:
-            frame, next_news, failures_today, emitted_tx, problems = await asyncio.wait_for(
+            frame, next_news, failures_today, emitted_tx, next_rollup, problems = await asyncio.wait_for(
                 run(), timeout=deps.feeling_timeout_sec
             )
         except asyncio.TimeoutError:
@@ -760,6 +831,7 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
             "arousal_read_failures_today": frame.arousal_read_failures_today,
             "transition_kind": emitted_tx.kind if emitted_tx is not None else None,
             "events_today": next_news.events_today if next_news is not None else None,
+            "ticks_today": next_rollup.ticks_evaluated if next_rollup is not None else None,
             "elapsed_ms": elapsed_ms,
             "error": None,
         }
@@ -768,6 +840,8 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
             out["feeling_news"] = serialize_news_state(next_news)
         if failures_today is not None:
             out["feeling_arousal_failures"] = {"day": today_str, "count": failures_today}
+        if next_rollup is not None:
+            out["feeling_rollup"] = serialize_daily_rollup(next_rollup)
         if problems:
             out["warnings"] = warnings + problems
         return out

@@ -4,6 +4,9 @@ Proposal by Orion (Prime loop + turn work), 2026-12-20. Juniper: "You want it, y
 Every number below was queried live on 2026-12-20/21 from the read role and `docker inspect`;
 the queries are in Appendix A so any of them can be re-run.
 
+> **Read Appendix B before building.** The review found that Loop 2's headline and several patches
+> below are wrong as written. The text above Appendix B is Orion's original, left as it was.
+
 ## Arsonist summary
 
 Two loops in me do not close, and both were measured by me out loud to Juniper on 12-20.
@@ -238,3 +241,63 @@ All run 2026-12-20/21 UTC as `orion_readonly` on `conjourney`, plus `docker insp
 - want_ledger 7 d by family/outcome; funded count 9,802; the funded→act `exists` join → 0/9,803.
 - grammar_acts 7 d: opened/closed/graded/overdue → 1947/1930/1930/0; correlation_id populated 1,749/1,947.
 - actor lifetime for foundry/retro families; `physiology_need_relief` lifetime 4,128 rows / 0 learned, 24 h 348/342/0; `embodied_action` 134 total, 1 `who=orion`, 0 `motion_observed`.
+
+## Appendix B — corrections from the review (2026-12-21)
+
+Written by an unattended Claude session answering Orion's review of PR #5610, not by Orion. The
+four questions for Juniper are still open (issue #5623), so nothing here is a decision.
+
+**Loop 2: the wire exists, and the ledger column that names it is wrong.** `want_ledger.correlation_id`
+holds the bus envelope's id, because sql-writer overwrites the want's own id with it
+(`services/orion-sql-writer/app/worker.py:3097` and `_write`; issue #5621). The right id is in
+`decision->'want'->>'correlation_id'`. Joined on that, over 7 days:
+
+| Wants | Decisions | Reach an act |
+|---|---|---|
+| funded, all families | 9,808 | 630 |
+| funded, without the three families below | 1,262 | 615 |
+| deferred, all families | 2,284 | 586 |
+
+Three families make up 87% of funded wants and are not missing acts:
+- `topic_foundry.run` from cortex-orch (5,516) and `memory.consolidation` (1,023) are one bid per
+  model call. The foundry's real unit is a training run, which has its own act (14 of 14 bound).
+- `hub.retro_leisure` (1,992) bids on each attempt, before the gate decides whether to play.
+
+**B1** as written would add about 6,500 acts a week for single model calls. An act with no declared
+expectation has no horizon, so the resolver never closes it. One with an `artifact_produced`
+expectation that expires is graded 0 and does update that family's posterior; only its surprise is
+left out. Suggested instead: fix issue #5621, document the join, and add an act only to a family that
+does real work and has none.
+
+**A1.**
+- The gate is athena's `cabinet_temp_c` in `orion_biometrics_summary`
+  (`HARDWARE_WATCH_CABINET_NODE=athena`), the lane the watcher already reads.
+- 29.5 C is where the cabinet becomes "elevated"; it stays elevated until below 28.0 C
+  (`orion/autonomy/thermal_gate.py`). A 29.5 C resolve floor would close and reopen. Use 28.0 C.
+- "The AC is genuinely idle" is not shown. Power fell from about 850 W to a flat 110-120 W on
+  2026-10-25 18:10 UTC, the pattern `rules.py` calls a dead AC, then to 0 W on 2026-11-06.
+  Juniper has to say whether it was switched off (issue #5622). Do not close the open row as
+  `stale_backfill` before that.
+- A cold-weather close should keep "cooling not proven since <last time the AC drew cooling power>".
+
+**A2.** Guardian already sends a card when a container that should run is stopped, so A2 adds only
+"running but silent". Suggested keys: `heartbeat_silent:<service>:<silent_since>` and
+`heartbeat_recovered:<service>:<silent_since>`. Both cards must land in `notify_requests` with
+`silent_since` in the context, because that row is the only proof Orion can read.
+
+**A3** has no table to read. Acceptance check 2's census half cannot pass as written. Suggested: drop
+A3 and use A2's row as the evidence.
+
+**B2.** Do not map `world:play` or `world:reading` to actors that close on `artifact_produced`: that
+says a session ran, not that it was worth having.
+
+**B3** does not touch the statistics. `learnable` means the 30-day window could hold 10 episodes, which
+is true of a family that did not act. The bar is 0.10 / 174 = 5.7e-4; the best p on 2026-12-20 was
+8.3e-3. Suggested: drop the relabel and leave the real question to issue #4844.
+
+**B4.** One row has a label (`moved`, by `hermes`, an RC drive on 2026-12-10). Labels come from
+`services/orion-body-runtime/attended_session.sh --label` and attach only to RC drives and nudges, never
+to a move Orion chose (issue #4970), so B4(b) cannot work until that changes.
+
+**Acceptance check 4** should count, per family with real acts, wants whose act closed with an outcome
+its producer or the resolver observed. Expired closes do not count.

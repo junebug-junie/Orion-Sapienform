@@ -160,7 +160,7 @@ def _who_you_are_lines(capsule: GroundingCapsuleV1) -> list[str]:
     or first when there are none. Then Orion's voice note, then the lived block (Orion's short
     versions of the pinned lived answers, plus at most one full answer; `lived_gist_lines`), then
     the authored bullets. Without any of them the bullets render as before."""
-    from orion.self_state.reader import format_body_pointer_line, format_showing_lines
+    from orion.self_state.formatting import format_body_pointer_line, format_showing_lines
 
     identity = [f"- {item}" for item in capsule.identity_summary]
     showing = format_showing_lines(getattr(capsule, "showing_note", None))

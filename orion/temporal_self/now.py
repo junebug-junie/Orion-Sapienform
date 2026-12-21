@@ -345,8 +345,18 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
 }
 
 
+# Patch 1 shadow-only kinds excluded from GET /temporal-self/now until Patch 2 (after attention
+# winner test 2026-12-b closes and issue #5625 settles provisional Feeling constants). Imported by
+# services/orion-durable-runs/app/main.py and checked in lockstep with catchup.EXCLUDED_KINDS,
+# orion-explorer's SKIP_KINDS, and config/integration/organs.yaml by tests/test_feeling_shadow_isolation.py.
+SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition"})
+
 _FEELING_ALLOWED_KINDS = frozenset({"onset", "escalation", "valence_up", "valence_shift", "stagnation", "recovered"})
 _FEELING_BANNED_REGION_WORDS = frozenset({"settled", "energized", "low_energy", "tense", "neutral"})
+_FEELING_BANNED_REGION_RE = re.compile(
+    r"(?<![a-z])(?:" + "|".join(sorted(_FEELING_BANNED_REGION_WORDS)) + r")(?![a-z])",
+    re.IGNORECASE,
+)
 
 
 def _feeling_transition_template(p: Mapping[str, Any]) -> str:
@@ -361,8 +371,7 @@ def _feeling_transition_template(p: Mapping[str, Any]) -> str:
         c = str(raw_c or "").strip()
         if not c:
             continue
-        low = c.lower()
-        if any(w in low for w in _FEELING_BANNED_REGION_WORDS):
+        if _FEELING_BANNED_REGION_RE.search(c):
             continue
         causes.append(c)
         if len(causes) >= 3:

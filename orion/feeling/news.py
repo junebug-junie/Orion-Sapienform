@@ -340,6 +340,7 @@ def feeling_news(
         events_today=new_count,
         causes=causes,
         evidence_refs=list(frame.evidence_refs[:10]),
+        domain_statuses={fam: dom.status for fam, dom in frame.appraisal.by_family().items()},
         arousal_age_sec=frame.arousal_age_sec,
         arousal_read_failures_today=frame.arousal_read_failures_today,
         summary=summary,

@@ -1540,8 +1540,11 @@ async def feeling_state():
     if frame is None:
         raise HTTPException(502, "feeling state in Redis does not parse as FeelingFrameV1")
     age = max(0.0, (datetime.now(timezone.utc) - frame.observed_at).total_seconds())
+    known = frame.readout.status != "unknown"
     return {
-        "ok": True,
+        "ok": known,
+        "known": known,
+        "status": frame.readout.status,
         "shadow": True,
         "age_sec": round(age, 1),
         "frame": frame.model_dump(mode="json"),
@@ -1676,9 +1679,8 @@ NOW_MAX_LOOKBACK_DAYS = 30  # temporal_self_event retention
 # statement timeout; 120 s covers the FOR UPDATE wait as well.
 NOW_COMMIT_MARGIN_SEC = 120.0
 NOW_HELD_LOOKBACK_HOURS = 24.0  # held-concern rows (#3783) are read from the last day, not only since the last read
-# Patch 1 shadow-only kinds kept out of GET /temporal-self/now until Patch 2 (after attention winner
-# test 2026-12-b closes and issue #5625 settles provisional Feeling constants).
-SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition"})
+# Patch 1 shadow-only kinds kept out of GET /temporal-self/now until Patch 2 (single source in now.py).
+from orion.temporal_self.now import SHADOW_NOW_EXCLUDED_KINDS
 
 
 @app.get("/temporal-self/now")

@@ -381,12 +381,18 @@ def test_feeling_transition_persists_freshness_audit_and_round_trips_through_sou
     w.prev_horizon, w.cur_horizon = 0.05, 0.70
     out = _tick(d)
     assert out["feeling"]["transition_kind"] == "onset"
+    assert isinstance(out["feeling"]["elapsed_ms"], float) and out["feeling"]["elapsed_ms"] >= 0.0
     assert len(w.persisted_rows) == 1
 
     row = w.persisted_rows[0]
     payload = json.loads(row["payload"])
     assert payload["arousal_age_sec"] == pytest.approx(15.0, abs=0.2)
     assert payload["arousal_read_failures_today"] == 1
+    assert payload["domain_statuses"]["homeostatic_velocity"] == "known"
+    assert payload["domain_statuses"]["embodied"] == "known"
+    assert payload["domain_statuses"]["relational"] == "no_recent_event"
+    expected_arousal_ref = f"arousal_transition:{(w.now - timedelta(minutes=5)).isoformat()}:engaged"
+    assert expected_arousal_ref in row["related_refs"]
     assert "region" not in payload
     assert not [bw for bw in BANNED_QUADRANT_WORDS if bw in row["payload"].lower()]
 
@@ -399,6 +405,8 @@ def test_feeling_transition_persists_freshness_audit_and_round_trips_through_sou
     assert ev.source_kind == "feeling_transition"
     assert ev.source_table == "feeling"
     assert ev.verdict == "onset"
+    assert expected_arousal_ref in ev.related_refs
+    assert ev.payload["domain_statuses"]["relational"] == "no_recent_event"
     assert ev.payload["arousal_age_sec"] == pytest.approx(15.0, abs=0.2)
     assert ev.payload["arousal_read_failures_today"] == 1
     assert "region" not in ev.payload
@@ -549,7 +557,7 @@ def test_feeling_state_route_and_shadow_non_goal_isolation(monkeypatch):
     assert parse_feeling_frame(cached_json) is not None
     fake_redis.store[FEELING_STATE_REDIS_KEY] = cached_json
     body = asyncio.run(main_mod.feeling_state())
-    assert body["ok"] is True and body["shadow"] is True
+    assert body["ok"] is True and body["known"] is True and body["status"] == "known" and body["shadow"] is True
     assert "region" not in body and "region" not in body["frame"] and "region" not in body["frame"]["readout"]
     assert body["frame"]["arousal_read_failures_today"] == 0
     assert body["frame"]["arousal_age_sec"] is not None
@@ -558,6 +566,18 @@ def test_feeling_state_route_and_shadow_non_goal_isolation(monkeypatch):
     for it in cleaned["frame"]["evidence"]:
         it.pop("direction", None)
     assert not [bw for bw in BANNED_QUADRANT_WORDS if bw in json.dumps(cleaned).lower()]
+
+    # Unknown readout frame -> HTTP 200 (diagnostic payload still inspectable) with ok=False, known=False.
+    w_unk = _FeelingWorld()
+    w_unk.auto_refresh_arousal = False
+    w_unk.include_needs = False
+    w_unk.include_body = False
+    _tick(_driver(w_unk))
+    fake_redis.store[FEELING_STATE_REDIS_KEY] = w_unk.redis.store[FEELING_STATE_REDIS_KEY]
+    unk_body = asyncio.run(main_mod.feeling_state())
+    assert unk_body["ok"] is False and unk_body["known"] is False and unk_body["status"] == "unknown"
+    assert unk_body["frame"]["readout"]["valence"] is None
+    assert unk_body["frame"]["arousal_read_failures_today"] == 1
 
 
 # --- 6. feeling_store Postgres loaders & independent failure isolation --------------------------
@@ -883,4 +903,81 @@ def test_feeling_state_route_503_on_no_bus_and_redis_error(monkeypatch):
     with pytest.raises(HTTPException) as exc2:
         asyncio.run(main_mod.feeling_state())
     assert exc2.value.status_code == 503
+
+
+# --- 8. Orion PR #5635 Round 1 review regression tests (Q5, Q6, Q10) ----------------------------
+
+
+def test_cold_restart_seed_walks_back_to_last_recovered_past_48h():
+    """Q5: a chronic episode that opened 72 h ago (>48 h) must remain in_episode=True on cold
+    restart instead of re-firing onset and resetting the stagnation clock."""
+    w = _FeelingWorld()
+    onset_at = T0 - timedelta(hours=72)
+    old_onset = FeelingTransitionV1(
+        transition_id=f"feeling_tx:onset:{onset_at.isoformat()}",
+        kind="onset",
+        at=onset_at,
+        valence=-0.45,
+        activation=0.55,
+        mixed=False,
+        events_today=1,
+        causes=["need_rising:horizon"],
+        evidence_refs=["physiology_state:phys:old"],
+        arousal_age_sec=10.0,
+        arousal_read_failures_today=0,
+        summary="feeling onset: valence=-0.45, activation=0.55 (known; need_rising:horizon)",
+    )
+    w.persisted_rows.append(feeling_store.transition_row(old_onset, DENVER))
+    # Verify SQL query walks back to last recovered bounded by 30 d retention (not hardcoded 48 h).
+    assert "verdict = 'recovered'" in feeling_store.RECENT_FEELING_TRANSITIONS_SQL
+    assert "max_since" in feeling_store.RECENT_FEELING_TRANSITIONS_SQL
+
+    # Cold restart at T0 with sustained horizon deficit (not escalated, not calm): must NOT re-fire onset.
+    w.prev_horizon, w.cur_horizon = 0.05, 0.70
+    d = _driver(w, InMemorySaver())
+    out = _tick(d)
+    assert w.seed_calls >= 1
+    assert out["feeling"]["transition_kind"] != "onset"
+    assert not any(json.loads(r["payload"])["kind"] == "onset" and r["occurred_at"] == T0 for r in w.persisted_rows)
+
+
+def test_commit_window_crash_between_insert_and_checkpoint_emits_no_duplicate():
+    """Q6: if tick 1 writes a feeling_transition row to Postgres and crashes before LangGraph
+    commits the checkpoint, tick 2 (2 min later on the stale pre-tick-1 checkpoint) must reconcile
+    from Postgres and emit zero duplicate transitions."""
+    w = _FeelingWorld()
+    saver_pre_crash = InMemorySaver()
+    # Tick 0 (calm) creates a real checkpoint with prev_news = FeelingNewsState(events_today=0).
+    d0 = _driver(w, saver_pre_crash)
+    _tick(d0)
+    assert w.persisted_rows == []
+
+    # Simulate tick 1 inserting onset directly into Postgres, then crashing BEFORE checkpoint commit
+    # (so saver_pre_crash still holds Tick 0's prev_news with last_event_at=None, in_episode=False).
+    w.now += timedelta(seconds=120)
+    w.prev_horizon, w.cur_horizon = 0.05, 0.70
+    d_crashed = _driver(w, InMemorySaver())  # separate saver so saver_pre_crash stays stale!
+    _tick(d_crashed)
+    assert len(w.persisted_rows) == 1
+    assert json.loads(w.persisted_rows[0]["payload"])["kind"] == "onset"
+
+    # First, verify fail-closed if reconcile read fails right before insert.
+    async def failing_seed(now: datetime):
+        return None
+
+    w.now += timedelta(seconds=120)
+    d_reconcile_fail = _driver(w, saver_pre_crash, load_feeling_seed=failing_seed)
+    out_fail = _tick(d_reconcile_fail)
+    assert "feeling_reconcile_read_failed" in out_fail["warnings"]
+    assert len(w.persisted_rows) == 1  # did NOT emit duplicate when reconcile DB read failed!
+
+    # Now tick 2 runs on saver_pre_crash (stale checkpoint) with working Postgres reconcile.
+    w.now += timedelta(seconds=120)
+    d_recover = _driver(w, saver_pre_crash)
+    out_ok = _tick(d_recover)
+    assert len(w.persisted_rows) == 1  # semantic duplicate suppressed!
+    assert out_ok["feeling"]["transition_kind"] is None
+    assert out_ok["feeling"]["events_today"] == 1
+    assert out_ok["feeling_news"]["in_episode"] is True
+    assert out_ok["feeling_news"]["events_today"] == 1
 

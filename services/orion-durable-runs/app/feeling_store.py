@@ -50,6 +50,7 @@ READABLE_LANE_BIND_STATES: frozenset[str] = frozenset(
 )
 PHYSIOLOGY_LOOKBACK_SEC = 4.5 * 3600.0
 SEED_LOOKBACK_HOURS = 48.0
+SEED_MAX_LOOKBACK_DAYS = 30.0
 
 PHYSIOLOGY_SQL = """
 SELECT tick_id, generated_at, needs, constraints
@@ -110,10 +111,21 @@ ON CONFLICT (event_id) DO NOTHING
 """
 
 RECENT_FEELING_TRANSITIONS_SQL = """
+WITH last_recovered AS (
+    SELECT max(occurred_at) AS recovered_at
+    FROM temporal_self_event
+    WHERE source_kind = 'feeling_transition'
+      AND verdict = 'recovered'
+      AND occurred_at <= %(now)s
+)
 SELECT payload_json
 FROM temporal_self_event
 WHERE source_kind = 'feeling_transition'
-  AND occurred_at >= %(since)s AND occurred_at <= %(now)s
+  AND occurred_at <= %(now)s
+  AND occurred_at >= LEAST(
+        %(floor_since)s,
+        COALESCE((SELECT recovered_at FROM last_recovered), %(max_since)s)
+      )
 ORDER BY occurred_at ASC, event_id ASC
 """
 
@@ -441,6 +453,11 @@ async def read_feeling_inputs(
     )
 
 
+def _normalize_related_ref(ref: str) -> str:
+    """Strip redundant ``temporal_self_event:`` prefix so ``related_refs`` match ``event_id`` byte-for-byte."""
+    return ref[len("temporal_self_event:"):] if ref.startswith("temporal_self_event:") else ref
+
+
 def transition_row(tx: FeelingTransitionV1, tz: ZoneInfo) -> dict[str, Any]:
     """One ``FeelingTransitionV1`` -> ``temporal_self_event`` INSERT parameter dict."""
     at_utc = utc(tx.at)
@@ -450,7 +467,7 @@ def transition_row(tx: FeelingTransitionV1, tz: ZoneInfo) -> dict[str, Any]:
         "day_id": at_utc.astimezone(tz).date().isoformat(),
         "occurred_at": at_utc,
         "source_ref": tx.transition_id,
-        "related_refs": list(tx.evidence_refs[:NOW_RELATED_REFS_CAP]),
+        "related_refs": [_normalize_related_ref(r) for r in tx.evidence_refs[:NOW_RELATED_REFS_CAP]],
         "label": tx.summary[:LABEL_MAX],
         "verdict": tx.kind,
         "payload": json.dumps(payload),
@@ -475,8 +492,14 @@ async def load_recent_transitions(
     now: datetime,
     *,
     lookback_hours: float = SEED_LOOKBACK_HOURS,
+    max_lookback_days: float = SEED_MAX_LOOKBACK_DAYS,
 ) -> Optional[list[FeelingTransitionV1]]:
     """Load persisted ``feeling_transition`` rows to seed ``FeelingNewsState`` on cold restart.
+
+    Walks back to the earlier of ``now - lookback_hours`` (default 48 h, covering today's local
+    day) and the most recent ``recovered`` row (bounded by ``max_lookback_days``, matching
+    ``temporal_self_event`` retention), so chronic episodes lasting >48 h never re-fire ``onset``
+    or reset their stagnation clock after a restart/redeploy.
 
     Returns ``None`` on database error (distinct from ``[]`` when no rows exist) so callers can
     fail closed and retry seeding on the next tick instead of poisoning the checkpoint with an
@@ -487,7 +510,11 @@ async def load_recent_transitions(
         rows = await _ro_fetchall(
             pool,
             RECENT_FEELING_TRANSITIONS_SQL,
-            {"since": now_utc - timedelta(hours=lookback_hours), "now": now_utc},
+            {
+                "floor_since": now_utc - timedelta(hours=lookback_hours),
+                "max_since": now_utc - timedelta(days=max_lookback_days),
+                "now": now_utc,
+            },
         )
     except Exception:  # noqa: BLE001
         logger.warning("feeling_seed_read_failed", exc_info=True)
@@ -510,6 +537,7 @@ __all__ = [
     "PHYSIOLOGY_LOOKBACK_SEC",
     "READABLE_LANE_BIND_STATES",
     "SEED_LOOKBACK_HOURS",
+    "SEED_MAX_LOOKBACK_DAYS",
     "arousal_event_ref",
     "arousal_input_from_view",
     "load_recent_transitions",

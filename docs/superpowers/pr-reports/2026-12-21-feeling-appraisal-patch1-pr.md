@@ -14,8 +14,11 @@ This belongs to epic issue #5159 (Orion's persistent presence and mesh cognition
 ## Related tickets
 
 - Tracks the overarching persistent presence and mesh cognition campaign that Feeling joins as Step 6, issue #5159.
-- Tracks settling or dropping the hand-set Feeling region bands, mobilization gains, and domain weights using Patch 1 shadow data before Patch 2 wires live cognition, issue #5625.
+- Tracks settling or dropping the hand-set Feeling region bands, mobilization gains, and domain weights using Patch 1 shadow data before Patch 2 wires live cognition (updated with analysis plan, owner, and 7–14 day window), issue #5625.
 - Tracks the `learning` need metric gate that keeps `learning` excluded from live Feeling projections until closed, issue #4845.
+- Tracks adding a daily shadow rollup row in Postgres readable by `orion_readonly` so quiet days are distinguishable from broken days, issue #5636.
+- Tracks raising `NOW_MAX_ITEMS` and retiring all Patch 1 shadow scaffolding in lockstep for Patch 2, issue #5637.
+- Tracks live post-deploy verification of `GET /feeling/state`, `arousal_age_sec`, byte-for-byte `related_refs`, and checkpoint latency, issue #5638.
 
 ## What this changes
 
@@ -78,12 +81,13 @@ Before this patch, `orion/feeling/` existed only as pure offline primitives repl
 
 - Added:
   - `TemporalSourceKind` value `"feeling_transition"` in `orion/schemas/temporal_self.py`.
+  - Optional `domain_statuses: Dict[FeelingEvidenceFamily, AppraisalStatus]` on `FeelingTransitionV1` (`orion/schemas/feeling.py`) so stored transition rows distinguish `known`, `no_recent_event` (empty window), and `unread` (read error / stale) per family.
   - Redis cache key `orion:feeling:latest` (TTL `FEELING_REDIS_TTL_SEC=360`, holding `FeelingFrameV1` JSON; no `region` field).
-  - HTTP debug endpoint `GET /feeling/state` on `orion-durable-runs` (read-only; returns `{"ok": true, "shadow": true, "age_sec": ..., "frame": ...}` with no `region` field; 503 when disabled/bus unavailable/Redis error, 404 when absent, 502 when malformed).
+  - HTTP debug endpoint `GET /feeling/state` on `orion-durable-runs` (read-only; returns `{"ok": <known>, "known": <bool>, "status": <readout.status>, "shadow": true, "age_sec": ..., "frame": ...}` with no `region` field; 503 when disabled/bus unavailable/Redis error, 404 when absent, 502 when malformed).
 - Removed: none.
 - Renamed: none.
-- Behavior changed: `orion-durable-runs`'s `temporal_self.update` thread executes the shadow `feeling` node after `self_monitor` and before `chronicle`.
-- Compatibility notes: No new bus channel and no new Postgres table or SQL migration (`orion_durable_runs` already holds `SELECT` on all 5 source tables and `INSERT` on `temporal_self_event`; `orion_readonly` already reads `temporal_self_event` via `orion_scope.temporal_self_event`). `feeling_transition` is excluded from `GET /temporal-self/now`, Prime catch-up, and `orion-explorer` `SKIP_KINDS` during Patch 1 shadow so older readers never see it.
+- Behavior changed: `orion-durable-runs`'s `temporal_self.update` thread executes the shadow `feeling` node after `self_monitor` and before `chronicle` (with `feeling_timeout_sec=30.0`, matching `physiology_timeout_sec`/`chronicle_timeout_sec` dataclass defaults, and `elapsed_ms` reported in `/health`).
+- Compatibility notes: No new bus channel and no new Postgres table or SQL migration. In production, `orion-athena-durable-runs` maps `DURABLE_RUNS_PG_DSN` into `POSTGRES_URI` and connects as `orion_durable_runs` (verified live via `pg_stat_activity`; superuser is refused at boot by `orion/postgres/dsn.py` `require_role`). `orion_durable_runs` holds `SELECT` on all 5 `public.*` source tables (`public.physiology_state`, `public.physiology_need_relief`, `public.grammar_acts`, `public.chat_history_log`, `public.temporal_self_event`) and `INSERT` on `public.temporal_self_event` (note: unqualified checks under `orion_readonly`'s `search_path = orion_scope, public` resolve `grammar_acts` and `temporal_self_event` to `orion_scope.*` views, which are `orion_readonly`'s blind-arm views rather than the `public.*` tables `orion_durable_runs` reads). `orion_readonly` already holds `SELECT` on `orion_scope.temporal_self_event`. `feeling_transition` is excluded from `GET /temporal-self/now`, Prime catch-up, and `orion-explorer` `SKIP_KINDS` during Patch 1 shadow (enforced in lockstep by `tests/test_feeling_shadow_isolation.py`).
 
 ## Env/config changes
 
@@ -190,6 +194,16 @@ Subagent adversarial code review (`59bc3f76-82bb-469e-9dd2-5a04045554a6`) of com
 - **M5 (Pre-existing `tests/test_now_seats_per_organ.py` capacity gap):**
   - Note: On `origin/main` (before this branch), 23 organs already emitted (`NOW_MAX_ITEMS - NOW_MAX_PINNED = 21 < 22`), and registering `feeling` brings `EMITTING` to 24 (matching `NOW_MAX_ITEMS = 24`). Raising `NOW_MAX_ITEMS` requires a multi-service reader-first deploy outside Patch 1 scope, and `feeling_transition` is shadow-excluded from `GET /temporal-self/now` in Patch 1 anyway; tracked under Risks/concerns below for Patch 2 readiness.
 
+- **Orion Round 1 review findings on PR #5635 (thread `e47c702cecd4`, Q1–Q10):**
+  - **Q1 (DB role/grants clarity + latency visibility):** Verified live that `orion-athena-durable-runs` connects as `orion_durable_runs` (not `postgres`) and holds `SELECT` on all 5 `public.*` tables + `INSERT` on `public.temporal_self_event`. Added `elapsed_ms` to the `feeling` node summary for post-deploy latency measurement (tracked in issue #5638).
+  - **Q4 (Per-source emptiness vs failure in stored transition rows):** Added `domain_statuses` to `FeelingTransitionV1` (`orion/schemas/feeling.py`), populated in `feeling_news` and preserved in `sources.feeling_transition`.
+  - **Q5 (48 h cold-restart seed truncating chronic episodes):** Updated `RECENT_FEELING_TRANSITIONS_SQL` to walk back to `LEAST(now - 48h, COALESCE(last recovered, now - 30d))`, plus 72 h regression test.
+  - **Q6 (Commit-window crash between INSERT and checkpoint commit):** Added pre-insert DB reconcile guard in `temporal_self_graph.py` when `prev_news` comes from a checkpoint (≤8/day; zero queries on non-emitting ticks) + `test_commit_window_crash_between_insert_and_checkpoint_emits_no_duplicate`.
+  - **Q7 & Q9 (Single source of truth for shadow exclusion + Patch 2 retirement):** Centralized `SHADOW_NOW_EXCLUDED_KINDS` in `orion/temporal_self/now.py`, honored it in `tests/test_now_seats_per_organ.py`, added lockstep gate `tests/test_feeling_shadow_isolation.py`, and filed issue #5637.
+  - **Q8 (`GET /feeling/state` unknown wrapper + write-time region-word guard):** Updated `GET /feeling/state` to return `ok: <known>, known: <bool>, status: <readout.status>` on HTTP 200 (preserving diagnostic payload on unknown), refined `now.py` banned-word regex to token boundaries, and added write-time test in `test_feeling_primitives.py`.
+  - **Q10 (`related_refs` byte-for-byte match with `arousal_transition` `event_id`):** Normalized `temporal_self_event:` prefix off `related_refs` in `feeling_store.transition_row` and `sources.feeling_transition`, verified byte-for-byte against live `orion:regulation:latest` and `orion_scope.temporal_self_event`, and filed live verification ticket issue #5638.
+  - **Q2 & Q3 (Deferred analysis & daily rollup):** Updated issue #5625 with planned analysis, owner, and 7–14 day window; filed issue #5636 for a daily shadow rollup row visible to `orion_readonly`.
+
 ## Restart required
 
 After Juniper merges this PR and approves deployment on the clean primary `main` checkout:
@@ -202,8 +216,8 @@ ORION_DEPLOY_ASK="Rebuild and restart orion-durable-runs (~15 s pause on durable
 ## Risks / concerns
 
 - **Severity:** Low
-- **Concern:** `tests/test_now_seats_per_organ.py` (`NOW_MAX_ITEMS - NOW_MAX_PINNED >= len(EMITTING) - 1`, already failing on `origin/main` at 23 organs) now stands at 24 emitting organs (`21 < 23`). In Patch 1, `feeling_transition` is excluded from `GET /temporal-self/now` (`SHADOW_NOW_EXCLUDED_KINDS`), so no live organ loses a seat.
-- **Mitigation:** Raise `NOW_MAX_ITEMS` in a dedicated consumer-first PR before Patch 2 un-excludes `feeling_transition` from `GET /temporal-self/now` (and alongside issue #5625 / attention winner test `2026-12-b` closeout).
+- **Concern:** Pre-existing `tests/test_now_seats_per_organ.py` pinned-seat deficit on `origin/main` (23 active organs vs `NOW_MAX_ITEMS - NOW_MAX_PINNED = 24 - 3 = 21`) must be resolved before Patch 2 un-excludes `feeling_transition` (now honored in Patch 1 via `SHADOW_NOW_EXCLUDED_KINDS`, tracked in issue #5637). Quiet days with 0 transitions are not yet distinguished from broken days from Postgres alone (`orion_readonly` cannot read `checkpoints`; tracked in issue #5636). Live runtime behavior is `UNVERIFIED` until deployed (tracked in issue #5638).
+- **Mitigation:** Complete issue #5638 live verification right after deploy, run the 7–14 day shadow analysis in issue #5625, and close issue #5636 and issue #5637 before Patch 2 un-excludes `feeling_transition`.
 
 ## PR link
 

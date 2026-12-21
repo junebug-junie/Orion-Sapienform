@@ -783,7 +783,9 @@ def test_valence_up_is_not_named_relief_and_does_not_need_the_relief_lane():
     up = _step_frame(T0 + MIN_GAP + timedelta(minutes=5), horizon_prev=0.80, horizon_now=0.20)
     assert up.appraisal.relief.status == "unread"
     _, tx = feeling_news(state, up, TZ)
-    assert tx is not None and tx.kind == "valence_up" and "relief" not in tx.model_dump_json()
+    assert tx is not None and tx.kind == "valence_up"
+    assert tx.domain_statuses["relief"] == "unread"
+    assert "relief" not in tx.summary and all("relief" not in c for c in tx.causes)
 
 
 def test_coverage_counts_every_family_and_an_unread_source_is_not_a_quiet_one():
@@ -1059,3 +1061,46 @@ def test_feeling_news_config_and_checkpoint_serialization_round_trip():
     assert restored == st1
     assert deserialize_news_state(None) is None
     assert deserialize_news_state({"day": "not-a-date"}) is None
+
+
+def test_feeling_transition_stamps_domain_statuses_and_never_emits_banned_region_words():
+    """Write-time guarantee (Orion PR #5635 r1 Q4 & Q8): every emitted FeelingTransitionV1 records
+    per-domain status (known vs no_recent_event vs unread) and never contains quadrant region words
+    in summary or causes."""
+    import re
+    from typing import get_args
+    from orion.schemas.feeling import QuadrantRegion
+
+    banned = set(get_args(QuadrantRegion)) - {"mixed", "unknown"}
+    banned_re = re.compile(r"\b(?:" + "|".join(sorted(banned)) + r")\b", re.IGNORECASE)
+
+    # Frame with relational read-empty (no_recent_event), predictive read-failed (unread), and
+    # strong homeostatic rise + strained embodied (known).
+    frame = reduce_feeling_frame(
+        T0,
+        need_history=[
+            NeedSnapshot("p:1", T0 - timedelta(minutes=60), {"horizon": 0.05, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
+            NeedSnapshot("p:2", T0, {"horizon": 0.70, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
+        ],
+        relief_rules=[],
+        act_outcomes=None,  # read failure -> predictive unread
+        turn_changes=[],    # read succeeded, 0 rows -> relational no_recent_event
+        arousal=ArousalInput(
+            event_id="arousal_transition:2026-12-21T17:50:00+00:00:strained",
+            observed_at=T0 - timedelta(seconds=10),
+            level="strained",
+            since=T0 - timedelta(minutes=10),
+            reasons=("cabinet_hot",),
+        ),
+        body_constraints=_slack_body(T0),
+        faculty_changes=[],
+    )
+    _, tx = feeling_news(FeelingNewsState(), frame, TZ)
+    assert tx is not None
+    assert tx.domain_statuses["homeostatic_velocity"] == "known"
+    assert tx.domain_statuses["embodied"] == "known"
+    assert tx.domain_statuses["relational"] == "no_recent_event"
+    assert tx.domain_statuses["predictive"] == "unread"
+    assert tx.domain_statuses["capability"] == "no_recent_event"
+    assert not banned_re.search(tx.summary)
+    assert all(not banned_re.search(c) for c in tx.causes)

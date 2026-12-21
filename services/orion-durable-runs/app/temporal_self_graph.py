@@ -57,12 +57,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from orion.feeling.baselines import utc as feeling_utc
 from orion.feeling.news import (
     FeelingNewsConfig,
     FeelingNewsState,
@@ -667,6 +669,34 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                 return frame, None, None, None, problems
 
             next_news, tx = feeling_news(news_state, frame, tz, config=deps.feeling_news_config)
+            if tx is not None and prev_news is not None and deps.load_feeling_seed is not None:
+                # Commit-window crash guard (Orion PR #5635 r1 Q6): if a prior tick succeeded in
+                # INSERTing into temporal_self_event and crashed before LangGraph committed the
+                # checkpoint, Postgres is ahead of prev_news. Reconcile right before writing
+                # (<=8/day; zero extra queries on non-emitting ticks) so we never write a semantic double.
+                db_txs = await deps.load_feeling_seed(now)
+                if db_txs is None:
+                    problems.append("feeling_reconcile_read_failed")
+                    return frame, news_state, failures_today, None, problems
+                latest_db_at = max((feeling_utc(t.at) for t in db_txs), default=None)
+                ckpt_last_at = news_state.last_event_at
+                if latest_db_at is not None and (ckpt_last_at is None or latest_db_at > ckpt_last_at):
+                    news_state = seed_feeling_news_state(db_txs, tz, config=deps.feeling_news_config)
+                    db_today_failures = [
+                        int(t.arousal_read_failures_today)
+                        for t in db_txs
+                        if t.arousal_read_failures_today is not None
+                        and feeling_local_day(t.at, tz).isoformat() == today_str
+                    ]
+                    if db_today_failures and failures_today is not None:
+                        failures_today = max(failures_today, max(db_today_failures))
+                        if frame.arousal_read_failures_today != failures_today:
+                            frame = frame.model_copy(update={"arousal_read_failures_today": failures_today})
+                    next_news, tx = feeling_news(news_state, frame, tz, config=deps.feeling_news_config)
+                    logger.info(
+                        "feeling_checkpoint_reconciled_from_db latest_db_at=%s reevaluated_tx=%s",
+                        latest_db_at.isoformat(), tx.kind if tx is not None else None,
+                    )
             emitted_tx: Optional[FeelingTransitionV1] = None
             if tx is not None:
                 ok = True
@@ -690,23 +720,27 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                     problems.append("feeling_transition_write_failed")
             return frame, next_news, failures_today, emitted_tx, problems
 
+        t_start = time.monotonic()
         try:
             frame, next_news, failures_today, emitted_tx, problems = await asyncio.wait_for(
                 run(), timeout=deps.feeling_timeout_sec
             )
         except asyncio.TimeoutError:
-            logger.warning("feeling_node_timeout sec=%s", deps.feeling_timeout_sec)
+            elapsed_ms = round((time.monotonic() - t_start) * 1000.0, 1)
+            logger.warning("feeling_node_timeout sec=%s elapsed_ms=%s", deps.feeling_timeout_sec, elapsed_ms)
             return {
-                "feeling": {"error": f"timeout after {deps.feeling_timeout_sec:.0f} s"},
+                "feeling": {"error": f"timeout after {deps.feeling_timeout_sec:.0f} s", "elapsed_ms": elapsed_ms},
                 "warnings": warnings + ["feeling_failed"],
             }
         except Exception as exc:  # noqa: BLE001 - shadow Feeling must never break regulation or chronicle
-            logger.warning("feeling_node_failed", exc_info=True)
+            elapsed_ms = round((time.monotonic() - t_start) * 1000.0, 1)
+            logger.warning("feeling_node_failed elapsed_ms=%s", elapsed_ms, exc_info=True)
             return {
-                "feeling": {"error": f"{type(exc).__name__}: {str(exc)[:300]}"},
+                "feeling": {"error": f"{type(exc).__name__}: {str(exc)[:300]}", "elapsed_ms": elapsed_ms},
                 "warnings": warnings + ["feeling_failed"],
             }
 
+        elapsed_ms = round((time.monotonic() - t_start) * 1000.0, 1)
         r = frame.readout
         summary = {
             "tick_id": frame.tick_id,
@@ -719,6 +753,7 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
             "arousal_read_failures_today": frame.arousal_read_failures_today,
             "transition_kind": emitted_tx.kind if emitted_tx is not None else None,
             "events_today": next_news.events_today if next_news is not None else None,
+            "elapsed_ms": elapsed_ms,
             "error": None,
         }
         out: dict[str, Any] = {"feeling": summary}

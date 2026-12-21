@@ -1080,6 +1080,16 @@ def feeling_transition(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
         return None
     causes = [clip(c, 80) for c in (payload.get("causes") or []) if c][:6]
     refs = [str(r) for r in (payload.get("evidence_refs") or []) if r][:10]
+    related_refs = [
+        r[len("temporal_self_event:"):] if r.startswith("temporal_self_event:") else r
+        for r in refs[:8]
+    ]
+    raw_dom = payload.get("domain_statuses")
+    domain_statuses = (
+        {str(k): str(v) for k, v in raw_dom.items() if isinstance(k, str) and isinstance(v, str)}
+        if isinstance(raw_dom, dict)
+        else {}
+    )
     val = _num(payload.get("valence"))
     act = _num(payload.get("activation"))
     val_str = "unknown" if val is None else f"{val:+.2f}"
@@ -1101,7 +1111,7 @@ def feeling_transition(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
     return _event(
         kind="feeling_transition", table="feeling", ref=event_id[len(FEELING_EVENT_PREFIX):],
         at=row.get("occurred_at"), tz_name=tz_name, subject_ref="orion:feeling",
-        related_refs=refs[:8], label=label, verdict=str(kind),
+        related_refs=related_refs, label=label, verdict=str(kind),
         payload={
             "schema_version": str(payload.get("schema_version") or "feeling.transition.v1"),
             "transition_id": str(payload.get("transition_id") or event_id[len(FEELING_EVENT_PREFIX):]),
@@ -1115,6 +1125,7 @@ def feeling_transition(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
             "events_today": max(1, events_today),
             "causes": causes,
             "evidence_refs": refs,
+            "domain_statuses": domain_statuses,
             "arousal_age_sec": _num(payload.get("arousal_age_sec")),
             "arousal_read_failures_today": failures_int,
             "summary": label,

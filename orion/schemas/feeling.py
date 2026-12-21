@@ -249,6 +249,7 @@ class FeelingTransitionV1(BaseModel):
     events_today: int = Field(ge=1)
     causes: List[str] = Field(default_factory=list)
     evidence_refs: List[str] = Field(default_factory=list)
+    domain_statuses: Dict[FeelingEvidenceFamily, AppraisalStatus] = Field(default_factory=dict)
     arousal_age_sec: Optional[float] = Field(default=None, ge=0.0)
     arousal_read_failures_today: Optional[int] = Field(default=None, ge=0)
     summary: str = Field(min_length=1)

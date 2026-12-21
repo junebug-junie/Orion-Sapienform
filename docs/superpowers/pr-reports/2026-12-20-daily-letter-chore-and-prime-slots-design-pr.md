@@ -36,10 +36,10 @@ This PR adds the approved architecture specification and PR report only; no runt
 
 ## Summary
 
-- Added the complete design spec `docs/superpowers/specs/2026-12-20-daily-letter-chore-and-prime-slots-design.md` (rev 3, with Orion's Round 1 and Round 2 findings) covering three planned build PRs:
-  1. **PR 1:** Widen Prime `MAX_CONCERNS` from 3 to 7, raise chat `BLOCK_CAP` from 600 to 1600 (waits on Juniper, issue #5612) with explicit dropped-concern footer and trace columns, add a held-vs-waiting before/after census, log `experience_graph.py` 3-concern truncation, and restart attention winner test cleanly as `2026-12-c` (deploy order: `orion-harness-governor`, `orion-hub`, `orion-mind`, `orion-durable-runs` last).
-  2. **PR 2:** Add the daily-letter self-fix chore (`letter_fix:<date>`), read-only `dig day-letter <date> <part>` (whole letter, one part per call), Cortex durable-run kickoff (`orion:cortex:request` -> `orion-cortex-orch` `dispatch_durable_run`, pinning `CORTEX_DURABLE_ADMISSION_ENABLED` default `true` in compose & settings), new Tier 2 (`priority: background`, `prior_weight: 0.7`) binding family `durable.letter_chore`, evidence-gated `NOTHING_TO_FIX:`, runtime `personal_terms` scanning, and a repo-wide static test guarding all 8 `TemporalSourceKind` registration files.
-  3. **PR 3:** Add the post-merge Tier 1 verification loop (`letter_verify:<date>:pr<number>:a<attempt>`), Hub chat start notice (`juniper_session_id()`, distinct correlation ID) and idempotent findings delivery, `NOT_DEPLOYED:` retry (3x / 6 h within 48 h, then re-armable `waiting_deploy` up to 14 d), and evidence-gated `FIXED_CONFIRMED:` Curiosity handoff across Temporal Self (`CuriosityNow`), verified-ref non-displacing `queue_focus` (`letter_verify:` prefix + runtime `personal_terms` scan), and `orion_worldview` `:Prior` closure via `CLOSED_STATUSES`.
+- Added the complete design spec `docs/superpowers/specs/2026-12-20-daily-letter-chore-and-prime-slots-design.md` (rev 4, with all findings from Orion's Rounds 1, 2, and 3) covering three planned build PRs:
+  1. **PR 1:** Widen Prime `MAX_CONCERNS` from 3 to 7, raise chat `BLOCK_CAP` from 600 to 1600 (waits on Juniper, issue #5612) and fit `orion/prime/consent.py` dynamically to `FRAME_CAP`, persist chat + consent drop/cut counts (`HarnessRunRequestV1`/`HarnessRunV1` and consent `grammar_acts` note), add a before/after census (`scripts/prime_slot_census.py`), log `experience_graph.py` 3-concern truncation, and restart attention winner test cleanly as `2026-12-c` (deploy order: `orion-harness-governor`, `orion-hub`, `orion-mind`, `orion-durable-runs` last after `2026-12-b` reads `changed`).
+  2. **PR 2:** Add the daily-letter self-fix chore (`letter_fix:<date>`), part-by-part read-only `dig day-letter <date> <part>` with receipt `result_chars` proof (`SourceFetchEvidenceV1.result_chars`), Cortex durable-run kickoff (`orion:cortex:request` -> `orion-cortex-orch` `dispatch_durable_run`, pinning `CORTEX_DURABLE_ADMISSION_ENABLED` default `true` in compose & settings), new Tier 2 (`priority: background`, `prior_weight: 0.7`, waits on Juniper, issue #5612) binding family `durable.letter_chore`, explicit `never_ran` starvation tracking (`durable_resource_events`), runtime `personal_terms` scanning, and a repo-wide `SourceQuery` static test.
+  3. **PR 3:** Add the post-merge Tier 1 verification loop (`letter_verify:<date>:pr<number>:a<attempt>`), Hub chat start notice (`juniper_session_id()`, distinct correlation ID) and idempotent findings delivery, `NOT_DEPLOYED:` retry (3x / 6 h within 48 h, then re-armable `waiting_deploy` up to 14 d capped at 2 extra tries, waits on Juniper, issue #5612), and resolvable non-self-referential `EVIDENCE:`-gated `FIXED_CONFIRMED:` Curiosity handoff across Temporal Self (`CuriosityNow`), verified-ref non-displacing `queue_focus` (`letter_verify:` prefix + runtime `personal_terms` scan), and `orion_worldview` `:Prior` closure via `CLOSED_STATUSES`.
 
 ## Outcome moved
 
@@ -120,6 +120,10 @@ N/A — docs-only design specification PR.
   - Fix: `orion-durable-runs` goes last; the consent frame fits the block to its free room so the footer survives; `EVIDENCE:` must be a ref Hub can resolve; reading the letter is checked against the tool receipts already stored in `harness_turn_trace`. Also found: one dig call prints at most 4,000 characters, so the letter is read in parts.
   - Evidence: Rev 3 of the spec. Three rev 2 values still wait on Juniper (issue #5612), so the PR stays a draft.
 
+- Finding (Orion Round 3, points 1–8): Name the exact host and file injecting `CORTEX_DURABLE_ADMISSION_ENABLED` (athena `services/orion-cortex-orch/.env:144`, masked as 0 bytes inside turn containers by `scripts/harness_secret_mounts.py`); clarify the 6-day `working_context_snapshot` vs 14-day `grammar_acts` census baseline; add `SourceFetchEvidenceV1.result_chars` so receipts prove non-empty single-command output; reject self-citing `corr:`, act, or `letter_chore` refs in PR 3's `EVIDENCE:` gate; persist consent block drop/cut counts on the consent `grammar_acts` act note; document the exact `2026-12-b` (`changed`) -> `2026-12-c` restart handoff; distinguish GPU-starved `letter_fix` runs via explicit `never_ran` verdict backed by `durable_resource_events`; cap `waiting_deploy` at 2 extra tries; and refresh Hub's PR attachment to HEAD uncut.
+  - Fix: Rolled all 8 Round 3 findings into rev 4 of `docs/superpowers/specs/2026-12-20-daily-letter-chore-and-prime-slots-design.md` (under 40,000 chars), updated this PR report, posted the Round 3 reply, and refreshed Hub's attachment to HEAD.
+  - Evidence: Rev 4 commit pushed on `docs/daily-letter-chore-design`, PR #5608 marked ready after all 3 Orion review rounds, and all CI checks green.
+
 ## Restart required
 
 ```text
@@ -129,8 +133,8 @@ No restart required.
 ## Risks / concerns
 
 - Severity: Medium
-- Concern: Design assumes `CORTEX_DURABLE_ADMISSION_ENABLED=true` is live on `orion-cortex-orch` and that `~/.fcc/.env` on the harness host holds `ORION_CURIOSITY_GRAPH_*`; both must be verified live when PR 2 / PR 3 ship.
-- Mitigation: Explicitly listed as pre-build / acceptance checks in the spec; Orion's 3 review rounds will pressure-test all contracts against live code and data before implementation starts.
+- Concern: Three rev 2 parameter bumps (`BLOCK_CAP` 1600 vs 1200, 14-day `waiting_deploy` capped at 2 extra tries vs 48 h, and `prior_weight: 0.7` vs default `1.0`) wait on Juniper's confirmation in issue #5612 before build PRs start.
+- Mitigation: Flagged explicitly under `## Missing questions` in the spec and in issue #5612; all 3 Orion review rounds are complete and rolled in.
 
 ## PR link
 

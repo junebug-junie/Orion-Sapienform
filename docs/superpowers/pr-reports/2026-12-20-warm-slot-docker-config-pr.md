@@ -17,7 +17,7 @@ This belongs to the Safe Sandbox and Mesh Least Privilege design (`docs/superpow
 
 ## What this changes
 
-On warm harness slots, every child process spawned by Claude Code — including long-lived MCP servers like `context-mode` (`ctx_batch_execute`, `ctx_execute`, `ctx_execute_file`) as well as `Bash` — inherits a fixed per-slot `DOCKER_CONFIG` directory whose `config.json` is atomically rewritten with the current turn's `X-Orion-Turn` on `acquire()` and cleared on `_release()`, `acquire()` failure/cancellation, and `busy_reclaimed`. Docker calls made inside `context-mode` MCP tools now carry the active turn's `X-Orion-Turn` header and stop firing false `no_header_while_turn` cards.
+On warm harness slots, every child process spawned by Claude Code — including long-lived MCP servers like `context-mode` (`ctx_batch_execute`, `ctx_execute`, `ctx_execute_file`) as well as `Bash` — inherits a per-generation `DOCKER_CONFIG` directory (`{slot_id}.g{generation}.docker_config`) whose `config.json` is atomically rewritten with the current turn's `X-Orion-Turn` on `acquire()`, cleared on `_release()`, `acquire()` failure/cancellation, and `busy_reclaimed`, and removed on every process retirement (`_retire_proc`). Docker calls made inside `context-mode` MCP tools now carry the active turn's `X-Orion-Turn` header and stop firing false `no_header_while_turn` cards.
 
 ## What this does not do
 
@@ -27,10 +27,11 @@ On warm harness slots, every child process spawned by Claude Code — including 
 
 ## Summary
 
-- Added a fixed per-slot `docker_config_dir` (`state_dir / f"{slot_id}.docker_config"`) on `_Slot` in `orion/harness/fcc_warm_pool.py` and set `env["DOCKER_CONFIG"]` when spawning the warm Claude process so long-lived MCP servers inherit it.
-- Updated `WarmPool.acquire()` to atomically rewrite `slot.docker_config_dir / "config.json"` with the sanitized `correlation_id` (and point `CLAUDE_ENV_FILE`'s `DOCKER_CONFIG` at the same directory).
-- Added `clear_slot_docker_config(slot)` and wired it into `_release()`, `acquire()` error/cancellation handlers, and `health_tick()` `busy_reclaimed` so no prior turn's `X-Orion-Turn` can linger between turns.
-- Updated the stale warm-path comment in `orion/harness/fcc_motor.py` and added end-to-end warm-pool regression coverage in `orion/harness/tests/test_fcc_warm_pool.py` + `orion/harness/tests/fake_claude_stream.py`.
+- Added a per-generation `docker_config_dir` (`state_dir / f"{slot_id}.g{generation}.docker_config"`) on `_Slot` in `orion/harness/fcc_warm_pool.py` and set `env["DOCKER_CONFIG"]` when spawning each warm Claude process generation so long-lived MCP servers inherit it while retired generations never share a path with the next generation.
+- Updated `WarmPool.acquire()` to atomically rewrite `slot.docker_config_dir / "config.json"` with the sanitized `correlation_id` (and point `CLAUDE_ENV_FILE`'s `DOCKER_CONFIG` at the same directory), and guarded `acquire()` / `_release()` against slot replacement or pool stop races.
+- Added `clear_slot_docker_config(slot, remove=...)` and wired it into `_release()`, `acquire()` error/cancellation handlers, `health_tick()` `busy_reclaimed`, and `_retire_proc()` (with `remove=True` on retire and stale-file unlink fallback on ENOSPC).
+- Extended warm-slot background-process detection (`_tool_use_starts_background`) to recycle on `context-mode` `ctx_execute(background=True)` as well as `Bash(run_in_background=True)`.
+- Updated the stale warm-path comment in `orion/harness/fcc_motor.py`, hardened `HttpHeaders` mapping handling in `orion/harness/turn_docker_config.py`, and added regression coverage in `orion/harness/tests/test_fcc_warm_pool.py`, `orion/harness/tests/fake_claude_stream.py`, and `orion/harness/tests/test_turn_docker_config.py`.
 
 ## Outcome moved
 
@@ -48,10 +49,12 @@ Eliminates missing `X-Orion-Turn` headers on warm-slot `context-mode` MCP Docker
 
 ## Files changed
 
-- `orion/harness/fcc_warm_pool.py`: give each warm slot a fixed `docker_config_dir` in the warm process `env`, atomically rewrite `config.json` per turn on `acquire()`, and clear `X-Orion-Turn` on release, failed/cancelled acquire, and `busy_reclaimed`.
-- `orion/harness/fcc_motor.py`: update comment describing warm-path `DOCKER_CONFIG` wiring.
-- `orion/harness/tests/fake_claude_stream.py`: add `DOCKERCFG` prompt verb that reads `os.environ["DOCKER_CONFIG"]/config.json` directly (simulating a long-lived MCP server without `CLAUDE_ENV_FILE`).
-- `orion/harness/tests/test_fcc_warm_pool.py`: add `test_warm_slot_docker_config_reaches_mcp_subprocesses_and_clears_between_turns`.
+- `orion/harness/fcc_warm_pool.py`: give each warm process generation its own `docker_config_dir` in process `env`, atomically rewrite `config.json` per turn on `acquire()`, recycle on `context-mode` `background=True` as well as `Bash` `run_in_background=True`, clear `X-Orion-Turn` on release/failure/reclaim (with ENOSPC unlink fallback), remove the generation dir on `_retire_proc()`, and guard `acquire()` / `_release()` against concurrent stop/replacement races.
+- `orion/harness/turn_docker_config.py`: guard non-mapping `HttpHeaders` values in base config.
+- `orion/harness/fcc_motor.py`: update comment describing warm-path per-generation `DOCKER_CONFIG` wiring.
+- `orion/harness/tests/fake_claude_stream.py`: add `DOCKERCFG`, `CTXBG`, and `CTXBG_FALSE` prompt verbs.
+- `orion/harness/tests/test_fcc_warm_pool.py`: add regression tests for warm MCP `DOCKER_CONFIG` propagation, synchronous acquire error/cancel clearing, pool stop cleanup, `context-mode` background recycle + generation dir rotation, `_spawn()` OSError fallback + recovery, stop-during-acquire race, ENOSPC unlink fallback, and `_tool_use_starts_background` edge cases.
+- `orion/harness/tests/test_turn_docker_config.py`: verify `$HOME/.docker/config.json` settings (`credsStore`, `currentContext`, non-turn `HttpHeaders`) survive per-turn writes and clears.
 - `docs/superpowers/pr-reports/2026-12-20-warm-slot-docker-config-pr.md`: PR report.
 
 ## Schema / bus / API changes
@@ -74,14 +77,24 @@ Eliminates missing `X-Orion-Turn` headers on warm-slot `context-mode` MCP Docker
 ## Tests run
 
 ```text
-/mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
+PYTHONPATH=/mnt/scripts/Orion-Sapienform-warm-slot-docker-config \
+  /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
   orion/harness/tests/test_turn_docker_config.py \
   orion/harness/tests/test_fcc_warm_pool.py \
-  orion/harness/tests/test_fcc_warm_pool_chat_binding.py -q
-35 passed, 1 warning
+  orion/harness/tests/test_fcc_warm_pool_chat_binding.py \
+  tests/test_d1_swing4_role_sql.py -q
+51 passed, 1 warning
+
+HARNESS_FCC_ENV_PATH=/dev/null \
+  PYTHONPATH=/mnt/scripts/Orion-Sapienform-warm-slot-docker-config:/mnt/scripts/Orion-Sapienform-warm-slot-docker-config/services/orion-harness-governor \
+  /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
+  services/orion-harness-governor/tests/test_fcc_warm_pool_wiring.py \
+  services/orion-harness-governor/tests/test_governor_docker_wall.py -q
+16 passed
 
 git diff --check -> exit 0
 python3 scripts/sync_local_env_from_example.py --check -> exit 0
+python3 scripts/check_env_template_parity.py -> PASS
 ```
 
 ## Evals run
@@ -115,6 +128,26 @@ Verified inside live orion-athena-harness-governor that /usr/lib/node_modules/co
 - Q2: `unknown_turn` cannot fire on a fresh claimed row today (the row vouches for itself): already issue #5165.
 - CI: `Static repo gates` fails on `tests/test_d1_swing4_role_sql.py` on main too (main runs at 803cbaa327 and c7cd485c1f); fix is PR #5602, not this branch.
 
+## Orion review round 2 & code review fixes (2026-12-21)
+
+- Q1 & Q4: Updated issue #5604 with literal 2026-12-13 baseline numbers (`906` non-CENSUS calls, `38` headerless, `33–38` residual `no_header_while_turn` hits), binding pass condition `header_matches_step = calls` for the post-deploy window, and explicit rule that issue #5604 stays open stamped `UNVERIFIED` (never closed on unit tests) if no natural sample occurs.
+- Q2: Switched from a single fixed `{slot_id}.docker_config` path to per-generation `{slot_id}.g{generation}.docker_config` dirs removed on `_retire_proc()`, and extended `_tool_use_starts_background` to recycle on `context-mode` `ctx_execute(background=True)` (which spawns `detached: true` children) as well as `Bash(run_in_background=True)`. Door-side check over 14 days: `0` of `1,137` claimed docker calls across `24` `chat` turns arrived after `harness_turn_trace.created_at`.
+- Q3: Verified `_spawn()` OSError is caught by `_respawn()`, transitions the slot to `dead`, cleans up any partial generation dir, falls back cleanly to the cold spawn path, and recovers once writable (`test_failed_docker_config_write_at_spawn_falls_back_to_cold_path`).
+- Q5: Verified inside live `orion-athena-harness-governor` that `/root/.docker` does not exist and `docker context ls` has only `default * -> tcp://orion-athena-docker-door:2375`; added unit test confirming `base_docker_config()` preserves `$HOME/.docker/config.json` keys if ever added. Merged `origin/main` (containing PR #5602 at `bfa798a520`) so `tests/test_d1_swing4_role_sql.py` and Static repo gates pass.
+- Code review subagent findings fixed:
+  - Finding (Must): `acquire()` error/cancel paths could resurrect a removed `docker_config_dir` after `pool.stop()` or clobber a newer generation's dir if `busy_reclaimed` fired during `_clear()`.
+    - Fix: Guarded `clear_slot_docker_config` with `is_dir()`, tracked `proc = slot.proc` and `slot.busy_since` at the start of `acquire()`, checked `self._stopping or slot.proc is not proc or slot.state != "busy"` after `_clear()`, and guarded both `except` blocks with `slot.proc is proc`.
+    - Evidence: `test_stop_during_acquire_does_not_resurrect_docker_config_dir`.
+  - Finding (Must): `acquire()` `_clear()`-failure test passed vacuously because `_respawn` deleted the directory before the assertion ran.
+    - Fix: Stubbed `_schedule_respawn` and called `await pool.acquire(...)` directly for both `RuntimeError` and `CancelledError`, asserting `config.json` still exists with `X-Orion-Turn` removed synchronously.
+    - Evidence: `test_warm_slot_docker_config_reaches_mcp_subprocesses_and_clears_between_turns`.
+  - Finding (Should): `_release()` called `registry.unbind()` before checking `slot.proc is not turn._proc` and could flip a `"retiring"` slot back to `"idle"`.
+    - Fix: Checked `slot.proc is not turn._proc` first, reset `slot.busy_since = 0.0`, and returned early if `slot.state != "busy"`.
+  - Finding (Should): `clear_slot_docker_config(..., remove=False)` left stale `config.json` on disk if `write_turn_docker_config` failed with ENOSPC.
+    - Fix: Added `(slot.docker_config_dir / "config.json").unlink(missing_ok=True)` fallback on `OSError`.
+    - Evidence: `test_clear_slot_docker_config_unlinks_stale_file_on_enospc`.
+  - Finding (Nit): Guarded non-mapping `HttpHeaders` in `turn_docker_config.py`, exercised partial-dir cleanup on `_spawn()` OSError, and added direct unit tests for `_tool_use_starts_background`.
+
 ## Restart required
 
 ```bash
@@ -124,8 +157,8 @@ scripts/safe_docker_build.sh orion-harness-governor up -d --build
 ## Risks / concerns
 
 - Severity: Low
-- Concern: If a background shell outlives a warm turn (which already triggers `recycle_background_shell` respawn), its `DOCKER_CONFIG` points at the slot's cleared `config.json` (no `X-Orion-Turn`), which is safer than sending a stale or next-turn ID.
-- Mitigation: `clear_slot_docker_config(slot)` runs immediately on `_release()` before respawn or returning the slot to `idle`.
+- Concern: A normal healthy warm turn that spawns an unflagged detached shell (`nohup cmd &` without `run_in_background: true` or `context-mode` `background: true`) does not trigger slot recycle; if that detached child calls `docker` after the slot is re-acquired, it would read the active turn's header from the shared generation dir.
+- Mitigation: `Bash(run_in_background=True)` and `context-mode` `ctx_execute(background=True)` both trigger slot recycle, which kills the slot process group and deletes the retiring generation's `docker_config_dir` (`{slot_id}.g{gen}.docker_config`) while the next generation gets a fresh path; `clear_slot_docker_config` clears `X-Orion-Turn` immediately on release (unlinking `config.json` on ENOSPC). Over the last 14 days, `0` of `1,137` claimed docker calls across `24` `chat` turns arrived after `harness_turn_trace.created_at`.
 
 ## PR link
 

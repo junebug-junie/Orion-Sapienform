@@ -111,6 +111,16 @@ def run_turn(text: str) -> bool:
             {"type": "tool_use", "id": "toolu_bg", "name": "Bash",
              "input": {"command": "sleep 60", "run_in_background": True}}]}})
         reply = "started"
+    elif text.startswith("CTXBG_FALSE"):
+        emit({"type": "assistant", "session_id": SESSION[0], "message": {"model": "stub-model", "content": [
+            {"type": "tool_use", "id": "toolu_ctx_fg", "name": "mcp__context-mode__ctx_execute",
+             "input": {"language": "shell", "code": "echo ok", "background": False}}]}})
+        reply = "ran-fg"
+    elif text.startswith("CTXBG"):
+        emit({"type": "assistant", "session_id": SESSION[0], "message": {"model": "stub-model", "content": [
+            {"type": "tool_use", "id": "toolu_ctx_bg", "name": "mcp__context-mode__ctx_execute",
+             "input": {"language": "shell", "code": "sleep 60", "background": True}}]}})
+        reply = "started-ctx"
     elif text.startswith("ENVFILE"):
         reply = "CLOCK " + json.dumps(bash_view_of_turn_clock(), sort_keys=True)
     elif text.startswith("DOCKERCFG"):

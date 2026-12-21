@@ -39,7 +39,8 @@ def write_turn_docker_config(turn_dir: Path, correlation_id: str,
     """Write config.json with HttpHeaders[X-Orion-Turn]=correlation_id. Returns the dir."""
     turn_dir.mkdir(parents=True, exist_ok=True)
     cfg = dict(base if base is not None else base_docker_config())
-    headers = dict(cfg.get("HttpHeaders") or {})
+    raw_headers = cfg.get("HttpHeaders")
+    headers = dict(raw_headers) if isinstance(raw_headers, Mapping) else {}
     if correlation_id:
         headers[TURN_HEADER] = correlation_id
     else:

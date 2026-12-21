@@ -320,17 +320,56 @@ async def test_warm_slot_docker_config_reaches_mcp_subprocesses_and_clears_betwe
     seen3 = json.loads(three["llm_response"].removeprefix("DOCKERCFG "))
     assert seen3["x_orion_turn"] == ""
 
-    # If acquire() fails during _clear() after writing config.json, X-Orion-Turn is cleared immediately.
+    # If acquire() fails during _clear() after writing config.json, acquire() itself clears
+    # X-Orion-Turn synchronously (before _respawn runs). Stub _schedule_respawn to prove it
+    # directly on the still-present config.json, for both RuntimeError and CancelledError.
+    from orion.harness.fcc_warm_relay import RelayTurnBinding, RelayUpstream
+
     await _wait_idle(pool, 1)
+    gen1_dir = slot.docker_config_dir
+    respawn_calls: list[str] = []
+    monkeypatch.setattr(pool, "_schedule_respawn", lambda _s, *, reason, graceful=False: respawn_calls.append(reason))
+    binding = RelayTurnBinding(
+        correlation_id="corr-failed-acquire",
+        upstream=RelayUpstream(base_url=stub.base + "/fcc", auth_token="fcc-token"),
+        gpu_lease_header=None,
+    )
 
     async def boom(*_a, **_kw):
         raise RuntimeError("clear boom")
 
     monkeypatch.setattr(pool, "_clear", boom)
-    fallback = _terminal(await _turn(env_setup, stub, "DOCKERCFG", "corr-failed-acquire"))
-    assert fallback["metadata"]["fcc_spawn_mode"] == "spawn"
-    after_fail = json.loads((slot.docker_config_dir / "config.json").read_text(encoding="utf-8"))
-    assert "X-Orion-Turn" not in (after_fail.get("HttpHeaders") or {})
+    turn_res, miss_reason = await pool.acquire(
+        model_id="llamacpp/chat",
+        n_ctx=None,
+        correlation_id="corr-failed-acquire",
+        binding=binding,
+        turn_env={},
+    )
+    assert turn_res is None and miss_reason == "clear_failed:RuntimeError"
+    assert respawn_calls == ["clear_failed"]
+    assert (gen1_dir / "config.json").is_file()
+    after_err = json.loads((gen1_dir / "config.json").read_text(encoding="utf-8"))
+    assert "X-Orion-Turn" not in (after_err.get("HttpHeaders") or {})
+
+    slot.state = "idle"
+
+    async def cancelled(*_a, **_kw):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(pool, "_clear", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await pool.acquire(
+            model_id="llamacpp/chat",
+            n_ctx=None,
+            correlation_id="corr-cancelled-acquire",
+            binding=binding,
+            turn_env={},
+        )
+    assert respawn_calls == ["clear_failed", "acquire_cancelled"]
+    assert (gen1_dir / "config.json").is_file()
+    after_cancel = json.loads((gen1_dir / "config.json").read_text(encoding="utf-8"))
+    assert "X-Orion-Turn" not in (after_cancel.get("HttpHeaders") or {})
 
 
 @pytest.mark.asyncio
@@ -340,11 +379,193 @@ async def test_pool_stop_clears_a_lingering_slot_docker_header(env_setup, stub, 
 
     pool = await _start_pool(env_setup, stub)
     slot = pool._slots[0]
+    docker_dir = slot.docker_config_dir
     # Stand in for a turn still busy when the pool stops: release() never ran.
-    write_turn_docker_config(slot.docker_config_dir, "corr-busy-at-stop")
+    write_turn_docker_config(docker_dir, "corr-busy-at-stop")
     await pool.stop()
-    cfg = json.loads((slot.docker_config_dir / "config.json").read_text(encoding="utf-8"))
-    assert "X-Orion-Turn" not in (cfg.get("HttpHeaders") or {})
+    assert not (docker_dir / "config.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_context_mode_background_recycles_slot_and_rotates_docker_config_dir(env_setup, stub, pool_cleanup):
+    """Orion review round 2 Q2: detached context-mode background children trigger recycle and
+    never share a docker_config_dir with the next generation."""
+    pool = await _start_pool(env_setup, stub)
+    slot = pool._slots[0]
+    gen1_pid = _pid(pool)
+    gen1_dir = slot.docker_config_dir
+
+    # Non-background ctx_execute (background=False) must NOT recycle the warm process.
+    fg = _terminal(await _turn(env_setup, stub, "CTXBG_FALSE", "corr-ctx-fg"))
+    assert fg["type"] == "final" and fg["metadata"]["fcc_spawn_mode"] == "warm"
+    assert _pid(pool) == gen1_pid
+    assert slot.docker_config_dir == gen1_dir
+    assert pool.counters["respawn:recycle_background_shell"] == 0
+
+    # background=True recycles the process, removes gen1's docker_config_dir, and creates a new dir for gen2.
+    bg = _terminal(await _turn(env_setup, stub, "CTXBG", "corr-ctx-bg"))
+    assert bg["type"] == "final" and bg["metadata"]["fcc_spawn_mode"] == "warm"
+    await _wait_idle(pool, 1)
+    assert _pid(pool) != gen1_pid
+    assert pool.counters["respawn:recycle_background_shell"] == 1
+    assert not gen1_dir.exists()
+    assert slot.docker_config_dir != gen1_dir
+
+    # Next turn writes its header into gen2's dir, leaving gen1's path absent.
+    after = _terminal(await _turn(env_setup, stub, "DOCKERCFG", "corr-gen2"))
+    assert after["metadata"]["fcc_spawn_mode"] == "warm"
+    seen = json.loads(after["llm_response"].removeprefix("DOCKERCFG "))
+    assert seen["x_orion_turn"] == "corr-gen2"
+    assert Path(seen["docker_config"]) == slot.docker_config_dir
+    assert not gen1_dir.exists()
+
+
+@pytest.mark.asyncio
+async def test_failed_docker_config_write_at_spawn_falls_back_to_cold_path(env_setup, stub, pool_cleanup, monkeypatch):
+    """Orion review round 2 Q3: an OSError writing docker_config during _spawn marks the slot
+    dead (never crashes the pool), falls back to the cold spawn path, and recovers once writable."""
+    from orion.harness import turn_docker_config as tdc
+
+    state_dir = env_setup["tmp"] / "state-readonly"
+    real_write = tdc.write_turn_docker_config
+    fail_warm = {"enabled": True}
+
+    def flaky_write(turn_dir: Path, correlation_id: str, **kwargs):
+        if fail_warm["enabled"] and str(turn_dir).startswith(str(state_dir)):
+            turn_dir.mkdir(parents=True, exist_ok=True)
+            raise OSError("No space left on device")
+        return real_write(turn_dir, correlation_id, **kwargs)
+
+    monkeypatch.setattr(tdc, "write_turn_docker_config", flaky_write)
+    pool = await wp.start_warm_pool(
+        wp.WarmPoolConfig(
+            size=1,
+            relay_port=0,
+            claude_bin=env_setup["wrapper"],
+            workspace=env_setup["workspace"],
+            fcc_server_url=stub.base + "/fcc",
+            auth_token="fcc-token",
+            state_dir=str(state_dir),
+            health_interval_sec=3600.0,
+            spawn_timeout_sec=20.0,
+            clear_timeout_sec=5.0,
+            respawn_backoff_sec=60.0,
+        )
+    )
+    slot = pool._slots[0]
+    end = time.monotonic() + 10.0
+    while time.monotonic() < end and slot.state != "dead":
+        await asyncio.sleep(0.02)
+    assert slot.state == "dead"
+    assert slot.proc is None
+    assert (slot.last_error or "").startswith("spawn_failed:OSError:")
+    assert not list(state_dir.glob("*.docker_config"))
+
+    # While the warm slot is dead, chat turns fall back cleanly to the cold spawn path.
+    cold = _terminal(await _turn(env_setup, stub, "hello cold", "corr-cold-fallback"))
+    assert cold["type"] == "final"
+    assert cold["metadata"]["fcc_spawn_mode"] == "spawn"
+
+    # Once the state dir is writable again, the health loop respawns the slot cleanly.
+    fail_warm["enabled"] = False
+    slot.next_retry = 0.0
+    await pool.health_tick()
+    await _wait_idle(pool, 1)
+    warm = _terminal(await _turn(env_setup, stub, "DOCKERCFG", "corr-recovered"))
+    assert warm["type"] == "final" and warm["metadata"]["fcc_spawn_mode"] == "warm"
+    seen = json.loads(warm["llm_response"].removeprefix("DOCKERCFG "))
+    assert seen["x_orion_turn"] == "corr-recovered"
+
+
+@pytest.mark.asyncio
+async def test_stop_during_acquire_does_not_resurrect_docker_config_dir(env_setup, stub, pool_cleanup, monkeypatch):
+    """Code review #1: pool.stop() retiring the slot during acquire() must not leave a
+    recreated docker_config_dir or leak a WarmTurn."""
+    from orion.harness.fcc_warm_relay import RelayTurnBinding, RelayUpstream
+
+    pool = await _start_pool(env_setup, stub)
+    slot = pool._slots[0]
+    gen1_dir = slot.docker_config_dir
+    entered = asyncio.Event()
+    release_clear = asyncio.Event()
+
+    async def blocking_clear(*_a, **_kw):
+        entered.set()
+        await release_clear.wait()
+        raise RuntimeError("warm process exited during /clear")
+
+    monkeypatch.setattr(pool, "_clear", blocking_clear)
+    binding = RelayTurnBinding(
+        correlation_id="corr-stop-race",
+        upstream=RelayUpstream(base_url=stub.base + "/fcc", auth_token="fcc-token"),
+        gpu_lease_header=None,
+    )
+    acquire_task = asyncio.create_task(
+        pool.acquire(
+            model_id="llamacpp/chat",
+            n_ctx=None,
+            correlation_id="corr-stop-race",
+            binding=binding,
+            turn_env={},
+        )
+    )
+    await entered.wait()
+    await pool.stop()
+    assert not gen1_dir.exists()
+    release_clear.set()
+    turn_res, reason = await acquire_task
+    assert turn_res is None and reason == "clear_failed:RuntimeError"
+    assert not gen1_dir.exists()
+
+
+def test_clear_slot_docker_config_unlinks_stale_file_on_enospc(tmp_path: Path, monkeypatch):
+    """Code review #4: if writing cleared config.json raises OSError (e.g. ENOSPC),
+    unlink the stale config.json so the prior turn's header cannot remain on disk."""
+    from orion.harness import turn_docker_config as tdc
+
+    slot = wp._Slot(0, tmp_path)
+    tdc.write_turn_docker_config(slot.docker_config_dir, "corr-stale")
+    assert (slot.docker_config_dir / "config.json").is_file()
+
+    def enospc(*_a, **_kw):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(tdc, "write_turn_docker_config", enospc)
+    wp.clear_slot_docker_config(slot, remove=False)
+    assert not (slot.docker_config_dir / "config.json").exists()
+
+
+def test_tool_use_starts_background_cases():
+    """Code review #8: lock in _tool_use_starts_background for Bash, context-mode, and non-matching payloads."""
+    def line(obj: dict) -> bytes:
+        return (json.dumps(obj) + "\n").encode("utf-8")
+
+    assert wp._tool_use_starts_background(
+        line({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": "sleep 5", "run_in_background": True}}
+        ]}})
+    )
+    assert not wp._tool_use_starts_background(
+        line({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": "echo hi", "run_in_background": False}}
+        ]}})
+    )
+    assert wp._tool_use_starts_background(
+        line({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "mcp__plugin_context-mode_context-mode__ctx_execute",
+             "input": {"language": "shell", "code": "sleep 5", "background": True}}
+        ]}})
+    )
+    assert not wp._tool_use_starts_background(
+        line({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "theme_tool", "input": {"background": "dark"}}
+        ]}})
+    )
+    assert not wp._tool_use_starts_background(
+        line({"type": "user", "message": {"content": [
+            {"type": "tool_result", "content": '{"type":"tool_use","background":true}'}
+        ]}})
+    )
 
 
 # ---------------------------------------------------------------- lifecycle

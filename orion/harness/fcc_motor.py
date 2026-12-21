@@ -932,8 +932,8 @@ def _build_subprocess_env(
         env.pop("CLAUDE_CODE_DISABLE_AUTO_MEMORY", None)
     # DOCKER_HOST is not set per turn: the governor container's own env points every docker
     # call at Orion's Docker door, and the container has no socket (spec 2026-12-03, A1).
-    # A2: cold/spawn path stamps X-Orion-Turn via DOCKER_CONFIG (warm path sets a fixed
-    # per-slot DOCKER_CONFIG in process env and rewrites config.json per turn).
+    # A2: cold/spawn path stamps X-Orion-Turn via DOCKER_CONFIG (warm path sets a
+    # per-generation DOCKER_CONFIG dir in process env and rewrites config.json per turn).
     if corr:
         from orion.harness.turn_docker_config import docker_config_env
 

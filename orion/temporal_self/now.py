@@ -345,13 +345,28 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
 }
 
 
+_FEELING_ALLOWED_KINDS = frozenset({"onset", "escalation", "valence_up", "valence_shift", "stagnation", "recovered"})
+_FEELING_BANNED_REGION_WORDS = frozenset({"settled", "energized", "low_energy", "tense", "neutral"})
+
+
 def _feeling_transition_template(p: Mapping[str, Any]) -> str:
-    kind = str(p.get("kind") or "shift")
+    raw_kind = str(p.get("kind") or "").strip().lower()
+    kind = raw_kind if raw_kind in _FEELING_ALLOWED_KINDS else "shift"
     val = _num(p.get("valence"))
     act = _num(p.get("activation"))
     val_str = "unknown" if val is None else f"{val:+.2f}"
     act_str = "unknown" if act is None else f"{act:.2f}"
-    causes = [str(c).strip() for c in (p.get("causes") or []) if str(c or "").strip()][:3]
+    causes: list[str] = []
+    for raw_c in (p.get("causes") or []):
+        c = str(raw_c or "").strip()
+        if not c:
+            continue
+        low = c.lower()
+        if any(w in low for w in _FEELING_BANNED_REGION_WORDS):
+            continue
+        causes.append(c)
+        if len(causes) >= 3:
+            break
     cause_bit = f" ({', '.join(causes)})" if causes else ""
     return f"feeling {kind}: valence={val_str}, activation={act_str}{cause_bit}"
 
@@ -404,7 +419,7 @@ def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], pa
             text = tmpl(payload or {}) if tmpl else source_kind.replace("_", " ")
         except Exception:  # noqa: BLE001 - a malformed payload falls back to the kind's word
             text = source_kind.replace("_", " ")
-    if verdict and str(verdict) not in text:
+    if verdict and source_kind != "feeling_transition" and str(verdict) not in text:
         text = f"{text} [{verdict}]"
     # The store rewrote this row (embodied_action only, temporal_self_store.INSERT_EVENT_SQL) and kept the old words
     # in payload.supersedes: say it is a revision of an experience already shown, not a second one.

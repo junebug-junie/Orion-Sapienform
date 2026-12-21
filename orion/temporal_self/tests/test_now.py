@@ -155,13 +155,13 @@ def test_feeling_transition_now_render_never_emits_quadrant_region_words():
                 "kind": kind,
                 "valence": valence,
                 "activation": activation,
-                "causes": ["need_rising:horizon", "embodied_strained"],
+                "causes": ["need_rising:horizon", "tense", "low_energy", "embodied_strained"],
                 "region": "tense",  # adversarial stray key must never be rendered
             }
             rendered = now_label(
                 "feeling_transition",
                 label="adversarial tense settled energized low_energy neutral label",
-                verdict=kind,
+                verdict="tense",  # adversarial verdict must never be appended
                 payload=payload,
             )
             low = rendered.lower()
@@ -169,17 +169,27 @@ def test_feeling_transition_now_render_never_emits_quadrant_region_words():
             assert f"valence={valence:+.2f}" in rendered
             assert f"activation={activation:.2f}" in rendered
 
+    # Adversarial payload["kind"] carrying a banned region word must fall back to "shift".
+    bad_kind_rendered = now_label(
+        "feeling_transition",
+        label="",
+        verdict="settled",
+        payload={"kind": "settled", "valence": 0.3, "activation": 0.2, "causes": ["neutral_zone"]},
+    )
+    assert not [w for w in banned_words if w in bad_kind_rendered.lower()]
+    assert bad_kind_rendered.startswith("feeling shift:")
+
     # Also verify full build_now() serialization carries zero banned region words.
     cand = row(
         "feeling_transition:feeling_tx:onset:2026-12-21T12:00:00+00:00",
         "feeling_transition",
         label="adversarial tense label",
-        verdict="onset",
+        verdict="tense",
         payload={
             "kind": "onset",
             "valence": -0.42,
             "activation": 0.68,
-            "causes": ["need_rising:horizon"],
+            "causes": ["need_rising:horizon", "energized"],
             "region": "tense",
         },
     )

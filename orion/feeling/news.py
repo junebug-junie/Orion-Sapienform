@@ -406,8 +406,11 @@ def feeling_news(
 def seed_feeling_news_state(
     transitions: Iterable[FeelingTransitionV1],
     tz: tzinfo,
+    *,
+    config: Optional[FeelingNewsConfig] = None,
 ) -> FeelingNewsState:
     """Rebuild ``FeelingNewsState`` from persisted ``FeelingTransitionV1`` rows after a restart."""
+    cfg = config if config is not None else _default_news_config()
     ordered = sorted(transitions, key=lambda tx: utc(tx.at))
     state = FeelingNewsState()
     for tx in ordered:
@@ -416,7 +419,7 @@ def seed_feeling_news_state(
         events_today = (state.events_today + 1) if state.day == tx_day else 1
         val = tx.valence if tx.valence is not None else 0.0
         act = tx.activation if tx.activation is not None else 0.0
-        is_neg = tx.valence is not None and tx.valence <= NEGATIVE_ESCALATION_FLOOR
+        is_neg = tx.valence is not None and tx.valence <= cfg.negative_escalation_floor
         if tx.kind == "recovered":
             state = FeelingNewsState(
                 day=tx_day,

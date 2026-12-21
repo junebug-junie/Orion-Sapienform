@@ -3,7 +3,7 @@ order 3 "R2/R3 core").
 
 One invocation per (coalesced) event on the day's thread ``temporal_self:orion:<local date>``:
 
-    ingest -> regulate -> physiology -> immune -> self_monitor -> chronicle -> done
+    ingest -> regulate -> physiology -> immune -> self_monitor -> feeling -> chronicle -> done
 
 * regulate: reads E1/S1/S2 (``deps.read_inputs``), folds them through the pure, I/O-free
   ``orion.regulation.arousal.classify_arousal`` with the previous reading carried by the
@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional, TypedDict
@@ -73,7 +74,6 @@ from orion.feeling.news import (
 )
 from orion.feeling.reducer import reduce_feeling_frame
 from orion.regulation.arousal import classify_arousal, strain_causes
-from orion.regulation.arousal_view import DEFAULT_MAX_AGE_SEC as AROUSAL_DEFAULT_MAX_AGE_SEC
 from orion.regulation.immune import ImmuneConfig, sweep as immune_sweep
 from app.body_binding import binding_row, keep_entry, plan_constraint
 from orion.physiology.body import BodyConfig, BodyInputs, HeatInput, build_physiology_state
@@ -204,10 +204,9 @@ class TemporalSelfDeps:
     read_feeling_inputs: Optional[Callable[[datetime], Awaitable[Any]]] = None
     project_feeling: Optional[Callable[[FeelingFrameV1], Awaitable[None]]] = None
     record_feeling_transition: Optional[Callable[[FeelingTransitionV1], Awaitable[bool]]] = None
-    load_feeling_seed: Optional[Callable[[datetime], Awaitable[list[FeelingTransitionV1]]]] = None
+    load_feeling_seed: Optional[Callable[[datetime], Awaitable[Optional[list[FeelingTransitionV1]]]]] = None
     feeling_news_config: Optional[FeelingNewsConfig] = None
     feeling_tz_name: str = "America/Denver"
-    feeling_max_arousal_age_sec: float = AROUSAL_DEFAULT_MAX_AGE_SEC
     feeling_timeout_sec: float = 30.0
 
 
@@ -600,28 +599,46 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
         )
         warnings = list(state.get("warnings") or [])
 
-        async def run() -> tuple[FeelingFrameV1, FeelingNewsState, int, Optional[FeelingTransitionV1], list[str]]:
+        async def run() -> tuple[
+            FeelingFrameV1, Optional[FeelingNewsState], Optional[int], Optional[FeelingTransitionV1], list[str]
+        ]:
             problems: list[str] = []
             news_state = prev_news
             failures_base = prev_failures
+            seed_failed = False
             if news_state is None:
-                seeded_txs: list[FeelingTransitionV1] = []
+                seeded_txs: Optional[list[FeelingTransitionV1]] = []
                 if deps.load_feeling_seed is not None:
                     seeded_txs = await deps.load_feeling_seed(now)
-                news_state = seed_feeling_news_state(seeded_txs, tz) if seeded_txs else FeelingNewsState()
-                if failures_base is None:
-                    today_counts = [
-                        int(tx.arousal_read_failures_today)
-                        for tx in seeded_txs
-                        if tx.arousal_read_failures_today is not None
-                        and feeling_local_day(tx.at, tz).isoformat() == today_str
-                    ]
-                    failures_base = max(today_counts, default=0)
-            if failures_base is None:
-                failures_base = 0
+                if seeded_txs is None:
+                    # Cold-restart seed query failed: fail closed on transitions & checkpoint carry so
+                    # the next tick retries seeding without duplicating onset or resetting daily counts.
+                    seed_failed = True
+                    problems.append("feeling_seed_read_failed")
+                else:
+                    news_state = (
+                        seed_feeling_news_state(seeded_txs, tz, config=deps.feeling_news_config)
+                        if seeded_txs
+                        else FeelingNewsState()
+                    )
+                    if failures_base is None:
+                        today_counts = [
+                            int(tx.arousal_read_failures_today)
+                            for tx in seeded_txs
+                            if tx.arousal_read_failures_today is not None
+                            and feeling_local_day(tx.at, tz).isoformat() == today_str
+                        ]
+                        failures_base = max(today_counts, default=0)
 
             bundle = await deps.read_feeling_inputs(now)
-            failures_today = failures_base + (1 if bundle.arousal_read_failed else 0)
+            failures_today: Optional[int] = (
+                None
+                if seed_failed
+                else (failures_base if failures_base is not None else 0) + (1 if bundle.arousal_read_failed else 0)
+            )
+            # Arousal freshness is judged exclusively by canonical arousal_read/arousal_view before
+            # reaching here (non-known views arrive as level="unknown"); math.inf disables any
+            # duplicate age gate inside extract_embodied_evidence.
             frame = reduce_feeling_frame(
                 now,
                 need_history=bundle.need_history,
@@ -633,7 +650,7 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                 body_constraints=bundle.body_constraints,
                 faculty_changes=bundle.faculty_changes,
                 include_learning=False,
-                max_arousal_age_sec=deps.feeling_max_arousal_age_sec,
+                max_arousal_age_sec=math.inf,
             )
             if bundle.warnings:
                 merged_warnings = list(dict.fromkeys([*frame.warnings, *bundle.warnings]))
@@ -645,6 +662,9 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                 except Exception:  # noqa: BLE001 - Redis down must not lose transition persistence
                     logger.warning("feeling_project_failed", exc_info=True)
                     problems.append("feeling_project_failed")
+
+            if seed_failed or news_state is None:
+                return frame, None, None, None, problems
 
             next_news, tx = feeling_news(news_state, frame, tz, config=deps.feeling_news_config)
             emitted_tx: Optional[FeelingTransitionV1] = None
@@ -698,14 +718,14 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
             "arousal_age_sec": frame.arousal_age_sec,
             "arousal_read_failures_today": frame.arousal_read_failures_today,
             "transition_kind": emitted_tx.kind if emitted_tx is not None else None,
-            "events_today": next_news.events_today,
+            "events_today": next_news.events_today if next_news is not None else None,
             "error": None,
         }
-        out: dict[str, Any] = {
-            "feeling": summary,
-            "feeling_news": serialize_news_state(next_news),
-            "feeling_arousal_failures": {"day": today_str, "count": failures_today},
-        }
+        out: dict[str, Any] = {"feeling": summary}
+        if next_news is not None:
+            out["feeling_news"] = serialize_news_state(next_news)
+        if failures_today is not None:
+            out["feeling_arousal_failures"] = {"day": today_str, "count": failures_today}
         if problems:
             out["warnings"] = warnings + problems
         return out

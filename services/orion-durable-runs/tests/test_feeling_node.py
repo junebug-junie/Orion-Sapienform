@@ -696,3 +696,191 @@ def test_feeling_env_keys_match_across_env_example_compose_and_settings():
     settings_aliases = {f.alias for f in Settings.model_fields.values() if f.alias}
     assert expected_keys <= settings_aliases
 
+
+# --- 7. Code-review regression tests (M1-M4, m1-m5) ---------------------------------------------
+
+
+def test_explorer_skips_feeling_transition_during_patch1_shadow():
+    """M1: orion-explorer must not open feeling_transition or surface it onto Prime's agenda."""
+    import importlib.util
+
+    path = REPO_ROOT / "services/orion-explorer/app/readers.py"
+    spec = importlib.util.spec_from_file_location("orion_explorer_readers_check", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert "feeling_transition" in mod.SKIP_KINDS
+    assert "feeling_transition" not in mod.CHRONICLE_KINDS
+
+
+def test_cold_restart_seed_db_failure_fails_closed_and_retries_next_tick():
+    """M2: if load_feeling_seed fails (returns None) on cold restart, do NOT poison the checkpoint
+    with an empty FeelingNewsState or emit a duplicate onset; retry seeding on the next tick."""
+    w = _FeelingWorld()
+    w.prev_horizon, w.cur_horizon = 0.05, 0.70
+
+    # Tick 1 on first driver: persists onset with events_today=1.
+    d1 = _driver(w, InMemorySaver())
+    _tick(d1)
+    assert len(w.persisted_rows) == 1
+
+    # Cold restart onto empty saver while Postgres seed read fails (returns None).
+    seed_ok = False
+
+    async def flaky_seed(now: datetime):
+        w.seed_calls += 1
+        if not seed_ok:
+            return None
+        return [FeelingTransitionV1.model_validate_json(r["payload"]) for r in w.persisted_rows]
+
+    cold_saver = InMemorySaver()
+    d2 = _driver(w, cold_saver, load_feeling_seed=flaky_seed)
+    w.now += timedelta(seconds=120)
+    out_fail = _tick(d2)
+    assert "feeling_seed_read_failed" in out_fail["warnings"]
+    assert len(w.persisted_rows) == 1  # NO duplicate onset!
+    assert out_fail.get("feeling_news") is None  # checkpoint stayed unseeded!
+    assert out_fail.get("feeling_arousal_failures") is None
+
+    # Next tick: DB seed recovers -> retries seeding, sees open episode, still NO duplicate onset.
+    seed_ok = True
+    w.now += timedelta(seconds=120)
+    out_ok = _tick(d2)
+    assert "feeling_seed_read_failed" not in out_ok.get("warnings", [])
+    assert len(w.persisted_rows) == 1
+    assert out_ok["feeling"]["events_today"] == 1
+    assert out_ok.get("feeling_news") is not None
+
+
+def test_arousal_event_ref_handles_non_utc_microseconds_skew_and_360s_boundary():
+    """m1/m5: non-UTC tzinfo + microseconds match regulation_store.transition_row byte-for-byte,
+    small negative clock skew clamps to 0.0, and 360.0 s boundary is accepted by arousal_view alone."""
+    since_denver = datetime(2026, 12, 21, 10, 15, 30, 123456, tzinfo=DENVER)
+    now = since_denver.astimezone(timezone.utc) + timedelta(minutes=20)
+    reading = ArousalReadingV1(
+        arousal_level="strained",
+        since=since_denver,
+        observed_at=now - timedelta(seconds=360),
+        reasons=["cabinet_hot"],
+    )
+    reg_row = regulation_store.transition_row(None, reading, "2026-12-21")
+    redis = _FakeRedis()
+    redis.store[REGULATION_STATE_REDIS_KEY] = regulation_state_redis_json(
+        RegulationStateV1(generated_at=now - timedelta(seconds=360), arousal=reading)
+    )
+    ar, view, failed, warns = asyncio.run(
+        feeling_store.read_live_arousal(_FakeBus(redis), now, enabled=True, max_age_sec=360.0)
+    )
+    assert not failed and view.known and warns == []
+    assert ar.event_id == reg_row["event_id"]
+
+    # Small negative clock skew (-10 s) accepted by arousal_view -> observed_at clamped cleanly to now.
+    redis.store[REGULATION_STATE_REDIS_KEY] = regulation_state_redis_json(
+        RegulationStateV1(generated_at=now + timedelta(seconds=10), arousal=reading)
+    )
+    ar_skew, view_skew, failed_skew, _ = asyncio.run(
+        feeling_store.read_live_arousal(_FakeBus(redis), now, enabled=True, max_age_sec=360.0)
+    )
+    assert not failed_skew and view_skew.known
+    assert ar_skew.observed_at == now
+
+
+def test_feeling_store_happy_path_loaders_malformed_row_isolation_and_record_seed():
+    """m3/m5: non-empty parsing for all 5 loaders, malformed row isolated to its family,
+    and record_transition + load_recent_transitions round-trip."""
+    tx = FeelingTransitionV1(
+        transition_id="feeling_tx:onset:2026-12-21T18:00:00+00:00",
+        kind="onset",
+        at=T0,
+        valence=-0.42,
+        activation=0.65,
+        mixed=False,
+        events_today=1,
+        causes=["need_rising:horizon"],
+        evidence_refs=["physiology_state:phys:2"],
+        arousal_age_sec=12.5,
+        arousal_read_failures_today=2,
+        summary="feeling onset: valence=-0.42, activation=0.65 (known; need_rising:horizon)",
+    )
+    row = feeling_store.transition_row(tx, DENVER)
+    rows_by_table = {
+        "physiology_state": [
+            {
+                "tick_id": "phys:2",
+                "generated_at": T0 - timedelta(seconds=20),
+                "needs": {"needs": [{"need": "horizon", "deficit": 0.5}]},
+                "constraints": [{"constraint": "lane:agent", "price": {"bind_state": "slack"}}],
+            }
+        ],
+        "physiology_need_relief": [
+            {"family": "durable.intention", "need": "horizon", "r": 0.25, "learned": True, "bh_pass": True, "computed_at": T0 - timedelta(hours=1)}
+        ],
+        "grammar_acts": [
+            {"act_id": "act_1", "actor": "hub.promise", "signal_id": "promise_kept", "closed_at": T0 - timedelta(minutes=5),
+             "predicted": 0.5, "outcome_value": 1.0, "outcome_source": "graded", "surprise_nats": 0.7, "surprise_kind": "surprisal"}
+        ],
+        "chat_history_log": [
+            {"correlation_id": "corr-1", "created_at": T0 - timedelta(minutes=10),
+             "appraisal": {"shift_kind": "STANCE", "novelty_score": 0.6, "confidence": 0.85, "turn_change_status": "ok"}}
+        ],
+        "temporal_self_event": [
+            {"event_id": "faculty_status_changed:f1", "occurred_at": T0 - timedelta(minutes=15),
+             "subject_ref": "faculty:vision", "label": "broken",
+             "payload_json": {"faculty": "vision", "from": "reliable", "to": "broken", "keepalive": False}}
+        ],
+    }
+    redis = _FakeRedis()
+    redis.store[REGULATION_STATE_REDIS_KEY] = _reg_json(generated_at=T0 - timedelta(seconds=5))
+    pool = _FakePool(rows_by_table=rows_by_table)
+    bundle = asyncio.run(feeling_store.read_feeling_inputs(pool, _FakeBus(redis), T0))
+    assert len(bundle.relief_rules or []) == 1 and bundle.relief_rules[0].learned is True
+    assert len(bundle.act_outcomes or []) == 1 and bundle.act_outcomes[0].act_id == "act_1"
+    assert len(bundle.turn_changes or []) == 1 and bundle.turn_changes[0].shift_kind == "STANCE"
+    assert len(bundle.faculty_changes or []) == 1 and bundle.faculty_changes[0].to_status == "broken"
+
+    # Malformed confidence string in chat_history_log must only mark turns unread, not raise!
+    bad_turns_pool = _FakePool(
+        rows_by_table={
+            **rows_by_table,
+            "chat_history_log": [
+                {"correlation_id": "bad-1", "created_at": T0, "appraisal": {"confidence": "not-a-float"}}
+            ],
+        }
+    )
+    bad_bundle = asyncio.run(feeling_store.read_feeling_inputs(bad_turns_pool, _FakeBus(redis), T0))
+    assert bad_bundle.turn_changes is None
+    assert "chat_history_read_failed" in bad_bundle.warnings
+    assert len(bad_bundle.act_outcomes or []) == 1
+
+    # record_transition + load_recent_transitions happy path & DB error -> None.
+    assert asyncio.run(feeling_store.record_transition(pool, row)) is True
+    fail_write_pool = _FakePool(rows_by_table={}, fail_tables={"insert_fail"})
+    assert asyncio.run(feeling_store.record_transition(fail_write_pool, row)) is False
+
+    seed_pool = _FakePool(rows_by_table={"temporal_self_event": [{"payload_json": row["payload"]}]})
+    loaded = asyncio.run(feeling_store.load_recent_transitions(seed_pool, T0))
+    assert loaded is not None and len(loaded) == 1 and loaded[0].transition_id == tx.transition_id
+
+    fail_seed_pool = _FakePool(rows_by_table={}, fail_tables={"temporal_self_event"})
+    assert asyncio.run(feeling_store.load_recent_transitions(fail_seed_pool, T0)) is None
+
+
+def test_feeling_state_route_503_on_no_bus_and_redis_error(monkeypatch):
+    from fastapi import HTTPException
+
+    monkeypatch.setenv("POSTGRES_URI", "postgresql://test:test@localhost:5432/test")
+    import app.main as main_mod
+
+    monkeypatch.setattr(main_mod._settings, "feeling_shadow_enabled", True)
+    monkeypatch.setattr(main_mod, "rpc_bus", None)
+    with pytest.raises(HTTPException) as exc1:
+        asyncio.run(main_mod.feeling_state())
+    assert exc1.value.status_code == 503
+
+    bad_redis = _FakeRedis()
+    bad_redis.fail_get = True
+    monkeypatch.setattr(main_mod, "rpc_bus", _FakeBus(bad_redis))
+    with pytest.raises(HTTPException) as exc2:
+        asyncio.run(main_mod.feeling_state())
+    assert exc2.value.status_code == 503
+

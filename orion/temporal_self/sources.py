@@ -1086,26 +1086,38 @@ def feeling_transition(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
     act_str = "unknown" if act is None else f"{act:.2f}"
     cause_text = ", ".join(causes[:3]) if causes else "steady baseline"
     label = clip(f"feeling {kind}: valence={val_str}, activation={act_str} ({cause_text})")
+    raw_failures = payload.get("arousal_read_failures_today")
+    failures_int: int | None = None
+    if raw_failures is not None and not isinstance(raw_failures, bool):
+        try:
+            failures_int = int(raw_failures)
+        except (TypeError, ValueError):
+            failures_int = None
+    raw_events = payload.get("events_today")
+    try:
+        events_today = int(raw_events) if raw_events is not None and not isinstance(raw_events, bool) else 1
+    except (TypeError, ValueError):
+        events_today = 1
     return _event(
         kind="feeling_transition", table="feeling", ref=event_id[len(FEELING_EVENT_PREFIX):],
         at=row.get("occurred_at"), tz_name=tz_name, subject_ref="orion:feeling",
         related_refs=refs[:8], label=label, verdict=str(kind),
         payload={
+            "schema_version": str(payload.get("schema_version") or "feeling.transition.v1"),
             "transition_id": str(payload.get("transition_id") or event_id[len(FEELING_EVENT_PREFIX):]),
             "kind": str(kind),
+            "at": _iso(payload.get("at")) or _iso(row.get("occurred_at")),
             "valence": val,
             "activation": act,
             "prev_valence": _num(payload.get("prev_valence")),
             "prev_activation": _num(payload.get("prev_activation")),
             "mixed": bool(payload.get("mixed", False)),
-            "events_today": int(payload.get("events_today") or 1),
+            "events_today": max(1, events_today),
             "causes": causes,
             "evidence_refs": refs,
             "arousal_age_sec": _num(payload.get("arousal_age_sec")),
-            "arousal_read_failures_today": (
-                None if payload.get("arousal_read_failures_today") is None
-                else int(payload["arousal_read_failures_today"])
-            ),
+            "arousal_read_failures_today": failures_int,
+            "summary": label,
         },
     )
 

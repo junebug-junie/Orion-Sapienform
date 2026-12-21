@@ -556,7 +556,10 @@ def _build_feeling() -> dict:
     async def project_feeling(frame) -> None:
         if rpc_bus is None:
             raise RuntimeError("no bus")
-        await rpc_bus.redis.setex(FEELING_STATE_REDIS_KEY, s.feeling_redis_ttl_sec, frame.model_dump_json())
+        await asyncio.wait_for(
+            rpc_bus.redis.setex(FEELING_STATE_REDIS_KEY, s.feeling_redis_ttl_sec, frame.model_dump_json()),
+            timeout=2.0,
+        )
 
     async def record_feeling_transition(tx) -> bool:
         return await feeling_store.record_transition(_checkpointer_cm, feeling_store.transition_row(tx, tz))
@@ -571,7 +574,6 @@ def _build_feeling() -> dict:
         "load_feeling_seed": load_feeling_seed,
         "feeling_news_config": news_cfg,
         "feeling_tz_name": s.orion_situation_timezone,
-        "feeling_max_arousal_age_sec": max_arousal_age,
     }
 
 

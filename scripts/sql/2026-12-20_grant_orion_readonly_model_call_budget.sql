@@ -15,6 +15,8 @@
 -- (600/24h total, 120/24h max exploration share, bands 100/250/150/100, 15/h Denver daytime 06:00-19:00),
 -- plus exploration_share_effective (latest stamped MODEL_CALL_EXPLORATION_SHARE; NULL until a caller
 -- has run), exploration_remaining_effective_24h, refused_24h, and refused_by_reason_24h (JSONB).
+-- exploration_share_effective has no time window. exploration_share_observed_at says when it was stamped,
+-- so an old stamp does not read as today's setting. The stamp is the calling process's own setting.
 -- New columns are appended at the end of both views so CREATE OR REPLACE VIEW stays idempotent.
 -- Not in scripts/check_orion_readonly_blind_live.py GRANT_FILES until this file is applied.
 -- Adding it before the apply makes the next deploy fail grant_missing.
@@ -96,7 +98,8 @@ CREATE OR REPLACE VIEW orion_scope.model_call_budget_status AS
     FROM public.model_call_budget_event e
   ),
   effective_share AS (
-    SELECT latest.share::integer AS exploration_share_effective
+    SELECT latest.share::integer AS exploration_share_effective,
+           latest.observed_at AS exploration_share_observed_at
     FROM (
       (
         SELECT e.exploration_share_at_reserve AS share,
@@ -175,7 +178,8 @@ CREATE OR REPLACE VIEW orion_scope.model_call_budget_status AS
       ELSE NULL
     END AS exploration_remaining_effective_24h,
     rc.refused_24h,
-    rbr.refused_by_reason_24h
+    rbr.refused_by_reason_24h,
+    es.exploration_share_observed_at
   FROM counts c
   CROSS JOIN refusal_counts rc
   CROSS JOIN refusal_by_reason rbr

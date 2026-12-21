@@ -581,9 +581,14 @@ class _FakePostgresConn:
             return _FakeCursor(None)
         if sql == MARK_CONSUMED_SQL:
             r = self.rows.get(p["call_id"])
-            if r and r["status"] == "reserved":
+            if r and (
+                r["status"] == "reserved"
+                or (r["status"] == "refunded" and r["refund_reason"] == REASON_ORPHANED)
+            ):
                 r["status"] = "consumed"
                 r["consumed_at"] = p["now"]
+                r["refunded_at"] = None
+                r["refund_reason"] = None
                 if r["hourly_claimed_at"] is None:
                     r["hourly_claimed_at"] = p["now"]
                 return _FakeCursor({"call_id": r["call_id"]})
@@ -783,6 +788,30 @@ def test_reserved_model_call_guard_handles_refused_reservation_and_planned_guard
     assert store.snapshot(t0 + timedelta(seconds=10)).total_used_24h == 1
 
 
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_swept_call_that_later_reaches_a_model_is_counted_again(backend: str) -> None:
+    """Orion's PR #5581 question 8: a swept slot must not let one share be spent twice unseen."""
+    store, _ = _make_store(backend, CallBudgetConfig(exploration_share=1))
+    t0 = _denver(2026, 12, 20, 14, 0)
+    swept_at = t0 + timedelta(seconds=DEFAULT_HOURLY_STALE_AFTER_SEC)
+    with reserved_model_call(store, "explorer", band=2, now=t0) as guard:
+        assert guard.call_id is not None
+        assert store.sweep_orphaned_reservations(swept_at).refunded_call_ids == (guard.call_id,)
+        # The freed slot is taken by a second call while the first caller is still waiting.
+        second = store.reserve_call("explorer", band=2, now=swept_at)
+        assert second.allowed is True and second.call_id is not None
+        guard.confirm_reached_model()
+    assert guard.outcome == "consumed"
+    snap = store.snapshot(swept_at + timedelta(seconds=1))
+    assert snap.exploration_used_24h == 2 and snap.exploration_remaining_24h == 0
+    assert store.reserve_call("explorer", band=2, now=swept_at + timedelta(seconds=2)).reason == (
+        REASON_EXPLORATION_SHARE_EXHAUSTED
+    )
+    # Only the sweeper's guess is reversible: a caller's own refund stays final.
+    assert store.refund_call(second.call_id, swept_at + timedelta(seconds=3), reason="pre_model") is True
+    assert store.mark_consumed(second.call_id, swept_at + timedelta(seconds=4)) is False
+
+
 def test_guard_reports_already_settled_and_warns_if_sweeper_refunded_while_caller_hung(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -794,8 +823,8 @@ def test_guard_reports_already_settled_and_warns_if_sweeper_refunded_while_calle
             # Sweeper runs after 31 minutes while the caller is hung.
             swept = store.sweep_orphaned_reservations(t0 + timedelta(seconds=DEFAULT_HOURLY_STALE_AFTER_SEC))
             assert swept.refunded_call_ids == (guard.call_id,)
-            # Caller finally wakes up and reports the call reached a model.
-            guard.confirm_reached_model()
+            # Caller wakes up without reaching a model: its own refund finds the row already refunded.
+            guard.mark_refund("pre_model:gpu_pool_unavailable")
     assert guard.settled is True
     assert guard.outcome == "already_settled"
     assert any("model_call_budget_guard_already_settled" in rec.message for rec in caplog.records)
@@ -1077,6 +1106,7 @@ def test_orion_readonly_view_and_durable_runs_grant_sql_shape() -> None:
         "exploration_remaining_effective_24h",
         "refused_24h",
         "refused_by_reason_24h",
+        "exploration_share_observed_at",
     ):
         assert expected_token in ro_sql
     # Never grant direct base-table SELECT to orion_readonly.
@@ -1092,6 +1122,8 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
     """Apply v1 + v2 + orion_readonly view SQL against a throwaway Postgres when configured in CI."""
     uri = os.environ.get("BLIND_ARM_GUARD_TEST_POSTGRES_URI")
     if not uri:
+        if os.environ.get("GITHUB_WORKFLOW") == "orion_readonly blind-arm guard":
+            pytest.fail("the workflow lost BLIND_ARM_GUARD_TEST_POSTGRES_URI")
         pytest.skip("no throwaway Postgres configured (BLIND_ARM_GUARD_TEST_POSTGRES_URI unset)")
     if "55432" in uri or "/conjourney" in uri:
         pytest.fail("BLIND_ARM_GUARD_TEST_POSTGRES_URI points at the live database")
@@ -1146,20 +1178,29 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
             swept = store.sweep_orphaned_reservations(now)
             assert swept.refunded_call_ids == (res.call_id,)
             assert swept.hourly_refunded == 1
+            invalid = conn.execute(
+                "SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+                "WHERE c.relname LIKE 'idx_model_call_budget_%' AND NOT i.indisvalid"
+            ).fetchall()
+            assert invalid == []
 
             with conn.transaction():
                 conn.execute("SET LOCAL ROLE orion_readonly")
                 row2 = conn.execute(
-                    "SELECT exploration_share_effective, refused_24h, refused_by_reason_24h, refunded_24h "
-                    "FROM orion_scope.model_call_budget_status"
+                    "SELECT exploration_share_effective, refused_24h, refused_by_reason_24h, refunded_24h, "
+                    "exploration_share_observed_at FROM orion_scope.model_call_budget_status"
                 ).fetchone()
-                assert row2 == (0, 1, {REASON_EXPLORATION_SHARE_ZERO: 1}, 1)
+                assert row2 == (0, 1, {REASON_EXPLORATION_SHARE_ZERO: 1}, 1, now)
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):
                     with conn.transaction():
                         conn.execute("SELECT 1 FROM public.model_call_budget_event")
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):
                     with conn.transaction():
                         conn.execute("SELECT 1 FROM public.model_call_budget_refusal")
+
+            # The swept caller was only slow: its call is counted after all, on the real CHECK constraints.
+            assert store.mark_consumed(res.call_id, now) is True
+            assert store.snapshot(now).exploration_used_24h == 1
         finally:
             conn.execute("DROP VIEW IF EXISTS orion_scope.model_call_budget_status")
             conn.execute("DROP VIEW IF EXISTS orion_scope.model_call_budget_event")

@@ -32,6 +32,9 @@ Rules enforced here:
     ``hourly_stale_after_sec`` (default 1860s = 31 min: 900s seat wait + read + margins), and
     planned unclaimed rows when their plan batch is no longer live (``live_plan_ids`` /
     ``is_batch_live``) or past the fallback ``unclaimed_stale_after_sec`` ceiling.
+  - A swept row is a guess that the caller died. If that caller was only slow and its call reached a
+    model, ``mark_consumed`` takes the row back from ``refunded/orphaned`` to ``consumed``, so the call
+    is counted. If the freed slot was reused meanwhile, the count shows both calls and may pass a limit.
 - Effective share & counted-not-carded refusals (issue #5571):
   - Each reservation stamps ``exploration_share_at_reserve`` and each refusal records an
     append-only row in ``model_call_budget_refusal`` with ``exploration_share_at_refusal``.
@@ -855,10 +858,17 @@ class InMemoryCallBudget:
         return HourlyClaimResult(allowed=True, call_id=call_id, reason=None, snapshot=self.snapshot(utc_now))
 
     def mark_consumed(self, call_id: str, now: datetime) -> bool:
-        """Mark a reserved call as having reached a model (stays counted even if the call fails)."""
+        """Mark a call as having reached a model (stays counted even if the call fails).
+
+        Accepts a ``reserved`` row, or one the sweeper refunded as ``orphaned`` while its caller was slow.
+        """
         utc_now = _require_aware_utc(now, "now")
         ev = self._events.get(call_id)
-        if ev is None or ev.status != "reserved":
+        if ev is None:
+            return False
+        if ev.status != "reserved" and not (
+            ev.status == "refunded" and ev.refund_reason == REASON_ORPHANED
+        ):
             return False
         self._events[call_id] = CallBudgetEvent(
             call_id=ev.call_id,
@@ -1328,9 +1338,11 @@ MARK_CONSUMED_SQL = """
 UPDATE model_call_budget_event
 SET status = 'consumed',
     consumed_at = %(now)s,
-    hourly_claimed_at = COALESCE(hourly_claimed_at, %(now)s)
+    hourly_claimed_at = COALESCE(hourly_claimed_at, %(now)s),
+    refunded_at = NULL,
+    refund_reason = NULL
 WHERE call_id = %(call_id)s
-  AND status = 'reserved'
+  AND (status = 'reserved' OR (status = 'refunded' AND refund_reason = 'orphaned'))
 RETURNING call_id
 """
 

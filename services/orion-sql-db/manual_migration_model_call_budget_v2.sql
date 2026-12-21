@@ -23,6 +23,11 @@
 --     < services/orion-sql-db/manual_migration_model_call_budget_v2.sql
 -- Additive and idempotent. Uses CONCURRENTLY for indexes on existing table model_call_budget_event
 -- (do not wrap in BEGIN/COMMIT).
+-- An interrupted CONCURRENTLY build leaves an INVALID index that IF NOT EXISTS then skips. The drift gate
+-- (orion/sql_migration_drift.py) reports it. Check:
+--   SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+--    WHERE c.relname IN ('idx_model_call_budget_event_reserved', 'idx_model_call_budget_event_share_observed');
+-- If one is false: DROP INDEX CONCURRENTLY <name>; then run this file again.
 
 ALTER TABLE model_call_budget_event
     ADD COLUMN IF NOT EXISTS exploration_share_at_reserve integer;

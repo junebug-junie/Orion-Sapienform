@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, get_args
@@ -747,6 +748,22 @@ def use_id(shown_id: str, event_id: str) -> str:
     return hashlib.sha256(f"{shown_id}|{event_id}".encode()).hexdigest()[:24]
 
 
+_ACT_ID_RE = re.compile(r"^act_[0-9a-f]{8,}$")
+
+
+def _normalize_citing_ref(citing_ref: str, citing_act_id: Optional[str]) -> str:
+    """Resolve optional ``citing_act_id`` onto ``act:<act_id>`` for non-code cites (issue #5567)."""
+    ref = str(citing_ref or "").strip()
+    if not citing_act_id or "|" in ref:
+        return ref
+    aid = str(citing_act_id).strip()
+    if aid.startswith("act:"):
+        aid = aid[4:].strip()
+    if not _ACT_ID_RE.fullmatch(aid):
+        raise ValueError(f"citing_act_id must match act_<hex>, got {citing_act_id!r}")
+    return f"act:{aid}"
+
+
 def record_use(
     *,
     shown_id: str,
@@ -757,16 +774,21 @@ def record_use(
     cited_at: datetime,
     max_cites: int = NOW_MAX_CITES,
     already_used: Iterable[str] = (),
+    citing_act_id: Optional[str] = None,
 ) -> ExperienceUseResultV1:
     """Check cites against the shown row. A cite not in the shown list is dropped and counted
     (``rejected_not_shown``); valid cites past ``max_cites`` are dropped and counted
     (``rejected_over_cap``). Duplicates count once. The citing organ is the one that was shown.
 
     The cap is per shown row, not per call: ``already_used`` (event ids already stored for this shown
-    row) count against it, and re-sending one of them stores nothing new."""
+    row) count against it, and re-sending one of them stores nothing new.
+
+    Act-producing callers may pass ``citing_ref="act:<act_id>"`` directly or pass ``citing_act_id``
+    (normalized to ``act:<act_id>`` when ``citing_ref`` is not a code-marked cite containing ``|``)."""
+    resolved_ref = _normalize_citing_ref(citing_ref, citing_act_id)
     kept, not_shown, over_cap = _check_cites(shown_event_ids, cites, max_cites, already_used)
     uses = [ExperienceUseRowV1(use_id=use_id(shown_id, eid), event_id=eid, citing_organ=reader_organ,
-                               citing_ref=citing_ref, shown_id=shown_id, cited_at=cited_at) for eid in kept]
+                               citing_ref=resolved_ref, shown_id=shown_id, cited_at=cited_at) for eid in kept]
     return ExperienceUseResultV1(shown_id=shown_id, citing_organ=reader_organ, uses=uses,
                                  rejected_not_shown=not_shown, rejected_over_cap=over_cap)
 

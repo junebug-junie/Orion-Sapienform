@@ -9,9 +9,13 @@ from orion.curiosity.self_inquiry import STANDING_QUESTION
 from orion.curiosity.self_now_gather import (
     CORRECTIONS_SQL,
     DAY_CORRECTIONS_SQL,
+    MATERIAL_FRESHNESS_QUERIES,
     NEWEST_SELF_DEFINITION_SQL,
+    REAFFIRM_SELF_DEFINITION_SQL,
+    SELF_NOW_ENTRY_IDS_SQL,
     gather_self_now,
     newest_self_now_material_at,
+    self_now_row_last_checked_at,
 )
 
 
@@ -89,6 +93,8 @@ def test_gather_self_now_clears_split_disclaimer_once_change_note_exists(tmp_pat
                 "created_at": _t(15),
                 "content": "Who I am now.",
                 "change_note": "first answer to a new question",
+                "reaffirmed_at": _t(18),
+                "reaffirmed_count": 2,
             }]
         if sql == DAY_CORRECTIONS_SQL:
             raise PermissionError("permission denied for table orion_day_correction")
@@ -98,7 +104,7 @@ def test_gather_self_now_clears_split_disclaimer_once_change_note_exists(tmp_pat
         gather_self_now(
             fetch,
             now=_t(19),
-            since=_t(15),
+            since=_t(18),
             previous_question=STANDING_QUESTION,
             charter_file=charter,
             charter_shown_path="docs/charter/orion-bill-of-rights.md",
@@ -106,8 +112,48 @@ def test_gather_self_now_clears_split_disclaimer_once_change_note_exists(tmp_pat
     )
     assert mat.previous_entry_id == "self-definition:now01"
     assert mat.previous_question == ""
+    assert mat.previous_reaffirmed_day == "2026-12-18"
+    assert mat.previous_reaffirmed_count == 2
     assert "charter" in mat.unreadable
     assert "orion_day_correction" in mat.unreadable.get("corrections", "")
+
+
+def test_material_freshness_queries_exclude_always_on_chat_and_choices() -> None:
+    """Issue #5527: always-on chat and routine choices must not trip the self.now gate."""
+    by_name = dict(MATERIAL_FRESHNESS_QUERIES)
+    assert "chat" not in by_name
+    assert "choices" not in by_name
+    assert set(by_name) == {
+        "lived", "took_on", "let_go", "memory_corrections", "day_corrections", "origin",
+    }
+    for sql in by_name.values():
+        assert "chat_history_log" not in sql
+        assert "personality_choice" not in sql
+    # Lived freshness must compare whitespace-normalized content against the prior answer per concept_id,
+    # with outer btrim(regexp_replace(...)) so leading/trailing tabs and newlines are stripped too.
+    assert "lag(content)" in by_name["lived"]
+    assert "btrim(regexp_replace(content" in by_name["lived"]
+    assert "btrim(regexp_replace(prev_content" in by_name["lived"]
+    # Reaffirmation SQL must be idempotent per run_id, monotonic on reaffirmed_at, and scoped to
+    # the current standing self.now row (self:definition + change_note + newest created_at).
+    assert "reaffirmed_run_id IS DISTINCT FROM $2" in REAFFIRM_SELF_DEFINITION_SQL
+    assert "GREATEST(COALESCE(reaffirmed_at, $1), $1)" in REAFFIRM_SELF_DEFINITION_SQL
+    assert "concept_id = 'self:definition'" in REAFFIRM_SELF_DEFINITION_SQL
+    assert "change_note IS NOT NULL" in REAFFIRM_SELF_DEFINITION_SQL
+    assert "ORDER BY created_at DESC LIMIT 1" in REAFFIRM_SELF_DEFINITION_SQL
+    # Exclusion query keeps every reaffirming run_id so a Redis flush cannot leak older nodes.
+    assert "reaffirmed_run_id" in SELF_NOW_ENTRY_IDS_SQL
+    assert "reaffirmed_run_ids" in SELF_NOW_ENTRY_IDS_SQL
+    assert "array_append" in REAFFIRM_SELF_DEFINITION_SQL
+
+
+def test_self_now_row_last_checked_at_advances_with_reaffirmed_at() -> None:
+    t_write = _t(10)
+    t_reaff = _t(14)
+    assert self_now_row_last_checked_at({"created_at": t_write}) == t_write
+    assert self_now_row_last_checked_at({"created_at": t_write, "reaffirmed_at": t_reaff}) == t_reaff
+    assert self_now_row_last_checked_at({"created_at": t_reaff, "reaffirmed_at": t_write}) == t_reaff
+    assert self_now_row_last_checked_at({"created_at": t_write, "last_checked_at": t_reaff}) == t_reaff
 
 
 def test_newest_self_now_material_at_returns_max_and_tolerates_failures() -> None:
@@ -117,7 +163,7 @@ def test_newest_self_now_material_at_returns_max_and_tolerates_failures() -> Non
     async def fetch(sql: str, *args):
         if "orion_day_correction" in sql:
             raise PermissionError("no grant yet")
-        if "personality_choice" in sql:
+        if "object_ref LIKE 'intention:%'" in sql:
             return [{"ts": t2}]
         if "self:lived:%" in sql:
             return [{"ts": t1}]

@@ -731,7 +731,8 @@ def _self_write_section(
             [
                 "STILL STANDS AND CITES (this question):",
                 '  - If what you wrote last time still stands as written, set `s.still_stands = true` '
-                'and leave `s.text = ""`. Hub copies your earlier version as `unchanged` (no cite required).',
+                'and leave `s.text = ""`. Hub stamps your standing version as reaffirmed in place '
+                "(no new copy row, no cite required).",
                 "  - If you write new text that differs from the earlier version, Hub stores it as `moved` "
                 "(even if `s.still_stands = true`), and it requires at least one counted `kind:id` cite "
                 "that opens in Postgres and is an independent record (not your own prose or "

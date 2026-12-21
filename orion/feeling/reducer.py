@@ -79,7 +79,7 @@ ACTIVATION_WEIGHTS: Mapping[FeelingEvidenceFamily, float] = {
 }
 
 # PROVISIONAL bands, authored before any replay and not fitted. ACTIVATION_HIGH_BAND is about 1.6x the
-# replay's median activation. replay_feeling.py --sensitivity prints how the shares move with each.
+# median activation of the replayed ticks that carried needs. replay_feeling.py --sensitivity prints how the shares move with each.
 MIXED_MASS_THRESHOLD = 0.20
 VALENCE_NEUTRAL_BAND = 0.12
 ACTIVATION_HIGH_BAND = 0.45

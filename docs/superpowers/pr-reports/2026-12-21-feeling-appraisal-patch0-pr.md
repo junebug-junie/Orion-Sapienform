@@ -28,23 +28,26 @@ This pull request does not start a new microservice, does not write to Postgres,
 ## Summary
 
 - Adds the Feeling appraisal design spec (`docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md`) documenting Juniper's 2026-12-21 decisions, named scientific anchors, cortex boundary, metric gate, proposal-mode guardrails, and Patch 0–2 plan.
-- Adds strict Pydantic contracts (`orion/schemas/feeling.py`, `extra="forbid"`) for `FeelingEvidenceItemV1`, `DomainAppraisalV1`, `FeelingAppraisalV1`, `CoreAffectReadoutV1`, `FeelingFrameV1`, and `FeelingTransitionV1` (structurally omitting `region` so quadrant words never enter `temporal_self_event` or prompts), registered in both `_REGISTRY` (`resolve()`) and `SCHEMA_REGISTRY` in `orion/schemas/registry.py`.
+- Adds strict Pydantic contracts (`orion/schemas/feeling.py`, `extra="forbid"`) for `FeelingEvidenceItemV1`, `DomainAppraisalV1`, `FeelingAppraisalV1`, `CoreAffectReadoutV1`, `FeelingFrameV1`, and `FeelingTransitionV1` (none has a `region` field, so quadrant words never enter the cached frame, `temporal_self_event` or prompts), registered in both `_REGISTRY` (`resolve()`) and `SCHEMA_REGISTRY` in `orion/schemas/registry.py`.
 - Implements pure, I/O-free Feeling primitives under `orion/feeling/` (`baselines.py`, `evidence.py`, `appraisal.py`, `reducer.py`, `news.py`) with velocity-based homeostatic appraisal, grounded rest items (eliminating empty-shell `at_rest`), monotonic stagnation, `heat`/`cabinet_hot` deduplication, real `FacultyStatus` vocabulary matching `orion/schemas/self_monitor.py`, honest `outcome_vs_baseline` vs. `forecast_error` labeling, decoupled activation projection, explicit `mixed` and `unknown` preservation, and budgeted restart-safe `feeling_news` transitions.
 - Registers `orion/feeling/evidence.py` and `scripts/analysis/replay_feeling.py` as non-gating `display` readers in `config/physiology/contract.yaml`.
-- Adds 25 deterministic unit tests (`orion/feeling/tests/test_feeling_primitives.py`) plus two read-only `orion_readonly` analysis scripts (`scripts/analysis/replay_feeling.py` and `scripts/analysis/audit_arousal_readers.py`) routed through `scripts/orion_sql_read.py`.
+- Adds 35 deterministic unit tests (`orion/feeling/tests/test_feeling_primitives.py`) plus two read-only `orion_readonly` analysis scripts (`scripts/analysis/replay_feeling.py` and `scripts/analysis/audit_arousal_readers.py`) routed through `scripts/orion_sql_read.py`.
 
 ## Outcome moved
 
-- **Historical replay (14 days, `2026-12-07` to `2026-12-21 UTC`, `8,069` `physiology_state` ticks via `orion_readonly`, with `physiology_state.needs` live since `2026-12-09 18:30:57 UTC`):**
-  - Default (`learning` excluded): status `known=7,545`, `partial=0`, `mixed=524`, `unknown=0`; valence `min=-0.6218`, `p10=-0.2883`, `p50=-0.0080`, `p90=+0.2816`, `max=+0.7708`, `mean=-0.0229`; activation `min=0.0` (verified rest point), `p50=0.2843`, `p90=0.5155`, `max=0.7758`, `mean=0.2735`.
-  - Axis independence: `corr(valence, activation) = +0.0224`, `corr(|valence|, activation) = +0.3007`.
-  - Regions balanced across all six states: `neutral` 3,915 (48.5%), `low_energy` 1,800 (22.3%), `settled` 1,033 (12.8%), `mixed` 524 (6.5%), `tense` 486 (6.0%), `energized` 311 (3.9%).
-  - Per-domain census (`nonzero_valence` ticks / total items): `predictive` 59.26% (18,569 items), `homeostatic_velocity` 49.09% (9,407 items), `capability` 22.72% (2,008 items), `relational` 14.04% (4,744 items), `embodied` 5.56% valence / 68.17% mobilization (12,860 items), `relief` 0.0% (0 learned of 4,128 lifetime rows across 12 batches).
-  - Live `evidence_ref` verification (`orion_readonly`): `8,794 / 8,794` distinct refs resolved, `missing=0`, `ok=True` (`physiology_state: 8,069`, `grammar_acts: 330`, `temporal_self_event: 287`, `chat_history_log: 108`).
-  - Split-half temporal stability across all available `needs` history: Half 1 (`2026-12-09 18:30 .. 2026-12-15 10:05 UTC`, 4,040 ticks) valence `p50=-0.0531`, `mean=-0.0491`, `corr(|v|,a)=0.3138`; Half 2 (`2026-12-15 10:05 .. 2026-12-21 01:39 UTC`, 4,029 ticks) valence `p50=0.0000`, `mean=+0.0033`, `corr(|v|,a)=0.2845`.
-  - Progress under heavy burden (`horizon >= 0.40` & `valence >= 0.12`): `573` ticks.
-  - Budgeted `feeling_news`: `81` transitions across 12 active local days (`max_per_day=8`, `budget_ok=True`, `suppressed_gap=59`, `suppressed_cap=367`; kinds: `onset=21`, `valence_shift=21`, `relief=17`, `recovered=12`, `escalation=8`, `stagnation=2`). Sensitivity sweep confirms stable totals (`76..88` across `SALIENT_VALENCE 0.25..0.40`, `MIN_GAP 30..60m`).
-  - Diagnostic comparison (`learning` included, issue #4845): mean valence shifts `-0.0229 -> -0.0630`, `mixed` ticks rise `524 -> 749`, `stagnation` transitions rise `2 -> 5` — confirming `learning` remains excluded until issue #4845 closes.
+- **Historical replay (14 days, `2026-12-07 02:41` to `2026-12-21 02:41 UTC`, 9,908 `physiology_state` ticks via `orion_readonly`).** 8,100 carried `needs`. 1,808 did not: the column only began at `2026-12-09 18:30:57 UTC`.
+  - Status (`learning` excluded): `known=7,576`, `partial=1,758`, `mixed=574`, `unknown=0`. All 1,758 `partial` and 50 of the `mixed` ticks are the needs-less ones.
+  - Coverage: 5 of 6 families on ticks with needs, 4 of 6 without. Relief is `unread` on every tick (`gate_not_satisfied` 8,100, `no_rows` 1,808).
+  - All ticks: valence p50 `0.0`, mean `-0.0159`; activation min `0.0`, p50 `0.244`, max `0.7758`; `corr(v, a)=+0.0032`, `corr(|v|, a)=+0.345`.
+  - Ticks since needs began: valence p50 `-0.0063`, mean `-0.0223`; activation p50 `0.2863`; `corr(v, a)=+0.0241`, `corr(|v|, a)=+0.2998`; regions `neutral` 3,927, `low_energy` 1,800, `settled` 1,050, `mixed` 524, `tense` 486, `energized` 313.
+  - Without the two authored mobilization gains, `corr(|v|, a)` falls from `0.345` to `0.145` (all ticks). More than half of it was put in by hand.
+  - Arousal aged from its own transition row (the bound for a reader of that lane only): 8,957 of 9,908 ticks stale, activation p50 `0.1724`, 94 transitions instead of 93.
+  - Live arousal reading: rewritten every step, so its age stays under 360 s 99.96% of the time (`audit_arousal_readers.py`: 7 gaps over 360 s in 9,907, longest 485 s).
+  - Evidence: 9,357 of 9,357 distinct refs resolve. Without the at_rest markers, 8,384 (`physiology_state` 7,495, `grammar_acts` 405, `temporal_self_event` 357, `chat_history_log` 127). Content check: 16,769 items, 0 disagree with their row. The check covers cited values, not trends.
+  - Need ticks at or above the 0.65 stagnation floor: `horizon` 21.4%, `learning` 19.7% (excluded), `surprise` 5.8%, `connection` 4.8%, `energy` and `heat` 0%.
+  - Split halves since needs began: valence p50 `-0.0531` then `0.0`; activation p50 `0.3337` then `0.2008`.
+  - Budgeted `feeling_news`: 93 transitions, at most 8 a day (`onset` 26, `valence_shift` 21, `valence_up` 17, `recovered` 16, `escalation` 11, `stagnation` 2).
+  - With `learning` included (issue #4845): `mixed` 799 and `stagnation` 5, so `learning` stays excluded until that issue closes.
 - **30-day arousal-reader audit (`2026-11-21` to `2026-12-21 UTC`, `720.0 h` via `orion_readonly`):**
   - Arousal state durations: `idle` 460.49 h (63.96%), `engaged` 225.37 h (31.30%), `strained` 32.85 h (4.56%), `unknown` 1.29 h (0.18%).
   - Readable readers: `visual_baseline` `0 / 250` (0.00% during `strained` vs 4.56% baseline — clear gating), `outreach` `7 / 334` (2.10% during `strained`), `reverie_chain` `14 / 340` (4.12% during `strained`, as expected since it doubles post-chain pauses).
@@ -64,7 +67,7 @@ Before this patch, Orion had no Feeling domain, schema, or replay harness; `phys
 ## Files changed
 
 - `docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md`: full Feeling appraisal design spec, science anchors, metric gate, proposal-mode guardrails, and Patch 0–2 plan.
-- `orion/schemas/feeling.py`: strict Pydantic v2 models (`extra="forbid"`) with `unknown`/`mixed`/finite-float/family-slot validators and `region`-free `FeelingTransitionV1`.
+- `orion/schemas/feeling.py`: strict Pydantic v2 models (`extra="forbid"`) with `unknown`/`mixed`/finite-float/family-slot validators and no `region` field on any contract.
 - `orion/schemas/registry.py`: register `FeelingFrameV1` and `FeelingTransitionV1` in both `_REGISTRY` and `SCHEMA_REGISTRY`.
 - `orion/feeling/__init__.py`: package public exports.
 - `orion/feeling/baselines.py`: UTC normalization, finite-float guard, shared `noisy_or`, and `need_trajectory` (velocity + gap-checked chronic stagnation).
@@ -72,7 +75,7 @@ Before this patch, Orion had no Feeling domain, schema, or replay harness; `phys
 - `orion/feeling/appraisal.py`: per-family `DomainAppraisalV1` aggregation rejecting empty-shell always-on ticks (`unread/no_grounded_items`), with weight-ranked labels and no mobilization double-counting.
 - `orion/feeling/reducer.py`: `reduce_feeling_frame` and `project_core_affect` core-affect readout (activation decoupled from valence mass).
 - `orion/feeling/news.py`: budgeted, hysteresis-guarded, restart-safe `feeling_news` transition detector and `seed_feeling_news_state`.
-- `orion/feeling/tests/test_feeling_primitives.py`: 25 deterministic gate tests covering all invariants, edge cases, code-review regressions, and Orion Round 1 fixes.
+- `orion/feeling/tests/test_feeling_primitives.py`: 35 deterministic gate tests covering all invariants, edge cases, code-review regressions, and Orion Round 1 fixes.
 - `scripts/analysis/replay_feeling.py`: read-only `orion_readonly` 14-day historical replay script with per-domain census, zero-lookahead relief batching, live `evidence_ref` verification, axis correlation, sensitivity sweep, and split-half stability check.
 - `scripts/analysis/audit_arousal_readers.py`: read-only `orion_readonly` 30-day arousal-reader audit script.
 - `config/physiology/contract.yaml`: register `orion/feeling/evidence.py` and `scripts/analysis/replay_feeling.py` as `display` readers.
@@ -102,7 +105,7 @@ DATABASE_URL= PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pyt
   orion/feeling/tests/test_feeling_primitives.py \
   tests/test_agent_trace_schema_registry.py \
   tests/test_check_body_economy_contract.py -q -p no:cacheprovider
--> 65 passed in 4.05s
+-> 73 passed in 6.21s
 
 PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python scripts/check_body_economy_contract.py
 -> body-economy contract: OK (125 state-reading modules, all registered)
@@ -112,11 +115,12 @@ PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python scripts/check_body_e
 
 ```text
 PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python scripts/analysis/replay_feeling.py --days 14 --sensitivity --split-half
--> exit 0; 8,069 ticks, status known=7,545 partial=0 mixed=524 unknown=0,
-   valence mean=-0.0229 p50=-0.0080 [min -0.6218, max +0.7708],
-   activation min=0.0 p50=0.2843 max=0.7758, corr(|v|,a)=0.3007, corr(v,a)=0.0224,
-   evidence_ref_verification: 8,794/8,794 resolved (missing=0, ok=True),
-   split-half: Half 1 mean=-0.0491 p50=-0.0531 vs Half 2 mean=+0.0033 p50=0.0000
+-> exit 0; 9,908 ticks, known=7,576 partial=1,758 mixed=574 unknown=0,
+   corr(|v|,a)=0.345 (0.145 without the signed-item gains), corr(v,a)=0.0032,
+   evidence refs 9,357/9,357 resolved, evidence content 16,769 checked / 0 failed
+
+PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python scripts/analysis/audit_arousal_readers.py --days 14
+-> live_reading_age: gap p50 120 s, p99 187 s, max 485 s, 7 over 360 s, stale 0.0415% of the time
 
 PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python scripts/analysis/audit_arousal_readers.py --days 30
 -> exit 0; 720.0 h (idle 63.96%, engaged 31.30%, strained 4.56%, unknown 0.18%);
@@ -150,6 +154,20 @@ No Docker services modified in Patch 0 (pure offline Python library, schemas, te
 - **Q9 & Q10 (Sensitivity & temporal stability):** Ran threshold sensitivity sweep and split-half stability check (`2026-12-09..12-15` vs `2026-12-15..12-21`; confirmed `needs` started on `2026-12-09 18:30:57 UTC`).
 - **Q11 (Enforcing UI-only `region`):** Removed `region` structurally from `FeelingTransitionV1` and added a regression test banning quadrant words from serialized transitions.
 
+### Orion Round 2 review (thread `43f921ef9976`)
+- **Q1 (arousal age):** the replay can age arousal from its own row (`--arousal-age row`) and prints both. The audit reports the live reading's age. Patch 1 reads the Redis state.
+- **Q2 (needs-less ticks):** now replayed and counted apart.
+- **Q3 (coverage):** counts six families. A source that was not read is `unread`, a source read empty is not.
+- **Q4 (relief):** `unread` with `no_rows` or `gate_not_satisfied`, instead of `no_recent_event`.
+- **Q5 (the word relief):** news kind renamed `valence_up`.
+- **Q6 (grounding):** at_rest counted apart; each cited row is re-read and compared with its item.
+- **Q7, Q8 (authored numbers):** gains and bands are marked provisional; the replay prints the correlation without the gains and the region shares as each band moves.
+- **Q9 (stagnation floor):** reached on 21.4% of `horizon` ticks, so the guard stays.
+- **Q10 (region words):** `region` removed from the frame and readout, and `neutral` added to the ban.
+
+### Second code review (of `657e29b01a`)
+- Split halves and the no-gains run now use the chosen arousal age; every comparison stays inside the asked window; the slack-lane check reads the stored row; steady heat already carried by `embodied` is no longer called at rest; the audit counts an outage in progress; two weak tests now test the behavior.
+
 ## Restart required
 
 ```text
@@ -159,7 +177,7 @@ No restart required.
 ## Risks / concerns
 
 - **Severity:** Low
-- **Concern:** `feeling_news` hit its 8/day ceiling on 6 of 12 active days in the 14-day replay (`suppressed_cap=367` ticks across capped spans), meaning Patch 1 shadow telemetry should inspect whether `SALIENT_VALENCE` or `MIN_GAP` should be tuned stricter via env keys before Patch 2 wires candidates into Attention.
+- **Concern:** `feeling_news` hit its 8/day ceiling on 7 of 14 days in the replay (`suppressed_cap=385` ticks, 306 of them a blocked `onset`), meaning Patch 1 shadow telemetry should inspect whether `SALIENT_VALENCE` or `MIN_GAP` should be tuned stricter via env keys before Patch 2 wires candidates into Attention.
 - **Mitigation:** Patch 0 is offline-only and Patch 1 runs in shadow mode without touching Attention; `replay_feeling.py` exposes `news_suppressed_by_gap`, `news_suppressed_by_cap`, and `--sensitivity` explicitly.
 
 ## PR link

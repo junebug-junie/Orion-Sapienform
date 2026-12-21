@@ -779,7 +779,11 @@ def test_no_quadrant_word_is_on_any_surface_orion_can_read():
 
 def test_valence_up_is_not_named_relief_and_does_not_need_the_relief_lane():
     assert "relief" not in get_args(FeelingTransitionKind)
-    assert "valence_up" in get_args(FeelingTransitionKind)
+    state, _ = feeling_news(FeelingNewsState(), _step_frame(T0, horizon_prev=0.1, horizon_now=0.65), TZ)
+    up = _step_frame(T0 + MIN_GAP + timedelta(minutes=5), horizon_prev=0.80, horizon_now=0.20)
+    assert up.appraisal.relief.status == "unread"
+    _, tx = feeling_news(state, up, TZ)
+    assert tx is not None and tx.kind == "valence_up" and "relief" not in tx.model_dump_json()
 
 
 def test_coverage_counts_every_family_and_an_unread_source_is_not_a_quiet_one():
@@ -816,12 +820,12 @@ def test_replay_can_age_arousal_from_its_own_row():
     assert row["arousal_warnings"] == {"arousal_stale": 1} and row["activation"]["max"] == 0.0
 
 
-def test_mobilization_gains_are_the_only_authored_coupling_and_are_restored():
+def test_zeroed_mobilization_gains_leave_valence_alone_and_are_restored():
     data = {"snapshots": [
         NeedSnapshot("p:0", T0 - timedelta(minutes=60), {"horizon": 0.1}), NeedSnapshot("p:1", T0, {"horizon": 0.35}),
     ], "arousals": [_idle_arousal(T0)]}
     authored = replay_feeling.run_replay(data, days=1, tz=TZ, include_learning=False)
-    bare = replay_feeling.replay_without_authored_mobilization(data, days=1, tz=TZ)
+    bare = replay_feeling.replay_without_signed_item_gains(data, days=1, tz=TZ)
     assert authored["activation"]["max"] > 0.0 and bare["activation"]["max"] == 0.0
     assert authored["valence"] == bare["valence"]
     assert feeling_appraisal_mod.NEGATIVE_MOBILIZATION_GAIN == 0.55
@@ -849,15 +853,35 @@ def test_evidence_content_check_catches_rows_that_do_not_say_what_the_item_says(
     assert check(act, T0, {**row, "outcome_value": 0.8}) == "magnitude_differs"
     assert check(act, T0, {**row, "outcome_value": 0.0}) == "sign_differs"
 
+    slack_frame = reduce_feeling_frame(T0, body_constraints=_slack_body(T0, readable_lane_count=1))
+    slack = next(it for it in slack_frame.evidence if it.label == "lanes_slack_only")
+    lane = lambda s: {"constraints": [{"constraint": "lane:chat", "price": {"bind_state": s}}]}  # noqa: E731
+    assert check(slack, T0, lane("slack")) is None
+    assert check(slack, T0, lane("no_reading")) == "readable_lanes_differ"
+    assert check(slack, T0, lane("binding")) == "slack_but_bound"
+
     idle = items["embodied_idle"]
     assert check(idle, T0, {"label": "idle", "payload_json": {}}) is None
     assert check(idle, T0, {"label": "strained", "payload_json": {}}) == "level_differs"
 
 
+def test_steady_heat_carried_by_embodied_is_not_called_at_rest():
+    hot = [NeedSnapshot(f"p:{m}", T0 - timedelta(minutes=m), {"horizon": 0.0, "heat": 0.9}) for m in (60, 30, 0)]
+    ar = ArousalInput("ar:hot", T0, "strained", T0 - timedelta(hours=1), ("cabinet_hot",))
+    frame = reduce_feeling_frame(T0, need_history=hot, arousal=ar)
+    labels = [it.label for it in frame.evidence if it.family == "homeostatic_velocity"]
+    assert labels == ["homeostatic_rest_except_heat"]
+
+
 def test_region_sensitivity_moves_only_the_labels():
     frames = [_step_frame(T0, horizon_prev=0.1, horizon_now=0.7), _step_frame(T0, horizon_prev=0.0, horizon_now=0.0)]
     rows = replay_feeling.run_region_sensitivity(frames)
-    assert rows[0]["share_pct"]["neutral"] == 50.0
+    assert rows[0]["share_pct"] == {"low_energy": 50.0, "neutral": 50.0}
+    low_bar = next(r for r in rows if r["high_band"] == 0.30)  # this frame's activation sits below 0.30 too
+    assert low_bar["share_pct"] == rows[0]["share_pct"]
+    strained = [_step_frame(T0, horizon_prev=0.1, horizon_now=0.7, level="engaged")]
+    by_band = {r["high_band"]: r["share_pct"] for r in replay_feeling.run_region_sensitivity(strained)}
+    assert by_band[0.30] == {"tense": 100.0} and by_band[0.60] == {"low_energy": 100.0}
     assert all(abs(sum(r["share_pct"].values()) - 100.0) < 0.2 for r in rows)
 
 

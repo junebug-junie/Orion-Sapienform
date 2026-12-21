@@ -12,8 +12,9 @@ honestly as ``cannot_check`` with the exact missing grant named (never switching
 ``live_reading_age``: nothing stores the age of the Redis reading, so this uses the writer's own trace.
 In ``services/orion-durable-runs/app/temporal_self_graph.py`` ``regulate`` rewrites
 ``orion:regulation:latest`` on every step and ``physiology`` runs after it in the same step, so the gap
-between two ``physiology_state`` ticks bounds the reading's age from above (a chat-turn step can rewrite
-it sooner). A failed Redis write leaves only a log line, so it would not show here.
+between two ``physiology_state`` ticks bounds the reading's age to within one regulate step (a chat-turn
+step can rewrite it sooner). The time since the newest tick counts as a gap, so an outage in progress
+shows. A failed Redis write leaves only a log line, so it would not show here.
 
 Live-lane caveat (matching ``scripts/analysis/measure_arousal_reader_replay.py``): each
 ``arousal_transition`` level holds until the next level row. Across a durable-runs outage, live
@@ -57,10 +58,10 @@ def _query(sql: str) -> list[str]:
 
 
 def live_reading_age(days: int) -> dict[str, Any]:
-    """Upper bound on the age of ``orion:regulation:latest``, from the gaps between physiology ticks."""
+    """About the greatest age ``orion:regulation:latest`` reached, from the gaps between physiology ticks."""
     lines = _query(f"""
     WITH g AS (
-      SELECT extract(epoch FROM lead(generated_at) OVER (ORDER BY generated_at) - generated_at) AS s
+      SELECT extract(epoch FROM coalesce(lead(generated_at) OVER (ORDER BY generated_at), now()) - generated_at) AS s
       FROM physiology_state WHERE generated_at >= now() - interval '{validate_days(days)} days'
     )
     SELECT json_build_object(

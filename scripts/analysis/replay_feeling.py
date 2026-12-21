@@ -5,8 +5,9 @@ Read-only: routes every Postgres query through ``scripts.orion_sql_read.check`` 
 ``scripts.orion_sql_read.argv`` (strict ``orion_readonly`` role, ``BEGIN READ ONLY ... ROLLBACK``)
 so Orion can reproduce every number. Writes nothing to Postgres, Redis, or the bus.
 
-Every ``physiology_state`` tick is replayed, including ticks written without ``needs``: those read
-``partial``, and the summary counts them apart from the ticks that carried needs.
+Every ``physiology_state`` tick is replayed, including ticks written without ``needs``. Those read
+``partial``, or ``mixed`` when both masses are high (``mixed`` wins; ``coverage`` still shows the blind
+family). The summary counts them apart from the ticks that carried needs.
 
 Arousal freshness. An ``arousal_transition`` row records a level CHANGE; it is not the live reading.
 Live, ``regulate`` rewrites Redis ``orion:regulation:latest`` on every temporal_self step, and
@@ -509,8 +510,15 @@ def check_item_content(item: FeelingEvidenceItemV1, now: datetime, row: Optional
     if item.source_table == "physiology_state":
         if item.label.startswith("lanes_"):
             want = {"lanes_stuck_at_ceiling": ("stuck_lanes", "stuck_at_ceiling"), "lanes_binding": ("binding_lanes", "binding")}
-            if item.label not in want:
-                return None if int(d.get("readable_lane_count") or 0) > 0 else "no_readable_lane"
+            if item.label not in want:  # lanes_slack_only
+                states = [
+                    (c.get("price") or {}).get("bind_state") for c in row.get("constraints") or []
+                    if str(c.get("constraint") or "").startswith("lane:")
+                ]
+                if any(s in ("binding", "stuck_at_ceiling") for s in states):
+                    return "slack_but_bound"
+                readable = sum(1 for s in states if s in READABLE_LANE_BIND_STATES)
+                return None if readable > 0 and readable == d.get("readable_lane_count") else "readable_lanes_differ"
             key, state = want[item.label]
             stored = {
                 str(c.get("constraint")) for c in row.get("constraints") or []
@@ -518,10 +526,11 @@ def check_item_content(item: FeelingEvidenceItemV1, now: datetime, row: Optional
             }
             return None if stored == set(str(d.get(key) or "").split(",")) else f"{state}_lanes_differ"
         deficits = _needs_map(row.get("needs"))
-        if item.label == "homeostatic_at_rest":
+        if item.label in ("homeostatic_at_rest", "homeostatic_rest_except_heat"):
+            skip = {"learning"} | ({"heat"} if item.label != "homeostatic_at_rest" else set())
             high = [
                 n for n, v in deficits.items()
-                if n != "learning" and v >= (AT_REST_CONNECTION_FLOOR if n == "connection" else AT_REST_FLOOR)
+                if n not in skip and v >= (AT_REST_CONNECTION_FLOOR if n == "connection" else AT_REST_FLOOR)
             ]
             if not deficits:
                 return "at_rest_without_needs"
@@ -573,7 +582,11 @@ CONTENT_SQL: dict[str, str] = {
 
 
 def verify_evidence_content(items: dict[str, tuple[datetime, FeelingEvidenceItemV1]]) -> dict[str, Any]:
-    """Re-read every cited row and check that it says what the item says (at the first tick that kept it)."""
+    """Re-read every cited row and check that it says what the item says (at the first tick that kept it).
+
+    Limit: a need item is checked on its ``current`` deficit only. Its trend (dropping, rising,
+    stagnating) spans many rows and is not re-derived here; the unit tests cover that arithmetic.
+    """
     keys: dict[str, set[str]] = {}
     for _, it in items.values():
         keys.setdefault(it.source_table, set()).add(it.source_ref)
@@ -966,14 +979,16 @@ def run_region_sensitivity(frames: Sequence[FeelingFrameV1]) -> list[dict[str, A
     return rows
 
 
-def replay_without_authored_mobilization(data: dict[str, Any], *, days: int, tz: ZoneInfo) -> dict[str, Any]:
-    """The same replay with both signed-item mobilization gains at 0, so the only coupling left between
-    |valence| and activation is what the evidence itself carries."""
+def replay_without_signed_item_gains(
+    data: dict[str, Any], *, days: int, tz: ZoneInfo, arousal_age: str = "step"
+) -> dict[str, Any]:
+    """The same replay with both signed-item mobilization gains at 0. One authored coupling stays: a
+    ``strained`` reading emits a mobilizing item and a small negative one together (evidence.py)."""
     mod = feeling_appraisal_mod
     saved = (mod.POSITIVE_MOBILIZATION_GAIN, mod.NEGATIVE_MOBILIZATION_GAIN)
     try:
         mod.POSITIVE_MOBILIZATION_GAIN = mod.NEGATIVE_MOBILIZATION_GAIN = 0.0
-        res = run_replay(data, days=days, tz=tz, include_learning=False)
+        res = run_replay(data, days=days, tz=tz, include_learning=False, arousal_age=arousal_age)
     finally:
         mod.POSITIVE_MOBILIZATION_GAIN, mod.NEGATIVE_MOBILIZATION_GAIN = saved
     return _brief(res)
@@ -1012,9 +1027,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         f"arousal_age_{other_age}": _brief(
             run_replay(data, days=days, tz=tz, include_learning=False, arousal_age=other_age)
         ),
-        "no_authored_mobilization": replay_without_authored_mobilization(data, days=days, tz=tz),
+        "no_signed_item_gains": replay_without_signed_item_gains(data, days=days, tz=tz, arousal_age=args.arousal_age),
     }
-    needs_ticks = sorted(utc(s.observed_at) for s in data["snapshots"] if s.deficits)
+    # load_history pads one extra day for lookback; keep every comparison inside the asked window.
+    last_tick = max((utc(s.observed_at) for s in data["snapshots"]), default=None)
+    needs_ticks = sorted(
+        utc(s.observed_at) for s in data["snapshots"]
+        if s.deficits and utc(s.observed_at) >= last_tick - timedelta(days=days)
+    )
     if needs_ticks:
         comparisons["ticks_since_first_needs"] = _brief(
             run_replay(data, days=days, tz=tz, include_learning=False, window_start=needs_ticks[0],
@@ -1040,9 +1060,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.split_half and needs_ticks:
         first_t, last_t = needs_ticks[0], needs_ticks[-1]
         mid_t = first_t + (last_t - first_t) / 2
-        h1 = run_replay(data, days=days, tz=tz, include_learning=False, window_start=first_t, window_end=mid_t)
-        h2 = run_replay(data, days=days, tz=tz, include_learning=False, window_start=mid_t, window_end=last_t)
+        h1 = run_replay(data, days=days, tz=tz, include_learning=False, window_start=first_t, window_end=mid_t,
+                        arousal_age=args.arousal_age)
+        h2 = run_replay(data, days=days, tz=tz, include_learning=False, window_start=mid_t, window_end=last_t,
+                        arousal_age=args.arousal_age)
         split_half = {
+            "arousal_age_basis": args.arousal_age,
             "first_needs_at": first_t.isoformat(),
             "midpoint": mid_t.isoformat(),
             "last_needs_at": last_t.isoformat(),
@@ -1131,7 +1154,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             f"missing={ref_check['missing_count']}, ok={ref_check['ok']}, by_table={ref_check['by_table']}"
         )
     if split_half is not None:
-        print("\nSplit-half temporal stability:")
+        print(f"\nSplit-half temporal stability (arousal age: {split_half['arousal_age_basis']}):")
         print(f"  Half 1 ({split_half['first_needs_at']} .. {split_half['midpoint']}): {split_half['half_1']}")
         print(f"  Half 2 ({split_half['midpoint']} .. {split_half['last_needs_at']}): {split_half['half_2']}")
     if sensitivity is not None:

@@ -215,6 +215,7 @@ def extract_homeostatic_evidence(
     warnings: list[str] = []
     read_count = 0
     latest_read_tick: Optional[tuple[datetime, str]] = None
+    heat_high_elsewhere = False
 
     for need in active_needs:
         traj = need_trajectory(
@@ -272,6 +273,7 @@ def extract_homeostatic_evidence(
         # Independence rule: when embodied already carries fresh cabinet_hot, do not double-count
         # heat worsening/stagnation/load here (cooling relief still registers positively).
         heat_deduped = need == "heat" and cabinet_hot_active
+        heat_high_elsewhere = heat_high_elsewhere or (heat_deduped and traj.current >= 0.40)
 
         # Standard homeostatic needs: horizon, surprise, energy, heat (and learning if enabled).
         if traj.baseline_available and traj.delta <= -VELOCITY_DEADBAND:
@@ -375,7 +377,8 @@ def extract_homeostatic_evidence(
         rest_at, rest_tick_id = latest_read_tick
         items.append(
             FeelingEvidenceItemV1(
-                evidence_id=f"homeostatic:at_rest:{rest_tick_id}",
+                # Hot, but embodied already carries it: say so rather than call the whole body at rest.
+                evidence_id=f"homeostatic:{'rest_except_heat' if heat_high_elsewhere else 'at_rest'}:{rest_tick_id}",
                 family="homeostatic_velocity",
                 source_table="physiology_state",
                 source_ref=rest_tick_id,
@@ -383,7 +386,7 @@ def extract_homeostatic_evidence(
                 direction="neutral",
                 magnitude=0.0,
                 confidence=1.0,
-                label="homeostatic_at_rest",
+                label="homeostatic_rest_except_heat" if heat_high_elsewhere else "homeostatic_at_rest",
                 detail={"needs_read": read_count},
             )
         )

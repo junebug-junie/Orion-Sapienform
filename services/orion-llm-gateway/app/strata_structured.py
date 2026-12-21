@@ -266,16 +266,17 @@ _MISSING_CLOSING_BRACE_SIGNATURES = (
 )
 
 
-def _missing_closing_brace_text(
+def _missing_closing_brace_parsed(
     extracted: str, exc: Exception, *, required_keys: Sequence[str] = ()
-) -> Optional[str]:
-    """Repair a complete JSON object missing only its final root ``}``, or return None.
+) -> Optional[Tuple[str, Tuple[str, ...]]]:
+    """Repair a complete JSON object missing only its final root ``}``, returning
+    ``(canonical_json, sorted_top_level_keys)`` or None.
 
     Strictly bounded: only fires when ``json.loads`` failed at EOF expecting ``,`` or ``}``, the
     input starts with ``{``, all strings/escapes/nested ``{}``/``[]`` are balanced so the structural
     stack at EOF is literally ``["{"]`` (exact depth 1, never closing early), and appending ``}``
     parses as a non-empty dict under ``_strict`` (still rejecting duplicate keys, ``NaN``, overflow
-    floats, and any object missing ``required_keys`` when a caller supplied a JSON Schema).
+    floats, and any object missing ``required_keys`` when supplied).
     Caller must additionally gate on ``finish_reason == "stop"``.
     """
     if not isinstance(exc, json.JSONDecodeError):
@@ -325,9 +326,18 @@ def _missing_closing_brace_text(
             return None
         if required_keys and any(k not in value for k in required_keys):
             return None
-        return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        canonical = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        return canonical, tuple(sorted(str(k) for k in value.keys()))
     except (ValueError, TypeError):
         return None
+
+
+def _missing_closing_brace_text(
+    extracted: str, exc: Exception, *, required_keys: Sequence[str] = ()
+) -> Optional[str]:
+    """Repair a complete JSON object missing only its final root ``}``, or return None."""
+    repaired = _missing_closing_brace_parsed(extracted, exc, required_keys=required_keys)
+    return repaired[0] if repaired is not None else None
 
 
 @dataclass(frozen=True)
@@ -343,9 +353,33 @@ class Verdict:
         return self.text is not None
 
 
-def check(text: Any, finish_reason: Any, *, required_keys: Sequence[str] = ()) -> Verdict:
+def _missing_required(keys: Sequence[str], required_keys: Sequence[str]) -> Tuple[str, ...]:
+    present = set(keys)
+    return tuple(k for k in required_keys if k not in present)
+
+
+def _required_failure(missing: Sequence[str]) -> Verdict:
+    names = ", ".join(missing)
+    return Verdict(None, f"model output failed the JSON Schema at /: missing required keys {names}")
+
+
+def check(
+    text: Any,
+    finish_reason: Any,
+    *,
+    required_keys: Sequence[str] = (),
+    repair_required_keys: Sequence[str] = (),
+    repair_missing_brace: bool = True,
+) -> Verdict:
     """Strata's validated_json for "one JSON object", plus exact repairs. Strata always sends a
-    finish_reason; a reply with none is not called incomplete (that would fail every JSON call)."""
+    finish_reason; a reply with none is not called incomplete (that would fail every JSON call).
+
+    ``required_keys`` come from an explicit ``json_schema`` and are enforced on every outcome
+    (complete JSON, brace repair, and Python-literal repair). ``repair_required_keys`` are
+    route-level defaults that gate missing-closing-brace repair only, leaving complete JSON
+    untouched for callers that share a route with a different schema (e.g. ``curiosity_replica``
+    sharing ``route=prime``).
+    """
     if finish_reason is not None and finish_reason != "stop":
         return Verdict(None, f"structured output was incomplete (finish_reason={finish_reason}); "
                              "increase the output budget", retryable=False)
@@ -355,33 +389,49 @@ def check(text: Any, finish_reason: Any, *, required_keys: Sequence[str] = ()) -
         value = _strict(extracted)
         if not isinstance(value, dict):
             return Verdict(None, "model output failed the JSON Schema at /: the answer is not a JSON object")
+        keys = tuple(sorted(str(k) for k in value.keys()))
+        missing = _missing_required(keys, required_keys)
+        if missing:
+            return _required_failure(missing)
         return Verdict(
             json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
             None,
-            keys=tuple(sorted(str(k) for k in value.keys())),
+            keys=keys,
         )
     except (ValueError, TypeError) as exc:
         error = f"model did not return valid JSON: {exc}"
-        if finish_reason == "stop":
-            repaired_brace = _missing_closing_brace_text(extracted, exc, required_keys=required_keys)
+        if repair_missing_brace and finish_reason == "stop":
+            repaired_brace = _missing_closing_brace_parsed(extracted, exc)
             if repaired_brace is not None:
-                parsed = json.loads(repaired_brace)
-                return Verdict(
-                    repaired_brace,
-                    None,
-                    repaired="missing_closing_brace",
-                    keys=tuple(sorted(str(k) for k in parsed.keys())),
-                )
+                canonical, keys = repaired_brace
+                missing_explicit = _missing_required(keys, required_keys)
+                if missing_explicit:
+                    names = ", ".join(missing_explicit)
+                    return Verdict(
+                        None,
+                        f"model did not return valid JSON (missing closing '}}' and required keys {names})",
+                    )
+                if not _missing_required(keys, repair_required_keys):
+                    return Verdict(
+                        canonical,
+                        None,
+                        repaired="missing_closing_brace",
+                        keys=keys,
+                    )
     if _SINGLE_QUOTE_SIGNATURE in error:  # only the failure the repair is for
         start = raw.find("{")
         repaired = _python_literal_text(raw[start:] if start != -1 else raw)
         if repaired is not None:
             parsed = json.loads(repaired)
+            keys = tuple(sorted(str(k) for k in parsed.keys()))
+            missing = _missing_required(keys, required_keys)
+            if missing:
+                return _required_failure(missing)
             return Verdict(
                 repaired,
                 None,
                 repaired="python_literal",
-                keys=tuple(sorted(str(k) for k in parsed.keys())),
+                keys=keys,
             )
     return Verdict(None, error)
 

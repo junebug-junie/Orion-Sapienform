@@ -70,6 +70,7 @@ Provenance: `.env_example` → `docker-compose.yml` → `settings.py`
 | `LLM_LOGPROB_UNSTABLE_SPAN_MIN_LEN` | `3` | Consecutive low-margin run length for unstable spans. |
 | `LLM_LOGPROB_NATIVE_COMPLETION_ENABLED` | `false` | Allow aligned `POST /apply-template` + `POST /completion` path. |
 | `LLM_LOGPROB_NATIVE_COMPLETION_MAX_TOKENS` | `256` | Default `n_predict` when native path omits `max_tokens`. |
+| `LLM_GATEWAY_STRATA_MISSING_BRACE_REPAIR_ENABLED` | `true` | Repair a single missing final root `}` on completed (`finish_reason=stop`) Strata JSON replies (issue #5560); set `false` for immediate env rollback. |
 
 ### HTTP endpoints
 
@@ -537,8 +538,13 @@ So for Strata the gateway does both steps itself (`app/strata_structured.py`, wi
      strict parsing fails at EOF expecting `,` or `}`, all strings/escapes/nested `{}`/`[]` are closed
      with exact `depth == 1`, and appending `}` produces a valid non-empty strict JSON object (still
      refusing duplicate keys, `NaN`, overflow floats, and objects missing any `required` keys when the
-     caller supplied a `json_schema`). Never fires on `finish_reason="length"`, `None`, or deeper
-     unclosed nesting.
+     caller supplied a `json_schema`, or missing `reading`/`concerns`/`move` before brace-repairing
+     `json_object` replies on `route=prime` / `route=prime_starved` until issue #5588 — complete
+     valid JSON on those routes is never rejected by route name so `curiosity_replica` and wrapped
+     answers keep working). Never fires on `finish_reason="length"`, `None`, or deeper
+     unclosed nesting. Controlled by rollback kill switch
+     `LLM_GATEWAY_STRATA_MISSING_BRACE_REPAIR_ENABLED` (default `true`; set `false` to disable
+     the brace repair without rebuilding the image).
    - Python-style dict (`python_literal`, `{'key': ...}`, the "Expecting property name enclosed in
      double quotes" error): converted only when the meaning cannot change; adjacent strings, escapes
      Python reads differently (`\a`, `\x41`, ...), prefixed or triple-quoted strings and repeated keys

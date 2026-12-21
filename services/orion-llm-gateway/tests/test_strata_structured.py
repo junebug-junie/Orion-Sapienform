@@ -1,8 +1,9 @@
 """Strata structured output, done in the gateway (app/strata_structured.py; supersedes the judge-only retry #3292).
 
 Strata only prompts and validates; its 502 throws the text away. These tests pin: Strata's own
-directive and strict parse are reproduced, the one exact repair (Python-literal dicts), one
-corrective retry, and the same failure message callers already handle when that fails too.
+directive and strict parse are reproduced, the two exact repairs (missing final closing brace and
+Python-literal dicts), one corrective retry, and the same failure message callers already handle
+when that fails too.
 """
 from __future__ import annotations
 
@@ -284,8 +285,9 @@ def test_a_brace_only_reply_gets_a_fresh_second_call(monkeypatch) -> None:
 # ── missing final closing brace (2026-12-20, issue #5560) ───────────────────────────────────
 
 _PRIME_MISSING_BRACE = (
-    '{"thought": "The morning check settled cleanly; one open thread about the audio log still '
+    '{"reading": "The morning check settled cleanly; one open thread about the audio log still '
     'waits on a quiet slot.", '
+    '"concerns": [], '
     '"refs": [{"kind": "experience", "id": "exp-001", "note": "checked \\"audio\\" status"}], '
     '"threads": [], "move": null'
 )
@@ -304,7 +306,8 @@ _AGENT_REFLECT_MISSING_BRACE = (
 
 @pytest.mark.parametrize("raw,expected,expected_repaired", [
     (_PRIME_MISSING_BRACE, {
-        "thought": "The morning check settled cleanly; one open thread about the audio log still waits on a quiet slot.",
+        "reading": "The morning check settled cleanly; one open thread about the audio log still waits on a quiet slot.",
+        "concerns": [],
         "refs": [{"kind": "experience", "id": "exp-001", "note": 'checked "audio" status'}],
         "threads": [],
         "move": None,
@@ -401,14 +404,14 @@ def test_prime_missing_closing_brace_repaired_in_one_call_and_logged(monkeypatch
     diag = result["structured_output_diagnostics"]
     assert diag["strata_json_repaired"] == "missing_closing_brace"
     assert diag["strata_json_attempts"] == 1
-    assert diag["strata_json_key_count"] == 4
+    assert diag["strata_json_key_count"] == 5
     assert any(
         "strata_json_recovered" in rec.message
         and "repaired=missing_closing_brace" in rec.message
         and "finish_reason=stop" in rec.message
         and f"raw_len={len(_PRIME_MISSING_BRACE)}" in rec.message
-        and "key_count=4" in rec.message
-        and "keys=move,refs,thought,threads" in rec.message
+        and "key_count=5" in rec.message
+        and "keys=concerns,move,reading,refs,threads" in rec.message
         for rec in caplog.records
     )
 
@@ -453,27 +456,158 @@ def test_missing_closing_brace_refuses_shallow_object_missing_schema_required_ke
 
 
 def test_json_schema_required_keys_block_shallow_brace_repair_and_retry(monkeypatch) -> None:
-    shallow = '{"reading": "only got this far"'
-    full = '{"reading": "full answer", "concerns": [], "move": null}'
+    shallow = '{"verdict": "only got this far"'
+    full = '{"verdict": "ok", "summary": "done"}'
     seen = _strata(monkeypatch, [_reply(shallow, finish="stop"), _reply(full, finish="stop")])
     body = ChatBody(
-        route="prime",
-        messages=[{"role": "user", "content": "think"}],
+        route="chat",
+        messages=[{"role": "user", "content": "judge"}],
         options={
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
-                    "name": "PrimeAnswer",
-                    "schema": {"type": "object", "required": ["reading", "concerns", "move"]},
+                    "name": "JudgeVerdict",
+                    "schema": {"type": "object", "required": ["verdict", "summary"]},
                 },
             }
         },
-        trace_id="corr-prime-req",
+        trace_id="corr-schema-req",
+    )
+    result = _execute_openai_chat(body, "m", "http://circe:8011", "strata", route="chat", served_by="circe-worker-chat")
+    assert len(seen) == 2
+    assert "required keys summary" in seen[1]["messages"][-1]["content"]
+    assert json.loads(result["text"]) == {"verdict": "ok", "summary": "done"}
+    diag = result["structured_output_diagnostics"]
+    assert diag["strata_json_attempts"] == 2
+    assert diag["strata_json_repaired"] is None
+    assert diag["strata_json_key_count"] == 2
+
+
+def test_prime_explicit_json_schema_empty_required_is_not_overridden(monkeypatch) -> None:
+    """Code review #2: an explicit json_schema with required=[] on route=prime must not be
+    clobbered by the json_object prime fallback."""
+    seen = _strata(monkeypatch, [_reply('{"custom": 1', finish="stop")])
+    body = ChatBody(
+        route="prime",
+        messages=[{"role": "user", "content": "custom"}],
+        options={
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "Custom",
+                    "schema": {"type": "object", "required": []},
+                },
+            }
+        },
+        trace_id="corr-prime-empty-req",
     )
     result = _execute_openai_chat(body, "m", "http://circe:8011", "strata", route="prime", served_by="circe-worker-chat")
+    assert len(seen) == 1
+    assert json.loads(result["text"]) == {"custom": 1}
+    assert result["structured_output_diagnostics"]["strata_json_repaired"] == "missing_closing_brace"
+
+
+def test_curiosity_replica_sharing_prime_route_is_not_rejected(monkeypatch) -> None:
+    """Code review #1: curiosity_replica shares route=prime with return_json=True and a different
+    JSON schema (reading/stance/reason). Complete valid JSON must pass untouched; a missing-brace
+    replica reply falls back to retry with a syntax error (never injecting Prime field names)."""
+    replica_complete = '{"reading": "checked", "stance": "hold", "reason": "thin evidence"}'
+    seen_ok = _strata(monkeypatch, [_reply(replica_complete, finish="stop")])
+    res_ok = _execute_openai_chat(
+        ChatBody(route="prime", messages=[{"role": "user", "content": "replica"}],
+                 options={"return_json": True}, trace_id="corr-replica-ok"),
+        "m", "http://circe:8011", "strata", route="prime", served_by="circe-worker-chat",
+    )
+    assert len(seen_ok) == 1
+    assert json.loads(res_ok["text"]) == {"reading": "checked", "stance": "hold", "reason": "thin evidence"}
+
+    replica_missing_brace = '{"reading": "checked", "stance": "hold", "reason": "thin evidence"'
+    seen_retry = _strata(monkeypatch, [_reply(replica_missing_brace, finish="stop"), _reply(replica_complete, finish="stop")])
+    res_retry = _execute_openai_chat(
+        ChatBody(route="prime", messages=[{"role": "user", "content": "replica"}],
+                 options={"return_json": True}, trace_id="corr-replica-retry"),
+        "m", "http://circe:8011", "strata", route="prime", served_by="circe-worker-chat",
+    )
+    assert len(seen_retry) == 2
+    assert "concerns" not in seen_retry[1]["messages"][-1]["content"]
+    assert "move" not in seen_retry[1]["messages"][-1]["content"]
+    assert json.loads(res_retry["text"]) == {"reading": "checked", "stance": "hold", "reason": "thin evidence"}
+
+
+def test_prime_return_json_refuses_shallow_brace_repair_without_schema(monkeypatch) -> None:
+    shallow = '{"reading": "only got this far"'
+    full = '{"reading": "full answer", "concerns": [], "move": null}'
+    seen = _strata(monkeypatch, [_reply(shallow, finish="stop"), _reply(full, finish="stop")])
+    result = _execute_openai_chat(
+        ChatBody(route="prime", messages=[{"role": "user", "content": "think"}],
+                 options={"return_json": True}, trace_id="corr-prime-shallow"),
+        "m", "http://circe:8011", "strata", route="prime", served_by="circe-worker-chat",
+    )
     assert len(seen) == 2
     assert json.loads(result["text"]) == {"reading": "full answer", "concerns": [], "move": None}
     diag = result["structured_output_diagnostics"]
     assert diag["strata_json_attempts"] == 2
     assert diag["strata_json_repaired"] is None
-    assert diag["strata_json_key_count"] == 3
+
+
+def test_required_keys_refuse_a_complete_object_that_omits_them() -> None:
+    v = ss.check('{"reading": "only this"}', "stop", required_keys=("reading", "concerns", "move"))
+    assert not v.ok and v.repaired is None and v.retryable
+    assert "missing required keys" in (v.error or "")
+
+
+def test_required_keys_refuse_python_literal_that_omits_them() -> None:
+    v = ss.check("{'reading': 'only this'}", "stop", required_keys=("reading", "concerns", "move"))
+    assert not v.ok and v.repaired is None and v.retryable
+    assert "missing required keys" in (v.error or "")
+
+
+def test_prime_starved_return_json_defaults_required_keys(monkeypatch) -> None:
+    shallow = '{"reading": "starved early stop"'
+    full = '{"reading": "starved full", "concerns": [], "move": null}'
+    seen = _strata(monkeypatch, [_reply(shallow, finish="stop"), _reply(full, finish="stop")])
+    result = _execute_openai_chat(
+        ChatBody(route="prime_starved", messages=[{"role": "user", "content": "think"}],
+                 options={"return_json": True}, trace_id="corr-prime-starved-shallow"),
+        "m", "http://circe:8011", "strata", route="prime_starved", served_by="circe-worker-chat",
+    )
+    assert len(seen) == 2
+    assert json.loads(result["text"]) == {"reading": "starved full", "concerns": [], "move": None}
+
+
+def test_missing_brace_repair_kill_switch_disables_repair_and_retries(monkeypatch) -> None:
+    v = ss.check(_PRIME_MISSING_BRACE, "stop", repair_missing_brace=False)
+    assert not v.ok and v.repaired is None and v.retryable
+    # Python-literal repair still works when missing-brace repair is disabled.
+    v_py = ss.check("{'reading': 'ok', 'concerns': [], 'move': null}", "stop", repair_missing_brace=False)
+    assert not v_py.ok  # 'null' is not a Python literal
+    v_py_ok = ss.check("{'reading': 'ok', 'concerns': [], 'move': None}", "stop", repair_missing_brace=False)
+    assert v_py_ok.ok and v_py_ok.repaired == "python_literal"
+
+    # End-to-end through _execute_openai_chat when the gateway kill switch is false.
+    import app.llm_backend as lb
+
+    monkeypatch.setattr(lb.settings, "llm_gateway_strata_missing_brace_repair_enabled", False)
+    seen = _strata(monkeypatch, [_reply(_PRIME_MISSING_BRACE, finish="stop"), _reply(_PRIME_MISSING_BRACE + "}", finish="stop")])
+    result = _execute_openai_chat(
+        ChatBody(route="prime", messages=[{"role": "user", "content": "think"}],
+                 options={"return_json": True}, trace_id="corr-prime-killswitch"),
+        "m", "http://circe:8011", "strata", route="prime", served_by="circe-worker-chat",
+    )
+    assert len(seen) == 2
+    diag = result["structured_output_diagnostics"]
+    assert diag["strata_json_attempts"] == 2
+    assert diag["strata_json_repaired"] is None
+
+
+def test_kill_switch_ships_on_across_settings_env_example_and_compose() -> None:
+    from pathlib import Path
+    import app.settings as gw_settings
+
+    svc = Path(__file__).resolve().parents[1]
+    assert gw_settings.Settings.model_fields["llm_gateway_strata_missing_brace_repair_enabled"].default is True
+    assert "LLM_GATEWAY_STRATA_MISSING_BRACE_REPAIR_ENABLED=true" in (svc / ".env_example").read_text(encoding="utf-8")
+    assert (
+        "LLM_GATEWAY_STRATA_MISSING_BRACE_REPAIR_ENABLED=${LLM_GATEWAY_STRATA_MISSING_BRACE_REPAIR_ENABLED:-true}"
+        in (svc / "docker-compose.yml").read_text(encoding="utf-8")
+    )

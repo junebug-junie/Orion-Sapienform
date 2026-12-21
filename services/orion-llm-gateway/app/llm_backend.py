@@ -1293,8 +1293,21 @@ def _execute_openai_chat(
     # reply is repaired, retried once, or logged instead of vanishing in a 502 (app/strata_structured.py).
     strata_json = False
     strata_required_keys: Tuple[str, ...] = ()
+    strata_repair_required_keys: Tuple[str, ...] = ()
     if backend_name == "strata":
+        rf = payload.get("response_format")
         strata_required_keys = strata_structured.required_keys_of(payload)
+        # Prime sends return_json=True (response_format={"type": "json_object"}), which has no
+        # required list. Until issue #5588 lands, gate missing-closing-brace repair on
+        # reading/concerns/move for json_object calls on prime/prime_starved so a shallow early
+        # stop cannot be brace-closed as a deliberate no-move. Complete valid JSON is never
+        # rejected by route name because curiosity_replica also shares route=prime.
+        if (
+            isinstance(rf, dict)
+            and rf.get("type") == "json_object"
+            and (route or "") in {"prime", "prime_starved"}
+        ):
+            strata_repair_required_keys = ("reading", "concerns", "move")
         payload, strata_json = strata_structured.take_over(payload)
 
     # 3. Execute
@@ -1345,7 +1358,15 @@ def _execute_openai_chat(
                 if not strata_json:
                     break
                 content, finish = strata_structured.first_content(raw_data)
-                verdict = strata_structured.check(content, finish, required_keys=strata_required_keys)
+                verdict = strata_structured.check(
+                    content,
+                    finish,
+                    required_keys=strata_required_keys,
+                    repair_required_keys=strata_repair_required_keys,
+                    repair_missing_brace=bool(
+                        getattr(settings, "llm_gateway_strata_missing_brace_repair_enabled", True)
+                    ),
+                )
                 if verdict.ok:
                     structured_diag["strata_json_attempts"] = attempt + 1
                     structured_diag["strata_json_repaired"] = verdict.repaired

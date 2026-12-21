@@ -30,7 +30,10 @@ CREATE TABLE self_concept_history (
   prior_entry_id text,
   retest_outcome text,
   change_note text,
-  change_note_by text
+  change_note_by text,
+  reaffirmed_at timestamptz,
+  reaffirmed_count integer,
+  reaffirmed_run_id text
 )
 """
 

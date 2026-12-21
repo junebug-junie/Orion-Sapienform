@@ -33,8 +33,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_serializer
 # ADDITIVE on an extra="forbid" Literal: deploy orion-sql-writer (validates the row) before
 # orion-durable-runs publishes the first page.
 SelfConceptHistoryProducer = Literal["layer3_reflect", "self_atlas_cluster", "curiosity_self_inquiry", "core_page_fold"]
-# Only concept_id self:definition sets this. NULL means the writer never adopted the field
-# (older rows, core pages, lived answers, the hand-written anchor).
+# Only concept_id self:definition / self:body set this. NULL means the writer never adopted the
+# field (older rows, core pages, lived answers, the hand-written anchor).
+# For self.now, an unchanged sitting stamps reaffirmed_at / reaffirmed_count / reaffirmed_run_id
+# on the standing row in place instead of minting a photocopy version (issue #5527); "unchanged"
+# stays in this Literal for historical rows and self:body / anatomy.made_of lineage.
 # "unreadable": the rendered row exists but its text could not be read. The
 # prior_entry_id stays, so the link is not dropped. A missing row stays no_prior.
 # Text column, no CHECK: a writer that has not adopted the word refuses the row.

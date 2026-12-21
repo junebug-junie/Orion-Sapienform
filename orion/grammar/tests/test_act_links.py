@@ -4,58 +4,31 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+
+import re
 
 import pytest
 from pydantic import ValidationError
 
 from orion.grammar.act_links import (
     ACT_LINKS_RETENTION_DAYS,
+    PRUNE_ACT_LINKS_PG_SQL,
+    UPSERT_ACT_LINK_PG_SQL,
     ActLinkV1,
     actor_to_organ,
+    build_ref_to_act_id_map,
+    compute_blind_gate_drop_counts,
     derive_caused_links,
     derive_cites_links,
     find_taken_up_act_ids,
     is_valid_act_id,
-    prune_act_links,
-    query_act_links,
     retention_cutoff,
-    upsert_act_links,
 )
 from orion.integration.organs import load_organs
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MIGRATION_PATH = REPO_ROOT / "services" / "orion-sql-db" / "manual_migration_act_links_v1.sql"
 GRANT_PATH = REPO_ROOT / "scripts" / "sql" / "2026-12-20_grant_orion_readonly_act_links.sql"
-
-
-class _FakeMappings:
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self._rows = rows
-
-    def all(self) -> list[dict[str, Any]]:
-        return list(self._rows)
-
-
-class _FakeResult:
-    def __init__(self, *, rowcount: int = 1, rows: list[dict[str, Any]] | None = None) -> None:
-        self.rowcount = rowcount
-        self._rows = rows or []
-
-    def mappings(self) -> _FakeMappings:
-        return _FakeMappings(self._rows)
-
-
-class _FakeConn:
-    def __init__(self, results: list[_FakeResult] | None = None) -> None:
-        self.calls: list[tuple[str, dict[str, Any]]] = []
-        self._results = list(results or [])
-
-    def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> _FakeResult:
-        self.calls.append((str(stmt), dict(params or {})))
-        if self._results:
-            return self._results.pop(0)
-        return _FakeResult(rowcount=1)
 
 
 def test_actor_to_organ_maps_every_live_actor_against_organs_yaml():
@@ -411,55 +384,24 @@ def test_derive_cites_links_validates_real_act_id_shape_and_filters_code_cites()
     ]
 
 
-def test_sql_upsert_query_and_90_day_retention_helpers():
+def test_write_sql_is_public_qualified_and_90_day_retention_floor():
+    # The only act_links writer SQL is the psycopg pair, aimed at public.act_links by name, so a
+    # search_path of orion_scope, public can never redirect a write onto the blind-gated view.
+    for stmt in (UPSERT_ACT_LINK_PG_SQL, PRUNE_ACT_LINKS_PG_SQL):
+        assert re.search(r"\b(INTO|FROM)\s+public\.act_links\b", stmt), stmt
+        assert not re.search(r"\b(INTO|FROM)\s+act_links\b", stmt), stmt
+    assert "ON CONFLICT (from_act_id, to_act_id, kind, evidence_ref) DO NOTHING" in UPSERT_ACT_LINK_PG_SQL
+
     now = datetime(2026, 12, 20, 8, 0, tzinfo=timezone.utc)
-    link = ActLinkV1(
-        from_act_id="act_0000000000000001",
-        to_act_id="act_0000000000000002",
-        kind="caused_candidate",
-        evidence_ref="candidate:ev-1",
-        written_by="test",
-        observed_at=now,
-    )
-
-    conn = _FakeConn(
-        results=[
-            _FakeResult(rowcount=1),
-            _FakeResult(rowcount=0),  # duplicate ON CONFLICT DO NOTHING
-            _FakeResult(
-                rows=[
-                    {
-                        "from_act_id": "act_0000000000000001",
-                        "to_act_id": "act_0000000000000002",
-                        "kind": "caused_candidate",
-                        "evidence_ref": "candidate:ev-1",
-                        "written_by": "test",
-                        "observed_at": now,
-                    }
-                ]
-            ),
-            _FakeResult(rowcount=4),
-        ]
-    )
-
-    assert upsert_act_links(conn, [link, link]) == 1
-    assert "ON CONFLICT (from_act_id, to_act_id, kind, evidence_ref) DO NOTHING" in conn.calls[0][0]
-
-    got = query_act_links(conn, from_act_id="act_0000000000000001", kind="caused_candidate", limit=50)
-    assert got == [link]
-    assert conn.calls[2][1]["from_act_id"] == "act_0000000000000001"
-    assert conn.calls[2][1]["kind"] == "caused_candidate"
-
-    deleted = prune_act_links(conn, now=now, retention_days=ACT_LINKS_RETENTION_DAYS)
-    assert deleted == 4
-    assert conn.calls[3][1]["cutoff"] == now - timedelta(days=90)
-
-    # Enforces >= 90 day retention floor
+    assert retention_cutoff(now, retention_days=ACT_LINKS_RETENTION_DAYS) == now - timedelta(days=90)
     assert retention_cutoff(now, retention_days=120) == now - timedelta(days=120)
     with pytest.raises(ValueError, match=">= 90"):
         retention_cutoff(now, retention_days=30)
-    with pytest.raises(ValueError, match=">= 90"):
-        prune_act_links(conn, now=now, retention_days=89)
+
+
+def test_library_has_no_unqualified_act_links_sql():
+    src = (REPO_ROOT / "orion" / "grammar" / "act_links.py").read_text(encoding="utf-8")
+    assert not re.search(r"\b(INSERT INTO|DELETE FROM|UPDATE)\s+act_links\b", src)
 
 
 def test_migration_and_readonly_grant_sql_contract_shape():
@@ -484,3 +426,272 @@ def test_migration_and_readonly_grant_sql_contract_shape():
     assert "g_from.act_id = l.from_act_id" in grant
     assert "FROM orion_scope.grammar_acts g_to" in grant
     assert "g_to.act_id = l.to_act_id" in grant
+
+
+def test_build_ref_to_act_id_map_and_citing_act_id_resolution():
+    ts = datetime(2026, 12, 20, 7, 0, tzinfo=timezone.utc)
+    a1 = "act_111111111111111111111111"
+    a2 = "act_222222222222222222222222"
+    a3 = "act_333333333333333333333333"
+    a4 = "act_444444444444444444444444"
+
+    act_rows = [
+        {
+            "act_id": a1,
+            "object_ref": "visual_run:unique-v1",
+            "correlation_id": "corr-unique-1",
+            "open_event_id": "open-ev-1",
+            "close_event_id": "close-ev-1",
+        },
+        {
+            "act_id": a2,
+            "object_ref": "juniper",  # shared/ambiguous -> must fail closed!
+            "correlation_id": "corr-shared",
+            "open_event_id": "open-ev-2",
+            "close_event_id": None,
+        },
+        {
+            "act_id": a3,
+            "object_ref": "juniper",  # collides with a2
+            "correlation_id": "corr-shared",
+            "open_event_id": "open-ev-3",
+            "close_event_id": None,
+        },
+    ]
+    tse_rows = [
+        {
+            "event_id": f"prime_thought:{a4}",
+            "source_table": "grammar_acts",
+            "source_ref": a4,
+            "related_refs": [f"act:{a4}", "prime_thought:short16hex000001"],
+        },
+        # Non-grammar_acts source_table must be ignored
+        {
+            "event_id": "chat_turn:c-1",
+            "source_table": "chat_history_log",
+            "source_ref": "c-1",
+            "related_refs": [f"act:{a1}"],
+        },
+    ]
+
+    ref_map = build_ref_to_act_id_map(act_rows, tse_rows)
+    assert ref_map["visual_run:unique-v1"] == a1
+    assert ref_map["corr-unique-1"] == a1
+    assert ref_map["correlation:corr-unique-1"] == a1
+    assert ref_map["open-ev-1"] == a1
+    assert ref_map["close-ev-1"] == a1
+    assert ref_map[f"prime_thought:{a4}"] == a4
+    assert ref_map["prime_thought:short16hex000001"] == a4
+    # Ambiguous shared refs fail closed
+    assert "juniper" not in ref_map
+    assert "corr-shared" not in ref_map
+    assert "correlation:corr-shared" not in ref_map
+
+    use_rows = [
+        # Resolved via object_ref -> temporal_self_event
+        {
+            "use_id": "u-obj",
+            "citing_organ": "painting",
+            "citing_ref": "visual_run:unique-v1",
+            "event_id": "prime_thought:short16hex000001",
+            "cited_at": ts,
+        },
+        # Explicit citing_act_id wins over non-act citing_ref
+        {
+            "use_id": "u-explicit",
+            "citing_organ": "curiosity",
+            "citing_ref": "curiosity_run:unmapped",
+            "citing_act_id": a2,
+            "event_id": f"intention_close:{a4}",
+            "cited_at": ts,
+        },
+        # Pipe-marked code cite MUST remain excluded even if citing_act_id is set
+        {
+            "use_id": "u-pipe",
+            "citing_organ": "prime",
+            "citing_ref": "prime_thought:x|seed:s1",
+            "citing_act_id": a2,
+            "event_id": f"act:{a4}",
+            "cited_at": ts,
+        },
+    ]
+    links = derive_cites_links(use_rows, event_to_act_id=ref_map)
+    assert [(l.from_act_id, l.to_act_id, l.evidence_ref) for l in links] == [
+        (a1, a4, "experience_use:u-obj"),
+        (a2, a4, "experience_use:u-explicit"),
+    ]
+
+
+def test_compute_blind_gate_drop_counts_splits_all_four_reasons_without_leaking_ids():
+    vis_a = "act_000000000000000000000001"
+    vis_b = "act_000000000000000000000002"
+    hid_a = "act_deadbeef0000000000000001"
+    hid_b = "act_deadbeef0000000000000002"
+    miss = "act_ffffffffffffffffffffffff"
+
+    grammar_acts = [
+        {"act_id": vis_a, "object_ref": "prime_thought:1"},
+        {"act_id": vis_b, "object_ref": "curiosity_focus:2"},
+        {"act_id": hid_a, "object_ref": "curiosity_replica_plan:p1"},
+        {"act_id": hid_b, "object_ref": "curiosity_replica_plan:p2"},
+    ]
+    links = [
+        # Visible
+        {"from_act_id": vis_a, "to_act_id": vis_b, "evidence_ref": "grammar_acts:ok"},
+        # 1. from_hidden_in_grammar_acts
+        {"from_act_id": hid_a, "to_act_id": vis_b, "evidence_ref": "grammar_acts:1"},
+        # 2. to_hidden_in_grammar_acts
+        {"from_act_id": vis_a, "to_act_id": hid_b, "evidence_ref": "grammar_acts:2"},
+        # 3. evidence_ref_arm_word (arm= or holdback or control or treated)
+        {"from_act_id": vis_a, "to_act_id": vis_b, "evidence_ref": "note:arm=control"},
+        # 4. missing_endpoint_in_grammar_acts
+        {"from_act_id": vis_a, "to_act_id": miss, "evidence_ref": "grammar_acts:4"},
+    ]
+    counts = compute_blind_gate_drop_counts(links, grammar_acts)
+    assert counts.public_count == 5
+    assert counts.view_visible_count == 1
+    assert counts.total == 4
+    assert counts.from_hidden_in_grammar_acts == 1
+    assert counts.to_hidden_in_grammar_acts == 1
+    assert counts.evidence_ref_arm_word == 1
+    assert counts.missing_endpoint_in_grammar_acts == 1
+    log_dict = counts.as_log_dict()
+    assert set(log_dict) == {
+        "total",
+        "public_count",
+        "view_visible_count",
+        "from_hidden_in_grammar_acts",
+        "to_hidden_in_grammar_acts",
+        "evidence_ref_arm_word",
+        "missing_endpoint_in_grammar_acts",
+    }
+    serialized = str(log_dict)
+    for secret in (hid_a, hid_b, miss, "control", "curiosity_replica_plan"):
+        assert secret not in serialized
+
+
+def test_experience_cites_v1_and_record_use_support_optional_citing_act_id():
+    from orion.schemas.temporal_self import ExperienceCitesV1
+    from orion.temporal_self.now import record_use
+
+    aid = "act_0123456789abcdef01234567"
+    ts = datetime(2026, 12, 20, 8, 0, tzinfo=timezone.utc)
+
+    # Backward compatible when omitted
+    plain = ExperienceCitesV1(shown_id="s1", citing_ref="curiosity_run:r1", cites=["reading_turn:e1"])
+    assert plain.citing_act_id is None
+
+    # Accepts bare act_<hex> or act:act_<hex>
+    with_act = ExperienceCitesV1(
+        shown_id="s1",
+        citing_ref="curiosity_run:r1",
+        citing_act_id=f"act:{aid}",
+        cites=["reading_turn:e1"],
+    )
+    assert with_act.citing_act_id == aid
+
+    res = record_use(
+        shown_id="s1",
+        reader_organ="curiosity",
+        shown_event_ids=["reading_turn:e1"],
+        cites=["reading_turn:e1"],
+        citing_ref="curiosity_run:r1",
+        citing_act_id=with_act.citing_act_id,
+        cited_at=ts,
+    )
+    assert len(res.uses) == 1
+    assert res.uses[0].citing_ref == f"act:{aid}"
+
+    # Code-marked cites (|) preserve their mark even if citing_act_id is passed
+    code_res = record_use(
+        shown_id="s1",
+        reader_organ="reverie",
+        shown_event_ids=["reading_turn:e1"],
+        cites=["reading_turn:e1"],
+        citing_ref="reverie_question:q1|seed:s1",
+        citing_act_id=aid,
+        cited_at=ts,
+    )
+    assert code_res.uses[0].citing_ref == "reverie_question:q1|seed:s1"
+
+    # Rejects invalid citing_act_id
+    with pytest.raises(ValidationError):
+        ExperienceCitesV1(shown_id="s1", citing_ref="r1", citing_act_id="not_an_act", cites=[])
+
+
+def test_blind_gate_drop_counts_differential_against_orion_scope_view_predicates():
+    """Differential parity check between BLIND_GATE_DROP_COUNTS_SQL / compute_blind_gate_drop_counts
+    and the exact WHERE predicates in orion_scope.act_links + orion_scope.grammar_acts."""
+    import re
+    from pathlib import Path
+    from orion.grammar.act_links import BLIND_GATE_DROP_COUNTS_SQL
+
+    repo_root = Path(__file__).resolve().parents[3]
+    view_sql = (repo_root / "scripts/sql/2026-12-20_grant_orion_readonly_act_links.sql").read_text()
+    grammar_view_sql = (
+        repo_root / "scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql"
+    ).read_text()
+
+    # Extract exact regex pattern from the live view SQL and verify BLIND_GATE_DROP_COUNTS_SQL mirrors it.
+    m = re.search(r"!~\*\s*'([^']+)'", view_sql)
+    assert m is not None
+    pg_regex = m.group(1)
+    assert pg_regex in BLIND_GATE_DROP_COUNTS_SQL
+    assert "curiosity_replica_plan:" in grammar_view_sql
+    assert "curiosity_replica_plan:" in BLIND_GATE_DROP_COUNTS_SQL
+
+    # Translate Postgres \y / [[:space:]] to Python regex for direct differential evaluation
+    py_view_re = re.compile(
+        pg_regex.replace(r"\y", r"\b").replace("[[:space:]]", r"\s"),
+        re.IGNORECASE,
+    )
+
+    vis1 = "act_aaaa00000000000000000001"
+    vis2 = "act_aaaa00000000000000000002"
+    hid1 = "act_bbbb00000000000000000001"
+    hid2 = "act_bbbb00000000000000000002"
+    miss = "act_cccc00000000000000000001"
+    grammar_rows = [
+        {"act_id": vis1, "object_ref": "prime_thought:1"},
+        {"act_id": vis2, "object_ref": None},
+        {"act_id": hid1, "object_ref": "curiosity_replica_plan:p1"},
+        {"act_id": hid2, "object_ref": "curiosity_replica_plan:p2"},
+    ]
+    visible_grammar_ids = {
+        r["act_id"] for r in grammar_rows if not str(r["object_ref"] or "").startswith("curiosity_replica_plan:")
+    }
+    scratch_links = [
+        {"from_act_id": vis1, "to_act_id": vis2, "evidence_ref": "experience_use:clean-1"},
+        {"from_act_id": vis2, "to_act_id": vis1, "evidence_ref": "grammar_acts:clean-2"},
+        {"from_act_id": hid1, "to_act_id": vis1, "evidence_ref": "grammar_acts:ok"},
+        {"from_act_id": vis1, "to_act_id": hid2, "evidence_ref": "grammar_acts:ok"},
+        {"from_act_id": vis1, "to_act_id": vis2, "evidence_ref": "curiosity_replica_plan:ev"},
+        {"from_act_id": vis1, "to_act_id": vis2, "evidence_ref": "x treated y"},
+        {"from_act_id": vis1, "to_act_id": vis2, "evidence_ref": "x CONTROL y"},
+        {"from_act_id": vis1, "to_act_id": vis2, "evidence_ref": "holdback:1"},
+        {"from_act_id": vis1, "to_act_id": vis2, "evidence_ref": "replica_order:2"},
+        {"from_act_id": vis1, "to_act_id": vis2, "evidence_ref": "arm=a"},
+        {"from_act_id": vis1, "to_act_id": vis2, "evidence_ref": "arm: b"},
+        {"from_act_id": miss, "to_act_id": vis1, "evidence_ref": "experience_use:m1"},
+        {"from_act_id": vis1, "to_act_id": miss, "evidence_ref": "experience_use:m2"},
+        # Multi-reason overlap (from_hidden + to_hidden + evidence_ref_arm_word)
+        {"from_act_id": hid1, "to_act_id": hid2, "evidence_ref": "arm=treated"},
+    ]
+
+    # Exact orion_scope.act_links visibility predicate
+    view_visible = [
+        row
+        for row in scratch_links
+        if not row["evidence_ref"].startswith("curiosity_replica_plan:")
+        and not py_view_re.search(row["evidence_ref"])
+        and row["from_act_id"] in visible_grammar_ids
+        and row["to_act_id"] in visible_grammar_ids
+    ]
+    counts = compute_blind_gate_drop_counts(scratch_links, grammar_rows)
+    assert counts.public_count == len(scratch_links)
+    assert counts.view_visible_count == len(view_visible) == 2
+    assert counts.total == len(scratch_links) - len(view_visible) == 12
+    assert counts.from_hidden_in_grammar_acts == 2
+    assert counts.to_hidden_in_grammar_acts == 2
+    assert counts.evidence_ref_arm_word == 8
+    assert counts.missing_endpoint_in_grammar_acts == 2

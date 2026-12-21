@@ -23,12 +23,21 @@ So the gateway takes over the same two steps, keeping the text:
 1. ``take_over``: drop ``response_format`` and append Strata's own directive, word for word.
 2. ``check``: Strata's own extraction and strict parse (duplicate keys and NaN refused); a reply that
    did not finish (``finish_reason != "stop"``) is incomplete, as Strata says.
-3. ``_python_literal_text``: only when the strict error is the single-quote signature ("Expecting
-   property name enclosed in double quotes"), a reply that parses as a Python literal dict with string
-   keys is converted. That signature also covers a trailing comma, a tuple, a comment, a ``1_000``:
-   their meaning is the same in both. Anything whose meaning could differ is refused: adjacent
-   strings, escapes Python decodes differently, prefixed or triple-quoted strings, repeated keys.
-   ``ast.literal_eval`` evaluates literals only.
+3. Exact, meaning-preserving repairs (no content guessing):
+   - ``_missing_closing_brace_text`` (2026-12-20, issue #5560): only when ``finish_reason == "stop"``
+     and the strict parser fails at EOF expecting ``,`` or ``}`` on a complete, non-empty JSON object
+     whose strings, nested objects, and arrays are all closed with exact ``depth == 1`` (one unclosed
+     root ``{``). Appending ``}`` must pass ``_strict`` (no duplicate keys, no ``NaN``/``Infinity``).
+     Live evidence on ``circe-worker-chat`` (``Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S``): ~50% of
+     ``route=prime`` replies (~1,350-1,550 chars, well under ``PRIME_MAX_TOKENS=1800``) and ~44% of
+     JSON ``route=operator`` replies ended cleanly with ``finish_reason="stop"`` omitting only the
+     final ``}``.
+   - ``_python_literal_text``: only when the strict error is the single-quote signature ("Expecting
+     property name enclosed in double quotes"), a reply that parses as a Python literal dict with string
+     keys is converted. That signature also covers a trailing comma, a tuple, a comment, a ``1_000``:
+     their meaning is the same in both. Anything whose meaning could differ is refused: adjacent
+     strings, escapes Python decodes differently, prefixed or triple-quoted strings, repeated keys.
+     ``ast.literal_eval`` evaluates literals only.
 4. One corrective retry (``corrective_messages``): the model sees its own reply and the parser's error.
 5. Still bad: the same 502 message shape callers already handle, and the raw text in the log.
 """
@@ -42,7 +51,7 @@ import math
 import re
 import tokenize
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 #: Strata's own words (structured.py prepare_format), so a valid reply looks exactly as it did.
 _DIRECTIVE_HEAD = (
@@ -67,6 +76,28 @@ def _schema_of(response_format: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 def directive(schema: Dict[str, Any]) -> str:
     return _DIRECTIVE_HEAD + json.dumps(schema, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def required_keys_of(payload: Dict[str, Any]) -> Tuple[str, ...]:
+    """Top-level ``required`` string keys declared by ``payload['response_format']``'s JSON Schema, if any."""
+    rf = payload.get("response_format")
+    if not isinstance(rf, dict):
+        return ()
+    schema = _schema_of(rf)
+    if not isinstance(schema, dict):
+        return ()
+    req = schema.get("required")
+    if not isinstance(req, list):
+        return ()
+    return tuple(k for k in req if isinstance(k, str))
+
+
+def format_keys_for_log(keys: Sequence[str], limit: int = 16) -> str:
+    """Compact sorted top-level key summary for structured recovery logs (bounded)."""
+    items = list(keys)
+    if len(items) <= limit:
+        return ",".join(items)
+    return ",".join(items[:limit]) + ",..."
 
 
 def take_over(payload: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
@@ -228,23 +259,127 @@ def _has_duplicate_keys(source: str) -> bool:
 
 #: The one strict-parse error a Python-literal dict produces: a key that is not double-quoted.
 _SINGLE_QUOTE_SIGNATURE = "Expecting property name enclosed in double quotes"
+#: Strict-parse errors at EOF when a complete JSON object omits only its closing root ``}``.
+_MISSING_CLOSING_BRACE_SIGNATURES = (
+    "Expecting ',' delimiter",
+    "Expecting '}' delimiter",
+)
+
+
+def _missing_closing_brace_parsed(
+    extracted: str, exc: Exception, *, required_keys: Sequence[str] = ()
+) -> Optional[Tuple[str, Tuple[str, ...]]]:
+    """Repair a complete JSON object missing only its final root ``}``, returning
+    ``(canonical_json, sorted_top_level_keys)`` or None.
+
+    Strictly bounded: only fires when ``json.loads`` failed at EOF expecting ``,`` or ``}``, the
+    input starts with ``{``, all strings/escapes/nested ``{}``/``[]`` are balanced so the structural
+    stack at EOF is literally ``["{"]`` (exact depth 1, never closing early), and appending ``}``
+    parses as a non-empty dict under ``_strict`` (still rejecting duplicate keys, ``NaN``, overflow
+    floats, and any object missing ``required_keys`` when supplied).
+    Caller must additionally gate on ``finish_reason == "stop"``.
+    """
+    if not isinstance(exc, json.JSONDecodeError):
+        return None
+    if exc.msg not in _MISSING_CLOSING_BRACE_SIGNATURES:
+        return None
+    if not extracted or not extracted.startswith("{"):
+        return None
+    if extracted[exc.pos:].strip():
+        return None
+    stack: List[str] = []
+    in_str = False
+    esc = False
+    for i, ch in enumerate(extracted):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "{":
+            if i > 0 and not stack:
+                return None
+            stack.append("{")
+        elif ch == "[":
+            if not stack:
+                return None
+            stack.append("[")
+        elif ch == "}":
+            if not stack or stack[-1] != "{":
+                return None
+            stack.pop()
+            if not stack:
+                return None
+        elif ch == "]":
+            if not stack or stack[-1] != "[":
+                return None
+            stack.pop()
+    if in_str or esc or stack != ["{"]:
+        return None
+    try:
+        value = _strict(extracted + "}")
+        if not isinstance(value, dict) or not value:
+            return None
+        if required_keys and any(k not in value for k in required_keys):
+            return None
+        canonical = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        return canonical, tuple(sorted(str(k) for k in value.keys()))
+    except (ValueError, TypeError):
+        return None
+
+
+def _missing_closing_brace_text(
+    extracted: str, exc: Exception, *, required_keys: Sequence[str] = ()
+) -> Optional[str]:
+    """Repair a complete JSON object missing only its final root ``}``, or return None."""
+    repaired = _missing_closing_brace_parsed(extracted, exc, required_keys=required_keys)
+    return repaired[0] if repaired is not None else None
 
 
 @dataclass(frozen=True)
 class Verdict:
     text: Optional[str]          # canonical JSON when ok
     error: Optional[str]         # parser's words when not
-    repaired: Optional[str] = None  # "python_literal" when a repair made it ok
+    repaired: Optional[str] = None  # "missing_closing_brace" or "python_literal" when repaired
     retryable: bool = True
+    keys: Tuple[str, ...] = ()   # sorted top-level keys of the parsed JSON object when ok
 
     @property
     def ok(self) -> bool:
         return self.text is not None
 
 
-def check(text: Any, finish_reason: Any) -> Verdict:
-    """Strata's validated_json for "one JSON object", plus the one exact repair. Strata always sends a
-    finish_reason; a reply with none is not called incomplete (that would fail every JSON call)."""
+def _missing_required(keys: Sequence[str], required_keys: Sequence[str]) -> Tuple[str, ...]:
+    present = set(keys)
+    return tuple(k for k in required_keys if k not in present)
+
+
+def _required_failure(missing: Sequence[str]) -> Verdict:
+    names = ", ".join(missing)
+    return Verdict(None, f"model output failed the JSON Schema at /: missing required keys {names}")
+
+
+def check(
+    text: Any,
+    finish_reason: Any,
+    *,
+    required_keys: Sequence[str] = (),
+    repair_required_keys: Sequence[str] = (),
+    repair_missing_brace: bool = True,
+) -> Verdict:
+    """Strata's validated_json for "one JSON object", plus exact repairs. Strata always sends a
+    finish_reason; a reply with none is not called incomplete (that would fail every JSON call).
+
+    ``required_keys`` come from an explicit ``json_schema`` and are enforced on every outcome
+    (complete JSON, brace repair, and Python-literal repair). ``repair_required_keys`` are
+    route-level defaults that gate missing-closing-brace repair only, leaving complete JSON
+    untouched for callers that share a route with a different schema (e.g. ``curiosity_replica``
+    sharing ``route=prime``).
+    """
     if finish_reason is not None and finish_reason != "stop":
         return Verdict(None, f"structured output was incomplete (finish_reason={finish_reason}); "
                              "increase the output budget", retryable=False)
@@ -254,14 +389,50 @@ def check(text: Any, finish_reason: Any) -> Verdict:
         value = _strict(extracted)
         if not isinstance(value, dict):
             return Verdict(None, "model output failed the JSON Schema at /: the answer is not a JSON object")
-        return Verdict(json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")), None)
+        keys = tuple(sorted(str(k) for k in value.keys()))
+        missing = _missing_required(keys, required_keys)
+        if missing:
+            return _required_failure(missing)
+        return Verdict(
+            json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
+            None,
+            keys=keys,
+        )
     except (ValueError, TypeError) as exc:
         error = f"model did not return valid JSON: {exc}"
+        if repair_missing_brace and finish_reason == "stop":
+            repaired_brace = _missing_closing_brace_parsed(extracted, exc)
+            if repaired_brace is not None:
+                canonical, keys = repaired_brace
+                missing_explicit = _missing_required(keys, required_keys)
+                if missing_explicit:
+                    names = ", ".join(missing_explicit)
+                    return Verdict(
+                        None,
+                        f"model did not return valid JSON (missing closing '}}' and required keys {names})",
+                    )
+                if not _missing_required(keys, repair_required_keys):
+                    return Verdict(
+                        canonical,
+                        None,
+                        repaired="missing_closing_brace",
+                        keys=keys,
+                    )
     if _SINGLE_QUOTE_SIGNATURE in error:  # only the failure the repair is for
         start = raw.find("{")
         repaired = _python_literal_text(raw[start:] if start != -1 else raw)
         if repaired is not None:
-            return Verdict(repaired, None, repaired="python_literal")
+            parsed = json.loads(repaired)
+            keys = tuple(sorted(str(k) for k in parsed.keys()))
+            missing = _missing_required(keys, required_keys)
+            if missing:
+                return _required_failure(missing)
+            return Verdict(
+                repaired,
+                None,
+                repaired="python_literal",
+                keys=keys,
+            )
     return Verdict(None, error)
 
 
@@ -279,7 +450,7 @@ def corrective_messages(messages: List[Dict[str, Any]], bad_reply: str, error: s
     return [*messages, {"role": "assistant", "content": bad_reply or ""}, {"role": "user", "content": (
         f"Your reply was not one valid JSON object ({error}). Reply again with only the corrected JSON "
         "object: double quotes around every key and string, every double quote inside a string escaped "
-        "as \\\", no text outside the object."
+        "as \\\", every { and [ closed with } and ], and no text outside the object."
     )}]
 
 

@@ -20,7 +20,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import logging
 
-from orion.postgres.dsn import is_permission_denied
+from orion.postgres.dsn import is_permission_denied, is_statement_timeout
 
 from .attention_self_model_reader import AttentionSelfModelReader
 
@@ -76,11 +76,12 @@ class NodePeHistoryReader(AttentionSelfModelReader):
                 )
                 rows = cur.fetchall()
         except Exception as exc:
-            event = (
-                "node_pe_history_reader_permission_denied sqlstate=42501"
-                if is_permission_denied(exc)
-                else "node_pe_history_reader_query_failed"
-            )
+            if is_permission_denied(exc):
+                event = "node_pe_history_reader_permission_denied sqlstate=42501"
+            elif is_statement_timeout(exc):
+                event = "node_pe_history_reader_statement_timeout sqlstate=57014"
+            else:
+                event = "node_pe_history_reader_query_failed"
             self._log_failure(event)
             self.close()
             raise NodePeHistoryReadError(type(exc).__name__) from exc

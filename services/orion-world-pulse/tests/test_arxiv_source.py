@@ -235,6 +235,9 @@ def test_load_seen_arxiv_ids_separates_blank_dsn_42501_and_empty_result(monkeypa
     class _PermDenied(Exception):
         pgcode = "42501"
 
+    class _TimeoutErr(Exception):
+        pgcode = "57014"
+
     class _Conn:
         def __init__(self, mode: str) -> None:
             self.mode = mode
@@ -248,6 +251,8 @@ def test_load_seen_arxiv_ids_separates_blank_dsn_42501_and_empty_result(monkeypa
         def execute(self, *_args, **_kwargs):
             if self.mode == "42501":
                 raise _PermDenied("permission denied for table world_pulse_read_seed")
+            if self.mode == "57014":
+                raise _TimeoutErr("canceling statement due to statement timeout")
             return self
 
         def fetchall(self):
@@ -264,6 +269,11 @@ def test_load_seen_arxiv_ids_separates_blank_dsn_42501_and_empty_result(monkeypa
     monkeypatch.setattr(ax, "_get_history_engine", lambda: _Engine("42501"))
     assert ax.load_seen_arxiv_ids() is None
     assert "world_pulse_arxiv_seen_ids_permission_denied sqlstate=42501" in caplog.text
+
+    caplog.clear()
+    monkeypatch.setattr(ax, "_get_history_engine", lambda: _Engine("57014"))
+    assert ax.load_seen_arxiv_ids() is None
+    assert "world_pulse_arxiv_seen_ids_statement_timeout sqlstate=57014" in caplog.text
 
     # 3. Real empty result
     caplog.clear()

@@ -84,3 +84,41 @@ def test_hydrate_felt_state_ctx_when_disabled_does_not_require_dsn(monkeypatch) 
     assert mod._READER is not None
     assert mod._READER._engine is None
     assert ctx[SELF_DEFINITION_CTX_KEY]["status"] == "read_failed"
+
+
+def test_hydrate_logs_warning_and_stamps_read_failures_on_42501_and_57014(caplog) -> None:
+    """PR #5634 review Q4/Q9: 42501 and 57014 inside hydrate log WARNING and stamp ctx failure markers."""
+    class _PgErr(Exception):
+        def __init__(self, msg: str, pgcode: str) -> None:
+            super().__init__(msg)
+            self.pgcode = pgcode
+
+    reader = mod.SubstrateFeltStateReader(enabled=False, database_url="", max_age_sec=60)
+    reader._enabled = True
+
+    def fake_fetch(lane):
+        if lane.ctx_key == "attention_broadcast":
+            raise _PgErr("permission denied", "42501")
+        if lane.ctx_key == "orion_voice_note":
+            raise _PgErr("statement timeout", "57014")
+        return None
+
+    reader._fetch_lane = fake_fetch  # type: ignore[assignment]
+    reader._hydrate_lived_answers = lambda _ctx: (_ for _ in ()).throw(_PgErr("denied", "42501"))  # type: ignore[assignment]
+
+    ctx: dict = {}
+    with caplog.at_level(logging.WARNING, logger="orion.substrate.felt_state_reader"):
+        reader.hydrate(ctx, lanes=("attention_broadcast", "orion_voice_note", mod.LIVED_ANSWERS_CTX_KEY))
+
+    assert "felt_state_lane_read_failed lane=attention_broadcast" in caplog.text
+    assert "reason=permission_denied sqlstate=42501" in caplog.text
+    assert "felt_state_lane_read_failed lane=orion_voice_note" in caplog.text
+    assert "reason=timeout sqlstate=57014" in caplog.text
+    assert "felt-state lived answers lane failed sqlstate=42501" in caplog.text
+    assert ctx[mod.FELT_STATE_READ_FAILURES_CTX_KEY] == {
+        "attention_broadcast": "permission_denied",
+        "orion_voice_note": "timeout",
+    }
+    assert ctx["orion_voice_note_stale"] == {"read_failed": True, "reason": "timeout"}
+    assert ctx[mod.LIVED_ANSWERS_READ_FAILED_KEY] is True
+    assert ctx[mod.LIVED_ANSWERS_READ_ERROR_KEY] == "_PgErr"

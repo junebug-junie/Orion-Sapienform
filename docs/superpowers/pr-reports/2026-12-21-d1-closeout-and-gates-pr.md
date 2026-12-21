@@ -17,7 +17,7 @@ This finishes the closeout follow-ups for D1, the per-service Postgres roles des
 
 ## Related tickets
 
-- `orion_cortex_exec` lacks `SELECT` on six `felt_state_reader` tables and attempts `CREATE TABLE/INDEX` on `calibration_profiles` at boot; this PR updates the registry/role SQL, guards boot DDL with `to_regclass`, and adds a small incremental `GRANT SELECT` file waiting on Juniper's yes: issue #5539.
+- `orion_cortex_exec` lacked `SELECT` on six `felt_state_reader` tables and attempted `CREATE TABLE/INDEX` on `calibration_profiles` at boot; Juniper approved and we applied `scripts/sql/2026-12-21_grant_orion_cortex_exec_felt_state_tables.sql` live (all 6 now granted, `check_postgres_live_drift: ok`, branch `--probe-reads` 35/35 SELECT `RC=0`), and this PR updates the registry/role SQL and guards boot DDL with `to_regclass`: Fixes #5539.
 - Register the already-applied schema fingerprints and per-node PE history readonly grant file in the blind gate's `GRANT_FILES`: Fixes #5553.
 - Register the already-applied `orion_scope.act_links` readonly grant file in the blind gate's `GRANT_FILES`: Fixes #5566.
 - Register the already-applied `orion_scope.model_call_budget_{event,status}` readonly grant file in the blind gate's `GRANT_FILES`: Fixes #5575.
@@ -41,10 +41,8 @@ This finishes the closeout follow-ups for D1, the per-service Postgres roles des
 
 ## What this does not do
 
-- Does not apply `scripts/sql/2026-12-21_grant_orion_cortex_exec_felt_state_tables.sql` to live Postgres (waits for Juniper's yes).
-- Does not modify live `pg_hba.conf` or restart any running container.
-- Does not change Orion's memory, identity, self-model, or blind-arm boundaries (all 3 newly registered `GRANT_FILES` were already applied live; verified `check_orion_readonly_blind_live.py --grants` returns `ok grants`).
-- Full `--line` live blind-gate content sweep was stopped during pre-PR checks because the pre-existing `personality_choice` view check (issue #5584) remained slow (`UNVERIFIED` in full sweep mode; `--grants` and `ROLE_TIMEOUT_SQL` verified live).
+- Does not modify live `pg_hba.conf` or restart any running container (`scripts/sql/2026-12-21_grant_orion_cortex_exec_felt_state_tables.sql` was already applied live after Juniper's explicit yes on 2026-12-21).
+- Does not change Orion's memory, identity, self-model, or blind-arm boundaries (all 3 newly registered `GRANT_FILES` were already applied live; full live `check_orion_readonly_blind_live.py --line` passed with `ok columns=202 rows_read=227909 hidden=62 uncovered=4 retried=1 assessed=3`, exit 0).
 
 ## Summary
 
@@ -60,7 +58,10 @@ This finishes the closeout follow-ups for D1, the per-service Postgres roles des
 - Zero test files in the repo hardcode the live superuser Postgres DSN (`55432/conjourney`), enforced by `tests/test_no_live_pg_in_tests.py` in `orion-static-gates.yml`.
 - Zero built-in superuser fallback URLs remain in `orion/substrate/felt_state_reader.py`.
 - All 57 `scripts/sql/*.sql` headers use `docker exec -u postgres`, enforced by `tests/test_postgres_superuser_exec_login.py`.
-- Live `--probe-reads` verified `224/224` `SELECT` relations as `orion_hub` and `29/29` as `orion_cortex_exec` (`RC=0`).
+- Live `--probe-reads` verified `224/224` `SELECT` relations as `orion_hub` and `35/35` at branch head as `orion_cortex_exec` (`RC=0`) after applying the approved incremental grant.
+- Full live `check_orion_readonly_blind_live.py --line` passed (`ok columns=202 rows_read=227909 hidden=62 uncovered=4 retried=1 assessed=3`, exit 0).
+- `orion/postgres/dsn.py` separates `42501` (`is_permission_denied`) and `57014` (`is_statement_timeout`) across `.orig` and `__cause__` only (skipping `__context__`), wired into all 4 D1 readers, `felt_state_reader.py` (with `WARNING` logs and `ctx["felt_state_read_failures"]`), and `scripts/orion_sql_read.py`.
+- `.github/workflows/orion-hub-consult-pg.yml` also runs `services/orion-recall/tests/test_cards_scoring.py` against throwaway Postgres 16 with a must-not-skip guard.
 
 ## Current architecture
 
@@ -154,11 +155,13 @@ Note: infrastructure/DB-gate changes (role SQL, blind gate, test guards) have no
 
 ```text
 docker compose config -q on services/orion-cortex-exec, services/orion-hub, services/orion-mind, services/orion-spark-concept-induction -> all 4 COMPOSE OK
-python scripts/check_postgres_live_drift.py (on origin/main) -> ok (exit 0; 0 missing/extra grants, 0 wrong logins)
+Applied scripts/sql/2026-12-21_grant_orion_cortex_exec_felt_state_tables.sql live after Juniper's yes -> 6/6 tables granted (t)
+python scripts/check_postgres_live_drift.py (at branch HEAD) -> ok (exit 0; 0 missing/extra grants, 0 wrong logins)
 python scripts/check_orion_readonly_blind_live.py --grants -> ok grants (exit 0)
+python scripts/check_orion_readonly_blind_live.py --line (at branch HEAD) -> ok columns=202 rows_read=227909 hidden=62 uncovered=4 retried=1 assessed=3 (exit 0)
 Live ROLE_TIMEOUT_SQL against conjourney -> statement_timeout=5min
-Live check_service_role_ready.run(probe_reads=True) -> orion_hub: 224/224 SELECT passed (RC=0); orion_cortex_exec: 29/29 SELECT passed (RC=0)
-Full blind-gate `--line` content sweep: UNVERIFIED (stopped after 2m38s on pre-existing slow `personality_choice` query, issue #5584).
+Live check_service_role_ready.run(probe_reads=True) -> orion_hub: 224/224 SELECT passed (RC=0); orion_cortex_exec (branch HEAD after grant): 35/35 SELECT passed (RC=0)
+Throwaway Postgres 16: services/orion-recall/tests/test_cards_scoring.py -> 13 passed (0 skipped)
 ```
 
 ## Review findings fixed
@@ -182,12 +185,15 @@ Full blind-gate `--line` content sweep: UNVERIFIED (stopped after 2m38s on pre-e
   - Fix: Applied all six fixes cleanly.
   - Evidence: Re-ran affected unit and throwaway-Postgres test suites (all green).
 
+- Finding (Orion Round 1 Q4/Q7/Q8/Q9/Q10):
+  - Fix: Upgraded `SubstrateFeltStateReader.hydrate()` per-lane and outer lived-answers catches from `DEBUG` to `WARNING` with explicit `42501`/`57014` classification and a `ctx["felt_state_read_failures"]` map; added `is_statement_timeout()` (`57014`) to `orion/postgres/dsn.py` and wired it across all 4 D1 readers, `felt_state_reader.py`, and `scripts/orion_sql_read.py`; dropped `__context__` from SQLSTATE traversal so unrelated implicit chains cannot mislabel failures; broadened `tests/test_no_live_pg_in_tests.py` to also catch `orion-athena-sql-db:5432/conjourney` and `*conftest.py`; added `recall-cards-pg` job to `.github/workflows/orion-hub-consult-pg.yml` so `test_cards_scoring.py` runs on throwaway Postgres in CI without skipping; ran full live `check_orion_readonly_blind_live.py --line` to completion (`ok`, exit 0) and live branch `--probe-reads` for `orion_cortex_exec` (`35/35`, exit 0) after applying the approved grant.
+  - Evidence: Re-ran all affected unit tests (125 + 35 + 10 + 2 + 327 personality tests passed), throwaway Postgres 16 `test_cards_scoring.py` (13 passed), live `check_postgres_live_drift.py` (`ok`), and live `check_orion_readonly_blind_live.py --line` (`ok`, exit 0).
+
 ## Restart required
 
-After Juniper merges and says yes to applying the incremental `orion_cortex_exec` grant (`scripts/sql/2026-12-21_grant_orion_cortex_exec_felt_state_tables.sql`), rebuild and restart the services whose compose or reader code changed (one command per line, from clean primary `main` checkout):
+`scripts/sql/2026-12-21_grant_orion_cortex_exec_felt_state_tables.sql` is already applied live. After Juniper merges, rebuild and restart the services whose compose or reader code changed (one command per line, from clean primary `main` checkout):
 
 ```bash
-docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-21_grant_orion_cortex_exec_felt_state_tables.sql
 ./scripts/safe_docker_build.sh orion-cortex-exec up -d --build
 ./scripts/safe_docker_build.sh orion-hub up -d --build
 ./scripts/safe_docker_build.sh orion-mind up -d --build
@@ -199,10 +205,10 @@ docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v
 
 ## Risks / concerns
 
-- Severity: Medium
-- Concern: Merging this PR updates `config/integration/postgres_table_writers.yaml` to expect `orion_cortex_exec` `SELECT` on 6 felt-state tables. Until Juniper approves and runs `scripts/sql/2026-12-21_grant_orion_cortex_exec_felt_state_tables.sql`, `scripts/check_postgres_live_drift.py` will report those 6 as missing grants (matching the PR #5602 / PR #5632 incremental-grant workflow).
-- Mitigation: Apply the 6-line idempotent SQL file right before or right after merge, then re-run `make check-postgres-live-drift` and `python scripts/check_service_role_ready.py --service orion-cortex-exec --probe-reads`.
+- Severity: Low
+- Concern: Host-side CLI helpers `orion/metrics/liveness.py` and `orion/substrate/causal_geometry_engine.py` still keep localhost `55432` defaults for operator scripts (zero live container services import them).
+- Mitigation: Live containers never call them; they remain on the host-side operator CLI track alongside the root `.env_example` (ceiling count 1).
 
 ## PR link
 
-Pending creation (branch `feat/d1-closeout-and-gates`).
+https://github.com/junebug-junie/Orion-Sapienform/pull/5634

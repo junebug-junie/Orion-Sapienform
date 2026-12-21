@@ -31,7 +31,7 @@ import math
 from datetime import datetime, timezone
 from typing import Any
 
-from orion.postgres.dsn import is_permission_denied
+from orion.postgres.dsn import is_permission_denied, is_statement_timeout
 from orion.substrate.metacog_trigger_signals import ConfidenceSample
 
 logger = logging.getLogger("orion.equilibrium.attention_self_model_reader")
@@ -181,11 +181,12 @@ class AttentionSelfModelReader:
                 )
                 rows = cur.fetchall()
         except Exception as exc:
-            event = (
-                "attention_self_model_reader_permission_denied sqlstate=42501"
-                if is_permission_denied(exc)
-                else "attention_self_model_reader_query_failed"
-            )
+            if is_permission_denied(exc):
+                event = "attention_self_model_reader_permission_denied sqlstate=42501"
+            elif is_statement_timeout(exc):
+                event = "attention_self_model_reader_statement_timeout sqlstate=57014"
+            else:
+                event = "attention_self_model_reader_query_failed"
             self._log_failure(event)
             # Drop the connection so the next poll reconnects instead of
             # retrying forever against a broken session.

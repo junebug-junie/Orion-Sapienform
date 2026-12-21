@@ -20,6 +20,9 @@ LIVED_ANSWERS_READ_FAILED_KEY = "orion_lived_answers_read_failed"
 # The exception type of the last failed read (e.g. "ProgrammingError", "FileNotFoundError"), so a
 # grant wall or a missing seed file never reads as "Orion has nothing to say" (PR #4326 review, Q5).
 LIVED_ANSWERS_READ_ERROR_KEY = "orion_lived_answers_read_error"
+# Per-lane read failure reasons (e.g. {"attention_broadcast": "permission_denied"}) stamped on ctx
+# whenever a lane query raises, so callers and traces can separate failure from empty rows (#5634).
+FELT_STATE_READ_FAILURES_CTX_KEY = "felt_state_read_failures"
 _LIVED_ANSWERS_CACHE_TTL_SEC = 300
 # A failed read is retried after this long, not after the full cache TTL.
 _LIVED_ANSWERS_FAIL_RETRY_SEC = 30
@@ -304,9 +307,10 @@ class SubstrateFeltStateReader:
         self._cache: dict[str, tuple[Any, float]] = {}
         # ctx_key -> (row age in seconds when seen, monotonic time seen), for lanes with stale_ctx_key.
         self._stale: dict[str, tuple[float, float]] = {}
-        # ctx_keys (lanes with stale_ctx_key) whose last read raised. Cleared by the next read that
-        # succeeds. While set, the marker says read_failed, and any stale age is an estimate.
+        # ctx_keys whose last read raised. Cleared by the next read that succeeds.
+        # While set, stale markers say read_failed and felt_state_read_failures records the reason.
         self._read_failed: set[str] = set()
+        self._read_failure_reason: dict[str, str] = {}
         self._lived_read_failed_at: float | None = None
         self._lived_read_error: str = ""
 
@@ -414,8 +418,13 @@ class SubstrateFeltStateReader:
         try:
             payload = self._fetch_lived_answers()
         except Exception as exc:
-            logger.warning("felt-state lived answers read failed err=%s; retry in %ss", type(exc).__name__,
-                           _LIVED_ANSWERS_FAIL_RETRY_SEC, exc_info=True)
+            from orion.postgres.dsn import is_permission_denied, is_statement_timeout
+
+            sqlstate = "42501" if is_permission_denied(exc) else ("57014" if is_statement_timeout(exc) else "other")
+            logger.warning(
+                "felt-state lived answers read failed sqlstate=%s err=%s; retry in %ss",
+                sqlstate, type(exc).__name__, _LIVED_ANSWERS_FAIL_RETRY_SEC, exc_info=True,
+            )
             self._lived_read_failed_at = time.monotonic()
             self._lived_read_error = type(exc).__name__
             self._cache.pop(LIVED_ANSWERS_CTX_KEY, None)
@@ -461,19 +470,30 @@ class SubstrateFeltStateReader:
         plus time since); ``{"age_days": N, "estimated": True, "read_failed": True}`` the last read
         failed after a stale row was seen, so N is extrapolated, not read; ``{"read_failed": True}``
         the last read failed and no row was ever seen. Nothing is written after a clean miss."""
+        failed = lane.ctx_key in self._read_failed
+        if failed:
+            reason = self._read_failure_reason.get(lane.ctx_key, "error")
+            failures = ctx.get(FELT_STATE_READ_FAILURES_CTX_KEY)
+            if not isinstance(failures, dict):
+                failures = {}
+                ctx[FELT_STATE_READ_FAILURES_CTX_KEY] = failures
+            failures[lane.ctx_key] = reason
         if not lane.stale_ctx_key:
             return
-        failed = lane.ctx_key in self._read_failed
         seen = self._stale.get(lane.ctx_key)
         if seen is None:
             if failed:
-                ctx[lane.stale_ctx_key] = {"read_failed": True}
+                ctx[lane.stale_ctx_key] = {
+                    "read_failed": True,
+                    "reason": self._read_failure_reason.get(lane.ctx_key, "error"),
+                }
             return
         age, at = seen
         marker: dict[str, Any] = {"age_days": round((age + time.monotonic() - at) / 86400, 1)}
         if failed:
             marker["estimated"] = True
             marker["read_failed"] = True
+            marker["reason"] = self._read_failure_reason.get(lane.ctx_key, "error")
         ctx[lane.stale_ctx_key] = marker
 
     def _remember_miss(self, lane: LaneSpec) -> None:
@@ -541,8 +561,16 @@ class SubstrateFeltStateReader:
         if lanes is None or LIVED_ANSWERS_CTX_KEY in lanes:
             try:
                 self._hydrate_lived_answers(ctx)
-            except Exception:
-                logger.debug("felt-state lived answers lane failed", exc_info=True)
+            except Exception as exc:
+                from orion.postgres.dsn import is_permission_denied, is_statement_timeout
+
+                sqlstate = "42501" if is_permission_denied(exc) else ("57014" if is_statement_timeout(exc) else "other")
+                logger.warning(
+                    "felt-state lived answers lane failed sqlstate=%s err=%s",
+                    sqlstate, type(exc).__name__, exc_info=True,
+                )
+                ctx[LIVED_ANSWERS_READ_FAILED_KEY] = True
+                ctx[LIVED_ANSWERS_READ_ERROR_KEY] = type(exc).__name__
         for lane in _LANES:
             if lanes is not None and lane.ctx_key not in lanes:
                 continue
@@ -566,6 +594,7 @@ class SubstrateFeltStateReader:
                 # (the except below) keeps it, so "could not read" never shows as "no note".
                 result = self._fetch_lane(lane)
                 self._read_failed.discard(lane.ctx_key)
+                self._read_failure_reason.pop(lane.ctx_key, None)
                 if result is None:
                     self._stale.pop(lane.ctx_key, None)
                     self._remember_miss(lane)
@@ -587,10 +616,21 @@ class SubstrateFeltStateReader:
                 self._stale.pop(lane.ctx_key, None)
                 ctx[lane.ctx_key] = payload
                 self._cache[lane.ctx_key] = (payload, time.monotonic())
-            except Exception:
-                logger.debug("felt-state lane hydrate failed: %s", lane.ctx_key, exc_info=True)
-                if lane.stale_ctx_key:
-                    self._read_failed.add(lane.ctx_key)
+            except Exception as exc:
+                from orion.postgres.dsn import is_permission_denied, is_statement_timeout
+
+                if is_permission_denied(exc):
+                    reason, sqlstate = "permission_denied", "42501"
+                elif is_statement_timeout(exc):
+                    reason, sqlstate = "timeout", "57014"
+                else:
+                    reason, sqlstate = "error", "other"
+                logger.warning(
+                    "felt_state_lane_read_failed lane=%s table=%s reason=%s sqlstate=%s err=%s",
+                    lane.ctx_key, lane.table, reason, sqlstate, type(exc).__name__, exc_info=True,
+                )
+                self._read_failed.add(lane.ctx_key)
+                self._read_failure_reason[lane.ctx_key] = reason
                 self._mark_stale(ctx, lane)
                 # A failing query is a miss too: without this an unreachable DB
                 # is re-tried on every turn for lanes that opted into the TTL.
@@ -621,9 +661,15 @@ def _get_reader() -> SubstrateFeltStateReader:
 
 def _mark_hydrate_unavailable(ctx: dict, *, lanes: tuple[str, ...] | None, exc: BaseException, reason: str) -> None:
     """Stamp explicit failure markers when reader construction itself fails (e.g. missing DSN, #5601)."""
+    failures = ctx.get(FELT_STATE_READ_FAILURES_CTX_KEY)
+    if not isinstance(failures, dict):
+        failures = {}
+        ctx[FELT_STATE_READ_FAILURES_CTX_KEY] = failures
     for lane in _LANES:
-        if lane.stale_ctx_key and (lanes is None or lane.ctx_key in lanes):
-            ctx.setdefault(lane.stale_ctx_key, {"read_failed": True, "reason": reason})
+        if lanes is None or lane.ctx_key in lanes:
+            failures[lane.ctx_key] = reason
+            if lane.stale_ctx_key:
+                ctx.setdefault(lane.stale_ctx_key, {"read_failed": True, "reason": reason})
     if (lanes is None or LIVED_ANSWERS_CTX_KEY in lanes) and ctx.get(LIVED_ANSWERS_CTX_KEY) is None:
         ctx[LIVED_ANSWERS_READ_FAILED_KEY] = True
         ctx[LIVED_ANSWERS_READ_ERROR_KEY] = type(exc).__name__

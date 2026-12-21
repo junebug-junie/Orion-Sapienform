@@ -13,6 +13,9 @@ on:
       - "services/orion-sql-db/manual_migration_orion_consult_*.sql"
       - "orion/consult/**"
       - "orion/dig/consults.py"
+      - "services/orion-recall/sql/memory_cards.sql"
+      - "services/orion-recall/app/memory_cards*.py"
+      - "services/orion-recall/tests/test_cards_scoring.py"
       - ".github/workflows/orion-hub-consult-pg.yml"
   push:
     branches: [main]
@@ -24,6 +27,9 @@ on:
       - "services/orion-sql-db/manual_migration_orion_consult_*.sql"
       - "orion/consult/**"
       - "orion/dig/consults.py"
+      - "services/orion-recall/sql/memory_cards.sql"
+      - "services/orion-recall/app/memory_cards*.py"
+      - "services/orion-recall/tests/test_cards_scoring.py"
       - ".github/workflows/orion-hub-consult-pg.yml"
 
 concurrency:
@@ -80,3 +86,48 @@ jobs:
             tests/test_consult_belief_store_sql.py \
             tests/test_consult_ticket_store_sql.py | tee /tmp/consult_pg.out
           if grep -qi "skipped" /tmp/consult_pg.out; then echo "Hub Consult Postgres test skipped" >&2; exit 1; fi
+
+  recall-cards-pg:
+    name: Recall Memory Cards SQL — Postgres (must not skip)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: ghcr.io/junebug-junie/postgres:16
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: recall_cards_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "off"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install asyncpg pytest pytest-asyncio pytest-timeout
+      - name: Run Recall Cards Postgres tests (must not skip)
+        working-directory: services/orion-recall
+        env:
+          RECALL_TEST_PG_DSN: postgresql://postgres:postgres@localhost:5432/recall_cards_test
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-recall
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider --timeout=120 \
+            tests/test_cards_scoring.py | tee /tmp/recall_cards_pg.out
+          if grep -qi "skipped" /tmp/recall_cards_pg.out; then echo "Recall Cards Postgres test skipped" >&2; exit 1; fi

@@ -321,9 +321,9 @@ def test_open_service_connection_guards_malformed_dsn_timeout_and_cleanup(monkey
         open_service_connection("postgresql://orion_probe:topsecret@localhost:5432/conjourney")
 
 
-def test_is_permission_denied_walks_orig_cause_context_and_cycles() -> None:
-    """Issue #5407: is_permission_denied inspects .orig, __cause__, and __context__ across branches."""
-    from orion.postgres.dsn import is_permission_denied
+def test_is_permission_denied_and_statement_timeout_walk_orig_cause_and_ignore_context() -> None:
+    """Issue #5407 + PR #5634 review Q9/Q10: walk .orig and __cause__, ignore __context__, detect 57014."""
+    from orion.postgres.dsn import is_permission_denied, is_statement_timeout
 
     class _PgErr(Exception):
         def __init__(self, msg: str, *, pgcode: str | None = None, sqlstate: str | None = None) -> None:
@@ -336,23 +336,57 @@ def test_is_permission_denied_walks_orig_cause_context_and_cycles() -> None:
             super().__init__(msg)
             self.orig = orig
 
-    # Direct pgcode / sqlstate
+    # Direct pgcode / sqlstate for 42501 and 57014
     assert is_permission_denied(_PgErr("denied", pgcode="42501"))
     assert is_permission_denied(_PgErr("denied", sqlstate="42501"))
     assert not is_permission_denied(_PgErr("other", pgcode="23505"))
+    assert is_statement_timeout(_PgErr("timeout", pgcode="57014"))
+    assert is_statement_timeout(_PgErr("timeout", sqlstate="57014"))
+    assert not is_statement_timeout(_PgErr("denied", pgcode="42501"))
 
-    # Alternate branch: .orig is non-42501 while __cause__ carries 42501
+    # Alternate explicit branch: .orig is non-42501 while __cause__ carries 42501 / 57014
     outer = _Wrapper("outer", orig=_PgErr("inner", pgcode="23505"))
     outer.__cause__ = _PgErr("real denial", pgcode="42501")
     assert is_permission_denied(outer)
 
-    # Alternate branch via __context__
+    outer_to = _Wrapper("outer", orig=_PgErr("inner", pgcode="23505"))
+    outer_to.__cause__ = _PgErr("canceled", sqlstate="57014")
+    assert is_statement_timeout(outer_to)
+
+    # Implicit __context__ from an unrelated prior exception must NOT mislabel a later failure (Q10)
     outer2 = _Wrapper("outer2", orig=_PgErr("inner", pgcode="08006"))
-    outer2.__context__ = _PgErr("ctx denial", sqlstate="42501")
-    assert is_permission_denied(outer2)
+    outer2.__context__ = _PgErr("old unrelated denial", sqlstate="42501")
+    assert not is_permission_denied(outer2)
+
+    outer3 = _Wrapper("outer3", orig=_PgErr("inner", pgcode="08006"))
+    outer3.__context__ = _PgErr("old unrelated timeout", pgcode="57014")
+    assert not is_statement_timeout(outer3)
 
     # Cycle does not hang
     cyc1 = _Wrapper("a")
     cyc2 = _Wrapper("b", orig=cyc1)
     cyc1.orig = cyc2
     assert not is_permission_denied(cyc1)
+    assert not is_statement_timeout(cyc1)
+
+
+def test_orion_sql_read_marks_57014_statement_timeout_explicitly(monkeypatch, capsys) -> None:
+    """PR #5634 review Q9: a 57014 timeout on orion_sql_read must print an explicit timeout marker."""
+    import subprocess
+
+    from scripts import orion_sql_read as reader
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess(
+            args=["psql"],
+            returncode=1,
+            stdout="",
+            stderr="ERROR:  canceling statement due to statement timeout\n",
+        ),
+    )
+    assert reader.main(["SELECT count(*) FROM public.orion_metacog"]) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "statement_timeout sqlstate=57014" in err

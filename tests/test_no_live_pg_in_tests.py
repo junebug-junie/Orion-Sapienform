@@ -12,20 +12,23 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 
-# Matches any superuser URL pointing at the live host-mapped Postgres port (55432/conjourney).
+# Matches any superuser URL pointing at the live host-mapped Postgres port (55432/conjourney)
+# or the container-internal live Postgres host (orion-athena-sql-db:5432/conjourney).
 LIVE_SUPERUSER_DSN_RE = re.compile(
-    r"postgres(?:ql)?(?:\+\w+)?://postgres:[^@\s\"']*@[^/\s\"']*55432/conjourney"
+    r"postgres(?:ql)?(?:\+\w+)?://postgres:[^@\s\"']*@(?:[^/\s\"']*55432|orion-athena-sql-db:5432)/conjourney"
 )
 
-# Narrow allowlist: tests that only verify env-var stripping and never open a DB connection.
+# Narrow allowlist: pure string/env-parsing tests with zero DB drivers that never open a connection.
 ALLOWLIST = frozenset({
+    "services/orion-hub/tests/test_postgres_env_resolution.py",
     "tests/scripts/test_safe_docker_build_env_file_wins.py",
+    "tests/scripts/test_sync_local_env_from_example.py",
 })
 
 
 def test_no_test_file_hardcodes_live_postgres_superuser_dsn() -> None:
     listed = subprocess.run(
-        ["git", "ls-files", "*test_*.py", "*_test.py"],
+        ["git", "ls-files", "*test_*.py", "*_test.py", "*conftest.py"],
         cwd=REPO,
         check=True,
         capture_output=True,
@@ -35,8 +38,9 @@ def test_no_test_file_hardcodes_live_postgres_superuser_dsn() -> None:
     for rel in sorted(listed.stdout.splitlines()):
         if not rel or rel in ALLOWLIST:
             continue
-        text = (REPO / rel).read_text(encoding="utf-8", errors="replace")
-        if LIVE_SUPERUSER_DSN_RE.search(text):
+        lines = (REPO / rel).read_text(encoding="utf-8", errors="replace").splitlines()
+        code = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+        if LIVE_SUPERUSER_DSN_RE.search(code):
             hits.append(rel)
     assert hits == [], (
         "Tests must not hardcode the live superuser Postgres DSN (issue #5308); "

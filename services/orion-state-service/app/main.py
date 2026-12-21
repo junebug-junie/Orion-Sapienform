@@ -47,7 +47,7 @@ def _cfg() -> ChassisConfig:
 
 
 async def _hydrate_from_postgres(store: StateStore) -> int:
-    from orion.postgres.dsn import is_permission_denied
+    from orion.postgres.dsn import is_permission_denied, is_statement_timeout
 
     if not (settings.postgres_uri or "").strip():
         logger.warning("state_pg_no_dsn reads off")
@@ -61,6 +61,8 @@ async def _hydrate_from_postgres(store: StateStore) -> int:
     except Exception as e:
         if is_permission_denied(e):
             logger.warning(f"state_pg_permission_denied sqlstate=42501 err={e}")
+        elif is_statement_timeout(e):
+            logger.warning(f"state_pg_statement_timeout sqlstate=57014 err={e}")
         else:
             logger.warning(f"Hydration from Postgres failed: {e}")
         return 0

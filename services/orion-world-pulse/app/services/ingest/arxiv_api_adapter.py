@@ -231,7 +231,7 @@ def load_seen_arxiv_ids() -> set[str] | None:
     read, in flight, skipped). None when the history DB is unconfigured or
     unreachable -- the caller logs that; Hub's own exact-URL already_read gate
     still stops a true re-read of an abs URL."""
-    from orion.postgres.dsn import is_permission_denied
+    from orion.postgres.dsn import is_permission_denied, is_statement_timeout
 
     engine = _get_history_engine()
     if engine is None:
@@ -249,6 +249,8 @@ def load_seen_arxiv_ids() -> set[str] | None:
     except Exception as exc:
         if is_permission_denied(exc):
             logger.warning("world_pulse_arxiv_seen_ids_permission_denied sqlstate=42501", exc_info=True)
+        elif is_statement_timeout(exc):
+            logger.warning("world_pulse_arxiv_seen_ids_statement_timeout sqlstate=57014", exc_info=True)
         else:
             logger.warning("world_pulse_arxiv_seen_ids_unavailable", exc_info=True)
         return None
